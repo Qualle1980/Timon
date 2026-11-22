@@ -59,7 +59,7 @@ import { warnSandboxCascadeAhead } from './sandbox-cascade.js';
 import { parseReviewVerdict } from './review-verdict.js';
 import { execFileHost } from './host/index.js';
 import { integrateMergeMessage } from './worktree.js';
-import { branchWork, headCommitTimeMs, taskRepo } from './code-gate.js';
+import { branchHeadSha, branchWork, headCommitTimeMs, taskRepo } from './code-gate.js';
 
 const exec = execFileHost;
 const MAX_ITERATIONS = 3;
@@ -373,6 +373,8 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
     parentTaskId: task.id,
   });
   dbApi.setTaskVerificationMeta(reviewId, iteration, rootId);
+  // Problem D: the review judges THIS commit. Any later change of the code makes its verdict stale (merge gate).
+  dbApi.setTaskReviewedCommit(reviewId, branchHeadSha(taskRepo(task), task.branch_name));
   console.log(
     `[verification] code ${task.id} DONE → review ${reviewId} (iter ${iteration}, reviewer=${reviewer})`,
   );

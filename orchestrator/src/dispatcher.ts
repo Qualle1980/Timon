@@ -46,7 +46,7 @@ import {
   type InterruptionReason,
 } from './interruption.js';
 import { MissionFenceRefusedError, profileLimits } from './resources.js';
-import { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal } from './code-gate.js';
+import { branchHeadSha, codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, taskRepo } from './code-gate.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
 import { ensureIntegrationBranch, usesIntegrationBranch } from './git-integration.js';
 import { chainLanding } from './chain-landing.js';
@@ -278,6 +278,13 @@ function depsGate(task: TaskRow): DepGate {
     (dep) => {
       const row = dbApi.getTask(dep.id);
       return row ? chainLanding(row) : 'local';
+    },
+    // Problem D: the code a review judged is its first dependency; its branch head must still be the one approved.
+    (review) => {
+      let codeId: string | undefined;
+      try { codeId = (JSON.parse(review.deps ?? '[]') as string[])[0]; } catch { codeId = undefined; }
+      const code = codeId ? dbApi.getTask(codeId) : undefined;
+      return code ? branchHeadSha(taskRepo(code), code.branch_name) : null;
     },
   );
 }

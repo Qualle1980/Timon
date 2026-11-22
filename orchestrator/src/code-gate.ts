@@ -253,6 +253,19 @@ export type BranchWork = {
  * merges and must not land in this coder's review. A refresh that was a
  * fast-forward moves the start instead.
  */
+/** Full SHA of a task branch's head, or null when it cannot be read. */
+export function branchHeadSha(repoPath: string | null, branch: string | null): string | null {
+  if (!repoPath || !branch || !existsSync(repoPath)) return null;
+  try {
+    const r = gitIn(repoPath)(['rev-parse', '--verify', '-q', `refs/heads/${branch}`]);
+    if (r.code !== 0) return null;
+    const sha = r.stdout.trim();
+    return /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Committer time (ms) of the newest commit on a task branch, or null when it cannot be read.
  * A correction iteration that produced no new commit has a head older than its predecessor's close.

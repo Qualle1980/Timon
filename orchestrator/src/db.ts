@@ -967,6 +967,10 @@ db.transaction(() => {
 // (1 for the original code task, 2 for the first respawn after changes_requested,
 if (!taskCols.includes('iteration')) db.exec(`ALTER TABLE tasks ADD COLUMN iteration INTEGER NOT NULL DEFAULT 1`);
 if (!taskCols.includes('verification_root_id')) db.exec(`ALTER TABLE tasks ADD COLUMN verification_root_id TEXT`);
+// The commit a review judged (its code task's branch head when the review was created). A merge is
+// valid only for that commit: any later change of the code makes the approval stale (GitHub's rule
+// for stale approvals). NULL = the commit could not be read, which the merge gate refuses.
+if (!taskCols.includes('reviewed_commit_sha')) db.exec(`ALTER TABLE tasks ADD COLUMN reviewed_commit_sha TEXT`);
 // etc.). `verification_root_id` points at the original
 // code task — used to recover the
 // initial prompt on every respawn and to block the right task on escalation. Group
@@ -2300,6 +2304,8 @@ export type TaskRow = {
   trigger_id: string | null;
   iteration: number;
   verification_root_id: string | null;
+  /** The commit a review judged (see the migration). */
+  reviewed_commit_sha: string | null;
   group_id: string | null;
   /** Group of volets in the series plan (see migration). NULL = no group. */
   plan_group: string | null;
@@ -5512,6 +5518,10 @@ export const dbApi = {
   },
   setTaskVerificationMeta(id: string, iteration: number, rootId: string | null): void {
     setTaskVerificationMetaStmt.run(iteration, rootId, Date.now(), id);
+  },
+  /** Records the commit a review judged. `null` when that commit could not be read. */
+  setTaskReviewedCommit(id: string, sha: string | null): void {
+    db.prepare(`UPDATE tasks SET reviewed_commit_sha = ?, updated_at = ? WHERE id = ?`).run(sha, Date.now(), id);
   },
   /**
    * Handle SYSTEM DEATH of a task's mission (the agent never had a chance to

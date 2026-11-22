@@ -57,6 +57,7 @@ type DepTask = Pick<TaskRow, 'id' | 'type' | 'status' | 'done_comment'> &
     Pick<
       TaskRow,
       'iteration' | 'verification_root_id' | 'pipeline' | 'branch_name' | 'worktree_path' | 'deps' | 'updated_at'
+      | 'reviewed_commit_sha'
       | 'merged_commit_sha' | 'base_branch' | 'integration_mode'
     >
   >;
@@ -79,6 +80,10 @@ const ALWAYS_LOCAL: LandingLookup = () => 'local';
 type ChainLookup = (rootId: string) => DepTask[];
 
 const NO_CHAIN: ChainLookup = () => [];
+
+/** Current head (full sha) of the code a review judged: a sha, null when unreadable, undefined when not checked. */
+export type SourceHeadLookup = (review: DepTask) => string | null | undefined;
+const NO_SOURCE_HEAD: SourceHeadLookup = () => undefined;
 
 /** Other reviews living on the same state of the code as `dep`: same verification
  *  chain, iteration >= its own.
@@ -343,6 +348,7 @@ export function evaluateDeps(
   listChain: ChainLookup = NO_CHAIN,
   listFullChain: ChainLookup = listChain,
   landingOf: LandingLookup = ALWAYS_LOCAL,
+  headOf: SourceHeadLookup = NO_SOURCE_HEAD,
 ): DepGate {
   let deps: string[];
   try {
@@ -363,6 +369,26 @@ export function evaluateDeps(
 
     const own = verdictGate(dep);
     if (own) return own;
+
+    // Problem D: a `pass` approves the commit the review judged, not the branch as it is later. The current head
+    // of the code the review judged must equal the commit it recorded; otherwise the approval is stale and the
+    // merge waits for a new review. `undefined` from the lookup means "not checked" (callers without a repository).
+    const head = headOf(dep);
+    if (head !== undefined) {
+      if (!dep.reviewed_commit_sha) {
+        return { ok: false, blockedReason: `review ${dep.id} records no reviewed commit: its approval cannot be tied to the code it merges.` };
+      }
+      if (head === null) {
+        return { ok: false, blockedReason: `the code of review ${dep.id} cannot be read: the approval cannot be checked against it.` };
+      }
+      if (head !== dep.reviewed_commit_sha) {
+        return {
+          ok: false,
+          blockedReason: `stale approval: review ${dep.id} approved ${dep.reviewed_commit_sha.slice(0, 12)}, but the code now is ${head.slice(0, 12)}. `
+            + 'A new review of the current code is required before merging.',
+        };
+      }
+    }
 
     // Chain guard: the dep's verdict is not enough if ANOTHER review
     // lives on the same state of the code (nimbus incident of 2026-08-15: two
