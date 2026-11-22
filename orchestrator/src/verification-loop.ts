@@ -194,6 +194,10 @@ function findIterationChild(review: TaskRow, rootId: string): TaskRow | undefine
     .find((t) => t.type === 'code' && t.iteration === next);
 }
 
+/** The opening of the comment the dispatcher writes when a mission ends without its agent closing the task
+ *  (`AUTO_CLOSED_COMMENT` in dispatcher.ts). Kept here as a plain string: no import cycle. */
+const AUTO_CLOSED_PREFIX = '[auto-closed by the orchestrator]';
+
 async function handleCodeDone(task: TaskRow): Promise<void> {
   // "Code only" pipelines (daytime mode): The user explicitly asked for neither a
   // review nor a verification loop. This is the ONLY automatic path to BLOCKED
@@ -201,6 +205,17 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
   // exactly what the mode intends.
   if (isCodeOnlyPipeline(task.pipeline)) {
     console.log(`[verification] code ${task.id} pipeline=${task.pipeline} — skip review`);
+    return;
+  }
+  // Fail closed: a code task the mission closed without its agent (dispatcher autoCloseTask) carries no
+  // work return, so no change is proven. It is never reviewed as if the work were done: BLOCKED for a person.
+  if (task.done_comment?.startsWith(AUTO_CLOSED_PREFIX)) {
+    console.warn(`[verification] code ${task.id}: closed by the orchestrator, no work return → BLOCKED (fail-closed)`);
+    dbApi.updateTaskStatus(task.id, 'BLOCKED', {
+      blockedReason: 'The mission ended without the agent closing its code task: no work return, so no change is proven. '
+        + 'A person must decide: re-run the task, or close it with an explicit no-change reason.',
+      doneComment: task.done_comment,
+    });
     return;
   }
   if (hasChildTask(task.id, 'review')) return;
@@ -235,14 +250,30 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
   // its commits are then reviewed from where the branch started.
   const integrated = diff && !diff.hasChanges ? await integratedWork(task) : null;
   if (!diff || (!diff.hasChanges && !integrated)) {
-    console.log(`[verification] code ${task.id} DONE with no diff — skip review`);
+    // Fail closed: nothing to review is not a verified result. Without a diff (or without a readable
+    // branch) the task goes BLOCKED with the reason, so a person decides; it never stays DONE unreviewed.
+    const why = diff ? 'the branch has no change against its base' : 'the branch diff could not be read';
+    console.warn(`[verification] code ${task.id}: no reviewable diff (${why}) → BLOCKED (fail-closed)`);
+    dbApi.updateTaskStatus(task.id, 'BLOCKED', {
+      blockedReason: `No review can run: ${why}. A code task must leave a reviewable change, or a person must decide the no-change case.`,
+      doneComment: task.done_comment,
+    });
     return;
   }
 
   const project = projectOfTask(task);
   const reviewer = roleAgentForProject(project, cwdOfTask(task), 'review', task);
   if (!reviewer) {
-    console.warn(`[verification] code ${task.id}: project slug not found (agent=${task.agent_name}) — skip review`);
+    // Fail closed: a verified-by-review task needs a reviewer. Without one the work is NOT verified,
+    // so the task goes BLOCKED with the reason instead of staying DONE with its review silently skipped.
+    // The code is not re-executed: a person or a re-run of the review resolves it.
+    const reason = project
+      ? `No review can run: project "${project}" has no resolvable reviewer for agent ${task.agent_name}. ` +
+        `Assign the review role, then re-run the review. The code is not re-executed.`
+      : `No review can run: task ${task.id} has no project, so no reviewer role can be resolved. ` +
+        `Assign the task to a project, then re-run the review. The code is not re-executed.`;
+    console.warn(`[verification] code ${task.id}: no reviewer (project=${project ?? 'none'}, agent=${task.agent_name}) → BLOCKED (fail-closed)`);
+    dbApi.updateTaskStatus(task.id, 'BLOCKED', { blockedReason: reason, doneComment: task.done_comment });
     return;
   }
 
