@@ -59,7 +59,7 @@ import { warnSandboxCascadeAhead } from './sandbox-cascade.js';
 import { parseReviewVerdict } from './review-verdict.js';
 import { execFileHost } from './host/index.js';
 import { integrateMergeMessage } from './worktree.js';
-import { branchWork } from './code-gate.js';
+import { branchWork, headCommitTimeMs, taskRepo } from './code-gate.js';
 
 const exec = execFileHost;
 const MAX_ITERATIONS = 3;
@@ -277,6 +277,23 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
     return;
   }
 
+  // Problem C: a correction iteration must carry a NEW commit. Its branch head must be newer than the close of
+  // the iteration it corrects; otherwise the review would judge the same code again (run 22.11.: iterations
+  // 2 and 3 of the negative test produced no commit). Fail closed: BLOCKED for a person, no review.
+  if (task.iteration > 1) {
+    const prev = dbApi.listTasksByVerificationRoot(chainRootId)
+      .find((t) => t.type === 'code' && t.iteration === task.iteration - 1);
+    const headMs = headCommitTimeMs(taskRepo(task), task.branch_name);
+    if (prev && headMs !== null && headMs <= prev.updated_at) {
+      console.warn(`[verification] code ${task.id} (iteration ${task.iteration}): no commit newer than iteration ${prev.iteration} → BLOCKED (fail-closed)`);
+      dbApi.updateTaskStatus(task.id, 'BLOCKED', {
+        blockedReason: `Correction without a new commit: the branch head is not newer than the close of iteration ${prev.iteration}, `
+          + 'so the same code would be reviewed again. A person must decide, or the correction must commit a change.',
+        doneComment: task.done_comment,
+      });
+      return;
+    }
+  }
   const iteration = task.iteration;
   const rootId = chainRootId;
   const root = dbApi.getTask(rootId) ?? task;

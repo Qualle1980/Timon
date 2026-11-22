@@ -22,6 +22,9 @@ import { randomUUID } from 'node:crypto';
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-verif-failclosed-test-'));
 const { dbApi } = await import('./db.js');
 const { runTaskChain } = await import('./task-chain.js');
+const { headCommitTimeMs } = await import('./code-gate.js');
+const { execFileSync } = await import('node:child_process');
+const { writeFileSync } = await import('node:fs');
 
 function mkCode(agent = 'p.coder'): string {
   const id = randomUUID();
@@ -56,4 +59,21 @@ test('a code task closed by the orchestrator (no agent work return) is never rev
   assert.match(after?.blocked_reason ?? '', /no work return/);
   const reviews = dbApi.listTasksByVerificationRoot(codeId).filter((t) => t.type === 'review');
   assert.equal(reviews.length, 0, 'no review of an auto-closed code task');
+});
+
+test('headCommitTimeMs reads the newest commit of a task branch, and null when the branch is missing', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'timon-headcommit-test-'));
+  const g = (args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' });
+  g(['init', '-q', '-b', 'main']);
+  writeFileSync(join(repo, 'a.txt'), 'one\n');
+  g(['add', 'a.txt']);
+  g(['commit', '-q', '-m', 'one']);
+  g(['checkout', '-q', '-b', 'timon/task/x']);
+  writeFileSync(join(repo, 'a.txt'), 'two\n');
+  g(['commit', '-q', '-am', 'two']);
+  const ms = headCommitTimeMs(repo, 'timon/task/x');
+  assert.equal(typeof ms, 'number');
+  assert.ok((ms as number) > 1_600_000_000_000, 'a real commit time in milliseconds');
+  assert.equal(headCommitTimeMs(repo, 'timon/task/missing'), null);
+  assert.equal(headCommitTimeMs(null, 'timon/task/x'), null);
 });

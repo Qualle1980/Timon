@@ -253,6 +253,22 @@ export type BranchWork = {
  * merges and must not land in this coder's review. A refresh that was a
  * fast-forward moves the start instead.
  */
+/**
+ * Committer time (ms) of the newest commit on a task branch, or null when it cannot be read.
+ * A correction iteration that produced no new commit has a head older than its predecessor's close.
+ */
+export function headCommitTimeMs(repoPath: string | null, branch: string | null): number | null {
+  if (!repoPath || !branch || !existsSync(repoPath)) return null;
+  try {
+    const r = gitIn(repoPath)(['log', '-1', '--format=%ct', `refs/heads/${branch}`, '--']);
+    if (r.code !== 0) return null;
+    const secs = Number.parseInt(r.stdout.trim(), 10);
+    return Number.isFinite(secs) ? secs * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 export function branchWork(repoPath: string | null, branch: string | null): BranchWork | null {
   if (!repoPath || !branch || !existsSync(repoPath)) return null;
   try {
