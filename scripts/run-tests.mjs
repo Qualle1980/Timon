@@ -253,7 +253,10 @@ function main() {
   const explicit = files.length > 0;
 
   const heapMb = envInt('TIMON_TEST_MAX_OLD_SPACE_MB', 4096);
-  const testTimeoutMs = envInt('TIMON_TEST_TIMEOUT_MS', 2 * MIN);
+  // Five minutes: plugins-bundled/git/routes runs 132 s on this machine, and a 2-minute
+  // budget killed it under no load at all. A hang is still caught well before the
+  // suite's own limits.
+  const testTimeoutMs = envInt('TIMON_TEST_TIMEOUT_MS', 5 * MIN);
   // One file has no business running for 10 minutes; the whole suite gets more.
   // One explicit file gets the per-file budget as its wall-clock limit. Node 24
   // applies --test-timeout per test, so without this a file with a synchronous
