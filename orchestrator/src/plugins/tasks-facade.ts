@@ -424,7 +424,7 @@ export function tasksFor(scope: TaskCallerScope): ScopedTasks {
         throw new PluginTaskError('invalid', '`priority` must be a number');
       }
       stringList('deps', patch.deps);
-      if (patch.deps && findDepCycle(task.id, patch.deps, (id) => dbApi.getTask(id))) {
+      if (patch.deps && findDepCycle(task.id, patch.deps, (id) => scoped.getTask(id))) {
         throw new PluginTaskError('conflict', 'these dependencies form a cycle: the task would wait for itself', 'task_dep_cycle');
       }
       const sched = validateScheduledAt(patch.scheduledAt);
