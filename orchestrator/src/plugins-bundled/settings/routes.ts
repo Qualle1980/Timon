@@ -176,6 +176,12 @@ export function registerRoutes(app: Router): void {
 
   app.put('/api/settings/:key', (req, res) => {
     if (rejectIfDenied(req, res, 'settings:write')) return;
+    // Only a person lifts TIMON_DENIED_BACKENDS: missions inherit their owner's
+    // grants, and the daemon token is held by the agents.
+    if (req.params.key === 'TIMON_DENIED_BACKENDS' && !isPersonAuth(req.auth)) {
+      forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
+      return;
+    }
     const raw = req.body?.value;
     const value = raw === null || raw === undefined ? null : String(raw);
     const out = setSetting(req.params.key, value);

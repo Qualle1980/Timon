@@ -7,6 +7,7 @@ import '../test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+process.env.TIMON_DENIED_BACKENDS = '';
 const { registerProvider, dialectForProtocol, protocolOfDialect } = await import('./registry.js');
 const { mountOfficialProviders } = await import('../../tests/helpers/official-providers.js');
 await mountOfficialProviders();

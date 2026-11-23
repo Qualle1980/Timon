@@ -13,6 +13,7 @@ import { removeHomeOnExit } from '../../tests/helpers/test-home.js';
 
 const TMP_HOME = mkdtempSync(join(tmpdir(), 'timon-codex-catalog-'));
 process.env.TIMON_HOME = TMP_HOME;
+process.env.TIMON_DENIED_BACKENDS = '';
 removeHomeOnExit(TMP_HOME);
 
 const CODEX_HOME = mkdtempSync(join(tmpdir(), 'timon-codex-catalog-codex-'));

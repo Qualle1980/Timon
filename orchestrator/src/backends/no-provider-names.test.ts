@@ -43,6 +43,11 @@ type Exemption = { reason: string; until: string };
 const EXEMPT: Record<string, Exemption> = {
   'orchestrator/src/plugins/policy.ts': { reason: 'E13 — EXEC_DENIED / isSubscriptionCli: a plugin may not run the subscription CLIs for its own account; a denylist read from manifests would shrink when one is missing or altered, so it is written here, fail-closed', until: 'stays (security policy, lists names on purpose)' },
   'app/src/components/brand-mark.tsx': { reason: 'the logo registry: keys are logo names (a brand can outlive or precede a provider), not providers', until: 'stays (logo assets)' },
+  // TIMON_DENIED_BACKENDS: the shipped default must name the excluded provider even before
+  // plugins load; reading it from manifests would open a hole when a plugin is missing.
+  'orchestrator/src/backends/denied-backends.ts': { reason: 'TIMON_DENIED_BACKENDS default denial: the owner excludes Codex by id before any provider plugin loads; a manifest-derived default would lift when that plugin is absent', until: 'stays (product default deny list)' },
+  'orchestrator/src/settings.ts': { reason: 'TIMON_DENIED_BACKENDS setting default value spells the same excluded provider id as denied-backends.ts; must stay a fixed string default, not a declaration lookup', until: 'stays (settings table default for denied providers)' },
+  'orchestrator/src/agent.ts': { reason: 'orchestrator seed prompt: blurb and create-example for each active backend id, filtered through backendNames() so a denied provider is never offered', until: 'stays (main-agent prompt must name the backends it may create on)' },
 };
 
 function exemption(file: string): string | undefined {

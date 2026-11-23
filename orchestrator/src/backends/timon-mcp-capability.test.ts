@@ -17,6 +17,7 @@ import { getBackend } from './index.js';
 import { mountOfficialProviders, stubCliBinaries, buildUnderSeal, acpSessionServers } from '../../tests/helpers/official-providers.js';
 import type { BuildSpawnOpts, RemoteDialect, RemoteSessionOpenArgs } from './types.js';
 
+process.env.TIMON_DENIED_BACKENDS = '';
 process.env.CODEX_AUTH_DIR = join(TIMON_HOME, 'codex-auth');
 mkdirSync(process.env.CODEX_AUTH_DIR, { recursive: true });
 writeFileSync(join(process.env.CODEX_AUTH_DIR, 'auth.json'), JSON.stringify({ tokens: { access_token: 'test-only' } }));

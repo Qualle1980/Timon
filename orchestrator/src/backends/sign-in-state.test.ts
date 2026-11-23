@@ -3,6 +3,7 @@ import '../test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+process.env.TIMON_DENIED_BACKENDS = '';
 const { mountOfficialProviders, stubCliBinaries } = await import('../../tests/helpers/official-providers.js');
 await stubCliBinaries('claude', 'codex');
 await mountOfficialProviders();

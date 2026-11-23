@@ -49,6 +49,9 @@ import { ProfileEnvError, probeProfileEnv, probeResolver, resolveProfileEnv } fr
 import { localEnvNames, localEnvReason } from './local-env.js';
 import { accountConfigDir, accountInstance, listBackendAccounts, onBackendAccountsChanged, type BackendAccountRow } from './accounts.js';
 import { baseBackendId, isAccountInstanceId } from './instance-id.js';
+import {
+  DENIED_BACKEND_REASON, denialReasonForProfile, deniedBackendError, deniedBackendIds,
+} from './denied-backends.js';
 
 /**
  * The SHAPE of an active profile. No credential lives here: `runtimeFor`
@@ -493,10 +496,18 @@ export function activeProfiles(): ResolvedProfile[] {
       ...(overlay.brand !== null ? { brand: overlay.brand || undefined } : {}),
     };
   }).sort((a, b) => (byId.get(a.id)?.rank ?? a.rank ?? 10000) - (byId.get(b.id)?.rank ?? b.rank ?? 10000));
-  const reasons = source.map((profile) => (byId.get(profile.id)?.disabled ?? profile.disabled)
-    ? 'disabled in settings' : credentialReason(profile));
+  const denied = deniedBackendIds();
+  const reasons = source.map((profile) => {
+    if (byId.get(profile.id)?.disabled ?? profile.disabled) return 'disabled in settings';
+    const dialect = dialects.get(profile.dialect);
+    // Unknown dialect: fail closed for the dialect rule (treat as a local process).
+    const dialectStartsLocalProcess = dialect ? !isRemoteDialect(dialect) : true;
+    const deniedReason = denialReasonForProfile(profile, denied, dialectStartsLocalProcess);
+    if (deniedReason) return deniedReason;
+    return credentialReason(profile);
+  });
   const accounts = listBackendAccounts();
-  const key = JSON.stringify([reasons, overlays, accounts.map((row) => [row.id, row.backend, row.name, row.owner_user_id])]);
+  const key = JSON.stringify([reasons, [...denied], overlays, accounts.map((row) => [row.id, row.backend, row.name, row.owner_user_id])]);
   if (cache && key === cacheKey) return cache;
   const refreshed = cache !== null;
   // Set BEFORE notifying: a listener that reads the registry back must find
@@ -1175,6 +1186,7 @@ export function assertBackendEnabled(id: string | null | undefined): void {
   const base = baseBackendId(id);
   const reason = inactiveProfiles().find((entry) => entry.id === base)?.reason;
   if (reason === 'disabled in settings') throw new Error(`Backend ${base} is disabled in settings`);
+  if (reason === DENIED_BACKEND_REASON) throw deniedBackendError(id);
 }
 
 /** Whether accounts can be created on this backend right now: an active,

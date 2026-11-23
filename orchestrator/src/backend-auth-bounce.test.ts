@@ -19,6 +19,7 @@ import { randomUUID } from 'node:crypto';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+process.env.TIMON_DENIED_BACKENDS = '';
 process.env.TIMON_FALLBACK_ENABLED = '1';
 process.env.TIMON_FALLBACK_BACKEND = 'codex';
 process.env.TIMON_BREAKER_ENABLED = '1';
