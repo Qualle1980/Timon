@@ -1354,11 +1354,13 @@ async function dispatch(): Promise<void> {
       // Last gesture before the effect: every refusal above leaves the task
       // unclaimed, so there is nothing to hand back on those paths. It also
       // drops a task closed or blocked while the steps above were awaited.
+      // Registered before the claim is published: whoever reacts to it must not
+      // take it for one left by a stopped daemon.
+      liveClaims.add(claim);
       if (!dbApi.claimTaskForSpawn(taskId, claim)) {
         console.log(`[dispatcher] task ${taskId} not spawned: no longer PENDING`);
         continue;
       }
-      liveClaims.add(claim);
       const missionId = await spawnAgent(
         effectiveAgentName,
         prompt.text,
@@ -1398,6 +1400,8 @@ async function dispatch(): Promise<void> {
       );
       spawnedMission = missionId;
       const linked = dbApi.attachClaimedMission(taskId, claim, missionId);
+      // Before the bookkeeping: if that throws, nothing else would stop it.
+      if (!linked) stopUnlinkedMission(taskId, missionId);
       // Sets task_id + parent_agent + parent_mission_id on the mission
       // for the lineage graph. Both come from the mission that created the
       // task (creator_mission_id, set at kanban_add) — the one the
@@ -1412,7 +1416,6 @@ async function dispatch(): Promise<void> {
       });
       if (!linked) {
         spawnFailures.delete(taskId);
-        stopUnlinkedMission(taskId, missionId);
         continue;
       }
       // The backend is part of the tag: since a model can be served by
@@ -1437,7 +1440,7 @@ async function dispatch(): Promise<void> {
       }
       // First, so every branch below finds the task as it was before the claim.
       // Moved meanwhile (a person blocked it): that verdict stands.
-      if (liveClaims.has(claim) && !dbApi.releaseTaskClaim(taskId, claim, task.mission_id)) {
+      if (liveClaims.has(claim) && !dbApi.releaseTaskClaim(taskId, claim)) {
         spawnFailures.delete(taskId);
         console.warn(`[dispatcher] task ${taskId} moved while its spawn failed: ${msg}`);
         continue;
