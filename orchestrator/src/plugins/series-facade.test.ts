@@ -3,6 +3,7 @@
  * a plugin reaches them. Refusals come first: manifest, anonymous, a series
  * outside the caller's view, a target the caller could not give an agent.
  */
+import '../../tests/helpers/all-backends.js';
 import { createTestAccount } from '../../tests/helpers/accounts.js';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';

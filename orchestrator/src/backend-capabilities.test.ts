@@ -8,6 +8,7 @@
  *   - the catalogue carries the resolved capabilities, and the product's own
  *     backends keep all of them.
  */
+import '../tests/helpers/all-backends.js';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

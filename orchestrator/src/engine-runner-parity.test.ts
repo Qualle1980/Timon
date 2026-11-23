@@ -17,6 +17,7 @@
  *   - a one-shot CLI has its stdin closed, ends its turn without ending the
  *     mission, and its next turn is a new process.
  */
+import '../tests/helpers/all-backends.js';
 import './test-home.js';
 import '../tests/helpers/paid-license.js';
 import { test } from 'node:test';

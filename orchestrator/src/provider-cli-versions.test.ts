@@ -10,7 +10,9 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
+process.env.TIMON_DENIED_BACKENDS = '';
 const { whichBin } = await import('./doctor.js');
+const { invalidateSettingsCache } = await import('./settings.js');
 const {
   beyondSupportedMajor, cliVersionInfo, compareVersions, fetchLatestVersion, installedBeyondSupportedMajor, npmLatestUrl,
   parseCliVersion, refreshCliVersions, resetCliVersionsForTests, updateCheckIntervalMs, versionCheckedClis,
@@ -154,4 +156,23 @@ test('the interval is one hour at the least', () => {
   assert.equal(updateCheckIntervalMs(0), 3_600_000);
   assert.equal(updateCheckIntervalMs(12), 43_200_000);
   assert.equal(updateCheckIntervalMs(Number.NaN), 43_200_000);
+});
+
+test('the CLI of a denied provider is not started for its version', async () => {
+  resetCliVersionsForTests();
+  process.env.TIMON_DENIED_BACKENDS = 'codex';
+  invalidateSettingsCache();
+  const read: string[] = [];
+  try {
+    await refreshCliVersions(['codex', 'claude'], {
+      locate: (name: string) => `/home/ann/.local/bin/${name}`,
+      readVersion: async (path: string) => { read.push(path); return '1.0.0'; },
+      latest: async () => null,
+      enabled: OFF,
+    });
+  } finally {
+    process.env.TIMON_DENIED_BACKENDS = '';
+    invalidateSettingsCache();
+  }
+  assert.deepEqual(read, ['/home/ann/.local/bin/claude']);
 });

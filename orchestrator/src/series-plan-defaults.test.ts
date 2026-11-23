@@ -8,6 +8,7 @@
  * TIMON_HOME is redirected to a throwaway folder BEFORE the import: the
  * db → agent → projects chain reads the env on load.
  */
+import '../tests/helpers/all-backends.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';

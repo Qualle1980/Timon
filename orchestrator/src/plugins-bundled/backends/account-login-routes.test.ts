@@ -3,6 +3,7 @@
  * The CLI is a fake child driven by the test: no real `claude` nor `codex`
  * runs. Isolated TIMON_HOME, witness server on 127.0.0.1:0.
  */
+import '../../../tests/helpers/all-backends.js';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';

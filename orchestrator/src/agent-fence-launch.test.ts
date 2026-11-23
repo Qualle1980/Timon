@@ -5,6 +5,7 @@
  * CLI gets its own temporary folder. The fence itself is a stand-in: what it
  * does to a real process is `host/landlock.test.ts`'s business.
  */
+import '../tests/helpers/all-backends.js';
 import './test-home.js';
 import '../tests/helpers/paid-license.js';
 import { test } from 'node:test';
