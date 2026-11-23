@@ -362,7 +362,7 @@ test('a child spawned with --input-type=module survives the RSS reporter and is 
   `);
   const { code, out } = await runWrapper(dir, 'esm-child.test.mjs', { TIMON_TEST_TIMEOUT_MS: '60000' });
   assert.equal(code, 0, out);
-  assert.match(out, /# pass 1/);
+  assert.match(out, /(# |ℹ )pass 1/);
 });
 
 test('the RSS preload is set once in NODE_OPTIONS, whatever was there before', () => {
@@ -387,7 +387,8 @@ test('a passing file passes through with exit code 0', async () => {
   `);
   const { code, out } = await runWrapper(dir, 'ok.test.mjs', {});
   assert.equal(code, 0, out);
-  assert.match(out, /# pass 1/);
+  // Node 23+ prints the spec reporter (`ℹ pass 1`) where Node 22 printed TAP (`# pass 1`).
+  assert.match(out, /(# |ℹ )pass 1/);
 });
 
 test('flags go to node --test, the rest are files', () => {
