@@ -291,7 +291,9 @@ export function correctionUnchanged(
     const head = branchHeadSha(repoPath, branch);
     // Unknown: do not block (same as hasOwnCommitSince returning null).
     if (head === null) return false;
-    return head === spawnHead;
+    if (head !== spawnHead) return false;
+    // A run interrupted after its commit starts again from that commit: its own
+    // commit since the refusal still counts.
   }
   return hasOwnCommitSince(repoPath, branch, refusedSha) === false;
 }

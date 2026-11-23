@@ -5214,10 +5214,6 @@ export const dbApi = {
       bus.publish({ kind: 'task_unblocked', taskId: id });
     }
     if (g.status === 'DONE' && prev?.status !== 'DONE') {
-      // A fail-closed BLOCKED told the person to set DONE again: that new close
-      // must start a fresh chain. assignTaskMission resets on re-dispatch; a
-      // board close does not, so reset here when leaving BLOCKED.
-      if (prev?.status === 'BLOCKED') resetChainStmt.run(id);
       bus.publish({ kind: 'task_done', taskId: id });
     }
     publishTaskDiff(prev);

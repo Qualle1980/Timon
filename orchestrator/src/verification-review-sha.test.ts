@@ -409,6 +409,17 @@ test('a base refresh alone is still not a correction once spawn recorded the tip
   assert.equal(heldCode(second().id), 'verification_correction_unchanged');
 });
 
+test('a correction committed before its mission was interrupted still counts once re-dispatched', async () => {
+  const { code, second } = await refused();
+  await resolveWorktree(second());
+  commit(code.wt.path, 'fix.txt');
+  // The daemon stops, the task is dispatched again: the recorded tip is now the fix itself.
+  await resolveWorktree(second());
+  await closeSecond(second());
+  assert.notEqual(second().status, 'BLOCKED', second().blocked_reason ?? '');
+  assert.equal(reviewsOf(code.id, 2).length, 1);
+});
+
 test('a merge commit made after spawn counts as a correction', async () => {
   const { repo, code, second } = await refused();
   await resolveWorktree(second());
