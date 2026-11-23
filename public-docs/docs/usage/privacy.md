@@ -20,7 +20,7 @@ This applies however you installed Timon: the installed app and Timon run from i
 
 ### When it starts
 
-Nothing leaves until someone turns sharing on, in **Settings → System → Privacy**, in `timon.config.json` or with `TIMON_TELEMETRY=1`. From then on, the first event, **App started**, leaves about 10 seconds after Timon starts. While statistics are sent, the setup screen **Choose your LLM** says so, with a **Turn them off** link that switches them off at once. After that, events wait in a short queue and leave in the background every 10 seconds.
+Nothing leaves until someone turns sharing on, in **Settings → System → Privacy**, in `timon.config.json` or with `TIMON_TELEMETRY=1`. From then on, the first event, **App started**, leaves about 10 seconds after Timon starts. While statistics are sent, the setup screen **Choose your LLM** says so; unless the environment or the configuration file decides, a **Turn them off** link there switches them off at once. After that, events wait in a short queue and leave in the background every 10 seconds.
 
 ### What is sent
 
@@ -88,7 +88,7 @@ That identifier is not the only one, though. Like any server, the statistics ser
 
 Any one of these stops all sending:
 
-- **Settings → System → Privacy**: on the **Share anonymous usage statistics** row, click **Turn off** (or **Turn them off** on the setup screen). It takes effect at once, without restarting: what was waiting is dropped, one last message says you turned it off, and nothing leaves after it. An administrator of your Timon can change it; an agent cannot.
+- **Settings → System → Privacy**: on the **Share anonymous usage statistics** row, click **Turn off** (or **Turn them off** on the setup screen), unless the environment or the configuration file decides. It takes effect at once, without restarting: what was waiting is dropped, one last message says you turned it off, and nothing leaves after it. An administrator of your Timon can change it; an agent cannot.
 - In `timon.config.json`: `"telemetry": { "enabled": false }`. This wins over the setting in the app.
 - The environment variable `TIMON_TELEMETRY=0`. This wins over everything else, and nothing is sent at all, not even the last message.
 
