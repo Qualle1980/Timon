@@ -1402,20 +1402,24 @@ async function dispatch(): Promise<void> {
       );
       spawnedMission = missionId;
       const linked = dbApi.attachClaimedMission(taskId, claim, missionId);
-      // Before the bookkeeping: if that throws, nothing else would stop it.
-      if (!linked) stopUnlinkedMission(taskId, missionId);
       // Sets task_id + parent_agent + parent_mission_id on the mission
       // for the lineage graph. Both come from the mission that created the
       // task (creator_mission_id, set at kanban_add) — the one the
       // orchestrator's wake-up will resume with the project's context. The
       // project's orchestrator is only a fallback for tasks with no creator
       // (see taskOrchestrator).
-      const lineage = taskOrchestrator(task);
-      dbApi.setMissionLineage(missionId, {
-        parentMissionId: lineage.missionId,
-        parentAgent: lineage.agent,
-        taskId,
-      });
+      try {
+        const lineage = taskOrchestrator(task);
+        dbApi.setMissionLineage(missionId, {
+          parentMissionId: lineage.missionId,
+          parentAgent: lineage.agent,
+          taskId,
+        });
+      } finally {
+        // After the lineage, which the end of the mission reports to; even if it
+        // threw, since nothing else would stop this mission.
+        if (!linked) stopUnlinkedMission(taskId, missionId);
+      }
       if (!linked) {
         spawnFailures.delete(taskId);
         continue;
@@ -1524,11 +1528,13 @@ function recoverOrphanedClaims(): void {
       continue;
     }
     const linked = dbApi.attachClaimedMission(task.id, claim, missionId);
-    // Before the bookkeeping, as at dispatch: the claim is gone, so a throw below
-    // would leave a running mission nothing looks at again.
-    if (!linked && dbApi.getMission(missionId)?.status === 'running') stopUnlinkedMission(task.id, missionId);
-    const lineage = taskOrchestrator(task);
-    dbApi.setMissionLineage(missionId, { parentMissionId: lineage.missionId, parentAgent: lineage.agent, taskId: task.id });
+    try {
+      const lineage = taskOrchestrator(task);
+      dbApi.setMissionLineage(missionId, { parentMissionId: lineage.missionId, parentAgent: lineage.agent, taskId: task.id });
+    } finally {
+      // As at dispatch: the claim is gone, nothing looks at this mission again.
+      if (!linked && dbApi.getMission(missionId)?.status === 'running') stopUnlinkedMission(task.id, missionId);
+    }
     if (linked) console.warn(`[dispatcher] reconcile: task ${task.id} linked to the mission its claim started (${missionId})`);
   }
 }
