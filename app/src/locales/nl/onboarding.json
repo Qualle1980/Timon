@@ -46,7 +46,7 @@
       "mismatch": "De twee wachtwoorden komen niet overeen.",
       "tooShort": "Minstens {min} tekens.",
       "create": "Mijn account aanmaken",
-      "privacy": "Je account en wachtwoord blijven op deze computer. Je e-mailadres en de codes ervoor gaan via onze server, die ze je mailt. Anonieme gebruiksstatistieken worden alleen gedeeld als je ze aanzet in Instellingen."
+      "privacy": "Je account en wachtwoord blijven op deze computer. Je e-mailadres en de codes ervoor gaan via onze server, die ze je mailt. Anonieme gebruiksstatistieken worden alleen gedeeld als delen is ingeschakeld."
     },
     "legacy": {
       "opening": "Het volgende scherm wordt geopend…"

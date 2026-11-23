@@ -47,7 +47,7 @@
       "tooShort": "At least {min} characters.",
       "offlineCommand": "No internet? Create the account from a terminal on this computer:",
       "create": "Create my account",
-      "privacy": "Your account and password stay on this computer. Your email address and its codes go through our server, which emails them to you. Anonymous usage statistics are shared only if you turn them on in Settings."
+      "privacy": "Your account and password stay on this computer. Your email address and its codes go through our server, which emails them to you. Anonymous usage statistics are shared only if sharing was turned on."
     },
     "legacy": {
       "opening": "Opening the next screen…"

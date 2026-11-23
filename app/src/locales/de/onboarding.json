@@ -46,7 +46,7 @@
       "mismatch": "Die beiden Passwörter stimmen nicht überein.",
       "tooShort": "Mindestens {min} Zeichen.",
       "create": "Mein Konto erstellen",
-      "privacy": "Dein Konto und dein Passwort bleiben auf diesem Computer. Deine E-Mail-Adresse und ihre Codes laufen über unseren Server, der sie dir per E-Mail schickt. Anonyme Nutzungsstatistiken werden nur geteilt, wenn du sie in den Einstellungen einschaltest."
+      "privacy": "Dein Konto und dein Passwort bleiben auf diesem Computer. Deine E-Mail-Adresse und ihre Codes laufen über unseren Server, der sie dir per E-Mail schickt. Anonyme Nutzungsstatistiken werden nur geteilt, wenn das Teilen eingeschaltet wurde."
     },
     "legacy": {
       "opening": "Der nächste Bildschirm wird geöffnet…"

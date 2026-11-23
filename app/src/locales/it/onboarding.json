@@ -46,7 +46,7 @@
       "mismatch": "Le due password non coincidono.",
       "tooShort": "Almeno {min} caratteri.",
       "create": "Crea il mio account",
-      "privacy": "Il tuo account e la tua password restano su questo computer. Il tuo indirizzo email e i suoi codici passano dal nostro server, che te li invia. Le statistiche d’uso anonime sono condivise solo se le attivi nelle Impostazioni."
+      "privacy": "Il tuo account e la tua password restano su questo computer. Il tuo indirizzo email e i suoi codici passano dal nostro server, che te li invia. Le statistiche d’uso anonime sono condivise solo se la condivisione è stata attivata."
     },
     "legacy": {
       "opening": "Apertura della schermata successiva…"

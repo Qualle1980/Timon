@@ -46,7 +46,7 @@
       "mismatch": "Hasła nie są takie same.",
       "tooShort": "Co najmniej {min} znaków.",
       "create": "Utwórz moje konto",
-      "privacy": "Twoje konto i hasło pozostają na tym komputerze. Twój adres e-mail i jego kody przechodzą przez nasz serwer, który wysyła je do ciebie. Anonimowe statystyki użycia są udostępniane tylko wtedy, gdy włączysz je w Ustawieniach."
+      "privacy": "Twoje konto i hasło pozostają na tym komputerze. Twój adres e-mail i jego kody przechodzą przez nasz serwer, który wysyła je do ciebie. Anonimowe statystyki użycia są udostępniane tylko wtedy, gdy udostępnianie zostało włączone."
     },
     "legacy": {
       "opening": "Otwieranie następnego ekranu…"
