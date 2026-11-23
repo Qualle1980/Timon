@@ -46,7 +46,7 @@
       "mismatch": "As duas senhas não coincidem.",
       "tooShort": "Pelo menos {min} caracteres.",
       "create": "Criar minha conta",
-      "privacy": "Sua conta e sua senha ficam neste computador. Seu e-mail e os códigos dele passam pelo nosso servidor, que os envia para você. As estatísticas de uso anônimas são compartilhadas por padrão; você pode desativá-las em Configurações."
+      "privacy": "Sua conta e sua senha ficam neste computador. Seu e-mail e os códigos dele passam pelo nosso servidor, que os envia para você. As estatísticas de uso anônimas só são compartilhadas se você as ativar em Configurações."
     },
     "legacy": {
       "opening": "Abrindo a próxima tela…"
