@@ -46,7 +46,7 @@ import {
   type InterruptionReason,
 } from './interruption.js';
 import { MissionFenceRefusedError, profileLimits } from './resources.js';
-import { approvedCommits, codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, reviewBinding, reviewSources } from './code-gate.js';
+import { approvedCommits, branchHeadSha, codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, reviewBinding, reviewSources } from './code-gate.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
 import { ensureIntegrationBranch, usesIntegrationBranch } from './git-integration.js';
 import { chainLanding } from './chain-landing.js';
@@ -435,6 +435,8 @@ export function worktreeDirective(
   /** Branch checked out in `wt.sourceRepo`, read by the caller (merge only);
    *  null for a detached HEAD, which never takes the fast-forward. */
   activeBranch?: string | null,
+  /** Commit this review run binds and judges; named so a pasted diff from creation cannot drift. */
+  judgedCommit?: string | null,
 ): string {
   if (!wt) return '';
   // Always repeat this on retries: existing links are preserved by preparation.
@@ -451,6 +453,14 @@ export function worktreeDirective(
     `otherwise its local tsc (\`npx tsc --noEmit\`). Never use a global TypeScript compiler. ` +
     `If dependencies are missing, report the missing prerequisite instead of installing them.`,
   ];
+  if (task.type === 'review' && judgedCommit) {
+    parts.push(
+      `\n\n## Judged commit — hard rule\n\n` +
+      `This run judges commit \`${judgedCommit}\` on \`${wt.branch}\` (the tip bound when the run started). ` +
+      `Read that commit (\`git show ${judgedCommit}\`, \`git diff ${wt.base}...${judgedCommit}\`); a diff pasted ` +
+      `earlier in the task description may be older. Your verdict applies to that commit only.`,
+    );
+  }
   const refresh = lastRefresh.get(task.id);
   if (refresh?.status === 'conflict') {
     parts.push(
@@ -583,6 +593,10 @@ export async function resolveWorktree(task: TaskRow): Promise<WorktreeInfo | nul
       const outcome = await refreshWorktreeBase(task.worktree_path, task.base_branch);
       await prepareWorktreeDependencies(cfg.cwd, task.worktree_path);
       recordRefresh(task.id, task.base_branch, outcome);
+      // Tip after refresh: a correction is measured against this, not the refused commit alone.
+      if (task.type === 'code') {
+        dbApi.setTaskSpawnHead(task.id, branchHeadSha(task.worktree_path, task.branch_name));
+      }
       return {
         taskId: task.id,
         path: task.worktree_path,
@@ -603,6 +617,7 @@ export async function resolveWorktree(task: TaskRow): Promise<WorktreeInfo | nul
       // on their work (evening of 2026-09-05).
       const info = await createWorktree(task.id, cfg.cwd, task.base_branch ?? undefined);
       dbApi.setTaskWorktree(task.id, info.path, info.branch, info.base);
+      dbApi.setTaskSpawnHead(task.id, branchHeadSha(info.path, info.branch));
       console.log(`[dispatcher] worktree ${info.path} (branch=${info.branch}) for task ${task.id}`);
       return info;
     } catch (err) {
@@ -1362,12 +1377,15 @@ async function dispatch(): Promise<void> {
 
       const mcpServersOverride = taskMcpServers(roleMcpServers, task);
 
+      // What the review judges is the tip now: named in the brief and bound under
+      // the claim below. A commit landing after the bind makes its verdict stale.
+      const reviewBind = task.type === 'review' ? reviewBinding(taskId) : null;
       const prompt = composeTaskPrompt(
         taskId,
         brief,
         attachments,
         pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
-          worktreeDirective(task, wt, activeBranch),
+          worktreeDirective(task, wt, activeBranch, reviewBind?.sha),
       );
       // The gate was read before the worktree was prepared: a commit that
       // landed on the approved branch meanwhile holds the merge here. The close
@@ -1390,11 +1408,12 @@ async function dispatch(): Promise<void> {
         console.log(`[dispatcher] task ${taskId} not spawned: no longer PENDING`);
         continue;
       }
-      // What the review judges is the code as it finds it, at every run: a
-      // commit landing after this line makes its verdict stale.
-      if (task.type === 'review') {
-        const binding = reviewBinding(taskId);
-        dbApi.bindReviewRun(taskId, claim, binding.sha, binding.heads);
+      if (reviewBind && !dbApi.bindReviewRun(taskId, claim, reviewBind.sha, reviewBind.heads)) {
+        // Claim no longer matches: do not spawn with a former sha or done_comment.
+        liveClaims.delete(claim);
+        dbApi.releaseTaskClaim(taskId, claim);
+        console.log(`[dispatcher] task ${taskId} not spawned: review bind missed the claim`);
+        continue;
       }
       const missionId = await spawnAgent(
         effectiveAgentName,

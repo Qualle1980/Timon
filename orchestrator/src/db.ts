@@ -2028,6 +2028,11 @@ if (!taskCols.includes('dispatch_claim')) db.exec(`ALTER TABLE tasks ADD COLUMN 
 // The mission the claim detached: stored, because a daemon that stops between
 // the claim and the spawn leaves nothing else to give it back from.
 if (!taskCols.includes('claim_former_mission_id')) db.exec(`ALTER TABLE tasks ADD COLUMN claim_former_mission_id TEXT`);
+// Branch tip at the start of this run, after the dispatcher refreshed the base into
+// the worktree. A correction iteration counts when the head moved past this tip
+// (amend of the refresh merge, a conflict-resolution merge, a normal commit); a
+// pure base refresh leaves the tip alone and still does not count.
+if (!taskCols.includes('spawn_head_sha')) db.exec(`ALTER TABLE tasks ADD COLUMN spawn_head_sha TEXT`);
 // One row per integration branch of a repository. The branch is created here
 // (state 'branch'); the later steps of the pull request pipeline fill the PR
 // columns and move the state to 'open', 'merged' or 'closed'. Keyed by the
@@ -2389,6 +2394,8 @@ export type TaskRow = {
   integration_mode?: string | null;
   /** Remote-tracking ref the integration branch was cut from (`origin/main`). */
   base_ref?: string | null;
+  /** Branch tip after the base refresh at the start of this run (see migration). */
+  spawn_head_sha?: string | null;
 };
 
 /** One integration branch (see the `integrations` migration). */
@@ -3089,6 +3096,9 @@ const setTaskReviewedCommitStmt = db.prepare(
 const bindReviewRunStmt = db.prepare(
   `UPDATE tasks SET reviewed_commit_sha = ?, reviewed_heads = ?, done_comment = NULL
    WHERE id = ? AND dispatch_claim = ? AND status = 'IN_PROGRESS'`,
+);
+const setTaskSpawnHeadStmt = db.prepare(
+  `UPDATE tasks SET spawn_head_sha = ? WHERE id = ?`,
 );
 const setTaskBaseBranchStmt = db.prepare(
   `UPDATE tasks SET base_branch = ?, updated_at = ? WHERE id = ?`,
@@ -5204,6 +5214,10 @@ export const dbApi = {
       bus.publish({ kind: 'task_unblocked', taskId: id });
     }
     if (g.status === 'DONE' && prev?.status !== 'DONE') {
+      // A fail-closed BLOCKED told the person to set DONE again: that new close
+      // must start a fresh chain. assignTaskMission resets on re-dispatch; a
+      // board close does not, so reset here when leaving BLOCKED.
+      if (prev?.status === 'BLOCKED') resetChainStmt.run(id);
       bus.publish({ kind: 'task_done', taskId: id });
     }
     publishTaskDiff(prev);
@@ -5560,9 +5574,15 @@ export const dbApi = {
   setTaskReviewedCommit(id: string, sha: string | null, heads: string | null = null): void {
     setTaskReviewedCommitStmt.run(sha, heads, id);
   },
-  /** The same for a review run starting under `claim`: its former verdict goes too. */
-  bindReviewRun(id: string, claim: string, sha: string | null, heads: string | null): void {
-    bindReviewRunStmt.run(sha, heads, id, claim);
+  /** The same for a review run starting under `claim`: its former verdict goes too.
+   *  False when the claim no longer matches: the caller must release and not spawn
+   *  with a former sha or done_comment. */
+  bindReviewRun(id: string, claim: string, sha: string | null, heads: string | null): boolean {
+    return bindReviewRunStmt.run(sha, heads, id, claim).changes === 1;
+  },
+  /** Branch tip after the base refresh at the start of this run (correction gate). */
+  setTaskSpawnHead(id: string, sha: string | null): void {
+    setTaskSpawnHeadStmt.run(sha, id);
   },
   /**
    * Handle SYSTEM DEATH of a task's mission (the agent never had a chance to

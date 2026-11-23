@@ -275,6 +275,28 @@ export function hasOwnCommitSince(repoPath: string | null, branch: string | null
 }
 
 /**
+ * Whether a correction iteration left the branch where this run started.
+ * When `spawnHead` was recorded after the base refresh, any later head (amend
+ * of that merge, a conflict-resolution merge, a normal commit) counts; the
+ * refresh tip alone does not. Without a recorded tip, fall back to
+ * `hasOwnCommitSince` against the refused review's commit.
+ */
+export function correctionUnchanged(
+  repoPath: string | null,
+  branch: string | null,
+  refusedSha: string,
+  spawnHead: string | null | undefined,
+): boolean {
+  if (spawnHead) {
+    const head = branchHeadSha(repoPath, branch);
+    // Unknown: do not block (same as hasOwnCommitSince returning null).
+    if (head === null) return false;
+    return head === spawnHead;
+  }
+  return hasOwnCommitSince(repoPath, branch, refusedSha) === false;
+}
+
+/**
  * The work on `branch` since it was created (TODO #1012). When the coder of a
  * `full` task merged the branch into its base, `base...HEAD` is empty and
  * proves nothing; the branch's reflog still knows where it started.

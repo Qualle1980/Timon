@@ -385,3 +385,87 @@ test('a correction amending the refused commit is reviewed', async () => {
   assert.notEqual(second().status, 'BLOCKED', second().blocked_reason ?? '');
   assert.equal(reviewsOf(code.id, 2).length, 1);
 });
+
+test('a correction amending the merge from a base refresh is reviewed', async () => {
+  const { repo, code, second } = await refused();
+  const before = git(repo, 'rev-parse', 'main');
+  git(repo, 'update-ref', 'refs/heads/main', git(repo, 'commit-tree', `${before}^{tree}`, '-p', before, '-m', 'another task'));
+  // Dispatcher refresh at the start of iter:2: tip becomes a merge commit.
+  await resolveWorktree(second());
+  writeFileSync(join(code.wt.path, 'amended.txt'), 'x\n');
+  git(code.wt.path, 'add', 'amended.txt');
+  git(code.wt.path, 'commit', '-q', '--amend', '--no-edit');
+  await closeSecond(second());
+  assert.notEqual(second().status, 'BLOCKED', second().blocked_reason ?? '');
+  assert.equal(reviewsOf(code.id, 2).length, 1);
+});
+
+test('a base refresh alone is still not a correction once spawn recorded the tip', async () => {
+  const { repo, code, second } = await refused();
+  const before = git(repo, 'rev-parse', 'main');
+  git(repo, 'update-ref', 'refs/heads/main', git(repo, 'commit-tree', `${before}^{tree}`, '-p', before, '-m', 'another task'));
+  await resolveWorktree(second());
+  await closeSecond(second());
+  assert.equal(heldCode(second().id), 'verification_correction_unchanged');
+});
+
+test('a merge commit made after spawn counts as a correction', async () => {
+  const { repo, code, second } = await refused();
+  await resolveWorktree(second());
+  const before = git(repo, 'rev-parse', 'main');
+  git(repo, 'update-ref', 'refs/heads/main', git(repo, 'commit-tree', `${before}^{tree}`, '-p', before, '-m', 'later on main'));
+  git(code.wt.path, 'merge', '-q', '--no-edit', 'main');
+  await closeSecond(second());
+  assert.notEqual(second().status, 'BLOCKED', second().blocked_reason ?? '');
+  assert.equal(reviewsOf(code.id, 2).length, 1);
+});
+
+test('after rebase and delete, recreating at the landed tip and re-reviewing closes', async () => {
+  const { repo, code, review, merge } = await approved();
+  await onePass(settled(merge));
+  const before = git(repo, 'rev-parse', 'main');
+  const other = git(repo, 'commit-tree', `${before}^{tree}`, '-p', before, '-m', 'another task');
+  git(repo, 'update-ref', 'refs/heads/main', other);
+  git(code.wt.path, 'rebase', '-q', 'main');
+  const landed = git(code.wt.path, 'rev-parse', 'HEAD');
+  const sha = await integrate(merge, code.wt.branch);
+  git(repo, 'update-ref', '-d', `refs/heads/${code.wt.branch}`);
+  const held = closeRefusal(merge, sha) ?? '';
+  assert.match(held, /cannot be read/);
+  assert.match(held, /landed|mark-merged|mark the merge as merged/i);
+  // Restoring the approved tip must still refuse: that tip never entered the base
+  // (ancestry) and is not the approved head of a rewritten branch (stale).
+  git(repo, 'update-ref', `refs/heads/${code.wt.branch}`, code.head);
+  assert.notEqual(closeRefusal(merge, sha), null, 'restoring the pre-rebase tip still refuses');
+  // The recovery that works: recreate at the landed tip, re-run the review.
+  git(repo, 'update-ref', `refs/heads/${code.wt.branch}`, landed);
+  await rerun(review);
+  pass(review);
+  assert.equal(closeRefusal(merge, sha), null);
+});
+
+test('the review brief names the commit the run binds', async () => {
+  const { code, review } = await approved();
+  const wt = await resolveWorktree(dbApi.getTask(review)!);
+  assert.ok(wt);
+  worktrees.push(wt);
+  const binding = dbApi.getTask(review)?.reviewed_commit_sha;
+  assert.equal(binding, code.head);
+  // Same argument the dispatcher passes after reviewBinding at spawn.
+  assert.match(
+    worktreeDirective(dbApi.getTask(review)!, wt, null, binding),
+    new RegExp(`Judged commit[\\s\\S]*${code.head}`),
+  );
+});
+
+test('bindReviewRun reports whether it changed the row', () => {
+  const id = newTask('bind-agent', 'review');
+  const claim = randomUUID();
+  const sha = 'a'.repeat(40);
+  assert.equal(dbApi.bindReviewRun(id, claim, sha, null), false, 'no claim yet');
+  dbApi.claimTaskForSpawn(id, claim);
+  assert.equal(dbApi.bindReviewRun(id, claim, sha, null), true);
+  assert.equal(dbApi.getTask(id)?.reviewed_commit_sha, sha);
+  assert.equal(dbApi.bindReviewRun(id, randomUUID(), 'b'.repeat(40), null), false, 'wrong claim');
+  assert.equal(dbApi.getTask(id)?.reviewed_commit_sha, sha, 'former binding stands');
+});

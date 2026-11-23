@@ -59,7 +59,7 @@ import { warnSandboxCascadeAhead } from './sandbox-cascade.js';
 import { parseReviewVerdict } from './review-verdict.js';
 import { execFileHost } from './host/index.js';
 import { integrateMergeMessage } from './worktree.js';
-import { branchWork, hasOwnCommitSince, outsideGit, reviewBinding, taskRepo } from './code-gate.js';
+import { branchWork, correctionUnchanged, outsideGit, reviewBinding, taskRepo } from './code-gate.js';
 
 const exec = execFileHost;
 const MAX_ITERATIONS = 3;
@@ -288,13 +288,15 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
     return;
   }
 
-  // A correction carries a commit of its own since the one its review refused; otherwise the same code
-  // would be judged again. The commits decide, never their time against a row's `updated_at`.
+  // A correction must change the branch past the tip recorded after the base refresh at
+  // spawn (amend of that merge, a later merge, a normal commit). A pure refresh does not
+  // count. Without a recorded tip, the first-parent non-merge line since the refused
+  // commit decides, never a row's `updated_at`.
   if (task.iteration > 1) {
     const refused = dbApi.listTasksByVerificationRoot(chainRootId)
       .filter((t) => t.type === 'review' && t.iteration === task.iteration - 1 && t.reviewed_commit_sha);
     const repo = taskRepo(task);
-    if (refused.some((r) => hasOwnCommitSince(repo, task.branch_name, r.reviewed_commit_sha as string) === false)) {
+    if (refused.some((r) => correctionUnchanged(repo, task.branch_name, r.reviewed_commit_sha as string, task.spawn_head_sha))) {
       blockUnreviewed(
         task,
         `Correction without a new commit: the branch has no commit of its own since the one the review of iteration ${task.iteration - 1} `
