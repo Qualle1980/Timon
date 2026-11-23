@@ -363,24 +363,31 @@ test('the real loader admits and activates the package (permissions, settings.se
   await ctx.plugin(createHttpPlugin(app));
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
-  const dir = mkdtempSync(join(tmpdir(), 'timon-hermes-loader-'));
-  const dest = join(dir, 'node_modules', '@timon-ai', 'plugin-hermes-gateway');
-  mkdirSync(join(dir, 'node_modules', '@timon-ai'), { recursive: true });
-  symlinkSync(PACKAGE, dest, 'dir');
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'timon-plugins', private: true, dependencies: { '@timon-ai/plugin-hermes-gateway': 'file:hermes' } }));
-  const loader = new PluginLoader(ctx, { dir, host: daemonHost(ctx), plugins: () => ({}), allowUnsigned: () => true });
-  attachPluginLoader(app, loader);
+  // Everything after the listen sits inside the try: a setup failure must still
+  // close the server and the context, or the open handle keeps the test process
+  // alive until the runner kills it (a hang, not a failure).
+  let dir = '';
+  let loader: PluginLoader | null = null;
   try {
+    dir = mkdtempSync(join(tmpdir(), 'timon-hermes-loader-'));
+    const dest = join(dir, 'node_modules', '@timon-ai', 'plugin-hermes-gateway');
+    mkdirSync(join(dir, 'node_modules', '@timon-ai'), { recursive: true });
+    // A junction needs no privilege on Windows; a directory symlink needs Developer
+    // Mode or admin rights, and is refused (EPERM) on a default Windows install.
+    symlinkSync(PACKAGE, dest, 'junction');
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'timon-plugins', private: true, dependencies: { '@timon-ai/plugin-hermes-gateway': 'file:hermes' } }));
+    loader = new PluginLoader(ctx, { dir, host: daemonHost(ctx), plugins: () => ({}), allowUnsigned: () => true });
+    attachPluginLoader(app, loader);
     const [record] = await loader.update();
     assert.equal(record?.state, 'active', `refused: ${record?.error ?? 'unknown reason'}`);
     assert.equal(isBackendName('hermes-gateway'), true);
     const port = (server.address() as { port: number }).port;
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/plugins/hermes-gateway/status`)).status, 401);
   } finally {
-    await loader.dispose();
+    await loader?.dispose();
     await new Promise<void>((resolve) => { server.close(() => resolve()); (server as { closeAllConnections?: () => void }).closeAllConnections?.(); });
     await ctx.fiber.dispose();
-    rmSync(dir, { recursive: true, force: true });
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
   assert.equal(isBackendName('hermes-gateway'), false, 'unloading takes the backend away');
 });
