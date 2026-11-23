@@ -593,14 +593,15 @@ export async function resolveWorktree(task: TaskRow): Promise<WorktreeInfo | nul
       // A tip past the recorded one is the work of an interrupted run: the record
       // stays, so that work is still measured as this iteration's.
       const tip = branchHeadSha(task.worktree_path, task.branch_name);
-      const resumed = !!task.spawn_head_sha && tip !== null && tip !== task.spawn_head_sha;
+      const resumed = !!task.spawn_head_sha && tip !== task.spawn_head_sha;
       const outcome = await refreshWorktreeBase(task.worktree_path, task.base_branch);
-      await prepareWorktreeDependencies(cfg.cwd, task.worktree_path);
-      recordRefresh(task.id, task.base_branch, outcome);
-      // Tip after refresh: a correction is measured against this, not the refused commit alone.
+      // Tip after refresh: a correction is measured against this, not the refused commit
+      // alone. Before the next await: a daemon that stops there must not take the refresh for work.
       if (task.type === 'code' && !resumed) {
         dbApi.setTaskSpawnHead(task.id, branchHeadSha(task.worktree_path, task.branch_name));
       }
+      await prepareWorktreeDependencies(cfg.cwd, task.worktree_path);
+      recordRefresh(task.id, task.base_branch, outcome);
       return {
         taskId: task.id,
         path: task.worktree_path,
