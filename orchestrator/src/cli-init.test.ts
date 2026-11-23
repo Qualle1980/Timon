@@ -4,6 +4,7 @@
  * daemon token only on an exposed listener) is tested in
  * `plugins-bundled/users/setup-exposed.test.ts`.
  */
+import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

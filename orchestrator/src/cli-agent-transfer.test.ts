@@ -5,8 +5,8 @@
  * without `--force`, an import that asks (and refuses to guess without a
  * terminal), then the round trip.
  */
-import { createTestAccount, grantTestPermissions } from '../tests/helpers/accounts.js';
 import './test-home.js';
+import { createTestAccount, grantTestPermissions } from '../tests/helpers/accounts.js';
 import '../tests/helpers/paid-license.js';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';

@@ -2,6 +2,7 @@
  * Publishing the daemon on the tailnet, against a fake `tailscale`: no test
  * here ever runs the real binary (this machine has one, logged in).
  */
+import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

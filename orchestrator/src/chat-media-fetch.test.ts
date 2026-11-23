@@ -8,6 +8,7 @@
  * not a TLS stack. `request` records every address it is asked to connect to,
  * so "refused before connecting" is checked, not assumed.
  */
+import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

@@ -1,4 +1,5 @@
 /** Plugin folders in a copy, and the copy itself on Windows and on a small disk. */
+import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { truncateSync, symlinkSync, lstatSync, readlinkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';

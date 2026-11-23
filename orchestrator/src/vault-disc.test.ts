@@ -1,3 +1,4 @@
+import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { day10, isRealDay, nameDay, resolveCreated } from './vault-disc-dates.js';

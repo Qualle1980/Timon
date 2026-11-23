@@ -4,6 +4,7 @@
  * This test fails as soon as they diverge outside the differences declared
  * below, so a fix made on one side cannot silently miss the other.
  */
+import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as daemon from './http-host.js';

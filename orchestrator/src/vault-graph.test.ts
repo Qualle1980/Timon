@@ -4,6 +4,7 @@
  * `node --test --import tsx src/vault-graph.test.ts` (or `npm test`). No
  * disk access: the pure functions are tested, not buildGraph.
  */
+import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { extractWikilinks, resolveWikilink } from './vault-graph.js';

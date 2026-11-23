@@ -1,6 +1,6 @@
+import '../test-home.js';
 import { catalogBackend, catalogClaimsModel, backendIdForModel } from './catalog.js';
 import { mergeModelPreferences, NEW_MODEL_MS } from './model-preferences.js';
-import '../test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';

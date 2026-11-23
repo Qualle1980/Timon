@@ -8,6 +8,7 @@
  * (`data-version.ts`): a version then refuses to run it without the
  * pre-<version> copy. Anything this test finds that no entry declares fails it.
  */
+import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

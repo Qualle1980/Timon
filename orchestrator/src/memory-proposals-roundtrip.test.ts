@@ -2,6 +2,7 @@
 // proposals.md must agree on the target line: when #628 translated it, the
 // reader still looked for the French label and every new proposal reached the
 // Memory page without its target file.
+import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { proposalBlock } from './memory-promote.js';

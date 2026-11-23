@@ -3,6 +3,7 @@
  * tool relays to the same daemon route, with the same verb, as its CLI command.
  * A stub daemon records the calls; nothing here launches a real agent.
  */
+import './test-home.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
