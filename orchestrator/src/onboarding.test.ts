@@ -178,10 +178,10 @@ test('installing a prerequisite does not freeze the event loop', async () => {
   const pending = runInstallBinary('claude', APT, () => new Promise((resolve) => {
     setTimeout(() => resolve({ code: 0, stdout: '', stderr: '' }), 20);
   }));
-  // If the call were synchronous, nothing else could have run by then.
-  await new Promise((r) => setTimeout(r, 5));
-  assert.equal(ticked, true, 'the loop kept turning during the install');
+  // If the call were synchronous, nothing else could have run by then. Checked after
+  // the install finished, not after a fixed wait: a 5 ms timer raced the machine load.
   assert.equal((await pending).ok, true);
+  assert.equal(ticked, true, 'the loop kept turning during the install');
 });
 
 /**

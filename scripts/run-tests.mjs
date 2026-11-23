@@ -255,7 +255,11 @@ function main() {
   const heapMb = envInt('TIMON_TEST_MAX_OLD_SPACE_MB', 4096);
   const testTimeoutMs = envInt('TIMON_TEST_TIMEOUT_MS', 2 * MIN);
   // One file has no business running for 10 minutes; the whole suite gets more.
-  const totalMs = envInt('TIMON_TEST_TOTAL_TIMEOUT_MS', explicit ? 10 * MIN : 30 * MIN);
+  // One explicit file gets the per-file budget as its wall-clock limit. Node 24
+  // applies --test-timeout per test, so without this a file with a synchronous
+  // loop only stops when the idle limit fires.
+  const totalMs = envInt('TIMON_TEST_TOTAL_TIMEOUT_MS',
+    explicit ? (files.length === 1 ? testTimeoutMs : 10 * MIN) : 30 * MIN);
   const idleMs = envInt('TIMON_TEST_IDLE_TIMEOUT_MS', 5 * MIN);
   const rssMb = envInt('TIMON_TEST_MAX_RSS_MB', defaultRssMb());
   const rssDir = mkdtempSync(join(tmpdir(), 'timon-test-rss-'));
@@ -362,7 +366,7 @@ function main() {
     for (const sig of ['SIGINT', 'SIGTERM']) process.off(sig, onSignal);
     if (killedFor === 'total' || killedFor === 'idle') {
       const limit = killedFor === 'total'
-        ? `ran for more than ${Math.round(totalMs / 1000)} s (TIMON_TEST_TOTAL_TIMEOUT_MS)`
+        ? `ran for more than ${Math.round(totalMs / 1000)} s (TIMON_TEST_TOTAL_TIMEOUT_MS, or TIMON_TEST_TIMEOUT_MS for one file)`
         : stalledAtKill
           ? `could not print for ${Math.round(idleMs / 1000)} s: whatever reads its output stopped reading (TIMON_TEST_IDLE_TIMEOUT_MS)`
           : `printed nothing for ${Math.round(idleMs / 1000)} s (TIMON_TEST_IDLE_TIMEOUT_MS)`;
