@@ -2025,6 +2025,9 @@ if (!taskCols.includes('base_ref')) db.exec(`ALTER TABLE tasks ADD COLUMN base_r
 // which has no mission either. The mission carries the same value in its
 // `source_meta.claim`.
 if (!taskCols.includes('dispatch_claim')) db.exec(`ALTER TABLE tasks ADD COLUMN dispatch_claim TEXT`);
+// The mission the claim detached: stored, because a daemon that stops between
+// the claim and the spawn leaves nothing else to give it back from.
+if (!taskCols.includes('claim_former_mission_id')) db.exec(`ALTER TABLE tasks ADD COLUMN claim_former_mission_id TEXT`);
 // One row per integration branch of a repository. The branch is created here
 // (state 'branch'); the later steps of the pull request pipeline fill the PR
 // columns and move the state to 'open', 'merged' or 'closed'. Keyed by the
@@ -2335,6 +2338,8 @@ export type TaskRow = {
   mirror: number;
   /** see migration: the spawn in progress for this task, NULL otherwise. */
   dispatch_claim: string | null;
+  /** see migration: the mission detached by that claim. */
+  claim_former_mission_id: string | null;
   /** see migration: follow-up chaining state for the current execution
    *  (anti-double-chain AND detection of chains dead in flight). */
   chain_ran: TaskChainState;
@@ -2916,22 +2921,24 @@ const updateTaskStatusStmt = db.prepare(
 // business reason would stay labelled "mission killed" even though it ran. System
 const assignTaskMissionStmt = db.prepare(
   `UPDATE tasks SET status = 'IN_PROGRESS', mission_id = ?, updated_at = ?,
-                    interrupted_reason = NULL, dispatch_claim = NULL
+                    interrupted_reason = NULL, dispatch_claim = NULL, claim_former_mission_id = NULL
    WHERE id = ?`,
 );
 // The compare-and-set that lets one caller only spawn a task's mission. The
 // former mission is detached: its end, or its agent closing late, must not move
 // a task being started again.
 const claimTaskForSpawnStmt = db.prepare(
-  `UPDATE tasks SET status = 'IN_PROGRESS', mission_id = NULL, dispatch_claim = ?, updated_at = ?
+  `UPDATE tasks SET status = 'IN_PROGRESS', claim_former_mission_id = mission_id, mission_id = NULL,
+                    dispatch_claim = ?, updated_at = ?
    WHERE id = ? AND status = 'PENDING' AND mirror = 0`,
 );
 const releaseTaskClaimStmt = db.prepare(
-  `UPDATE tasks SET status = 'PENDING', mission_id = ?, dispatch_claim = NULL, updated_at = ?
+  `UPDATE tasks SET status = 'PENDING', mission_id = claim_former_mission_id, claim_former_mission_id = NULL,
+                    dispatch_claim = NULL, updated_at = ?
    WHERE id = ? AND dispatch_claim = ? AND status = 'IN_PROGRESS'`,
 );
 const dropTaskClaimStmt = db.prepare(
-  `UPDATE tasks SET dispatch_claim = NULL WHERE id = ? AND dispatch_claim = ?`,
+  `UPDATE tasks SET dispatch_claim = NULL, claim_former_mission_id = NULL WHERE id = ? AND dispatch_claim = ?`,
 );
 const linkClosedTaskMissionStmt = db.prepare(
   `UPDATE tasks SET mission_id = ? WHERE id = ? AND dispatch_claim = ? AND status IN ('DONE', 'BLOCKED')`,
@@ -5215,9 +5222,9 @@ export const dbApi = {
   },
   /** Hands a claim back: the task is PENDING again, as it was. False when it
    *  was moved meanwhile (closed, blocked, sent back): that write stands. */
-  releaseTaskClaim(id: string, claim: string, missionId: string | null = null): boolean {
+  releaseTaskClaim(id: string, claim: string): boolean {
     const prev = getTaskStmt.get(id) as TaskRow | undefined;
-    const released = releaseTaskClaimStmt.run(missionId, Date.now(), id, claim).changes === 1;
+    const released = releaseTaskClaimStmt.run(Date.now(), id, claim).changes === 1;
     if (released) publishTaskDiff(prev);
     else dropTaskClaimStmt.run(id, claim);
     return released;

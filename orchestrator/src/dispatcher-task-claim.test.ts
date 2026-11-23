@@ -237,6 +237,19 @@ test('reconcile: a claim whose mission died with the daemon counts as a crash', 
   assert.equal(task?.dispatch_claim, null);
 });
 
+test('reconcile: a claim that never spawned gives the former mission back', async () => {
+  const id = newTask();
+  const former = randomUUID();
+  dbApi.createMission(former, 'claim-agent', 'm', { channel: 'dispatcher', meta: { task_id: id } });
+  dbApi.assignTaskMission(id, former);
+  dbApi.updateTaskStatus(id, 'PENDING');
+  assert.equal(dbApi.claimTaskForSpawn(id, randomUUID()), true);
+  assert.equal(dbApi.getTask(id)?.mission_id, null);
+  await reconcileOrphanedTasks(0);
+  assert.equal(dbApi.getTask(id)?.status, 'PENDING');
+  assert.equal(dbApi.getTask(id)?.mission_id, former);
+});
+
 test('reconcile: a stale claim on a task moved since is only dropped', async () => {
   const id = newTask();
   dbApi.claimTaskForSpawn(id, randomUUID());
