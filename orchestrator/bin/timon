@@ -5101,7 +5101,10 @@ async function findUserBySpec(spec) {
   const found = users.find((u) => u.id === spec || String(u.email).toLowerCase() === needle);
   if (!found) {
     process.stderr.write(`timon: user not found: ${spec}\n`);
-    process.exit(2);
+    // Same as the HTTP helper: the code is set, the command never resumes, and
+    // Node ends with that code once nothing is left running.
+    process.exitCode = 2;
+    return new Promise(() => {});
   }
   return found;
 }
@@ -5983,7 +5986,7 @@ async function main() {
           stdin: process.stdin,
           out: (text) => process.stdout.write(text),
           err: (text) => process.stderr.write(text),
-          exit: (code) => process.exit(code),
+          exit: (code) => { process.exitCode = code; },
         });
         break;
       case 'secret':
@@ -6006,7 +6009,7 @@ async function main() {
           takeFlag,
           out: (text) => process.stdout.write(text),
           err: (text) => process.stderr.write(text),
-          exit: (code) => process.exit(code),
+          exit: (code) => { process.exitCode = code; },
         });
         break;
       case undefined:
