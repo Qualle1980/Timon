@@ -2003,6 +2003,12 @@ if (!taskCols.includes('blocked_reason_code')) db.exec(`ALTER TABLE tasks ADD CO
 // project setting changed mid-way never splits one chain across two modes.
 if (!taskCols.includes('integration_mode')) db.exec(`ALTER TABLE tasks ADD COLUMN integration_mode TEXT`);
 if (!taskCols.includes('base_ref')) db.exec(`ALTER TABLE tasks ADD COLUMN base_ref TEXT`);
+// Set from the dispatcher's claim until the spawned mission is linked, or the
+// claim handed back. It tells a spawn that never finished (recovered by
+// `reconcileOrphanedTasks`) from a card a person moved to IN_PROGRESS by hand,
+// which has no mission either. The mission carries the same value in its
+// `source_meta.claim`.
+if (!taskCols.includes('dispatch_claim')) db.exec(`ALTER TABLE tasks ADD COLUMN dispatch_claim TEXT`);
 // One row per integration branch of a repository. The branch is created here
 // (state 'branch'); the later steps of the pull request pipeline fill the PR
 // columns and move the state to 'open', 'merged' or 'closed'. Keyed by the
@@ -2305,6 +2311,8 @@ export type TaskRow = {
   silent_return: number;
   /** see migration: 1 = inert image of an external ticket, never dispatched. */
   mirror: number;
+  /** see migration: the spawn in progress for this task, NULL otherwise. */
+  dispatch_claim: string | null;
   /** see migration: follow-up chaining state for the current execution
    *  (anti-double-chain AND detection of chains dead in flight). */
   chain_ran: TaskChainState;
@@ -2885,8 +2893,30 @@ const updateTaskStatusStmt = db.prepare(
 // business reason would stay labelled "mission killed" even though it ran. System
 const assignTaskMissionStmt = db.prepare(
   `UPDATE tasks SET status = 'IN_PROGRESS', mission_id = ?, updated_at = ?,
-                    interrupted_reason = NULL
+                    interrupted_reason = NULL, dispatch_claim = NULL
    WHERE id = ?`,
+);
+// The compare-and-set that lets one caller only spawn a task's mission. The
+// former mission is detached: its end, or its agent closing late, must not move
+// a task being started again.
+const claimTaskForSpawnStmt = db.prepare(
+  `UPDATE tasks SET status = 'IN_PROGRESS', mission_id = NULL, dispatch_claim = ?, updated_at = ?
+   WHERE id = ? AND status = 'PENDING' AND mirror = 0`,
+);
+const releaseTaskClaimStmt = db.prepare(
+  `UPDATE tasks SET status = 'PENDING', mission_id = ?, dispatch_claim = NULL, updated_at = ?
+   WHERE id = ? AND dispatch_claim = ? AND status = 'IN_PROGRESS'`,
+);
+const dropTaskClaimStmt = db.prepare(
+  `UPDATE tasks SET dispatch_claim = NULL WHERE id = ? AND dispatch_claim = ?`,
+);
+const linkClosedTaskMissionStmt = db.prepare(
+  `UPDATE tasks SET mission_id = ? WHERE id = ? AND dispatch_claim = ? AND status IN ('DONE', 'BLOCKED')`,
+);
+const listClaimedTasksStmt = db.prepare(`SELECT * FROM tasks WHERE dispatch_claim IS NOT NULL`);
+const findMissionByClaimStmt = db.prepare(
+  `SELECT id FROM missions WHERE source_channel = 'dispatcher' AND json_valid(source_meta)
+     AND json_extract(source_meta, '$.claim') = ? LIMIT 1`,
 );
 // death: we set BLOCKED, the qualified cause and a readable sentence in one go.
 // `done_comment` is NOT touched (no clobber of
@@ -5140,6 +5170,43 @@ export const dbApi = {
    *  (`scope-stop.ts`): `prev` is the row read before the write. */
   publishTaskChange(prev: TaskRow | undefined): void {
     publishTaskDiff(prev);
+  },
+  /** Takes a PENDING task for one spawn: true for a single caller. */
+  claimTaskForSpawn(id: string, claim: string): boolean {
+    const prev = getTaskStmt.get(id) as TaskRow | undefined;
+    if (claimTaskForSpawnStmt.run(claim, Date.now(), id).changes !== 1) return false;
+    publishTaskDiff(prev);
+    return true;
+  },
+  /** Hands a claim back: the task is PENDING again, as it was. False when it
+   *  was moved meanwhile (closed, blocked, sent back): that write stands. */
+  releaseTaskClaim(id: string, claim: string, missionId: string | null = null): boolean {
+    const prev = getTaskStmt.get(id) as TaskRow | undefined;
+    const released = releaseTaskClaimStmt.run(missionId, Date.now(), id, claim).changes === 1;
+    if (released) publishTaskDiff(prev);
+    else dropTaskClaimStmt.run(id, claim);
+    return released;
+  },
+  /** Links the mission spawned under a claim. False when the task was moved
+   *  while it started: its status, comment and chain stay untouched, and the
+   *  caller stops the mission. A closed task still names the mission that ran. */
+  attachClaimedMission(id: string, claim: string, missionId: string): boolean {
+    const task = getTaskStmt.get(id) as TaskRow | undefined;
+    if (task?.dispatch_claim === claim && task.status === 'IN_PROGRESS') {
+      dbApi.assignTaskMission(id, missionId);
+      return true;
+    }
+    linkClosedTaskMissionStmt.run(missionId, id, claim);
+    dropTaskClaimStmt.run(id, claim);
+    return false;
+  },
+  /** Tasks whose spawn has not finished, or never will (daemon stopped). */
+  listClaimedTasks(): TaskRow[] {
+    return listClaimedTasksStmt.all() as TaskRow[];
+  },
+  /** The mission a claim started, if it got that far. */
+  findMissionByClaim(claim: string): string | null {
+    return (findMissionByClaimStmt.get(claim) as { id: string } | undefined)?.id ?? null;
   },
   assignTaskMission(id: string, missionId: string): void {
     const prev = getTaskStmt.get(id) as TaskRow | undefined;

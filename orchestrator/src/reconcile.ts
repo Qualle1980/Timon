@@ -81,7 +81,7 @@ let bootDone = false;
 const RULES: ReconcileRule[] = [
   {
     name: 'orphaned-tasks',
-    invariant: 'Every IN_PROGRESS task has a mission still alive.',
+    invariant: 'Every IN_PROGRESS task has a mission still alive, and no claim outlives its spawn.',
     // Only touches the tasks whose mission is ALREADY finished — a task
     // legitimately in flight has a `running` mission and is never a candidate.
     // Periodically a grace is added: a mission that has just finished is

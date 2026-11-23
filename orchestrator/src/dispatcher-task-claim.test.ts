@@ -19,6 +19,8 @@ process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-task-claim-test-'));
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 process.env.TIMON_MAX_PARALLEL = '8';
 process.env.TIMON_DAY_MAX_PARALLEL = '8';
+// The fake missions die in bursts: without this they sideline the backend.
+process.env.TIMON_BREAKER_ENABLED = '0';
 
 const { db, dbApi } = await import('./db.js');
 import type { MissionRow } from './db.js';
@@ -130,6 +132,7 @@ test('the task is IN_PROGRESS without a mission while its process starts', async
 test('a failed spawn hands the task back as it was, then counts one death at the third failure', async () => {
   const id = newTask();
   const previous = randomUUID();
+  dbApi.createMission(previous, 'claim-agent', 'previous attempt');
   db.prepare(`UPDATE tasks SET mission_id = ? WHERE id = ?`).run(previous, id);
   onSpawn = () => { throw new Error('no process today'); };
   for (let pass = 1; pass <= 2; pass++) {

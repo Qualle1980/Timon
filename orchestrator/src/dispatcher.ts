@@ -1,6 +1,7 @@
 import { composePrompt } from './prompt-presentation.js';
 import { taskAttachmentParts, taskAttachmentsWithInherited, type StoredTaskAttachment } from './attachments.js';
 import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import {
   dbApi,
   isSelfMergePipeline,
@@ -10,7 +11,7 @@ import {
   type TaskRow,
   type TaskType,
 } from './db.js';
-import { BackendExhaustedError, spawnAgent, canSpawnMission } from './agent.js';
+import { BackendExhaustedError, spawnAgent, canSpawnMission, killAgent } from './agent.js';
 import { CwdUnusableError } from './cwd-check.js';
 import { taskProjectSlug } from './task-project.js';
 import { bus } from './bus.js';
@@ -73,6 +74,12 @@ const DEFAULT_INTERVAL_MS = 60_000;
  *  forever every tick. */
 const MAX_SPAWN_FAILURES = 3;
 const spawnFailures = new Map<string, number>();
+/** Claims whose spawn is running in this process. Any other claim in the
+ *  database was left by a daemon that stopped: one daemon per home. */
+const liveClaims = new Set<string>();
+/** Grace of a mission whose task was closed while it started, as
+ *  `CLOSED_TASK_STOP_DELAY_MS` (kanban routes) gives to any closed task. */
+const CLOSED_WHILE_STARTING_STOP_MS = 1_000;
 
 /** Tool pre-authorizations per task type (--allowedTools). In `auto`, the
  *  Claude classifier auto-authorizes what's safe and DEFERS the ambiguous
@@ -1236,6 +1243,8 @@ async function dispatch(): Promise<void> {
     const routing = resolveTaskRouting(task);
     const effectiveAgentName = routing.agent;
     const rerouted = effectiveAgentName !== task.agent_name;
+    const claim = randomUUID();
+    let spawnedMission: string | null = null;
 
     try {
       let taskExtraSkills: string[] = [];
@@ -1342,6 +1351,14 @@ async function dispatch(): Promise<void> {
         pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
           worktreeDirective(task, wt, activeBranch),
       );
+      // Last gesture before the effect: every refusal above leaves the task
+      // unclaimed, so there is nothing to hand back on those paths. It also
+      // drops a task closed or blocked while the steps above were awaited.
+      if (!dbApi.claimTaskForSpawn(taskId, claim)) {
+        console.log(`[dispatcher] task ${taskId} not spawned: no longer PENDING`);
+        continue;
+      }
+      liveClaims.add(claim);
       const missionId = await spawnAgent(
         effectiveAgentName,
         prompt.text,
@@ -1349,6 +1366,7 @@ async function dispatch(): Promise<void> {
         // (`json_extract(source_meta, '$.routing')`), not only from the log.
         { channel: 'dispatcher', meta: {
           task_id: taskId,
+          claim,
           ...(rerouted ? { routed_from: task.agent_name, routing: routing.source, routing_reason: routing.refusal ?? null } : {}),
         } },
         {
@@ -1378,7 +1396,8 @@ async function dispatch(): Promise<void> {
           title: task.title,
         },
       );
-      dbApi.assignTaskMission(taskId, missionId);
+      spawnedMission = missionId;
+      const linked = dbApi.attachClaimedMission(taskId, claim, missionId);
       // Sets task_id + parent_agent + parent_mission_id on the mission
       // for the lineage graph. Both come from the mission that created the
       // task (creator_mission_id, set at kanban_add) — the one the
@@ -1391,6 +1410,11 @@ async function dispatch(): Promise<void> {
         parentAgent: lineage.agent,
         taskId,
       });
+      if (!linked) {
+        spawnFailures.delete(taskId);
+        stopUnlinkedMission(taskId, missionId);
+        continue;
+      }
       // The backend is part of the tag: since a model can be served by
       // several backends, `model=deepseek-v4-flash` alone doesn't say WHO
       // served it — and that's exactly what we want to check when
@@ -1405,6 +1429,19 @@ async function dispatch(): Promise<void> {
       spawned++;
     } catch (err) {
       const msg = (err as Error).message;
+      // The mission runs: what failed is the bookkeeping after it. Handing the
+      // task back would start a second one; reconciliation links this one.
+      if (spawnedMission) {
+        console.error(`[dispatcher] task ${taskId}: mission ${spawnedMission} started but not linked: ${msg}`);
+        continue;
+      }
+      // First, so every branch below finds the task as it was before the claim.
+      // Moved meanwhile (a person blocked it): that verdict stands.
+      if (liveClaims.has(claim) && !dbApi.releaseTaskClaim(taskId, claim, task.mission_id)) {
+        spawnFailures.delete(taskId);
+        console.warn(`[dispatcher] task ${taskId} moved while its spawn failed: ${msg}`);
+        continue;
+      }
       // Refused before spawn: nothing failed, and no spawn would do better until
       // the backend reopens. Counted below, three refusals made a `crash` that ate
       // the task's requeue budget and ended in a block nothing lifts (TIM-0134).
@@ -1443,7 +1480,47 @@ async function dispatch(): Promise<void> {
         );
         reportInterruptionOutcome(task, 'crash', outcome, `spawn failed: ${msg}`);
       }
+    } finally {
+      liveClaims.delete(claim);
     }
+  }
+}
+
+/** Stops a mission whose task was moved while it started. An agent that closed
+ *  its own task gets the grace its answer needs (cf. `stopClosedTaskMission`);
+ *  a task sent back to the queue must not run next to it. */
+function stopUnlinkedMission(taskId: string, missionId: string): void {
+  const status = dbApi.getTask(taskId)?.status;
+  const stop = (): void => {
+    killAgent(missionId, { source: 'dispatcher: task moved while its mission started', detail: `task ${taskId} ${status ?? 'gone'}` });
+  };
+  console.warn(`[dispatcher] task ${taskId} is ${status ?? 'gone'}: mission ${missionId} stopped`);
+  if (status === 'DONE' || status === 'BLOCKED') setTimeout(stop, CLOSED_WHILE_STARTING_STOP_MS).unref();
+  else stop();
+}
+
+/**
+ * Recovers the claims of a daemon that stopped between the claim and the link.
+ * The mission it started, if any, is linked, and the ordinary rule below judges
+ * it: alive it keeps the task (a remote mission survives the daemon), dead it
+ * counts as a death. Without a mission nothing ran: back to PENDING, no death
+ * counted. No grace: a claim of this process is in `liveClaims`.
+ */
+function recoverOrphanedClaims(): void {
+  for (const task of dbApi.listClaimedTasks()) {
+    const claim = task.dispatch_claim;
+    if (!claim || liveClaims.has(claim)) continue;
+    const missionId = dbApi.findMissionByClaim(claim);
+    if (!missionId) {
+      const released = dbApi.releaseTaskClaim(task.id, claim);
+      if (released) console.warn(`[dispatcher] reconcile: task ${task.id} claimed but never spawned → PENDING`);
+      continue;
+    }
+    const linked = dbApi.attachClaimedMission(task.id, claim, missionId);
+    const lineage = taskOrchestrator(task);
+    dbApi.setMissionLineage(missionId, { parentMissionId: lineage.missionId, parentAgent: lineage.agent, taskId: task.id });
+    if (linked) console.warn(`[dispatcher] reconcile: task ${task.id} linked to the mission its claim started (${missionId})`);
+    else if (dbApi.getMission(missionId)?.status === 'running') stopUnlinkedMission(task.id, missionId);
   }
 }
 
@@ -1896,6 +1973,7 @@ export function watchMissionComplete(): () => void {
  *   block it. Reconciliation must only rule on what's durably stuck.
  */
 export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
+  recoverOrphanedClaims();
   let fixed = 0;
   const cutoff = Date.now() - graceMs;
   /** Series to move once the loop is over, and the cause that moved them.
@@ -2136,19 +2214,29 @@ export function requeueBackendBlockedTasks(now = Date.now()): number {
   return requeued;
 }
 
-export function startDispatcher(intervalMs = DEFAULT_INTERVAL_MS): () => void {
+/** `pass` is a parameter for tests only. */
+export function startDispatcher(intervalMs = DEFAULT_INTERVAL_MS, pass: () => Promise<void> = dispatch): () => void {
   const unwatch = watchMissionComplete();
   // Run once immediately at startup, then on interval — once the providers shipped as plugins are registered: a
   // pass that found `codex` unknown would send its tasks to another backend without a word.
   let stopped = false;
-  void whenProvidersLoaded().then(() => {
-    if (!stopped) dispatch().catch((err) => console.error('[dispatcher] initial dispatch error:', err));
-  });
-  const timer = setInterval(() => {
-    void whenProvidersLoaded().then(() => {
-      if (!stopped) dispatch().catch((err) => console.error('[dispatcher] dispatch error:', err));
-    });
-  }, intervalMs);
+  // A pass awaits git and the spawns, and can outlast the interval: the next
+  // ticks are skipped, not queued, since a pass reads the whole board anyway.
+  let inFlight = false;
+  const tick = async (): Promise<void> => {
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      await whenProvidersLoaded();
+      if (!stopped) await pass();
+    } catch (err) {
+      console.error('[dispatcher] dispatch error:', err);
+    } finally {
+      inFlight = false;
+    }
+  };
+  void tick();
+  const timer = setInterval(() => void tick(), intervalMs);
   console.log(`[dispatcher] started (interval=${intervalMs}ms, max_parallel=${MAX_PARALLEL()})`);
   return () => { stopped = true; unwatch(); clearInterval(timer); };
 }
