@@ -274,6 +274,9 @@ function main() {
 
   const env = {
     ...withTmpDir(withoutDaemonEnv(process.env), cacheDir, realTmp),
+    // Always test: a NODE_ENV inherited from the shell (production, say) must not
+    // leak into a suite that checks its own environment (users/mail-relay).
+    NODE_ENV: 'test',
     // NODE_OPTIONS preloads run before the argv ones: the reporter watches
     // the loading of tsx and the test files too.
     NODE_OPTIONS: withRssPreload(withHeapCeiling(process.env.NODE_OPTIONS, heapMb), pathToFileURL(RSS_PRELOAD).href),
