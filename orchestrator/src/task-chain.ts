@@ -152,7 +152,10 @@ export async function runTaskChain(taskId: string): Promise<void> {
   dbApi.setTaskChainState(taskId, CHAIN_RUNNING);
   try {
     await runVerificationChain(task);
-    await maybeCreateDocTask(task);
+    // The verification step may have taken the close back (BLOCKED): nothing to
+    // document, and no idea realised.
+    const stillDone = dbApi.getTask(taskId)?.status === 'DONE';
+    if (stillDone) await maybeCreateDocTask(task);
     // Last task of the batch? The consolidated recap leaves now, not at the reap of
     // the last mission. Evaluated AFTER the chaining: the group is only "finished"
     // if the chain created nothing new.
@@ -160,7 +163,7 @@ export async function runTaskChain(taskId: string): Promise<void> {
     // Its own catch: a failure here must not send the chain back to
     // CHAIN_NEVER and replay a review or a merge already created above.
     try {
-      applyTodoClosure(task);
+      if (stillDone) applyTodoClosure(task);
     } catch (err) {
       console.error(`[task-chain] TO DO closure failed for ${taskId}: ${(err as Error).message}`);
     }
