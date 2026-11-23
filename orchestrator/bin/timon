@@ -452,7 +452,12 @@ async function http(method, path, body) {
     // stays right after it so a script that parses stderr as JSON keeps working.
     if (line !== text) process.stderr.write(`${line}\n`);
     process.stderr.write(`${text}\n`);
-    process.exit(2);
+    // Never resolves: the command stops here. The exit code is set instead of
+    // process.exit, which on Windows can abort inside libuv while the response
+    // socket is still closing (see io.exit). With nothing left to run, Node ends
+    // with this code.
+    process.exitCode = 2;
+    return new Promise(() => {});
   }
   try {
     return JSON.parse(text);
@@ -1808,7 +1813,11 @@ function agentTransferIo() {
     },
     out: (text) => process.stdout.write(text),
     err: (text) => process.stderr.write(text),
-    exit: (code) => process.exit(code),
+    // Not process.exit: on Windows an exit that runs while a request socket is
+    // still closing aborts the process inside libuv (src\win\async.c, exit
+    // 3221226505) instead of ending with the code. Setting the code lets the
+    // event loop finish the pending writes and close the socket first.
+    exit: (code) => { process.exitCode = code; },
   };
 }
 
@@ -2583,7 +2592,8 @@ async function cmdPrOpen(argv) {
     const line = refusalText(text);
     if (line !== text) process.stderr.write(`${line}\n`);
     process.stderr.write(`${text}\n`);
-    process.exit(2);
+    process.exitCode = 2;
+    return new Promise(() => {});
   }
   process.stdout.write(JSON.stringify(j, null, 2) + '\n');
 }
