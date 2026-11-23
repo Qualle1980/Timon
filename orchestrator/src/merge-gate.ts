@@ -214,7 +214,11 @@ export function approvalRefusal(
     const approved = recordedHead(review, unreadable.branch) ?? '';
     return {
       reason: `Merge held: branch ${unreadable.branch}, approved by review ${review.id}, cannot be read, so the approval cannot be checked `
-        + `against it. If it was deleted, restore it at the approved commit (\`git branch ${unreadable.branch} ${approved}\`), then try again.`,
+        + `against it. If it was deleted after an untouched merge, restore it at the approved commit `
+        + `(\`git branch ${unreadable.branch} ${approved}\`), then try again. If it was rebased or squashed before `
+        + `the merge, recreate it at the commit that landed in the base, set the review back to PENDING so it `
+        + `judges that commit, then set the merge back to PENDING; or mark the merge as merged `
+        + `(\`timon task mark-merged\`) if that landed work is already accepted.`,
       code: daemonMessage('merge_held_code_unreadable', { reviewId: review.id, branch: unreadable.branch, approved }),
     };
   }
