@@ -1245,6 +1245,7 @@ async function dispatch(): Promise<void> {
     const rerouted = effectiveAgentName !== task.agent_name;
     const claim = randomUUID();
     let spawnedMission: string | null = null;
+    let claimed = false;
 
     try {
       let taskExtraSkills: string[] = [];
@@ -1361,6 +1362,7 @@ async function dispatch(): Promise<void> {
         console.log(`[dispatcher] task ${taskId} not spawned: no longer PENDING`);
         continue;
       }
+      claimed = true;
       const missionId = await spawnAgent(
         effectiveAgentName,
         prompt.text,
@@ -1439,8 +1441,10 @@ async function dispatch(): Promise<void> {
         continue;
       }
       // First, so every branch below finds the task as it was before the claim.
-      // Moved meanwhile (a person blocked it): that verdict stands.
-      if (liveClaims.has(claim) && !dbApi.releaseTaskClaim(taskId, claim)) {
+      // Moved meanwhile (a person blocked it): that verdict stands. A claim that
+      // was never taken is a failed spawn like any other, and is counted.
+      const released = liveClaims.has(claim) && dbApi.releaseTaskClaim(taskId, claim);
+      if (claimed && !released) {
         spawnFailures.delete(taskId);
         console.warn(`[dispatcher] task ${taskId} moved while its spawn failed: ${msg}`);
         continue;
@@ -1520,10 +1524,12 @@ function recoverOrphanedClaims(): void {
       continue;
     }
     const linked = dbApi.attachClaimedMission(task.id, claim, missionId);
+    // Before the bookkeeping, as at dispatch: the claim is gone, so a throw below
+    // would leave a running mission nothing looks at again.
+    if (!linked && dbApi.getMission(missionId)?.status === 'running') stopUnlinkedMission(task.id, missionId);
     const lineage = taskOrchestrator(task);
     dbApi.setMissionLineage(missionId, { parentMissionId: lineage.missionId, parentAgent: lineage.agent, taskId: task.id });
     if (linked) console.warn(`[dispatcher] reconcile: task ${task.id} linked to the mission its claim started (${missionId})`);
-    else if (dbApi.getMission(missionId)?.status === 'running') stopUnlinkedMission(task.id, missionId);
   }
 }
 
