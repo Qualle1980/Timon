@@ -1431,7 +1431,6 @@ export function registerRoutes(app: Router): void {
     const backendError = backendRefusal(body);
     if (backendError) { res.status(400).json(apiError('task_field_invalid', backendError, { detail: backendError })); return; }
     // Only through tasks the caller may read; the dispatch gate sees every other cycle.
-    const scope = scopedDb(viewerFromRequest(req));
     const cycle = body.deps ? findDepCycle(task.id, body.deps, (id) => scope.getTask(id)) : null;
     if (cycle) {
       res.status(409).json(apiError('task_dep_cycle', 'these dependencies form a cycle: the task would wait for itself'));
