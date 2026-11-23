@@ -420,6 +420,20 @@ test('a correction committed before its mission was interrupted still counts onc
   assert.equal(reviewsOf(code.id, 2).length, 1);
 });
 
+test('a merge amended before its mission was interrupted still counts once re-dispatched', async () => {
+  const { repo, code, second } = await refused();
+  const before = git(repo, 'rev-parse', 'main');
+  git(repo, 'update-ref', 'refs/heads/main', git(repo, 'commit-tree', `${before}^{tree}`, '-p', before, '-m', 'another task'));
+  await resolveWorktree(second());
+  writeFileSync(join(code.wt.path, 'amended.txt'), 'x\n');
+  git(code.wt.path, 'add', 'amended.txt');
+  git(code.wt.path, 'commit', '-q', '--amend', '--no-edit');
+  await resolveWorktree(second());
+  await closeSecond(second());
+  assert.notEqual(second().status, 'BLOCKED', second().blocked_reason ?? '');
+  assert.equal(reviewsOf(code.id, 2).length, 1);
+});
+
 test('a merge commit made after spawn counts as a correction', async () => {
   const { repo, code, second } = await refused();
   await resolveWorktree(second());

@@ -590,11 +590,15 @@ export async function resolveWorktree(task: TaskRow): Promise<WorktreeInfo | nul
       // failure leaves the task starting on its base as-is, which is
       // still preferable to not launching it at all.
       lastRefresh.delete(task.id);
+      // A tip past the recorded one is the work of an interrupted run: the record
+      // stays, so that work is still measured as this iteration's.
+      const tip = branchHeadSha(task.worktree_path, task.branch_name);
+      const resumed = !!task.spawn_head_sha && tip !== null && tip !== task.spawn_head_sha;
       const outcome = await refreshWorktreeBase(task.worktree_path, task.base_branch);
       await prepareWorktreeDependencies(cfg.cwd, task.worktree_path);
       recordRefresh(task.id, task.base_branch, outcome);
       // Tip after refresh: a correction is measured against this, not the refused commit alone.
-      if (task.type === 'code') {
+      if (task.type === 'code' && !resumed) {
         dbApi.setTaskSpawnHead(task.id, branchHeadSha(task.worktree_path, task.branch_name));
       }
       return {

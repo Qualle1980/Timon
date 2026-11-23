@@ -175,6 +175,14 @@ test('a second DONE after fail-closed restarts the chain once, without a twin', 
   assert.match(blocked.blocked_reason_code ?? '', /code_no_work_return/);
   assert.equal(blocked.chain_ran, CHAIN_NEVER, 'fail-closed must leave the chain restartable');
 
+  // Closed the same way again and again: the recovery must not run out.
+  for (let i = 0; i < 4; i++) {
+    db.prepare('UPDATE tasks SET done_comment = NULL WHERE id = ?').run(codeId);
+    dbApi.setTaskStatusOnly(codeId, 'DONE', 'sentence', true);
+    await runTaskChain(codeId);
+    assert.equal(dbApi.getTask(codeId)?.status, 'BLOCKED', `close ${i + 2}`);
+  }
+
   dbApi.updateTaskStatus(codeId, 'DONE', { doneComment: 'reviewed as it is' });
   await runTaskChain(codeId);
   assert.equal(dbApi.getTask(codeId)?.status, 'DONE');

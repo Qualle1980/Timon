@@ -5576,6 +5576,10 @@ export const dbApi = {
   bindReviewRun(id: string, claim: string, sha: string | null, heads: string | null): boolean {
     return bindReviewRunStmt.run(sha, heads, id, claim).changes === 1;
   },
+  /** Back to "never chained", attempts included. */
+  resetTaskChain(id: string): void {
+    resetChainStmt.run(id);
+  },
   /** Branch tip after the base refresh at the start of this run (correction gate). */
   setTaskSpawnHead(id: string, sha: string | null): void {
     setTaskSpawnHeadStmt.run(sha, id);
