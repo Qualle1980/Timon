@@ -10,8 +10,11 @@
  *
  * Tier `std`: on by default. `TIMON_UPDATES_CHECK` (env > config > settings >
  * default on) stops every request, the notice feed's included;
- * `TIMON_NOTICES_CHECK` stops the notice feed alone. A build run from the
- * sources (`dev`) and the test runner never check.
+ * `TIMON_NOTICES_CHECK` stops the notice feed alone. `TIMON_UPDATES_FEED_URL`
+ * and `TIMON_NOTICES_FEED_URL` name the signed lists (default: the official
+ * feeds); the clear value `off` stops that feed's requests, and an invalid URL
+ * fails closed without falling back. A build run from the sources (`dev`) and
+ * the test runner never check.
  */
 import { daemonMessage } from '../../daemon-message.js';
 import type { Context } from '@deepseek-ai/cordis';
@@ -22,11 +25,19 @@ import { bus } from '../../bus.js';
 import { timonVersion } from '../../data-version.js';
 import { createNotification } from '../../notifications.js';
 import { TIMON_HOME } from '../../paths.js';
-import { settingBool } from '../../settings.js';
+import { settingBool, settingStr } from '../../settings.js';
 import { UpdateChecker, firstCheckDelay, stateFileIn, type UpdateOffer } from './checker.js';
+import {
+  NOTICES_FEED_URL_SETTING, UPDATES_FEED_URL_SETTING, resolveConfiguredFeedUrl,
+} from './feed-url.js';
 import { activeReleaseKeyring } from './keyring.js';
 import { NoticesFeed, noticesStateFileIn } from './notices-checker.js';
 import { registerRoutes } from './routes.js';
+
+/** Loopback http feed URLs are only for the test runner's capture servers. */
+const feedUrlOptions = (): { allowLoopbackHttp: boolean } => ({
+  allowLoopbackHttp: Boolean(process.env.NODE_TEST_CONTEXT),
+});
 
 export const manifest: ModuleManifest = {
   name: '@timon/updates',
@@ -66,6 +77,7 @@ export function createNoticesFeed(): NoticesFeed {
     installed: timonVersion,
     keyring: activeReleaseKeyring,
     stateFile: noticesStateFileIn(TIMON_HOME),
+    getUrl: () => resolveConfiguredFeedUrl(settingStr(NOTICES_FEED_URL_SETTING), feedUrlOptions()),
   });
 }
 
@@ -77,6 +89,7 @@ export function createChecker(): UpdateChecker {
     installed: timonVersion,
     keyring: activeReleaseKeyring,
     stateFile: stateFileIn(TIMON_HOME),
+    getUrl: () => resolveConfiguredFeedUrl(settingStr(UPDATES_FEED_URL_SETTING), feedUrlOptions()),
     onOffer: (offer, channel) => announce(created, offer, channel),
   });
   return created;

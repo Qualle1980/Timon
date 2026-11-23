@@ -113,6 +113,12 @@ export type CheckerDeps = {
   stateFile: string;
   fetch?: FetchLike;
   now?: () => Date;
+  /**
+   * Resolved feed URL for this check. `null` means no request (off or invalid);
+   * the built-in URL is never substituted. Absent, `url` or the built-in default.
+   */
+  getUrl?: () => string | null;
+  /** Fixed URL for tests that pin one address; ignored when `getUrl` is set. */
   url?: string;
   platform?: NodeJS.Platform;
   arch?: string;
@@ -159,6 +165,8 @@ function isRedirect(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
 /** An https URL without credentials, or a refusal that never echoes the URL (a CDN's carries a signed query). */
 function secureTarget(location: string, base: string): string {
   let next: URL;
@@ -168,12 +176,25 @@ function secureTarget(location: string, base: string): string {
 }
 
 /**
+ * The first hop may be a loopback http capture URL in tests; every redirect
+ * after that stays on https without credentials (`secureTarget`).
+ */
+function initialFeedTarget(url: string): string {
+  let next: URL;
+  try { next = new URL(url); } catch { throw new Error('manifest redirected to an invalid address'); }
+  if (next.username || next.password) throw new Error('manifest redirected off https');
+  if (next.protocol === 'https:') return next.href;
+  if (next.protocol === 'http:' && LOOPBACK_HOSTS.has(next.hostname)) return next.href;
+  throw new Error('manifest redirected off https');
+}
+
+/**
  * GET with redirects followed by hand: each target is checked before it is
  * requested, and each hop's body is cancelled unread. The notice feed reuses it.
  */
 export async function fetchManifest(fetchImpl: FetchLike, url: string): Promise<Response> {
   const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
-  let target = secureTarget(url, url);
+  let target = initialFeedTarget(url);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const res = await fetchImpl(target, {
       method: 'GET',
@@ -305,16 +326,32 @@ export class UpdateChecker {
     return this.running;
   }
 
+  /** Feed URL for this attempt, or `null` when none may be contacted. */
+  private feedUrl(): string | null {
+    if (this.deps.getUrl) return this.deps.getUrl();
+    return this.deps.url ?? RELEASES_URL;
+  }
+
   private async run(): Promise<UpdateStatus> {
     // Off or a source build: not a single request leaves the machine.
     if (this.blocked()) return this.status();
     this.lastAttemptAt = this.now().getTime();
     const log = this.deps.log ?? ((message: string) => console.warn(`[updates] ${message}`));
+    const target = this.feedUrl();
+    if (target === null) {
+      // Off or invalid configured URL: fail closed, never fall back to the built-in.
+      this.lastVerdict = 'failed';
+      this.checkedAt = this.now().toISOString();
+      this.consecutiveFailures += 1;
+      this.retryJitter = ((this.deps.random ?? Math.random)() * 2 - 1) * RETRY_JITTER;
+      log('no update known: feed URL is off or invalid');
+      return this.status();
+    }
     try {
       const installed = this.deps.installed();
       if (!isVersion(installed)) throw new Error(`installed version ${installed} is not x.y.z[-rc.N]`);
       const channel = this.deps.channel() as 'beta' | 'stable';
-      const res = await fetchManifest(this.deps.fetch ?? fetch, this.deps.url ?? RELEASES_URL);
+      const res = await fetchManifest(this.deps.fetch ?? fetch, target);
       if (!res.ok) throw new Error(`manifest HTTP ${res.status}`);
       const body = await readCapped(res, ENVELOPE_MAX);
       const persisted = this.readState();
