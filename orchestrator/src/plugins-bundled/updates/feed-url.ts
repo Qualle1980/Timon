@@ -26,18 +26,11 @@ export function isFeedUrlOff(raw: string): boolean {
   return raw.trim().toLowerCase() === FEED_URL_OFF;
 }
 
-const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
-
-export type ParseFeedUrlOptions = {
-  /** Tests may name a loopback http capture server; production stays https-only. */
-  allowLoopbackHttp?: boolean;
-};
-
 /**
  * A URL the daemon may contact for a feed, or `null` (fail closed: no contact).
- * Accepts plain https without credentials; loopback http only when allowed.
+ * Accepts plain https without credentials.
  */
-export function parseFeedUrl(raw: string, options: ParseFeedUrlOptions = {}): string | null {
+export function parseFeedUrl(raw: string): string | null {
   const value = raw.trim();
   if (!value || isFeedUrlOff(value)) return null;
   let url: URL;
@@ -48,13 +41,6 @@ export function parseFeedUrl(raw: string, options: ParseFeedUrlOptions = {}): st
   }
   if (url.username || url.password) return null;
   if (url.protocol === 'https:') return url.href;
-  if (
-    options.allowLoopbackHttp
-    && url.protocol === 'http:'
-    && LOOPBACK.has(url.hostname)
-  ) {
-    return url.href;
-  }
   return null;
 }
 
@@ -63,9 +49,9 @@ export function parseFeedUrl(raw: string, options: ParseFeedUrlOptions = {}): st
  * parse as a contactable feed URL. `null` (restore default) is handled by the
  * caller before this runs.
  */
-export function feedUrlSettingWritable(raw: string, options: ParseFeedUrlOptions = {}): boolean {
+export function feedUrlSettingWritable(raw: string): boolean {
   if (isFeedUrlOff(raw)) return true;
-  return parseFeedUrl(raw, options) !== null;
+  return parseFeedUrl(raw) !== null;
 }
 
 export function defaultFeedUrl(key: FeedUrlSetting): string {
@@ -76,9 +62,6 @@ export function defaultFeedUrl(key: FeedUrlSetting): string {
  * Resolve the configured feed URL for a check. `null` means no request: the
  * value is off or invalid, and the built-in URL is never substituted.
  */
-export function resolveConfiguredFeedUrl(
-  configured: string,
-  options: ParseFeedUrlOptions = {},
-): string | null {
-  return parseFeedUrl(configured, options);
+export function resolveConfiguredFeedUrl(configured: string): string | null {
+  return parseFeedUrl(configured);
 }

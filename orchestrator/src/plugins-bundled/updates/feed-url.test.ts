@@ -36,7 +36,7 @@ test('parseFeedUrl: off and empty make no contact; https without credentials is 
   assert.equal(parseFeedUrl('https://cdn.example.com/releases.json'), 'https://cdn.example.com/releases.json');
 });
 
-test('parseFeedUrl: credentials, http (non-loopback) and junk fail closed', () => {
+test('parseFeedUrl: credentials, http and junk fail closed', () => {
   for (const bad of [
     'https://user:pass@timon-ai.com/.well-known/timon-releases.json',
     'http://timon-ai.com/.well-known/timon-releases.json',
@@ -52,11 +52,9 @@ test('parseFeedUrl: credentials, http (non-loopback) and junk fail closed', () =
   assert.equal(feedUrlSettingWritable(RELEASES_URL), true);
 });
 
-test('parseFeedUrl: loopback http only when allowed (tests)', () => {
-  const loop = 'http://127.0.0.1:47321/releases.json';
-  assert.equal(parseFeedUrl(loop), null);
-  assert.equal(parseFeedUrl(loop, { allowLoopbackHttp: true }), loop);
-  assert.equal(parseFeedUrl('http://evil.example/', { allowLoopbackHttp: true }), null);
+test('parseFeedUrl: loopback http is refused like any other http', () => {
+  assert.equal(parseFeedUrl('http://127.0.0.1:47321/releases.json'), null);
+  assert.equal(parseFeedUrl('http://localhost/releases.json'), null);
 });
 
 type Recorded = { url: string };
@@ -82,8 +80,9 @@ test('UpdateChecker: off feed URL makes no request and never falls back to the b
     stateFile: join(mkdtempSync(join(tmpdir(), 'timon-feed-off-')), 'state.json'),
     fetch: fake.fetch,
     getUrl: () => resolveConfiguredFeedUrl(FEED_URL_OFF),
+    feedOff: () => true,
   });
-  await checker.check();
+  assert.equal((await checker.check()).state, 'off', 'chosen, so not a failed check');
   assert.equal(fake.calls.length, 0);
   assert.equal(fake.calls.some((c) => c.url === RELEASES_URL), false);
 });
@@ -99,7 +98,7 @@ test('UpdateChecker: invalid feed URL makes no request and never falls back', as
     fetch: fake.fetch,
     getUrl: () => resolveConfiguredFeedUrl('https://user:secret@evil.example/releases.json'),
   });
-  await checker.check();
+  assert.equal((await checker.check()).state, 'failed');
   assert.equal(fake.calls.length, 0);
   assert.equal(fake.calls.some((c) => c.url === RELEASES_URL), false);
 });

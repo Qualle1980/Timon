@@ -192,8 +192,7 @@ export function registerRoutes(app: Router): void {
     const raw = req.body?.value;
     const value = raw === null || raw === undefined ? null : String(raw);
     if (value !== null && isFeedUrlSetting(req.params.key)) {
-      const allowLoopbackHttp = Boolean(process.env.NODE_TEST_CONTEXT);
-      if (!feedUrlSettingWritable(value, { allowLoopbackHttp })) {
+      if (!feedUrlSettingWritable(value)) {
         res.status(400).json(apiError(
           'setting_invalid',
           `${req.params.key} must be an https URL without credentials, or ${FEED_URL_OFF}`,

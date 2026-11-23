@@ -118,6 +118,8 @@ export type CheckerDeps = {
    * the built-in URL is never substituted. Absent, `url` or the built-in default.
    */
   getUrl?: () => string | null;
+  /** The person turned this feed's address off: a chosen state, not a failure. */
+  feedOff?: () => boolean;
   /** Fixed URL for tests that pin one address; ignored when `getUrl` is set. */
   url?: string;
   platform?: NodeJS.Platform;
@@ -165,8 +167,6 @@ function isRedirect(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
-
 /** An https URL without credentials, or a refusal that never echoes the URL (a CDN's carries a signed query). */
 function secureTarget(location: string, base: string): string {
   let next: URL;
@@ -176,25 +176,12 @@ function secureTarget(location: string, base: string): string {
 }
 
 /**
- * The first hop may be a loopback http capture URL in tests; every redirect
- * after that stays on https without credentials (`secureTarget`).
- */
-function initialFeedTarget(url: string): string {
-  let next: URL;
-  try { next = new URL(url); } catch { throw new Error('manifest redirected to an invalid address'); }
-  if (next.username || next.password) throw new Error('manifest redirected off https');
-  if (next.protocol === 'https:') return next.href;
-  if (next.protocol === 'http:' && LOOPBACK_HOSTS.has(next.hostname)) return next.href;
-  throw new Error('manifest redirected off https');
-}
-
-/**
  * GET with redirects followed by hand: each target is checked before it is
  * requested, and each hop's body is cancelled unread. The notice feed reuses it.
  */
 export async function fetchManifest(fetchImpl: FetchLike, url: string): Promise<Response> {
   const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
-  let target = initialFeedTarget(url);
+  let target = secureTarget(url, url);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const res = await fetchImpl(target, {
       method: 'GET',
@@ -272,7 +259,7 @@ export class UpdateChecker {
   /** Why no check runs, or `null` when one may. */
   private blocked(): 'off' | 'dev' | null {
     if (this.deps.channel() === 'dev') return 'dev';
-    if (!this.deps.enabled()) return 'off';
+    if (!this.deps.enabled() || this.deps.feedOff?.()) return 'off';
     return null;
   }
 
@@ -339,12 +326,12 @@ export class UpdateChecker {
     const log = this.deps.log ?? ((message: string) => console.warn(`[updates] ${message}`));
     const target = this.feedUrl();
     if (target === null) {
-      // Off or invalid configured URL: fail closed, never fall back to the built-in.
+      // Invalid configured URL: fail closed, never fall back to the built-in.
       this.lastVerdict = 'failed';
       this.checkedAt = this.now().toISOString();
       this.consecutiveFailures += 1;
       this.retryJitter = ((this.deps.random ?? Math.random)() * 2 - 1) * RETRY_JITTER;
-      log('no update known: feed URL is off or invalid');
+      log('no update known: the feed URL is invalid');
       return this.status();
     }
     try {

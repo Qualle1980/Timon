@@ -50,6 +50,8 @@ export type NoticesDeps = {
    * URL is never substituted. Absent, `url` or the built-in default.
    */
   getUrl?: () => string | null;
+  /** The person turned this feed's address off. */
+  feedOff?: () => boolean;
   /** Fixed URL for tests that pin one address; ignored when `getUrl` is set. */
   url?: string;
   log?: (message: string) => void;
@@ -70,7 +72,7 @@ export class NoticesFeed {
 
   /** Off, or a build run from the sources: no request, no notice. */
   private allowed(): boolean {
-    return this.deps.channel() !== 'dev' && this.deps.enabled();
+    return this.deps.channel() !== 'dev' && this.deps.enabled() && !this.deps.feedOff?.();
   }
 
   readState(): PersistedState {
@@ -122,7 +124,7 @@ export class NoticesFeed {
     const log = this.deps.log ?? ((message: string) => console.warn(`[updates] ${message}`));
     const target = this.feedUrl();
     if (target === null) {
-      log('no notice taken from the feed: feed URL is off or invalid');
+      log('no notice taken from the feed: the feed URL is invalid');
       return;
     }
     try {
