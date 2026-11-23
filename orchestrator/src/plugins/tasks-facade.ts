@@ -39,6 +39,7 @@
  * so the lifecycle events it causes can be recognised by the plugin as its own
  * echo, and dropped.
  */
+import { findDepCycle } from '../merge-gate.js';
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from '../agent-config.js';
 import { listAgents } from '../agent.js';
@@ -423,6 +424,9 @@ export function tasksFor(scope: TaskCallerScope): ScopedTasks {
         throw new PluginTaskError('invalid', '`priority` must be a number');
       }
       stringList('deps', patch.deps);
+      if (patch.deps && findDepCycle(task.id, patch.deps, (id) => dbApi.getTask(id))) {
+        throw new PluginTaskError('conflict', 'these dependencies form a cycle: the task would wait for itself', 'task_dep_cycle');
+      }
       const sched = validateScheduledAt(patch.scheduledAt);
       if (!sched.ok) throw new PluginTaskError('invalid', sched.error);
       let type: TaskType | undefined;
