@@ -1278,6 +1278,7 @@ async function dispatch(): Promise<void> {
     const rerouted = effectiveAgentName !== task.agent_name;
     const claim = randomUUID();
     let spawnedMission: string | null = null;
+    let claimed = false;
 
     try {
       let taskExtraSkills: string[] = [];
@@ -1408,6 +1409,7 @@ async function dispatch(): Promise<void> {
         console.log(`[dispatcher] task ${taskId} not spawned: no longer PENDING`);
         continue;
       }
+      claimed = true;
       if (reviewBind && !dbApi.bindReviewRun(taskId, claim, reviewBind.sha, reviewBind.heads)) {
         // Claim no longer matches: do not spawn with a former sha or done_comment.
         liveClaims.delete(claim);
@@ -1454,20 +1456,24 @@ async function dispatch(): Promise<void> {
       );
       spawnedMission = missionId;
       const linked = dbApi.attachClaimedMission(taskId, claim, missionId);
-      // Before the bookkeeping: if that throws, nothing else would stop it.
-      if (!linked) stopUnlinkedMission(taskId, missionId);
       // Sets task_id + parent_agent + parent_mission_id on the mission
       // for the lineage graph. Both come from the mission that created the
       // task (creator_mission_id, set at kanban_add) — the one the
       // orchestrator's wake-up will resume with the project's context. The
       // project's orchestrator is only a fallback for tasks with no creator
       // (see taskOrchestrator).
-      const lineage = taskOrchestrator(task);
-      dbApi.setMissionLineage(missionId, {
-        parentMissionId: lineage.missionId,
-        parentAgent: lineage.agent,
-        taskId,
-      });
+      try {
+        const lineage = taskOrchestrator(task);
+        dbApi.setMissionLineage(missionId, {
+          parentMissionId: lineage.missionId,
+          parentAgent: lineage.agent,
+          taskId,
+        });
+      } finally {
+        // After the lineage, which the end of the mission reports to; even if it
+        // threw, since nothing else would stop this mission.
+        if (!linked) stopUnlinkedMission(taskId, missionId);
+      }
       if (!linked) {
         spawnFailures.delete(taskId);
         continue;
@@ -1493,8 +1499,10 @@ async function dispatch(): Promise<void> {
         continue;
       }
       // First, so every branch below finds the task as it was before the claim.
-      // Moved meanwhile (a person blocked it): that verdict stands.
-      if (liveClaims.has(claim) && !dbApi.releaseTaskClaim(taskId, claim)) {
+      // Moved meanwhile (a person blocked it): that verdict stands. A claim that
+      // was never taken is a failed spawn like any other, and is counted.
+      const released = liveClaims.has(claim) && dbApi.releaseTaskClaim(taskId, claim);
+      if (claimed && !released) {
         spawnFailures.delete(taskId);
         console.warn(`[dispatcher] task ${taskId} moved while its spawn failed: ${msg}`);
         continue;
@@ -1574,10 +1582,14 @@ function recoverOrphanedClaims(): void {
       continue;
     }
     const linked = dbApi.attachClaimedMission(task.id, claim, missionId);
-    const lineage = taskOrchestrator(task);
-    dbApi.setMissionLineage(missionId, { parentMissionId: lineage.missionId, parentAgent: lineage.agent, taskId: task.id });
+    try {
+      const lineage = taskOrchestrator(task);
+      dbApi.setMissionLineage(missionId, { parentMissionId: lineage.missionId, parentAgent: lineage.agent, taskId: task.id });
+    } finally {
+      // As at dispatch: the claim is gone, nothing looks at this mission again.
+      if (!linked && dbApi.getMission(missionId)?.status === 'running') stopUnlinkedMission(task.id, missionId);
+    }
     if (linked) console.warn(`[dispatcher] reconcile: task ${task.id} linked to the mission its claim started (${missionId})`);
-    else if (dbApi.getMission(missionId)?.status === 'running') stopUnlinkedMission(task.id, missionId);
   }
 }
 
