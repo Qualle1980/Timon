@@ -4,11 +4,18 @@
  * that neither its sources nor its shipped modules reach into the product.
  */
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import { readdirSync, readFileSync } from 'node:fs';
+import test, { after } from 'node:test';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readManifest } from './manifest.js';
+
+// The test runner refuses to load Timon's modules without a temporary home: the
+// manifest module reaches the paths module at import, so the home is set first.
+const HOME = mkdtempSync(join(tmpdir(), 'timon-agent-import-package-test-'));
+process.env.TIMON_HOME = HOME;
+after(() => rmSync(HOME, { recursive: true, force: true }));
+const { readManifest } = await import('./manifest.js');
 
 const PACKAGE = fileURLToPath(new URL('../../../plugins/agent-import', import.meta.url));
 const pkg = JSON.parse(readFileSync(join(PACKAGE, 'package.json'), 'utf8')) as {
