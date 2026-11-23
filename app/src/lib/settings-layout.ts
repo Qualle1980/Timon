@@ -193,6 +193,9 @@ const KEY_PLACEMENT: Readonly<Record<string, Placement>> = {
   // Switched from the "…" menu of the Updates pane, not as rows of their own under Plugins.
   TIMON_UPDATES_CHECK: { category: 'system', tab: 'updates' },
   TIMON_NOTICES_CHECK: { category: 'system', tab: 'updates' },
+  // Advanced feed addresses: same Updates tab, person-only to write.
+  TIMON_UPDATES_FEED_URL: { category: 'system', tab: 'updates' },
+  TIMON_NOTICES_FEED_URL: { category: 'system', tab: 'updates' },
 };
 
 /** Bundled plugins whose settings belong to a functional category. */

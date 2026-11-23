@@ -86,6 +86,12 @@ The check reads a signed list of releases on `timon-ai.com`. The request carries
 
 The environment variable `TIMON_UPDATES_CHECK=0` overrides both. Turned off, Timon makes no request at all. Checking needs neither a valid licence nor an unexpired build: a build near its end can always find its successor.
 
+The address of the signed releases list is `TIMON_UPDATES_FEED_URL` (default: `https://timon-ai.com/.well-known/timon-releases.json`). Only a signed-in person with the right to change settings may write it; a mission token or the daemon token is refused. The value must be an `https` URL without credentials, or the clear word `off` (no request). An invalid value makes no request and never falls back to the official URL. Signature checks of a list that is fetched stay as strict as before.
+
+```json
+{ "settings": { "TIMON_UPDATES_FEED_URL": "off" } }
+```
+
 ### Announcements
 
 With the same check, Timon reads a signed list of announcements on `timon-ai.com` and shows each one as a card at the bottom left, with **Learn more** when it has a link. A list whose signature does not check out, an expired one or one older than the last list read is ignored. Close a card and it does not come back, on any of your devices, until you choose **Show closed cards again**. To stop them, switch off **Announcements** in the **…** menu of **Settings › System › Updates**, or set it in `timon.config.json`:
@@ -95,6 +101,8 @@ With the same check, Timon reads a signed list of announcements on `timon-ai.com
 ```
 
 With the update check off, no announcement is read either, and the **Announcements** switch stays off.
+
+The announcements feed URL is `TIMON_NOTICES_FEED_URL` (default: `https://timon-ai.com/.well-known/timon-notices.json`), with the same rules as the updates feed URL: person-only write, `https` without credentials or `off`, invalid values fail closed with no fallback.
 
 ## When a beta build ends
 
