@@ -167,7 +167,9 @@ export async function runTaskChain(taskId: string): Promise<void> {
     } catch (err) {
       console.error(`[task-chain] TO DO closure failed for ${taskId}: ${(err as Error).message}`);
     }
-    dbApi.setTaskChainState(taskId, CHAIN_DONE);
+    // A fail-closed block took the close back: leave the chain restartable so
+    // setting DONE again (as the recovery text says) re-runs verification.
+    dbApi.setTaskChainState(taskId, stillDone ? CHAIN_DONE : CHAIN_NEVER);
   } catch (err) {
     // The chain did not succeed: set back to `CHAIN_NEVER` so that a replay
     // leaves right away, without waiting for the staleness threshold reserved for

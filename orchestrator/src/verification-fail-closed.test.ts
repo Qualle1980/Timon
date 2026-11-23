@@ -127,3 +127,64 @@ test('a close taken back is not documented', async () => {
   assert.equal(dbApi.getTask(codeId)?.status, 'BLOCKED');
   assert.equal(dbApi.listTasks().filter((t) => t.type === 'doc' && t.deps.includes(codeId)).length, 0);
 });
+
+test('a second DONE after fail-closed restarts the chain once, without a twin', async () => {
+  const { CHAIN_NEVER, CHAIN_DONE } = await import('./db.js');
+  const { execFileSync } = await import('node:child_process');
+  const { mkdirSync, writeFileSync, realpathSync } = await import('node:fs');
+  const { writeRoles } = await import('./projects.js');
+  const { resolveWorktree } = await import('./dispatcher.js');
+  const { disposeWorktree } = await import('./worktree.js');
+
+  const repo = realpathSync.native(mkdtempSync(join(tmpdir(), 'timon-second-done-')));
+  const gitAt = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], {
+      cwd, encoding: 'utf8', stdio: 'pipe',
+    }).trim();
+  mkdirSync(repo, { recursive: true });
+  gitAt(repo, 'init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'a.txt'), 'a\n');
+  gitAt(repo, 'add', 'a.txt');
+  gitAt(repo, 'commit', '-q', '-m', 'init');
+  gitAt(repo, 'checkout', '-q', '-b', 'elsewhere');
+
+  const agent = 'second-done.coder';
+  const project = 'second-done';
+  upsertAgent({
+    name: agent,
+    system_prompt: 'W.',
+    config: { backend: 'claude', cwd: repo, skills: [], mcp_servers: [], memory_scope: 'NONE' },
+  });
+  writeRoles(project, { review: { agent, backend: 'claude', model: 'sonnet' } });
+
+  const codeId = randomUUID();
+  dbApi.createTask(codeId, 'code second DONE', agent, {
+    type: 'code', deps: [], project, baseBranch: 'main', backendOverride: 'claude', fallbackBackendOverride: 'none',
+  });
+  const wt = await resolveWorktree(dbApi.getTask(codeId)!);
+  assert.ok(wt);
+  writeFileSync(join(wt.path, 'work.txt'), `${randomUUID()}\n`);
+  gitAt(wt.path, 'add', 'work.txt');
+  gitAt(wt.path, 'commit', '-q', '-m', 'work');
+
+  // Automatic close: no work return. The recovery text says set DONE again.
+  dbApi.setTaskStatusOnly(codeId, 'DONE', 'sentence', true);
+  await runTaskChain(codeId);
+  const blocked = dbApi.getTask(codeId)!;
+  assert.equal(blocked.status, 'BLOCKED');
+  assert.match(blocked.blocked_reason_code ?? '', /code_no_work_return/);
+  assert.equal(blocked.chain_ran, CHAIN_NEVER, 'fail-closed must leave the chain restartable');
+
+  dbApi.updateTaskStatus(codeId, 'DONE', { doneComment: 'reviewed as it is' });
+  await runTaskChain(codeId);
+  assert.equal(dbApi.getTask(codeId)?.status, 'DONE');
+  assert.equal(dbApi.getTask(codeId)?.chain_ran, CHAIN_DONE);
+  const reviews = () => dbApi.listTasksByVerificationRoot(codeId).filter((t) => t.type === 'review');
+  assert.equal(reviews().length, 1, 'second DONE starts the review');
+
+  dbApi.updateTaskStatus(codeId, 'DONE', { doneComment: 'again' });
+  await runTaskChain(codeId);
+  assert.equal(reviews().length, 1, 'a further DONE creates no twin review');
+
+  await disposeWorktree(wt, true).catch(() => undefined);
+});
