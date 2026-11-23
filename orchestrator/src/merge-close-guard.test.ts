@@ -91,6 +91,9 @@ function mergeChain(repo: string): { merge: TaskRow; code: TaskRow } {
   dbApi.createTask(reviewId, 'review feature', 'witness', { type: 'review', deps: [codeId], baseBranch: 'main' });
   dbApi.setTaskWorktree(reviewId, repo, 'feature', 'main');
   dbApi.setTaskVerificationMeta(reviewId, 1, codeId);
+  // As a dispatched review leaves it: bound to the head it judged (P01).
+  dbApi.setTaskReviewedCommit(reviewId, git(repo, 'rev-parse', 'feature'));
+  dbApi.updateTaskStatus(reviewId, 'DONE', { doneComment: 'verdict: pass' });
   const mergeId = randomUUID();
   dbApi.createTask(mergeId, 'merge feature', 'witness', { type: 'merge', deps: [reviewId], baseBranch: 'main' });
   dbApi.setTaskWorktree(mergeId, repo, `timon/merge/${mergeId}`, 'main');
@@ -190,11 +193,21 @@ test('a branch already in the base closes on the sha of its head', async () => {
   assert.equal(dbApi.getTask(merge.id)!.status, 'DONE');
 });
 
-test('what git cannot decide keeps the former behaviour: a deleted source branch is let through', async () => {
+test('a deleted source branch is refused when a review approved it (P01), and nothing is written', async () => {
   const { repo, mainHead } = makeRepo();
   const { merge } = mergeChain(repo);
   git(repo, 'branch', '-D', 'feature');
   const r = await closeDone(merge.id, { merged_sha: mainHead });
+  assert.equal(r.status, 409);
+  assert.match(r.json.error ?? '', /cannot be read/);
+  assert.notEqual(dbApi.getTask(merge.id)!.status, 'DONE');
+});
+
+test('what git cannot decide keeps the former behaviour without a review: a deleted source branch is let through', async () => {
+  const { merge } = groupMerge([]);
+  const repo = dbApi.getTask(merge.id)!.worktree_path!;
+  git(repo, 'branch', '-D', 'group-a', 'group-b');
+  const r = await closeDone(merge.id, { merged_sha: commitFile(repo, 'own.txt', 'own work') });
   assert.equal(r.status, 200, r.json.error);
   assert.equal(dbApi.getTask(merge.id)!.status, 'DONE');
 });

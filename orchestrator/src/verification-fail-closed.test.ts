@@ -20,11 +20,11 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-verif-failclosed-test-'));
-const { dbApi } = await import('./db.js');
+const { db, dbApi } = await import('./db.js');
 const { runTaskChain } = await import('./task-chain.js');
-const { headCommitTimeMs } = await import('./code-gate.js');
-const { execFileSync } = await import('node:child_process');
-const { writeFileSync } = await import('node:fs');
+const { watchMissionComplete } = await import('./dispatcher.js');
+const { upsertAgent } = await import('./agent.js');
+const { bus } = await import('./bus.js');
 
 function mkCode(agent = 'p.coder'): string {
   const id = randomUUID();
@@ -49,9 +49,14 @@ test('a code task with no reviewable diff goes BLOCKED and gets no review', asyn
 
 test('a code task closed by the orchestrator (no agent work return) is never reviewed as done work', async () => {
   const codeId = mkCode();
-  dbApi.updateTaskStatus(codeId, 'DONE', {
-    doneComment: '[auto-closed by the orchestrator] The mission ended without the agent closing its task: no work return was reported.',
-  });
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, 'p.coder', 'code');
+  dbApi.assignTaskMission(codeId, missionId);
+  const stop = watchMissionComplete();
+  try { bus.publish({ kind: 'mission_complete', missionId, status: 'completed', exitCode: 0 }); } finally { stop(); }
+  assert.equal(dbApi.getTask(codeId)?.auto_closed, 1, 'recorded as a field');
+  // The text decides nothing: a reworded comment changes no verdict.
+  db.prepare(`UPDATE tasks SET done_comment = 'reworded' WHERE id = ?`).run(codeId);
   await runTaskChain(codeId);
 
   const after = dbApi.getTask(codeId);
@@ -61,19 +66,64 @@ test('a code task closed by the orchestrator (no agent work return) is never rev
   assert.equal(reviews.length, 0, 'no review of an auto-closed code task');
 });
 
-test('headCommitTimeMs reads the newest commit of a task branch, and null when the branch is missing', () => {
-  const repo = mkdtempSync(join(tmpdir(), 'timon-headcommit-test-'));
-  const g = (args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' });
-  g(['init', '-q', '-b', 'main']);
-  writeFileSync(join(repo, 'a.txt'), 'one\n');
-  g(['add', 'a.txt']);
-  g(['commit', '-q', '-m', 'one']);
-  g(['checkout', '-q', '-b', 'timon/task/x']);
-  writeFileSync(join(repo, 'a.txt'), 'two\n');
-  g(['commit', '-q', '-am', 'two']);
-  const ms = headCommitTimeMs(repo, 'timon/task/x');
-  assert.equal(typeof ms, 'number');
-  assert.ok((ms as number) > 1_600_000_000_000, 'a real commit time in milliseconds');
-  assert.equal(headCommitTimeMs(repo, 'timon/task/missing'), null);
-  assert.equal(headCommitTimeMs(null, 'timon/task/x'), null);
+test('an agent quoting the automatic sentence is not read as an automatic close', async () => {
+  const codeId = mkCode();
+  dbApi.updateTaskStatus(codeId, 'DONE', { doneComment: '[auto-closed by the orchestrator] quoted by the agent' });
+  assert.equal(dbApi.getTask(codeId)?.auto_closed, 0);
+  await runTaskChain(codeId);
+  assert.match(dbApi.getTask(codeId)?.blocked_reason_code ?? '', /code_no_reviewable_diff/);
+});
+
+test('closing the task again, by hand, drops the mark', () => {
+  const codeId = mkCode();
+  dbApi.setTaskStatusOnly(codeId, 'DONE', 'sentence', true);
+  assert.equal(dbApi.getTask(codeId)?.auto_closed, 1);
+  dbApi.updateTaskStatus(codeId, 'BLOCKED', { blockedReason: 'x' });
+  dbApi.updateTaskStatus(codeId, 'DONE');
+  assert.equal(dbApi.getTask(codeId)?.auto_closed, 0);
+});
+
+test('a task marked merged stays DONE, automatic close or not', async () => {
+  const codeId = mkCode();
+  dbApi.setTaskMergedSha(codeId, 'a'.repeat(40));
+  dbApi.setTaskStatusOnly(codeId, 'DONE', 'sentence', true);
+  await runTaskChain(codeId);
+  assert.equal(dbApi.getTask(codeId)?.status, 'DONE');
+});
+
+test('a code-only pipeline is never blocked here', async () => {
+  for (const pipeline of ['code-self', 'code-group'] as const) {
+    const codeId = randomUUID();
+    dbApi.createTask(codeId, 'code only', 'p.coder', { type: 'code', deps: [], pipeline });
+    dbApi.setTaskMergedSha(codeId, 'b'.repeat(40));
+    dbApi.setTaskStatusOnly(codeId, 'DONE', 'sentence', true);
+    await runTaskChain(codeId);
+    assert.equal(dbApi.getTask(codeId)?.status, 'DONE', pipeline);
+  }
+});
+
+test('a project outside git has no branch to review: its code task stays DONE', async () => {
+  const agent = 'nogit.coder';
+  upsertAgent({ name: agent, system_prompt: 'W.', config: { backend: 'claude', cwd: mkdtempSync(join(tmpdir(), 'timon-nogit-')), skills: [], mcp_servers: [] } });
+  const codeId = mkCode(agent);
+  dbApi.updateTaskStatus(codeId, 'DONE', { doneComment: 'done' });
+  await runTaskChain(codeId);
+  assert.equal(dbApi.getTask(codeId)?.status, 'DONE');
+});
+
+test('recording a reviewed commit is no activity of the task: updated_at stands', () => {
+  const id = randomUUID();
+  dbApi.createTask(id, 'review', 'p.reviewer', { type: 'review', deps: [] });
+  db.prepare('UPDATE tasks SET updated_at = 5 WHERE id = ?').run(id);
+  dbApi.setTaskReviewedCommit(id, 'c'.repeat(40));
+  assert.equal(dbApi.getTask(id)?.updated_at, 5);
+});
+
+test('a close taken back is not documented', async () => {
+  upsertAgent({ name: 'TIMON.librarian', system_prompt: 'W.', config: { backend: 'claude', cwd: tmpdir(), skills: [], mcp_servers: [] } });
+  const codeId = mkCode();
+  dbApi.updateTaskStatus(codeId, 'DONE', { doneComment: 'done' });
+  await runTaskChain(codeId);
+  assert.equal(dbApi.getTask(codeId)?.status, 'BLOCKED');
+  assert.equal(dbApi.listTasks().filter((t) => t.type === 'doc' && t.deps.includes(codeId)).length, 0);
 });

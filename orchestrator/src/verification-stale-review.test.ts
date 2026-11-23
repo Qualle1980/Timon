@@ -43,7 +43,7 @@ function reviewRow(reviewed: string | null) {
 
 function gate(reviewed: string | null, head: string | null | undefined) {
   const rows: Record<string, ReturnType<typeof reviewRow>> = { [REVIEW]: reviewRow(reviewed) };
-  return evaluateDeps(gated(), (id) => rows[id] as never, () => [], () => [], undefined, () => head);
+  return evaluateDeps(gated(), (id) => rows[id] as never, () => [], () => [], undefined, () => (head === undefined ? undefined : [{ branch: 'b', head }]));
 }
 
 test('a pass on the commit that is still the head merges', () => {
@@ -74,4 +74,38 @@ test('without a repository lookup the check is not made (callers that have none 
   const rows: Record<string, ReturnType<typeof reviewRow>> = { [REVIEW]: reviewRow(APPROVED) };
   const r = evaluateDeps(gated(), (id) => rows[id] as never, () => [], () => [], undefined);
   assert.equal(r.ok, true);
+});
+
+test('every hold carries a code the interface translates', () => {
+  const code = (reviewed: string | null, head: string | null): string | undefined => {
+    const r = gate(reviewed, head);
+    return r.ok ? undefined : r.blockedReasonCode?.code;
+  };
+  assert.equal(code(APPROVED, LATER), 'merge_held_stale_approval');
+  assert.equal(code(null, APPROVED), 'merge_held_unbound_review');
+  assert.equal(code(APPROVED, null), 'merge_held_code_unreadable');
+});
+
+function withSibling(sibling: { reviewed_commit_sha?: string | null; status?: string }) {
+  const own = reviewRow(APPROVED);
+  const other = { ...reviewRow(LATER), id: 'review-2', ...sibling };
+  return evaluateDeps(gated(), () => own as never, () => [own, other] as never, () => [],
+    undefined, () => [{ branch: 'b', head: LATER }]);
+}
+
+test('the pass that decides is the one bound to the current head, the concurrent review included', () => {
+  assert.equal(withSibling({}).ok, true);
+  assert.equal(withSibling({ reviewed_commit_sha: APPROVED }).ok, false, 'two passes on the former head decide nothing');
+  assert.equal(withSibling({ reviewed_commit_sha: null }).ok, false);
+});
+
+test('a concurrent review still running is a wait, not a block', () => {
+  const r = withSibling({ status: 'IN_PROGRESS' });
+  assert.equal(r.ok, false);
+  assert.equal(r.ok ? '' : r.blockedReason, null);
+});
+
+test('a review that found no branch at all is held, never taken for unchanged', () => {
+  const r = evaluateDeps(gated(), () => reviewRow(APPROVED) as never, () => [], () => [], undefined, () => []);
+  assert.equal(r.ok ? undefined : r.blockedReasonCode?.code, 'merge_held_no_branch');
 });

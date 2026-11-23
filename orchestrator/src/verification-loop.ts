@@ -54,12 +54,12 @@ import { taskProjectSlug } from './task-project.js';
 import { readRoles } from './projects.js';
 import { inheritedLlm, resolveRoleAgent } from './agent-seed.js';
 import { notifyUser } from './notify.js';
-import { daemonMessage } from './daemon-message.js';
+import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { warnSandboxCascadeAhead } from './sandbox-cascade.js';
 import { parseReviewVerdict } from './review-verdict.js';
 import { execFileHost } from './host/index.js';
 import { integrateMergeMessage } from './worktree.js';
-import { branchHeadSha, branchWork, headCommitTimeMs, taskRepo } from './code-gate.js';
+import { branchWork, hasOwnCommitSince, outsideGit, reviewBinding, taskRepo } from './code-gate.js';
 
 const exec = execFileHost;
 const MAX_ITERATIONS = 3;
@@ -194,9 +194,18 @@ function findIterationChild(review: TaskRow, rootId: string): TaskRow | undefine
     .find((t) => t.type === 'code' && t.iteration === next);
 }
 
-/** The opening of the comment the dispatcher writes when a mission ends without its agent closing the task
- *  (`AUTO_CLOSED_COMMENT` in dispatcher.ts). Kept here as a plain string: no import cycle. */
-const AUTO_CLOSED_PREFIX = '[auto-closed by the orchestrator]';
+/**
+ * Fail closed: code that cannot be reviewed never stays DONE. It goes BLOCKED
+ * with a reason saying what to do; the agent's comment is kept as written.
+ */
+function blockUnreviewed(task: TaskRow, reason: string, code: DaemonMessage): void {
+  console.warn(`[verification] code ${task.id} → BLOCKED (fail-closed): ${reason}`);
+  dbApi.updateTaskStatus(task.id, 'BLOCKED', {
+    blockedReason: reason,
+    blockedReasonCode: code,
+    doneComment: task.done_comment,
+  });
+}
 
 async function handleCodeDone(task: TaskRow): Promise<void> {
   // "Code only" pipelines (daytime mode): The user explicitly asked for neither a
@@ -207,25 +216,29 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
     console.log(`[verification] code ${task.id} pipeline=${task.pipeline} — skip review`);
     return;
   }
-  // Fail closed: a code task the mission closed without its agent (dispatcher autoCloseTask) carries no
-  // work return, so no change is proven. It is never reviewed as if the work were done: BLOCKED for a person.
-  if (task.done_comment?.startsWith(AUTO_CLOSED_PREFIX)) {
-    console.warn(`[verification] code ${task.id}: closed by the orchestrator, no work return → BLOCKED (fail-closed)`);
-    dbApi.updateTaskStatus(task.id, 'BLOCKED', {
-      blockedReason: 'The mission ended without the agent closing its code task: no work return, so no change is proven. '
-        + 'A person must decide: re-run the task, or close it with an explicit no-change reason.',
-      doneComment: task.done_comment,
-    });
-    return;
-  }
-  if (hasChildTask(task.id, 'review')) return;
   // Marked merged by hand (TIM-0109): reviewing a branch already integrated
   // would only start a chain nobody needs.
   if (task.merged_commit_sha) {
     console.log(`[verification] code ${task.id} marked merged (${task.merged_commit_sha}) — skip review`);
     return;
   }
-
+  // A project outside git keeps its board: there is no branch to review (`task-git.ts`).
+  if (!task.branch_name && !task.worktree_path && outsideGit(taskRepo(task))) {
+    console.log(`[verification] code ${task.id} outside git — skip review`);
+    return;
+  }
+  // The mission ended without its agent closing the task (dispatcher `autoCloseTask`): no work return,
+  // so no change is proven and nothing is reviewed as if the work were done.
+  if (task.auto_closed) {
+    blockUnreviewed(
+      task,
+      'The mission ended without the agent closing its code task: no work return, so no change is proven. '
+      + 'Run the task again; or set it to DONE yourself to have its branch reviewed as it is.',
+      daemonMessage('code_no_work_return'),
+    );
+    return;
+  }
+  if (hasChildTask(task.id, 'review')) return;
   // One live review per verification chain. `hasChildTask` only deduplicates by
   // dep (hence by code task): two code tasks of the same chain — an iteration
   // respawn and a review created by hand through the timon-task skill — each
@@ -250,47 +263,44 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
   // its commits are then reviewed from where the branch started.
   const integrated = diff && !diff.hasChanges ? await integratedWork(task) : null;
   if (!diff || (!diff.hasChanges && !integrated)) {
-    // Fail closed: nothing to review is not a verified result. Without a diff (or without a readable
-    // branch) the task goes BLOCKED with the reason, so a person decides; it never stays DONE unreviewed.
-    const why = diff ? 'the branch has no change against its base' : 'the branch diff could not be read';
-    console.warn(`[verification] code ${task.id}: no reviewable diff (${why}) → BLOCKED (fail-closed)`);
-    dbApi.updateTaskStatus(task.id, 'BLOCKED', {
-      blockedReason: `No review can run: ${why}. A code task must leave a reviewable change, or a person must decide the no-change case.`,
-      doneComment: task.done_comment,
-    });
+    // Nothing to review is not a verified result.
+    blockUnreviewed(
+      task,
+      `No review can run: ${diff ? 'the branch has no change against its base' : 'the branch diff could not be read'}. `
+      + 'Run the task again so that it commits a change; or, if none is needed, mark it as merged with a commit of the base.',
+      daemonMessage('code_no_reviewable_diff', { cause: diff ? 'empty' : 'unreadable' }),
+    );
     return;
   }
 
   const project = projectOfTask(task);
   const reviewer = roleAgentForProject(project, cwdOfTask(task), 'review', task);
   if (!reviewer) {
-    // Fail closed: a verified-by-review task needs a reviewer. Without one the work is NOT verified,
-    // so the task goes BLOCKED with the reason instead of staying DONE with its review silently skipped.
-    // The code is not re-executed: a person or a re-run of the review resolves it.
-    const reason = project
-      ? `No review can run: project "${project}" has no resolvable reviewer for agent ${task.agent_name}. ` +
-        `Assign the review role, then re-run the review. The code is not re-executed.`
-      : `No review can run: task ${task.id} has no project, so no reviewer role can be resolved. ` +
-        `Assign the task to a project, then re-run the review. The code is not re-executed.`;
-    console.warn(`[verification] code ${task.id}: no reviewer (project=${project ?? 'none'}, agent=${task.agent_name}) → BLOCKED (fail-closed)`);
-    dbApi.updateTaskStatus(task.id, 'BLOCKED', { blockedReason: reason, doneComment: task.done_comment });
+    blockUnreviewed(
+      task,
+      project
+        ? `No review can run: project "${project}" has no resolvable reviewer for agent ${task.agent_name}. `
+          + 'Assign the review role, then set the task to DONE again: its review starts, the code is not run again.'
+        : 'No review can run: the task has no project, so no reviewer role can be resolved. '
+          + 'Assign it to a project, then set the task to DONE again: its review starts, the code is not run again.',
+      daemonMessage('code_no_reviewer', { project: project ?? 'none', agent: task.agent_name }),
+    );
     return;
   }
 
-  // Problem C: a correction iteration must carry a NEW commit. Its branch head must be newer than the close of
-  // the iteration it corrects; otherwise the review would judge the same code again (run 22.11.: iterations
-  // 2 and 3 of the negative test produced no commit). Fail closed: BLOCKED for a person, no review.
+  // A correction carries a commit of its own since the one its review refused; otherwise the same code
+  // would be judged again. The commits decide, never their time against a row's `updated_at`.
   if (task.iteration > 1) {
-    const prev = dbApi.listTasksByVerificationRoot(chainRootId)
-      .find((t) => t.type === 'code' && t.iteration === task.iteration - 1);
-    const headMs = headCommitTimeMs(taskRepo(task), task.branch_name);
-    if (prev && headMs !== null && headMs <= prev.updated_at) {
-      console.warn(`[verification] code ${task.id} (iteration ${task.iteration}): no commit newer than iteration ${prev.iteration} → BLOCKED (fail-closed)`);
-      dbApi.updateTaskStatus(task.id, 'BLOCKED', {
-        blockedReason: `Correction without a new commit: the branch head is not newer than the close of iteration ${prev.iteration}, `
-          + 'so the same code would be reviewed again. A person must decide, or the correction must commit a change.',
-        doneComment: task.done_comment,
-      });
+    const refused = dbApi.listTasksByVerificationRoot(chainRootId)
+      .filter((t) => t.type === 'review' && t.iteration === task.iteration - 1 && t.reviewed_commit_sha);
+    const repo = taskRepo(task);
+    if (refused.some((r) => hasOwnCommitSince(repo, task.branch_name, r.reviewed_commit_sha as string) === false)) {
+      blockUnreviewed(
+        task,
+        `Correction without a new commit: the branch has no commit of its own since the one the review of iteration ${task.iteration - 1} `
+        + 'refused, so the same code would be reviewed again. Run the task again so that it commits the correction.',
+        daemonMessage('verification_correction_unchanged', { iteration: task.iteration - 1 }),
+      );
       return;
     }
   }
@@ -373,8 +383,9 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
     parentTaskId: task.id,
   });
   dbApi.setTaskVerificationMeta(reviewId, iteration, rootId);
-  // Problem D: the review judges THIS commit. Any later change of the code makes its verdict stale (merge gate).
-  dbApi.setTaskReviewedCommit(reviewId, branchHeadSha(taskRepo(task), task.branch_name));
+  // Until it starts (the dispatcher records again then), the review stands for the commit it was created on.
+  const binding = reviewBinding(reviewId);
+  dbApi.setTaskReviewedCommit(reviewId, binding.sha, binding.heads);
   console.log(
     `[verification] code ${task.id} DONE → review ${reviewId} (iter ${iteration}, reviewer=${reviewer})`,
   );

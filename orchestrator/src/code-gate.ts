@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import { getHost } from './host/index.js';
 import { loadConfig } from './agent-config.js';
 import { db, dbApi, isCodeOnlyPipeline, type TaskRow } from './db.js';
+import { approvalRefusal, type ReviewSource } from './merge-gate.js';
+import { insideGitRepository } from './task-git.js';
 
 /** Null distinguishes an unavailable inspection from an empty branch. */
 export type GitInspection = {
@@ -243,6 +245,35 @@ export type BranchWork = {
   commits: string[];
 };
 
+/** Full SHA of a task branch's head, or null when it cannot be read. */
+export function branchHeadSha(repoPath: string | null, branch: string | null): string | null {
+  if (!repoPath || !branch || !existsSync(repoPath)) return null;
+  try {
+    return resolveCommit(gitIn(repoPath), `refs/heads/${branch}`);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the line of `branch` carries a commit of its own since `sha`; null
+ * when git cannot tell. First parent, merges left out: the base brought into
+ * the branch at a re-spawn moves its head, but is no work on it. A rewritten
+ * commit (amend, rebase) is new.
+ */
+export function hasOwnCommitSince(repoPath: string | null, branch: string | null, sha: string): boolean | null {
+  if (!repoPath || !branch || !existsSync(repoPath)) return null;
+  try {
+    const r = gitIn(repoPath)(['rev-list', '--count', '--first-parent', '--no-merges', `refs/heads/${branch}`, `^${sha}`, '--']);
+    if (r.code === 0) return Number(r.stdout.trim()) > 0;
+    // The former commit is unknown to this repository: a readable head is then another one.
+    const head = branchHeadSha(repoPath, branch);
+    return head === null ? null : head !== sha;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The work on `branch` since it was created (TODO #1012). When the coder of a
  * `full` task merged the branch into its base, `base...HEAD` is empty and
@@ -253,35 +284,6 @@ export type BranchWork = {
  * merges and must not land in this coder's review. A refresh that was a
  * fast-forward moves the start instead.
  */
-/** Full SHA of a task branch's head, or null when it cannot be read. */
-export function branchHeadSha(repoPath: string | null, branch: string | null): string | null {
-  if (!repoPath || !branch || !existsSync(repoPath)) return null;
-  try {
-    const r = gitIn(repoPath)(['rev-parse', '--verify', '-q', `refs/heads/${branch}`]);
-    if (r.code !== 0) return null;
-    const sha = r.stdout.trim();
-    return /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Committer time (ms) of the newest commit on a task branch, or null when it cannot be read.
- * A correction iteration that produced no new commit has a head older than its predecessor's close.
- */
-export function headCommitTimeMs(repoPath: string | null, branch: string | null): number | null {
-  if (!repoPath || !branch || !existsSync(repoPath)) return null;
-  try {
-    const r = gitIn(repoPath)(['log', '-1', '--format=%ct', `refs/heads/${branch}`, '--']);
-    if (r.code !== 0) return null;
-    const secs = Number.parseInt(r.stdout.trim(), 10);
-    return Number.isFinite(secs) ? secs * 1000 : null;
-  } catch {
-    return null;
-  }
-}
-
 export function branchWork(repoPath: string | null, branch: string | null): BranchWork | null {
   if (!repoPath || !branch || !existsSync(repoPath)) return null;
   try {
@@ -379,6 +381,69 @@ export function taskRepo(task: TaskRow): string | null {
   try { return loadConfig(task.agent_name).cwd ?? null; } catch { return null; }
 }
 
+function taskDeps(task: Pick<TaskRow, 'deps'>): TaskRow[] {
+  let deps: unknown;
+  try { deps = JSON.parse(task.deps); } catch { return []; }
+  if (!Array.isArray(deps)) return [];
+  return deps
+    .map((id) => (typeof id === 'string' ? dbApi.getTask(id) : undefined))
+    .filter((t): t is TaskRow => t !== undefined);
+}
+
+/** True only when the disk shows that `repoPath` exists and lies in no git repository. */
+export function outsideGit(repoPath: string | null): boolean {
+  return repoPath !== null && existsSync(repoPath) && !insideGitRepository(repoPath);
+}
+
+/**
+ * The branches a review judges, with their heads as they are now: those of its
+ * `code` dependencies, whatever their place in `deps`; without any, the branch
+ * of the worktree it ran in, or its chain root's.
+ *
+ * `undefined` when no commit can exist: nothing was recorded and the project
+ * is outside git. Any other missing branch is an empty list, which holds the
+ * merge: "unknown" is not "unchanged".
+ */
+export function reviewSources(reviewId: string): ReviewSource[] | undefined {
+  const review = dbApi.getTask(reviewId);
+  if (!review) return [];
+  const root = review.verification_root_id ? dbApi.getTask(review.verification_root_id) : undefined;
+  const codes = taskDeps(review).filter((t) => t.type === 'code');
+  const branched = codes.filter((t) => t.branch_name);
+  const owners = branched.length > 0 ? branched : [review, root].filter((t): t is TaskRow => !!t?.branch_name).slice(0, 1);
+  if (owners.length === 0) {
+    const recorded = review.reviewed_commit_sha !== null || review.reviewed_heads !== null;
+    return !recorded && [...codes, review].every((t) => outsideGit(taskRepo(t))) ? undefined : [];
+  }
+  const heads = new Map<string, string | null>();
+  for (const owner of owners) {
+    const branch = owner.branch_name as string;
+    if (!heads.has(branch)) heads.set(branch, branchHeadSha(taskRepo(owner), branch));
+  }
+  return [...heads].map(([branch, head]) => ({ branch, head }));
+}
+
+/** What a review records of the code it judges (`reviewed_commit_sha`, `reviewed_heads`). */
+export function reviewBinding(reviewId: string): { sha: string | null; heads: string | null } {
+  const sources = reviewSources(reviewId) ?? [];
+  return {
+    sha: sources[0]?.head ?? null,
+    heads: sources.length > 1 ? JSON.stringify(Object.fromEntries(sources.map((s) => [s.branch, s.head]))) : null,
+  };
+}
+
+/** The commits the reviews of a merge approved and that are still the heads of their branches. */
+export function approvedCommits(task: TaskRow): { branch: string; sha: string }[] {
+  if (task.type !== 'merge') return [];
+  const found = new Map<string, string>();
+  for (const review of taskDeps(task).filter((t) => t.type === 'review')) {
+    const sources = reviewSources(review.id);
+    if (!sources || approvalRefusal(review, sources, (id) => dbApi.listTasksByVerificationRoot(id))) continue;
+    for (const s of sources) if (s.head) found.set(s.branch, s.head);
+  }
+  return [...found].map(([branch, sha]) => ({ branch, sha }));
+}
+
 /** The sha a `merge` task's DONE will carry: the one sent, else the stored one,
  *  else the full sha the merge guard (`db.ts`) reads from the comment. */
 export function effectiveMergeSha(task: TaskRow, sha: string | null | undefined, comment: string | null | undefined): string | null {
@@ -399,6 +464,13 @@ export function effectiveMergeSha(task: TaskRow, sha: string | null | undefined,
  * show, and no single branch head contains the others. Once git proves every
  * branch in the base and inside the sha, a sha another task carries (the
  * base's head, typically) is accepted: the proof is the ancestry, not the sha.
+ *
+ * The reviews are read again (P01): the branch merged must still be at the
+ * commit they approved. With the two containments above, what entered the base
+ * through that branch is then the approved commit and nothing else. A branch
+ * rewritten during the merge (rebase, squash onto itself) is another commit:
+ * refused until it is reviewed again. The merge commit itself (a conflict
+ * resolution) is the merger's and is not covered by a review.
  */
 export function mergeCloseRefusal(task: TaskRow, sha: string | null): string | null {
   if (task.type !== 'merge') return null;
@@ -409,6 +481,13 @@ export function mergeCloseRefusal(task: TaskRow, sha: string | null): string | n
     sourceBranches: sources,
     sha,
   });
+  // A merge already DONE keeps its proof: its branches may be gone since.
+  if (verdict.refusal === null && task.status !== 'DONE') {
+    for (const review of taskDeps(task).filter((t) => t.type === 'review')) {
+      const held = approvalRefusal(review, reviewSources(review.id), (id) => dbApi.listTasksByVerificationRoot(id));
+      if (held) return held.reason;
+    }
+  }
   if (sources.length === 0) verdict.undecided.push('no source branch found in its dependencies');
   const owner = sha ? mergedShaOwner(task, sha) : null;
   const allSourcesProven = sources.length > 1 && verdict.refusal === null && verdict.undecided.length === 0;

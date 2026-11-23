@@ -46,7 +46,7 @@ import {
   type InterruptionReason,
 } from './interruption.js';
 import { MissionFenceRefusedError, profileLimits } from './resources.js';
-import { branchHeadSha, codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, taskRepo } from './code-gate.js';
+import { approvedCommits, codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, reviewBinding, reviewSources } from './code-gate.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
 import { ensureIntegrationBranch, usesIntegrationBranch } from './git-integration.js';
 import { chainLanding } from './chain-landing.js';
@@ -268,7 +268,7 @@ function fallbackOrchestratorMission(orchestratorName: string | null): string | 
  *  `merge` task's `review` deps, agreement across the WHOLE verification
  *  chain, and a `code` dep of a `full` pipeline only counts once its chain's
  *  merge is DONE, and one integrated into another base only once that base
- *  landed). Logic lives in merge-gate.ts. */
+ *  landed, and the `pass` is bound to the code as it is now). Logic lives in merge-gate.ts. */
 function depsGate(task: TaskRow): DepGate {
   return evaluateDeps(
     task,
@@ -279,14 +279,32 @@ function depsGate(task: TaskRow): DepGate {
       const row = dbApi.getTask(dep.id);
       return row ? chainLanding(row) : 'local';
     },
-    // Problem D: the code a review judged is its first dependency; its branch head must still be the one approved.
-    (review) => {
-      let codeId: string | undefined;
-      try { codeId = (JSON.parse(review.deps ?? '[]') as string[])[0]; } catch { codeId = undefined; }
-      const code = codeId ? dbApi.getTask(codeId) : undefined;
-      return code ? branchHeadSha(taskRepo(code), code.branch_name) : null;
-    },
+    (review) => reviewSources(review.id),
   );
+}
+
+/** Blocks a task its gate refuses for good, or logs what it waits for. */
+function holdOnGate(task: TaskRow, gate: DepGate & { ok: false }): void {
+  // Justified refusal (a merge whose review didn't say `pass`): we
+  // move the task to BLOCKED with the reason rather than leaving it
+  // silently undispatched — a stall with no reason forces a manual
+  // investigation, and blocking emits `task_blocked` which wakes the
+  // orchestrator.
+  // Same for a wait that never ends: a review asked for changes and no
+  // repair iteration exists past the limit (TODO #322).
+  const stall = gate.blockedReason ? null : repairWaitStall(gate, Date.now());
+  const blockedReason = gate.blockedReason ?? stall?.reason ?? null;
+  if (blockedReason) {
+    console.warn(`[dispatcher] task ${task.id} → BLOCKED: ${blockedReason}`);
+    dbApi.updateTaskStatus(task.id, 'BLOCKED', {
+      blockedReason,
+      blockedReasonCode: gate.blockedReason ? gate.blockedReasonCode ?? null : stall?.code ?? null,
+    });
+    lastWaitLogged.delete(task.id);
+  } else if (gate.waitingFor && lastWaitLogged.get(task.id) !== gate.waitingFor) {
+    lastWaitLogged.set(task.id, gate.waitingFor);
+    console.log(`[dispatcher] task ${task.id} waiting: ${gate.waitingFor}`);
+  }
 }
 
 /** Last wait reason logged per task: the dispatcher ticks every few seconds,
@@ -490,6 +508,17 @@ export function worktreeDirective(
       `When your worktree is green, the final move:\n\n${finish}\n\n` +
       `Then use that FULL sha (40 hex) for \`timon task done --merged-sha\`.`,
     );
+    const approved = approvedCommits(task);
+    if (approved.length > 0) {
+      parts.push(
+        `\n\n## Approved commit — hard rule\n\n` +
+        `The review approved these commits, and nothing else:\n\n` +
+        approved.map((a) => `- \`${a.branch}\` at \`${a.sha}\``).join('\n') +
+        `\n\nRight before integrating, check that \`git rev-parse <source-branch>\` still gives that commit; if it ` +
+        `does not, merge nothing and \`timon task block\` with the reason. Never rebase, amend, add to or delete ` +
+        `the source branch: resolve conflicts in your own merge commit. The daemon refuses the close otherwise.`,
+      );
+    }
   }
   return parts.join('');
 }
@@ -618,8 +647,9 @@ export async function resolveWorktree(task: TaskRow): Promise<WorktreeInfo | nul
   if (task.type === 'review') {
     let deps: string[];
     try { deps = JSON.parse(task.deps); } catch { return null; }
-    for (const depId of deps) {
-      const dep = dbApi.getTask(depId);
+    // A merge dependency has a worktree too: the code judged comes first.
+    const rows = deps.map((depId) => dbApi.getTask(depId));
+    for (const dep of [...rows.filter((d) => d?.type === 'code'), ...rows.filter((d) => d?.type !== 'code')]) {
       if (dep?.worktree_path && dep.branch_name && dep.base_branch && existsSync(dep.worktree_path)) {
         // The inherited worktree belongs to the parent, not the reviewer account.
         const cfg = loadConfig(dep.agent_name);
@@ -1213,26 +1243,7 @@ async function dispatch(): Promise<void> {
     }
     const gate = depsGate(task);
     if (!gate.ok) {
-      // Justified refusal (a merge whose review didn't say `pass`): we
-      // move the task to BLOCKED with the reason rather than leaving it
-      // silently undispatched — a stall with no reason forces a manual
-      // investigation, and blocking emits `task_blocked` which wakes the
-      // orchestrator.
-      // Same for a wait that never ends: a review asked for changes and no
-      // repair iteration exists past the limit (TODO #322).
-      const stall = gate.blockedReason ? null : repairWaitStall(gate, Date.now());
-      const blockedReason = gate.blockedReason ?? stall?.reason ?? null;
-      if (blockedReason) {
-        console.warn(`[dispatcher] task ${task.id} → BLOCKED: ${blockedReason}`);
-        dbApi.updateTaskStatus(task.id, 'BLOCKED', {
-          blockedReason,
-          blockedReasonCode: gate.blockedReason ? gate.blockedReasonCode ?? null : stall?.code ?? null,
-        });
-        lastWaitLogged.delete(task.id);
-      } else if (gate.waitingFor && lastWaitLogged.get(task.id) !== gate.waitingFor) {
-        lastWaitLogged.set(task.id, gate.waitingFor);
-        console.log(`[dispatcher] task ${task.id} waiting: ${gate.waitingFor}`);
-      }
+      holdOnGate(task, gate);
       continue;
     }
     lastWaitLogged.delete(task.id);
@@ -1358,6 +1369,17 @@ async function dispatch(): Promise<void> {
         pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
           worktreeDirective(task, wt, activeBranch),
       );
+      // The gate was read before the worktree was prepared: a commit that
+      // landed on the approved branch meanwhile holds the merge here. The close
+      // checks again, for a change made while the merge runs.
+      if (task.type === 'merge') {
+        const current = dbApi.getTask(taskId);
+        const recheck = current?.status === 'PENDING' ? depsGate(current) : null;
+        if (recheck && !recheck.ok) {
+          holdOnGate(task, recheck);
+          continue;
+        }
+      }
       // Last gesture before the effect: every refusal above leaves the task
       // unclaimed, so there is nothing to hand back on those paths. It also
       // drops a task closed or blocked while the steps above were awaited.
@@ -1366,6 +1388,12 @@ async function dispatch(): Promise<void> {
         continue;
       }
       liveClaims.add(claim);
+      // What the review judges is the code as it finds it, at every run: a
+      // commit landing after this line makes its verdict stale.
+      if (task.type === 'review') {
+        const binding = reviewBinding(taskId);
+        dbApi.bindReviewRun(taskId, claim, binding.sha, binding.heads);
+      }
       const missionId = await spawnAgent(
         effectiveAgentName,
         prompt.text,
@@ -1853,7 +1881,9 @@ function autoCloseTask(task: TaskRow, missionId: string): 'DONE' | 'BLOCKED' {
     });
     return 'BLOCKED';
   }
-  dbApi.setTaskStatusOnly(task.id, 'DONE', autoCloseComment(task, missionId));
+  const comment = autoCloseComment(task, missionId);
+  // A reply kept as the report is a work return; the generic sentence is none.
+  dbApi.setTaskStatusOnly(task.id, 'DONE', comment, comment === AUTO_CLOSED_COMMENT);
   return 'DONE';
 }
 

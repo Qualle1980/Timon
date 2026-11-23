@@ -967,10 +967,22 @@ db.transaction(() => {
 // (1 for the original code task, 2 for the first respawn after changes_requested,
 if (!taskCols.includes('iteration')) db.exec(`ALTER TABLE tasks ADD COLUMN iteration INTEGER NOT NULL DEFAULT 1`);
 if (!taskCols.includes('verification_root_id')) db.exec(`ALTER TABLE tasks ADD COLUMN verification_root_id TEXT`);
-// The commit a review judged (its code task's branch head when the review was created). A merge is
-// valid only for that commit: any later change of the code makes the approval stale (GitHub's rule
-// for stale approvals). NULL = the commit could not be read, which the merge gate refuses.
+// The commit a review judged: its code's branch head when the review started (when it was created, until
+// then). A merge is valid only for that commit: any later change of the code makes the approval stale
+// (GitHub's rule for stale approvals). NULL = never recorded (a review of an earlier version, or one that
+// never started) or unreadable: the merge gate refuses both.
 if (!taskCols.includes('reviewed_commit_sha')) db.exec(`ALTER TABLE tasks ADD COLUMN reviewed_commit_sha TEXT`);
+// A review of several code branches judges one commit of each: JSON, branch -> sha or null. NULL for the
+// usual review of one branch.
+if (!taskCols.includes('reviewed_heads')) db.exec(`ALTER TABLE tasks ADD COLUMN reviewed_heads TEXT`);
+// The task was closed by the orchestrator because its mission ended without closing it: no work return.
+// A row closed before the column existed carries that only as the opening of the comment the dispatcher
+// wrote, read once, here: no code compares that text any more.
+if (!taskCols.includes('auto_closed')) {
+  db.exec(`ALTER TABLE tasks ADD COLUMN auto_closed INTEGER NOT NULL DEFAULT 0`);
+  db.exec(`UPDATE tasks SET auto_closed = 1
+    WHERE status = 'DONE' AND substr(done_comment, 1, 33) = '[auto-closed by the orchestrator]'`);
+}
 // etc.). `verification_root_id` points at the original
 // code task — used to recover the
 // initial prompt on every respawn and to block the right task on escalation. Group
@@ -2306,6 +2318,10 @@ export type TaskRow = {
   verification_root_id: string | null;
   /** The commit a review judged (see the migration). */
   reviewed_commit_sha: string | null;
+  /** JSON branch -> sha, for a review of several branches (see the migration). */
+  reviewed_heads: string | null;
+  /** 1 = closed by the orchestrator, with no work return (see the migration). */
+  auto_closed: number;
   group_id: string | null;
   /** Group of volets in the series plan (see migration). NULL = no group. */
   plan_group: string | null;
@@ -2891,7 +2907,8 @@ const countInProgressStmt = db.prepare(
   `SELECT COUNT(*) as n FROM tasks WHERE status = 'IN_PROGRESS' AND mirror = 0`,
 );
 const updateTaskStatusStmt = db.prepare(
-  `UPDATE tasks SET status = ?, updated_at = ?, blocked_reason = ?, blocked_reason_code = ?, done_comment = ? WHERE id = ?`,
+  `UPDATE tasks SET status = ?, updated_at = ?, blocked_reason = ?, blocked_reason_code = ?, done_comment = ?, auto_closed = ?
+   WHERE id = ?`,
 );
 // interrupted_reason reset to NULL on
 // (re-)dispatch: the previous attempt's death cause
@@ -3053,7 +3070,18 @@ const setTaskVerificationMetaStmt = db.prepare(
 // --comment` just before exit, we do not want to clobber its done_comment with NULL.
 // Verification chain (code → review → code → …) of the same work: used by the merge
 const setTaskStatusOnlyStmt = db.prepare(
-  `UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?`,
+  `UPDATE tasks SET status = ?, updated_at = ?, auto_closed = ? WHERE id = ?`,
+);
+// `updated_at` is left alone: recording what is judged is no activity of the task, and the reconcile windows
+// read that column.
+const setTaskReviewedCommitStmt = db.prepare(
+  `UPDATE tasks SET reviewed_commit_sha = ?, reviewed_heads = ? WHERE id = ?`,
+);
+// With the former verdict gone: it was given on another commit, and an automatic close keeps the comment
+// it finds. Only under the caller's own claim: a close written meanwhile stands.
+const bindReviewRunStmt = db.prepare(
+  `UPDATE tasks SET reviewed_commit_sha = ?, reviewed_heads = ?, done_comment = NULL
+   WHERE id = ? AND dispatch_claim = ? AND status = 'IN_PROGRESS'`,
 );
 const setTaskBaseBranchStmt = db.prepare(
   `UPDATE tasks SET base_branch = ?, updated_at = ? WHERE id = ?`,
@@ -5152,6 +5180,7 @@ export const dbApi = {
       g.blockedReason,
       g.blockedReason ? encodeDaemonMessage(g.blockedReasonCode, redactText) : null,
       opts.doneComment ?? null,
+      0,
       id,
     );
     // Sha extracted from the comment (merger fallback) → we persist it for audit. New
@@ -5519,9 +5548,14 @@ export const dbApi = {
   setTaskVerificationMeta(id: string, iteration: number, rootId: string | null): void {
     setTaskVerificationMetaStmt.run(iteration, rootId, Date.now(), id);
   },
-  /** Records the commit a review judged. `null` when that commit could not be read. */
-  setTaskReviewedCommit(id: string, sha: string | null): void {
-    db.prepare(`UPDATE tasks SET reviewed_commit_sha = ?, updated_at = ? WHERE id = ?`).run(sha, Date.now(), id);
+  /** Records the commit a review judges, `null` when it could not be read;
+   *  `heads` (JSON) when it judges several branches. */
+  setTaskReviewedCommit(id: string, sha: string | null, heads: string | null = null): void {
+    setTaskReviewedCommitStmt.run(sha, heads, id);
+  },
+  /** The same for a review run starting under `claim`: its former verdict goes too. */
+  bindReviewRun(id: string, claim: string, sha: string | null, heads: string | null): void {
+    bindReviewRunStmt.run(sha, heads, id, claim);
   },
   /**
    * Handle SYSTEM DEATH of a task's mission (the agent never had a chance to
@@ -5606,8 +5640,10 @@ export const dbApi = {
    *  property: it is written ONLY if the task carries no comment at all.
    *  Its purpose is to qualify an automatic closure — so that the pilot and
    *  the verification-loop can tell "the agent had nothing to say" from "the
-   *  agent never closed anything". */
-  setTaskStatusOnly(id: string, status: TaskStatus, fallbackDoneComment?: string): void {
+   *  agent never closed anything".
+   *
+   *  `autoClosed` records the latter for the daemon itself (`auto_closed`). */
+  setTaskStatusOnly(id: string, status: TaskStatus, fallbackDoneComment?: string, autoClosed = false): void {
     const prev = getTaskStmt.get(id) as TaskRow | undefined;
     // The guard keeps reading the AGENT's comment: it mines a merge sha out of
     // it, and a synthetic sentence must never feed that.
@@ -5616,16 +5652,18 @@ export const dbApi = {
     const comment = existing && existing.trim().length > 0
       ? existing
       : (g.status === 'DONE' ? fallbackDoneComment ?? null : existing);
+    // A comment the agent left is a work return, even without a close.
+    const closedAlone = autoClosed && g.status === 'DONE' && comment !== existing ? 1 : 0;
     if (g.status !== status || comment !== existing) {
       // Merge guard fired (blocked_reason to write), or an automatic closure to
       // qualify: setTaskStatusOnlyStmt writes neither, so we switch to the full
       // statement — with the comment resolved above, never a clobber.
       updateTaskStatusStmt.run(
         g.status, Date.now(), g.blockedReason,
-        g.blockedReason ? encodeDaemonMessage(g.blockedReasonCode, redactText) : null, comment, id,
+        g.blockedReason ? encodeDaemonMessage(g.blockedReasonCode, redactText) : null, comment, closedAlone, id,
       );
     } else {
-      setTaskStatusOnlyStmt.run(status, Date.now(), id);
+      setTaskStatusOnlyStmt.run(status, Date.now(), closedAlone, id);
     }
     // Sha extracted from the comment (merger fallback) → we persist it.
     if (g.mergedSha) setTaskMergedShaStmt.run(g.mergedSha, Date.now(), id);
