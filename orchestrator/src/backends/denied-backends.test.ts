@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -264,7 +264,13 @@ test('explicit agent backend override naming a denied backend fails clearly', as
 
 test('buildUnderSeal with denial lifted still builds codex (sanity for the opt-out)', async () => {
   const { activeProfiles } = await import('./registry.js');
-  await withDenied('', async () => {
+  // Never the login of the machine the suite runs on.
+  const codexHome = mkdtempSync(join(tmpdir(), 'timon-denied-codex-home-'));
+  const saved = process.env.CODEX_AUTH_DIR;
+  process.env.CODEX_AUTH_DIR = codexHome;
+  writeFileSync(join(codexHome, 'auth.json'), JSON.stringify({ tokens: { access_token: 'fake', refresh_token: 'fake' } }));
+  try {
+    await withDenied('', async () => {
     activeProfiles();
     const spec = await buildUnderSeal('codex', {
       agentName: 'denied-witness',
@@ -275,7 +281,11 @@ test('buildUnderSeal with denial lifted still builds codex (sanity for the opt-o
       cfg: { cwd: TMP_HOME, model: 'gpt-5.6-sol', permission_mode: 'auto' },
     });
     assert.ok(spec.cmd);
-  });
+    });
+  } finally {
+    if (saved === undefined) delete process.env.CODEX_AUTH_DIR;
+    else process.env.CODEX_AUTH_DIR = saved;
+  }
 });
 
 /* ── Settings: empty env is opt-in; empty config/db/route still lift ───── */
