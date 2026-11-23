@@ -342,9 +342,14 @@ test('every repository template passes the check with the real npm: no error, no
     .filter((e) => e.isDirectory() && existsSync(join(root, e.name, 'package.json')))
     .map((e) => e.name);
   assert.ok(templates.length >= 24, `only ${templates.length} templates found`);
-  const reports = await Promise.all(templates.map(async (name) => {
-    const report = await checkPluginFolder(join(root, name), { pack: npmPackLister });
-    return { name, report };
+  // A few at a time: each check starts an npm process, and all of them at once
+  // hold more memory than the whole run may use on a CI machine.
+  const queue = [...templates];
+  const reports: { name: string; report: Awaited<ReturnType<typeof checkPluginFolder>> }[] = [];
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
+      reports.push({ name, report: await checkPluginFolder(join(root, name), { pack: npmPackLister }) });
+    }
   }));
   // Every template at once: one failing folder must not hide the others.
   const failing = reports.filter(({ report }) => report.packed.source !== 'npm'
