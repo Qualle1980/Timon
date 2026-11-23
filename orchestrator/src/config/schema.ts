@@ -358,7 +358,7 @@ export const TelemetrySchema = z.object({
   // Documented as the boolean it is meant to be; accepted as anything.
   enabled: z.unknown().optional().meta({
     type: 'boolean',
-    description: "Share anonymous usage statistics: true or false. Unset follows the app setting (on by default); any other value turns sharing off without invalidating the file. The TIMON_TELEMETRY environment variable overrides it.",
+    description: "Share anonymous usage statistics: true or false. Unset follows the app setting (off by default); any other value turns sharing off without invalidating the file. The TIMON_TELEMETRY environment variable overrides it.",
   }),
 });
 
