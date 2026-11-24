@@ -47,6 +47,8 @@ export type SessionOneShotArgs = {
   readonly openTimeoutMs: number;
   /** The whole one-shot, from the spawn; absent = only the driver's own idle limit. */
   readonly timeoutMs?: number;
+  /** Called right before the process starts; throws to stop the launch. */
+  readonly beforeLaunch?: () => void;
   /** Seal and scratch folder of the launch; called more than once, so idempotent. */
   release(): void;
 };
@@ -94,6 +96,7 @@ export async function runSessionOneShot(args: SessionOneShotArgs): Promise<strin
   let proc: ChildProcessWithoutNullStreams;
   try {
     assertSpawnPinned(spec);
+    args.beforeLaunch?.();
     proc = getHost().spawn(spec.cmd, spec.args, {
       cwd: spec.cwd ?? spawnOpts.cfg.cwd ?? process.cwd(),
       env: args.env,

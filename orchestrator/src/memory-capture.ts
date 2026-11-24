@@ -23,7 +23,7 @@ import {
 import { renderTranscript, oneShotPrompt } from './summary.js';
 import { settingBool, settingStr } from './settings.js';
 import { oneShotTarget } from './backends/index.js';
-import { backgroundCallAllowed, backgroundCallMade, backgroundCallStillAllowed, backgroundCallUnknown } from './background-model-calls.js';
+import { backgroundCallAllowed, countedOneShot } from './background-model-calls.js';
 
 const LIBRARIAN_NAME = 'TIMON.librarian';
 const MIN_USER_TURNS = 3;
@@ -106,10 +106,9 @@ async function captureMission(missionId: string): Promise<void> {
 
   let out: string;
   try {
-    out = await oneShotPrompt(agent, captureCfg, `# Mission transcript\n\n${capped}`, CAPTURE_SYSTEM_PROMPT, undefined, undefined, () => backgroundCallStillAllowed('fact_capture'));
-    backgroundCallMade('fact_capture');
+    out = await countedOneShot('fact_capture', 'background', (beforeLaunch) =>
+      oneShotPrompt(agent, captureCfg, `# Mission transcript\n\n${capped}`, CAPTURE_SYSTEM_PROMPT, undefined, undefined, beforeLaunch));
   } catch (err) {
-    backgroundCallUnknown('fact_capture');
     console.warn(`[memory-capture] extraction failed ${missionId.slice(0, 8)}: ${(err as Error).message}`);
     return;
   }

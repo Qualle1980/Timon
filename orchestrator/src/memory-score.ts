@@ -31,9 +31,7 @@ import { oneShotTarget } from './backends/index.js';
 import { isObjectivesPlaceholder } from './global-digest.js';
 import {
   backgroundCallAllowed,
-  backgroundCallStillAllowed,
-  backgroundCallMade,
-  backgroundCallUnknown,
+  countedOneShot,
   type ModelCallRequester,
   type NightlyJobClock,
 } from './background-model-calls.js';
@@ -142,10 +140,9 @@ async function scoreProject(
   const { name, cfg } = baseCfg(slug);
   let out: string;
   try {
-    out = await oneShotPrompt(name, cfg, userMsg, SCORE_SYSTEM_PROMPT, undefined, undefined, () => requestedBy === 'person' || backgroundCallStillAllowed('project_score'));
-    if (requestedBy !== 'person') backgroundCallMade('project_score');
+    out = await countedOneShot('project_score', requestedBy, (beforeLaunch) =>
+      oneShotPrompt(name, cfg, userMsg, SCORE_SYSTEM_PROMPT, undefined, undefined, beforeLaunch));
   } catch (err) {
-    if (requestedBy !== 'person') backgroundCallUnknown('project_score');
     console.warn(`[score] ${slug}: estimate failed — ${(err as Error).message}`);
     return false;
   }

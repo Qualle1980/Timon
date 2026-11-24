@@ -27,9 +27,7 @@ import { reviseMemoryRule, supersedeMemoryRule } from './memory-session-fence.js
 import { oneShotTarget } from './backends/index.js';
 import {
   backgroundCallAllowed,
-  backgroundCallStillAllowed,
-  backgroundCallMade,
-  backgroundCallUnknown,
+  countedOneShot,
   type ModelCallRequester,
   type NightlyJobClock,
 } from './background-model-calls.js';
@@ -242,10 +240,9 @@ async function curateProject(slug: string | null, requestedBy: ModelCallRequeste
   const { name, cfg } = baseCfg(slug);
   let out: string;
   try {
-    out = await oneShotPrompt(name, cfg, userMsg, CURATOR_SYSTEM_PROMPT, undefined, undefined, () => requestedBy === 'person' || backgroundCallStillAllowed('memory_synth'));
-    if (requestedBy !== 'person') backgroundCallMade('memory_synth');
+    out = await countedOneShot('memory_synth', requestedBy, (beforeLaunch) =>
+      oneShotPrompt(name, cfg, userMsg, CURATOR_SYSTEM_PROMPT, undefined, undefined, beforeLaunch));
   } catch (err) {
-    if (requestedBy !== 'person') backgroundCallUnknown('memory_synth');
     console.warn(`[memory-curate] ${label}: extraction failed — ${(err as Error).message}`);
     return;
   }

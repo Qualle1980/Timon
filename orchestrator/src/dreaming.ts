@@ -38,9 +38,7 @@ import { oneShotTarget } from './backends/index.js';
 import { isObjectivesPlaceholder } from './global-digest.js';
 import {
   backgroundCallAllowed,
-  backgroundCallStillAllowed,
-  backgroundCallMade,
-  backgroundCallUnknown,
+  countedOneShot,
   type ModelCallRequester,
   type NightlyJobClock,
 } from './background-model-calls.js';
@@ -278,10 +276,10 @@ async function dreamImprove(runId: string, requestedBy: ModelCallRequester = 'ba
     if (requestedBy !== 'person' && !backgroundCallAllowed('dream_improve')) break;
     let out: string;
     try {
-      out = await oneShotPrompt(name, cfg, userMsg, withCustom(IMPROVE_SYSTEM, 'improve'), undefined, settingNum('TIMON_DREAM_IMPROVE_TIMEOUT_MS'), () => requestedBy === 'person' || backgroundCallStillAllowed('dream_improve'));
-      if (requestedBy !== 'person') backgroundCallMade('dream_improve');
+      out = await countedOneShot('dream_improve', requestedBy, (beforeLaunch) =>
+        oneShotPrompt(name, cfg, userMsg, withCustom(IMPROVE_SYSTEM, 'improve'), undefined, settingNum('TIMON_DREAM_IMPROVE_TIMEOUT_MS'), beforeLaunch));
     }
-    catch (err) { if (requestedBy !== 'person') backgroundCallUnknown('dream_improve'); console.warn(`[dream] improve ${p.slug}: ${(err as Error).message}`); await delay(settingNum('TIMON_DREAM_SPACING_MS')); continue; }
+    catch (err) { console.warn(`[dream] improve ${p.slug}: ${(err as Error).message}`); await delay(settingNum('TIMON_DREAM_SPACING_MS')); continue; }
     for (const c of parseCands(out, settingNum('TIMON_DREAM_IMPROVE_PER_PROJECT'))) {
       if (known.includes(norm(c.title))) continue;
       known.push(norm(c.title));
@@ -305,10 +303,10 @@ async function dreamOpportunity(runId: string, requestedBy: ModelCallRequester =
   const { name, cfg } = baseCfg();
   let out: string;
   try {
-    out = await oneShotPrompt(name, cfg, userMsg, withCustom(OPP_SYSTEM, 'opportunity'), ['WebSearch', 'WebFetch'], settingNum('TIMON_DREAM_OPP_TIMEOUT_MS'), () => requestedBy === 'person' || backgroundCallStillAllowed('dream_opportunity'));
-    if (requestedBy !== 'person') backgroundCallMade('dream_opportunity');
+    out = await countedOneShot('dream_opportunity', requestedBy, (beforeLaunch) =>
+      oneShotPrompt(name, cfg, userMsg, withCustom(OPP_SYSTEM, 'opportunity'), ['WebSearch', 'WebFetch'], settingNum('TIMON_DREAM_OPP_TIMEOUT_MS'), beforeLaunch));
   }
-  catch (err) { if (requestedBy !== 'person') backgroundCallUnknown('dream_opportunity'); console.warn(`[dream] opportunity:${(err as Error).message}`); return 0; }
+  catch (err) { console.warn(`[dream] opportunity:${(err as Error).message}`); return 0; }
   let inserted = 0;
   for (const c of parseCands(out, settingNum('TIMON_DREAM_OPP_MAX'))) {
     if (known.includes(norm(c.title))) continue;

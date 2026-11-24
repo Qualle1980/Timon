@@ -124,16 +124,17 @@ async function handleMissionComplete(missionId: string): Promise<void> {
     return;
   }
 
+  if (!existsSync(agentDir(LIBRARIAN_NAME))) {
+    console.warn(`[librarian] agent "${LIBRARIAN_NAME}" not found — skip (missing seed?)`);
+    dbApi.setMissionDocumentedAt(missionId, Date.now());
+    return;
+  }
+
   if (!backgroundCallAllowed('librarian')) return;
 
   // Sets the lock BEFORE the spawn — if the spawn throws, we prefer stalling
   // to double-spawning on a mission_complete retry.
   dbApi.setMissionDocumentedAt(missionId, Date.now());
-
-  if (!existsSync(agentDir(LIBRARIAN_NAME))) {
-    console.warn(`[librarian] agent "${LIBRARIAN_NAME}" not found — skip (missing seed?)`);
-    return;
-  }
 
   const input = buildLibrarianInput(missionId, decision.projectSlug);
   let spawned = false;

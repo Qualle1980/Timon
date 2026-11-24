@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { renameSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
@@ -41,6 +42,8 @@ type Reason = (typeof BACKGROUND_MODEL_REASONS)[number];
 const { setSetting, invalidateSettingsCache } = await import('./settings.js');
 const { dbApi, db } = await import('./db.js');
 const { bus } = await import('./bus.js');
+const { getBackend } = await import('./backends/index.js');
+const { agentDir } = await import('./paths.js');
 const { upsertAgent } = await import('./agent.js');
 const { startDreamer } = await import('./dreaming.js');
 const { startProjectScorer } = await import('./memory-score.js');
@@ -199,24 +202,84 @@ test('a setting withdrawn during a pass stops its next call', async () => {
   assert.equal(counted().project_score?.calls, 1, 'a failed call is counted, as unknown');
 });
 
-test('a setting withdrawn during a call stops its retry on another model', async () => {
-  const { oneShotPrompt } = await import('./summary.js');
+/** One scoring call on a model the provider does not know; its outcome, and what was counted. */
+async function unknownModelScore(hooks: { duringRetrySetup?: () => void; secondAnswers?: boolean }): Promise<{ launches: number; made: number; unknown: number; refused: number }> {
+  configure({ TIMON_BACKGROUND_MODEL_CALLS: 'project_score', TIMON_SCORE_MODEL: 'claude:no-such-model' });
+  db.prepare('DELETE FROM background_model_call_counts').run();
+  db.prepare("UPDATE projects SET status = 'archived' WHERE slug <> 'idle-project'").run();
+  dbApi.upsertProject('idle-project', { kind: 'product', status: 'active', speech: 'ship it' });
   const spawn = host.spawn;
-  const run = async (allowed: () => boolean): Promise<number> => {
-    const before = launches;
-    host.spawn = ((...args: Parameters<typeof spawn>) => {
-      const child = spawn(...args);
-      // Before the exit the stub schedules: the CLI's word on the model.
-      process.nextTick(() => (child.stderr as PassThrough).emit('data', Buffer.from('unrecognized_model: no-such-model')));
-      return child;
-    }) as typeof spawn;
-    try {
-      await oneShotPrompt('idle.chat', { backend: 'claude', model: 'no-such-model', cwd: process.env.TIMON_HOME }, 'x', 'y', undefined, undefined, allowed).catch(() => '');
-    } finally { host.spawn = spawn; }
-    return launches - before;
+  const backend = getBackend('claude');
+  const buildSpawn = backend.buildSpawn;
+  const before = launches;
+  let builds = 0;
+  backend.buildSpawn = async (opts) => {
+    builds += 1;
+    const spec = await buildSpawn.call(backend, opts);
+    // The retry is being set up: past every check made before the launch.
+    if (builds === 2) hooks.duringRetrySetup?.();
+    return spec;
   };
-  assert.equal(await run(() => true), 2, 'control: the retry exists');
-  assert.equal(await run(() => false), 1);
+  host.spawn = ((...args: Parameters<typeof spawn>) => {
+    const child = spawn(...args);
+    const answers = hooks.secondAnswers && launches - before === 2;
+    process.nextTick(() => {
+      if (!answers) { (child.stderr as PassThrough).emit('data', Buffer.from('unrecognized_model: no-such-model')); return; }
+      const line = (o: unknown): void => { (child.stdout as PassThrough).emit('data', `${JSON.stringify(o)}\n`); };
+      line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '{"revenue_potential":10,"progress":10}' }] } });
+      line({ type: 'result', subtype: 'success', is_error: false, result: 'ok' });
+    });
+    return child;
+  }) as typeof spawn;
+  try {
+    const { runScoringPass } = await import('./memory-score.js');
+    await runScoringPass(true, { requestedBy: 'background' });
+  } finally {
+    host.spawn = spawn;
+    backend.buildSpawn = buildSpawn;
+    configure({ TIMON_SCORE_MODEL: '' });
+  }
+  const row = listBackgroundModelCallCounts(backgroundCallDay()).find((r) => r.reason === 'project_score');
+  return { launches: launches - before, made: row?.made ?? 0, unknown: row?.unknown ?? 0, refused: row?.refused ?? 0 };
+}
+
+test('a retry on another model is a second launch, counted as one', async () => {
+  assert.deepEqual(await unknownModelScore({ secondAnswers: true }), { launches: 2, made: 1, unknown: 1, refused: 0 });
+  assert.deepEqual(await unknownModelScore({}), { launches: 2, made: 0, unknown: 2, refused: 0 });
+});
+
+test('a setting withdrawn while the retry is set up stops its launch', async () => {
+  const out = await unknownModelScore({ duringRetrySetup: () => configure({ TIMON_BACKGROUND_MODEL_CALLS: '' }) });
+  assert.deepEqual(out, { launches: 1, made: 0, unknown: 1, refused: 1 });
+});
+
+test('a setting withdrawn while the first launch is set up stops it: nothing started, nothing called', async () => {
+  configure({ TIMON_BACKGROUND_MODEL_CALLS: 'project_score,mission_title' });
+  db.prepare('DELETE FROM background_model_call_counts').run();
+  const { chat } = seed();
+  const { runScoringPass } = await import('./memory-score.js');
+  const { generateMissionTitle } = await import('./mission-titles.js');
+  const before = launches;
+  const running = [runScoringPass(true, { requestedBy: 'background' }), generateMissionTitle(chat)];
+  // Both passed their check and await the setup of the provider.
+  configure({ TIMON_BACKGROUND_MODEL_CALLS: '' });
+  await Promise.all(running);
+  assert.equal(launches - before, 0);
+  for (const reason of ['project_score', 'mission_title']) {
+    const row = counted()[reason];
+    assert.equal(row?.calls, 0, reason);
+    assert.ok((row?.refused ?? 0) > 0, reason);
+  }
+});
+
+test('no librarian on this machine: no decision is counted for it', async () => {
+  const dir = agentDir('TIMON.librarian');
+  renameSync(dir, `${dir}-away`);
+  try {
+    const day = await idleDay(['librarian']);
+    assert.equal(day.reasons.librarian, undefined);
+    assert.equal(day.launches, 0);
+  } finally { renameSync(`${dir}-away`, dir); }
 });
 
 test('a decision is counted only where a call could follow', async () => {

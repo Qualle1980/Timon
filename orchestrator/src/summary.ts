@@ -253,8 +253,8 @@ export async function oneShotPrompt(
   systemPrompt: string = SUMMARY_SYSTEM_PROMPT,
   extraAllowedTools?: string[],
   timeoutMs?: number,
-  /** Asked again before a second launch: a background call may have been withdrawn since. */
-  mayRetry: () => boolean = () => true,
+  /** Called right before each process starts, with nothing awaited in between; throws to stop the launch. */
+  beforeLaunch?: () => void,
 ): Promise<string> {
   const target = oneShotTarget(agentCfg.backend, agentCfg.model);
   if (target.movedFrom) {
@@ -263,16 +263,16 @@ export async function oneShotPrompt(
     recordOneShotProviderMove(target.movedFrom, target.backend.name, agentName);
   }
   try {
-    return await runOneShot(agentName, agentCfg, target.backend, target.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs);
+    return await runOneShot(agentName, agentCfg, target.backend, target.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs, beforeLaunch);
   } catch (err) {
     // A model slug the CLI does not know (a copilot-style `claude-haiku-4.5`
     // handed to claude, a setting typed by hand) failed every memory capture
     // of a tester with HTTP 404 (21/10/2026). One more try on the provider's
     // own default: the job is a summary, the exact model is not the point.
     const fallback = unknownModelFallback(target.backend.name, target.model, (err as Error).message);
-    if (!fallback.retry || !mayRetry()) throw err;
+    if (!fallback.retry) throw err;
     console.warn(`[summary] ${agentName}: ${target.backend.name} does not know model ${target.model}; retrying with ${fallback.model ?? 'its default model'}`);
-    return await runOneShot(agentName, agentCfg, target.backend, fallback.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs);
+    return await runOneShot(agentName, agentCfg, target.backend, fallback.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs, beforeLaunch);
   }
 }
 
@@ -297,6 +297,7 @@ async function runOneShot(
   systemPrompt: string,
   extraAllowedTools: string[] | undefined,
   timeoutMs: number | undefined,
+  beforeLaunch: (() => void) | undefined,
 ): Promise<string> {
   const minimalCfg: AgentConfig = {
     backend: backend.name as AgentConfig['backend'],
@@ -355,7 +356,7 @@ async function runOneShot(
   // waited for one until the timeout (TIM-0129). Its own driver runs the one-shot instead.
   if (backend.openSession) {
     return runSessionOneShot({
-      backend, spawnOpts, spec, release, timeoutMs,
+      backend, spawnOpts, spec, release, timeoutMs, beforeLaunch,
       env: { ...systemEnv(), ...(spec.env ?? {}) },
       openTimeoutMs: settingNum('TIMON_SESSION_ONE_SHOT_OPEN_MS'),
     });
@@ -368,6 +369,7 @@ async function runOneShot(
     let proc: ChildProcessWithoutNullStreams;
     try {
       assertSpawnPinned(spec);
+      beforeLaunch?.();
       proc = getHost().spawn(spec.cmd, spec.args, {
         cwd: spec.cwd ?? minimalCfg.cwd ?? process.cwd(),
         // Same reason as for `missionEnv` (SECRETS-VAULT.md §6.1): the summariser is

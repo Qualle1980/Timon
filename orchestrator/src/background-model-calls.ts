@@ -109,7 +109,7 @@ export function backgroundCallAllowed(reason: BackgroundModelReason, now: number
   return false;
 }
 
-/** Before a second try of a call already allowed: the setting may be withdrawn meanwhile. Counts nothing. */
+/** For a call already decided: the setting may be withdrawn meanwhile. Counts nothing. */
 export function backgroundCallStillAllowed(reason: BackgroundModelReason): boolean {
   return allowedBackgroundReasons().has(reason);
 }
@@ -125,6 +125,41 @@ export function backgroundCallMade(reason: BackgroundModelReason, now: number = 
  */
 export function backgroundCallUnknown(reason: BackgroundModelReason, now: number = Date.now()): void {
   dbApi.bumpBackgroundModelCall(backgroundCallDay(now), reason, 'unknown');
+}
+
+/** Asked right before each process of a one-shot starts; throws when it may not. */
+export type BeforeLaunch = () => void;
+
+/**
+ * Runs a one-shot under its reason and counts every process it started: a retry
+ * on another model is a second launch. Only the launch that answered is `made`;
+ * one that failed may have reached its provider and is `unknown`. A setting
+ * withdrawn while the launch was being set up stops it and is a refusal.
+ * A person's request passes through, ungated and uncounted.
+ */
+export async function countedOneShot(
+  reason: BackgroundModelReason,
+  requestedBy: ModelCallRequester,
+  run: (beforeLaunch?: BeforeLaunch) => Promise<string>,
+): Promise<string> {
+  if (requestedBy === 'person') return run();
+  let launches = 0;
+  let answered = false;
+  try {
+    const out = await run(() => {
+      if (!backgroundCallStillAllowed(reason) && !backgroundCallAllowed(reason)) {
+        throw new Error(`background model call ${reason} is no longer allowed`);
+      }
+      launches += 1;
+    });
+    answered = true;
+    return out;
+  } finally {
+    for (let i = 1; i <= launches; i += 1) {
+      if (answered && i === launches) backgroundCallMade(reason);
+      else backgroundCallUnknown(reason);
+    }
+  }
 }
 
 /** A one-shot ran on another provider than the one configured (never silent). */

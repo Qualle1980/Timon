@@ -32,7 +32,7 @@ import { loadConfig, type AgentConfig } from './agent-config.js';
 import { bus, type BusEvent } from './bus.js';
 import { settingNum } from './settings.js';
 import { resolveMissionTitleLlm } from './mission-title-model.js';
-import { backgroundCallAllowed, backgroundCallMade, backgroundCallStillAllowed, backgroundCallUnknown } from './background-model-calls.js';
+import { backgroundCallAllowed, countedOneShot, type BeforeLaunch } from './background-model-calls.js';
 
 /** Upper bound of a generated title, in characters: a list row, not a summary. */
 export const MISSION_TITLE_MAX_CHARS = 80;
@@ -45,7 +45,7 @@ Write the title in the language of the message. Output the title alone: no quote
 no explanation, no markdown, one line.`;
 
 /** What the one-shot needs to know of the mission to run on its own LLM. */
-export type TitleOneShot = (agentName: string, cfg: AgentConfig, userMessage: string, systemPrompt: string, timeoutMs: number) => Promise<string>;
+export type TitleOneShot = (agentName: string, cfg: AgentConfig, userMessage: string, systemPrompt: string, timeoutMs: number, beforeLaunch?: BeforeLaunch) => Promise<string>;
 
 export type MissionTitleDeps = {
   /** The one-shot runner; injected by the tests, `oneShotPrompt` otherwise. */
@@ -82,9 +82,9 @@ export function titlePromptExcerpt(firstMessage: string): string {
   return flat.length > PROMPT_EXCERPT_CHARS ? `${flat.slice(0, PROMPT_EXCERPT_CHARS)}…` : flat;
 }
 
-async function defaultOneShot(agentName: string, cfg: AgentConfig, userMessage: string, systemPrompt: string, timeoutMs: number): Promise<string> {
+async function defaultOneShot(agentName: string, cfg: AgentConfig, userMessage: string, systemPrompt: string, timeoutMs: number, beforeLaunch?: BeforeLaunch): Promise<string> {
   const { oneShotPrompt } = await import('./summary.js');
-  return oneShotPrompt(agentName, cfg, userMessage, systemPrompt, undefined, timeoutMs, () => backgroundCallStillAllowed('mission_title'));
+  return oneShotPrompt(agentName, cfg, userMessage, systemPrompt, undefined, timeoutMs, beforeLaunch);
 }
 
 /** Whether the turn that just ended was the mission's first: the kickoff is its only user message so far. */
@@ -127,13 +127,12 @@ export async function generateMissionTitle(
   cfg = { ...cfg, backend: llm.backend as AgentConfig['backend'], model: llm.model ?? undefined, reasoningEffort: undefined };
   const timeoutMs = settingNum('TIMON_MISSION_TITLE_TIMEOUT_MS');
   try {
-    const raw = await (deps.oneShot ?? defaultOneShot)(mission.agent_name, cfg, excerpt, TITLE_SYSTEM_PROMPT, timeoutMs);
-    backgroundCallMade('mission_title');
+    const raw = await countedOneShot('mission_title', 'background', (beforeLaunch) =>
+      (deps.oneShot ?? defaultOneShot)(mission.agent_name, cfg, excerpt, TITLE_SYSTEM_PROMPT, timeoutMs, beforeLaunch));
     const title = sanitizeTitle(raw);
     if (!title) return 'kept';
     return dbApi.setMissionTitleIfUnclaimed(missionId, title, 'generated') ? 'written' : 'kept';
   } catch (err) {
-    backgroundCallUnknown('mission_title');
     console.warn(`[mission-titles] ${missionId}: title generation failed: ${(err as Error).message}`);
     // The list still needs a title: use the first words of the ask.
     const fallback = sanitizeTitle(excerpt);

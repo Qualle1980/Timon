@@ -107,7 +107,7 @@ import { settingNum } from './settings.js';
 import { admitAgentMessage, clearAgentPairs, isHumanInput, resetAgentPairs } from './agent-pair-breaker.js';
 import { isMirrorTask } from './task-mirror.js';
 import { missionLastTurnFailed } from './task-close-evidence.js';
-import { backgroundCallAllowed, backgroundCallMade, backgroundCallUnknown } from './background-model-calls.js';
+import { backgroundCallStillAllowed, backgroundCallAllowed, backgroundCallMade, backgroundCallUnknown } from './background-model-calls.js';
 
 /** Aggregation window before a wake — absorbs bursts of task completions.
  *  Short (1 s) to keep the SLA "every inbox processed within a minute" while
@@ -1456,15 +1456,17 @@ export async function askUnclosedTaskMission(
     dbApi.setMissionClosureIgnored(missionId, true);
     return false;
   }
+  // No question can be sent any more: the setting is read, no decision is counted.
+  const spent = count.asked >= MAX_CLOSURE_QUESTIONS;
   // Refused: nobody will ask, and replaying the task after the idle reap would
   // cost more calls than the question. The reap hands it to a person instead.
   // A failed turn is no clean end: its death stays a system death.
-  if (!backgroundCallAllowed('closure_question')) {
+  if (!(spent ? backgroundCallStillAllowed : backgroundCallAllowed)('closure_question')) {
     if (!missionLastTurnFailed(missionId)) dbApi.markMissionClosureRefused(missionId);
     return false;
   }
   // A question lost on the way is not one the agent ignored.
-  if (count.asked >= MAX_CLOSURE_QUESTIONS) return false;
+  if (spent) return false;
   closureQuestions.set(missionId, { ...count, asked: count.asked + 1 });
   try {
     const delivered = (await send(missionId, CLOSURE_QUESTION)) === 'delivered';
