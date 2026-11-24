@@ -25,7 +25,7 @@ import { recordWriteOrigin } from '../../write-origin.js';
 import { promptRewriteRefusal, rejectOverride } from '../../users/privileged-overrides.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { runBackfill } from '../../memory-backfill.js';
-import { MemoryRuleError, addMemoryRule } from '../../memory-rule-add.js';
+import { MemoryRuleError, addMemoryRule, RULE_KINDS } from '../../memory-rule-add.js';
 import { addMemoryProposal, editMemoryRule, memoryOverview, removeMemoryRule, searchMemoryHits } from '../../memory-queries.js';
 import { acceptMemoryProposal } from '../../memory-session-fence.js';
 import { runSynthesisNow } from '../../memory-synthesize.js';
@@ -314,6 +314,10 @@ export function registerRoutes(app: Router): void {
       const status = action === 'accept' ? 'accepted' : 'rejected';
       const changed = p.status === 'pending';
       let rule = undefined as ReturnType<typeof dbApi.decideProposal>;
+      if (changed && status === 'accepted' && dbApi.mergeTargetGone(p)) {
+        res.status(409).json(apiError('proposal_refused', 'the rule this proposal merges into is no longer active'));
+        return;
+      }
       if (changed) {
         const actor = requestActor(req);
         rule = acceptMemoryProposal(p, status, actor.id);
@@ -357,10 +361,14 @@ export function registerRoutes(app: Router): void {
           res.status(400).json(apiError('memory_rule_refused', 'text is required and cannot be empty'));
           return;
         }
-        const scope = project ? 'project' : 'agent';
+        if (!(RULE_KINDS as readonly string[]).includes(kind)) {
+          res.status(400).json(apiError('memory_rule_refused', `invalid kind '${kind}' — expected: ${RULE_KINDS.join('|')}`));
+          return;
+        }
+        const scope = project && body.scope !== 'agent' ? 'project' : 'agent';
         const proposal = addMemoryProposal({
           scope,
-          project,
+          project: scope === 'project' ? project : null,
           agent: scope === 'agent' ? mission.agent_name : null,
           kind,
           text,

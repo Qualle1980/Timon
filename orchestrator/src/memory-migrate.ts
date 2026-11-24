@@ -104,7 +104,7 @@ export function backfillMemoryFromFiles(): void {
       const pg = agentMemoryFile(agent, 'pieges.md');
       if (!existsSync(pg)) continue;
       for (const text of parseListItems(readFileSync(pg, 'utf8'))) {
-        dbApi.insertRule({ scope: 'agent', agent, kind: 'pitfall', text, source: 'manual' });
+        dbApi.insertRule({ scope: 'agent', agent, kind: 'pitfall', text, source: 'manual', trust: 'import' });
         ruleN++;
       }
     }
@@ -115,7 +115,7 @@ export function backfillMemoryFromFiles(): void {
         const p = projectMemoryFile(slug, file);
         if (!existsSync(p)) continue;
         for (const text of parseListItems(readFileSync(p, 'utf8'))) {
-          dbApi.insertRule({ scope: 'project', project: slug, kind, text, source: 'manual' });
+          dbApi.insertRule({ scope: 'project', project: slug, kind, text, source: 'manual', trust: 'import' });
           ruleN++;
         }
       }

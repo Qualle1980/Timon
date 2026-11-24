@@ -505,6 +505,28 @@ test('a mission cannot start the passes that change rules', async () => {
   }
 });
 
+test('a merge whose target is gone is not accepted as a new rule', async () => {
+  const target = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: `merge target ${randomUUID()}` });
+  const text = `merged text ${randomUUID()}`;
+  const id = dbApi.insertProposal({
+    scope: 'project', project: 'proj-a', kind: 'pitfall', text, action: 'merge', targetRuleId: target, ownerUserId: owner.id,
+  });
+  assert.equal((await call('DELETE', `/api/memory/rules/${target}`, person)).status, 200);
+  const accept = await call('POST', `/api/memory/proposals/${id}`, person, { action: 'accept' });
+  assert.equal(accept.status, 409);
+  assert.equal(dbApi.listRules().some((r) => r.text === text), false);
+  assert.equal(dbApi.getProposal(id)?.status, 'pending');
+  assert.equal((await call('POST', `/api/memory/proposals/${id}`, person, { action: 'reject' })).status, 200);
+});
+
+test('a mission proposes a known kind only, and for its own agent when it says so', async () => {
+  assert.equal((await call('POST', '/api/memory/rules', mission, { kind: 'invented', text: `kind ${randomUUID()}` })).status, 400);
+  const own = await call('POST', '/api/memory/rules', mission, { scope: 'agent', agent: 'p07.other', text: `own ${randomUUID()}` });
+  assert.equal(own.status, 201);
+  const p = own.json.proposal as { scope: string; agent: string; project: string | null };
+  assert.deepEqual([p.scope, p.agent, p.project], ['agent', 'p07.coder', null]);
+});
+
 test('person can delete and patch', async () => {
   const text = `editable ${randomUUID()}`;
   const created = await call('POST', '/api/memory/rules', person, {

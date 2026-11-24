@@ -8888,6 +8888,9 @@ export const dbApi = {
   countPendingProposals(): number {
     return (db.prepare(`SELECT COUNT(*) n FROM memory_proposals WHERE status='pending'`).get() as { n: number }).n;
   },
+  mergeTargetGone(p: Pick<MemoryProposalRow, 'action' | 'target_rule_id'>): boolean {
+    return p.action === 'merge' && (p.target_rule_id === null || this.getRule(p.target_rule_id)?.status !== 'active');
+  },
   /** Decide a proposal. On 'accepted': insert the corresponding curated rule, or apply a
    *  merge to its target. Sessions are fenced by the caller (`memory-queries.ts`). */
   decideProposal(
@@ -8897,6 +8900,8 @@ export const dbApi = {
   ): MemoryRuleRow | undefined {
     const p = this.getProposal(id);
     if (!p || p.status !== 'pending') return undefined;
+    // A merge changes a rule that is there; without it, its text would come back as a new one.
+    if (status === 'accepted' && p.action === 'merge' && this.mergeTargetGone(p)) return undefined;
     const now = Date.now();
     let rule: MemoryRuleRow | undefined;
     const tx = db.transaction(() => {
