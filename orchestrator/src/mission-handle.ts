@@ -75,11 +75,13 @@ export function processHandle(proc: ChildProcessWithoutNullStreams): MissionHand
   // A tree is ended by the pid of its root: only a process Node itself started
   // has one that is certainly ours. Anything else is asked through its own `kill`.
   const spawned: boolean = proc instanceof ChildProcess;
+  // A value, not `!== null`: an object that never carried the field has not exited.
+  const exitSeen = (): boolean => typeof proc.exitCode === 'number' || typeof proc.signalCode === 'string';
   let stopping = false;
   return {
     get pid() { return proc.pid; },
     kill: (signal) => {
-      if (ended()) return;
+      if (exitSeen()) return;
       if (signal === 'SIGKILL' && spawned) {
         forceEndProcessTree(proc);
         return;
@@ -88,7 +90,7 @@ export function processHandle(proc: ChildProcessWithoutNullStreams): MissionHand
       try { proc.kill(signal); } catch { /* already gone */ }
     },
     stop: (opts) => {
-      if (ended() || stopping) return;
+      if (exitSeen() || stopping) return;
       stopping = true;
       if (!spawned) { proc.kill('SIGTERM'); return; }
       stopProcessTreeWithGrace(proc, { graceMs: opts?.graceMs ?? MISSION_STOP_GRACE_MS });
