@@ -29,18 +29,21 @@ function mapCodexEvent(raw) {
             return [];
         case 'turn.completed': {
             const e = raw;
+            // Codex does not report a USD cost; leave it absent (never 0).
+            const usage = e.usage;
             return [{
                     type: 'result',
                     payload: {
                         type: 'result',
                         subtype: 'success',
                         is_error: false,
-                        total_cost_usd: 0,
-                        usage: {
-                            input_tokens: e.usage?.input_tokens ?? 0,
-                            output_tokens: e.usage?.output_tokens ?? 0,
-                            cache_read_input_tokens: e.usage?.cached_input_tokens ?? 0,
-                        },
+                        ...(usage ? {
+                            usage: {
+                                input_tokens: typeof usage.input_tokens === 'number' ? usage.input_tokens : null,
+                                output_tokens: typeof usage.output_tokens === 'number' ? usage.output_tokens : null,
+                                cache_read_input_tokens: typeof usage.cached_input_tokens === 'number' ? usage.cached_input_tokens : null,
+                            },
+                        } : {}),
                     },
                 }];
         }
@@ -53,7 +56,6 @@ function mapCodexEvent(raw) {
                         subtype: 'error',
                         is_error: true,
                         error: e.error?.message ?? 'turn failed',
-                        total_cost_usd: 0,
                     },
                 }];
         }
@@ -75,7 +77,6 @@ function mapCodexEvent(raw) {
                         subtype: 'error',
                         is_error: true,
                         error: e.message,
-                        total_cost_usd: 0,
                     },
                 }];
         }

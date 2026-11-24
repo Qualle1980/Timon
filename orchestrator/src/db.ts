@@ -78,6 +78,8 @@ import {
   setRedactionSource,
 } from './secrets/redact.js';
 import { daemonMessage, encodeDaemonMessage, type DaemonMessage } from './daemon-message.js';
+import { TURN_USAGE_TABLE_SQL, type MonthlyUsageBucket, type TurnUsage, type TurnUsageRow } from './turn-usage.js';
+import { splitBackendInstance } from './backends/instance-id.js';
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
 
@@ -2191,6 +2193,12 @@ CREATE TABLE IF NOT EXISTS mission_span_totals (
 ) WITHOUT ROWID;
 `);
 
+// Per finished turn: one row, written when the `result` event is handled.
+// Unknown figures stay NULL; a known zero stays 0. UNIQUE(event_id) makes a
+// replay a no-op; UNIQUE(mission_id, turn_key) lets a later complete report
+// correct the same turn without adding a row.
+db.exec(TURN_USAGE_TABLE_SQL);
+
 export {
   SPAN_KINDS, SPAN_STATUSES,
   type SpanKind, type SpanStatus, type SpanOpenOp, type SpanCloseOp, type SpanOp,
@@ -3785,6 +3793,43 @@ const updateUsageStmt = db.prepare(
                        tokens_in = COALESCE(?, tokens_in),
                        tokens_out = COALESCE(?, tokens_out)
    WHERE id = ?`,
+);
+const sumTurnUsageStmt = db.prepare(
+  `UPDATE missions SET (total_cost_usd, tokens_in, tokens_out) = (
+     SELECT COALESCE(SUM(u.cost_usd), missions.total_cost_usd), COALESCE(SUM(u.input_tokens), missions.tokens_in),
+            COALESCE(SUM(u.output_tokens), missions.tokens_out)
+       FROM turn_usage u WHERE u.mission_id = missions.id)
+   WHERE id = ?`,
+);
+const turnUsageEventStmt = db.prepare(`SELECT 1 FROM turn_usage WHERE event_id = ?`);
+const upsertTurnUsageStmt = db.prepare(
+  `INSERT INTO turn_usage (
+      id, mission_id, turn_key, event_id, ts, backend, account, requested_model, used_model,
+      input_tokens, cached_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens,
+      cost_usd, reported_cost_usd, status
+    ) VALUES (
+      @id, @mission_id, @turn_key, @event_id, @ts, @backend, @account, @requested_model, @used_model,
+      @input_tokens, @cached_read_tokens, @cache_write_tokens, @output_tokens, @reasoning_tokens,
+      @cost_usd, @reported_cost_usd, @status
+    )
+    ON CONFLICT(mission_id, turn_key) DO UPDATE SET
+      event_id = excluded.event_id,
+      ts = excluded.ts,
+      used_model = COALESCE(excluded.used_model, used_model),
+      input_tokens = COALESCE(excluded.input_tokens, input_tokens),
+      cached_read_tokens = COALESCE(excluded.cached_read_tokens, cached_read_tokens),
+      cache_write_tokens = COALESCE(excluded.cache_write_tokens, cache_write_tokens),
+      output_tokens = COALESCE(excluded.output_tokens, output_tokens),
+      reasoning_tokens = COALESCE(excluded.reasoning_tokens, reasoning_tokens),
+      cost_usd = COALESCE(excluded.cost_usd, cost_usd),
+      reported_cost_usd = COALESCE(excluded.reported_cost_usd, reported_cost_usd),
+      status = CASE WHEN excluded.status = 'missing' THEN status ELSE excluded.status END`,
+);
+const listTurnUsageStmt = db.prepare(`SELECT * FROM turn_usage WHERE mission_id = ? ORDER BY event_id`);
+const clearTurnUsageStmt = db.prepare(`DELETE FROM turn_usage WHERE mission_id = ?`);
+const lastReportedCostStmt = db.prepare(
+  `SELECT reported_cost_usd AS cost FROM turn_usage
+    WHERE mission_id = ? AND reported_cost_usd IS NOT NULL ORDER BY event_id DESC LIMIT 1`,
 );
 const updateSessionStmt = db.prepare(
   `UPDATE missions SET session_id = ? WHERE id = ?`,
@@ -6824,6 +6869,60 @@ export const dbApi = {
   ): void {
     updateUsageStmt.run(cost, tokensIn, tokensOut, id);
   },
+
+  /** One finished turn, one row. The same event again changes nothing; a later report
+   *  of the same turn completes its row. The mission's totals follow the rows, and
+   *  keep the last report where no turn has a figure of its own. */
+  recordTurnUsage(input: {
+    missionId: string;
+    turnKey: string;
+    eventId: number;
+    ts: number;
+    backend: string;
+    requestedModel: string | null;
+    usage: TurnUsage;
+  }): void {
+    db.transaction(() => {
+      if (turnUsageEventStmt.get(input.eventId)) return;
+      const { backend, accountId } = splitBackendInstance(input.backend);
+      upsertTurnUsageStmt.run({
+        ...input.usage,
+        id: randomUUID(),
+        mission_id: input.missionId,
+        turn_key: input.turnKey,
+        event_id: input.eventId,
+        ts: input.ts,
+        backend,
+        account: accountId,
+        requested_model: input.requestedModel,
+      });
+      sumTurnUsageStmt.run(input.missionId);
+    })();
+  },
+  listTurnUsage(missionId: string): TurnUsageRow[] {
+    return listTurnUsageStmt.all(missionId) as TurnUsageRow[];
+  },
+  /** The amount a provider last reported in this mission, whatever it counted. */
+  lastReportedCost(missionId: string): number | null {
+    const row = lastReportedCostStmt.get(missionId) as { cost: number } | undefined;
+    return row?.cost ?? (getMissionStmt.get(missionId) as MissionRow | undefined)?.total_cost_usd ?? null;
+  },
+  /** Per calendar month (UTC) and backend: sums of the KNOWN figures, and how many turns have none. */
+  monthlyTurnUsage(opts: { month?: string | null; backend?: string | null; viewer?: DbViewer | null } = {}): MonthlyUsageBucket[] {
+    const owner = ownerSql(opts.viewer ?? null, 'missions', 'm.owner_user_id');
+    const month = opts.month ?? null;
+    const backend = opts.backend ?? null;
+    return db.prepare(
+      `SELECT strftime('%Y-%m', t.ts / 1000, 'unixepoch') AS month, t.backend AS backend, COUNT(*) AS turns,
+              SUM(t.cost_usd) AS cost_usd, SUM(t.input_tokens) AS tokens_in, SUM(t.output_tokens) AS tokens_out,
+              SUM(t.cost_usd IS NULL) AS unknown_cost_turns,
+              SUM(t.input_tokens IS NULL OR t.output_tokens IS NULL) AS unknown_token_turns
+         FROM turn_usage t JOIN missions m ON m.id = t.mission_id
+        WHERE (? IS NULL OR strftime('%Y-%m', t.ts / 1000, 'unixepoch') = ?)
+          AND (? IS NULL OR t.backend = ?) AND ${owner.sql}
+        GROUP BY 1, 2 ORDER BY 1 DESC, 2`,
+    ).all(month, month, backend, backend, ...owner.params) as MonthlyUsageBucket[];
+  },
   setMissionSession(id: string, sessionId: string): void {
     updateSessionStmt.run(sessionId, id);
   },
@@ -9758,6 +9857,8 @@ export const dbApi = {
       const left = (t: string) => db.prepare(`SELECT 1 FROM ${t} WHERE mission_id = ? LIMIT 1`).get(missionId);
       const emptied = !left('events') && !(archive && left('archive.events'));
       if (emptied) {
+        // History gone: drop the per-turn usage rows with it.
+        clearTurnUsageStmt.run(missionId);
         // A row still waiting for its backfill has nothing left to fold in.
         db.prepare(`UPDATE mission_stats SET event_count = 0, ready = 1, backfill_cursor = backfill_upto
                      WHERE mission_id = ?`).run(missionId);

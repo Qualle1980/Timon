@@ -1,0 +1,134 @@
+/**
+ * Usage of one finished turn (`turn_usage`). A figure the provider did not
+ * report is null, never 0.
+ *
+ * A `result` may carry the figures of its turn, of the process or of the whole
+ * conversation, and nothing in the figure says which. The provider's codec does,
+ * in `payload.usage_counters`. What no codec declared is not attributed to a turn.
+ */
+
+export type UsageCounters = { cost?: 'turn' | 'process'; tokens?: 'turn' };
+export type TurnUsageStatus = 'reported' | 'partial' | 'missing';
+
+export type TurnUsage = {
+  input_tokens: number | null;
+  cached_read_tokens: number | null;
+  cache_write_tokens: number | null;
+  output_tokens: number | null;
+  reasoning_tokens: number | null;
+  cost_usd: number | null;
+  /** As the provider sent it, whatever it counts. */
+  reported_cost_usd: number | null;
+  /** Named by the provider, never copied from the request. */
+  used_model: string | null;
+  status: TurnUsageStatus;
+};
+
+export type TurnUsageRow = TurnUsage & {
+  id: string;
+  mission_id: string;
+  turn_key: string;
+  event_id: number;
+  ts: number;
+  backend: string | null;
+  account: string | null;
+  requested_model: string | null;
+};
+
+export type MonthlyUsageBucket = {
+  month: string;
+  backend: string | null;
+  turns: number;
+  cost_usd: number | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  unknown_cost_turns: number;
+  unknown_token_turns: number;
+};
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function figure(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function usedModel(p: Record<string, unknown> | null): string | null {
+  if (typeof p?.model === 'string' && p.model) return p.model;
+  const models = Object.keys(record(p?.modelUsage) ?? {});
+  return models.length === 1 ? models[0] || null : null;
+}
+
+/**
+ * `processCost` is the last amount the running process reported, undefined
+ * before its first. A process that resumes a conversation may go on counting
+ * from where the previous one stopped (`earlierCost`) or start again: only an
+ * amount below the earlier one proves a fresh counter, anything else is unknown.
+ */
+function turnCost(
+  scope: UsageCounters['cost'],
+  reported: number | null,
+  processCost: number | undefined,
+  earlierCost: number | null,
+): number | null {
+  if (reported === null || scope === undefined) return null;
+  if (scope === 'turn') return reported;
+  if (processCost !== undefined) return reported >= processCost ? reported - processCost : reported;
+  return earlierCost !== null && earlierCost > 0 && reported >= earlierCost ? null : reported;
+}
+
+export function turnUsageOf(
+  payload: unknown,
+  seen: { processCost?: number; earlierCost: number | null } = { earlierCost: null },
+): TurnUsage {
+  const p = record(payload);
+  const counters = record(p?.usage_counters);
+  const usage = counters?.tokens === 'turn' ? record(p?.usage) : null;
+  const scope = counters?.cost === 'turn' || counters?.cost === 'process' ? counters.cost : undefined;
+  const reported = figure(p?.total_cost_usd);
+  const figures = {
+    input_tokens: figure(usage?.input_tokens),
+    cached_read_tokens: figure(usage?.cache_read_input_tokens),
+    cache_write_tokens: figure(usage?.cache_creation_input_tokens),
+    output_tokens: figure(usage?.output_tokens),
+    reasoning_tokens: figure(usage?.reasoning_tokens),
+    cost_usd: turnCost(scope, reported, seen.processCost, seen.earlierCost),
+  };
+  const main = [figures.input_tokens, figures.output_tokens, figures.cost_usd];
+  const known = Object.values(figures).some((n) => n !== null);
+  return {
+    ...figures,
+    reported_cost_usd: reported,
+    used_model: usedModel(p),
+    status: main.every((n) => n !== null) ? 'reported' : known ? 'partial' : 'missing',
+  };
+}
+
+/** Safe to run twice. */
+export const TURN_USAGE_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS turn_usage (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL,
+  turn_key TEXT NOT NULL,
+  event_id INTEGER NOT NULL,
+  ts INTEGER NOT NULL,
+  backend TEXT,
+  account TEXT,
+  requested_model TEXT,
+  used_model TEXT,
+  input_tokens INTEGER,
+  cached_read_tokens INTEGER,
+  cache_write_tokens INTEGER,
+  output_tokens INTEGER,
+  reasoning_tokens INTEGER,
+  cost_usd REAL,
+  reported_cost_usd REAL,
+  status TEXT NOT NULL CHECK(status IN ('reported', 'partial', 'missing')),
+  UNIQUE(event_id),
+  UNIQUE(mission_id, turn_key),
+  FOREIGN KEY (mission_id) REFERENCES missions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_turn_usage_mission ON turn_usage(mission_id, ts);
+CREATE INDEX IF NOT EXISTS idx_turn_usage_month ON turn_usage(ts, backend);
+`;

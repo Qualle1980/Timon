@@ -41,6 +41,12 @@ function count(v) {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
 }
 
+/** Sum of what was reported; null as long as nothing was.
+ *  @param {number | null} sum @param {unknown} v @returns {number | null} */
+function add(sum, v) {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? (sum ?? 0) + v : sum;
+}
+
 /**
  * Display name of a Pi tool. Pi's `bash` takes `{ command }`, the shape the chat and
  * `humanize-tool` know as `Bash`; the others keep Pi's own name, their arguments differ from
@@ -83,8 +89,10 @@ export class PiEventMapper {
     this.events = runtime.events;
     /** @type {number | null} */
     this.contextWindow = null;
-    this.usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-    this.cost = 0;
+    /** @type {{ input: number | null, output: number | null, cacheRead: number | null, cacheWrite: number | null }} */
+    this.usage = { input: null, output: null, cacheRead: null, cacheWrite: null };
+    /** @type {number | null} */
+    this.cost = null;
     this.lastText = '';
     /** @type {number | null} */
     this.contextTokens = null;
@@ -101,8 +109,10 @@ export class PiEventMapper {
 
   /** Clears what belongs to one turn. */
   beginTurn() {
-    this.usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-    this.cost = 0;
+    /** @type {{ input: number | null, output: number | null, cacheRead: number | null, cacheWrite: number | null }} */
+    this.usage = { input: null, output: null, cacheRead: null, cacheWrite: null };
+    /** @type {number | null} */
+    this.cost = null;
     this.lastText = '';
     this.contextTokens = null;
     this.toolsShown = new Set();
@@ -200,11 +210,11 @@ export class PiEventMapper {
     if (!message || message.role !== 'assistant') return [];
     const usage = asRecord(message.usage);
     if (usage) {
-      this.usage.input += count(usage.input);
-      this.usage.output += count(usage.output);
-      this.usage.cacheRead += count(usage.cacheRead);
-      this.usage.cacheWrite += count(usage.cacheWrite);
-      this.cost += count(asRecord(usage.cost)?.total);
+      this.usage.input = add(this.usage.input, usage.input);
+      this.usage.output = add(this.usage.output, usage.output);
+      this.usage.cacheRead = add(this.usage.cacheRead, usage.cacheRead);
+      this.usage.cacheWrite = add(this.usage.cacheWrite, usage.cacheWrite);
+      this.cost = add(this.cost, asRecord(usage.cost)?.total);
       // What the model saw on this call, its own answer included: the context the next call starts from.
       const total = count(usage.totalTokens)
         || count(usage.input) + count(usage.output) + count(usage.cacheRead) + count(usage.cacheWrite);
@@ -270,6 +280,7 @@ export class PiEventMapper {
         ...(error && status !== null ? { api_error_status: status } : {}),
         ...(this.lastText ? { result: this.lastText } : {}),
         ...(this.stopReason ? { stop_reason: this.stopReason } : {}),
+        usage_counters: { cost: 'turn', tokens: 'turn' },
         total_cost_usd: this.cost,
         usage: {
           input_tokens: this.usage.input,

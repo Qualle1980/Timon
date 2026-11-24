@@ -145,7 +145,7 @@ test('a cost in another currency is not read as dollars', () => {
   mapper.beginTurn();
   mapper.update(upd({ sessionUpdate: 'usage_update', used: 1, size: 2, cost: { amount: 9, currency: 'EUR' } }));
   const [result] = mapper.finishTurn({ stopReason: 'end_turn' });
-  assert.equal((result!.payload as { total_cost_usd: number }).total_cost_usd, 0);
+  assert.equal((result!.payload as { total_cost_usd?: number }).total_cost_usd, undefined);
 });
 
 test('opencode spans: turn, tool spans keyed by toolCallId, closed with their outcome', () => {
@@ -209,7 +209,7 @@ test('hermes turn: full sequence, plan as a todo list, tool content as result te
   const result = events.at(-1)!.payload as Rec;
   assert.equal(result.result, 'The directory is empty.');
   assert.deepEqual(result.usage, { input_tokens: 4200, output_tokens: 95, cache_read_input_tokens: 0, reasoning_tokens: 640 });
-  assert.equal(result.total_cost_usd, 0);
+  assert.equal(result.total_cost_usd, undefined, 'hermes reported no USD amount');
 });
 
 test('hermes spans: the thinking block is a span, the plan and the tool are instantaneous/closed', () => {

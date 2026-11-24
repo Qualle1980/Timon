@@ -449,8 +449,9 @@ export class AcpEventMapper {
     const stop = outcome.stopReason ?? null;
     const failed = Boolean(outcome.error) || (stop !== null && FAILED_STOP_REASONS.has(stop));
     // A cumulative cost that went down means the agent restarted its counter.
+    // No usage_update with a USD amount → cost stays unknown (absent), never 0.
     const cost = this.cumulativeCost === null
-      ? 0
+      ? null
       : this.cumulativeCost >= this.turnCostBase ? this.cumulativeCost - this.turnCostBase : this.cumulativeCost;
     const u = outcome.usage;
 
@@ -463,7 +464,8 @@ export class AcpEventMapper {
         ...(failed ? { error: outcome.error ?? `agent stopped: ${stop}` } : {}),
         ...(this.lastText ? { result: this.lastText } : {}),
         ...(stop ? { stop_reason: stop } : {}),
-        total_cost_usd: cost,
+        usage_counters: { cost: 'turn', tokens: 'turn' },
+        ...(cost !== null ? { total_cost_usd: cost } : {}),
         ...(u ? {
           usage: {
             input_tokens: u.inputTokens,

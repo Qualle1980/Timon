@@ -454,7 +454,6 @@ export function createEventMapper(events) {
                             error: str(data.message) ?? 'copilot session error',
                             ...(str(data.errorType) ? { error_type: data.errorType } : {}),
                             ...(status !== undefined ? { api_error_status: status } : {}),
-                            total_cost_usd: 0,
                         },
                     }];
             }
@@ -479,7 +478,6 @@ export function createEventMapper(events) {
                             type: 'result',
                             subtype: 'success',
                             is_error: false,
-                            total_cost_usd: 0,
                             ...(typeof usage.sessionDurationMs === 'number' ? { duration_ms: usage.sessionDurationMs } : {}),
                             ...(typeof usage.totalApiDurationMs === 'number' ? { duration_api_ms: usage.totalApiDurationMs } : {}),
                             ...(typeof usage.premiumRequests === 'number' ? { premium_requests: usage.premiumRequests } : {}),

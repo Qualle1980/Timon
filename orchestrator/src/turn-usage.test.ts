@@ -1,0 +1,165 @@
+/** Usage per turn: unknown is never zero, and a total is never read as a turn. */
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+const home = mkdtempSync(join(tmpdir(), 'timon-turn-usage-'));
+process.env.TIMON_HOME = home;
+// No provider CLI on PATH for this file.
+process.env.PATH = join(home, 'empty-bin');
+writeFileSync(join(home, 'timon.config.json'), JSON.stringify({ agents: {} }));
+
+const { turnUsageOf, TURN_USAGE_TABLE_SQL } = await import('./turn-usage.js');
+const { resultSuccessEvent, resultErrorEvent } = await import('./backends/codecs/events.js');
+const { quotaAnswerKind } = await import('./rate-limit.js');
+const { db, dbApi } = await import('./db.js');
+
+const TURN = { cost: 'turn', tokens: 'turn' };
+const PROCESS = { cost: 'process', tokens: 'turn' };
+const result = (cost: number | null, counters: unknown = TURN, extra: Record<string, unknown> = {}) => ({
+  type: 'result', subtype: 'success', is_error: false, usage_counters: counters,
+  ...(cost !== null ? { total_cost_usd: cost } : {}),
+  usage: { input_tokens: 10, output_tokens: 4, cache_read_input_tokens: 3, cache_creation_input_tokens: 2 },
+  ...extra,
+});
+const near = (a: number | null, b: number) => assert.ok(a !== null && Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+
+function mission(): string {
+  const id = randomUUID();
+  dbApi.createMission(id, 'timon.main', 'usage probe');
+  return id;
+}
+
+/** What `processEvent` does with a `result`. `proc` is the running process. */
+function turn(id: string, payload: Record<string, unknown>, proc: { cost?: number } = {}, key?: string, backend = 'acme') {
+  const usage = turnUsageOf(payload, { processCost: proc.cost, earlierCost: proc.cost === undefined ? dbApi.lastReportedCost(id) : null });
+  proc.cost = usage.reported_cost_usd ?? proc.cost;
+  const ev = dbApi.insertEvent(id, 'result', payload);
+  const u = payload.usage as { input_tokens?: number; output_tokens?: number } | undefined;
+  dbApi.updateMissionUsage(id, usage.reported_cost_usd, u?.input_tokens ?? null, u?.output_tokens ?? null);
+  const write = { missionId: id, turnKey: key ?? `event:${ev.id}`, eventId: ev.id, ts: ev.timestamp, backend, requestedModel: 'asked', usage };
+  dbApi.recordTurnUsage(write);
+  return write;
+}
+
+test('codecs: what was not reported is absent or null, a known zero stays 0', () => {
+  const bare = resultSuccessEvent().payload as Record<string, unknown>;
+  assert.equal('total_cost_usd' in bare, false);
+  assert.equal('usage' in bare, false);
+  const some = resultSuccessEvent({ usage: { inputTokens: 5 } }).payload as { usage: Record<string, unknown> };
+  assert.deepEqual(some.usage, { input_tokens: 5, output_tokens: null, cache_read_input_tokens: null });
+  assert.equal('total_cost_usd' in (resultErrorEvent({ error: 'boom' }).payload as object), false);
+  assert.equal((resultSuccessEvent({ totalCostUsd: 0 }).payload as { total_cost_usd: number }).total_cost_usd, 0);
+});
+
+test('an unreported output is still read as no answer by the quota detector', () => {
+  const p = (output: unknown) => ({ result: 'You have hit your usage limit', usage: { input_tokens: 0, output_tokens: output } });
+  assert.equal(quotaAnswerKind(p(null)), quotaAnswerKind(p(0)));
+  assert.notEqual(quotaAnswerKind(p(0)), null);
+  assert.equal(quotaAnswerKind(p(7)), null);
+});
+
+test('a turn: figures, cache columns apart, unknown null, zero 0', () => {
+  assert.deepEqual(turnUsageOf(result(0.5)), {
+    input_tokens: 10, cached_read_tokens: 3, cache_write_tokens: 2, output_tokens: 4, reasoning_tokens: null,
+    cost_usd: 0.5, reported_cost_usd: 0.5, used_model: null, status: 'reported',
+  });
+  assert.equal(turnUsageOf(result(0)).cost_usd, 0);
+  assert.equal(turnUsageOf(result(null)).cost_usd, null);
+  assert.equal(turnUsageOf(result(null)).status, 'partial');
+  const aborted = turnUsageOf({ type: 'result', subtype: 'cancelled', usage_counters: TURN });
+  assert.equal(aborted.status, 'missing');
+  assert.equal(aborted.input_tokens, null);
+});
+
+test('figures no codec attributed to a turn are not shown as one, the mission keeps its last report', () => {
+  const id = mission();
+  turn(id, result(0.1, null));
+  turn(id, result(0.4, null));
+  const rows = dbApi.listTurnUsage(id);
+  assert.deepEqual(rows.map((r) => [r.cost_usd, r.input_tokens, r.reported_cost_usd, r.status]), [[null, null, 0.1, 'missing'], [null, null, 0.4, 'missing']]);
+  const m = dbApi.getMission(id)!;
+  assert.deepEqual([m.total_cost_usd, m.tokens_in, m.tokens_out], [0.4, 10, 4]);
+});
+
+test('per turn: the mission total is the sum', () => {
+  const id = mission();
+  turn(id, result(0.1));
+  turn(id, result(0.2));
+  const m = dbApi.getMission(id)!;
+  near(m.total_cost_usd, 0.3);
+  assert.deepEqual([m.tokens_in, m.tokens_out], [20, 8]);
+});
+
+test('per process: the difference within a process, a new process below the last amount starts again', () => {
+  const id = mission();
+  const first = {};
+  turn(id, result(0.1, PROCESS), first);
+  turn(id, result(0.3, PROCESS), first);
+  const second = {};
+  turn(id, result(0.05, PROCESS), second);
+  turn(id, result(0.5, PROCESS), second);
+  const costs = dbApi.listTurnUsage(id).map((r) => r.cost_usd);
+  for (const [i, want] of [0.1, 0.2, 0.05, 0.45].entries()) near(costs[i]!, want);
+  near(dbApi.getMission(id)!.total_cost_usd, 0.8);
+});
+
+test('per process: a new process at or above the last amount may count on, its first turn is unknown', () => {
+  const id = mission();
+  turn(id, result(0.1, PROCESS), {});
+  const second = {};
+  turn(id, result(0.4, PROCESS), second);
+  turn(id, result(0.5, PROCESS), second);
+  const costs = dbApi.listTurnUsage(id).map((r) => r.cost_usd);
+  assert.equal(costs[1], null);
+  near(costs[2]!, 0.1);
+});
+
+test('the same event twice is one row; a later report of the turn completes it', () => {
+  const id = mission();
+  const write = turn(id, { type: 'result', subtype: 'cancelled', usage_counters: TURN }, {}, 'turn-1');
+  dbApi.recordTurnUsage(write);
+  dbApi.recordTurnUsage({ ...write, usage: turnUsageOf(result(9)) });
+  assert.deepEqual(dbApi.listTurnUsage(id).map((r) => [r.status, r.cost_usd]), [['missing', null]]);
+  turn(id, result(0.2), {}, 'turn-1');
+  turn(id, { type: 'result', usage_counters: TURN }, {}, 'turn-1');
+  assert.deepEqual(dbApi.listTurnUsage(id).map((r) => [r.status, r.cost_usd, r.input_tokens]), [['reported', 0.2, 10]]);
+});
+
+test('requested and used model, backend and account, are kept apart', () => {
+  const id = mission();
+  turn(id, result(0.1, TURN, { modelUsage: { 'real-model': {} } }), {}, undefined, 'acme@acct12');
+  turn(id, result(0.1, TURN, { modelUsage: { a: {}, b: {} } }));
+  const [one, two] = dbApi.listTurnUsage(id);
+  assert.deepEqual([one!.requested_model, one!.used_model, one!.backend, one!.account], ['asked', 'real-model', 'acme', 'acct12']);
+  assert.equal(two!.used_model, null);
+});
+
+test('month: sums of the known, count of the unknown, only what the viewer sees', () => {
+  const id = mission();
+  const other = mission();
+  db.prepare(`UPDATE missions SET owner_user_id = ? WHERE id = ?`).run('u-own', id);
+  db.prepare(`UPDATE missions SET owner_user_id = ? WHERE id = ?`).run('u-other', other);
+  turn(id, result(0.5), {}, undefined, 'monthly');
+  turn(id, { type: 'result' }, {}, undefined, 'monthly');
+  turn(other, { type: 'result' }, {}, undefined, 'monthly');
+  const month = new Date().toISOString().slice(0, 7);
+  const all = dbApi.monthlyTurnUsage({ month, backend: 'monthly' });
+  assert.deepEqual(all, [{ month, backend: 'monthly', turns: 3, cost_usd: 0.5, tokens_in: 10, tokens_out: 4, unknown_cost_turns: 2, unknown_token_turns: 2 }]);
+  const seen = (id: string) => dbApi.monthlyTurnUsage({ month, backend: 'monthly', viewer: { id, isSuperadmin: false } });
+  assert.equal(seen('u-own')[0]!.turns, 2);
+  assert.deepEqual([seen('u-other')[0]!.turns, seen('u-other')[0]!.cost_usd], [1, null]);
+  assert.deepEqual(seen('u-none'), []);
+});
+
+test('the table is added twice without harm and goes with its mission', () => {
+  db.exec(TURN_USAGE_TABLE_SQL);
+  const id = mission();
+  turn(id, result(0.1));
+  db.prepare(`DELETE FROM events WHERE mission_id = ?`).run(id);
+  db.prepare(`DELETE FROM missions WHERE id = ?`).run(id);
+  assert.deepEqual(dbApi.listTurnUsage(id), []);
+});
