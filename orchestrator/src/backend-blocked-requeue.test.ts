@@ -10,6 +10,7 @@
  * touches a business block, and does not loop on a limit that left no
  * exclusion behind.
  */
+import '../tests/helpers/all-backends.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';

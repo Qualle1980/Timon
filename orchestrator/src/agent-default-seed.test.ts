@@ -6,6 +6,7 @@
  * long as any agent remains. The kernel plans without a fiber that could stay
  * PENDING and exit the daemon with code 2.
  */
+import '../tests/helpers/all-backends.js';
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

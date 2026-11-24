@@ -45,6 +45,14 @@ export type NoticesDeps = {
   stateFile: string;
   fetch?: FetchLike;
   now?: () => Date;
+  /**
+   * Resolved feed URL. `null` means no request (off or invalid); the built-in
+   * URL is never substituted. Absent, `url` or the built-in default.
+   */
+  getUrl?: () => string | null;
+  /** The person turned this feed's address off. */
+  feedOff?: () => boolean;
+  /** Fixed URL for tests that pin one address; ignored when `getUrl` is set. */
   url?: string;
   log?: (message: string) => void;
 };
@@ -64,7 +72,7 @@ export class NoticesFeed {
 
   /** Off, or a build run from the sources: no request, no notice. */
   private allowed(): boolean {
-    return this.deps.channel() !== 'dev' && this.deps.enabled();
+    return this.deps.channel() !== 'dev' && this.deps.enabled() && !this.deps.feedOff?.();
   }
 
   readState(): PersistedState {
@@ -106,11 +114,21 @@ export class NoticesFeed {
     return this.running;
   }
 
+  private feedUrl(): string | null {
+    if (this.deps.getUrl) return this.deps.getUrl();
+    return this.deps.url ?? NOTICES_URL;
+  }
+
   private async run(): Promise<void> {
     if (!this.allowed()) return;
     const log = this.deps.log ?? ((message: string) => console.warn(`[updates] ${message}`));
+    const target = this.feedUrl();
+    if (target === null) {
+      log('no notice taken from the feed: the feed URL is invalid');
+      return;
+    }
     try {
-      const res = await fetchManifest(this.deps.fetch ?? fetch, this.deps.url ?? NOTICES_URL);
+      const res = await fetchManifest(this.deps.fetch ?? fetch, target);
       if (!res.ok) throw new Error(`notice feed HTTP ${res.status}`);
       const body = await readCapped(res, NOTICES_ENVELOPE_MAX);
       const persisted = this.readState();

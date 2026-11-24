@@ -3,6 +3,7 @@
  * rights of the account that acts. Refusals come first: manifest, anonymous,
  * account without the right; then what the facade never lets through.
  */
+import '../../tests/helpers/all-backends.js';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

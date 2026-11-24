@@ -2,6 +2,7 @@
  * The sign-in check of the official Codex provider: what launches, what refuses before any CLI or
  * network, and what the doctor reports — through the real registry, the real seal and the real vault.
  */
+import '../../tests/helpers/all-backends.js';
 import '../test-home.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';

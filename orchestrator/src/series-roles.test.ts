@@ -5,6 +5,7 @@
  *
  * `node --test --import tsx src/series-roles.test.ts`
  */
+import '../tests/helpers/all-backends.js';
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

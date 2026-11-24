@@ -3,6 +3,7 @@
  * in for it. Through the real registry: the account is a row of the database, its folder the one the
  * daemon opened to the plugin's `scratch.link`, its profile the `codex@<id>` instance.
  */
+import '../../tests/helpers/all-backends.js';
 import '../test-home.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';

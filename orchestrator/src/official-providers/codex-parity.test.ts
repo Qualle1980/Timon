@@ -1,3 +1,4 @@
+import '../../tests/helpers/all-backends.js';
 import { mcpScriptPaths } from '../backends/mcp-paths.js';
 import { resolve as resolveMcpRoot } from 'node:path';
 const { timon: TIMON_MCP_PATH, forms: PERMISSION_MCP_PATH } = mcpScriptPaths(resolveMcpRoot(import.meta.dirname, '../..'));

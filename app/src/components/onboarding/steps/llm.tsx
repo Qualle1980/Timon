@@ -9,7 +9,7 @@
  *
  * The terms sit under the two choices, with one line saying that anonymous
  * usage statistics are sent and a one-click way to turn them off. No box to
- * tick: sharing is on by default, an opt-out.
+ * tick: sharing is off by default, the line shows only while it is on.
  */
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { ArrowRight, Check, ChevronRight, ExternalLink } from 'lucide-react';

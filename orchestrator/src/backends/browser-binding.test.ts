@@ -8,6 +8,7 @@ import { TIMON_HOME } from '../paths.js';
 import { getBackend } from './index.js';
 import { mountOfficialProviders, stubCliBinaries, buildUnderSeal } from '../../tests/helpers/official-providers.js';
 
+process.env.TIMON_DENIED_BACKENDS = '';
 await stubCliBinaries('grok');
 await mountOfficialProviders();
 

@@ -5,6 +5,7 @@
  *
  * Real processes (a fake CLI on the PATH), the real facade, the real allowlist.
  */
+import '../../tests/helpers/all-backends.js';
 import '../test-home.js';
 import '../../tests/helpers/paid-license.js';
 import { test } from 'node:test';

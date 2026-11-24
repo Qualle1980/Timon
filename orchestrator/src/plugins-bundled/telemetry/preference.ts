@@ -3,9 +3,9 @@
  *
  * Same order as every other setting — environment, then `timon.config.json`,
  * then the settings table, then the default — but NOT through the settings
- * registry: the registry reads an unparsable value as "use the default", and
- * the default here is ON. For a privacy switch a value nobody can read must
- * mean OFF, whichever source holds it. The row is also kept out of the
+ * registry: the default here is OFF, nothing is sent without someone asking for
+ * it, and a value nobody can read must mean OFF too, whichever source holds it
+ * (the registry would fall through to the next one). The row is also kept out of the
  * registry so the generic `PUT /api/settings/:key` (open during first run)
  * cannot write it: only `PUT /api/telemetry/preference` does, for a person.
  */
@@ -76,7 +76,7 @@ export function resolvePreference(sources: PreferenceSources = {}): TelemetryPre
   }
   if (stored !== null) return decide(stored, 'settings');
 
-  return { enabled: true, source: 'default', malformed: false };
+  return { enabled: false, source: 'default', malformed: false };
 }
 
 /** Only the settings row is ours to write; an env or config value wins over it. */

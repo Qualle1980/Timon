@@ -4,6 +4,7 @@
  * backend that never appears, with nothing pointing at the example itself.
  * No network: the OpenRouter listing is declared, never fetched here.
  */
+import '../../tests/helpers/all-backends.js';
 import '../test-home.js';
 import '../../tests/helpers/paid-license.js';
 import { test } from 'node:test';

@@ -10,17 +10,19 @@ Timon runs on your computer, and your agents' work stays there. A few things lea
 - [**licence data**](#your-licence), so your licence key works on this computer;
 - [**the agency offer**](#the-agency-offer), only if you ask for it.
 
+Separately, Timon may contact a short list of hosts on its own while idle (update and announcement feeds, optional CLI version checks). That inventory is below under [Outgoing contacts while idle](#outgoing-contacts-while-idle). Feed addresses are configurable; see [Upgrading](../installation/upgrading.md).
+
 What your agents send to the AI providers you connect goes to those providers, under their own terms, and never through us. What Timon keeps on your own computer is described in [What Timon keeps on your computer](#what-timon-keeps-on-your-computer).
 
 ## Usage statistics
 
-Timon can send **anonymous usage statistics** to the Timon team: which features are used, how often agent turns succeed, where setup stops. They tell us what to fix first. Sharing is **on by default** and you can turn it off at any time.
+Timon can send **anonymous usage statistics** to the Timon team: which features are used, how often agent turns succeed, where setup stops. They tell us what to fix first. Sharing is **off by default**: nothing is sent until you turn it on, and you can turn it off again at any time.
 
-This applies however you installed Timon: the installed app and Timon run from its source code both send them, and both turn them off the same way (see [Turning statistics off](#turning-statistics-off)).
+This applies however you installed Timon: the installed app and Timon run from its source code both follow the same setting (see [Turning statistics off](#turning-statistics-off)).
 
 ### When it starts
 
-The first event, **App started**, leaves about 10 seconds after Timon starts, before any screen. The setup screen **Choose your LLM** says that statistics are sent, with a **Turn them off** link that switches them off at once; you can also do it later, see [Turning statistics off](#turning-statistics-off). After that, events wait in a short queue and leave in the background every 10 seconds.
+Nothing leaves until someone turns sharing on, in **Settings → System → Privacy**, in `timon.config.json` or with `TIMON_TELEMETRY=1`. From then on, the first event, **App started**, leaves about 10 seconds after Timon starts. While statistics are sent, the setup screen **Choose your LLM** says so; unless the environment or the configuration file decides, a **Turn them off** link there switches them off at once. After that, events wait in a short queue and leave in the background every 10 seconds.
 
 ### What is sent
 
@@ -88,13 +90,28 @@ That identifier is not the only one, though. Like any server, the statistics ser
 
 Any one of these stops all sending:
 
-- **Settings → System → Privacy**: on the **Share anonymous usage statistics** row, click **Turn off** (or **Turn them off** on the setup screen). It takes effect at once, without restarting: what was waiting is dropped, one last message says you turned it off, and nothing leaves after it. An administrator of your Timon can change it; an agent cannot.
+- **Settings → System → Privacy**: on the **Share anonymous usage statistics** row, click **Turn off** (or **Turn them off** on the setup screen), unless the environment or the configuration file decides. It takes effect at once, without restarting: what was waiting is dropped, one last message says you turned it off, and nothing leaves after it. An administrator of your Timon can change it; an agent cannot.
 - In `timon.config.json`: `"telemetry": { "enabled": false }`. This wins over the setting in the app.
 - The environment variable `TIMON_TELEMETRY=0`. This wins over everything else, and nothing is sent at all, not even the last message.
 
 A value that is neither a clear yes nor a clear no (`"telemetry": { "enabled": "maybe" }`) is read as **off**. When the configuration file or the environment decides, the row in Settings says which one and offers no button; changing it from the app answers where to change it.
 
 Sending never slows Timon down: statistics wait in a short queue, are sent in the background, and are dropped if the network does not answer.
+
+## Outgoing contacts while idle
+
+These are contacts the daemon or desktop can make on a timer or soon after start, without you clicking anything. User-driven calls (opening a provider chat, installing a plugin, downloading a speech model you chose) are outside this list.
+
+| Contact | File (approx.) | Host | Trigger | Switch |
+|---|---|---|---|---|
+| Signed Timon releases list | `orchestrator/src/plugins-bundled/updates/manifest.ts` (`RELEASES_URL`), fetched by `checker.ts` / `index.ts` | `timon-ai.com` (default path `/.well-known/timon-releases.json`) | After start (spread delay), then about every 6 hours; also `POST /api/updates/check` | `TIMON_UPDATES_CHECK` (default on); feed URL `TIMON_UPDATES_FEED_URL` (default official URL; `off` or an invalid URL = no request, no fallback) |
+| Signed announcements list | `orchestrator/src/plugins-bundled/updates/notices-feed.ts` (`NOTICES_URL`), fetched by `notices-checker.ts` / `index.ts` | `timon-ai.com` (default path `/.well-known/timon-notices.json`) | Same schedule as the update check | `TIMON_NOTICES_CHECK` and `TIMON_UPDATES_CHECK` (both must be on); feed URL `TIMON_NOTICES_FEED_URL` (default official URL; `off` or invalid = no request) |
+| AI CLI “latest” version | `orchestrator/src/provider-cli-versions.ts` (`npmLatestUrl` / vendor text URL) | `registry.npmjs.org`, and vendor hosts named by each provider (for example x.ai) | About 30 s after start, then every `TIMON_CLI_UPDATE_INTERVAL_HOURS` (default 12 h) | `TIMON_CLI_UPDATE_CHECK` (default on) |
+| Anonymous usage statistics | `orchestrator/src/plugins-bundled/telemetry/transport.ts` (`OPENPANEL_API_URL`) | `analytics.timon-ai.com` | First event about 10 s after start once sharing is on; then about every 10 s while the queue has events | Off by default; `TIMON_TELEMETRY` / Settings › System › Privacy |
+| Licence renew / activate | `orchestrator/src/license/client.ts` | `timon-ai.com` (or `TIMON_LICENSE_SERVER`) | When a licence key is present: activation, then periodic renew | Only while a licence key is installed; not a public feed |
+| Brand domain (identity only) | `orchestrator/src/brand.ts` (`domain`) | `timon-ai.com` | Not a network call by itself; used to build default licence and docs URLs | — |
+
+Packaged builds and source checkouts both honour the same switches. A build channel of `dev` never contacts the update or notice feeds. Plugin galleries and skill catalogues used while idle are local to the install; they do not phone home on a timer.
 
 ## Your email address
 

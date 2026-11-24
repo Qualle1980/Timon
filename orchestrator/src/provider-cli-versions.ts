@@ -14,6 +14,7 @@
  * lands in the other one must not look like a fix.
  */
 import { BUILTIN_DECLARATIONS, type CliLatestSource } from './backends/builtin-declarations.js';
+import { deniedBackendIds } from './backends/denied-backends.js';
 import { config } from './config/load.js';
 import { whichBin } from './doctor.js';
 import { getHost } from './host/index.js';
@@ -146,9 +147,16 @@ export function refreshCliVersions(names?: readonly string[], deps: VersionDeps 
   const targets = versionCheckedClis().filter((cli) => !names || names.includes(cli.name));
   const run = (async () => {
     const online = enabled();
+    const denied = deniedBackendIds();
     await Promise.all(targets.map(async (cli) => {
       const path = locate(cli.name);
       if (!path) { installed.delete(cli.name); return; }
+      // A denied provider's CLI must not be started for a version probe; the
+      // card still lists the path with an unknown version.
+      if (denied.has(cli.name.toLowerCase())) {
+        installed.set(cli.name, { path, version: null });
+        return;
+      }
       installed.set(cli.name, { path, version: await readVersion(path) });
       if (!online) return;
       const version = await latest(cli.latest);

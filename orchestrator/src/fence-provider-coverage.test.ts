@@ -17,6 +17,7 @@
  * Real registry, the official providers mounted as the loader mounts them, a temporary Timon home
  * and a temporary user home. No CLI runs: stand-in binaries make the profiles exist.
  */
+import '../tests/helpers/all-backends.js';
 import './test-home.js';
 import '../tests/helpers/paid-license.js';
 import { test } from 'node:test';

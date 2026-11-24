@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateDeps, repairWaitStall, REPAIR_WAIT_BLOCK_MS } from './merge-gate.js';
+import { evaluateDeps, findDepCycle, repairWaitStall, REPAIR_WAIT_BLOCK_MS } from './merge-gate.js';
 import type { TaskRow } from './db.js';
 
 type Dep = Pick<TaskRow, 'id' | 'type' | 'status' | 'done_comment'>;
@@ -98,9 +98,54 @@ test('non-regression: code/chore depending on a review keep the DONE behaviour',
   }
 });
 
-test('non-regression: missing, empty or unreadable deps do not block', () => {
+test('non-regression: empty deps do not block', () => {
   assert.deepEqual(evaluateDeps({ type: 'merge', deps: '[]' }, lookup()), { ok: true });
-  assert.deepEqual(evaluateDeps({ type: 'merge', deps: 'pas du json' }, lookup()), { ok: true });
+});
+
+test('unreadable deps block with a reason, whatever the type', () => {
+  for (const type of ['merge', 'code', 'chore'] as const) {
+    for (const deps of ['not json', '', 'null', '{}', '"a"', '[1]', '["c1", null]']) {
+      const gate = evaluateDeps({ type, deps }, lookup({ id: 'c1', type: 'chore', status: 'DONE', done_comment: null }));
+      assert.equal(gate.ok, false, `${type} / ${deps}`);
+      assert.equal(gate.ok === false && gate.blockedReasonCode?.code, 'task_deps_unreadable', `${type} / ${deps}`);
+      assert.ok(gate.ok === false && gate.blockedReason);
+    }
+  }
+});
+
+test('a dependency that does not exist blocks and names it, even behind an unfinished one', () => {
+  const gate = evaluateDeps(
+    { type: 'code', deps: '["c1","gone"]' },
+    lookup({ id: 'c1', type: 'chore', status: 'PENDING', done_comment: null }),
+  );
+  assert.equal(gate.ok === false && gate.blockedReasonCode?.code, 'task_dep_missing');
+  assert.match(gate.ok === false ? gate.blockedReason ?? '' : '', /gone/);
+});
+
+test('a BLOCKED dependency is a named wait: it lifts by itself once the dependency is unblocked', () => {
+  const gate = evaluateDeps(
+    { type: 'code', deps: '["c1"]' },
+    lookup({ id: 'c1', type: 'chore', status: 'BLOCKED', done_comment: null }),
+  );
+  assert.deepEqual(gate, { ok: false, blockedReason: null, waitingFor: 'dependency c1 is BLOCKED' });
+});
+
+test('a stored cycle blocks instead of waiting forever', () => {
+  const a = { id: 'a', type: 'chore' as const, status: 'PENDING' as const, done_comment: null, deps: '["b"]' };
+  const b = { ...a, id: 'b', deps: '["a"]' };
+  const gate = evaluateDeps(a, lookup(a, b));
+  assert.equal(gate.ok === false && gate.blockedReasonCode?.code, 'task_dep_cycle');
+});
+
+test('findDepCycle: direct, through others, and not on a diamond', () => {
+  const rows: Record<string, { deps: string }> = {
+    a: { deps: '[]' }, b: { deps: '["a"]' }, c: { deps: '["b"]' }, d: { deps: '["b","c"]' }, broken: { deps: 'x' },
+  };
+  const get = (id: string) => rows[id];
+  assert.deepEqual(findDepCycle('a', ['a'], get), ['a', 'a']);
+  assert.deepEqual(findDepCycle('a', ['c'], get), ['a', 'c', 'b', 'a']);
+  assert.equal(findDepCycle('e', ['b', 'c', 'd'], get), null);
+  assert.equal(findDepCycle('a', ['broken', 'nowhere'], get), null);
 });
 
 test('multi-dep merge: one DONE code dep + one pass review → dispatched', () => {

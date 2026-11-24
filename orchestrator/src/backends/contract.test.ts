@@ -43,6 +43,7 @@ import { removeHomeOnExit } from '../../tests/helpers/test-home.js';
    process.env on load) → dynamic import required. */
 const TMP_HOME = mkdtempSync(join(tmpdir(), 'timon-contract-'));
 process.env.TIMON_HOME = TMP_HOME;
+process.env.TIMON_DENIED_BACKENDS = '';
 process.env.CODEX_AUTH_DIR = join(TMP_HOME, 'codex-auth');
 mkdirSync(process.env.CODEX_AUTH_DIR, { recursive: true });
 writeFileSync(join(process.env.CODEX_AUTH_DIR, 'auth.json'), JSON.stringify({ tokens: { access_token: 'test-only' } }));

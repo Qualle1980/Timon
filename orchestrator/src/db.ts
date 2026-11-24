@@ -5451,7 +5451,7 @@ export const dbApi = {
       fields.description ?? null,
       fields.agentName ?? null,
       fields.priority ?? null,
-      fields.deps !== undefined ? JSON.stringify(fields.deps) : null,
+      fields.deps !== undefined ? JSON.stringify(fields.deps ?? []) : null,
       fields.clearScheduledAt ? 1 : 0,
       fields.scheduledAt ?? null,
       fields.extraSkills !== undefined ? (fields.extraSkills?.length ? JSON.stringify(fields.extraSkills) : null) : undefined,
