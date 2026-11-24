@@ -10,7 +10,7 @@
  */
 import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
-import { BackendExhaustedError, ContextTooLargeError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, respawnWithResume, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
+import { BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, respawnWithResume, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
 import { sendAgentMessage, CrossTeamError, UnknownAgentError, UnknownMissionError, InvalidReplyError } from '../../agent-messages.js';
 import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
 import { messageDateTime } from '../../message-dates.js';
@@ -455,7 +455,7 @@ async function deliverMissionTurn(
         },
       };
     }
-    return { status: launchErrorStatus(err, 500), body: { ...missionLaunchErrorBody(err) } };
+    return { status: err instanceof MissionStoppedError ? 409 : launchErrorStatus(err, 500), body: { ...missionLaunchErrorBody(err) } };
   } finally {
     if (!delivered) discardChatAttachments(persisted);
   }
@@ -1214,7 +1214,11 @@ export function registerRoutes(
   app.delete('/api/missions/:id', (req, res) => {
     const owned = ownedMissionOr404(req, res);
     if (!owned) return;
-    const outcome = killAgent(owned.id, { source: 'DELETE /api/missions/:id', actor: requestActor(req) });
+    // A mission's own token is an agent's stop, not a person's.
+    const person = req.auth?.kind !== 'api-token';
+    const outcome = killAgent(owned.id, {
+      source: 'DELETE /api/missions/:id', actor: requestActor(req), ...(person ? { reason: 'user_stop' as const } : {}),
+    });
     if (outcome !== 'not_found') auditRequest(req, 'mission.kill', owned.id);
     if (outcome === 'not_found') {
       res.status(404).json(apiError('mission_not_running', 'no running agent for that mission'));
@@ -1491,7 +1495,7 @@ export function registerRoutes(
       // transcript was demanded and physically doesn't fit — the caller
       // must choose the summary itself, we don't decide for it. 400 =
       // backend/model refused.
-      const status = err instanceof TurnInFlightError ? 409
+      const status = err instanceof TurnInFlightError || err instanceof MissionStoppedError ? 409
         : err instanceof ContextTooLargeError ? 413
           : launchErrorStatus(err, 400);
       res.status(status).json(missionLaunchErrorBody(err));

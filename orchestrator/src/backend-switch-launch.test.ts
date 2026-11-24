@@ -19,7 +19,7 @@ await mountOfficialProviders();
 await stubCodexSignIn();
 const { db, dbApi } = await import('./db.js');
 const { getHost } = await import('./host/index.js');
-const { upsertAgent, switchMissionBackend, respawnWithResume, isRunning, killAgent, getTurnState } = await import('./agent.js');
+const { upsertAgent, switchMissionBackend, respawnWithResume, sendToAgent, steerMission, isRunning, killAgent, getTurnState } = await import('./agent.js');
 const { createBackendAccount } = await import('./backends/accounts.js');
 const { launchForMission, missionAccountId } = await import('./backends/account-launch.js');
 const { missionScratchPath } = await import('./backends/provider-scratch.js');
@@ -36,6 +36,10 @@ const host = getHost();
 const children: ChildProcessWithoutNullStreams[] = [];
 const inputs: string[] = [];
 const originalSpawn = host.spawn;
+/** Runs while a child is being stopped, ahead of its exit: the exit is then delayed. */
+let duringStop: (() => void) | null = null;
+/** Runs as a child is spawned, before the mission holds it. */
+let duringSpawn: (() => void) | null = null;
 let failSpawn: 'throw' | 'event' | null = null;
 host.spawn = (() => {
   if (failSpawn === 'throw') throw Object.assign(new Error('Test binary cannot start'), { code: 'ENOENT' });
@@ -49,8 +53,24 @@ host.spawn = (() => {
   }
   child.pid = 4242;
   child.stdin.on('data', (data: Buffer) => inputs.push(data.toString()));
-  child.kill = () => { child.exitCode = 0; child.emit('exit', 0); child.emit('close', 0); return true; };
+  let dying = false;
+  child.kill = () => {
+    const act = duringStop;
+    if (act) {
+      duringStop = null;
+      dying = true;
+      act();
+      setTimeout(() => { child.exitCode = 0; child.emit('exit', 0); child.emit('close', 0); }, 60);
+      return true;
+    }
+    if (dying) return true;
+    child.exitCode = 0; child.emit('exit', 0); child.emit('close', 0);
+    return true;
+  };
   children.push(child);
+  const act = duringSpawn;
+  duringSpawn = null;
+  act?.();
   return child;
 }) as typeof host.spawn;
 const OWNER = 'backend-switch-test';
@@ -265,4 +285,159 @@ test('a dead pilot repointed by its series fallback leaves the frozen dry accoun
   assert.equal(missionAccountId(id), null, 'the next launch runs on the target, not on the old account');
   assert.equal(launchForMission(id, 'claude', admin.id).backend, 'claude');
   dbApi.clearBackendCooldown(accountBackend);
+});
+
+/** A live chat on the host's own claude, its turn over: what a switch may stop. */
+async function idleChat(): Promise<string> {
+  const { id } = fixture();
+  await respawnWithResume(id, 'Continue.');
+  children.at(-1)!.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 'original-session' })}
+`);
+  for (let i = 0; i < 100 && getTurnState(id)?.turnActive; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  return id;
+}
+
+function assertStoppedByPerson(id: string, spawned: number): void {
+  const row = dbApi.getMission(id)!;
+  assert.deepEqual([row.status, row.interrupted_reason], ['terminated', 'user_stop']);
+  assert.equal(isRunning(id), false);
+  assert.equal(children.length, spawned, 'no new CLI after the stop');
+}
+
+const personStop = (id: string) => () => { killAgent(id, { source: 'test', reason: 'user_stop' }); };
+
+/** Counts the ends announced on the bus for one mission. */
+async function ends(id: string): Promise<{ count: () => number; off: () => void }> {
+  const { bus } = await import('./bus.js');
+  let n = 0;
+  const seen = (event: { kind: string; missionId?: string }): void => {
+    if (event.kind === 'mission_complete' && event.missionId === id) n += 1;
+  };
+  bus.on('event', seen);
+  return { count: () => n, off: () => { bus.off('event', seen); } };
+}
+
+test("a person's stop while a backend switch stops the old CLI ends the mission", async () => {
+  const id = await idleChat();
+  const announced = await ends(id);
+  const count = children.length;
+  duringStop = personStop(id);
+  await assert.rejects(switchMissionBackend(id, { backend: 'codex', contextMode: 'transcript' }), /stopped/);
+  assertStoppedByPerson(id, count);
+  assert.equal(announced.count(), 1);
+  announced.off();
+  assert.equal(dbApi.getMission(id)!.backend_override, accountBackend, 'nothing was switched');
+});
+
+test("a person's stop once the old CLI is gone still keeps the new one from starting", async () => {
+  const id = await idleChat();
+  const announced = await ends(id);
+  const count = children.length;
+  const old = children.at(-1)!;
+  // After the runner's own exit listener, before the switch goes on.
+  duringStop = () => { old.once('exit', personStop(id)); };
+  await assert.rejects(switchMissionBackend(id, { backend: 'codex', contextMode: 'transcript' }), /stopped/);
+  assertStoppedByPerson(id, count);
+  assert.equal(announced.count(), 1);
+  announced.off();
+});
+
+test("a person's stop while the new CLI is starting is not given back to the old backend", async () => {
+  const { id } = fixture();
+  dbApi.finishMission(id, 'failed', 1, 'rate_limit');
+  const insertEvent = dbApi.insertEvent;
+  // The notice of the switch is written when the turn starts: a stop that lands there.
+  dbApi.insertEvent = ((missionId: string, type: string, payload: unknown) => {
+    if (type === 'backend_switch') {
+      personStop(id)();
+      throw new Error('too late');
+    }
+    return insertEvent(missionId, type, payload);
+  }) as typeof dbApi.insertEvent;
+  try {
+    await assert.rejects(switchMissionBackend(id, { backend: 'codex', contextMode: 'transcript' }), /was stopped/);
+  } finally { dbApi.insertEvent = insertEvent; }
+  const row = dbApi.getMission(id)!;
+  assert.deepEqual([row.status, row.interrupted_reason], ['terminated', 'user_stop']);
+  assert.equal(row.backend_override, accountBackend);
+  assert.equal(isRunning(id), false);
+});
+
+test("a person's stop during a steer restart ends the mission, and the instruction starts nothing", async () => {
+  const { id } = fixture();
+  dbApi.setMissionLlmOverrides(id, 'codex', null);
+  await respawnWithResume(id, 'Continue.');
+  const count = children.length;
+  duringStop = personStop(id);
+  assert.deepEqual(await steerMission(id, 'Take the other road.'), { outcome: 'not_running' });
+  assertStoppedByPerson(id, count);
+});
+
+test("a person's stop during a permission-mode relaunch ends the mission, and the message starts nothing", async () => {
+  const id = await idleChat();
+  dbApi.setMissionPermissionModeOverride(id, 'plan');
+  const count = children.length;
+  duringStop = personStop(id);
+  await assert.rejects(sendToAgent(id, 'Go on.'), /stopped/);
+  assertStoppedByPerson(id, count);
+});
+
+test("a person's stop between the launch of a CLI and its registration ends that CLI", async () => {
+  const { id } = fixture();
+  dbApi.finishMission(id, 'failed', 1, 'rate_limit');
+  duringSpawn = personStop(id);
+  await assert.rejects(respawnWithResume(id, 'Continue.'), /stopped/, 'not reported as delivered');
+  const row = dbApi.getMission(id)!;
+  assert.deepEqual([row.status, row.interrupted_reason], ['terminated', 'user_stop']);
+  assert.notEqual(children.at(-1)!.exitCode, null, 'the CLI is stopped');
+  assert.equal(isRunning(id), false);
+});
+
+test("a steer whose new CLI is stopped as it launches is not reported as delivered", async () => {
+  const { id } = fixture();
+  dbApi.setMissionLlmOverrides(id, 'codex', null);
+  await respawnWithResume(id, 'Continue.');
+  duringSpawn = personStop(id);
+  assert.deepEqual(await steerMission(id, 'Take the other road.'), { outcome: 'not_running' });
+  assert.equal(dbApi.getMission(id)!.interrupted_reason, 'user_stop');
+});
+
+test("a relaunch whose new CLI is stopped as it launches is not reported as delivered", async () => {
+  const id = await idleChat();
+  dbApi.setMissionPermissionModeOverride(id, 'plan');
+  duringSpawn = personStop(id);
+  await assert.rejects(sendToAgent(id, 'Go on.'), /stopped/);
+  assert.equal(dbApi.getMission(id)!.interrupted_reason, 'user_stop');
+});
+
+test("a one-shot turn whose new CLI is stopped as it launches is not reported as delivered", async () => {
+  const { id } = fixture();
+  dbApi.setMissionLlmOverrides(id, 'codex', null);
+  duringSpawn = personStop(id);
+  await assert.rejects(sendToAgent(id, 'Go on.'), /stopped/);
+  assert.equal(dbApi.getMission(id)!.interrupted_reason, 'user_stop');
+});
+
+test("a launch that fails after a person's stop keeps the end that stop gave the mission", async () => {
+  for (const send of [respawnWithResume, sendToAgent]) {
+    const { id } = fixture();
+    if (send === sendToAgent) dbApi.setMissionLlmOverrides(id, 'codex', null);
+    duringSpawn = () => {
+      personStop(id)();
+      throw new Error('too late');
+    };
+    await assert.rejects(send(id, 'Go on.'), /was stopped/);
+    const row = dbApi.getMission(id)!;
+    assert.deepEqual([row.status, row.interrupted_reason], ['terminated', 'user_stop']);
+  }
+});
+
+test("a switch asked by a person after their own stop still works", async () => {
+  const id = await idleChat();
+  killAgent(id, { source: 'test', reason: 'user_stop' });
+  assert.equal(dbApi.getMission(id)!.interrupted_reason, 'user_stop');
+  await switchMissionBackend(id, { backend: 'codex', contextMode: 'transcript' });
+  assert.equal(dbApi.getMission(id)!.status, 'running');
+  assert.equal(isRunning(id), true);
+  children.at(-1)!.kill();
 });

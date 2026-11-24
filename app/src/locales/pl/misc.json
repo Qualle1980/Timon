@@ -258,6 +258,7 @@
       "permission_denied": "odmowa uprawnienia",
       "killed": "proces zabity",
       "stopped": "zatrzymana ręcznie",
+      "user_stop": "misja zatrzymana ręcznie",
       "timeout": "tura zbyt długo milczała",
       "turn_budget": "osiągnięto budżet tur",
       "crash": "nieoczekiwane zatrzymanie",

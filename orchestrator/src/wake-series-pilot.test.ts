@@ -29,7 +29,7 @@ process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 const { getHost } = await import('./host/index.js');
 await import('../tests/helpers/claude-provider.js');
 
-const { spawnAgent, upsertAgent } = await import('./agent.js');
+const { killAgent, respawnWithResume, spawnAgent, upsertAgent } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
 const { startWake } = await import('./wake.js');
 
@@ -225,6 +225,71 @@ test('a pilot that cannot be resumed still hands the series to the wake mission'
   } finally {
     stop();
     dbApi.remapSeriesOrchestratorMission = realRemap;
+    h.restore();
+  }
+});
+
+test('what comes back to a mission does not wake it after its person stopped it; it is delivered once they write to it again', async () => {
+  const h = fakeHost();
+  const stop = startWake();
+  try {
+    const { pilot, taskId } = await seriesWithStaleLineage(h, 'review', 'ext.reviewer');
+    const task = dbApi.getTask(taskId)!.mission_id!;
+    killAgent(pilot, { source: 'test', reason: 'user_stop' });
+    await until(() => dbApi.getMission(pilot)!.status !== 'running', 'the pilot to be closed');
+    const before = dbApi.listMissions(500).length;
+    const message = dbApi.enqueueMessage({
+      id: randomUUID(), fromMission: task, fromAgent: 'ext.reviewer', toAgent: 'timon.main', toMission: pilot, kind: 'request',
+      payload: 'held request',
+    });
+    // Past the 1 s debounce: it would have been woken by now.
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    const row = dbApi.getMission(pilot)!;
+    assert.deepEqual([row.status, row.interrupted_reason], ['terminated', 'user_stop']);
+    assert.equal(dbApi.listMissions(500).length, before, 'no wake mission either');
+    assert.equal(dbApi.getMessage(message.id)?.status, 'pending');
+
+    assert.equal(await respawnWithResume(pilot, 'Go on.'), true);
+    h.emit(pilot, { type: 'result', subtype: 'success', is_error: false, result: 'ok' });
+    await until(() => dbApi.getMessage(message.id)?.status === 'picked', 'the held request to be delivered');
+  } finally {
+    stop();
+    h.restore();
+  }
+});
+
+test('a message whose delivery a person stops at the launch stays pending, and no wake mission takes it', async () => {
+  const h = fakeHost();
+  const host = getHost();
+  const spawn = host.spawn;
+  const stop = startWake();
+  try {
+    const { pilot, taskId } = await seriesWithStaleLineage(h, 'review', 'ext.reviewer');
+    const task = dbApi.getTask(taskId)!.mission_id!;
+    // No process left, as after the reaper: the message has to launch one.
+    killAgent(pilot, { source: 'test' });
+    await until(() => dbApi.getMission(pilot)!.status !== 'running', 'the pilot to be closed');
+    let launches = 0;
+    host.spawn = ((...args: Parameters<typeof spawn>) => {
+      const child = spawn(...args);
+      launches += 1;
+      if (launches === 1) killAgent(pilot, { source: 'test', reason: 'user_stop' });
+      return child;
+    }) as typeof spawn;
+    const before = dbApi.listMissions(500).length;
+    const message = dbApi.enqueueMessage({
+      id: randomUUID(), fromMission: task, fromAgent: 'ext.reviewer', toAgent: 'timon.main', toMission: pilot, kind: 'request',
+      payload: 'stopped on the way',
+    });
+    await until(() => launches > 0, 'the message to launch the pilot');
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    assert.equal(launches, 1);
+    assert.equal(dbApi.getMission(pilot)!.interrupted_reason, 'user_stop');
+    assert.equal(dbApi.listMissions(500).length, before, 'no wake mission');
+    assert.equal(dbApi.getMessage(message.id)?.status, 'pending');
+  } finally {
+    stop();
+    host.spawn = spawn;
     h.restore();
   }
 });

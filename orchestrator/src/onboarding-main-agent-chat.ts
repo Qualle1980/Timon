@@ -14,7 +14,7 @@
  * setup — and only while the step is pending. After `setup_finish` they refuse.
  */
 import { randomUUID } from 'node:crypto';
-import { availableSeededLlmDefaults, isRunning, killAgent, loadConfig, patchAgentConfig, spawnAgent, type KillOrigin } from './agent.js';
+import { MissionStoppedError, availableSeededLlmDefaults, isRunning, killAgent, loadConfig, patchAgentConfig, spawnAgent, type KillOrigin } from './agent.js';
 import { isAuthFailureEvent } from './backend-breaker.js';
 import { defaultBackendName } from './backends/index.js';
 import { bus, type BusEvent } from './bus.js';
@@ -189,6 +189,8 @@ async function spawnSetupChat(
       });
     } catch (error) {
       first.cancel();
+      // Stopped by a person: no other backend is tried.
+      if (error instanceof MissionStoppedError) throw error;
       lastError = error;
       continue;
     }

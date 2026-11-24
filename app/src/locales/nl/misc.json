@@ -258,6 +258,7 @@
       "permission_denied": "toestemming geweigerd",
       "killed": "proces beëindigd",
       "stopped": "handmatig gestopt",
+      "user_stop": "missie handmatig gestopt",
       "timeout": "beurt te lang stil",
       "turn_budget": "beurtbudget bereikt",
       "crash": "onverwachte stop",

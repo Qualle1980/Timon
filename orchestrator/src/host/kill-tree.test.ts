@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-kill-tree-'));
-const { execTree, killProcessTree, stopProcessGroup } = await import('./kill-tree.js');
+const { execTree, killProcessTree, softStopProcessTree, stopProcessGroup, stopProcessTreeWithGrace } = await import('./kill-tree.js');
 const { getHost } = await import('./index.js');
 type ExecResult = import('./types.js').ExecResult;
 
@@ -181,6 +181,29 @@ test('the child receives SIGTERM, on every platform', () => {
     killProcessTree(child((signal) => signals.push(signal)), platform);
     assert.deepEqual(signals, ['SIGTERM'], platform);
   }
+});
+
+test('a stop on Windows ends the tree at once: nothing there asks a console program to end', async (t) => {
+  const exec = t.mock.method(getHost(), 'execAsync', () => Promise.resolve(ANSWERED));
+  const signals: string[] = [];
+  const root = Object.assign(child((signal) => signals.push(signal), 4242), { once: () => root });
+  stopProcessTreeWithGrace(root, { graceMs: 60_000, platform: 'win32', log: () => {} });
+  await settled();
+  assert.deepEqual(exec.mock.calls.map((c) => c.arguments.slice(0, 2)), [['taskkill', ['/T', '/F', '/PID', '4242']]]);
+  assert.deepEqual(signals, ['SIGTERM']);
+  stopProcessTreeWithGrace(Object.assign(child(() => assert.fail('exited'), 4242), { exitCode: 0 }), { platform: 'win32' });
+  await settled();
+  assert.equal(exec.mock.callCount(), 1, 'an exited root starts no other taskkill');
+});
+
+test('soft stop on POSIX prefers the process group, then the root', (t) => {
+  const kill = t.mock.method(process, 'kill', () => true);
+  softStopProcessTree(child(() => assert.fail('group took it'), 4242));
+  assert.deepEqual(kill.mock.calls.map((c) => c.arguments), [[-4242, 'SIGTERM']]);
+  kill.mock.mockImplementation(() => { throw new Error('ESRCH'); });
+  const signals: string[] = [];
+  softStopProcessTree(child((signal) => signals.push(signal), 4242));
+  assert.deepEqual(signals, ['SIGTERM']);
 });
 
 test('a child already gone does not throw', () => {

@@ -122,6 +122,17 @@ async function restart(): Promise<Set<string>> {
   return kept;
 }
 
+test('a remote mission a person stopped is not reattached when the daemon died before its end', async () => {
+  const missionId = await spawnOn(STEADY, 'hello');
+  await until(() => savedState(missionId) !== null, 'a state saved at start');
+  dbApi.setMissionInterrupted(missionId, 'user_stop');
+  const kept = await restart();
+  assert.equal(kept.has(missionId), false);
+  assert.equal(dbApi.getMissionRemoteResume(missionId), null);
+  assert.notEqual(status(missionId), 'running');
+  assert.equal(dbApi.getMission(missionId)?.interrupted_reason, 'user_stop');
+});
+
 test('the driver saves its resume state as the turn goes, and it is gone with the mission', async () => {
   const missionId = await spawnOn(STEADY, 'hello');
   await until(() => savedState(missionId) !== null, 'a state saved at start');

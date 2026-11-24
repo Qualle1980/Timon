@@ -36,6 +36,7 @@ test("'stopped' is a known cause, distinct from 'killed'", () => {
 
 test('a turn interrupted by hand does NOT replay on its own', () => {
   assert.equal(isRequeueableInterruption('stopped'), false);
+  assert.equal(isRequeueableInterruption('user_stop'), false);
   // Explicit contrast: the reap stays replayable; that is the
   // difference the human gesture introduces.
   assert.equal(isRequeueableInterruption('killed'), true);

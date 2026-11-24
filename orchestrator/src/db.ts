@@ -3417,8 +3417,11 @@ const finishMissionStmt = db.prepare(
                        interrupted_reason = COALESCE(interrupted_reason, ?)
    WHERE id = ?`,
 );
+// A person's stop is final: a turn that ends, or a quota message that arrives,
+// while the process is still stopping must not make the mission replayable again.
+// Only `reopenMissionStmt` clears it.
 const setMissionInterruptedStmt = db.prepare(
-  `UPDATE missions SET interrupted_reason = ? WHERE id = ?`,
+  `UPDATE missions SET interrupted_reason = ? WHERE id = ? AND interrupted_reason IS NOT 'user_stop'`,
 );
 // Reactivate a finished mission we re-spawn with --resume (permission safety net:
 // process dead then user answers → we resurrect the conversation). Without this
@@ -6228,6 +6231,8 @@ export const dbApi = {
    * carrying an `api_error_status`, it must not be read as a permission refusal.
    */
   detectMissionDeathSignal(missionId: string): MissionDeathSignal | null {
+    // A person stopped it: whatever the stream said last is not why it ended.
+    if ((getMissionStmt.get(missionId) as MissionRow | undefined)?.interrupted_reason === 'user_stop') return null;
     const rows = lastMissionEventsStmt.all(missionId, DEATH_SIGNAL_SCAN) as EventRow[];
     const last = rows[0];
     if (!last) return null;

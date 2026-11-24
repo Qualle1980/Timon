@@ -190,19 +190,21 @@ test('the reaper itself: an idle one-shot task mission that ignored its question
   } finally { stop(); }
 });
 
-test('a manual kill (DELETE /api/missions/:id, a plugin missions.kill) stays a system death', async () => {
+test('a manual kill (DELETE /api/missions/:id, a plugin missions.kill) is user_stop, never a system death', async () => {
   const stop = watchMissionComplete();
   try {
     const { taskId, missionId } = reviewMission();
     await cleanTurnsEnd(missionId, 3);
-    assert.equal(killAgent(missionId, { source: 'DELETE /api/missions/:id' }), 'closed');
-    assert.equal(dbApi.getMission(missionId)?.interrupted_reason, 'killed');
+    assert.equal(killAgent(missionId, { source: 'DELETE /api/missions/:id', reason: 'user_stop' }), 'closed');
+    assert.equal(dbApi.getMission(missionId)?.interrupted_reason, 'user_stop');
     assert.equal(dbApi.getMission(missionId)?.closure_ignored, 1, 'never confirmed');
-    assertSystemDeath(taskId);
+    assert.equal(dbApi.getTask(taskId)?.interrupted_reason, 'user_stop');
+    assert.equal(dbApi.getTask(taskId)?.status, 'BLOCKED');
+    assert.equal(dbApi.getTask(taskId)?.requeue_count, 0);
   } finally { stop(); }
 });
 
-test('a scope stop stays a system death', async () => {
+test('a scope stop is user_stop, never a system death', async () => {
   const stop = watchMissionComplete();
   try {
     const { taskId, missionId } = reviewMission();
@@ -213,11 +215,11 @@ test('a scope stop stays a system death', async () => {
     });
     const report = stopScope({ agent: 'p.reviewer' }, { owner: undefined, by: 'test' });
     assert.ok(report.missions.some((m) => m.id === missionId));
-    assert.equal(dbApi.getMission(missionId)?.interrupted_reason, 'killed');
-    assertSystemDeath(taskId);
+    assert.equal(dbApi.getMission(missionId)?.interrupted_reason, 'user_stop');
     // The stop blocks the task itself, before the kill: the person's verdict stands.
     assert.equal(dbApi.getTask(taskId)?.status, 'BLOCKED');
     assert.match(dbApi.getTask(taskId)?.blocked_reason ?? '', /Stopped by test/);
+    assert.equal(dbApi.getTask(taskId)?.requeue_count ?? 0, 0);
   } finally { stop(); }
 });
 
