@@ -501,6 +501,26 @@ test('a mission reads the memory of its own agent and project only', async () =>
   }
 });
 
+test('a mission reads the memory of an agent it orchestrates, not of another one', async () => {
+  const write = (name: string, config: Record<string, unknown>): void => {
+    mkdirSync(agentDir(name), { recursive: true });
+    writeFileSync(join(agentDir(name), 'system-prompt.md'), 'test');
+    writeFileSync(join(agentDir(name), 'config.json'), JSON.stringify({ cwd: process.env.TIMON_HOME, backend: 'claude', ...config }));
+  };
+  write('p07.lead', { project: 'proj-a', orchestrates: ['p07.worker'] });
+  write('p07.worker', { project: 'proj-b' });
+  write('p07.stranger', { project: 'proj-a' });
+  const id = randomUUID();
+  dbApi.createMission(id, 'p07.lead', 'lead', undefined, owner.id);
+  const lead = { kind: 'bearer' as const, token: issueMissionApiToken(id) };
+  for (const name of ['p07.worker', 'p07.stranger']) {
+    assert.equal((await call('PUT', `/api/agents/${name}/memory/decisions.md`, operator, {})).status, 200);
+    for (const path of ['memory', 'memory/decisions.md', 'learnings']) {
+      assert.equal((await call('GET', `/api/agents/${name}/${path}`, lead)).status, name === 'p07.worker' ? 200 : 403, `${name} ${path}`);
+    }
+  }
+});
+
 test('a mission reads the audit and the proposals of its own agent and project only', async () => {
   const log = (scope: string, project: string | null, agent: string | null, text: string): void =>
     dbApi.logMemoryAudit({ scope, project, agent, action: 'new', candidateText: text });
