@@ -27,13 +27,15 @@ type RemoteDefault =
 const PLAIN_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const REFS_HEADS = /^refs\/heads\/([A-Za-z0-9][A-Za-z0-9._/-]*)$/i;
 
-async function git(cwd: string, args: string[], timeout = GIT_TIMEOUT_MS): Promise<GitResult> {
+async function git(
+  cwd: string, args: string[], timeout = GIT_TIMEOUT_MS, env: NodeJS.ProcessEnv = process.env,
+): Promise<GitResult> {
   try {
     const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], {
       encoding: 'utf8',
       timeout,
       windowsHide: true,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      env: { ...env, GIT_TERMINAL_PROMPT: '0' },
     });
     return { ok: true, out: stdout.trim() };
   } catch {
@@ -102,8 +104,10 @@ async function localDefaultBranch(cwd: string, remote: string): Promise<string |
  * A failed answer is `failed` (undetermined for push); an answer without a
  * HEAD is an empty remote (`empty`).
  */
-export async function remoteDefaultBranch(cwd: string, remote: string): Promise<RemoteDefault> {
-  const ls = await git(cwd, ['ls-remote', '--symref', '--', remote, 'HEAD'], GIT_NET_TIMEOUT_MS);
+export async function remoteDefaultBranch(
+  cwd: string, remote: string, env: NodeJS.ProcessEnv = process.env,
+): Promise<RemoteDefault> {
+  const ls = await git(cwd, ['ls-remote', '--symref', '--', remote, 'HEAD'], GIT_NET_TIMEOUT_MS, env);
   if (!ls.ok) return { status: 'failed' };
   const match = /^ref:\s+refs\/heads\/(\S+)/m.exec(ls.out);
   if (match?.[1]) return { status: 'ok', name: match[1] };
@@ -124,8 +128,40 @@ async function pushAddresses(cwd: string, remote: string): Promise<string[]> {
   return urls.length > 0 ? [...new Set(urls)] : [remote];
 }
 
+/** Name of the remote that exists only in the environment of one `ls-remote`. */
+const PROBE_REMOTE = 'timon-push-probe';
+/** Settings of a remote that decide how it is reached. */
+const REACH_SETTINGS = ['proxy', 'proxyAuthMethod', 'uploadpack'] as const;
+
+/**
+ * Environment in which `PROBE_REMOTE` is one push address of the remote, reached
+ * as the remote is. `get-url` has applied the rewrite rules already and a push
+ * applies them once: the address is its own longest match, so it stays as it is.
+ */
+async function probeEnv(cwd: string, remote: string, address: string): Promise<NodeJS.ProcessEnv> {
+  const entries: Array<[string, string]> = [
+    [`remote.${PROBE_REMOTE}.url`, address],
+    [`url.${address}.insteadOf`, address],
+  ];
+  for (const name of REACH_SETTINGS) {
+    const value = await git(cwd, ['config', '--get', `remote.${remote}.${name}`]);
+    if (value.ok) entries.push([`remote.${PROBE_REMOTE}.${name}`, value.out]);
+  }
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  const first = Number(env.GIT_CONFIG_COUNT) || 0;
+  entries.forEach(([key, value], i) => {
+    env[`GIT_CONFIG_KEY_${first + i}`] = key;
+    env[`GIT_CONFIG_VALUE_${first + i}`] = value;
+  });
+  env.GIT_CONFIG_COUNT = String(first + entries.length);
+  return env;
+}
+
 async function pushDefaultBranches(cwd: string, remote: string): Promise<RemoteDefault[]> {
-  return Promise.all((await pushAddresses(cwd, remote)).map((address) => remoteDefaultBranch(cwd, address)));
+  return Promise.all((await pushAddresses(cwd, remote)).map(async (address) => (
+    address === remote
+      ? remoteDefaultBranch(cwd, remote)
+      : remoteDefaultBranch(cwd, PROBE_REMOTE, await probeEnv(cwd, remote, address)))));
 }
 
 const defaultNames = (found: RemoteDefault[]): string[] => found.flatMap((d) => (d.status === 'ok' ? [d.name] : []));
@@ -260,7 +296,9 @@ export async function decideDeleteTarget(cwd: string, branchField: string): Prom
   const remotes = await listRemotes(cwd);
   for (const remote of remotes) {
     // A remote that does not answer says nothing: the deletion is local.
-    const live = defaultNames(await pushDefaultBranches(cwd, remote));
+    // Both ends count: the branch may be the default where it is fetched from.
+    const [fetched, pushed] = await Promise.all([remoteDefaultBranch(cwd, remote), pushDefaultBranches(cwd, remote)]);
+    const live = defaultNames([fetched, ...pushed]);
     if (isProtectedBranchName(target, ...live, await localDefaultBranch(cwd, remote))) {
       return { refuse: true, reason: 'protected', target };
     }
