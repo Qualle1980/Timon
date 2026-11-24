@@ -478,6 +478,57 @@ test('a mission writes memory files of its own agent and project only', async ()
   assert.equal(await del('/api/projects/proj-b/memory/decisions.md', operator), 200);
 });
 
+test('a mission reads the memory of its own agent and project only', async () => {
+  mkdirSync(agentDir('p07.foreign'), { recursive: true });
+  writeFileSync(join(agentDir('p07.foreign'), 'system-prompt.md'), 'test');
+  writeFileSync(join(agentDir('p07.foreign'), 'config.json'), JSON.stringify({ cwd: process.env.TIMON_HOME, project: 'proj-b', backend: 'claude' }));
+  for (const path of ['/api/agents/p07.foreign/memory', '/api/agents/p07.coder/memory', '/api/projects/proj-a/memory', '/api/projects/proj-b/memory']) {
+    assert.equal((await call('PUT', `${path}/decisions.md`, operator, {})).status, 200, path);
+  }
+  const status = async (path: string, auth: Auth) => (await call('GET', path, auth)).status;
+  for (const path of ['/api/agents/p07.foreign/memory', '/api/agents/p07.foreign/memory/decisions.md', '/api/agents/p07.foreign/learnings',
+    '/api/agents/p07.gone/memory', '/api/projects/proj-b/memory', '/api/projects/proj-b/memory/decisions.md']) {
+    assert.equal(await status(path, mission), 403, path);
+  }
+  for (const path of ['/api/agents/p07.coder/memory', '/api/agents/p07.coder/memory/decisions.md', '/api/agents/p07.coder/learnings',
+    '/api/projects/proj-a/memory', '/api/projects/proj-a/memory/decisions.md']) {
+    assert.equal(await status(path, mission), 200, path);
+  }
+  for (const auth of [person, operator]) {
+    for (const path of ['/api/agents/p07.foreign/memory', '/api/agents/p07.foreign/learnings', '/api/projects/proj-b/memory/decisions.md']) {
+      assert.equal(await status(path, auth), 200, path);
+    }
+  }
+});
+
+test('a mission reads the audit and the proposals of its own agent and project only', async () => {
+  const log = (scope: string, project: string | null, agent: string | null, text: string): void =>
+    dbApi.logMemoryAudit({ scope, project, agent, action: 'new', candidateText: text });
+  log('project', 'proj-a', null, 'tapir audit of project a');
+  log('project', 'proj-b', null, 'tapir audit of project b');
+  log('agent', null, 'p07.coder', 'tapir audit of my agent');
+  log('agent', null, 'p07.other', 'tapir audit of another agent');
+  log('role', null, null, 'tapir audit of a role');
+  log('global', null, null, 'tapir audit of everyone');
+  const audit = async (auth: Auth, query = '') => ((await call('GET', `/api/memory/audit${query}`, auth)).json.audit as Array<{ candidate_text: string | null }>)
+    .map((a) => a.candidate_text ?? '').filter((t) => t.startsWith('tapir')).sort();
+  assert.deepEqual(await audit(mission), ['tapir audit of everyone', 'tapir audit of my agent', 'tapir audit of project a']);
+  assert.equal((await audit(person)).length, 6);
+  // The limit counts the rows the mission may read, not those it may not.
+  for (let i = 0; i < 5; i += 1) log('project', 'proj-b', null, `later ${i}`);
+  assert.equal((await audit(mission, '?limit=3')).length, 3);
+
+  for (const [scope, project, agent, text] of [
+    ['project', 'proj-a', null, 'tapir proposal a'], ['project', 'proj-b', null, 'tapir proposal b'],
+    ['agent', null, 'p07.coder', 'tapir proposal mine'], ['agent', null, 'p07.other', 'tapir proposal other'],
+  ] as const) dbApi.insertProposal({ scope, project, agent, kind: 'pitfall', text, ownerUserId: owner.id });
+  const overview = async (auth: Auth) => (await call('GET', '/api/memory/overview', auth)).json as { counts: { pending: number }; proposals: Array<{ text: string }> };
+  const mine = await overview(mission);
+  assert.deepEqual(mine.proposals.map((p) => p.text).filter((t) => t.startsWith('tapir')).sort(), ['tapir proposal a', 'tapir proposal mine']);
+  assert.equal(mine.counts.pending, mine.proposals.length);
+  assert.equal((await overview(person)).proposals.filter((p) => p.text.startsWith('tapir')).length, 4);
+});
+
 test('a role rule of another project is not read by a mission', async () => {
   dbApi.insertRule({ scope: 'role', role: 'coder', project: 'proj-b', kind: 'pitfall', text: 'quagga habit in project b' });
   dbApi.insertRule({ scope: 'role', role: 'coder', project: 'proj-a', kind: 'pitfall', text: 'quagga habit in project a' });

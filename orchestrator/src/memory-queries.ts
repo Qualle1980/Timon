@@ -17,9 +17,12 @@ export type { MemoryOverview, MemorySearchResult } from './plugins/contract/memo
    LIKE, deduplicated. */
 const SEARCH_SNIPPET = 240;
 
-export function memoryOverview(viewer: DbViewer | null): MemoryOverview {
+/** `reader`: a mission, which sees the proposals of its own agent and project only. */
+export function memoryOverview(viewer: DbViewer | null, reader?: { agent: string; project: string | null }): MemoryOverview {
   const c = dbApi.memoryCounts();
-  const pending = scopedDb(viewer).listPendingProposals();
+  const pending = scopedDb(viewer).listPendingProposals().filter((p) => !reader
+    || (p.scope === 'agent' && p.agent === reader.agent)
+    || (p.scope === 'project' && p.project !== null && p.project === reader.project));
   // `hash` = stringified id → keeps the contract of the accept/reject route
   // (the UI POSTing to /proposals/:hash keeps working unchanged).
   const proposals = pending.map((p) => ({

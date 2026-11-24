@@ -10,7 +10,7 @@ import express, { type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
 import { AGENT_DOC_MAX_BYTES, canonicalAgentName, deleteDoc, deleteMemory, getAgent, listDocs, listMemory, loadConfig, projectFromCwd, readDoc, readMemory, writeDoc, writeMemory } from '../../agent.js';
 import { dbApi } from '../../db.js';
-import { delegatingAgent, tokenMission } from '../../delegation-guard.js';
+import { delegatingAgent, delegationRefusal, tokenMission } from '../../delegation-guard.js';
 import {
   forbidden,
   isMissionAuth,
@@ -129,6 +129,23 @@ function rejectForeignMemoryFile(req: Request, res: Response, target: { agent: s
   return true;
 }
 
+/** A mission reads the memory of its own agent, of one it orchestrates, and of its own project. */
+function rejectForeignMemoryRead(req: Request, res: Response, target: { agent: string } | { project: string }): boolean {
+  if (!isMissionAuth(req.auth)) return false;
+  const refusal = 'agent' in target
+    ? (getAgent(target.agent) === null ? `agent "${target.agent}" does not exist` : delegationRefusal(req, target.agent))
+    : target.project === missionProject(req) ? null : `project "${target.project}" is not the project of this mission`;
+  if (!refusal) return false;
+  const name = 'agent' in target ? `agent:${target.agent}` : `project:${target.project}`;
+  rejectOverride(req, res, 'memory.read_denied', name, refusal);
+  return true;
+}
+
+/** What a mission may read of lists that span agents and projects; undefined for everyone else. */
+function missionScope(req: Request): { agent: string; project: string | null } | undefined {
+  return isMissionAuth(req.auth) ? { agent: missionReader(req).agent, project: missionProject(req) } : undefined;
+}
+
 function wantsGlobalOrCore(body: Record<string, unknown>): boolean {
   return body.scope === 'global' || body.tier === 'core';
 }
@@ -160,6 +177,7 @@ export function registerRoutes(app: Router): void {
   normalizeAgentNameParam(app);
   app.get('/api/agents/:name/memory', (req, res) => {
     if (rejectUnlessAny(req, res, AGENT_READ)) return;
+    if (rejectForeignMemoryRead(req, res, { agent: req.params.name })) return;
     try {
       res.json({ files: listMemory(req.params.name) });
     } catch (err) {
@@ -169,6 +187,7 @@ export function registerRoutes(app: Router): void {
 
   app.get('/api/agents/:name/memory/:file', (req, res) => {
     if (rejectUnlessAny(req, res, AGENT_READ)) return;
+    if (rejectForeignMemoryRead(req, res, { agent: req.params.name })) return;
     try {
       const content = readMemory(req.params.name, req.params.file);
       if (content === null) {
@@ -210,6 +229,7 @@ export function registerRoutes(app: Router): void {
 
   app.get('/api/projects/:slug/memory', (req, res) => {
     if (rejectUnlessAny(req, res, AGENT_READ)) return;
+    if (rejectForeignMemoryRead(req, res, { project: req.params.slug })) return;
     try {
       res.json({ files: listProjectMemory(req.params.slug) });
     } catch (err) {
@@ -219,6 +239,7 @@ export function registerRoutes(app: Router): void {
 
   app.get('/api/projects/:slug/memory/:file', (req, res) => {
     if (rejectUnlessAny(req, res, AGENT_READ)) return;
+    if (rejectForeignMemoryRead(req, res, { project: req.params.slug })) return;
     try {
       const content = readProjectMemory(req.params.slug, req.params.file);
       if (content === null) {
@@ -260,7 +281,7 @@ export function registerRoutes(app: Router): void {
 
   app.get('/api/memory/overview', (req, res) => {
     try {
-      res.json(memoryOverview(viewerFromRequest(req)));
+      res.json(memoryOverview(viewerFromRequest(req), missionScope(req)));
     } catch (err) {
       res.status(500).json(apiError('memory_read_failed', (err as Error).message, { detail: (err as Error).message }));
     }
@@ -283,6 +304,7 @@ export function registerRoutes(app: Router): void {
 
   app.get('/api/agents/:name/learnings', (req, res) => {
     if (rejectUnlessAny(req, res, AGENT_READ)) return;
+    if (rejectForeignMemoryRead(req, res, { agent: req.params.name })) return;
     try {
       res.json({ facts: dbApi.groupedLearnings(req.params.name) });
     } catch (err) {
@@ -488,7 +510,7 @@ export function registerRoutes(app: Router): void {
     try {
       const runId = typeof req.query.run === 'string' ? req.query.run : undefined;
       const limit = req.query.limit ? Number(req.query.limit) : undefined;
-      res.json({ audit: dbApi.listMemoryAudit({ runId, limit }) });
+      res.json({ audit: dbApi.listMemoryAudit({ runId, limit, reader: missionScope(req) }) });
     } catch (err) { res.status(500).json(apiError('memory_read_failed', (err as Error).message, { detail: (err as Error).message })); }
   });
 

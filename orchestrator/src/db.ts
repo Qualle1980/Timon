@@ -8721,11 +8721,16 @@ export const dbApi = {
     return db.prepare(`UPDATE memory_audit SET candidate_text = NULL WHERE ${where} AND candidate_text = ?`)
       .run(ruleId, ruleId, onlyText).changes;
   },
-  listMemoryAudit(opts: { runId?: string; project?: string | null; limit?: number } = {}): MemoryAuditRow[] {
+  /** `reader`: the rows of one agent and project, and those of everyone. */
+  listMemoryAudit(opts: { runId?: string; project?: string | null; limit?: number; reader?: { agent: string; project: string | null } } = {}): MemoryAuditRow[] {
     const where: string[] = [];
     const args: unknown[] = [];
     if (opts.runId) { where.push('run_id=?'); args.push(opts.runId); }
     if (opts.project !== undefined) { where.push('project IS ?'); args.push(opts.project); }
+    if (opts.reader) {
+      where.push(`(scope = 'global' OR (scope = 'agent' AND agent = ?) OR (scope = 'project' AND project = ?))`);
+      args.push(opts.reader.agent, opts.reader.project);
+    }
     // `rule_deleted`: the rule the row speaks of (the target of a merge) is
     // gone, so an empty text is the deletion's doing, not a missing record.
     const sql = `SELECT a.*, CASE WHEN COALESCE(CASE WHEN a.action = 'merge' THEN a.target_rule_id END, a.rule_id) IS NOT NULL
