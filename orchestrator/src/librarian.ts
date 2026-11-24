@@ -34,6 +34,7 @@ import { oneShotTarget } from './backends/index.js';
 import { agentDir } from './paths.js';
 import { ownAgentSkills } from './skill-attachments.js';
 import { apiBaseUrl } from './api-url.js';
+import { backgroundCallAllowed, backgroundCallUnknown } from './background-model-calls.js';
 
 const LIBRARIAN_NAME = 'TIMON.librarian';
 const MIN_TURNS_FOR_CHAT = 5;
@@ -123,6 +124,8 @@ async function handleMissionComplete(missionId: string): Promise<void> {
     return;
   }
 
+  if (!backgroundCallAllowed('librarian')) return;
+
   // Sets the lock BEFORE the spawn — if the spawn throws, we prefer stalling
   // to double-spawning on a mission_complete retry.
   dbApi.setMissionDocumentedAt(missionId, Date.now());
@@ -143,6 +146,8 @@ async function handleMissionComplete(missionId: string): Promise<void> {
       explicitResume: null,
       ownerUserId: dbApi.getMission(missionId)?.owner_user_id ?? null,
     });
+    // Spawned: the mission runs asynchronously — outcome is not known here.
+    backgroundCallUnknown('librarian');
     dbApi.setMissionLineage(subMissionId, {
       parentMissionId: missionId,
       parentAgent: dbApi.getMission(missionId)?.agent_name ?? null,

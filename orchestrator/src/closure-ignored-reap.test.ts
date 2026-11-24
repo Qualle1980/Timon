@@ -17,8 +17,12 @@ process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-closure-ignored-test-
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 process.env.TIMON_REAP_IDLE_MS = '60000';
 process.env.TIMON_REAP_ORPHAN_GRACE_MS = '60000';
+process.env.TIMON_BACKGROUND_MODEL_CALLS = 'closure_question';
 
 const { dbApi } = await import('./db.js');
+const { invalidateSettingsCache, setSetting } = await import('./settings.js');
+setSetting('TIMON_BACKGROUND_MODEL_CALLS', 'closure_question');
+invalidateSettingsCache();
 const { bus } = await import('./bus.js');
 const { watchMissionComplete, reconcileOrphanedTasks } = await import('./dispatcher.js');
 const { askUnclosedTaskMission, handleTurnStarted } = await import('./wake.js');

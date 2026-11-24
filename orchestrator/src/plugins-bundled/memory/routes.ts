@@ -21,6 +21,11 @@ import { editMemoryRule, memoryOverview, removeMemoryRule, searchMemoryHits } fr
 import { runSynthesisNow } from '../../memory-synthesize.js';
 import { deleteProjectMemory, listProjectMemory, readProjectMemory, writeProjectMemory } from '../../projects.js';
 import { apiError } from '../../api-error.js';
+import {
+  backgroundCallDay,
+  listBackgroundModelCallCounts,
+  listOneShotProviderMoves,
+} from '../../background-model-calls.js';
 
 /**
  * SECU-USERS U-2: agent memory, docs and learnings are secret-bearing
@@ -185,6 +190,20 @@ export function registerRoutes(app: Router): void {
       res.json(memoryOverview(viewerFromRequest(req)));
     } catch (err) {
       res.status(500).json(apiError('memory_read_failed', (err as Error).message, { detail: (err as Error).message }));
+    }
+  });
+
+  /** Today's background model-call counters and recent one-shot provider moves. */
+  app.get('/api/background-model-calls', (req, res) => {
+    try {
+      const day = backgroundCallDay();
+      res.json({
+        day,
+        counts: listBackgroundModelCallCounts(day),
+        moves: listOneShotProviderMoves(50),
+      });
+    } catch (err) {
+      res.status(500).json(apiError('background_model_calls_failed', (err as Error).message, { detail: (err as Error).message }));
     }
   });
 

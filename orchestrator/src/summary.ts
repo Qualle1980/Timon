@@ -257,6 +257,8 @@ export async function oneShotPrompt(
   const target = oneShotTarget(agentCfg.backend, agentCfg.model);
   if (target.movedFrom) {
     console.warn(`[summary] ${agentName}: ${target.movedFrom} is remote, one-shot prompt runs on ${target.backend.name}`);
+    const { recordOneShotProviderMove } = await import('./background-model-calls.js');
+    recordOneShotProviderMove(target.movedFrom, target.backend.name, agentName);
   }
   try {
     return await runOneShot(agentName, agentCfg, target.backend, target.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs);

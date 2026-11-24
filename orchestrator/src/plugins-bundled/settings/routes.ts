@@ -195,6 +195,12 @@ export function registerRoutes(app: Router): void {
       forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
       return;
     }
+    // Same for TIMON_BACKGROUND_MODEL_CALLS: the setting lifts a limit on
+    // unattended model spend, so only a signed-in person may change it.
+    if (req.params.key === 'TIMON_BACKGROUND_MODEL_CALLS' && !isPersonAuth(req.auth)) {
+      forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
+      return;
+    }
     const raw = req.body?.value;
     const value = raw === null || raw === undefined ? null : String(raw);
     if (value !== null && isFeedUrlSetting(req.params.key)) {

@@ -32,6 +32,7 @@ import { loadConfig, type AgentConfig } from './agent-config.js';
 import { bus, type BusEvent } from './bus.js';
 import { settingNum } from './settings.js';
 import { resolveMissionTitleLlm } from './mission-title-model.js';
+import { backgroundCallAllowed, backgroundCallMade, backgroundCallUnknown } from './background-model-calls.js';
 
 /** Upper bound of a generated title, in characters: a list row, not a summary. */
 export const MISSION_TITLE_MAX_CHARS = 80;
@@ -115,17 +116,28 @@ export async function generateMissionTitle(
   if (!dbApi.claimMissionTitleGeneration(missionId)) return 'skipped';
   const excerpt = titlePromptExcerpt(mission.mission);
   if (!excerpt) return 'kept';
+  // Without a background allow, use the first words so the list never stays empty.
+  if (!backgroundCallAllowed('mission_title')) {
+    const fallback = sanitizeTitle(excerpt);
+    if (!fallback) return 'kept';
+    return dbApi.setMissionTitleIfUnclaimed(missionId, fallback, 'generated') ? 'written' : 'kept';
+  }
   let cfg: AgentConfig;
   try { cfg = loadConfig(mission.agent_name); } catch { cfg = {}; }
   cfg = { ...cfg, backend: llm.backend as AgentConfig['backend'], model: llm.model ?? undefined, reasoningEffort: undefined };
   const timeoutMs = settingNum('TIMON_MISSION_TITLE_TIMEOUT_MS');
   try {
     const raw = await (deps.oneShot ?? defaultOneShot)(mission.agent_name, cfg, excerpt, TITLE_SYSTEM_PROMPT, timeoutMs);
+    backgroundCallMade('mission_title');
     const title = sanitizeTitle(raw);
     if (!title) return 'kept';
     return dbApi.setMissionTitleIfUnclaimed(missionId, title, 'generated') ? 'written' : 'kept';
   } catch (err) {
+    backgroundCallUnknown('mission_title');
     console.warn(`[mission-titles] ${missionId}: title generation failed: ${(err as Error).message}`);
+    // The list still needs a title: use the first words of the ask.
+    const fallback = sanitizeTitle(excerpt);
+    if (fallback && dbApi.setMissionTitleIfUnclaimed(missionId, fallback, 'generated')) return 'written';
     return 'failed';
   }
 }

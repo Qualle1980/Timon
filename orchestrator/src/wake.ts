@@ -105,6 +105,7 @@ import { mainAgentName, mainAgentNameOrSeed } from './main-agent.js';
 import { settingNum } from './settings.js';
 import { admitAgentMessage, clearAgentPairs, isHumanInput, resetAgentPairs } from './agent-pair-breaker.js';
 import { isMirrorTask } from './task-mirror.js';
+import { backgroundCallAllowed, backgroundCallMade, backgroundCallUnknown } from './background-model-calls.js';
 
 /** Aggregation window before a wake — absorbs bursts of task completions.
  *  Short (1 s) to keep the SLA "every inbox processed within a minute" while
@@ -1423,6 +1424,7 @@ export async function askUnclosedTaskMission(
   // Only a task this very mission still holds: a requeued task now belongs to
   // another mission, and a DONE/BLOCKED one already carries its verdict.
   if (!task || task.status !== 'IN_PROGRESS' || task.mission_id !== missionId) return false;
+  if (!backgroundCallAllowed('closure_question')) return false;
   const count = closureQuestions.get(missionId) ?? { asked: 0, delivered: 0 };
   if (count.asked >= MAX_CLOSURE_QUESTIONS) {
     // A question lost on the way is not one the agent ignored.
@@ -1435,10 +1437,14 @@ export async function askUnclosedTaskMission(
     if (delivered) {
       const now = closureQuestions.get(missionId);
       if (now) now.delivered += 1;
+      backgroundCallMade('closure_question');
+    } else {
+      backgroundCallUnknown('closure_question');
     }
     return delivered;
   } catch (err) {
     console.error(`[wake] closure question failed ${missionId}: ${(err as Error).message}`);
+    backgroundCallUnknown('closure_question');
     return false;
   }
 }

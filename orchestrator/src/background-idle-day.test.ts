@@ -1,0 +1,200 @@
+/**
+ * P09: an idle day with work waiting for every background feature. Nothing may
+ * launch a provider unless its reason is allowed, and each reason, allowed
+ * alone, launches its own calls and no others. The guard is never mocked: the
+ * same drive with every reason allowed is the control that the work is real.
+ */
+import './test-home.js';
+import '../tests/helpers/paid-license.js';
+import '../tests/helpers/no-load-gate.js';
+import '../tests/helpers/claude-provider.js';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+
+process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+process.env.TIMON_SUMMARY_TIMEOUT_MS = '2000';
+
+const { getHost } = await import('./host/index.js');
+const host = getHost();
+let launches = 0;
+// Locked for the whole file and never put back: no provider CLI can start here.
+host.spawn = (() => {
+  launches += 1;
+  const child = new EventEmitter();
+  Object.assign(child, {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    exitCode: null, signalCode: null, kill: () => true,
+  });
+  setImmediate(() => {
+    Object.assign(child, { exitCode: 1 });
+    child.emit('exit', 1, null);
+    child.emit('close', 1, null);
+  });
+  return child;
+}) as unknown as typeof host.spawn;
+
+const { BACKGROUND_MODEL_REASONS, backgroundCallDay, listBackgroundModelCallCounts } = await import('./background-model-calls.js');
+type Reason = (typeof BACKGROUND_MODEL_REASONS)[number];
+const { setSetting, invalidateSettingsCache } = await import('./settings.js');
+const { dbApi, db } = await import('./db.js');
+const { bus } = await import('./bus.js');
+const { upsertAgent } = await import('./agent.js');
+const { startDreamer } = await import('./dreaming.js');
+const { startProjectScorer } = await import('./memory-score.js');
+const { startMemorySynthesizer } = await import('./memory-synthesize.js');
+const { startMemoryCapture } = await import('./memory-capture.js');
+const { startLibrarian } = await import('./librarian.js');
+const { startMissionTitles } = await import('./mission-titles.js');
+const { askUnclosedTaskMission } = await import('./wake.js');
+
+const configure = (values: Record<string, string>): void => {
+  for (const [key, value] of Object.entries(values)) setSetting(key, value);
+  invalidateSettingsCache();
+};
+configure({
+  TIMON_DREAM_ENABLED: '1', TIMON_SCORE_ENABLED: '1', TIMON_MEMORY_SYNTH_ENABLED: '1', TIMON_FACT_CAPTURE_ENABLED: '1',
+  TIMON_DREAM_SPACING_MS: '0', TIMON_SCORE_SPACING_MS: '0', TIMON_MEMORY_SYNTH_SPACING_MS: '0',
+  TIMON_DREAM_HOUR: '0', TIMON_DREAM_WINDOW_H: '24', TIMON_SCORE_HOUR: '0', TIMON_SCORE_WINDOW_H: '24',
+  TIMON_MEMORY_SYNTH_HOUR: '0', TIMON_MEMORY_SYNTH_WINDOW_H: '24', TIMON_MEMORY_SYNTH_MIN_FACTS: '1',
+  TIMON_DREAM_MIN_PRIORITY: '0', TIMON_DREAM_OPP_MAX: '1', TIMON_MISSION_TITLE_MODEL: 'claude:haiku',
+});
+for (const name of ['idle.chat', 'idle.worker', 'TIMON.librarian']) {
+  upsertAgent({
+    name, system_prompt: 'Test agent.',
+    config: { cwd: process.env.TIMON_HOME, backend: 'claude', skills: [], mcp_servers: [], memory_scope: 'NONE' },
+  });
+}
+
+/** Work waiting for every feature: what each of them would launch a model for. */
+function seed(): { chat: string; taskMission: string } {
+  dbApi.upsertProject('idle-project', { kind: 'product', status: 'active', speech: 'ship it' });
+  db.prepare(`UPDATE projects SET score_updated_at = NULL, revenue_potential = 90, progress = 50 WHERE slug = 'idle-project'`).run();
+  db.prepare('DELETE FROM learnings').run();
+  dbApi.insertLearning({ project: 'idle-project', kind: 'decision', text: `A fact ${randomUUID()}.` });
+  const chat = randomUUID();
+  dbApi.createMission(chat, 'idle.chat', 'Please plan the next release.');
+  dbApi.insertEvent(chat, 'user', { type: 'user', message: { role: 'user', content: 'Please plan the next release.' } });
+  const taskMission = randomUUID();
+  const taskId = randomUUID();
+  dbApi.createTask(taskId, 'an open task', 'idle.worker', { type: 'code' });
+  dbApi.createMission(taskMission, 'idle.worker', 'work', { channel: 'dispatcher' });
+  dbApi.setMissionLineage(taskMission, { taskId });
+  dbApi.assignTaskMission(taskId, taskMission);
+  return { chat, taskMission };
+}
+
+async function settle(): Promise<void> {
+  // The passes chain awaits of their own (spacing, launch, exit): wait until the
+  // launches stand still.
+  let before = -1;
+  while (before !== launches) {
+    before = launches;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+}
+
+type Counted = Record<string, { calls: number; refused: number }>;
+function counted(): Counted {
+  const days = new Set([backgroundCallDay(), backgroundCallDay(Date.now() - 60_000)]);
+  const out: Counted = {};
+  for (const day of days) {
+    for (const row of listBackgroundModelCallCounts(day)) {
+      const sum = (out[row.reason] ??= { calls: 0, refused: 0 });
+      sum.calls += row.made + row.unknown;
+      sum.refused += row.refused;
+    }
+  }
+  return out;
+}
+
+/** 24 h, every timer fired each half hour, with the events of a finished chat. */
+async function idleDay(allowed: readonly Reason[]): Promise<{ launches: number; questions: number; reasons: Counted }> {
+  configure({ TIMON_BACKGROUND_MODEL_CALLS: allowed.join(',') });
+  db.prepare('DELETE FROM background_model_call_counts').run();
+  const { chat, taskMission } = seed();
+  const before = launches;
+  let questions = 0;
+  let nowMs = Date.parse('2026-06-01T00:30:00.000Z');
+  const ticks: Array<() => void> = [];
+  const clock = {
+    now: () => new Date(nowMs),
+    setInterval: (fn: () => void) => { ticks.push(fn); return 0 as unknown as ReturnType<typeof setInterval>; },
+    clearInterval: () => { /* nothing runs on a real timer */ },
+  };
+  const stops = [
+    startDreamer(clock), startProjectScorer(clock), startMemorySynthesizer(clock),
+    startMemoryCapture(), startLibrarian(), startMissionTitles().stop,
+  ];
+  try {
+    assert.equal(ticks.length, 3, 'the three nightly jobs run on the fake clock');
+    // The first turn of the chat ends: its title.
+    bus.publish({ kind: 'turn_complete', missionId: chat });
+    await settle();
+    // Long enough for a lesson and a post-mortem.
+    for (let i = 0; i < 6; i += 1) dbApi.insertEvent(chat, 'user', { type: 'user', message: { role: 'user', content: `Next step ${i}.` } });
+    dbApi.finishMission(chat, 'completed', 0);
+    bus.publish({ kind: 'mission_complete', missionId: chat, status: 'completed', exitCode: 0, reason: null });
+    await askUnclosedTaskMission(taskMission, async () => { questions += 1; return 'delivered'; });
+    for (let step = 0; step < 48; step += 1) {
+      nowMs += 30 * 60_000;
+      for (const tick of ticks) tick();
+    }
+    await settle();
+  } finally {
+    for (const stop of stops) stop();
+  }
+  return { launches: launches - before, questions, reasons: counted() };
+}
+
+/** What a reason launches: the closure question goes to a live agent, not to a spawn. */
+const callsOf = (day: Awaited<ReturnType<typeof idleDay>>, reason: Reason): number => day.reasons[reason]?.calls ?? 0;
+
+test('control: with every reason allowed, every feature calls a model', async () => {
+  const day = await idleDay(BACKGROUND_MODEL_REASONS);
+  for (const reason of BACKGROUND_MODEL_REASONS) assert.ok(callsOf(day, reason) > 0, `${reason} made no call: ${JSON.stringify(day.reasons)}`);
+  assert.ok(day.launches > 0);
+});
+
+test('by default an idle day makes no call at all, and every refusal is counted', async () => {
+  const day = await idleDay([]);
+  assert.equal(day.launches, 0);
+  assert.equal(day.questions, 0);
+  for (const reason of BACKGROUND_MODEL_REASONS) {
+    assert.equal(callsOf(day, reason), 0, reason);
+    assert.ok((day.reasons[reason]?.refused ?? 0) > 0, `${reason} was never asked for`);
+  }
+});
+
+for (const allowed of BACKGROUND_MODEL_REASONS) {
+  test(`${allowed}, allowed alone, makes its own calls and no others`, async () => {
+    const day = await idleDay([allowed]);
+    assert.ok(callsOf(day, allowed) > 0);
+    for (const other of BACKGROUND_MODEL_REASONS) if (other !== allowed) assert.equal(callsOf(day, other), 0, other);
+    if (allowed === 'closure_question') assert.equal(day.launches, 0);
+    else assert.equal(day.questions, 0);
+  });
+}
+
+test('a setting withdrawn during a pass stops its next call', async () => {
+  configure({ TIMON_BACKGROUND_MODEL_CALLS: 'project_score' });
+  db.prepare('DELETE FROM background_model_call_counts').run();
+  for (const slug of ['idle-a', 'idle-b', 'idle-c']) {
+    dbApi.upsertProject(slug, { kind: 'product', status: 'active', speech: 'ship it' });
+    db.prepare('UPDATE projects SET score_updated_at = NULL WHERE slug = ?').run(slug);
+  }
+  const spawn = host.spawn;
+  const before = launches;
+  host.spawn = ((...args: Parameters<typeof spawn>) => {
+    configure({ TIMON_BACKGROUND_MODEL_CALLS: '' });
+    return spawn(...args);
+  }) as typeof spawn;
+  try {
+    const { runScoringPass } = await import('./memory-score.js');
+    await runScoringPass(true, { requestedBy: 'background' });
+  } finally { host.spawn = spawn; }
+  assert.equal(launches - before, 1);
+  assert.equal(counted().project_score?.calls, 1, 'a failed call is counted, as unknown');
+});

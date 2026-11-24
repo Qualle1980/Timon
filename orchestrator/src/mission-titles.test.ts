@@ -20,9 +20,13 @@ import type { BusEvent } from './bus.js';
 // french-ok-file: French sample prompts and titles the test feeds in
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-mission-titles-test-'));
+process.env.TIMON_BACKGROUND_MODEL_CALLS = 'mission_title';
 
 const { dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
+const { invalidateSettingsCache, setSetting } = await import('./settings.js');
+setSetting('TIMON_BACKGROUND_MODEL_CALLS', 'mission_title');
+invalidateSettingsCache();
 const { generateMissionTitle, startMissionTitles, sanitizeTitle, missionTitleEligible, missionOnFirstTurn } = await import('./mission-titles.js');
 const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
 
@@ -170,7 +174,7 @@ test('the one-shot runs once per mission, even on a replayed turn_complete', asy
   }
 });
 
-test('a failed turn does not generate; a failed one-shot is logged and never retried', async () => {
+test('a failed turn does not generate; a failed one-shot falls back to the ask and is never retried', async () => {
   oneShotCalls.length = 0;
   const id = conversation();
   const titles = startMissionTitles({ resolveLlm: LOCAL, oneShot: async () => { throw new Error('quota'); } });
@@ -180,7 +184,10 @@ test('a failed turn does not generate; a failed one-shot is logged and never ret
     assert.equal(dbApi.getMission(id)?.title_generation, 0, 'a failed turn claims nothing');
     bus.publish({ kind: 'turn_complete', missionId: id });
     await titles.idle();
-    assert.equal(dbApi.getMission(id)?.title, null);
+    // The list still needs a title when the model fails: first words of the ask.
+    const fallback = sanitizeTitle(dbApi.getMission(id)?.mission ?? '');
+    assert.equal(dbApi.getMission(id)?.title, fallback);
+    assert.equal(dbApi.getMission(id)?.title_source, 'generated');
     assert.equal(dbApi.getMission(id)?.title_generation, 1, 'claimed: no second quota hit');
     assert.equal(await generateMissionTitle(id, { resolveLlm: LOCAL, oneShot: answering('Tard') }), 'skipped');
   } finally {

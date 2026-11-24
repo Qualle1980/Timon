@@ -25,6 +25,13 @@ import { getRole } from './agent-roles.js';
 import { settingBool, settingNum, settingStr } from './settings.js';
 import { reviseMemoryRule, supersedeMemoryRule } from './memory-session-fence.js';
 import { oneShotTarget } from './backends/index.js';
+import {
+  backgroundCallAllowed,
+  backgroundCallMade,
+  backgroundCallUnknown,
+  type ModelCallRequester,
+  type NightlyJobClock,
+} from './background-model-calls.js';
 
 const MAX_DECISIONS = 24;
 const TICK_MS = 30 * 60_000; // checks the window every 30 min
@@ -209,7 +216,8 @@ export function applyCuration(
 }
 
 /** Curation of a scope (null slug = cross-project → global rules). */
-async function curateProject(slug: string | null): Promise<void> {
+async function curateProject(slug: string | null, requestedBy: ModelCallRequester): Promise<void> {
+  if (requestedBy !== 'person' && !backgroundCallAllowed('memory_synth')) return;
   const all = dbApi.listRawLearnings(slug);
   if (all.length < settingNum('TIMON_MEMORY_SYNTH_MIN_FACTS')) return;
   const rows = all.slice(0, settingNum('TIMON_MEMORY_SYNTH_MAX_FACTS'));
@@ -234,7 +242,9 @@ async function curateProject(slug: string | null): Promise<void> {
   let out: string;
   try {
     out = await oneShotPrompt(name, cfg, userMsg, CURATOR_SYSTEM_PROMPT);
+    if (requestedBy !== 'person') backgroundCallMade('memory_synth');
   } catch (err) {
+    if (requestedBy !== 'person') backgroundCallUnknown('memory_synth');
     console.warn(`[memory-curate] ${label}: extraction failed — ${(err as Error).message}`);
     return;
   }
@@ -274,39 +284,43 @@ async function curateProject(slug: string | null): Promise<void> {
   console.log(`[memory-curate] ${label}: ${rows.length} facts → +${stats.added} new, ${stats.merged} merge, ${stats.superseded} supersede, ${stats.rejected} reject`);
 }
 
-async function runSynthesisPass(): Promise<void> {
+async function runSynthesisPass(requestedBy: ModelCallRequester = 'background'): Promise<void> {
   const slugs = dbApi.projectsWithRawLearnings();
   if (!slugs.length) return;
   console.log(`[memory-curate] nightly pass: ${slugs.length} target(s) with raw facts`);
   for (const slug of slugs) {
-    try { await curateProject(slug); } catch (err) {
+    try { await curateProject(slug, requestedBy); } catch (err) {
       console.error(`[memory-curate] error ${slug ?? '(global)'}: ${(err as Error).message}`);
     }
     await delay(settingNum('TIMON_MEMORY_SYNTH_SPACING_MS')); // credit spacing
   }
 }
 
-export function startMemorySynthesizer(): () => void {
+export function startMemorySynthesizer(deps: NightlyJobClock = {}): () => void {
   if (!settingBool('TIMON_MEMORY_SYNTH_ENABLED')) {
     console.log('[memory-curate] disabled (TIMON_MEMORY_SYNTH_ENABLED=0)');
     return () => { /* nothing was started */ };
   }
+  const nowFn = deps.now ?? (() => new Date());
+  const setInt = deps.setInterval ?? setInterval;
+  const clearInt = deps.clearInterval ?? clearInterval;
+  const tickMs = deps.tickMs ?? TICK_MS;
   let lastRunDay = '';
   const tick = () => {
-    const now = new Date();
+    const now = nowFn();
     const day = now.toISOString().slice(0, 10);
     const h = now.getHours();
     if (day === lastRunDay) return;
     if (h < settingNum('TIMON_MEMORY_SYNTH_HOUR') || h >= settingNum('TIMON_MEMORY_SYNTH_HOUR') + settingNum('TIMON_MEMORY_SYNTH_WINDOW_H')) return;
     lastRunDay = day;
-    runSynthesisPass().catch((err) => console.error(`[memory-curate] pass failed: ${(err as Error).message}`));
+    runSynthesisPass('background').catch((err) => console.error(`[memory-curate] pass failed: ${(err as Error).message}`));
   };
-  const timer = setInterval(tick, TICK_MS);
+  const timer = setInt(tick, tickMs);
   console.log(`[memory-curate] active (window ${settingNum('TIMON_MEMORY_SYNTH_HOUR')}h–${settingNum('TIMON_MEMORY_SYNTH_HOUR') + settingNum('TIMON_MEMORY_SYNTH_WINDOW_H')}h, model ${settingStr('TIMON_MEMORY_SYNTH_MODEL')})`);
-  return () => clearInterval(timer);
+  return () => clearInt(timer);
 }
 
-/** Triggers an immediate pass (debug / manual test via endpoint). */
+/** Triggers an immediate pass (debug / manual test via endpoint). Person HTTP. */
 export async function runSynthesisNow(): Promise<void> {
-  await runSynthesisPass();
+  await runSynthesisPass('person');
 }
