@@ -34,6 +34,7 @@ function dispatched(type: 'code' | 'review' | 'chore' = 'chore') {
   dbApi.createTask(taskId, `volet ${type}`, 'p.coder', { type });
   dbApi.createMission(missionId, 'p.coder', `volet ${type}`);
   dbApi.assignTaskMission(taskId, missionId);
+  dbApi.insertEvent(missionId, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'Over.' });
   return { taskId, missionId };
 }
 
@@ -41,18 +42,19 @@ function completes(missionId: string): void {
   bus.publish({ kind: 'mission_complete', missionId, status: 'completed', exitCode: 0 });
 }
 
-test('an automatic closing names itself, instead of leaving an empty return', () => {
+test('an automatic closing without evidence is BLOCKED and says why', () => {
   const stop = watchMissionComplete();
   try {
     const { taskId, missionId } = dispatched();
     completes(missionId);
     const task = dbApi.getTask(taskId);
-    assert.equal(task?.status, 'DONE');
-    assert.match(task?.done_comment ?? '', /auto-closed by the orchestrator/);
+    assert.equal(task?.status, 'BLOCKED');
+    assert.match(task?.blocked_reason_code ?? '', /task_auto_close_no_evidence/);
+    assert.equal(task?.done_comment, null);
   } finally { stop(); }
 });
 
-test('the comment of an agent that closed just before dying is not overwritten', () => {
+test('the comment of an agent is kept, and is no proof: it may come from a former run', () => {
   const stop = watchMissionComplete();
   try {
     const { taskId, missionId } = dispatched();
@@ -61,7 +63,7 @@ test('the comment of an agent that closed just before dying is not overwritten',
     dbApi.updateTaskStatus(taskId, 'IN_PROGRESS', { doneComment: 'refonte livrée, 3 fichiers' });
     completes(missionId);
     const task = dbApi.getTask(taskId);
-    assert.equal(task?.status, 'DONE');
+    assert.equal(task?.status, 'BLOCKED');
     assert.equal(task?.done_comment, 'refonte livrée, 3 fichiers');
   } finally { stop(); }
 });
@@ -120,6 +122,7 @@ function dispatchedOnNoToolsBackend(type: 'code' | 'review', reply: string | nul
   dbApi.createTask(taskId, 'remote work', agent, { type });
   dbApi.createMission(missionId, agent, 'remote work');
   dbApi.assignTaskMission(taskId, missionId);
+  dbApi.insertEvent(missionId, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'Over.' });
   if (reply) {
     dbApi.insertEvent(missionId, 'assistant', {
       type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: reply }] },
@@ -140,16 +143,16 @@ test('an agent without Timon tools closes its task with its last reply', () => {
   } finally { stop(); }
 });
 
-test('without a reply, or on a review, the generic sentence stays', () => {
+test('without a reply, or on a review, an agent without tools is BLOCKED too', () => {
   const stop = watchMissionComplete();
   try {
     const silent = dispatchedOnNoToolsBackend('code', null);
     completes(silent.missionId);
-    assert.match(dbApi.getTask(silent.taskId)?.done_comment ?? '', /auto-closed by the orchestrator/);
+    assert.equal(dbApi.getTask(silent.taskId)?.status, 'BLOCKED');
 
     const review = dispatchedOnNoToolsBackend('review', 'Verdict: pass. Ship it.');
     completes(review.missionId);
-    assert.match(dbApi.getTask(review.taskId)?.done_comment ?? '', /auto-closed by the orchestrator/);
+    assert.equal(dbApi.getTask(review.taskId)?.status, 'BLOCKED');
     assert.equal(parseReviewVerdict(dbApi.getTask(review.taskId)?.done_comment ?? null).verdict, 'unknown');
   } finally { stop(); }
 });
@@ -157,13 +160,13 @@ test('without a reply, or on a review, the generic sentence stays', () => {
 // Boot reconciliation is the other door to the same closure: the daemon died
 // before `mission_complete` reached the watcher, and the orphan is caught up
 // from the mission row. It used to land DONE with no comment at all (TODO #522).
-test('an orphan reconciled at boot gets the same qualified closure', async () => {
+test('an orphan reconciled at boot without evidence is BLOCKED the same way', async () => {
   const { taskId, missionId } = dispatched();
   dbApi.finishMission(missionId, 'completed', 0);
   await reconcileOrphanedTasks();
   const task = dbApi.getTask(taskId);
-  assert.equal(task?.status, 'DONE');
-  assert.match(task?.done_comment ?? '', /auto-closed by the orchestrator/);
+  assert.equal(task?.status, 'BLOCKED');
+  assert.match(task?.blocked_reason_code ?? '', /task_auto_close_no_evidence/);
 });
 
 test('reconciliation keeps the comment of an agent that closed partially', async () => {
@@ -172,7 +175,7 @@ test('reconciliation keeps the comment of an agent that closed partially', async
   dbApi.finishMission(missionId, 'completed', 0);
   await reconcileOrphanedTasks();
   const task = dbApi.getTask(taskId);
-  assert.equal(task?.status, 'DONE');
+  assert.equal(task?.status, 'BLOCKED');
   assert.equal(task?.done_comment, 'migration livrée');
 });
 

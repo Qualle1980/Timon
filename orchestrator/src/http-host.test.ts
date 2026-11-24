@@ -1,3 +1,4 @@
+import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { daemonHostPolicy, hostAllowed, hostnameOfHeader } from './http-host.js';

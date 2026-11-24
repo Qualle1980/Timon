@@ -86,25 +86,25 @@ async function runLoopUnder(limits, envOf) {
   return assert.fail(`the looping test never started under a limit of ${limits.at(-1)} ms`);
 }
 
-test('the per-test timeout stops a synchronous infinite loop', async () => {
+test('the per-file timeout stops a synchronous infinite loop', async () => {
   const { code, out, ms, limit, pid } = await runLoopUnder([1000, 4000, 16_000, 64_000], (budget) => ({ TIMON_TEST_TIMEOUT_MS: String(budget) }));
-  assert.notEqual(code, 0, out);
-  assert.match(out, new RegExp(`timed out after ${limit}ms`));
+  assert.equal(code, 124, out);
+  assert.match(out, new RegExp(`ran for more than ${limit / 1000} s`));
   assert.ok(ms < limit + SOON_MS, `took ${ms} ms`);
   assert.ok(await gone(pid), `test process ${pid} survived the wrapper`);
 });
 
 // The limit a test author lives with: it is the file that runs out of it, each
 // of these tests staying well under it.
-test('the per-test timeout covers the whole file, not each test', async () => {
+test('the per-file timeout covers the whole file, not each test', async () => {
   const dir = fixture('many.test.mjs', `
     import { test } from 'node:test';
     const wait = () => new Promise((r) => setTimeout(r, 400));
     for (let i = 0; i < 5; i++) test('under the limit ' + i, wait);
   `);
   const { code, out } = await runWrapper(dir, 'many.test.mjs', { TIMON_TEST_TIMEOUT_MS: '1000' });
-  assert.notEqual(code, 0, out);
-  assert.match(out, /many\.test\.mjs[\s\S]*timed out after 1000ms/);
+  assert.equal(code, 124, out);
+  assert.match(out, /ran for more than 1 s/);
 });
 
 test('the total limit kills a synchronous infinite loop with its whole process tree', async () => {
@@ -212,7 +212,8 @@ test('the output reaches a slow reader whole, in order', async () => {
   assert.equal(out.code, 0, out.text);
   // node --test turns each chunk it reads from the file into a `# ` line, cut
   // anywhere: glued back, the pieces must give every number once, in order.
-  const printed = out.text.split('\n').filter((l) => /^# [\d;]+$/.test(l)).map((l) => l.slice(2)).join('');
+  // TAP (Node 22) prefixes these lines with `# `; the spec reporter (Node 23+) prints them bare.
+  const printed = out.text.split('\n').filter((l) => /^(# )?[\d;]+$/.test(l)).map((l) => l.replace(/^# /, '')).join('');
   assert.equal(printed, Array.from({ length: 20_000 }, (_, i) => `${i};`).join(''));
 });
 
@@ -362,7 +363,7 @@ test('a child spawned with --input-type=module survives the RSS reporter and is 
   `);
   const { code, out } = await runWrapper(dir, 'esm-child.test.mjs', { TIMON_TEST_TIMEOUT_MS: '60000' });
   assert.equal(code, 0, out);
-  assert.match(out, /# pass 1/);
+  assert.match(out, /(# |ℹ )pass 1/);
 });
 
 test('the RSS preload is set once in NODE_OPTIONS, whatever was there before', () => {
@@ -387,7 +388,8 @@ test('a passing file passes through with exit code 0', async () => {
   `);
   const { code, out } = await runWrapper(dir, 'ok.test.mjs', {});
   assert.equal(code, 0, out);
-  assert.match(out, /# pass 1/);
+  // Node 23+ prints the spec reporter (`ℹ pass 1`) where Node 22 printed TAP (`# pass 1`).
+  assert.match(out, /(# |ℹ )pass 1/);
 });
 
 test('flags go to node --test, the rest are files', () => {

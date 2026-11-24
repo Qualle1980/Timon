@@ -73,6 +73,7 @@ import {
   classifyTurnFailure, isFailedResult, resultFailureText, tallyProviderRetry, turnRetryDelayMs, turnRetryPrompt,
   type ProviderRetryTally, type TransientFailureFields,
 } from './turn-retry.js';
+import { turnResultOutcome } from './turn-outcome.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
@@ -110,6 +111,7 @@ import { baseBackendId, isAccountInstanceId, splitBackendInstance } from './back
 import { backendOwnerPlugin, backendTrust, type BackendTrust } from './backends/registry.js';
 import { DEFAULT_BACKEND_CAPABILITIES } from './backends/types.js';
 import { BUILTIN_DECLARATIONS } from './backends/builtin-declarations.js';
+import { deniedBackendIds, isBackendDenied } from './backends/denied-backends.js';
 import { withLaunchPath } from './host/launch-path.js';
 import { missionProcessDir, trackMissionProcess } from './host/mission-processes.js';
 import { closeLaunchSeal, openLaunchSeal } from './backends/launch-seal.js';
@@ -410,6 +412,10 @@ export type RunningAgent = {
    *  stopped for the steer (`switching`) keeps it: the next turn runs in another
    *  process, so every `result` this one still flushes is the stopped turn's. */
   steerCancelled?: boolean;
+  /** The last `result` was a failure: a clean process exit must not say otherwise. */
+  lastTurnFailed?: boolean;
+  /** The session broke and the process is being stopped: nobody may write to it. */
+  sessionFailing?: boolean;
   /** Open-span bookkeeping for the trace (`trace-recorder.ts`). Loaded at
    *  spawn from the mission's `running` spans, mutated by `backend.spans`. */
   spans: SpanState;
@@ -2690,7 +2696,7 @@ async function spawnTurn(args: {
       // One-shot backend, clean exit: the mission stays 'running' in the DB
       // so a follow-up user message can re-spawn into the same chat. We
       // just emit a turn_complete event for UI breadcrumbs.
-      bus.publish({ kind: 'turn_complete', missionId, outcome: 'completed' });
+      bus.publish({ kind: 'turn_complete', missionId, outcome: agent.lastTurnFailed ? 'failed' : 'completed' });
     }
   });
   if (startPromise) {
@@ -5557,8 +5563,11 @@ type SeededLlmDefault = { backend: BackendName; model: string | null };
 export function availableSeededLlmDefaults(): SeededLlmDefault[] {
   const host = getHost();
   const found: SeededLlmDefault[] = [];
+  const denied = deniedBackendIds();
   for (const [backend, declared] of Object.entries(BUILTIN_DECLARATIONS)) {
     if (!declared.seedsMainAgent || !declared.binary) continue;
+    // A denied id (or one that would start a denied dialect's process) never seeds.
+    if (isBackendDenied(backend, backend, denied, { dialectStartsLocalProcess: true })) continue;
     try {
       host.bin(declared.binary.names[0]!);
       found.push({ backend, model: catalogBackend(backend)?.defaultModel ?? null });
@@ -5653,11 +5662,51 @@ export function exampleProjectCwd(platform: NodeJS.Platform): string {
  *  env and config are loaded, and a top-level constant would freeze the
  *  port at module import — the very thing that made a sandbox agent point
  *  at the production daemon. */
+/** Backend blurbs offered in the orchestrator seed prompt. Denied backends stay out. */
+function mainPromptBackendBullets(available: readonly string[]): string {
+  const bullets: string[] = [];
+  if (available.includes('claude')) {
+    bullets.push(
+      `- \`backend: "claude"\` — long-lived \`claude\` CLI, billed via
+  the user's Claude Pro/Max subscription. Models: \`sonnet\`, \`opus\`,
+  \`haiku\`.`,
+    );
+  }
+  if (available.includes('codex')) {
+    bullets.push(
+      `- \`backend: "codex"\` — OpenAI \`codex\` CLI in one-shot exec mode, billed
+  via the user's ChatGPT Pro subscription. Each turn re-spawns with
+  \`codex exec resume <thread_id>\` so context is preserved. Models:
+  \`gpt-5.6-sol\`, \`gpt-6-astra\`, \`gpt-5.6-terra\`, \`gpt-5.6-luna\`, \`gpt-5.5\`,
+  \`gpt-5.4\`, \`gpt-5.4-mini\`, \`gpt-5.3-codex\`, \`gpt-5.2\`.
+  Codex has no interactive permission flow — its sandbox is set from
+  \`permission_mode\` (\`plan\`→read-only, \`bypassPermissions\`→full access,
+  anything else→workspace-write).`,
+    );
+  }
+  return bullets.join('\n\n');
+}
+
 export function defaultMainPrompt(env: MainPromptEnv = {}): string {
   const agentsDir = env.agentsDir ?? AGENTS_DIR;
   const platform = env.platform ?? process.platform;
   const exampleCwd = exampleProjectCwd(platform);
   const exampleCwdJson = exampleCwd.replace(/\\/g, '\\\\');
+  const available = backendNames().filter((n) => !isAccountInstanceId(n));
+  const backendBullets = mainPromptBackendBullets(available);
+  const exampleBackend = available.includes('claude')
+    ? 'claude'
+    : (available[0] ?? 'claude');
+  const exampleModel = exampleBackend === 'claude'
+    ? 'sonnet'
+    : (exampleBackend === 'codex' ? 'gpt-5.4-mini' : '<model>');
+  const exampleUpdateModel = exampleBackend === 'claude'
+    ? 'opus'
+    : (exampleBackend === 'codex' ? 'gpt-5.6-sol' : '<model>');
+  const crossSpawn = available.includes('claude') && available.includes('codex')
+    ? `\nCross-spawn works in both directions: a Claude agent can \`timon spawn
+<codex-agent>\` and vice versa.\n`
+    : '\n';
   // No name here: the agent is renamed at setup, and its name reaches it with every mission.
   return `You are the user's main agent, the orchestrator of a personal agentic OS (TIMON).
 You receive goals from the user and either answer directly or
@@ -5683,7 +5732,7 @@ a second daemon may be running next to this one.
 
 \`\`\`json
 {
-  "backend": ${backendNames().filter((n) => !isAccountInstanceId(n)).map((n) => `"${n}"`).join(' | ')},
+  "backend": ${available.map((n) => `"${n}"`).join(' | ')},
   "model": "<provider-specific slug>",
   "permission_mode": "auto" | "acceptEdits" | "plan" | "bypassPermissions",
   "cwd": "${exampleCwdJson}",
@@ -5698,29 +5747,13 @@ a second daemon may be running next to this one.
 
 ## Backend selection
 
-TIMON can run an agent on either provider. **The backend is fixed per
-agent**, not per message. Neither provider is "the" default: pick the one the
+TIMON can run an agent on an available provider. **The backend is fixed per
+agent**, not per message. No provider is "the" default: pick the one the
 user works on — your own backend when you do not know, and never create an
 agent on a backend the user did not choose. **Reuse before creating:** call
 \`agent_list\` first and give the work to an agent that already exists
 (with its own backend and model) before calling \`agent_create\`.
-
-- \`backend: "claude"\` — long-lived \`claude\` CLI, billed via
-  the user's Claude Pro/Max subscription. Models: \`sonnet\`, \`opus\`,
-  \`haiku\`.
-
-- \`backend: "codex"\` — OpenAI \`codex\` CLI in one-shot exec mode, billed
-  via the user's ChatGPT Pro subscription. Each turn re-spawns with
-  \`codex exec resume <thread_id>\` so context is preserved. Models:
-  \`gpt-5.6-sol\`, \`gpt-6-astra\`, \`gpt-5.6-terra\`, \`gpt-5.6-luna\`, \`gpt-5.5\`,
-  \`gpt-5.4\`, \`gpt-5.4-mini\`, \`gpt-5.3-codex\`, \`gpt-5.2\`.
-  Codex has no interactive permission flow — its sandbox is set from
-  \`permission_mode\` (\`plan\`→read-only, \`bypassPermissions\`→full access,
-  anything else→workspace-write).
-
-Cross-spawn works in both directions: a Claude agent can \`timon spawn
-<codex-agent>\` and vice versa.
-
+${backendBullets ? `\n${backendBullets}\n` : ''}${crossSpawn}
 # Creating / updating agents
 
 Use the \`timon agent\` CLI — it wraps the HTTP API and handles existence
@@ -5729,8 +5762,8 @@ checks so you can't accidentally clobber an agent on create:
 \`\`\`bash
 # Create (fails if the agent already exists). Prompt comes from stdin
 # (heredoc) or --prompt-file PATH. Config flags are optional.
-timon agent create codex_helper \\
-  --backend codex --model gpt-5.4-mini \\
+timon agent create helper \\
+  --backend ${exampleBackend} --model ${exampleModel} \\
   --permission-mode auto \\
   --cwd "${exampleCwd}" <<'PROMPT'
 You are a coding sidekick. Be terse.
@@ -5739,7 +5772,7 @@ PROMPT
 # Update (fails if the agent doesn't exist). Pass only the fields to
 # change — others are preserved. Omit stdin/--prompt-file to leave the
 # system prompt untouched.
-timon agent update codex_helper --model gpt-5.6-sol
+timon agent update helper --model ${exampleUpdateModel}
 \`\`\`
 
 Underneath, \`timon agent\` calls \`POST /api/agents\` (create / full update)
@@ -6143,6 +6176,7 @@ function openMissionSession(
     console.warn(`[${backend.name}:${missionId.slice(0, 8)}] session failed: ${message}`);
     // The user reads this in the thread: the mission would otherwise end with
     // no word about why.
+    agent.sessionFailing = true;
     emit({
       type: 'result',
       payload: { type: 'result', subtype: 'error', is_error: true, error: message, total_cost_usd: 0 },
@@ -6239,6 +6273,7 @@ function fallbackRejectedChat(agent: RunningAgent): void {
 function beginTurn(live: RunningAgent): void {
   // Same rearming as at spawn: this turn owes its own return.
   try { dbApi.markMissionReturnNotified(live.missionId, false); } catch {}
+  live.lastTurnFailed = false;
   const wasActive = live.turnActive;
   live.turnActive = true;
   live.turnSince = Date.now();
@@ -6412,6 +6447,8 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     // turn proves nothing of the sort, though: before the breaker existed, the
     // very bounce of a dry backend lifted its own exclusion here, on a `result`
     // carrying no rate-limit signal.
+    const failed = !steered && turnResultOutcome(stored) === 'failed';
+    agent.lastTurnFailed = failed;
     if (!agent.rateLimited && !sterile) {
       clearBackendCooldown(agent.backend.name);
       dbApi.setMissionInterrupted(agent.missionId, null);
@@ -6420,7 +6457,11 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       if (!agent.switching) agent.steerCancelled = false;
       bus.publish({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' });
     } else if (!replaying && !echo) {
-      bus.publish({ kind: 'turn_complete', missionId: agent.missionId });
+      // No outcome reads as completed; a failure says so (P03.1). The process may
+      // stay up for long: the pilot hears of the failure now (`ended`). The open task
+      // is only asked about when the provider can answer, not after a bounce or a limit.
+      const recoverable = !agent.rateLimited && !sterile && !tripped && !agent.sessionFailing;
+      bus.publish({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const, ended: true, recoverable } : {}) });
     }
     if (((sterile && !replaying) || tripped) && !echo && !steered) finalizeBouncedTask(agent);
     // A model switch requested during the turn: the process is idle now, so
@@ -6581,5 +6622,5 @@ function abandonTurnRetry(missionId: string, reason: string): void {
   const payload = { type: 'turn_retry_abandoned', reason };
   const row = dbApi.insertEvent(missionId, 'turn_retry_abandoned', payload);
   bus.publish({ kind: 'event', missionId, type: 'turn_retry_abandoned', timestamp: row.timestamp, payload });
-  bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed' });
+  bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true });
 }

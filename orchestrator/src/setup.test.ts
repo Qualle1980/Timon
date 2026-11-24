@@ -1,6 +1,7 @@
 /**
  * First-run wizard (step 5.4) — what it writes, and what it refuses to write.
  */
+import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';

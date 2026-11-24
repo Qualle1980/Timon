@@ -178,10 +178,10 @@ test('installing a prerequisite does not freeze the event loop', async () => {
   const pending = runInstallBinary('claude', APT, () => new Promise((resolve) => {
     setTimeout(() => resolve({ code: 0, stdout: '', stderr: '' }), 20);
   }));
-  // If the call were synchronous, nothing else could have run by then.
-  await new Promise((r) => setTimeout(r, 5));
-  assert.equal(ticked, true, 'the loop kept turning during the install');
+  // If the call were synchronous, nothing else could have run by then. Checked after
+  // the install finished, not after a fixed wait: a 5 ms timer raced the machine load.
   assert.equal((await pending).ok, true);
+  assert.equal(ticked, true, 'the loop kept turning during the install');
 });
 
 /**
@@ -338,7 +338,10 @@ test('Windows setup discovers a custom npm prefix immediately and durably', asyn
     });
     assert.equal(result.ok, true);
     assert.equal(calls.length, 2);
-    assert.equal(whichBin('codex', {}, { platform: 'win32', path: '', homeDir: prefix }).path, shim);
+    // The search must see only this test's prefix: a machine with codex already
+    // installed under %APPDATA%\npm would otherwise answer with that copy.
+    const isolated = { APPDATA: join(prefix, 'no-appdata'), LOCALAPPDATA: join(prefix, 'no-localappdata') };
+    assert.equal(whichBin('codex', {}, { platform: 'win32', path: '', homeDir: prefix, env: isolated, npmPrefix: () => prefix }).path, shim);
     assert.equal(existsSync(CONFIG_FILE), false, 'discovery must not finish first-run setup');
     const { readFileSync } = await import('node:fs');
     assert.equal(JSON.parse(readFileSync(join(process.env.TIMON_HOME!, 'installed-binaries.json'), 'utf8')).codex, shim);

@@ -14,6 +14,11 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 
+// GNU tar (Git's, on Windows) needs --force-local, and drive-letter paths with forward slashes (a backslash is an escape there).
+const TAR_LOCAL: string[] = process.platform === 'win32' && /GNU tar/.test(String(execFileSync('tar', ['--version'], { encoding: 'utf8' })))
+  ? ['--force-local'] : [];
+const tarPath = (p: string) => (TAR_LOCAL.length ? p.split('\\').join('/') : p);
+
 const { exportTimon, importTimon, removeOrMoveAside } = await import('./export.js');
 const { ZONES } = await import('./paths.js');
 const { timonVersion, updateNeedsApproval } = await import('./data-version.js');
@@ -39,7 +44,7 @@ test('an export takes the installed plugins and their data, and an import restor
   const out = join(mkdtempSync(join(tmpdir(), 'timon-export-plugins-archive-')), 'export.tar.gz');
   exportTimon({ out, home, vacuumInto: () => {} });
 
-  const listing = execFileSync('tar', ['-tzf', out], { encoding: 'utf8' });
+  const listing = execFileSync('tar', [...TAR_LOCAL, '-tzf', tarPath(out)], { encoding: 'utf8' });
   assert.ok(
     listing.includes('plugins/timon-example-plugin/package.json'),
     'the installed plugin must be in the archive',
@@ -271,7 +276,7 @@ test('SUG-0063: a plugin installed from a folder (link) travels in the export an
 
   const out = join(mkdtempSync(join(tmpdir(), 'timon-export-link-archive-')), 'export.tar.gz');
   exportTimon({ out, home, vacuumInto: () => {} });
-  const listing = execFileSync('tar', ['-tzf', out], { encoding: 'utf8' });
+  const listing = execFileSync('tar', [...TAR_LOCAL, '-tzf', tarPath(out)], { encoding: 'utf8' });
   assert.ok(listing.includes('plugins/node_modules/@acme/local'), 'the link is in the archive');
   assert.ok(!listing.includes('memory/log.jsonl'));
   assert.ok(listing.includes('memory/learnings.jsonl'));

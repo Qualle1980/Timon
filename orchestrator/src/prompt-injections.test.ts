@@ -9,6 +9,7 @@
  *      written down here;
  *   3. each block names the real source to edit.
  */
+import '../tests/helpers/all-backends.js';
 import './test-home.js';
 import '../tests/helpers/paid-license.js';
 import { test } from 'node:test';

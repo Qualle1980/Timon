@@ -12,6 +12,7 @@
  * sandbox that refused every command; these tests pin that Timon itself only
  * hands codex `read-only` for `plan`.
  */
+import '../tests/helpers/all-backends.js';
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -2,9 +2,9 @@
 
 /**
  * The onboarding's one line about usage statistics, under the terms of the
- * "Choose your LLM" step: sharing is on by default (an opt-out, decided on
- * 17/11/2026), so the person is told, once, and can turn it off in one click
- * without leaving the onboarding. No checkbox to validate, nothing blocking:
+ * "Choose your LLM" step: sharing is off by default, but the environment or the
+ * configuration file may have turned it on, so the person is told, once, and can
+ * turn it off in one click without leaving the onboarding. No checkbox to validate, nothing blocking:
  * the line shows only while statistics are actually being sent, and the
  * button only when this switch is the one that decides (not the environment
  * nor the configuration file). A toast confirms, with where to turn it back on.

@@ -11,6 +11,7 @@
  *
  * `node --test --import tsx src/task-close.test.ts`
  */
+import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';

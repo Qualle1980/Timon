@@ -1,3 +1,4 @@
+import './test-home.js';
 import { statSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

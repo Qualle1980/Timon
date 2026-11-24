@@ -17,9 +17,17 @@
       "label": "检查 Timon 更新",
       "description": "启动时及之后每隔 6 小时从 timon-ai.com 读取经签名的 Timon 发布列表；当前构建所属的发布渠道有新版本时显示横幅。请求不携带许可证、账号或设备标识符。关闭后不发送任何请求（公告也不获取）。从源码运行的构建始终不检查更新。"
     },
+    "TIMON_UPDATES_FEED_URL": {
+      "label": "Timon 更新源 URL",
+      "description": "经签名的发布列表的 HTTPS 地址（URL 中不得含凭据）。默认使用官方源，以便仍能收到安全修复。设为 off 则完全不请求更新。无效值也不会回退到官方源、不发起请求。仅已登录的人员可更改此项。"
+    },
     "TIMON_NOTICES_CHECK": {
       "label": "显示 Timon 公告",
       "description": "随更新检查一起从 timon-ai.com 读取经签名的公告列表，并以左下角卡片显示。与更新检查相同的请求：不携带许可证、账号或设备标识符。关闭此项或关闭更新检查后不发送请求。"
+    },
+    "TIMON_NOTICES_FEED_URL": {
+      "label": "Timon 公告源 URL",
+      "description": "经签名的公告列表的 HTTPS 地址（URL 中不得含凭据）。设为 off 则不请求公告。无效值也不会回退到官方源、不发起请求。仅已登录的人员可更改此项。"
     },
     "TIMON_MAX_LIVE_MISSIONS": {
       "label": "运行中的任务会话（软上限）",
@@ -73,6 +81,10 @@
     "TIMON_PREFERRED_BACKEND": {
       "label": "首选提供商",
       "description": "未另行指定提供商时，新智能体、任务会话或聊天使用此提供商，前提是它已启用并登录。留空（默认）则使用首个已启用且已登录的提供商。"
+    },
+    "TIMON_DENIED_BACKENDS": {
+      "label": "禁用的提供商",
+      "description": "以逗号分隔、绝不能运行的提供商 ID（自动选择、回退、初始设置、智能体配置或明确指定均不例外）。不区分大小写，忽略 ID 前后的空格。禁用 codex 时，所有启动同一 Codex 进程的提供商（例如 Ollama Cloud）也会被禁用。默认：codex。只有完全为空的值才会解除禁用；仅含空格或逗号的值以及无法读取的值都会保留默认设置。"
     },
     "TIMON_FALLBACK_BACKEND": {
       "label": "备用后端（最后选择）",

@@ -1094,6 +1094,14 @@
       "graphite": {
         "name": "グラファイト",
         "description": "モノクロ · はっきりした枠線"
+      },
+      "azure-night": {
+        "name": "アズールナイト",
+        "description": "青 · シアンの夜"
+      },
+      "flight-deck": {
+        "name": "フライトデッキ",
+        "description": "計器 · 細い線"
       }
     },
     "background": {

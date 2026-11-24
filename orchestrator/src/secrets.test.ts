@@ -14,6 +14,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 
+// GNU tar (Git's, on Windows) needs --force-local, and drive-letter paths with forward slashes (a backslash is an escape there).
+const TAR_LOCAL: string[] = process.platform === 'win32' && /GNU tar/.test(String(execFileSync('tar', ['--version'], { encoding: 'utf8' })))
+  ? ['--force-local'] : [];
+const tarPath = (p: string) => (TAR_LOCAL.length ? p.split('\\').join('/') : p);
+
 const { parseEnvFile, loadSecrets, loadSecretsAtBoot, SECRETS_FILE } = await import('./secrets.js');
 const { ZONES } = await import('./paths.js');
 
@@ -117,11 +122,11 @@ test('secrets.env is in the secrets zone and goes into no export archive', async
   exportTimon({ out, home, vacuumInto: () => {} });
   assert.ok(statSync(out).size > 0);
 
-  const listing = execFileSync('tar', ['-tzf', out], { encoding: 'utf8' });
+  const listing = execFileSync('tar', [...TAR_LOCAL, '-tzf', tarPath(out)], { encoding: 'utf8' });
   assert.ok(listing.includes('agents/temoin/config.json'), 'the config, for its part, must indeed be exported');
   assert.ok(!listing.includes('secrets.env'), 'secrets.env must never enter an archive');
 
-  const contenu = execFileSync('tar', ['-xzOf', out], { encoding: 'utf8' });
+  const contenu = execFileSync('tar', [...TAR_LOCAL, '-xzOf', tarPath(out)], { encoding: 'utf8' });
   assert.ok(!contenu.includes('s3cr3t-export'), 'no secret value must end up in the archive');
 });
 

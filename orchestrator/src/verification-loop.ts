@@ -54,12 +54,12 @@ import { taskProjectSlug } from './task-project.js';
 import { readRoles } from './projects.js';
 import { inheritedLlm, resolveRoleAgent } from './agent-seed.js';
 import { notifyUser } from './notify.js';
-import { daemonMessage } from './daemon-message.js';
+import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { warnSandboxCascadeAhead } from './sandbox-cascade.js';
 import { parseReviewVerdict } from './review-verdict.js';
 import { execFileHost } from './host/index.js';
 import { integrateMergeMessage } from './worktree.js';
-import { branchWork } from './code-gate.js';
+import { branchWork, correctionUnchanged, outsideGit, reviewBinding, taskRepo } from './code-gate.js';
 
 const exec = execFileHost;
 const MAX_ITERATIONS = 3;
@@ -194,6 +194,19 @@ function findIterationChild(review: TaskRow, rootId: string): TaskRow | undefine
     .find((t) => t.type === 'code' && t.iteration === next);
 }
 
+/**
+ * Fail closed: code that cannot be reviewed never stays DONE. It goes BLOCKED
+ * with a reason saying what to do; the agent's comment is kept as written.
+ */
+function blockUnreviewed(task: TaskRow, reason: string, code: DaemonMessage): void {
+  console.warn(`[verification] code ${task.id} → BLOCKED (fail-closed): ${reason}`);
+  dbApi.updateTaskStatus(task.id, 'BLOCKED', {
+    blockedReason: reason,
+    blockedReasonCode: code,
+    doneComment: task.done_comment,
+  });
+}
+
 async function handleCodeDone(task: TaskRow): Promise<void> {
   // "Code only" pipelines (daytime mode): The user explicitly asked for neither a
   // review nor a verification loop. This is the ONLY automatic path to BLOCKED
@@ -203,14 +216,29 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
     console.log(`[verification] code ${task.id} pipeline=${task.pipeline} — skip review`);
     return;
   }
-  if (hasChildTask(task.id, 'review')) return;
   // Marked merged by hand (TIM-0109): reviewing a branch already integrated
   // would only start a chain nobody needs.
   if (task.merged_commit_sha) {
     console.log(`[verification] code ${task.id} marked merged (${task.merged_commit_sha}) — skip review`);
     return;
   }
-
+  // A project outside git keeps its board: there is no branch to review (`task-git.ts`).
+  if (!task.branch_name && !task.worktree_path && outsideGit(taskRepo(task))) {
+    console.log(`[verification] code ${task.id} outside git — skip review`);
+    return;
+  }
+  // The mission ended without its agent closing the task (dispatcher `autoCloseTask`): no work return,
+  // so no change is proven and nothing is reviewed as if the work were done.
+  if (task.auto_closed) {
+    blockUnreviewed(
+      task,
+      'The mission ended without the agent closing its code task: no work return, so no change is proven. '
+      + 'Run the task again; or set it to DONE yourself to have its branch reviewed as it is.',
+      daemonMessage('code_no_work_return'),
+    );
+    return;
+  }
+  if (hasChildTask(task.id, 'review')) return;
   // One live review per verification chain. `hasChildTask` only deduplicates by
   // dep (hence by code task): two code tasks of the same chain — an iteration
   // respawn and a review created by hand through the timon-task skill — each
@@ -235,17 +263,49 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
   // its commits are then reviewed from where the branch started.
   const integrated = diff && !diff.hasChanges ? await integratedWork(task) : null;
   if (!diff || (!diff.hasChanges && !integrated)) {
-    console.log(`[verification] code ${task.id} DONE with no diff — skip review`);
+    // Nothing to review is not a verified result.
+    blockUnreviewed(
+      task,
+      `No review can run: ${diff ? 'the branch has no change against its base' : 'the branch diff could not be read'}. `
+      + 'Run the task again so that it commits a change; or, if none is needed, mark it as merged with a commit of the base.',
+      daemonMessage('code_no_reviewable_diff', { cause: diff ? 'empty' : 'unreadable' }),
+    );
     return;
   }
 
   const project = projectOfTask(task);
   const reviewer = roleAgentForProject(project, cwdOfTask(task), 'review', task);
   if (!reviewer) {
-    console.warn(`[verification] code ${task.id}: project slug not found (agent=${task.agent_name}) — skip review`);
+    blockUnreviewed(
+      task,
+      project
+        ? `No review can run: project "${project}" has no resolvable reviewer for agent ${task.agent_name}. `
+          + 'Assign the review role, then set the task to DONE again: its review starts, the code is not run again.'
+        : 'No review can run: the task has no project, so no reviewer role can be resolved. '
+          + 'Assign it to a project, then set the task to DONE again: its review starts, the code is not run again.',
+      daemonMessage('code_no_reviewer', { project: project ?? 'none', agent: task.agent_name }),
+    );
     return;
   }
 
+  // A correction must change the branch past the tip recorded after the base refresh at
+  // spawn (amend of that merge, a later merge, a normal commit). A pure refresh does not
+  // count. Without a recorded tip, the first-parent non-merge line since the refused
+  // commit decides, never a row's `updated_at`.
+  if (task.iteration > 1) {
+    const refused = dbApi.listTasksByVerificationRoot(chainRootId)
+      .filter((t) => t.type === 'review' && t.iteration === task.iteration - 1 && t.reviewed_commit_sha);
+    const repo = taskRepo(task);
+    if (refused.some((r) => correctionUnchanged(repo, task.branch_name, r.reviewed_commit_sha as string, task.spawn_head_sha))) {
+      blockUnreviewed(
+        task,
+        `Correction without a new commit: the branch has no commit of its own since the one the review of iteration ${task.iteration - 1} `
+        + 'refused, so the same code would be reviewed again. Run the task again so that it commits the correction.',
+        daemonMessage('verification_correction_unchanged', { iteration: task.iteration - 1 }),
+      );
+      return;
+    }
+  }
   const iteration = task.iteration;
   const rootId = chainRootId;
   const root = dbApi.getTask(rootId) ?? task;
@@ -325,6 +385,9 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
     parentTaskId: task.id,
   });
   dbApi.setTaskVerificationMeta(reviewId, iteration, rootId);
+  // Until it starts (the dispatcher records again then), the review stands for the commit it was created on.
+  const binding = reviewBinding(reviewId);
+  dbApi.setTaskReviewedCommit(reviewId, binding.sha, binding.heads);
   console.log(
     `[verification] code ${task.id} DONE → review ${reviewId} (iter ${iteration}, reviewer=${reviewer})`,
   );

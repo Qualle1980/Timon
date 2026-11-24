@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-builtin-declarations-'));
+process.env.TIMON_DENIED_BACKENDS = '';
 
 const { BUILTIN_DECLARATIONS, builtinBinaries } = await import('./builtin-declarations.js');
 const { mountOfficialProviders, stubCliBinaries } = await import('../../tests/helpers/official-providers.js');

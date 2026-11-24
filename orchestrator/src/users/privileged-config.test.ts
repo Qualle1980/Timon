@@ -3,6 +3,7 @@
  * Without it the conservative rules stand; with it any known mode/backend/tool
  * passes, bounded by the caller's own permission level.
  */
+import '../../tests/helpers/all-backends.js';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

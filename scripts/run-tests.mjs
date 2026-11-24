@@ -253,9 +253,16 @@ function main() {
   const explicit = files.length > 0;
 
   const heapMb = envInt('TIMON_TEST_MAX_OLD_SPACE_MB', 4096);
-  const testTimeoutMs = envInt('TIMON_TEST_TIMEOUT_MS', 2 * MIN);
+  // Five minutes: plugins-bundled/git/routes runs 132 s on this machine, and a 2-minute
+  // budget killed it under no load at all. A hang is still caught well before the
+  // suite's own limits.
+  const testTimeoutMs = envInt('TIMON_TEST_TIMEOUT_MS', 5 * MIN);
   // One file has no business running for 10 minutes; the whole suite gets more.
-  const totalMs = envInt('TIMON_TEST_TOTAL_TIMEOUT_MS', explicit ? 10 * MIN : 30 * MIN);
+  // One explicit file gets the per-file budget as its wall-clock limit. Node 24
+  // applies --test-timeout per test, so without this a file with a synchronous
+  // loop only stops when the idle limit fires.
+  const totalMs = envInt('TIMON_TEST_TOTAL_TIMEOUT_MS',
+    explicit ? (files.length === 1 ? testTimeoutMs : 10 * MIN) : 30 * MIN);
   const idleMs = envInt('TIMON_TEST_IDLE_TIMEOUT_MS', 5 * MIN);
   const rssMb = envInt('TIMON_TEST_MAX_RSS_MB', defaultRssMb());
   const rssDir = mkdtempSync(join(tmpdir(), 'timon-test-rss-'));
@@ -274,6 +281,9 @@ function main() {
 
   const env = {
     ...withTmpDir(withoutDaemonEnv(process.env), cacheDir, realTmp),
+    // Always test: a NODE_ENV inherited from the shell (production, say) must not
+    // leak into a suite that checks its own environment (users/mail-relay).
+    NODE_ENV: 'test',
     // NODE_OPTIONS preloads run before the argv ones: the reporter watches
     // the loading of tsx and the test files too.
     NODE_OPTIONS: withRssPreload(withHeapCeiling(process.env.NODE_OPTIONS, heapMb), pathToFileURL(RSS_PRELOAD).href),
@@ -359,7 +369,7 @@ function main() {
     for (const sig of ['SIGINT', 'SIGTERM']) process.off(sig, onSignal);
     if (killedFor === 'total' || killedFor === 'idle') {
       const limit = killedFor === 'total'
-        ? `ran for more than ${Math.round(totalMs / 1000)} s (TIMON_TEST_TOTAL_TIMEOUT_MS)`
+        ? `ran for more than ${Math.round(totalMs / 1000)} s (TIMON_TEST_TOTAL_TIMEOUT_MS, or TIMON_TEST_TIMEOUT_MS for one file)`
         : stalledAtKill
           ? `could not print for ${Math.round(idleMs / 1000)} s: whatever reads its output stopped reading (TIMON_TEST_IDLE_TIMEOUT_MS)`
           : `printed nothing for ${Math.round(idleMs / 1000)} s (TIMON_TEST_IDLE_TIMEOUT_MS)`;

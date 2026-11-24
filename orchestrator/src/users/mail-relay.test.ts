@@ -4,6 +4,7 @@
  * `http://` is refused off loopback whatever the environment says; only an
  * explicit `allowInsecure`, passed by a test, lifts it.
  */
+import '../test-home.js';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';

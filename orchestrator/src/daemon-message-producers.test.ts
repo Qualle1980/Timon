@@ -5,6 +5,7 @@
  *
  * `npm test -- src/daemon-message-producers.test.ts`
  */
+import '../tests/helpers/all-backends.js';
 import '../tests/helpers/no-load-gate.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

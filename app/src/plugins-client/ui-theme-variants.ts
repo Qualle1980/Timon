@@ -8,6 +8,10 @@ export const THEME_VARIANTS = [
   { id: 'cobalt', name: 'Cobalt', description: 'Technical · crisp corners', dark: '216 85% 73%', light: '218 74% 43%', radius: 6, borderDark: '218 12% 29%', borderLight: '218 14% 78%' },
   { id: 'iris', name: 'Iris', description: 'Soft · rounded lines', dark: '263 65% 77%', light: '263 48% 43%', radius: 12, borderDark: '260 8% 25%', borderLight: '260 10% 84%' },
   { id: 'graphite', name: 'Graphite', description: 'Monochrome · defined borders', dark: '220 9% 85%', light: '220 12% 28%', radius: 0, borderDark: '220 7% 33%', borderLight: '220 8% 73%' },
+  // Azure night: blue and cyan accent on blue-tinted dark surfaces (original; no franchise marks).
+  { id: 'azure-night', name: 'Azure night', description: 'Blue · cyan night', dark: '191 85% 55%', light: '210 72% 38%', radius: 10, borderDark: '210 18% 26%', borderLight: '210 16% 78%' },
+  // Flight deck: sharp instrument panels, hairlines, tight island grid (original; CSS extras below).
+  { id: 'flight-deck', name: 'Flight deck', description: 'Instrument · hairlines', dark: '186 42% 62%', light: '192 55% 32%', radius: 0, borderDark: '200 12% 28%', borderLight: '200 10% 72%' },
 ] as const;
 export type ThemeVariant = typeof THEME_VARIANTS[number]['id'];
 export const APPEARANCE_SCOPE = 'appearance.native';
@@ -160,12 +164,29 @@ export function hslTripleToHex(triple: string): string {
   return `#${channel(0)}${channel(8)}${channel(4)}`;
 }
 
+/** Canvas of Azure night's dark scheme; `ambientShades` keeps text readable on it. */
+const AZURE_NIGHT_TINT = '#0b1a2b';
+
+/** What a style changes beyond its accent: Azure night's blue surfaces (dark only),
+ *  Flight deck's tight island grid and 1px hairlines. A tint the person chose comes
+ *  later in the sheet and wins. */
+function variantExtraCss(id: ThemeVariant): string {
+  if (id === 'azure-night') {
+    const v = THEME_VARIANTS.find((row) => row.id === id)!;
+    const tokens = ambientShades(AZURE_NIGHT_TINT, 'dark', lightnessOf(v.borderDark));
+    return `\n:root { ${Object.entries(tokens).map(([k, val]) => `${k}: ${val};`).join(' ')} --input: var(--border); }`;
+  }
+  if (id !== 'flight-deck') return '';
+  return `
+:root, :root.light { --timon-island-gap: 4px; --timon-island-radius: 2px; --timon-panel-hairline: 1px; }`;
+}
+
 export function themeVariantCss(id: ThemeVariant, primary: string | null = null): string {
-  const v = THEME_VARIANTS.find((v) => v.id === id) ?? THEME_VARIANTS.find((v) => v.id === 'teal')!;
+  const v = THEME_VARIANTS.find((row) => row.id === id) ?? THEME_VARIANTS.find((row) => row.id === 'teal')!;
   const accent = primary && HEX.test(primary) ? customPrimaryShades(primary) : { dark: v.dark, light: v.light };
   return `:root { --primary: ${accent.dark}; --border: ${v.borderDark}; --input: var(--border); --radius: ${v.radius}px; }
 :root.light { --primary: ${accent.light}; --border: ${v.borderLight}; --input: var(--border); }
-:root, :root.light { --accent: var(--primary); --ring: var(--primary); --salmon: var(--primary); --salmon-2: var(--primary); --salmon-3: var(--primary); --salmon-soft: var(--primary) / 0.12; --timon-scrollbar-thumb: hsl(var(--primary) / 0.32); --timon-scrollbar-thumb-hover: hsl(var(--primary) / 0.52); }`;
+:root, :root.light { --accent: var(--primary); --ring: var(--primary); --salmon: var(--primary); --salmon-2: var(--primary); --salmon-3: var(--primary); --salmon-soft: var(--primary) / 0.12; --timon-scrollbar-thumb: hsl(var(--primary) / 0.32); --timon-scrollbar-thumb-hover: hsl(var(--primary) / 0.52); }${variantExtraCss(v.id)}`;
 }
 
 /**

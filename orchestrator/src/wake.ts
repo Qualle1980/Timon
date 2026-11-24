@@ -1366,7 +1366,7 @@ export function handleTaskDone(taskId: string): void {
  *
  * Exported so that a test can call it without starting the wake loop.
  */
-export function handleMissionTurnComplete(missionId: string): void {
+export function handleMissionTurnComplete(missionId: string, status: 'completed' | 'failed' = 'completed'): void {
   const m = dbApi.getMission(missionId);
   if (!m) return;
   // Chat mission: a human reads the screen, nobody waits for a return in
@@ -1377,7 +1377,7 @@ export function handleMissionTurnComplete(missionId: string): void {
   // (`handleTaskDone` / `handleTaskBlocked`). Doubling it here would produce the
   // second message this work removes.
   if (m.task_id) return;
-  enqueueMissionReturn(missionId, 'completed');
+  enqueueMissionReturn(missionId, status);
   // `enqueueMessage` already publishes `agent_message` → the wake is scheduled by
   // the bus handler, as for a task return.
 }
@@ -1599,8 +1599,11 @@ export function startWake(): () => void {
         // A turn that ends on a failure (quota exit) is not a
         // return: the process died without producing anything, and it is the
         // mission's finalisation that will tell the pilot what happened.
+        // Except when the turn is over and the process may live on: no finalisation
+        // is coming soon.
         if (ev.outcome !== 'failed') handleMissionTurnComplete(ev.missionId);
-        if (ev.outcome !== 'failed') void askUnclosedTaskMission(ev.missionId);
+        else if (ev.ended) handleMissionTurnComplete(ev.missionId, 'failed');
+        if (ev.outcome !== 'failed' || ev.recoverable) void askUnclosedTaskMission(ev.missionId);
         const agent = wakeMissions.get(ev.missionId) ?? dbApi.getMission(ev.missionId)?.agent_name;
         wakeMissions.delete(ev.missionId);
         if (agent) scheduleWake(agent);

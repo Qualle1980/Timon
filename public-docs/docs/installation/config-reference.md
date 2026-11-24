@@ -85,7 +85,7 @@ Generated from the configuration schema and the loader's environment override ta
 | `ui.hidden` | string[] | [] | UI zone identifiers hidden by instance configuration. | — |
 | `ui.home` | "cockpit" &#124; "chat" &#124; "kanban" | "cockpit" | Initial application destination. | — |
 | `telemetry` | object | See child fields | Anonymous usage statistics sent to the Timon team. | — |
-| `telemetry.enabled` | boolean | Not set | Share anonymous usage statistics: true or false. Unset follows the app setting (on by default); any other value turns sharing off without invalidating the file. The TIMON_TELEMETRY environment variable overrides it. | — |
+| `telemetry.enabled` | boolean | Not set | Share anonymous usage statistics: true or false. Unset follows the app setting (off by default); any other value turns sharing off without invalidating the file. The TIMON_TELEMETRY environment variable overrides it. | — |
 | `settings` | object | {} | Registry overrides keyed by setting name; environment overrides still take precedence. | Same key as each registry setting |
 
 Record-valued fields accept arbitrary keys within their declared value type. Module and plugin entries accept a boolean, `"auto"`, or an options object with optional `enabled`; registry values accept strings, numbers and booleans. See [Configuration](configuration.md) for precedence and safe installation examples.

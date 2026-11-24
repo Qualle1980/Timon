@@ -6,6 +6,7 @@
  * machines this one is not, and it must answer without a network, without
  * `/etc/os-release` and without executing anything.
  */
+import '../test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';

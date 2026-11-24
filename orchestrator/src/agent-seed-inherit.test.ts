@@ -7,6 +7,7 @@
  * agent: the seed hard-coded a Claude model and no backend, and the dispatcher
  * ignored the agent the task named. This locks both halves.
  */
+import '../tests/helpers/all-backends.js';
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

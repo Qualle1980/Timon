@@ -1,6 +1,6 @@
+import '../test-home.js';
 import { catalogBackend, catalogClaimsModel, backendIdForModel } from './catalog.js';
 import { mergeModelPreferences, NEW_MODEL_MS } from './model-preferences.js';
-import '../test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -12,6 +12,7 @@ import { saveBackendOverlay } from './overlays.js';
 import { activeProfiles, inactiveProfiles, installedProfiles, registerProfile, registerFileProfile } from './registry.js';
 import { backendNames, defaultBackendName, getBackend } from './index.js';
 
+process.env.TIMON_DENIED_BACKENDS = '';
 {
   const { mountOfficialProviders } = await import('../../tests/helpers/official-providers.js');
   await mountOfficialProviders();

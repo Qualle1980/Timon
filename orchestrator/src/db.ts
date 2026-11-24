@@ -967,6 +967,22 @@ db.transaction(() => {
 // (1 for the original code task, 2 for the first respawn after changes_requested,
 if (!taskCols.includes('iteration')) db.exec(`ALTER TABLE tasks ADD COLUMN iteration INTEGER NOT NULL DEFAULT 1`);
 if (!taskCols.includes('verification_root_id')) db.exec(`ALTER TABLE tasks ADD COLUMN verification_root_id TEXT`);
+// The commit a review judged: its code's branch head when the review started (when it was created, until
+// then). A merge is valid only for that commit: any later change of the code makes the approval stale
+// (GitHub's rule for stale approvals). NULL = never recorded (a review of an earlier version, or one that
+// never started) or unreadable: the merge gate refuses both.
+if (!taskCols.includes('reviewed_commit_sha')) db.exec(`ALTER TABLE tasks ADD COLUMN reviewed_commit_sha TEXT`);
+// A review of several code branches judges one commit of each: JSON, branch -> sha or null. NULL for the
+// usual review of one branch.
+if (!taskCols.includes('reviewed_heads')) db.exec(`ALTER TABLE tasks ADD COLUMN reviewed_heads TEXT`);
+// The task was closed by the orchestrator because its mission ended without closing it: no work return.
+// A row closed before the column existed carries that only as the opening of the comment the dispatcher
+// wrote, read once, here: no code compares that text any more.
+if (!taskCols.includes('auto_closed')) {
+  db.exec(`ALTER TABLE tasks ADD COLUMN auto_closed INTEGER NOT NULL DEFAULT 0`);
+  db.exec(`UPDATE tasks SET auto_closed = 1
+    WHERE status = 'DONE' AND substr(done_comment, 1, 33) = '[auto-closed by the orchestrator]'`);
+}
 // etc.). `verification_root_id` points at the original
 // code task — used to recover the
 // initial prompt on every respawn and to block the right task on escalation. Group
@@ -2003,6 +2019,20 @@ if (!taskCols.includes('blocked_reason_code')) db.exec(`ALTER TABLE tasks ADD CO
 // project setting changed mid-way never splits one chain across two modes.
 if (!taskCols.includes('integration_mode')) db.exec(`ALTER TABLE tasks ADD COLUMN integration_mode TEXT`);
 if (!taskCols.includes('base_ref')) db.exec(`ALTER TABLE tasks ADD COLUMN base_ref TEXT`);
+// Set from the dispatcher's claim until the spawned mission is linked, or the
+// claim handed back. It tells a spawn that never finished (recovered by
+// `reconcileOrphanedTasks`) from a card a person moved to IN_PROGRESS by hand,
+// which has no mission either. The mission carries the same value in its
+// `source_meta.claim`.
+if (!taskCols.includes('dispatch_claim')) db.exec(`ALTER TABLE tasks ADD COLUMN dispatch_claim TEXT`);
+// The mission the claim detached: stored, because a daemon that stops between
+// the claim and the spawn leaves nothing else to give it back from.
+if (!taskCols.includes('claim_former_mission_id')) db.exec(`ALTER TABLE tasks ADD COLUMN claim_former_mission_id TEXT`);
+// Branch tip at the start of this run, after the dispatcher refreshed the base into
+// the worktree. A correction iteration counts when the head moved past this tip
+// (amend of the refresh merge, a conflict-resolution merge, a normal commit); a
+// pure base refresh leaves the tip alone and still does not count.
+if (!taskCols.includes('spawn_head_sha')) db.exec(`ALTER TABLE tasks ADD COLUMN spawn_head_sha TEXT`);
 // One row per integration branch of a repository. The branch is created here
 // (state 'branch'); the later steps of the pull request pipeline fill the PR
 // columns and move the state to 'open', 'merged' or 'closed'. Keyed by the
@@ -2294,6 +2324,12 @@ export type TaskRow = {
   trigger_id: string | null;
   iteration: number;
   verification_root_id: string | null;
+  /** The commit a review judged (see the migration). */
+  reviewed_commit_sha: string | null;
+  /** JSON branch -> sha, for a review of several branches (see the migration). */
+  reviewed_heads: string | null;
+  /** 1 = closed by the orchestrator, with no work return (see the migration). */
+  auto_closed: number;
   group_id: string | null;
   /** Group of volets in the series plan (see migration). NULL = no group. */
   plan_group: string | null;
@@ -2305,6 +2341,10 @@ export type TaskRow = {
   silent_return: number;
   /** see migration: 1 = inert image of an external ticket, never dispatched. */
   mirror: number;
+  /** see migration: the spawn in progress for this task, NULL otherwise. */
+  dispatch_claim: string | null;
+  /** see migration: the mission detached by that claim. */
+  claim_former_mission_id: string | null;
   /** see migration: follow-up chaining state for the current execution
    *  (anti-double-chain AND detection of chains dead in flight). */
   chain_ran: TaskChainState;
@@ -2354,6 +2394,8 @@ export type TaskRow = {
   integration_mode?: string | null;
   /** Remote-tracking ref the integration branch was cut from (`origin/main`). */
   base_ref?: string | null;
+  /** Branch tip after the base refresh at the start of this run (see migration). */
+  spawn_head_sha?: string | null;
 };
 
 /** One integration branch (see the `integrations` migration). */
@@ -2588,10 +2630,22 @@ export type MissionDeathSignal =
  * output with no turn behind it (status, init) is not that.
  */
 function queuedQuotaWall(events: ReadonlyArray<{ type: string; payload: unknown }>): RateLimitHit & { resetsAt: number } | null {
+  // The queued request must belong to the LAST turn: going back, one result at
+  // most (the one that closed it), and no message newer than that result.
+  let closed = false;
+  let asked = false;
   for (const ev of events) {
     if (ev.type === 'assistant') return null;
-    if (ev.type === 'result' && (ev.payload as { is_error?: unknown } | null)?.is_error !== true) return null;
+    if (ev.type === 'user') asked = true;
     const hit = rateLimitFromEvent(ev.type, ev.payload);
+    if (ev.type === 'result') {
+      // An error is the request dying, a quota answer the wall speaking in the
+      // provider's place. Anything else is the stream moving on.
+      const isError = (ev.payload as { is_error?: unknown } | null)?.is_error === true;
+      if (closed || asked || (hit ? hit.kind !== 'rate_limit' : !isError)) return null;
+      closed = true;
+      continue;
+    }
     // Any other status of the dedicated event means the limit no longer applies.
     if (!hit && ev.type === 'rate_limit_event') return null;
     if (!hit) continue;
@@ -2877,7 +2931,8 @@ const countInProgressStmt = db.prepare(
   `SELECT COUNT(*) as n FROM tasks WHERE status = 'IN_PROGRESS' AND mirror = 0`,
 );
 const updateTaskStatusStmt = db.prepare(
-  `UPDATE tasks SET status = ?, updated_at = ?, blocked_reason = ?, blocked_reason_code = ?, done_comment = ? WHERE id = ?`,
+  `UPDATE tasks SET status = ?, updated_at = ?, blocked_reason = ?, blocked_reason_code = ?, done_comment = ?, auto_closed = ?
+   WHERE id = ?`,
 );
 // interrupted_reason reset to NULL on
 // (re-)dispatch: the previous attempt's death cause
@@ -2885,8 +2940,32 @@ const updateTaskStatusStmt = db.prepare(
 // business reason would stay labelled "mission killed" even though it ran. System
 const assignTaskMissionStmt = db.prepare(
   `UPDATE tasks SET status = 'IN_PROGRESS', mission_id = ?, updated_at = ?,
-                    interrupted_reason = NULL
+                    interrupted_reason = NULL, dispatch_claim = NULL, claim_former_mission_id = NULL
    WHERE id = ?`,
+);
+// The compare-and-set that lets one caller only spawn a task's mission. The
+// former mission is detached: its end, or its agent closing late, must not move
+// a task being started again.
+const claimTaskForSpawnStmt = db.prepare(
+  `UPDATE tasks SET status = 'IN_PROGRESS', claim_former_mission_id = mission_id, mission_id = NULL,
+                    dispatch_claim = ?, updated_at = ?
+   WHERE id = ? AND status = 'PENDING' AND mirror = 0`,
+);
+const releaseTaskClaimStmt = db.prepare(
+  `UPDATE tasks SET status = 'PENDING', mission_id = claim_former_mission_id, claim_former_mission_id = NULL,
+                    dispatch_claim = NULL, updated_at = ?
+   WHERE id = ? AND dispatch_claim = ? AND status = 'IN_PROGRESS'`,
+);
+const dropTaskClaimStmt = db.prepare(
+  `UPDATE tasks SET dispatch_claim = NULL, claim_former_mission_id = NULL WHERE id = ? AND dispatch_claim = ?`,
+);
+const linkClosedTaskMissionStmt = db.prepare(
+  `UPDATE tasks SET mission_id = ? WHERE id = ? AND dispatch_claim = ? AND status IN ('DONE', 'BLOCKED')`,
+);
+const listClaimedTasksStmt = db.prepare(`SELECT * FROM tasks WHERE dispatch_claim IS NOT NULL`);
+const findMissionByClaimStmt = db.prepare(
+  `SELECT id FROM missions WHERE source_channel = 'dispatcher' AND json_valid(source_meta)
+     AND json_extract(source_meta, '$.claim') = ? LIMIT 1`,
 );
 // death: we set BLOCKED, the qualified cause and a readable sentence in one go.
 // `done_comment` is NOT touched (no clobber of
@@ -3017,7 +3096,21 @@ const setTaskVerificationMetaStmt = db.prepare(
 // --comment` just before exit, we do not want to clobber its done_comment with NULL.
 // Verification chain (code → review → code → …) of the same work: used by the merge
 const setTaskStatusOnlyStmt = db.prepare(
-  `UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?`,
+  `UPDATE tasks SET status = ?, updated_at = ?, auto_closed = ? WHERE id = ?`,
+);
+// `updated_at` is left alone: recording what is judged is no activity of the task, and the reconcile windows
+// read that column.
+const setTaskReviewedCommitStmt = db.prepare(
+  `UPDATE tasks SET reviewed_commit_sha = ?, reviewed_heads = ? WHERE id = ?`,
+);
+// With the former verdict gone: it was given on another commit, and an automatic close keeps the comment
+// it finds. Only under the caller's own claim: a close written meanwhile stands.
+const bindReviewRunStmt = db.prepare(
+  `UPDATE tasks SET reviewed_commit_sha = ?, reviewed_heads = ?, done_comment = NULL
+   WHERE id = ? AND dispatch_claim = ? AND status = 'IN_PROGRESS'`,
+);
+const setTaskSpawnHeadStmt = db.prepare(
+  `UPDATE tasks SET spawn_head_sha = ? WHERE id = ?`,
 );
 const setTaskBaseBranchStmt = db.prepare(
   `UPDATE tasks SET base_branch = ?, updated_at = ? WHERE id = ?`,
@@ -5116,6 +5209,7 @@ export const dbApi = {
       g.blockedReason,
       g.blockedReason ? encodeDaemonMessage(g.blockedReasonCode, redactText) : null,
       opts.doneComment ?? null,
+      0,
       id,
     );
     // Sha extracted from the comment (merger fallback) → we persist it for audit. New
@@ -5140,6 +5234,43 @@ export const dbApi = {
    *  (`scope-stop.ts`): `prev` is the row read before the write. */
   publishTaskChange(prev: TaskRow | undefined): void {
     publishTaskDiff(prev);
+  },
+  /** Takes a PENDING task for one spawn: true for a single caller. */
+  claimTaskForSpawn(id: string, claim: string): boolean {
+    const prev = getTaskStmt.get(id) as TaskRow | undefined;
+    if (claimTaskForSpawnStmt.run(claim, Date.now(), id).changes !== 1) return false;
+    publishTaskDiff(prev);
+    return true;
+  },
+  /** Hands a claim back: the task is PENDING again, as it was. False when it
+   *  was moved meanwhile (closed, blocked, sent back): that write stands. */
+  releaseTaskClaim(id: string, claim: string): boolean {
+    const prev = getTaskStmt.get(id) as TaskRow | undefined;
+    const released = releaseTaskClaimStmt.run(Date.now(), id, claim).changes === 1;
+    if (released) publishTaskDiff(prev);
+    else dropTaskClaimStmt.run(id, claim);
+    return released;
+  },
+  /** Links the mission spawned under a claim. False when the task was moved
+   *  while it started: its status, comment and chain stay untouched, and the
+   *  caller stops the mission. A closed task still names the mission that ran. */
+  attachClaimedMission(id: string, claim: string, missionId: string): boolean {
+    const task = getTaskStmt.get(id) as TaskRow | undefined;
+    if (task?.dispatch_claim === claim && task.status === 'IN_PROGRESS') {
+      dbApi.assignTaskMission(id, missionId);
+      return true;
+    }
+    linkClosedTaskMissionStmt.run(missionId, id, claim);
+    dropTaskClaimStmt.run(id, claim);
+    return false;
+  },
+  /** Tasks whose spawn has not finished, or never will (daemon stopped). */
+  listClaimedTasks(): TaskRow[] {
+    return listClaimedTasksStmt.all() as TaskRow[];
+  },
+  /** The mission a claim started, if it got that far. */
+  findMissionByClaim(claim: string): string | null {
+    return (findMissionByClaimStmt.get(claim) as { id: string } | undefined)?.id ?? null;
   },
   assignTaskMission(id: string, missionId: string): void {
     const prev = getTaskStmt.get(id) as TaskRow | undefined;
@@ -5320,7 +5451,7 @@ export const dbApi = {
       fields.description ?? null,
       fields.agentName ?? null,
       fields.priority ?? null,
-      fields.deps !== undefined ? JSON.stringify(fields.deps) : null,
+      fields.deps !== undefined ? JSON.stringify(fields.deps ?? []) : null,
       fields.clearScheduledAt ? 1 : 0,
       fields.scheduledAt ?? null,
       fields.extraSkills !== undefined ? (fields.extraSkills?.length ? JSON.stringify(fields.extraSkills) : null) : undefined,
@@ -5446,6 +5577,25 @@ export const dbApi = {
   setTaskVerificationMeta(id: string, iteration: number, rootId: string | null): void {
     setTaskVerificationMetaStmt.run(iteration, rootId, Date.now(), id);
   },
+  /** Records the commit a review judges, `null` when it could not be read;
+   *  `heads` (JSON) when it judges several branches. */
+  setTaskReviewedCommit(id: string, sha: string | null, heads: string | null = null): void {
+    setTaskReviewedCommitStmt.run(sha, heads, id);
+  },
+  /** The same for a review run starting under `claim`: its former verdict goes too.
+   *  False when the claim no longer matches: the caller must release and not spawn
+   *  with a former sha or done_comment. */
+  bindReviewRun(id: string, claim: string, sha: string | null, heads: string | null): boolean {
+    return bindReviewRunStmt.run(sha, heads, id, claim).changes === 1;
+  },
+  /** Back to "never chained", attempts included. */
+  resetTaskChain(id: string): void {
+    resetChainStmt.run(id);
+  },
+  /** Branch tip after the base refresh at the start of this run (correction gate). */
+  setTaskSpawnHead(id: string, sha: string | null): void {
+    setTaskSpawnHeadStmt.run(sha, id);
+  },
   /**
    * Handle SYSTEM DEATH of a task's mission (the agent never had a chance to
    * close). Reserved to the orchestrator: a business block goes through
@@ -5529,8 +5679,10 @@ export const dbApi = {
    *  property: it is written ONLY if the task carries no comment at all.
    *  Its purpose is to qualify an automatic closure — so that the pilot and
    *  the verification-loop can tell "the agent had nothing to say" from "the
-   *  agent never closed anything". */
-  setTaskStatusOnly(id: string, status: TaskStatus, fallbackDoneComment?: string): void {
+   *  agent never closed anything".
+   *
+   *  `autoClosed` records the latter for the daemon itself (`auto_closed`). */
+  setTaskStatusOnly(id: string, status: TaskStatus, fallbackDoneComment?: string, autoClosed = false): void {
     const prev = getTaskStmt.get(id) as TaskRow | undefined;
     // The guard keeps reading the AGENT's comment: it mines a merge sha out of
     // it, and a synthetic sentence must never feed that.
@@ -5539,16 +5691,18 @@ export const dbApi = {
     const comment = existing && existing.trim().length > 0
       ? existing
       : (g.status === 'DONE' ? fallbackDoneComment ?? null : existing);
+    // A comment the agent left is a work return, even without a close.
+    const closedAlone = autoClosed && g.status === 'DONE' && comment !== existing ? 1 : 0;
     if (g.status !== status || comment !== existing) {
       // Merge guard fired (blocked_reason to write), or an automatic closure to
       // qualify: setTaskStatusOnlyStmt writes neither, so we switch to the full
       // statement — with the comment resolved above, never a clobber.
       updateTaskStatusStmt.run(
         g.status, Date.now(), g.blockedReason,
-        g.blockedReason ? encodeDaemonMessage(g.blockedReasonCode, redactText) : null, comment, id,
+        g.blockedReason ? encodeDaemonMessage(g.blockedReasonCode, redactText) : null, comment, closedAlone, id,
       );
     } else {
-      setTaskStatusOnlyStmt.run(status, Date.now(), id);
+      setTaskStatusOnlyStmt.run(status, Date.now(), closedAlone, id);
     }
     // Sha extracted from the comment (merger fallback) → we persist it.
     if (g.mergedSha) setTaskMergedShaStmt.run(g.mergedSha, Date.now(), id);
@@ -6072,7 +6226,9 @@ export const dbApi = {
     // 429, text message). This last case was missing
     // here, so a mission killed by quota on
     const hit = bestRateLimit(recent.map((r) => ({ type: r.type, payload: parse(r) })));
-    if (hit) {
+    const queued = queuedQuotaWall(rows.map((r) => ({ type: r.type, payload: parse(r) })));
+    // A sentence or a status carries no window: the queued request before it knows the reopening.
+    if (hit && !(queued && hit.kind === 'rate_limit' && hit.source !== 'event')) {
       // A 402 is not a quota window (`kind`, cf. rate-limit.ts): flattening the
       // two wrote "quota reopens at HH:MM" onto the Kanban for an account that
       // only a top-up brings back. The two causes trigger the same series
@@ -6081,7 +6237,6 @@ export const dbApi = {
         ? { reason: 'exhausted' }
         : { reason: 'rate_limit', rateLimitType: hit.window, resetsAt: hit.resetsAt };
     }
-    const queued = queuedQuotaWall(rows.map((r) => ({ type: r.type, payload: parse(r) })));
     if (queued) return { reason: 'rate_limit', rateLimitType: queued.window, resetsAt: queued.resetsAt, pending: true };
     // A model at capacity is read after the quota (a message naming both is a
     // quota) and before the permission refusal, whose shape it would otherwise

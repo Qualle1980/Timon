@@ -1124,6 +1124,14 @@
       "graphite": {
         "name": "石墨灰",
         "description": "单色 · 边框清晰"
+      },
+      "azure-night": {
+        "name": "蔚蓝夜色",
+        "description": "蓝色 · 青色夜调"
+      },
+      "flight-deck": {
+        "name": "飞行甲板",
+        "description": "仪表 · 细线"
       }
     },
     "background": {

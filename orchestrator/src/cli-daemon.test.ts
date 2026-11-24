@@ -4,6 +4,7 @@
  * HTTP witness on `127.0.0.1:0`, never the production :3000. Each test sets
  * its own TIMON_HOME. A child is only `kill`ed if it has a pid, never `0`.
  */
+import './test-home.js';
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';

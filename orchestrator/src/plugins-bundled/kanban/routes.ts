@@ -28,7 +28,7 @@ import { createPipeline, deletePipeline, getPipeline, getRunStatus, listPipeline
 import { readRoles, type RoleSpec, type TaskRole } from '../../projects.js';
 import { isTemplateBackend, llmOfMission, previewRoleAgent, roleForTaskType } from '../../agent-seed.js';
 import { taskProjectSlug } from '../../task-project.js';
-import { codeAwaitsMerge } from '../../merge-gate.js';
+import { codeAwaitsMerge, findDepCycle } from '../../merge-gate.js';
 import { usesIntegrationBranch } from '../../git-integration.js';
 import { chainLanding } from '../../chain-landing.js';
 import { applyTodoClosure } from '../../todo-closure.js';
@@ -1430,6 +1430,12 @@ export function registerRoutes(app: Router): void {
     // See creation: an unknown backend would be dropped at dispatch silently.
     const backendError = backendRefusal(body);
     if (backendError) { res.status(400).json(apiError('task_field_invalid', backendError, { detail: backendError })); return; }
+    // Only through tasks the caller may read; the dispatch gate sees every other cycle.
+    const cycle = body.deps ? findDepCycle(task.id, body.deps, (id) => scope.getTask(id)) : null;
+    if (cycle) {
+      res.status(409).json(apiError('task_dep_cycle', 'these dependencies form a cycle: the task would wait for itself'));
+      return;
+    }
     let type: TaskType | undefined;
     if (body.type !== undefined) {
       if (!isTaskType(body.type)) {

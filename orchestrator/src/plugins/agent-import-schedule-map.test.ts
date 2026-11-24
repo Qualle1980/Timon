@@ -4,6 +4,7 @@
  * it must refuse. Every cron it hands out is checked against the daemon's own
  * trigger schema, so the preview never promises what the daemon will refuse.
  */
+import '../test-home.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CronExpressionParser } from 'cron-parser';

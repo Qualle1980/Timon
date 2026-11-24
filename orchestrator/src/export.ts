@@ -49,6 +49,25 @@ export type ExportResult = {
   rewritten: number;
 };
 
+/**
+ * On Windows a GNU tar (for example the one shipped with Git) reads `C:` in an
+ * archive path as a remote host and refuses it, unless `--force-local` is given.
+ * bsdtar, the system tar, rejects that flag, so it is added only for GNU tar.
+ */
+let gnuTarOnWindows: boolean | undefined;
+function isGnuTarOnWindows(run: (args: string[]) => { code: number; stdout?: string }): boolean {
+  if (process.platform !== 'win32') return false;
+  if (gnuTarOnWindows === undefined) {
+    try {
+      const v = run(['--version']);
+      gnuTarOnWindows = v.code === 0 && String(v.stdout ?? '').includes('GNU tar');
+    } catch {
+      gnuTarOnWindows = false;
+    }
+  }
+  return gnuTarOnWindows;
+}
+
 function tar(args: string[]): void {
   let r;
   try {
@@ -56,7 +75,13 @@ function tar(args: string[]): void {
     // opens timon.db when it loads and never closes it. Windows then refuses to
     // replace the file for as long as this very process lives (TIM-0133). `exec`
     // is the generic one on every OS, with the same binary pins.
-    r = createGenericHost(config(), {}, () => config().host.binaries).exec('tar', args);
+    const host = createGenericHost(config(), {}, () => config().host.binaries);
+    const run = (a: string[]) => host.exec('tar', a);
+    // GNU tar reads a backslash in a Windows path as an escape (`\r` in `\rv-...` is a carriage return), so
+    // the folder it is pointed at is not found. Drive-letter paths therefore go to GNU tar with forward slashes.
+    const gnu = isGnuTarOnWindows(run);
+    const forGnu = (a: string) => (/^[A-Za-z]:\\/.test(a) ? a.split('\\').join('/') : a);
+    r = run(gnu ? ['--force-local', ...args.map(forGnu)] : args);
   } catch (err) {
     throw new Error(`tar not found: ${(err as Error).message}`);
   }

@@ -120,6 +120,27 @@ function asRecord(v: unknown): Record<string, unknown> | null {
 }
 
 /**
+ * The family of a quota or credit sentence the CLI put in a result without
+ * is_error. The text detectors are broad on purpose, and an ordinary answer may
+ * well speak of a quota: only a turn that reports no output and no other
+ * consumption was not answered by a model.
+ */
+export function quotaAnswerKind(payload: unknown): RateLimitHit['kind'] | null {
+  const p = asRecord(payload);
+  const usage = asRecord(p?.usage);
+  if (!p || !usage || usage.output_tokens !== 0) return null;
+  const spent = [usage.input_tokens, usage.reasoning_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens, p.total_cost_usd]
+    .some((n) => typeof n === 'number' && n > 0);
+  if (spent) return null;
+  const kinds = [p.result, p.error, ...(Array.isArray(p.errors) ? p.errors : [])].map(textKind);
+  return kinds.includes('exhausted') ? 'exhausted' : kinds.includes('rate_limit') ? 'rate_limit' : null;
+}
+
+export function isQuotaAnswer(payload: unknown): boolean {
+  return quotaAnswerKind(payload) !== null;
+}
+
+/**
  * Usage limit announced by this event, or null.
  *
  * `pending` (`queued` status on the structured stream side) counts as a hit: the
@@ -148,7 +169,11 @@ export function rateLimitFromEvent(type: string, payload: unknown): RateLimitHit
     };
   }
 
-  if (type !== 'result' || p.is_error !== true) return null;
+  if (type !== 'result') return null;
+  if (p.is_error !== true) {
+    const kind = quotaAnswerKind(p);
+    return kind && { kind, window: null, resetsAt: null, source: 'text', pending: false };
+  }
 
   // 2. Same family seen on the `result` side: structured HTTP status, without a window.
   //    402 (Payment Required) is the SAME probe but the other family: the

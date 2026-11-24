@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-account-launch-'));
+process.env.TIMON_DENIED_BACKENDS = '';
 await import('../../tests/helpers/paid-license.js');
 
 const { dbApi } = await import('../db.js');

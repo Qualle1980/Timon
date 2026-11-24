@@ -47,16 +47,46 @@ export type DepGate =
 
 const SATISFIED: DepGate = { ok: true };
 
+/** The ids of a `deps` column; `null` when it does not hold a list of ids. */
+function parseDeps(raw: string): string[] | null {
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return null; }
+  return Array.isArray(value) && value.every((d): d is string => typeof d === 'string') ? value : null;
+}
+
+/**
+ * The path `[taskId, …, taskId]` that giving `deps` to `taskId` would close, or
+ * null. The stored deps of `taskId` itself are not read: they are the ones being
+ * replaced. A missing or unreadable row ends its path, the dispatch gate reports it.
+ */
+export function findDepCycle(
+  taskId: string,
+  deps: readonly string[],
+  getTask: (id: string) => { deps?: string } | undefined,
+): string[] | null {
+  const seen = new Set<string>();
+  const stack = deps.map((id) => ({ id, path: [taskId] }));
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    const path = [...next.path, next.id];
+    if (next.id === taskId) return path;
+    if (seen.has(next.id)) continue;
+    seen.add(next.id);
+    for (const id of parseDeps(getTask(next.id)?.deps ?? '[]') ?? []) stack.push({ id, path });
+  }
+  return null;
+}
+
 /** Subset of TaskRow actually read here — lets the tests build minimal
  *  fixtures without fabricating a complete SQLite row. `iteration` and
  *  `verification_root_id` are optional: a dep outside a verification chain
  *  (code task created by hand, chore…) does not carry them. */
-type GatedTask = Pick<TaskRow, 'type' | 'deps'> & Partial<Pick<TaskRow, 'base_branch'>>;
+type GatedTask = Pick<TaskRow, 'type' | 'deps'> & Partial<Pick<TaskRow, 'id' | 'base_branch'>>;
 type DepTask = Pick<TaskRow, 'id' | 'type' | 'status' | 'done_comment'> &
   Partial<
     Pick<
       TaskRow,
       'iteration' | 'verification_root_id' | 'pipeline' | 'branch_name' | 'worktree_path' | 'deps' | 'updated_at'
+      | 'reviewed_commit_sha' | 'reviewed_heads'
       | 'merged_commit_sha' | 'base_branch' | 'integration_mode'
     >
   >;
@@ -79,6 +109,14 @@ const ALWAYS_LOCAL: LandingLookup = () => 'local';
 type ChainLookup = (rootId: string) => DepTask[];
 
 const NO_CHAIN: ChainLookup = () => [];
+
+/** A branch a review judges, with its current head (full sha), null when it cannot be read. */
+export type ReviewSource = { branch: string; head: string | null };
+
+/** The branches a review judges. `undefined`: no commit can exist (a project outside git, or a caller
+ *  without a repository), so nothing is checked. Empty: the project is in git but no branch is known. */
+export type ReviewSourceLookup = (review: DepTask) => ReviewSource[] | undefined;
+const NO_REVIEW_SOURCE: ReviewSourceLookup = () => undefined;
 
 /** Other reviews living on the same state of the code as `dep`: same verification
  *  chain, iteration >= its own.
@@ -132,6 +170,94 @@ function verdictGate(review: DepTask): DepGate | null {
       `usable verdict (expected a first line \`verdict: pass\` or \`verdict: changes_requested\`). ` +
       `Without an explicit verdict there is no merge. Have the review closed again with a verdict, ` +
       `or unblock it by hand after reading the diff.`,
+  };
+}
+
+/** The commit `review` recorded for `branch`, null when it recorded none. */
+function recordedHead(review: DepTask, branch: string): string | null {
+  if (!review.reviewed_heads) return review.reviewed_commit_sha ?? null;
+  try {
+    const heads: unknown = JSON.parse(review.reviewed_heads);
+    if (typeof heads !== 'object' || heads === null || Array.isArray(heads)) return null;
+    const sha: unknown = (heads as Record<string, unknown>)[branch];
+    return typeof sha === 'string' ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasPassed(review: DepTask): boolean {
+  return review.status === 'DONE' && parseReviewVerdict(review.done_comment).verdict === 'pass';
+}
+
+function approves(review: DepTask, sources: ReviewSource[]): boolean {
+  return hasPassed(review) && sources.length > 0
+    && sources.every((s) => s.head !== null && recordedHead(review, s.branch) === s.head);
+}
+
+/** What to do about a held merge, the same for every reason that a new review settles. */
+const REVIEW_AGAIN = 'Run the review again (set it back to PENDING), then set the merge back to PENDING if it is blocked.';
+
+/**
+ * Why the approval carried by `review` does not cover its code as it is now, or
+ * null when it does. A `pass` approves the commit the review judged: a head
+ * that moved, cannot be read, or was never recorded holds the merge.
+ *
+ * A concurrent review of the same chain counts as well, if its own `pass` is
+ * the one bound to the current head: that is what a second review of a branch
+ * that moved produces.
+ */
+export function approvalRefusal(
+  review: DepTask,
+  sources: ReviewSource[] | undefined,
+  listChain: ChainLookup = NO_CHAIN,
+): { reason: string; code: DaemonMessage } | null {
+  if (sources === undefined) return null;
+  if (approves(review, sources)) return null;
+  if (concurrentReviews(review, listChain).some((r) => approves(r, sources))) return null;
+
+  if (!hasPassed(review)) {
+    return {
+      reason: `Merge held: review ${review.id} has not approved this code (it is ${review.status}, with no \`pass\` verdict standing). `
+        + 'Wait for it, or address its feedback and run it again.',
+      code: daemonMessage('merge_held_not_approved', { reviewId: review.id, status: review.status }),
+    };
+  }
+  if (sources.length === 0) {
+    return {
+      reason: `Merge held: no code branch is known for review ${review.id}, so its approval cannot be tied to a commit. `
+        + 'Make it depend on the code task it reviews and run it again; if the work is in the base already, mark the merge as merged.',
+      code: daemonMessage('merge_held_no_branch', { reviewId: review.id }),
+    };
+  }
+  const unbound = sources.find((s) => recordedHead(review, s.branch) === null);
+  if (unbound) {
+    return {
+      reason: `Merge held: review ${review.id} records no reviewed commit for ${unbound.branch} (it ran before approvals were `
+        + `tied to a commit, never started, or could not read the branch), so its verdict approves nothing. ${REVIEW_AGAIN}`,
+      code: daemonMessage('merge_held_unbound_review', { reviewId: review.id, branch: unbound.branch }),
+    };
+  }
+  const unreadable = sources.find((s) => s.head === null);
+  if (unreadable) {
+    const approved = recordedHead(review, unreadable.branch) ?? '';
+    return {
+      reason: `Merge held: branch ${unreadable.branch}, approved by review ${review.id}, cannot be read, so the approval cannot be checked `
+        + `against it. If it was deleted after an untouched merge, restore it at the approved commit `
+        + `(\`git branch ${unreadable.branch} ${approved}\`), then try again. If it was rebased or squashed before `
+        + `the merge, recreate it at the commit that landed in the base, set the review back to PENDING so it `
+        + `judges that commit, then set the merge back to PENDING; or mark the merge as merged `
+        + `(\`timon task mark-merged\`) if that landed work is already accepted.`,
+      code: daemonMessage('merge_held_code_unreadable', { reviewId: review.id, branch: unreadable.branch, approved }),
+    };
+  }
+  const moved = sources.find((s) => s.head !== recordedHead(review, s.branch)) as ReviewSource;
+  const approved = (recordedHead(review, moved.branch) ?? '').slice(0, 12);
+  const current = (moved.head ?? '').slice(0, 12);
+  return {
+    reason: `Merge held, stale approval: review ${review.id} approved ${approved}, but ${moved.branch} is now ${current}. `
+      + `The code changed (or was rewritten) after the review. ${REVIEW_AGAIN}`,
+    code: daemonMessage('merge_held_stale_approval', { reviewId: review.id, branch: moved.branch, approved, current }),
   };
 }
 
@@ -331,6 +457,7 @@ export function repairWaitStall(gate: DepGate, now: number): { reason: string; c
  *
  * The other task types (`code`, `chore`, `doc`…) keep the historical
  * behaviour, even when their dep is a review: only the merge is concerned.
+ * That `pass` must also be bound to the code as it is now (`approvalRefusal`).
  *
  * Second rule, on the dependency itself: a `code` dep of the `full` pipeline
  * is satisfied only once the merge of its chain is DONE (`codeChainGate`).
@@ -343,18 +470,45 @@ export function evaluateDeps(
   listChain: ChainLookup = NO_CHAIN,
   listFullChain: ChainLookup = listChain,
   landingOf: LandingLookup = ALWAYS_LOCAL,
+  sourcesOf: ReviewSourceLookup = NO_REVIEW_SOURCE,
 ): DepGate {
-  let deps: string[];
-  try {
-    deps = JSON.parse(task.deps) as string[];
-  } catch {
-    return SATISFIED;
+  const deps = parseDeps(task.deps);
+  if (deps === null) {
+    return {
+      ok: false,
+      blockedReason: 'The dependencies of this task are unreadable, so nothing proves they are done. '
+        + 'Set them again (an empty list if there are none), then unblock this task.',
+      blockedReasonCode: daemonMessage('task_deps_unreadable'),
+    };
   }
-  if (!Array.isArray(deps) || deps.length === 0) return SATISFIED;
+  // Before any wait: a dependency that does not exist, or a cycle, never ends by itself.
+  const missing = deps.find((d) => !getTask(d));
+  if (missing !== undefined) {
+    return {
+      ok: false,
+      blockedReason: `Dependency ${missing} does not exist. Remove it from the dependencies of this task, then unblock it.`,
+      blockedReasonCode: daemonMessage('task_dep_missing', { depId: missing }),
+    };
+  }
 
   for (const depId of deps) {
     const dep = getTask(depId);
-    if (!dep || dep.status !== 'DONE') return { ok: false, blockedReason: null };
+    if (!dep || dep.status !== 'DONE') {
+      const cycle = task.id === undefined ? null : findDepCycle(task.id, deps, getTask);
+      if (cycle) {
+        const path = cycle.join(' → ');
+        return {
+          ok: false,
+          blockedReason: `The dependencies form a cycle (${path}): none of these tasks can start. Remove one link, then unblock this task.`,
+          blockedReasonCode: daemonMessage('task_dep_cycle', { path }),
+        };
+      }
+      // A wait, never BLOCKED: nothing would unblock this task when its
+      // dependency is unblocked.
+      return dep?.status === 'BLOCKED'
+        ? { ok: false, blockedReason: null, waitingFor: `dependency ${depId} is BLOCKED` }
+        : { ok: false, blockedReason: null };
+    }
     const chainGate = codeChainGate(task, dep, listFullChain);
     if (chainGate) return chainGate;
     const landed = landingGate(task, dep, landingOf);
@@ -376,6 +530,11 @@ export function evaluateDeps(
       const divergent = verdictGate(sibling);
       if (divergent) return divergent;
     }
+
+    // After the concurrent reviews: one still running is a wait, and may be the
+    // very review of the code as it is now.
+    const stale = approvalRefusal(dep, sourcesOf(dep), listChain);
+    if (stale) return { ok: false, blockedReason: stale.reason, blockedReasonCode: stale.code };
   }
   return SATISFIED;
 }

@@ -5,6 +5,7 @@
  * that cannot launch that way never starts a process; an ordinary mission of the same agent keeps
  * its tools.
  */
+import '../../tests/helpers/all-backends.js';
 import { createTestAccount } from '../../tests/helpers/accounts.js';
 import '../test-home.js';
 import '../../tests/helpers/paid-license.js';

@@ -9,6 +9,7 @@
  * Real registry, real launch through `spawnAgent` and `respawnWithResume`, a recording host whose
  * fake CLI exits 0 when it is killed — what `codex exec` does on SIGTERM.
  */
+import '../../tests/helpers/all-backends.js';
 import { createTestAccount } from '../../tests/helpers/accounts.js';
 import '../test-home.js';
 import '../../tests/helpers/paid-license.js';

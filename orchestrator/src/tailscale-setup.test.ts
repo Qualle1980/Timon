@@ -2,6 +2,7 @@
  * The install / sign-in / operator jobs, against doubles: no `tailscale up`,
  * no installer, no pkexec ever runs here.
  */
+import './test-home.js';
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

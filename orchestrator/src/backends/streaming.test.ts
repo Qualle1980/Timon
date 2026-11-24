@@ -26,6 +26,7 @@ import { removeHomeOnExit } from '../../tests/helpers/test-home.js';
    load) → dynamic import required. */
 const TMP_HOME = mkdtempSync(join(tmpdir(), 'timon-streaming-'));
 process.env.TIMON_HOME = TMP_HOME;
+process.env.TIMON_DENIED_BACKENDS = '';
 process.env.CODEX_AUTH_DIR = join(TMP_HOME, 'codex-auth');
 removeHomeOnExit(TMP_HOME);
 
