@@ -44,6 +44,10 @@
  * daemon (`withoutDaemonEnv`): a suite run from a mission's shell would
  * otherwise talk to the operator's daemon as that mission (TODO #606).
  *
+ * No Node process of the run starts a provider CLI installed on the machine
+ * (test-provider-guard.mjs): a test that forgets its double must not spend the
+ * operator's account.
+ *
  * The run also gets a tsx compile cache of its own, removed at the end
  * (`runCacheDir`): each test file is a fresh process that loads tsx, and the
  * shared `<tmp>/tsx-<uid>` had grown to 235,000 entries (every worktree
@@ -66,6 +70,7 @@ import { ensureRoot, ROOT_NAME } from './test-tmp.mjs';
 
 const MIN = 60_000;
 const RSS_PRELOAD = join(dirname(fileURLToPath(import.meta.url)), 'test-rss-preload.mjs');
+const PROVIDER_GUARD = join(dirname(fileURLToPath(import.meta.url)), 'test-provider-guard.mjs');
 const RSS_POLL_MS = 200;
 
 function envInt(name, fallback) {
@@ -286,7 +291,9 @@ function main() {
     NODE_ENV: 'test',
     // NODE_OPTIONS preloads run before the argv ones: the reporter watches
     // the loading of tsx and the test files too.
-    NODE_OPTIONS: withRssPreload(withHeapCeiling(process.env.NODE_OPTIONS, heapMb), pathToFileURL(RSS_PRELOAD).href),
+    NODE_OPTIONS: [RSS_PRELOAD, PROVIDER_GUARD].reduce(
+      (options, file) => withRssPreload(options, pathToFileURL(file).href),
+      withHeapCeiling(process.env.NODE_OPTIONS, heapMb)),
     TIMON_TEST_RSS_DIR: rssDir,
     TIMON_TEST_MAX_RSS_MB: String(rssMb),
   };
