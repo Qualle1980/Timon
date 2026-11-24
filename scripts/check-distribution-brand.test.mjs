@@ -300,7 +300,7 @@ test('the names of the desktop package are read too', () => {
     writeFileSync(join(dir, 'desktop', 'electron-builder.yml'), 'appId: com.timon.desktop\r\nproductName: Riverboat\r\n');
     assert.deepEqual(reasonsForTree(dir).map((r) => r.split(' ')[0]), ['desktop/electron-builder.yml:1']);
     const refused = [
-      'productName: >\n  Timon\n', 'productName: A\nappId : com.timon.desktop\n', 'productName: A\ncopyright : Timon\n',
+      'productName: >\n  Timon\n', 'productName: >\n  tiMon\n', 'productName: "River # Timon"\n', 'productName: A\nappId : com.timon.desktop\n', 'productName: A\ncopyright : Timon\n',
       'productName: A\nproductName: Timon\n', 'productName: A\nlinux:\n  desktop:\n    Comment: Timon desktop client\n',
     ];
     for (const yml of refused) {
@@ -314,6 +314,8 @@ test('the names of the desktop package are read too', () => {
     }
     writeFileSync(join(dir, 'desktop', 'package.json'), JSON.stringify({ name: 'timon-desktop', author: { name: 'Timon' } }));
     assert.match(reasonsForTree(dir).join(), /author "Timon"/);
+    writeFileSync(join(dir, 'desktop', 'package.json'), JSON.stringify({ name: 'Timon', author: 'Riverboat' }));
+    assert.match(reasonsForTree(dir).join(), /name "Timon"/);
     writeFileSync(join(dir, 'desktop', 'package.json'), '{');
     assert.match(reasonsForTree(dir).join(), /package\.json.*fail closed/);
     rmSync(join(dir, 'desktop', 'package.json'));
@@ -341,6 +343,11 @@ test('a comment neither hides the protected name nor refuses a rebranded tree', 
     assert.ok(reasonsForTree(dir).some((r) => r.startsWith('displayName')));
     writeTree(dir, { brand: `/* displayName: 'Timon' */\n// mascot: 'suricate'\n${REBRANDED_BRAND}` });
     assert.deepEqual(reasonsForTree(dir), []);
+    const glued = (name) => `const see = "https://x.invalid"// displayName: '${name}'\n`;
+    writeTree(dir, { brand: `${glued('Timon')}${REBRANDED_BRAND}` });
+    assert.deepEqual(reasonsForTree(dir), []);
+    writeTree(dir, { brand: `${glued('Riverboat')}${REBRANDED_BRAND.replace("'Riverboat'", "'Timon'")}` });
+    assert.ok(reasonsForTree(dir).some((r) => r.startsWith('displayName')));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

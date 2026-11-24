@@ -71,9 +71,9 @@ export const SHIPPED_ASSETS = Object.freeze([
 
 const FIELD = (name) => new RegExp(`\\b${name}\\s*:\\s*['"]([^'"]+)['"]`);
 
-/** Comments say nothing about the brand, in either direction. A `//` inside a URL stays. */
+/** Comments say nothing about the brand, in either direction. Strings are kept whole. */
 function withoutComments(source) {
-  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"])\/\/.*$/gm, '$1');
+  return source.replace(/(['"`])(?:\\[\s\S]|(?!\1)[^\\])*\1|\/\/.*|\/\*[\s\S]*?\*\//g, (found, quote) => (quote ? found : ''));
 }
 
 /** Parse the frozen BRAND object from orchestrator/src/brand.ts source text. */
@@ -126,9 +126,9 @@ function desktopReasons(root) {
       // Line by line, whatever the key: YAML has many ways to write one value. The
       // lower-case `timon-…` file and program names are technical, as `cliName` is.
       for (const [index, raw] of lines.entries()) {
-        const line = raw.replace(/^\s*#.*$/, '').replace(/\s#.*$/, '');
-        const shown = /appId/i.test(line) ? line : line.replace(/\btimon-[a-z0-9-]+/g, '');
-        const name = /appId|productName|copyright|name/i.test(line) ? carriesMark(shown) : carriesMark(shown) && /Timon|TIMON/.test(shown);
+        // A `#` next to a quote may belong to the value: the line is read whole.
+        const line = /^\s*#/.test(raw) ? '' : /['"]/.test(raw) ? raw : raw.replace(/\s#.*$/, '');
+        const name = carriesMark(line.replace(/\btimon-[a-z0-9-]+/g, ''));
         if (name) reasons.push(`${DESKTOP_PACKAGING}:${index + 1} still carries "${PROTECTED_DISPLAY_NAME}": ${line.trim()} (TRADEMARKS.md: change the name before you distribute)`);
       }
     } catch (error) {
@@ -137,8 +137,8 @@ function desktopReasons(root) {
   }
   if (existsSync(pkg)) {
     try {
-      const { author, productName, description } = JSON.parse(readFileSync(pkg, 'utf8'));
-      for (const [field, value] of Object.entries({ author: typeof author === 'object' && author ? author.name : author, productName, description })) {
+      const { name, author, productName, description } = JSON.parse(readFileSync(pkg, 'utf8'));
+      for (const [field, value] of Object.entries({ author: typeof author === 'object' && author ? author.name : author, productName, description, name: typeof name === 'string' ? name.replace(/^timon-[a-z0-9-]+$/, '') : undefined })) {
         if (typeof value === 'string' && carriesMark(value)) reasons.push(`${field} "${value}" in ${DESKTOP_PACKAGE} still carries "${PROTECTED_DISPLAY_NAME}" (TRADEMARKS.md)`);
       }
     } catch (error) {
