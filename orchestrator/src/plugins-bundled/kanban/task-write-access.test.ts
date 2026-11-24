@@ -52,6 +52,20 @@ function seed(): string {
   return id;
 }
 
+test('PUT deps: a cycle is refused with 409 and changes nothing', async () => {
+  const a = seed();
+  const b = seed();
+  assert.equal((await put(b, 'writer', { deps: [a] })).status, 200);
+  for (const deps of [[b], [a]]) {
+    const res = await put(a, 'writer', { deps, title: 'changed' });
+    assert.equal(res.status, 409);
+    assert.equal(((await res.json()) as { code?: string }).code, 'task_dep_cycle');
+  }
+  assert.equal(dbApi.getTask(a)?.deps, '[]');
+  assert.equal(dbApi.getTask(a)?.title, 'Write witness');
+  assert.equal((await put(a, null, { deps: [b] })).status, 401);
+});
+
 /** The fields a refused caller would have liked to change, as they are stored. */
 function snapshot(id: string) {
   const t = dbApi.getTask(id);

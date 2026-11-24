@@ -47,11 +47,40 @@ export type DepGate =
 
 const SATISFIED: DepGate = { ok: true };
 
+/** The ids of a `deps` column; `null` when it does not hold a list of ids. */
+function parseDeps(raw: string): string[] | null {
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return null; }
+  return Array.isArray(value) && value.every((d): d is string => typeof d === 'string') ? value : null;
+}
+
+/**
+ * The path `[taskId, …, taskId]` that giving `deps` to `taskId` would close, or
+ * null. The stored deps of `taskId` itself are not read: they are the ones being
+ * replaced. A missing or unreadable row ends its path, the dispatch gate reports it.
+ */
+export function findDepCycle(
+  taskId: string,
+  deps: readonly string[],
+  getTask: (id: string) => { deps?: string } | undefined,
+): string[] | null {
+  const seen = new Set<string>();
+  const stack = deps.map((id) => ({ id, path: [taskId] }));
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    const path = [...next.path, next.id];
+    if (next.id === taskId) return path;
+    if (seen.has(next.id)) continue;
+    seen.add(next.id);
+    for (const id of parseDeps(getTask(next.id)?.deps ?? '[]') ?? []) stack.push({ id, path });
+  }
+  return null;
+}
+
 /** Subset of TaskRow actually read here — lets the tests build minimal
  *  fixtures without fabricating a complete SQLite row. `iteration` and
  *  `verification_root_id` are optional: a dep outside a verification chain
  *  (code task created by hand, chore…) does not carry them. */
-type GatedTask = Pick<TaskRow, 'type' | 'deps'> & Partial<Pick<TaskRow, 'base_branch'>>;
+type GatedTask = Pick<TaskRow, 'type' | 'deps'> & Partial<Pick<TaskRow, 'id' | 'base_branch'>>;
 type DepTask = Pick<TaskRow, 'id' | 'type' | 'status' | 'done_comment'> &
   Partial<
     Pick<
@@ -344,17 +373,43 @@ export function evaluateDeps(
   listFullChain: ChainLookup = listChain,
   landingOf: LandingLookup = ALWAYS_LOCAL,
 ): DepGate {
-  let deps: string[];
-  try {
-    deps = JSON.parse(task.deps) as string[];
-  } catch {
-    return SATISFIED;
+  const deps = parseDeps(task.deps);
+  if (deps === null) {
+    return {
+      ok: false,
+      blockedReason: 'The dependencies of this task are unreadable, so nothing proves they are done. '
+        + 'Set them again (an empty list if there are none), then unblock this task.',
+      blockedReasonCode: daemonMessage('task_deps_unreadable'),
+    };
   }
-  if (!Array.isArray(deps) || deps.length === 0) return SATISFIED;
+  // Before any wait: a dependency that does not exist, or a cycle, never ends by itself.
+  const missing = deps.find((d) => !getTask(d));
+  if (missing !== undefined) {
+    return {
+      ok: false,
+      blockedReason: `Dependency ${missing} does not exist. Remove it from the dependencies of this task, then unblock it.`,
+      blockedReasonCode: daemonMessage('task_dep_missing', { depId: missing }),
+    };
+  }
 
   for (const depId of deps) {
     const dep = getTask(depId);
-    if (!dep || dep.status !== 'DONE') return { ok: false, blockedReason: null };
+    if (!dep || dep.status !== 'DONE') {
+      const cycle = task.id === undefined ? null : findDepCycle(task.id, deps, getTask);
+      if (cycle) {
+        const path = cycle.join(' → ');
+        return {
+          ok: false,
+          blockedReason: `The dependencies form a cycle (${path}): none of these tasks can start. Remove one link, then unblock this task.`,
+          blockedReasonCode: daemonMessage('task_dep_cycle', { path }),
+        };
+      }
+      // A wait, never BLOCKED: nothing would unblock this task when its
+      // dependency is unblocked.
+      return dep?.status === 'BLOCKED'
+        ? { ok: false, blockedReason: null, waitingFor: `dependency ${depId} is BLOCKED` }
+        : { ok: false, blockedReason: null };
+    }
     const chainGate = codeChainGate(task, dep, listFullChain);
     if (chainGate) return chainGate;
     const landed = landingGate(task, dep, landingOf);
