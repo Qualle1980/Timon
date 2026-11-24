@@ -348,6 +348,7 @@ function dispatch(task: TaskRow): string {
   const missionId = randomUUID();
   dbApi.createMission(missionId, task.agent_name, task.title);
   dbApi.assignTaskMission(task.id, missionId);
+  dbApi.insertEvent(missionId, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'Over.' });
   return missionId;
 }
 

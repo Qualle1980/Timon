@@ -176,7 +176,7 @@ export type AcpTurnOutcome = {
 };
 
 /** stopReasons that mean the agent gave up rather than finished. */
-const FAILED_STOP_REASONS = new Set(['refusal', 'max_tokens', 'max_turn_requests']);
+const FAILED_STOP_REASONS = new Set(['refusal', 'max_tokens', 'max_turn_requests', 'error']);
 
 /* ── The mapper ─────────────────────────────────────────────────────────── */
 

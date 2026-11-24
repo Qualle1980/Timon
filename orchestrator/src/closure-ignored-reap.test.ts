@@ -56,6 +56,7 @@ function reviewMission(): { taskId: string; missionId: string } {
   dbApi.createMission(missionId, 'p.reviewer', 'review', { channel: 'dispatcher' });
   dbApi.setMissionLineage(missionId, { taskId });
   dbApi.assignTaskMission(taskId, missionId);
+  dbApi.insertEvent(missionId, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'Over.' });
   return { taskId, missionId };
 }
 
@@ -83,7 +84,7 @@ function assertSystemDeath(taskId: string): void {
   assert.doesNotMatch(task?.done_comment ?? '', /auto-closed by the orchestrator/);
 }
 
-test('a clean turn after two ignored questions, then an idle reap: DONE, verdict unknown, escalated', async () => {
+test('a clean turn after two ignored questions, then an idle reap: BLOCKED with its reason, no verdict', async () => {
   const stop = watchMissionComplete();
   try {
     const { taskId, missionId } = reviewMission();
@@ -92,16 +93,13 @@ test('a clean turn after two ignored questions, then an idle reap: DONE, verdict
     assert.equal(dbApi.getMission(missionId)?.closure_ignored, 1);
     reapedIdle(missionId);
     const task = dbApi.getTask(taskId);
-    assert.equal(task?.status, 'DONE');
-    assert.match(task?.done_comment ?? '', /auto-closed by the orchestrator/);
+    // A review nobody gave a verdict on is not done work (P03.2).
+    assert.equal(task?.status, 'BLOCKED');
+    assert.match(task?.blocked_reason_code ?? '', /task_auto_close_no_evidence/);
     assert.equal(parseReviewVerdict(task?.done_comment ?? null).verdict, 'unknown');
     assert.equal(task?.requeue_count, 0);
     assert.equal(task?.interrupted_reason, null);
-    // The existing unknown-verdict path escalates it: never a fabricated pass.
     if (task) await runVerificationChain(task);
-    const escalated = dbApi.getTask(taskId);
-    assert.equal(escalated?.status, 'BLOCKED');
-    assert.match(escalated?.blocked_reason ?? '', /verdict not parsable/);
     assert.equal(dbApi.listTasks().some((t) => t.type === 'merge' && t.verification_root_id === task?.verification_root_id), false);
   } finally { stop(); }
 });
@@ -163,7 +161,7 @@ test('reconciliation at boot reads the mark the same way', async () => {
   dbApi.finishMission(missionId, 'terminated', 0, 'killed');
   await reconcileOrphanedTasks();
   const task = dbApi.getTask(taskId);
-  assert.equal(task?.status, 'DONE');
+  assert.equal(task?.status, 'BLOCKED');
   assert.equal(parseReviewVerdict(task?.done_comment ?? null).verdict, 'unknown');
   assert.equal(task?.requeue_count, 0);
 });
@@ -186,7 +184,8 @@ test('the reaper itself: an idle one-shot task mission that ignored its question
     reapStaleMissions([], now);
     assert.equal(dbApi.getMission(missionId)?.status, 'terminated');
     assert.equal(dbApi.getMission(missionId)?.closure_ignored, 2, 'confirmed by the reap');
-    assert.equal(dbApi.getTask(taskId)?.status, 'DONE');
+    assert.equal(dbApi.getTask(taskId)?.status, 'BLOCKED');
+    assert.match(dbApi.getTask(taskId)?.blocked_reason_code ?? '', /task_auto_close_no_evidence/);
     assert.equal(dbApi.getTask(taskId)?.requeue_count, 0);
   } finally { stop(); }
 });

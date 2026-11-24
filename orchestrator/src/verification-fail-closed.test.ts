@@ -22,7 +22,6 @@ import { randomUUID } from 'node:crypto';
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-verif-failclosed-test-'));
 const { db, dbApi } = await import('./db.js');
 const { runTaskChain } = await import('./task-chain.js');
-const { watchMissionComplete } = await import('./dispatcher.js');
 const { upsertAgent } = await import('./agent.js');
 const { bus } = await import('./bus.js');
 
@@ -49,11 +48,9 @@ test('a code task with no reviewable diff goes BLOCKED and gets no review', asyn
 
 test('a code task closed by the orchestrator (no agent work return) is never reviewed as done work', async () => {
   const codeId = mkCode();
-  const missionId = randomUUID();
-  dbApi.createMission(missionId, 'p.coder', 'code');
-  dbApi.assignTaskMission(codeId, missionId);
-  const stop = watchMissionComplete();
-  try { bus.publish({ kind: 'mission_complete', missionId, status: 'completed', exitCode: 0 }); } finally { stop(); }
+  // As the dispatcher closes a task with proven commits and no report; one without
+  // any is already refused there (task-autoclose-evidence.test.ts).
+  dbApi.setTaskStatusOnly(codeId, 'DONE', 'sentence', true);
   assert.equal(dbApi.getTask(codeId)?.auto_closed, 1, 'recorded as a field');
   // The text decides nothing: a reworded comment changes no verdict.
   db.prepare(`UPDATE tasks SET done_comment = 'reworded' WHERE id = ?`).run(codeId);

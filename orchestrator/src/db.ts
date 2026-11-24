@@ -2630,10 +2630,22 @@ export type MissionDeathSignal =
  * output with no turn behind it (status, init) is not that.
  */
 function queuedQuotaWall(events: ReadonlyArray<{ type: string; payload: unknown }>): RateLimitHit & { resetsAt: number } | null {
+  // The queued request must belong to the LAST turn: going back, one result at
+  // most (the one that closed it), and no message newer than that result.
+  let closed = false;
+  let asked = false;
   for (const ev of events) {
     if (ev.type === 'assistant') return null;
-    if (ev.type === 'result' && (ev.payload as { is_error?: unknown } | null)?.is_error !== true) return null;
+    if (ev.type === 'user') asked = true;
     const hit = rateLimitFromEvent(ev.type, ev.payload);
+    if (ev.type === 'result') {
+      // An error is the request dying, a quota answer the wall speaking in the
+      // provider's place. Anything else is the stream moving on.
+      const isError = (ev.payload as { is_error?: unknown } | null)?.is_error === true;
+      if (closed || asked || (hit ? hit.kind !== 'rate_limit' : !isError)) return null;
+      closed = true;
+      continue;
+    }
     // Any other status of the dedicated event means the limit no longer applies.
     if (!hit && ev.type === 'rate_limit_event') return null;
     if (!hit) continue;
@@ -6214,7 +6226,9 @@ export const dbApi = {
     // 429, text message). This last case was missing
     // here, so a mission killed by quota on
     const hit = bestRateLimit(recent.map((r) => ({ type: r.type, payload: parse(r) })));
-    if (hit) {
+    const queued = queuedQuotaWall(rows.map((r) => ({ type: r.type, payload: parse(r) })));
+    // A sentence or a status carries no window: the queued request before it knows the reopening.
+    if (hit && !(queued && hit.kind === 'rate_limit' && hit.source !== 'event')) {
       // A 402 is not a quota window (`kind`, cf. rate-limit.ts): flattening the
       // two wrote "quota reopens at HH:MM" onto the Kanban for an account that
       // only a top-up brings back. The two causes trigger the same series
@@ -6223,7 +6237,6 @@ export const dbApi = {
         ? { reason: 'exhausted' }
         : { reason: 'rate_limit', rateLimitType: hit.window, resetsAt: hit.resetsAt };
     }
-    const queued = queuedQuotaWall(rows.map((r) => ({ type: r.type, payload: parse(r) })));
     if (queued) return { reason: 'rate_limit', rateLimitType: queued.window, resetsAt: queued.resetsAt, pending: true };
     // A model at capacity is read after the quota (a message naming both is a
     // quota) and before the permission refusal, whose shape it would otherwise

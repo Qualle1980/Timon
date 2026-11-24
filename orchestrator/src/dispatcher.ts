@@ -46,7 +46,7 @@ import {
   type InterruptionReason,
 } from './interruption.js';
 import { MissionFenceRefusedError, profileLimits } from './resources.js';
-import { approvedCommits, branchHeadSha, codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, reviewBinding, reviewSources } from './code-gate.js';
+import { approvedCommits, branchHeadSha, reviewBinding, reviewSources } from './code-gate.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
 import { ensureIntegrationBranch, usesIntegrationBranch } from './git-integration.js';
 import { chainLanding } from './chain-landing.js';
@@ -56,6 +56,7 @@ import {
   backendResumeRoute, cooldownReason, fallbackFor, interruptionForCooldown, noteBackendRateLimit, redirectTaskSpawn, switchSeriesToFallback,
 } from './backend-fallback.js';
 import { seriesLlmChoice } from './series-service.js';
+import { autoCloseEvidence } from './task-close-evidence.js';
 
 /** Max number of Kanban tasks dispatched IN PARALLEL (bound on
  *  countInProgress, dispatched tasks only). Configurable via
@@ -1910,11 +1911,20 @@ function autoCloseComment(task: { type?: string | null; agent_name: string }, mi
  * chain never starts on a merge that did not happen or a review of nothing.
  */
 function autoCloseTask(task: TaskRow, missionId: string): 'DONE' | 'BLOCKED' {
-  const refusal = mergeCloseRefusal(task, effectiveMergeSha(task, null, null)) ?? codeCloseRefusal(task);
-  if (refusal) {
+  // P03.2: an error turn, a refused merge/code gate, or a run with no
+  // daemon-visible evidence never closes to DONE. Ask-to-close still runs first
+  // (wake); this path is only the automatic close after that was ignored.
+  const evidence = autoCloseEvidence(task, missionId);
+  if (evidence.refusal && evidence.code) {
+    // Literal codes so daemon-message-codes.test.ts can see each producer.
+    const blockedReasonCode = evidence.code === 'task_auto_close_error_turn'
+      ? daemonMessage('task_auto_close_error_turn')
+      : evidence.code === 'task_auto_close_no_evidence'
+        ? daemonMessage('task_auto_close_no_evidence', evidence.params)
+        : daemonMessage('task_auto_close_refused', evidence.params);
     dbApi.updateTaskStatus(task.id, 'BLOCKED', {
-      blockedReason: `The mission ended without closing its task, and the automatic close was refused. ${refusal}`,
-      blockedReasonCode: daemonMessage('task_auto_close_refused', { refusal }),
+      blockedReason: evidence.refusal,
+      blockedReasonCode,
       // Kept as the agent left it: updateTaskStatus writes the column whole.
       doneComment: task.done_comment,
     });
