@@ -1,5 +1,35 @@
 {
   "chatSurface": {
+    "activeState": {
+      "thinking": "denkt nach",
+      "needs_action": "braucht dich",
+      "done": "fertig",
+      "idle": "inaktiv"
+    },
+    "pendingCount": "{count, plural, one {# ausstehende Anfrage} other {# ausstehende Anfragen}}",
+    "elapsed": "Vergangen: {duration}",
+    "newConversationEmpty": "Neue Unterhaltung. Schreibe eine Nachricht, um zu beginnen.",
+    "missionEmpty": "Keine Nachrichten in dieser Mission — beginne die Unterhaltung mit {agent}.",
+    "historyPurged": "Dieser Verlauf wurde gemäß deiner Aufbewahrungseinstellung nach {days, plural, one {# Tag} other {# Tagen}} Inaktivität gelöscht.",
+    "historyPurgedEarlier": "Frühere Nachrichten wurden gemäß deiner Aufbewahrungseinstellung nach {days, plural, one {# Tag} other {# Tagen}} Inaktivität gelöscht.",
+    "patternInPath": "{pattern} in {path}",
+    "patternUnderPath": "{pattern} unter {path}",
+    "toolError": "Fehler",
+    "toolEmpty": "(leer)",
+    "imageTooLarge": "Bild zu groß ({size}, max. {max})",
+    "fileTooLarge": "{name} — Datei zu groß ({size}, max. {max})",
+    "attachFailed": "Anhängen fehlgeschlagen: {error}",
+    "reasoningChangeFailed": "Die Reasoning-Stufe konnte nicht geändert werden",
+    "saveFailed": "Speichern fehlgeschlagen: {error}",
+    "configSavedRespawn": "Konfiguration gespeichert · Agent wird bei der nächsten Nachricht neu gestartet",
+    "killFailed": "Die Mission konnte nicht gestoppt werden: {status}",
+    "noWrittenAnswer": "Der Agent wurde ohne schriftliche Antwort fertig.",
+    "requestExpired": "Diese Anfrage ist abgelaufen (Orchestrator neu gestartet oder Mission beendet).",
+    "resolveFailed": "Die Anfrage konnte nicht geklärt werden: {error}",
+    "messageTag": {
+      "mission": "Mission",
+      "routine": "Routine"
+    },
     "permission": "Berechtigung",
     "permissionToUse": "Der Agent bittet um die Erlaubnis, {tool} zu verwenden",
     "permissionState": {
@@ -8,6 +38,45 @@
       "denied": "abgelehnt",
       "expired": "abgelaufen",
       "pasted": "eingefügt"
+    },
+    "unexpectedReaderResult": "Unerwartetes Ergebnis des Dateilesers",
+    "readFailed": "Die Datei konnte nicht gelesen werden",
+    "scriptPreview": {
+      "warning": "Dieser Befehl führt Dateien aus dem Projekt aus. Lies sie, bevor du ihn erlaubst: Ein geklontes Repository kann hinter einem vertrauten Namen alles Mögliche verbergen.",
+      "kind": {
+        "npm_script": "npm-Skript {name}",
+        "make_target": "make-Ziel {name}"
+      },
+      "status": {
+        "outside_cwd": "Außerhalb des Projektordners: nicht gelesen. Prüfe die Datei selbst, bevor du sie erlaubst.",
+        "symlink_outside": "Ein Link, der aus dem Projektordner herausführt: nicht gelesen. Prüfe sein Ziel selbst, bevor du ihn erlaubst.",
+        "missing": "Datei nicht gefunden.",
+        "not_file": "Keine reguläre Datei: nicht gelesen.",
+        "unresolved": "Der Pfad hängt von der Shell ab (Variable, Benutzerordner, Platzhalter oder zu tief verschachtelter Befehl): nicht gelesen.",
+        "not_found": "Kein solches Skript in package.json.",
+        "binary": "Binärdatei: kein Auszug.",
+        "unreadable": "Konnte nicht geöffnet werden: nicht gelesen.",
+        "too_large": "Zu groß für einen Fingerabdruck (über 32 MiB): Die Freigabe wird verweigert. Führe die Datei selbst aus, wenn du ihr vertraust."
+      },
+      "unfold": "Alle {count, plural, one {# Zeile} other {# Zeilen}} anzeigen",
+      "fold": "Einklappen",
+      "truncated": "Nur die ersten Zeilen: Die Datei geht weiter.",
+      "changed": "Nicht ausgeführt: {paths} hat sich geändert, nachdem diese Karte sie gezeigt hat. Der Agent wurde aufgefordert, erneut anzufragen.",
+      "remembered": "Eine gemerkte Freigabe gilt nur, solange diese Dateien wie hier gezeigt bleiben."
+    },
+    "missionCard": {
+      "id": "ID",
+      "status": "Status",
+      "started": "gestartet",
+      "cost": "Kosten",
+      "tokens": "Token",
+      "session": "Sitzung",
+      "provider": "Anbieter",
+      "model": "Modell",
+      "agent": "Agent",
+      "empty": "Noch keine aktive Mission. Schreibe eine Nachricht, um eine zu erstellen.",
+      "newConversation": "Neue Unterhaltung",
+      "memory": "Gedächtnis"
     }
   }
 }

@@ -1,0 +1,99 @@
+{
+  "missionsPage": {
+    "title": "Missionen",
+    "description": "Alle Aufgaben, die du an einen Agenten übergeben hast. Wähle eine Zeile für den vollständigen Ablauf.",
+    "notFound": "Mission {id} nicht gefunden",
+    "terminated": "Mission beendet",
+    "terminateFailed": "Mission konnte nicht beendet werden: {status}",
+    "missionCount": "{count, plural, one {Mission} other {Missionen}}",
+    "empty": "Keine Mission entspricht den aktuellen Filtern.",
+    "duration": {
+      "seconds": "{seconds} s",
+      "minutes": "{minutes} min",
+      "minutesSeconds": "{minutes} min {seconds} s",
+      "hoursMinutes": "{hours} Std. {minutes} min",
+      "compactMinutesSeconds": "{minutes}min{seconds}s",
+      "compactHoursMinutes": "{hours}Std.{minutes}min"
+    },
+    "stats": {
+      "totalCost": "Gesamtkosten",
+      "tokens": "Verbrauchte Token",
+      "inOut": "ein / aus",
+      "successRate": "Erfolgsquote",
+      "failed": "{count, plural, one {{formattedCount} fehlgeschlagen} other {{formattedCount} fehlgeschlagen}}",
+      "allGreen": "alles erfolgreich"
+    },
+    "filters": {
+      "project": "Projekt",
+      "agent": "Agent",
+      "status": "Status",
+      "all": "alle",
+      "noProject": "· kein Projekt",
+      "search": "Titel oder ID suchen…",
+      "clear": "Leeren"
+    },
+    "status": {
+      "running": "läuft",
+      "done": "fertig",
+      "terminated": "beendet",
+      "failed": "fehlgeschlagen",
+      "queued": "eingereiht",
+      "backlog": "Rückstand"
+    },
+    "table": {
+      "id": "ID",
+      "title": "Titel",
+      "started": "Gestartet",
+      "duration": "Dauer",
+      "cost": "Kosten",
+      "tokens": "Token (ein/aus)"
+    },
+    "eventType": {
+      "user": "Benutzer",
+      "assistant": "Assistent",
+      "system": "System",
+      "result": "Ergebnis",
+      "tool_use": "Tool-Aufruf",
+      "tool_result": "Tool-Ergebnis"
+    },
+    "detail": {
+      "openChat": "Im Chat öffnen →",
+      "kill": "Beenden",
+      "spawnedBy": "↑ Erstellt von",
+      "task": "↑ Aufgabe",
+      "spawned": "{count, plural, one {↓ {formattedCount} erstellt:} other {↓ {formattedCount} erstellt:}}",
+      "tokensIn": "Eingabe-Token",
+      "tokensOut": "Ausgabe-Token",
+      "events": "Ereignisse",
+      "timeline": "Zeitleiste",
+      "output": "Ausgabe",
+      "logs": "Logs",
+      "trace": "Ablauf",
+      "toolUse": "Tool-Aufruf ({name})",
+      "resultCost": "Ergebnis · Kosten={cost}",
+      "noTrace": "Noch kein Ablauf aufgezeichnet.",
+      "noOutput": "Für diese Mission wurde keine Assistentenausgabe aufgezeichnet.",
+      "noLogs": "Keine Roh-Logs aufgezeichnet."
+    },
+    "dashboard": {
+      "activeMissions": "Aktive Missionen",
+      "runningCount": "{count, plural, one {{formattedCount} läuft} other {{formattedCount} laufen}}",
+      "noActiveMissions": "Keine aktiven Missionen",
+      "kanbanActivity": "Kanban + Aktivität",
+      "tasksLive": "Aufgaben · live",
+      "inProgress": "In Bearbeitung",
+      "blockedCount": "{count, plural, one {blockiert: {formattedCount}} other {blockiert: {formattedCount}}}",
+      "pending": "Ausstehend",
+      "completed": "abgeschlossen",
+      "messagesPerSecond": "Nachr./s",
+      "perSecond": "/s",
+      "rollingMinute": "gleitende 60 s",
+      "events24Hours": "Ereignisse in 24 Std.",
+      "hourlyPoints": "ein Punkt pro Stunde",
+      "activityByAgent": "Aktivität nach Agent",
+      "topFiveToday": "Top 5 · heute",
+      "noEventsToday": "Heute keine Ereignisse",
+      "eventUnit": "Ereign."
+    }
+  }
+}
