@@ -1094,6 +1094,14 @@
       "graphite": {
         "name": "Grafit",
         "description": "Monochromatyczny · wyraźne obramowania"
+      },
+      "azure-night": {
+        "name": "Lazurova noc",
+        "description": "Niebieski · cyjanowa noc"
+      },
+      "flight-deck": {
+        "name": "Pokład lotniczy",
+        "description": "Instrument · cienkie linie"
       }
     },
     "background": {

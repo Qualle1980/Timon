@@ -8,6 +8,7 @@
  *
  * `npm test -- src/overloaded-fallback-chain.test.ts`
  */
+import '../tests/helpers/all-backends.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';

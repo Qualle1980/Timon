@@ -17,6 +17,7 @@
  * belongs to the subtable, not to the server).
  */
 
+import '../../tests/helpers/all-backends.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';

@@ -18,6 +18,7 @@ import { usableProviders } from './usable.js';
 import { listAgents } from '../agent.js';
 import { agentDir } from '../paths.js';
 
+process.env.TIMON_DENIED_BACKENDS = '';
 const { mountOfficialProviders } = await import('../../tests/helpers/official-providers.js');
 await mountOfficialProviders();
 

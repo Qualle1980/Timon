@@ -3,6 +3,7 @@
  * tools take the spawn guard. Without `agents:privileged-config` a mission
  * cannot raise them; with it, never above its own level.
  */
+import '../../../tests/helpers/all-backends.js';
 import '../../test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

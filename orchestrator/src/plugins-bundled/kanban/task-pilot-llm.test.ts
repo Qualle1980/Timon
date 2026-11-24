@@ -7,6 +7,7 @@
  * the role's agent fell to the Claude default. A stored override is frozen and
  * beats the series roles and `roles.json`, so it must stay out of their way.
  */
+import '../../../tests/helpers/all-backends.js';
 import { createTestAccount, grantTestPermissions } from '../../../tests/helpers/accounts.js';
 import '../../test-home.js';
 import { test } from 'node:test';

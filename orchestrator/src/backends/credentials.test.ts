@@ -21,6 +21,8 @@ import { backendCatalog, backendNames, getBackend, isBackendName } from './index
 import { RESOLVER_FAILED, daemonCredential, probeResolver, resolveProfileEnv } from './credentials.js';
 import type { BuildSpawnOpts, Dialect } from './types.js';
 
+process.env.TIMON_DENIED_BACKENDS = '';
+
 /** Hands the resolved env straight back, so a test reads what a CLI would get. */
 const probeDialect: Dialect = {
   defaultCmd: 'probe',

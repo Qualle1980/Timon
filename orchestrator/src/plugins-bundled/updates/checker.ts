@@ -113,6 +113,14 @@ export type CheckerDeps = {
   stateFile: string;
   fetch?: FetchLike;
   now?: () => Date;
+  /**
+   * Resolved feed URL for this check. `null` means no request (off or invalid);
+   * the built-in URL is never substituted. Absent, `url` or the built-in default.
+   */
+  getUrl?: () => string | null;
+  /** The person turned this feed's address off: a chosen state, not a failure. */
+  feedOff?: () => boolean;
+  /** Fixed URL for tests that pin one address; ignored when `getUrl` is set. */
   url?: string;
   platform?: NodeJS.Platform;
   arch?: string;
@@ -251,7 +259,7 @@ export class UpdateChecker {
   /** Why no check runs, or `null` when one may. */
   private blocked(): 'off' | 'dev' | null {
     if (this.deps.channel() === 'dev') return 'dev';
-    if (!this.deps.enabled()) return 'off';
+    if (!this.deps.enabled() || this.deps.feedOff?.()) return 'off';
     return null;
   }
 
@@ -305,16 +313,32 @@ export class UpdateChecker {
     return this.running;
   }
 
+  /** Feed URL for this attempt, or `null` when none may be contacted. */
+  private feedUrl(): string | null {
+    if (this.deps.getUrl) return this.deps.getUrl();
+    return this.deps.url ?? RELEASES_URL;
+  }
+
   private async run(): Promise<UpdateStatus> {
     // Off or a source build: not a single request leaves the machine.
     if (this.blocked()) return this.status();
     this.lastAttemptAt = this.now().getTime();
     const log = this.deps.log ?? ((message: string) => console.warn(`[updates] ${message}`));
+    const target = this.feedUrl();
+    if (target === null) {
+      // Invalid configured URL: fail closed, never fall back to the built-in.
+      this.lastVerdict = 'failed';
+      this.checkedAt = this.now().toISOString();
+      this.consecutiveFailures += 1;
+      this.retryJitter = ((this.deps.random ?? Math.random)() * 2 - 1) * RETRY_JITTER;
+      log('no update known: the feed URL is invalid');
+      return this.status();
+    }
     try {
       const installed = this.deps.installed();
       if (!isVersion(installed)) throw new Error(`installed version ${installed} is not x.y.z[-rc.N]`);
       const channel = this.deps.channel() as 'beta' | 'stable';
-      const res = await fetchManifest(this.deps.fetch ?? fetch, this.deps.url ?? RELEASES_URL);
+      const res = await fetchManifest(this.deps.fetch ?? fetch, target);
       if (!res.ok) throw new Error(`manifest HTTP ${res.status}`);
       const body = await readCapped(res, ENVELOPE_MAX);
       const persisted = this.readState();

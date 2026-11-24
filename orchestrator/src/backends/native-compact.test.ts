@@ -20,6 +20,7 @@ import { dialectProblems } from './dialect-check.js';
 import { dialectFromDefinition } from './engine/native.js';
 import type { BuildSpawnOpts, NativeProviderDefinition } from './types.js';
 
+process.env.TIMON_DENIED_BACKENDS = '';
 process.env.CODEX_AUTH_DIR = join(TIMON_HOME, 'codex-auth');
 mkdirSync(process.env.CODEX_AUTH_DIR, { recursive: true });
 writeFileSync(join(process.env.CODEX_AUTH_DIR, 'auth.json'), JSON.stringify({ tokens: { access_token: 'test-only' } }));

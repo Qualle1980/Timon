@@ -1,3 +1,4 @@
+import '../tests/helpers/all-backends.js';
 import { createTestAccount } from '../tests/helpers/accounts.js';
 import './test-home.js';
 import '../tests/helpers/paid-license.js';

@@ -24,6 +24,7 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-fallback-hot-test-'));
+process.env.TIMON_DENIED_BACKENDS = '';
 process.env.TIMON_FALLBACK_ENABLED = '1';
 process.env.TIMON_FALLBACK_BACKEND = 'codex';
 process.env.TIMON_FALLBACK_MODEL = '';

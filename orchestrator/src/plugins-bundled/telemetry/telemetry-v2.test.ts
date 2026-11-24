@@ -51,7 +51,7 @@ function start(opts: { now?: () => number; intervalMs?: number; stored?: () => s
   const rt = startTelemetry({
     env: { TIMON_TELEMETRY_CAPTURE_URL: CAPTURE }, packaged: false, fetch,
     home: mkdtempSync(join(tmpdir(), 'timon-telemetry-v2-home-')),
-    preference: { configValue: () => undefined, stored: opts.stored ?? (() => null) },
+    preference: { configValue: () => undefined, stored: opts.stored ?? (() => '1') },
     collector: noMission, intervalMs: opts.intervalMs ?? 60_000, now: opts.now,
   });
   return { rt, sent };
@@ -202,7 +202,7 @@ test('the version recorded at start survives the later writes of telemetry.json'
     const { sent, fetch } = recorder();
     const rt = startTelemetry({
       env: { TIMON_TELEMETRY_CAPTURE_URL: CAPTURE }, packaged: false, fetch, home,
-      preference: { configValue: () => undefined, stored: () => null }, collector: noMission, intervalMs: 60_000,
+      preference: { configValue: () => undefined, stored: () => '1' }, collector: noMission, intervalMs: 60_000,
     });
     // An opened day is written from the in-memory state, after the start recorded the version.
     rt.trackUi({ name: 'app_opened', surface: 'web', setupCompleted: true }, { userId: owner.id });
@@ -355,7 +355,7 @@ test('the previous run is read back: first, clean, error, or unknown when nothin
     const { sent, fetch } = recorder();
     const rt = startTelemetry({
       env: { TIMON_TELEMETRY_CAPTURE_URL: CAPTURE }, packaged: false, fetch, home,
-      preference: { configValue: () => undefined, stored: () => null }, collector: noMission, intervalMs: 60_000,
+      preference: { configValue: () => undefined, stored: () => '1' }, collector: noMission, intervalMs: 60_000,
     });
     await rt.flushNow();
     await rt.dispose();
@@ -449,7 +449,7 @@ test('turn_completed carries the whole UTC days since the identity was created, 
   const { sent, fetch } = recorder();
   const rt = startTelemetry({
     env: { TIMON_TELEMETRY_CAPTURE_URL: CAPTURE }, packaged: false, fetch, home, now: () => clock,
-    preference: { configValue: () => undefined, stored: () => null },
+    preference: { configValue: () => undefined, stored: () => '1' },
     collector: { missionFacts: () => ({ backend: 'claude', model: 'default', origin: 'user', child: false }), taskFacts: () => null },
     intervalMs: 60_000,
   });
@@ -481,7 +481,7 @@ test('install_age_days is left out for an identity written before its creation d
   const { sent, fetch } = recorder();
   const rt = startTelemetry({
     env: { TIMON_TELEMETRY_CAPTURE_URL: CAPTURE }, packaged: false, fetch, home,
-    preference: { configValue: () => undefined, stored: () => null },
+    preference: { configValue: () => undefined, stored: () => '1' },
     collector: { missionFacts: () => ({ backend: 'claude', model: 'default', origin: 'user', child: false }), taskFacts: () => null },
     intervalMs: 60_000,
   });

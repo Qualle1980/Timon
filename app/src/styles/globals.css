@@ -50,6 +50,8 @@
        radius matches the corners painted by components/chrome-corners.tsx. */
     --timon-island-gap: 8px;
     --timon-island-radius: 16px;
+    /* Flight deck sets this to 1px for instrument hairlines; other variants leave 0. */
+    --timon-panel-hairline: 0px;
     /* Width of the COLLAPSED vertical nav (see components/vertical-nav.tsx)
        — constant (unlike --timon-topbar-h), no ResizeObserver needed.
        Unfolding on hover is an overlay above the content, so it never
@@ -78,6 +80,8 @@
     border-radius: var(--timon-island-radius);
     background: var(--timon-island-fill, hsl(var(--background)));
     overflow: hidden;
+    /* Hairline only when a variant sets --timon-panel-hairline (Flight deck). */
+    border: var(--timon-panel-hairline) solid hsl(var(--border));
   }
   /* Glass: the page shows the wallpaper. `:where` keeps this rule as weak as
      a utility, so an island that sets its own fill (`bg-card`) keeps it.

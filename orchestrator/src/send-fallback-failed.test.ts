@@ -3,6 +3,7 @@
  * conversation with no fallback from one whose fallback exists but would not
  * start (TODO #721). The second gives the reason, without secret or home path.
  */
+import '../tests/helpers/all-backends.js';
 import './test-home.js';
 import '../tests/helpers/paid-license.js';
 import assert from 'node:assert/strict';

@@ -7,6 +7,7 @@
  * fresh CODEX_HOME, hence every mission (a UAC prompt nobody answers).
  */
 
+import '../../tests/helpers/all-backends.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';

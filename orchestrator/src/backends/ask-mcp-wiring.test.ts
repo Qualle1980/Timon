@@ -33,6 +33,7 @@ import { COMMAND_POLICY } from './command-policy.js';
 
 import type { BuildSpawnOpts } from './types.js';
 
+process.env.TIMON_DENIED_BACKENDS = '';
 process.env.CODEX_AUTH_DIR = join(TIMON_HOME, 'codex-auth');
 mkdirSync(process.env.CODEX_AUTH_DIR, { recursive: true });
 writeFileSync(join(process.env.CODEX_AUTH_DIR, 'auth.json'), JSON.stringify({ tokens: { access_token: 'test-only' } }));

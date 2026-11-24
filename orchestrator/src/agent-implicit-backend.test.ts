@@ -8,6 +8,7 @@ import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+process.env.TIMON_DENIED_BACKENDS = '';
 const { getHost } = await import('./host/index.js');
 const { spawnAgent, upsertAgent } = await import('./agent.js');
 const { dbApi } = await import('./db.js');

@@ -3,6 +3,7 @@
  * codex refused for 5 h on an estimate while its usage probe showed the
  * account green).
  */
+import '../tests/helpers/all-backends.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';

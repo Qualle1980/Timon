@@ -111,6 +111,7 @@ import { baseBackendId, isAccountInstanceId, splitBackendInstance } from './back
 import { backendOwnerPlugin, backendTrust, type BackendTrust } from './backends/registry.js';
 import { DEFAULT_BACKEND_CAPABILITIES } from './backends/types.js';
 import { BUILTIN_DECLARATIONS } from './backends/builtin-declarations.js';
+import { deniedBackendIds, isBackendDenied } from './backends/denied-backends.js';
 import { withLaunchPath } from './host/launch-path.js';
 import { missionProcessDir, trackMissionProcess } from './host/mission-processes.js';
 import { closeLaunchSeal, openLaunchSeal } from './backends/launch-seal.js';
@@ -5562,8 +5563,11 @@ type SeededLlmDefault = { backend: BackendName; model: string | null };
 export function availableSeededLlmDefaults(): SeededLlmDefault[] {
   const host = getHost();
   const found: SeededLlmDefault[] = [];
+  const denied = deniedBackendIds();
   for (const [backend, declared] of Object.entries(BUILTIN_DECLARATIONS)) {
     if (!declared.seedsMainAgent || !declared.binary) continue;
+    // A denied id (or one that would start a denied dialect's process) never seeds.
+    if (isBackendDenied(backend, backend, denied, { dialectStartsLocalProcess: true })) continue;
     try {
       host.bin(declared.binary.names[0]!);
       found.push({ backend, model: catalogBackend(backend)?.defaultModel ?? null });
@@ -5658,11 +5662,51 @@ export function exampleProjectCwd(platform: NodeJS.Platform): string {
  *  env and config are loaded, and a top-level constant would freeze the
  *  port at module import — the very thing that made a sandbox agent point
  *  at the production daemon. */
+/** Backend blurbs offered in the orchestrator seed prompt. Denied backends stay out. */
+function mainPromptBackendBullets(available: readonly string[]): string {
+  const bullets: string[] = [];
+  if (available.includes('claude')) {
+    bullets.push(
+      `- \`backend: "claude"\` — long-lived \`claude\` CLI, billed via
+  the user's Claude Pro/Max subscription. Models: \`sonnet\`, \`opus\`,
+  \`haiku\`.`,
+    );
+  }
+  if (available.includes('codex')) {
+    bullets.push(
+      `- \`backend: "codex"\` — OpenAI \`codex\` CLI in one-shot exec mode, billed
+  via the user's ChatGPT Pro subscription. Each turn re-spawns with
+  \`codex exec resume <thread_id>\` so context is preserved. Models:
+  \`gpt-5.6-sol\`, \`gpt-6-astra\`, \`gpt-5.6-terra\`, \`gpt-5.6-luna\`, \`gpt-5.5\`,
+  \`gpt-5.4\`, \`gpt-5.4-mini\`, \`gpt-5.3-codex\`, \`gpt-5.2\`.
+  Codex has no interactive permission flow — its sandbox is set from
+  \`permission_mode\` (\`plan\`→read-only, \`bypassPermissions\`→full access,
+  anything else→workspace-write).`,
+    );
+  }
+  return bullets.join('\n\n');
+}
+
 export function defaultMainPrompt(env: MainPromptEnv = {}): string {
   const agentsDir = env.agentsDir ?? AGENTS_DIR;
   const platform = env.platform ?? process.platform;
   const exampleCwd = exampleProjectCwd(platform);
   const exampleCwdJson = exampleCwd.replace(/\\/g, '\\\\');
+  const available = backendNames().filter((n) => !isAccountInstanceId(n));
+  const backendBullets = mainPromptBackendBullets(available);
+  const exampleBackend = available.includes('claude')
+    ? 'claude'
+    : (available[0] ?? 'claude');
+  const exampleModel = exampleBackend === 'claude'
+    ? 'sonnet'
+    : (exampleBackend === 'codex' ? 'gpt-5.4-mini' : '<model>');
+  const exampleUpdateModel = exampleBackend === 'claude'
+    ? 'opus'
+    : (exampleBackend === 'codex' ? 'gpt-5.6-sol' : '<model>');
+  const crossSpawn = available.includes('claude') && available.includes('codex')
+    ? `\nCross-spawn works in both directions: a Claude agent can \`timon spawn
+<codex-agent>\` and vice versa.\n`
+    : '\n';
   // No name here: the agent is renamed at setup, and its name reaches it with every mission.
   return `You are the user's main agent, the orchestrator of a personal agentic OS (TIMON).
 You receive goals from the user and either answer directly or
@@ -5688,7 +5732,7 @@ a second daemon may be running next to this one.
 
 \`\`\`json
 {
-  "backend": ${backendNames().filter((n) => !isAccountInstanceId(n)).map((n) => `"${n}"`).join(' | ')},
+  "backend": ${available.map((n) => `"${n}"`).join(' | ')},
   "model": "<provider-specific slug>",
   "permission_mode": "auto" | "acceptEdits" | "plan" | "bypassPermissions",
   "cwd": "${exampleCwdJson}",
@@ -5703,29 +5747,13 @@ a second daemon may be running next to this one.
 
 ## Backend selection
 
-TIMON can run an agent on either provider. **The backend is fixed per
-agent**, not per message. Neither provider is "the" default: pick the one the
+TIMON can run an agent on an available provider. **The backend is fixed per
+agent**, not per message. No provider is "the" default: pick the one the
 user works on — your own backend when you do not know, and never create an
 agent on a backend the user did not choose. **Reuse before creating:** call
 \`agent_list\` first and give the work to an agent that already exists
 (with its own backend and model) before calling \`agent_create\`.
-
-- \`backend: "claude"\` — long-lived \`claude\` CLI, billed via
-  the user's Claude Pro/Max subscription. Models: \`sonnet\`, \`opus\`,
-  \`haiku\`.
-
-- \`backend: "codex"\` — OpenAI \`codex\` CLI in one-shot exec mode, billed
-  via the user's ChatGPT Pro subscription. Each turn re-spawns with
-  \`codex exec resume <thread_id>\` so context is preserved. Models:
-  \`gpt-5.6-sol\`, \`gpt-6-astra\`, \`gpt-5.6-terra\`, \`gpt-5.6-luna\`, \`gpt-5.5\`,
-  \`gpt-5.4\`, \`gpt-5.4-mini\`, \`gpt-5.3-codex\`, \`gpt-5.2\`.
-  Codex has no interactive permission flow — its sandbox is set from
-  \`permission_mode\` (\`plan\`→read-only, \`bypassPermissions\`→full access,
-  anything else→workspace-write).
-
-Cross-spawn works in both directions: a Claude agent can \`timon spawn
-<codex-agent>\` and vice versa.
-
+${backendBullets ? `\n${backendBullets}\n` : ''}${crossSpawn}
 # Creating / updating agents
 
 Use the \`timon agent\` CLI — it wraps the HTTP API and handles existence
@@ -5734,8 +5762,8 @@ checks so you can't accidentally clobber an agent on create:
 \`\`\`bash
 # Create (fails if the agent already exists). Prompt comes from stdin
 # (heredoc) or --prompt-file PATH. Config flags are optional.
-timon agent create codex_helper \\
-  --backend codex --model gpt-5.4-mini \\
+timon agent create helper \\
+  --backend ${exampleBackend} --model ${exampleModel} \\
   --permission-mode auto \\
   --cwd "${exampleCwd}" <<'PROMPT'
 You are a coding sidekick. Be terse.
@@ -5744,7 +5772,7 @@ PROMPT
 # Update (fails if the agent doesn't exist). Pass only the fields to
 # change — others are preserved. Omit stdin/--prompt-file to leave the
 # system prompt untouched.
-timon agent update codex_helper --model gpt-5.6-sol
+timon agent update helper --model ${exampleUpdateModel}
 \`\`\`
 
 Underneath, \`timon agent\` calls \`POST /api/agents\` (create / full update)

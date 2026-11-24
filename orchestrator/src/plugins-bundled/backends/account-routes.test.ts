@@ -2,6 +2,7 @@
  * /api/backends/accounts and the filtered catalogue (TODO #52). Isolated
  * TIMON_HOME, witness server on 127.0.0.1:0.
  */
+import '../../../tests/helpers/all-backends.js';
 import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

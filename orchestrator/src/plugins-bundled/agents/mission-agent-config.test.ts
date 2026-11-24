@@ -8,6 +8,7 @@
  * and a delegated manager's mission without `agents:privileged-config`
  * (restricted). Real auth middleware, isolated TIMON_HOME, witness on :0.
  */
+import '../../../tests/helpers/all-backends.js';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

@@ -8,6 +8,7 @@
  * (an explicit choice overrules it), while the target CLI's prompt ceiling is
  * PHYSICS (nothing overrules it — the spawn would die in E2BIG).
  */
+import '../tests/helpers/all-backends.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';

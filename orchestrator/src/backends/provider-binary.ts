@@ -28,6 +28,7 @@ import { getHost } from '../host/index.js';
 import { killProcessTree } from '../host/kill-tree.js';
 import { assertProviderExecAllowed } from '../plugins/policy.js';
 import { assertDeclaredIdentity } from './binary-identity.js';
+import { deniedBackendError, deniedBackendIds } from './denied-backends.js';
 import { pluginRegex, type PluginRegex } from '../bounded-regex.js';
 import { systemEnv } from '../secrets/env.js';
 import { redactText } from '../secrets/redact.js';
@@ -36,6 +37,11 @@ import type {
   ProviderBinary, ProviderConversation, ProviderConverseOptions, ProviderProbeOptions, ProviderProbeResult, ProviderServeOptions,
   ProviderServer,
 } from './provider-services.js';
+
+/** Refuse to start a CLI whose name is a denied backend id (version/probe/serve). */
+function assertBinaryNotDenied(name: string): void {
+  if (deniedBackendIds().has(name.trim().toLowerCase())) throw deniedBackendError(name);
+}
 
 const DEFAULT_PROBE_MS = 10_000;
 const MAX_PROBE_MS = 60_000;
@@ -106,6 +112,7 @@ export function createProviderBinary(scope: ProviderBinaryScope): { api: Provide
   };
 
   const run = async (name: string, args: readonly string[], options: ProviderProbeOptions = {}): Promise<ProviderProbeResult> => {
+    assertBinaryNotDenied(name);
     const resolved = program(name);
     await identified(name, resolved);
     const timeout = clamp(options.timeoutMs, DEFAULT_PROBE_MS, MAX_PROBE_MS);
@@ -125,6 +132,7 @@ export function createProviderBinary(scope: ProviderBinaryScope): { api: Provide
     if (servers.size + conversations.size >= MAX_SERVERS_PER_PLUGIN) {
       throw new ProviderBinaryError(`this plugin already runs ${MAX_SERVERS_PER_PLUGIN} servers and conversations: stop one first`);
     }
+    assertBinaryNotDenied(name);
     const resolved = program(name);
     await identified(name, resolved);
     // NODE_DEBUG would write traces onto the stdout that carries the protocol.
@@ -181,6 +189,8 @@ export function createProviderBinary(scope: ProviderBinaryScope): { api: Provide
       try { return getHost().bin(name); } catch { return null; }
     },
     async version(name) {
+      // Skip the process when the backend is denied: listing stays, version is unknown.
+      if (deniedBackendIds().has(name.trim().toLowerCase())) return null;
       let result: ProviderProbeResult;
       try { result = await run(name, ['--version']); } catch (error) {
         if (error instanceof ProviderBinaryError && /not installed/.test(error.message)) return null;
@@ -193,6 +203,7 @@ export function createProviderBinary(scope: ProviderBinaryScope): { api: Provide
       if (servers.size + conversations.size >= MAX_SERVERS_PER_PLUGIN) {
         throw new ProviderBinaryError(`this plugin already runs ${MAX_SERVERS_PER_PLUGIN} servers: stop one first`);
       }
+      assertBinaryNotDenied(name);
       const resolved = program(name);
     await identified(name, resolved);
       let ready: PluginRegex | null = null;

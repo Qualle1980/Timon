@@ -2,6 +2,7 @@
  * TIM-0064: a backend switch whose summary failed on the backend being left
  * sent only the transcript tail. The arriving backend now gets one try.
  */
+import '../tests/helpers/all-backends.js';
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
