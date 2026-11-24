@@ -70,7 +70,7 @@ A folder that is not a Git repository, or a repository without a commit, says wh
 
 Every push asks first, and says where the code goes: the repository (when the project holds several), the remote and its short URL, the branch and the number of commits, for instance *Push 12 commits of main to acme/shop?*. Nothing leaves your machine until you confirm.
 
-Pushing or deleting `main`, `master`, or the remote's default branch is refused (including force). Only a plain branch name or `refs/heads/<name>` is accepted as a push target; refspecs such as `HEAD:main` or `+main` are refused without being turned into another local branch. A feature branch still pushes and deletes as before.
+Pushing or deleting `main`, `master`, or the remote's default branch is refused (including force). Only a plain branch name or `refs/heads/<name>` is accepted as a push target; refspecs such as `HEAD:main` or `+main` are refused without being turned into another local branch. A feature branch still pushes and deletes as before. A remote that pushes somewhere else than it fetches (`pushurl`, `pushInsteadOf`, several URLs) is refused too: push from a terminal.
 
 ### Choosing where to push
 

@@ -6,10 +6,8 @@
  * Decision helpers are async: default-branch lookup may call `ls-remote` and
  * must not block the daemon event loop with `execFileSync`.
  */
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { getHost } from '../../host/index.js';
 
-const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 5_000;
 const GIT_NET_TIMEOUT_MS = 20_000;
 
@@ -27,18 +25,12 @@ type RemoteDefault =
 const PLAIN_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const REFS_HEADS = /^refs\/heads\/([A-Za-z0-9][A-Za-z0-9._/-]*)$/i;
 
+/** Through the host, as the push itself: a repository cannot name what this git runs. */
 async function git(cwd: string, args: string[], timeout = GIT_TIMEOUT_MS): Promise<GitResult> {
-  try {
-    const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], {
-      encoding: 'utf8',
-      timeout,
-      windowsHide: true,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-    });
-    return { ok: true, out: stdout.trim() };
-  } catch {
-    return { ok: false, out: '' };
-  }
+  const r = await getHost().execAsync('git', ['-C', cwd, ...args], {
+    cwd, timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  });
+  return r.code === 0 ? { ok: true, out: r.stdout.trim() } : { ok: false, out: '' };
 }
 
 /**
@@ -111,21 +103,17 @@ export async function remoteDefaultBranch(cwd: string, remote: string): Promise<
 }
 
 /**
- * Where a push to the remote goes: its push addresses, which may differ from the
- * one it fetches from. The remote's own name while both are the same.
+ * The addresses a push to the remote goes to when they are not the one it fetches
+ * from (`pushurl`, `pushInsteadOf`, several urls); empty when they are the same.
+ * Null when git did not say.
  */
-async function pushAddresses(cwd: string, remote: string): Promise<string[]> {
+async function otherPushAddresses(cwd: string, remote: string): Promise<string[] | null> {
   const [fetches, pushes] = await Promise.all([
     git(cwd, ['remote', 'get-url', '--all', '--', remote]),
     git(cwd, ['remote', 'get-url', '--push', '--all', '--', remote]),
   ]);
-  if (pushes.ok && fetches.ok && pushes.out === fetches.out && !pushes.out.includes('\n')) return [remote];
-  const urls = pushes.ok ? pushes.out.split('\n').map((url) => url.trim()).filter(Boolean) : [];
-  return urls.length > 0 ? [...new Set(urls)] : [remote];
-}
-
-async function pushDefaultBranches(cwd: string, remote: string): Promise<RemoteDefault[]> {
-  return Promise.all((await pushAddresses(cwd, remote)).map((address) => remoteDefaultBranch(cwd, address)));
+  if (!fetches.ok || !pushes.ok || !pushes.out) return null;
+  return pushes.out === fetches.out && !pushes.out.includes('\n') ? [] : pushes.out.split('\n');
 }
 
 const defaultNames = (found: RemoteDefault[]): string[] => found.flatMap((d) => (d.status === 'ok' ? [d.name] : []));
@@ -197,13 +185,15 @@ export async function decidePushTarget(
     if (named && isProtectedBranchName(named, localDefault)) {
       return { refuse: true, reason: 'protected', target: named };
     }
-    const found = await pushDefaultBranches(cwd, remote);
-    defaults = defaultNames(found);
+    const [found, elsewhere] = await Promise.all([remoteDefaultBranch(cwd, remote), otherPushAddresses(cwd, remote)]);
+    defaults = defaultNames([found]);
     if (named && isProtectedBranchName(named, ...defaults)) {
       return { refuse: true, reason: 'protected', target: named };
     }
-    // One push address of a declared remote did not answer: its default cannot be known.
-    if (found.some((d) => d.status === 'failed')) {
+    // The default of a declared remote that does not answer cannot be known. Nor can
+    // that of a separate push address: git rewrites and reaches it in ways a question
+    // asked beside the push does not repeat.
+    if (found.status === 'failed' || elsewhere === null || elsewhere.length > 0) {
       return { refuse: true, reason: 'undetermined', target: localName };
     }
   } else if (opts.remote !== undefined) {
@@ -260,7 +250,9 @@ export async function decideDeleteTarget(cwd: string, branchField: string): Prom
   const remotes = await listRemotes(cwd);
   for (const remote of remotes) {
     // A remote that does not answer says nothing: the deletion is local.
-    const live = defaultNames(await pushDefaultBranches(cwd, remote));
+    // Both ends count. Asking a push address here only adds names.
+    const ends = [remote, ...(await otherPushAddresses(cwd, remote) ?? [])];
+    const live = defaultNames(await Promise.all(ends.map((end) => remoteDefaultBranch(cwd, end))));
     if (isProtectedBranchName(target, ...live, await localDefaultBranch(cwd, remote))) {
       return { refuse: true, reason: 'protected', target };
     }
