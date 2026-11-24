@@ -47,6 +47,10 @@ registerProfile('closure-ignored-test', {
   id: 'closure-ignored-one-shot', dialect: 'closure-ignored-one-shot', label: 'One shot', vendor: 'Test', custom: true,
   defaultModel: 'witness', models: [{ slug: 'witness', label: 'Witness' }],
 });
+registerProfile('closure-ignored-test', {
+  id: 'closure-ignored-no-tools', dialect: 'closure-ignored-one-shot', label: 'No tools', vendor: 'Test', custom: true,
+  defaultModel: 'witness', models: [{ slug: 'witness', label: 'Witness' }], capabilities: { timonMcp: false },
+});
 
 const delivered = async (): Promise<string> => 'delivered';
 
@@ -222,6 +226,24 @@ test('a question the background gate refuses: the idle reap ends the task instea
     reapedIdle(doc.missionId);
     assert.equal(dbApi.getTask(doc.taskId)?.status, 'BLOCKED');
     assert.match(dbApi.getTask(doc.taskId)?.blocked_reason_code ?? '', /"missing":"answer"/);
+
+    // A backend without Timon tools can never close a task: its reply is its report,
+    // asked or not. Code is different: a reply may announce a command still running.
+    const toolless = (type: 'doc' | 'code') => {
+      const m = reviewMission();
+      dbApi.updateTask(m.taskId, { type });
+      dbApi.setMissionLlmOverrides(m.missionId, 'closure-ignored-no-tools', 'witness');
+      dbApi.insertEvent(m.missionId, 'assistant', { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Report.' }] } });
+      dbApi.insertEvent(m.missionId, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'Report.' });
+      return m;
+    };
+    t.mock.method(dbApi, 'countUiDocuments', () => ({ total: 0 }));
+    for (const [type, end] of [['doc', 'DONE'], ['code', 'BLOCKED']] as const) {
+      const m = toolless(type);
+      await cleanTurnsEnd(m.missionId, 1);
+      reapedIdle(m.missionId);
+      assert.equal(dbApi.getTask(m.taskId)?.status, end, type);
+    }
 
     // A turn that failed but may be answered is no clean end.
     const failed = reviewMission();

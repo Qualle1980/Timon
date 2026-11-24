@@ -90,11 +90,14 @@ function artefactEvidence(taskId: string, missionId: string): boolean {
 }
 
 /** Without Timon tools an agent cannot close anything: its last reply is the only
- *  report there will ever be. Never a verdict nor a merged commit. */
+ *  report there will ever be. Never a verdict nor a merged commit, and not for code whose
+ *  closure question was refused: the reply may announce a command still running. */
 function replyIsReport(task: TaskRow, missionId: string): boolean {
   if (task.type === 'review' || task.type === 'merge') return false;
   try {
-    const backend = dbApi.getMission(missionId)?.backend_override ?? loadConfig(task.agent_name).backend;
+    const mission = dbApi.getMission(missionId);
+    if (task.type === 'code' && mission?.closure_ignored === 4) return false;
+    const backend = mission?.backend_override ?? loadConfig(task.agent_name).backend;
     return !backendCapabilities(backend).timonMcp && !!dbApi.getMissionFinalText(missionId)?.trim();
   } catch {
     return false;

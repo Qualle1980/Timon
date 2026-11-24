@@ -1991,8 +1991,9 @@ export function watchMissionComplete(): () => void {
     // silent BLOCKED (indistinguishable from a business block — incident
     // of 2026-07-30, cf. interruption.ts).
     if (newStatus === 'BLOCKED' && endedAfterIgnoredClosure(ev.missionId, ev.reason)) {
+      const why = dbApi.getMission(ev.missionId)?.closure_ignored === 4 ? 'its closure question was refused' : 'ignoring its closure questions';
       const closed = autoCloseTask(task, ev.missionId);
-      console.log(`[dispatcher] task ${task.id} → ${closed}: mission ${ev.missionId} reaped idle after ignoring its closure questions`);
+      console.log(`[dispatcher] task ${task.id} → ${closed}: mission ${ev.missionId} reaped idle after ${why}`);
       return;
     }
     if (newStatus === 'BLOCKED') {
