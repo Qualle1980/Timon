@@ -172,6 +172,18 @@ test('a mission from before the table keeps its totals when its next turn is cou
   near(dbApi.getMission(later)!.total_cost_usd, 0.2);
 });
 
+test('a report no codec attributed does not push the total below what was counted before', () => {
+  const id = mission();
+  turn(id, result(0.5));
+  dbApi.clearTurnUsage(id);
+  turn(id, result(0.1, null));
+  const m = dbApi.getMission(id)!;
+  near(m.total_cost_usd, 0.5);
+  assert.deepEqual([m.tokens_in, m.tokens_out], [10, 4]);
+  turn(id, result(0.9, null));
+  near(dbApi.getMission(id)!.total_cost_usd, 0.9);
+});
+
 test('deleting the history of a mission keeps its totals', () => {
   const id = mission();
   turn(id, result(0.5));

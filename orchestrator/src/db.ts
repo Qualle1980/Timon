@@ -3798,9 +3798,9 @@ const updateUsageStmt = db.prepare(
 );
 const sumTurnUsageStmt = db.prepare(
   `UPDATE missions SET (total_cost_usd, tokens_in, tokens_out) = (
-     SELECT COALESCE(SUM(u.cost_usd) + COALESCE(b.cost_usd, 0), missions.total_cost_usd),
-            COALESCE(SUM(u.input_tokens) + COALESCE(b.tokens_in, 0), missions.tokens_in),
-            COALESCE(SUM(u.output_tokens) + COALESCE(b.tokens_out, 0), missions.tokens_out)
+     SELECT COALESCE(SUM(u.cost_usd) + COALESCE(b.cost_usd, 0), MAX(missions.total_cost_usd, b.cost_usd), missions.total_cost_usd),
+            COALESCE(SUM(u.input_tokens) + COALESCE(b.tokens_in, 0), MAX(missions.tokens_in, b.tokens_in), missions.tokens_in),
+            COALESCE(SUM(u.output_tokens) + COALESCE(b.tokens_out, 0), MAX(missions.tokens_out, b.tokens_out), missions.tokens_out)
        FROM turn_usage u LEFT JOIN turn_usage_base b ON b.mission_id = u.mission_id
       WHERE u.mission_id = missions.id)
    WHERE id = ?`,

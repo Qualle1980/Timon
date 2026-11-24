@@ -6519,12 +6519,15 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       usage?: { input_tokens?: number; output_tokens?: number };
     };
     const cost = typeof obj.total_cost_usd === 'number' ? obj.total_cost_usd : null;
-    dbApi.updateMissionUsage(
-      agent.missionId,
-      cost,
-      typeof obj.usage?.input_tokens === 'number' ? obj.usage.input_tokens : null,
-      typeof obj.usage?.output_tokens === 'number' ? obj.usage.output_tokens : null,
-    );
+    // The echo of a turn already counted would replace the total.
+    if (!echo) {
+      dbApi.updateMissionUsage(
+        agent.missionId,
+        cost,
+        typeof obj.usage?.input_tokens === 'number' ? obj.usage.input_tokens : null,
+        typeof obj.usage?.output_tokens === 'number' ? obj.usage.output_tokens : null,
+      );
+    }
     if (usage) {
       try {
         dbApi.recordTurnUsage({
