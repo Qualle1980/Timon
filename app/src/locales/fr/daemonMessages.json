@@ -291,6 +291,8 @@
       "title": "Commande à décider : {agent}"
     },
     "task_auto_close_refused": "La mission s’est terminée sans clore sa task, et la clôture automatique a été refusée. {refusal}",
+    "task_auto_close_no_evidence": "La mission s’est terminée sans clore sa task, et rien ne prouve son travail : {missing, select, commit {aucun commit de cette exécution n’a été trouvé} merge {aucun commit de merge n’a été trouvé} review {une review exige le verdict de son agent} artefact {aucune pièce jointe ni document de cette exécution n’est enregistré} other {aucune preuve n’est définie pour ce type de task}}. Un dernier message de chat ne suffit pas. Clôturez la task vous-même avec un rapport (`timon task done`), marquez-la en échec avec une raison, ou débloquez-la à la main après vérification.",
+    "task_auto_close_error_turn": "La mission s’est terminée sans clore sa task, et son dernier tour a échoué. Clôturez la task vous-même avec un rapport (`timon task done`), marquez-la en échec avec une raison, ou débloquez-la à la main après vérification.",
     "telegram_worker_stopped": {
       "title": "Le worker Telegram {worker} ne démarre plus",
       "body": "{restarts} redémarrages sans tenir {seconds} s ({why}). Les messages Telegram ne sont plus relevés : vérifiez les jetons des bots (`~/.timon/secrets.env`) et les journaux du daemon."

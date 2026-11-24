@@ -291,6 +291,8 @@
       "title": "Command to decide: {agent}"
     },
     "task_auto_close_refused": "The mission ended without closing its task, and the automatic close was refused. {refusal}",
+    "task_auto_close_no_evidence": "The mission ended without closing its task, and nothing proves its work: {missing, select, commit {no commit of this run was found} merge {no merge commit was found} review {a review needs the verdict of its agent} artefact {no attachment or document of this run is on record} other {no proof is defined for this type of task}}. A last chat message alone is not enough. Close the task yourself with a report (`timon task done`), or mark it failed with a reason, or unblock it by hand after checking the work.",
+    "task_auto_close_error_turn": "The mission ended without closing its task, and its last turn failed. Close the task yourself with a report (`timon task done`), or mark it failed with a reason, or unblock it by hand after checking the work.",
     "telegram_worker_stopped": {
       "title": "The Telegram worker {worker} stopped starting",
       "body": "{restarts} restarts without staying up {seconds}s ({why}). Telegram messages are no longer picked up; check the bot tokens (`~/.timon/secrets.env`) and the daemon logs."
