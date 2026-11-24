@@ -99,7 +99,7 @@ const AMBIGUOUS_MESSAGE =
  * |--------------------|--------|-----|
  * | agent / agent_name | IN     | which agent runs |
  * | mission / input    | IN     | the brief |
- * | resume_session_id  | IN     | fresh vs resume changes the session |
+ * | resume_session_id  | IN     | absent (latest), null (fresh) and an id are three requests |
  * | model(_override)   | IN     | model choice |
  * | backend(_override) | IN     | backend choice |
  * | reasoning_effort   | IN     | model effort |
@@ -198,7 +198,8 @@ export function spawnRequestFingerprint(parts: SpawnFingerprintInput | Record<st
   const normalised = {
     agent: input.agent,
     mission: input.mission,
-    resume_session_id: 'resume_session_id' in input ? input.resume_session_id ?? null : null,
+    // Absent resumes the latest session, null starts a fresh one: not the same request.
+    resume: input.resume_session_id === undefined ? 'latest' : [input.resume_session_id],
     model: input.model ?? null,
     backend: input.backend ?? null,
     reasoning_effort: input.reasoning_effort ?? null,

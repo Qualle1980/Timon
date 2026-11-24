@@ -1140,7 +1140,7 @@ const TOOLS = [
         extra_skills: { type: 'array', items: { type: 'string' }, description: 'Skill ids injected for this mission only. From a mission, no skill whose `allowed-tools` the agent does not already hold.' },
         extra_mcp_servers: { type: 'array', items: { type: 'string' }, description: 'MCP server ids injected for this mission only. From a mission, no stdio server the agent does not already hold.' },
         extra_allowed_tools: { type: 'array', items: { type: 'string' }, description: 'Tool patterns pre-allowed for this mission, e.g. `Bash(timon:*)`. From a mission, only tools the agent already holds: adding one takes the user.' },
-        idempotency_key: { type: 'string', description: 'Replays the same mission_id if the key repeats within a few minutes.' },
+        idempotency_key: { type: 'string', description: 'A repeat of the same request with the same key returns the same mission_id, also after a restart. Another request with that key is refused.' },
         title: { type: 'string', description: 'Short display name of the mission in the missions list (≤ 200 characters). Absent: the mission is listed by its brief.' },
       },
       required: ['agent_name', 'mission'],

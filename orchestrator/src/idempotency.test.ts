@@ -136,7 +136,7 @@ test('fingerprint field inventory: attachments/pasted/voice/source in; key/trace
   // them as unknown extras must not be required for equality of the shared fields.
   assert.equal(
     spawnRequestFingerprint({ agent: 'a', mission: 'm', model: 'sonnet', backend: 'claude', title: 'T' }),
-    spawnRequestFingerprint({ agent: 'a', mission: 'm', model: 'sonnet', backend: 'claude', title: 'T', resume_session_id: null }),
+    spawnRequestFingerprint({ agent: 'a', mission: 'm', model: 'sonnet', backend: 'claude', title: 'T', resume_session_id: undefined }),
   );
 });
 
@@ -848,4 +848,82 @@ test('an attachment that differs in a field other than its data is another reque
     spawnRequestFingerprint({ agent: 'a', mission: 'm', attachments: [{ name: 'n', data: 'QQ==', ...extra }] });
   assert.notEqual(of({ path: 'a' }), of({ path: 'b' }));
   assert.equal(of({ x: 1, y: 2 }), of({ y: 2, x: 1 }));
+});
+
+test('a fresh session and the latest session are two requests', () => {
+  const of = (extra: Record<string, unknown>) => spawnRequestFingerprint({ agent: 'a', mission: 'm', ...extra });
+  assert.notEqual(of({}), of({ resume_session_id: null }));
+  assert.notEqual(of({}), of({ resume_session_id: 's1' }));
+  assert.notEqual(of({ resume_session_id: null }), of({ resume_session_id: 's1' }));
+});
+
+test('HTTP spawn: an absent resume and an explicit null never share a key; the casing of the agent does not split one', async () => {
+  seedAgent('CasedAgent');
+  const launched: string[] = [];
+  const handler = createSpawnHandler(async (agent, brief, _source, opts) => {
+    launched.push(agent);
+    dbApi.createMission(opts!.missionId!, agent, brief, undefined, null);
+    return undefined as never;
+  });
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.auth = { kind: 'daemon-token', user: null, isSuperadmin: true }; next(); });
+  app.post('/api/missions', handler);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const post = async (body: Record<string, unknown>) => {
+    const r = await fetch(`http://127.0.0.1:${port}/api/missions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json() as { mission_id?: string; idempotent?: boolean } };
+  };
+  try {
+    const key = `resume-${randomUUID()}`;
+    const base = { agent: 'CasedAgent', mission: 'go', idempotency_key: key };
+    const first = await post(base);
+    assert.ok(first.body.mission_id);
+    assert.equal((await post({ ...base, resume_session_id: null })).status, 422);
+    const cased = await post({ ...base, agent: 'casedagent' });
+    assert.deepEqual([cased.status, cased.body.mission_id, cased.body.idempotent], [200, first.body.mission_id, true]);
+    assert.equal(launched.length, 1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => { server.close(() => resolve()); });
+  }
+});
+
+test('resolve route: only a superadmin settles a key that belongs to no account', async () => {
+  const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
+  const person = createTestAccount(dbApi, {
+    email: `anon-resolve-${randomUUID()}@example.test`, name: 'P', passwordHash: 'x',
+  });
+  let isSuperadmin = false;
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.auth = { kind: 'session', user: person, isSuperadmin }; next(); });
+  registerRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const key = `anon-${'x'.repeat(220)}`;
+  const missionId = randomUUID();
+  const reserve = () => reserveIdempotent({
+    ...ownerKey('anonymous', key), fingerprint: spawnRequestFingerprint({ agent: 'a', mission: 'anon' }), missionId,
+  });
+  assert.equal(reserve().kind, 'acquired');
+  markIdempotentAmbiguous({ ...ownerKey('anonymous', key), missionId });
+  const abandon = async () => (await fetch(`http://127.0.0.1:${port}${IDEMPOTENCY_RESOLVE_PATH}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, action: 'abandon' }),
+  })).status;
+  try {
+    assert.equal(await abandon(), 409);
+    assert.equal(getIdempotency(SCOPE, 'anonymous', key)?.state, 'ambiguous');
+    isSuperadmin = true;
+    assert.equal(await abandon(), 200);
+    assert.equal(reserve().kind, 'acquired');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => { server.close(() => resolve()); });
+  }
 });
