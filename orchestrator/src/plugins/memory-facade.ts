@@ -196,8 +196,8 @@ export function memoryFor(scope: MemoryCallerScope): ScopedMemory {
           return view(addMemoryRule(body, {
             pluginSource: origin,
             actor,
-            // A person-driven plugin request is still a person write; a job is unknown.
-            trust: scope.job ? 'unknown' : 'person',
+            // The plugin wrote it, whoever's request it handled.
+            trust: 'unknown',
           }));
         } catch (err) {
           if (err instanceof MemoryRuleError) throw new PluginMemoryError(err.status === 409 ? 'conflict' : 'invalid', err.message);

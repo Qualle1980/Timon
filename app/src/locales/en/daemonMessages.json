@@ -280,6 +280,10 @@
       "title": "Memory curated — {label}",
       "body": "+{added, plural, one {# rule} other {# rules}}, {merged, plural, one {# merge} other {# merges}}, {superseded} replaced, {rejected} rejected. You can veto them in /memory."
     },
+    "memory_proposals_waiting": {
+      "title": "Memory proposals — {label}",
+      "body": "{proposed, plural, one {# proposal waits} other {# proposals wait}} for a person ({rejected} rejected by the curator). Review them in /memory."
+    },
     "egress_new_hosts": {
       "title": "{count, plural, one {New outbound host} other {# new outbound hosts}} for {scopeKind, select, project {project} other {agent}} {scopeName}",
       "body": "Mission of {agent} reached {hosts}{more, plural, =0 {} other { and # more}} for the first time in this {scopeKind, select, project {project} other {scope}}. Nothing was blocked; the mission’s connections are listed by `timon mission egress {missionId}`."

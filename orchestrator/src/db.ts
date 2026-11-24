@@ -1674,6 +1674,14 @@ if (!ruleCols.includes('support')) db.exec(`ALTER TABLE memory_rules ADD COLUMN 
 // after-the-fact veto only makes sense if we can undo ONE decision, not just read a
 if (!ruleCols.includes('role')) db.exec(`ALTER TABLE memory_rules ADD COLUMN role TEXT`);
 // P07 provenance: additive, idempotent. Existing rows keep trust='unknown'.
+// A proposal says what accepting it does: a new rule, or a change of `target_rule_id`.
+const proposalCols = new Set((db.prepare(`PRAGMA table_info(memory_proposals)`).all() as { name: string }[]).map((c) => c.name));
+for (const [name, type] of [
+  ['role', 'TEXT'], ['tier', 'TEXT'], ['target_rule_id', 'INTEGER'], ['mission_id', 'TEXT'],
+  ['action', `TEXT NOT NULL DEFAULT 'new'`],
+] as const) {
+  if (!proposalCols.has(name)) db.exec(`ALTER TABLE memory_proposals ADD COLUMN ${name} ${type}`);
+}
 if (!ruleCols.includes('actor')) db.exec(`ALTER TABLE memory_rules ADD COLUMN actor TEXT`);
 if (!ruleCols.includes('mission_id')) db.exec(`ALTER TABLE memory_rules ADD COLUMN mission_id TEXT`);
 if (!ruleCols.includes('commit_sha')) db.exec(`ALTER TABLE memory_rules ADD COLUMN commit_sha TEXT`);
@@ -4367,6 +4375,11 @@ export type MemoryProposalRow = {
   created_at: number;
   decided_at: number | null;
   owner_user_id: string | null;
+  role: string | null;
+  tier: string | null;
+  action: 'new' | 'merge' | 'supersede';
+  target_rule_id: number | null;
+  mission_id: string | null;
 };
 
 export type DreamProposalRow = {
@@ -8565,7 +8578,7 @@ export const dbApi = {
     query: string,
     limit = 40,
     onlySource?: string,
-    opts: { project?: string | null; includeGlobal?: boolean; activeOnly?: boolean } = {},
+    opts: { project?: string | null; includeGlobal?: boolean; activeOnly?: boolean; reader?: { agent: string; role: string | null } } = {},
   ): { scope: string; id: string; file: string; kind: string; text: string; trust: MemoryRuleTrust }[] {
     const out: { scope: string; id: string; file: string; kind: string; text: string; trust: MemoryRuleTrust }[] = [];
     const fts = toFtsQuery(query);
@@ -8584,7 +8597,12 @@ export const dbApi = {
           const scopeParts = [`(r.scope = 'project' AND r.project = ?)`];
           args.push(opts.project);
           if (opts.includeGlobal !== false) scopeParts.push(`(r.scope = 'global')`);
-          scopeParts.push(`(r.scope = 'agent')`, `(r.scope = 'role')`);
+          if (opts.reader) {
+            scopeParts.push(`(r.scope = 'agent' AND r.agent = ?)`, `(r.scope = 'role' AND r.role = ? AND (r.project IS NULL OR r.project = ?))`);
+            args.push(opts.reader.agent, opts.reader.role, opts.project);
+          } else {
+            scopeParts.push(`(r.scope = 'agent')`, `(r.scope = 'role')`);
+          }
           filters.push(`(${scopeParts.join(' OR ')})`);
         }
         args.push(limit);
@@ -8602,8 +8620,8 @@ export const dbApi = {
     }
     if (onlySource !== undefined) return out.slice(0, limit); // learnings belong to no plugin
     const like = `%${query.replace(/[%_\\]/g, '')}%`;
-    const learns = db.prepare(`SELECT agent, kind, text FROM learnings WHERE text LIKE ? AND (agent IS NULL OR agent NOT LIKE 'trash:%') ORDER BY ts DESC LIMIT ?`)
-      .all(like, limit) as { agent: string | null; kind: string; text: string }[];
+    const learns = db.prepare(`SELECT agent, kind, text FROM learnings WHERE text LIKE ? AND (agent IS NULL OR agent NOT LIKE 'trash:%') AND (? IS NULL OR agent = ?) ORDER BY ts DESC LIMIT ?`)
+      .all(like, opts.reader?.agent ?? null, opts.reader?.agent ?? null, limit) as { agent: string | null; kind: string; text: string }[];
     for (const l of learns) out.push({ scope: 'agent', id: l.agent ?? '?', file: 'learnings', kind: l.kind, text: l.text, trust: 'unknown' });
     const seen = new Set<string>();
     const dedup: typeof out = [];
@@ -8831,15 +8849,18 @@ export const dbApi = {
   insertProposal(p: {
     scope?: string; project?: string | null; agent?: string | null;
     kind: string; text: string; rationale?: string | null; clusterSize?: number; source?: string;
-    ownerUserId?: string | null;
+    ownerUserId?: string | null; role?: string | null; tier?: string | null;
+    action?: 'new' | 'merge' | 'supersede'; targetRuleId?: number | null; missionId?: string | null;
   }): number {
     const info = db.prepare(
-      `INSERT INTO memory_proposals (scope, project, agent, kind, text, rationale, cluster_size, source, status, created_at, owner_user_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      `INSERT INTO memory_proposals (scope, project, agent, kind, text, rationale, cluster_size, source, status, created_at, owner_user_id,
+                                     role, tier, action, target_rule_id, mission_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       p.scope ?? 'project', p.project ?? null, p.agent ?? null, p.kind, p.text,
       p.rationale ?? null, p.clusterSize ?? 1, p.source ?? 'synthesis', Date.now(),
       p.ownerUserId ?? null,
+      p.role ?? null, p.tier ?? null, p.action ?? 'new', p.targetRuleId ?? null, p.missionId ?? null,
     );
     return Number(info.lastInsertRowid);
   },
@@ -8867,7 +8888,8 @@ export const dbApi = {
   countPendingProposals(): number {
     return (db.prepare(`SELECT COUNT(*) n FROM memory_proposals WHERE status='pending'`).get() as { n: number }).n;
   },
-  /** Decide a proposal. On 'accepted': insert the corresponding curated rule. */
+  /** Decide a proposal. On 'accepted': insert the corresponding curated rule, or apply a
+   *  merge to its target. Sessions are fenced by the caller (`memory-queries.ts`). */
   decideProposal(
     id: number,
     status: 'accepted' | 'rejected',
@@ -8880,16 +8902,29 @@ export const dbApi = {
     const tx = db.transaction(() => {
       db.prepare(`UPDATE memory_proposals SET status=?, decided_at=? WHERE id=?`).run(status, now, id);
       if (status === 'accepted') {
+        const target = p.target_rule_id === null ? undefined : this.getRule(p.target_rule_id);
+        if (p.action === 'merge' && target?.status === 'active') {
+          this.bumpRuleSupport(target.id, p.cluster_size);
+          if (p.text !== target.text) {
+            db.prepare(`UPDATE memory_rules SET text=?, trust='proposal_accepted', actor=?, mission_id=? WHERE id=?`)
+              .run(p.text, opts.actor ?? null, p.mission_id, target.id);
+          }
+          rule = this.getRule(target.id);
+          return;
+        }
         const ruleId = this.insertRule({
+          role: p.role, tier: p.tier ?? undefined, support: p.cluster_size,
+          supersedes: p.action === 'supersede' ? target?.id ?? null : null,
           scope: p.scope, project: p.project, agent: p.agent,
           kind: p.kind, text: p.text,
           // Provenance of the acceptance, not of the overnight pass that proposed it.
           source: p.source || 'proposal',
           trust: 'proposal_accepted',
           actor: opts.actor ?? null,
-          missionId: opts.missionId ?? null,
+          missionId: opts.missionId ?? p.mission_id,
           commitSha: opts.commitSha ?? null,
         });
+        if (p.action === 'supersede' && target) this.supersedeRule(target.id, ruleId);
         rule = db.prepare(`SELECT * FROM memory_rules WHERE id=?`).get(ruleId) as MemoryRuleRow;
       }
     });

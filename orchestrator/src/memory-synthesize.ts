@@ -171,6 +171,7 @@ export function applyCuration(
       dbApi.insertProposal({
         scope: target.scope, project: target.project, agent: target.agent,
         kind: target.kind, text, rationale, clusterSize: d.clusterSize ?? 1, source: 'synthesis',
+        role: target.role, action: 'merge', targetRuleId: target.id,
       });
       dbApi.logMemoryAudit({
         ...auditBase, action: 'merge', targetRuleId: target.id,
@@ -184,8 +185,9 @@ export function applyCuration(
     let effScope: RuleScope = d.ruleScope ?? scope;
     let project: string | null = slug;
     let ruleAgent: string | null = agent;
+    let role: string | null = null;
     if (effScope === 'role') {
-      if (d.role && getRole(d.role)) { project = null; ruleAgent = null; }
+      if (d.role && getRole(d.role)) { role = d.role; project = null; ruleAgent = null; }
       else effScope = slug ? 'project' : 'global';
     }
     if (effScope === 'agent' && !ruleAgent) effScope = slug ? 'project' : 'global';
@@ -199,7 +201,9 @@ export function applyCuration(
     dbApi.insertProposal({
       scope: effScope, project, agent: ruleAgent,
       kind: d.kind ?? 'pitfall', text: d.text, rationale,
-      clusterSize: d.clusterSize ?? 1, source: 'synthesis',
+      clusterSize: d.clusterSize ?? 1, source: 'synthesis', role, tier: d.tier ?? null,
+      action: d.action === 'supersede' ? 'supersede' : 'new',
+      targetRuleId: d.action === 'supersede' && d.targetId != null && byId.has(d.targetId) ? d.targetId : null,
     });
     dbApi.logMemoryAudit({
       ...auditBase,
@@ -270,8 +274,8 @@ async function curateProject(slug: string | null, requestedBy: ModelCallRequeste
       type: 'report',
       title: `Memory proposals — ${label}`,
       body: `${stats.proposed} proposal(s) waiting for a person (${stats.rejected} rejected by the curator). Review them in /memory.`,
-      message: daemonMessage('memory_curated', {
-        label, added: stats.proposed, merged: stats.merged, superseded: stats.superseded, rejected: stats.rejected,
+      message: daemonMessage('memory_proposals_waiting', {
+        label, proposed: stats.proposed, rejected: stats.rejected,
       }),
       anchor: `/memory?run=${runId}`,
     });

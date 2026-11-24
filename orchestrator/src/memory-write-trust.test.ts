@@ -51,7 +51,7 @@ dbApi.upsertProject('proj-b', { name: 'Project B', cwd: process.env.TIMON_HOME }
 const owner = createTestAccount(dbApi, {
   email: 'p07-owner@example.test', name: 'P07 Owner', passwordHash: 'x',
 });
-grantTestPermissions(dbApi, owner.id, ['memory:write', 'agents:manage', 'agents:read', 'missions:read']);
+grantTestPermissions(dbApi, owner.id, ['memory:write', 'agents:manage', 'agents:read', 'missions:read', 'projects:manage']);
 
 const reader = createTestAccount(dbApi, {
   email: 'p07-reader@example.test', name: 'P07 Reader', passwordHash: 'x',
@@ -76,6 +76,11 @@ function sessionFor(userId: string): string {
   return token;
 }
 
+// Synthesis proposals belong to nobody: an administrator decides them.
+const admin = createTestAccount(dbApi, {
+  email: 'p07-admin@example.test', name: 'P07 Admin', passwordHash: 'x', isSuperadmin: true,
+});
+const adminSession = sessionFor(admin.id);
 const ownerSession = sessionFor(owner.id);
 const readerSession = sessionFor(reader.id);
 const legacySession = sessionFor(legacyManager.id);
@@ -399,6 +404,93 @@ test('operator (daemon-token) with full rights can still write', async () => {
   });
   assert.equal(r.status, 201);
   assert.equal((r.json.rule as { status: string }).status, 'active');
+});
+
+const decide = (id: number) => call('POST', `/api/memory/proposals/${id}`, { kind: 'cookie', token: adminSession }, { action: 'accept' });
+const synthesis = (decision: Record<string, unknown>, target: number) => {
+  const before = new Set(dbApi.listPendingProposals().map((p) => p.id));
+  applyCuration([decision as never], 'project', 'proj-a', null, [dbApi.getRule(target)!], randomUUID());
+  return dbApi.listPendingProposals().find((p) => !before.has(p.id))!;
+};
+
+test('an accepted replacement replaces, an accepted merge merges', async () => {
+  const old = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'old wording of the gap', tier: 'core' });
+  const next = synthesis({ action: 'supersede', targetId: old, text: 'new wording of the gap', tier: 'core' }, old);
+  assert.equal(dbApi.getRule(old)!.status, 'active');
+  assert.equal((await decide(next.id)).status, 200);
+  assert.equal(dbApi.getRule(old)!.status, 'superseded');
+  const rule = dbApi.listRules({ project: 'proj-a' }).find((r) => r.supersedes === old)!;
+  assert.deepEqual([rule.text, rule.tier, rule.trust], ['new wording of the gap', 'core', 'proposal_accepted']);
+
+  const count = dbApi.listRules({ project: 'proj-a' }).length;
+  const merge = synthesis({ action: 'merge', targetId: rule.id, text: 'merged wording of the gap', clusterSize: 2 }, rule.id);
+  assert.equal((await decide(merge.id)).status, 200);
+  assert.equal(dbApi.listRules({ project: 'proj-a' }).length, count, 'no second rule');
+  const merged = dbApi.getRule(rule.id)!;
+  assert.deepEqual([merged.text, merged.support, merged.trust], ['merged wording of the gap', rule.support + 2, 'proposal_accepted']);
+});
+
+test('a role rule keeps its role through the proposal', async () => {
+  const any = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'anchor of the role case' });
+  const p = synthesis({ action: 'new', ruleScope: 'role', role: 'coder', text: 'coders read the failing test first' }, any);
+  assert.equal((await decide(p.id)).status, 200);
+  const rule = dbApi.listRules({ scope: 'role' }).find((r) => r.text === 'coders read the failing test first')!;
+  assert.equal(rule.role, 'coder');
+});
+
+test('a write without a person is not labelled as one', async () => {
+  const r = await call('POST', '/api/memory/rules', operator, { scope: 'project', project: 'proj-a', text: 'written by the operator token' });
+  assert.equal((r.json.rule as { trust: string }).trust, 'unknown');
+});
+
+test('a mission sees no rule and no learning of another agent', async () => {
+  dbApi.insertRule({ scope: 'agent', agent: 'p07.other', kind: 'pitfall', text: 'zebrafish secret of the other agent' });
+  dbApi.insertRule({ scope: 'agent', agent: 'p07.coder', kind: 'pitfall', text: 'zebrafish note of my own' });
+  dbApi.insertRule({ scope: 'role', role: 'reviewer', kind: 'pitfall', text: 'zebrafish habit of reviewers' });
+  db.prepare(`INSERT INTO learnings (agent, kind, text, ts) VALUES ('p07.other', 'pitfall', 'zebrafish learning of the other', ?)`).run(Date.now());
+  const r = await call('GET', '/api/memory/search?q=zebrafish', mission);
+  assert.deepEqual((r.json.hits as Array<{ text: string }>).map((h) => h.text), ['zebrafish note of my own']);
+  const listed = await call('GET', '/api/memory/rules', mission);
+  assert.deepEqual((listed.json.rules as Array<{ text: string }>).map((h) => h.text).filter((t) => t.includes('zebrafish')), ['zebrafish note of my own']);
+});
+
+test('a person still lists archived rules, a mission does not', async () => {
+  const id = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'archived but listed', status: 'archived' });
+  const has = async (auth: Auth) => ((await call('GET', '/api/memory/rules', auth)).json.rules as Array<{ id: number }>).some((r) => r.id === id);
+  assert.equal(await has(person), true);
+  assert.equal(await has(mission), false);
+});
+
+test('a mission writes memory files of its own agent and project only', async () => {
+  const put = async (path: string, auth: Auth) => (await call('PUT', path, auth, {})).status;
+  const del = async (path: string, auth: Auth) => (await call('DELETE', path, auth)).status;
+  mkdirSync(agentDir('p07.foreign'), { recursive: true });
+  writeFileSync(join(agentDir('p07.foreign'), 'system-prompt.md'), 'test');
+  writeFileSync(join(agentDir('p07.foreign'), 'config.json'), JSON.stringify({ cwd: process.env.TIMON_HOME, project: 'proj-b', backend: 'claude' }));
+  assert.equal(await put('/api/agents/p07.foreign/memory/decisions.md', mission), 403);
+  assert.equal(await put('/api/agents/p07.other/memory/decisions.md', mission), 403);
+  assert.equal(await put('/api/projects/proj-b/memory/decisions.md', mission), 403);
+  assert.equal(await put('/api/agents/p07.coder/memory/decisions.md', mission), 200);
+  assert.equal(await put('/api/projects/proj-a/memory/decisions.md', mission), 200);
+  assert.equal(await put('/api/projects/proj-b/memory/decisions.md', operator), 200);
+  assert.equal(await del('/api/projects/proj-b/memory/decisions.md', mission), 403);
+  assert.equal(await del('/api/agents/p07.other/memory/decisions.md', mission), 403);
+  assert.equal(await del('/api/projects/proj-b/memory/decisions.md', operator), 200);
+});
+
+test('a role rule of another project is not read by a mission', async () => {
+  dbApi.insertRule({ scope: 'role', role: 'coder', project: 'proj-b', kind: 'pitfall', text: 'quagga habit in project b' });
+  dbApi.insertRule({ scope: 'role', role: 'coder', project: 'proj-a', kind: 'pitfall', text: 'quagga habit in project a' });
+  const found = await call('GET', '/api/memory/search?q=quagga', mission);
+  assert.deepEqual((found.json.hits as Array<{ text: string }>).map((h) => h.text), ['quagga habit in project a']);
+  const listed = await call('GET', '/api/memory/rules', mission);
+  assert.deepEqual((listed.json.rules as Array<{ text: string }>).map((h) => h.text).filter((t) => t.includes('quagga')), ['quagga habit in project a']);
+});
+
+test('a mission cannot start the passes that change rules', async () => {
+  for (const path of ['/api/memory/backfill', '/api/memory/synthesize']) {
+    assert.equal((await call('POST', path, mission, { project: 'no-such-project', dryRun: true })).status, 403, path);
+  }
 });
 
 test('person can delete and patch', async () => {

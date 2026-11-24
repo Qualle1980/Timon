@@ -37,13 +37,14 @@ export function memoryOverview(viewer: DbViewer | null): MemoryOverview {
 export function searchMemoryHits(
   rawQuery: string,
   onlySource?: string,
-  opts: { project?: string | null; includeGlobal?: boolean } = {},
+  opts: { project?: string | null; includeGlobal?: boolean; reader?: { agent: string; role: string | null } } = {},
 ): MemorySearchResult {
   const q = String(rawQuery ?? '').trim();
   if (!q) return { q: '', count: 0, hits: [] };
   const hits = dbApi.searchMemory(q, settingNum('TIMON_MEMORY_SEARCH_CAP'), onlySource, {
     project: opts.project,
     includeGlobal: opts.includeGlobal,
+    reader: opts.reader,
     activeOnly: true,
   });
   const out = hits.map((h) => ({

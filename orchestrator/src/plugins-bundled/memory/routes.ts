@@ -27,6 +27,7 @@ import { scopedDb } from '../../users/scoped-db.js';
 import { runBackfill } from '../../memory-backfill.js';
 import { MemoryRuleError, addMemoryRule } from '../../memory-rule-add.js';
 import { editMemoryRule, memoryOverview, removeMemoryRule, searchMemoryHits } from '../../memory-queries.js';
+import { acceptMemoryProposal } from '../../memory-session-fence.js';
 import { runSynthesisNow } from '../../memory-synthesize.js';
 import { deleteProjectMemory, listProjectMemory, readProjectMemory, writeProjectMemory } from '../../projects.js';
 import { apiError } from '../../api-error.js';
@@ -108,6 +109,28 @@ function missionProject(req: Request): string | null {
   }
 }
 
+/** Agent and role of the authenticated mission: whose own rules it may read. */
+function missionReader(req: Request): { agent: string; role: string | null } {
+  const agent = (req.auth?.missionId && dbApi.getMission(req.auth.missionId)?.agent_name) || '';
+  try { return { agent, role: loadConfig(agent).role ?? null }; } catch { return { agent, role: null }; }
+}
+
+/**
+ * A mission keeps the memory files of its own agent, or of one it orchestrates,
+ * and of its own project: what it writes there is read by the missions after it.
+ */
+function rejectForeignMemoryFile(req: Request, res: Response, target: { agent: string } | { project: string }): boolean {
+  if (!isMissionAuth(req.auth)) return false;
+  const refusal = 'agent' in target
+    // The delegation check lets an unknown target through, and the write would create it.
+    ? (getAgent(target.agent) === null ? `agent "${target.agent}" does not exist` : promptRewriteRefusal(req, target.agent))
+    : target.project === missionProject(req) ? null : `project "${target.project}" is not the project of this mission`;
+  if (!refusal) return false;
+  const name = 'agent' in target ? `agent:${target.agent}` : `project:${target.project}`;
+  rejectOverride(req, res, 'memory.file_write_denied', `${name}/${req.params.file}`, refusal);
+  return true;
+}
+
 function wantsGlobalOrCore(body: Record<string, unknown>): boolean {
   return body.scope === 'global' || body.tier === 'core';
 }
@@ -162,6 +185,7 @@ export function registerRoutes(app: Router): void {
 
   app.put('/api/agents/:name/memory/:file', express.text({ type: '*/*', limit: '2mb' }), (req, res) => {
     if (rejectIfDenied(req, res, 'agents:manage')) return;
+    if (rejectForeignMemoryFile(req, res, { agent: req.params.name })) return;
     try {
       const content = typeof req.body === 'string' ? req.body : '';
       const info = writeMemory(req.params.name, req.params.file, content);
@@ -173,6 +197,7 @@ export function registerRoutes(app: Router): void {
 
   app.delete('/api/agents/:name/memory/:file', (req, res) => {
     if (rejectIfDenied(req, res, 'agents:manage')) return;
+    if (rejectForeignMemoryFile(req, res, { agent: req.params.name })) return;
     try {
       const ok = deleteMemory(req.params.name, req.params.file);
       if (!ok) {
@@ -210,6 +235,7 @@ export function registerRoutes(app: Router): void {
 
   app.put('/api/projects/:slug/memory/:file', express.text({ type: '*/*', limit: '2mb' }), (req, res) => {
     if (rejectIfDenied(req, res, 'projects:manage')) return;
+    if (rejectForeignMemoryFile(req, res, { project: req.params.slug })) return;
     try {
       const content = typeof req.body === 'string' ? req.body : '';
       const info = writeProjectMemory(req.params.slug, req.params.file, content);
@@ -221,6 +247,7 @@ export function registerRoutes(app: Router): void {
 
   app.delete('/api/projects/:slug/memory/:file', (req, res) => {
     if (rejectIfDenied(req, res, 'projects:manage')) return;
+    if (rejectForeignMemoryFile(req, res, { project: req.params.slug })) return;
     try {
       const ok = deleteProjectMemory(req.params.slug, req.params.file);
       if (!ok) {
@@ -291,7 +318,7 @@ export function registerRoutes(app: Router): void {
       let rule = undefined as ReturnType<typeof dbApi.decideProposal>;
       if (changed) {
         const actor = requestActor(req);
-        rule = dbApi.decideProposal(id, status, { actor: actor.id });
+        rule = acceptMemoryProposal(p, status, actor.id);
       }
       res.json({ ok: true, changed, status, ...(rule ? { rule } : {}) });
     } catch (err) {
@@ -341,6 +368,7 @@ export function registerRoutes(app: Router): void {
           text,
           rationale: typeof body.rationale === 'string' ? body.rationale : 'proposed by a mission',
           source: 'mission',
+          missionId,
           ownerUserId: mission.owner_user_id,
         });
         const proposal = dbApi.getProposal(id);
@@ -369,7 +397,7 @@ export function registerRoutes(app: Router): void {
       }
       const rule = addMemoryRule(body, {
         actor,
-        trust: 'person',
+        trust: isPersonAuth(req.auth) ? 'person' : 'unknown',
         missionId: null,
       });
       res.status(201).json({ ok: true, rule });
@@ -389,15 +417,15 @@ export function registerRoutes(app: Router): void {
       if (typeof req.query.project === 'string' && req.query.project) opts.project = req.query.project;
       if (typeof req.query.agent === 'string' && req.query.agent) opts.agent = req.query.agent;
       // P07.4: a mission of project A cannot list B by passing another project.
-      let rules = dbApi.listRules(opts).filter((r) => r.status === 'active');
+      let rules = dbApi.listRules(opts);
       if (isMissionAuth(req.auth)) {
         const project = missionProject(req);
-        const missionAgent = dbApi.getMission(req.auth!.missionId!)?.agent_name ?? null;
-        rules = rules.filter((r) =>
+        const reader = missionReader(req);
+        rules = rules.filter((r) => r.status === 'active').filter((r) =>
           r.scope === 'global'
-          || r.scope === 'role'
+          || (r.scope === 'role' && r.role !== null && r.role === reader.role && (r.project === null || r.project === project))
           || (r.scope === 'project' && r.project === project)
-          || (r.scope === 'agent' && r.agent === missionAgent));
+          || (r.scope === 'agent' && r.agent === reader.agent));
       }
       res.json({ rules });
     } catch (err) { res.status(400).json(apiError('memory_rule_refused', (err as Error).message, { detail: (err as Error).message })); }
@@ -460,13 +488,15 @@ export function registerRoutes(app: Router): void {
   });
 
   app.post('/api/memory/backfill', (req, res) => {
+    if (rejectUnlessMemoryWrite(req, res)) return;
     const b = (req.body ?? {}) as { project?: string; onlyGlobal?: boolean; dryRun?: boolean };
     runBackfill({ project: b.project, onlyGlobal: b.onlyGlobal, dryRun: b.dryRun })
       .then((r) => res.json({ ok: true, ...r }))
       .catch((err) => res.status(500).json(apiError('memory_backfill_failed', (err as Error).message, { detail: (err as Error).message })));
   });
 
-  app.post('/api/memory/synthesize', (_req, res) => {
+  app.post('/api/memory/synthesize', (req, res) => {
+    if (rejectUnlessMemoryWrite(req, res)) return;
     runSynthesisNow()
       .then(() => res.json({ ok: true }))
       .catch((err) => res.status(500).json(apiError('memory_synthesis_failed', (err as Error).message, { detail: (err as Error).message })));
@@ -477,7 +507,7 @@ export function registerRoutes(app: Router): void {
       const q = String((req.query.q as string) ?? '');
       // P07.4: a mission is locked to its project; a body/query project name is ignored.
       if (isMissionAuth(req.auth)) {
-        res.json(searchMemoryHits(q, undefined, { project: missionProject(req), includeGlobal: true }));
+        res.json(searchMemoryHits(q, undefined, { project: missionProject(req), includeGlobal: true, reader: missionReader(req) }));
         return;
       }
       const project = typeof req.query.project === 'string' && req.query.project ? req.query.project : undefined;

@@ -24,7 +24,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig } from './agent-config.js';
-import { dbApi, type MemoryRuleRow } from './db.js';
+import { dbApi, type MemoryProposalRow, type MemoryRuleRow } from './db.js';
 import { AGENTS_DIR } from './paths.js';
 import { projectFromCwd } from './task-project.js';
 
@@ -132,4 +132,21 @@ export function deleteMemoryRuleAndFence(id: number, at: number = Date.now()): R
   // A deletion that left the text in the audit trail would delete nothing.
   dbApi.redactMemoryAuditText(id);
   return { rule, freshConversation: fenceSessionsForRule(rule, at) };
+}
+
+/**
+ * Decides a proposal. Accepting one that replaces or rewords a rule takes the
+ * old wording away from the agents it reached, as an edit by hand does.
+ */
+export function acceptMemoryProposal(
+  p: MemoryProposalRow, status: 'accepted' | 'rejected', actor: string | null, at: number = Date.now(),
+): MemoryRuleRow | undefined {
+  const before = p.target_rule_id === null ? undefined : dbApi.getRule(p.target_rule_id);
+  const rule = dbApi.decideProposal(p.id, status, { actor });
+  const after = before && dbApi.getRule(before.id);
+  if (before && after && ruleEditRevokes(before, after)) {
+    if (before.text !== after.text) dbApi.redactMemoryAuditText(before.id, before.text);
+    fenceSessionsForRule(before, at);
+  }
+  return rule;
 }
