@@ -216,20 +216,21 @@ export async function handleMergeDeploy(
     ? [...new Set([...topDirs].filter((d) => DOCKER_DIRS[d]).map((d) => DOCKER_DIRS[d]!))]
     : [];
 
-  await rebuildAfterApproval({
-    enabled: ports.isEnabled(),
-    services,
-    askPerson: () => ports.askPerson({ missionId, task, sha, services, repoDir }),
-    rebuild: (service) => ports.rebuildService(repoDir, service, task, sha),
-  });
-
-  // 2. orchestrator/ → notification only (never a build: restart = death of the missions).
+  // orchestrator/ → notification only (never a build: restart = death of the missions).
   const notifyDirs = [...topDirs].filter((d) => NOTIFY_ONLY_DIRS.has(d));
   if (notifyDirs.length) {
     console.log(`[deploy] merge ${sha.slice(0, 8)} touched ${notifyDirs.join(', ')}/ → orchestrator restart notice`);
     const notice = restartRequiredNotice(sha, task.title, notifyDirs);
     notifyUser(notice.title, notice.body, { taskId: task.id, message: notice.message });
   }
+
+  // Last: it waits for a person, and the notice above must not.
+  await rebuildAfterApproval({
+    enabled: ports.isEnabled(),
+    services,
+    askPerson: () => ports.askPerson({ missionId, task, sha, services, repoDir }),
+    rebuild: (service) => ports.rebuildService(repoDir, service, task, sha),
+  });
 }
 
 /** The notice a merge that touched the daemon's own folders posts, with this machine's restart line. */

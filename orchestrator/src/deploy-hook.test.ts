@@ -138,6 +138,29 @@ test('enabled without a person approval starts no build', async () => {
   assert.deepEqual(p.rebuilds, []);
 });
 
+test('the restart notice does not wait for the answer to the rebuild card', async () => {
+  const repo = join(TIMON_HOME, 'repos', `notice-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo, OWNER.id);
+  const logged: string[] = [];
+  const log = console.log;
+  console.log = (...args: unknown[]) => { logged.push(args.join(' ')); };
+  let answer: (allow: boolean) => void = () => {};
+  const asked = new Promise<void>((reached) => {
+    void handleMergeDeploy(missionId, ports({
+      isEnabled: () => true,
+      changedFiles: async () => ['app/a.ts', 'orchestrator/b.ts'],
+      askPerson: () => new Promise<boolean>((resolve) => { answer = resolve; reached(); }),
+    }));
+  });
+  try {
+    await asked;
+    assert.ok(logged.some((line) => line.includes('orchestrator restart notice')), logged.join('\n'));
+  } finally {
+    console.log = log;
+    answer(false);
+  }
+});
+
 test('enabled and approved rebuilds the touched docker service once', async () => {
   const repo = join(TIMON_HOME, 'repos', `ok-${randomUUID().slice(0, 8)}`);
   const { missionId } = freshMerge(repo);

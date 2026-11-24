@@ -23,10 +23,12 @@ import {
   CHROME_DEVTOOLS_MCP_KEY,
   chromeDevtoolsMcpEntry,
   allocatePort,
+  assertDockerSeccomp,
   browserPath,
   containerName,
   diffSessions,
   ensureBrowserNetwork,
+  startBrowserSession,
   hashPages,
   isIdleExpired,
   isRestorablePage,
@@ -267,6 +269,139 @@ test('Chromium is launched with remote debugging open in the container', () => {
   // on Chrome 151, it listens on 127.0.0.1 whatever it is given). Leaving it
   // would suggest the port crosses the mapping while it does not.
   assert.ok(!cli?.includes('--remote-debugging-address'));
+});
+
+/* ── P24.4 hardening ─────────────────────────────────────────────────────── */
+
+function assertHardened(args: string[], extraCaps: readonly string[] = []): void {
+  assert.ok(!args.includes('seccomp=unconfined'), args.join(' '));
+  assert.ok(!args.includes('unconfined'), args.join(' '));
+  assert.ok(!args.includes('--no-sandbox'), args.join(' '));
+  assert.ok(!args.some((a) => a.includes('docker.sock')), args.join(' '));
+  assert.equal(args[args.indexOf('--cap-drop') + 1], 'ALL');
+  assert.ok(args.includes('no-new-privileges'), args.join(' '));
+  const pids = args[args.indexOf('--pids-limit') + 1];
+  assert.ok(pids && Number(pids) > 0, `pids-limit missing: ${args.join(' ')}`);
+  for (const cap of extraCaps) {
+    const idx = args.indexOf('--cap-add');
+    assert.ok(args.includes(cap), `missing cap ${cap}: ${args.join(' ')}`);
+    assert.ok(idx >= 0);
+  }
+}
+
+test('P24.4: browser run args drop all caps, no unconfined seccomp, no docker.sock', () => {
+  const args = runArgs('timon', 9300);
+  // linuxserver s6 + PUID/PGID: CHOWN (fix /config), SETUID/SETGID (remap abc),
+  // FOWNER (chown mounted profile files the entrypoint does not own).
+  assertHardened(args, ['CHOWN', 'SETUID', 'SETGID', 'FOWNER']);
+});
+
+test('P24.4: CDP and web relays get the same base hardening', () => {
+  assertHardened(proxyArgs('timon'));
+  // Web relay binds 80/443 on the shared loopback → NET_BIND_SERVICE only.
+  assertHardened(webProxyArgs('timon'), ['NET_BIND_SERVICE']);
+});
+
+test('P24.4: docker info without seccomp refuses before any container change', () => {
+  const calls: string[][] = [];
+  const exec = (args: string[], _timeout: number): Run => {
+    calls.push(args);
+    if (args[0] === 'info') return { ok: true, out: JSON.stringify(['name=apparmor']), err: '' };
+    return { ok: true, out: '', err: '' };
+  };
+  assert.throws(
+    () => assertDockerSeccomp(exec),
+    (err: Error) => /seccomp/i.test(err.message),
+  );
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.slice(0, 1), ['info']);
+});
+
+test('P24.4: unreadable docker info refuses to start', () => {
+  assert.throws(
+    () => assertDockerSeccomp(() => ({ ok: false, out: '', err: 'Cannot connect to the Docker daemon' })),
+    (err: Error) => /docker info|Cannot connect|seccomp/i.test(err.message),
+  );
+});
+
+test('P24.4: a daemon that runs containers unconfined is refused', () => {
+  for (const options of [['name=seccomp,profile=unconfined'], ['name=not-seccomp']]) {
+    assert.throws(() => assertDockerSeccomp(() => ({ ok: true, out: JSON.stringify(options), err: '' })), /seccomp/i);
+  }
+});
+
+test('P24.4: the limit leaves room for the threads of a browser', () => {
+  const args = runArgs('acme', 9301);
+  assert.ok(Number(args[args.indexOf('--pids-limit') + 1]) >= 1024);
+});
+
+test('P24.4: docker info with seccomp is accepted', () => {
+  assert.doesNotThrow(() => assertDockerSeccomp(() => ({
+    ok: true,
+    out: JSON.stringify(['name=seccomp,profile=default', 'name=apparmor']),
+    err: '',
+  })));
+});
+
+test('P24.4: start refuses on missing seccomp before any rm or run', async () => {
+  const calls: string[] = [];
+  const exec = (args: string[], _timeout: number): Run => {
+    calls.push(args[0] ?? '');
+    if (args[0] === 'info') return { ok: true, out: JSON.stringify([]), err: '' };
+    return { ok: true, out: '', err: '' };
+  };
+  await assert.rejects(
+    () => startBrowserSession('timon', null, { caller: { person: true }, exec }),
+    (err: Error) => /seccomp/i.test(err.message),
+  );
+  assert.ok(calls.includes('info'));
+  assert.ok(!calls.includes('rm'), `rm must not run before seccomp check: ${calls.join(',')}`);
+  assert.ok(!calls.includes('run'), `run must not run before seccomp check: ${calls.join(',')}`);
+});
+
+test('P24.4: agent without a mission is refused with a clear error', async () => {
+  await assert.rejects(
+    () => startBrowserSession('timon', null, {
+      caller: { person: false, missionId: null, agent: null },
+      exec: () => ({ ok: true, out: '[]', err: '' }),
+    }),
+    (err: Error) => /person's approval|permission card/i.test(err.message),
+  );
+});
+
+test('P24.4: omitted caller is refused (fail closed)', async () => {
+  await assert.rejects(
+    () => startBrowserSession('timon', null, {
+      exec: () => ({ ok: true, out: '[]', err: '' }),
+    }),
+    (err: Error) => /person's approval|permission card/i.test(err.message),
+  );
+});
+
+test('P24.4: already running session returns without docker info or approval', async () => {
+  const slug = `run-${Date.now().toString(36)}`;
+  dbApi.upsertBrowserSession({
+    project: slug,
+    containerName: `timon-browser-${slug}`,
+    cdpPort: 9311,
+    novncPort: 3000,
+    status: 'running',
+    startedAt: Date.now(),
+    stoppedAt: null,
+    ownerUserId: null,
+  });
+  const calls: string[] = [];
+  const exec = (args: string[], _timeout: number): Run => {
+    calls.push(args.join(' '));
+    if (args[0] === 'ps') return { ok: true, out: `timon-browser-${slug}`, err: '' };
+    return { ok: true, out: '', err: '' };
+  };
+  const session = await startBrowserSession(slug, null, {
+    caller: { person: false },
+    exec,
+  });
+  assert.equal(session.status, 'running');
+  assert.ok(calls.every((c) => c.startsWith('ps')), `only ps expected: ${calls.join(' | ')}`);
 });
 
 /* ── nommage et labels Traefik ───────────────────────────────────────────── */

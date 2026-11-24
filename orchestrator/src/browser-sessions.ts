@@ -67,7 +67,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dbApi, type BrowserSessionRow, type BrowserSessionStatus, type DbViewer } from './db.js';
 import { getHost } from './host/index.js';
 import { browserProfileDir } from './paths.js';
@@ -75,6 +75,7 @@ import { readMeta } from './projects.js';
 import { projectFromCwd } from './task-project.js';
 import { containerProjectMount } from './browser-container-paths.js';
 import { settingInt, settingStr } from './settings.js';
+import { requestPermission } from './permissions.js';
 
 /** Browser image. `linuxserver/chromium` serves its remote desktop via
  *  **Selkies** (WebRTC streaming — the image left KasmVNC, and the original
@@ -223,6 +224,31 @@ export function webProxyName(slug: string): string {
 
 export type Run = { ok: boolean; out: string; err: string };
 
+/** Caps the linuxserver Chromium image needs after `--cap-drop ALL` so s6 can
+ *  remap `abc` to PUID/PGID and fix `/config` ownership. Relays add their own. */
+export const BROWSER_CAPS = ['CHOWN', 'SETUID', 'SETGID', 'FOWNER'] as const;
+/** Web relay listens on 80/443 inside the shared network stack. */
+export const WEB_RELAY_CAPS = ['NET_BIND_SERVICE'] as const;
+/** Bounds a fork bomb. Docker counts threads too, and a browser runs hundreds of them. */
+export const BROWSER_PIDS_LIMIT = 2048;
+
+/**
+ * Shared container hardening for the browser and both relays (P24.4): drop every
+ * capability, then add only what that container needs; never gain privileges;
+ * bound the process count. Never mounts docker.sock.
+ */
+export function containerSecurityArgs(extraCaps: readonly string[] = []): string[] {
+  const args = [
+    '--cap-drop', 'ALL',
+    '--security-opt', 'no-new-privileges',
+    '--pids-limit', String(BROWSER_PIDS_LIMIT),
+  ];
+  for (const cap of extraCaps) {
+    args.push('--cap-add', cap);
+  }
+  return args;
+}
+
 function run(args: string[], timeout: number): Run {
   try {
     const host = getHost();
@@ -236,6 +262,87 @@ function run(args: string[], timeout: number): Run {
     };
   } catch (err) {
     return { ok: false, out: '', err: (err as Error).message };
+  }
+}
+
+/**
+ * Fail closed before any container is removed or created: the daemon must
+ * report seccomp among its SecurityOptions. Unreadable `docker info` refuses
+ * the same way (P24.4). Injectable so tests never start docker.
+ */
+export function assertDockerSeccomp(
+  exec: (args: string[], timeout: number) => Run = run,
+): void {
+  const r = exec(['info', '--format', '{{json .SecurityOptions}}'], PS_TIMEOUT_MS);
+  if (!r.ok) {
+    throw new Error(
+      `cannot read docker info to verify seccomp (${r.err || 'docker info failed'}). `
+      + 'Refuse to start the project browser.',
+    );
+  }
+  let options: unknown;
+  try {
+    options = JSON.parse(r.out || 'null');
+  } catch {
+    throw new Error(
+      'cannot parse docker info SecurityOptions; refuse to start the project browser.',
+    );
+  }
+  const list = Array.isArray(options) ? options : [];
+  const hasSeccomp = list.some(
+    (entry) => {
+      const parts = typeof entry === 'string' ? entry.toLowerCase().split(',') : [];
+      // A daemon may have seccomp and still run its containers without a profile.
+      return parts.includes('name=seccomp') && !parts.includes('profile=unconfined');
+    },
+  );
+  if (!hasSeccomp) {
+    throw new Error(
+      'docker reports no seccomp support; refuse to start the project browser.',
+    );
+  }
+}
+
+/** Who asks to start a project browser. A person's signed-in request is the
+ *  approval; an agent / api-token / plugin job needs the permission card. */
+export type BrowserStartCaller = {
+  person: boolean;
+  missionId?: string | null;
+  agent?: string | null;
+};
+
+export type StartBrowserOptions = {
+  caller?: BrowserStartCaller;
+  /** Injectable docker CLI — tests never start a real daemon. */
+  exec?: (args: string[], timeout: number) => Run;
+};
+
+async function assertBrowserStartApproved(caller: BrowserStartCaller | undefined, slug: string): Promise<void> {
+  // Fail closed when the caller is omitted: the two real entry points always
+  // pass who asked. A person's signed-in request is the approval.
+  if (caller?.person) return;
+  const missionId = caller?.missionId?.trim() || '';
+  const agent = caller?.agent?.trim() || '';
+  if (!missionId || !agent) {
+    throw new Error(
+      'starting the project browser needs a person\'s approval; '
+      + 'an agent or plugin call without a mission cannot open the permission card',
+    );
+  }
+  const decision = await requestPermission({
+    mission_id: missionId,
+    agent,
+    tool_name: 'browser_start',
+    input: {
+      project: slug,
+      message: `Start the embedded browser for project \`${slug}\`?`,
+    },
+    tool_use_id: `browser-start-${slug}-${randomUUID().slice(0, 8)}`,
+  });
+  if (decision.behavior !== 'allow') {
+    throw new Error(
+      'starting the project browser was refused; only a person\'s approval starts it',
+    );
   }
 }
 
@@ -441,7 +548,10 @@ export function runArgs(slug: string, cdpPort: number, projectPath?: string | nu
     // Chromium writes its render buffers in /dev/shm; docker's default 64 MB
     // makes it crash as soon as a page is a bit heavy.
     '--shm-size', '1g',
-    '--security-opt', 'seccomp=unconfined',
+    // P24.4: never seccomp=unconfined / --no-sandbox. Cap-drop ALL, then only
+    // what linuxserver s6 needs for PUID/PGID and /config ownership (CHOWN,
+    // SETUID, SETGID, FOWNER). no-new-privileges + pids-limit on every container.
+    ...containerSecurityArgs(BROWSER_CAPS),
     // ⚠️ The explicit bind on 127.0.0.1 is THE guard of this module: without the
     // address prefix, docker publishes on 0.0.0.0 and the debug port — total
     // control of the browser, authenticated sessions included, with no auth — becomes
@@ -475,6 +585,7 @@ export function proxyArgs(slug: string): string[] {
     '--name', proxyName(slug),
     '--restart', 'no',
     '--network', `container:${containerName(slug)}`,
+    ...containerSecurityArgs(),
     '--label', 'timon.browser.proxy=1',
     '--label', `timon.browser.project=${slug}`,
     proxyImage(),
@@ -518,6 +629,9 @@ export function webProxyArgs(slug: string): string[] {
     // 127.0.0.1 ITS own loopback. Same corollary as the CDP relay — it
     // must be removed before the browser.
     '--network', `container:${containerName(slug)}`,
+    // Same base hardening as the browser and CDP relay; NET_BIND_SERVICE for
+    // listening on 80/443 on the shared loopback.
+    ...containerSecurityArgs(WEB_RELAY_CAPS),
     '--label', 'timon.browser.proxy=1',
     '--label', `timon.browser.project=${slug}`,
     // The image entrypoint is `socat`: a shell is needed to launch two of them
@@ -600,25 +714,46 @@ export function dockerRunError(slug: string, what: string, r: Run): Error {
 /**
  * Start the project's browser, or return the existing session if it is already
  * running (idempotent: two quick clicks do not create two containers).
+ *
+ * A person's signed-in request is the approval. An agent / api-token / plugin
+ * job without a person must pass the `browser_start` permission card first.
+ * Returning an already running session stays allowed without a new card.
+ * `docker info` without seccomp (or unreadable) refuses before any container
+ * is removed or created (P24.4).
  */
-export async function startBrowserSession(slug: string, viewer?: DbViewer | null): Promise<BrowserSession> {
+export async function startBrowserSession(
+  slug: string,
+  viewer?: DbViewer | null,
+  options: StartBrowserOptions = {},
+): Promise<BrowserSession> {
   assertSlug(slug);
   const name = containerName(slug);
+  const exec = options.exec ?? run;
 
   const existing = dbApi.getBrowserSession(slug);
-  if (existing?.status === 'running' && runningBrowserContainers().has(name)) {
+  const live = options.exec
+    ? exec(['ps', '--format', '{{.Names}}'], PS_TIMEOUT_MS).out.split('\n').map((s) => s.trim()).filter(Boolean)
+    : [...runningBrowserContainers()];
+  if (existing?.status === 'running' && live.includes(name)) {
     return enrich(existing);
   }
+
+  await assertBrowserStartApproved(options.caller, slug);
+  // Fail closed on seccomp BEFORE any rm/create (P24.4).
+  assertDockerSeccomp(exec);
 
   // Leftover of a previous cycle (stopped container never cleaned, or crash between
   // the run and the database write): `docker run` would refuse the name. The relay
   // goes FIRST: docker refuses to remove a container whose network stack
   // is borrowed by another.
-  if (containerExists(proxyName(slug))) run(['rm', '-f', proxyName(slug)], STOP_TIMEOUT_MS);
-  if (containerExists(webProxyName(slug))) run(['rm', '-f', webProxyName(slug)], STOP_TIMEOUT_MS);
-  if (containerExists(name)) run(['rm', '-f', name], STOP_TIMEOUT_MS);
+  const exists = (n: string) => options.exec
+    ? exec(['inspect', '-f', '{{.Id}}', n], PS_TIMEOUT_MS).ok
+    : containerExists(n);
+  if (exists(proxyName(slug))) exec(['rm', '-f', proxyName(slug)], STOP_TIMEOUT_MS);
+  if (exists(webProxyName(slug))) exec(['rm', '-f', webProxyName(slug)], STOP_TIMEOUT_MS);
+  if (exists(name)) exec(['rm', '-f', name], STOP_TIMEOUT_MS);
 
-  const used = publishedHostPorts();
+  const used = options.exec ? new Set<number>() : publishedHostPorts();
   for (const p of dbApi.reservedBrowserCdpPorts(slug)) used.add(p);
   const cdpPort = allocatePort(CDP_PORT_RANGE, used, existing?.cdp_port ?? null);
 
@@ -629,24 +764,24 @@ export async function startBrowserSession(slug: string, viewer?: DbViewer | null
 
   // The general browser has no project directory to mount.
   const projectPath = slug === GENERAL_BROWSER_SLUG ? undefined : readMeta(slug).cwd;
-  ensureBrowserNetwork(network());
-  const r = run(runArgs(slug, cdpPort, projectPath), RUN_TIMEOUT_MS);
+  ensureBrowserNetwork(network(), exec);
+  const r = exec(runArgs(slug, cdpPort, projectPath), RUN_TIMEOUT_MS);
   if (!r.ok) throw dockerRunError(slug, 'browser', r);
 
   // Web relay: best-effort, unlike the CDP relay. Without it local sites are
   // out of reach, but the browser stays fully usable (public web, CDP steering) —
   // stopping everything for that would be disproportionate.
-  const web = run(webProxyArgs(slug), RUN_TIMEOUT_MS);
+  const web = exec(webProxyArgs(slug), RUN_TIMEOUT_MS);
   if (!web.ok) {
     console.warn(`[browser] web relay unavailable for ${slug}: ${web.err || 'docker run failed'}`);
   }
 
-  const proxy = run(proxyArgs(slug), RUN_TIMEOUT_MS);
+  const proxy = exec(proxyArgs(slug), RUN_TIMEOUT_MS);
   if (!proxy.ok) {
     // Without a relay, the browser runs but its CDP port does not answer: a
     // half-success is worse than a failure here, it is only diagnosed at the first
     // mute MCP call. Undo everything and surface the error.
-    run(['rm', '-f', name], STOP_TIMEOUT_MS);
+    exec(['rm', '-f', name], STOP_TIMEOUT_MS);
     throw dockerRunError(slug, 'CDP relay', proxy);
   }
 
@@ -665,10 +800,13 @@ export async function startBrowserSession(slug: string, viewer?: DbViewer | null
   // browser is already fully usable even if its old tabs do not
   // come back (see `restoreOpenTabs`, which is itself best-effort end
   // to end; this try/catch is a second belt, not the first).
-  try {
-    await restoreOpenTabs(slug, session.cdp_url);
-  } catch (err) {
-    console.warn(`[browser] ${slug} : tab restoration failed (${(err as Error).message})`);
+  // With an injected exec (tests), CDP is unreachable: skip restore.
+  if (!options.exec) {
+    try {
+      await restoreOpenTabs(slug, session.cdp_url);
+    } catch (err) {
+      console.warn(`[browser] ${slug} : tab restoration failed (${(err as Error).message})`);
+    }
   }
 
   return session;

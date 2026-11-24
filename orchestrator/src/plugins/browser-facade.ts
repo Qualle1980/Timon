@@ -63,7 +63,12 @@ export function browserFor(scope: AdminCallerScope): ScopedBrowser {
       // starting mounts the project's directory.
       if (p !== GENERAL_BROWSER_SLUG && !dbApi.getProjectRow(p)) throw notFound(p);
       try {
-        const session = await startBrowserSession(p, viewer);
+        // A request with a real account behind it is the person's approval.
+        // A plugin job (no person) must not start a browser without the card,
+        // and has no mission here to open one — refuse with a clear error (P24.4).
+        const session = await startBrowserSession(p, viewer, {
+          caller: { person: !scope.job && !!scope.userId, missionId: null, agent: null },
+        });
         auditPluginAction(scope, 'browser.start', `project:${p}`);
         return view(session);
       } catch (err) {
