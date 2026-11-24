@@ -2630,13 +2630,19 @@ export type MissionDeathSignal =
  * output with no turn behind it (status, init) is not that.
  */
 function queuedQuotaWall(events: ReadonlyArray<{ type: string; payload: unknown }>): RateLimitHit & { resetsAt: number } | null {
+  let wallAnswered = false;
   for (const ev of events) {
     if (ev.type === 'assistant') return null;
     const hit = rateLimitFromEvent(ev.type, ev.payload);
-    if (ev.type === 'result' && (ev.payload as { is_error?: unknown } | null)?.is_error !== true) {
+    if (ev.type === 'result') {
       // The wall answering in the provider's place is not the stream moving on.
-      if (!hit) return null;
-      continue;
+      if (hit?.kind === 'rate_limit') {
+        wallAnswered = true;
+        continue;
+      }
+      // Any other result before that answer closed another turn, and whatever
+      // was queued in it is over. A lone error is the queued request dying.
+      if (hit || wallAnswered || (ev.payload as { is_error?: unknown } | null)?.is_error !== true) return null;
     }
     // Any other status of the dedicated event means the limit no longer applies.
     if (!hit && ev.type === 'rate_limit_event') return null;
@@ -6219,8 +6225,8 @@ export const dbApi = {
     // here, so a mission killed by quota on
     const hit = bestRateLimit(recent.map((r) => ({ type: r.type, payload: parse(r) })));
     const queued = queuedQuotaWall(rows.map((r) => ({ type: r.type, payload: parse(r) })));
-    // A sentence carries no window: the queued request before it knows the reopening.
-    if (hit && !(queued && hit.kind === 'rate_limit' && hit.source === 'text' && hit.resetsAt === null)) {
+    // A sentence or a status carries no window: the queued request before it knows the reopening.
+    if (hit && !(queued && hit.kind === 'rate_limit' && hit.source !== 'event')) {
       // A 402 is not a quota window (`kind`, cf. rate-limit.ts): flattening the
       // two wrote "quota reopens at HH:MM" onto the Kanban for an account that
       // only a top-up brings back. The two causes trigger the same series

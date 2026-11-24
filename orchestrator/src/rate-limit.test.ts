@@ -63,6 +63,7 @@ test('an ordinary error does not pass itself off as a quota', () => {
   assert.equal(rateLimitFromEvent('result', { is_error: true, errors: 'boom' }), null);
   assert.equal(rateLimitFromEvent('result', { is_error: true, errors: [null, 42] }), null);
   // A result WITHOUT an error is only a limit when it reports having consumed nothing.
+  assert.equal(rateLimitFromEvent('result', { is_error: false, result: 'usage limit reached', usage: { output_tokens: 0 } })?.kind, 'rate_limit');
   assert.equal(rateLimitFromEvent('result', { is_error: false, errors: [QUOTA_MSG] }), null);
 });
 

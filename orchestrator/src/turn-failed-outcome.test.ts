@@ -44,6 +44,7 @@ test('quota text returned as an ordinary answer is not success', () => {
   assert.equal(isQuotaAnswer({ result: quota, usage: { output_tokens: 0 } }), true, 'the input may be left out');
   assert.equal(rateLimitFromEvent('result', { is_error: false, errors: [quota], usage: free })?.kind, 'rate_limit');
   assert.equal(isQuotaAnswer({ result: quota, usage: { input_tokens: 5, output_tokens: 0 } }), false);
+  assert.equal(isQuotaAnswer({ result: quota, usage: { ...free, reasoning_tokens: 400 } }), false, 'a model that reasoned answered');
   // A model that writes about quotas has consumed tokens, and has answered.
   for (const result of ['The quota page now shows 429 errors.', 'Fixed the rate limit test, try again later was the bug.', 'Payment required screen done.']) {
     assert.equal(turnResultOutcome({ type: 'result', is_error: false, result, usage: { input_tokens: 900, output_tokens: 40 } }), 'completed', result);
