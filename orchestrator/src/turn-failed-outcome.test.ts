@@ -40,7 +40,10 @@ test('quota text returned as an ordinary answer is not success', () => {
   assert.equal(turnResultOutcome({ type: 'result', is_error: false, result: quota, usage: free }), 'failed');
   assert.equal(rateLimitFromEvent('result', { is_error: false, result: quota, usage: free })?.kind, 'rate_limit', 'same family as a structured 429');
   assert.equal(rateLimitFromEvent('result', { is_error: false, result: quota, usage: { input_tokens: 9, output_tokens: 4 } }), null);
-  assert.equal(isQuotaAnswer({ result: `${quota} ${'x'.repeat(400)}`, usage: free }), false, 'a long report is not a limit sentence');
+  assert.equal(isQuotaAnswer({ result: `${quota} ${'x'.repeat(400)}`, usage: free }), true, 'no model wrote it, however long');
+  assert.equal(isQuotaAnswer({ result: quota, usage: { output_tokens: 0 } }), true, 'the input may be left out');
+  assert.equal(rateLimitFromEvent('result', { is_error: false, errors: [quota], usage: free })?.kind, 'rate_limit');
+  assert.equal(isQuotaAnswer({ result: quota, usage: { input_tokens: 5, output_tokens: 0 } }), false);
   // A model that writes about quotas has consumed tokens, and has answered.
   for (const result of ['The quota page now shows 429 errors.', 'Fixed the rate limit test, try again later was the bug.', 'Payment required screen done.']) {
     assert.equal(turnResultOutcome({ type: 'result', is_error: false, result, usage: { input_tokens: 900, output_tokens: 40 } }), 'completed', result);

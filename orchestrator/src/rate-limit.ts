@@ -119,23 +119,25 @@ function asRecord(v: unknown): Record<string, unknown> | null {
   return v !== null && typeof v === 'object' ? (v as Record<string, unknown>) : null;
 }
 
-/** A limit sentence is short: a report that discusses quotas is not one. */
-const QUOTA_ANSWER_MAX = 300;
-
 /**
- * A quota or credit sentence the CLI put in the answer itself, without is_error.
- * The text detectors are broad on purpose, and an ordinary answer may well speak
- * of a quota: only a turn that reports having consumed nothing at all was not
- * answered by a model.
+ * The family of a quota or credit sentence the CLI put in a result without
+ * is_error. The text detectors are broad on purpose, and an ordinary answer may
+ * well speak of a quota: only a turn that reports no output and no other
+ * consumption was not answered by a model.
  */
-export function isQuotaAnswer(payload: unknown): boolean {
+export function quotaAnswerKind(payload: unknown): RateLimitHit['kind'] | null {
   const p = asRecord(payload);
   const usage = asRecord(p?.usage);
-  if (!p || !usage || typeof p.result !== 'string' || p.result.length > QUOTA_ANSWER_MAX) return false;
-  if (usage.input_tokens !== 0 || usage.output_tokens !== 0) return false;
-  const spent = [usage.cache_read_input_tokens, usage.cache_creation_input_tokens, p.total_cost_usd]
+  if (!p || !usage || usage.output_tokens !== 0) return null;
+  const spent = [usage.input_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens, p.total_cost_usd]
     .some((n) => typeof n === 'number' && n > 0);
-  return !spent && textKind(p.result) !== null;
+  if (spent) return null;
+  const kinds = [p.result, p.error, ...(Array.isArray(p.errors) ? p.errors : [])].map(textKind);
+  return kinds.includes('exhausted') ? 'exhausted' : kinds.includes('rate_limit') ? 'rate_limit' : null;
+}
+
+export function isQuotaAnswer(payload: unknown): boolean {
+  return quotaAnswerKind(payload) !== null;
 }
 
 /**
@@ -169,7 +171,7 @@ export function rateLimitFromEvent(type: string, payload: unknown): RateLimitHit
 
   if (type !== 'result') return null;
   if (p.is_error !== true) {
-    const kind = isQuotaAnswer(p) ? textKind(p.result) : null;
+    const kind = quotaAnswerKind(p);
     return kind && { kind, window: null, resetsAt: null, source: 'text', pending: false };
   }
 

@@ -153,6 +153,18 @@ test('a queued request reaped as idle waits for the announced reopening, without
   assert.equal(ready(taskId), true);
 });
 
+test('a quota sentence nobody paid for keeps the reopening the queued request announced', () => {
+  const { taskId, missionId } = runningTask();
+  dbApi.insertEvent(missionId, 'rate_limit_event', quotaEvent('queued'));
+  dbApi.insertEvent(missionId, 'result', {
+    type: 'result', is_error: false, result: 'Usage limit reached, try again later', usage: { input_tokens: 0, output_tokens: 0 },
+  });
+  setClock(night('01:42'));
+  die(missionId, 'terminated', 'killed');
+  assert.equal(dbApi.getTask(taskId)?.interrupted_reason, 'rate_limit');
+  assert.equal(dbApi.getTask(taskId)?.quota_resets_at, REOPENS);
+});
+
 test('a hung reap and a crash on a queued request read the same', () => {
   for (const guess of ['timeout', 'crash'] as const) {
     clearBackendCooldown('grok');
