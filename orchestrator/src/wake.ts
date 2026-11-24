@@ -1461,7 +1461,7 @@ export async function askUnclosedTaskMission(
   // Refused: nobody will ask, and replaying the task after the idle reap would
   // cost more calls than the question. The reap hands it to a person instead.
   // A failed turn is no clean end: its death stays a system death.
-  if (!(spent ? backgroundCallStillAllowed : backgroundCallAllowed)('closure_question')) {
+  if (!(spent ? backgroundCallStillAllowed('closure_question') : backgroundCallAllowed('closure_question'))) {
     if (!missionLastTurnFailed(missionId)) dbApi.markMissionClosureRefused(missionId);
     return false;
   }
