@@ -127,8 +127,11 @@ export function backgroundCallUnknown(reason: BackgroundModelReason, now: number
   dbApi.bumpBackgroundModelCall(backgroundCallDay(now), reason, 'unknown');
 }
 
-/** Asked right before each process of a background call starts; throws when it may not. */
-export type BeforeLaunch = () => void;
+/**
+ * Asked right before each process of a background call starts; throws when it may
+ * not. `checkOnly`: work that leads to a launch is about to begin, nothing starts yet.
+ */
+export type BeforeLaunch = (opts?: { checkOnly?: boolean }) => void;
 
 /** The setting was withdrawn while an allowed call was being set up. Nothing started. */
 export class BackgroundCallWithdrawnError extends Error {}

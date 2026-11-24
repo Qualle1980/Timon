@@ -147,8 +147,11 @@ async function handleMissionComplete(missionId: string): Promise<void> {
       // No resume — each post-mortem is an independent mission,
       // otherwise the transcript snowballs.
       explicitResume: null,
-      beforeLaunch: () => {
+      beforeLaunch: (opts) => {
         assertBackgroundCallStillAllowed('librarian');
+        if (opts?.checkOnly) return;
+        // A replay of the turn is one more call.
+        if (launched) backgroundCallUnknown('librarian');
         launched = true;
       },
       ownerUserId: dbApi.getMission(missionId)?.owner_user_id ?? null,

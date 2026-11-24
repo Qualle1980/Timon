@@ -42,7 +42,8 @@ type Reason = (typeof BACKGROUND_MODEL_REASONS)[number];
 const { setSetting, invalidateSettingsCache } = await import('./settings.js');
 const { dbApi, db } = await import('./db.js');
 const { bus } = await import('./bus.js');
-const { getBackend } = await import('./backends/index.js');
+const { backendNames, getBackend } = await import('./backends/index.js');
+const { clearBackendCooldown } = await import('./backend-fallback.js');
 const { agentDir } = await import('./paths.js');
 const { upsertAgent } = await import('./agent.js');
 const { startDreamer } = await import('./dreaming.js');
@@ -317,6 +318,82 @@ test('a setting withdrawn while a closure question starts a turn stops that turn
   assert.deepEqual([control.launches, control.calls], [1, 1], 'control: the question starts a process');
   const out = await closureTurn(true);
   assert.deepEqual(out, { launches: 0, refused: 1, calls: 0, mark: 3, status: 'running' });
+});
+
+type HeldChild = EventEmitter & { stdout: PassThrough; stderr: PassThrough; exitCode: number | null };
+
+/** A closure question on a one-shot backend, its process held open for the test to end. */
+async function heldClosureTurn(): Promise<{ id: string; child: HeldChild; launches: () => number; restore: () => void }> {
+  configure({ TIMON_BACKGROUND_MODEL_CALLS: 'closure_question' });
+  db.prepare('DELETE FROM background_model_call_counts').run();
+  // The launches that failed above sidelined the provider.
+  for (const name of backendNames()) clearBackendCooldown(name);
+  const { taskMission } = seed();
+  db.prepare('UPDATE missions SET session_id = ? WHERE id = ?').run(`session-${taskMission}`, taskMission);
+  dbApi.insertEvent(taskMission, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'done' });
+  const { getDialect } = await import('./backends/registry.js');
+  const dialect = getDialect('claude') as { persistentProcess: boolean };
+  const persistent = dialect.persistentProcess;
+  dialect.persistentProcess = false;
+  const spawn = host.spawn;
+  const children: HeldChild[] = [];
+  host.spawn = (() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      pid: undefined, exitCode: null as number | null, signalCode: null, kill: () => true,
+    });
+    children[children.length] = child;
+    return child;
+  }) as unknown as typeof host.spawn;
+  assert.equal(await askUnclosedTaskMission(taskMission), true);
+  assert.equal(children.length, 1);
+  return {
+    id: taskMission, child: children[0]!, launches: () => children.length,
+    restore: () => { host.spawn = spawn; dialect.persistentProcess = persistent; },
+  };
+}
+
+function endProcess(child: HeldChild, code: number): void {
+  child.exitCode = code;
+  child.emit('exit', code, null);
+  child.emit('close', code, null);
+}
+
+for (const withdrawn of [false, true]) {
+  test(`a closure question its provider dropped is ${withdrawn ? 'not replayed once its allowance is withdrawn' : 'replayed while allowed, and counted'}`, async () => {
+    configure({ TIMON_TURN_RETRIES: '1', TIMON_TURN_RETRY_BASE_MS: '100' });
+    const turn = await heldClosureTurn();
+    // The breaker, not the allowance, would otherwise stop the replay.
+    const available = setInterval(() => { for (const name of backendNames()) clearBackendCooldown(name); }, 5);
+    try {
+      turn.child.stdout.emit('data', Buffer.from(`${JSON.stringify({
+        type: 'result', subtype: 'success', is_error: true, result: 'API Error: Connection error.', usage: { input_tokens: 1, output_tokens: 0 }, duration_ms: 60_000, num_turns: 1,
+      })}\n`));
+      endProcess(turn.child, 1);
+      if (withdrawn) configure({ TIMON_BACKGROUND_MODEL_CALLS: '' });
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      assert.equal(turn.launches(), withdrawn ? 1 : 2);
+      assert.equal(counted().closure_question?.calls, withdrawn ? 1 : 2);
+      assert.equal(counted().closure_question?.refused, withdrawn ? 1 : 0);
+    } finally { clearInterval(available); turn.restore(); }
+  });
+}
+
+test('a closure question whose session is lost is not recovered once its allowance is withdrawn', async () => {
+  const turn = await heldClosureTurn();
+  try {
+    configure({ TIMON_BACKGROUND_MODEL_CALLS: '' });
+    turn.child.stderr.emit('data', Buffer.from('No conversation found with session ID: gone'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    endProcess(turn.child, 1);
+    for (const name of backendNames()) clearBackendCooldown(name);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    assert.equal(turn.launches(), 1);
+    const m = dbApi.getMission(turn.id)!;
+    assert.equal(m.session_id, null, 'control: the lost session was noticed');
+    assert.deepEqual([m.status, m.interrupted_reason, m.closure_ignored], ['running', null, 3]);
+    assert.equal(dbApi.getTask(m.task_id!)!.status, 'IN_PROGRESS', 'no system death replays the task');
+  } finally { turn.restore(); }
 });
 
 test('no librarian on this machine: no decision is counted for it', async () => {

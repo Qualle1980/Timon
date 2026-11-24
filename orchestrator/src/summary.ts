@@ -261,16 +261,30 @@ export async function oneShotPrompt(
   if (target.movedFrom) {
     console.warn(`[summary] ${agentName}: ${target.movedFrom} is remote, one-shot prompt runs on ${target.backend.name}`);
   }
-  // Recorded when a process starts: a launch stopped before it moved nowhere.
+  let launched = false;
   let moved = false;
   const onLaunch = (): void => {
     beforeLaunch?.();
-    if (!target.movedFrom || moved) return;
-    moved = true;
-    recordOneShotProviderMove(target.movedFrom, target.backend.name, agentName);
+    launched = true;
+  };
+  const run = async (model: string | undefined): Promise<string> => {
+    launched = false;
+    let failure = '';
+    try {
+      return await runOneShot(agentName, agentCfg, target.backend, model, userMessage, systemPrompt, extraAllowedTools, timeoutMs, onLaunch);
+    } catch (err) {
+      failure = (err as Error).message;
+      throw err;
+    } finally {
+      // A process that never started moved nothing to another provider.
+      if (target.movedFrom && launched && !moved && !SPAWN_FAILED.test(failure)) {
+        moved = true;
+        recordOneShotProviderMove(target.movedFrom, target.backend.name, agentName);
+      }
+    }
   };
   try {
-    return await runOneShot(agentName, agentCfg, target.backend, target.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs, onLaunch);
+    return await run(target.model);
   } catch (err) {
     // A model slug the CLI does not know (a copilot-style `claude-haiku-4.5`
     // handed to claude, a setting typed by hand) failed every memory capture
@@ -279,9 +293,12 @@ export async function oneShotPrompt(
     const fallback = unknownModelFallback(target.backend.name, target.model, (err as Error).message);
     if (!fallback.retry) throw err;
     console.warn(`[summary] ${agentName}: ${target.backend.name} does not know model ${target.model}; retrying with ${fallback.model ?? 'its default model'}`);
-    return await runOneShot(agentName, agentCfg, target.backend, fallback.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs, onLaunch);
+    return await run(fallback.model);
   }
 }
+
+/** Node's error of a process that did not start: `spawn <cmd> EACCES`. */
+const SPAWN_FAILED = /\bspawn\b.*\bE[A-Z]{3,}\b/;
 
 /** What the CLIs say of a model slug that is not theirs: Claude Code's
  *  `unrecognized_model` (HTTP 404), codex's "model not found/available". */
