@@ -51,7 +51,11 @@ export function normalizeInbound(name: string, cfg: ChannelConfig, raw: string, 
     if (!record(msg) || !record(msg.chat) || !Number.isSafeInteger(msg.chat.id) || !Number.isSafeInteger(msg.message_id)) {
       throw new InboundError(400, 'invalid Telegram message');
     }
-    if (!isAllowedChat(cfg, msg.chat.id as number)) throw new InboundError(403, 'chat not allowed');
+    const fromId = record(msg.from) && Number.isSafeInteger(msg.from.id) ? msg.from.id as number : undefined;
+    // Empty allowlist refuses everyone; both chat and sender must be listed.
+    if (!isAllowedChat(cfg, msg.chat.id as number, fromId)) {
+      throw new InboundError(403, 'chat not allowed; set allowed_chat_ids on the Telegram channel to include both the chat and the sender');
+    }
     const text = typeof msg.text === 'string' ? msg.text : typeof msg.caption === 'string' ? msg.caption : '';
     if (!text.trim()) throw new InboundError(400, 'message text required');
     return { channel: name, text, externalId: `telegram:${msg.chat.id}:${msg.message_id}`,

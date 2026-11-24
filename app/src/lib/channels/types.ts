@@ -7,6 +7,11 @@ export type TelegramChannelConfig = {
   /** Optional scoped daemon API token for this channel (service identity). */
   api_token_env?: string;
   agent_routing?: Record<string, string>;
+  /**
+   * Chat and sender ids that may talk to this bot. Required: an empty or
+   * missing list refuses every message (both the chat and `from.id` must be
+   * listed; in a private chat they are the same id).
+   */
   allowed_chat_ids?: number[];
 };
 

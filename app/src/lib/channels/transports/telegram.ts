@@ -14,7 +14,19 @@ export async function replyTelegram(
   await sendMessage(token, ctx.chat_id, text, progress);
 }
 
-export function isAllowedChat(cfg: TelegramChannelConfig, chatId: number): boolean {
-  if (!cfg.allowed_chat_ids || cfg.allowed_chat_ids.length === 0) return true;
-  return cfg.allowed_chat_ids.includes(chatId);
+/**
+ * Both the chat and the sender must be in `allowed_chat_ids`. An empty,
+ * missing or unreadable list refuses every chat (including setups that used
+ * to treat empty as "allow all"). Without `from`, the message is refused.
+ * In a private chat the two ids are the same; in a group they differ.
+ */
+export function isAllowedChat(
+  cfg: TelegramChannelConfig,
+  chatId: number,
+  fromId: number | undefined,
+): boolean {
+  const list = cfg.allowed_chat_ids;
+  if (!Array.isArray(list) || list.length === 0) return false;
+  if (fromId === undefined || !Number.isSafeInteger(fromId)) return false;
+  return list.includes(chatId) && list.includes(fromId);
 }

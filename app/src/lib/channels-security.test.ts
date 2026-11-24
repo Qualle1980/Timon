@@ -8,7 +8,7 @@ import { replyWebhook } from './channels/transports/webhook';
 
 process.env.TEST_CHANNEL_TOKEN = 'test-secret';
 const telegram = { type: 'telegram' as const, bot_token_env: 'TEST_CHANNEL_TOKEN', default_agent: 'agent', allowed_chat_ids: [42] };
-const message = JSON.stringify({ message: { message_id: 1, chat: { id: 42 }, text: 'hello' } });
+const message = JSON.stringify({ message: { message_id: 1, chat: { id: 42 }, from: { id: 42 }, text: 'hello' } });
 const rejects = (status: number) => (error: unknown) => error instanceof InboundError && error.status === status;
 
 test('Telegram rejects spoofed chats and stale worker signatures, accepts signed worker messages', () => {
@@ -17,7 +17,7 @@ test('Telegram rejects spoofed chats and stale worker signatures, accepts signed
   const time = 1_700_000_000_000;
   assert.throws(() => normalizeInbound('tg', telegram, message, new Headers(telegramHeaders(message, 'test-secret', time)), time + 300_001), rejects(401));
   assert.equal(normalizeInbound('tg', telegram, message, new Headers(telegramHeaders(message, 'test-secret'))).externalId, 'telegram:42:1');
-  const denied = message.replace('42', '43');
+  const denied = message.replaceAll('42', '43');
   assert.throws(() => normalizeInbound('tg', telegram, denied, new Headers(telegramHeaders(denied, 'test-secret'))), rejects(403));
 });
 
