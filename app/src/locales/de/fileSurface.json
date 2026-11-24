@@ -1,0 +1,22 @@
+{
+  "fileSurface": {
+    "loading": "Wird geladen…",
+    "empty": "Leerer Ordner",
+    "newFile": "Neue Datei",
+    "newFolder": "Neuer Ordner",
+    "deleteEntry": "{name} löschen",
+    "listFailed": "{path} konnte nicht aufgelistet werden",
+    "openFailed": "{path} konnte nicht geöffnet werden",
+    "requestFailed": "Dateianfrage fehlgeschlagen: {error}",
+    "createFileFailed": "Die Datei konnte nicht erstellt werden",
+    "createFolderFailed": "Der Ordner konnte nicht erstellt werden",
+    "deleteFailed": "Der Eintrag konnte nicht gelöscht werden",
+    "renameFailed": "Der Eintrag konnte nicht umbenannt werden",
+    "moveFailed": "Der Eintrag konnte nicht verschoben werden",
+    "loadingEditor": "Editor wird geladen…",
+    "saveFailed": "Speichern fehlgeschlagen: {error}",
+    "saved": "{path} gespeichert",
+    "truncated": "Gekürzt",
+    "binaryPreviewOmitted": "Binärdatei — Vorschau ausgelassen."
+  }
+}
