@@ -17,8 +17,8 @@
  *   - stop (`stop()`): soft tree signal, grace, then forced tree end (Windows
  *     always; POSIX where the CLI was started detached).
  */
-import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { MISSION_STOP_GRACE_MS, stopProcessGroup, stopProcessTreeWithGrace } from './host/kill-tree.js';
+import { ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { MISSION_STOP_GRACE_MS, forceEndProcessTree, stopProcessTreeWithGrace } from './host/kill-tree.js';
 
 export type MissionStopOpts = {
   /** How long a soft stop waits before the forced end. */
@@ -72,13 +72,16 @@ function isProcessAlive(pid: number | undefined): boolean {
 /** The handle of a spawned backend CLI. */
 export function processHandle(proc: ChildProcessWithoutNullStreams): MissionHandle {
   const ended = (): boolean => proc.exitCode !== null || proc.signalCode !== null;
+  // A tree is ended by the pid of its root: only a process Node itself started
+  // has one that is certainly ours. Anything else is asked through its own `kill`.
+  const spawned: boolean = proc instanceof ChildProcess;
   let stopping = false;
   return {
     get pid() { return proc.pid; },
     kill: (signal) => {
       if (ended()) return;
-      if (signal === 'SIGKILL') {
-        stopProcessGroup(proc, 'SIGKILL');
+      if (signal === 'SIGKILL' && spawned) {
+        forceEndProcessTree(proc);
         return;
       }
       // Polite interrupt: root only — the CLI finishes its turn.
@@ -87,6 +90,7 @@ export function processHandle(proc: ChildProcessWithoutNullStreams): MissionHand
     stop: (opts) => {
       if (ended() || stopping) return;
       stopping = true;
+      if (!spawned) { proc.kill('SIGTERM'); return; }
       stopProcessTreeWithGrace(proc, { graceMs: opts?.graceMs ?? MISSION_STOP_GRACE_MS });
     },
     ended,

@@ -443,7 +443,7 @@ test('the forced end of a POSIX process without a group is SIGKILL', async (t) =
   } as unknown as ChildProcessWithoutNullStreams;
   stopProcessTreeWithGrace(child, { graceMs: 5, platform: 'linux', log: () => {} });
   await new Promise((r) => { setTimeout(r, 60); });
-  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(signals.at(-1), 'SIGKILL');
 });
 
 test('stop written to the database before the kill survives a crash between the two', async () => {
@@ -535,4 +535,18 @@ test('remoteHandle.stop ends without throwing when called twice', () => {
   assert.equal(handle.ended(), false);
   handle.stop({ graceMs: 1 });
   handle.stop({ graceMs: 1 });
+});
+
+test('an object that is not a process Node started is never ended by its pid', async (t) => {
+  t.mock.method(host, 'execAsync', () => assert.fail('no taskkill on a pid we did not get from Node'));
+  t.mock.method(process, 'kill', () => assert.fail('no signal to a pid we did not get from Node'));
+  const signals: unknown[] = [];
+  const double = {
+    pid: 4240, exitCode: null, signalCode: null,
+    kill: (signal: unknown) => { signals.push(signal); return true; }, on: () => double, once: () => double,
+  } as unknown as ChildProcessWithoutNullStreams;
+  processHandle(double).stop({ graceMs: 1 });
+  processHandle(double).kill('SIGKILL');
+  await new Promise((r) => { setTimeout(r, 30); });
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
 });

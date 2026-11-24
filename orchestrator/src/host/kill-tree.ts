@@ -40,11 +40,6 @@ function alreadyExited(child: ChildProcess): boolean {
   return child.exitCode !== null || child.signalCode !== null;
 }
 
-/** Never signal this process or its parent through a held child's pid field. */
-function isSelfPid(pid: number | undefined): boolean {
-  return pid === process.pid || pid === process.ppid;
-}
-
 /**
  * Soft-stop the tree: Windows `taskkill /T` without `/F`; POSIX detached group
  * gets SIGTERM; otherwise SIGTERM on the held root. No-op when the held child
@@ -53,11 +48,6 @@ function isSelfPid(pid: number | undefined): boolean {
 export function softStopProcessTree(child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
   if (alreadyExited(child)) return;
   const pid = child.pid;
-  // A test double may reuse this process's pid for liveness; never taskkill ourselves.
-  if (isSelfPid(pid)) {
-    try { child.kill('SIGTERM'); } catch { /* already gone */ }
-    return;
-  }
   if (platform === 'win32') {
     if (!pid) {
       try { child.kill('SIGTERM'); } catch { /* already gone */ }
@@ -89,11 +79,9 @@ export function softStopProcessTree(child: ChildProcess, platform: NodeJS.Platfo
 export function killProcessTree(
   child: ChildProcess,
   platform: NodeJS.Platform = process.platform,
-  signal: NodeJS.Signals = 'SIGTERM',
 ): void {
   if (alreadyExited(child)) return;
-  const endRoot = () => { try { child.kill(signal); } catch { /* already gone */ } };
-  if (isSelfPid(child.pid)) { endRoot(); return; }
+  const endRoot = () => { try { child.kill('SIGTERM'); } catch { /* already gone */ } };
   if (platform !== 'win32' || !child.pid) { endRoot(); return; }
   let answer: Promise<ExecResult>;
   try {
@@ -123,19 +111,21 @@ export function killProcessTree(
  */
 export function stopProcessGroup(child: ChildProcess, signal: NodeJS.Signals, platform: NodeJS.Platform = process.platform): void {
   const pid = child.pid;
-  if (isSelfPid(pid)) {
-    if (!alreadyExited(child)) {
-      try { child.kill(signal === 'SIGKILL' ? 'SIGKILL' : 'SIGTERM'); } catch { /* already gone */ }
-    }
-    return;
-  }
   // Negative pid = the group `detached` gave it. Never 0, which is our own
   // group, nor 1: -1 reaches every process this user may signal. A group can
   // still be signalled after its leader exits; on Windows there is no group.
   if (platform !== 'win32' && pid !== undefined && pid > 1) {
     try { process.kill(-pid, signal); return; } catch { /* already gone, or no group */ }
   }
-  killProcessTree(child, platform, signal);
+  killProcessTree(child, platform);
+}
+
+/** Ends a held child for good: its tree on Windows, its group and itself on POSIX. */
+export function forceEndProcessTree(child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
+  if (alreadyExited(child)) return;
+  stopProcessGroup(child, 'SIGKILL', platform);
+  // A mission is not detached: without a group the call above only asked (SIGTERM).
+  if (platform !== 'win32') { try { child.kill('SIGKILL'); } catch { /* already gone */ } }
 }
 
 /**
@@ -158,7 +148,7 @@ export function stopProcessTreeWithGrace(
     if (alreadyExited(child)) return;
     const forcedAt = Date.now();
     log(`[stop] forced end pid=${child.pid ?? '?'} at ${new Date(forcedAt).toISOString()} (${forcedAt - softAt} ms after soft)`);
-    stopProcessGroup(child, 'SIGKILL', platform);
+    forceEndProcessTree(child, platform);
   };
   const timer = setTimeout(force, graceMs);
   timer.unref();
