@@ -9,14 +9,49 @@ function luminance(hsl: string): number {
   return .2126 * channel(0) + .7152 * channel(8) + .0722 * channel(4);
 }
 function contrast(a: string, b: string) { const values = [luminance(a), luminance(b)].sort((x, y) => y - x); return (values[0]! + .05) / (values[1]! + .05); }
-test('five accents meet text contrast in both modes, including primary buttons', () => {
-  assert.equal(new Set(THEME_VARIANTS.map((v) => v.id)).size, 5);
+test('seven accents meet text contrast in both modes, including primary buttons', () => {
+  assert.equal(new Set(THEME_VARIANTS.map((v) => v.id)).size, 7);
   for (const v of THEME_VARIANTS) {
     assert.ok(contrast(v.dark, '0 0% 8%') >= 4.5, `${v.id}: dark button text`);
     assert.ok(contrast(v.light, '0 0% 100%') >= 4.5, `${v.id}: light button text`);
     assert.ok(contrast(v.dark, '220 9% 16%') >= 4.5, `${v.id}: dark accent text`);
     assert.ok(contrast(v.light, '220 12% 94%') >= 4.5, `${v.id}: light accent text`);
   }
+});
+test('Azure night is a blue-cyan accent with soft corners', () => {
+  const v = THEME_VARIANTS.find((row) => row.id === 'azure-night');
+  assert.ok(v, 'azure-night is registered');
+  assert.equal(v.name, 'Azure night');
+  assert.equal(v.radius, 10);
+  const hue = Number(v.dark.split(' ')[0]);
+  assert.ok(hue >= 185 && hue <= 215, `azure-night dark hue is blue-cyan, got ${hue}`);
+  const css = themeVariantCss('azure-night');
+  assert.match(css, /--primary: 19[0-9] /);
+  assert.match(css, /:root \{[^}]*--surface-0: 2[01]\d /, 'dark surfaces are blue');
+  assert.doesNotMatch(css, /:root\.light \{[^}]*--surface-0/, 'the light scheme keeps the shared surfaces');
+  const token = (name: string) => css.match(new RegExp(`${name}: ([^;]+);`))![1]!;
+  for (const surface of ['--surface-0', '--surface-4']) {
+    assert.ok(contrast(v.dark, token(surface)) >= 4.5, `accent on ${surface}`);
+    assert.ok(contrast(token('--muted-foreground'), token(surface)) >= 4.5, `captions on ${surface}`);
+  }
+});
+test('Flight deck is a sharp instrument panel theme with hairlines and a tight grid', () => {
+  const v = THEME_VARIANTS.find((row) => row.id === 'flight-deck');
+  assert.ok(v, 'flight-deck is registered');
+  assert.equal(v.name, 'Flight deck');
+  assert.equal(v.radius, 0);
+  const css = themeVariantCss('flight-deck');
+  assert.match(css, /--radius: 0px/);
+  assert.match(css, /--timon-island-gap: 4px/);
+  assert.match(css, /--timon-island-radius: 2px/);
+  assert.match(css, /--timon-panel-hairline: 1px/);
+  assert.doesNotMatch(css, /Star Trek|NASA|Halo|Iron Man|Apple|Windows|Microsoft|Sony|Nintendo/i);
+});
+test('saved teal and coral choices stay valid after the new variants land', () => {
+  assert.equal(readThemeVariant({ variant: 'teal' }), 'teal');
+  assert.equal(readThemeVariant({ variant: 'coral' }), 'coral');
+  assert.equal(readThemeVariant({ variant: 'azure-night' }), 'azure-night');
+  assert.equal(readThemeVariant({ variant: 'flight-deck' }), 'flight-deck');
 });
 test('corrupt variants recover to native default', () => {
   for (const value of [undefined, {}, [], 42, { variant: 'removed' }]) assert.equal(readThemeVariant(value), 'teal');

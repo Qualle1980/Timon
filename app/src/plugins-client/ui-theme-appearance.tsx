@@ -323,7 +323,7 @@ export function AppearanceSettings(): ReactElement {
       {selectedTheme === '@timon/ui-theme' && <fieldset className="pb-6 pt-4">
         <legend className="text-sm font-medium">{t('appearance.styleTitle')}</legend>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{t('appearance.styleHint')}</p>
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {THEME_VARIANTS.map((v) => <label key={v.id} className={cn('cursor-pointer overflow-hidden border bg-card transition-colors', variant === v.id ? 'border-primary ring-1 ring-primary' : 'border-border hover:border-muted-foreground', (saving || !variantReady) && 'pointer-events-none opacity-60')} style={{ borderRadius: v.radius }}>
             <div aria-hidden="true" className="flex h-20 gap-2 bg-background p-3">
               <div className="w-5 bg-muted" style={{ borderRadius: v.radius * 0.6 }} />

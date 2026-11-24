@@ -870,6 +870,14 @@
       "graphite": {
         "name": "Graphite",
         "description": "Monochrome · contours francs"
+      },
+      "azure-night": {
+        "name": "Nuit azur",
+        "description": "Bleu · cyan nocturne"
+      },
+      "flight-deck": {
+        "name": "Pont de vol",
+        "description": "Instrument · traits fins"
       }
     },
     "background": {

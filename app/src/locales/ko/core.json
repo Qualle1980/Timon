@@ -1094,6 +1094,14 @@
       "graphite": {
         "name": "그래파이트",
         "description": "단색 · 뚜렷한 테두리"
+      },
+      "azure-night": {
+        "name": "애저 나이트",
+        "description": "파랑 · 시안 밤"
+      },
+      "flight-deck": {
+        "name": "플라이트 덱",
+        "description": "계기 · 헤어라인"
       }
     },
     "background": {

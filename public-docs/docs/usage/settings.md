@@ -274,6 +274,8 @@ Each generated title is one short call on the quota or credits of the chosen bac
 
 **Widget style** in Appearance sets **No borders** and **Transparent background** for every widget at once, so a wallpaper with frosted glass takes one switch instead of one menu per widget. Switching one of them restyles every widget at once, including those you styled one by one; a choice you make afterwards from a widget's own gear menu is kept, and **Follow the site style** in that menu hands the widget back to the site's. Select an installed theme from Appearance. Installed themes that are not selected remain in the gallery without overriding the current palette. **Timon**, the brand theme, ships with the app in a dark and a light version: the website's violet-tinted night in dark, beige instead of greys in light, peach and copper accents. It is the theme of every account created from version 0.1.7 on; an account that existed before keeps the theme it had, and can switch to Timon here.
 
+Under the built-in theme, **Style** offers seven accent presets. Besides Coral, Teal, Cobalt, Iris and Graphite, **Azure night** is a blue-and-cyan accent with soft corners on blue-tinted dark surfaces, and **Flight deck** is a sharp instrument-panel look: square corners, a tighter island grid and 1px hairlines on panels. Your saved choice, the default Teal, and the first-paint path stay as they were; both light and dark schemes are defined for every preset.
+
 Plugins can add fields to an existing tab or provide their own tab under **Plugins**. A manifest-only settings declaration generates a form automatically. Secret fields display whether a value is configured; they do not return the stored secret to the browser.
 
 ## Layout preferences
