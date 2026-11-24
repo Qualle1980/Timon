@@ -10,6 +10,8 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { waitUntil } from '../tests/helpers/wait-until.js';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+// The quota case would switch to another CLI seconds later, after its fake is gone.
+process.env.TIMON_FALLBACK_ENABLED = '0';
 // Replays in milliseconds: the policy is the same, the test does not wait 30 s.
 process.env.TIMON_TURN_RETRY_BASE_MS = '20';
 process.env.TIMON_TURN_RETRIES = '3';
@@ -27,6 +29,13 @@ invalidateSettingsCache();
   await mountOfficialProviders();
   await stubCodexSignIn();
 }
+
+// A replay may outlive the fake of one test: from here on this file never starts a program of the machine.
+const leaked: string[] = [];
+getHost().spawn = ((command: string) => {
+  leaked.push(command);
+  throw new Error('this test starts no real program');
+}) as ReturnType<typeof getHost>['spawn'];
 
 type TurnEnd = Extract<import('./bus.js').BusEvent, { kind: 'turn_complete' }>;
 
@@ -99,4 +108,9 @@ test('a one-shot process that exits 0 after a failed turn does not announce a co
   assert.ok(ends.length >= 2, String(ends.length));
   assert.deepEqual(ends.map((e) => e.outcome), ends.map(() => 'failed'));
   assert.equal(ends.filter((e) => e.ended).length, 1, 'the pilot is told once');
+});
+
+test('no replay left the fakes of this file', async () => {
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.deepEqual(leaked, []);
 });
