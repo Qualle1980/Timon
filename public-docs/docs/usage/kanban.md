@@ -299,6 +299,8 @@ chains landed (for example 1/7). A blocked sibling task keeps the idea open; a
 
 ![Full pipeline: code, then review when the code has a diff, then merge on a pass verdict, then doc when an agent holds the librarian role. Changes requested return to another code round, three rounds at most, then the task is blocked. code-self and code-group have no automatic review.](/img/diagrams/kanban-pipeline.svg)
 
+A review approves the commit it read, recorded when the review starts. If the branch changes afterwards, cannot be read, or the review is older than this rule, the merge goes **Blocked** with the reason: run the review again (set it back to pending), then set the merge back to pending. The same check is made when the merge is closed. A `code` task of this pipeline that leaves nothing to review (no change, no work return, no reviewer) goes **Blocked** too; a project outside Git is not concerned.
+
 The stages are described step by step in [How Timon works](how-timon-works.md#the-kanban-pipeline).
 
 A project can also land its jobs through a pull request instead of a local merge: see [Land a job through a pull request](pull-requests.md).

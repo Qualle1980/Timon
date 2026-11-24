@@ -46,7 +46,7 @@ import {
   type InterruptionReason,
 } from './interruption.js';
 import { MissionFenceRefusedError, profileLimits } from './resources.js';
-import { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal } from './code-gate.js';
+import { approvedCommits, branchHeadSha, codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, reviewBinding, reviewSources } from './code-gate.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
 import { ensureIntegrationBranch, usesIntegrationBranch } from './git-integration.js';
 import { chainLanding } from './chain-landing.js';
@@ -268,7 +268,7 @@ function fallbackOrchestratorMission(orchestratorName: string | null): string | 
  *  `merge` task's `review` deps, agreement across the WHOLE verification
  *  chain, and a `code` dep of a `full` pipeline only counts once its chain's
  *  merge is DONE, and one integrated into another base only once that base
- *  landed). Logic lives in merge-gate.ts. */
+ *  landed, and the `pass` is bound to the code as it is now). Logic lives in merge-gate.ts. */
 function depsGate(task: TaskRow): DepGate {
   return evaluateDeps(
     task,
@@ -279,7 +279,32 @@ function depsGate(task: TaskRow): DepGate {
       const row = dbApi.getTask(dep.id);
       return row ? chainLanding(row) : 'local';
     },
+    (review) => reviewSources(review.id),
   );
+}
+
+/** Blocks a task its gate refuses for good, or logs what it waits for. */
+function holdOnGate(task: TaskRow, gate: DepGate & { ok: false }): void {
+  // Justified refusal (a merge whose review didn't say `pass`): we
+  // move the task to BLOCKED with the reason rather than leaving it
+  // silently undispatched — a stall with no reason forces a manual
+  // investigation, and blocking emits `task_blocked` which wakes the
+  // orchestrator.
+  // Same for a wait that never ends: a review asked for changes and no
+  // repair iteration exists past the limit (TODO #322).
+  const stall = gate.blockedReason ? null : repairWaitStall(gate, Date.now());
+  const blockedReason = gate.blockedReason ?? stall?.reason ?? null;
+  if (blockedReason) {
+    console.warn(`[dispatcher] task ${task.id} → BLOCKED: ${blockedReason}`);
+    dbApi.updateTaskStatus(task.id, 'BLOCKED', {
+      blockedReason,
+      blockedReasonCode: gate.blockedReason ? gate.blockedReasonCode ?? null : stall?.code ?? null,
+    });
+    lastWaitLogged.delete(task.id);
+  } else if (gate.waitingFor && lastWaitLogged.get(task.id) !== gate.waitingFor) {
+    lastWaitLogged.set(task.id, gate.waitingFor);
+    console.log(`[dispatcher] task ${task.id} waiting: ${gate.waitingFor}`);
+  }
 }
 
 /** Last wait reason logged per task: the dispatcher ticks every few seconds,
@@ -410,6 +435,8 @@ export function worktreeDirective(
   /** Branch checked out in `wt.sourceRepo`, read by the caller (merge only);
    *  null for a detached HEAD, which never takes the fast-forward. */
   activeBranch?: string | null,
+  /** Commit this review run binds and judges; named so a pasted diff from creation cannot drift. */
+  judgedCommit?: string | null,
 ): string {
   if (!wt) return '';
   // Always repeat this on retries: existing links are preserved by preparation.
@@ -426,6 +453,14 @@ export function worktreeDirective(
     `otherwise its local tsc (\`npx tsc --noEmit\`). Never use a global TypeScript compiler. ` +
     `If dependencies are missing, report the missing prerequisite instead of installing them.`,
   ];
+  if (task.type === 'review' && judgedCommit) {
+    parts.push(
+      `\n\n## Judged commit — hard rule\n\n` +
+      `This run judges commit \`${judgedCommit}\` on \`${wt.branch}\` (the tip bound when the run started). ` +
+      `Read that commit (\`git show ${judgedCommit}\`, \`git diff ${wt.base}...${judgedCommit}\`); a diff pasted ` +
+      `earlier in the task description may be older. Your verdict applies to that commit only.`,
+    );
+  }
   const refresh = lastRefresh.get(task.id);
   if (refresh?.status === 'conflict') {
     parts.push(
@@ -483,6 +518,17 @@ export function worktreeDirective(
       `When your worktree is green, the final move:\n\n${finish}\n\n` +
       `Then use that FULL sha (40 hex) for \`timon task done --merged-sha\`.`,
     );
+    const approved = approvedCommits(task);
+    if (approved.length > 0) {
+      parts.push(
+        `\n\n## Approved commit — hard rule\n\n` +
+        `The review approved these commits, and nothing else:\n\n` +
+        approved.map((a) => `- \`${a.branch}\` at \`${a.sha}\``).join('\n') +
+        `\n\nRight before integrating, check that \`git rev-parse <source-branch>\` still gives that commit; if it ` +
+        `does not, merge nothing and \`timon task block\` with the reason. Never rebase, amend, add to or delete ` +
+        `the source branch: resolve conflicts in your own merge commit. The daemon refuses the close otherwise.`,
+      );
+    }
   }
   return parts.join('');
 }
@@ -544,7 +590,16 @@ export async function resolveWorktree(task: TaskRow): Promise<WorktreeInfo | nul
       // failure leaves the task starting on its base as-is, which is
       // still preferable to not launching it at all.
       lastRefresh.delete(task.id);
+      // A tip past the recorded one is the work of an interrupted run: the record
+      // stays, so that work is still measured as this iteration's.
+      const tip = branchHeadSha(task.worktree_path, task.branch_name);
+      const resumed = !!task.spawn_head_sha && tip !== task.spawn_head_sha;
       const outcome = await refreshWorktreeBase(task.worktree_path, task.base_branch);
+      // Tip after refresh: a correction is measured against this, not the refused commit
+      // alone. Before the next await: a daemon that stops there must not take the refresh for work.
+      if (task.type === 'code' && !resumed) {
+        dbApi.setTaskSpawnHead(task.id, branchHeadSha(task.worktree_path, task.branch_name));
+      }
       await prepareWorktreeDependencies(cfg.cwd, task.worktree_path);
       recordRefresh(task.id, task.base_branch, outcome);
       return {
@@ -567,6 +622,7 @@ export async function resolveWorktree(task: TaskRow): Promise<WorktreeInfo | nul
       // on their work (evening of 2026-09-05).
       const info = await createWorktree(task.id, cfg.cwd, task.base_branch ?? undefined);
       dbApi.setTaskWorktree(task.id, info.path, info.branch, info.base);
+      dbApi.setTaskSpawnHead(task.id, branchHeadSha(info.path, info.branch));
       console.log(`[dispatcher] worktree ${info.path} (branch=${info.branch}) for task ${task.id}`);
       return info;
     } catch (err) {
@@ -611,8 +667,9 @@ export async function resolveWorktree(task: TaskRow): Promise<WorktreeInfo | nul
   if (task.type === 'review') {
     let deps: string[];
     try { deps = JSON.parse(task.deps); } catch { return null; }
-    for (const depId of deps) {
-      const dep = dbApi.getTask(depId);
+    // A merge dependency has a worktree too: the code judged comes first.
+    const rows = deps.map((depId) => dbApi.getTask(depId));
+    for (const dep of [...rows.filter((d) => d?.type === 'code'), ...rows.filter((d) => d?.type !== 'code')]) {
       if (dep?.worktree_path && dep.branch_name && dep.base_branch && existsSync(dep.worktree_path)) {
         // The inherited worktree belongs to the parent, not the reviewer account.
         const cfg = loadConfig(dep.agent_name);
@@ -1206,26 +1263,7 @@ async function dispatch(): Promise<void> {
     }
     const gate = depsGate(task);
     if (!gate.ok) {
-      // Justified refusal (a merge whose review didn't say `pass`): we
-      // move the task to BLOCKED with the reason rather than leaving it
-      // silently undispatched — a stall with no reason forces a manual
-      // investigation, and blocking emits `task_blocked` which wakes the
-      // orchestrator.
-      // Same for a wait that never ends: a review asked for changes and no
-      // repair iteration exists past the limit (TODO #322).
-      const stall = gate.blockedReason ? null : repairWaitStall(gate, Date.now());
-      const blockedReason = gate.blockedReason ?? stall?.reason ?? null;
-      if (blockedReason) {
-        console.warn(`[dispatcher] task ${task.id} → BLOCKED: ${blockedReason}`);
-        dbApi.updateTaskStatus(task.id, 'BLOCKED', {
-          blockedReason,
-          blockedReasonCode: gate.blockedReason ? gate.blockedReasonCode ?? null : stall?.code ?? null,
-        });
-        lastWaitLogged.delete(task.id);
-      } else if (gate.waitingFor && lastWaitLogged.get(task.id) !== gate.waitingFor) {
-        lastWaitLogged.set(task.id, gate.waitingFor);
-        console.log(`[dispatcher] task ${task.id} waiting: ${gate.waitingFor}`);
-      }
+      holdOnGate(task, gate);
       continue;
     }
     lastWaitLogged.delete(task.id);
@@ -1345,13 +1383,27 @@ async function dispatch(): Promise<void> {
 
       const mcpServersOverride = taskMcpServers(roleMcpServers, task);
 
+      // What the review judges is the tip now: named in the brief and bound under
+      // the claim below. A commit landing after the bind makes its verdict stale.
+      const reviewBind = task.type === 'review' ? reviewBinding(taskId) : null;
       const prompt = composeTaskPrompt(
         taskId,
         brief,
         attachments,
         pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
-          worktreeDirective(task, wt, activeBranch),
+          worktreeDirective(task, wt, activeBranch, reviewBind?.sha),
       );
+      // The gate was read before the worktree was prepared: a commit that
+      // landed on the approved branch meanwhile holds the merge here. The close
+      // checks again, for a change made while the merge runs.
+      if (task.type === 'merge') {
+        const current = dbApi.getTask(taskId);
+        const recheck = current?.status === 'PENDING' ? depsGate(current) : null;
+        if (recheck && !recheck.ok) {
+          holdOnGate(task, recheck);
+          continue;
+        }
+      }
       // Last gesture before the effect: every refusal above leaves the task
       // unclaimed, so there is nothing to hand back on those paths. It also
       // drops a task closed or blocked while the steps above were awaited.
@@ -1363,6 +1415,13 @@ async function dispatch(): Promise<void> {
         continue;
       }
       claimed = true;
+      if (reviewBind && !dbApi.bindReviewRun(taskId, claim, reviewBind.sha, reviewBind.heads)) {
+        // Claim no longer matches: do not spawn with a former sha or done_comment.
+        liveClaims.delete(claim);
+        dbApi.releaseTaskClaim(taskId, claim);
+        console.log(`[dispatcher] task ${taskId} not spawned: review bind missed the claim`);
+        continue;
+      }
       const missionId = await spawnAgent(
         effectiveAgentName,
         prompt.text,
@@ -1861,7 +1920,9 @@ function autoCloseTask(task: TaskRow, missionId: string): 'DONE' | 'BLOCKED' {
     });
     return 'BLOCKED';
   }
-  dbApi.setTaskStatusOnly(task.id, 'DONE', autoCloseComment(task, missionId));
+  const comment = autoCloseComment(task, missionId);
+  // A reply kept as the report is a work return; the generic sentence is none.
+  dbApi.setTaskStatusOnly(task.id, 'DONE', comment, comment === AUTO_CLOSED_COMMENT);
   return 'DONE';
 }
 
