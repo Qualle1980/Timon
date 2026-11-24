@@ -22,7 +22,7 @@ test('unknown cost and tokens render as dashes, never $0.00', () => {
     },
   }));
   assert.match(html, /codex/);
-  assert.match(html, /unknown model|modèle inconnu|unbekanntes Modell/i);
+  assert.match(html, /unknown model/i);
   assert.doesNotMatch(html, /\$0\.00/);
   assert.match(html, /—/);
 });
