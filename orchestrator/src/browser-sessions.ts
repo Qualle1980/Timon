@@ -902,6 +902,7 @@ export function reconcileBrowserSessions(): void {
   // Browser up but relay dead: CDP goes mute, local sites unreachable — two
   // failures nothing reports. Relays are stateless, restarting them costs
   // nothing and touches neither the browser nor its session.
+  let hardened: boolean | undefined;
   for (const row of rows) {
     if (!live.has(row.container_name)) continue;
     const relays = [
@@ -910,6 +911,12 @@ export function reconcileBrowserSessions(): void {
     ];
     for (const relay of relays) {
       if (proxies.has(relay.name)) continue;
+      // Same refusal as a start: no container on a daemon without seccomp.
+      if (hardened === undefined) {
+        try { assertDockerSeccomp(); hardened = true; }
+        catch (err) { hardened = false; console.warn(`[browser] relays not restarted: ${(err as Error).message}`); }
+      }
+      if (!hardened) continue;
       if (containerExists(relay.name)) run(['rm', '-f', relay.name], STOP_TIMEOUT_MS);
       const r = run(relay.args, RUN_TIMEOUT_MS);
       console.log(

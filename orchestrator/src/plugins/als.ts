@@ -10,7 +10,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Request } from 'express';
 import { PLUGIN_OWNER_PREFIX } from '../users/api-tokens.js';
-import { viewerFromRequest } from '../users/identity.js';
+import { isPersonAuth, viewerFromRequest } from '../users/identity.js';
 import type { DbViewer } from '../users/owned.js';
 import { viewerAllows } from '../users/surfaces.js';
 
@@ -30,6 +30,8 @@ export type PluginRequestIdentity = {
    * do either.
    */
   unattended?: true;
+  /** A signed-in person sent this very request: not a mission's token, not a callback. */
+  person?: true;
 };
 
 const pluginRequestAls = new AsyncLocalStorage<PluginRequestIdentity>();
@@ -48,6 +50,7 @@ export function identityFromRequest(req: Request): PluginRequestIdentity {
     viewer: viewerFromRequest(req),
     user,
     ownerUserId: auth?.user?.id ?? null,
+    ...(isPersonAuth(auth) ? { person: true as const } : {}),
   };
 }
 
@@ -66,6 +69,11 @@ export function outsidePluginRequest<T>(fn: () => T): T {
 
 export function inPluginRequest(): boolean {
   return pluginRequestAls.getStore() !== undefined;
+}
+
+/** A signed-in person sent the request being handled. */
+export function pluginCallByPerson(): boolean {
+  return pluginRequestAls.getStore()?.person === true;
 }
 
 /** A job (no request) or an unattended callback: no human answers for this call. */

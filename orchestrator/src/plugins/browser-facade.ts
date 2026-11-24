@@ -16,6 +16,7 @@ import {
   GENERAL_BROWSER_SLUG, getBrowserSession, listBrowserSessions, startBrowserSession, stopBrowserSession,
   type BrowserSession,
 } from '../browser-sessions.js';
+import { pluginCallByPerson } from './als.js';
 import { auditPluginAction, PluginAdminError, type AdminCallerScope } from './admin-support.js';
 
 import type { PluginBrowserSession } from './contract/browser.js';
@@ -63,11 +64,10 @@ export function browserFor(scope: AdminCallerScope): ScopedBrowser {
       // starting mounts the project's directory.
       if (p !== GENERAL_BROWSER_SLUG && !dbApi.getProjectRow(p)) throw notFound(p);
       try {
-        // A request with a real account behind it is the person's approval.
-        // A plugin job (no person) must not start a browser without the card,
-        // and has no mission here to open one — refuse with a clear error (P24.4).
+        // A signed-in person's own request is the approval. A job, a webhook, a
+        // callback or a mission's token is not, and has no card here: refused (P24.4).
         const session = await startBrowserSession(p, viewer, {
-          caller: { person: !scope.job && !!scope.userId, missionId: null, agent: null },
+          caller: { person: pluginCallByPerson(), missionId: null, agent: null },
         });
         auditPluginAction(scope, 'browser.start', `project:${p}`);
         return view(session);
