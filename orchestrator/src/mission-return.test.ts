@@ -30,7 +30,8 @@ process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-mission-return-test-'
 const { AGENTS_DIR } = await import('./paths.js');
 const { dbApi } = await import('./db.js');
 const { enqueueMissionReturn } = await import('./mission-return.js');
-const { handleMissionTurnComplete, handleTaskDone } = await import('./wake.js');
+const { handleMissionTurnComplete, handleTaskDone, startWake } = await import('./wake.js');
+const { bus } = await import('./bus.js');
 const { sendAgentMessage } = await import('./agent-messages.js');
 
 const PILOT = 'p.main';
@@ -95,6 +96,19 @@ test('(c) mission killed mid-turn: the death does stack the return', () => {
   const sent = returnsOf(id);
   assert.equal(sent.length, 1);
   assert.equal(sent[0]?.status, 'failed');
+});
+
+test('(c2) a failed turn whose process lives on reports the failure; one that is finalised does not', () => {
+  const stop = startWake();
+  try {
+    const alive = delegated();
+    bus.publish({ kind: 'turn_complete', missionId: alive, outcome: 'failed', recoverable: true });
+    assert.equal(returnsOf(alive).length, 1);
+    assert.equal(returnsOf(alive)[0]?.status, 'failed');
+    const dying = delegated();
+    bus.publish({ kind: 'turn_complete', missionId: dying, outcome: 'failed' });
+    assert.equal(returnsOf(dying).length, 0, 'its finalisation reports it');
+  } finally { stop(); }
 });
 
 test('(d) mission with a task: a single task_closed, no mission_complete', () => {

@@ -73,6 +73,7 @@ import {
   classifyTurnFailure, isFailedResult, resultFailureText, tallyProviderRetry, turnRetryDelayMs, turnRetryPrompt,
   type ProviderRetryTally, type TransientFailureFields,
 } from './turn-retry.js';
+import { turnResultOutcome } from './turn-outcome.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
@@ -6420,7 +6421,12 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       if (!agent.switching) agent.steerCancelled = false;
       bus.publish({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' });
     } else if (!replaying && !echo) {
-      bus.publish({ kind: 'turn_complete', missionId: agent.missionId });
+      // No outcome reads as completed; a failure says so (P03.1).
+      const failed = turnResultOutcome(stored) === 'failed';
+      // The process stays up and nobody finalises it now: the pilot and the open
+      // task must still hear of it. A bounce or a limit has its own handling.
+      const recoverable = failed && !agent.rateLimited && !sterile && !tripped;
+      bus.publish({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const } : {}), ...(recoverable ? { recoverable } : {}) });
     }
     if (((sterile && !replaying) || tripped) && !echo && !steered) finalizeBouncedTask(agent);
     // A model switch requested during the turn: the process is idle now, so
