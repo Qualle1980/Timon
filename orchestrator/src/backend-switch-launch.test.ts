@@ -355,7 +355,7 @@ test("a person's stop while the new CLI is starting is not given back to the old
     return insertEvent(missionId, type, payload);
   }) as typeof dbApi.insertEvent;
   try {
-    await assert.rejects(switchMissionBackend(id, { backend: 'codex', contextMode: 'transcript' }));
+    await assert.rejects(switchMissionBackend(id, { backend: 'codex', contextMode: 'transcript' }), /was stopped/);
   } finally { dbApi.insertEvent = insertEvent; }
   const row = dbApi.getMission(id)!;
   assert.deepEqual([row.status, row.interrupted_reason], ['terminated', 'user_stop']);
@@ -391,6 +391,23 @@ test("a person's stop between the launch of a CLI and its registration ends that
   assert.deepEqual([row.status, row.interrupted_reason], ['terminated', 'user_stop']);
   assert.notEqual(children.at(-1)!.exitCode, null, 'the CLI is stopped');
   assert.equal(isRunning(id), false);
+});
+
+test("a steer whose new CLI is stopped as it launches is not reported as delivered", async () => {
+  const { id } = fixture();
+  dbApi.setMissionLlmOverrides(id, 'codex', null);
+  await respawnWithResume(id, 'Continue.');
+  duringSpawn = personStop(id);
+  assert.deepEqual(await steerMission(id, 'Take the other road.'), { outcome: 'not_running' });
+  assert.equal(dbApi.getMission(id)!.interrupted_reason, 'user_stop');
+});
+
+test("a relaunch whose new CLI is stopped as it launches is not reported as delivered", async () => {
+  const id = await idleChat();
+  dbApi.setMissionPermissionModeOverride(id, 'plan');
+  duringSpawn = personStop(id);
+  await assert.rejects(sendToAgent(id, 'Go on.'), /stopped/);
+  assert.equal(dbApi.getMission(id)!.interrupted_reason, 'user_stop');
 });
 
 test("a switch asked by a person after their own stop still works", async () => {

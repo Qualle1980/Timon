@@ -198,11 +198,11 @@ test('a stop on Windows ends the tree at once: nothing there asks a console prog
 
 test('soft stop on POSIX prefers the process group, then the root', (t) => {
   const kill = t.mock.method(process, 'kill', () => true);
-  softStopProcessTree(child(() => assert.fail('group took it'), 4242), 'linux');
+  softStopProcessTree(child(() => assert.fail('group took it'), 4242));
   assert.deepEqual(kill.mock.calls.map((c) => c.arguments), [[-4242, 'SIGTERM']]);
   kill.mock.mockImplementation(() => { throw new Error('ESRCH'); });
   const signals: string[] = [];
-  softStopProcessTree(child((signal) => signals.push(signal), 4242), 'linux');
+  softStopProcessTree(child((signal) => signals.push(signal), 4242));
   assert.deepEqual(signals, ['SIGTERM']);
 });
 

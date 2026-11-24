@@ -2927,6 +2927,7 @@ async function relaunchWithPermissionMode(
       dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
       throw err;
     }
+    if (stoppedByPerson(missionId)) throw new MissionStoppedError();
     return 'delivered';
   } finally {
     backendSwitches.delete(missionId);
@@ -3271,7 +3272,7 @@ export class MissionStoppedError extends Error {
 }
 
 /** A person's stop, asked for and not taken back (`reopenMission` takes it back). */
-function stoppedByPerson(missionId: string): boolean {
+export function stoppedByPerson(missionId: string): boolean {
   return dbApi.getMission(missionId)?.interrupted_reason === 'user_stop';
 }
 
@@ -3787,6 +3788,8 @@ export async function switchMissionBackend(
     // back: the mission keeps the end that stop gave it.
     const now = dbApi.getMission(missionId) ?? before;
     const stopped = now.interrupted_reason === 'user_stop';
+    // As opposed to the end of a mission this switch meant to reopen.
+    const stoppedMeanwhile = stopped && (before.interrupted_reason !== 'user_stop' || now.ended_at !== before.ended_at);
     const { status, ended_at, exit_code, interrupted_reason, return_notified } = stopped ? now : before;
     dbApi.restoreMissionHandover({ ...before, status, ended_at, exit_code, interrupted_reason, return_notified });
     if (remoteResume) dbApi.setMissionRemoteResume(missionId, remoteResume);
@@ -3802,6 +3805,7 @@ export async function switchMissionBackend(
       bus.publish({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason: cause });
       notifyParentOnComplete(missionId, 'terminated');
     }
+    if (stoppedMeanwhile) throw new MissionStoppedError();
     throw err;
   }
   parked.drop();
@@ -4081,6 +4085,7 @@ async function restartTurnWith(
       dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
       throw err;
     }
+    if (stoppedByPerson(missionId)) return { outcome: 'not_running' };
     return { outcome: 'steered', method: 'restart' };
   } finally {
     backendSwitches.delete(missionId);

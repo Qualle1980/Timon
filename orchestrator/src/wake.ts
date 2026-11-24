@@ -90,6 +90,7 @@ import {
   respawnWithResume,
   sendToAgent,
   spawnAgent,
+  stoppedByPerson,
   switchMissionBackend,
   loadConfig,
 } from './agent.js';
@@ -589,6 +590,10 @@ async function routeToOwnerMissions(
   for (const [missionId, batch] of byMission) {
     const msgs = requestDeliveryBatch(batch);
     const exactReply = msgs.some(isPinnedExchange);
+    // A mission a person stopped is not woken by what comes back to it, nor is
+    // its work handed to a new wake mission: the messages stay pending until
+    // the person writes to it again (`reopenMission` clears the cause).
+    if (stoppedByPerson(missionId)) continue;
     // Turn in progress: injecting now would clobber the turn accounting
     // (turnActive/turnSince), the very one the hung and turn budget reaps read. We
     // defer — unless it lasts too long, in which case we fall back to spawn.
@@ -658,6 +663,8 @@ async function routeToOwnerMissions(
         `[wake] ${agent}: ${msgs.length} msg(s) delivered into mission ${missionId.slice(0, 8)}`,
       );
     } catch (err) {
+      // Stopped while its agent was being restarted: same as above.
+      if (err instanceof MissionStoppedError) continue;
       console.error(
         `[wake] ${agent}: delivery to ${missionId.slice(0, 8)} : ` +
         `${(err as Error).message} — ${exactReply ? 'reply remains pending in its original mission' : 'falling back to a wake mission'}`,
