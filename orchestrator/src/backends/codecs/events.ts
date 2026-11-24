@@ -18,6 +18,8 @@ import {
   type ProviderRetryPayload,
 } from '../types.js';
 
+import type { UsageCounters } from '../../turn-usage.js';
+
 export type TokenUsage = {
   inputTokens?: number | null;
   outputTokens?: number | null;
@@ -102,8 +104,11 @@ export function toolResultEvent(result: { toolUseId: string; content: string; is
 
 /** Closes a turn that went well. The runner reads `usage` to tell a turn that
  *  worked from one that produced nothing. A cost or token count the provider
- *  did not report is omitted or null — never coerced to 0. */
-export function resultSuccessEvent(done: { usage?: TokenUsage; totalCostUsd?: number | null } = {}): NormalizedEvent {
+ *  did not report is omitted or null — never coerced to 0. `counters` says what the
+ *  figures count; without it they are not attributed to the turn (`turn-usage.ts`). */
+export function resultSuccessEvent(
+  done: { usage?: TokenUsage; totalCostUsd?: number | null; counters?: UsageCounters } = {},
+): NormalizedEvent {
   const usage = done.usage;
   return {
     type: 'result',
@@ -111,6 +116,7 @@ export function resultSuccessEvent(done: { usage?: TokenUsage; totalCostUsd?: nu
       type: 'result',
       subtype: 'success',
       is_error: false,
+      ...(done.counters ? { usage_counters: done.counters } : {}),
       ...(done.totalCostUsd !== undefined && done.totalCostUsd !== null
         ? { total_cost_usd: done.totalCostUsd }
         : done.totalCostUsd === null ? { total_cost_usd: null } : {}),

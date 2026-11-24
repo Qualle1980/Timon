@@ -12,7 +12,7 @@ process.env.TIMON_HOME = home;
 process.env.PATH = join(home, 'empty-bin');
 writeFileSync(join(home, 'timon.config.json'), JSON.stringify({ agents: {} }));
 
-const { turnUsageOf, TURN_USAGE_TABLE_SQL } = await import('./turn-usage.js');
+const { turnUsageOf, initTurnUsage } = await import('./turn-usage.js');
 const { resultSuccessEvent, resultErrorEvent } = await import('./backends/codecs/events.js');
 const { quotaAnswerKind } = await import('./rate-limit.js');
 const { db, dbApi } = await import('./db.js');
@@ -155,8 +155,43 @@ test('month: sums of the known, count of the unknown, only what the viewer sees'
   assert.deepEqual(seen('u-none'), []);
 });
 
+test('a mission from before the table keeps its totals when its next turn is counted', () => {
+  const id = mission();
+  dbApi.updateMissionUsage(id, 5, 100, 50);
+  db.exec('DROP TABLE turn_usage; DROP TABLE IF EXISTS turn_usage_base;');
+  initTurnUsage(db);
+  initTurnUsage(db); // the second start seeds nothing again
+  turn(id, result(0.2));
+  const m = dbApi.getMission(id)!;
+  near(m.total_cost_usd, 5.2);
+  assert.deepEqual([m.tokens_in, m.tokens_out], [110, 54]);
+  const later = mission();
+  dbApi.updateMissionUsage(later, 7, 1, 1);
+  initTurnUsage(db);
+  turn(later, result(0.2));
+  near(dbApi.getMission(later)!.total_cost_usd, 0.2);
+});
+
+test('deleting the history of a mission keeps its totals', () => {
+  const id = mission();
+  turn(id, result(0.5));
+  turn(id, result(0.25));
+  dbApi.clearTurnUsage(id);
+  assert.deepEqual(dbApi.listTurnUsage(id), []);
+  turn(id, result(0.1));
+  const m = dbApi.getMission(id)!;
+  near(m.total_cost_usd, 0.85);
+  assert.deepEqual([m.tokens_in, m.tokens_out], [30, 12]);
+});
+
+test('codecs: usage counts for a turn when the caller says so', () => {
+  const said = resultSuccessEvent({ usage: { inputTokens: 5, outputTokens: 2 }, totalCostUsd: 0.1, counters: { cost: 'turn', tokens: 'turn' } });
+  assert.deepEqual([turnUsageOf(said.payload).input_tokens, turnUsageOf(said.payload).cost_usd], [5, 0.1]);
+  assert.equal(turnUsageOf(resultSuccessEvent({ usage: { inputTokens: 5 } }).payload).input_tokens, null);
+});
+
 test('the table is added twice without harm and goes with its mission', () => {
-  db.exec(TURN_USAGE_TABLE_SQL);
+  initTurnUsage(db);
   const id = mission();
   turn(id, result(0.1));
   db.prepare(`DELETE FROM events WHERE mission_id = ?`).run(id);

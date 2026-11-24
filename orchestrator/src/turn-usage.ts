@@ -7,6 +7,8 @@
  * in `payload.usage_counters`. What no codec declared is not attributed to a turn.
  */
 
+import type { Database } from 'better-sqlite3';
+
 export type UsageCounters = { cost?: 'turn' | 'process'; tokens?: 'turn' };
 export type TurnUsageStatus = 'reported' | 'partial' | 'missing';
 
@@ -105,8 +107,7 @@ export function turnUsageOf(
   };
 }
 
-/** Safe to run twice. */
-export const TURN_USAGE_TABLE_SQL = `
+const TURN_USAGE_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS turn_usage (
   id TEXT PRIMARY KEY,
   mission_id TEXT NOT NULL,
@@ -132,3 +133,27 @@ CREATE TABLE IF NOT EXISTS turn_usage (
 CREATE INDEX IF NOT EXISTS idx_turn_usage_mission ON turn_usage(mission_id, ts);
 CREATE INDEX IF NOT EXISTS idx_turn_usage_month ON turn_usage(ts, backend);
 `;
+
+/**
+ * Adds the table. `turn_usage_base` holds what a mission had counted without rows
+ * of its own: seeded once with the totals from before the table, then by
+ * `clearTurnUsage`. The mission's total is the base plus its rows.
+ */
+export function initTurnUsage(db: Database): void {
+  db.transaction(() => {
+    db.exec(TURN_USAGE_TABLE_SQL);
+    if (db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'turn_usage_base'`).get()) return;
+    db.exec(`
+CREATE TABLE turn_usage_base (
+  mission_id TEXT PRIMARY KEY,
+  cost_usd REAL,
+  tokens_in INTEGER,
+  tokens_out INTEGER,
+  FOREIGN KEY (mission_id) REFERENCES missions(id) ON DELETE CASCADE
+);
+INSERT INTO turn_usage_base (mission_id, cost_usd, tokens_in, tokens_out)
+  SELECT id, total_cost_usd, tokens_in, tokens_out FROM missions
+   WHERE total_cost_usd IS NOT NULL OR tokens_in IS NOT NULL OR tokens_out IS NOT NULL;
+`);
+  })();
+}

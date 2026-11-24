@@ -115,6 +115,12 @@ const STATUS_TONE: Record<Row['status'], { chip: string; dot: string }> = {
   },
 };
 
+/** Sum of what is known; null when nothing is. */
+function sumKnown(values: Array<number | null>): number | null {
+  const known = values.filter((n): n is number => n !== null);
+  return known.length ? known.reduce((s, n) => s + n, 0) : null;
+}
+
 function paletteFor(name: string) {
   const c = [
     'hsl(var(--primary))',
@@ -391,8 +397,8 @@ export function MissionsClient() {
     const terminal = done + terminated + failed;
     return {
       count: missions.length,
-      cost: missions.reduce((s, m) => s + (m.cost ?? 0), 0),
-      tok: missions.reduce((s, m) => s + (m.tokIn ?? 0) + (m.tokOut ?? 0), 0),
+      cost: sumKnown(missions.map((m) => m.cost)),
+      tok: sumKnown(missions.flatMap((m) => [m.tokIn, m.tokOut])),
       succ: terminal ? (done + terminated) / terminal : null,
       failed,
     };
@@ -429,8 +435,8 @@ export function MissionsClient() {
       </p>
       <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label={t('missionsPage.title')} value={formats.number.format(stats.count)} />
-        <Stat label={t('missionsPage.stats.totalCost')} value={formats.totalCost.format(stats.cost)} unit="USD" />
-        <Stat label={t('missionsPage.stats.tokens')} value={formats.compact.format(stats.tok)} unit={t('missionsPage.stats.inOut')} />
+        <Stat label={t('missionsPage.stats.totalCost')} value={stats.cost !== null ? formats.totalCost.format(stats.cost) : '—'} unit="USD" />
+        <Stat label={t('missionsPage.stats.tokens')} value={stats.tok !== null ? formats.compact.format(stats.tok) : '—'} unit={t('missionsPage.stats.inOut')} />
         <Stat
           label={t('missionsPage.stats.successRate')}
           value={stats.succ === null ? '—' : formats.percent.format(stats.succ)}

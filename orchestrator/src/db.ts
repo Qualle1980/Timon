@@ -78,7 +78,7 @@ import {
   setRedactionSource,
 } from './secrets/redact.js';
 import { daemonMessage, encodeDaemonMessage, type DaemonMessage } from './daemon-message.js';
-import { TURN_USAGE_TABLE_SQL, type MonthlyUsageBucket, type TurnUsage, type TurnUsageRow } from './turn-usage.js';
+import { initTurnUsage, type MonthlyUsageBucket, type TurnUsage, type TurnUsageRow } from './turn-usage.js';
 import { splitBackendInstance } from './backends/instance-id.js';
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
@@ -2199,7 +2199,7 @@ CREATE TABLE IF NOT EXISTS mission_span_totals (
 // Unknown figures stay NULL; a known zero stays 0. UNIQUE(event_id) makes a
 // replay a no-op; UNIQUE(mission_id, turn_key) lets a later complete report
 // correct the same turn without adding a row.
-db.exec(TURN_USAGE_TABLE_SQL);
+initTurnUsage(db);
 
 export {
   SPAN_KINDS, SPAN_STATUSES,
@@ -3798,9 +3798,11 @@ const updateUsageStmt = db.prepare(
 );
 const sumTurnUsageStmt = db.prepare(
   `UPDATE missions SET (total_cost_usd, tokens_in, tokens_out) = (
-     SELECT COALESCE(SUM(u.cost_usd), missions.total_cost_usd), COALESCE(SUM(u.input_tokens), missions.tokens_in),
-            COALESCE(SUM(u.output_tokens), missions.tokens_out)
-       FROM turn_usage u WHERE u.mission_id = missions.id)
+     SELECT COALESCE(SUM(u.cost_usd) + COALESCE(b.cost_usd, 0), missions.total_cost_usd),
+            COALESCE(SUM(u.input_tokens) + COALESCE(b.tokens_in, 0), missions.tokens_in),
+            COALESCE(SUM(u.output_tokens) + COALESCE(b.tokens_out, 0), missions.tokens_out)
+       FROM turn_usage u LEFT JOIN turn_usage_base b ON b.mission_id = u.mission_id
+      WHERE u.mission_id = missions.id)
    WHERE id = ?`,
 );
 const turnUsageEventStmt = db.prepare(`SELECT 1 FROM turn_usage WHERE event_id = ?`);
@@ -3828,6 +3830,10 @@ const upsertTurnUsageStmt = db.prepare(
       status = CASE WHEN excluded.status = 'missing' THEN status ELSE excluded.status END`,
 );
 const listTurnUsageStmt = db.prepare(`SELECT * FROM turn_usage WHERE mission_id = ? ORDER BY event_id`);
+const keepTurnUsageTotalStmt = db.prepare(
+  `INSERT OR REPLACE INTO turn_usage_base (mission_id, cost_usd, tokens_in, tokens_out)
+   SELECT id, total_cost_usd, tokens_in, tokens_out FROM missions WHERE id = ?`,
+);
 const clearTurnUsageStmt = db.prepare(`DELETE FROM turn_usage WHERE mission_id = ?`);
 const lastReportedCostStmt = db.prepare(
   `SELECT reported_cost_usd AS cost FROM turn_usage
@@ -6904,6 +6910,12 @@ export const dbApi = {
   listTurnUsage(missionId: string): TurnUsageRow[] {
     return listTurnUsageStmt.all(missionId) as TurnUsageRow[];
   },
+  /** The history of the mission is gone, its turns with it. Its totals stay. */
+  clearTurnUsage(missionId: string): void {
+    db.transaction(() => {
+      if (clearTurnUsageStmt.run(missionId).changes > 0) keepTurnUsageTotalStmt.run(missionId);
+    })();
+  },
   /** The amount a provider last reported in this mission, whatever it counted. */
   lastReportedCost(missionId: string): number | null {
     const row = lastReportedCostStmt.get(missionId) as { cost: number } | undefined;
@@ -9864,7 +9876,7 @@ export const dbApi = {
       const emptied = !left('events') && !(archive && left('archive.events'));
       if (emptied) {
         // History gone: drop the per-turn usage rows with it.
-        clearTurnUsageStmt.run(missionId);
+        dbApi.clearTurnUsage(missionId);
         // A row still waiting for its backfill has nothing left to fold in.
         db.prepare(`UPDATE mission_stats SET event_count = 0, ready = 1, backfill_cursor = backfill_upto
                      WHERE mission_id = ?`).run(missionId);
