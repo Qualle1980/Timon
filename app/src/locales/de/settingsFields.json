@@ -48,12 +48,12 @@
     "TIMON_SWITCH_TRANSCRIPT_MAX_TOKENS": {
       "label": "Vollständiges Transkript beim Backend-Wechsel",
       "description": "Ein Backend-Wechsel während einer Mission beginnt mit einer leeren Sitzung: Unterhalb dieser Schwelle wird das gesamte Transkript erneut gesendet (nichts geht verloren); oberhalb wird ersatzweise eine verlustbehaftete Zusammenfassung verwendet. 0 = immer zusammenfassen.",
-      "unit": "tokens"
+      "unit": "Token"
     },
     "TIMON_SWITCH_KICKOFF_MARGIN_BYTES": {
       "label": "Reserve für die Übergabe-Verpackung",
       "description": "Die Übergabenachricht verpackt den Kontext in Titel, Erklärung und Anschlussaufforderung. Dieser Platz wird von dem reserviert, was die Ziel-CLI akzeptiert, damit die Verpackung den Prompt nie über das Limit schiebt. Wirkt sich nur auf eine CLI aus, die ihren Prompt aus argv liest.",
-      "unit": "bytes"
+      "unit": "Byte"
     },
     "TIMON_MISSION_TITLE_MODEL": {
       "label": "Titelmodell",
@@ -301,7 +301,7 @@
     "TIMON_MEMORY_RECALL_MAX_CHARS": {
       "label": "Budget für Gedächtnisabrufe",
       "description": "Zeichenbudget für Gedächtnisabrufe im Prompt. Begrenzt die Token-Kosten des Einfügens.",
-      "unit": "characters"
+      "unit": "Zeichen"
     },
     "TIMON_MEMORY_SEARCH_CAP": {
       "label": "Maximale Ergebnisse der Gedächtnissuche",
@@ -370,7 +370,7 @@
     "TIMON_MEMORY_DECAY_HALFLIFE_DAYS": {
       "label": "Halbwertszeit des Vergessens",
       "description": "Geschwindigkeit des Vergessens: Nach einer Halbwertszeit hat ein ungenutzter Fakt die Hälfte seiner Bewertung verloren.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_MEMORY_DECAY_THRESHOLD": {
       "label": "Archivierungsschwelle",
@@ -379,7 +379,7 @@
     "TIMON_DIGEST_HOT_DAYS": {
       "label": "Zeitfenster für „aktive Projekte“",
       "description": "Aktivitätsfenster, nach dem ein Projekt in der globalen Übersicht nicht mehr als „aktiv“ gilt.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_DIGEST_HOT_MAX": {
       "label": "Beibehaltene aktive Projekte",
@@ -388,7 +388,7 @@
     "TIMON_DIGEST_CHAR_CAP": {
       "label": "Maximale Übersichtsgröße",
       "description": "Maximale Größe der globalen Übersicht. Sie wird in den Prompt eingefügt und kostet daher bei jeder betroffenen Mission Token.",
-      "unit": "characters"
+      "unit": "Zeichen"
     },
     "TIMON_SCORE_ENABLED": {
       "label": "Bewertung aktiviert",
@@ -415,7 +415,7 @@
     "TIMON_SCORE_STALE_DAYS": {
       "label": "Alter bis zur Neubewertung",
       "description": "Ein Projekt, das so lange nicht neu bewertet wurde, wird auch ohne aktuelle Aktivität erneut beurteilt.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_SCORE_SPACING_MS": {
       "label": "Abstand zwischen Projekten",
@@ -463,7 +463,7 @@
     "TIMON_DREAM_DEDUP_DAYS": {
       "label": "Deduplizierungsfenster",
       "description": "Ein innerhalb dieses Fensters bereits vorgeschlagener Ansatz wird nicht erneut vorgeschlagen. Ohne dies würden jede Nacht dieselben Ideen wiederkehren.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_DREAM_SPACING_MS": {
       "label": "Abstand zwischen Dreams",
@@ -504,12 +504,12 @@
     "TIMON_BACKUP_KEEP": {
       "label": "Aufbewahrte Sicherungen",
       "description": "Anzahl der nächtlichen Archive, die im Sicherungsordner des Timon-Arbeitsbereichs aufbewahrt werden. Direkt nach jeder Sicherung werden die ältesten Archive über diese Zahl hinaus gelöscht.",
-      "unit": "archives"
+      "unit": "Archive"
     },
     "TIMON_BACKUP_MAX_AGE_DAYS": {
       "label": "Sicherungen löschen, die älter sind als",
       "description": "Ältere Archive werden unabhängig von ihrer Anzahl direkt nach jeder Sicherung gelöscht. Das neueste Archiv bleibt immer erhalten. 0 = keine Altersgrenze, nur die obige Anzahl gilt.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_AGENT_TRASH_ENABLED": {
       "label": "Gelöschte Agenten im Papierkorb behalten",
@@ -518,7 +518,7 @@
     "TIMON_AGENT_TRASH_RETENTION_DAYS": {
       "label": "Papierkorb leeren nach",
       "description": "Ein gelöschter Agent wird so viele Tage nach dem Löschen endgültig entfernt. 0 = bleibt erhalten, bis er manuell entfernt wird.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_BRAIN_VAULT": {
       "label": "Obsidian-Vault-Ordner",
@@ -580,17 +580,17 @@
     "TIMON_BROWSER_RECORDING_RETENTION_DAYS": {
       "label": "Nicht erlernte Browseraufzeichnungen aufbewahren",
       "description": "Aufzeichnungen, aus denen kein Skill erstellt wurde, werden nach so vielen Tagen gelöscht. ≤ 0 bewahrt sie auf, bis sie manuell gelöscht werden.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_BROWSER_ANNOTATION_RETENTION_DAYS": {
       "label": "Offene Browseranmerkungen aufbewahren",
       "description": "Anmerkungen, die weder erledigt noch verworfen wurden, werden nach so vielen Tagen gelöscht. ≤ 0 bewahrt sie auf, bis sie manuell gelöscht werden.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_BROWSER_ANNOTATION_RESOLVED_RETENTION_DAYS": {
       "label": "Erledigte Browseranmerkungen aufbewahren",
       "description": "Erledigte oder verworfene Anmerkungen werden so viele Tage nach ihrer Erledigung gelöscht. ≤ 0 bewahrt sie auf, bis sie manuell gelöscht werden.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_CHROME_DEVTOOLS_MCP": {
       "label": "npm-Paket des chrome-devtools-MCP"
@@ -617,32 +617,32 @@
     "TIMON_EVENTS_HOT_DAYS": {
       "label": "Aktive Aufbewahrung der Ereignistabelle",
       "description": "0 = Archivierung aus. Danach wandern ältere Ereignisse nach ~/.timon/archive/events.db. Sie bleiben lesbar, sind aber in einem standardmäßigen Export oder einer Sicherung nicht mehr enthalten.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_EVENTS_RETENTION_DAYS": {
       "label": "Aufbewahrung des Missionsverlaufs",
       "description": "Nachrichten, Werkzeugaufrufe und Ausgaben einer Mission, die länger als diese Frist inaktiv ist, werden einmal täglich endgültig gelöscht, einschließlich archivierter Daten. Die Mission bleibt mit ihrem Titel in der Liste. Eine laufende Mission oder eine, die eine offene Aufgabe noch benötigt, behält ihren gesamten Verlauf. 0 behält alles.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_LEARNINGS_RETENTION_DAYS": {
       "label": "Aufbewahrung roher Gedächtnisfakten",
       "description": "Rohe Fakten, die Agenten nach ihren Missionen notiert haben (learnings sowie die learnings.jsonl-Dateien jedes Agents), werden ab diesem Alter einmal täglich endgültig gelöscht. Kuratierte Gedächtnisregeln sind nicht betroffen. 0 behält alles.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_TRACE_SPANS_RETENTION_DAYS": {
       "label": "Aufbewahrung der Missionszeitleiste",
       "description": "Die Zeitleiste einer seit dieser Frist beendeten Mission wird entfernt; Summen für Werkzeuge, Fehler und Dauer bleiben erhalten. Eine Schaltfläche an der Mission baut sie aus ihren Ereignissen wieder auf. Die eigenen Schritte eines Workflow-Laufs bleiben erhalten. 0 behält jede Zeitleiste.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_INTEGRATION_RECEIPT_RETENTION_DAYS": {
       "label": "Aufbewahrung zugestellter Integrationsnachrichten",
       "description": "Von einer Nachrichtenintegration zugestellte Nachrichten werden so lange aufbewahrt, um ein erneutes Senden durch den Anbieter zu erkennen, und danach gelöscht. Eine Nachricht ohne verbleibende Wiederholungen wird so lange nach ihrem Fehlschlag aufbewahrt, damit du sie erneut abspielen kannst. Noch verarbeitete Nachrichten werden nie gelöscht. 0 behält sie für immer.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_LOG_RETENTION_DAYS": {
       "label": "Protokollaufbewahrung",
       "description": "Tägliche Protokolldateien (Daemon, Desktop-App, Prompt-Dumps) im tmp-Ordner des Timon-Arbeitsbereichs werden ab diesem Alter gelöscht. 0 behält sie für immer.",
-      "unit": "days"
+      "unit": "Tage"
     },
     "TIMON_LOG_MAX_MB": {
       "label": "Obergrenze der Protokollgröße",
@@ -652,7 +652,7 @@
     "TIMON_TRACE_SPAN_MAX_BYTES": {
       "label": "Obergrenze der Trace-Span-Nutzlast",
       "description": "Maximale Größe der in trace_spans aufbewahrten Ein-/Ausgabe eines Spans (Werkzeugargumente, Werkzeugergebnis). Größere Werte werden gekürzt; die Ereignistabelle behält die vollständige Nutzlast.",
-      "unit": "bytes"
+      "unit": "Byte"
     },
     "TIMON_TTS_URL": {
       "label": "URL des externen TTS-Dienstes",
