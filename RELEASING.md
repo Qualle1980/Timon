@@ -5,6 +5,26 @@ package is built by GitHub Actions in this repository, on a GitHub-hosted
 runner for each system, from a commit of `main`. Nobody builds a published
 package on their own machine.
 
+## Brand check before any distribution
+
+The licences cover the code. They do not grant the Timon name, logo or mascot
+([LICENSING.md](LICENSING.md) § Trademarks, [TRADEMARKS.md](TRADEMARKS.md)). A
+fork that distributes a modified tree under those marks is refused on purpose:
+
+```bash
+node scripts/check-distribution-brand.mjs
+```
+
+The check reads `orchestrator/src/brand.ts`, compares product logo bytes to the
+upstream artwork, and verifies that every shipped third-party asset it can see
+is listed in `THIRD_PARTY_NOTICES.md`. It lists every reason and exits 1 when
+the tree is not ready; there is no bypass flag. Local development does not run
+it.
+
+This branch cannot hook the check into `.github/workflows/release.yml` or the
+one-line installers: those paths are listed in `.github/protected-paths`. Run
+the command by hand before you distribute a modified tree.
+
 Two workflows do the work:
 
 | Workflow | Starts | Publishes | Signed with |
