@@ -75,7 +75,9 @@
       "quota": "{name}: Die Aufgabe enthält bereits so viele Dateien wie möglich (20 Dateien, 100 MB).",
       "loadFailed": "Die angehängten Dateien konnten nicht gelesen werden.",
       "dismiss": "Ausblenden",
-      "partial": "Aufgabe gespeichert, aber einige Dateien konnten nicht gesendet werden: {names}"
+      "partial": "Aufgabe gespeichert, aber einige Dateien konnten nicht gesendet werden: {names}",
+      "sendFailed": "{name}: konnte nicht gesendet werden.",
+      "removeRefused": "{name} konnte nicht entfernt werden."
     },
     "agent": "Agent",
     "agentRequired": "Wähle den Agenten, der die Aufgabe ausführt.",
