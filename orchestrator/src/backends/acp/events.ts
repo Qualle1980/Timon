@@ -198,6 +198,8 @@ export class AcpEventMapper {
   private lastPlan = '';
 
   private cumulativeCost: number | null = null;
+  /** The agent named an amount during this turn. */
+  private costReported = false;
   private turnCostBase = 0;
   private context: { used: number; size: number } | null = null;
   private resulted = false;
@@ -217,6 +219,7 @@ export class AcpEventMapper {
     this.lastPlan = '';
     this.resulted = false;
     this.turnCostBase = this.cumulativeCost ?? 0;
+    this.costReported = false;
   }
 
   /** Same signature as `AcpTransport.onSessionUpdate`'s params. */
@@ -431,7 +434,10 @@ export class AcpEventMapper {
     if (cost) {
       const amount = num(cost.amount);
       const currency = str(cost.currency);
-      if (amount !== null && (currency === null || currency.toUpperCase() === 'USD')) this.cumulativeCost = amount;
+      if (amount !== null && (currency === null || currency.toUpperCase() === 'USD')) {
+        this.cumulativeCost = amount;
+        this.costReported = true;
+      }
     }
   }
 
@@ -450,7 +456,7 @@ export class AcpEventMapper {
     const failed = Boolean(outcome.error) || (stop !== null && FAILED_STOP_REASONS.has(stop));
     // A cumulative cost that went down means the agent restarted its counter.
     // No usage_update with a USD amount → cost stays unknown (absent), never 0.
-    const cost = this.cumulativeCost === null
+    const cost = this.cumulativeCost === null || !this.costReported
       ? null
       : this.cumulativeCost >= this.turnCostBase ? this.cumulativeCost - this.turnCostBase : this.cumulativeCost;
     const u = outcome.usage;

@@ -366,3 +366,13 @@ test('a thought that would never end is bounded', () => {
   assert.ok(text.length < 300 * 1024);
   assert.match(text, /reasoning truncated/);
 });
+
+test('a turn without a cost update costs an unknown amount, not zero, after one that had a cost', () => {
+  const m = new AcpEventMapper();
+  m.beginTurn();
+  m.update(upd({ sessionUpdate: 'usage_update', used: 1, size: 10, cost: { amount: 0.5, currency: 'USD' } }));
+  const cost = (events: ReturnType<typeof m.finishTurn>) => (events.find((e) => e.type === 'result')!.payload as { total_cost_usd?: number }).total_cost_usd;
+  assert.equal(cost(m.finishTurn({ stopReason: 'end_turn' })), 0.5);
+  m.beginTurn();
+  assert.equal(cost(m.finishTurn({ stopReason: 'cancelled' })), undefined);
+});

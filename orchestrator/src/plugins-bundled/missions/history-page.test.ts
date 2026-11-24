@@ -315,6 +315,16 @@ test('a cut behind the folded one is read whole, and the fold ahead stays', asyn
   assert.deepEqual((await get(`/api/missions/${grow.id}?tail=3`)).json.prelude, ahead);
 });
 
+test('the prelude adds what each turn cost, not what a process had reported so far', async () => {
+  const m = newMission();
+  m.ins('user', user('three turns'));
+  for (const [reported, turn] of [[0.125, 0.125], [0.375, 0.25], [0.5, null]] as const) {
+    m.ins('result', { type: 'result', total_cost_usd: reported, usage: { input_tokens: 1, output_tokens: 1 }, timon_turn_usage: { cost_usd: turn } });
+  }
+  for (let i = 0; i < 6; i++) m.ins('assistant', says(`row ${i}`));
+  assert.deepEqual((await get(`/api/missions/${m.id}?tail=3`)).json.prelude!.stats, { tok: 6, cost: 0.375 });
+});
+
 /** A journal to fold, whose first row can be changed behind the fold's back. */
 function restartMission(): { id: string; ins: (type: string, payload: Record<string, unknown>) => number; firstTodo: number } {
   const m = newMission();
