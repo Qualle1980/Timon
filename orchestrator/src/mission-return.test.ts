@@ -102,7 +102,7 @@ test('(c2) a failed turn whose process lives on reports the failure; one that is
   const stop = startWake();
   try {
     const alive = delegated();
-    bus.publish({ kind: 'turn_complete', missionId: alive, outcome: 'failed', recoverable: true });
+    bus.publish({ kind: 'turn_complete', missionId: alive, outcome: 'failed', ended: true, recoverable: false });
     assert.equal(returnsOf(alive).length, 1);
     assert.equal(returnsOf(alive)[0]?.status, 'failed');
     const dying = delegated();

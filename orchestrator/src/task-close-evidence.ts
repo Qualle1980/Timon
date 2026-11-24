@@ -6,6 +6,7 @@
  */
 import { listTaskAttachments } from './attachments.js';
 import {
+  branchHeadSha,
   branchWork,
   codeCloseRefusal,
   effectiveMergeSha,
@@ -58,6 +59,9 @@ export function missionLastTurnFailed(missionId: string): boolean {
 function codeRunEvidence(task: TaskRow): boolean {
   if (task.merged_commit_sha) return true;
   if (!task.branch_name) return false;
+  // Commits of a former run are not this one's. Recorded by the dispatcher when the
+  // run starts, and kept when an interrupted run is resumed.
+  if (task.spawn_head_sha && branchHeadSha(taskRepo(task), task.branch_name) === task.spawn_head_sha) return false;
   const git = inspectGitBranch(
     task.worktree_path,
     task.branch_name,
@@ -83,14 +87,6 @@ function artefactEvidence(taskId: string, missionId: string): boolean {
   } catch {
     return false;
   }
-}
-
-/** The report the agent wrote itself before its process ended. The sentences the
- *  daemon writes on an automatic close are not one. */
-function reportedByAgent(task: TaskRow): boolean {
-  const comment = task.done_comment?.trim();
-  return !!comment && !task.auto_closed && !comment.startsWith('[auto-closed by the orchestrator]')
-    && !comment.startsWith("[closed from the agent's last reply");
 }
 
 /** Without Timon tools an agent cannot close anything: its last reply is the only
@@ -134,7 +130,7 @@ export function autoCloseEvidence(task: TaskRow, missionId: string): AutoCloseEv
     };
   }
 
-  if (reportedByAgent(task) || replyIsReport(task, missionId)) return { refusal: null, code: null, params: {} };
+  if (replyIsReport(task, missionId)) return { refusal: null, code: null, params: {} };
 
   switch (task.type) {
     case 'code': {

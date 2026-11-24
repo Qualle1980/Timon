@@ -6,7 +6,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -136,4 +137,28 @@ test('chore with only a chat message is not evidence', () => {
   });
   dbApi.insertEvent(missionId, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'All tidy.' });
   assert.equal(autoCloseEvidence(dbApi.getTask(taskId)!, missionId).code, 'task_auto_close_no_evidence');
+});
+
+test('commits of a former run do not prove this one', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'timon-autoclose-git-'));
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], { cwd: repo, encoding: 'utf8', stdio: 'pipe' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('commit', '-q', '--allow-empty', '-m', 'init');
+  git('checkout', '-q', '-b', 'work');
+  writeFileSync(join(repo, 'a.txt'), 'a\n');
+  git('add', 'a.txt');
+  git('commit', '-q', '-m', 'former run');
+  const taskId = randomUUID();
+  const missionId = randomUUID();
+  dbApi.createTask(taskId, 'code', 'p.coder', { type: 'code', baseBranch: 'main' });
+  dbApi.setTaskWorktree(taskId, repo, 'work', 'main');
+  dbApi.createMission(missionId, 'p.coder', 'code');
+  dbApi.assignTaskMission(taskId, missionId);
+  dbApi.insertEvent(missionId, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'Done.' });
+  dbApi.setTaskSpawnHead(taskId, git('rev-parse', 'HEAD'));
+  assert.equal(autoCloseEvidence(dbApi.getTask(taskId)!, missionId).code, 'task_auto_close_no_evidence');
+  writeFileSync(join(repo, 'b.txt'), 'b\n');
+  git('add', 'b.txt');
+  git('commit', '-q', '-m', 'this run');
+  assert.equal(autoCloseEvidence(dbApi.getTask(taskId)!, missionId).refusal, null);
 });

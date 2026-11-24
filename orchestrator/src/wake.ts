@@ -1599,9 +1599,10 @@ export function startWake(): () => void {
         // A turn that ends on a failure (quota exit) is not a
         // return: the process died without producing anything, and it is the
         // mission's finalisation that will tell the pilot what happened.
-        // Except when the process lives on: no finalisation is coming.
+        // Except when the turn is over and the process may live on: no finalisation
+        // is coming soon.
         if (ev.outcome !== 'failed') handleMissionTurnComplete(ev.missionId);
-        else if (ev.recoverable) handleMissionTurnComplete(ev.missionId, 'failed');
+        else if (ev.ended) handleMissionTurnComplete(ev.missionId, 'failed');
         if (ev.outcome !== 'failed' || ev.recoverable) void askUnclosedTaskMission(ev.missionId);
         const agent = wakeMissions.get(ev.missionId) ?? dbApi.getMission(ev.missionId)?.agent_name;
         wakeMissions.delete(ev.missionId);

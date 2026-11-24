@@ -73,7 +73,7 @@ import {
   classifyTurnFailure, isFailedResult, resultFailureText, tallyProviderRetry, turnRetryDelayMs, turnRetryPrompt,
   type ProviderRetryTally, type TransientFailureFields,
 } from './turn-retry.js';
-import { turnResultOutcome } from './turn-outcome.js';
+import { isQuotaAnswer, turnResultOutcome } from './turn-outcome.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
@@ -411,6 +411,10 @@ export type RunningAgent = {
    *  stopped for the steer (`switching`) keeps it: the next turn runs in another
    *  process, so every `result` this one still flushes is the stopped turn's. */
   steerCancelled?: boolean;
+  /** The last `result` was a failure: a clean process exit must not say otherwise. */
+  lastTurnFailed?: boolean;
+  /** The session broke and the process is being stopped: nobody may write to it. */
+  sessionFailing?: boolean;
   /** Open-span bookkeeping for the trace (`trace-recorder.ts`). Loaded at
    *  spawn from the mission's `running` spans, mutated by `backend.spans`. */
   spans: SpanState;
@@ -2691,7 +2695,7 @@ async function spawnTurn(args: {
       // One-shot backend, clean exit: the mission stays 'running' in the DB
       // so a follow-up user message can re-spawn into the same chat. We
       // just emit a turn_complete event for UI breadcrumbs.
-      bus.publish({ kind: 'turn_complete', missionId, outcome: 'completed' });
+      bus.publish({ kind: 'turn_complete', missionId, outcome: agent.lastTurnFailed ? 'failed' : 'completed' });
     }
   });
   if (startPromise) {
@@ -6144,6 +6148,7 @@ function openMissionSession(
     console.warn(`[${backend.name}:${missionId.slice(0, 8)}] session failed: ${message}`);
     // The user reads this in the thread: the mission would otherwise end with
     // no word about why.
+    agent.sessionFailing = true;
     emit({
       type: 'result',
       payload: { type: 'result', subtype: 'error', is_error: true, error: message, total_cost_usd: 0 },
@@ -6413,7 +6418,10 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     // turn proves nothing of the sort, though: before the breaker existed, the
     // very bounce of a dry backend lifted its own exclusion here, on a `result`
     // carrying no rate-limit signal.
-    if (!agent.rateLimited && !sterile) {
+    const quotaAnswer = isQuotaAnswer(stored);
+    const failed = !steered && turnResultOutcome(stored) === 'failed';
+    agent.lastTurnFailed = failed;
+    if (!agent.rateLimited && !sterile && !quotaAnswer) {
       clearBackendCooldown(agent.backend.name);
       dbApi.setMissionInterrupted(agent.missionId, null);
     }
@@ -6421,12 +6429,11 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       if (!agent.switching) agent.steerCancelled = false;
       bus.publish({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' });
     } else if (!replaying && !echo) {
-      // No outcome reads as completed; a failure says so (P03.1).
-      const failed = turnResultOutcome(stored) === 'failed';
-      // The process stays up and nobody finalises it now: the pilot and the open
-      // task must still hear of it. A bounce or a limit has its own handling.
-      const recoverable = failed && !agent.rateLimited && !sterile && !tripped;
-      bus.publish({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const } : {}), ...(recoverable ? { recoverable } : {}) });
+      // No outcome reads as completed; a failure says so (P03.1). The process may
+      // stay up for long: the pilot hears of the failure now (`ended`). The open task
+      // is only asked about when the provider can answer, not after a bounce or a limit.
+      const recoverable = !agent.rateLimited && !sterile && !tripped && !quotaAnswer && !agent.sessionFailing;
+      bus.publish({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const, ended: true, recoverable } : {}) });
     }
     if (((sterile && !replaying) || tripped) && !echo && !steered) finalizeBouncedTask(agent);
     // A model switch requested during the turn: the process is idle now, so
@@ -6587,5 +6594,5 @@ function abandonTurnRetry(missionId: string, reason: string): void {
   const payload = { type: 'turn_retry_abandoned', reason };
   const row = dbApi.insertEvent(missionId, 'turn_retry_abandoned', payload);
   bus.publish({ kind: 'event', missionId, type: 'turn_retry_abandoned', timestamp: row.timestamp, payload });
-  bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed' });
+  bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true });
 }

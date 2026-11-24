@@ -54,7 +54,7 @@ test('an automatic closing without evidence is BLOCKED and says why', () => {
   } finally { stop(); }
 });
 
-test('the comment of an agent that closed just before dying is not overwritten', () => {
+test('the comment of an agent is kept, and is no proof: it may come from a former run', () => {
   const stop = watchMissionComplete();
   try {
     const { taskId, missionId } = dispatched();
@@ -63,7 +63,7 @@ test('the comment of an agent that closed just before dying is not overwritten',
     dbApi.updateTaskStatus(taskId, 'IN_PROGRESS', { doneComment: 'refonte livrée, 3 fichiers' });
     completes(missionId);
     const task = dbApi.getTask(taskId);
-    assert.equal(task?.status, 'DONE');
+    assert.equal(task?.status, 'BLOCKED');
     assert.equal(task?.done_comment, 'refonte livrée, 3 fichiers');
   } finally { stop(); }
 });
@@ -175,7 +175,7 @@ test('reconciliation keeps the comment of an agent that closed partially', async
   dbApi.finishMission(missionId, 'completed', 0);
   await reconcileOrphanedTasks();
   const task = dbApi.getTask(taskId);
-  assert.equal(task?.status, 'DONE');
+  assert.equal(task?.status, 'BLOCKED');
   assert.equal(task?.done_comment, 'migration livrée');
 });
 
