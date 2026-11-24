@@ -8,8 +8,8 @@
  */
 
 import type { Database } from 'better-sqlite3';
+import type { UsageCounters } from './backends/codecs/events.js';
 
-export type UsageCounters = { cost?: 'turn' | 'process'; tokens?: 'turn' };
 export type TurnUsageStatus = 'reported' | 'partial' | 'missing';
 
 export type TurnUsage = {
