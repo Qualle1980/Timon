@@ -1,0 +1,66 @@
+{
+  "eventsPage": {
+    "title": "Ereignisstrom",
+    "clear": "Leeren"
+  },
+  "kanbanPage": {
+    "paramsTip": {
+      "backend": "Backend:",
+      "model": "Modell:",
+      "permission": "Berechtigungen:",
+      "skills": "Skills:",
+      "mcp": "MCP:",
+      "tools": "Tools:"
+    }
+  },
+  "pluginHost": {
+    "renderFailed": "Das Plugin {id} konnte nicht dargestellt werden."
+  },
+  "roles": {
+    "custom": "Benutzerdefiniert",
+    "idPlaceholder": "z. B. designer",
+    "labelPlaceholder": "Designer"
+  },
+  "projectsForm": {
+    "workspacePlaceholder": "persönlich / Kunden / Nebenprojekte…",
+    "speechPlaceholder": "Kurze Projektbeschreibung, Kontext, Ziel…"
+  },
+  "licensePage": {
+    "keyPlaceholder": "{key} oder {token}"
+  },
+  "browserPanel": {
+    "native": {
+      "backspace": "Rücktaste"
+    }
+  },
+  "pluginsPage": {
+    "galleryRole": "Karussell"
+  },
+  "dreamsPage": {
+    "heading": "Träume"
+  },
+  "vault": {
+    "heading": "Tresor"
+  },
+  "memoryPage": {
+    "scopeOf": "Geltungsbereich {scope}",
+    "kind": {
+      "decision": "Entscheidung",
+      "pitfall": "Fallstrick",
+      "preference": "Präferenz"
+    },
+    "kinds": {
+      "decision": "Entscheidungen",
+      "pitfall": "Fallstricke",
+      "preference": "Präferenzen"
+    }
+  },
+  "agentsGrid": {
+    "age": {
+      "seconds": "{n} s",
+      "minutes": "{n} min",
+      "hours": "{n} Std.",
+      "days": "{n} T."
+    }
+  }
+}
