@@ -69,6 +69,20 @@ import { TitleModelBodySchema, effectiveTitleModel, instanceTitleModel, parseTit
 import { apiError } from '../../api-error.js';
 import { launchErrorStatus, missionLaunchErrorBody } from '../../resources.js';
 import { findReplyTarget, resolveReplyTo } from '../../reply-to.js';
+import {
+  IDEMPOTENCY_RESOLVE_PATH,
+  ownerFromUserId,
+  getIdempotency,
+  resolveIdempotent,
+} from '../../idempotency.js';
+
+const IdempotencyResolveBody = z.object({
+  scope: z.string().min(1).max(40).default('spawn'),
+  // No length limit: a spawn takes a key of any length.
+  key: z.string().min(1),
+  action: z.enum(['confirm', 'abandon']),
+  mission_id: z.string().min(1).max(80).optional(),
+}).strict();
 
 const TitleBodySchema = z.object({ title: z.string().max(200).nullable().optional() });
 const PermissionModeBodySchema = z.object({ mode: z.string().trim().min(1).max(40) }).strict();
@@ -532,6 +546,38 @@ export function registerRoutes(
     }
     dbApi.userMissionTitleModelSet(userId, value === null ? null : serializeTitleModelChoice(value));
     res.json({ value: value === null ? null : parseTitleModelChoice(serializeTitleModelChoice(value)), effective: effectiveTitleModel(userId).choice });
+  });
+
+  // Person-only: clear or confirm an ambiguous idempotency key after a crash.
+  app.post(IDEMPOTENCY_RESOLVE_PATH, (req, res) => {
+    if (!requireAuth(req, res)) return;
+    if (!isPersonAuth(req.auth) || !req.auth.user) {
+      res.status(403).json(apiError('idempotency_person_only', 'only a signed-in person may resolve an idempotency key'));
+      return;
+    }
+    const parsed = IdempotencyResolveBody.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json(apiError('idempotency_resolve_invalid', 'invalid idempotency resolve body'));
+      return;
+    }
+    const own = ownerFromUserId(req.auth.user.id);
+    // The daemon spawns for no account while no superadmin is active.
+    const unowned = ownerFromUserId(null);
+    const owner = req.auth.isSuperadmin
+      && !getIdempotency(parsed.data.scope, own, parsed.data.key)
+      && getIdempotency(parsed.data.scope, unowned, parsed.data.key) ? unowned : own;
+    const result = resolveIdempotent({
+      scope: parsed.data.scope,
+      owner,
+      key: parsed.data.key,
+      action: parsed.data.action,
+      missionId: parsed.data.mission_id ?? null,
+    });
+    if (!result.ok) {
+      res.status(409).json(apiError('idempotency_resolve_failed', result.reason, { detail: result.reason }));
+      return;
+    }
+    res.status(200).json({ ok: true });
   });
 
   app.post('/api/missions', handleSpawn);

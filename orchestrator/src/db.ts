@@ -841,6 +841,28 @@ CREATE INDEX IF NOT EXISTS idx_secret_access_secret ON secret_access(secret_id, 
 CREATE INDEX IF NOT EXISTS idx_secret_access_at ON secret_access(at);
 `);
 
+/**
+ * Sole DDL for persistent spawn/routine idempotency (P04). Callers in
+ * idempotency.ts only verify the table; they never recreate it.
+ */
+export const IDEMPOTENCY_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS idempotency (
+  scope TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  key TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('reserved', 'done', 'ambiguous')),
+  mission_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  boot_id TEXT NOT NULL,
+  PRIMARY KEY (scope, owner, key)
+);
+CREATE INDEX IF NOT EXISTS idx_idempotency_state_updated ON idempotency(state, updated_at);
+`;
+
+db.exec(IDEMPOTENCY_SCHEMA_SQL);
+
 // T.1 — ui_layout PK (owner, scope). SQLite cannot widen a PRIMARY KEY, so
 // existing installs rebuild the table once. Rows already stored become the
 // machine template (owner=''): Ada's first drag copy-on-writes, Bob is

@@ -42,7 +42,9 @@ const main = token('_main');
 let launches = 0;
 let lastLaunch: Parameters<Parameters<typeof createDelegationHandler>[0] & object>[3] | undefined;
 const delegation = createDelegationHandler(async (agent, brief, source, opts) => {
-  launches++; lastLaunch = opts; const id = randomUUID();
+  launches++; lastLaunch = opts;
+  // Honour the pre-allocated mission id the handler reserved for idempotency.
+  const id = opts?.missionId ?? randomUUID();
   dbApi.createMission(id, agent, brief, source, opts?.ownerUserId); return id;
 });
 const app = express();

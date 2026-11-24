@@ -36,6 +36,12 @@ import { recordDelivery } from './triggers/store.js';
 import { assertSpawnAllowed } from './plugins/policy.js';
 import { PLUGIN_OWNER_PREFIX } from './users/api-tokens.js';
 import type { BackupArchive } from './plugins/contract/backup.js';
+import {
+  completeIdempotent,
+  ownerFromUserId,
+  reserveIdempotent,
+  spawnRequestFingerprint,
+} from './idempotency.js';
 export type { BackupArchive } from './plugins/contract/backup.js';
 
 const TICK_INTERVAL_MS = 30_000;
@@ -493,6 +499,86 @@ export function runNightlyBackup(
   }
 }
 
+function nextAtAfter(r: RoutineRow, now: number): number {
+  try { return nextRunFromCron(r.cron_expr); }
+  catch { return now + 60_000; }
+}
+
+/**
+ * One due occurrence: reservation key is routine id + due time. The task (or
+ * backup) and the advance of next_run_at commit together so a crash neither
+ * loses nor doubles the run; two ticks cannot both fire the same due.
+ */
+function fireDueRoutine(r: RoutineRow, dueAt: number, now: number, inject?: () => void): void {
+  // Nightly backup must NOT use a reservation: a crash mid-export must run
+  // again at the next start (pre-P04 behaviour). Ordinary routines stay reserved.
+  if (r.id === BACKUP_ROUTINE_ID) {
+    inject?.();
+    const result = runNightlyBackup();
+    console.log(`[routines] backup ${result.out} (${result.bytes} octets)`);
+    recordDelivery({ triggerId: r.id, status: 'received', reason: `backup ${result.bytes} bytes` });
+    dbApi.markRoutineRun(r.id, now, nextAtAfter(r, now));
+    return;
+  }
+
+  const owner = ownerFromUserId(r.owner_user_id);
+  const key = `${r.id}:${dueAt}`;
+  const fingerprint = spawnRequestFingerprint({
+    agent: r.agent_name,
+    mission: r.prompt,
+    // Routine-specific stamps live in source_meta so the shared hasher accepts them.
+    source_meta: { routine_id: r.id, due_at: dueAt },
+  });
+
+  if (r.owner_user_id?.startsWith(PLUGIN_OWNER_PREFIX)) {
+    assertSpawnAllowed(r.owner_user_id.slice(PLUGIN_OWNER_PREFIX.length), now, 'ctx.routines');
+  }
+
+  db.transaction(() => {
+    const reserved = reserveIdempotent({ scope: 'routine', owner, key, fingerprint });
+    if (reserved.kind === 'replay' || reserved.kind === 'in_progress' || reserved.kind === 'ambiguous') {
+      if (dbApi.getRoutine(r.id)?.next_run_at === dueAt) {
+        dbApi.markRoutineRun(r.id, now, nextAtAfter(r, now));
+      }
+      return;
+    }
+    if (reserved.kind === 'fingerprint_conflict') {
+      throw new Error('routine idempotency fingerprint conflict');
+    }
+    if (reserved.kind === 'unavailable') {
+      throw new Error(reserved.message);
+    }
+    inject?.();
+    const taskId = randomUUID();
+    dbApi.createTask(taskId, r.name, r.agent_name, {
+      description: r.prompt,
+      type: r.task_type,
+      priority: 3,
+      ownerUserId: r.owner_user_id,
+      ...routineTaskExtras(r),
+    });
+    dbApi.setTaskRoutine(taskId, r.id);
+    dbApi.markRoutineRun(r.id, now, nextAtAfter(r, now));
+    completeIdempotent({ scope: 'routine', owner, key, missionId: taskId });
+    console.log(`[routines] ${r.id} (${r.name}) → task ${taskId}`);
+    recordDelivery({ triggerId: r.id, status: 'received', result: [{ type: 'task', ok: true, id: taskId }] });
+  })();
+}
+
+/**
+ * Test helper: run one due stamp through the same atomic path as the tick,
+ * with an optional injection point inside the transaction (before the task).
+ */
+export async function runRoutineDueTickForTests(
+  routineId: string,
+  dueAt: number,
+  inject?: () => void,
+): Promise<void> {
+  const r = dbApi.getRoutine(routineId);
+  if (!r) throw new Error(`routine not found: ${routineId}`);
+  fireDueRoutine(r, dueAt, Date.now(), inject);
+}
+
 /**
  * Tick: for each due routine, creates a Kanban task and moves
  * next_run_at to the next occurrence of the cron. Non-fatal on an individual
@@ -504,46 +590,17 @@ export async function tickRoutines(): Promise<void> {
   const due = dbApi.listDueRoutines();
   for (const r of due) {
     const now = Date.now();
+    const dueAt = r.next_run_at;
+    if (dueAt === null) continue;
     try {
-      if (r.id === BACKUP_ROUTINE_ID) {
-        const result = runNightlyBackup();
-        console.log(`[routines] backup ${result.out} (${result.bytes} octets)`);
-        recordDelivery({ triggerId: r.id, status: 'received', reason: `backup ${result.bytes} bytes` });
-      } else {
-        // A plugin's routine ticks with nobody in front: each task it opens is
-        // a spawn of that plugin, held to its approval and quota (TODO #591).
-        // A refusal skips this tick (the catch below logs it and moves on).
-        if (r.owner_user_id?.startsWith(PLUGIN_OWNER_PREFIX)) {
-          assertSpawnAllowed(r.owner_user_id.slice(PLUGIN_OWNER_PREFIX.length), now, 'ctx.routines');
-        }
-        const taskId = randomUUID();
-        dbApi.createTask(taskId, r.name, r.agent_name, {
-          description: r.prompt,
-          type: r.task_type,
-          priority: 3,
-          // The routine's creator: the task, and the mission it starts, run on
-          // that account's behalf.
-          ownerUserId: r.owner_user_id,
-          ...routineTaskExtras(r),
-        });
-        dbApi.setTaskRoutine(taskId, r.id);
-        console.log(`[routines] ${r.id} (${r.name}) → task ${taskId}`);
-        recordDelivery({ triggerId: r.id, status: 'received', result: [{ type: 'task', ok: true, id: taskId }] });
-      }
-      // Moves next_run_at forward — based on "now" so that a routine
-      // whose orchestrator was down does not catch up in bursts.
-      let nextAt: number;
-      try { nextAt = nextRunFromCron(r.cron_expr); }
-      catch { nextAt = now + 60_000; /* fallback: retry in 1 min */ }
-      dbApi.markRoutineRun(r.id, now, nextAt);
+      fireDueRoutine(r, dueAt, now);
     } catch (err) {
       console.error(`[routines] tick failed for ${r.id}:`, (err as Error).message);
       recordDelivery({ triggerId: r.id, status: 'error', reason: (err as Error).message });
       // Move next_run_at forward anyway so as not to loop on the same
       // broken routine on every tick (30s).
       try {
-        const nextAt = nextRunFromCron(r.cron_expr);
-        dbApi.markRoutineRun(r.id, now, nextAt);
+        dbApi.markRoutineRun(r.id, now, nextAtAfter(r, now));
       } catch { /* */ }
     }
   }
