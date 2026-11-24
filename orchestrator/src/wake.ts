@@ -277,8 +277,8 @@ type WakeState = {
   spawnFailures: number;
   /** No spawn attempt before this instant (exponential backoff). */
   retryAfter: number;
-  /** Messages whose wake a person stopped while it launched: no reason to launch
-   *  it again. They go out with the next message. In memory: lost on a restart. */
+  /** Messages that were waiting when a person stopped a launching wake: no reason
+   *  to launch another. They go out with the next message. In memory: lost on a restart. */
   stoppedBatch: Set<string>;
 };
 const wakeStates = new Map<string, WakeState>();
@@ -858,9 +858,12 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
   // FIRST RULE: deliver into the mission that commissioned the work. What
   // comes back has no precise destination (or could not be delivered) and
   // takes the historical path: spawn a wake mission.
-  const deliverable = requestDeliveryBatch(await routeToOwnerMissions(agent, pending));
+  const unrouted = await routeToOwnerMissions(agent, pending);
+  if (unrouted.every((m) => st.stoppedBatch.has(m.id))) return;
+  // Something new arrived: what the stop held back goes out too, in its order.
+  st.stoppedBatch.clear();
+  const deliverable = requestDeliveryBatch(unrouted);
   if (deliverable.length === 0) return;
-  if (deliverable.every((m) => st.stoppedBatch.has(m.id))) return;
 
   // Back-pressure (anti-freeze): at the global cap / under overload, defer and
   // retry in BACKPRESSURE_RETRY_MS (the recurring sweep retries too).
@@ -985,14 +988,13 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
     adoptSeries(deliverable, agent, missionId);
     wakeMissions.set(missionId, agent);
     st.lastWakeAt = spawnedAt;
-    st.stoppedBatch.clear();
     st.spawnFailures = 0;
     st.retryAfter = 0;
     console.log(`[wake] wake ${agent} (mission ${missionId.slice(0, 8)}, ${deliverable.length} msg delivereds)`);
   } catch (err) {
     if (err instanceof MissionStoppedError) {
-      st.stoppedBatch = new Set(deliverable.map((m) => m.id));
-      console.log(`[wake] wake ${agent} stopped by a person while it launched: ${deliverable.length} msg(s) wait for the next one`);
+      st.stoppedBatch = new Set(unrouted.map((m) => m.id));
+      console.log(`[wake] wake ${agent} stopped by a person while it launched: ${unrouted.length} msg(s) wait for the next one`);
       return;
     }
     recordSpawnFailure(agent, st, deliverable, err);
