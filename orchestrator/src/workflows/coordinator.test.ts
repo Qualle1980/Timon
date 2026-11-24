@@ -24,6 +24,7 @@ const dialect: Dialect = {
   defaultCmd: WITNESS_CLI, persistentProcess: false, finishMissionOnExit: false,
   sessionResumable: true, sessionStore: 'global', permissionModel: 'none', rateLimitReporting: 'none', hostedConnectors: false,
   async buildSpawn(opts) {
+    if (opts.cfg.model === 'stop') killAgent(opts.missionId, { source: 'test', reason: 'user_stop' });
     if (opts.cfg.model === 'reject') throw new Error('witness launch refused');
     seen.push({ agent: opts.agentName, mission: opts.missionId, input: opts.message, browserProfileId: opts.cfg.browser_profile_id });
     const output = [
@@ -287,4 +288,16 @@ test('an inline agent with an id that is not a skill id still runs: the id is dr
     bus.off('event', listener);
     for (const mission of dbApi.listMissionsByTrace(runId)) killAgent(mission.id, { source: 'test' });
   }
+});
+
+test('a pilot a person stops while it launches fails the run and is not launched again', async () => {
+  const { row, agent } = seed();
+  patchAgentConfig(agent, { model: 'stop' });
+  const before = seen.length;
+  const run = startWorkflowRun(row.id, { trigger: { kind: 'api' }, draft: true });
+  await until(() => dbApi.getWorkflowRun(run.id)?.status === 'failed');
+  await flushWorkflowReports();
+  assert.equal(seen.slice(before).filter((s) => s.agent === agent).length, 1);
+  const [pilot] = dbApi.listMissions(20, [agent]);
+  assert.deepEqual([pilot?.status, pilot?.interrupted_reason], ['terminated', 'user_stop']);
 });

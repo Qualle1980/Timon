@@ -11,7 +11,7 @@ import {
   type TaskRow,
   type TaskType,
 } from './db.js';
-import { BackendExhaustedError, spawnAgent, canSpawnMission, killAgent } from './agent.js';
+import { BackendExhaustedError, MissionStoppedError, spawnAgent, canSpawnMission, killAgent } from './agent.js';
 import { CwdUnusableError } from './cwd-check.js';
 import { taskProjectSlug } from './task-project.js';
 import { bus } from './bus.js';
@@ -1511,6 +1511,15 @@ async function dispatch(): Promise<void> {
       if (claimed && !released) {
         spawnFailures.delete(taskId);
         console.warn(`[dispatcher] task ${taskId} moved while its spawn failed: ${msg}`);
+        continue;
+      }
+      // Stopped by a person while it was launching: not replayed, like any stop of theirs.
+      if (err instanceof MissionStoppedError) {
+        spawnFailures.delete(taskId);
+        const outcome = dbApi.setTaskInterrupted(
+          taskId, 'user_stop', interruptionText(err.missionId, 'user_stop'), null, interruptionCode(err.missionId, 'user_stop'),
+        );
+        reportInterruptionOutcome(task, 'user_stop', outcome, `mission ${err.missionId}`);
         continue;
       }
       // Refused before spawn: nothing failed, and no spawn would do better until

@@ -20,7 +20,7 @@ process.env.TIMON_WAKE_SWEEP_MS = '100';
 await import('../tests/helpers/claude-provider.js');
 
 const { getHost } = await import('./host/index.js');
-const { upsertAgent, deleteAgent } = await import('./agent.js');
+const { killAgent, upsertAgent, deleteAgent } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
 const accounts = await import('./backends/accounts.js');
 const { startWake, spawnRetryDelayMs, expediteWakeRetry } = await import('./wake.js');
@@ -167,6 +167,58 @@ test('a legacy ownerless return is delivered as the owner of its task, not as a 
     await until(() => dbApi.getMessage(msg.id)?.status === 'picked');
     const wake = dbApi.listMissions(100, ['wsf-pilot']).find((m) => m.source_channel === 'wake');
     assert.equal(wake?.owner_user_id, ada.id);
+  } finally {
+    stop();
+    for (const child of children) child.kill();
+    host.spawn = original;
+  }
+});
+
+test('a wake a person stops while it launches is not launched again: its messages wait for the next one', { timeout: 30_000 }, async () => {
+  mkAgent('wsf-stopped', `claude@${adaAccount.id}`);
+  const host = getHost();
+  const original = host.spawn;
+  const children: ChildProcessWithoutNullStreams[] = [];
+  let launches = 0;
+  host.spawn = ((_cmd, _args, options) => {
+    const missionId = String(options?.env?.TIMON_MISSION_ID);
+    // What earlier tests left for other agents is not counted.
+    const ours = dbApi.getMission(missionId)?.agent_name === 'wsf-stopped';
+    if (ours) launches += 1;
+    if (ours && launches === 1) {
+      assert.equal(killAgent(missionId, { source: 'test', reason: 'user_stop' }), 'closed');
+      throw new Error('too late');
+    }
+    const child = new EventEmitter() as ChildProcessWithoutNullStreams;
+    child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    child.kill = () => { child.emit('exit', 0); child.emit('close', 0); return true; };
+    children.push(child);
+    return child;
+  }) as typeof host.spawn;
+  const stop = startWake();
+  try {
+    const from = sourceMission(ada.id);
+    const closedTask = () => {
+      const taskId = randomUUID();
+      dbApi.createTask(taskId, 'owned work', 'wsf-worker', { type: 'doc', ownerUserId: ada.id });
+      return taskClosed(from, 'wsf-stopped', { taskId, status: 'BLOCKED' });
+    };
+    const first = closedTask();
+    await until(() => launches === 1);
+    // Neither the sweep (100 ms) nor the end of a backoff may launch it again.
+    for (let i = 0; i < 4; i++) {
+      expediteWakeRetry('wsf-stopped');
+      await pause(400);
+    }
+    assert.equal(launches, 1);
+    assert.equal(dbApi.getMessage(first.id)?.status, 'pending');
+    const [wake] = dbApi.listMissions(100, ['wsf-stopped']);
+    assert.deepEqual([wake?.status, wake?.interrupted_reason], ['terminated', 'user_stop']);
+
+    const second = closedTask();
+    await until(() => dbApi.getMessage(second.id)?.status === 'picked');
+    assert.equal(dbApi.getMessage(first.id)?.status, 'picked', 'delivered with the next message');
+    assert.equal(launches, 2);
   } finally {
     stop();
     for (const child of children) child.kill();

@@ -1811,9 +1811,7 @@ export async function spawnAgent(
       presentation: opts.presentation,
     });
   } catch (err) {
-    // Stopped by a person before its launch failed: it has its end, and the caller
-    // links it like any stopped mission instead of starting another.
-    if (stoppedByPerson(missionId)) return missionId;
+    if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
     // Without this rollback the mission row stays status='running' forever
     // (e.g. missing system-prompt.md) — dispatcher then re-spawns the same
     // task every tick, accumulating thousands of zombie rows.
@@ -1831,6 +1829,9 @@ export async function spawnAgent(
     dbApi.finishMission(missionId, 'failed', -1, cause);
     throw err;
   }
+  // Stopped before its process was registered: the row is closed and announced,
+  // and nobody can link it to its work any more.
+  if (stoppedByPerson(missionId) && dbApi.getMission(missionId)?.status !== 'running') throw new MissionStoppedError(missionId);
   return missionId;
 }
 
@@ -2500,6 +2501,16 @@ async function spawnTurn(args: {
     // zero event, and the user reads an empty conversation with no cursor and
     // no error (Mac mini, 20/09/2026 — three missions, nothing on screen).
     logSpawnFailed(missionId, backend.name, launched?.spec.cmd ?? backend.name, err);
+    // A person stopped it first: that is its end, and it may be recorded already.
+    if (stoppedByPerson(missionId)) {
+      if (dbApi.getMission(missionId)?.status === 'running') {
+        const cause = dbApi.finishMission(missionId, 'terminated', 0, 'user_stop');
+        bus.publish({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason: cause });
+        notifyParentOnComplete(missionId, 'terminated');
+      }
+      disposeEphemeralAgentIfDone(agentName);
+      return;
+    }
     // Spawn failure (missing binary, EACCES…): the process never lived →
     // `crash`, the closest "system death" family.
     const reason = dbApi.finishMission(missionId, 'failed', 1, 'crash');
@@ -2849,10 +2860,10 @@ export async function sendToAgent(
   try {
     await (replay ? spawnRecoveredTurn(nextTurn) : spawnTurn(nextTurn));
   } catch (err) {
-    if (stoppedByPerson(missionId)) throw new MissionStoppedError();
+    if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
     throw err;
   }
-  if (stoppedByPerson(missionId)) throw new MissionStoppedError();
+  if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
   return 'delivered';
 }
 
@@ -2920,7 +2931,7 @@ async function relaunchWithPermissionMode(
     live.switching = true;
     live.terminationIntent = 'stopped';
     await stopProcessAndWait(live);
-    if (stoppedByPerson(missionId)) throw new MissionStoppedError();
+    if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
     if (dbApi.getMission(missionId)?.status !== 'running') dbApi.reopenMission(missionId);
     try {
       await spawnTurn({
@@ -2935,11 +2946,11 @@ async function relaunchWithPermissionMode(
         presentation,
       });
     } catch (err) {
-      if (stoppedByPerson(missionId)) throw new MissionStoppedError();
+      if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
       dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
       throw err;
     }
-    if (stoppedByPerson(missionId)) throw new MissionStoppedError();
+    if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
     return 'delivered';
   } finally {
     backendSwitches.delete(missionId);
@@ -3016,7 +3027,7 @@ export async function respawnWithResume(
   try {
     await (m.session_id ? spawnTurn(nextTurn) : spawnRecoveredTurn(nextTurn));
   } catch (err) {
-    if (stoppedByPerson(missionId)) throw new MissionStoppedError();
+    if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
     // Explicit cause: the exception happened AT LAUNCH (missing system
     // prompt, binary not found…). It's a crash, not a mystery — saying so
     // avoids finishMission's `unknown` net flattening it. A folder that is
@@ -3024,7 +3035,7 @@ export async function respawnWithResume(
     dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
     throw err;
   }
-  if (stoppedByPerson(missionId)) throw new MissionStoppedError();
+  if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
   return true;
 }
 
@@ -3282,7 +3293,7 @@ export class TurnInFlightError extends Error {}
 /** A person stopped the mission while its process was being replaced: the stop
  *  wins, nothing is launched and what was asked is not delivered. */
 export class MissionStoppedError extends Error {
-  constructor() { super('the mission was stopped while its agent was being restarted'); }
+  constructor(readonly missionId: string) { super('the mission was stopped while its agent was being started'); }
 }
 
 /** A person's stop, asked for and not taken back (`reopenMission` takes it back). */
@@ -3756,7 +3767,7 @@ export async function switchMissionBackend(
   }
   // Also a stop that landed while the context was being summarised. An earlier
   // one of a mission already over is not in the way: this switch reopens it.
-  if (stoppedByPerson(missionId) && (live || m.interrupted_reason !== 'user_stop')) throw new MissionStoppedError();
+  if (stoppedByPerson(missionId) && (live || m.interrupted_reason !== 'user_stop')) throw new MissionStoppedError(missionId);
   (live?.backend ?? backendMetadata(previousBackend)).dispose?.(missionId);
   // The old backend's per-mission folders (CODEX_HOME & co) leave the way of the
   // new CLI, and stay on disk until its turn has started.
@@ -3819,7 +3830,7 @@ export async function switchMissionBackend(
       bus.publish({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason: cause });
       notifyParentOnComplete(missionId, 'terminated');
     }
-    if (stoppedMeanwhile) throw new MissionStoppedError();
+    if (stoppedMeanwhile) throw new MissionStoppedError(missionId);
     throw err;
   }
   parked.drop();
