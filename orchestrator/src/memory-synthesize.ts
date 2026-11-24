@@ -27,6 +27,7 @@ import { reviseMemoryRule, supersedeMemoryRule } from './memory-session-fence.js
 import { oneShotTarget } from './backends/index.js';
 import {
   backgroundCallAllowed,
+  backgroundCallStillAllowed,
   backgroundCallMade,
   backgroundCallUnknown,
   type ModelCallRequester,
@@ -217,9 +218,9 @@ export function applyCuration(
 
 /** Curation of a scope (null slug = cross-project → global rules). */
 async function curateProject(slug: string | null, requestedBy: ModelCallRequester): Promise<void> {
-  if (requestedBy !== 'person' && !backgroundCallAllowed('memory_synth')) return;
   const all = dbApi.listRawLearnings(slug);
   if (all.length < settingNum('TIMON_MEMORY_SYNTH_MIN_FACTS')) return;
+  if (requestedBy !== 'person' && !backgroundCallAllowed('memory_synth')) return;
   const rows = all.slice(0, settingNum('TIMON_MEMORY_SYNTH_MAX_FACTS'));
   const label = slug ?? '(global)';
   const scope: 'project' | 'global' = slug ? 'project' : 'global';
@@ -241,7 +242,7 @@ async function curateProject(slug: string | null, requestedBy: ModelCallRequeste
   const { name, cfg } = baseCfg(slug);
   let out: string;
   try {
-    out = await oneShotPrompt(name, cfg, userMsg, CURATOR_SYSTEM_PROMPT);
+    out = await oneShotPrompt(name, cfg, userMsg, CURATOR_SYSTEM_PROMPT, undefined, undefined, () => requestedBy === 'person' || backgroundCallStillAllowed('memory_synth'));
     if (requestedBy !== 'person') backgroundCallMade('memory_synth');
   } catch (err) {
     if (requestedBy !== 'person') backgroundCallUnknown('memory_synth');

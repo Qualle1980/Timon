@@ -1450,6 +1450,12 @@ export async function askUnclosedTaskMission(
   // Only a task this very mission still holds: a requeued task now belongs to
   // another mission, and a DONE/BLOCKED one already carries its verdict.
   if (!task || task.status !== 'IN_PROGRESS' || task.mission_id !== missionId) return false;
+  const count = closureQuestions.get(missionId) ?? { asked: 0, delivered: 0 };
+  // Asked and ignored, whatever the gate says since.
+  if (count.delivered >= MAX_CLOSURE_QUESTIONS) {
+    dbApi.setMissionClosureIgnored(missionId, true);
+    return false;
+  }
   // Refused: nobody will ask, and replaying the task after the idle reap would
   // cost more calls than the question. The reap hands it to a person instead.
   // A failed turn is no clean end: its death stays a system death.
@@ -1457,12 +1463,8 @@ export async function askUnclosedTaskMission(
     if (!missionLastTurnFailed(missionId)) dbApi.markMissionClosureRefused(missionId);
     return false;
   }
-  const count = closureQuestions.get(missionId) ?? { asked: 0, delivered: 0 };
-  if (count.asked >= MAX_CLOSURE_QUESTIONS) {
-    // A question lost on the way is not one the agent ignored.
-    if (count.delivered >= MAX_CLOSURE_QUESTIONS) dbApi.setMissionClosureIgnored(missionId, true);
-    return false;
-  }
+  // A question lost on the way is not one the agent ignored.
+  if (count.asked >= MAX_CLOSURE_QUESTIONS) return false;
   closureQuestions.set(missionId, { ...count, asked: count.asked + 1 });
   try {
     const delivered = (await send(missionId, CLOSURE_QUESTION)) === 'delivered';

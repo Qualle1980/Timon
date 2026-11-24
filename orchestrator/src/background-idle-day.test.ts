@@ -198,3 +198,32 @@ test('a setting withdrawn during a pass stops its next call', async () => {
   assert.equal(launches - before, 1);
   assert.equal(counted().project_score?.calls, 1, 'a failed call is counted, as unknown');
 });
+
+test('a setting withdrawn during a call stops its retry on another model', async () => {
+  const { oneShotPrompt } = await import('./summary.js');
+  const spawn = host.spawn;
+  const run = async (allowed: () => boolean): Promise<number> => {
+    const before = launches;
+    host.spawn = ((...args: Parameters<typeof spawn>) => {
+      const child = spawn(...args);
+      // Before the exit the stub schedules: the CLI's word on the model.
+      process.nextTick(() => (child.stderr as PassThrough).emit('data', Buffer.from('unrecognized_model: no-such-model')));
+      return child;
+    }) as typeof spawn;
+    try {
+      await oneShotPrompt('idle.chat', { backend: 'claude', model: 'no-such-model', cwd: process.env.TIMON_HOME }, 'x', 'y', undefined, undefined, allowed).catch(() => '');
+    } finally { host.spawn = spawn; }
+    return launches - before;
+  };
+  assert.equal(await run(() => true), 2, 'control: the retry exists');
+  assert.equal(await run(() => false), 1);
+});
+
+test('a decision is counted only where a call could follow', async () => {
+  configure({ TIMON_BACKGROUND_MODEL_CALLS: '', TIMON_MEMORY_SYNTH_MIN_FACTS: '50', TIMON_DREAM_OPP_MAX: '0' });
+  try {
+    const day = await idleDay([]);
+    assert.equal(day.reasons.memory_synth, undefined);
+    assert.equal(day.reasons.dream_opportunity, undefined);
+  } finally { configure({ TIMON_MEMORY_SYNTH_MIN_FACTS: '1', TIMON_DREAM_OPP_MAX: '1' }); }
+});

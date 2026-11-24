@@ -109,6 +109,11 @@ export function backgroundCallAllowed(reason: BackgroundModelReason, now: number
   return false;
 }
 
+/** Before a second try of a call already allowed: the setting may be withdrawn meanwhile. Counts nothing. */
+export function backgroundCallStillAllowed(reason: BackgroundModelReason): boolean {
+  return allowedBackgroundReasons().has(reason);
+}
+
 /** A background call that actually reached a provider. */
 export function backgroundCallMade(reason: BackgroundModelReason, now: number = Date.now()): void {
   dbApi.bumpBackgroundModelCall(backgroundCallDay(now), reason, 'made');

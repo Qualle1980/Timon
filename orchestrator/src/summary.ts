@@ -253,6 +253,8 @@ export async function oneShotPrompt(
   systemPrompt: string = SUMMARY_SYSTEM_PROMPT,
   extraAllowedTools?: string[],
   timeoutMs?: number,
+  /** Asked again before a second launch: a background call may have been withdrawn since. */
+  mayRetry: () => boolean = () => true,
 ): Promise<string> {
   const target = oneShotTarget(agentCfg.backend, agentCfg.model);
   if (target.movedFrom) {
@@ -268,7 +270,7 @@ export async function oneShotPrompt(
     // of a tester with HTTP 404 (21/10/2026). One more try on the provider's
     // own default: the job is a summary, the exact model is not the point.
     const fallback = unknownModelFallback(target.backend.name, target.model, (err as Error).message);
-    if (!fallback.retry) throw err;
+    if (!fallback.retry || !mayRetry()) throw err;
     console.warn(`[summary] ${agentName}: ${target.backend.name} does not know model ${target.model}; retrying with ${fallback.model ?? 'its default model'}`);
     return await runOneShot(agentName, agentCfg, target.backend, fallback.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs);
   }

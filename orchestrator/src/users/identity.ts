@@ -325,6 +325,22 @@ export function rejectUnlessAny(req: Request, res: Response, permissions: readon
 }
 
 /**
+ * A pass that calls a model because someone pressed a button: a signed-in person
+ * or the operator's CLI. A mission or a plugin asking is not a person asking.
+ * Returns true when the response has already been sent.
+ */
+export function rejectUnlessAskedByPerson(req: Request, res: Response): boolean {
+  if (!requireAuth(req, res)) return true;
+  if (isPersonAuth(req.auth) || req.auth?.kind === 'daemon-token') return false;
+  return forbidden(req, res, {
+    kind: 'permission',
+    permission: 'session',
+    reason: 'only a signed-in person may start this pass',
+    hint: 'Start it from the interface while signed in.',
+  });
+}
+
+/**
  * Operator-only: the daemon-token itself, not a session and not a
  * spoofable `X-TIMON-Agent` header. A session superadmin is still 403.
  * Returns true when the response has already been sent.

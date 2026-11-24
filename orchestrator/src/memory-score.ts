@@ -31,6 +31,7 @@ import { oneShotTarget } from './backends/index.js';
 import { isObjectivesPlaceholder } from './global-digest.js';
 import {
   backgroundCallAllowed,
+  backgroundCallStillAllowed,
   backgroundCallMade,
   backgroundCallUnknown,
   type ModelCallRequester,
@@ -141,7 +142,7 @@ async function scoreProject(
   const { name, cfg } = baseCfg(slug);
   let out: string;
   try {
-    out = await oneShotPrompt(name, cfg, userMsg, SCORE_SYSTEM_PROMPT);
+    out = await oneShotPrompt(name, cfg, userMsg, SCORE_SYSTEM_PROMPT, undefined, undefined, () => requestedBy === 'person' || backgroundCallStillAllowed('project_score'));
     if (requestedBy !== 'person') backgroundCallMade('project_score');
   } catch (err) {
     if (requestedBy !== 'person') backgroundCallUnknown('project_score');

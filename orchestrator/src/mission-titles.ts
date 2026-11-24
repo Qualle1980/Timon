@@ -32,7 +32,7 @@ import { loadConfig, type AgentConfig } from './agent-config.js';
 import { bus, type BusEvent } from './bus.js';
 import { settingNum } from './settings.js';
 import { resolveMissionTitleLlm } from './mission-title-model.js';
-import { backgroundCallAllowed, backgroundCallMade, backgroundCallUnknown } from './background-model-calls.js';
+import { backgroundCallAllowed, backgroundCallMade, backgroundCallStillAllowed, backgroundCallUnknown } from './background-model-calls.js';
 
 /** Upper bound of a generated title, in characters: a list row, not a summary. */
 export const MISSION_TITLE_MAX_CHARS = 80;
@@ -84,7 +84,7 @@ export function titlePromptExcerpt(firstMessage: string): string {
 
 async function defaultOneShot(agentName: string, cfg: AgentConfig, userMessage: string, systemPrompt: string, timeoutMs: number): Promise<string> {
   const { oneShotPrompt } = await import('./summary.js');
-  return oneShotPrompt(agentName, cfg, userMessage, systemPrompt, undefined, timeoutMs);
+  return oneShotPrompt(agentName, cfg, userMessage, systemPrompt, undefined, timeoutMs, () => backgroundCallStillAllowed('mission_title'));
 }
 
 /** Whether the turn that just ended was the mission's first: the kickoff is its only user message so far. */

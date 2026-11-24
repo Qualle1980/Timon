@@ -47,6 +47,25 @@ test('a closed task is not asked', async () => {
   assert.equal(called, false);
 });
 
+test('an allowance withdrawn after the last delivered question: the questions were asked, not refused', async () => {
+  const mark = async (delivered: boolean): Promise<number> => {
+    const { missionId } = taskMission();
+    dbApi.insertEvent(missionId, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'done' });
+    for (let i = 0; i < 2; i += 1) await askUnclosedTaskMission(missionId, async () => (delivered ? 'delivered' : 'queued'));
+    setSetting('TIMON_BACKGROUND_MODEL_CALLS', '');
+    invalidateSettingsCache();
+    try {
+      assert.equal(await askUnclosedTaskMission(missionId, async () => 'delivered'), false);
+    } finally {
+      setSetting('TIMON_BACKGROUND_MODEL_CALLS', 'closure_question');
+      invalidateSettingsCache();
+    }
+    return dbApi.getMission(missionId)!.closure_ignored;
+  };
+  assert.equal(await mark(true), 1);
+  assert.equal(await mark(false), 3);
+});
+
 test('a mission without task is not asked', async () => {
   const id = randomUUID();
   dbApi.createMission(id, 'p.coder', 'chat');

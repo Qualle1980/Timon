@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { AGENT_DOC_MAX_BYTES, canonicalAgentName, deleteDoc, deleteMemory, getAgent, listDocs, listMemory, readDoc, readMemory, writeDoc, writeMemory } from '../../agent.js';
 import { dbApi } from '../../db.js';
 import { delegatingAgent } from '../../delegation-guard.js';
-import { rejectIfDenied, rejectUnlessAny, viewerFromRequest } from '../../users/identity.js';
+import { rejectIfDenied, rejectUnlessAny, rejectUnlessAskedByPerson, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { recordWriteOrigin } from '../../write-origin.js';
 import { promptRewriteRefusal, rejectOverride } from '../../users/privileged-overrides.js';
 import { scopedDb } from '../../users/scoped-db.js';
@@ -195,13 +195,15 @@ export function registerRoutes(app: Router): void {
 
   /** Today's background model-call counters and recent one-shot provider moves. */
   app.get('/api/background-model-calls', (req, res) => {
+    if (!requireAuth(req, res)) return;
     if (rejectUnlessAny(req, res, AGENT_READ)) return;
     try {
       const day = backgroundCallDay();
       res.json({
         day,
         counts: listBackgroundModelCallCounts(day),
-        moves: listOneShotProviderMoves(50),
+        // A move names an agent of any account.
+        moves: req.auth?.isSuperadmin && req.auth.kind !== 'api-token' ? listOneShotProviderMoves(50) : [],
       });
     } catch (err) {
       res.status(500).json(apiError('background_model_calls_failed', (err as Error).message, { detail: (err as Error).message }));
@@ -313,13 +315,15 @@ export function registerRoutes(app: Router): void {
   });
 
   app.post('/api/memory/backfill', (req, res) => {
+    if (rejectUnlessAskedByPerson(req, res)) return;
     const b = (req.body ?? {}) as { project?: string; onlyGlobal?: boolean; dryRun?: boolean };
     runBackfill({ project: b.project, onlyGlobal: b.onlyGlobal, dryRun: b.dryRun })
       .then((r) => res.json({ ok: true, ...r }))
       .catch((err) => res.status(500).json(apiError('memory_backfill_failed', (err as Error).message, { detail: (err as Error).message })));
   });
 
-  app.post('/api/memory/synthesize', (_req, res) => {
+  app.post('/api/memory/synthesize', (req, res) => {
+    if (rejectUnlessAskedByPerson(req, res)) return;
     runSynthesisNow()
       .then(() => res.json({ ok: true }))
       .catch((err) => res.status(500).json(apiError('memory_synthesis_failed', (err as Error).message, { detail: (err as Error).message })));

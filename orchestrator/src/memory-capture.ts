@@ -23,7 +23,7 @@ import {
 import { renderTranscript, oneShotPrompt } from './summary.js';
 import { settingBool, settingStr } from './settings.js';
 import { oneShotTarget } from './backends/index.js';
-import { backgroundCallAllowed, backgroundCallMade, backgroundCallUnknown } from './background-model-calls.js';
+import { backgroundCallAllowed, backgroundCallMade, backgroundCallStillAllowed, backgroundCallUnknown } from './background-model-calls.js';
 
 const LIBRARIAN_NAME = 'TIMON.librarian';
 const MIN_USER_TURNS = 3;
@@ -106,7 +106,7 @@ async function captureMission(missionId: string): Promise<void> {
 
   let out: string;
   try {
-    out = await oneShotPrompt(agent, captureCfg, `# Mission transcript\n\n${capped}`, CAPTURE_SYSTEM_PROMPT);
+    out = await oneShotPrompt(agent, captureCfg, `# Mission transcript\n\n${capped}`, CAPTURE_SYSTEM_PROMPT, undefined, undefined, () => backgroundCallStillAllowed('fact_capture'));
     backgroundCallMade('fact_capture');
   } catch (err) {
     backgroundCallUnknown('fact_capture');
