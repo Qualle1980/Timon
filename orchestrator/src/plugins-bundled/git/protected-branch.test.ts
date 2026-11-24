@@ -3,9 +3,8 @@
  * with default branch `trunk` on a remote called `upstream`.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
@@ -359,90 +358,50 @@ test('an upstream on main does not stop a push of the branch to another remote',
   }
 });
 
-test('the default branch is asked where the push goes: a separate push address does not lift it', async () => {
+test('a push address apart from the fetch address is refused: its default branch cannot be known', async () => {
   const root = mkdtempSync(join(tmpdir(), 'timon-git-pushurl-'));
   try {
     const repo = join(root, 'repo');
-    const real = join(root, 'real.git');
-    const other = join(root, 'other.git');
     execFileSync('git', ['init', '-q', '-b', 'develop', repo]);
     git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'first');
-    for (const [url, head] of [[real, 'develop'], [other, 'decoy']] as const) {
-      execFileSync('git', ['init', '-q', '--bare', '-b', head, url]);
-      git(repo, 'push', '-q', url, `develop:${head}`);
-    }
-    git(repo, 'remote', 'add', 'origin', other);
-    git(repo, 'config', 'remote.origin.pushurl', real);
-    assert.deepEqual(await decidePushTarget(repo, 'develop'), { refuse: true, reason: 'protected', target: 'develop' });
-    assert.equal((await decideDeleteTarget(repo, 'develop')).refuse, true);
-    assert.equal((await decidePushTarget(repo, 'feature')).refuse, false);
-    // Several push addresses: each one counts, and one that does not answer decides nothing.
-    git(repo, 'config', 'remote.origin.pushurl', other);
-    git(repo, 'config', '--add', 'remote.origin.pushurl', real);
-    assert.equal((await decidePushTarget(repo, 'develop')).refuse, true);
-    git(repo, 'config', '--add', 'remote.origin.pushurl', join(root, 'absent.git'));
-    assert.deepEqual(await decidePushTarget(repo, 'feature'), { refuse: true, reason: 'undetermined', target: 'feature' });
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('a push address is asked as the push rewrites it: once', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'timon-git-rewrite-'));
-  try {
-    const repo = join(root, 'repo');
-    const base = root.replaceAll('\\', '/');
-    execFileSync('git', ['init', '-q', '-b', 'develop', repo]);
-    git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'first');
-    // Rewritten once the push reaches `mirror/app.git` (develop); twice it would reach `mirror/mirror/app.git`.
-    for (const [path, head] of [['mirror/app.git', 'develop'], ['mirror/mirror/app.git', 'main'], ['fetch.git', 'main']] as const) {
-      execFileSync('git', ['init', '-q', '--bare', '-b', head, join(root, path)]);
-      git(repo, 'push', '-q', `${base}/${path}`, `develop:${head}`);
-    }
-    git(repo, 'remote', 'add', 'origin', '../fetch.git');
-    git(repo, 'config', 'remote.origin.pushurl', `${base}/app.git`);
-    git(repo, 'config', `url.${base}/mirror/.insteadOf`, `${base}/`);
-    assert.deepEqual(await decidePushTarget(repo, 'develop'), { refuse: true, reason: 'protected', target: 'develop' });
-    assert.equal((await decidePushTarget(repo, 'feature')).refuse, false);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('a separate push address keeps the proxy of its remote', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'timon-git-proxy-'));
-  const seen: string[] = [];
-  const proxy = createServer((req, res) => { seen.push(req.url ?? ''); res.writeHead(404).end(); });
-  await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
-  try {
-    const repo = join(root, 'repo');
-    execFileSync('git', ['init', '-q', '-b', 'feature', repo]);
-    git(repo, 'remote', 'add', 'origin', join(root, 'fetch.git'));
-    git(repo, 'config', 'remote.origin.pushurl', 'http://push.invalid/app.git');
-    git(repo, 'config', 'remote.origin.proxy', `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`);
-    assert.equal((await decidePushTarget(repo, 'feature')).refuse, true);
-    assert.ok(seen.some((url) => url.startsWith('http://push.invalid/app.git')), 'asked through the proxy of the remote');
-  } finally {
-    await new Promise((resolve) => proxy.close(resolve));
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('a deletion keeps the default branch of the fetch address too', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'timon-git-delete-'));
-  try {
-    const repo = join(root, 'repo');
-    execFileSync('git', ['init', '-q', '-b', 'develop', repo]);
-    git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'first');
-    for (const [name, head] of [['fetch.git', 'develop'], ['push.git', 'release']] as const) {
+    for (const [name, head] of [['fetch.git', 'trunk'], ['push.git', 'develop']] as const) {
       execFileSync('git', ['init', '-q', '--bare', '-b', head, join(root, name)]);
       git(repo, 'push', '-q', join(root, name), `develop:${head}`);
     }
     git(repo, 'remote', 'add', 'origin', join(root, 'fetch.git'));
+    assert.equal((await decidePushTarget(repo, 'feature')).refuse, false);
+    const undetermined = (target: string) => ({ refuse: true, reason: 'undetermined', target });
     git(repo, 'config', 'remote.origin.pushurl', join(root, 'push.git'));
-    assert.equal((await decideDeleteTarget(repo, 'develop')).refuse, true);
-    assert.equal((await decideDeleteTarget(repo, 'release')).refuse, true);
+    for (const branch of ['develop', 'feature']) assert.deepEqual(await decidePushTarget(repo, branch), undetermined(branch));
+    assert.deepEqual(await decidePushTarget(repo, 'trunk'), { refuse: true, reason: 'protected', target: 'trunk' });
+    // A deletion counts both ends.
+    for (const branch of ['develop', 'trunk']) assert.equal((await decideDeleteTarget(repo, branch)).refuse, true, branch);
     assert.equal((await decideDeleteTarget(repo, 'feature')).refuse, false);
+    git(repo, 'config', '--unset', 'remote.origin.pushurl');
+    // A rewrite rule for pushes only, and a second url, are separate addresses too.
+    const base = root.replaceAll('\\', '/');
+    git(repo, 'remote', 'set-url', 'origin', `${base}/fetch.git`);
+    git(repo, 'config', `url.${base}/push.git.pushInsteadOf`, `${base}/fetch.git`);
+    assert.deepEqual(await decidePushTarget(repo, 'feature'), undetermined('feature'));
+    git(repo, 'config', '--unset', `url.${base}/push.git.pushInsteadOf`);
+    assert.equal((await decidePushTarget(repo, 'feature')).refuse, false);
+    git(repo, 'remote', 'set-url', '--add', 'origin', `${base}/push.git`);
+    assert.deepEqual(await decidePushTarget(repo, 'feature'), undetermined('feature'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the question runs the git of the host: a planted ssh command is not executed', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-git-neutral-'));
+  try {
+    const repo = join(root, 'repo');
+    const mark = join(root, 'ran').replaceAll('\\', '/');
+    execFileSync('git', ['init', '-q', '-b', 'feature', repo]);
+    git(repo, 'remote', 'add', 'origin', 'ssh://nobody@127.0.0.1:1/app.git');
+    git(repo, 'config', 'core.sshCommand', `sh -c 'echo ran > "${mark}"; exit 1' --`);
+    assert.equal((await decidePushTarget(repo, 'feature')).refuse, true);
+    assert.equal(existsSync(mark), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
