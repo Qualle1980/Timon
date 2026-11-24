@@ -28,6 +28,7 @@ import { loadConfig, spawnAgent, stderrExcerpt, type AgentConfig } from './agent
 import { getHost } from './host/index.js';
 import { agentDir } from './paths.js';
 import { settingNum } from './settings.js';
+import { recordOneShotProviderMove } from './background-model-calls.js';
 import { systemEnv } from './secrets/env.js';
 import { redactText } from './secrets/redact.js';
 import { createLineSplitter } from './backends/engine/line-splitter.js';
@@ -259,11 +260,17 @@ export async function oneShotPrompt(
   const target = oneShotTarget(agentCfg.backend, agentCfg.model);
   if (target.movedFrom) {
     console.warn(`[summary] ${agentName}: ${target.movedFrom} is remote, one-shot prompt runs on ${target.backend.name}`);
-    const { recordOneShotProviderMove } = await import('./background-model-calls.js');
-    recordOneShotProviderMove(target.movedFrom, target.backend.name, agentName);
   }
+  // Recorded when a process starts: a launch stopped before it moved nowhere.
+  let moved = false;
+  const onLaunch = (): void => {
+    beforeLaunch?.();
+    if (!target.movedFrom || moved) return;
+    moved = true;
+    recordOneShotProviderMove(target.movedFrom, target.backend.name, agentName);
+  };
   try {
-    return await runOneShot(agentName, agentCfg, target.backend, target.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs, beforeLaunch);
+    return await runOneShot(agentName, agentCfg, target.backend, target.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs, onLaunch);
   } catch (err) {
     // A model slug the CLI does not know (a copilot-style `claude-haiku-4.5`
     // handed to claude, a setting typed by hand) failed every memory capture
@@ -272,7 +279,7 @@ export async function oneShotPrompt(
     const fallback = unknownModelFallback(target.backend.name, target.model, (err as Error).message);
     if (!fallback.retry) throw err;
     console.warn(`[summary] ${agentName}: ${target.backend.name} does not know model ${target.model}; retrying with ${fallback.model ?? 'its default model'}`);
-    return await runOneShot(agentName, agentCfg, target.backend, fallback.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs, beforeLaunch);
+    return await runOneShot(agentName, agentCfg, target.backend, fallback.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs, onLaunch);
   }
 }
 

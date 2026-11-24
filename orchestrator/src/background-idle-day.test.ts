@@ -272,6 +272,53 @@ test('a setting withdrawn while the first launch is set up stops it: nothing sta
   }
 });
 
+test('a setting withdrawn while a librarian is set up stops its launch', async () => {
+  configure({ TIMON_BACKGROUND_MODEL_CALLS: 'librarian' });
+  db.prepare('DELETE FROM background_model_call_counts').run();
+  const { chat } = seed();
+  for (let i = 0; i < 6; i += 1) dbApi.insertEvent(chat, 'user', { type: 'user', message: { role: 'user', content: `Next step ${i}.` } });
+  dbApi.finishMission(chat, 'completed', 0);
+  const before = launches;
+  const stop = startLibrarian();
+  try {
+    bus.publish({ kind: 'mission_complete', missionId: chat, status: 'completed', exitCode: 0, reason: null });
+    // Decided in the event; its launch is still being set up.
+    configure({ TIMON_BACKGROUND_MODEL_CALLS: '' });
+    await settle();
+  } finally { stop(); }
+  assert.equal(launches - before, 0);
+  const row = listBackgroundModelCallCounts(backgroundCallDay()).find((r) => r.reason === 'librarian');
+  assert.deepEqual([row?.allowed, row?.refused, row?.made, row?.unknown], [1, 1, 0, 0]);
+});
+
+/** A task mission whose one-shot backend is between two turns: the question starts a process. */
+async function closureTurn(withdraw: boolean): Promise<{ launches: number; refused: number; calls: number; mark: number; status: string }> {
+  configure({ TIMON_BACKGROUND_MODEL_CALLS: 'closure_question' });
+  db.prepare('DELETE FROM background_model_call_counts').run();
+  const { taskMission } = seed();
+  dbApi.insertEvent(taskMission, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'done' });
+  const { getDialect } = await import('./backends/registry.js');
+  const dialect = getDialect('claude') as { persistentProcess: boolean };
+  const persistent = dialect.persistentProcess;
+  dialect.persistentProcess = false;
+  const before = launches;
+  try {
+    const asked = askUnclosedTaskMission(taskMission);
+    if (withdraw) configure({ TIMON_BACKGROUND_MODEL_CALLS: '' });
+    await asked;
+  } finally { dialect.persistentProcess = persistent; }
+  const row = counted().closure_question;
+  const m = dbApi.getMission(taskMission)!;
+  return { launches: launches - before, refused: row?.refused ?? 0, calls: row?.calls ?? 0, mark: m.closure_ignored, status: m.status };
+}
+
+test('a setting withdrawn while a closure question starts a turn stops that turn', async () => {
+  const control = await closureTurn(false);
+  assert.deepEqual([control.launches, control.calls], [1, 1], 'control: the question starts a process');
+  const out = await closureTurn(true);
+  assert.deepEqual(out, { launches: 0, refused: 1, calls: 0, mark: 3, status: 'running' });
+});
+
 test('no librarian on this machine: no decision is counted for it', async () => {
   const dir = agentDir('TIMON.librarian');
   renameSync(dir, `${dir}-away`);

@@ -127,8 +127,18 @@ export function backgroundCallUnknown(reason: BackgroundModelReason, now: number
   dbApi.bumpBackgroundModelCall(backgroundCallDay(now), reason, 'unknown');
 }
 
-/** Asked right before each process of a one-shot starts; throws when it may not. */
+/** Asked right before each process of a background call starts; throws when it may not. */
 export type BeforeLaunch = () => void;
+
+/** The setting was withdrawn while an allowed call was being set up. Nothing started. */
+export class BackgroundCallWithdrawnError extends Error {}
+
+/** Counts a refusal and throws when the reason is no longer allowed. */
+export function assertBackgroundCallStillAllowed(reason: BackgroundModelReason): void {
+  if (backgroundCallStillAllowed(reason)) return;
+  backgroundCallAllowed(reason);
+  throw new BackgroundCallWithdrawnError(`background model call ${reason} is no longer allowed`);
+}
 
 /**
  * Runs a one-shot under its reason and counts every process it started: a retry
@@ -147,9 +157,7 @@ export async function countedOneShot(
   let answered = false;
   try {
     const out = await run(() => {
-      if (!backgroundCallStillAllowed(reason) && !backgroundCallAllowed(reason)) {
-        throw new Error(`background model call ${reason} is no longer allowed`);
-      }
+      assertBackgroundCallStillAllowed(reason);
       launches += 1;
     });
     answered = true;

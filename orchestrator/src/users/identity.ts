@@ -325,13 +325,14 @@ export function rejectUnlessAny(req: Request, res: Response, permissions: readon
 }
 
 /**
- * A pass that calls a model because someone pressed a button: a signed-in person
- * or the operator's CLI. A mission or a plugin asking is not a person asking.
+ * A pass that calls a model because someone pressed a button: a signed-in person.
+ * A mission or a plugin asking is not a person asking, and the daemon token is held
+ * by agents, so it proves no person either.
  * Returns true when the response has already been sent.
  */
 export function rejectUnlessAskedByPerson(req: Request, res: Response): boolean {
   if (!requireAuth(req, res)) return true;
-  if (isPersonAuth(req.auth) || req.auth?.kind === 'daemon-token') return false;
+  if (isPersonAuth(req.auth)) return false;
   return forbidden(req, res, {
     kind: 'permission',
     permission: 'session',

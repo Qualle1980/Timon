@@ -317,7 +317,9 @@ test('a mission starts none of the passes a person asks for, and reads no provid
     assert.equal(await moves({ cookie: `${SESSION_COOKIE}=bg-launcher-session` }), 0);
     assert.ok(await moves({ authorization: 'Bearer test-daemon' }) > 0);
     const started = await fetch(`${base}/api/memory/synthesize`, { method: 'POST', headers: { authorization: 'Bearer test-daemon' } });
-    assert.equal(started.status, 200, 'the operator still starts a pass');
+    assert.equal(started.status, 403, 'the daemon token is held by agents: no person asked');
+    const person = await fetch(`${base}/api/memory/synthesize`, { method: 'POST', headers: { cookie: `${SESSION_COOKIE}=bg-launcher-session` } });
+    assert.equal(person.status, 200, 'a signed-in person still starts a pass');
   } finally {
     server.close();
   }
