@@ -376,6 +376,8 @@ for (const withdrawn of [false, true]) {
       assert.equal(turn.launches(), withdrawn ? 1 : 2);
       assert.equal(counted().closure_question?.calls, withdrawn ? 1 : 2);
       assert.equal(counted().closure_question?.refused, withdrawn ? 1 : 0);
+      // The work turn was clean: only its question failed, so nothing may run the task again.
+      if (withdrawn) assert.equal(dbApi.getMission(turn.id)!.closure_ignored, 3);
     } finally { clearInterval(available); turn.restore(); }
   });
 }
@@ -455,8 +457,33 @@ test('a relaunch refused by its allowance leaves the mission running, not failed
   assert.equal(dbApi.getMission(taskMission)!.status, 'running');
 });
 
+test('a launch whose process could not start is no call', async () => {
+  configure({ TIMON_BACKGROUND_MODEL_CALLS: 'project_score', TIMON_SCORE_MODEL: 'claude:haiku' });
+  db.prepare('DELETE FROM background_model_call_counts').run();
+  dbApi.upsertProject('idle-project', { kind: 'product', status: 'active', speech: 'ship it' });
+  const spawn = host.spawn;
+  let tries = 0;
+  host.spawn = (() => {
+    tries += 1;
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, kill: () => true,
+    });
+    setImmediate(() => child.emit('error', Object.assign(new Error('spawn claude E2BIG'), { code: 'E2BIG' })));
+    return child;
+  }) as unknown as typeof host.spawn;
+  try {
+    const { runScoringPass } = await import('./memory-score.js');
+    await runScoringPass(true, { requestedBy: 'background' });
+  } finally {
+    host.spawn = spawn;
+    configure({ TIMON_SCORE_MODEL: '' });
+  }
+  assert.ok(tries > 0, 'control: a launch was tried');
+  assert.equal(counted().project_score?.calls, 0);
+});
+
 test('a process that could not start is told from one that failed', async () => {
-  const { processNeverStarted } = await import('./summary.js');
+  const { processNeverStarted } = await import('./background-model-calls.js');
   for (const message of ['spawn claude ENOENT', 'spawn E2BIG', 'spawn C:\\x\\claude.cmd EACCES']) assert.equal(processNeverStarted(message), true, message);
   for (const message of ['summary failed: HTTP 500', 'oneShot timeout after 2s', '']) assert.equal(processNeverStarted(message), false, message);
 });

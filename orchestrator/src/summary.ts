@@ -28,7 +28,7 @@ import { loadConfig, spawnAgent, stderrExcerpt, type AgentConfig } from './agent
 import { getHost } from './host/index.js';
 import { agentDir } from './paths.js';
 import { settingNum } from './settings.js';
-import { BackgroundCallWithdrawnError, recordOneShotProviderMove } from './background-model-calls.js';
+import { BackgroundCallWithdrawnError, processNeverStarted, recordOneShotProviderMove } from './background-model-calls.js';
 import { systemEnv } from './secrets/env.js';
 import { redactText } from './secrets/redact.js';
 import { createLineSplitter } from './backends/engine/line-splitter.js';
@@ -295,11 +295,6 @@ export async function oneShotPrompt(
     console.warn(`[summary] ${agentName}: ${target.backend.name} does not know model ${target.model}; retrying with ${fallback.model ?? 'its default model'}`);
     return await run(fallback.model);
   }
-}
-
-/** Node's error of a process that did not start: `spawn <cmd> EACCES`, `spawn E2BIG`. */
-export function processNeverStarted(message: string): boolean {
-  return /\bspawn\b.*\bE[A-Z0-9]{3,}\b/.test(message);
 }
 
 /** What the CLIs say of a model slug that is not theirs: Claude Code's

@@ -1469,13 +1469,14 @@ export async function askUnclosedTaskMission(
   if (spent) return false;
   closureQuestions.set(missionId, { ...count, asked: count.asked + 1 });
   let launched = false;
+  // The turn before the question: the question's own failure says nothing about the work.
+  const workFailed = missionLastTurnFailed(missionId);
   // Kept for the replays of this turn: each is one more call, and the setting may be withdrawn meanwhile.
   const beforeLaunch: BeforeLaunch = (opts) => {
     try {
       assertBackgroundCallStillAllowed('closure_question');
     } catch (err) {
-      // A clean turn came before the question: refused like any other.
-      if (!missionLastTurnFailed(missionId)) dbApi.markMissionClosureRefused(missionId);
+      if (!workFailed) dbApi.markMissionClosureRefused(missionId);
       throw err;
     }
     if (opts?.checkOnly) return;

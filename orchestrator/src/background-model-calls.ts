@@ -143,10 +143,16 @@ export function assertBackgroundCallStillAllowed(reason: BackgroundModelReason):
   throw new BackgroundCallWithdrawnError(`background model call ${reason} is no longer allowed`);
 }
 
+/** Node's error of a process that did not start: `spawn <cmd> EACCES`, `spawn E2BIG`. */
+export function processNeverStarted(message: string): boolean {
+  return /\bspawn\b.*\bE[A-Z0-9]{3,}\b/.test(message);
+}
+
 /**
  * Runs a one-shot under its reason and counts every process it started: a retry
  * on another model is a second launch. Only the launch that answered is `made`;
- * one that failed may have reached its provider and is `unknown`. A setting
+ * one that failed may have reached its provider and is `unknown`; one whose
+ * process could not start is no call. A setting
  * withdrawn while the launch was being set up stops it and is a refusal.
  * A person's request passes through, ungated and uncounted.
  */
@@ -165,6 +171,9 @@ export async function countedOneShot(
     });
     answered = true;
     return out;
+  } catch (err) {
+    if (launches > 0 && processNeverStarted((err as Error).message)) launches -= 1;
+    throw err;
   } finally {
     for (let i = 1; i <= launches; i += 1) {
       if (answered && i === launches) backgroundCallMade(reason);
