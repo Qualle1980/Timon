@@ -127,6 +127,12 @@
     "loadingNote": "wird geladen…"
   },
   "multichat": {
+    "picker": {
+      "title": "Missionen von {agent}",
+      "new": "Neu",
+      "loading": "Wird geladen…",
+      "empty": "Keine Missionen. Starte eine neue."
+    },
     "desktopOnly": "Multichat — nur Desktop",
     "mobileHint": "Das parallele Chat-Raster ist im mobilen Hochformat nicht sinnvoll. Öffne",
     "templates": {
@@ -270,5 +276,12 @@
   "permissionRefusal": {
     "accountLacks": "Deinem Konto fehlt {permission}. Bitte einen Administrator, es deiner Rolle hinzuzufügen.",
     "generic": "Dein Konto darf das nicht."
+  },
+  "videoFactoryPanel": {
+    "remaining": "~{duration} verbleibend",
+    "stalledFor": "seit {duration} festgefahren"
+  },
+  "slotRoot": {
+    "noLayout": "Kein Layout eingebunden — aktiviere ui-layout"
   }
 }
