@@ -1,4 +1,9 @@
 {
+  "brandLogo": {
+    "menu": "Logo",
+    "productLogo": "Produktlogo anzeigen (Screenshots)",
+    "devLogo": "Entwicklungslogo anzeigen"
+  },
   "apps": {
     "title": "Offizielle Konnektoren",
     "subtitle": "Die MCP-Server der Dienste, mit denen deine Agenten arbeiten, mit einem Klick verbunden.",
@@ -63,6 +68,13 @@
       "disconnected": "{name} getrennt",
       "disconnectFailed": "{name} konnte nicht getrennt werden: {error}"
     }
+  },
+  "pageToc": {
+    "title": "Auf dieser Seite",
+    "label": "Abschnitte dieser Seite"
+  },
+  "mcpTab": {
+    "yourServers": "Deine MCP-Server"
   },
   "roles": {
     "modified": "Geändert",
@@ -272,6 +284,8 @@
     "daemonUnreachable": "Timon ist nicht erreichbar.",
     "writeFailed": "Die Änderung wurde abgelehnt.",
     "newBot": "Neuer TIM",
+    "welcomeConversation": "Willkommen von {name}",
+    "welcomeSkip": "Begrüßung überspringen",
     "emptyNoBots": "Noch kein TIM. Erstelle einen und sprich dann hier mit ihm.",
     "talksWithTeam": "{bot} ist im Team {team}: Er spricht nur mit TIMs dieses Teams.",
     "talksWithAll": "{bot} ist in keinem Team: Er kann mit allen TIMs sprechen.",
@@ -806,7 +820,28 @@
     "emailLinkHint": "Öffne diesen Link von der neuen Adresse aus, um sie zu bestätigen. Timon verschickt keine E-Mails — kopiere den Link und sende ihn selbst, genau wie eine Einladung.",
     "emailLinkCopy": "Link kopieren",
     "emailLinkCopied": "Link kopiert.",
-    "emailLinkCopyFailed": "Der Link konnte nicht kopiert werden."
+    "emailLinkCopyFailed": "Der Link konnte nicht kopiert werden.",
+    "confirmEmailTitle": "Adresse bestätigen",
+    "confirmEmailStatus": "Noch nicht bestätigt. Erforderlich, um dein Passwort per E-Mail zurückzusetzen.",
+    "confirmEmailSend": "Code senden",
+    "confirmEmailSending": "Wird gesendet…",
+    "confirmEmailDone": "E-Mail-Adresse bestätigt.",
+    "licenseTitle": "Lizenzschlüssel",
+    "licenseDescription": "Timon ist kostenlos: alle Funktionen und Plugins für ein Konto. Ein Lizenzschlüssel fügt einen kostenpflichtigen Tarif für weitere Konten auf diesem Rechner hinzu.",
+    "licensePlan": "Tarif",
+    "licenseFree": "Kostenlos",
+    "licenseFreeHint": "Kein Schlüssel, keine Registrierung und keine Verlängerung erforderlich.",
+    "licenseNone": "Keine aktive Lizenz",
+    "licenseKeyLabel": "Schlüssel eingeben",
+    "licenseReplaceLabel": "Schlüssel ersetzen",
+    "licenseKeyHint": "Füge den erhaltenen Aktivierungsschlüssel oder ein Lizenz-Token ein.",
+    "licenseActivate": "Aktivieren",
+    "licenseReplace": "Ersetzen",
+    "licenseInstalled": "Lizenzschlüssel gespeichert.",
+    "licenseError": "Der Lizenzschlüssel konnte nicht gespeichert werden.",
+    "licenseUnavailable": "Der Lizenzstatus konnte nicht gelesen werden.",
+    "licenseAdminOnly": "Nur ein Administrator kann den Schlüssel eingeben oder ersetzen.",
+    "licenseDetails": "Lizenzdetails"
   },
   "licensePage": {
     "eyebrow": "Konto",
@@ -1564,6 +1599,9 @@
       "plugins": "Plugins"
     },
     "tab": {
+      "plugins": {
+        "developer": "Entwicklermodus"
+      },
       "instructions": {
         "preamble": "Timon-Präambel",
         "global": "Globale Anweisungen"
@@ -1608,6 +1646,7 @@
       "system": {
         "installation": "Installation",
         "updates": "Updates",
+        "security": "Sicherheit",
         "backup": "Backups & Papierkorb",
         "diagnostics": "Protokolle & Aufbewahrung",
         "desktop": "Desktop-App",
@@ -1628,6 +1667,9 @@
     "empty": "Keine Einstellung passt zu „{query}“.",
     "count": "{count, plural, one {# Ergebnis} other {# Ergebnisse}}",
     "tabKeywords": {
+      "plugins": {
+        "developer": "entwicklermodus unsigniertes plugin signatur lokal laden vertrauen code"
+      },
       "interface": {
         "appearance": "design dunkel hell modus farben palette aussehen theme dark light",
         "language": "sprache gebietsschema deutsch englisch übersetzung language locale",
@@ -1672,6 +1714,7 @@
       "system": {
         "installation": "version über installation dienst daemon aufgabe launchagent systemd pfad daten ordner log port export import backup update",
         "updates": "update aktualisierung neue version prüfen herunterladen installationsprogramm versionshinweise automatisch",
+        "security": "sicherheit isolation begrenzung sandbox einschränkung landlock seatbelt mission unix sockets docker ssh agent ausnahme erzwingen",
         "backup": "backup sicherung archiv nachts wiederherstellen aufbewahren tage papierkorb gelöschter agent zurückholen rückgängig endgültig",
         "diagnostics": "Diagnose logs debug sonstiges infra fehlersuche",
         "desktop": "deinstallieren entfernen löschen electron app",
@@ -1846,6 +1889,13 @@
     }
   },
   "agentsPage": {
+    "docSaveFailed": "{file} konnte nicht gespeichert werden: {error}",
+    "docCreateFailed": "{file} konnte nicht erstellt werden: {error}",
+    "docDeleteFailed": "{file} konnte nicht gelöscht werden: {error}",
+    "renameFailed": "Umbenennen fehlgeschlagen: {error}",
+    "saveFailed": "Speichern fehlgeschlagen: {error}",
+    "deleteFailed": "Löschen fehlgeschlagen: {error}",
+    "deleted": "Agent {name} gelöscht",
     "renameTriggersToCheck": "{old} heißt jetzt {name}. Prüfe {count, plural, one {den Trigger, dessen Filter} other {die # Trigger, deren Filter}} den alten Namen per Muster oder Teilzeichenkette trifft: {names}",
     "renameOpenTriggers": "Trigger öffnen",
     "invalidName": "Ungültiger Name. Verwenden Sie Buchstaben und Ziffern in beliebiger Sprache sowie . _ -, ohne Leerzeichen oder Emoji, beginnend mit einem Buchstaben oder einer Ziffer (höchstens 80 Byte, etwa 26 chinesische Zeichen).",
@@ -1873,6 +1923,7 @@
     "foldBadgeCollapse": "Sub-Agenten ausblenden",
     "menuChat": "Chat öffnen",
     "menuConfigure": "Agenten konfigurieren",
+    "menuChangeAvatar": "Avatar ändern",
     "menuDuplicate": "Agenten duplizieren…",
     "menuReportsTo": "Berichtet an…",
     "menuDelete": "Agenten löschen…",
@@ -1982,6 +2033,9 @@
     "spawnFailedMissing": "Die {backend}-CLI konnte nicht gestartet werden: Der Befehl `{binary}` wurde auf diesem Rechner nicht gefunden. Installiere ihn oder verweise Timon mit `host.binaries.{binary}` in deiner Konfiguration darauf.",
     "spawnFailedNotExecutable": "Die {backend}-CLI konnte nicht gestartet werden: `{binary}` existiert, ist aber nicht ausführbar. Korrigiere die Rechte oder verweise Timon mit `host.binaries.{binary}` in deiner Konfiguration auf eine andere Kopie.",
     "spawnFailedUnknown": "Die {backend}-CLI konnte nicht gestartet werden: `{binary}` ließ sich nicht starten. Prüfe, ob sie installiert ist, oder verweise Timon mit `host.binaries.{binary}` in deiner Konfiguration darauf.",
+    "spawnFailedCwdMissing": "Die Mission konnte nicht starten: Ihr Arbeitsverzeichnis {cwd} existiert auf diesem Rechner nicht. Stelle den Ordner wieder her oder ändere den Ordner des Agenten oder seines Projekts.",
+    "spawnFailedCwdDenied": "Die Mission konnte nicht starten: Timon darf ihr Arbeitsverzeichnis {cwd} nicht öffnen. Gib Timon Zugriff auf diesen Ordner oder ändere den Ordner des Agenten oder seines Projekts.",
+    "spawnFailedCwdNotDirectory": "Die Mission konnte nicht starten: Ihr Arbeitsverzeichnis {cwd} ist eine Datei und kein Ordner. Ändere den Ordner des Agenten oder seines Projekts.",
     "backendFailed": "Das Backend {backend} hat ohne Antwort beendet (Exit-Code {code}). Prüfe, ob es angemeldet ist und auf diesem Rechner laufen darf.",
     "backendFailedDetail": "Seine letzten Worte: {detail}",
     "backendFailedMission": "Mission {missionId}",
@@ -2400,6 +2454,38 @@
     }
   },
   "editPage": {
+    "tabs": {
+      "label": "Agenteneinstellungen",
+      "avatar": "Avatar",
+      "identity": "Identität",
+      "orchestration": "Orchestrierung",
+      "llm": "LLM",
+      "workspace": "Arbeitsbereich",
+      "permissions": "Berechtigungen",
+      "skills": "Skills",
+      "mcp": "MCP",
+      "injections": "Einfügungen"
+    },
+    "avatarTab": {
+      "title": "Kopf",
+      "intro": "Das Gesicht, das dieser Agent überall zeigt: im Chat, in den Leisten und im Team. Die beiden anderen Einstellungen bleiben erhalten, du kannst zu ihnen zurückkehren.",
+      "missing": "Dieser Modus hat noch nichts anzuzeigen: Bis du etwas hinzufügst, behält der Agent sein aktuelles Gesicht.",
+      "mode": {
+        "emoji": "Emoji",
+        "image": "Bild",
+        "mascot": "Maskottchen"
+      },
+      "emoji": {
+        "label": "Emoji",
+        "clear": "Leeren",
+        "quick": "Schnellauswahl"
+      },
+      "image": {
+        "upload": "Bild hochladen",
+        "remove": "Entfernen",
+        "empty": "Noch kein Bild. Nach dem Hochladen kannst du Ausschnitt, Position und Hintergrund festlegen."
+      }
+    },
     "name": "Name",
     "nameHint": "angezeigt im Graphen + in der Konsole",
     "directoryPickerUnavailable": "Um Ordner zu durchsuchen, nutze eine aktuelle Timon-Desktop-App. Du kannst den Pfad auch direkt eingeben.",
@@ -2469,7 +2555,8 @@
     "permissionsSelfBadge": "Verwaltet seine Berechtigungen selbst",
     "permissionsSelfBadgeHint": "Dieser Agent entscheidet selbst über Tool-Nutzungen: Es gilt die Sandbox seiner eigenen Konfiguration, und TIMON zeigt für ihn keine Erlauben/Ablehnen-Karte.",
     "permissionModeLabel": "Berechtigungsmodus",
-    "permissionModeIgnored": "Dieser Modus wird ignoriert: Das Backend wendet seine eigene Berechtigungskonfiguration an. Für opencode bearbeite den Schlüssel permission seiner Datei opencode.json."
+    "permissionModeIgnored": "Dieser Modus wird ignoriert: Das Backend wendet seine eigene Berechtigungskonfiguration an. Für opencode bearbeite den Schlüssel permission seiner Datei opencode.json.",
+    "permissionModeRunsAsPlan": "Dieses Backend kann {mode} nicht ausführen: Der Agent läuft im Planmodus (schreibgeschützt). Wähle einen der unterstützten Modi."
   },
   "route": {
     "unknown": "Für {path} ist keine Seite registriert.",
@@ -3012,6 +3099,7 @@
       "unsupported": "Kein unterstützter Dienstmanager auf diesem Rechner",
       "absent": "Nicht installiert",
       "stale": "Installiert, veraltet",
+      "console": "Ein Konsolenfenster wird geöffnet: Repariere die Hintergrundaufgabe",
       "stopped": "Installiert, läuft nicht",
       "running": "Installiert und läuft"
     },
@@ -3024,6 +3112,17 @@
     "windowsRevision": "Revision der Aufgabe",
     "windowsRevisionValue": "{revision} (aktuell: {expected})",
     "windowsUnmarked": "Seinem Starter fehlt die Paketmarkierung.",
+    "loggedOut": "Wenn du dich abmeldest",
+    "loggedOutKeeps": "Timon läuft weiter: Routinen, Nachtaufgaben und Webhooks laufen, auch wenn niemand am Bildschirm ist",
+    "loggedOutStops": "Timon wird mit deiner Sitzung beendet und bei deiner nächsten Anmeldung wieder gestartet",
+    "loggedOutPending": "Deine Auswahl wurde noch nicht angewendet.",
+    "keepRunning": "Nach der Abmeldung weiterlaufen",
+    "stopAtLogout": "Beim Abmelden beenden",
+    "sessionModeSaved": "Gespeichert.",
+    "sessionModeSavedLinger": "Gespeichert. Lingering ist für dein Konto deaktiviert: Auch deine anderen Benutzerdienste werden beim Abmelden beendet.",
+    "stopAtLogoutLinger": "Deaktiviert Lingering für dein Konto: Auch deine anderen Benutzerdienste werden beim Abmelden beendet.",
+    "sessionModeTerminal": "Gespeichert. Führe zum Anwenden Folgendes in einem Terminal aus:",
+    "sessionModeFailed": "Die Änderung konnte nicht angewendet werden.",
     "installWhy": "Mit dem Dienst läuft Timon weiter, wenn die App geschlossen ist, und startet mit dem Computer.",
     "repairWhy": "Neu installieren schreibt den Dienst mit der Definition dieser Version neu. Deine Daten bleiben unberührt.",
     "installService": "Dienst installieren",
@@ -3196,6 +3295,7 @@
     "authorUnknown": "Unbekannt",
     "emptyFilter": "Keine Idee dieses Typs",
     "clearFilter": "Alle Typen anzeigen",
+    "truncated": "Die neuesten {shown} von {total} werden angezeigt",
     "add": "Hinzufügen",
     "newIdea": "Neue Idee",
     "fieldTitle": "Titel",
@@ -3208,7 +3308,12 @@
     "created": "Idee notiert",
     "createFailed": "Die Idee konnte nicht hinzugefügt werden",
     "titleRequired": "Der Titel darf nicht leer sein",
-    "submitHint": "Enter zum Hinzufügen, Esc zum Abbrechen"
+    "submitHint": "Enter zum Hinzufügen, Esc zum Abbrechen",
+    "attachments": {
+      "queued": "Wird gesendet, wenn die Idee hinzugefügt wird",
+      "quota": "{name}: Die Idee enthält bereits die maximal mögliche Zahl an Dateien (20 Dateien, 100 MB).",
+      "partial": "Idee notiert, aber einige Dateien konnten nicht gesendet werden: {names}"
+    }
   },
   "dictation": {
     "egressReload": {
@@ -3471,6 +3576,7 @@
       "slugPlaceholder": "deepseek-chat",
       "labelPlaceholder": "DeepSeek Chat",
       "default": "Standardmodell",
+      "noMatch": "Kein Modell entspricht dieser Suche.",
       "noDefault": "Kein Standardmodell: Das Auswahlfeld lässt das Feld frei.",
       "reorder": "Ziehen, um dieses Modell neu einzuordnen",
       "hide": "In Modellauswahl sichtbar. Klicken zum Ausblenden",
@@ -3986,6 +4092,10 @@
     }
   },
   "mcpPage": {
+    "oauthStartFailed": "Die Anmeldung konnte nicht gestartet werden: {error}",
+    "oauthFailed": "Anmeldung fehlgeschlagen: {error}",
+    "saveFailed": "Speichern fehlgeschlagen: {error}",
+    "deleteFailed": "Löschen fehlgeschlagen: {error}",
     "external": {
       "claudeAi": {
         "badge": "claude.ai",
@@ -4356,17 +4466,49 @@
     "turnOff": "Ausschalten",
     "turnOn": "Benachrichtigungen für dieses Gerät einschalten"
   },
+  "privacySettings": {
+    "section": "Auf diesem Rechner gespeichert",
+    "history": {
+      "title": "Missionsverlauf",
+      "after": "{days, plural, one {Nach # Tag ohne Aktivität gelöscht} other {Nach # Tagen ohne Aktivität gelöscht}}",
+      "forever": "Dauerhaft gespeichert"
+    },
+    "learnings": {
+      "title": "Rohe Gedächtnisfakten",
+      "after": "{days, plural, one {Nach # Tag gelöscht} other {Nach # Tagen gelöscht}}",
+      "forever": "Dauerhaft gespeichert"
+    },
+    "lockedEnv": "durch die Umgebung festgelegt",
+    "lockedConfig": "in timon.config.json festgelegt",
+    "change": "Ändern",
+    "more": "Weitere Aktionen",
+    "keepAll": "Alles behalten",
+    "reset": "{days, plural, =0 {Zurück zur Standardeinstellung: alles behalten} one {Zurück zur Standardeinstellung: # Tag} other {Zurück zur Standardeinstellung: # Tage}}",
+    "days": "Tage",
+    "zeroKeeps": "0 behält alles.",
+    "cancel": "Abbrechen",
+    "save": "Speichern"
+  },
   "telemetrySettings": {
     "tab": "Datenschutz",
     "title": "Anonyme Nutzungsstatistik",
     "share": "Anonyme Nutzungsstatistik teilen",
+    "statusOn": "An: anonym, niemals deine Inhalte",
+    "statusOff": "Aus: Es wird nichts gesendet",
+    "turnOff": "Ausschalten",
+    "turnOn": "Einschalten",
+    "details": "Was gesendet wird",
+    "more": "Weitere Aktionen",
+    "close": "Schließen",
     "lockedEnv": "Durch die Umgebungsvariable TIMON_TELEMETRY festgelegt: Ändere es dort.",
     "lockedEnvMalformed": "TIMON_TELEMETRY enthält einen Wert, der weder yes noch no ist: Das Teilen ist aus.",
     "lockedConfig": "Durch telemetry.enabled in timon.config.json festgelegt: Ändere es dort.",
     "lockedConfigMalformed": "telemetry.enabled in timon.config.json ist weder true noch false: Das Teilen ist aus.",
     "inactiveBuild": "Dieser Build von Timon sendet nichts, egal was diese Einstellung sagt.",
     "sentTitle": "Was gesendet wird",
+    "sent": "App-Version, Betriebssystem, Prozessortyp und Lizenzstufe; App-Starts und Updates; welche Bereiche der App geöffnet werden; Einrichtungsschritte; verwendete Funktionen und ob sie funktioniert haben; Durchläufe, deren Dauer, Ergebnis und Token-Anzahl; welche integrierten Werkzeuge und KI-Anbieter verwendet werden; eine tägliche Anzahl von Agenten, Projekten und Plugins; Aufgaben-, Plugin-, Lizenz- und Browseraktionen.",
     "neverTitle": "Was nie gesendet wird",
+    "never": "Deine Prompts, Antworten oder Dateien; Namen deiner Projekte, Agenten, Skills, Routinen oder MCP-Server; Pfade, URLs und Befehle; Fehlermeldungen; deine E-Mail-Adresse, deinen Benutzernamen oder Rechnernamen. Deine Netzwerkadresse wird nie in ein Ereignis aufgenommen, obwohl der Server sie wie jeder Server sieht.",
     "learnMore": "Datenschutzhinweis lesen",
     "loadFailed": "Diese Einstellung konnte nicht gelesen werden.",
     "saveFailed": "Diese Einstellung konnte nicht gespeichert werden.",
@@ -4454,7 +4596,120 @@
       "progress": "Downloadfortschritt"
     }
   },
-  "mcpTab": {
-    "yourServers": "Deine MCP-Server"
+  "missionIsolation": {
+    "section": "Missionsisolierung",
+    "forbidden": "Nur der in der App angemeldete Superadmin kann die Missionsisolierung sehen und ändern.",
+    "loadError": "Die Missionsisolierung konnte nicht geladen werden. Prüfe, ob Timon läuft, und lade dann die Seite neu.",
+    "saved": "Missionsisolierung aktualisiert",
+    "exposed": "Missionen können Timons private Dateien lesen.",
+    "gapCount": "{count, plural, one {# Öffnung} other {# Öffnungen}}",
+    "showDetails": "Details",
+    "hideDetails": "Ausblenden",
+    "status": {
+      "title": "Schutz"
+    },
+    "tone": {
+      "active": "Aktiv",
+      "inactive": "Nicht aktiv",
+      "off": "Aus",
+      "altered": "Geändert",
+      "refusing": "Missionen werden abgelehnt"
+    },
+    "summary": {
+      "landlock": "Missionen laufen in einer Landlock-Abgrenzung (Kernel-ABI {abi}).",
+      "seatbelt": "Missionen laufen in einer Seatbelt-Abgrenzung.",
+      "off": "Ausgeschaltet.",
+      "unfenced": "Keine Abgrenzung auf diesem Rechner: {reason}."
+    },
+    "mode": {
+      "title": "Modus",
+      "auto": "Automatisch",
+      "enforce": "Erforderlich",
+      "off": "Aus",
+      "autoHint": "Missionen abgrenzen, wo dieser Rechner es unterstützt, andernfalls warnen.",
+      "enforceHint": "Missionen nicht starten, wenn dieser Rechner sie nicht abgrenzen kann.",
+      "offHint": "Missionen nie abgrenzen."
+    },
+    "sockets": {
+      "title": "Unix-Sockets",
+      "denied": "Blockiert: Docker, ssh-agent und D-Bus sind für Missionen nicht erreichbar.",
+      "allowed": "Für jede Mission erlaubt: Docker, ssh-agent und D-Bus agieren außerhalb der Abgrenzung."
+    },
+    "exceptions": {
+      "title": "Ausnahmen",
+      "manage": "Verwalten",
+      "none": "Keine",
+      "count": "{agents, plural, one {# Agent} other {# Agenten}}, {projects, plural, one {# Projekt} other {# Projekte}}",
+      "saved": "Ausnahmen gespeichert"
+    },
+    "confirmOff": {
+      "title": "Missionsisolierung ausschalten?",
+      "description": "Missionen können dann Timons private Dateien lesen, einschließlich Betreiber-Token und Tresorschlüssel.",
+      "confirm": "Ausschalten"
+    },
+    "confirmSockets": {
+      "title": "Unix-Sockets für jede Mission erlauben?",
+      "description": "Eine Mission könnte Docker, ssh-agent und den Sitzungsbus erreichen, die Befehle außerhalb der Abgrenzung ausführen. Eine Ausnahme für einen Agenten oder ein Projekt ist enger gefasst.",
+      "confirm": "Erlauben"
+    },
+    "dialog": {
+      "title": "Isolierungsausnahmen",
+      "description": "Ein Agent oder Projekt darf Unix-Sockets öffnen oder in zusätzliche Ordner deines Benutzerverzeichnisses schreiben. Die Ausnahme des Agenten hat Vorrang vor der seines Projekts.",
+      "empty": "Keine Ausnahme: Jede Mission erhält dieselbe Abgrenzung.",
+      "kind": {
+        "agent": "Agent",
+        "project": "Projekt"
+      },
+      "nameLabel": {
+        "agent": "Agentenname",
+        "project": "Projekt-Slug"
+      },
+      "namePlaceholder": {
+        "agent": "Agentenname",
+        "project": "Projekt-Slug"
+      },
+      "sockets": "Unix-Sockets erlaubt",
+      "writable": "Zusätzliche beschreibbare Pfade, einer pro Zeile",
+      "remove": "Ausnahme {name} entfernen",
+      "addAgent": "Agent",
+      "addProject": "Projekt",
+      "badName": "„{name}“ ist kein gültiger Agentenname oder Projekt-Slug.",
+      "duplicate": "„{name}“ hat zwei Ausnahmen.",
+      "cancel": "Abbrechen",
+      "save": "Speichern"
+    },
+    "errors": {
+      "unauthenticated": "Melde dich erneut an, um die Missionsisolierung zu ändern.",
+      "forbidden": "Nur der Superadmin kann die Missionsisolierung ändern.",
+      "invalid": "Abgelehnt: {detail}",
+      "configUnreadable": "timon.config.json kann nicht gelesen werden. Behebe das, bevor du die Isolierung änderst.",
+      "generic": "Die Missionsisolierung konnte nicht gespeichert werden (Fehler {status})."
+    }
+  },
+  "agencyOffer": {
+    "label": "Partner",
+    "title": "Angebot für Agenturen",
+    "status": {
+      "subscribed": "Abonniert · {email}",
+      "none": "Nicht abonniert",
+      "pending": "Wartet auf Versand · {email}",
+      "withdrawing": "Widerruf wartet auf Versand",
+      "invalid": "Adresse abgelehnt · {email}",
+      "refused": "Nicht gesendet · {email}"
+    },
+    "withdraw": "Widerrufen",
+    "subscribe": "Abonnieren",
+    "more": "Mehr",
+    "changeEmail": "Adresse ändern",
+    "dialogTitle": "Angebot für Agenturen erhalten",
+    "emailLabel": "E-Mail-Adresse",
+    "notice": "Nur dieses Angebot, von Timon an diese Adresse gesendet. Du kannst es hier jederzeit widerrufen.",
+    "submit": "Angebot anfordern",
+    "cancel": "Abbrechen",
+    "loadFailed": "Das Angebot für Agenturen konnte nicht gelesen werden.",
+    "failed": "Die Anfrage konnte nicht gespeichert werden. Versuche es erneut.",
+    "invalidEmail": "Gib eine gültige E-Mail-Adresse ein.",
+    "withdrawn": "Widerrufen: Timon sendet dir das Angebot für Agenturen nicht mehr.",
+    "recorded": "Anfrage gespeichert."
   }
 }
