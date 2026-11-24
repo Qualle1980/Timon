@@ -83,6 +83,7 @@ import {
   canSpawnMission,
   getTurnState,
   isAutonomousMission,
+  MissionStoppedError,
   isRunning,
   isResumableBackend,
   isResumableBackendName,
@@ -708,6 +709,8 @@ async function deliverViaFallbackIfExhausted(
     );
     return true;
   } catch (err) {
+    // The normal path would resume the mission a person has just stopped.
+    if (err instanceof MissionStoppedError) throw err;
     console.warn(
       `[wake] could not swap ${missionId.slice(0, 8)}: ${(err as Error).message}`,
     );

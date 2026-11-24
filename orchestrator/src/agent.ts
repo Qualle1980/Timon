@@ -356,7 +356,7 @@ export type RunningAgent = {
    *  The exit handler uses this to classify the terminal status without relying
    *  on the exit code alone (SIGTERM gives a non-zero exit that is NOT failure):
    *    - 'idle': reap of an autonomous mission after its turn → `completed`
-   *    - 'stopped': manual kill (`timon kill`) → `completed` (intentional stop)
+   *    - 'stopped': manual kill (`timon kill`) → `terminated` (intentional stop)
    *    - 'interrupted': chat STOP button — cut the TURN, not the conversation.
    *      Same terminal status as 'stopped', but a distinct death cause
    *      (`stopped` vs `killed`): a manually interrupted task must NOT be
@@ -2519,8 +2519,10 @@ async function spawnTurn(args: {
     // Backend switch: a deliberate death immediately followed by a
     // respawn on the same missionId. No finishMission, no
     // mission_complete, no SESSION memory purge — the conversation
-    // continues, only the CLI changes.
-    if (agent.switching) return;
+    // continues, only the CLI changes. Unless a person stopped the mission
+    // meanwhile: then nothing follows, and this exit is its end.
+    const personStop = stoppedByPerson(missionId);
+    if (agent.switching && !personStop) return;
     // Timon replays this turn shortly (TODO #459): the exit of the CLI that
     // dropped it, one-shot or crashed, is not the end of the mission. Our own
     // kill still is.
@@ -2565,7 +2567,6 @@ async function spawnTurn(args: {
     // their quota replenishes. We DON'T tear down codex's per-mission HOME
     // here either — the rollout file is what makes resume possible.
     // A person's stop is the end of the mission whatever its CLI was waiting for.
-    const personStop = dbApi.getMission(missionId)?.interrupted_reason === 'user_stop';
     if (failed && agent.rateLimited && !personStop) {
       // We persist the cause BEFORE handing back control: the mission
       // stays `running` with no process, so it's the reaper (several
@@ -2704,6 +2705,12 @@ async function spawnTurn(args: {
       bus.publish({ kind: 'turn_complete', missionId, outcome: agent.lastTurnFailed ? 'failed' : 'completed' });
     }
   });
+  // A person stopped it while the launch was being prepared, when there was no
+  // process to end yet (every path here reopened the row: the cause is fresh).
+  if (stoppedByPerson(missionId)) {
+    agent.terminationIntent = 'stopped';
+    handle.stop();
+  }
   if (startPromise) {
     const timer = setTimeout(
       () => launchObserver!.failed(new Error('the backend did not start its turn in time')),
@@ -2902,6 +2909,7 @@ async function relaunchWithPermissionMode(
     live.switching = true;
     live.terminationIntent = 'stopped';
     await stopProcessAndWait(live);
+    if (stoppedByPerson(missionId)) throw new MissionStoppedError();
     if (dbApi.getMission(missionId)?.status !== 'running') dbApi.reopenMission(missionId);
     try {
       await spawnTurn({
@@ -3255,6 +3263,17 @@ export async function setMissionModel(
  *  route replies 409 instead of a generic 400 — it's a "try again in a
  *  moment", not a malformed request. */
 export class TurnInFlightError extends Error {}
+
+/** A person stopped the mission while its process was being replaced: the stop
+ *  wins, nothing is launched and what was asked is not delivered. */
+export class MissionStoppedError extends Error {
+  constructor() { super('the mission was stopped while its agent was being restarted'); }
+}
+
+/** A person's stop, asked for and not taken back (`reopenMission` takes it back). */
+function stoppedByPerson(missionId: string): boolean {
+  return dbApi.getMission(missionId)?.interrupted_reason === 'user_stop';
+}
 
 /** Persisted trace of the switch, rendered as a notice in the chat thread.
  *  `pending`: a mission repointed without a turn, its context crosses later. */
@@ -3720,6 +3739,9 @@ export async function switchMissionBackend(
     live.terminationIntent = 'stopped';
     await stopProcessAndWait(live);
   }
+  // Also a stop that landed while the context was being summarised. An earlier
+  // one of a mission already over is not in the way: this switch reopens it.
+  if (stoppedByPerson(missionId) && (live || m.interrupted_reason !== 'user_stop')) throw new MissionStoppedError();
   (live?.backend ?? backendMetadata(previousBackend)).dispose?.(missionId);
   // The old backend's per-mission folders (CODEX_HOME & co) leave the way of the
   // new CLI, and stay on disk until its turn has started.
@@ -3761,7 +3783,12 @@ export async function switchMissionBackend(
     });
   } catch (err) {
     restoreLaunch?.();
-    dbApi.restoreMissionHandover(before);
+    // A stop asked while the new CLI was starting is not part of what is given
+    // back: the mission keeps the end that stop gave it.
+    const now = dbApi.getMission(missionId) ?? before;
+    const stopped = now.interrupted_reason === 'user_stop';
+    const { status, ended_at, exit_code, interrupted_reason, return_notified } = stopped ? now : before;
+    dbApi.restoreMissionHandover({ ...before, status, ended_at, exit_code, interrupted_reason, return_notified });
     if (remoteResume) dbApi.setMissionRemoteResume(missionId, remoteResume);
     parked.restore();
     const why = stderrExcerpt((err as Error).message);
@@ -3770,9 +3797,9 @@ export async function switchMissionBackend(
     // The process stopped above is gone, and `switching` kept its exit from
     // settling the row: left `running`, the reaper would close it as an orphan.
     // `terminated` is what a conversation resumes from between two turns.
-    if (live && before.status === 'running') {
-      const stopped = dbApi.finishMission(missionId, 'terminated', 0, 'killed');
-      bus.publish({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason: stopped });
+    if (stopped ? status === 'running' : live && status === 'running') {
+      const cause = dbApi.finishMission(missionId, 'terminated', 0, stopped ? 'user_stop' : 'killed');
+      bus.publish({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason: cause });
       notifyParentOnComplete(missionId, 'terminated');
     }
     throw err;
@@ -4037,6 +4064,7 @@ async function restartTurnWith(
     cancelTurnRetry(missionId);
     logTurnInterrupted(missionId, { resumable: true, backend: live.backend.name, turn_active: true, reason: 'steered' });
     await stopProcessAndWait(live);
+    if (stoppedByPerson(missionId)) return { outcome: 'not_running' };
     if (dbApi.getMission(missionId)?.status !== 'running') dbApi.reopenMission(missionId);
     try {
       await spawnTurn({
