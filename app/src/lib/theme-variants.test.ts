@@ -25,7 +25,15 @@ test('Azure night is a blue-cyan accent with soft corners', () => {
   assert.equal(v.radius, 10);
   const hue = Number(v.dark.split(' ')[0]);
   assert.ok(hue >= 185 && hue <= 215, `azure-night dark hue is blue-cyan, got ${hue}`);
-  assert.match(themeVariantCss('azure-night'), /--primary: 19[0-9] /);
+  const css = themeVariantCss('azure-night');
+  assert.match(css, /--primary: 19[0-9] /);
+  assert.match(css, /:root \{[^}]*--surface-0: 2[01]\d /, 'dark surfaces are blue');
+  assert.doesNotMatch(css, /:root\.light \{[^}]*--surface-0/, 'the light scheme keeps the shared surfaces');
+  const token = (name: string) => css.match(new RegExp(`${name}: ([^;]+);`))![1]!;
+  for (const surface of ['--surface-0', '--surface-4']) {
+    assert.ok(contrast(v.dark, token(surface)) >= 4.5, `accent on ${surface}`);
+    assert.ok(contrast(token('--muted-foreground'), token(surface)) >= 4.5, `captions on ${surface}`);
+  }
 });
 test('Flight deck is a sharp instrument panel theme with hairlines and a tight grid', () => {
   const v = THEME_VARIANTS.find((row) => row.id === 'flight-deck');
