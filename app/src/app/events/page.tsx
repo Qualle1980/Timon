@@ -21,7 +21,9 @@ function deriveMsg(p: unknown): string {
     const tools = content.filter((b) => b.type === 'tool_use').map((b) => 'tool:' + b.name).join(' ');
     msg = txts || tools || 'assistant';
   } else if (payload?.type === 'result') {
-    msg = 'result · $' + ((payload.total_cost_usd as number) || 0).toFixed(4);
+    msg = typeof payload.total_cost_usd === 'number'
+      ? 'result · $' + payload.total_cost_usd.toFixed(4)
+      : 'result · —';
   }
   return msg;
 }

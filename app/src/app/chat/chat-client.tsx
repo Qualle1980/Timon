@@ -267,6 +267,7 @@ import {
 } from '@/components/chat/chat-format';
 import { ChatComposerSlot } from '@/components/chat/composer';
 import { ComposerReplyProvider, MessageActionBar, mountMessageActionSlot, type ComposerReply } from '@/components/chat/message-actions';
+import { TurnUsageFooter, turnUsageView, type TurnUsageView } from '@/components/chat/turn-usage-footer';
 import { ReplyQuote } from '@/components/chat/reply-quote';
 import type { SetupAvatarRequest } from '@/components/chat/setup-avatar-card';
 import { DelegationsBar } from '@/components/chat/delegations-bar';
@@ -511,6 +512,8 @@ type Msg = {
    *  any assistant message that invokes the native Task/Agent
    *  sub-agent dispatcher (token-burner — see TIMON preamble). */
   danger?: boolean;
+  /** Usage of the turn, under its last agent bubble. */
+  turnUsage?: TurnUsageView;
   /** Permission-card payload (role === 'permission'). */
   perm?: {
     request_id: string;
@@ -4364,6 +4367,7 @@ export function ChatClient({
       if (retryLine) showRetryLine(retryLine, meta.timestamp);
       const replaying = retryLine?.state === 'replaying';
       // The turn is over: it closes the bubble it was filling.
+      const closedTurn = turnSeq.current;
       turnSeq.current += 1;
       // A turn Timon replays is not over: the agent will speak again.
       setThinking(replaying);
@@ -4404,20 +4408,25 @@ export function ChatClient({
           { id: crypto.randomUUID(), role: 'agent', t: fmtTimeAt(meta.timestamp), content: '', media: generated, turn, step: 1 },
         ]);
       }
-      const cost = typeof payload.total_cost_usd === 'number' ? payload.total_cost_usd : 0;
-      const tok =
-        (payload.usage?.input_tokens || 0) + (payload.usage?.output_tokens || 0);
+      const turnUsage = turnUsageView(payload.timon_turn_usage);
+      const cost = turnUsage ? turnUsage.costUsd ?? 0 : typeof payload.total_cost_usd === 'number' ? payload.total_cost_usd : 0;
+      const inT = typeof payload.usage?.input_tokens === 'number' ? payload.usage.input_tokens : 0;
+      const outT = typeof payload.usage?.output_tokens === 'number' ? payload.usage.output_tokens : 0;
+      const tok = inT + outT;
       if (cost || tok)
         setStats((s) => ({ tok: s.tok + tok, cost: s.cost + cost }));
+      if (turnUsage) {
+        setMessages((m) => {
+          const at = m.map((row) => row.role === 'agent' && row.turn === closedTurn).lastIndexOf(true);
+          return at < 0 ? m : m.map((row, i) => (i === at ? { ...row, turnUsage } : row));
+        });
+      }
       // result.usage is the SUMMED counters across every internal API
       // call of this turn — fine for cumulative totals (tokens in/out
       // billed), but useless for "context window filled right now"
       // because cache_read gets re-counted on every tool round-trip.
       // The per-call snapshot lives on the assistant event above; here
       // we only bump cumulative totals.
-      const u = payload.usage ?? {};
-      const inT = u.input_tokens ?? 0;
-      const outT = u.output_tokens ?? 0;
       // `modelUsage`: the context window REPORTED BY THE RUNTIME, per
       // model actually used. This is the gauge's authoritative source — it
       // stays correct for a model released after this build, where any
@@ -7245,6 +7254,7 @@ function MessageBody({
             }}
           />
         )}
+        {!isUser && msg.turnUsage && <TurnUsageFooter usage={msg.turnUsage} />}
       </div>
     </div>
   );

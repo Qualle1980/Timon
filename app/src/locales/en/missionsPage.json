@@ -71,6 +71,7 @@
       "trace": "Trace",
       "toolUse": "Tool call ({name})",
       "resultCost": "Result · cost={cost}",
+      "resultUnknownCost": "Result · cost=—",
       "noTrace": "No trace recorded yet.",
       "noOutput": "No assistant output recorded for this mission.",
       "noLogs": "No raw logs recorded."

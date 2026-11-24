@@ -2071,6 +2071,12 @@
     "thinkingLevelIcon": "Reasoning-Stufe",
     "composerProject": "Projekt {name}",
     "copyMarkdown": "Als Markdown kopieren",
+    "turnUsage": {
+      "unknownProvider": "unbekannter Anbieter",
+      "unknownModel": "unbekanntes Modell",
+      "tokens": "{in} rein / {out} raus",
+      "cost": "{cost}"
+    },
     "reply": "Antworten",
     "replyToAgent": "Antwort an den Agenten",
     "replyToSelf": "Antwort auf deine Nachricht",
