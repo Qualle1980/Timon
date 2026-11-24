@@ -80,11 +80,6 @@ export function destinationHintFromRef(raw: string): string | null {
   return value;
 }
 
-/** @deprecated Prefer `plainBranchName` / `destinationHintFromRef`. Kept for call sites that only need a hint. */
-export function branchTargetFromRef(raw: string): string | null {
-  return plainBranchName(raw) ?? destinationHintFromRef(raw);
-}
-
 export function isProtectedBranchName(name: string, defaultBranch: string | null): boolean {
   const normalised = name.trim().toLowerCase();
   if (!normalised) return true;
@@ -99,10 +94,11 @@ export function isProtectedBranchName(name: string, defaultBranch: string | null
  * A successful answer without a HEAD is an empty remote (`empty`).
  */
 export async function remoteDefaultBranch(cwd: string, remote: string): Promise<RemoteDefault> {
-  const local = await git(cwd, ['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`]);
+  const local = await git(cwd, ['symbolic-ref', '--quiet', `refs/remotes/${remote}/HEAD`]);
   if (local.ok && local.out) {
-    const short = local.out.includes('/') ? local.out.slice(local.out.indexOf('/') + 1) : local.out;
-    if (short) return { status: 'ok', name: short };
+    // A remote name may hold a slash itself: strip it whole, never at the first slash.
+    const prefix = `refs/remotes/${remote}/`;
+    if (local.out.startsWith(prefix)) return { status: 'ok', name: local.out.slice(prefix.length) };
   }
   const ls = await git(cwd, ['ls-remote', '--symref', remote, 'HEAD']);
   if (!ls.ok) return { status: 'failed' };
@@ -230,20 +226,9 @@ export async function decideDeleteTarget(cwd: string, branchField: string): Prom
 
   const remotes = await listRemotes(cwd);
   for (const remote of remotes) {
-    const localHead = await git(cwd, ['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`]);
-    if (localHead.ok && localHead.out) {
-      const short = localHead.out.includes('/')
-        ? localHead.out.slice(localHead.out.indexOf('/') + 1)
-        : localHead.out;
-      if (short && isProtectedBranchName(target, short)) {
-        return { refuse: true, reason: 'protected', target };
-      }
-      continue;
-    }
-    const ls = await git(cwd, ['ls-remote', '--symref', remote, 'HEAD']);
-    if (!ls.ok) continue;
-    const match = /^ref:\s+refs\/heads\/(\S+)/m.exec(ls.out);
-    if (match?.[1] && isProtectedBranchName(target, match[1])) {
+    // A remote that does not answer says nothing: the deletion is local.
+    const defaultOf = await remoteDefaultBranch(cwd, remote);
+    if (defaultOf.status === 'ok' && isProtectedBranchName(target, defaultOf.name)) {
       return { refuse: true, reason: 'protected', target };
     }
   }

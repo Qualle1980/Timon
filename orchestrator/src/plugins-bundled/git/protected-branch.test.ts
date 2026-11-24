@@ -305,3 +305,17 @@ test('delete-branch refuses main/master including force', async () => {
     assert.equal(r.json.code, 'git_protected_branch');
   }
 });
+
+test('a remote whose name holds a slash keeps its default branch protected', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'timon-git-slash-remote-'));
+  try {
+    execFileSync('git', ['init', '-q', '-b', 'work', repo]);
+    git(repo, 'remote', 'add', 'team/fork', join(repo, 'gone.git'));
+    git(repo, 'symbolic-ref', 'refs/remotes/team/fork/HEAD', 'refs/remotes/team/fork/trunk');
+    const decision = await decidePushTarget(repo, 'trunk', { remote: 'team/fork' });
+    assert.deepEqual(decision, { refuse: true, reason: 'protected', target: 'trunk' });
+    assert.equal((await decideDeleteTarget(repo, 'trunk')).refuse, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
