@@ -106,11 +106,28 @@ export const SETTINGS: SettingDef[] = [
       + "a banner when a newer version is published for this build's channel. The request carries no licence, "
       + "account or machine identifier. Off: nothing is requested, announcements included. A build run from the "
       + "sources never checks." },
+  // Default strings match RELEASES_URL / NOTICES_URL in @timon/updates (kept here so
+  // the registry does not import that plugin). feed-url.test.ts pins the equality.
+  { key: 'TIMON_UPDATES_FEED_URL', type: 'string',
+    default: 'https://timon-ai.com/.well-known/timon-releases.json',
+    group: 'Misc', owner: '@timon/updates', advanced: true,
+    label: 'Timon updates feed URL',
+    description: "HTTPS address of the signed releases list (no credentials in the URL). The default is the "
+      + "official feed so security fixes still arrive. Set to off to make no request at all for updates. An "
+      + "invalid value makes no request and never falls back to the official feed. Only a signed-in person may "
+      + "change this." },
   { key: 'TIMON_NOTICES_CHECK', type: 'bool', default: true, group: 'Misc', owner: '@timon/updates',
     label: 'Show Timon announcements',
     description: "Reads the signed list of announcements on timon-ai.com with the update check, to show them as "
       + "cards at the bottom left. Same request as the update check: no licence, account or machine identifier. "
       + "Off, or with the update check off: nothing is requested." },
+  { key: 'TIMON_NOTICES_FEED_URL', type: 'string',
+    default: 'https://timon-ai.com/.well-known/timon-notices.json',
+    group: 'Misc', owner: '@timon/updates', advanced: true,
+    label: 'Timon announcements feed URL',
+    description: "HTTPS address of the signed announcements list (no credentials in the URL). Set to off to make "
+      + "no request for announcements. An invalid value makes no request and never falls back to the official "
+      + "feed. Only a signed-in person may change this." },
 
   // ── Missions & concurrency ────────────────────────────────────────────
   { key: 'TIMON_MAX_LIVE_MISSIONS', type: 'int', default: 12, group: 'Missions',

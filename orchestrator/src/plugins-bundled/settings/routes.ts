@@ -21,6 +21,9 @@ import { changeServiceSessionMode, runOnboardingAction } from '../../onboarding.
 import { SERVICE_SESSION_MODES } from '../../host/service-session-mode.js';
 import { daemonDiagnosticReport, systemInfo } from '../../system-info.js';
 import { apiError } from '../../api-error.js';
+import {
+  FEED_URL_OFF, feedUrlSettingWritable, isFeedUrlSetting,
+} from '../updates/feed-url.js';
 
 const sessionModeSchema = z.object({ mode: z.enum(SERVICE_SESSION_MODES) }).strict();
 
@@ -175,6 +178,16 @@ export function registerRoutes(app: Router): void {
   });
 
   app.put('/api/settings/:key', (req, res) => {
+    // A feed URL decides which signed software list is offered: only a
+    // signed-in person may write it, never a mission or the daemon token.
+    if (isFeedUrlSetting(req.params.key)) {
+      const auth = requireAuth(req, res);
+      if (!auth) return;
+      if (!isPersonAuth(auth)) {
+        res.status(403).json(apiError('person_required', 'This operation requires a signed-in user.'));
+        return;
+      }
+    }
     if (rejectIfDenied(req, res, 'settings:write')) return;
     // Only a person lifts TIMON_DENIED_BACKENDS: missions inherit their owner's
     // grants, and the daemon token is held by the agents.
@@ -184,7 +197,20 @@ export function registerRoutes(app: Router): void {
     }
     const raw = req.body?.value;
     const value = raw === null || raw === undefined ? null : String(raw);
-    const out = setSetting(req.params.key, value);
+    if (value !== null && isFeedUrlSetting(req.params.key)) {
+      if (!feedUrlSettingWritable(value)) {
+        res.status(400).json(apiError(
+          'setting_invalid',
+          `${req.params.key} must be an https URL without credentials, or ${FEED_URL_OFF}`,
+          { detail: `${req.params.key} must be an https URL without credentials, or ${FEED_URL_OFF}` },
+        ));
+        return;
+      }
+    }
+    const stored = value !== null && isFeedUrlSetting(req.params.key) && value.trim().toLowerCase() === FEED_URL_OFF
+      ? FEED_URL_OFF
+      : value;
+    const out = setSetting(req.params.key, stored);
     if (!out.ok) { res.status(400).json(apiError('setting_invalid', out.error, { detail: out.error })); return; }
     res.json({ ok: true, setting: resolve(req.params.key) });
   });
