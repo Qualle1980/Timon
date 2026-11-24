@@ -2564,7 +2564,9 @@ async function spawnTurn(args: {
     // in `running`, the composer re-enables, and the user can retry once
     // their quota replenishes. We DON'T tear down codex's per-mission HOME
     // here either — the rollout file is what makes resume possible.
-    if (failed && agent.rateLimited) {
+    // A person's stop is the end of the mission whatever its CLI was waiting for.
+    const personStop = dbApi.getMission(missionId)?.interrupted_reason === 'user_stop';
+    if (failed && agent.rateLimited && !personStop) {
       // We persist the cause BEFORE handing back control: the mission
       // stays `running` with no process, so it's the reaper (several
       // minutes later, with no in-memory state) or the next boot's
@@ -2586,7 +2588,7 @@ async function spawnTurn(args: {
     // null), and the retry passes resumeSession=null. logUser=false: the
     // message was already logged on the first attempt. The new session
     // id will be persisted via the init event.
-    if (failed && resumeSession && agent.sessionNotFound) {
+    if (failed && resumeSession && agent.sessionNotFound && !personStop) {
       console.warn(
         `[${backend.name}:${missionId.slice(0, 8)}] session ${resumeSession.slice(0, 8)} ` +
           `not found — replaying mission context on a fresh session`,
@@ -4468,6 +4470,11 @@ export async function reattachRemoteMissions(): Promise<Set<string>> {
     if (running.has(m.id)) continue;
     const json = dbApi.getMissionRemoteResume(m.id);
     if (json === null) continue;
+    // Stopped by a person, the daemon died before its end: the sweep closes it.
+    if (m.interrupted_reason === 'user_stop') {
+      dbApi.setMissionRemoteResume(m.id, null);
+      continue;
+    }
     const refuse = (why: string): void => {
       console.warn(`[agent] remote mission ${m.id.slice(0, 8)} (${m.agent_name}) not reattached: ${why}`);
       // Same reasoning as a refused reattachment (`onFailed` above): the run

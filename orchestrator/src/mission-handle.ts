@@ -14,8 +14,8 @@
  * Signals on a process handle:
  *   - polite interrupt (`kill(SIGTERM|SIGINT)`): the held root only — the CLI
  *     finishes its turn; descendants are left alone.
- *   - stop (`stop()`): soft tree signal, grace, then forced tree end (Windows
- *     always; POSIX where the CLI was started detached).
+ *   - stop (`stop()`): POSIX asks, then forces after a grace (the group where the
+ *     CLI was started detached); Windows ends the tree at once.
  */
 import { ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { MISSION_STOP_GRACE_MS, forceEndProcessTree, stopProcessTreeWithGrace } from './host/kill-tree.js';
@@ -36,8 +36,8 @@ export type MissionHandle = {
    */
   kill(signal: NodeJS.Signals): void;
   /**
-   * Stop the mission: soft tree signal, then forced end after a grace so a
-   * file being written can finish. Idempotent. No-op when already ended.
+   * Stop the mission (POSIX: SIGTERM, then forced after a grace so a file being
+   * written can finish; Windows: the tree at once). Idempotent. No-op when already ended.
    */
   stop(opts?: MissionStopOpts): void;
   /** True once its end was observed. */

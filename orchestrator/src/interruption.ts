@@ -189,7 +189,7 @@ export function interruptionMessage(
  *     would redo exactly what they just stopped — the task is waiting on their
  *     decision (restart, corrected brief, abandon).
  *   - `user_stop`: a human stopped the mission itself (DELETE, scope stop,
- *     plugin `missions.kill`, task closed…). Same non-replay rule as `stopped`.
+ *     plugin `missions.kill`). Same non-replay rule as `stopped`.
  *   - `turn_budget`: the turn was alive and working for hours. Replaying it
  *     identically would most likely burn the same budget again, up to
  *     `MAX_SYSTEM_REQUEUES` times over.

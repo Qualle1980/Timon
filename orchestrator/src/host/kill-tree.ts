@@ -14,8 +14,10 @@
  * more, whereas the group still holds it and the kernel signals it atomically.
  *
  * A polite interrupt stays on the held root only (`child.kill(SIGTERM)`): the CLI
- * finishes its turn. A stop soft-signals the tree first, then force-ends it after
- * a grace so a file being written can finish. Never signal by a raw pid that may
+ * finishes its turn. On POSIX a stop asks first (SIGTERM) and forces the end after
+ * a grace so a file being written can finish. Windows has no such request for a
+ * console program (`taskkill` without `/F` is refused, SIGTERM ends it at once):
+ * there a stop ends the tree at once. Never signal by a raw pid that may
  * have been reused: only through the child we hold, and only while it has not
  * exited. Without a Windows job object, a grandchild whose parent already exited
  * (reparented) cannot be reached from a dead root — that is a known gap.
@@ -33,7 +35,7 @@ import type { ExecResult, SpawnOpts } from './types.js';
  */
 const TASKKILL_WAIT_MS = 1_500;
 
-/** Default grace between a soft tree stop and the forced end. */
+/** Default grace between the request to end and the forced end, on POSIX. */
 export const MISSION_STOP_GRACE_MS = 3_000;
 
 function alreadyExited(child: ChildProcess): boolean {
@@ -41,29 +43,12 @@ function alreadyExited(child: ChildProcess): boolean {
 }
 
 /**
- * Soft-stop the tree: Windows `taskkill /T` without `/F`; POSIX detached group
- * gets SIGTERM; otherwise SIGTERM on the held root. No-op when the held child
- * has already exited (its pid may belong to someone else).
+ * Asks a POSIX child to end: its group where it was started detached, else the
+ * held root. No-op once it has exited (its pid may belong to someone else).
  */
-export function softStopProcessTree(child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
+export function softStopProcessTree(child: ChildProcess): void {
   if (alreadyExited(child)) return;
   const pid = child.pid;
-  if (platform === 'win32') {
-    if (!pid) {
-      try { child.kill('SIGTERM'); } catch { /* already gone */ }
-      return;
-    }
-    // Soft: no `/F`, so a write in flight can finish. The root must stay alive
-    // for `taskkill` to walk the tree; do not end it here. `execAsync` may throw
-    // synchronously when the binary is missing from PATH.
-    try {
-      void getHost().execAsync('taskkill', ['/T', '/PID', String(pid)], { timeout: 5_000, windowsHide: true })
-        .catch(() => { /* already gone */ });
-    } catch {
-      try { child.kill('SIGTERM'); } catch { /* already gone */ }
-    }
-    return;
-  }
   if (pid !== undefined && pid > 1) {
     try { process.kill(-pid, 'SIGTERM'); return; } catch { /* already gone, or no group */ }
   }
@@ -129,7 +114,7 @@ export function forceEndProcessTree(child: ChildProcess, platform: NodeJS.Platfo
 }
 
 /**
- * Soft-stop the tree, then force-end it after `graceMs`. Logs both moments.
+ * Asks the tree to end, then forces it after `graceMs`; Windows forces at once.
  * Interrupt stays elsewhere (`child.kill(SIGTERM)` on the root only).
  */
 export function stopProcessTreeWithGrace(
@@ -140,9 +125,14 @@ export function stopProcessTreeWithGrace(
   const platform = opts.platform ?? process.platform;
   const graceMs = opts.graceMs ?? MISSION_STOP_GRACE_MS;
   const log = opts.log ?? ((line: string) => { console.warn(line); });
+  if (platform === 'win32') {
+    log(`[stop] forced end pid=${child.pid ?? '?'} at ${new Date().toISOString()}`);
+    forceEndProcessTree(child, platform);
+    return;
+  }
   const softAt = Date.now();
   log(`[stop] soft stop pid=${child.pid ?? '?'} at ${new Date(softAt).toISOString()}`);
-  softStopProcessTree(child, platform);
+  softStopProcessTree(child);
   const force = () => {
     settle();
     if (alreadyExited(child)) return;

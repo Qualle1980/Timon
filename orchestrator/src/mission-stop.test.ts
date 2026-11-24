@@ -305,7 +305,7 @@ test('interrupt signals the root only: the grandchild stays alive', async (t) =>
   try { root.kill('SIGKILL'); } catch { /* gone */ }
 });
 
-test('stop twice is harmless, and stop of an already-ended child kills nothing', async (t) => {
+test('a stop of an already-ended child kills nothing', async (t) => {
   const { getHost: gh } = await import('./host/index.js');
   const h = gh();
   const calls: string[] = [];
@@ -383,7 +383,7 @@ test('killAgent records a person\'s stop before the process is touched, and noth
     return dbApi.getMission(id);
   };
   const stopped = await start('user_stop');
-  // The process is still alive inside its grace: the cause is already there.
+  // Before its exit is seen: the cause is already there.
   assert.deepEqual(
     [dbApi.getMission(stopped)?.status, dbApi.getMission(stopped)?.interrupted_reason], ['running', 'user_stop'],
   );
@@ -549,4 +549,28 @@ test('an object that is not a process Node started is never ended by its pid', a
   processHandle(double).kill('SIGKILL');
   await new Promise((r) => { setTimeout(r, 30); });
   assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+});
+
+test('a person\'s stop of a rate-limited CLI ends the mission instead of leaving it to be resumed', async () => {
+  upsertAgent({
+    name: 'stop-limited',
+    system_prompt: 'witness',
+    config: { backend: 'claude', cwd: tmpdir(), skills: [], mcp_servers: [], memory_scope: 'NONE' },
+  });
+  const line = JSON.stringify({
+    type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 3600 },
+  });
+  host.spawn = (() => {
+    const child = originalSpawn(process.execPath, ['-e', `console.log(${JSON.stringify(line)}); setInterval(() => {}, 1000)`], {
+      stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+    }) as ChildProcessWithoutNullStreams;
+    track(child.pid);
+    return child;
+  }) as typeof host.spawn;
+  const id = await spawnAgent('stop-limited', 'hello', { channel: 'web' });
+  for (let i = 0; i < 200 && dbApi.getMission(id)?.interrupted_reason !== 'rate_limit'; i++) await new Promise((r) => { setTimeout(r, 25); });
+  assert.equal(dbApi.getMission(id)?.interrupted_reason, 'rate_limit', 'the limit was seen on the stream');
+  assert.equal(killAgent(id, { source: 'test', reason: 'user_stop' }), 'killed');
+  for (let i = 0; i < 200 && dbApi.getMission(id)?.status === 'running'; i++) await new Promise((r) => { setTimeout(r, 25); });
+  assert.deepEqual([dbApi.getMission(id)?.status, dbApi.getMission(id)?.interrupted_reason], ['terminated', 'user_stop']);
 });

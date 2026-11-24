@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-kill-tree-'));
-const { execTree, killProcessTree, softStopProcessTree, stopProcessGroup } = await import('./kill-tree.js');
+const { execTree, killProcessTree, softStopProcessTree, stopProcessGroup, stopProcessTreeWithGrace } = await import('./kill-tree.js');
 const { getHost } = await import('./index.js');
 type ExecResult = import('./types.js').ExecResult;
 
@@ -183,16 +183,17 @@ test('the child receives SIGTERM, on every platform', () => {
   }
 });
 
-test('soft stop on Windows starts taskkill without /F, and never on an exited root', async (t) => {
+test('a stop on Windows ends the tree at once: nothing there asks a console program to end', async (t) => {
   const exec = t.mock.method(getHost(), 'execAsync', () => Promise.resolve(ANSWERED));
-  softStopProcessTree(child(() => assert.fail('soft stop must not end the root before taskkill'), 4242), 'win32');
+  const signals: string[] = [];
+  const root = Object.assign(child((signal) => signals.push(signal), 4242), { once: () => root });
+  stopProcessTreeWithGrace(root, { graceMs: 60_000, platform: 'win32', log: () => {} });
   await settled();
-  assert.equal(exec.mock.callCount(), 1);
-  assert.deepEqual(exec.mock.calls[0]!.arguments.slice(0, 2), ['taskkill', ['/T', '/PID', '4242']]);
-  const gone = Object.assign(child(() => assert.fail('exited'), 4242), { exitCode: 0 });
-  softStopProcessTree(gone, 'win32');
+  assert.deepEqual(exec.mock.calls.map((c) => c.arguments.slice(0, 2)), [['taskkill', ['/T', '/F', '/PID', '4242']]]);
+  assert.deepEqual(signals, ['SIGTERM']);
+  stopProcessTreeWithGrace(Object.assign(child(() => assert.fail('exited'), 4242), { exitCode: 0 }), { platform: 'win32' });
   await settled();
-  assert.equal(exec.mock.callCount(), 1, 'an exited root must not start another taskkill');
+  assert.equal(exec.mock.callCount(), 1, 'an exited root starts no other taskkill');
 });
 
 test('soft stop on POSIX prefers the process group, then the root', (t) => {
