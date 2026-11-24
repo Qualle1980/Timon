@@ -213,6 +213,23 @@ test('a question the background gate refuses: the idle reap ends the task instea
     assert.match(task?.blocked_reason_code ?? '', /task_auto_close_no_evidence/);
     assert.equal(task?.requeue_count, 0);
 
+    // Nobody asked the agent: what looks like proof of work is not its word that it is
+    // finished (it may wait for a command it left running), so nothing becomes DONE.
+    t.mock.method(dbApi, 'countUiDocuments', () => ({ total: 1 }));
+    const doc = reviewMission();
+    dbApi.updateTask(doc.taskId, { type: 'doc' });
+    await cleanTurnsEnd(doc.missionId, 1);
+    reapedIdle(doc.missionId);
+    assert.equal(dbApi.getTask(doc.taskId)?.status, 'BLOCKED');
+    assert.match(dbApi.getTask(doc.taskId)?.blocked_reason_code ?? '', /"missing":"answer"/);
+
+    // A turn that failed but may be answered is no clean end.
+    const failed = reviewMission();
+    dbApi.insertEvent(failed.missionId, 'result', { type: 'result', subtype: 'error', is_error: true, error: 'provider down' });
+    await cleanTurnsEnd(failed.missionId, 1);
+    reapedIdle(failed.missionId);
+    assert.equal(dbApi.getTask(failed.taskId)?.status, 'PENDING');
+
     // A turn cut short is still a system death: nothing ended cleanly there.
     const cut = reviewMission();
     await cleanTurnsEnd(cut.missionId, 1);

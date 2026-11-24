@@ -132,6 +132,16 @@ export function autoCloseEvidence(task: TaskRow, missionId: string): AutoCloseEv
 
   if (replyIsReport(task, missionId)) return { refusal: null, code: null, params: {} };
 
+  // Closure question refused by the background gate: the agent was never asked
+  // whether it is finished, so no proof of work stands for its answer.
+  if (dbApi.getMission(missionId)?.closure_ignored === 4) {
+    return {
+      refusal: `The mission ended without closing its task, and it was not asked whether it had finished. ${WAY_OUT}`,
+      code: 'task_auto_close_no_evidence',
+      params: { missing: 'answer' },
+    };
+  }
+
   switch (task.type) {
     case 'code': {
       if (codeRunEvidence(task)) return { refusal: null, code: null, params: {} };

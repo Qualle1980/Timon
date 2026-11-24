@@ -1956,12 +1956,12 @@ function autoCloseTask(task: TaskRow, missionId: string): 'DONE' | 'BLOCKED' {
  * alone. Any other cause (crash, OOM, a turn cut short, a reap with no clean
  * turn) stays a system death, and so does any other `killed`: a manual kill, a
  * scope stop, a plugin's `missions.kill` or a config reload stop the work
- * someone may still want, so only the mark the reaper confirms (2) counts.
+ * someone may still want, so only the mark the reaper confirms (2, or 4 when the question was refused) counts.
  * The agent's prose is never read for a verdict.
  */
 function endedAfterIgnoredClosure(missionId: string, reason: InterruptionReason | null | undefined): boolean {
   if (reason !== 'killed') return false;
-  return dbApi.getMission(missionId)?.closure_ignored === 2;
+  return [2, 4].includes(dbApi.getMission(missionId)?.closure_ignored ?? 0);
 }
 
 /** Wire the mission_complete bus event → task status update. Exported so
