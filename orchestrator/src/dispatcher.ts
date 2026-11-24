@@ -1991,9 +1991,8 @@ export function watchMissionComplete(): () => void {
     // silent BLOCKED (indistinguishable from a business block — incident
     // of 2026-07-30, cf. interruption.ts).
     if (newStatus === 'BLOCKED' && endedAfterIgnoredClosure(ev.missionId, ev.reason)) {
-      const why = dbApi.getMission(ev.missionId)?.closure_ignored === 4 ? 'its closure question was refused' : 'ignoring its closure questions';
       const closed = autoCloseTask(task, ev.missionId);
-      console.log(`[dispatcher] task ${task.id} → ${closed}: mission ${ev.missionId} reaped idle after ${why}`);
+      console.log(`[dispatcher] task ${task.id} → ${closed}: mission ${ev.missionId} reaped idle with its closure question unanswered`);
       return;
     }
     if (newStatus === 'BLOCKED') {
@@ -2094,7 +2093,7 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
       && endedAfterIgnoredClosure(t.mission_id, toInterruptionReason(m.interrupted_reason))) {
       // Same reading as the live path, for a reap whose event died with the daemon.
       const closed = autoCloseTask(t, t.mission_id);
-      console.log(`[dispatcher] reconcile: task ${t.id} IN_PROGRESS→${closed} (mission ${t.mission_id.slice(0, 8)} reaped idle after ignoring its closure questions)`);
+      console.log(`[dispatcher] reconcile: task ${t.id} IN_PROGRESS→${closed} (mission ${t.mission_id.slice(0, 8)} reaped idle with its closure question unanswered)`);
       fixed++;
     } else if (m.status === 'failed' || m.status === 'terminated' || diedCompleted) {
       // `failed` = a real problem; `terminated` = mission interrupted

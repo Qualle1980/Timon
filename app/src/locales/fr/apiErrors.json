@@ -391,6 +391,7 @@
     "git_remote_remove_failed": "Le dépôt distant n'a pas pu être retiré : {detail}",
     "git_push_failed": "Le push a échoué : {detail}",
     "git_fetch_failed": "La récupération (fetch) a échoué : {detail}",
+    "background_model_calls_failed": "Les appels de modèle en arrière-plan n'ont pas pu être lus : {detail}",
     "project_scoring_failed": "Les projets n'ont pas pu être notés : {detail}",
     "dreams_read_failed": "Les propositions de rêve n'ont pas pu être lues : {detail}",
     "dream_status_invalid": "Une proposition de rêve est acceptée, refusée ou reportée.",
