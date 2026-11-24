@@ -9,6 +9,7 @@
  * No real provider CLI is started: `host.spawn` is replaced for the whole file,
  * fallback is off, and PATH has no codex/claude/grok.
  */
+import '../tests/helpers/no-load-gate.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -93,7 +94,7 @@ function readPid(file: string): number {
 }
 
 /** Root that keeps a grandchild alive. Real processes; Windows uses real taskkill. */
-function spawnTree(pidFile: string, opts: { detachGrandchild?: boolean } = {}): ChildProcessWithoutNullStreams {
+function spawnTree(pidFile: string, opts: { detachGrandchild?: boolean; group?: boolean } = {}): ChildProcessWithoutNullStreams {
   const script = join(dir, `tree-${randomUUID()}.mjs`);
   const detach = opts.detachGrandchild === true;
   writeFileSync(script, `
@@ -110,6 +111,7 @@ setInterval(() => {}, 1000);
     stdio: ['ignore', 'ignore', 'ignore'],
     windowsHide: true,
     env: process.env,
+    detached: opts.group === true,
   }) as ChildProcessWithoutNullStreams;
   track(root.pid);
   return root;
@@ -253,7 +255,9 @@ async function runChild(childHome: string, body: string): Promise<{ code: number
 
 test('stopping the held child ends its living grandchild (real processes)', async (t) => {
   const pidFile = join(dir, `gc-${randomUUID()}.pid`);
-  const root = spawnTree(pidFile);
+  // POSIX reaches descendants through a process group only. A mission's CLI has
+  // none there: the stop ends the CLI, which ends its own (docs, usage/missions).
+  const root = spawnTree(pidFile, { group: process.platform !== 'win32' });
   t.after(() => {
     try { root.kill('SIGKILL'); } catch { /* gone */ }
     if (existsSync(pidFile)) cleanPid(Number(readFileSync(pidFile, 'utf8').trim() || 0));
