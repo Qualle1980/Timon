@@ -17,12 +17,10 @@
  * Exit 0 when the tree may be distributed; exit 1 and list every reason
  * otherwise. Unreadable inputs fail closed.
  *
- * Hook: release / distribution only. Local development is not blocked. The
- * automated release workflow and the one-line installers live under
- * `.github/**` and `scripts/install.{sh,ps1}`, which `.github/protected-paths`
- * forbids this branch from editing — the script is therefore left unhooked
- * from CI and installers; maintainers and forks run it by hand before they
- * distribute a modified tree (see RELEASING.md).
+ * Not run by anything yet: the release workflow, the installers and RELEASING.md
+ * are protected paths, so hooking it is the maintainer's decision. The technical
+ * ids (`id`, `cliName`, npm scope) are not names of a product and stay as they are.
+ * Not checked: text and drawings inside the source, such as the animated mascot.
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -92,8 +90,38 @@ export function parseBrandSource(source) {
   return { displayName, mascot, domain, id, cliName };
 }
 
+/** A name that contains the protected one, whatever its case, is not a name of its own. */
+function carriesMark(value) {
+  return value.toLowerCase().includes(PROTECTED_DISPLAY_NAME.toLowerCase());
+}
+
+/** A text file reads the same whatever line endings the checkout gave it. */
 function sha256File(abs) {
-  return createHash('sha256').update(readFileSync(abs)).digest('hex');
+  const bytes = readFileSync(abs);
+  const same = abs.endsWith('.svg') ? Buffer.from(bytes.toString('utf8').replace(/\r\n/g, '\n')) : bytes;
+  return createHash('sha256').update(same).digest('hex');
+}
+
+/** Names the desktop package shows to people and to the system. Absent in a tree without a desktop app. */
+export const DESKTOP_PACKAGING = 'desktop/electron-builder.yml';
+const DESKTOP_FIELDS = ['productName', 'appId', 'copyright'];
+
+function desktopReasons(root) {
+  const abs = join(root, ...DESKTOP_PACKAGING.split('/'));
+  if (!existsSync(abs)) return [];
+  let text;
+  try {
+    text = readFileSync(abs, 'utf8');
+  } catch (error) {
+    return [`cannot read ${DESKTOP_PACKAGING} (${error.message}): fail closed`];
+  }
+  return DESKTOP_FIELDS.flatMap((field) => {
+    const value = text.match(new RegExp(`^${field}:[ \\t]*(.+)$`, 'm'))?.[1];
+    if (value === undefined) return field === 'productName' ? [`${DESKTOP_PACKAGING} has no productName: fail closed`] : [];
+    return carriesMark(value)
+      ? [`${field} "${value.trim()}" in ${DESKTOP_PACKAGING} still carries "${PROTECTED_DISPLAY_NAME}" (TRADEMARKS.md: change the name before you distribute)`]
+      : [];
+  });
 }
 
 function readText(abs) {
@@ -132,25 +160,27 @@ export function reasonsForTree(root) {
   }
 
   if (brand) {
-    if (brand.displayName === PROTECTED_DISPLAY_NAME) {
+    if (carriesMark(brand.displayName)) {
       reasons.push(
-        `displayName is still "${PROTECTED_DISPLAY_NAME}" in ${BRAND_SOURCE} ` +
+        `displayName "${brand.displayName}" still carries "${PROTECTED_DISPLAY_NAME}" in ${BRAND_SOURCE} ` +
         `(LICENSING.md § Trademarks / TRADEMARKS.md: change the name before you distribute a modified tree)`,
       );
     }
-    if (brand.mascot === PROTECTED_MASCOT) {
+    if (brand.mascot.toLowerCase().includes(PROTECTED_MASCOT)) {
       reasons.push(
-        `mascot is still "${PROTECTED_MASCOT}" in ${BRAND_SOURCE} ` +
+        `mascot "${brand.mascot}" is still "${PROTECTED_MASCOT}" in ${BRAND_SOURCE} ` +
         `(TRADEMARKS.md: change the mascot before you distribute a modified tree)`,
       );
     }
-    if (brand.domain === PROTECTED_DOMAIN) {
+    if (carriesMark(brand.domain)) {
       reasons.push(
-        `domain is still "${PROTECTED_DOMAIN}" in ${BRAND_SOURCE} ` +
+        `domain "${brand.domain}" still carries the upstream name ("${PROTECTED_DOMAIN}") in ${BRAND_SOURCE} ` +
         `(TRADEMARKS.md: do not use the upstream domain for a product of your own)`,
       );
     }
   }
+
+  reasons.push(...desktopReasons(root));
 
   for (const rel of LOGO_PATHS) {
     const abs = join(root, ...rel.split('/'));

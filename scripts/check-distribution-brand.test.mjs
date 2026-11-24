@@ -282,3 +282,36 @@ test('the CLI accepts an explicit tree root for fixtures', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a name that only adds to the protected one, or changes its case, is refused', () => {
+  for (const name of ['Timon Plus', 'TIMON', 'MyTimon']) {
+    const dir = scratch();
+    try {
+      writeTree(dir, { brand: REBRANDED_BRAND.replace("'Riverboat'", `'${name}'`) });
+      assert.ok(reasonsForTree(dir).some((r) => r.startsWith('displayName')), name);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('the names of the desktop package are read too', () => {
+  const dir = scratch();
+  try {
+    writeTree(dir);
+    writeFileSync(join(dir, 'desktop', 'electron-builder.yml'), 'appId: com.timon.desktop\r\nproductName: Riverboat\r\n');
+    assert.deepEqual(reasonsForTree(dir).map((r) => r.split(' ')[0]), ['appId']);
+    writeFileSync(join(dir, 'desktop', 'electron-builder.yml'), 'directories: {}\n');
+    assert.match(reasonsForTree(dir).join(), /no productName: fail closed/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an upstream SVG is recognised whatever its line endings', () => {
+  const dir = scratch();
+  try {
+    writeTree(dir);
+    const svg = readFileSync(join(ROOT, 'app/public/icon.svg'), 'utf8').replace(/\r\n/g, '\n');
+    for (const text of [svg, svg.replace(/\n/g, '\r\n')]) {
+      writeFileSync(join(dir, 'app', 'public', 'icon.svg'), text);
+      assert.ok(reasonsForTree(dir).some((r) => r.includes('icon.svg')));
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
