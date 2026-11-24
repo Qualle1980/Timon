@@ -276,10 +276,6 @@
       "title": "Email change confirmed",
       "body": "{name} moved their login from {previous} to {newEmail}."
     },
-    "memory_curated": {
-      "title": "Memory curated — {label}",
-      "body": "+{added, plural, one {# rule} other {# rules}}, {merged, plural, one {# merge} other {# merges}}, {superseded} replaced, {rejected} rejected. You can veto them in /memory."
-    },
     "memory_proposals_waiting": {
       "title": "Memory proposals — {label}",
       "body": "{proposed, plural, one {# proposal waits} other {# proposals wait}} for a person ({rejected} rejected by the curator). Review them in /memory."

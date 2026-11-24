@@ -3,7 +3,7 @@
  * CLI / MCP tools that call them, and `ctx.memory` (`plugins/memory-facade.ts`).
  * Extracted verbatim from `plugins-bundled/memory/routes.ts`.
  */
-import { dbApi, type DbViewer, type MemoryRuleRow } from './db.js';
+import { dbApi, type DbViewer, type MemoryProposalRow, type MemoryRuleRow } from './db.js';
 import { emitMemoryRuleEvent, type PluginMemoryActor } from './memory-rule-events.js';
 import { deleteMemoryRuleAndFence, reviseMemoryRule } from './memory-session-fence.js';
 import { listProjects } from './projects.js';
@@ -93,4 +93,9 @@ export function editMemoryRule(
   patch: Parameters<typeof dbApi.updateRule>[1],
 ): { rule: MemoryRuleRow; freshConversation: string[] } | undefined {
   return reviseMemoryRule(id, patch);
+}
+
+/** Stores a proposal and returns it to the caller that made it. */
+export function addMemoryProposal(input: Parameters<typeof dbApi.insertProposal>[0]): MemoryProposalRow {
+  return dbApi.getProposal(dbApi.insertProposal(input))!;
 }

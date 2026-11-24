@@ -10,7 +10,7 @@ import express, { type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
 import { AGENT_DOC_MAX_BYTES, canonicalAgentName, deleteDoc, deleteMemory, getAgent, listDocs, listMemory, loadConfig, projectFromCwd, readDoc, readMemory, writeDoc, writeMemory } from '../../agent.js';
 import { dbApi } from '../../db.js';
-import { delegatingAgent } from '../../delegation-guard.js';
+import { delegatingAgent, tokenMission } from '../../delegation-guard.js';
 import {
   forbidden,
   isMissionAuth,
@@ -26,7 +26,7 @@ import { promptRewriteRefusal, rejectOverride } from '../../users/privileged-ove
 import { scopedDb } from '../../users/scoped-db.js';
 import { runBackfill } from '../../memory-backfill.js';
 import { MemoryRuleError, addMemoryRule } from '../../memory-rule-add.js';
-import { editMemoryRule, memoryOverview, removeMemoryRule, searchMemoryHits } from '../../memory-queries.js';
+import { addMemoryProposal, editMemoryRule, memoryOverview, removeMemoryRule, searchMemoryHits } from '../../memory-queries.js';
 import { acceptMemoryProposal } from '../../memory-session-fence.js';
 import { runSynthesisNow } from '../../memory-synthesize.js';
 import { deleteProjectMemory, listProjectMemory, readProjectMemory, writeProjectMemory } from '../../projects.js';
@@ -97,9 +97,7 @@ function requestActor(req: Request): { kind: string; id: string | null } {
 
 /** Project of the authenticated mission (agent config / cwd), never from the body. */
 function missionProject(req: Request): string | null {
-  const missionId = req.auth?.missionId;
-  if (!missionId) return null;
-  const mission = dbApi.getMission(missionId);
+  const mission = tokenMission(req);
   if (!mission) return null;
   try {
     const cfg = loadConfig(mission.agent_name);
@@ -111,7 +109,7 @@ function missionProject(req: Request): string | null {
 
 /** Agent and role of the authenticated mission: whose own rules it may read. */
 function missionReader(req: Request): { agent: string; role: string | null } {
-  const agent = (req.auth?.missionId && dbApi.getMission(req.auth.missionId)?.agent_name) || '';
+  const agent = tokenMission(req)?.agent_name ?? '';
   try { return { agent, role: loadConfig(agent).role ?? null }; } catch { return { agent, role: null }; }
 }
 
@@ -347,7 +345,7 @@ export function registerRoutes(app: Router): void {
       // the authenticated mission, never from the request body.
       if (isMissionAuth(req.auth)) {
         const missionId = req.auth.missionId!;
-        const mission = dbApi.getMission(missionId);
+        const mission = tokenMission(req);
         if (!mission) {
           res.status(404).json(apiError('mission_not_found', 'mission not found'));
           return;
@@ -360,7 +358,7 @@ export function registerRoutes(app: Router): void {
           return;
         }
         const scope = project ? 'project' : 'agent';
-        const id = dbApi.insertProposal({
+        const proposal = addMemoryProposal({
           scope,
           project,
           agent: scope === 'agent' ? mission.agent_name : null,
@@ -371,7 +369,6 @@ export function registerRoutes(app: Router): void {
           missionId,
           ownerUserId: mission.owner_user_id,
         });
-        const proposal = dbApi.getProposal(id);
         res.status(201).json({
           ok: true,
           proposed: true,

@@ -487,6 +487,18 @@ test('a role rule of another project is not read by a mission', async () => {
   assert.deepEqual((listed.json.rules as Array<{ text: string }>).map((h) => h.text).filter((t) => t.includes('quagga')), ['quagga habit in project a']);
 });
 
+test('a mission no account owns proposes and reads its project', async () => {
+  const id = randomUUID();
+  dbApi.createMission(id, 'p07.coder', 'system run');
+  const auth = { kind: 'bearer' as const, token: issueMissionApiToken(id) };
+  const r = await call('POST', '/api/memory/rules', auth, { text: 'okapi proposal of a system run' });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.equal((r.json.proposal as { project: string }).project, 'proj-a');
+  dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'okapi rule of project a' });
+  const found = await call('GET', '/api/memory/search?q=okapi', auth);
+  assert.deepEqual((found.json.hits as Array<{ text: string }>).map((h) => h.text), ['okapi rule of project a']);
+});
+
 test('a mission cannot start the passes that change rules', async () => {
   for (const path of ['/api/memory/backfill', '/api/memory/synthesize']) {
     assert.equal((await call('POST', path, mission, { project: 'no-such-project', dryRun: true })).status, 403, path);
