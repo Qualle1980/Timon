@@ -1,0 +1,666 @@
+{
+  "settingsFields": {
+    "TIMON_TODO_OUTCOME_ENABLED": {
+      "label": "Ideenergebnisse",
+      "description": "Zeigt bei Ideen im Backlog den Ergebnisblock an und nimmt Abschluss, öffentliche Notiz und Duplikatverweis entgegen. Gedacht für eine Community-Feedback-Konfiguration (ein Bot übermittelt Ergebnisse an die Urheber der Ideen); standardmäßig aus."
+    },
+    "TIMON_CLI_UPDATE_CHECK": {
+      "label": "Nach CLI-Updates suchen",
+      "description": "Fragt beim Start und danach im unten festgelegten Intervall beim Anbieter jeder KI-CLI (npm-Registry, x.ai) nach der neuesten Version, um auf den Anbieterkarten „Update verfügbar“ anzuzeigen. Aus: Es wird nichts abgefragt; die installierte Version wird weiterhin aus der CLI selbst gelesen."
+    },
+    "TIMON_CLI_UPDATE_INTERVAL_HOURS": {
+      "label": "Intervall der CLI-Update-Prüfung",
+      "description": "Stunden zwischen zwei Prüfungen auf neuere Versionen der KI-CLIs. Mindestens eine Stunde.",
+      "unit": "h"
+    },
+    "TIMON_UPDATES_CHECK": {
+      "label": "Nach Timon-Updates suchen",
+      "description": "Liest beim Start und alle 6 Stunden die signierte Liste der Timon-Versionen auf timon-ai.com, um ein Banner anzuzeigen, wenn für den Kanal dieses Builds eine neuere Version veröffentlicht wurde. Die Anfrage enthält weder Lizenz noch Konto- oder Rechnerkennung. Aus: Es wird nichts abgefragt, auch keine Ankündigungen. Ein aus dem Quellcode ausgeführter Build sucht nie nach Updates."
+    },
+    "TIMON_UPDATES_FEED_URL": {
+      "label": "Feed-URL für Timon-Updates",
+      "description": "HTTPS-Adresse der signierten Versionsliste (keine Zugangsdaten in der URL). Standardmäßig wird der offizielle Feed verwendet, damit Sicherheitskorrekturen weiterhin ankommen. Auf off setzen, um überhaupt keine Update-Anfrage zu senden. Bei einem ungültigen Wert wird keine Anfrage gesendet und nie auf den offiziellen Feed zurückgegriffen. Nur eine angemeldete Person darf dies ändern."
+    },
+    "TIMON_NOTICES_CHECK": {
+      "label": "Timon-Ankündigungen anzeigen",
+      "description": "Liest zusammen mit der Update-Prüfung die signierte Liste der Ankündigungen auf timon-ai.com, um sie unten links als Karten anzuzeigen. Dieselbe Anfrage wie bei der Update-Prüfung: keine Lizenz, Konto- oder Rechnerkennung. Aus oder bei ausgeschalteter Update-Prüfung: Es wird nichts abgefragt."
+    },
+    "TIMON_NOTICES_FEED_URL": {
+      "label": "Feed-URL für Timon-Ankündigungen",
+      "description": "HTTPS-Adresse der signierten Ankündigungsliste (keine Zugangsdaten in der URL). Auf off setzen, um keine Ankündigungen abzufragen. Bei einem ungültigen Wert wird keine Anfrage gesendet und nie auf den offiziellen Feed zurückgegriffen. Nur eine angemeldete Person darf dies ändern."
+    },
+    "TIMON_MAX_LIVE_MISSIONS": {
+      "label": "Aktive Missionen (weiche Obergrenze)",
+      "description": "Obergrenze, die autonome Starter (Dispatcher, Wake) berücksichtigen. Menschliche Chats prüfen sie nicht."
+    },
+    "TIMON_HARD_MAX_LIVE_MISSIONS": {
+      "label": "Aktive Missionen (harte Notbremse)",
+      "description": "Absolute Obergrenze über alle Quellen hinweg. 0 = automatisch (2× die weiche Obergrenze). Letzter Schutz vor unkontrolliertem Wachstum."
+    },
+    "TIMON_MAX_PARALLEL": {
+      "label": "Parallel verteilte Kanban-Aufgaben",
+      "description": "Anzahl gleichzeitig verteilter Kanban-Aufgaben. Die globale Obergrenze aktiver Missionen begrenzt den Rest."
+    },
+    "TIMON_LOAD_THRESHOLD": {
+      "label": "Rechnerlast-Schwelle pro Kern",
+      "description": "Auf einen Kern normalisierter 1-Minuten-Load-Average, ab dem neue Starts gedrosselt werden."
+    },
+    "TIMON_SWITCH_TRANSCRIPT_MAX_TOKENS": {
+      "label": "Vollständiges Transkript beim Backend-Wechsel",
+      "description": "Ein Backend-Wechsel während einer Mission beginnt mit einer leeren Sitzung: Unterhalb dieser Schwelle wird das gesamte Transkript erneut gesendet (nichts geht verloren); oberhalb wird ersatzweise eine verlustbehaftete Zusammenfassung verwendet. 0 = immer zusammenfassen.",
+      "unit": "tokens"
+    },
+    "TIMON_SWITCH_KICKOFF_MARGIN_BYTES": {
+      "label": "Reserve für die Übergabe-Verpackung",
+      "description": "Die Übergabenachricht verpackt den Kontext in Titel, Erklärung und Anschlussaufforderung. Dieser Platz wird von dem reserviert, was die Ziel-CLI akzeptiert, damit die Verpackung den Prompt nie über das Limit schiebt. Wirkt sich nur auf eine CLI aus, die ihren Prompt aus argv liest.",
+      "unit": "bytes"
+    },
+    "TIMON_MISSION_TITLE_MODEL": {
+      "label": "Titelmodell",
+      "description": "Modell, das die von dir geöffneten Unterhaltungen benennt, für jedes Konto ohne eigene Auswahl in den Einstellungen. `auto`: das leichteste Modell des Unterhaltungs-Backends. `off`: kein erzeugter Titel. `<backend>:<model>`: genau dieses Modell (z. B. `claude:haiku`) auf einem Backend, das einen lokalen Prozess ausführt. Jeder Titel kostet einen kurzen Aufruf aus dem Kontingent dieses Backends; die erste Nachricht der Unterhaltung wird dorthin gesendet."
+    },
+    "TIMON_MISSION_TITLE_TIMEOUT_MS": {
+      "label": "Zeitlimit der Titelerzeugung",
+      "description": "Eine von dir geöffnete Unterhaltung erhält am Ende ihrer ersten Runde durch einen einmaligen Modellaufruf einen kurzen Titel. Nach dieser Frist wird der Aufruf beendet und die erste Nachricht bleibt die Bezeichnung der Mission; es gibt keinen neuen Versuch.",
+      "unit": "ms"
+    },
+    "TIMON_SUMMARY_TIMEOUT_MS": {
+      "label": "Zeitlimit für Zusammenfassungen",
+      "description": "Beim Komprimieren eines Transkripts wird eine einmalige CLI gestartet, die kein Reaper überwacht: Ohne Grenze würde eine stumme CLI alle auf die Zusammenfassung Wartenden aufhalten – vor allem bei einem Backend-Wechsel. Nach dieser Frist wird sie beendet und der Aufrufer nutzt seine Rückfalllösung.",
+      "unit": "ms"
+    },
+    "TIMON_SESSION_ONE_SHOT_OPEN_MS": {
+      "label": "Öffnungszeitlimit für einmalige Sitzungen",
+      "description": "Eine Zusammenfassung, ein Gedächtnisdurchlauf oder ein Dreaming-Prompt auf einem Agent mit Sitzungsprotokoll (opencode, Hermes) öffnet zuerst eine Wegwerfsitzung. Entsteht bis zu dieser Frist keine Sitzung, wird der Agent gestoppt und der Aufruf schlägt fehl, statt auf das Zeitlimit der Zusammenfassung zu warten.",
+      "unit": "ms"
+    },
+    "TIMON_FALLBACK_ENABLED": {
+      "label": "Automatischer Wechsel bei erschöpftem Kontingent",
+      "description": "Wenn ein Backend sein Nutzungslimit meldet, starten davon abhängige Missionen und Aufgaben auf dem Ausweich-Backend neu, statt in einer Kaskade zu scheitern."
+    },
+    "TIMON_PREFERRED_BACKEND": {
+      "label": "Bevorzugter Anbieter",
+      "description": "Anbieter, auf dem ein neuer Agent, eine neue Mission oder ein neuer Chat läuft, wenn nichts anderes einen vorgibt, sofern er aktiv und angemeldet ist. Leer (Standard) = der erste aktive und angemeldete Anbieter."
+    },
+    "TIMON_DENIED_BACKENDS": {
+      "label": "Gesperrte Anbieter",
+      "description": "Kommagetrennte Anbieter-IDs, die nie ausgeführt werden dürfen (automatische Auswahl, Ausweichlösung, Initialisierung, Agent-Konfiguration oder ausdrückliche Überschreibung). Groß-/Kleinschreibung wird ignoriert, ebenso Leerzeichen um IDs. Wird codex gesperrt, gilt das auch für jeden Anbieter, der denselben Codex-Prozess startet (zum Beispiel Ollama Cloud). Standard: codex. Nur ein exakt leerer Wert hebt die Sperre auf; nur Leerzeichen/Kommas oder ein unlesbarer Wert behalten den Standard bei."
+    },
+    "TIMON_FALLBACK_BACKEND": {
+      "label": "Ausweich-Backend (letzte Möglichkeit)",
+      "description": "Ausweichlösung, die ZULETZT verwendet wird, wenn weder Aufgabe noch Serie noch Modelläquivalenzmatrix ein brauchbares Ziel vorschlagen. Muss die ID eines installierten und aktiven Anbieters sein (claude, codex, ein Anbieter-Plugin …). Leer (Standard) = bei der Äquivalenz stoppen; es wird nicht vorausgesetzt, dass ein bestimmter Anbieter existiert."
+    },
+    "TIMON_FALLBACK_MODEL": {
+      "label": "Ausweichmodell",
+      "description": "Modell, das verwendet wird, wenn das obige Ausweich-Backend antwortet. Leer = Standardmodell dieses Backends. Hat keine Wirkung auf Ausweichvorgänge aus der Serie oder Äquivalenzmatrix, die ihr eigenes Modell mitbringen."
+    },
+    "TIMON_FALLBACK_COOLDOWN_MS": {
+      "label": "Dauer der Backend-Pause",
+      "description": "Gilt nur, wenn der Anbieter nicht angibt, wann sein Kontingent wieder verfügbar ist. Andernfalls zählt dessen Zeitpunkt. Standard: 5 h, das gleitende Fenster von Anthropic.",
+      "unit": "ms"
+    },
+    "TIMON_BACKEND_EXHAUSTED_COOLDOWN_MS": {
+      "label": "Dauer der Pause für ein Backend OHNE GUTHABEN",
+      "description": "Gilt, wenn das Backend mit einem Zahlungsfehler (HTTP 402, 'balance exhausted') statt einem Nutzungslimit antwortet: Hier öffnet sich kein Fenster erneut, erst eine Aufladung bringt es zurück. Absichtlich länger als die Kontingent-Pause; die erste erfolgreiche Runde auf diesem Backend hebt sie vorzeitig auf. Standard: 24 h.",
+      "unit": "ms"
+    },
+    "TIMON_BREAKER_ENABLED": {
+      "label": "Notbremse bei wiederholt ergebnislosen Runden",
+      "description": "Pausiert ein Backend, das jede Mission sofort zurückweist (defekte Anmeldung, toter Endpunkt, Konto ohne Guthaben), ohne erst dessen Fehlermeldung erkennen zu müssen."
+    },
+    "TIMON_TURN_RETRIES": {
+      "label": "Automatische Wiederholungen einer abgebrochenen Anbieterrunde",
+      "description": "Nur unbeaufsichtigte Missionen (Kanban-Aufgabe, Wake, Routine, Untermission): Nachdem der Anbieter seine eigenen Wiederholungen bei einem vorübergehenden Fehler aufgegeben hat, spielt Timon dieselbe Runde in derselben Sitzung so oft erneut ab. 0 schaltet dies aus. Ein menschlicher Chat zeigt stattdessen eine Schaltfläche zum Wiederholen."
+    },
+    "TIMON_TURN_RETRY_BASE_MS": {
+      "label": "Wartezeit vor der ersten automatischen Wiederholung",
+      "description": "Verdoppelt sich bei jeder Wiederholung (standardmäßig 30 s, 60 s, 120 s) und ist nie kürzer als die vom Anbieter selbst angegebene Wartezeit.",
+      "unit": "ms"
+    },
+    "TIMON_BREAKER_THRESHOLD": {
+      "label": "Ergebnislose Runden bis zum Auslösen der Notbremse",
+      "description": "Aufeinanderfolgende Rückweisungen auf DEMSELBEN Backend innerhalb des unten angegebenen Fensters. Mindestens 2: Eine einzelne Rückweisung ist ein Ausreißer."
+    },
+    "TIMON_BREAKER_WINDOW_MS": {
+      "label": "Zählfenster der Notbremse",
+      "description": "Ältere Fehler werden vergessen. Gesucht wird eine Häufung, keine Gesamtsumme: drei Rückweisungen in zehn Minuten, nicht drei in einer Woche. Standard: 10 min.",
+      "unit": "ms"
+    },
+    "TIMON_BREAKER_STERILE_MS": {
+      "label": "Unterhalb dieser Dauer gilt eine fehlgeschlagene Runde als Rückweisung",
+      "description": "Eine Runde, die vor Ablauf dieser Zeit fehlschlägt und weder Runde noch Token erzeugt hat, hat nicht funktioniert: Der Anbieter hat sie zurückgewiesen. Standard: 2 s.",
+      "unit": "ms"
+    },
+    "TIMON_BREAKER_COOLDOWN_MS": {
+      "label": "Dauer der Backend-Pause durch die Notbremse",
+      "description": "Absichtlich kürzer als die Pausen bei erschöpftem Kontingent oder Guthaben: Die Ursache ist hier UNBEKANNT und kann vorübergehend sein (Dienstausfall, abgelaufenes Token, das erneuert wird). Wird durch die erste erfolgreiche Runde vorzeitig aufgehoben. Standard: 30 min.",
+      "unit": "ms"
+    },
+    "TIMON_RESOURCE_GUARD_ENABLED": {
+      "label": "Missionen begrenzen (systemd-Scope)",
+      "description": "Startet jede Mission in ihrem eigenen systemd-Scope (Slice timon-missions.slice) mit Speicherobergrenze sowie nice und ionice, die alle Prozesse erben – einschließlich eines drei Ebenen tiefer gestarteten ffmpeg. Wird dies ausgeschaltet, kann eine aufwendige Generierung den Rechner wieder gefährden."
+    },
+    "TIMON_DAY_START_HOUR": {
+      "label": "Tagesbeginn (lokal)",
+      "description": "Beginn des Zeitfensters, in dem du am Rechner arbeitest: Dann werden Missionen gedrosselt. Von 0 bis 23.",
+      "unit": "h"
+    },
+    "TIMON_DAY_END_HOUR": {
+      "label": "Tagesende (lokal)",
+      "description": "Außerhalb dieses Fensters gilt das Nachtprofil: Obergrenzen werden gelockert. Von 0 bis 24 (24 = der Tag läuft bis Mitternacht; gleich dem Beginn = immer Nacht).",
+      "unit": "h"
+    },
+    "TIMON_DAY_CPU_QUOTA_PCT": {
+      "label": "CPU-Kontingent der Missionen – Tag",
+      "description": "In % eines Kerns, für ALLE Missionen zusammen (400 = 4 von 32 Kernen). Der Rest ist für den Desktop garantiert.",
+      "unit": "%"
+    },
+    "TIMON_NIGHT_CPU_QUOTA_PCT": {
+      "label": "CPU-Kontingent der Missionen – Nacht",
+      "description": "1600 = 16 von 32 Kernen. Selbst nachts bleibt die Hälfte des Rechners frei (Temperatur und eine Remotesitzung bleiben möglich).",
+      "unit": "%"
+    },
+    "TIMON_DAY_MEM_MAX_GB": {
+      "label": "Arbeitsspeicher – harte Tagesobergrenze",
+      "description": "GEMEINSAME Obergrenze aller Missionen. Darüber beendet der Kernel einen auf diese cgroup begrenzten Missionsprozess; Rechner und Desktop-Sitzung bleiben unberührt. Absichtlich gibt es darunter keine weiche Schwelle: Das Drosseln der Missionen erzeugt Speicherdruck, auf den der OOM-Daemon des Systems möglicherweise mit dem Beenden der gesamten Desktop-Sitzung reagiert.",
+      "unit": "GB"
+    },
+    "TIMON_NIGHT_MEM_MAX_GB": {
+      "label": "Arbeitsspeicher – harte Nachtobergrenze",
+      "description": "Gemeinsame nächtliche Speicherobergrenze. Der automatische Standard richtet sich nach der erkannten RAM-Klasse.",
+      "unit": "GB"
+    },
+    "TIMON_MISSION_MEM_MAX_GB": {
+      "label": "Arbeitsspeicher – Obergrenze je Mission",
+      "description": "Individuelle Obergrenze einer Mission und ihrer Prozesse. So wird aus „der Rechner friert ein“ ein „diese bestimmte Mission wird beendet“: ffmpeg vom 13/08 war auf 35 GB gestiegen.",
+      "unit": "GB"
+    },
+    "TIMON_DAY_NICE": {
+      "label": "Mission-nice – Tag",
+      "description": "CPU-Priorität (0 = normal, 19 = niedrigste). Wird von jedem Prozess der Mission geerbt."
+    },
+    "TIMON_NIGHT_NICE": {
+      "label": "Mission-nice – Nacht"
+    },
+    "TIMON_DAY_IONICE_CLASS": {
+      "label": "ionice-Klasse – Tag",
+      "description": "1 = Echtzeit, 2 = Best-Effort, 3 = Leerlauf. Der cgroup-io-Controller wird nicht an den Benutzermanager delegiert, daher läuft die Datenträgerpriorität über ionice am Prozess und nicht über IOWeight."
+    },
+    "TIMON_NIGHT_IONICE_CLASS": {
+      "label": "ionice-Klasse – Nacht"
+    },
+    "TIMON_DAY_MAX_LIVE_MISSIONS": {
+      "label": "Aktive Missionen – Tagesobergrenze",
+      "description": "Senkt tagsüber die globale Obergrenze. Vier Missionen, die jeweils eine Kodierung starten, sind das Absturzszenario. Wird auf die globale Obergrenze begrenzt und liegt nie darüber."
+    },
+    "TIMON_DAY_MAX_PARALLEL": {
+      "label": "Verteilte Aufgaben – Tagesobergrenze",
+      "description": "Senkt tagsüber die Parallelität des Kanban-Dispatchers."
+    },
+    "TIMON_RESOURCE_WATCH_MS": {
+      "label": "Überwachungsfrequenz",
+      "description": "Wie oft cgroup-Zähler erneut gelesen werden (Profilwechsel, OOM-Erkennung). Mindestens 5 s.",
+      "unit": "ms"
+    },
+    "TIMON_REAP_IDLE_MS": {
+      "label": "Leerlaufzeit bis zum Beenden",
+      "description": "Eine autonome Mission, deren Runde beendet ist, wird beendet, sobald so lange nichts von ihr zu hören war, außer sie hat noch einen eigenen Hintergrundprozess laufen (siehe nächste Einstellung).",
+      "unit": "ms"
+    },
+    "TIMON_REAP_BG_MS": {
+      "label": "Leerlaufzeit bis zum Beenden bei laufendem Hintergrundauftrag",
+      "description": "Standardmäßig 1 h. Eine autonome Mission, deren Runde beendet ist, deren CLI aber noch einen von ihr gestarteten Prozess hat (eine im Hintergrund gestartete Testsuite, die auf ihre Abschlussmeldung wartet), wird über die obige Leerlaufzeit hinaus bis zu dieser harten Obergrenze verschont, gemessen ab dem Ende ihrer Runde. Missionen ohne solchen Prozess sind nicht betroffen.",
+      "unit": "ms"
+    },
+    "TIMON_CHAT_ATTACHMENT_TTL_MS": {
+      "label": "Aufbewahrung von Chat-Anhängen nach Missionsende",
+      "description": "Standardmäßig 30 Tage. Im Chat angehängte Dateien werden gelöscht, sobald ihre Mission so lange beendet ist – nie während sie läuft; eine fortgesetzte Mission gilt wieder als laufend. 0 schaltet die Bereinigung aus.",
+      "unit": "ms"
+    },
+    "TIMON_PROVIDER_SESSION_TTL_MS": {
+      "label": "Aufbewahrung von Anbietersitzungen nach Missionsende",
+      "description": "Standardmäßig 30 Tage. Eine CLI, die ihre Unterhaltung im eigenen Ordner der Mission speichert (Codex), kann sie fortsetzen, solange dieser Ordner existiert: Er überlebt ein Stoppen oder Beenden und wird gelöscht, sobald seine Mission so lange beendet ist – nie während sie läuft; eine fortgesetzte Mission gilt wieder als laufend. 0 schaltet die Bereinigung aus.",
+      "unit": "ms"
+    },
+    "TIMON_REAP_HUNG_MS": {
+      "label": "Stille Runde bis zum Beenden",
+      "description": "Standardmäßig 45 min. Eine laufende Runde wird als festgefahren gestoppt, sobald ihr Agent so lange nichts erzeugt hat – keine Ausgabe, kein Werkzeugfortschritt, kein Ereignis. Eine lange, weiterhin arbeitende Runde bleibt unberührt (siehe Rundenbudget unten). Zugleich die implizite Obergrenze für das automatische Zeitlimit einer Freigabe: Ein längeres wäre sinnlos.",
+      "unit": "ms"
+    },
+    "TIMON_REAP_TURN_MAX_MS": {
+      "label": "Rundenbudget",
+      "description": "Standardmäßig 4 h, 0 schaltet es aus. Harte Obergrenze für die Dauer einer einzelnen Runde, selbst wenn sie noch arbeitet: Danach wird die Runde mit der Ursache „Rundenbudget erreicht“ gestoppt und nie als festgefahren gemeldet. Bei einer autonomen Mission zählen Runden, die ihre CLI selbst öffnet (nach Abschluss eines Hintergrundauftrags), als eine Runde ab dem Ende der letzten von Timon gestarteten Runde. Eine Runde, die auf eine menschliche Freigabekarte wartet, wird wie beim Beenden festgefahrener Runden verschont.",
+      "unit": "ms"
+    },
+    "TIMON_REAP_CHAT_IDLE_MS": {
+      "label": "Leerlaufzeit bis zum Beenden von Chats",
+      "description": "Standardmäßig 1 h. Ein menschlicher Chat mit beendeter Runde hält seinen CLI-Prozess am Leben: Ohne diese Frist belegt er dauerhaft einen Platz der globalen Obergrenze (Nacht vom 22.08.2026: 9 inaktive Chats bis 4:45 Uhr → Obergrenze 12/12, nichts anderes konnte starten). Der Reaper beendet nur den PROZESS – die Sitzung bleibt fortsetzbar, die nächste Nachricht setzt die Unterhaltung fort. Viel länger als bei autonomem Leerlauf: Jemand könnte zu seinem Chat zurückkehren.",
+      "unit": "ms"
+    },
+    "TIMON_REAP_INTERVAL_MS": {
+      "label": "Prüffrequenz des Reapers",
+      "description": "Wie oft der Reaper aktive Missionen prüft.",
+      "unit": "ms"
+    },
+    "TIMON_REAP_ORPHAN_GRACE_MS": {
+      "label": "Schonfrist vor dem Beenden verwaister Missionen",
+      "description": "Verzögerung, die einer Mission ohne laufenden Prozess gewährt wird, bevor sie als verwaist gilt. Verhindert, dass eine noch startende Mission beendet wird.",
+      "unit": "ms"
+    },
+    "TIMON_WORKTREE_GC_ENABLED": {
+      "label": "Automatische Worktree-Bereinigung",
+      "description": "Löscht Worktree und Branch einer ERLEDIGTEN Aufgabe, deren Arbeit bereits in die Basis integriert wurde. Ein nicht integrierter Branch wird unabhängig vom Alter der Aufgabe NIEMALS gelöscht."
+    },
+    "TIMON_WORKTREE_GC_GRACE_MIN": {
+      "label": "Schonfrist vor der Bereinigung",
+      "description": "Verzögerung nach dem Schließen einer Aufgabe, bevor ihr Worktree infrage kommt. Gibt dem Zusammenführer und der folgenden Dokumentationsaufgabe Zeit, darin zu arbeiten.",
+      "unit": "min"
+    },
+    "TIMON_PERMISSION_AUTONOMOUS_TIMEOUT_MS": {
+      "label": "Frist bis zur automatischen Ablehnung (autonome Missionen)",
+      "description": "KURZE Frist für eine Erlauben-/Ablehnen-Karte (Formulare haben eine eigene Frist), wenn niemand auf dem Handy benachrichtigt werden konnte (Web Push nicht konfiguriert, kein Abonnement, Versand fehlgeschlagen): Die Annahme „niemand wird klicken“ trifft zu und einen nächtlichen Agent warten zu lassen ist sinnlos. Danach wird die Anfrage mit dem Hinweis abgelehnt, eine Alternative zu wählen. Wurde der Push zugestellt, gilt stattdessen „Frist bis zur automatischen Ablehnung (Person benachrichtigt)“. Chat-Missionen werden NIEMALS automatisch entschieden.",
+      "unit": "ms"
+    },
+    "TIMON_PERMISSION_PUSHED_TIMEOUT_MS": {
+      "label": "Frist bis zur automatischen Ablehnung (Person benachrichtigt)",
+      "description": "LANGE Frist, sobald eine Web-Push-Benachrichtigung an mindestens ein Gerät zugestellt wurde: Jemand wurde benachrichtigt und kann vom Sperrbildschirm antworten, daher bleibt Zeit. Hart auf 80 % von „Blockierte Runde bis zum Beenden“ (45 min) begrenzt: Danach würde der Reaper die Mission beenden, bevor die Ablehnung ausgelöst wird, was schlimmer wäre als die Ablehnung selbst.",
+      "unit": "ms"
+    },
+    "TIMON_PERMISSION_FORM_TIMEOUT_MS": {
+      "label": "Frist bis zum Ablauf eines Formulars (autonome Missionen)",
+      "description": "Gilt für ein Formular, das ein Agent öffnet (`question`, `kanban_plan`), anstelle der Frist bis zur automatischen Ablehnung: Ein Formular erfordert Lesen und Auswählen, nicht nur einen Klick. Danach läuft es ab und der Agent wird aufgefordert, ohne Antwort fortzufahren. Wie die anderen Fristen hart auf 80 % von „Blockierte Runde bis zum Beenden“ begrenzt. Chat-Missionen laufen nie ab.",
+      "unit": "ms"
+    },
+    "TIMON_PERMISSION_DETACH_GRACE_MS": {
+      "label": "Schonfrist vor dem Zurückziehen einer verlassenen Karte",
+      "description": "Wenn der Agent nicht mehr auf eine Karte wartet (Aufruf abgebrochen, MCP-Bridge weg), wird die Karte nach dieser Frist zurückgezogen, sofern sich die Bridge nicht vorher wieder mit ihr verbindet. Länger als der eigene Wiederverbindungs-Backoff der Bridge, damit ein getrennter Socket nicht für einen Abbruch gehalten wird.",
+      "unit": "ms"
+    },
+    "TIMON_WAKE_SWEEP_MS": {
+      "label": "Prüffrequenz des Posteingangs",
+      "description": "Wie oft der Posteingang zwischen Agenten durchsucht wird. Bestimmt die maximale Verzögerung, bevor eine an einen Agent gerichtete Nachricht ihn weckt.",
+      "unit": "ms"
+    },
+    "TIMON_WAKE_PAIR_MAX_MESSAGES": {
+      "label": "Agent-zu-Agent-Nachrichten bis zum Zurückhalten",
+      "description": "Höchstzahl an Nachrichten, die zwei Agenten in beide Richtungen innerhalb des unten angegebenen Fensters ohne menschliches Eingreifen austauschen dürfen. Danach werden ihre Nachrichten im Posteingang zurückgehalten, keiner der Agenten wird vom anderen geweckt und du erhältst eine Warnung mit dem Paar. Eine Nachricht an einen der beiden Agenten im Chat setzt sie fort. Rückgaben von Aufgaben und Missionen werden nie gezählt."
+    },
+    "TIMON_WAKE_PAIR_WINDOW_MS": {
+      "label": "Agent-zu-Agent-Zeitfenster",
+      "description": "Gleitendes Fenster, über das die obigen Agent-zu-Agent-Nachrichten gezählt werden.",
+      "unit": "ms"
+    },
+    "TIMON_MEMORY_INJECTION_ENABLED": {
+      "label": "Gedächtnis in Prompts einfügen",
+      "description": "Fügt erlernte Regeln und Fallstricke beim Start in den Prompt jedes Agents ein. Wird dies ausgeschaltet, vergessen Agenten von einer Mission zur nächsten alles."
+    },
+    "TIMON_MEMORY_CORE_CAP": {
+      "label": "Eingefügte Kernregeln (Obergrenze)",
+      "description": "Maximale Anzahl der beim Start eingefügten „Kernregeln“. Höher = besser informierte Agenten, aber ein umfangreicherer Prompt bei jeder Mission."
+    },
+    "TIMON_MEMORY_RECALL_MAX_CHARS": {
+      "label": "Budget für Gedächtnisabrufe",
+      "description": "Zeichenbudget für Gedächtnisabrufe im Prompt. Begrenzt die Token-Kosten des Einfügens.",
+      "unit": "characters"
+    },
+    "TIMON_MEMORY_SEARCH_CAP": {
+      "label": "Maximale Ergebnisse der Gedächtnissuche",
+      "description": "Anzahl der von einer Gedächtnissuche zurückgegebenen Ergebnisse."
+    },
+    "TIMON_FACT_CAPTURE_ENABLED": {
+      "label": "Fakten am Ende einer Mission erfassen",
+      "description": "Am Ende jeder Mission extrahiert ein kleines Modell die wichtigen Fakten (Entscheidungen, Fallstricke, Vorlieben). Daraus speist sich die nächtliche Synthese."
+    },
+    "TIMON_FACT_CAPTURE_MODEL": {
+      "label": "Erfassungsmodell",
+      "description": "Modell, das am Ende einer Mission Fakten extrahiert. Bewusst klein und schnell: Die Aufgabe ist einfach und fällt bei jeder Mission an."
+    },
+    "TIMON_MEMORY_SYNTH_ENABLED": {
+      "label": "Nächtliche Synthese aktiviert",
+      "description": "Nächtlicher Durchlauf, der angesammelte Rohfakten je Projekt in dauerhafte Regeln umwandelt. Dadurch entwickelt sich das Gedächtnis weiter, statt sich nur anzuhäufen."
+    },
+    "TIMON_MEMORY_SYNTH_MODEL": {
+      "label": "Synthesemodell",
+      "description": "Modell des Gedächtniskurators. Es schreibt die beibehaltenen Regeln direkt und ohne menschliche Prüfung."
+    },
+    "TIMON_MEMORY_SYNTH_AGENT": {
+      "label": "Agent für die Synthese",
+      "description": "Agent, unter dessen Identität die Synthese läuft (bestimmt cwd, MCP und Freigaben)."
+    },
+    "TIMON_MEMORY_SYNTH_HOUR": {
+      "label": "Startstunde (lokal)",
+      "description": "Beginn des nächtlichen Synthesefensters. Liegt vor Bewertung und Dreaming, die das Ergebnis verwenden.",
+      "unit": "h"
+    },
+    "TIMON_MEMORY_SYNTH_WINDOW_H": {
+      "label": "Fensterbreite",
+      "description": "Zeitraum, in dem die Synthese starten darf. Danach wartet sie bis zur nächsten Nacht.",
+      "unit": "h"
+    },
+    "TIMON_MEMORY_SYNTH_MIN_FACTS": {
+      "label": "Mindestzahl an Fakten zum Start",
+      "description": "Unterhalb dieser Zahl ausstehender Fakten wird das Projekt übersprungen: Es gibt nicht genug Material für eine nützliche Synthese."
+    },
+    "TIMON_MEMORY_SYNTH_MAX_FACTS": {
+      "label": "Maximale Fakten pro Durchlauf",
+      "description": "Obergrenze der pro Durchlauf verarbeiteten Fakten, um die Kosten einer Nacht zu begrenzen."
+    },
+    "TIMON_MEMORY_SYNTH_SPACING_MS": {
+      "label": "Abstand zwischen Projekten",
+      "description": "Verteilt den Guthabenverbrauch über das Zeitfenster.",
+      "unit": "ms"
+    },
+    "TIMON_MEMORY_PROMOTION_ENABLED": {
+      "label": "Hochstufung wiederkehrender Fakten",
+      "description": "Erkennt häufig wiederkehrende Fakten und schlägt sie als dauerhafte Regeln vor."
+    },
+    "TIMON_MEMORY_PROMOTE_THRESHOLD": {
+      "label": "Vorkommen bis zur Hochstufung",
+      "description": "Wie oft ein Fakt erneut auftreten muss, bevor er als dauerhafte Regel vorgeschlagen wird. Niedriger = reaktionsschnelleres, aber unruhigeres Gedächtnis."
+    },
+    "TIMON_MEMORY_PROMOTE_INTERVAL_MS": {
+      "label": "Intervall zwischen Durchläufen",
+      "description": "Wie oft die Hochstufung wiederkehrender Fakten läuft.",
+      "unit": "ms"
+    },
+    "TIMON_MEMORY_DECAY_ENABLED": {
+      "label": "Allmähliches Vergessen (Decay)",
+      "description": "Archiviert alte, nicht hervorgehobene Fakten. Umkehrbar: Fakten wandern in learnings.archive.jsonl. Die kuratierte Projektebene bleibt immer unberührt."
+    },
+    "TIMON_MEMORY_DECAY_HALFLIFE_DAYS": {
+      "label": "Halbwertszeit des Vergessens",
+      "description": "Geschwindigkeit des Vergessens: Nach einer Halbwertszeit hat ein ungenutzter Fakt die Hälfte seiner Bewertung verloren.",
+      "unit": "days"
+    },
+    "TIMON_MEMORY_DECAY_THRESHOLD": {
+      "label": "Archivierungsschwelle",
+      "description": "Bewertung, unterhalb der ein Fakt archiviert wird. Höher = aggressiveres Vergessen."
+    },
+    "TIMON_DIGEST_HOT_DAYS": {
+      "label": "Zeitfenster für „aktive Projekte“",
+      "description": "Aktivitätsfenster, nach dem ein Projekt in der globalen Übersicht nicht mehr als „aktiv“ gilt.",
+      "unit": "days"
+    },
+    "TIMON_DIGEST_HOT_MAX": {
+      "label": "Beibehaltene aktive Projekte",
+      "description": "Anzahl der „aktiven“ Projekte, die in der Übersicht für Agenten ohne Projekt bleiben."
+    },
+    "TIMON_DIGEST_CHAR_CAP": {
+      "label": "Maximale Übersichtsgröße",
+      "description": "Maximale Größe der globalen Übersicht. Sie wird in den Prompt eingefügt und kostet daher bei jeder betroffenen Mission Token.",
+      "unit": "characters"
+    },
+    "TIMON_SCORE_ENABLED": {
+      "label": "Bewertung aktiviert",
+      "description": "Nächtlicher Durchlauf, der jedes Projekt bewertet (Rentabilität × Fortschritt), um Aufmerksamkeit zu priorisieren. Dreaming nutzt dies zur Auswahl seiner Denkthemen."
+    },
+    "TIMON_SCORE_MODEL": {
+      "label": "Modell",
+      "description": "Modell zur Bewertung von Projekten."
+    },
+    "TIMON_SCORE_AGENT": {
+      "label": "Agent",
+      "description": "Agent, unter dessen Identität die Bewertung läuft."
+    },
+    "TIMON_SCORE_HOUR": {
+      "label": "Startstunde (lokal)",
+      "description": "Nach der Gedächtnissynthese (standardmäßig 3 h).",
+      "unit": "h"
+    },
+    "TIMON_SCORE_WINDOW_H": {
+      "label": "Fensterbreite",
+      "description": "Zeitraum, in dem die Bewertung starten darf. Danach wartet sie bis zur nächsten Nacht.",
+      "unit": "h"
+    },
+    "TIMON_SCORE_STALE_DAYS": {
+      "label": "Alter bis zur Neubewertung",
+      "description": "Ein Projekt, das so lange nicht neu bewertet wurde, wird auch ohne aktuelle Aktivität erneut beurteilt.",
+      "unit": "days"
+    },
+    "TIMON_SCORE_SPACING_MS": {
+      "label": "Abstand zwischen Projekten",
+      "description": "Pause zwischen zwei bewerteten Projekten. Verteilt den Guthabenverbrauch.",
+      "unit": "ms"
+    },
+    "TIMON_DREAM_ENABLED": {
+      "label": "Dreaming aktiviert",
+      "description": "Nächtlicher Durchlauf, in dem der Dreaming-Agent Verbesserungsansätze und Chancen erkundet. Erstellt NIEMALS eine Aufgabe: Alles landet zur Prüfung in einer Warteschlange und muss bestätigt werden."
+    },
+    "TIMON_DREAM_MODEL": {
+      "label": "Modell",
+      "description": "Für Dreaming verwendetes Modell."
+    },
+    "TIMON_DREAM_AGENT": {
+      "label": "Dreaming-Agent",
+      "description": "Agent, unter dessen Identität Dreaming läuft (cwd, MCP, Standardmodell). Leer: der Haupt-Agent."
+    },
+    "TIMON_DREAM_HOUR": {
+      "label": "Startstunde (lokal)",
+      "description": "Nach Synthese (3 h) und Bewertung (5 h).",
+      "unit": "h"
+    },
+    "TIMON_DREAM_WINDOW_H": {
+      "label": "Fensterbreite",
+      "description": "Zeitraum, in dem Dreaming starten darf. Danach wartet es bis zur nächsten Nacht.",
+      "unit": "h"
+    },
+    "TIMON_DREAM_IMPROVE_TOP_N": {
+      "label": "Pro Nacht erkundete Projekte",
+      "description": "Anzahl der pro Nacht erkundeten Projekte, ausgewählt aus den am höchsten bewerteten. Kalte Projekte werden nicht betrachtet."
+    },
+    "TIMON_DREAM_IMPROVE_PER_PROJECT": {
+      "label": "Ansätze pro Projekt",
+      "description": "Anzahl der je erkundetem Projekt vorgeschlagenen Ansätze."
+    },
+    "TIMON_DREAM_OPP_MAX": {
+      "label": "Externe Chancen pro Nacht",
+      "description": "Anzahl der pro Nacht gesuchten externen Chancen (Websuche). 0 schaltet diese Phase aus."
+    },
+    "TIMON_DREAM_MIN_PRIORITY": {
+      "label": "Mindestpriorität des Projekts",
+      "description": "Darunter wird das Projekt übersprungen."
+    },
+    "TIMON_DREAM_DEDUP_DAYS": {
+      "label": "Deduplizierungsfenster",
+      "description": "Ein innerhalb dieses Fensters bereits vorgeschlagener Ansatz wird nicht erneut vorgeschlagen. Ohne dies würden jede Nacht dieselben Ideen wiederkehren.",
+      "unit": "days"
+    },
+    "TIMON_DREAM_SPACING_MS": {
+      "label": "Abstand zwischen Dreams",
+      "description": "Pause zwischen zwei Dreams. Verteilt den Guthabenverbrauch über das nächtliche Zeitfenster.",
+      "unit": "ms"
+    },
+    "TIMON_DREAM_IMPROVE_TIMEOUT_MS": {
+      "label": "Zeitlimit eines „Improve“-Dreams",
+      "description": "Schutz vor Hängenbleiben: Ein Verbesserungs-Dream ist keine verfolgte Mission und wird daher vom Reaper nicht erfasst.",
+      "unit": "ms"
+    },
+    "TIMON_DREAM_OPP_TIMEOUT_MS": {
+      "label": "Zeitlimit eines „Opportunity“-Dreams",
+      "description": "Entsprechendes Limit für die Chancensuche, die wegen ihrer Websuchen länger dauert.",
+      "unit": "ms"
+    },
+    "TIMON_TERMINAL_ENABLED": {
+      "label": "Schaltfläche „Terminal öffnen“",
+      "description": "Zeigt im Chat eine Schaltfläche, die das native Terminal des Rechners öffnet, auf dem der Orchestrator läuft, und in den Missionsordner wechselt. Wird dies ausgeschaltet, verschwindet die Schaltfläche UND der serverseitige Aufruf wird abgelehnt."
+    },
+    "TIMON_TERMINAL_COMMAND": {
+      "label": "Terminalbefehl",
+      "description": "Ausführbare Datei, die den Ordner als einziges Argument erhält (hyper, gnome-terminal, x-terminal-emulator …). Es wird keine Shell zwischengeschaltet."
+    },
+    "TIMON_TERMINAL_WEB_ENABLED": {
+      "label": "Integriertes Terminal",
+      "description": "Ein Terminalemulator in Timon (Desktop, Browser, Handy), der eine Shell auf diesem Rechner als Benutzer des Daemons ausführt. Nur Konten mit der Berechtigung „terminal:open“ können eines öffnen (der Superadmin kann es immer). Wird dies ausgeschaltet, werden neue Sitzungen und Verbindungen abgelehnt."
+    },
+    "TIMON_TERMINAL_WEB_IDLE_MIN": {
+      "label": "Getrenntes Terminal schließen nach",
+      "description": "Ein integriertes Terminal läuft weiter, wenn sein Fenster geschlossen oder das Handy gesperrt wird, damit ein langer Befehl abgeschlossen werden kann. Ist so lange kein Fenster verbunden, wird seine Shell beendet.",
+      "unit": "min"
+    },
+    "TIMON_TERMINAL_WEB_SHELL": {
+      "label": "Shell des integrierten Terminals",
+      "description": "Ausführbare Datei, die in jedem integrierten Terminal gestartet wird. Leer: deine Login-Shell (PowerShell unter Windows)."
+    },
+    "TIMON_BACKUP_KEEP": {
+      "label": "Aufbewahrte Sicherungen",
+      "description": "Anzahl der nächtlichen Archive, die im Sicherungsordner des Timon-Arbeitsbereichs aufbewahrt werden. Direkt nach jeder Sicherung werden die ältesten Archive über diese Zahl hinaus gelöscht.",
+      "unit": "archives"
+    },
+    "TIMON_BACKUP_MAX_AGE_DAYS": {
+      "label": "Sicherungen löschen, die älter sind als",
+      "description": "Ältere Archive werden unabhängig von ihrer Anzahl direkt nach jeder Sicherung gelöscht. Das neueste Archiv bleibt immer erhalten. 0 = keine Altersgrenze, nur die obige Anzahl gilt.",
+      "unit": "days"
+    },
+    "TIMON_AGENT_TRASH_ENABLED": {
+      "label": "Gelöschte Agenten im Papierkorb behalten",
+      "description": "Beim Löschen eines Agents wird sein Ordner (Konfiguration, System-Prompt, Identitätsdokumente, Gedächtnis) in den Papierkorb des Timon-Arbeitsbereichs verschoben und kann von dort wiederhergestellt werden. Aus: Das Löschen ist endgültig."
+    },
+    "TIMON_AGENT_TRASH_RETENTION_DAYS": {
+      "label": "Papierkorb leeren nach",
+      "description": "Ein gelöschter Agent wird so viele Tage nach dem Löschen endgültig entfernt. 0 = bleibt erhalten, bis er manuell entfernt wird.",
+      "unit": "days"
+    },
+    "TIMON_BRAIN_VAULT": {
+      "label": "Obsidian-Vault-Ordner",
+      "description": "Leer = automatische Erkennung an den üblichen Orten."
+    },
+    "TIMON_VAULT_MCP_SERVER": {
+      "label": "Notiz-Connector für Aufgaben-Agenten beibehalten",
+      "description": "ID eines externen MCP-Servers, wie er auf der MCP-Seite aufgeführt ist (zum Beispiel der Konto-Connector für deine Notizen). Aufgaben-Agenten und der Bibliothekar behalten ihn; alle anderen Konto-Connectoren bleiben für sie aus. Leer = keiner."
+    },
+    "TIMON_PREAPPROVED_MCP_TOOLS": {
+      "label": "Ohne Nachfrage erlaubte MCP-Werkzeuge",
+      "description": "Kommagetrennte Werkzeugnamen (mcp__server__tool), die jeder Agent ohne Erlauben-/Ablehnen-Karte aufrufen darf. Nur schreibgeschützte Werkzeuge aufführen: Ein Schreibzugriff bleibt hinter einer Entscheidung."
+    },
+    "TIMON_CHROME_PATH": {
+      "label": "Chrome für die Anmeldung im integrierten Browser",
+      "description": "Leer = Google Chrome, dann Microsoft Edge, dann Chromium, automatisch gefunden. Vollständiger Pfad zu Chrome, Edge oder Chromium für „Mit Chrome anmelden“ (die Datei muss wie eines davon benannt sein); nur nötig, wenn dein Browser an einem ungewöhnlichen Ort oder als snap oder flatpak installiert ist."
+    },
+    "TIMON_LOG_SYSTEM_PROMPT": {
+      "label": "Vollständigen System-Prompt protokollieren",
+      "description": "Debugging: sehr ausführlich. Wird in prompts-<day>.log im tmp-Ordner des Timon-Arbeitsbereichs geschrieben, nicht in das Daemon-Protokoll."
+    },
+    "TIMON_ORCH_URL": {
+      "label": "Orchestrator-URL für Agenten",
+      "description": "Wird in TIMON-MCPs eingefügt, die in Missionen gestartet werden."
+    },
+    "TIMON_PUBLIC_API_URL": {
+      "label": "Öffentliche API-URL",
+      "description": "Basis der OAuth-redirect_uri; muss vom Browser erreichbar sein."
+    },
+    "TIMON_PUBLIC_APP_URL": {
+      "label": "Öffentliche App-URL",
+      "description": "Ziel, zu dem der Benutzer nach einem OAuth-Ablauf zurückkehrt."
+    },
+    "TIMON_TRAEFIK_HOST": {
+      "label": "Name des Traefik-Containers",
+      "description": "Host, der für Traefik aus dem docker-Netzwerk erreichbar ist."
+    },
+    "TIMON_BROWSER_IMAGE": {
+      "label": "Image des integrierten Browsers"
+    },
+    "TIMON_BROWSER_PROXY_IMAGE": {
+      "label": "CDP-Relay-Image"
+    },
+    "TIMON_BROWSER_NETWORK": {
+      "label": "docker-Netzwerk des Browsers"
+    },
+    "TIMON_BROWSER_HOSTS": {
+      "label": "Erreichbare Hosts des Browserstreams",
+      "description": "Kommagetrennt."
+    },
+    "TIMON_BROWSER_WEB_PORT": {
+      "label": "Web-Port des Browser-Containers"
+    },
+    "TIMON_BROWSER_IDLE_MINUTES": {
+      "label": "Browser bei Inaktivität automatisch schließen",
+      "description": "≤ 0 schaltet das automatische Schließen aus.",
+      "unit": "min"
+    },
+    "TIMON_BROWSER_RECORDING_RETENTION_DAYS": {
+      "label": "Nicht erlernte Browseraufzeichnungen aufbewahren",
+      "description": "Aufzeichnungen, aus denen kein Skill erstellt wurde, werden nach so vielen Tagen gelöscht. ≤ 0 bewahrt sie auf, bis sie manuell gelöscht werden.",
+      "unit": "days"
+    },
+    "TIMON_BROWSER_ANNOTATION_RETENTION_DAYS": {
+      "label": "Offene Browseranmerkungen aufbewahren",
+      "description": "Anmerkungen, die weder erledigt noch verworfen wurden, werden nach so vielen Tagen gelöscht. ≤ 0 bewahrt sie auf, bis sie manuell gelöscht werden.",
+      "unit": "days"
+    },
+    "TIMON_BROWSER_ANNOTATION_RESOLVED_RETENTION_DAYS": {
+      "label": "Erledigte Browseranmerkungen aufbewahren",
+      "description": "Erledigte oder verworfene Anmerkungen werden so viele Tage nach ihrer Erledigung gelöscht. ≤ 0 bewahrt sie auf, bis sie manuell gelöscht werden.",
+      "unit": "days"
+    },
+    "TIMON_CHROME_DEVTOOLS_MCP": {
+      "label": "npm-Paket des chrome-devtools-MCP"
+    },
+    "TIMON_VAPID_SUBJECT": {
+      "label": "VAPID-Betreff (Web Push)"
+    },
+    "TIMON_VAPID_PUBLIC_KEY": {
+      "label": "Öffentlicher VAPID-Schlüssel",
+      "description": "Der PRIVATE Schlüssel bleibt außerhalb der Registry (nur Secret, Env oder secrets.env)."
+    },
+    "TIMON_ALLOW_HTTP": {
+      "label": "Fernzugriff über HTTP erlauben",
+      "description": "Nur für lokale Entwicklung: Ohne HTTPS wird das Remote-Token im Klartext übertragen. Wird beim Neustart der App angewendet. Eine über Docker Compose bereitgestellte App ignoriert diese Einstellung und liest TIMON_ALLOW_HTTP aus ihrer .env."
+    },
+    "VF_DB_PATH": {
+      "label": "Video-Factory-Datenbank",
+      "description": "Leer schaltet die Verbindung zur Video Factory aus."
+    },
+    "DISPATCHER_INTERVAL_MS": {
+      "label": "Takt des Kanban-Dispatchers",
+      "unit": "ms"
+    },
+    "TIMON_EVENTS_HOT_DAYS": {
+      "label": "Aktive Aufbewahrung der Ereignistabelle",
+      "description": "0 = Archivierung aus. Danach wandern ältere Ereignisse nach ~/.timon/archive/events.db. Sie bleiben lesbar, sind aber in einem standardmäßigen Export oder einer Sicherung nicht mehr enthalten.",
+      "unit": "days"
+    },
+    "TIMON_EVENTS_RETENTION_DAYS": {
+      "label": "Aufbewahrung des Missionsverlaufs",
+      "description": "Nachrichten, Werkzeugaufrufe und Ausgaben einer Mission, die länger als diese Frist inaktiv ist, werden einmal täglich endgültig gelöscht, einschließlich archivierter Daten. Die Mission bleibt mit ihrem Titel in der Liste. Eine laufende Mission oder eine, die eine offene Aufgabe noch benötigt, behält ihren gesamten Verlauf. 0 behält alles.",
+      "unit": "days"
+    },
+    "TIMON_LEARNINGS_RETENTION_DAYS": {
+      "label": "Aufbewahrung roher Gedächtnisfakten",
+      "description": "Rohe Fakten, die Agenten nach ihren Missionen notiert haben (learnings sowie die learnings.jsonl-Dateien jedes Agents), werden ab diesem Alter einmal täglich endgültig gelöscht. Kuratierte Gedächtnisregeln sind nicht betroffen. 0 behält alles.",
+      "unit": "days"
+    },
+    "TIMON_TRACE_SPANS_RETENTION_DAYS": {
+      "label": "Aufbewahrung der Missionszeitleiste",
+      "description": "Die Zeitleiste einer seit dieser Frist beendeten Mission wird entfernt; Summen für Werkzeuge, Fehler und Dauer bleiben erhalten. Eine Schaltfläche an der Mission baut sie aus ihren Ereignissen wieder auf. Die eigenen Schritte eines Workflow-Laufs bleiben erhalten. 0 behält jede Zeitleiste.",
+      "unit": "days"
+    },
+    "TIMON_INTEGRATION_RECEIPT_RETENTION_DAYS": {
+      "label": "Aufbewahrung zugestellter Integrationsnachrichten",
+      "description": "Von einer Nachrichtenintegration zugestellte Nachrichten werden so lange aufbewahrt, um ein erneutes Senden durch den Anbieter zu erkennen, und danach gelöscht. Eine Nachricht ohne verbleibende Wiederholungen wird so lange nach ihrem Fehlschlag aufbewahrt, damit du sie erneut abspielen kannst. Noch verarbeitete Nachrichten werden nie gelöscht. 0 behält sie für immer.",
+      "unit": "days"
+    },
+    "TIMON_LOG_RETENTION_DAYS": {
+      "label": "Protokollaufbewahrung",
+      "description": "Tägliche Protokolldateien (Daemon, Desktop-App, Prompt-Dumps) im tmp-Ordner des Timon-Arbeitsbereichs werden ab diesem Alter gelöscht. 0 behält sie für immer.",
+      "unit": "days"
+    },
+    "TIMON_LOG_MAX_MB": {
+      "label": "Obergrenze der Protokollgröße",
+      "description": "Über dieser Gesamtgröße werden die ältesten täglichen Protokolldateien zuerst gelöscht. 0 = keine Obergrenze.",
+      "unit": "MB"
+    },
+    "TIMON_TRACE_SPAN_MAX_BYTES": {
+      "label": "Obergrenze der Trace-Span-Nutzlast",
+      "description": "Maximale Größe der in trace_spans aufbewahrten Ein-/Ausgabe eines Spans (Werkzeugargumente, Werkzeugergebnis). Größere Werte werden gekürzt; die Ereignistabelle behält die vollständige Nutzlast.",
+      "unit": "bytes"
+    },
+    "TIMON_TTS_URL": {
+      "label": "URL des externen TTS-Dienstes",
+      "description": "Leer = der lokale TTS-Dienst (Container) wird verwendet."
+    },
+    "TIMON_GPT_LIVE_ENABLED": {
+      "label": "GPT-Live-Unterhaltungsmodus",
+      "description": "Fügt dem Chat-Eingabefeld eine Schaltfläche für Live-Sprachunterhaltungen hinzu. Verwendet das Secret OPENAI_GPT_LIVE_API_KEY; OpenAI rechnet pro Minute ab."
+    }
+  }
+}
