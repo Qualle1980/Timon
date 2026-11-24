@@ -11,11 +11,13 @@
  * the same test sees on CI. A double is a program a test wrote under the temp
  * directory, or a fixture of this repository: those start as usual.
  *
- * Contract limit: the program itself, or the first word of a shell command. A
- * script that starts a CLI further down is not read.
+ * What is read: the program, the program of a shell line, the script Node is
+ * given (an npm shim is unwrapped to `node cli.js` on Windows) and the command
+ * of a wrapper (systemd-run, sandbox-exec, the fence). Contract limit: a script
+ * or a native program that starts a CLI further down is not read.
  */
 import cp from 'node:child_process';
-import { realpathSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -27,6 +29,7 @@ const CLIS = new Set([
   'claude', 'codex', 'grok', 'gemini', 'copilot', 'opencode', 'pi', 'cursor-agent', 'ollama', 'kimi', 'qwen', 'vibe',
 ]);
 const SHELLS = new Set(['cmd', 'sh', 'bash', 'zsh', 'dash', 'powershell', 'pwsh']);
+const WRAPPERS = new Set(['systemd-run', 'sandbox-exec', 'timon-fence', 'bwrap', 'setsid', 'nice', 'ionice', 'env']);
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const LOADED = Symbol.for('timon.test-provider-guard');
 
@@ -51,7 +54,12 @@ function resolveProgram(file, { env, cwd } = {}) {
   for (const dir of dirs) {
     for (const ext of exts) {
       const full = resolve(base, dir, file + ext);
-      if (statSync(full, { throwIfNoEntry: false })?.isFile()) return full;
+      try {
+        if (statSync(full, { throwIfNoEntry: false })?.isFile()) return full;
+      } catch (e) {
+        // A Store alias (WindowsApps) starts although it cannot be read.
+        if (e.code === 'EACCES' || e.code === 'EPERM' || e.code === 'UNKNOWN') return full;
+      }
     }
   }
   return null;
@@ -64,29 +72,73 @@ function isDouble(full) {
   return inside(target, real(REPO)) && !target.split(sep).includes('node_modules');
 }
 
-/** The installed provider CLI that `file args` would start, or null. */
-export function blockedProgram(file, args = [], options = {}) {
-  let program = String(file);
-  if (SHELLS.has(nameOf(program))) {
-    const at = args.findIndex((a) => /^(\/c|-[a-z]*c|-command)$/i.test(String(a)));
-    if (at < 0) return null;
-    // `cmd /d /s /c ""C:\a b\codex.cmd" exec"`: the first word, its quotes dropped.
-    const line = args.slice(at + 1).join(' ').trim().replace(/^"(?=")/, '');
-    const word = /^"([^"]+)"|^'([^']+)'|^((?:\^.|[^\s^"])+)|^"([^\s"]+)/.exec(line);
-    program = (word?.slice(1).find(Boolean) ?? '').replace(/\^/g, '');
+/** Whether `script` belongs to a package that installs a provider CLI. */
+function isCliScript(script) {
+  for (let dir = dirname(real(script)); dir !== dirname(dir); dir = dirname(dir)) {
+    let pkg;
+    try { pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')); } catch { continue; }
+    // A nested package.json without a name only sets the module type.
+    if (!pkg?.name) continue;
+    const bins = typeof pkg.bin === 'string' ? [pkg.name.split('/').pop()] : Object.keys(pkg.bin ?? {});
+    return bins.some((b) => CLIS.has(b.toLowerCase()));
   }
+  return false;
+}
+
+function installedCli(program, options) {
   if (!CLIS.has(nameOf(program))) return null;
   const full = resolveProgram(program, options);
   return full && !isDouble(full) ? full : null;
 }
 
+/** The program a shell line starts: the first words that name one, since a
+ *  path may hold spaces and its quoting differs with every caller. */
+function cliOfLine(line, options) {
+  const words = line.replace(/["'^]/g, '').trim().split(/\s+/);
+  for (let n = 1; n <= words.length; n++) {
+    const full = installedCli(words.slice(0, n).join(' '), options) ?? (n > 1 ? null : scriptOf(words, options));
+    if (full) return full;
+  }
+  return null;
+}
+
+function scriptOf([program, ...args], options) {
+  if (!/^(node|bun|deno)$/.test(nameOf(program ?? ''))) return null;
+  for (const arg of args) {
+    if (!/\.[cm]?js$|[\\/]/.test(arg) || arg.startsWith('-')) continue;
+    const full = resolveProgram(arg, options);
+    if (full && !isDouble(full) && isCliScript(full)) return full;
+  }
+  return null;
+}
+
+/** The installed provider CLI that `file args` would start, or null. */
+export function blockedProgram(file, rawArgs = [], options = {}) {
+  const program = String(file);
+  const args = rawArgs.map(String);
+  if (SHELLS.has(nameOf(program))) {
+    const at = args.findIndex((a) => /^(\/c|-[a-z]*c|-command)$/i.test(a));
+    return at < 0 ? null : cliOfLine(args.slice(at + 1).join(' '), options);
+  }
+  if (WRAPPERS.has(nameOf(program))) {
+    for (let i = 0; i < args.length; i++) {
+      const full = blockedProgram(args[i], args.slice(i + 1), options);
+      if (full) return full;
+    }
+    return null;
+  }
+  return installedCli(program, options) ?? scriptOf([program, ...args], options);
+}
+
 function refuse(full) {
-  const name = nameOf(full);
+  const name = nameOf(full).replace(/\.[cm]?js$/, '');
   process.stderr.write(`[run-tests] a test tried to start the installed ${name}; it was not started (scripts/test-provider-guard.mjs)\n`);
   return join(tmpdir(), 'timon-test-blocked', name);
 }
 
-if (process.env.TIMON_TEST_RSS_DIR && !globalThis[LOADED]) {
+// Only run-tests.mjs preloads this file, and a child keeps it through NODE_OPTIONS
+// even when its env lost the other TIMON_* names (a detached mission runner).
+if (!globalThis[LOADED]) {
   globalThis[LOADED] = true;
 
   // Every async start (spawn, exec, execFile, fork) ends here, whatever name imported it.

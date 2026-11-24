@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
+import { exec, execFile, execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -46,7 +46,13 @@ test('an installed provider CLI does not start, whichever way it is asked for', 
   assert.equal(ran(installed), false, 'spawn through a shell');
   assert.equal(await ending(execFile(real, [], { shell: WIN }, () => {})), 'ENOENT');
   assert.equal(ran(installed), false, 'execFile');
+  assert.equal(await ending(spawn('codex', ['exec', 'x'], { env: envWith(installed), shell: true })), 'ENOENT');
+  assert.equal(await ending(exec('codex exec', { env: envWith(installed) })), 'ENOENT');
+  assert.equal(ran(installed), false, 'a shell line with arguments');
   if (WIN) {
+    // The line windowsShimLaunch builds for a shim it cannot unwrap.
+    const shim = ['/d', '/s', '/c', `"${real.replace(/([ ()&^!])/g, '^$1')} ^^^"exec^^^" ^^^"a b^^^""`];
+    assert.equal(await ending(spawn('cmd.exe', shim, { windowsVerbatimArguments: true })), 'ENOENT');
     const cmd = ['/d', '/s', '/c', `""${real}" exec"`];
     assert.equal(await ending(spawn('cmd.exe', cmd, { windowsVerbatimArguments: true })), 'ENOENT');
     assert.equal(spawnSync('cmd.exe', cmd, { windowsVerbatimArguments: true }).error?.code, 'ENOENT');
@@ -57,6 +63,37 @@ test('an installed provider CLI does not start, whichever way it is asked for', 
   assert.throws(() => execFileSync(real, [], { shell: WIN }), { code: 'ENOENT' });
   assert.throws(() => execSync('codex exec', { env: envWith(installed) }), { code: 'ENOENT' });
   assert.equal(ran(installed), false, 'execFileSync and execSync');
+});
+
+test('the script of an installed CLI does not start, an ordinary script does', async () => {
+  const pkg = join(installed, '@openai', 'codex');
+  mkdirSync(join(pkg, 'bin'), { recursive: true });
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@openai/codex', bin: { codex: 'bin/codex.js' } }));
+  const script = join(pkg, 'bin', 'codex.js');
+  const mark = join(pkg, 'script.ran');
+  writeFileSync(script, `require('node:fs').writeFileSync(${JSON.stringify(mark)}, '')`);
+  assert.equal(await ending(spawn(process.execPath, [script, 'exec'])), 'ENOENT');
+  assert.equal(spawnSync(process.execPath, ['--no-warnings', script]).error?.code, 'ENOENT');
+  assert.equal(existsSync(mark), false);
+
+  const other = join(installed, 'other');
+  mkdirSync(other);
+  writeFileSync(join(other, 'package.json'), JSON.stringify({ name: 'other', bin: { other: 'x.js' } }));
+  writeFileSync(join(other, 'x.js'), '');
+  assert.equal(spawnSync(process.execPath, [join(other, 'x.js'), 'codex']).status, 0);
+});
+
+test('a wrapper does not start an installed CLI', async () => {
+  assert.equal(await ending(spawn('nice', ['-n', '5', real, 'exec'])), 'ENOENT');
+  assert.equal(await ending(spawn('env', ['A=1', 'sh', '-c', `'${real}' exec`])), 'ENOENT');
+  assert.equal(ran(installed), false);
+});
+
+test('the guard outlives an env that lost every TIMON name', () => {
+  const env = Object.fromEntries(Object.entries(envWith(installed)).filter(([k]) => !k.startsWith('TIMON_')));
+  const code = "const r=require('node:child_process').spawnSync('codex',[],{shell:true});process.stdout.write(String(r.error?.code))";
+  assert.equal(spawnSync(process.execPath, ['-e', code], { env, encoding: 'utf8' }).stdout, 'ENOENT');
+  assert.equal(ran(installed), false);
 });
 
 test('a double under the temp directory starts', async () => {
