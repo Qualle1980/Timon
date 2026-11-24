@@ -870,6 +870,14 @@
       "graphite": {
         "name": "Graphite",
         "description": "Monochrome · defined borders"
+      },
+      "azure-night": {
+        "name": "Azure night",
+        "description": "Blue · cyan night"
+      },
+      "flight-deck": {
+        "name": "Flight deck",
+        "description": "Instrument · hairlines"
       }
     },
     "background": {
