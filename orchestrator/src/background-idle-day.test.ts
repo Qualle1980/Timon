@@ -330,6 +330,7 @@ async function heldClosureTurn(): Promise<{ id: string; child: HeldChild; launch
   for (const name of backendNames()) clearBackendCooldown(name);
   const { taskMission } = seed();
   db.prepare('UPDATE missions SET session_id = ? WHERE id = ?').run(`session-${taskMission}`, taskMission);
+  dbApi.insertEvent(taskMission, 'assistant', { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Some work was done.' }] } });
   dbApi.insertEvent(taskMission, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'done' });
   const { getDialect } = await import('./backends/registry.js');
   const dialect = getDialect('claude') as { persistentProcess: boolean };
@@ -394,6 +395,70 @@ test('a closure question whose session is lost is not recovered once its allowan
     assert.deepEqual([m.status, m.interrupted_reason, m.closure_ignored], ['running', null, 3]);
     assert.equal(dbApi.getTask(m.task_id!)!.status, 'IN_PROGRESS', 'no system death replays the task');
   } finally { turn.restore(); }
+});
+
+for (const withdrawn of [false, true]) {
+  test(`the summary of a lost session is ${withdrawn ? 'stopped with the allowance of the closure question' : 'counted as a call of the closure question'}`, async () => {
+    const turn = await heldClosureTurn();
+    configure({ TIMON_SWITCH_TRANSCRIPT_MAX_TOKENS: '0' });
+    const backend = getBackend('claude');
+    const buildSpawn = backend.buildSpawn;
+    let summaries = 0;
+    backend.buildSpawn = async (opts) => {
+      const spec = await buildSpawn.call(backend, opts);
+      if (opts.missionId.startsWith('summary-')) {
+        summaries += 1;
+        // Past every check made before the launch.
+        if (withdrawn) configure({ TIMON_BACKGROUND_MODEL_CALLS: '' });
+      }
+      return spec;
+    };
+    const available = setInterval(() => { for (const name of backendNames()) clearBackendCooldown(name); }, 5);
+    try {
+      turn.child.stderr.emit('data', Buffer.from('No conversation found with session ID: gone'));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      endProcess(turn.child, 1);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      assert.ok(summaries > 0, 'control: the recovery needs a summary');
+      if (withdrawn) {
+        assert.equal(turn.launches(), 1);
+        assert.equal(summaries, 1, 'no second try on another provider');
+        assert.deepEqual([dbApi.getMission(turn.id)!.status, dbApi.getMission(turn.id)!.closure_ignored], ['running', 3]);
+      } else {
+        assert.equal(turn.launches(), 2, 'control: the summary starts a process');
+        assert.equal(counted().closure_question?.calls, 2, 'and is counted');
+        // The held summary times out; nothing may follow it into the next test.
+        configure({ TIMON_BACKGROUND_MODEL_CALLS: '' });
+        await new Promise((resolve) => setTimeout(resolve, 2_500));
+      }
+    } finally {
+      clearInterval(available);
+      backend.buildSpawn = buildSpawn;
+      configure({ TIMON_SWITCH_TRANSCRIPT_MAX_TOKENS: '80000' });
+      turn.restore();
+    }
+  });
+}
+
+test('a relaunch refused by its allowance leaves the mission running, not failed', async () => {
+  const { respawnWithResume } = await import('./agent.js');
+  const { BackgroundCallWithdrawnError } = await import('./background-model-calls.js');
+  for (const name of backendNames()) clearBackendCooldown(name);
+  const { taskMission } = seed();
+  db.prepare('UPDATE missions SET session_id = ? WHERE id = ?').run('session-relaunch', taskMission);
+  const before = launches;
+  await assert.rejects(
+    respawnWithResume(taskMission, 'again', undefined, undefined, undefined, undefined, { beforeLaunch: () => { throw new BackgroundCallWithdrawnError('withdrawn'); } }),
+    BackgroundCallWithdrawnError,
+  );
+  assert.equal(launches, before);
+  assert.equal(dbApi.getMission(taskMission)!.status, 'running');
+});
+
+test('a process that could not start is told from one that failed', async () => {
+  const { processNeverStarted } = await import('./summary.js');
+  for (const message of ['spawn claude ENOENT', 'spawn E2BIG', 'spawn C:\\x\\claude.cmd EACCES']) assert.equal(processNeverStarted(message), true, message);
+  for (const message of ['summary failed: HTTP 500', 'oneShot timeout after 2s', '']) assert.equal(processNeverStarted(message), false, message);
 });
 
 test('no librarian on this machine: no decision is counted for it', async () => {

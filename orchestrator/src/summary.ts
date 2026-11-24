@@ -28,7 +28,7 @@ import { loadConfig, spawnAgent, stderrExcerpt, type AgentConfig } from './agent
 import { getHost } from './host/index.js';
 import { agentDir } from './paths.js';
 import { settingNum } from './settings.js';
-import { recordOneShotProviderMove } from './background-model-calls.js';
+import { BackgroundCallWithdrawnError, recordOneShotProviderMove } from './background-model-calls.js';
 import { systemEnv } from './secrets/env.js';
 import { redactText } from './secrets/redact.js';
 import { createLineSplitter } from './backends/engine/line-splitter.js';
@@ -277,7 +277,7 @@ export async function oneShotPrompt(
       throw err;
     } finally {
       // A process that never started moved nothing to another provider.
-      if (target.movedFrom && launched && !moved && !SPAWN_FAILED.test(failure)) {
+      if (target.movedFrom && launched && !moved && !processNeverStarted(failure)) {
         moved = true;
         recordOneShotProviderMove(target.movedFrom, target.backend.name, agentName);
       }
@@ -297,8 +297,10 @@ export async function oneShotPrompt(
   }
 }
 
-/** Node's error of a process that did not start: `spawn <cmd> EACCES`. */
-const SPAWN_FAILED = /\bspawn\b.*\bE[A-Z]{3,}\b/;
+/** Node's error of a process that did not start: `spawn <cmd> EACCES`, `spawn E2BIG`. */
+export function processNeverStarted(message: string): boolean {
+  return /\bspawn\b.*\bE[A-Z0-9]{3,}\b/.test(message);
+}
 
 /** What the CLIs say of a model slug that is not theirs: Claude Code's
  *  `unrecognized_model` (HTTP 404), codex's "model not found/available". */
@@ -504,7 +506,7 @@ export function missionLlmConfig(mission: { agent_name: string; backend_override
 export async function summarizeMission(
   missionId: string,
   /** `llm`: run the summary on this backend/model instead of the mission's. */
-  opts: { force?: boolean; llm?: { backend: string; model: string | null } } = {},
+  opts: { force?: boolean; llm?: { backend: string; model: string | null }; beforeLaunch?: () => void } = {},
 ): Promise<{ summary: string; cached: boolean; eventId: number }> {
   const mission = dbApi.getMission(missionId);
   if (!mission) throw new Error(`mission ${missionId} not found`);
@@ -541,6 +543,7 @@ export async function summarizeMission(
     // so no reaper kills it, and every caller waiting on a summary (a backend
     // switch above all) waits with it.
     settingNum('TIMON_SUMMARY_TIMEOUT_MS'),
+    opts.beforeLaunch,
   );
   dbApi.setMissionSummary(missionId, summary, lastEventId);
   return { summary, cached: false, eventId: lastEventId };
@@ -568,17 +571,21 @@ export async function summarizeForSwitch(
   missionId: string,
   target: { backend: string; model: string | null },
   summarize: typeof summarizeMission = summarizeMission,
+  /** The summary serves a turn nobody asked for: each of its launches is asked. */
+  beforeLaunch?: () => void,
 ): Promise<{ summary: string; summarizedBy: 'source' | 'target'; sourceError: string | null }> {
   try {
-    return { summary: (await summarize(missionId)).summary, summarizedBy: 'source', sourceError: null };
+    return { summary: (await summarize(missionId, beforeLaunch ? { beforeLaunch } : {})).summary, summarizedBy: 'source', sourceError: null };
   } catch (err) {
+    if (err instanceof BackgroundCallWithdrawnError) throw err;
     const sourceError = (err as Error).message;
     console.warn(`[summary] ${missionId.slice(0, 8)}: ${sourceError}`);
     if (!runsOneShot(target.backend)) throw err;
     try {
-      const out = await summarize(missionId, { llm: target });
+      const out = await summarize(missionId, { llm: target, ...(beforeLaunch ? { beforeLaunch } : {}) });
       return { summary: out.summary, summarizedBy: 'target', sourceError };
     } catch (retryErr) {
+      if (retryErr instanceof BackgroundCallWithdrawnError) throw retryErr;
       const retryError = (retryErr as Error).message;
       console.warn(`[summary] ${missionId.slice(0, 8)} on ${target.backend}: ${retryError}`);
       throw new Error(`${sourceError}; on ${target.backend}: ${retryError}`);

@@ -3056,6 +3056,8 @@ export async function respawnWithResume(
     await (m.session_id ? spawnTurn(nextTurn) : spawnRecoveredTurn(nextTurn));
   } catch (err) {
     if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
+    // Nothing failed: nobody may start this turn any more, and the caller ends it.
+    if (err instanceof BackgroundCallWithdrawnError) throw err;
     // Explicit cause: the exception happened AT LAUNCH (missing system
     // prompt, binary not found…). It's a crash, not a mystery — saying so
     // avoids finishMission's `unknown` net flattening it. A folder that is
@@ -3530,6 +3532,7 @@ async function replayMissionContext(
   continuation: string | null,
   throughEventId?: number,
   sourceMissionId?: string,
+  beforeLaunch?: BeforeLaunch,
 ): Promise<string> {
   const mission = dbApi.getMission(missionId);
   if (!mission) throw new Error('mission not found');
@@ -3551,12 +3554,13 @@ async function replayMissionContext(
   const budget = Math.min(plan.hardBytes, plan.thresholdTokens > 0 ? plan.thresholdTokens * 4 : 16_000);
   if (mode === 'summary') {
     try {
-      context = (await summarizeForSwitch(historyId, { backend, model })).summary;
+      context = (await summarizeForSwitch(historyId, { backend, model }, undefined, beforeLaunch)).summary;
       if (Buffer.byteLength(context, 'utf8') > budget) {
         context = clampTailToBytes(plan.transcript, budget);
         mode = 'tail';
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof BackgroundCallWithdrawnError) throw err;
       context = clampTailToBytes(plan.transcript, budget);
       mode = 'tail';
     }
@@ -3583,7 +3587,7 @@ async function spawnRecoveredTurn(
     // The context may cost a summary of its own.
     turn.beforeLaunch?.({ checkOnly: true });
     const kickoff = await replayMissionContext(
-      turn.missionId, turn.agentCommand ? null : turn.message, throughEventId, sourceMissionId,
+      turn.missionId, turn.agentCommand ? null : turn.message, throughEventId, sourceMissionId, turn.beforeLaunch,
     );
     // Stopped during the summary: whoever closed it already told everyone.
     if (dbApi.getMission(turn.missionId)?.status !== 'running') return;
