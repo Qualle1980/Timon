@@ -188,7 +188,7 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
         res.status(409).json(apiError(
           'idempotency_reservation_lost',
           err.message,
-          { mission_id: missionId, detail: err.message },
+          { mission_id: missionId },
         ));
         return;
       }
