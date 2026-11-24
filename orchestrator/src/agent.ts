@@ -1811,7 +1811,9 @@ export async function spawnAgent(
       presentation: opts.presentation,
     });
   } catch (err) {
-    if (stoppedByPerson(missionId)) throw new MissionStoppedError();
+    // Stopped by a person before its launch failed: it has its end, and the caller
+    // links it like any stopped mission instead of starting another.
+    if (stoppedByPerson(missionId)) return missionId;
     // Without this rollback the mission row stays status='running' forever
     // (e.g. missing system-prompt.md) — dispatcher then re-spawns the same
     // task every tick, accumulating thousands of zombie rows.

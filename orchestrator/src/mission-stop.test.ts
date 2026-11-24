@@ -574,3 +574,20 @@ test('a person\'s stop of a rate-limited CLI ends the mission instead of leaving
   for (let i = 0; i < 200 && dbApi.getMission(id)?.status === 'running'; i++) await new Promise((r) => { setTimeout(r, 25); });
   assert.deepEqual([dbApi.getMission(id)?.status, dbApi.getMission(id)?.interrupted_reason], ['terminated', 'user_stop']);
 });
+
+test('a first launch that fails after a person stopped the mission keeps that end and is not a failed spawn', async () => {
+  upsertAgent({
+    name: 'stop-launch',
+    system_prompt: 'witness',
+    config: { backend: 'claude', cwd: tmpdir(), skills: [], mcp_servers: [], memory_scope: 'NONE' },
+  });
+  dbApi.clearBackendCooldown('claude');
+  let stopped = '';
+  host.spawn = ((_cmd: string, _args: string[], opts: { env?: Record<string, string> }) => {
+    stopped = String(opts.env?.TIMON_MISSION_ID);
+    assert.equal(killAgent(stopped, { source: 'test', reason: 'user_stop' }), 'closed');
+    throw new Error('too late');
+  }) as unknown as typeof host.spawn;
+  assert.equal(await spawnAgent('stop-launch', 'hello', { channel: 'web' }), stopped);
+  assert.deepEqual([dbApi.getMission(stopped)?.status, dbApi.getMission(stopped)?.interrupted_reason], ['terminated', 'user_stop']);
+});
