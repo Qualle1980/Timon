@@ -18,7 +18,8 @@ import {
   type ProviderRetryPayload,
 } from '../types.js';
 
-import type { UsageCounters } from '../../turn-usage.js';
+/** What the figures of a `result` count (`turn-usage.ts`). */
+export type UsageCounters = { cost?: 'turn' | 'process'; tokens?: 'turn' };
 
 export type TokenUsage = {
   inputTokens?: number | null;
