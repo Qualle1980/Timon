@@ -86,6 +86,10 @@
       "label": "禁用的提供商",
       "description": "以逗号分隔、绝不能运行的提供商 ID（自动选择、回退、初始设置、智能体配置或明确指定均不例外）。不区分大小写，忽略 ID 前后的空格。禁用 codex 时，所有启动同一 Codex 进程的提供商（例如 Ollama Cloud）也会被禁用。默认：codex。只有完全为空的值才会解除禁用；仅含空格或逗号的值以及无法读取的值都会保留默认设置。"
     },
+    "TIMON_BACKGROUND_MODEL_CALLS": {
+      "label": "后台模型调用",
+      "description": "以逗号分隔、可在无人、无任务或无会话当场请求时调用模型的原因 ID（dream_improve、dream_opportunity、librarian、fact_capture、project_score、memory_synth、mission_title、closure_question）。留空（默认）表示全部禁止。无法读取的值也不允许任何调用。各功能自身的开关仍然生效。仅已登录的用户可更改此设置。"
+    },
     "TIMON_FALLBACK_BACKEND": {
       "label": "备用后端（最后选择）",
       "description": "只有任务、任务系列和模型等价矩阵都未提供可用目标时才使用。必须填写已安装并启用的提供商 ID（如 claude、codex 或提供商插件的 ID）。留空（默认）则最多查到模型等价矩阵，不假定任何特定提供商存在。"
