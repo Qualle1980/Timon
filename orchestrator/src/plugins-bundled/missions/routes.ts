@@ -72,12 +72,14 @@ import { findReplyTarget, resolveReplyTo } from '../../reply-to.js';
 import {
   IDEMPOTENCY_RESOLVE_PATH,
   ownerFromUserId,
+  getIdempotency,
   resolveIdempotent,
 } from '../../idempotency.js';
 
 const IdempotencyResolveBody = z.object({
   scope: z.string().min(1).max(40).default('spawn'),
-  key: z.string().min(1).max(200),
+  // No length limit: a spawn takes a key of any length.
+  key: z.string().min(1),
   action: z.enum(['confirm', 'abandon']),
   mission_id: z.string().min(1).max(80).optional(),
 }).strict();
@@ -558,7 +560,12 @@ export function registerRoutes(
       res.status(400).json(apiError('idempotency_resolve_invalid', 'invalid idempotency resolve body'));
       return;
     }
-    const owner = ownerFromUserId(req.auth.user.id);
+    const own = ownerFromUserId(req.auth.user.id);
+    // The daemon spawns for no account while no superadmin is active.
+    const unowned = ownerFromUserId(null);
+    const owner = req.auth.isSuperadmin
+      && !getIdempotency(parsed.data.scope, own, parsed.data.key)
+      && getIdempotency(parsed.data.scope, unowned, parsed.data.key) ? unowned : own;
     const result = resolveIdempotent({
       scope: parsed.data.scope,
       owner,

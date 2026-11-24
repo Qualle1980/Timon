@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { channelReceipt, findChannelMission, serializeReceipt } from './channel-receipts.js';
 import { loadConfig, spawnAgent } from './agent.js';
+import { canonicalAgentName } from './agent-config.js';
 import { dbApi } from './db.js';
 import { expandSlashCommand } from './slash.js';
 import { delegationRefusal } from './delegation-guard.js';
@@ -191,9 +192,10 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
     let reservedKey: string | null = null;
     if (rawKey) {
       const fingerprint = spawnRequestFingerprint({
-        agent,
+        // The config could not be read: the name is refused by the launch itself.
+        agent: agentConfig ? canonicalAgentName(agent) : agent,
         mission: rawMission,
-        resume_session_id: 'resume_session_id' in body ? body.resume_session_id ?? null : null,
+        resume_session_id: 'resume_session_id' in body ? body.resume_session_id ?? null : undefined,
         model: body.model_override ?? null,
         backend: body.backend_override ?? null,
         reasoning_effort: body.reasoning_effort ?? null,
