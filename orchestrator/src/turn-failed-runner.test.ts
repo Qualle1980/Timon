@@ -29,6 +29,7 @@ invalidateSettingsCache();
 
 type TurnEnd = Extract<import('./bus.js').BusEvent, { kind: 'turn_complete' }>;
 
+let lastId = '';
 async function run(backend: 'claude' | 'codex', events: unknown[], exit: number | null): Promise<TurnEnd[]> {
   const host = getHost();
   const original = host.spawn;
@@ -52,6 +53,7 @@ async function run(backend: 'claude' | 'codex', events: unknown[], exit: number 
       cwd: process.env.TIMON_HOME, backend, skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'acceptEdits',
     } });
     id = await spawnAgent(name, 'Work.');
+    lastId = id;
     const child = children.at(-1)!;
     for (const event of events) child.stdout.emit('data', Buffer.from(JSON.stringify(event) + '\n'));
     await waitUntil(() => ends.length > 0, 'the end of the turn');
@@ -84,6 +86,7 @@ test('a quota sentence answered without a token is a failure nobody is asked abo
   const ends = await run('claude', [INIT, { type: 'result', subtype: 'success', is_error: false, result: 'Usage limit reached, try again later', usage: { input_tokens: 0, output_tokens: 0 }, total_cost_usd: 0, duration_ms: 60_000, num_turns: 3 }], null);
   assert.equal(ends[0]!.outcome, 'failed');
   assert.equal(ends[0]!.recoverable, false);
+  assert.equal(dbApi.getMission(lastId)?.interrupted_reason, 'rate_limit', 'never requeued as a kill');
 });
 
 test('an ordinary answer about quotas stays a success, without a new field', { timeout: 60000 }, async () => {

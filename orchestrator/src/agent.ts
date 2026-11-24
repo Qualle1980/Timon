@@ -73,7 +73,7 @@ import {
   classifyTurnFailure, isFailedResult, resultFailureText, tallyProviderRetry, turnRetryDelayMs, turnRetryPrompt,
   type ProviderRetryTally, type TransientFailureFields,
 } from './turn-retry.js';
-import { isQuotaAnswer, turnResultOutcome } from './turn-outcome.js';
+import { turnResultOutcome } from './turn-outcome.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
@@ -6245,6 +6245,7 @@ function fallbackRejectedChat(agent: RunningAgent): void {
 function beginTurn(live: RunningAgent): void {
   // Same rearming as at spawn: this turn owes its own return.
   try { dbApi.markMissionReturnNotified(live.missionId, false); } catch {}
+  live.lastTurnFailed = false;
   const wasActive = live.turnActive;
   live.turnActive = true;
   live.turnSince = Date.now();
@@ -6418,10 +6419,9 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     // turn proves nothing of the sort, though: before the breaker existed, the
     // very bounce of a dry backend lifted its own exclusion here, on a `result`
     // carrying no rate-limit signal.
-    const quotaAnswer = isQuotaAnswer(stored);
     const failed = !steered && turnResultOutcome(stored) === 'failed';
     agent.lastTurnFailed = failed;
-    if (!agent.rateLimited && !sterile && !quotaAnswer) {
+    if (!agent.rateLimited && !sterile) {
       clearBackendCooldown(agent.backend.name);
       dbApi.setMissionInterrupted(agent.missionId, null);
     }
@@ -6432,7 +6432,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       // No outcome reads as completed; a failure says so (P03.1). The process may
       // stay up for long: the pilot hears of the failure now (`ended`). The open task
       // is only asked about when the provider can answer, not after a bounce or a limit.
-      const recoverable = !agent.rateLimited && !sterile && !tripped && !quotaAnswer && !agent.sessionFailing;
+      const recoverable = !agent.rateLimited && !sterile && !tripped && !agent.sessionFailing;
       bus.publish({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const, ended: true, recoverable } : {}) });
     }
     if (((sterile && !replaying) || tripped) && !echo && !steered) finalizeBouncedTask(agent);

@@ -14,8 +14,9 @@ import { randomUUID } from 'node:crypto';
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-turn-failed-'));
 
 const {
-  turnResultOutcome, isQuotaAnswer,
+  turnResultOutcome,
 } = await import('./turn-outcome.js');
+const { isQuotaAnswer, rateLimitFromEvent } = await import('./rate-limit.js');
 const { AcpEventMapper } = await import('./backends/acp/events.js');
 test('ACP stopReason error is a failed result', () => {
   const [result] = new AcpEventMapper().finishTurn({ stopReason: 'error' });
@@ -37,6 +38,9 @@ test('quota text returned as an ordinary answer is not success', () => {
   const free = { input_tokens: 0, output_tokens: 0 };
   assert.equal(isQuotaAnswer({ result: quota, usage: free, total_cost_usd: 0 }), true);
   assert.equal(turnResultOutcome({ type: 'result', is_error: false, result: quota, usage: free }), 'failed');
+  assert.equal(rateLimitFromEvent('result', { is_error: false, result: quota, usage: free })?.kind, 'rate_limit', 'same family as a structured 429');
+  assert.equal(rateLimitFromEvent('result', { is_error: false, result: quota, usage: { input_tokens: 9, output_tokens: 4 } }), null);
+  assert.equal(isQuotaAnswer({ result: `${quota} ${'x'.repeat(400)}`, usage: free }), false, 'a long report is not a limit sentence');
   // A model that writes about quotas has consumed tokens, and has answered.
   for (const result of ['The quota page now shows 429 errors.', 'Fixed the rate limit test, try again later was the bug.', 'Payment required screen done.']) {
     assert.equal(turnResultOutcome({ type: 'result', is_error: false, result, usage: { input_tokens: 900, output_tokens: 40 } }), 'completed', result);
