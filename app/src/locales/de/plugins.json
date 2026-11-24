@@ -1,4 +1,22 @@
 {
+  "developerMode": {
+    "label": "Entwicklermodus — unsignierte Plugins laden",
+    "description": "Erlaubt das Laden von Plugins ohne Timon-Signatur, zum Beispiel eines Plugins, das du selbst entwickelst. Signierte Plugins werden unabhängig davon geladen.",
+    "warning": "Ein Plugin läuft im Timon-Daemon mit den Rechten des Systemkontos, unter dem er ausgeführt wird. Aktiviere dies nur für Code, den du selbst geschrieben oder gelesen hast.",
+    "turnedOn": "Der Entwicklermodus ist aktiviert: Unsignierte Plugins werden jetzt geladen.",
+    "turnedOff": "Der Entwicklermodus ist deaktiviert: Unsignierte Plugins werden nicht mehr geladen.",
+    "blocked": {
+      "fixed": "Deine Lizenz enthält eine feste Plugin-Zusammenstellung, daher kann der Entwicklermodus nicht aktiviert werden.",
+      "licenseRequired": "Für diese Installation ist keine Lizenz aktiv, daher kann der Entwicklermodus nicht aktiviert werden."
+    },
+    "forbidden": "Nur der Superadmin kann den Entwicklermodus ändern.",
+    "loadError": "Der Entwicklermodus konnte nicht gelesen werden. Versuche es erneut.",
+    "errors": {
+      "unauthenticated": "Deine Sitzung ist abgelaufen. Melde dich erneut an.",
+      "forbidden": "Nur der in der App angemeldete Superadmin kann den Entwicklermodus ändern.",
+      "generic": "Der Entwicklermodus konnte nicht geändert werden (HTTP {status})."
+    }
+  },
   "pluginsPage": {
     "kind": {
       "widget": "Widget",
@@ -47,6 +65,12 @@
     "awaitingApproval": "Auf diesem Computer freizugeben",
     "awaitingApprovalHint": "Dieser Rechner führt es aus, aber sein Oberflächencode lädt hier erst, wenn dieselbe Version mit derselben Signatur auf diesem Computer installiert und aktiviert ist.",
     "awaitingApprovalBuiltinHint": "Dieser Rechner führt es aus, aber sein Oberflächencode lädt hier erst, wenn dieser Computer dieselbe Version dieses Plugins mit demselben Oberflächencode mitbringt und aktiviert hat. Zwei Timon-Releases können unter einer Plugin-Version unterschiedlichen Code liefern: Aktualisiere den älteren Rechner.",
+    "packages": {
+      "agent-import": {
+        "label": "Agentenimport",
+        "description": "Übernimm deine Agenten aus Hermes, Grok Bot, einem anderen Agentenwerkzeug oder einem anderen Timon: Prüfe zuerst, was erstellt wird, und importiere sie dann."
+      }
+    },
     "modules": {
       "@timon/db": {
         "label": "Datenbank",
@@ -216,6 +240,10 @@
         "label": "Videofabrik",
         "description": "Rendert Videos aus einem Standbild und einem Prompt."
       },
+      "@timon/updates": {
+        "label": "Timon-Updates",
+        "description": "Zeigt ein Banner, wenn für deinen Kanal eine neuere Timon-Version veröffentlicht wurde, samt Hinweisen und Installationsprogramm für dein System. Das Plugin liest eine signierte Liste auf timon-ai.com und sendet keine Informationen über dich; es kann in den Einstellungen deaktiviert werden."
+      },
       "@timon/telemetry": {
         "label": "Nutzungsstatistik",
         "description": "Sendet anonyme Nutzungsstatistiken an das Timon-Team: welche Funktionen genutzt werden, wie Turns verlaufen, wo die Einrichtung stockt. Nie deine Inhalte, Namen oder Pfade. Lässt sich in den Datenschutzeinstellungen ausschalten."
@@ -273,6 +301,18 @@
       "manifestRefused": "Timon kann dieses Plugin nicht nutzen: {reason}",
       "nodeEngineRefused": "Dieses Plugin läuft nicht auf dem Node, das dieses Timon nutzt: {reason}",
       "tamperedHint": "Die Dateien passen nicht mehr zu ihrer Signatur: Dieses Paket wurde nach dem Signieren verändert. Es kann nicht installiert werden.",
+      "developerMode": {
+        "title": "Der Entwicklermodus ist deaktiviert",
+        "body": "Dieses Paket hat keine Timon-Signatur. Es kann installiert werden, wird aber erst geladen, wenn der Entwicklermodus aktiviert ist.",
+        "enable": "Entwicklermodus aktivieren",
+        "openSettings": "Einstellungen des Entwicklermodus öffnen"
+      },
+      "unsignedConfirm": {
+        "title": "{name} ohne Signatur installieren?",
+        "body": "Dieses Paket ist nicht signiert und sein Herausgeber ist nicht verifiziert. Nach der Installation läuft sein Code im Timon-Daemon mit den Rechten deines Systemkontos.",
+        "bodyOff": "Dieses Paket ist nicht signiert und sein Herausgeber ist nicht verifiziert. Solange der Entwicklermodus deaktiviert ist, wird es nicht geladen. Nach der Aktivierung läuft sein Code im Timon-Daemon mit den Rechten deines Systemkontos.",
+        "confirm": "Trotzdem installieren"
+      },
       "permissions": "Fordert an",
       "permissionsNone": "keine Berechtigung",
       "webhooks": "Webhooks",
@@ -422,7 +462,41 @@
       "removed": "{name} wurde entfernt.",
       "confirmTitle": "{name} ohne veröffentlichten Hash installieren?",
       "confirmBody": "Die Registry gibt für dieses Programm keine Prüfsumme an. Seine Integrität beruht allein auf dem https-Download. Installiere es nur, wenn du seinem Herausgeber vertraust.",
-      "confirmAction": "Trotzdem installieren"
+      "confirmAction": "Trotzdem installieren",
+      "verify": "Verifizierte Version installieren",
+      "signIn": {
+        "show": "Anmeldemethoden",
+        "hide": "Anmeldemethoden ausblenden",
+        "loading": "{name} wird gefragt…",
+        "none": "{name} hat keine Anmeldemethode angegeben.",
+        "recommended": "Empfohlen",
+        "billed": "Abrechnung pro Token",
+        "billedNote": "Timon nutzt nur Abonnements: Eine pro Token abgerechnete Methode wird nie für dich ausgewählt.",
+        "allBilled": "Alle von {name} angebotenen Methoden werden pro Token abgerechnet. Timon nutzt nur Abonnements: Verwende einen anderen Anbieter.",
+        "terminal": "Führe auf diesem Rechner in einem Terminal aus:",
+        "agentStep": "{name} führt diesen Schritt selbst aus, wenn ein ACP-Client ihn anfordert; Timon startet ihn nicht. Schließe ihn einmal in einem Client ab, der ihn anbietet, oder nutze den Anbieter seines eigenen Kommandozeilenwerkzeugs, falls Timon einen hat.",
+        "copy": "Kopieren",
+        "copied": "Befehl kopiert."
+      },
+      "search": "Katalog durchsuchen",
+      "noMatch": "Kein Agent passt zu „{query}“.",
+      "empty": "Die Registry enthält keinen Agenten.",
+      "open": "Seite öffnen",
+      "line": {
+        "available": "Version {version}, Prüfsumme verifiziert",
+        "availableUnverified": "Version {version}, keine veröffentlichte Prüfsumme",
+        "unsupported": "Auf diesem Rechner nicht verfügbar: {reason}",
+        "installed": "Installiert: {installed}, Prüfsumme verifiziert",
+        "unverified": "Installiert: {installed}, keine veröffentlichte Prüfsumme",
+        "installedUpdate": "Installiert: {installed} · verifizierte Version {version} verfügbar",
+        "installedUpdateUnverified": "Installiert: {installed} · Version {version} ohne veröffentlichte Prüfsumme verfügbar",
+        "unverifiedUpdate": "Installiert: {installed} ohne veröffentlichte Prüfsumme · verifizierte Version {version} verfügbar",
+        "unverifiedUpdateUnverified": "Installiert: {installed} ohne veröffentlichte Prüfsumme · Version {version} ebenfalls ohne veröffentlichte Prüfsumme verfügbar",
+        "unverifiedVerifiedUpdate": "Installiert: {installed} ohne veröffentlichte Prüfsumme · verifizierte Version {version} als Ersatz verfügbar",
+        "tampered": "Installiert: {installed}; die Dateien wurden verändert, daher verwendet Timon den Agenten nicht",
+        "missing": "Installiert: {installed}; die Dateien fehlen",
+        "pending": "{installed} wird geprüft…"
+      }
     },
     "errors": {
       "forbidden": "Nur ein bei Timon angemeldeter Superadmin kann Anbieter verwalten.",
@@ -442,7 +516,9 @@
       "definition-refused": "Timon hat diesen Agenten abgelehnt: Seine Beschreibung widerspricht sich.",
       "withReason": "{sentence} ({reason})",
       "authorize-failed": "Das Programm konnte nicht autorisiert werden. Das Timon-Log enthält die Details.",
-      "failed": "Der Vorgang ist fehlgeschlagen. Das Timon-Log enthält die Details."
+      "failed": "Der Vorgang ist fehlgeschlagen. Das Timon-Log enthält die Details.",
+      "not-ready": "Dieser Agent ist noch nicht einsatzbereit: Installiere ihn zuerst neu.",
+      "inspect-failed": "Der Agent hat nicht angegeben, wie die Anmeldung erfolgt."
     }
   },
   "binariesSettings": {
@@ -471,6 +547,207 @@
       "invalid_body": "Dieser Pfad kann nicht gespeichert werden.",
       "browse": "Die Dateiauswahl konnte nicht geöffnet werden.",
       "generic": "Die Änderung ist fehlgeschlagen (Fehler {status})."
+    }
+  },
+  "providerStatus": {
+    "connected": "Konto verbunden",
+    "available": "Auf diesem Rechner verfügbar",
+    "not-connected": "Nicht verbunden",
+    "not-installed": "Nicht heruntergeladen",
+    "needs-authorization": "Wartet auf deine Freigabe",
+    "blocked": "Blockiert",
+    "disabled": "Deaktiviert"
+  },
+  "providerPage": {
+    "models": {
+      "title": "Modelle",
+      "search": "Modelle suchen",
+      "count": "{shown} von {total, plural, one {# Modell erscheint} other {# Modelle erscheinen}} in der Auswahl",
+      "saved": "Modelle gespeichert.",
+      "hideAll": "Alle ausblenden",
+      "showAll": "Alle anzeigen",
+      "more": "Weitere Aktionen für die Modelle",
+      "editList": "Liste bearbeiten oder neu anordnen",
+      "empty": "Noch kein Modell. Füge die Modelle hinzu, die dieser Anbieter bereitstellt.",
+      "default": "Standard",
+      "setDefault": "Als Standard festlegen",
+      "edit": "Bearbeiten",
+      "editTitle": "{name} bearbeiten",
+      "modelMore": "Weitere Aktionen für {name}"
+    },
+    "settings": {
+      "title": "Einstellungen",
+      "name": "Name in den Auswahllisten",
+      "advanced": "Erweitert",
+      "advancedHint": "Wo dieser Anbieter erreichbar ist und mit welchem Schlüssel. Ändere diese Angaben nur, wenn der Anbieter umgezogen ist oder sich sein Schlüssel geändert hat.",
+      "remove": "Diesen Anbieter entfernen",
+      "saved": "Einstellungen gespeichert.",
+      "edit": "Bearbeiten",
+      "editTitle": "{name} bearbeiten",
+      "reaches": "Erreichbar unter {host}",
+      "shownAs": "Name und Bild in den Modellauswahllisten"
+    },
+    "breadcrumb": "Dein Standort",
+    "root": "Anbieter",
+    "default": "Standardanbieter",
+    "agents": "{count, plural, =0 {Kein Agent nutzt ihn} one {# Agent nutzt ihn} other {# Agenten nutzen ihn}}",
+    "connection": {
+      "title": "Verbindung",
+      "signedIn": "Auf diesem Rechner angemeldet",
+      "signedOut": "Nicht angemeldet",
+      "connect": "Verbinden",
+      "checkAgain": "Erneut versuchen",
+      "computer": "Dieser Rechner",
+      "usesAccounts": "Missionen nutzen deine Abonnementkonten",
+      "reconnect": "Neu verbinden",
+      "showCommand": "Anmeldebefehl anzeigen",
+      "hideSteps": "Ausblenden",
+      "accountMore": "Weitere Aktionen für {name}"
+    },
+    "apiKey": {
+      "title": "API-Schlüssel",
+      "description": "Wird in Timons Tresor aufbewahrt und ist diesem Anbieter vorbehalten. Timon zeigt ihn nie wieder an: Du kannst ihn nur ersetzen.",
+      "present": "Schlüssel gespeichert",
+      "absent": "Kein Schlüssel",
+      "environment": "Dieser Anbieter liest seinen Schlüssel aus einer Umgebungsvariable des Rechners, auf dem Timon läuft.",
+      "placeholder": "Schlüssel einfügen",
+      "replacePlaceholder": "Neuen Schlüssel einfügen, um den gespeicherten zu ersetzen",
+      "save": "Speichern",
+      "replace": "Ersetzen",
+      "saved": "{name} im Tresor gespeichert",
+      "openSecrets": "Geheimnisse öffnen",
+      "errorGeneric": "Der Schlüssel konnte nicht gespeichert werden. Versuche es erneut.",
+      "add": "Schlüssel hinzufügen",
+      "addTitle": "API-Schlüssel hinzufügen",
+      "replaceTitle": "API-Schlüssel ersetzen",
+      "entry": "Wird als {name} im Tresor aufbewahrt"
+    },
+    "program": {
+      "title": "Programm",
+      "recheck": "Erneut prüfen",
+      "rechecked": "Programm erneut geprüft.",
+      "plugin": "Bereitgestellt vom Plugin {name}, Version {version}.",
+      "path": "Ausgeführt wird",
+      "pathDetails": "Über diesen Pfad",
+      "link": "Dieser Pfad ist eine Verknüpfung. Die Zieldatei: {target}",
+      "pinned": "Dieser Pfad ist unter Erweitert festgelegt.",
+      "install": "Installieren",
+      "installing": "Wird installiert…",
+      "update": "Aktualisieren",
+      "updating": "Wird aktualisiert…",
+      "state": {
+        "installed": "Installiert",
+        "missing": "Auf diesem Rechner nicht gefunden",
+        "brokenPin": "Der festgelegte Pfad kann nicht ausgeführt werden",
+        "update": "Update verfügbar",
+        "updateTo": "Update verfügbar: {latest}",
+        "unsupported": "Version {version} wird nicht unterstützt"
+      },
+      "pin": {
+        "title": "Pfad festlegen",
+        "description": "Wenn sich das Programm an einem Ort befindet, an dem Timon nicht sucht, gib den vollständigen Pfad an. Er gilt ab der nächsten Mission, ohne Timon neu zu starten."
+      },
+      "authorization": {
+        "title": "Sicherheitsfreigabe",
+        "review": "Prüfen und freigeben",
+        "ready": {
+          "label": "Freigegeben",
+          "body": "Dieses Plugin darf dieses Programm genau unter diesem Pfad ausführen. Wenn das Programm verschoben oder ersetzt wird, fragt Timon erneut."
+        },
+        "authorize": {
+          "label": "Freizugeben",
+          "body": "Dieses Plugin wartet auf deine Zustimmung, um dieses Programm auszuführen: Es ist neu, wurde verschoben oder aktualisiert. Timon führt es erst aus, wenn du es erlaubst."
+        },
+        "install": {
+          "label": "Zuerst installieren",
+          "body": "Das Programm ist noch nicht auf diesem Rechner. Nach der Installation wirst du vor dem ersten Start um die Freigabe gebeten."
+        },
+        "refused": {
+          "label": "Blockiert: Dieses Programm darf nicht von einem Plugin ausgeführt werden",
+          "body": "Zu deiner Sicherheit darf kein Plugin eine Shell, einen Skriptinterpreter, einen allgemeinen Starter oder ein von Timon selbst verwaltetes Programm ausführen. Keine Freigabe kann dies aufheben: Nur der Herausgeber des Plugins kann ändern, was es ausführt.",
+          "detail": "Von Timon angegebener Grund: {reason}"
+        }
+      },
+      "catalog": {
+        "installed": "Aus dem Katalog installiert, Version {version}",
+        "updateTo": "Auf {version} aktualisieren",
+        "repair": "Neu installieren",
+        "updated": "{name} ist aktuell.",
+        "state": {
+          "tampered": "Die Dateien wurden verändert: nicht verwendet",
+          "missing": "Die Dateien fehlen"
+        }
+      },
+      "versionTitle": "Version",
+      "versionLine": "v{version}",
+      "versionUpdate": "v{version} · {latest} verfügbar",
+      "showAdvanced": "Erweiterte Einstellungen",
+      "hideAdvanced": "Erweiterte Einstellungen ausblenden"
+    },
+    "notFound": "Dieser Anbieter ist nicht mehr auf diesem Rechner.",
+    "errors": {
+      "forbidden": "Nur ein Administrator kann die Anbieter sehen.",
+      "generic": "Die Anbieter konnten nicht gelesen werden (Fehler {status})."
+    },
+    "activation": {
+      "on": "An",
+      "off": "Aus",
+      "readOnly": "Die Datei dieses Anbieters kann hier nicht geändert werden: Repariere sie zuerst in ihrem Ordner.",
+      "pluginOff": "Das Plugin ist deaktiviert: Aktiviere es unter {settingsPath}."
+    },
+    "more": "Weitere Aktionen",
+    "claudeToken": {
+      "title": "Langlebiges Token",
+      "set": "Festlegen",
+      "replace": "Ersetzen",
+      "field": "Token"
+    }
+  },
+  "providerList": {
+    "hidden": "Dein Konto hat keinen Zugriff auf die Anbieter. Frage einen Administrator.",
+    "ownAccountsIntro": "Die Anbieter dieses Timon. Öffne einen, um deine eigenen Abonnementkonten hinzuzufügen und dich anzumelden.",
+    "open": "{name} öffnen",
+    "updateAvailable": "Update verfügbar",
+    "search": "Anbieter suchen",
+    "empty": "Noch ist kein Anbieter installiert.",
+    "noMatch": "Kein Anbieter passt zu „{query}“.",
+    "groups": {
+      "connected": "Verbunden",
+      "others": "Andere Anbieter"
+    },
+    "default": {
+      "title": "Standardanbieter",
+      "hint": "Der Anbieter, auf dem eine Mission läuft, wenn keiner angegeben ist.",
+      "auto": "Automatisch",
+      "autoNamed": "Automatisch ({name})"
+    },
+    "reorder": {
+      "start": "Neu anordnen",
+      "done": "Fertig",
+      "title": "Reihenfolge in der Modellauswahl"
+    },
+    "verify": {
+      "button": "Prüfen",
+      "done": "Anbieter geprüft: Programme, Updates und Katalog sind aktuell.",
+      "partial": "{count, plural, one {Eine Prüfung ist fehlgeschlagen} other {# Prüfungen sind fehlgeschlagen}}: Der Rest ist aktuell."
+    }
+  },
+  "providerAdd": {
+    "title": "Anbieter hinzufügen",
+    "intro": "Installiere einen Agenten aus dem Katalog oder verbinde einen Dienst, der ein von Timon unterstütztes Protokoll spricht. Der neue Anbieter erscheint in der Liste; auf seiner Seite meldest du dich an und wählst seine Modelle.",
+    "choices": {
+      "catalog": {
+        "title": "Aus dem Katalog",
+        "body": "Agenten aus der offiziellen Registry des Agent Client Protocol. Timon lädt das Programm herunter, prüft seine Prüfsumme, wenn eine veröffentlicht ist, und führt es aus."
+      },
+      "endpoint": {
+        "title": "Kompatibler Endpunkt",
+        "body": "Ein Dienst unter einer von dir angegebenen Adresse, der das Anthropic- oder OpenAI-Responses-Protokoll spricht: ein gehostetes Modell, ein Proxy oder ein Server in deinem Netzwerk."
+      }
+    },
+    "endpoint": {
+      "hint": "Der Test prüft die Adresse und den Schlüssel und listet die Modelle auf, die der Endpunkt bereitstellt. Jeder Anbieter ist eine Datei in ~/.timon/backends/; sein Schlüssel bleibt im Tresor.",
+      "submit": "Diesen Anbieter hinzufügen"
     }
   }
 }
