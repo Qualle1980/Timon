@@ -82,6 +82,10 @@
       "label": "Preferred provider",
       "description": "Provider a new agent, mission or chat runs on when nothing else names one, as long as it is active and signed in. Empty (default) = the first active provider that is signed in."
     },
+    "TIMON_DEPLOY_HOOK_ENABLED": {
+      "label": "Rebuild Docker services after a merge",
+      "description": "Off by default. When on, a completed merge that touched app/, channels/ or remote/ asks you before rebuilding — an agent cannot switch this on or approve the rebuild."
+    },
     "TIMON_DENIED_BACKENDS": {
       "label": "Denied providers",
       "description": "Comma-separated provider ids that must never run (automatic choice, fallback, seeding, agent config, or an explicit override). Case-insensitive; spaces around ids are ignored. Denying codex also denies every provider that starts the same Codex process (for example Ollama Cloud). Default: codex. Only an exactly empty value lifts the denial; spaces/commas alone or any unreadable value keep the default."
