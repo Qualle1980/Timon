@@ -1811,6 +1811,7 @@ export async function spawnAgent(
       presentation: opts.presentation,
     });
   } catch (err) {
+    if (stoppedByPerson(missionId)) throw new MissionStoppedError();
     // Without this rollback the mission row stays status='running' forever
     // (e.g. missing system-prompt.md) — dispatcher then re-spawns the same
     // task every tick, accumulating thousands of zombie rows.
@@ -2602,6 +2603,8 @@ async function spawnTurn(args: {
         process.stderr.write(
           `[${backend.name}:${missionId.slice(0, 8)}] fresh-fallback failed: ${(err as Error).message}\n`,
         );
+        // A person's stop during the replay already closed the mission, and said so.
+        if (stoppedByPerson(missionId)) return;
         const reason = dbApi.finishMission(missionId, 'failed', exitCode ?? 1, 'crash');
         bus.publish({ kind: 'mission_complete', missionId, status: 'failed', exitCode: exitCode ?? 1, reason });
         appendAgentLog(agentName, {
@@ -2841,7 +2844,13 @@ export async function sendToAgent(
   if (turn.replayContext && !replay && !m.session_id) {
     announceSessionlessTurn(missionId, backendId, m.model_override ?? cfg.model ?? null);
   }
-  await (replay ? spawnRecoveredTurn(nextTurn) : spawnTurn(nextTurn));
+  try {
+    await (replay ? spawnRecoveredTurn(nextTurn) : spawnTurn(nextTurn));
+  } catch (err) {
+    if (stoppedByPerson(missionId)) throw new MissionStoppedError();
+    throw err;
+  }
+  if (stoppedByPerson(missionId)) throw new MissionStoppedError();
   return 'delivered';
 }
 
@@ -2924,6 +2933,7 @@ async function relaunchWithPermissionMode(
         presentation,
       });
     } catch (err) {
+      if (stoppedByPerson(missionId)) throw new MissionStoppedError();
       dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
       throw err;
     }
@@ -3004,6 +3014,7 @@ export async function respawnWithResume(
   try {
     await (m.session_id ? spawnTurn(nextTurn) : spawnRecoveredTurn(nextTurn));
   } catch (err) {
+    if (stoppedByPerson(missionId)) throw new MissionStoppedError();
     // Explicit cause: the exception happened AT LAUNCH (missing system
     // prompt, binary not found…). It's a crash, not a mystery — saying so
     // avoids finishMission's `unknown` net flattening it. A folder that is
@@ -3011,6 +3022,7 @@ export async function respawnWithResume(
     dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
     throw err;
   }
+  if (stoppedByPerson(missionId)) throw new MissionStoppedError();
   return true;
 }
 
@@ -4082,6 +4094,7 @@ async function restartTurnWith(
         presentation,
       });
     } catch (err) {
+      if (stoppedByPerson(missionId)) return { outcome: 'not_running' };
       dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
       throw err;
     }
