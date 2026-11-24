@@ -391,6 +391,7 @@
     "git_remote_remove_failed": "The remote could not be removed: {detail}",
     "git_push_failed": "The push failed: {detail}",
     "git_fetch_failed": "The fetch failed: {detail}",
+    "background_model_calls_failed": "The background model calls could not be read: {detail}",
     "project_scoring_failed": "The projects could not be scored: {detail}",
     "dreams_read_failed": "The dream proposals could not be read: {detail}",
     "dream_status_invalid": "A dream proposal is accepted, rejected or snoozed.",

@@ -195,6 +195,7 @@ export function registerRoutes(app: Router): void {
 
   /** Today's background model-call counters and recent one-shot provider moves. */
   app.get('/api/background-model-calls', (req, res) => {
+    if (rejectUnlessAny(req, res, AGENT_READ)) return;
     try {
       const day = backgroundCallDay();
       res.json({

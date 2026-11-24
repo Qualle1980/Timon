@@ -1,5 +1,6 @@
 /**
- * P06: a stop ends the whole process tree and stays a stop.
+ * P06: a stop ends the mission's processes and stays a stop. On POSIX a mission has
+ * no process group: descendants are the CLI's to end there (docs, usage/missions).
  *
  * Signals:
  *   - polite interrupt: SIGTERM / SIGINT via `handle.kill` — root only, the CLI
@@ -9,6 +10,7 @@
  * No real provider CLI is started: `host.spawn` is replaced for the whole file,
  * fallback is off, and PATH has no codex/claude/grok.
  */
+import '../tests/helpers/no-load-gate.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -251,8 +253,9 @@ async function runChild(childHome: string, body: string): Promise<{ code: number
   return { code, out, err };
 }
 
-test('stopping the held child ends its living grandchild (real processes)', async (t) => {
+test('stopping the held child ends it, and on Windows its living grandchild (real processes)', async (t) => {
   const pidFile = join(dir, `gc-${randomUUID()}.pid`);
+  // Started like a mission's CLI: no group of its own.
   const root = spawnTree(pidFile);
   t.after(() => {
     try { root.kill('SIGKILL'); } catch { /* gone */ }
@@ -262,7 +265,7 @@ test('stopping the held child ends its living grandchild (real processes)', asyn
   assert.ok(running(grandchild), 'grandchild must be alive before the stop');
   const handle = processHandle(root);
   handle.stop({ graceMs: 200 });
-  assert.ok(await stopsRunning(grandchild), `grandchild ${grandchild} survived the stop`);
+  if (process.platform === 'win32') assert.ok(await stopsRunning(grandchild), `grandchild ${grandchild} survived the stop`);
   assert.ok(await stopsRunning(root.pid!), `root ${root.pid} survived the stop`);
 });
 

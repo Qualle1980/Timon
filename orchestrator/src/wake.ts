@@ -106,6 +106,7 @@ import { mainAgentName, mainAgentNameOrSeed } from './main-agent.js';
 import { settingNum } from './settings.js';
 import { admitAgentMessage, clearAgentPairs, isHumanInput, resetAgentPairs } from './agent-pair-breaker.js';
 import { isMirrorTask } from './task-mirror.js';
+import { missionLastTurnFailed } from './task-close-evidence.js';
 import { backgroundCallAllowed, backgroundCallMade, backgroundCallUnknown } from './background-model-calls.js';
 
 /** Aggregation window before a wake — absorbs bursts of task completions.
@@ -1431,8 +1432,10 @@ export const CLOSURE_QUESTION =
  * turn starts again (`handleTurnStarted`), so only a mission killed idle right
  * after that clean turn qualifies.
  *
- * The same mark stands when the background gate refuses the question: the turn
- * ended cleanly and no question will follow.
+ * When the background gate refuses the question, a clean turn gets a mark of its
+ * own: the idle reap then blocks the task for a person and never replays it. Only the
+ * written reply of an agent that has no way to close a task still stands as its report
+ * (`task-close-evidence.ts`).
  *
  * Exported with an injectable `send` so a test needs no live process.
  */
@@ -1448,9 +1451,10 @@ export async function askUnclosedTaskMission(
   // another mission, and a DONE/BLOCKED one already carries its verdict.
   if (!task || task.status !== 'IN_PROGRESS' || task.mission_id !== missionId) return false;
   // Refused: nobody will ask, and replaying the task after the idle reap would
-  // cost more calls than the question. The reap closes it without a verdict.
+  // cost more calls than the question. The reap hands it to a person instead.
+  // A failed turn is no clean end: its death stays a system death.
   if (!backgroundCallAllowed('closure_question')) {
-    dbApi.setMissionClosureIgnored(missionId, true);
+    if (!missionLastTurnFailed(missionId)) dbApi.markMissionClosureRefused(missionId);
     return false;
   }
   const count = closureQuestions.get(missionId) ?? { asked: 0, delivered: 0 };

@@ -1977,7 +1977,9 @@ if (!cols.includes('user_engaged')) db.exec(`ALTER TABLE missions ADD COLUMN use
 // closure question was delivered, and no turn has started since (1). The idle
 // reap confirms it (2) as it takes the process: only that death is the end of
 // its work, not a system death. A manual kill, a scope stop or a config reload
-// leave 1, and their death stays a system death.
+// leave 1, and their death stays a system death. Where the background gate
+// refused the question, the same two steps are 3 and 4: nobody asked the agent,
+// so its task is handed to a person and never becomes DONE on its own.
 if (!cols.includes('closure_ignored')) db.exec(`ALTER TABLE missions ADD COLUMN closure_ignored INTEGER NOT NULL DEFAULT 0`);
 // The retention deleted this mission's history (data-retention.ts): the
 // retention in days that applied, NULL while nothing was deleted. The chat
@@ -6975,6 +6977,10 @@ export const dbApi = {
   markMissionUserEngaged(id: string): void {
     db.prepare(`UPDATE missions SET user_engaged = 1 WHERE id = ? AND user_engaged = 0`).run(id);
   },
+  /** See the `closure_ignored` column: the question was refused, nobody will ask. */
+  markMissionClosureRefused(id: string): void {
+    db.prepare(`UPDATE missions SET closure_ignored = 3 WHERE id = ? AND closure_ignored = 0`).run(id);
+  },
   /** See the `closure_ignored` column: set after the last ignored question, cleared when a turn starts. */
   setMissionClosureIgnored(id: string, ignored: boolean): void {
     if (ignored) db.prepare(`UPDATE missions SET closure_ignored = 1 WHERE id = ? AND closure_ignored = 0`).run(id);
@@ -6982,7 +6988,7 @@ export const dbApi = {
   },
   /** The idle reap takes a mission that ignored its closure questions: the only death that ends its task (see the column). */
   confirmClosureIgnoredReap(id: string): void {
-    db.prepare(`UPDATE missions SET closure_ignored = 2 WHERE id = ? AND closure_ignored = 1`).run(id);
+    db.prepare(`UPDATE missions SET closure_ignored = closure_ignored + 1 WHERE id = ? AND closure_ignored IN (1, 3)`).run(id);
   },
   getLatestSessionForAgent(agentName: string, ownerUserId?: string | null): string | null {
     const row = (ownerUserId === undefined ? latestSessionStmt.get(agentName)
