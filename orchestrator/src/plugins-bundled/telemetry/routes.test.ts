@@ -92,7 +92,7 @@ test('first run, anonymous: an onboarding screen is reported, nothing else is', 
   const rt = startTelemetry({
     env: { TIMON_TELEMETRY_CAPTURE_URL: 'http://127.0.0.1:9' }, packaged: false,
     home: mkdtempSync(join(tmpdir(), 'timon-telemetry-route-screen-')), fetch: fake,
-    preference: { configValue: () => undefined, stored: () => null }, collector: { missionFacts: () => null, taskFacts: () => null },
+    preference: { configValue: () => undefined, stored: () => '1' }, collector: { missionFacts: () => null, taskFacts: () => null },
     intervalMs: 3_600_000,
   });
   setTelemetryRuntime(rt);
@@ -161,7 +161,7 @@ test('a signed-in person turns sharing off and on', async () => {
   const cookie = await login();
   const read = await call('GET', '/api/telemetry/preference', { cookie });
   assert.equal(read.status, 200);
-  assert.equal(read.body.enabled, true);
+  assert.equal(read.body.enabled, false);
   assert.equal(read.body.source, 'default');
   assert.equal((await call('PUT', '/api/telemetry/preference', { cookie }, { enabled: 'no' })).status, 400);
   const off = await call('PUT', '/api/telemetry/preference', { cookie }, { enabled: false });

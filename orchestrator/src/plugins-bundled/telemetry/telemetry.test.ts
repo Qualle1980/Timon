@@ -40,9 +40,9 @@ const noMission = { missionFacts: () => null, taskFacts: () => null };
 
 /* ── Preference ─────────────────────────────────────────────────────────── */
 
-test('a missing preference means sharing is on', () => {
+test('a missing preference means sharing is off', () => {
   const pref = resolvePreference({ env: {}, configValue: () => undefined, stored: () => null });
-  assert.deepEqual(pref, { enabled: true, source: 'default', malformed: false });
+  assert.deepEqual(pref, { enabled: false, source: 'default', malformed: false });
 });
 
 test('a malformed preference turns sharing off, whichever source holds it', () => {
@@ -68,7 +68,7 @@ test('resolution order: environment, then config, then the settings row, then th
   assert.deepEqual(resolvePreference({ env: {}, configValue: () => undefined, stored: () => '0' }),
     { enabled: false, source: 'settings', malformed: false });
   // An empty variable is unset, as for every other TIMON_* key.
-  assert.equal(resolvePreference({ env: { TIMON_TELEMETRY: '' }, configValue: () => undefined, stored: () => null }).enabled, true);
+  assert.equal(resolvePreference({ env: { TIMON_TELEMETRY: '' }, configValue: () => undefined, stored: () => null }).enabled, false);
   assert.equal(parseToggle('YES'), true);
   assert.equal(parseToggle(' off '), false);
   assert.equal(parseToggle(null), null);
@@ -91,7 +91,8 @@ test('telemetry.enabled in the real configuration schema: a value of any shape i
   assert.equal(resolvePreference({ env: {}, configValue: () => yes.telemetry.enabled, stored: () => '0' }).enabled, true);
   const unset = TimonConfigSchema.parse({});
   assert.equal(unset.telemetry.enabled, undefined);
-  assert.equal(resolvePreference({ env: {}, configValue: () => unset.telemetry.enabled, stored: () => null }).enabled, true);
+  assert.equal(resolvePreference({ env: {}, configValue: () => unset.telemetry.enabled, stored: () => '1' }).enabled, true);
+  assert.equal(resolvePreference({ env: {}, configValue: () => unset.telemetry.enabled, stored: () => null }).enabled, false);
 });
 
 /* ── Identity ───────────────────────────────────────────────────────────── */
@@ -343,7 +344,7 @@ test('outside a test, a source install sends to OpenPanel marked build: source; 
     const { sent, fetch } = recorder();
     const rt = startTelemetry({
       env: {}, packaged, testRunner: false, home: mkdtempSync(join(tmpdir(), 'timon-telemetry-build-')), fetch,
-      preference: { configValue: () => undefined, stored: () => null }, collector: noMission,
+      preference: { configValue: () => undefined, stored: () => '1' }, collector: noMission,
     });
     rt.track('onboarding_step', { step: 'account', action: 'completed' });
     await rt.flushNow();
@@ -388,6 +389,20 @@ test('TIMON_TELEMETRY=0: nothing is sent, and no identity is drawn', async () =>
   assert.equal(existsSync(telemetryStatePath(home)), false);
 });
 
+test('no preference at all: nothing is sent, not even at start, and no identity is drawn', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'timon-telemetry-default-'));
+  const { sent, fetch } = recorder();
+  const rt = startTelemetry({
+    env: { TIMON_TELEMETRY_CAPTURE_URL: CAPTURE }, packaged: false, home, fetch,
+    preference: { configValue: () => undefined, stored: () => null }, collector: noMission,
+  });
+  rt.track('onboarding_step', { step: 'account', action: 'completed' });
+  await rt.flushNow();
+  await rt.dispose();
+  assert.equal(sent.length, 0);
+  assert.equal(existsSync(telemetryStatePath(home)), false);
+});
+
 test('a malformed preference: nothing is sent', async () => {
   const { sent, fetch } = recorder();
   const rt = startTelemetry({
@@ -409,7 +424,7 @@ test('without a destination the runtime is inert', async () => {
 
 test('switching off drops the queue and sends exactly one telemetry_preference_changed, then nothing', async () => {
   const { sent, fetch } = recorder();
-  let stored: string | null = null;
+  let stored: string | null = '1';
   const rt = startTelemetry({
     env: { TIMON_TELEMETRY_CAPTURE_URL: CAPTURE }, packaged: false, home: mkdtempSync(join(tmpdir(), 'timon-telemetry-switch-')), fetch,
     preference: { configValue: () => undefined, stored: () => stored }, collector: noMission, intervalMs: 3_600_000,
@@ -448,7 +463,7 @@ test('switching off while a wave is in flight: that wave stops, the goodbye leav
       release.push(() => resolve(new Response('{}', { status: 200 })));
     });
   }) as typeof fetch;
-  let stored: string | null = null;
+  let stored: string | null = '1';
   const rt = startTelemetry({
     env: { TIMON_TELEMETRY_CAPTURE_URL: CAPTURE }, packaged: false, home: mkdtempSync(join(tmpdir(), 'timon-telemetry-inflight-')), fetch,
     preference: { configValue: () => undefined, stored: () => stored }, collector: noMission, intervalMs: 3_600_000,
@@ -480,7 +495,7 @@ test('the same profileId across two starts, and an update counted once', async (
     const { sent, fetch } = recorder();
     const rt = startTelemetry({
       env: { TIMON_TELEMETRY_CAPTURE_URL: CAPTURE }, packaged: false, home, fetch,
-      preference: { configValue: () => undefined, stored: () => null }, collector: noMission,
+      preference: { configValue: () => undefined, stored: () => '1' }, collector: noMission,
     });
     await rt.flushNow();
     await rt.dispose();

@@ -78,7 +78,7 @@ const runtime = startTelemetry({
   packaged: false,
   home,
   intervalMs: 3_600_000,
-  preference: { configValue: () => undefined },
+  preference: { configValue: () => undefined, stored: () => '1' },
 });
 setTelemetryRuntime(runtime);
 
