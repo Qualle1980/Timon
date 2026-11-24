@@ -124,6 +124,7 @@ test('opencode result: tokens from the prompt reply, USD cost from the cumulativ
     result: 'Two files: a.txt, b.txt. missing.txt does not exist.',
     stop_reason: 'end_turn',
     total_cost_usd: 0.0034,
+    usage_counters: { cost: 'turn', tokens: 'turn' },
     usage: { input_tokens: 1500, output_tokens: 210, cache_read_input_tokens: 900, reasoning_tokens: 0 },
     context_tokens: 1800,
     context_window: 200000,
