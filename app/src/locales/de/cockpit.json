@@ -13,6 +13,7 @@
       "connectCli": "Bei {name} über die CLI anmelden: {command} ausführen.",
       "connect": "Über die CLI dieses Anbieters anmelden.",
       "connectAccount": "Dieses Konto unter {settingsPath} erneut anmelden.",
+      "connectAccountAsk": "Bitte einen Administrator, dieses Konto erneut anzumelden.",
       "error": "Nutzung nicht verfügbar"
     },
     "board": {

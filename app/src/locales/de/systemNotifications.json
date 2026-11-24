@@ -1,0 +1,12 @@
+{
+  "systemNotifications": {
+    "backendBinary": {
+      "title": "Backend {backends}: Die CLI {cmd} wurde nicht gefunden",
+      "description": "Timon kann {cmd} auf diesem Rechner nicht ausführen. Deshalb schlägt jede Mission mit {backends} direkt beim Start fehl.",
+      "recheck": "Erneut prüfen",
+      "repairPinned": "Aktion erforderlich: Der festgelegte Pfad für {cmd} ({configKey}) verweist nicht auf eine ausführbare Datei. Korrigiere ihn unter {settings} oder entferne ihn, damit Timon selbst nach der CLI sucht.",
+      "repairMissing": "Aktion erforderlich: Installiere die CLI und klicke dann unter {settings} auf {recheck} oder lege dort den vollständigen Pfad zur ausführbaren Datei {cmd} fest ({configKey}).",
+      "installCommand": "Installationsbefehl auf diesem Rechner: {command}"
+    }
+  }
+}

@@ -121,7 +121,9 @@
       "repairConfirm": "Dienst neu installieren",
       "repairLater": "Jetzt nicht",
       "repairFailed": "Der Hintergrunddienst konnte nicht neu installiert werden.",
-      "repairFailedDetail": "Timon nutzt für diese Sitzung seinen eingebauten Daemon und bietet es beim nächsten Start erneut an. Deine Daten in {home} wurden nicht verändert."
+      "repairFailedDetail": "Timon nutzt für diese Sitzung seinen eingebauten Daemon und bietet es beim nächsten Start erneut an. Deine Daten in {home} wurden nicht verändert.",
+      "sessionFallback": "Der Timon-Hintergrunddienst läuft jetzt nur, solange du angemeldet bist.",
+      "sessionFallbackDetail": "Windows konnte die Aufgabe TimonOrchestrator für dieses Konto nicht ohne Anmeldung ausführen. Timon hat sie deshalb ohne Konsolenfenster für deine Sitzung registriert. Sie endet bei der Abmeldung und startet bei deiner nächsten Anmeldung erneut."
     },
     "staleShell": {
       "message": "Eine andere Version von {appName} wurde gestartet.",
@@ -151,8 +153,15 @@
       "detail": "Timon bereitet den Dienst vor, sichert deine Daten und migriert sie dann für diese Version.",
       "intact": "Vor der Freigabe bleiben die Datenbank und ihre Journale, die Konfiguration, die Plugins und ihre Daten, Versions- und Freigabemarkierungen, der Dienst und die installierten Releases unverändert. Nur das Datenverzeichnis und das Electron-Profil/-Cache können angelegt werden.",
       "quitDetail": "Beenden lässt deine Daten unverändert. Um zur vorherigen Version zurückzukehren, installiere deren Installationsprogramm erneut.",
+      "quitDetailRollback": "Beim Beenden bleiben deine Daten erhalten. Mit „Zurück zu {from}“ stellst du diese Version wieder her und öffnest sie.",
       "approve": "Aktualisieren",
       "quit": "Beenden",
+      "rollback": "Zurück zu {from}",
+      "rollbackRestarting": "Zurück zu Timon {from}…",
+      "rolledBack": "Timon {from} wurde wiederhergestellt",
+      "rolledBackDetail": "Öffne Timon erneut, um es zu starten.",
+      "rollbackFailed": "Timon {from} konnte nicht wiederhergestellt werden",
+      "rollbackFailedDetail": "Deine Daten sind unverändert. Wie du manuell zu einer früheren Version zurückkehrst, steht in der Dokumentation unter „Going back to a previous version“.",
       "missions": "{count, plural, one {# Mission läuft} other {# Missionen laufen}} auf Timon {from}. Ein Update jetzt beendet {count, plural, one {sie} other {sie}}. Warten schließt dieses Fenster und lässt {count, plural, one {sie} other {sie}} weiterlaufen: Öffnen Sie Timon erneut, sobald {count, plural, one {sie fertig ist} other {sie fertig sind}}.",
       "wait": "Warten",
       "approveAnyway": "Trotzdem aktualisieren",
