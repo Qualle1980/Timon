@@ -233,6 +233,17 @@
       "continue": "Weiter",
       "needOne": "Installiere Claude, Codex, Grok oder Copilot und melde dich an, um fortzufahren.",
       "anyway": "Trotzdem fortfahren"
+    },
+    "rows": {
+      "searching": "Wird gesucht…",
+      "installAndSignIn": "Installieren und anmelden",
+      "installedNotFound": "Installiert, aber Timon findet das Programm nicht. Starte Timon neu oder lege den Pfad auf der Seite des Anbieters fest.",
+      "signInOutcome": {
+        "terminal": "Im Timon-Terminal eingegeben: Drücke dort Enter und schließe die Anmeldung im Browser ab. Timon prüft erneut, wenn du zurückkehrst.",
+        "copied": "Befehl kopiert: Füge ihn in ein Terminal auf diesem Rechner ein, drücke Enter und schließe die Anmeldung im Browser ab. Timon prüft erneut, wenn du zurückkehrst.",
+        "failed": "Timon konnte den Befehl nicht kopieren. Führe ihn selbst in einem Terminal auf diesem Rechner aus."
+      },
+      "signInCommand": "Anmeldebefehl:"
     }
   }
 }

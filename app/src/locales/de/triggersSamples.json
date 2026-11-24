@@ -1,0 +1,9 @@
+{
+  "triggersPage": {
+    "samples": {
+      "todoText": "Fehler: {field}",
+      "taskTitle": "{field} prüfen und einordnen",
+      "notifyTitle": "{field} ist blockiert"
+    }
+  }
+}
