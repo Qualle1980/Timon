@@ -2630,19 +2630,21 @@ export type MissionDeathSignal =
  * output with no turn behind it (status, init) is not that.
  */
 function queuedQuotaWall(events: ReadonlyArray<{ type: string; payload: unknown }>): RateLimitHit & { resetsAt: number } | null {
-  let wallAnswered = false;
+  // The queued request must belong to the LAST turn: going back, one result at
+  // most (the one that closed it), and no message newer than that result.
+  let closed = false;
+  let asked = false;
   for (const ev of events) {
     if (ev.type === 'assistant') return null;
+    if (ev.type === 'user') asked = true;
     const hit = rateLimitFromEvent(ev.type, ev.payload);
     if (ev.type === 'result') {
-      // The wall answering in the provider's place is not the stream moving on.
-      if (hit?.kind === 'rate_limit') {
-        wallAnswered = true;
-        continue;
-      }
-      // Any other result before that answer closed another turn, and whatever
-      // was queued in it is over. A lone error is the queued request dying.
-      if (hit || wallAnswered || (ev.payload as { is_error?: unknown } | null)?.is_error !== true) return null;
+      // An error is the request dying, a quota answer the wall speaking in the
+      // provider's place. Anything else is the stream moving on.
+      const isError = (ev.payload as { is_error?: unknown } | null)?.is_error === true;
+      if (closed || asked || (hit ? hit.kind !== 'rate_limit' : !isError)) return null;
+      closed = true;
+      continue;
     }
     // Any other status of the dedicated event means the limit no longer applies.
     if (!hit && ev.type === 'rate_limit_event') return null;

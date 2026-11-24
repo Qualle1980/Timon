@@ -178,6 +178,29 @@ for (const [name, answer] of [
   });
 }
 
+test('a turn that crashes after the quota answered is a crash, whatever was queued before', () => {
+  const ENOENT = { type: 'result', is_error: true, error: 'ENOENT: no such file' };
+  for (const between of [['user'], []]) {
+    const { missionId } = runningTask();
+    dbApi.insertEvent(missionId, 'rate_limit_event', quotaEvent('queued'));
+    dbApi.insertEvent(missionId, 'result', { type: 'result', is_error: true, api_error_status: 429 });
+    setClock(night('01:42'));
+    for (const type of between) dbApi.insertEvent(missionId, type, { type, message: { role: 'user', content: 'go on' } });
+    dbApi.insertEvent(missionId, 'result', ENOENT);
+    assert.equal(dbApi.detectMissionDeathSignal(missionId), null);
+    setClock(night('01:30'));
+  }
+});
+
+test('a message after the closing result starts a turn of its own', () => {
+  const { missionId } = runningTask();
+  dbApi.insertEvent(missionId, 'rate_limit_event', quotaEvent('queued'));
+  dbApi.insertEvent(missionId, 'result', { type: 'result', is_error: true, api_error_status: 429 });
+  setClock(night('01:42'));
+  dbApi.insertEvent(missionId, 'user', { type: 'user', message: { role: 'user', content: 'go on' } });
+  assert.equal(dbApi.detectMissionDeathSignal(missionId), null);
+});
+
 test('a hung reap and a crash on a queued request read the same', () => {
   for (const guess of ['timeout', 'crash'] as const) {
     clearBackendCooldown('grok');
