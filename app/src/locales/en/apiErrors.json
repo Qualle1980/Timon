@@ -377,6 +377,7 @@
     "idempotency_person_only": "Only a signed-in person may resolve an idempotency key.",
     "idempotency_resolve_invalid": "The idempotency resolve request is invalid.",
     "idempotency_resolve_failed": "The idempotency key could not be resolved: {detail}",
+    "idempotency_reservation_lost": "The idempotency reservation was lost after the mission started. Linked mission: {mission_id}.",
     "delegation_not_allowed": "Only a running mission of an active account may delegate, and this one may not.",
     "delegation_body_invalid": "This delegation request is invalid: {detail}",
     "delegation_cycle": "This delegation would loop back to an agent already in the chain.",

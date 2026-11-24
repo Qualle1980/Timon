@@ -16,8 +16,10 @@ import { listAgents, spawnAgent } from './agent.js';
 import { dbApi } from './db.js';
 import { delegationRefusal } from './delegation-guard.js';
 import {
+  IdempotencyReservationLostError,
   completeIdempotent,
   markIdempotentAmbiguous,
+  missionRowExists,
   ownerFromUserId,
   releaseIdempotent,
   reserveIdempotent,
@@ -112,16 +114,17 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
     const missionId = randomUUID();
     let reservedKey: string | null = null;
     if (rawKey) {
+      // Same normalised fields as POST /api/missions (no parent_mission_id, no partition).
       const fingerprint = spawnRequestFingerprint({
         agent: target.name,
         mission: data.mission,
+        resume_session_id: null,
         model: data.model ?? null,
         backend: data.backend ?? null,
         extra_skills: data.extra_skills ?? null,
         extra_mcp_servers: data.extra_mcp_servers ?? null,
         extra_allowed_tools: data.extra_allowed_tools ?? null,
         title: data.title ?? null,
-        parent_mission_id: parent.id,
       });
       const reserved = reserveIdempotent({
         scope: 'spawn',
@@ -157,7 +160,7 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
       }
       reservedKey = rawKey;
     }
-    let started = false;
+    let completed = false;
     try {
       await launch(target.name, data.mission, {
         channel: 'agent', meta: { parent_mission_id: parent.id, parent_agent: parent.agent_name },
@@ -172,13 +175,33 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
         backendOverride: data.backend ?? null,
         title: data.title ?? null,
       });
-      started = true;
       if (reservedKey) completeIdempotent({ scope: 'spawn', owner: ownerKey, key: reservedKey, missionId });
-      dbApi.setMissionLineage(missionId, { parentMissionId: parent.id, parentAgent: parent.agent_name });
+      completed = true;
+      try {
+        dbApi.setMissionLineage(missionId, { parentMissionId: parent.id, parentAgent: parent.agent_name });
+      } catch (lineageErr) {
+        console.error(`[delegate] lineage after complete failed for ${missionId}:`, (lineageErr as Error).message);
+      }
       res.status(201).json({ mission_id: missionId });
     } catch (err) {
-      if (!started && reservedKey) releaseIdempotent({ scope: 'spawn', owner: ownerKey, key: reservedKey });
-      else if (started && reservedKey) markIdempotentAmbiguous({ scope: 'spawn', owner: ownerKey, key: reservedKey, missionId });
+      if (err instanceof IdempotencyReservationLostError) {
+        res.status(409).json(apiError(
+          'idempotency_reservation_lost',
+          err.message,
+          { mission_id: missionId, detail: err.message },
+        ));
+        return;
+      }
+      if (completed) {
+        res.status(201).json({ mission_id: missionId });
+        return;
+      }
+      const effectBegan = missionRowExists(missionId);
+      if (!effectBegan && reservedKey) {
+        releaseIdempotent({ scope: 'spawn', owner: ownerKey, key: reservedKey, missionId });
+      } else if (effectBegan && reservedKey) {
+        markIdempotentAmbiguous({ scope: 'spawn', owner: ownerKey, key: reservedKey, missionId });
+      }
       res.status(500).json(apiError('delegation_failed', (err as Error).message, { detail: (err as Error).message }));
     }
   };

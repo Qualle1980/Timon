@@ -38,9 +38,7 @@ import { PLUGIN_OWNER_PREFIX } from './users/api-tokens.js';
 import type { BackupArchive } from './plugins/contract/backup.js';
 import {
   completeIdempotent,
-  markIdempotentAmbiguous,
   ownerFromUserId,
-  releaseIdempotent,
   reserveIdempotent,
   spawnRequestFingerprint,
 } from './idempotency.js';
@@ -512,45 +510,25 @@ function nextAtAfter(r: RoutineRow, now: number): number {
  * loses nor doubles the run; two ticks cannot both fire the same due.
  */
 function fireDueRoutine(r: RoutineRow, dueAt: number, now: number, inject?: () => void): void {
+  // Nightly backup must NOT use a reservation: a crash mid-export must run
+  // again at the next start (pre-P04 behaviour). Ordinary routines stay reserved.
+  if (r.id === BACKUP_ROUTINE_ID) {
+    inject?.();
+    const result = runNightlyBackup();
+    console.log(`[routines] backup ${result.out} (${result.bytes} octets)`);
+    recordDelivery({ triggerId: r.id, status: 'received', reason: `backup ${result.bytes} bytes` });
+    dbApi.markRoutineRun(r.id, now, nextAtAfter(r, now));
+    return;
+  }
+
   const owner = ownerFromUserId(r.owner_user_id);
   const key = `${r.id}:${dueAt}`;
   const fingerprint = spawnRequestFingerprint({
-    routine_id: r.id,
-    due_at: dueAt,
-    prompt: r.prompt,
-    agent_name: r.agent_name,
+    agent: r.agent_name,
+    mission: r.prompt,
+    // Routine-specific stamps live in source_meta so the shared hasher accepts them.
+    source_meta: { routine_id: r.id, due_at: dueAt },
   });
-
-  if (r.id === BACKUP_ROUTINE_ID) {
-    const reserved = reserveIdempotent({ scope: 'routine', owner, key, fingerprint });
-    if (reserved.kind === 'replay' || reserved.kind === 'in_progress' || reserved.kind === 'ambiguous') {
-      if (dbApi.getRoutine(r.id)?.next_run_at === dueAt) {
-        dbApi.markRoutineRun(r.id, now, nextAtAfter(r, now));
-      }
-      return;
-    }
-    if (reserved.kind !== 'acquired') {
-      throw new Error(reserved.kind === 'unavailable' ? reserved.message : `routine idempotency refused: ${reserved.kind}`);
-    }
-    let effectBegan = false;
-    try {
-      inject?.();
-      effectBegan = true;
-      const result = runNightlyBackup();
-      console.log(`[routines] backup ${result.out} (${result.bytes} octets)`);
-      recordDelivery({ triggerId: r.id, status: 'received', reason: `backup ${result.bytes} bytes` });
-      const nextAt = nextAtAfter(r, now);
-      db.transaction(() => {
-        dbApi.markRoutineRun(r.id, now, nextAt);
-        completeIdempotent({ scope: 'routine', owner, key, missionId: `backup:${dueAt}` });
-      })();
-    } catch (err) {
-      if (effectBegan) markIdempotentAmbiguous({ scope: 'routine', owner, key });
-      else releaseIdempotent({ scope: 'routine', owner, key });
-      throw err;
-    }
-    return;
-  }
 
   if (r.owner_user_id?.startsWith(PLUGIN_OWNER_PREFIX)) {
     assertSpawnAllowed(r.owner_user_id.slice(PLUGIN_OWNER_PREFIX.length), now, 'ctx.routines');

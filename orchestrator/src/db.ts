@@ -263,22 +263,6 @@ CREATE TABLE IF NOT EXISTS trigger_dedupe (
   PRIMARY KEY (trigger_id, key)
 );
 
--- Persistent spawn/routine idempotency (P04): reserved | done | ambiguous.
--- Unique on (scope, owner, key). No in-memory fallback; fail closed if unusable.
-CREATE TABLE IF NOT EXISTS idempotency (
-  scope TEXT NOT NULL,
-  owner TEXT NOT NULL,
-  key TEXT NOT NULL,
-  fingerprint TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('reserved', 'done', 'ambiguous')),
-  mission_id TEXT,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  boot_id TEXT NOT NULL,
-  PRIMARY KEY (scope, owner, key)
-);
-CREATE INDEX IF NOT EXISTS idx_idempotency_state_updated ON idempotency(state, updated_at);
-
 CREATE TABLE IF NOT EXISTS agent_messages (
   id TEXT PRIMARY KEY,
   from_mission TEXT NOT NULL,
@@ -856,6 +840,28 @@ CREATE TABLE IF NOT EXISTS secret_access (
 CREATE INDEX IF NOT EXISTS idx_secret_access_secret ON secret_access(secret_id, at DESC);
 CREATE INDEX IF NOT EXISTS idx_secret_access_at ON secret_access(at);
 `);
+
+/**
+ * Sole DDL for persistent spawn/routine idempotency (P04). Callers in
+ * idempotency.ts only verify the table; they never recreate it.
+ */
+export const IDEMPOTENCY_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS idempotency (
+  scope TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  key TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('reserved', 'done', 'ambiguous')),
+  mission_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  boot_id TEXT NOT NULL,
+  PRIMARY KEY (scope, owner, key)
+);
+CREATE INDEX IF NOT EXISTS idx_idempotency_state_updated ON idempotency(state, updated_at);
+`;
+
+db.exec(IDEMPOTENCY_SCHEMA_SQL);
 
 // T.1 — ui_layout PK (owner, scope). SQLite cannot widen a PRIMARY KEY, so
 // existing installs rebuild the table once. Rows already stored become the

@@ -1,15 +1,15 @@
 /**
- * P04 — persistent idempotency (reserved | done | ambiguous) and routine ticks
- * that write next_run_at with their task in one transaction.
+ * P04b — persistent idempotency (reserved | done | ambiguous), shared spawn
+ * fingerprint, safe release, resolve rules, and HTTP spawn with a fake launch.
  *
  * At least one case drives two real Node processes on the same database and
  * kills one for real: an in-process stub is not enough for the dead-boot path.
  */
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,13 +20,17 @@ import express from 'express';
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-idempotency-'));
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 
-const { db, dbApi } = await import('./db.js');
+const { db, dbApi, IDEMPOTENCY_SCHEMA_SQL } = await import('./db.js');
 const {
   IDEMPOTENCY_DONE_RETENTION_MS,
   IDEMPOTENCY_RESOLVE_PATH,
+  IdempotencyReservationLostError,
+  canonicalJson,
   completeIdempotent,
   ensureIdempotencySchema,
+  getIdempotency,
   markIdempotentAmbiguous,
+  missionRowExists,
   pruneDoneIdempotency,
   processBootId,
   releaseIdempotent,
@@ -35,8 +39,11 @@ const {
   setProcessBootIdForTests,
   spawnRequestFingerprint,
 } = await import('./idempotency.js');
-const { tickRoutines, createRoutine } = await import('./routines.js');
+const { tickRoutines, createRoutine, enableBackupRoutine, BACKUP_ROUTINE_ID, runRoutineDueTickForTests } = await import('./routines.js');
+const { createSpawnHandler } = await import('./http-helpers.js');
 const { removeHomeOnExit } = await import('../tests/helpers/test-home.js');
+const { createTestAccount } = await import('../tests/helpers/accounts.js');
+await import('../tests/helpers/paid-license.js');
 
 removeHomeOnExit(process.env.TIMON_HOME);
 
@@ -46,17 +53,187 @@ function ownerKey(owner: string, key: string) {
   return { scope: SCOPE, owner, key };
 }
 
-test('migration: an old database without the table gains it additively', () => {
+function seedAgent(name: string): void {
+  const dir = join(process.env.TIMON_HOME!, 'agents', name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({
+    name,
+    cwd: process.env.TIMON_HOME,
+    backend: 'claude',
+  }));
+}
+
+seedAgent('idem-agent');
+
+test('fingerprint: nested object content participates (canonical deep key sort)', () => {
+  const a = spawnRequestFingerprint({
+    agent: 'a',
+    mission: 'go',
+    source_meta: { z: 1, nested: { b: 2, a: 1 } },
+  });
+  const b = spawnRequestFingerprint({
+    agent: 'a',
+    mission: 'go',
+    source_meta: { nested: { a: 1, b: 2 }, z: 1 },
+  });
+  const c = spawnRequestFingerprint({
+    agent: 'a',
+    mission: 'go',
+    source_meta: { z: 1, nested: { b: 2, a: 9 } },
+  });
+  assert.equal(a, b, 'key order at every depth must not change the hash');
+  assert.notEqual(a, c, 'nested value changes must change the hash');
+  // Array-replacer form would drop nested content and collide a with c:
+  const broken = (parts: Record<string, unknown>) =>
+    createHash('sha256').update(JSON.stringify(parts, Object.keys(parts).sort())).digest('hex');
+  assert.equal(
+    broken({ agent: 'a', mission: 'go', source_meta: { nested: { a: 1 } } }),
+    broken({ agent: 'a', mission: 'go', source_meta: { nested: { a: 9 } } }),
+    'document the old bug: array replacer drops nested object content',
+  );
+  assert.ok(canonicalJson({ b: 1, a: { d: 2, c: 3 } }).includes('"a":{'));
+});
+
+test('fingerprint field inventory: attachments/pasted/voice/source in; key/trace/partition/parent out', () => {
+  const base = { agent: 'a', mission: 'm' };
+  const withAttach = spawnRequestFingerprint({
+    ...base,
+    attachments: [{ name: 'f.txt', data: Buffer.from('hello').toString('base64'), mime: 'text/plain' }],
+  });
+  const withOtherAttach = spawnRequestFingerprint({
+    ...base,
+    attachments: [{ name: 'f.txt', data: Buffer.from('other').toString('base64'), mime: 'text/plain' }],
+  });
+  assert.notEqual(withAttach, withOtherAttach, 'attachment content digest must differ');
+  const sameAttachReordered = spawnRequestFingerprint({
+    ...base,
+    attachments: [{ mime: 'text/plain', name: 'f.txt', data: Buffer.from('hello').toString('base64') }],
+  });
+  assert.equal(withAttach, sameAttachReordered);
+
+  assert.notEqual(
+    spawnRequestFingerprint({ ...base, pasted: [{ text: 'clip' }] }),
+    spawnRequestFingerprint({ ...base, pasted: null }),
+  );
+  assert.notEqual(
+    spawnRequestFingerprint({ ...base, voiceContext: { last: 'hi' } }),
+    spawnRequestFingerprint({ ...base }),
+  );
+  assert.notEqual(
+    spawnRequestFingerprint({ ...base, source_channel: 'tg' }),
+    spawnRequestFingerprint({ ...base, source_channel: 'slack' }),
+  );
+  assert.equal(
+    spawnRequestFingerprint({ ...base, source_meta: { parent_mission_id: 'p1', task_id: 't' } }),
+    spawnRequestFingerprint({ ...base, source_meta: { parent_mission_id: 'p2', task_id: 't' } }),
+    'parent_mission_id must be omitted from the shared hash',
+  );
+  assert.notEqual(
+    spawnRequestFingerprint({ ...base, source_meta: { task_id: 't1' } }),
+    spawnRequestFingerprint({ ...base, source_meta: { task_id: 't2' } }),
+  );
+  // partition / idempotency_key / trace_id are not fingerprint inputs: passing
+  // them as unknown extras must not be required for equality of the shared fields.
+  assert.equal(
+    spawnRequestFingerprint({ agent: 'a', mission: 'm', model: 'sonnet', backend: 'claude', title: 'T' }),
+    spawnRequestFingerprint({ agent: 'a', mission: 'm', model: 'sonnet', backend: 'claude', title: 'T', resume_session_id: null }),
+  );
+});
+
+test('shared fingerprint: missions and delegate normalised fields match (TIM-0074)', () => {
+  const missionsFp = spawnRequestFingerprint({
+    agent: 'TIMON.librarian',
+    mission: 'Summarise',
+    resume_session_id: null,
+    model: 'sonnet',
+    backend: 'claude',
+    extra_skills: ['skill-a'],
+    title: 'Day summary',
+  });
+  const delegateFp = spawnRequestFingerprint({
+    agent: 'TIMON.librarian',
+    mission: 'Summarise',
+    resume_session_id: null,
+    model: 'sonnet',
+    backend: 'claude',
+    extra_skills: ['skill-a'],
+    title: 'Day summary',
+  });
+  assert.equal(missionsFp, delegateFp);
+  const key = `shared-route-${randomUUID()}`;
+  assert.equal(reserveIdempotent({ ...ownerKey('u1', key), fingerprint: missionsFp }).kind, 'acquired');
+  const missionId = randomUUID();
+  completeIdempotent({ ...ownerKey('u1', key), missionId });
+  assert.deepEqual(
+    reserveIdempotent({ ...ownerKey('u1', key), fingerprint: delegateFp }),
+    { kind: 'replay', missionId },
+  );
+});
+
+async function runDbChild(home: string, scriptName: string, body: string): Promise<{ code: number | null; out: string; err: string }> {
+  const runner = join(home, scriptName);
+  writeFileSync(runner, body);
+  const child = spawn(process.execPath, ['--import', 'tsx', runner], {
+    cwd: process.cwd(),
+    env: { ...process.env, TIMON_HOME: home, TIMON_RESOURCE_GUARD_ENABLED: '0', NODE_TEST_CONTEXT: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (c: Buffer | string) => { out += String(c); });
+  child.stderr.on('data', (c: Buffer | string) => { err += String(c); });
+  const [code] = await once(child, 'exit') as [number | null];
+  return { code, out, err };
+}
+
+test('migration: old database gains the table through db.ts in a fresh process', async () => {
+  const oldHome = mkdtempSync(join(tmpdir(), 'timon-old-idem-'));
+  mkdirSync(oldHome, { recursive: true });
+  const dbHref = pathToFileURL(join(process.cwd(), 'src', 'db.ts')).href;
+  // Child scripts avoid top-level await: tsx treats bare .ts runners as CJS.
+  // Process 1: open through db.ts (full schema), then DROP idempotency to leave an "old" file.
+  const prep = await runDbChild(oldHome, 'drop-idem.mjs', `
+process.env.TIMON_HOME = ${JSON.stringify(oldHome)};
+process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+process.env.NODE_TEST_CONTEXT = '1';
+void import(${JSON.stringify(dbHref)}).then(({ db }) => {
+  db.exec('DROP TABLE IF EXISTS idempotency');
+  const gone = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='idempotency'").get();
+  if (gone) { console.error('STILL_THERE'); process.exit(2); }
+  console.log('DROPPED');
+}).catch((err) => { console.error(err); process.exit(1); });
+`);
+  assert.equal(prep.code, 0, `prep child failed: out=${prep.out} err=${prep.err}`);
+  assert.match(prep.out, /DROPPED/);
+  // Process 2: open the same file through db.ts again — sole DDL recreates the table.
+  const migrated = await runDbChild(oldHome, 'migrate-child.mjs', `
+process.env.TIMON_HOME = ${JSON.stringify(oldHome)};
+process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+process.env.NODE_TEST_CONTEXT = '1';
+void import(${JSON.stringify(dbHref)}).then(({ db }) => {
+  const row = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='idempotency'").get();
+  if (!row) { console.error('MISSING'); process.exit(2); }
+  const cols = db.prepare('PRAGMA table_info(idempotency)').all().map((c) => c.name);
+  for (const name of ['scope','owner','key','fingerprint','state','mission_id','created_at','updated_at','boot_id']) {
+    if (!cols.includes(name)) { console.error('COL ' + name); process.exit(3); }
+  }
+  console.log('OK');
+}).catch((err) => { console.error(err); process.exit(1); });
+`);
+  assert.equal(migrated.code, 0, `migrate child failed: out=${migrated.out} err=${migrated.err}`);
+  assert.match(migrated.out, /OK/);
+});
+
+test('ensureIdempotencySchema only checks; recreate uses db.ts DDL', () => {
   db.exec(`DROP TABLE IF EXISTS idempotency`);
-  const before = db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='idempotency'`).get();
-  assert.equal(before, undefined);
+  assert.throws(() => ensureIdempotencySchema(), /no such table|idempotency/i);
+  db.exec(IDEMPOTENCY_SCHEMA_SQL);
   ensureIdempotencySchema();
   const cols = (db.prepare(`PRAGMA table_info(idempotency)`).all() as { name: string }[]).map((c) => c.name);
   for (const name of ['scope', 'owner', 'key', 'fingerprint', 'state', 'mission_id', 'created_at', 'updated_at', 'boot_id']) {
     assert.ok(cols.includes(name), `missing column ${name}`);
   }
-  const tableSql = (db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='idempotency'`).get() as { sql: string }).sql;
-  assert.match(tableSql, /PRIMARY KEY\s*\(\s*scope\s*,\s*owner\s*,\s*key\s*\)/i, 'unique (scope, owner, key) required');
 });
 
 test('eight equal parallel reservations yield one acquired effect slot', async () => {
@@ -97,7 +274,6 @@ test('crash between reservation and spawn → ambiguous, no second spawn', () =>
   const fp = spawnRequestFingerprint({ agent: 'a', mission: 'crash' });
   const reserved = reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp, missionId: randomUUID() });
   assert.equal(reserved.kind, 'acquired');
-  // Simulate a new process: different boot id, reservation still "reserved".
   const liveBoot = processBootId();
   setProcessBootIdForTests(randomUUID());
   const retry = reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp });
@@ -105,9 +281,24 @@ test('crash between reservation and spawn → ambiguous, no second spawn', () =>
   if (retry.kind === 'ambiguous') {
     assert.match(retry.message, /ambiguous/i);
     assert.match(retry.message, new RegExp(IDEMPOTENCY_RESOLVE_PATH.replace(/\//g, '\\/')));
+    assert.equal(retry.missionId, null);
   }
   const second = reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp });
   assert.equal(second.kind, 'ambiguous', 'must not acquire a second effect');
+  setProcessBootIdForTests(liveBoot);
+});
+
+test('dead reservation whose mission row exists becomes done and replays', () => {
+  const key = `known-dead-${randomUUID()}`;
+  const fp = spawnRequestFingerprint({ agent: 'a', mission: 'known' });
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, 'idem-agent', 'known dead');
+  assert.equal(reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp, missionId }).kind, 'acquired');
+  const liveBoot = processBootId();
+  setProcessBootIdForTests(randomUUID());
+  const retry = reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp });
+  assert.deepEqual(retry, { kind: 'replay', missionId });
+  assert.equal(getIdempotency(SCOPE, 'u1', key)?.state, 'done');
   setProcessBootIdForTests(liveBoot);
 });
 
@@ -118,7 +309,7 @@ test('other owners are isolated', () => {
   completeIdempotent({ ...ownerKey('alice', key), missionId: randomUUID() });
   const bob = reserveIdempotent({ ...ownerKey('bob', key), fingerprint: fp });
   assert.equal(bob.kind, 'acquired', 'bob must not see alice\'s entry');
-  releaseIdempotent({ ...ownerKey('bob', key) });
+  releaseIdempotent({ ...ownerKey('bob', key), missionId: 'attempt-1' });
 });
 
 test('same key with a different fingerprint is refused', () => {
@@ -136,13 +327,25 @@ test('a pre-effect failure can release and be retried', () => {
   const key = `pre-${randomUUID()}`;
   const fp = spawnRequestFingerprint({ agent: 'a', mission: 'pre' });
   assert.equal(reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp }).kind, 'acquired');
-  releaseIdempotent({ ...ownerKey('u1', key) });
+  releaseIdempotent({ ...ownerKey('u1', key), missionId: 'attempt-1' });
   assert.equal(reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp }).kind, 'acquired');
-  releaseIdempotent({ ...ownerKey('u1', key) });
+  releaseIdempotent({ ...ownerKey('u1', key), missionId: 'attempt-1' });
+});
+
+test('release is wrong when the reserved mission row already exists (effect began at createMission)', () => {
+  const key = `effect-${randomUUID()}`;
+  const fp = spawnRequestFingerprint({ agent: 'a', mission: 'effect' });
+  const missionId = randomUUID();
+  assert.equal(reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp, missionId }).kind, 'acquired');
+  dbApi.createMission(missionId, 'idem-agent', 'effect began');
+  assert.equal(missionRowExists(missionId), true);
+  // Callers must mark ambiguous instead of releasing once the row exists.
+  markIdempotentAmbiguous({ ...ownerKey('u1', key), missionId });
+  assert.equal(getIdempotency(SCOPE, 'u1', key)?.state, 'ambiguous');
+  assert.equal(reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp }).kind, 'ambiguous');
 });
 
 test('an unreadable idempotency table refuses (fail closed)', () => {
-  // Poison the schema: CREATE IF NOT EXISTS will not repair it, so reads/writes fail closed.
   db.exec(`DROP TABLE IF EXISTS idempotency`);
   db.exec(`CREATE TABLE idempotency (x INTEGER)`);
   const refused = reserveIdempotent({
@@ -151,6 +354,7 @@ test('an unreadable idempotency table refuses (fail closed)', () => {
   });
   assert.equal(refused.kind, 'unavailable');
   db.exec(`DROP TABLE IF EXISTS idempotency`);
+  db.exec(IDEMPOTENCY_SCHEMA_SQL);
   ensureIdempotencySchema();
 });
 
@@ -163,7 +367,7 @@ test('done entries prune after the documented retention; ambiguous ones stay', (
   assert.equal(reserveIdempotent({ ...ownerKey('u1', doneKey), fingerprint: fp }).kind, 'acquired');
   completeIdempotent({ ...ownerKey('u1', doneKey), missionId: randomUUID() });
   assert.equal(reserveIdempotent({ ...ownerKey('u1', ambKey), fingerprint: fp }).kind, 'acquired');
-  markIdempotentAmbiguous({ ...ownerKey('u1', ambKey) });
+  markIdempotentAmbiguous({ ...ownerKey('u1', ambKey), missionId: 'attempt-1' });
   const old = Date.now() - IDEMPOTENCY_DONE_RETENTION_MS - 1000;
   db.prepare(`UPDATE idempotency SET created_at = ?, updated_at = ? WHERE key IN (?, ?)`).run(old, old, doneKey, ambKey);
   const removed = pruneDoneIdempotency(Date.now());
@@ -176,30 +380,111 @@ test('done entries prune after the documented retention; ambiguous ones stay', (
   assert.equal(ambKept?.state, 'ambiguous');
 });
 
+test('markIdempotentAmbiguous never turns a done row ambiguous; caller keeps the mission id', () => {
+  const key = `done-amb-${randomUUID()}`;
+  const fp = spawnRequestFingerprint({ agent: 'a', mission: 'done-amb' });
+  const missionId = randomUUID();
+  assert.equal(reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp, missionId }).kind, 'acquired');
+  completeIdempotent({ ...ownerKey('u1', key), missionId });
+  markIdempotentAmbiguous({ ...ownerKey('u1', key), missionId });
+  assert.equal(getIdempotency(SCOPE, 'u1', key)?.state, 'done');
+  assert.deepEqual(
+    reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp }),
+    { kind: 'replay', missionId },
+  );
+});
+
+test('completeIdempotent throws when the reservation is gone (no overwrite fallback)', () => {
+  const key = `lost-${randomUUID()}`;
+  const fp = spawnRequestFingerprint({ agent: 'a', mission: 'lost' });
+  assert.equal(reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp }).kind, 'acquired');
+  releaseIdempotent({ ...ownerKey('u1', key), missionId: 'attempt-1' });
+  assert.throws(
+    () => completeIdempotent({ ...ownerKey('u1', key), missionId: randomUUID() }),
+    (err: unknown) => err instanceof IdempotencyReservationLostError,
+  );
+});
+
+test('resolveIdempotent: only ambiguous may be confirmed or abandoned; confirm needs owned mission', () => {
+  const owner = createTestAccount(dbApi, {
+    email: `idem-owner-${randomUUID()}@example.test`,
+    name: 'Idem Owner',
+    passwordHash: 'x',
+  });
+  const other = createTestAccount(dbApi, {
+    email: `idem-other-${randomUUID()}@example.test`,
+    name: 'Idem Other',
+    passwordHash: 'x',
+  });
+  const fp = spawnRequestFingerprint({ agent: 'a', mission: 'resolve-rules' });
+  const reservedKey = `res-${randomUUID()}`;
+  const doneKey = `done-${randomUUID()}`;
+  const ambKey = `amb-${randomUUID()}`;
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, 'idem-agent', 'resolve', undefined, owner.id);
+
+  assert.equal(reserveIdempotent({ ...ownerKey(owner.id, reservedKey), fingerprint: fp }).kind, 'acquired');
+  assert.equal(
+    resolveIdempotent({ scope: SCOPE, owner: owner.id, key: reservedKey, action: 'abandon' }).ok,
+    false,
+  );
+  releaseIdempotent({ ...ownerKey(owner.id, reservedKey), missionId: 'attempt-1' });
+
+  assert.equal(reserveIdempotent({ ...ownerKey(owner.id, doneKey), fingerprint: fp }).kind, 'acquired');
+  completeIdempotent({ ...ownerKey(owner.id, doneKey), missionId });
+  assert.equal(
+    resolveIdempotent({ scope: SCOPE, owner: owner.id, key: doneKey, action: 'confirm', missionId }).ok,
+    false,
+  );
+
+  assert.equal(reserveIdempotent({ ...ownerKey(owner.id, ambKey), fingerprint: fp, missionId }).kind, 'acquired');
+  markIdempotentAmbiguous({ ...ownerKey(owner.id, ambKey), missionId });
+  const foreignMission = randomUUID();
+  dbApi.createMission(foreignMission, 'idem-agent', 'foreign', undefined, other.id);
+  assert.equal(
+    resolveIdempotent({
+      scope: SCOPE, owner: owner.id, key: ambKey, action: 'confirm', missionId: foreignMission,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    resolveIdempotent({
+      scope: SCOPE, owner: owner.id, key: ambKey, action: 'confirm', missionId,
+    }).ok,
+    true,
+  );
+});
+
 test('a person can resolve an ambiguous key so a retry may proceed', () => {
   const key = `resolve-${randomUUID()}`;
   const fp = spawnRequestFingerprint({ agent: 'a', mission: 'resolve' });
   const missionId = randomUUID();
-  assert.equal(reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp, missionId }).kind, 'acquired');
-  markIdempotentAmbiguous({ ...ownerKey('u1', key) });
+  const owner = createTestAccount(dbApi, {
+    email: `resolve-${randomUUID()}@example.test`,
+    name: 'Resolve',
+    passwordHash: 'x',
+  });
+  dbApi.createMission(missionId, 'idem-agent', 'resolve', undefined, owner.id);
+  assert.equal(reserveIdempotent({ ...ownerKey(owner.id, key), fingerprint: fp, missionId }).kind, 'acquired');
+  markIdempotentAmbiguous({ ...ownerKey(owner.id, key), missionId });
   const resolved = resolveIdempotent({
     scope: SCOPE,
-    owner: 'u1',
+    owner: owner.id,
     key,
     action: 'confirm',
     missionId,
   });
   assert.equal(resolved.ok, true);
   assert.deepEqual(
-    reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp }),
+    reserveIdempotent({ ...ownerKey(owner.id, key), fingerprint: fp }),
     { kind: 'replay', missionId },
   );
   const abandonKey = `abandon-${randomUUID()}`;
-  assert.equal(reserveIdempotent({ ...ownerKey('u1', abandonKey), fingerprint: fp }).kind, 'acquired');
-  markIdempotentAmbiguous({ ...ownerKey('u1', abandonKey) });
-  assert.equal(resolveIdempotent({ scope: SCOPE, owner: 'u1', key: abandonKey, action: 'abandon' }).ok, true);
-  assert.equal(reserveIdempotent({ ...ownerKey('u1', abandonKey), fingerprint: fp }).kind, 'acquired');
-  releaseIdempotent({ ...ownerKey('u1', abandonKey) });
+  assert.equal(reserveIdempotent({ ...ownerKey(owner.id, abandonKey), fingerprint: fp }).kind, 'acquired');
+  markIdempotentAmbiguous({ ...ownerKey(owner.id, abandonKey), missionId: 'attempt-1' });
+  assert.equal(resolveIdempotent({ scope: SCOPE, owner: owner.id, key: abandonKey, action: 'abandon' }).ok, true);
+  assert.equal(reserveIdempotent({ ...ownerKey(owner.id, abandonKey), fingerprint: fp }).kind, 'acquired');
+  releaseIdempotent({ ...ownerKey(owner.id, abandonKey), missionId: 'attempt-1' });
 });
 
 test('two real processes on one database: killed reservation becomes ambiguous', async () => {
@@ -213,11 +498,11 @@ test('two real processes on one database: killed reservation becomes ambiguous',
   writeFileSync(runner, `
 process.env.TIMON_HOME = ${JSON.stringify(home)};
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
-process.env.TIMON_PROCESS_BOOT_ID = ${JSON.stringify(childBoot)};
 // Synchronous keep-alive: a void async IIFE alone can finish under tsx/CJS
 // before the parent kills us, which made kill() return false on Windows.
 setInterval(() => {}, 60_000);
 void import(${JSON.stringify(idempotencyHref)}).then((mod) => {
+  mod.setProcessBootIdForTests(${JSON.stringify(childBoot)});
   const r = mod.reserveIdempotent({
     scope: 'spawn',
     owner: 'u1',
@@ -236,7 +521,6 @@ void import(${JSON.stringify(idempotencyHref)}).then((mod) => {
     cwd: process.cwd(),
     env: { ...process.env, TIMON_HOME: home, TIMON_RESOURCE_GUARD_ENABLED: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
-    // Detached so Windows can signal this pid; the parent still owns the handle.
     windowsHide: true,
   });
   let out = '';
@@ -251,15 +535,22 @@ void import(${JSON.stringify(idempotencyHref)}).then((mod) => {
   assert.ok(out.includes('READY'), `child never reserved: out=${out} err=${err} code=${child.exitCode}`);
   assert.equal(child.exitCode, null, `child must still be alive before kill (out=${out} err=${err})`);
   assert.ok(child.pid, 'child must have a pid to kill for real');
-  // SIGKILL is reliable on Unix; plain kill() maps to TerminateProcess on Windows.
   const signaled = process.platform === 'win32' ? child.kill() : child.kill('SIGKILL');
   assert.equal(signaled, true, 'kill must signal the real child process');
   const [exitCode, exitSignal] = await once(child, 'exit') as [number | null, NodeJS.Signals | null];
-  // Windows TerminateProcess often reports a signal and a null exit code.
   assert.ok(exitCode !== null || exitSignal !== null, 'killed child must have exited');
   assert.notEqual(processBootId(), childBoot);
   const retry = reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp });
   assert.equal(retry.kind, 'ambiguous', `expected ambiguous after kill, got ${JSON.stringify(retry)}`);
+});
+
+test('TIMON_PROCESS_BOOT_ID env hook is gone; boot id is process-local', () => {
+  const src = readFileSync(join(process.cwd(), 'src', 'idempotency.ts'), 'utf8');
+  assert.equal(/TIMON_PROCESS_BOOT_ID/.test(src), false);
+  const previous = processBootId();
+  setProcessBootIdForTests(randomUUID());
+  assert.notEqual(processBootId(), previous);
+  setProcessBootIdForTests(previous);
 });
 
 test('routine tick: next_run_at and task share one transaction; double tick does not double', async () => {
@@ -280,7 +571,6 @@ test('routine tick: next_run_at and task share one transaction; double tick does
   assert.equal(tasks1.length, 1, 'first tick creates one task');
   const next1 = dbApi.getRoutine(routine.id)!.next_run_at;
   assert.ok(next1 !== null && next1! > due, 'next_run_at advanced');
-  // Force due again with the SAME due stamp the first tick used — the key is routine+due.
   db.prepare(`UPDATE triggers SET next_run_at = ? WHERE id = ?`).run(due, routine.id);
   await tickRoutines();
   const tasks2 = dbApi.listTasksByRoutine(routine.id);
@@ -298,10 +588,6 @@ test('routine crash mid-flight rolls back so a later tick can still run once', a
     ownerUserId: 'owner-crash',
   });
   db.prepare(`UPDATE triggers SET next_run_at = ? WHERE id = ?`).run(due, routine.id);
-  // Inject a failure after reserve by breaking createTask once via a transaction witness:
-  // open a write and force the tick's transaction to see a conflict by deleting the routine
-  // mid-way is hard; instead verify the atomic helper rolls back when the inner work throws.
-  const { runRoutineDueTickForTests } = await import('./routines.js');
   await assert.rejects(
     () => runRoutineDueTickForTests(routine.id, due, () => { throw new Error('boom before effect settles'); }),
     /boom before effect settles/,
@@ -312,7 +598,215 @@ test('routine crash mid-flight rolls back so a later tick can still run once', a
   assert.equal(dbApi.listTasksByRoutine(routine.id).length, 1);
 });
 
-test('resolve route is person-only', async () => {
+test('nightly backup does not reserve: a crash mid-export can run again', async () => {
+  enableBackupRoutine();
+  const due = Date.now() - 5000;
+  db.prepare(`UPDATE triggers SET next_run_at = ? WHERE id = ?`).run(due, BACKUP_ROUTINE_ID);
+  await assert.rejects(
+    () => runRoutineDueTickForTests(BACKUP_ROUTINE_ID, due, () => { throw new Error('backup boom'); }),
+    /backup boom/,
+  );
+  const reserved = db.prepare(
+    `SELECT 1 AS ok FROM idempotency WHERE scope = 'routine' AND key LIKE ?`,
+  ).get(`${BACKUP_ROUTINE_ID}:%`);
+  assert.equal(reserved, undefined, 'backup must not leave an idempotency row');
+  // Due stamp still present or re-armed so the next start can try again.
+  db.prepare(`UPDATE triggers SET next_run_at = ? WHERE id = ?`).run(due, BACKUP_ROUTINE_ID);
+  await tickRoutines();
+  const row = dbApi.getRoutine(BACKUP_ROUTINE_ID);
+  assert.ok(row?.last_run_at && row.last_run_at > 0);
+});
+
+test('resolve route: person allowed, api-token refused, other owner not found', async () => {
+  const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
+  const owner = createTestAccount(dbApi, {
+    email: `route-owner-${randomUUID()}@example.test`,
+    name: 'Route Owner',
+    passwordHash: 'x',
+  });
+  const stranger = createTestAccount(dbApi, {
+    email: `route-stranger-${randomUUID()}@example.test`,
+    name: 'Route Stranger',
+    passwordHash: 'x',
+  });
+  const key = `route-resolve-${randomUUID()}`;
+  const fp = spawnRequestFingerprint({ agent: 'a', mission: 'route-resolve' });
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, 'idem-agent', 'route-resolve', undefined, owner.id);
+  assert.equal(reserveIdempotent({ ...ownerKey(owner.id, key), fingerprint: fp, missionId }).kind, 'acquired');
+  markIdempotentAmbiguous({ ...ownerKey(owner.id, key), missionId });
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    const kind = req.header('x-test-auth');
+    if (kind === 'person') {
+      req.auth = { kind: 'session', user: owner, isSuperadmin: false };
+    } else if (kind === 'api-token') {
+      req.auth = {
+        kind: 'api-token',
+        user: owner,
+        isSuperadmin: false,
+        missionId,
+        permissions: ['missions:spawn'],
+      };
+    } else if (kind === 'stranger') {
+      req.auth = { kind: 'session', user: stranger, isSuperadmin: false };
+    }
+    next();
+  });
+  registerRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const url = `http://127.0.0.1:${port}${IDEMPOTENCY_RESOLVE_PATH}`;
+  try {
+    const anon = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ scope: 'spawn', key, action: 'abandon' }),
+    });
+    assert.ok(anon.status === 401 || anon.status === 403);
+
+    const token = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-test-auth': 'api-token' },
+      body: JSON.stringify({ scope: 'spawn', key, action: 'confirm', mission_id: missionId }),
+    });
+    assert.equal(token.status, 403);
+
+    const other = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-test-auth': 'stranger' },
+      body: JSON.stringify({ scope: 'spawn', key, action: 'confirm', mission_id: missionId }),
+    });
+    assert.equal(other.status, 409);
+    assert.match(JSON.stringify(await other.json()), /not found/i);
+
+    const person = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-test-auth': 'person' },
+      body: JSON.stringify({ scope: 'spawn', key, action: 'confirm', mission_id: missionId }),
+    });
+    assert.equal(person.status, 200);
+    assert.deepEqual(await person.json(), { ok: true });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+  }
+});
+
+test('HTTP spawn with fake launch: parallel equal POSTs, throw paths, 503, no key', async () => {
+  let launches = 0;
+  let throwMode: 'none' | 'before' | 'after-row' = 'none';
+  const handler = createSpawnHandler(async (_agent, brief, _source, opts) => {
+    launches += 1;
+    const id = opts?.missionId ?? randomUUID();
+    if (throwMode === 'before') {
+      throw new Error('launch failed before effect');
+    }
+    dbApi.createMission(id, 'idem-agent', brief, undefined, opts?.ownerUserId ?? null);
+    if (throwMode === 'after-row') {
+      throw new Error('launch failed after mission row');
+    }
+    return id;
+  });
+  const app = express();
+  app.use(express.json({ limit: '2mb' }));
+  app.post('/api/missions', handler);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${port}/api/missions`;
+
+  async function post(body: Record<string, unknown>) {
+    return fetch(base, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+
+  try {
+    const key = `http-parallel-${randomUUID()}`;
+    const body = { agent: 'idem-agent', mission: 'parallel http', idempotency_key: key };
+    launches = 0;
+    const results = await Promise.all(Array.from({ length: 8 }, () => post(body)));
+    const payloads = await Promise.all(results.map(async (r) => ({
+      status: r.status,
+      body: await r.json() as { mission_id?: string; error?: string; code?: string; message?: string },
+    })));
+    const created = payloads.filter((p) => p.status === 201);
+    const others = payloads.filter((p) => p.status === 409 || p.status === 200);
+    assert.equal(
+      created.length,
+      1,
+      `expected one 201, got ${JSON.stringify(payloads)}; launches=${launches}`,
+    );
+    assert.equal(others.length, 7, `expected seven 409/200, got ${JSON.stringify(payloads)}`);
+    assert.equal(launches, 1, `expected one launch, payloads=${JSON.stringify(payloads)}`);
+    const missionId = created[0]!.body.mission_id!;
+    for (const p of others) {
+      if (p.status === 200) assert.equal(p.body.mission_id, missionId);
+    }
+
+    // Launch throwing before any effect can be retried.
+    const beforeKey = `http-before-${randomUUID()}`;
+    throwMode = 'before';
+    launches = 0;
+    const beforeFail = await post({ agent: 'idem-agent', mission: 'before', idempotency_key: beforeKey });
+    assert.ok(beforeFail.status >= 500);
+    assert.equal(launches, 1);
+    throwMode = 'none';
+    const beforeRetry = await post({ agent: 'idem-agent', mission: 'before', idempotency_key: beforeKey });
+    assert.equal(beforeRetry.status, 201);
+    assert.equal(launches, 2);
+
+    // Launch throwing after the mission row exists is ambiguous and does not launch again.
+    const afterKey = `http-after-${randomUUID()}`;
+    throwMode = 'after-row';
+    launches = 0;
+    const afterFail = await post({ agent: 'idem-agent', mission: 'after', idempotency_key: afterKey });
+    assert.ok(afterFail.status >= 500);
+    assert.equal(launches, 1);
+    const afterRetry = await post({ agent: 'idem-agent', mission: 'after', idempotency_key: afterKey });
+    assert.equal(afterRetry.status, 409);
+    assert.equal(launches, 1, 'ambiguous must not launch again');
+    throwMode = 'none';
+
+    // Unreadable table → 503 and launches nothing.
+    db.exec(`DROP TABLE IF EXISTS idempotency`);
+    db.exec(`CREATE TABLE idempotency (x INTEGER)`);
+    launches = 0;
+    const unreadable = await post({
+      agent: 'idem-agent',
+      mission: 'unreadable',
+      idempotency_key: `http-unreadable-${randomUUID()}`,
+    });
+    assert.equal(unreadable.status, 503);
+    assert.equal(launches, 0);
+    db.exec(`DROP TABLE IF EXISTS idempotency`);
+    db.exec(IDEMPOTENCY_SCHEMA_SQL);
+    ensureIdempotencySchema();
+
+    // Request without key behaves as before (always launches).
+    launches = 0;
+    const a = await post({ agent: 'idem-agent', mission: 'no-key-1' });
+    const b = await post({ agent: 'idem-agent', mission: 'no-key-2' });
+    assert.equal(a.status, 201, await a.text());
+    assert.equal(b.status, 201, await b.text());
+    assert.equal(launches, 2);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+  }
+});
+
+test('resolve route is person-only (anonymous)', async () => {
   const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
   const app = express();
   app.use(express.json());
@@ -328,6 +822,30 @@ test('resolve route is person-only', async () => {
     });
     assert.ok(anon.status === 401 || anon.status === 403);
   } finally {
-    server.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
   }
+});
+
+test('a late answer of an earlier attempt never settles a newer reservation of the same boot', () => {
+  const key = `fence-${randomUUID()}`;
+  const fp = spawnRequestFingerprint({ agent: 'a', mission: 'fence' });
+  const [first, second] = [randomUUID(), randomUUID()];
+  assert.equal(reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp, missionId: first }).kind, 'acquired');
+  releaseIdempotent({ ...ownerKey('u1', key), missionId: first });
+  assert.equal(reserveIdempotent({ ...ownerKey('u1', key), fingerprint: fp, missionId: second }).kind, 'acquired');
+  assert.throws(() => completeIdempotent({ ...ownerKey('u1', key), missionId: first }), IdempotencyReservationLostError);
+  markIdempotentAmbiguous({ ...ownerKey('u1', key), missionId: first });
+  releaseIdempotent({ ...ownerKey('u1', key), missionId: first });
+  const row = getIdempotency(SCOPE, 'u1', key);
+  assert.deepEqual([row?.state, row?.mission_id], ['reserved', second]);
+});
+
+test('an attachment that differs in a field other than its data is another request', () => {
+  const of = (extra: Record<string, unknown>) =>
+    spawnRequestFingerprint({ agent: 'a', mission: 'm', attachments: [{ name: 'n', data: 'QQ==', ...extra }] });
+  assert.notEqual(of({ path: 'a' }), of({ path: 'b' }));
+  assert.equal(of({ x: 1, y: 2 }), of({ y: 2, x: 1 }));
 });
