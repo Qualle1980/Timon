@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-closure-question-test-'));
-process.env.TIMON_BACKGROUND_MODEL_CALLS = 'closure_question';
+delete process.env.TIMON_BACKGROUND_MODEL_CALLS;
 
 const { dbApi } = await import('./db.js');
 const { invalidateSettingsCache, setSetting } = await import('./settings.js');
