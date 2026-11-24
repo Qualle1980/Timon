@@ -90,6 +90,7 @@ import {
   respawnWithResume,
   sendToAgent,
   spawnAgent,
+  stoppedByPerson,
   switchMissionBackend,
   loadConfig,
 } from './agent.js';
@@ -277,6 +278,9 @@ type WakeState = {
   spawnFailures: number;
   /** No spawn attempt before this instant (exponential backoff). */
   retryAfter: number;
+  /** Messages that were waiting when a person stopped a launching wake: no reason
+   *  to launch another. They go out with the next message. In memory: lost on a restart. */
+  stoppedBatch: Set<string>;
 };
 const wakeStates = new Map<string, WakeState>();
 /** Missions spawned by the wake-loop: missionId → agentName.
@@ -303,6 +307,7 @@ function stateFor(agent: string): WakeState {
       flushing: false,
       spawnFailures: 0,
       retryAfter: 0,
+      stoppedBatch: new Set(),
     };
     wakeStates.set(agent, st);
   }
@@ -590,6 +595,10 @@ async function routeToOwnerMissions(
   for (const [missionId, batch] of byMission) {
     const msgs = requestDeliveryBatch(batch);
     const exactReply = msgs.some(isPinnedExchange);
+    // A mission a person stopped is not woken by what comes back to it, nor is
+    // its work handed to a new wake mission: the messages stay pending until
+    // the person writes to it again (`reopenMission` clears the cause).
+    if (stoppedByPerson(missionId)) continue;
     // Turn in progress: injecting now would clobber the turn accounting
     // (turnActive/turnSince), the very one the hung and turn budget reaps read. We
     // defer — unless it lasts too long, in which case we fall back to spawn.
@@ -659,6 +668,8 @@ async function routeToOwnerMissions(
         `[wake] ${agent}: ${msgs.length} msg(s) delivered into mission ${missionId.slice(0, 8)}`,
       );
     } catch (err) {
+      // Stopped while its agent was being restarted: same as above.
+      if (err instanceof MissionStoppedError) continue;
       console.error(
         `[wake] ${agent}: delivery to ${missionId.slice(0, 8)} : ` +
         `${(err as Error).message} — ${exactReply ? 'reply remains pending in its original mission' : 'falling back to a wake mission'}`,
@@ -848,7 +859,11 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
   // FIRST RULE: deliver into the mission that commissioned the work. What
   // comes back has no precise destination (or could not be delivered) and
   // takes the historical path: spawn a wake mission.
-  const deliverable = requestDeliveryBatch(await routeToOwnerMissions(agent, pending));
+  const unrouted = await routeToOwnerMissions(agent, pending);
+  if (unrouted.every((m) => st.stoppedBatch.has(m.id))) return;
+  // Something new arrived: what the stop held back goes out too, in its order.
+  st.stoppedBatch.clear();
+  const deliverable = requestDeliveryBatch(unrouted);
   if (deliverable.length === 0) return;
 
   // Back-pressure (anti-freeze): at the global cap / under overload, defer and
@@ -978,6 +993,11 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
     st.retryAfter = 0;
     console.log(`[wake] wake ${agent} (mission ${missionId.slice(0, 8)}, ${deliverable.length} msg delivereds)`);
   } catch (err) {
+    if (err instanceof MissionStoppedError) {
+      st.stoppedBatch = new Set(unrouted.map((m) => m.id));
+      console.log(`[wake] wake ${agent} stopped by a person while it launched: ${unrouted.length} msg(s) wait for the next one`);
+      return;
+    }
     recordSpawnFailure(agent, st, deliverable, err);
   }
 }

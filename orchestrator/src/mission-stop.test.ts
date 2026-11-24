@@ -58,7 +58,7 @@ const {
   isRequeueableInterruption, isInterruptionReason, describeInterruption, countsTowardCrashLoop,
 } = await import('./interruption.js');
 const { dbApi } = await import('./db.js');
-const { killAgent, interruptAgent, upsertAgent, spawnAgent, isRunning } = await import('./agent.js');
+const { MissionStoppedError, killAgent, interruptAgent, upsertAgent, spawnAgent, isRunning } = await import('./agent.js');
 await import('../tests/helpers/claude-provider.js');
 
 const dir = mkdtempSync(join(tmpdir(), 'timon-mission-stop-procs-'));
@@ -573,4 +573,71 @@ test('a person\'s stop of a rate-limited CLI ends the mission instead of leaving
   assert.equal(killAgent(id, { source: 'test', reason: 'user_stop' }), 'killed');
   for (let i = 0; i < 200 && dbApi.getMission(id)?.status === 'running'; i++) await new Promise((r) => { setTimeout(r, 25); });
   assert.deepEqual([dbApi.getMission(id)?.status, dbApi.getMission(id)?.interrupted_reason], ['terminated', 'user_stop']);
+});
+
+/** A launch a person stops before its process is registered; `fail` = the launch then throws. */
+let launches = 0;
+function stopAtLaunch(fail: boolean): () => string {
+  launches = 0;
+  dbApi.clearBackendCooldown('claude');
+  let stopped = '';
+  host.spawn = ((_cmd: string, _args: string[], opts: { env?: Record<string, string> }) => {
+    launches += 1;
+    stopped = String(opts.env?.TIMON_MISSION_ID);
+    assert.equal(killAgent(stopped, { source: 'test', reason: 'user_stop' }), 'closed');
+    if (fail) throw new Error('too late');
+    const child = originalSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+    }) as ChildProcessWithoutNullStreams;
+    track(child.pid);
+    return child;
+  }) as unknown as typeof host.spawn;
+  return () => stopped;
+}
+
+for (const fail of [true, false]) {
+  test(`a first launch a person stops is refused as stopped and keeps that end (${fail ? 'the launch fails' : 'the launch works'})`, async () => {
+    upsertAgent({
+      name: 'stop-launch',
+      system_prompt: 'witness',
+      config: { backend: 'claude', cwd: tmpdir(), skills: [], mcp_servers: [], memory_scope: 'NONE' },
+    });
+    const stopped = stopAtLaunch(fail);
+    await assert.rejects(spawnAgent('stop-launch', 'hello', { channel: 'web' }), (err: unknown) =>
+      err instanceof MissionStoppedError && err.missionId === stopped());
+    assert.deepEqual([dbApi.getMission(stopped())?.status, dbApi.getMission(stopped())?.interrupted_reason], ['terminated', 'user_stop']);
+  });
+}
+
+test('a task whose launch a person stops is blocked as stopped by hand, at once and without a second launch', async () => {
+  const { startDispatcher } = await import('./dispatcher.js');
+  const taskId = randomUUID();
+  dbApi.createTask(taskId, 'stopped at launch', 'stop-launch', { type: 'chore' });
+  const stopped = stopAtLaunch(true);
+  const stop = startDispatcher(30);
+  try {
+    for (let i = 0; i < 100 && dbApi.getTask(taskId)?.status !== 'BLOCKED'; i++) await new Promise((r) => { setTimeout(r, 20); });
+    // A few more ticks: a second launch would show now.
+    await new Promise((r) => { setTimeout(r, 150); });
+  } finally {
+    stop();
+  }
+  assert.notEqual(stopped(), '', 'the task was launched');
+  const task = dbApi.getTask(taskId);
+  assert.deepEqual([task?.status, task?.interrupted_reason], ['BLOCKED', 'user_stop']);
+  assert.equal(launches, 1, 'nothing is launched a second time');
+});
+
+test('a spawn error that arrives after a person stopped the mission is no crash', async () => {
+  dbApi.clearBackendCooldown('claude');
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const child = new EventEmitter() as ChildProcessWithoutNullStreams;
+  Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, kill: () => true });
+  host.spawn = (() => child) as unknown as typeof host.spawn;
+  const id = await spawnAgent('stop-launch', 'hello', { channel: 'web' });
+  assert.equal(killAgent(id, { source: 'test', reason: 'user_stop' }), 'killed');
+  child.emit('error', new Error('spawn test-cli ENOENT'));
+  assert.deepEqual([dbApi.getMission(id)?.status, dbApi.getMission(id)?.interrupted_reason], ['terminated', 'user_stop']);
+  assert.equal(isRunning(id), false);
 });
