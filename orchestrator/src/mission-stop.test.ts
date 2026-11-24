@@ -1,5 +1,6 @@
 /**
- * P06: a stop ends the whole process tree and stays a stop.
+ * P06: a stop ends the mission's processes and stays a stop. On POSIX a mission has
+ * no process group: descendants are the CLI's to end there (docs, usage/missions).
  *
  * Signals:
  *   - polite interrupt: SIGTERM / SIGINT via `handle.kill` — root only, the CLI
@@ -94,7 +95,7 @@ function readPid(file: string): number {
 }
 
 /** Root that keeps a grandchild alive. Real processes; Windows uses real taskkill. */
-function spawnTree(pidFile: string, opts: { detachGrandchild?: boolean; group?: boolean } = {}): ChildProcessWithoutNullStreams {
+function spawnTree(pidFile: string, opts: { detachGrandchild?: boolean } = {}): ChildProcessWithoutNullStreams {
   const script = join(dir, `tree-${randomUUID()}.mjs`);
   const detach = opts.detachGrandchild === true;
   writeFileSync(script, `
@@ -111,7 +112,6 @@ setInterval(() => {}, 1000);
     stdio: ['ignore', 'ignore', 'ignore'],
     windowsHide: true,
     env: process.env,
-    detached: opts.group === true,
   }) as ChildProcessWithoutNullStreams;
   track(root.pid);
   return root;
@@ -253,11 +253,10 @@ async function runChild(childHome: string, body: string): Promise<{ code: number
   return { code, out, err };
 }
 
-test('stopping the held child ends its living grandchild (real processes)', async (t) => {
+test('stopping the held child ends it, and on Windows its living grandchild (real processes)', async (t) => {
   const pidFile = join(dir, `gc-${randomUUID()}.pid`);
-  // POSIX reaches descendants through a process group only. A mission's CLI has
-  // none there: the stop ends the CLI, which ends its own (docs, usage/missions).
-  const root = spawnTree(pidFile, { group: process.platform !== 'win32' });
+  // Started like a mission's CLI: no group of its own.
+  const root = spawnTree(pidFile);
   t.after(() => {
     try { root.kill('SIGKILL'); } catch { /* gone */ }
     if (existsSync(pidFile)) cleanPid(Number(readFileSync(pidFile, 'utf8').trim() || 0));
@@ -266,7 +265,7 @@ test('stopping the held child ends its living grandchild (real processes)', asyn
   assert.ok(running(grandchild), 'grandchild must be alive before the stop');
   const handle = processHandle(root);
   handle.stop({ graceMs: 200 });
-  assert.ok(await stopsRunning(grandchild), `grandchild ${grandchild} survived the stop`);
+  if (process.platform === 'win32') assert.ok(await stopsRunning(grandchild), `grandchild ${grandchild} survived the stop`);
   assert.ok(await stopsRunning(root.pid!), `root ${root.pid} survived the stop`);
 });
 
