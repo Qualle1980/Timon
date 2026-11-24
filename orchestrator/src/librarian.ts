@@ -136,6 +136,7 @@ async function handleMissionComplete(missionId: string): Promise<void> {
   }
 
   const input = buildLibrarianInput(missionId, decision.projectSlug);
+  let spawned = false;
   try {
     const subMissionId = await spawnAgent(LIBRARIAN_NAME, input, {
       channel: 'librarian',
@@ -147,6 +148,7 @@ async function handleMissionComplete(missionId: string): Promise<void> {
       ownerUserId: dbApi.getMission(missionId)?.owner_user_id ?? null,
     });
     // Spawned: the mission runs asynchronously — outcome is not known here.
+    spawned = true;
     backgroundCallUnknown('librarian');
     dbApi.setMissionLineage(subMissionId, {
       parentMissionId: missionId,
@@ -156,6 +158,8 @@ async function handleMissionComplete(missionId: string): Promise<void> {
     });
     console.log(`[librarian] mission ${missionId} (agent=${dbApi.getMission(missionId)?.agent_name}) → librarian ${subMissionId}`);
   } catch (err) {
+    // It may have failed after its process started: never read as "no call".
+    if (!spawned) backgroundCallUnknown('librarian');
     console.error(`[librarian] spawn failed for ${missionId}: ${(err as Error).message}`);
   }
 }

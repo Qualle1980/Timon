@@ -194,6 +194,34 @@ test('the reaper itself: an idle one-shot task mission that ignored its question
   } finally { stop(); }
 });
 
+test('a question the background gate refuses: the idle reap ends the task instead of running it again', async (t) => {
+  const allow = (reasons: string): void => {
+    process.env.TIMON_BACKGROUND_MODEL_CALLS = reasons;
+    setSetting('TIMON_BACKGROUND_MODEL_CALLS', reasons);
+    invalidateSettingsCache();
+  };
+  allow('');
+  t.after(() => { allow('closure_question'); });
+  const stop = watchMissionComplete();
+  try {
+    const { taskId, missionId } = reviewMission();
+    dbApi.setMissionLlmOverrides(missionId, 'closure-ignored-one-shot', 'witness');
+    await cleanTurnsEnd(missionId, 1, async () => assert.fail('nothing is sent'));
+    reapStaleMissions([], Date.now() + 10 * 60_000);
+    const task = dbApi.getTask(taskId);
+    assert.equal(task?.status, 'BLOCKED');
+    assert.match(task?.blocked_reason_code ?? '', /task_auto_close_no_evidence/);
+    assert.equal(task?.requeue_count, 0);
+
+    // A turn cut short is still a system death: nothing ended cleanly there.
+    const cut = reviewMission();
+    await cleanTurnsEnd(cut.missionId, 1);
+    handleTurnStarted(cut.missionId);
+    reapedIdle(cut.missionId);
+    assert.equal(dbApi.getTask(cut.taskId)?.status, 'PENDING');
+  } finally { stop(); }
+});
+
 test('a manual kill (DELETE /api/missions/:id, a plugin missions.kill) is user_stop, never a system death', async () => {
   const stop = watchMissionComplete();
   try {

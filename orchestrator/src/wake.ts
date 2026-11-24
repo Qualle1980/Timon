@@ -1411,6 +1411,9 @@ export const CLOSURE_QUESTION =
  * turn starts again (`handleTurnStarted`), so only a mission killed idle right
  * after that clean turn qualifies.
  *
+ * The same mark stands when the background gate refuses the question: the turn
+ * ended cleanly and no question will follow.
+ *
  * Exported with an injectable `send` so a test needs no live process.
  */
 export async function askUnclosedTaskMission(
@@ -1424,7 +1427,12 @@ export async function askUnclosedTaskMission(
   // Only a task this very mission still holds: a requeued task now belongs to
   // another mission, and a DONE/BLOCKED one already carries its verdict.
   if (!task || task.status !== 'IN_PROGRESS' || task.mission_id !== missionId) return false;
-  if (!backgroundCallAllowed('closure_question')) return false;
+  // Refused: nobody will ask, and replaying the task after the idle reap would
+  // cost more calls than the question. The reap closes it without a verdict.
+  if (!backgroundCallAllowed('closure_question')) {
+    dbApi.setMissionClosureIgnored(missionId, true);
+    return false;
+  }
   const count = closureQuestions.get(missionId) ?? { asked: 0, delivered: 0 };
   if (count.asked >= MAX_CLOSURE_QUESTIONS) {
     // A question lost on the way is not one the agent ignored.
