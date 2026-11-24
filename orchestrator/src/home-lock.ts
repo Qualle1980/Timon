@@ -45,6 +45,15 @@ export class HomeHeldError extends Error {
   }
 }
 
+/** Thrown when the lock file cannot be taken for a reason other than another live holder. */
+export class HomeLockError extends Error {
+  constructor(readonly home: string, cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    super(`could not lock ${home} (${reason}): refusing to start without the lock`);
+    this.name = 'HomeLockError';
+  }
+}
+
 const held = new Map<string, { lock: Database.Database; holder: HomeLockHolder }>();
 
 const isBusy = (error: unknown): boolean => /^SQLITE_(BUSY|LOCKED)/.test(String((error as { code?: unknown }).code ?? ''));
@@ -72,15 +81,16 @@ function writeHolder(home: string, holder: HomeLockHolder): void {
  * Takes the lock or throws `HomeHeldError` once `waitMs` has passed with another process holding
  * it. Holding it already, in this process: returns at once — tests boot several times per process.
  *
- * A lock that cannot be taken for another reason (a filesystem without locks) only warns: refusing
- * would keep Timon from starting at all on such a disk.
+ * Any other failure (unreadable path, a filesystem that cannot lock) throws `HomeLockError` with
+ * the path and the reason: the daemon never continues without the lock. A stale description left
+ * by a dead process is still taken over, because the OS drops the exclusive lock when that
+ * process ends.
  */
 export function holdHomeLock(
   home: string,
-  opts: { waitMs?: number; warn?: (message: string) => void; pid?: number; now?: () => number } = {},
+  opts: { waitMs?: number; pid?: number; now?: () => number } = {},
 ): void {
   if (held.has(home)) return;
-  const warn = opts.warn ?? ((message: string) => console.warn(message));
   let lock: Database.Database | undefined;
   try {
     mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -103,7 +113,7 @@ export function holdHomeLock(
   } catch (error) {
     try { lock?.close(); } catch { /* Closing an unusable handle cannot make things worse. */ }
     if (error instanceof HomeHeldError) throw error;
-    warn(`[timon] could not lock ${home} against a second daemon (${(error as Error).message}); continuing without the lock`);
+    throw new HomeLockError(home, error);
   }
 }
 
