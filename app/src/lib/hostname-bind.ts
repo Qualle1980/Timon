@@ -10,7 +10,7 @@ import { isIP } from 'node:net';
 /** DNS hostname labels (no port, no path). */
 const HOST_RE = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$/;
 
-export function resolveHostnameBind(env: NodeJS.ProcessEnv = process.env): string {
+export function resolveHostnameBind(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string {
   const raw = env.HOSTNAME_BIND;
   if (raw === undefined) return '127.0.0.1';
   const host = raw.trim();
