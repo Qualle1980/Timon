@@ -18,6 +18,7 @@ import {
   killTrackedPid, daemonEnv, helpText, installFakeProviderPlugin,
   daemonEntry,
   judgeTurn,
+  descendantsIn,
   pidAlive,
 } from './e2e-turn.mjs';
 
@@ -241,6 +242,8 @@ test('a failed turn, a wrong answer or a double result never passes', () => {
   assert.equal(pass({ status: 'running', turn_complete: false, turn_active: true }, [user, said('e2e-ok'), good]), false);
   assert.equal(pass(running, [user, said('e2e-ok'), bad]), false);
   assert.equal(pass(running, [user, said('else'), good]), false);
+  assert.equal(pass(running, [user, said('Say e2e-ok now'), good]), false, 'an echo is no answer');
+  assert.equal(pass(running, [user, said('e2e-ok'), ev('result', {})]), false, 'a result without a verdict');
   assert.equal(pass(running, [user, said('e2e-ok'), good, good]), false);
   assert.equal(pass(running, [said('e2e-ok'), good]), false);
   assert.equal(pass(running, [user, said('Yes'), good], null), true);
@@ -259,4 +262,20 @@ test('the run uses the sources of this checkout and nothing of the Timon of the 
   try {
     assert.equal(daemonEnv({ home: tmpdir(), port: 41234 }).TIMON_E2E_LEAK, undefined);
   } finally { delete process.env.TIMON_E2E_LEAK; }
+});
+
+test('the processes below the daemon are found, and nothing else', () => {
+  const table = '  1 0\n 10 1\n 11 10\n 12 11\n 20 1\n 21 20\n';
+  assert.deepEqual(descendantsIn(table, 10), [11, 12]);
+  assert.deepEqual(descendantsIn('', 10), []);
+});
+
+test('killing a tracked process kills the child it started', async () => {
+  const child = spawn(process.execPath, ['-e', "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});console.log(c.pid);setInterval(()=>{},1000)"], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  const grandchild = await new Promise((resolve) => child.stdout.once('data', (d) => resolve(Number(String(d)))));
+  assert.equal(pidAlive(grandchild), true);
+  killTrackedPid(child.pid);
+  const deadline = Date.now() + 10_000;
+  while (pidAlive(grandchild) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(pidAlive(grandchild), false);
 });

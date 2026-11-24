@@ -34,7 +34,7 @@
  *   node scripts/e2e-turn.mjs --help
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -47,7 +47,9 @@ const ORCHESTRATOR = join(ROOT, 'orchestrator');
 const FAKE_PROVIDER_ID = 'e2e-fake';
 const FAKE_DIALECT_ID = 'e2e-fake';
 const AGENT_NAME = 'e2e-turn';
-const DEFAULT_MESSAGE = 'Reply with exactly: e2e-ok';
+// Must not contain the answer: an echo of the prompt is not an answer.
+const DEFAULT_MESSAGE = 'Say the agreed word.';
+const FAKE_ANSWER = 'e2e-ok';
 const REAL_MESSAGE = 'Reply with one short word only.';
 const HARD_TIMEOUT_MS = 180_000;
 const START_TIMEOUT_MS = 90_000;
@@ -137,8 +139,27 @@ export function isTrackedPid(pid) {
   return Number.isInteger(pid) && pid > 0;
 }
 
+/** Every pid below `root` in a `pid ppid` table, children before grandchildren. */
+export function descendantsIn(table, root) {
+  const rows = table.split('\n').map((l) => l.trim().split(/\s+/).map(Number)).filter(([p, pp]) => isTrackedPid(p) && isTrackedPid(pp));
+  const found = [];
+  const queue = [root];
+  while (queue.length) {
+    const parent = queue.shift();
+    for (const [pid, ppid] of rows) {
+      if (ppid === parent && pid !== root && !found.includes(pid)) { found.push(pid); queue.push(pid); }
+    }
+  }
+  return found;
+}
+
+function descendantPids(root) {
+  const res = spawnSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8' });
+  return res.status === 0 ? descendantsIn(res.stdout, root) : [];
+}
+
 /**
- * Kill only a positive tracked pid. Never pid 0, never a negative (process
+ * Kill only a positive tracked pid and what it started. Never pid 0, never a negative (process
  * group) id, never by process name.
  * @param {unknown} pid
  * @returns {boolean} true when a kill was attempted on a safe pid
@@ -149,8 +170,10 @@ export function killTrackedPid(pid) {
     spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
     return true;
   }
-  try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
-  try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+  // The daemon's own children first: killing it alone would leave a provider CLI running.
+  for (const id of [...descendantPids(pid), pid]) {
+    try { process.kill(id, 'SIGKILL'); } catch { /* already gone */ }
+  }
   return true;
 }
 
@@ -370,8 +393,8 @@ export function judgeTurn({ status, events, expected }) {
   }).join('\n');
   return [
     { name: 'transcript_has_user', ok: events.some((e) => e.type === 'user') },
-    { name: 'transcript_has_answer', ok: expected === null ? said.trim() !== '' : said.includes(expected) },
-    { name: 'result_is_success', ok: results.length === 1 && results[0].is_error !== true && results[0].subtype !== 'error' },
+    { name: 'transcript_has_answer', ok: expected === null ? said.trim() !== '' : said.trim() === expected },
+    { name: 'result_is_success', ok: results.length === 1 && results[0].is_error !== true && results[0].subtype === 'success' },
     {
       name: 'mission_status',
       ok: status?.status === 'completed' || (status?.status === 'running' && status?.turn_complete === true && status?.turn_active === false),
@@ -428,13 +451,14 @@ async function api(baseUrl, token, method, path, body) {
  */
 export async function runE2eTurn(opts) {
   const startedAt = Date.now();
-  const home = createRunHome();
   const port = await freePort();
+  const home = createRunHome();
   const baseUrl = `http://127.0.0.1:${port}`;
   const logPath = join(home, 'orchestrator.log');
   const tracked = { daemonPid: null };
   const secrets = [];
-  let keep = opts.keep;
+  const keep = opts.keep;
+  let logFd = null;
   const summary = {
     ok: false,
     mode: opts.provider ? 'real' : 'fake',
@@ -448,11 +472,10 @@ export async function runE2eTurn(opts) {
   };
 
   const hardTimer = setTimeout(() => {
-    summary.error = `hard timeout after ${HARD_TIMEOUT_MS} ms`;
     cleanup();
-    process.exitCode = EXIT.start;
+    process.stderr.write(`e2e-turn FAIL: hard timeout after ${HARD_TIMEOUT_MS} ms\n`);
+    process.exit(EXIT.start);
   }, HARD_TIMEOUT_MS);
-  hardTimer.unref?.();
 
   const interrupted = () => {
     cleanup();
@@ -467,14 +490,22 @@ export async function runE2eTurn(opts) {
     process.removeListener('SIGTERM', interrupted);
     if (isTrackedPid(tracked.daemonPid)) killTrackedPid(tracked.daemonPid);
     tracked.daemonPid = null;
+    if (logFd !== null) {
+      // Its open handle would keep the home from being removed.
+      try { closeSync(logFd); } catch { /* already closed */ }
+      logFd = null;
+    }
     if (!keep) {
-      try { rmSync(home, { recursive: true, force: true, maxRetries: 5 }); } catch { /* swept later */ }
+      try { rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); } catch { /* reported below */ }
+      if (existsSync(home)) process.stderr.write(`e2e-turn: the temporary home was not removed, delete it: ${home}\n`);
     }
   }
 
   function failStart(message) {
     summary.error = message;
     summary.ok = false;
+    const bootToken = readDaemonToken(home);
+    if (bootToken) secrets.push(bootToken);
     const tail = existsSync(logPath) ? readFileSync(logPath, 'utf8').slice(-LOG_TAIL_CHARS) : '';
     const redacted = redactSecrets(tail, secrets);
     if (redacted) process.stderr.write(`--- daemon log tail ---\n${redacted}\n`);
@@ -486,6 +517,8 @@ export async function runE2eTurn(opts) {
     summary.error = message;
     summary.checks = checks;
     summary.ok = false;
+    const bootToken = readDaemonToken(home);
+    if (bootToken) secrets.push(bootToken);
     const tail = existsSync(logPath) ? readFileSync(logPath, 'utf8').slice(-LOG_TAIL_CHARS) : '';
     const redacted = redactSecrets(tail, secrets);
     if (redacted) process.stderr.write(`--- daemon log tail ---\n${redacted}\n`);
@@ -493,7 +526,6 @@ export async function runE2eTurn(opts) {
     return { exit: EXIT.fail, summary };
   }
 
-  let logStream;
   try {
     const useFake = !opts.provider;
     let backend = opts.provider;
@@ -513,19 +545,18 @@ export async function runE2eTurn(opts) {
 
     const entry = daemonEntry();
     const env = daemonEnv({ home, port, pathPrefix });
-    logStream = createWriteStream(logPath);
+    logFd = openSync(logPath, 'a');
     const child = spawn(process.execPath, entry.args, {
       cwd: entry.cwd,
       env,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', logFd, logFd],
       windowsHide: true,
     });
+    child.on('error', () => { /* no pid: refused below */ });
     if (!isTrackedPid(child.pid)) {
       return failStart('daemon spawn returned no pid');
     }
     tracked.daemonPid = child.pid;
-    child.stdout.pipe(logStream);
-    child.stderr.pipe(logStream);
 
     try {
       await waitForHealth(baseUrl, child, START_TIMEOUT_MS, logPath);
@@ -561,25 +592,18 @@ export async function runE2eTurn(opts) {
       agent_name: AGENT_NAME,
       mission: message,
     });
+    // Never sent a second time: it may have started a paid turn all the same.
     if (spawned.status !== 200 && spawned.status !== 201) {
-      // Some builds answer through /api/agents/spawn.
-      const alt = await api(baseUrl, token, 'POST', '/api/agents/spawn', {
-        agent_name: AGENT_NAME,
-        mission: message,
-      });
-      if (alt.status !== 200 && alt.status !== 201) {
-        return failStart(`spawn failed HTTP ${spawned.status}/${alt.status}: ${redactSecrets(spawned.text + ' ' + alt.text, secrets)}`);
-      }
-      summary.missionId = alt.json?.mission_id ?? alt.json?.id ?? null;
-    } else {
-      summary.missionId = spawned.json?.mission_id ?? spawned.json?.id ?? null;
+      return failStart(`spawn failed HTTP ${spawned.status}: ${redactSecrets(spawned.text, secrets)}`);
     }
+    summary.missionId = spawned.json?.mission_id ?? spawned.json?.id ?? null;
     if (!summary.missionId) {
       return failStart(`spawn returned no mission id: ${redactSecrets(JSON.stringify(spawned.json), secrets)}`);
     }
 
     const turnDeadline = Date.now() + TURN_TIMEOUT_MS;
     let statusBody = null;
+    let ended = false;
     while (Date.now() < turnDeadline) {
       const st = await api(baseUrl, token, 'GET', `/api/missions/${summary.missionId}?view=status`);
       if (st.status === 200) {
@@ -588,17 +612,17 @@ export async function runE2eTurn(opts) {
           || statusBody?.status === 'failed'
           || statusBody?.status === 'terminated'
           || (statusBody?.turn_complete === true && statusBody?.turn_active === false);
-        if (done) break;
+        if (done) { ended = true; break; }
       }
       await sleep(300);
     }
-    if (!statusBody) {
-      return failCheck('mission status never answered', []);
+    if (!statusBody || !ended) {
+      return failCheck('the turn did not end in time', []);
     }
 
     const full = await api(baseUrl, token, 'GET', `/api/missions/${summary.missionId}?view=raw`);
     const events = Array.isArray(full.json?.events) ? full.json.events : [];
-    const checks = judgeTurn({ status: statusBody, events, expected: useFake ? 'e2e-ok' : null });
+    const checks = judgeTurn({ status: statusBody, events, expected: useFake ? FAKE_ANSWER : null });
 
     if (typeof statusBody.total_cost_usd === 'number') {
       summary.cost_usd = statusBody.total_cost_usd;
@@ -631,8 +655,6 @@ export async function runE2eTurn(opts) {
     return { exit: EXIT.pass, summary };
   } catch (err) {
     return failStart(err instanceof Error ? err.message : String(err));
-  } finally {
-    try { logStream?.end(); } catch { /* ignore */ }
   }
 }
 
