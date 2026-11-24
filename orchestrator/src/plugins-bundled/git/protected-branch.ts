@@ -113,14 +113,15 @@ async function otherPushAddresses(cwd: string, remote: string): Promise<string[]
     git(cwd, ['remote', 'get-url', '--push', '--all', '--', remote]),
   ]);
   if (!fetches.ok || !pushes.ok || !pushes.out) return null;
-  return pushes.out === fetches.out && !pushes.out.includes('\n') ? [] : pushes.out.split('\n');
+  return pushes.out === fetches.out && !pushes.out.includes('\n') ? [] : pushes.out.split(/\r?\n/);
 }
 
 const defaultNames = (found: RemoteDefault[]): string[] => found.flatMap((d) => (d.status === 'ok' ? [d.name] : []));
 
-async function listRemotes(cwd: string): Promise<string[]> {
+/** Null when git did not say: never the same as a repository without remotes. */
+async function listRemotes(cwd: string): Promise<string[] | null> {
   const listed = await git(cwd, ['remote']);
-  if (!listed.ok) return [];
+  if (!listed.ok) return null;
   return listed.out.split('\n').map((r) => r.trim()).filter(Boolean);
 }
 
@@ -134,7 +135,7 @@ export async function resolvePushRemote(
   localBranch: string | null,
   bodyRemote?: string,
 ): Promise<string | null> {
-  const remotes = await listRemotes(cwd);
+  const remotes = await listRemotes(cwd) ?? [];
   if (bodyRemote !== undefined) return remotes.includes(bodyRemote) ? bodyRemote : null;
   if (localBranch) {
     const tracked = await git(cwd, ['config', '--get', `branch.${localBranch}.remote`]);
@@ -176,6 +177,9 @@ export async function decidePushTarget(
     }
   }
 
+  if (await listRemotes(cwd) === null && !isProtectedBranchName(localName ?? nonPlainDestination ?? '')) {
+    return { refuse: true, reason: 'undetermined', target: localName };
+  }
   const remote = await resolvePushRemote(cwd, localName, opts.remote);
   let defaults: string[] = [];
   let localDefault: string | null = null;
@@ -229,8 +233,8 @@ export async function decidePushTarget(
 }
 
 /**
- * Decide whether a delete-branch target is allowed (force included). Local only:
- * when no remote answers, still refuses main/master and any default known from
+ * Decide whether a delete-branch target is allowed (force included). Remotes git does
+ * not list refuse it. Local otherwise: when no remote answers, still refuses main/master and any default known from
  * local remote HEADs; does not fail only because the machine is offline.
  */
 export async function decideDeleteTarget(cwd: string, branchField: string): Promise<ProtectedBranchDecision> {
@@ -248,6 +252,7 @@ export async function decideDeleteTarget(cwd: string, branchField: string): Prom
   }
 
   const remotes = await listRemotes(cwd);
+  if (remotes === null) return { refuse: true, reason: 'undetermined', target };
   for (const remote of remotes) {
     // A remote that does not answer says nothing: the deletion is local.
     // Both ends count. Asking a push address here only adds names.

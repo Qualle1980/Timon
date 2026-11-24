@@ -392,6 +392,25 @@ test('a push address apart from the fetch address is refused: its default branch
   }
 });
 
+test('remotes git refuses to list are not no remotes: push and deletion are refused', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-git-list-'));
+  try {
+    const repo = join(root, 'repo');
+    execFileSync('git', ['init', '-q', '-b', 'feature', repo]);
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'trunk', join(root, 'origin.git')]);
+    git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'first');
+    git(repo, 'push', '-q', join(root, 'origin.git'), 'feature:trunk');
+    git(repo, 'remote', 'add', 'origin', join(root, 'origin.git'));
+    assert.equal((await decideDeleteTarget(repo, 'trunk')).refuse, true);
+    git(repo, 'config', 'remote.origin.receivepack', 'git-receive-pack');
+    assert.equal((await decideDeleteTarget(repo, 'trunk')).refuse, true);
+    assert.equal((await decidePushTarget(repo, 'feature', { remote: 'origin' })).refuse, true);
+    assert.equal((await decidePushTarget(repo, 'feature')).refuse, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('the question runs the git of the host: a planted ssh command is not executed', async () => {
   const root = mkdtempSync(join(tmpdir(), 'timon-git-neutral-'));
   try {
