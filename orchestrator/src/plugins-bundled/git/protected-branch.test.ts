@@ -319,3 +319,41 @@ test('a remote whose name holds a slash keeps its default branch protected', asy
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test('the default branch is asked at the remote: a stale or planted local HEAD does not lift it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-git-stale-head-'));
+  try {
+    const far = join(root, 'far.git');
+    const repo = join(root, 'repo');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'develop', far]);
+    execFileSync('git', ['init', '-q', '-b', 'develop', repo]);
+    git(repo, 'remote', 'add', 'origin', far);
+    git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'first');
+    git(repo, 'push', '-q', 'origin', 'develop');
+    git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/decoy');
+    assert.deepEqual(await decidePushTarget(repo, 'develop'), { refuse: true, reason: 'protected', target: 'develop' });
+    assert.deepEqual(await decidePushTarget(repo, 'decoy'), { refuse: true, reason: 'protected', target: 'decoy' });
+    assert.equal((await decideDeleteTarget(repo, 'develop')).refuse, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an upstream on main does not stop a push of the branch to another remote', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-git-mirror-'));
+  try {
+    const repo = join(root, 'repo');
+    execFileSync('git', ['init', '-q', '-b', 'feature', repo]);
+    for (const name of ['origin', 'mirror']) {
+      execFileSync('git', ['init', '-q', '--bare', '-b', 'main', join(root, name)]);
+      git(repo, 'remote', 'add', name, join(root, name));
+    }
+    git(repo, 'config', 'branch.feature.remote', 'origin');
+    git(repo, 'config', 'branch.feature.merge', 'refs/heads/main');
+    assert.equal((await decidePushTarget(repo, 'feature', { remote: 'mirror' })).refuse, false);
+    assert.equal((await decidePushTarget(repo, 'feature', { remote: 'origin' })).refuse, true);
+    assert.equal((await decidePushTarget(repo, 'feature')).refuse, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

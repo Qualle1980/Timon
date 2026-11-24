@@ -24,7 +24,7 @@ test('empty or whitespace HOSTNAME_BIND refuses to start', () => {
 });
 
 test('an invalid HOSTNAME_BIND refuses to start instead of binding everything', () => {
-  for (const bad of ['*', 'not a host', '127.0.0.1:3100', '/run/timon.sock']) {
+  for (const bad of ['*', 'not a host', '127.0.0.1:3100', '/run/timon.sock', '0', '0x0', '00000000', '127.1', '0.0.0.0x0', '1.2.3.999']) {
     assert.throws(() => resolveHostnameBind({ HOSTNAME_BIND: bad }), /HOSTNAME_BIND/);
   }
 });

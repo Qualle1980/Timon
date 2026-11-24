@@ -80,26 +80,28 @@ export function destinationHintFromRef(raw: string): string | null {
   return value;
 }
 
-export function isProtectedBranchName(name: string, defaultBranch: string | null): boolean {
+export function isProtectedBranchName(name: string, ...defaultBranches: Array<string | null>): boolean {
   const normalised = name.trim().toLowerCase();
   if (!normalised) return true;
   if (normalised === 'main' || normalised === 'master') return true;
-  if (defaultBranch && normalised === defaultBranch.trim().toLowerCase()) return true;
-  return false;
+  return defaultBranches.some((branch) => branch !== null && normalised === branch.trim().toLowerCase());
+}
+
+/** Default branch as the last fetch or clone left it here, or null. */
+async function localDefaultBranch(cwd: string, remote: string): Promise<string | null> {
+  const local = await git(cwd, ['symbolic-ref', '--quiet', `refs/remotes/${remote}/HEAD`]);
+  // A remote name may hold a slash itself: strip it whole, never at the first slash.
+  const prefix = `refs/remotes/${remote}/`;
+  return local.ok && local.out.startsWith(prefix) ? local.out.slice(prefix.length) : null;
 }
 
 /**
- * Default branch of one remote: local `refs/remotes/<remote>/HEAD` first, else
- * `ls-remote --symref`. A failed ls-remote is `failed` (undetermined for push).
- * A successful answer without a HEAD is an empty remote (`empty`).
+ * Default branch of one remote, asked at the remote: the local symref is not
+ * updated by a fetch and anyone who can write the repository can plant one.
+ * A failed answer is `failed` (undetermined for push); an answer without a
+ * HEAD is an empty remote (`empty`).
  */
 export async function remoteDefaultBranch(cwd: string, remote: string): Promise<RemoteDefault> {
-  const local = await git(cwd, ['symbolic-ref', '--quiet', `refs/remotes/${remote}/HEAD`]);
-  if (local.ok && local.out) {
-    // A remote name may hold a slash itself: strip it whole, never at the first slash.
-    const prefix = `refs/remotes/${remote}/`;
-    if (local.out.startsWith(prefix)) return { status: 'ok', name: local.out.slice(prefix.length) };
-  }
   const ls = await git(cwd, ['ls-remote', '--symref', remote, 'HEAD']);
   if (!ls.ok) return { status: 'failed' };
   const match = /^ref:\s+refs\/heads\/(\S+)/m.exec(ls.out);
@@ -167,7 +169,13 @@ export async function decidePushTarget(
 
   const remote = await resolvePushRemote(cwd, localName, opts.remote);
   let defaultBranch: string | null = null;
+  let localDefault: string | null = null;
   if (remote) {
+    localDefault = await localDefaultBranch(cwd, remote);
+    const named = localName ?? nonPlainDestination;
+    if (named && isProtectedBranchName(named, localDefault)) {
+      return { refuse: true, reason: 'protected', target: named };
+    }
     const defaultOf = await remoteDefaultBranch(cwd, remote);
     // ls-remote failed for a declared remote: the default cannot be known.
     if (defaultOf.status === 'failed') {
@@ -183,7 +191,7 @@ export async function decidePushTarget(
   }
 
   if (nonPlainDestination) {
-    if (isProtectedBranchName(nonPlainDestination, defaultBranch)) {
+    if (isProtectedBranchName(nonPlainDestination, defaultBranch, localDefault)) {
       return { refuse: true, reason: 'protected', target: nonPlainDestination };
     }
     return { refuse: true, reason: 'undetermined', target: nonPlainDestination };
@@ -191,14 +199,15 @@ export async function decidePushTarget(
 
   if (!localName) return { refuse: true, reason: 'undetermined', target: null };
 
-  if (isProtectedBranchName(localName, defaultBranch)) {
+  if (isProtectedBranchName(localName, defaultBranch, localDefault)) {
     return { refuse: true, reason: 'protected', target: localName };
   }
 
   // `push` uses `branch.<n>.merge` in the refspec when an upstream exists.
-  // It does not read `pushRemote` or `push.default=upstream`.
-  const upstream = await upstreamMergeBranch(cwd, localName);
-  if (upstream && isProtectedBranchName(upstream, defaultBranch)) {
+  // It does not read `pushRemote` or `push.default=upstream`. Another remote
+  // than the tracked one gets the branch under its own name (`pushElsewhere`).
+  const upstream = remote === await resolvePushRemote(cwd, localName) ? await upstreamMergeBranch(cwd, localName) : null;
+  if (upstream && isProtectedBranchName(upstream, defaultBranch, localDefault)) {
     return { refuse: true, reason: 'protected', target: upstream };
   }
 
@@ -228,7 +237,8 @@ export async function decideDeleteTarget(cwd: string, branchField: string): Prom
   for (const remote of remotes) {
     // A remote that does not answer says nothing: the deletion is local.
     const defaultOf = await remoteDefaultBranch(cwd, remote);
-    if (defaultOf.status === 'ok' && isProtectedBranchName(target, defaultOf.name)) {
+    const live = defaultOf.status === 'ok' ? defaultOf.name : null;
+    if (isProtectedBranchName(target, live, await localDefaultBranch(cwd, remote))) {
       return { refuse: true, reason: 'protected', target };
     }
   }

@@ -8,6 +8,7 @@ import { channelStore } from '../lib/channels/store';
 import { telegramHeaders } from '../lib/channels/inbound';
 import { listChannels, requireEnv } from '../lib/channels/config';
 import { downloadFile, getUpdates, type TelegramMessage } from '../lib/channels/telegram-api';
+import { isAllowedChat } from '../lib/channels/transports/telegram';
 import type { TelegramChannelConfig } from '../lib/channels/types';
 
 const APP_BASE = process.env.APP_URL ?? process.env.CHANNELS_URL ?? 'http://localhost:3100';
@@ -64,11 +65,7 @@ async function runOne(name: string, cfg: TelegramChannelConfig): Promise<void> {
       for (const u of updates) {
         if (!u.message) { offset = u.update_id + 1; channelStore().setCursor(name, offset); continue; }
         const fromId = u.message.from?.id;
-        const list = cfg.allowed_chat_ids;
-        const allowed = Array.isArray(list) && list.length > 0
-          && list.includes(u.message.chat.id)
-          && fromId !== undefined && list.includes(fromId);
-        if (!allowed) {
+        if (!isAllowedChat(cfg, u.message.chat.id, fromId)) {
           // No message text and no token: only what to configure.
           console.warn(
             `[telegram-poll] ignored chat ${u.message.chat.id}`

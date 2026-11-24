@@ -130,7 +130,7 @@ function refuseProtected(
   if (decision.reason === 'undetermined') {
     res.status(400).json(apiError(
       'git_push_target_unknown',
-      'could not determine the push target',
+      'could not determine the target branch',
     ));
     return true;
   }

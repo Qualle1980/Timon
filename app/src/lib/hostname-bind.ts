@@ -18,6 +18,9 @@ export function resolveHostnameBind(env: NodeJS.ProcessEnv | Record<string, stri
     throw new Error('HOSTNAME_BIND is empty; set a bind address (for example 127.0.0.1) or unset it for loopback');
   }
   if (isIP(host) !== 0) return host;
-  if (HOST_RE.test(host)) return host;
+  // `0`, `0x0` or `127.1` look like names, and resolvers read them as addresses
+  // (`0` is every interface): the last label of a name is never a number.
+  const last = host.slice(host.lastIndexOf('.') + 1);
+  if (HOST_RE.test(host) && !/^(?:\d+|0x[\da-f]*)$/i.test(last)) return host;
   throw new Error(`HOSTNAME_BIND is invalid (${JSON.stringify(host)}); set an IP or hostname, or unset it for loopback`);
 }
