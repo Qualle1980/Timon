@@ -264,6 +264,7 @@
       "permission_denied": "Berechtigung verweigert",
       "killed": "Prozess beendet",
       "stopped": "von Hand gestoppt",
+      "user_stop": "Mission von Hand gestoppt",
       "timeout": "Turn zu lange stumm",
       "turn_budget": "Turn-Budget erreicht",
       "crash": "unerwarteter Stopp",

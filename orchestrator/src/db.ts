@@ -3417,8 +3417,11 @@ const finishMissionStmt = db.prepare(
                        interrupted_reason = COALESCE(interrupted_reason, ?)
    WHERE id = ?`,
 );
+// A person's stop is final: a turn that ends, or a quota message that arrives,
+// while the process is still stopping must not make the mission replayable again.
+// Only `reopenMissionStmt` clears it.
 const setMissionInterruptedStmt = db.prepare(
-  `UPDATE missions SET interrupted_reason = ? WHERE id = ?`,
+  `UPDATE missions SET interrupted_reason = ? WHERE id = ? AND interrupted_reason IS NOT 'user_stop'`,
 );
 // Reactivate a finished mission we re-spawn with --resume (permission safety net:
 // process dead then user answers → we resurrect the conversation). Without this
@@ -6228,6 +6231,8 @@ export const dbApi = {
    * carrying an `api_error_status`, it must not be read as a permission refusal.
    */
   detectMissionDeathSignal(missionId: string): MissionDeathSignal | null {
+    // A person stopped it: whatever the stream said last is not why it ended.
+    if ((getMissionStmt.get(missionId) as MissionRow | undefined)?.interrupted_reason === 'user_stop') return null;
     const rows = lastMissionEventsStmt.all(missionId, DEATH_SIGNAL_SCAN) as EventRow[];
     const last = rows[0];
     if (!last) return null;
@@ -6363,16 +6368,18 @@ export const dbApi = {
   /** Decision already taken for this (mission, tool_use_id), or null. Read from
    *  persisted events → survives an orchestrator restart, so the shim that
    *  re-POSTs the same tool_use_id recovers the answer instead of re-blocking or
-   *  recreating a card. */
+   *  recreating a card. Only for the request it was given to: an answer stored
+   *  without its digest answers nothing. */
   findResolvedPermission(
     missionId: string,
     toolUseId: string,
+    digest: string,
   ): { behavior: 'allow'; updatedInput?: unknown } | { behavior: 'deny'; message: string } | null {
     const rows = resolvedPermissionsStmt.all(missionId) as Array<{ payload: string }>;
     for (const r of rows) {
       try {
-        const p = JSON.parse(r.payload) as { tool_use_id?: string; decision?: unknown };
-        if (p.tool_use_id === toolUseId && p.decision) {
+        const p = JSON.parse(r.payload) as { tool_use_id?: string; input_digest?: string; decision?: unknown };
+        if (p.tool_use_id === toolUseId && p.input_digest === digest && p.decision) {
           return p.decision as ReturnType<typeof dbApi.findResolvedPermission>;
         }
       } catch { /* malformed payload — ignore */ }

@@ -258,6 +258,7 @@
       "permission_denied": "権限が拒否された",
       "killed": "プロセスが強制終了された",
       "stopped": "手動で停止",
+      "user_stop": "ミッションを手動で停止",
       "timeout": "ターンの無応答が長すぎる",
       "turn_budget": "ターンの予算に到達",
       "crash": "予期しない停止",

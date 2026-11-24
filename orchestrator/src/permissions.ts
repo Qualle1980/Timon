@@ -27,7 +27,7 @@
  * No timeout: if the user never clicks, the agent just waits. That mirrors an
  * interactive CLI session, where a permission prompt blocks indefinitely.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi } from './db.js';
 import { getTurnState, respawnWithResume, sendToAgent, isAutonomousMission } from './agent.js';
@@ -46,7 +46,7 @@ import {
 } from './series-plan.js';
 import { seriesPlanDefaults } from './series-plan-defaults.js';
 import type { ApprovalScope } from './backends/types.js';
-import { approvalMotif, findApproval, motifLabel, rememberApproval, rememberableScopes, shellCommandOfTool } from './approval-rules.js';
+import { approvalMotif, canonicalJson, findApproval, motifLabel, rememberApproval, rememberableScopes, shellCommandOfTool } from './approval-rules.js';
 import { loadConfig } from './agent-config.js';
 import {
   MAX_HASH_BYTES, scriptPreviews, scriptsChanged, type ScriptCheck, type ScriptPreview, type ScriptPreviews,
@@ -149,6 +149,8 @@ type Pending = {
   tool_name: string;
   input: unknown;
   tool_use_id: string;
+  /** `requestDigest` of the request: the card answers this one and no other. */
+  digest: string;
   /** Wider answers the card offers: the agent's own, or Timon's when `remembers`. */
   scopes?: readonly ApprovalScope[];
   /** Set when Timon keeps the wider Allow itself (`approval-rules.ts`): what it
@@ -202,7 +204,8 @@ function recordPermissionSpan(
 }
 
 /**
- * Already-resolved decisions, keyed `${mission_id}::${tool_use_id}`. When the
+ * Already-resolved decisions, keyed by mission, tool_use_id and what was asked
+ * (`requestDigest`): an answer never serves another tool or input. When the
  * shim reconnects (socket dropped, restart) and re-POSTs a tool_use_id that
  * was already resolved while it was disconnected, we return the decision
  * immediately instead of re-blocking. In-memory cache = fast path; to survive
@@ -211,16 +214,21 @@ function recordPermissionSpan(
  */
 const RESOLVED = new Map<string, PermissionDecision>();
 
-function resolvedKey(missionId: string, toolUseId: string): string {
-  return `${missionId}::${toolUseId}`;
+function resolvedKey(missionId: string, toolUseId: string, digest: string): string {
+  return `${missionId}::${toolUseId}::${digest}`;
+}
+
+/** What a request asks: the tool and its whole input, as the agent sent it. */
+export function requestDigest(toolName: string, input: unknown): string {
+  return createHash('sha256').update(canonicalJson([toolName, input ?? {}])).digest('hex');
 }
 
 /** A pending card as it can be shown: no callback, no host path. */
-type PendingView = Omit<Pending, 'resolve' | 'onPaste' | 'script_checks' | 'script_state' | 'script_too_large'>;
+type PendingView = Omit<Pending, 'resolve' | 'onPaste' | 'digest' | 'script_checks' | 'script_state' | 'script_too_large'>;
 
 function viewOf(p: Pending): PendingView {
   const {
-    resolve: _, onPaste: _onPaste, script_checks: _checks, script_state: _state, script_too_large: _large, ...rest
+    resolve: _, onPaste: _onPaste, digest: _digest, script_checks: _checks, script_state: _state, script_too_large: _large, ...rest
   } = p;
   return rest;
 }
@@ -252,7 +260,7 @@ export function questionKindOf(p: Pick<Pending, 'tool_name' | 'input'>): Questio
 }
 
 /** The ask_user card as a question-event or plugin reader sees it, or `null` for any other card. */
-export function questionSnapshot(p: Omit<Pending, 'resolve' | 'onPaste'>): QuestionSnapshot | null {
+export function questionSnapshot(p: Omit<Pending, 'resolve' | 'onPaste' | 'digest'>): QuestionSnapshot | null {
   const kind = questionKindOf(p);
   if (!kind) return null;
   return Object.freeze({
@@ -264,7 +272,7 @@ export function questionSnapshot(p: Omit<Pending, 'resolve' | 'onPaste'>): Quest
 const SYSTEM_ORIGINS: readonly DecisionOrigin[] = ['auto_timeout', 'mission_end', 'client_disconnected', 'payload_invalid'];
 
 function emitQuestionResolved(
-  p: Omit<Pending, 'resolve' | 'onPaste'>,
+  p: Omit<Pending, 'resolve' | 'onPaste' | 'digest'>,
   status: 'answered' | 'cancelled' | 'expired',
   decisionOrigin: DecisionOrigin,
   resolvedBy?: QuestionActor,
@@ -753,12 +761,13 @@ export function scriptChangedMessage(paths: readonly string[]): string {
 }
 
 export function requestPermission(input: RequestInput): Promise<PermissionDecision> {
-  const key = resolvedKey(input.mission_id, input.tool_use_id);
+  const digest = requestDigest(input.tool_name, input.input);
+  const key = resolvedKey(input.mission_id, input.tool_use_id, digest);
 
   // 1. Decision already made while the shim was disconnected → return it right
   //    away. Memory first (fast), then DB (survives an orchestrator restart).
   //    No new card, no re-blocking.
-  const cached = RESOLVED.get(key) ?? dbApi.findResolvedPermission(input.mission_id, input.tool_use_id);
+  const cached = RESOLVED.get(key) ?? dbApi.findResolvedPermission(input.mission_id, input.tool_use_id, digest);
   if (cached) return Promise.resolve(cached);
 
   // 2. `ask_user` entry guard (incident 2026-08-21, cf. header above). A form
@@ -848,12 +857,12 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
     return Promise.resolve(decision);
   }
 
-  // 3. Dedup: a re-POST of the SAME (mission, tool_use_id) does not create a
+  // 3. Dedup: a re-POST of the SAME request does not create a
   //    2nd card. The previous socket is dead (which is why the shim
   //    reconnected) → we reattach the resolution to the new socket by
   //    replacing the callback, and reuse the existing card/event.
   for (const p of PENDING.values()) {
-    if (p.mission_id === input.mission_id && p.tool_use_id === input.tool_use_id) {
+    if (p.mission_id === input.mission_id && p.tool_use_id === input.tool_use_id && p.digest === digest) {
       return new Promise((resolve) => {
         p.resolve = resolve;
         // The shim came back within the grace delay: the card lives on.
@@ -927,6 +936,7 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
       tool_name: input.tool_name,
       input: effectiveInput,
       tool_use_id: input.tool_use_id,
+      digest,
       ...(scopes ? { scopes } : {}),
       ...(remembers ? { remembers } : {}),
       ...(pasteable ? { shell_command: shellCommand, choices: SHELL_CARD_CHOICES } : {}),
@@ -1162,7 +1172,7 @@ function detachPending(id: string, waiter: (d: PermissionDecision) => void): voi
   // Settles the abandoned waiter (its route returns without writing) and lets
   // a shim that reconnects after all get this refusal instead of a new card.
   try { p.resolve({ behavior: 'deny', message }); } catch { /* */ }
-  RESOLVED.set(resolvedKey(p.mission_id, p.tool_use_id), { behavior: 'deny', message });
+  RESOLVED.set(resolvedKey(p.mission_id, p.tool_use_id, p.digest), { behavior: 'deny', message });
   const payload = { id, behavior: 'expired' as const, origin: 'client_disconnected' satisfies DecisionOrigin };
   const row = dbApi.insertEvent(p.mission_id, 'permission_expired', payload);
   recordPermissionSpan(p.mission_id, row.id, row.timestamp, payload, 'timeout');
@@ -1319,11 +1329,11 @@ export function resolvePermission(
   // tool_use_id retrieves it instead of re-blocking. `tool_use_id` +
   // `decision` are new in the payload: findResolvedPermission relies on them
   // to survive an orchestrator restart.
-  RESOLVED.set(resolvedKey(p.mission_id, p.tool_use_id), final);
+  RESOLVED.set(resolvedKey(p.mission_id, p.tool_use_id, p.digest), final);
   // `behavior` stays allow/deny for every reader written before `paste`;
   // `choice` tells the UI which of the three buttons it was.
   const payload = {
-    id, behavior: final.behavior, tool_use_id: p.tool_use_id, decision: final, origin,
+    id, behavior: final.behavior, tool_use_id: p.tool_use_id, input_digest: p.digest, decision: final, origin,
     ...(answer.behavior === 'paste' ? { choice: 'paste' as const } : {}),
     ...(scriptChanged ? { script_changed: scriptChanged } : {}),
     ...(remembered ? { remembered } : {}),
