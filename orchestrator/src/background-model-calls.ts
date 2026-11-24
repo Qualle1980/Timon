@@ -143,9 +143,11 @@ export function assertBackgroundCallStillAllowed(reason: BackgroundModelReason):
   throw new BackgroundCallWithdrawnError(`background model call ${reason} is no longer allowed`);
 }
 
-/** Node's error of a process that did not start: `spawn <cmd> EACCES`, `spawn E2BIG`. */
-export function processNeverStarted(message: string): boolean {
-  return /\bspawn\b.*\bE[A-Z0-9]{3,}\b/.test(message);
+/** Node's own error of a process that did not start (`EACCES`, `E2BIG`…), or an error it caused. Never the words of a CLI. */
+export function processNeverStarted(err: unknown): boolean {
+  const e = err as { syscall?: unknown; cause?: unknown } | null | undefined;
+  if (typeof e?.syscall === 'string') return e.syscall.startsWith('spawn');
+  return e?.cause !== undefined && e.cause !== err && processNeverStarted(e.cause);
 }
 
 /**
@@ -172,7 +174,7 @@ export async function countedOneShot(
     answered = true;
     return out;
   } catch (err) {
-    if (launches > 0 && processNeverStarted((err as Error).message)) launches -= 1;
+    if (launches > 0 && processNeverStarted(err)) launches -= 1;
     throw err;
   } finally {
     for (let i = 1; i <= launches; i += 1) {

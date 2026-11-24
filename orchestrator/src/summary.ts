@@ -269,11 +269,11 @@ export async function oneShotPrompt(
   };
   const run = async (model: string | undefined): Promise<string> => {
     launched = false;
-    let failure = '';
+    let failure: unknown;
     try {
       return await runOneShot(agentName, agentCfg, target.backend, model, userMessage, systemPrompt, extraAllowedTools, timeoutMs, onLaunch);
     } catch (err) {
-      failure = (err as Error).message;
+      failure = err;
       throw err;
     } finally {
       // A process that never started moved nothing to another provider.

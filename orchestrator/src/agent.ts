@@ -2817,10 +2817,7 @@ export async function sendToAgent(
       // Before anything is stopped or sent: a relaunch below ends the idle process first.
       turn.beforeLaunch?.();
       if (!live.turnActive && permissionModeStale(live)) {
-        const outcome = await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage);
-        const relaunched = running.get(missionId);
-        if (relaunched) relaunched.beforeLaunch = turn.beforeLaunch;
-        return outcome;
+        return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage, turn.beforeLaunch);
       }
       live.beforeLaunch = turn.beforeLaunch;
       logUserInput(live, logMessage ?? cleaned, images, origin, presentation);
@@ -2949,10 +2946,18 @@ async function relaunchWithPermissionMode(
   origin: UserEventOrigin | null | undefined,
   presentation: PromptPresentation | null | undefined,
   logMessage?: string,
+  beforeLaunch?: BeforeLaunch,
 ): Promise<SendOutcome> {
   const missionId = live.missionId;
   const m = dbApi.getMission(missionId);
   if (!m?.session_id) return 'no_live_process';
+  // The caller asked for this launch before its process is ended; a veto after that
+  // would fail the mission. Whatever replays or recovers the turn later is asked again.
+  let asked = false;
+  const laterLaunches: BeforeLaunch | undefined = beforeLaunch && ((opts) => {
+    if (!asked && !opts?.checkOnly) { asked = true; return; }
+    beforeLaunch(opts);
+  });
   backendSwitches.add(missionId);
   try {
     live.switching = true;
@@ -2971,6 +2976,7 @@ async function relaunchWithPermissionMode(
         logMessage,
         origin,
         presentation,
+        beforeLaunch: laterLaunches,
       });
     } catch (err) {
       if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);

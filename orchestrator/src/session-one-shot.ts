@@ -193,7 +193,7 @@ export async function runSessionOneShot(args: SessionOneShotArgs): Promise<strin
       await Promise.race([orExit(driver.start()), open.promise, gone]);
     } catch (err) {
       const message = (err as Error).message;
-      throw new Error(exited ? message : `the ${backend.name} session did not open: ${message}${why()}`);
+      throw new Error(exited ? message : `the ${backend.name} session did not open: ${message}${why()}`, { cause: err });
     } finally {
       open.cancel();
     }

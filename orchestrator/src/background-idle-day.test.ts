@@ -442,6 +442,43 @@ for (const withdrawn of [false, true]) {
   });
 }
 
+test('a question that relaunched its CLI in another permission mode is not recovered once withdrawn', async () => {
+  configure({ TIMON_BACKGROUND_MODEL_CALLS: 'closure_question' });
+  db.prepare('DELETE FROM background_model_call_counts').run();
+  const spawn = host.spawn;
+  const children: HeldChild[] = [];
+  host.spawn = (() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      pid: undefined, exitCode: null as number | null, signalCode: null, kill: () => { endProcess(child, 0); return true; },
+    });
+    children[children.length] = child;
+    return child;
+  }) as unknown as typeof host.spawn;
+  const available = setInterval(() => { for (const name of backendNames()) clearBackendCooldown(name); }, 5);
+  try {
+    const { taskMission } = seed();
+    db.prepare('UPDATE missions SET session_id = ? WHERE id = ?').run('session-mode', taskMission);
+    const { respawnWithResume } = await import('./agent.js');
+    assert.equal(await respawnWithResume(taskMission, 'Work.'), true);
+    children[0]!.stdout.emit('data', Buffer.from(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done', usage: { input_tokens: 1, output_tokens: 1 } })}\n`));
+    dbApi.setMissionPermissionModeOverride(taskMission, 'plan');
+    assert.equal(await askUnclosedTaskMission(taskMission), true);
+    assert.equal(children.length, 2, 'control: the question relaunched the CLI');
+    configure({ TIMON_BACKGROUND_MODEL_CALLS: '' });
+    children[1]!.stderr.emit('data', Buffer.from('No conversation found with session ID: gone'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    endProcess(children[1]!, 1);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    assert.equal(dbApi.getMission(taskMission)!.session_id, null, 'control: the lost session was noticed');
+    assert.equal(children.length, 2);
+    assert.equal(counted().closure_question?.calls, 1);
+  } finally {
+    clearInterval(available);
+    host.spawn = spawn;
+  }
+});
+
 test('a relaunch refused by its allowance leaves the mission running, not failed', async () => {
   const { respawnWithResume } = await import('./agent.js');
   const { BackgroundCallWithdrawnError } = await import('./background-model-calls.js');
@@ -468,7 +505,7 @@ test('a launch whose process could not start is no call', async () => {
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, kill: () => true,
     });
-    setImmediate(() => child.emit('error', Object.assign(new Error('spawn claude E2BIG'), { code: 'E2BIG' })));
+    setImmediate(() => child.emit('error', Object.assign(new Error('spawn claude E2BIG'), { code: 'E2BIG', syscall: 'spawn claude' })));
     return child;
   }) as unknown as typeof host.spawn;
   try {
@@ -482,10 +519,14 @@ test('a launch whose process could not start is no call', async () => {
   assert.equal(counted().project_score?.calls, 0);
 });
 
-test('a process that could not start is told from one that failed', async () => {
+test('a process that could not start is told from one that ran and failed', async () => {
   const { processNeverStarted } = await import('./background-model-calls.js');
-  for (const message of ['spawn claude ENOENT', 'spawn E2BIG', 'spawn C:\\x\\claude.cmd EACCES']) assert.equal(processNeverStarted(message), true, message);
-  for (const message of ['summary failed: HTTP 500', 'oneShot timeout after 2s', '']) assert.equal(processNeverStarted(message), false, message);
+  const never = Object.assign(new Error('spawn claude E2BIG'), { code: 'E2BIG', syscall: 'spawn claude' });
+  assert.equal(processNeverStarted(never), true);
+  assert.equal(processNeverStarted(new Error('the session did not open', { cause: never })), true);
+  // Words of the CLI itself, about a helper of its own.
+  assert.equal(processNeverStarted(new Error('summary process exited without result event: spawn helper ENOENT')), false);
+  assert.equal(processNeverStarted(new Error('oneShot timeout after 2s')), false);
 });
 
 test('no librarian on this machine: no decision is counted for it', async () => {
