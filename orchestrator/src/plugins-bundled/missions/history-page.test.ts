@@ -321,8 +321,11 @@ test('the prelude adds what each turn cost, not what a process had reported so f
   for (const [reported, turn] of [[0.125, 0.125], [0.375, 0.25], [0.5, null]] as const) {
     m.ins('result', { type: 'result', total_cost_usd: reported, usage: { input_tokens: 1, output_tokens: 1 }, timon_turn_usage: { cost_usd: turn } });
   }
+  m.ins('result', { type: 'result', total_cost_usd: 9, usage: { input_tokens: 50, output_tokens: 50 }, timon_echo: true });
   for (let i = 0; i < 6; i++) m.ins('assistant', says(`row ${i}`));
-  assert.deepEqual((await get(`/api/missions/${m.id}?tail=3`)).json.prelude!.stats, { tok: 6, cost: 0.375 });
+  const prelude = (await get(`/api/missions/${m.id}?tail=3`)).json.prelude!;
+  assert.deepEqual(prelude.stats, { tok: 6, cost: 0.375 });
+  assert.deepEqual(prelude.totals, { in: 3, out: 3 });
 });
 
 /** A journal to fold, whose first row can be changed behind the fold's back. */

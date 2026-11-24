@@ -3805,6 +3805,25 @@ const sumTurnUsageStmt = db.prepare(
       WHERE u.mission_id = missions.id)
    WHERE id = ?`,
 );
+// The first turn with a figure of its own, after turns that had none: what those
+// had reported is the mission's total so far, and becomes part of the base.
+const keepUncountedSql = (total: string, base: string, figure: string): string =>
+  `CASE WHEN @${figure} IS NOT NULL
+         AND EXISTS (SELECT 1 FROM turn_usage u WHERE u.mission_id = m.id AND u.turn_key <> @turn_key)
+         AND NOT EXISTS (SELECT 1 FROM turn_usage u WHERE u.mission_id = m.id AND u.${figure} IS NOT NULL)
+        THEN COALESCE(m.${total}, b.${base})
+        ELSE b.${base} END`;
+const keepUncountedStmt = db.prepare(
+  `INSERT OR REPLACE INTO turn_usage_base (mission_id, cost_usd, tokens_in, tokens_out)
+   SELECT m.id, ${keepUncountedSql('total_cost_usd', 'cost_usd', 'cost_usd')},
+          ${keepUncountedSql('tokens_in', 'tokens_in', 'input_tokens')},
+          ${keepUncountedSql('tokens_out', 'tokens_out', 'output_tokens')}
+     FROM missions m LEFT JOIN turn_usage_base b ON b.mission_id = m.id
+    WHERE m.id = @mission_id
+      AND EXISTS (SELECT 1 FROM turn_usage u WHERE u.mission_id = m.id AND u.turn_key <> @turn_key)
+      AND NOT EXISTS (SELECT 1 FROM turn_usage u WHERE u.mission_id = m.id
+                       AND u.cost_usd IS NOT NULL AND u.input_tokens IS NOT NULL AND u.output_tokens IS NOT NULL)`,
+);
 const turnUsageEventStmt = db.prepare(`SELECT 1 FROM turn_usage WHERE event_id = ?`);
 const upsertTurnUsageStmt = db.prepare(
   `INSERT INTO turn_usage (
@@ -6895,6 +6914,13 @@ export const dbApi = {
     db.transaction(() => {
       if (turnUsageEventStmt.get(input.eventId)) return;
       const { backend, accountId } = splitBackendInstance(input.backend);
+      keepUncountedStmt.run({
+        mission_id: input.missionId,
+        turn_key: input.turnKey,
+        cost_usd: input.usage.cost_usd,
+        input_tokens: input.usage.input_tokens,
+        output_tokens: input.usage.output_tokens,
+      });
       upsertTurnUsageStmt.run({
         ...input.usage,
         id: randomUUID(),

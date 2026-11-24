@@ -6536,6 +6536,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     // Persisted with its mark: a request reply read from the transcript later
     // skips it, as it skips a replayed failure (`agent-request-replies.ts`).
     if (steered) stored = { ...(payload as Record<string, unknown>), timon_steered: true };
+    if (echo) stored = { ...(stored as Record<string, unknown>), timon_echo: true };
     agent.providerRetries = undefined;
   }
   const usage = type === 'result' && !echo ? turnUsageOf(stored, {
@@ -6559,13 +6560,14 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       usage?: { input_tokens?: number; output_tokens?: number };
     };
     const cost = typeof obj.total_cost_usd === 'number' ? obj.total_cost_usd : null;
-    // The echo of a turn already counted would replace the total.
-    if (!echo) {
+    // A figure of the turn is added by its row, and would replace the total here;
+    // so would the echo of a turn already counted.
+    if (usage) {
       dbApi.updateMissionUsage(
         agent.missionId,
-        cost,
-        typeof obj.usage?.input_tokens === 'number' ? obj.usage.input_tokens : null,
-        typeof obj.usage?.output_tokens === 'number' ? obj.usage.output_tokens : null,
+        usage.cost_usd === null ? cost : null,
+        usage.input_tokens === null && typeof obj.usage?.input_tokens === 'number' ? obj.usage.input_tokens : null,
+        usage.output_tokens === null && typeof obj.usage?.output_tokens === 'number' ? obj.usage.output_tokens : null,
       );
     }
     if (usage) {

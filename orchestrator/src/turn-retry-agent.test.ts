@@ -238,6 +238,9 @@ test('a codex turn that keeps dropping stops after 3 replays, its second failure
     const retries = dbApi.listEvents(id).filter((e) => e.type === 'result')
       .map((e) => (JSON.parse(e.payload) as { timon_retry?: { attempt: number } }).timon_retry?.attempt ?? null);
     assert.deepEqual(retries, [1, 1, 2, 2, 3, 3, null, null]);
+    const echoes = dbApi.listEvents(id).filter((e) => e.type === 'result')
+      .map((e) => (JSON.parse(e.payload) as { timon_echo?: boolean }).timon_echo === true);
+    assert.deepEqual(echoes, [false, true, false, true, false, true, false, true], 'the second failure is marked as one');
     assert.equal(completed.filter((m) => m === id).length, 1, 'the exhausted turn ends once');
     // Longer than the whole backoff (20 + 40 + 80 ms): nothing else is spawned.
     await new Promise((resolve) => setTimeout(resolve, 400));

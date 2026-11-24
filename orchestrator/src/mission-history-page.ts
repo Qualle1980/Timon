@@ -393,7 +393,7 @@ function extendFold(missionId: string, base: PreludeFold, cut: number): PreludeF
     contextWindows: { ...base.contextWindows },
   };
   type Result = { cost: number | null; tin: number | null; tout: number | null; mu: string | null };
-  const results = scan<Result>(missionId, `id >= ? AND id < ? AND type = 'result'`, [from, cut], 'ASC', {
+  const results = scan<Result>(missionId, `id >= ? AND id < ? AND type = 'result' AND json_type(payload, '$.timon_echo') IS NOT 'true'`, [from, cut], 'ASC', {
     columns: `id, CASE WHEN json_type(payload, '$.timon_turn_usage') = 'object'
         THEN json_extract(payload, '$.timon_turn_usage.cost_usd')
         ELSE json_extract(payload, '$.total_cost_usd') END AS cost,

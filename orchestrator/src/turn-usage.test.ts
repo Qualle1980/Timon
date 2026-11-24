@@ -39,7 +39,12 @@ function turn(id: string, payload: Record<string, unknown>, proc: { cost?: numbe
   proc.cost = usage.reported_cost_usd ?? proc.cost;
   const ev = dbApi.insertEvent(id, 'result', payload);
   const u = payload.usage as { input_tokens?: number; output_tokens?: number } | undefined;
-  dbApi.updateMissionUsage(id, usage.reported_cost_usd, u?.input_tokens ?? null, u?.output_tokens ?? null);
+  dbApi.updateMissionUsage(
+    id,
+    usage.cost_usd === null ? usage.reported_cost_usd : null,
+    usage.input_tokens === null ? u?.input_tokens ?? null : null,
+    usage.output_tokens === null ? u?.output_tokens ?? null : null,
+  );
   const write = { missionId: id, turnKey: key ?? `event:${ev.id}`, eventId: ev.id, ts: ev.timestamp, backend, requestedModel: 'asked', usage };
   dbApi.recordTurnUsage(write);
   return write;
@@ -182,6 +187,23 @@ test('a report no codec attributed does not push the total below what was counte
   assert.deepEqual([m.tokens_in, m.tokens_out], [10, 4]);
   turn(id, result(0.9, null));
   near(dbApi.getMission(id)!.total_cost_usd, 0.9);
+});
+
+test('what no codec attributed stays in the total when the next turn is counted', () => {
+  const id = mission();
+  turn(id, result(0.2, null));
+  turn(id, result(0.4, null));
+  turn(id, result(0.1));
+  turn(id, result(0.1));
+  const m = dbApi.getMission(id)!;
+  near(m.total_cost_usd, 0.6);
+  assert.deepEqual([m.tokens_in, m.tokens_out], [30, 12]);
+  // The same turn, completed by its second report, is not two turns.
+  const again = mission();
+  turn(again, result(0.2, null), {}, 'turn-1');
+  turn(again, result(0.2), {}, 'turn-1');
+  near(dbApi.getMission(again)!.total_cost_usd, 0.2);
+  assert.equal(dbApi.getMission(again)!.tokens_in, 10);
 });
 
 test('deleting the history of a mission keeps its totals', () => {
