@@ -1,0 +1,21 @@
+{
+  "pipelinesPage": {
+    "title": "Pipelines",
+    "subtitle": "Workflow-Vorlagen für mehrere Agenten",
+    "empty": "Noch keine Pipelines.",
+    "stepCount": "{count, plural, one {# Schritt} other {# Schritte}}",
+    "pick": "Wähle eine Pipeline aus.",
+    "run": "Ausführen",
+    "steps": "Schritte",
+    "deps": "↑ hängt ab von: {deps}",
+    "latestRun": "Letzter Lauf · {id} · {date}",
+    "mission": "Mission",
+    "task": "Aufgabe",
+    "runTitle": "Pipeline ausführen",
+    "runHint": "Gib ihre Eingabe als JSON an. Schritt-Prompts lesen sie über",
+    "launch": "Starten",
+    "invalidJson": "Ungültiges JSON: {error}",
+    "runCreated": "Lauf {id} erstellt ({count, plural, one {# Aufgabe} other {# Aufgaben}})",
+    "importFailed": "Die Pipeline konnte nicht importiert werden"
+  }
+}
