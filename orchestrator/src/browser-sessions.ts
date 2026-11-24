@@ -548,7 +548,7 @@ export function runArgs(slug: string, cdpPort: number, projectPath?: string | nu
     // Chromium writes its render buffers in /dev/shm; docker's default 64 MB
     // makes it crash as soon as a page is a bit heavy.
     '--shm-size', '1g',
-    // P24.4: never seccomp=unconfined / --no-sandbox. Cap-drop ALL, then only
+    // P24.4: never seccomp=unconfined. (The image passes --no-sandbox to its browser itself.) Cap-drop ALL, then only
     // what linuxserver s6 needs for PUID/PGID and /config ownership (CHOWN,
     // SETUID, SETGID, FOWNER). no-new-privileges + pids-limit on every container.
     ...containerSecurityArgs(BROWSER_CAPS),
