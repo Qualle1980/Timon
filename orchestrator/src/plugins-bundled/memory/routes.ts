@@ -17,6 +17,8 @@ import {
   isPersonAuth,
   rejectIfDenied,
   rejectUnlessAny,
+  rejectUnlessAskedByPerson,
+  requireAuth,
   requestAllowsMemoryWrite,
   requestMayWriteGlobalOrCore,
   viewerFromRequest,
@@ -289,13 +291,15 @@ export function registerRoutes(app: Router): void {
 
   /** Today's background model-call counters and recent one-shot provider moves. */
   app.get('/api/background-model-calls', (req, res) => {
+    if (!requireAuth(req, res)) return;
     if (rejectUnlessAny(req, res, AGENT_READ)) return;
     try {
       const day = backgroundCallDay();
       res.json({
         day,
         counts: listBackgroundModelCallCounts(day),
-        moves: listOneShotProviderMoves(50),
+        // A move names an agent of any account.
+        moves: req.auth?.isSuperadmin && req.auth.kind !== 'api-token' ? listOneShotProviderMoves(50) : [],
       });
     } catch (err) {
       res.status(500).json(apiError('background_model_calls_failed', (err as Error).message, { detail: (err as Error).message }));
@@ -516,6 +520,7 @@ export function registerRoutes(app: Router): void {
 
   app.post('/api/memory/backfill', (req, res) => {
     if (rejectUnlessMemoryWrite(req, res)) return;
+    if (rejectUnlessAskedByPerson(req, res)) return;
     const b = (req.body ?? {}) as { project?: string; onlyGlobal?: boolean; dryRun?: boolean };
     runBackfill({ project: b.project, onlyGlobal: b.onlyGlobal, dryRun: b.dryRun })
       .then((r) => res.json({ ok: true, ...r }))
@@ -524,6 +529,7 @@ export function registerRoutes(app: Router): void {
 
   app.post('/api/memory/synthesize', (req, res) => {
     if (rejectUnlessMemoryWrite(req, res)) return;
+    if (rejectUnlessAskedByPerson(req, res)) return;
     runSynthesisNow()
       .then(() => res.json({ ok: true }))
       .catch((err) => res.status(500).json(apiError('memory_synthesis_failed', (err as Error).message, { detail: (err as Error).message })));

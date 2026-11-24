@@ -28,7 +28,7 @@ import { isDeltaQuery, parseHistoryQuery, readHistoryDelta, readHistoryPage, rea
 import { MISSION_ORIGIN_FILTERS, isMissionOriginFilter } from '../../mission-origin.js';
 import { parseTimeBound } from '../../mission-search.js';
 import { APPROVAL_SCOPES } from '../../backends/types.js';
-import { DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
+import { DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
 import { decideAccess } from '../terminal-web/access.js';
 import { resolve } from '../../settings.js';
 import { expandSlashCommand } from '../../slash.js';
@@ -1675,7 +1675,7 @@ export function registerRoutes(
       // mission, or an already-persisted recoverable decision, goes through.)
     const m = scopedDb(viewerFromRequest(req)).getMission(body.mission_id);
     if (m && m.status !== 'running'
-        && !dbApi.findResolvedPermission(body.mission_id, body.tool_use_id)) {
+        && !dbApi.findResolvedPermission(body.mission_id, body.tool_use_id, requestDigest(body.tool_name, body.input))) {
       res.status(410).json(apiError('permission_request_expired', 'mission finished — permission expired'));
       return;
     }

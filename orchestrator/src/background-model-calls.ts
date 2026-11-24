@@ -109,6 +109,11 @@ export function backgroundCallAllowed(reason: BackgroundModelReason, now: number
   return false;
 }
 
+/** For a call already decided: the setting may be withdrawn meanwhile. Counts nothing. */
+export function backgroundCallStillAllowed(reason: BackgroundModelReason): boolean {
+  return allowedBackgroundReasons().has(reason);
+}
+
 /** A background call that actually reached a provider. */
 export function backgroundCallMade(reason: BackgroundModelReason, now: number = Date.now()): void {
   dbApi.bumpBackgroundModelCall(backgroundCallDay(now), reason, 'made');
@@ -120,6 +125,63 @@ export function backgroundCallMade(reason: BackgroundModelReason, now: number = 
  */
 export function backgroundCallUnknown(reason: BackgroundModelReason, now: number = Date.now()): void {
   dbApi.bumpBackgroundModelCall(backgroundCallDay(now), reason, 'unknown');
+}
+
+/**
+ * Asked right before each process of a background call starts; throws when it may
+ * not. `checkOnly`: work that leads to a launch is about to begin, nothing starts yet.
+ */
+export type BeforeLaunch = (opts?: { checkOnly?: boolean }) => void;
+
+/** The setting was withdrawn while an allowed call was being set up. Nothing started. */
+export class BackgroundCallWithdrawnError extends Error {}
+
+/** Counts a refusal and throws when the reason is no longer allowed. */
+export function assertBackgroundCallStillAllowed(reason: BackgroundModelReason): void {
+  if (backgroundCallStillAllowed(reason)) return;
+  backgroundCallAllowed(reason);
+  throw new BackgroundCallWithdrawnError(`background model call ${reason} is no longer allowed`);
+}
+
+/** Node's own error of a process that did not start (`EACCES`, `E2BIG`…), or an error it caused. Never the words of a CLI. */
+export function processNeverStarted(err: unknown): boolean {
+  const e = err as { syscall?: unknown; cause?: unknown } | null | undefined;
+  if (typeof e?.syscall === 'string') return e.syscall.startsWith('spawn');
+  return e?.cause !== undefined && e.cause !== err && processNeverStarted(e.cause);
+}
+
+/**
+ * Runs a one-shot under its reason and counts every process it started: a retry
+ * on another model is a second launch. Only the launch that answered is `made`;
+ * one that failed may have reached its provider and is `unknown`; one whose
+ * process could not start is no call. A setting
+ * withdrawn while the launch was being set up stops it and is a refusal.
+ * A person's request passes through, ungated and uncounted.
+ */
+export async function countedOneShot(
+  reason: BackgroundModelReason,
+  requestedBy: ModelCallRequester,
+  run: (beforeLaunch?: BeforeLaunch) => Promise<string>,
+): Promise<string> {
+  if (requestedBy === 'person') return run();
+  let launches = 0;
+  let answered = false;
+  try {
+    const out = await run(() => {
+      assertBackgroundCallStillAllowed(reason);
+      launches += 1;
+    });
+    answered = true;
+    return out;
+  } catch (err) {
+    if (launches > 0 && processNeverStarted(err)) launches -= 1;
+    throw err;
+  } finally {
+    for (let i = 1; i <= launches; i += 1) {
+      if (answered && i === launches) backgroundCallMade(reason);
+      else backgroundCallUnknown(reason);
+    }
+  }
 }
 
 /** A one-shot ran on another provider than the one configured (never silent). */

@@ -267,7 +267,7 @@ import {
 } from '@/components/chat/chat-format';
 import { ChatComposerSlot } from '@/components/chat/composer';
 import { ComposerReplyProvider, MessageActionBar, mountMessageActionSlot, type ComposerReply } from '@/components/chat/message-actions';
-import { TurnUsageFooter, turnUsageView, type TurnUsageView } from '@/components/chat/turn-usage-footer';
+import { resultFigures, TurnUsageFooter, turnUsageView, type TurnUsageView } from '@/components/chat/turn-usage-footer';
 import { ReplyQuote } from '@/components/chat/reply-quote';
 import type { SetupAvatarRequest } from '@/components/chat/setup-avatar-card';
 import { DelegationsBar } from '@/components/chat/delegations-bar';
@@ -4409,9 +4409,7 @@ export function ChatClient({
         ]);
       }
       const turnUsage = turnUsageView(payload.timon_turn_usage);
-      const cost = turnUsage ? turnUsage.costUsd ?? 0 : typeof payload.total_cost_usd === 'number' ? payload.total_cost_usd : 0;
-      const inT = typeof payload.usage?.input_tokens === 'number' ? payload.usage.input_tokens : 0;
-      const outT = typeof payload.usage?.output_tokens === 'number' ? payload.usage.output_tokens : 0;
+      const { cost, inT, outT } = resultFigures(payload);
       const tok = inT + outT;
       if (cost || tok)
         setStats((s) => ({ tok: s.tok + tok, cost: s.cost + cost }));

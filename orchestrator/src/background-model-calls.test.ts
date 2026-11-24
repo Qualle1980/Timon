@@ -30,7 +30,7 @@ const pathParts = (process.env.PATH ?? '').split(/[;:]/).filter((p) => {
 });
 process.env.PATH = pathParts.join(process.platform === 'win32' ? ';' : ':');
 
-const { createTestAccount } = await import('../tests/helpers/accounts.js');
+const { createTestAccount, grantTestPermissions } = await import('../tests/helpers/accounts.js');
 await import('../tests/helpers/paid-license.js');
 await import('../tests/helpers/claude-provider.js');
 
@@ -86,6 +86,7 @@ const { createDaemonAuthMiddleware } = await import('./plugins-bundled/http/auth
 const { hashSessionToken, SESSION_COOKIE } = await import('./users/session.js');
 const { issueMissionApiToken } = await import('./users/api-tokens.js');
 const { registerRoutes: registerMemoryRoutes } = await import('./plugins-bundled/memory/routes.js');
+const { registerRoutes: registerDreamRoutes } = await import('./plugins-bundled/dreams/routes.js');
 
 function allow(raw: string | null): void {
   setSetting('TIMON_BACKGROUND_MODEL_CALLS', raw);
@@ -278,6 +279,47 @@ test('route lists today counters', async () => {
     assert.equal(body.day, backgroundCallDay());
     assert.ok(body.counts.some((c) => c.reason === 'mission_title' && c.refused >= 1));
     assert.ok(Array.isArray(body.moves));
+  } finally {
+    server.close();
+  }
+});
+
+test('a mission starts none of the passes a person asks for, and reads no provider move', async () => {
+  const app = express();
+  app.use(createDaemonAuthMiddleware({ token: 'test-daemon', required: true }));
+  app.use(express.json());
+  registerMemoryRoutes(app);
+  registerDreamRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const admin = createTestAccount(dbApi, {
+      email: 'bg-pass@example.com', name: 'Admin', passwordHash: 'unused', isSuperadmin: true,
+    });
+    const launcher = createTestAccount(dbApi, { email: 'bg-launcher@example.com', name: 'Launcher', passwordHash: 'unused' });
+    grantTestPermissions(dbApi, launcher.id, ['agents:manage', 'agents:read']);
+    for (const [id, owner] of [['mission-bg-pass-admin', admin.id], ['mission-bg-pass-user', launcher.id], ['mission-bg-pass-none', undefined]] as const) {
+      dbApi.createMission(id, 'witness', 'try a pass', undefined, owner);
+      const authorization = `Bearer ${issueMissionApiToken(id)}`;
+      for (const path of ['/api/projects/score', '/api/dreams/run', '/api/memory/backfill', '/api/memory/synthesize']) {
+        const res = await fetch(`${base}${path}`, {
+          method: 'POST', headers: { 'content-type': 'application/json', authorization }, body: JSON.stringify({ project: 'none', dryRun: true }),
+        });
+        assert.equal(res.status, 403, `${id} ${path}`);
+      }
+    }
+    assert.equal(spawnCount, 0);
+    recordOneShotProviderMove('claude', 'grok', 'another.agent');
+    dbApi.createSession({ userId: launcher.id, tokenHash: hashSessionToken('bg-launcher-session'), expiresAt: Date.now() + 60_000 });
+    const moves = async (headers: Record<string, string>) =>
+      (await (await fetch(`${base}/api/background-model-calls`, { headers })).json() as { moves: unknown[] }).moves.length;
+    assert.equal(await moves({ cookie: `${SESSION_COOKIE}=bg-launcher-session` }), 0);
+    assert.ok(await moves({ authorization: 'Bearer test-daemon' }) > 0);
+    const started = await fetch(`${base}/api/memory/synthesize`, { method: 'POST', headers: { authorization: 'Bearer test-daemon' } });
+    assert.equal(started.status, 403, 'the daemon token is held by agents: no person asked');
+    const person = await fetch(`${base}/api/memory/synthesize`, { method: 'POST', headers: { cookie: `${SESSION_COOKIE}=bg-launcher-session` } });
+    assert.equal(person.status, 200, 'a signed-in person still starts a pass');
   } finally {
     server.close();
   }

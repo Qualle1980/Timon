@@ -107,7 +107,7 @@ import { settingNum } from './settings.js';
 import { admitAgentMessage, clearAgentPairs, isHumanInput, resetAgentPairs } from './agent-pair-breaker.js';
 import { isMirrorTask } from './task-mirror.js';
 import { missionLastTurnFailed } from './task-close-evidence.js';
-import { backgroundCallAllowed, backgroundCallMade, backgroundCallUnknown } from './background-model-calls.js';
+import { type BeforeLaunch, assertBackgroundCallStillAllowed, BackgroundCallWithdrawnError, backgroundCallStillAllowed, backgroundCallAllowed, backgroundCallMade, backgroundCallUnknown } from './background-model-calls.js';
 
 /** Aggregation window before a wake — absorbs bursts of task completions.
  *  Short (1 s) to keep the SLA "every inbox processed within a minute" while
@@ -1441,8 +1441,8 @@ export const CLOSURE_QUESTION =
  */
 export async function askUnclosedTaskMission(
   missionId: string,
-  send: (id: string, text: string) => Promise<string> = (id, text) =>
-    sendToAgent(id, text, undefined, { kind: 'system', from: 'orchestrator', mission_id: id }),
+  send: (id: string, text: string, beforeLaunch: BeforeLaunch) => Promise<string> = (id, text, beforeLaunch) =>
+    sendToAgent(id, text, undefined, { kind: 'system', from: 'orchestrator', mission_id: id }, undefined, undefined, { beforeLaunch }),
 ): Promise<boolean> {
   const m = dbApi.getMission(missionId);
   if (!m?.task_id || m.status !== 'running' || m.interrupted_reason) return false;
@@ -1450,22 +1450,41 @@ export async function askUnclosedTaskMission(
   // Only a task this very mission still holds: a requeued task now belongs to
   // another mission, and a DONE/BLOCKED one already carries its verdict.
   if (!task || task.status !== 'IN_PROGRESS' || task.mission_id !== missionId) return false;
+  const count = closureQuestions.get(missionId) ?? { asked: 0, delivered: 0 };
+  // Asked and ignored, whatever the gate says since.
+  if (count.delivered >= MAX_CLOSURE_QUESTIONS) {
+    dbApi.setMissionClosureIgnored(missionId, true);
+    return false;
+  }
+  // No question can be sent any more: the setting is read, no decision is counted.
+  const spent = count.asked >= MAX_CLOSURE_QUESTIONS;
   // Refused: nobody will ask, and replaying the task after the idle reap would
   // cost more calls than the question. The reap hands it to a person instead.
   // A failed turn is no clean end: its death stays a system death.
-  if (!backgroundCallAllowed('closure_question')) {
+  if (!(spent ? backgroundCallStillAllowed('closure_question') : backgroundCallAllowed('closure_question'))) {
     if (!missionLastTurnFailed(missionId)) dbApi.markMissionClosureRefused(missionId);
     return false;
   }
-  const count = closureQuestions.get(missionId) ?? { asked: 0, delivered: 0 };
-  if (count.asked >= MAX_CLOSURE_QUESTIONS) {
-    // A question lost on the way is not one the agent ignored.
-    if (count.delivered >= MAX_CLOSURE_QUESTIONS) dbApi.setMissionClosureIgnored(missionId, true);
-    return false;
-  }
+  // A question lost on the way is not one the agent ignored.
+  if (spent) return false;
   closureQuestions.set(missionId, { ...count, asked: count.asked + 1 });
+  let launched = false;
+  // The turn before the question: the question's own failure says nothing about the work.
+  const workFailed = missionLastTurnFailed(missionId);
+  // Kept for the replays of this turn: each is one more call, and the setting may be withdrawn meanwhile.
+  const beforeLaunch: BeforeLaunch = (opts) => {
+    try {
+      assertBackgroundCallStillAllowed('closure_question');
+    } catch (err) {
+      if (!workFailed) dbApi.markMissionClosureRefused(missionId);
+      throw err;
+    }
+    if (opts?.checkOnly) return;
+    if (launched) backgroundCallUnknown('closure_question');
+    launched = true;
+  };
   try {
-    const delivered = (await send(missionId, CLOSURE_QUESTION)) === 'delivered';
+    const delivered = (await send(missionId, CLOSURE_QUESTION, beforeLaunch)) === 'delivered';
     if (delivered) {
       const now = closureQuestions.get(missionId);
       if (now) now.delivered += 1;
@@ -1475,6 +1494,11 @@ export async function askUnclosedTaskMission(
     }
     return delivered;
   } catch (err) {
+    // Withdrawn while it was being set up: nothing was sent.
+    if (err instanceof BackgroundCallWithdrawnError) {
+      closureQuestions.set(missionId, count);
+      return false;
+    }
     console.error(`[wake] closure question failed ${missionId}: ${(err as Error).message}`);
     backgroundCallUnknown('closure_question');
     return false;

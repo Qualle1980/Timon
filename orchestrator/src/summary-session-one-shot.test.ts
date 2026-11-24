@@ -118,6 +118,15 @@ test('opencode: the session is opened with no Timon server', async () => {
   await stopped(launch().child);
 });
 
+test('opencode: a launch refused at the last moment starts no process', async () => {
+  const before = launches.length;
+  await assert.rejects(
+    oneShotPrompt('acme.summarizer', cfg, 'hello', 'Summarize.', undefined, undefined, () => { throw new Error('withdrawn'); }),
+    /withdrawn/,
+  );
+  assert.equal(launches.length, before);
+});
+
 test('a tool use the agent asks for is refused', async () => {
   const { out, launch } = await run('perm');
   assert.equal(await out, 'selected:deny');

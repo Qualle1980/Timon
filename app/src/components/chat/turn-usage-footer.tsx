@@ -43,6 +43,19 @@ export function turnUsageView(value: unknown): TurnUsageView | null {
   };
 }
 
+/** What a `result` adds to the totals of the conversation. The second failed
+ *  `result` of a turn (`timon_echo`) restates a turn already added. */
+export function resultFigures(payload: Record<string, any>): { cost: number; inT: number; outT: number } {
+  if (payload.timon_echo === true) return { cost: 0, inT: 0, outT: 0 };
+  const num = (n: unknown): number => (typeof n === 'number' ? n : 0);
+  const turn = turnUsageView(payload.timon_turn_usage);
+  return {
+    cost: turn ? turn.costUsd ?? 0 : num(payload.total_cost_usd),
+    inT: num(payload.usage?.input_tokens),
+    outT: num(payload.usage?.output_tokens),
+  };
+}
+
 /** Compact footer painted under an agent bubble when the turn reported usage. */
 export function TurnUsageFooter({ usage }: { usage: TurnUsageView }) {
   const provider = usage.backend?.trim() || i18n('chatPage.turnUsage.unknownProvider');
