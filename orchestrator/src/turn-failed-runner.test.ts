@@ -1,5 +1,6 @@
 // How a failed turn ends, through the real runner and a fake process (P03.1).
 import './test-home.js';
+import '../tests/helpers/all-backends.js';
 import '../tests/helpers/paid-license.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
