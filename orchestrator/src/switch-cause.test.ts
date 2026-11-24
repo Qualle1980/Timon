@@ -4,6 +4,7 @@
  * differently, and the rows persisted before the field existed must keep
  * reading as manual changes.
  */
+import '../tests/helpers/all-backends.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';

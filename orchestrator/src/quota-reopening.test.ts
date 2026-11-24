@@ -11,6 +11,7 @@
  * The clock is simulated (`Date` only): the deaths, the backoffs and the registry
  * all read the same time, so a night fits in a few milliseconds.
  */
+import '../tests/helpers/all-backends.js';
 import '../tests/helpers/no-load-gate.js';
 import { after, afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -12,6 +12,7 @@ import { saveBackendOverlay } from './overlays.js';
 import { activeProfiles, inactiveProfiles, installedProfiles, registerProfile, registerFileProfile } from './registry.js';
 import { backendNames, defaultBackendName, getBackend } from './index.js';
 
+process.env.TIMON_DENIED_BACKENDS = '';
 {
   const { mountOfficialProviders } = await import('../../tests/helpers/official-providers.js');
   await mountOfficialProviders();

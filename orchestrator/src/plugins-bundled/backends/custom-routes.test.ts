@@ -4,6 +4,7 @@
  * The refusals come first: a profile decides where prompts are sent, and the
  * form stores a key reserved to its backend (TODO #531, 5-B). Isolated TIMON_HOME, witnesses on 127.0.0.1:0.
  */
+import '../../../tests/helpers/all-backends.js';
 import { existsSync, mkdtempSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

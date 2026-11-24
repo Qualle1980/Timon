@@ -7,6 +7,7 @@
  * Real registry, real launch through `spawnAgent` with a recording host, the plugin mounted the way
  * the loader mounts it (`builtin: true`).
  */
+import '../../tests/helpers/all-backends.js';
 import { createTestAccount } from '../../tests/helpers/accounts.js';
 import '../test-home.js';
 import '../../tests/helpers/unfenced.js';

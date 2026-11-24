@@ -1,3 +1,4 @@
+import '../../../tests/helpers/all-backends.js';
 import '../../test-home.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';

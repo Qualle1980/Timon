@@ -350,6 +350,9 @@ export function backendForModel(model: string | null | undefined): BackendName |
  *  `null` when no provider is active: the daemon starts that way, and a screen
  *  that only wants to show the catalogue must not die on it. */
 export function tryDefaultBackendName(): BackendName | null {
+  // Denied backends are already absent from `backendNames()` (registry marks
+  // them inactive). Preferred / one-shot / first-active therefore cannot land
+  // on TIMON_DENIED_BACKENDS.
   const names = backendNames();
   const preferred = settingStr('TIMON_PREFERRED_BACKEND')?.trim();
   if (preferred && names.includes(preferred) && !providerSignedOut(preferred)) return preferred;

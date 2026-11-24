@@ -56,6 +56,12 @@ export type SettingDef = {
    */
   min?: number;
   max?: number;
+  /**
+   * When true, an empty environment value is a real value (it can lift a
+   * non-empty default). Every other setting still treats an empty env as
+   * unset so it does not wipe a config/db/default value.
+   */
+  allowEmpty?: boolean;
 };
 
 export type SettingSource = 'env' | 'config' | 'db' | 'default';
@@ -169,6 +175,10 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_PREFERRED_BACKEND', type: 'string', default: '', group: 'LLM fallback',
     label: 'Preferred provider',
     description: "Provider a new agent, mission or chat runs on when nothing else names one, as long as it is active and signed in. Empty (default) = the first active provider that is signed in." },
+  { key: 'TIMON_DENIED_BACKENDS', type: 'string', default: 'codex', group: 'LLM fallback',
+    label: 'Denied providers',
+    allowEmpty: true,
+    description: "Comma-separated provider ids that must never run (automatic choice, fallback, seeding, agent config, or an explicit override). Case-insensitive; spaces around ids are ignored. Denying codex also denies every provider that starts the same Codex process (for example Ollama Cloud). Default: codex. Only an exactly empty value lifts the denial; spaces/commas alone or any unreadable value keep the default." },
   { key: 'TIMON_FALLBACK_BACKEND', type: 'string', default: '', group: 'LLM fallback',
     label: 'Fallback backend (last resort)',
     description: "Fallback used LAST, when neither the task, nor the series, nor the model-equivalence matrix proposed a workable target. Must be the id of a provider that is installed and active (claude, codex, a provider plugin…). Empty (default) = stop at equivalence: nothing assumes a given provider exists." },
@@ -696,7 +706,9 @@ function buildCache(): Map<string, ResolvedSetting> {
       if (parsed !== null) { value = parsed; source = 'config'; }
     }
     // The env overrides everything else: a punctual override always wins.
-    if (envRaw !== undefined && envRaw !== '') {
+    // An empty env is unset for every setting unless `allowEmpty` opts in
+    // (TIMON_DENIED_BACKENDS needs '' to lift its non-empty default).
+    if (envRaw !== undefined && (envRaw !== '' || def.allowEmpty)) {
       const parsed = parse(def.type, envRaw);
       if (parsed !== null) { value = parsed; source = 'env'; }
     }

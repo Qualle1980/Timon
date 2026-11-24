@@ -4,6 +4,7 @@
  *
  * `node --test --import tsx src/backends/spans.test.ts`
  */
+import '../../tests/helpers/all-backends.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';

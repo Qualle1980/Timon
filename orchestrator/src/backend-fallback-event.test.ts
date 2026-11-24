@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-fallback-event-test-'));
+process.env.TIMON_DENIED_BACKENDS = '';
 process.env.TIMON_FALLBACK_ENABLED = '1';
 process.env.TIMON_FALLBACK_BACKEND = 'codex';
 process.env.TIMON_FALLBACK_MODEL = '';

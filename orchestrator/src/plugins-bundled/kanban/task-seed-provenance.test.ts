@@ -10,6 +10,7 @@
  * go route → dispatch and judge the agent that was really seeded, one fresh
  * project per scenario.
  */
+import '../../../tests/helpers/all-backends.js';
 import { createTestAccount, grantTestPermissions } from '../../../tests/helpers/accounts.js';
 import '../../test-home.js';
 import { test } from 'node:test';

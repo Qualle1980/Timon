@@ -14,6 +14,7 @@ import { removeHomeOnExit } from '../../tests/helpers/test-home.js';
 
 const TMP_HOME = mkdtempSync(join(tmpdir(), 'timon-local-backends-'));
 process.env.TIMON_HOME = TMP_HOME;
+process.env.TIMON_DENIED_BACKENDS = '';
 removeHomeOnExit(TMP_HOME);
 
 const { parseLocalBackend, parsePackBackend, reloadLocalBackends, listLocalBackends, NO_KEY_PLACEHOLDER } = await import('./local-profiles.js');

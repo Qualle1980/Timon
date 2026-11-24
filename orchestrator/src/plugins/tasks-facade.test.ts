@@ -5,6 +5,7 @@
  * reads beyond that only the projects the operator granted; overrides never
  * widen what the assigned agent holds; and a mirror task is data, not work.
  */
+import '../../tests/helpers/all-backends.js';
 import { createTestAccount } from '../../tests/helpers/accounts.js';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

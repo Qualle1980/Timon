@@ -5,6 +5,7 @@
  * key is the point: never an argument, never on a screen, whatever the route does.
  * Witnesses on 127.0.0.1:0, never the daemon of this machine.
  */
+import '../tests/helpers/all-backends.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';

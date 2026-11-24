@@ -8,12 +8,34 @@
 import { assertLaunchIdentity } from './binary-identity.js';
 import { assertLaunchAuthorized, assertLaunchBinary, assertLaunchPinned, type LaunchPin } from './launch-binary.js';
 import { SealedArgvError, SealedEnvError, type LaunchSeal } from './launch-seal.js';
-import type { Backend, BuildSpawnOpts, SpawnResult } from './types.js';
+import { isRemoteDialect, type Backend, type BuildSpawnOpts, type SpawnResult } from './types.js';
+import {
+  denialReasonForProfile, deniedBackendError, deniedBackendIds,
+} from './denied-backends.js';
+import { getDialect, installedProfiles } from './registry.js';
+import { baseBackendId } from './instance-id.js';
 
 /** The file each third-party launch was checked against, held until its spawn (`assertSpawnPinned`). */
 const PINS = new WeakMap<SpawnResult, LaunchPin>();
 
+/** Last guard: a denied backend must never reach a local process start. */
+function assertNotDeniedForSpawn(backendName: string): void {
+  const base = baseBackendId(backendName);
+  const profile = installedProfiles().find((entry) => entry.id === base);
+  const denied = deniedBackendIds();
+  if (!profile) {
+    if (denied.has(base.toLowerCase())) throw deniedBackendError(backendName);
+    return;
+  }
+  const dialect = getDialect(profile.dialect);
+  const dialectStartsLocalProcess = dialect ? !isRemoteDialect(dialect) : true;
+  if (denialReasonForProfile(profile, denied, dialectStartsLocalProcess)) {
+    throw deniedBackendError(backendName);
+  }
+}
+
 export async function buildSealedSpawn(backend: Backend, spawnOpts: BuildSpawnOpts, seal: LaunchSeal | null): Promise<SpawnResult> {
+  assertNotDeniedForSpawn(backend.name);
   let built: SpawnResult = await backend.buildSpawn(spawnOpts);
   // The program is chosen by the dialect's code at launch: held to the plugin policy before anything starts.
   assertLaunchBinary(backend.name, built.cmd);
