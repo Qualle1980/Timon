@@ -1,0 +1,346 @@
+/**
+ * P24.3: post-merge deploy is off by default and never rebuilds without a
+ * person's approval. No docker is started here — the rebuild runner is injected.
+ * Real-path cases drive `requestPermission` / `resolvePermission` (not only an
+ * injected askPerson stub).
+ */
+import './test-home.js';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { db, dbApi } from './db.js';
+import { TIMON_HOME } from './paths.js';
+import { invalidateSettingsCache, setSetting, settingBool, SETTINGS } from './settings.js';
+import { createTestAccount } from '../tests/helpers/accounts.js';
+import '../tests/helpers/paid-license.js';
+import { hashSessionToken, SESSION_COOKIE } from './users/session.js';
+import { issueMissionApiToken } from './users/api-tokens.js';
+import { createDaemonAuthMiddleware } from './plugins-bundled/http/auth.js';
+import { registerRoutes as registerSettingsRoutes } from './plugins-bundled/settings/routes.js';
+import {
+  expirePendingForMission,
+  listPending,
+  requestPermission,
+  resolvePermission,
+} from './permissions.js';
+import { rememberApproval } from './approval-rules.js';
+import {
+  handleMergeDeploy,
+  rebuildAfterApproval,
+  type DeployHookPorts,
+} from './deploy-hook.js';
+
+const AGENT = 'deploy.witness';
+const SHA = '0123456789abcdef0123456789abcdef01234567';
+const OWNER = createTestAccount(dbApi, {
+  email: `deploy-owner-${randomUUID()}@example.test`, name: 'Deploy Owner', passwordHash: 'x', isSuperadmin: true,
+});
+
+function seedAgent(cwd: string): void {
+  const dir = join(TIMON_HOME, 'agents', AGENT);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({
+    name: AGENT, cwd, backend: 'claude', model: 'sonnet',
+  }));
+}
+
+function linkTaskMission(taskId: string, missionId: string): void {
+  db.prepare(`UPDATE tasks SET mission_id = ? WHERE id = ?`).run(missionId, taskId);
+  db.prepare(`UPDATE missions SET task_id = ? WHERE id = ?`).run(taskId, missionId);
+}
+
+function freshMerge(repoDir: string, ownerUserId?: string | null): { missionId: string; taskId: string } {
+  seedAgent(repoDir);
+  mkdirSync(repoDir, { recursive: true });
+  writeFileSync(join(repoDir, 'docker-compose.yml'), 'services: {}\n');
+  const taskId = randomUUID();
+  const missionId = randomUUID();
+  dbApi.createTask(taskId, 'merge app change', AGENT, { type: 'merge' });
+  dbApi.setTaskMergedSha(taskId, SHA);
+  dbApi.updateTaskStatus(taskId, 'DONE');
+  dbApi.createMission(missionId, AGENT, 'merge', undefined, ownerUserId ?? null);
+  dbApi.finishMission(missionId, 'completed', 0);
+  linkTaskMission(taskId, missionId);
+  return { missionId, taskId };
+}
+
+function ports(over: Partial<DeployHookPorts> = {}): DeployHookPorts & { rebuilds: string[] } {
+  const rebuilds: string[] = [];
+  return {
+    rebuilds,
+    isEnabled: () => false,
+    askPerson: async () => false,
+    changedFiles: async () => ['app/src/page.tsx'],
+    rebuildService: (_repo, service) => { rebuilds.push(service); },
+    ...over,
+  };
+}
+
+test.beforeEach(() => {
+  setSetting('TIMON_DEPLOY_HOOK_ENABLED', null);
+  invalidateSettingsCache();
+});
+
+test('rebuildAfterApproval: disabled starts no build', async () => {
+  const rebuilds: string[] = [];
+  await rebuildAfterApproval({
+    enabled: false,
+    services: ['app'],
+    askPerson: async () => true,
+    rebuild: (s) => { rebuilds.push(s); },
+  });
+  assert.deepEqual(rebuilds, []);
+});
+
+test('rebuildAfterApproval: enabled without approval starts no build', async () => {
+  const rebuilds: string[] = [];
+  await rebuildAfterApproval({
+    enabled: true,
+    services: ['app', 'channels'],
+    askPerson: async () => false,
+    rebuild: (s) => { rebuilds.push(s); },
+  });
+  assert.deepEqual(rebuilds, []);
+});
+
+test('rebuildAfterApproval: enabled and approved rebuilds each service', async () => {
+  const rebuilds: string[] = [];
+  await rebuildAfterApproval({
+    enabled: true,
+    services: ['app', 'remote'],
+    askPerson: async () => true,
+    rebuild: (s) => { rebuilds.push(s); },
+  });
+  assert.deepEqual(rebuilds, ['app', 'remote']);
+});
+
+test('a merge DONE starts no build while the deploy hook is off (default)', async () => {
+  const repo = join(TIMON_HOME, 'repos', `off-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  const p = ports({ isEnabled: () => false, askPerson: async () => true });
+  await handleMergeDeploy(missionId, p);
+  assert.deepEqual(p.rebuilds, []);
+});
+
+test('enabled without a person approval starts no build', async () => {
+  const repo = join(TIMON_HOME, 'repos', `deny-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async () => false,
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.deepEqual(p.rebuilds, []);
+});
+
+test('enabled and approved rebuilds the touched docker service once', async () => {
+  const repo = join(TIMON_HOME, 'repos', `ok-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  let asked = 0;
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async () => { asked += 1; return true; },
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.equal(asked, 1);
+  assert.deepEqual(p.rebuilds, ['app']);
+});
+
+test('TIMON_DEPLOY_HOOK_ENABLED defaults to false and is owned by kanban-code', () => {
+  invalidateSettingsCache();
+  assert.equal(settingBool('TIMON_DEPLOY_HOOK_ENABLED'), false);
+  const def = SETTINGS.find((s) => s.key === 'TIMON_DEPLOY_HOOK_ENABLED');
+  assert.equal(def?.owner, '@timon/kanban-code');
+  assert.equal(def?.group, 'Infra');
+});
+
+test('an agent token cannot switch the deploy hook on', async () => {
+  dbApi.createSession({
+    userId: OWNER.id, tokenHash: hashSessionToken('deploy-admin-session'), expiresAt: Date.now() + 60_000,
+  });
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, AGENT, 'try enable', undefined, OWNER.id);
+  const raw = issueMissionApiToken(missionId);
+
+  const app = express();
+  app.use(createDaemonAuthMiddleware({ token: 'deploy-daemon', required: true }));
+  app.use(express.json());
+  registerSettingsRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const agent = await fetch(`${base}/api/settings/TIMON_DEPLOY_HOOK_ENABLED`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${raw}` },
+      body: JSON.stringify({ value: 'true' }),
+    });
+    assert.equal(agent.status, 403);
+    invalidateSettingsCache();
+    assert.equal(settingBool('TIMON_DEPLOY_HOOK_ENABLED'), false);
+
+    const daemon = await fetch(`${base}/api/settings/TIMON_DEPLOY_HOOK_ENABLED`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer deploy-daemon' },
+      body: JSON.stringify({ value: 'true' }),
+    });
+    assert.equal(daemon.status, 403);
+    invalidateSettingsCache();
+    assert.equal(settingBool('TIMON_DEPLOY_HOOK_ENABLED'), false);
+
+    const person = await fetch(`${base}/api/settings/TIMON_DEPLOY_HOOK_ENABLED`, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        cookie: `${SESSION_COOKIE}=deploy-admin-session`,
+      },
+      body: JSON.stringify({ value: 'true' }),
+    });
+    assert.equal(person.status, 200);
+    invalidateSettingsCache();
+    assert.equal(settingBool('TIMON_DEPLOY_HOOK_ENABLED'), true);
+  } finally {
+    server.close();
+    setSetting('TIMON_DEPLOY_HOOK_ENABLED', null);
+    invalidateSettingsCache();
+  }
+});
+
+test('real path: after mission end the deploy_rebuild card stays answerable; only a person allow rebuilds', async () => {
+  const repo = join(TIMON_HOME, 'repos', `real-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo, OWNER.id);
+  // Same order as production: mission_complete expiry runs first; the deploy
+  // hook asks afterwards. The card must still open and accept a person click.
+  expirePendingForMission(missionId);
+
+  const rebuilds: string[] = [];
+  const input = {
+    services: ['app'],
+    sha: SHA,
+    title: 'merge app change',
+    repo,
+    message: 'Rebuild app?',
+  };
+  const toolUseId = `deploy-rebuild-${missionId}-${randomUUID().slice(0, 8)}`;
+  const decisionP = requestPermission({
+    mission_id: missionId,
+    agent: AGENT,
+    tool_name: 'deploy_rebuild',
+    input,
+    tool_use_id: toolUseId,
+  });
+  await new Promise((r) => setImmediate(r));
+  const card = listPending(missionId).find((p) => p.tool_use_id === toolUseId);
+  assert.ok(card, 'deploy_rebuild card must remain after mission_complete expiry');
+  assert.equal(card.tool_name, 'deploy_rebuild');
+
+  assert.equal(
+    resolvePermission(card.id, { behavior: 'allow', updatedInput: input }, 'chat_card'),
+    true,
+  );
+  const decision = await decisionP;
+  assert.equal(decision.behavior, 'allow');
+
+  await rebuildAfterApproval({
+    enabled: true,
+    services: ['app'],
+    askPerson: async () => decision.behavior === 'allow',
+    rebuild: (s) => { rebuilds.push(s); },
+  });
+  assert.deepEqual(rebuilds, ['app']);
+});
+
+test('real path: timeout / deny on deploy_rebuild starts no build', async () => {
+  const repo = join(TIMON_HOME, 'repos', `to-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  expirePendingForMission(missionId);
+
+  const toolUseId = `deploy-rebuild-${missionId}-deny`;
+  const decisionP = requestPermission({
+    mission_id: missionId,
+    agent: AGENT,
+    tool_name: 'deploy_rebuild',
+    input: { services: ['app'], sha: SHA, title: 't', repo, message: 'Rebuild?' },
+    tool_use_id: toolUseId,
+  });
+  await new Promise((r) => setImmediate(r));
+  const card = listPending(missionId).find((p) => p.tool_use_id === toolUseId);
+  assert.ok(card);
+  assert.equal(resolvePermission(card.id, { behavior: 'deny', message: 'not now' }, 'chat_card'), true);
+  const decision = await decisionP;
+  assert.equal(decision.behavior, 'deny');
+
+  const rebuilds: string[] = [];
+  await rebuildAfterApproval({
+    enabled: true,
+    services: ['app'],
+    askPerson: async () => decision.behavior === 'allow',
+    rebuild: (s) => { rebuilds.push(s); },
+  });
+  assert.deepEqual(rebuilds, []);
+});
+
+test('real path: a remembered always-allow cannot approve deploy_rebuild', async () => {
+  const repo = join(TIMON_HOME, 'repos', `always-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo, OWNER.id);
+  const input = { services: ['app'], sha: SHA, title: 't', repo, message: 'Rebuild?' };
+  // Even if a rule were planted (and timonScopes asked), deploy_rebuild must
+  // still open a card — never auto-allow.
+  rememberApproval(missionId, 'deploy_rebuild', input, 'always');
+
+  const toolUseId = `deploy-rebuild-${missionId}-always`;
+  const decisionP = requestPermission({
+    mission_id: missionId,
+    agent: AGENT,
+    tool_name: 'deploy_rebuild',
+    input,
+    tool_use_id: toolUseId,
+    timonScopes: true,
+  });
+  await new Promise((r) => setImmediate(r));
+  const card = listPending(missionId).find((p) => p.tool_use_id === toolUseId);
+  assert.ok(card, 'always-allow must not skip the deploy_rebuild card');
+  assert.equal(resolvePermission(card.id, { behavior: 'deny', message: 'no' }, 'chat_card'), true);
+  assert.equal((await decisionP).behavior, 'deny');
+});
+
+test('handleMergeDeploy with real requestPermission: person allow rebuilds once', async () => {
+  const repo = join(TIMON_HOME, 'repos', `wire-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo, OWNER.id);
+  expirePendingForMission(missionId);
+
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async (ctx) => {
+      const decisionP = requestPermission({
+        mission_id: ctx.missionId,
+        agent: ctx.task.agent_name,
+        tool_name: 'deploy_rebuild',
+        input: {
+          services: ctx.services,
+          sha: ctx.sha,
+          title: ctx.task.title,
+          repo: ctx.repoDir,
+          message: `Rebuild ${ctx.services.join(', ')}?`,
+        },
+        tool_use_id: `deploy-rebuild-${ctx.missionId}-${randomUUID().slice(0, 8)}`,
+      });
+      await new Promise((r) => setImmediate(r));
+      const card = listPending(ctx.missionId).find((c) => c.tool_name === 'deploy_rebuild');
+      assert.ok(card);
+      resolvePermission(card.id, { behavior: 'allow', updatedInput: card.input }, 'chat_card');
+      return (await decisionP).behavior === 'allow';
+    },
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.deepEqual(p.rebuilds, ['app']);
+
+  // Anti-replay: same mission does not ask or rebuild again.
+  await handleMergeDeploy(missionId, p);
+  assert.deepEqual(p.rebuilds, ['app']);
+});

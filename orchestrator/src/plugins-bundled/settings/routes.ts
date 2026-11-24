@@ -195,6 +195,12 @@ export function registerRoutes(app: Router): void {
       forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
       return;
     }
+    // Post-merge Docker rebuilds: only a person may switch the hook on. An
+    // agent token must neither enable it nor approve the rebuild card.
+    if (req.params.key === 'TIMON_DEPLOY_HOOK_ENABLED' && !isPersonAuth(req.auth)) {
+      forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
+      return;
+    }
     const raw = req.body?.value;
     const value = raw === null || raw === undefined ? null : String(raw);
     if (value !== null && isFeedUrlSetting(req.params.key)) {

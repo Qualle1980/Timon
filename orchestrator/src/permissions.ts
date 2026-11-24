@@ -870,6 +870,9 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
   //    be asking.
   //    Nothing here reaches past the human click — the classifier's refusals
   //    never come this far (cf. `approval-rules.ts`).
+  //    `deploy_rebuild` is post-merge Docker rebuild: only a person's click
+  //    may allow it (P24.3). A remembered "always" / session rule, bypass, or
+  //    auto mode must never answer it.
   const nativeScopes = !!input.scopes?.length;
   // A command that runs a local file is answered by a remembered approval only
   // while every file it names is in the state the approval was given for (the
@@ -882,7 +885,9 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
   const scripts = read === 'failed' ? null : read;
   const runsLocalFile = read !== null;
   const scriptState = scripts?.state ?? null;
-  const timonKeeps = input.timonScopes === true && !nativeScopes && (!runsLocalFile || scriptState !== null);
+  const personOnlyDeploy = input.tool_name === 'deploy_rebuild';
+  const timonKeeps = !personOnlyDeploy
+    && input.timonScopes === true && !nativeScopes && (!runsLocalFile || scriptState !== null);
   if (timonKeeps) {
     const rule = findApproval(input.mission_id, input.tool_name, input.input, scriptState);
     if (rule) {

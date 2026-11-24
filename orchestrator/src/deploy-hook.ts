@@ -1,22 +1,22 @@
 /**
- * Post-merge deploy hook: when a `merge` task goes DONE, deploy what the
- * merge touched, to close the "code merged on main ≠ code deployed" gap
- * (a feature could stay invisible because nobody rebuilt after the merge).
+ * Post-merge deploy hook: when a `merge` task goes DONE, optionally deploy what
+ * the merge touched, to close the "code merged on main ≠ code deployed" gap.
  *
- * Safety policy:
- *  - Docker containers (`app/`, `channels/`, `remote/`) → AUTO REBUILD. It is safe:
- *    each service runs in its own container, the rebuild touches neither
- *    the orchestrator nor the missions in flight. The orchestrator runs in host-mode
- *    and has access to the Docker daemon (it already shells out to `git`).
- *  - `orchestrator/` → NEVER automatic. A restart of the orchestrator kills every
- *    living mission (see CLAUDE.md). The user is NOTIFIED with the exact command,
- *    and does it when they can.
+ * Safety policy (P24.3):
+ *  - Off by default (`TIMON_DEPLOY_HOOK_ENABLED`). A merge DONE never starts a
+ *    Docker rebuild on its own.
+ *  - When switched on, a person must approve the rebuild through the existing
+ *    permission card (`requestPermission`). An agent token can neither enable
+ *    the setting nor approve the card.
+ *  - `orchestrator/` → NEVER automatic. A restart of the orchestrator kills
+ *    every living mission. The user is NOTIFIED with the exact command.
  *
  * Trigger: bus `mission_complete` (completed), same hook point as
  * doc-task. To register AFTER the dispatcher (which sets status=DONE).
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 /** docker binary resolved as an absolute path (systemd --user services have a
  *  restricted PATH; we do not depend on PATH resolution). Fallback 'docker'. */
@@ -30,8 +30,10 @@ import { getHost } from './host/index.js';
 import { notifyUser } from './notify.js';
 import { daemonMessage } from './daemon-message.js';
 import { restartStatus } from './onboarding-restart.js';
+import { settingBool } from './settings.js';
+import { requestPermission } from './permissions.js';
 
-/** top-level folder of the repo → docker compose service to rebuild (automatic, safe). */
+/** top-level folder of the repo → docker compose service to rebuild (gated). */
 const DOCKER_DIRS: Record<string, string> = {
   app: 'app',
   channels: 'channels',
@@ -81,7 +83,7 @@ function rebuildService(repoDir: string, service: string, task: TaskRow, sha: st
     return;
   }
   inFlight.add(key);
-  console.log(`[deploy] automatic rebuild of service \`${service}\` (merge ${sha.slice(0, 8)}, repo ${repoDir})`);
+  console.log(`[deploy] rebuild of service \`${service}\` after person approval (merge ${sha.slice(0, 8)}, repo ${repoDir})`);
   void getHost().execAsync(
     DOCKER_BIN,
     ['compose', 'up', '-d', '--build', service],
@@ -92,7 +94,7 @@ function rebuildService(repoDir: string, service: string, task: TaskRow, sha: st
       const stderr = r.stderr || r.stdout;
       console.error(`[deploy] rebuild of ${service} failed: ${stderr.trim() || `code ${r.code}`}`);
       notifyUser(
-        `Automatic rebuild failed: ${service}`,
+        `Rebuild failed: ${service}`,
         `The Docker rebuild of service \`${service}\` after merge ${sha.slice(0, 8)} ` +
           `("${task.title}") failed.\n\n${stderr.slice(-1500)}\n\n` +
           `Manual rebuild: \`docker compose up -d --build ${service}\` (in ${repoDir}).`,
@@ -107,16 +109,85 @@ function rebuildService(repoDir: string, service: string, task: TaskRow, sha: st
     }
     console.log(`[deploy] service \`${service}\` rebuilt + restarted (merge ${sha.slice(0, 8)})`);
     notifyUser(
-      `Automatic deploy: \`${service}\` rebuilt ✅`,
+      `Deploy: \`${service}\` rebuilt ✅`,
       `Merge ${sha.slice(0, 8)} ("${task.title}") changed \`${service}/\` → container ` +
-        `rebuilt and restarted automatically. The change is live.`,
+        `rebuilt and restarted after your approval. The change is live.`,
       { taskId: task.id, message: daemonMessage('deploy_rebuilt', { service, sha: sha.slice(0, 8), title: task.title }) },
     );
   });
 }
 
-async function handleMerge(missionId: string): Promise<void> {
-  if (handled.has(missionId)) return; // mission_complete re-emitted → a single deployment
+/**
+ * Pure gate: a rebuild runs only when the hook is enabled AND a person
+ * approved. Injectable so tests never start docker.
+ */
+export async function rebuildAfterApproval(opts: {
+  enabled: boolean;
+  services: readonly string[];
+  askPerson: () => Promise<boolean>;
+  rebuild: (service: string) => void;
+}): Promise<void> {
+  if (!opts.enabled) return;
+  if (opts.services.length === 0) return;
+  if (!(await opts.askPerson())) {
+    console.log('[deploy] person refused or did not approve the rebuild — no build started');
+    return;
+  }
+  for (const service of opts.services) opts.rebuild(service);
+}
+
+export type DeployHookPorts = {
+  isEnabled: () => boolean;
+  askPerson: (ctx: {
+    missionId: string;
+    task: TaskRow;
+    sha: string;
+    services: string[];
+    repoDir: string;
+  }) => Promise<boolean>;
+  changedFiles: (repoDir: string, sha: string) => Promise<string[]>;
+  rebuildService: (repoDir: string, service: string, task: TaskRow, sha: string) => void;
+};
+
+async function defaultAskPerson(ctx: {
+  missionId: string;
+  task: TaskRow;
+  sha: string;
+  services: string[];
+  repoDir: string;
+}): Promise<boolean> {
+  const decision = await requestPermission({
+    mission_id: ctx.missionId,
+    agent: ctx.task.agent_name,
+    tool_name: 'deploy_rebuild',
+    input: {
+      services: ctx.services,
+      sha: ctx.sha,
+      title: ctx.task.title,
+      repo: ctx.repoDir,
+      message: `Rebuild ${ctx.services.join(', ')} after merge ${ctx.sha.slice(0, 8)} ("${ctx.task.title}")?`,
+    },
+    tool_use_id: `deploy-rebuild-${ctx.missionId}-${ctx.sha.slice(0, 12)}-${randomUUID().slice(0, 8)}`,
+  });
+  return decision.behavior === 'allow';
+}
+
+const defaultPorts: DeployHookPorts = {
+  isEnabled: () => settingBool('TIMON_DEPLOY_HOOK_ENABLED'),
+  askPerson: defaultAskPerson,
+  changedFiles: gitChangedFiles,
+  rebuildService,
+};
+
+/**
+ * Handle one completed merge mission. Exported for tests with an injected
+ * runner — production goes through `startDeployHook` → these defaults.
+ */
+export async function handleMergeDeploy(
+  missionId: string,
+  ports: DeployHookPorts = defaultPorts,
+): Promise<void> {
+  if (handled.has(missionId)) return;
   const task = dbApi.getTaskByMission(missionId);
   if (!task || task.type !== 'merge' || task.status !== 'DONE') return;
   const sha = task.merged_commit_sha;
@@ -132,21 +203,27 @@ async function handleMerge(missionId: string): Promise<void> {
     return;
   }
 
-  const changed = await gitChangedFiles(repoDir, sha);
+  const changed = await ports.changedFiles(repoDir, sha);
   if (changed.length === 0) return;
   const topDirs = new Set<string>(changed.map((f) => f.split('/')[0] ?? '').filter(Boolean));
 
-  // 1. Docker containers → automatic rebuild (safe). Gated on the presence of a
-  //    docker-compose.yml at the root of the repo (projects without compose are
-  //    ignored silently).
+  // Docker containers → rebuild only after person approval. Gated on the
+  // presence of a docker-compose.yml at the root of the repo (projects without
+  // compose are ignored silently).
   const hasCompose =
     existsSync(join(repoDir, 'docker-compose.yml')) || existsSync(join(repoDir, 'compose.yml'));
-  if (hasCompose) {
-    const services = [...new Set([...topDirs].filter((d) => DOCKER_DIRS[d]).map((d) => DOCKER_DIRS[d]!))];
-    for (const svc of services) rebuildService(repoDir, svc, task, sha);
-  }
+  const services = hasCompose
+    ? [...new Set([...topDirs].filter((d) => DOCKER_DIRS[d]).map((d) => DOCKER_DIRS[d]!))]
+    : [];
 
-  // 2. orchestrator/ → notification only (never automatic: restart = death of the missions).
+  await rebuildAfterApproval({
+    enabled: ports.isEnabled(),
+    services,
+    askPerson: () => ports.askPerson({ missionId, task, sha, services, repoDir }),
+    rebuild: (service) => ports.rebuildService(repoDir, service, task, sha),
+  });
+
+  // 2. orchestrator/ → notification only (never a build: restart = death of the missions).
   const notifyDirs = [...topDirs].filter((d) => NOTIFY_ONLY_DIRS.has(d));
   if (notifyDirs.length) {
     console.log(`[deploy] merge ${sha.slice(0, 8)} touched ${notifyDirs.join(', ')}/ → orchestrator restart notice`);
@@ -176,15 +253,15 @@ export function startDeployHook(): () => void {
     if (ev.kind !== 'mission_complete' || ev.status !== 'completed') return;
     // No guard on `ev.reason` here: a merge mission killed by the quota
     // exits as `completed` (exit 0) but the dispatcher, registered BEFORE this
-    // handler, will already have set its task to BLOCKED — `handleMerge` filters it on
-    // `status === 'DONE'` + sha present. An `ev.reason` guard would even be wrong:
-    // if the agent wrote `timon task done --merged-sha` THEN got killed, the
-    // merge is real and must be deployed.
-    handleMerge(ev.missionId).catch((err) =>
+    // handler, will already have set its task to BLOCKED — `handleMergeDeploy`
+    // filters it on `status === 'DONE'` + sha present. An `ev.reason` guard
+    // would even be wrong: if the agent wrote `timon task done --merged-sha`
+    // THEN got killed, the merge is real and must still ask before rebuild.
+    handleMergeDeploy(ev.missionId).catch((err) =>
       console.error(`[deploy] handler error for ${ev.missionId}: ${(err as Error).message}`),
     );
   };
   bus.on('event', onBusEvent);
-  console.log(`[deploy] post-merge deploy-hook started (docker=${DOCKER_BIN}, rebuild auto app/channels/remote, notif orchestrateur)`);
+  console.log(`[deploy] post-merge deploy-hook started (docker=${DOCKER_BIN}, off by default, person approval required when enabled)`);
   return () => void bus.off('event', onBusEvent);
 }
