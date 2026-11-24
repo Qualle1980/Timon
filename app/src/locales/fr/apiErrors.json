@@ -390,6 +390,8 @@
     "git_remote_update_failed": "Le dépôt distant n'a pas pu être modifié : {detail}",
     "git_remote_remove_failed": "Le dépôt distant n'a pas pu être retiré : {detail}",
     "git_push_failed": "Le push a échoué : {detail}",
+    "git_protected_branch": "Cette branche est protégée ({detail}).",
+    "git_push_target_unknown": "La cible du push n'a pas pu être déterminée.",
     "git_fetch_failed": "La récupération (fetch) a échoué : {detail}",
     "project_scoring_failed": "Les projets n'ont pas pu être notés : {detail}",
     "dreams_read_failed": "Les propositions de rêve n'ont pas pu être lues : {detail}",

@@ -36,6 +36,7 @@ import {
 import { checkRemoteUrl, REMOTE_URL_MAX, REMOTE_URL_MESSAGES } from '../../git-remote-url.js';
 import { apiError } from '../../api-error.js';
 import { discoverRepos, REPO_PATH, resolveRepoCwd } from '../../project-repos.js';
+import { decideDeleteTarget, decidePushTarget } from './protected-branch.js';
 
 /** Resolves a project's host working dir from its meta. Returns null if the
  *  project has no `cwd` configured. */
@@ -100,16 +101,46 @@ const REMOTE_URL = z.string().max(REMOTE_URL_MAX).superRefine((url, ctx) => {
 const RemoteParams = z.object({ slug: SLUG, name: REMOTE_NAME }).strict();
 // An empty branch keeps its historical meaning: the current branch. No
 // `remote` is the branch's own tracking remote; a named one must be declared
-// in the repository, which `push` checks before git sees it.
+// in the repository, which `push` checks before git sees it. Refspec-shaped
+// values (`HEAD:main`, `+main`, `:main`) reach the protected-branch gate; a
+// leading dash (option injection) is still a 400 from the schema.
+const PushBranchField = z.string().max(255).refine((value) => {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.includes('..') || trimmed.includes('\\')) return false;
+  const body = trimmed.startsWith('+') ? trimmed.slice(1).trim() : trimmed;
+  if (!body || body.startsWith('-')) return false;
+  return !body.split(/[:/]/).some((part) => part.startsWith('-'));
+}, { message: 'invalid branch name' });
 const PushBody = z.object({
-  branch: z.union([z.literal(''), BRANCH]).optional(),
+  branch: z.union([z.literal(''), PushBranchField]).optional(),
   remote: REMOTE_NAME.optional(),
 }).strict();
 // `check: false` saves without contacting the remote.
 const AddRemoteBody = z.object({ name: REMOTE_NAME, url: REMOTE_URL, check: z.boolean().optional() }).strict();
 const SetRemoteUrlBody = z.object({ url: REMOTE_URL, check: z.boolean().optional() }).strict();
 const CheckoutBody = z.object({ slug: SLUG, branch: BRANCH, repo: REPO }).strict();
+// `refs/heads/main` and case variants pass validBranchName and reach the gate.
 const DeleteBranchBody = z.object({ slug: SLUG, branch: BRANCH, force: z.boolean().optional(), repo: REPO }).strict();
+
+function refuseProtected(
+  res: Response,
+  decision: Awaited<ReturnType<typeof decidePushTarget>>,
+): boolean {
+  if (!decision.refuse) return false;
+  if (decision.reason === 'undetermined') {
+    res.status(400).json(apiError(
+      'git_push_target_unknown',
+      'could not determine the push target',
+    ));
+    return true;
+  }
+  res.status(403).json(apiError(
+    'git_protected_branch',
+    `protected branch: refusing to change ${decision.target}`,
+    { detail: decision.target },
+  ));
+  return true;
+}
 
 /**
  * Who reads a project's repository: its manager, and whoever holds the Git
@@ -241,8 +272,15 @@ export function registerRoutes(app: Router): void {
     const query = params && parseOr400(RepoQuery, req.query, res);
     const body = query && parseOr400(PushBody, req.body, res);
     if (!params || !query || !body) return;
+    const cwd = workCwdOr400(params.slug, query.repo, res);
+    if (!cwd) return;
+    const decision = await decidePushTarget(cwd, body.branch || undefined, { remote: body.remote });
+    if (decision.refuse) {
+      refuseProtected(res, decision);
+      return;
+    }
     try {
-      res.json({ git: await gitRemotePush(params.slug, body.branch || undefined, query.repo, body.remote) });
+      res.json({ git: await gitRemotePush(params.slug, decision.target, query.repo, body.remote) });
     } catch (err) { res.status(400).json(apiError('git_push_failed', (err as Error).message, { detail: (err as Error).message })); }
   });
 
@@ -321,7 +359,12 @@ export function registerRoutes(app: Router): void {
     const { slug, branch, force, repo } = body;
     const cwd = workCwdOr400(slug, repo, res);
     if (!cwd) return;
-    const r = await gitDeleteBranch(cwd, branch, Boolean(force));
+    const decision = await decideDeleteTarget(cwd, branch);
+    if (decision.refuse) {
+      refuseProtected(res, decision);
+      return;
+    }
+    const r = await gitDeleteBranch(cwd, decision.target, Boolean(force));
     if (!r.ok) { res.status(400).json(r); return; }
     res.json(r);
   });

@@ -390,6 +390,8 @@
     "git_remote_update_failed": "The remote could not be changed: {detail}",
     "git_remote_remove_failed": "The remote could not be removed: {detail}",
     "git_push_failed": "The push failed: {detail}",
+    "git_protected_branch": "This branch is protected ({detail}).",
+    "git_push_target_unknown": "The push target could not be determined.",
     "git_fetch_failed": "The fetch failed: {detail}",
     "project_scoring_failed": "The projects could not be scored: {detail}",
     "dreams_read_failed": "The dream proposals could not be read: {detail}",
