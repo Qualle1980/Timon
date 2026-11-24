@@ -34,13 +34,22 @@ export function memoryOverview(viewer: DbViewer | null): MemoryOverview {
 }
 
 /** `onlySource` restricts the hits to the rules carrying that `source` (a plugin's own). */
-export function searchMemoryHits(rawQuery: string, onlySource?: string): MemorySearchResult {
+export function searchMemoryHits(
+  rawQuery: string,
+  onlySource?: string,
+  opts: { project?: string | null; includeGlobal?: boolean } = {},
+): MemorySearchResult {
   const q = String(rawQuery ?? '').trim();
   if (!q) return { q: '', count: 0, hits: [] };
-  const hits = dbApi.searchMemory(q, settingNum('TIMON_MEMORY_SEARCH_CAP'), onlySource);
+  const hits = dbApi.searchMemory(q, settingNum('TIMON_MEMORY_SEARCH_CAP'), onlySource, {
+    project: opts.project,
+    includeGlobal: opts.includeGlobal,
+    activeOnly: true,
+  });
   const out = hits.map((h) => ({
     scope: h.scope, id: h.id, file: h.file, kind: h.kind,
     text: h.text.length > SEARCH_SNIPPET ? h.text.slice(0, SEARCH_SNIPPET) + '…' : h.text,
+    trust: h.trust,
   }));
   return { q, count: out.length, truncated: out.length >= settingNum('TIMON_MEMORY_SEARCH_CAP'), hits: out };
 }

@@ -1107,25 +1107,18 @@ export function collectMemoryInjection(agentName: string, cfg: AgentConfig, miss
     // Recall: relevant curated rules (FTS5 MATCH ranked by score, recency
     // fallback). Scope = current project + the agent's role + cross-cutting.
     // Adaptive recall (replaces the old fixed `limit: 12`):
-    //   - `core` rules (foundational) ALWAYS injected, hard ceiling CORE_CAP;
+    //   - `core` rules first (project core, then FTS core), hard ceiling CORE_CAP;
     //   - `normal` rules ranked by FTS relevance, up to
-    //     N = clamp(round(2·√(active project rules)), 6, 30) → volume
-    //     scales with project maturity (bigger project = more pitfalls =
-    //     wider recall), sub-linear and bounded;
-    //   - final guard: a character budget (≈ tokens) that applies ONLY
-    //     to `normal` (`core` always go through).
+    //     N = clamp(round(2·√(active project rules)), 6, 30);
+    //   - character budget applies to EVERY kept rule, core included (P07.5).
+    //     Order is deterministic; omitted entries are logged by count only.
     const CORE_CAP = settingNum('TIMON_MEMORY_CORE_CAP');
     const CHAR_BUDGET = settingNum('TIMON_MEMORY_RECALL_MAX_CHARS');
     const activeCount = slug ? dbApi.countActiveRules({ project: slug }) : 0;
     const normalN = Math.min(30, Math.max(6, Math.round(2 * Math.sqrt(activeCount || 1))));
-    // Current project's `core` rules: injected UNCONDITIONALLY, before any
-    // FTS ranking. The comment above says "core ALWAYS injected", but that
-    // was only true within the top-CORE_CAP kept by MATCH: with 36 candidate
-    // core rules for a globex agent and CORE_CAP=10, a project rule could
-    // be skipped because the mission didn't contain its keywords. That is
-    // exactly when it is needed — a "run the targeted tests" rule must
-    // reach a mission that does not mention tests. Volume is bounded
-    // (≤5 per project today).
+    // Current project's `core` rules first (unconditional, before FTS), then
+    // other core hits, then normal. Volume of project core is bounded by
+    // CORE_CAP on the FTS half; the character budget may still cut later.
     const projectCore = slug ? dbApi.coreRulesForProject(slug) : [];
     const core = dbApi.searchRules(missionText, {
       project: slug, agent: agentName, role, includeGlobal: true, tier: 'core', limit: CORE_CAP,
@@ -1134,14 +1127,25 @@ export function collectMemoryInjection(agentName: string, cfg: AgentConfig, miss
       project: slug, agent: agentName, role, includeGlobal: true, tier: 'normal', limit: normalN,
     });
     const seen = new Set<number>();
-    const picked: MemoryRuleRow[] = [];
-    let chars = 0;
+    const candidates: MemoryRuleRow[] = [];
     for (const r of [...projectCore, ...core, ...normal]) {
       if (seen.has(r.id)) continue;
-      if (r.tier !== 'core' && chars + r.text.length > CHAR_BUDGET) continue;
       seen.add(r.id);
+      candidates.push(r);
+    }
+    const picked: MemoryRuleRow[] = [];
+    let chars = 0;
+    let omitted = 0;
+    for (const r of candidates) {
+      if (chars + r.text.length > CHAR_BUDGET) {
+        omitted++;
+        continue;
+      }
       picked.push(r);
       chars += r.text.length;
+    }
+    if (omitted > 0) {
+      console.log(`[memory] budget cut: omitted ${omitted} rule(s) (chars=${chars}/${CHAR_BUDGET})`);
     }
     for (const scope of ['project', 'role', 'agent', 'global']) {
       rules.push(...picked.filter((r) => r.scope === scope));
@@ -1155,12 +1159,25 @@ export function collectMemoryInjection(agentName: string, cfg: AgentConfig, miss
   return { globalDigest, rules, pitfalls, slug, role };
 }
 
+/** Honest trust label for an injected or listed rule (P07.6). Never "validated". */
+function memoryTrustLabel(trust: string | null | undefined): string {
+  switch (trust) {
+    case 'person': return 'trust: person';
+    case 'proposal_accepted': return 'trust: proposal_accepted (accepted by a person)';
+    case 'synthesis': return 'trust: synthesis';
+    case 'import': return 'trust: import';
+    case 'unknown':
+    default: return 'trust: unknown';
+  }
+}
+
 /** Prompt text of the memory injection: the digest, then the memory block. */
 export function formatMemoryInjection(inj: MemoryInjection): { globalDigest: string; memBlock: string } {
   const { rules, pitfalls, slug, role } = inj;
   const sections: string[] = [];
   if (rules.length) {
-    const byScope = (s: string) => rules.filter((r) => r.scope === s).map((r) => `- ${r.text}`);
+    const line = (r: MemoryRuleRow) => `- [${memoryTrustLabel(r.trust)}] ${r.text}`;
+    const byScope = (s: string) => rules.filter((r) => r.scope === s).map(line);
     const proj = byScope('project');
     const roleRules = byScope('role');
     const ag = byScope('agent');
@@ -1170,7 +1187,7 @@ export function formatMemoryInjection(inj: MemoryInjection): { globalDigest: str
     if (roleRules.length) parts.push(`### Your role${role ? ` (${role})` : ''}\n${roleRules.join('\n')}`);
     if (ag.length) parts.push(`### You specifically\n${ag.join('\n')}`);
     if (glob.length) parts.push(`### Cross-cutting\n${glob.join('\n')}`);
-    sections.push(`## Relevant rules (learned & validated)\n${parts.join('\n\n')}`);
+    sections.push(`## Relevant rules (curated memory)\n${parts.join('\n\n')}`);
   }
   if (pitfalls.length) {
     sections.push(`## Recent pitfalls (not yet consolidated — do not repeat them)\n${pitfalls.map((p) => `- ${p}`).join('\n')}`);

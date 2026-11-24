@@ -161,7 +161,7 @@ Everything below stays in the Timon folder (`~/.timon`, or `%USERPROFILE%\.timon
 | What | Where | How long |
 |---|---|---|
 | Mission history: your messages, the agents' answers, the tools they ran and what those tools returned, including the content of files they read | the database `timon.db`, and `archive/events.db` if you turned on archiving | 180 days after the mission's last activity, see [Keeping less](#keeping-less) |
-| Raw memory facts: short notes agents take after a mission, before the memory curation turns some into rules | the database, and `agents/<name>/memory/learnings.jsonl` (with `learnings.archive.jsonl`) | forever by default, see [Keeping less](#keeping-less) |
+| Raw memory facts: short notes agents take after a mission, before the memory pass proposes some as rules | the database, and `agents/<name>/memory/learnings.jsonl` (with `learnings.archive.jsonl`) | forever by default, see [Keeping less](#keeping-less) |
 | Memory rules: the instructions Timon gives your agents | the database | until you delete them |
 | The list of missions, with their first message, title and summary | the database | as long as the Timon folder |
 | A provider's own conversation files (for example Codex's), which let a conversation resume | `provider-runs/` | 30 days after the mission ends (**Provider sessions kept after a mission ends**) |
@@ -174,7 +174,7 @@ The command-line programs of your AI providers (Claude Code, Codex…) also keep
 
 ### Deleting a memory rule
 
-When you delete a memory rule, its text goes too: the memory journal keeps that a rule was deleted, and when, but no longer what it said. The same holds for the old wording of a rule you or the memory curation rewrite. The agents the rule reached start a fresh conversation at their next mission (see [Removing or rewriting a memory rule](agents.md#removing-or-rewriting-a-memory-rule)).
+When you delete a memory rule, its text goes too: the memory journal keeps that a rule was deleted, and when, but no longer what it said. The same holds for the old wording of a rule you rewrite by hand. The overnight memory pass only proposes merges and replacements; accepting one applies the change. The agents the rule reached start a fresh conversation at their next mission (see [Removing or rewriting a memory rule](agents.md#removing-or-rewriting-a-memory-rule)).
 
 ### Keeping less
 

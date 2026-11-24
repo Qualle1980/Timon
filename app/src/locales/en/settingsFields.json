@@ -304,7 +304,7 @@
     },
     "TIMON_MEMORY_RECALL_MAX_CHARS": {
       "label": "Memory recall budget",
-      "description": "Character budget allocated to memory recall in the prompt. Caps the token cost of injection.",
+      "description": "Character budget for memory recall in the prompt, including core rules. What does not fit is omitted and counted in the log without quoting the text.",
       "unit": "characters"
     },
     "TIMON_MEMORY_SEARCH_CAP": {

@@ -304,7 +304,7 @@
     },
     "TIMON_MEMORY_RECALL_MAX_CHARS": {
       "label": "记忆召回预算",
-      "description": "提示词中分配给记忆召回的字符数上限，用于限制注入所消耗的词元。",
+      "description": "提示词中记忆召回的字符预算，包含核心规则。装不下的条目会被省略，并只在日志中记录数量、不引用原文。",
       "unit": "字符"
     },
     "TIMON_MEMORY_SEARCH_CAP": {

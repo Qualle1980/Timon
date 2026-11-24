@@ -146,14 +146,12 @@ test('the input is strict: no `source`, no unknown field, a known scope, kind, a
   await dispose();
 });
 
-test('a global or core rule is a superadmin decision', async () => {
+test('a global or core rule is refused on the plugin path (person routes only)', async () => {
   const { plugin, dispose } = await pluginWith(['memory:read', 'memory:write']);
   await assert.rejects(as(manager, () => plugin.memory.rules.add({ text: 'for everyone', scope: 'global' })), code('forbidden'));
   await assert.rejects(as(manager, () => plugin.memory.rules.add(rule('always injected', { tier: 'core' }))), code('forbidden'));
-  const made = await as(admin, () => plugin.memory.rules.add({ text: 'for everyone', scope: 'global' }));
-  assert.equal(made.scope, 'global');
-  const core = await as(admin, () => plugin.memory.rules.add(rule('always injected', { tier: 'core' })));
-  assert.equal(core.tier, 'core');
+  await assert.rejects(as(admin, () => plugin.memory.rules.add({ text: 'for everyone', scope: 'global' })), code('forbidden'));
+  await assert.rejects(as(admin, () => plugin.memory.rules.add(rule('always injected', { tier: 'core' }))), code('forbidden'));
   await dispose();
 });
 

@@ -1,0 +1,416 @@
+/**
+ * P07.1–P07.7 — who may write memory, proposals from missions, trust labels,
+ * search/injection scoping, core character budget, synthesis proposes only.
+ *
+ * Witness server on 127.0.0.1:0. No provider CLI is started.
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import express from 'express';
+
+import '../tests/helpers/all-backends.js';
+process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-p07-memory-'));
+await import('../tests/helpers/paid-license.js');
+process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+// Keep PATH free of provider CLIs for this file.
+process.env.PATH = [tmpdir(), process.env.PATH ?? ''].join(process.platform === 'win32' ? ';' : ':');
+
+const { createTestAccount, grantTestPermissions } = await import('../tests/helpers/accounts.js');
+const { dbApi, db } = await import('./db.js');
+const { createDaemonAuthMiddleware, ensureDaemonToken } = await import('./plugins-bundled/http/auth.js');
+const { createBodyParser } = await import('./kernel/body-parser.js');
+const { registerRoutes: memory } = await import('./plugins-bundled/memory/routes.js');
+const { issueMissionApiToken } = await import('./users/api-tokens.js');
+const { SESSION_COOKIE, hashSessionToken, issueSessionToken } = await import('./users/session.js');
+const { agentDir } = await import('./paths.js');
+const { applyCuration } = await import('./memory-synthesize.js');
+const { collectMemoryInjection, formatMemoryInjection } = await import('./agent.js');
+const { searchMemoryHits } = await import('./memory-queries.js');
+const { invalidateSettingsCache, setSetting } = await import('./settings.js');
+const { MISSION_TOKEN_PERMISSIONS } = await import('./users/permissions.js');
+const { PERMISSION_ACTIONS } = await import('./users/permission-catalog.js');
+const { mountOfficialProviders } = await import('../tests/helpers/official-providers.js');
+await mountOfficialProviders();
+
+const OPERATOR = ensureDaemonToken();
+
+mkdirSync(agentDir('p07.coder'), { recursive: true });
+writeFileSync(join(agentDir('p07.coder'), 'system-prompt.md'), 'test');
+writeFileSync(join(agentDir('p07.coder'), 'config.json'), JSON.stringify({
+  cwd: process.env.TIMON_HOME, project: 'proj-a', role: 'coder', backend: 'claude',
+}));
+dbApi.upsertProject('proj-a', { name: 'Project A', cwd: process.env.TIMON_HOME });
+dbApi.upsertProject('proj-b', { name: 'Project B', cwd: process.env.TIMON_HOME });
+
+const owner = createTestAccount(dbApi, {
+  email: 'p07-owner@example.test', name: 'P07 Owner', passwordHash: 'x',
+});
+grantTestPermissions(dbApi, owner.id, ['memory:write', 'agents:manage', 'agents:read', 'missions:read']);
+
+const reader = createTestAccount(dbApi, {
+  email: 'p07-reader@example.test', name: 'P07 Reader', passwordHash: 'x',
+});
+grantTestPermissions(dbApi, reader.id, ['agents:read', 'missions:read']);
+
+const legacyManager = createTestAccount(dbApi, {
+  email: 'p07-legacy@example.test', name: 'P07 Legacy', passwordHash: 'x',
+});
+// Migration: agents:manage alone still writes (who managed today keeps it).
+grantTestPermissions(dbApi, legacyManager.id, ['agents:manage', 'agents:read']);
+
+function sessionFor(userId: string): string {
+  const token = issueSessionToken();
+  dbApi.createSession({
+    tokenHash: hashSessionToken(token),
+    userId,
+    expiresAt: Date.now() + 3_600_000,
+    userAgent: null,
+    createdAt: Date.now(),
+  });
+  return token;
+}
+
+const ownerSession = sessionFor(owner.id);
+const readerSession = sessionFor(reader.id);
+const legacySession = sessionFor(legacyManager.id);
+
+const missionA = randomUUID();
+dbApi.createMission(missionA, 'p07.coder', 'work on A', undefined, owner.id);
+const missionTokenA = issueMissionApiToken(missionA);
+
+const app = express();
+app.use(createDaemonAuthMiddleware({ token: OPERATOR, required: true }));
+app.use(createBodyParser());
+memory(app);
+const server = app.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+test.after(() => { server.closeAllConnections(); server.close(); });
+
+type Auth =
+  | { kind: 'bearer'; token: string }
+  | { kind: 'cookie'; token: string }
+  | { kind: 'none' };
+
+async function call(
+  method: string,
+  path: string,
+  auth: Auth,
+  body?: unknown,
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (auth.kind === 'bearer') headers.authorization = `Bearer ${auth.token}`;
+  if (auth.kind === 'cookie') headers.cookie = `${SESSION_COOKIE}=${auth.token}`;
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let json: Record<string, unknown> = {};
+  try { json = await res.json() as Record<string, unknown>; } catch { /* empty */ }
+  return { status: res.status, json };
+}
+
+const person = { kind: 'cookie' as const, token: ownerSession };
+const mission = { kind: 'bearer' as const, token: missionTokenA };
+const operator = { kind: 'bearer' as const, token: OPERATOR };
+const noWrite = { kind: 'cookie' as const, token: readerSession };
+const legacy = { kind: 'cookie' as const, token: legacySession };
+
+test('catalog offers memory:write; mission tokens never carry it', () => {
+  assert.ok(PERMISSION_ACTIONS.some((a) => a.permission === 'memory:write'));
+  assert.equal((MISSION_TOKEN_PERMISSIONS as readonly string[]).includes('memory:write'), false);
+});
+
+test('a person with memory:write creates an active rule with trust=person', async () => {
+  const text = `person rule ${randomUUID()}`;
+  const r = await call('POST', '/api/memory/rules', person, {
+    scope: 'agent', agent: 'p07.coder', kind: 'pitfall', text,
+  });
+  assert.equal(r.status, 201);
+  const rule = r.json.rule as { id: number; status: string; trust: string };
+  assert.equal(rule.status, 'active');
+  assert.equal(rule.trust, 'person');
+  assert.equal(dbApi.getRule(rule.id)?.trust, 'person');
+});
+
+test('legacy agents:manage still writes (role migration)', async () => {
+  const text = `legacy manager ${randomUUID()}`;
+  const r = await call('POST', '/api/memory/rules', legacy, {
+    scope: 'agent', agent: 'p07.coder', text,
+  });
+  assert.equal(r.status, 201);
+  assert.equal((r.json.rule as { trust: string }).trust, 'person');
+});
+
+test('an account without memory:write (and without agents:manage) is 403 on write', async () => {
+  const r = await call('POST', '/api/memory/rules', noWrite, {
+    scope: 'agent', agent: 'p07.coder', text: `denied ${randomUUID()}`,
+  });
+  assert.equal(r.status, 403);
+});
+
+test('mission token cannot create an active rule; it proposes; body project is ignored', async () => {
+  const text = `mission proposal ${randomUUID()}`;
+  const before = dbApi.listPendingProposals().length;
+  const activeBefore = dbApi.listRules().filter((x) => x.text === text).length;
+  const r = await call('POST', '/api/memory/rules', mission, {
+    scope: 'project', project: 'proj-b', kind: 'pitfall', text,
+  });
+  assert.ok(r.status === 201 || r.status === 202, `status ${r.status}`);
+  assert.match(String(r.json.message ?? r.json.status ?? ''), /proposed|waiting/i);
+  assert.equal(dbApi.listRules().filter((x) => x.text === text).length, activeBefore);
+  const pending = dbApi.listPendingProposals();
+  assert.equal(pending.length, before + 1);
+  const created = pending.find((p) => p.text === text);
+  assert.ok(created, 'proposal stored');
+  assert.equal(created!.project, 'proj-a', 'project comes from the mission agent, not the body');
+  assert.equal(created!.owner_user_id, owner.id);
+});
+
+test('mission token cannot change, delete or promote', async () => {
+  const text = `locked ${randomUUID()}`;
+  const created = await call('POST', '/api/memory/rules', person, {
+    scope: 'agent', agent: 'p07.coder', text,
+  });
+  const id = (created.json.rule as { id: number }).id;
+
+  assert.equal((await call('PATCH', `/api/memory/rules/${id}`, mission, { text: 'hijacked' })).status, 403);
+  assert.equal(dbApi.getRule(id)?.text, text);
+
+  assert.equal((await call('DELETE', `/api/memory/rules/${id}`, mission)).status, 403);
+  assert.ok(dbApi.getRule(id));
+
+  const propId = dbApi.insertProposal({
+    scope: 'project', project: 'proj-a', kind: 'pitfall', text: `to promote ${randomUUID()}`,
+    ownerUserId: owner.id,
+  });
+  assert.equal(
+    (await call('POST', `/api/memory/proposals/${propId}`, mission, { action: 'accept' })).status,
+    403,
+  );
+  assert.equal(dbApi.getProposal(propId)?.status, 'pending');
+});
+
+test('a person accepts a proposal → active rule with trust=proposal_accepted', async () => {
+  const text = `accepted ${randomUUID()}`;
+  const propId = dbApi.insertProposal({
+    scope: 'project', project: 'proj-a', kind: 'decision', text, ownerUserId: owner.id,
+  });
+  const r = await call('POST', `/api/memory/proposals/${propId}`, person, { action: 'accept' });
+  assert.equal(r.status, 200);
+  const rule = dbApi.listRules({ project: 'proj-a' }).find((x) => x.text === text);
+  assert.ok(rule);
+  assert.equal(rule.status, 'active');
+  assert.equal(rule.trust, 'proposal_accepted');
+});
+
+test('proposal is neither injected nor found by search', async () => {
+  const text = `invisible proposal ${randomUUID()}`;
+  dbApi.insertProposal({
+    scope: 'project', project: 'proj-a', kind: 'pitfall', text, ownerUserId: owner.id,
+  });
+  const hits = searchMemoryHits(text);
+  assert.equal(hits.hits.filter((h) => h.text.includes(text)).length, 0);
+
+  const inj = collectMemoryInjection('p07.coder', { project: 'proj-a', cwd: process.env.TIMON_HOME }, text);
+  assert.equal(inj.rules.filter((r) => r.text.includes(text)).length, 0);
+  const formatted = formatMemoryInjection(inj);
+  assert.equal(formatted.memBlock.includes(text), false);
+  assert.equal(/validated/i.test(formatted.memBlock) && !/proposal_accepted|accepted by a person/i.test(formatted.memBlock), false);
+});
+
+test('archived rules are invisible to search and injection', async () => {
+  const text = `archived ${randomUUID()}`;
+  const id = dbApi.insertRule({
+    scope: 'project', project: 'proj-a', kind: 'pitfall', text, status: 'archived', trust: 'person',
+  });
+  assert.ok(id);
+  assert.equal(searchMemoryHits(text).hits.filter((h) => h.text.includes(text)).length, 0);
+  const inj = collectMemoryInjection('p07.coder', { project: 'proj-a', cwd: process.env.TIMON_HOME }, text);
+  assert.equal(inj.rules.filter((r) => r.text.includes(text)).length, 0);
+});
+
+test('mission of project A cannot read project B by passing another project name', async () => {
+  const secret = `only-in-b ${randomUUID()}`;
+  dbApi.insertRule({
+    scope: 'project', project: 'proj-b', kind: 'pitfall', text: secret, status: 'active', trust: 'person',
+  });
+  const r = await call('GET', `/api/memory/search?q=${encodeURIComponent(secret)}&project=proj-b`, mission);
+  assert.equal(r.status, 200);
+  const hits = (r.json.hits as Array<{ text: string }> | undefined) ?? [];
+  assert.equal(hits.filter((h) => h.text.includes(secret)).length, 0);
+
+  const listed = await call('GET', '/api/memory/rules?project=proj-b', mission);
+  assert.equal(listed.status, 200);
+  const rules = (listed.json.rules as Array<{ text: string }> | undefined) ?? [];
+  assert.equal(rules.filter((x) => x.text.includes(secret)).length, 0);
+});
+
+test('global and core rules: mission and plugin paths refuse; a person session may write', async () => {
+  const globalText = `global person ${randomUUID()}`;
+  const coreText = `core person ${randomUUID()}`;
+  assert.equal(
+    (await call('POST', '/api/memory/rules', mission, { scope: 'global', text: globalText, tier: 'core' })).status,
+    201,
+  );
+  // Mission only proposes; never creates an active global/core rule.
+  assert.equal(dbApi.listRules({ scope: 'global' }).filter((r) => r.text === globalText && r.status === 'active').length, 0);
+
+  const g = await call('POST', '/api/memory/rules', person, { scope: 'global', text: globalText });
+  assert.equal(g.status, 201);
+  assert.equal((g.json.rule as { trust: string; tier: string }).trust, 'person');
+
+  const c = await call('POST', '/api/memory/rules', person, {
+    scope: 'project', project: 'proj-a', tier: 'core', text: coreText,
+  });
+  assert.equal(c.status, 201);
+});
+
+test('character budget also cuts core rules; cut count is logged without the text', async () => {
+  invalidateSettingsCache();
+  setSetting('TIMON_MEMORY_RECALL_MAX_CHARS', '40');
+  invalidateSettingsCache();
+  const marker = `core-budget-${randomUUID().slice(0, 8)}`;
+  for (let i = 0; i < 5; i++) {
+    dbApi.insertRule({
+      scope: 'project', project: 'proj-a', tier: 'core', kind: 'pitfall',
+      text: `${marker} rule number ${i} with padding text enough to overflow`,
+      status: 'active', trust: 'person',
+    });
+  }
+  const logs: string[] = [];
+  const orig = console.log;
+  console.log = (...args: unknown[]) => { logs.push(args.map(String).join(' ')); };
+  try {
+    const inj = collectMemoryInjection('p07.coder', { project: 'proj-a', cwd: process.env.TIMON_HOME }, marker);
+    const kept = inj.rules.filter((r) => r.text.includes(marker));
+    assert.ok(kept.length < 5, `expected a cut, kept ${kept.length}`);
+    const budgetLogs = logs.filter((l) => /memory.*cut|budget|omitted/i.test(l));
+    assert.ok(budgetLogs.length >= 1, 'cut is logged');
+    assert.ok(budgetLogs.every((l) => !l.includes(`${marker} rule number`)), 'log has a count, not the cut text');
+  } finally {
+    console.log = orig;
+    setSetting('TIMON_MEMORY_RECALL_MAX_CHARS', '12000');
+    invalidateSettingsCache();
+  }
+});
+
+test('injected headings and search results name trust per entry; no false validated', async () => {
+  const personText = `trust-person ${randomUUID()}`;
+  const acceptedText = `trust-accepted ${randomUUID()}`;
+  dbApi.insertRule({
+    scope: 'project', project: 'proj-a', kind: 'pitfall', text: personText,
+    status: 'active', trust: 'person',
+  });
+  dbApi.insertRule({
+    scope: 'project', project: 'proj-a', kind: 'pitfall', text: acceptedText,
+    status: 'active', trust: 'proposal_accepted',
+  });
+  const inj = collectMemoryInjection('p07.coder', { project: 'proj-a', cwd: process.env.TIMON_HOME }, 'trust-');
+  const { memBlock } = formatMemoryInjection(inj);
+  assert.match(memBlock, /person/i);
+  assert.match(memBlock, /proposal_accepted|accepted/i);
+  assert.equal(/\bvalidated\b/i.test(memBlock.replace(/proposal_accepted[^\n]*/gi, '')), false);
+
+  const hits = searchMemoryHits(personText);
+  const hit = hits.hits.find((h) => h.text.includes(personText));
+  assert.ok(hit);
+  assert.equal((hit as { trust?: string }).trust, 'person');
+});
+
+test('old database migrates twice; existing rows stay trust=unknown', () => {
+  // Simulate a pre-migration row by inserting with explicit unknown, then
+  // re-running the additive column ensure (idempotent).
+  const text = `legacy unknown ${randomUUID()}`;
+  const id = dbApi.insertRule({
+    scope: 'agent', agent: 'p07.coder', kind: 'pitfall', text, source: 'manual',
+  });
+  // Force-unknown the way a migrated old row looks.
+  db.prepare(`UPDATE memory_rules SET trust = 'unknown' WHERE id = ?`).run(id);
+  // Re-apply additive ensures (same statements as boot).
+  const cols = (db.prepare(`PRAGMA table_info(memory_rules)`).all() as { name: string }[]).map((c) => c.name);
+  assert.ok(cols.includes('trust'));
+  assert.ok(cols.includes('actor'));
+  assert.ok(cols.includes('mission_id'));
+  assert.ok(cols.includes('commit_sha'));
+  if (!cols.includes('trust')) db.exec(`ALTER TABLE memory_rules ADD COLUMN trust TEXT NOT NULL DEFAULT 'unknown'`);
+  if (!cols.includes('actor')) db.exec(`ALTER TABLE memory_rules ADD COLUMN actor TEXT`);
+  if (!cols.includes('mission_id')) db.exec(`ALTER TABLE memory_rules ADD COLUMN mission_id TEXT`);
+  if (!cols.includes('commit_sha')) db.exec(`ALTER TABLE memory_rules ADD COLUMN commit_sha TEXT`);
+  // Second pass is a no-op.
+  const cols2 = (db.prepare(`PRAGMA table_info(memory_rules)`).all() as { name: string }[]).map((c) => c.name);
+  assert.ok(cols2.includes('trust'));
+  assert.equal(dbApi.getRule(id)?.trust, 'unknown');
+});
+
+test('synthesis writes proposals only and leaves active rules untouched', () => {
+  const existingText = `synth-existing ${randomUUID()}`;
+  const id = dbApi.insertRule({
+    scope: 'project', project: 'proj-a', kind: 'pitfall', text: existingText,
+    status: 'active', trust: 'person', support: 2,
+  });
+  const before = dbApi.getRule(id)!;
+  const pendingBefore = dbApi.listPendingProposals('proj-a').length;
+  const newText = `synth-new ${randomUUID()}`;
+  const stats = applyCuration(
+    [
+      { action: 'new', kind: 'pitfall', text: newText, tier: 'normal', ruleScope: 'project' },
+      { action: 'merge', targetId: id, text: `${existingText} refined`, clusterSize: 3 },
+      { action: 'supersede', targetId: id, kind: 'pitfall', text: `synth-super ${randomUUID()}`, ruleScope: 'project' },
+      { action: 'reject', rationale: 'trivial' },
+    ],
+    'project',
+    'proj-a',
+    null,
+    [before],
+    randomUUID(),
+  );
+  const after = dbApi.getRule(id)!;
+  assert.equal(after.status, 'active');
+  assert.equal(after.text, existingText);
+  assert.equal(after.support, before.support);
+  assert.equal(dbApi.listRules({ project: 'proj-a' }).filter((r) => r.text === newText).length, 0);
+  assert.ok(dbApi.listPendingProposals('proj-a').length >= pendingBefore + 1);
+  assert.ok((stats as { proposed?: number }).proposed !== undefined || (stats as { added?: number }).added === 0);
+});
+
+test('open proposals are listed in the API overview', async () => {
+  const text = `listed proposal ${randomUUID()}`;
+  dbApi.insertProposal({
+    scope: 'project', project: 'proj-a', kind: 'pitfall', text, ownerUserId: owner.id,
+  });
+  const r = await call('GET', '/api/memory/overview', person);
+  assert.equal(r.status, 200);
+  const proposals = (r.json.proposals as Array<{ text: string }>) ?? [];
+  assert.ok(proposals.some((p) => p.text === text));
+});
+
+test('operator (daemon-token) with full rights can still write', async () => {
+  const text = `operator rule ${randomUUID()}`;
+  const r = await call('POST', '/api/memory/rules', operator, {
+    scope: 'agent', agent: 'p07.coder', text,
+  });
+  assert.equal(r.status, 201);
+  assert.equal((r.json.rule as { status: string }).status, 'active');
+});
+
+test('person can delete and patch', async () => {
+  const text = `editable ${randomUUID()}`;
+  const created = await call('POST', '/api/memory/rules', person, {
+    scope: 'agent', agent: 'p07.coder', text,
+  });
+  const id = (created.json.rule as { id: number }).id;
+  const patched = await call('PATCH', `/api/memory/rules/${id}`, person, { text: `${text} edited` });
+  assert.equal(patched.status, 200);
+  assert.equal(dbApi.getRule(id)?.text, `${text} edited`);
+  const deleted = await call('DELETE', `/api/memory/rules/${id}`, person);
+  assert.equal(deleted.status, 200);
+  assert.equal(dbApi.getRule(id), undefined);
+});

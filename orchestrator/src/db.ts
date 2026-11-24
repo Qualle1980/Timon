@@ -1673,6 +1673,11 @@ if (!ruleCols.includes('support')) db.exec(`ALTER TABLE memory_rules ADD COLUMN 
 // decision (merge/supersede/new/reject) is traced and individually reversible (an
 // after-the-fact veto only makes sense if we can undo ONE decision, not just read a
 if (!ruleCols.includes('role')) db.exec(`ALTER TABLE memory_rules ADD COLUMN role TEXT`);
+// P07 provenance: additive, idempotent. Existing rows keep trust='unknown'.
+if (!ruleCols.includes('actor')) db.exec(`ALTER TABLE memory_rules ADD COLUMN actor TEXT`);
+if (!ruleCols.includes('mission_id')) db.exec(`ALTER TABLE memory_rules ADD COLUMN mission_id TEXT`);
+if (!ruleCols.includes('commit_sha')) db.exec(`ALTER TABLE memory_rules ADD COLUMN commit_sha TEXT`);
+if (!ruleCols.includes('trust')) db.exec(`ALTER TABLE memory_rules ADD COLUMN trust TEXT NOT NULL DEFAULT 'unknown'`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_rules_status_tier ON memory_rules(status, tier, scope)`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_rules_role ON memory_rules(role) WHERE scope='role'`);
 
@@ -4304,6 +4309,9 @@ export type LearningRow = {
   status: string; // migration) ────────────────────────────────── 'client' | 'perso' | null 'active' |
 };
 
+/** Provenance of a curated memory rule (P07). Set by the server from auth. */
+export type MemoryRuleTrust = 'person' | 'proposal_accepted' | 'synthesis' | 'import' | 'unknown';
+
 export type MemoryRuleRow = {
   id: number;
   scope: string; // 'paused' | 'done' | 'archived' 0-100, passive revenue potential (scorer or manual)
@@ -4318,6 +4326,14 @@ export type MemoryRuleRow = {
   tier: string;        // 'archived' 'project' | 'agent' | 'role' | 'global' job (scope='role'): coder |
   supersedes: number | null;
   support: number;
+  /** Who wrote it (account id, agent name, `plugin:<id>`, or null for legacy). */
+  actor: string | null;
+  /** Mission that proposed or wrote it, when known. */
+  mission_id: string | null;
+  /** Git HEAD at write time when known. */
+  commit_sha: string | null;
+  /** How the rule earned its place. Existing rows stay `unknown`. */
+  trust: MemoryRuleTrust;
 };
 
 export type MemoryAuditRow = {
@@ -8545,19 +8561,42 @@ export const dbApi = {
   },
   /** Cross-cutting DB search (FTS5 rules + learnings LIKE), deduplicated.
    *  Replaces the file scan of /api/memory/search. */
-  searchMemory(query: string, limit = 40, onlySource?: string): { scope: string; id: string; file: string; kind: string; text: string }[] {
-    const out: { scope: string; id: string; file: string; kind: string; text: string }[] = [];
+  searchMemory(
+    query: string,
+    limit = 40,
+    onlySource?: string,
+    opts: { project?: string | null; includeGlobal?: boolean; activeOnly?: boolean } = {},
+  ): { scope: string; id: string; file: string; kind: string; text: string; trust: MemoryRuleTrust }[] {
+    const out: { scope: string; id: string; file: string; kind: string; text: string; trust: MemoryRuleTrust }[] = [];
     const fts = toFtsQuery(query);
+    const activeOnly = opts.activeOnly !== false;
     if (fts) {
       try {
         // `onlySource` filters inside the query: a LIMIT applied before it would
         // starve the caller of its own rules whenever others fill the cap.
+        // P07.4: only active rules; a mission scoped to a project never sees
+        // another project's rules by asking for them.
+        const filters: string[] = [`(r.agent IS NULL OR r.agent NOT LIKE 'trash:%')`];
+        const args: unknown[] = [fts];
+        if (activeOnly) filters.push(`r.status = 'active'`);
+        if (onlySource !== undefined) { filters.push('r.source = ?'); args.push(onlySource); }
+        if (opts.project !== undefined) {
+          const scopeParts = [`(r.scope = 'project' AND r.project = ?)`];
+          args.push(opts.project);
+          if (opts.includeGlobal !== false) scopeParts.push(`(r.scope = 'global')`);
+          scopeParts.push(`(r.scope = 'agent')`, `(r.scope = 'role')`);
+          filters.push(`(${scopeParts.join(' OR ')})`);
+        }
+        args.push(limit);
         const rules = db.prepare(
           `SELECT r.* FROM memory_rules_fts f JOIN memory_rules r ON r.id=f.rowid
-            WHERE f.text MATCH ? AND (r.agent IS NULL OR r.agent NOT LIKE 'trash:%')${onlySource === undefined ? '' : ' AND r.source = ?'} ORDER BY f.rank LIMIT ?`,
-        ).all(...(onlySource === undefined ? [fts, limit] : [fts, onlySource, limit])) as MemoryRuleRow[];
+            WHERE f.text MATCH ? AND ${filters.join(' AND ')} ORDER BY f.rank LIMIT ?`,
+        ).all(...args) as MemoryRuleRow[];
         for (const r of rules) {
-          out.push({ scope: r.scope, id: r.project ?? r.agent ?? '(global)', file: 'rules', kind: r.kind, text: r.text });
+          out.push({
+            scope: r.scope, id: r.project ?? r.agent ?? '(global)', file: 'rules', kind: r.kind, text: r.text,
+            trust: (r.trust ?? 'unknown') as MemoryRuleTrust,
+          });
         }
       } catch { /* invalid FTS → keep just the learnings */ }
     }
@@ -8565,7 +8604,7 @@ export const dbApi = {
     const like = `%${query.replace(/[%_\\]/g, '')}%`;
     const learns = db.prepare(`SELECT agent, kind, text FROM learnings WHERE text LIKE ? AND (agent IS NULL OR agent NOT LIKE 'trash:%') ORDER BY ts DESC LIMIT ?`)
       .all(like, limit) as { agent: string | null; kind: string; text: string }[];
-    for (const l of learns) out.push({ scope: 'agent', id: l.agent ?? '?', file: 'learnings', kind: l.kind, text: l.text });
+    for (const l of learns) out.push({ scope: 'agent', id: l.agent ?? '?', file: 'learnings', kind: l.kind, text: l.text, trust: 'unknown' });
     const seen = new Set<string>();
     const dedup: typeof out = [];
     for (const h of out) {
@@ -8590,13 +8629,16 @@ export const dbApi = {
     scope: string; project?: string | null; agent?: string | null; role?: string | null;
     kind: string; text: string; source?: string;
     tier?: string; status?: string; supersedes?: number | null; support?: number;
+    actor?: string | null; missionId?: string | null; commitSha?: string | null;
+    trust?: MemoryRuleTrust;
   }): number {
     const info = db.prepare(
-      `INSERT INTO memory_rules (scope, project, agent, role, kind, text, source, created_at, tier, status, supersedes, support)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO memory_rules (scope, project, agent, role, kind, text, source, created_at, tier, status, supersedes, support, actor, mission_id, commit_sha, trust)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       r.scope, r.project ?? null, r.agent ?? null, r.role ?? null, r.kind, r.text, r.source ?? 'manual', Date.now(),
       r.tier ?? 'normal', r.status ?? 'active', r.supersedes ?? null, r.support ?? 1,
+      r.actor ?? null, r.missionId ?? null, r.commitSha ?? null, r.trust ?? 'unknown',
     );
     return Number(info.lastInsertRowid);
   },
@@ -8826,7 +8868,11 @@ export const dbApi = {
     return (db.prepare(`SELECT COUNT(*) n FROM memory_proposals WHERE status='pending'`).get() as { n: number }).n;
   },
   /** Decide a proposal. On 'accepted': insert the corresponding curated rule. */
-  decideProposal(id: number, status: 'accepted' | 'rejected'): MemoryRuleRow | undefined {
+  decideProposal(
+    id: number,
+    status: 'accepted' | 'rejected',
+    opts: { actor?: string | null; missionId?: string | null; commitSha?: string | null } = {},
+  ): MemoryRuleRow | undefined {
     const p = this.getProposal(id);
     if (!p || p.status !== 'pending') return undefined;
     const now = Date.now();
@@ -8836,7 +8882,13 @@ export const dbApi = {
       if (status === 'accepted') {
         const ruleId = this.insertRule({
           scope: p.scope, project: p.project, agent: p.agent,
-          kind: p.kind, text: p.text, source: 'synthesis',
+          kind: p.kind, text: p.text,
+          // Provenance of the acceptance, not of the overnight pass that proposed it.
+          source: p.source || 'proposal',
+          trust: 'proposal_accepted',
+          actor: opts.actor ?? null,
+          missionId: opts.missionId ?? null,
+          commitSha: opts.commitSha ?? null,
         });
         rule = db.prepare(`SELECT * FROM memory_rules WHERE id=?`).get(ruleId) as MemoryRuleRow;
       }

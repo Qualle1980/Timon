@@ -8,10 +8,19 @@
 import { normalizeAgentNameParam } from '../../agent-name-param.js';
 import express, { type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
-import { AGENT_DOC_MAX_BYTES, canonicalAgentName, deleteDoc, deleteMemory, getAgent, listDocs, listMemory, readDoc, readMemory, writeDoc, writeMemory } from '../../agent.js';
+import { AGENT_DOC_MAX_BYTES, canonicalAgentName, deleteDoc, deleteMemory, getAgent, listDocs, listMemory, loadConfig, projectFromCwd, readDoc, readMemory, writeDoc, writeMemory } from '../../agent.js';
 import { dbApi } from '../../db.js';
 import { delegatingAgent } from '../../delegation-guard.js';
-import { rejectIfDenied, rejectUnlessAny, viewerFromRequest } from '../../users/identity.js';
+import {
+  forbidden,
+  isMissionAuth,
+  isPersonAuth,
+  rejectIfDenied,
+  rejectUnlessAny,
+  requestAllowsMemoryWrite,
+  requestMayWriteGlobalOrCore,
+  viewerFromRequest,
+} from '../../users/identity.js';
 import { recordWriteOrigin } from '../../write-origin.js';
 import { promptRewriteRefusal, rejectOverride } from '../../users/privileged-overrides.js';
 import { scopedDb } from '../../users/scoped-db.js';
@@ -83,6 +92,45 @@ function requestActor(req: Request): { kind: string; id: string | null } {
   const agent = delegatingAgent(req);
   if (agent) return { kind: 'agent', id: agent };
   return req.auth?.user ? { kind: 'user', id: req.auth.user.id } : { kind: 'manual', id: null };
+}
+
+/** Project of the authenticated mission (agent config / cwd), never from the body. */
+function missionProject(req: Request): string | null {
+  const missionId = req.auth?.missionId;
+  if (!missionId) return null;
+  const mission = dbApi.getMission(missionId);
+  if (!mission) return null;
+  try {
+    const cfg = loadConfig(mission.agent_name);
+    return cfg.project ?? projectFromCwd(cfg.cwd) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function wantsGlobalOrCore(body: Record<string, unknown>): boolean {
+  return body.scope === 'global' || body.tier === 'core';
+}
+
+/** 403 unless the caller may write active rules (missions only propose). */
+function rejectUnlessMemoryWrite(req: Request, res: Response): boolean {
+  if (!req.auth) {
+    res.status(401).json(apiError('unauthorized', 'authentication required'));
+    return true;
+  }
+  if (isMissionAuth(req.auth)) {
+    forbidden(req, res, {
+      kind: 'permission',
+      permission: 'memory:write',
+      reason: 'mission tokens may only propose memory rules',
+      hint: 'A person accepts or rejects the proposal on the Memory page.',
+    });
+    return true;
+  }
+  if (!requestAllowsMemoryWrite(req)) {
+    return rejectIfDenied(req, res, 'memory:write');
+  }
+  return false;
 }
 
 export function registerRoutes(app: Router): void {
@@ -217,9 +265,19 @@ export function registerRoutes(app: Router): void {
     }
   });
 
-  app.post('/api/memory/projects/:slug/proposals/:hash', (req, res) => {
+  const decideMemoryProposal = (req: Request, res: Response, rawId: string): void => {
     try {
-      const id = Number(req.params.hash);
+      if (rejectUnlessMemoryWrite(req, res)) return;
+      if (!isPersonAuth(req.auth) && req.auth?.kind !== 'daemon-token') {
+        forbidden(req, res, {
+          kind: 'permission',
+          permission: 'memory:write',
+          reason: 'only a signed-in person may accept or reject a memory proposal',
+          hint: 'Open the Memory page while signed in.',
+        });
+        return;
+      }
+      const id = Number(rawId);
       const action = (req.body as { action?: string } | undefined)?.action;
       if (action !== 'accept' && action !== 'reject') {
         res.status(400).json(apiError('proposal_action_invalid', 'action must be accept|reject'));
@@ -230,33 +288,90 @@ export function registerRoutes(app: Router): void {
       if (!p) { res.status(404).json(apiError('proposal_not_found', 'proposal not found')); return; }
       const status = action === 'accept' ? 'accepted' : 'rejected';
       const changed = p.status === 'pending';
-      if (changed) dbApi.decideProposal(id, status);
-      res.json({ ok: true, changed, status });
+      let rule = undefined as ReturnType<typeof dbApi.decideProposal>;
+      if (changed) {
+        const actor = requestActor(req);
+        rule = dbApi.decideProposal(id, status, { actor: actor.id });
+      }
+      res.json({ ok: true, changed, status, ...(rule ? { rule } : {}) });
     } catch (err) {
       res.status(400).json(apiError('proposal_refused', (err as Error).message, { detail: (err as Error).message }));
     }
+  };
+
+  app.post('/api/memory/projects/:slug/proposals/:hash', (req, res) => {
+    decideMemoryProposal(req, res, req.params.hash);
   });
 
   app.post('/api/memory/proposals/:id', (req, res) => {
-    try {
-      const id = Number(req.params.id);
-      const action = (req.body as { action?: string } | undefined)?.action;
-      if (action !== 'accept' && action !== 'reject') {
-        res.status(400).json(apiError('proposal_action_invalid', 'action must be accept|reject')); return;
-      }
-      if (!Number.isInteger(id)) { res.status(400).json(apiError('proposal_id_invalid', 'invalid proposal id')); return; }
-      const p = scopedDb(viewerFromRequest(req)).getProposal(id);
-      if (!p) { res.status(404).json(apiError('proposal_not_found', 'proposal not found')); return; }
-      const status = action === 'accept' ? 'accepted' : 'rejected';
-      const changed = p.status === 'pending';
-      if (changed) dbApi.decideProposal(id, status);
-      res.json({ ok: true, changed, status });
-    } catch (err) { res.status(400).json(apiError('proposal_refused', (err as Error).message, { detail: (err as Error).message })); }
+    decideMemoryProposal(req, res, req.params.id);
   });
 
   app.post('/api/memory/rules', (req, res) => {
     try {
-      const rule = addMemoryRule((req.body ?? {}) as Record<string, unknown>, { actor: requestActor(req) });
+      if (!req.auth) {
+        res.status(401).json(apiError('unauthorized', 'authentication required'));
+        return;
+      }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const actor = requestActor(req);
+
+      // P07.2: a mission token may only propose. Project and owner come from
+      // the authenticated mission, never from the request body.
+      if (isMissionAuth(req.auth)) {
+        const missionId = req.auth.missionId!;
+        const mission = dbApi.getMission(missionId);
+        if (!mission) {
+          res.status(404).json(apiError('mission_not_found', 'mission not found'));
+          return;
+        }
+        const project = missionProject(req);
+        const kind = typeof body.kind === 'string' && body.kind ? body.kind : 'pitfall';
+        const text = typeof body.text === 'string' ? body.text.trim() : '';
+        if (!text) {
+          res.status(400).json(apiError('memory_rule_refused', 'text is required and cannot be empty'));
+          return;
+        }
+        const scope = project ? 'project' : 'agent';
+        const id = dbApi.insertProposal({
+          scope,
+          project,
+          agent: scope === 'agent' ? mission.agent_name : null,
+          kind,
+          text,
+          rationale: typeof body.rationale === 'string' ? body.rationale : 'proposed by a mission',
+          source: 'mission',
+          ownerUserId: mission.owner_user_id,
+        });
+        const proposal = dbApi.getProposal(id);
+        res.status(201).json({
+          ok: true,
+          proposed: true,
+          status: 'proposed',
+          message: 'proposed, waiting for a person',
+          proposal,
+        });
+        return;
+      }
+
+      if (!requestAllowsMemoryWrite(req)) {
+        rejectIfDenied(req, res, 'memory:write');
+        return;
+      }
+      if (wantsGlobalOrCore(body) && !requestMayWriteGlobalOrCore(req)) {
+        forbidden(req, res, {
+          kind: 'permission',
+          permission: 'memory:write',
+          reason: 'global and core rules may only be written by a signed-in person',
+          hint: 'Sign in and try again, or propose a normal project or agent rule.',
+        });
+        return;
+      }
+      const rule = addMemoryRule(body, {
+        actor,
+        trust: 'person',
+        missionId: null,
+      });
       res.status(201).json({ ok: true, rule });
     } catch (err) {
       if (err instanceof MemoryRuleError) {
@@ -273,14 +388,35 @@ export function registerRoutes(app: Router): void {
       if (typeof req.query.scope === 'string' && req.query.scope) opts.scope = req.query.scope;
       if (typeof req.query.project === 'string' && req.query.project) opts.project = req.query.project;
       if (typeof req.query.agent === 'string' && req.query.agent) opts.agent = req.query.agent;
-      res.json({ rules: dbApi.listRules(opts) });
+      // P07.4: a mission of project A cannot list B by passing another project.
+      let rules = dbApi.listRules(opts).filter((r) => r.status === 'active');
+      if (isMissionAuth(req.auth)) {
+        const project = missionProject(req);
+        const missionAgent = dbApi.getMission(req.auth!.missionId!)?.agent_name ?? null;
+        rules = rules.filter((r) =>
+          r.scope === 'global'
+          || r.scope === 'role'
+          || (r.scope === 'project' && r.project === project)
+          || (r.scope === 'agent' && r.agent === missionAgent));
+      }
+      res.json({ rules });
     } catch (err) { res.status(400).json(apiError('memory_rule_refused', (err as Error).message, { detail: (err as Error).message })); }
   });
 
   app.delete('/api/memory/rules/:id', (req, res) => {
     try {
+      if (rejectUnlessMemoryWrite(req, res)) return;
       const id = Number(req.params.id);
       if (!Number.isInteger(id)) { res.status(400).json(apiError('rule_id_invalid', 'invalid rule id')); return; }
+      const existing = dbApi.getRule(id);
+      if (existing && (existing.scope === 'global' || existing.tier === 'core') && !requestMayWriteGlobalOrCore(req)) {
+        forbidden(req, res, {
+          kind: 'permission',
+          permission: 'memory:write',
+          reason: 'global and core rules may only be changed by a signed-in person',
+        });
+        return;
+      }
       const removed = removeMemoryRule(id, requestActor(req));
       if (!removed) { res.status(404).json(apiError('rule_not_found', 'rule not found')); return; }
       // `fresh_conversation`: the agents whose next mission starts without their old session.
@@ -290,9 +426,20 @@ export function registerRoutes(app: Router): void {
 
   app.patch('/api/memory/rules/:id', (req, res) => {
     try {
+      if (rejectUnlessMemoryWrite(req, res)) return;
       const id = Number(req.params.id);
       if (!Number.isInteger(id)) { res.status(400).json(apiError('rule_id_invalid', 'invalid rule id')); return; }
       const b = (req.body ?? {}) as Record<string, unknown>;
+      const existing = dbApi.getRule(id);
+      if (existing && (existing.scope === 'global' || existing.tier === 'core' || wantsGlobalOrCore(b))
+        && !requestMayWriteGlobalOrCore(req)) {
+        forbidden(req, res, {
+          kind: 'permission',
+          permission: 'memory:write',
+          reason: 'global and core rules may only be changed by a signed-in person',
+        });
+        return;
+      }
       const patch: Parameters<typeof dbApi.updateRule>[1] = {};
       for (const k of ['scope', 'project', 'agent', 'role', 'kind', 'text', 'tier', 'status'] as const) {
         if (k in b) (patch as Record<string, unknown>)[k] = b[k];
@@ -327,7 +474,14 @@ export function registerRoutes(app: Router): void {
 
   app.get('/api/memory/search', (req, res) => {
     try {
-      res.json(searchMemoryHits(String((req.query.q as string) ?? '')));
+      const q = String((req.query.q as string) ?? '');
+      // P07.4: a mission is locked to its project; a body/query project name is ignored.
+      if (isMissionAuth(req.auth)) {
+        res.json(searchMemoryHits(q, undefined, { project: missionProject(req), includeGlobal: true }));
+        return;
+      }
+      const project = typeof req.query.project === 'string' && req.query.project ? req.query.project : undefined;
+      res.json(searchMemoryHits(q, undefined, project !== undefined ? { project, includeGlobal: true } : {}));
     } catch (err) {
       res.status(500).json(apiError('memory_search_failed', (err as Error).message, { detail: (err as Error).message }));
     }

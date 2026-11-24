@@ -205,33 +205,38 @@ function storedRule(r: { scope: string; project?: string | null; agent?: string 
 
 type CurationDecisions = Parameters<typeof applyCuration>[0];
 
-test('synthesis: a merge that rewords a rule fences the agent it reached', () => {
+test('synthesis: a merge that rewords a rule becomes a proposal and fences nobody', () => {
   const reached = agentWithSession();
   const bystander = agentWithSession();
   const id = storedRule({ scope: 'agent', agent: reached.agent, text: 'curated wording' });
   const decisions: CurationDecisions = [{ action: 'merge', targetId: id, text: 'curated wording, refined' }];
   applyCuration(decisions, 'agent', null, reached.agent, [dbApi.getRule(id)!], randomUUID());
-  assert.equal(dbApi.getRule(id)!.text, 'curated wording, refined');
-  assert.equal(resolveSpawnResume(reached.agent, randomUUID(), undefined), null);
+  // P07.7: active rule untouched; fence waits until a person accepts.
+  assert.equal(dbApi.getRule(id)!.text, 'curated wording');
+  assert.equal(dbApi.getRule(id)!.status, 'active');
+  assert.ok(dbApi.listPendingProposals().some((p) => p.text === 'curated wording, refined'));
+  assert.equal(resolveSpawnResume(reached.agent, randomUUID(), undefined), reached.session);
   assert.equal(resolveSpawnResume(bystander.agent, randomUUID(), undefined), bystander.session);
 });
 
-test('synthesis: a merge that keeps the wording fences nobody', () => {
+test('synthesis: a merge that keeps the wording still only proposes and fences nobody', () => {
   const kept = agentWithSession();
   const id = storedRule({ scope: 'agent', agent: kept.agent, text: 'stable wording' });
   const decisions: CurationDecisions = [{ action: 'merge', targetId: id, text: 'stable wording' }];
   applyCuration(decisions, 'agent', null, kept.agent, [dbApi.getRule(id)!], randomUUID());
+  assert.equal(dbApi.getRule(id)!.status, 'active');
   assert.equal(resolveSpawnResume(kept.agent, randomUUID(), undefined), kept.session);
 });
 
-test('synthesis: a superseded rule fences the agent it reached', () => {
+test('synthesis: a supersede becomes a proposal and leaves the active rule', () => {
   const reached = agentWithSession();
   const bystander = agentWithSession();
   const id = storedRule({ scope: 'agent', agent: reached.agent, text: 'to be replaced' });
   const decisions: CurationDecisions = [{ action: 'supersede', targetId: id, text: 'the replacement', ruleScope: 'agent' }];
   applyCuration(decisions, 'agent', null, reached.agent, [dbApi.getRule(id)!], randomUUID());
-  assert.equal(dbApi.getRule(id)!.status, 'superseded');
-  assert.equal(resolveSpawnResume(reached.agent, randomUUID(), undefined), null);
+  assert.equal(dbApi.getRule(id)!.status, 'active');
+  assert.ok(dbApi.listPendingProposals().some((p) => p.text === 'the replacement'));
+  assert.equal(resolveSpawnResume(reached.agent, randomUUID(), undefined), reached.session);
   assert.equal(resolveSpawnResume(bystander.agent, randomUUID(), undefined), bystander.session);
 });
 

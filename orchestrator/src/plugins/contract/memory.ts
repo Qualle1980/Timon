@@ -13,7 +13,7 @@ export type MemorySearchResult = {
   q: string;
   count: number;
   truncated?: boolean;
-  hits: { scope: string; id: string; file: string; kind: string; text: string }[];
+  hits: { scope: string; id: string; file: string; kind: string; text: string; trust?: string }[];
 };
 
 /** A rule as a plugin sees it. */
@@ -32,6 +32,8 @@ export type PluginMemoryRule = Readonly<{
   source: string;
   /** Written by THIS plugin: `rules.rm` accepts it. */
   mine: boolean;
+  /** Provenance label (P07); never invented by the plugin payload. */
+  trust?: string;
 }>;
 
 export type PluginMemoryRuleInput = {
@@ -44,7 +46,7 @@ export type PluginMemoryRuleInput = {
   role?: string;
   /** `pitfall` (default), `decision` or `preference`. */
   kind?: 'pitfall' | 'decision' | 'preference';
-  /** `normal` (default) or `core` (superadmin caller only). */
+  /** `normal` (default). `core` is refused on the plugin path (person only). */
   tier?: 'normal' | 'core';
 };
 
@@ -62,7 +64,7 @@ export type PluginMemorySearchResult = MemorySearchResult;
 
 /** `code` of `PluginMemoryError`: `invalid` (input), `not_found`, `conflict`
  *  (the rule already exists on that scope), `forbidden` (not this plugin's
- *  rule, or a scope reserved to a superadmin). */
+ *  rule, or global/core which only a signed-in person may write). */
 export type PluginMemoryErrorCode = 'invalid' | 'not_found' | 'conflict' | 'forbidden';
 
 export type PluginMemoryEventKind = 'memory_rule_added' | 'memory_rule_removed';
