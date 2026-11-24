@@ -258,6 +258,7 @@
       "permission_denied": "권한 거부됨",
       "killed": "프로세스 강제 종료됨",
       "stopped": "직접 중지함",
+      "user_stop": "미션이 수동으로 중지됨",
       "timeout": "턴이 너무 오래 응답 없음",
       "turn_budget": "턴 예산 도달",
       "crash": "예기치 않은 중지",

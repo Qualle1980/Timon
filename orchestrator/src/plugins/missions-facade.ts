@@ -191,7 +191,7 @@ export function missionControlFor(scope: MissionControlCallerScope): ScopedMissi
       actor();
       const mission = visible(missionId);
       const { killAgent } = await import('../agent.js');
-      const outcome = killAgent(mission.id, { source: `plugin ${pluginId}: missions.kill`, actor: viewer?.id ?? null });
+      const outcome = killAgent(mission.id, { source: `plugin ${pluginId}: missions.kill`, actor: viewer?.id ?? null, ...(viewer ? { reason: 'user_stop' as const } : {}) });
       if (outcome === 'not_found') throw new PluginMissionError('not_running', 'no running agent for that mission');
       return { outcome };
     },

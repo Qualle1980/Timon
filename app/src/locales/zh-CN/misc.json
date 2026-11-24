@@ -250,6 +250,7 @@
       "permission_denied": "权限不足",
       "killed": "进程已被终止",
       "stopped": "已手动停止",
+      "user_stop": "任务已手动停止",
       "timeout": "当前轮次长时间无响应",
       "turn_budget": "已达到本轮预算上限",
       "crash": "意外停止",

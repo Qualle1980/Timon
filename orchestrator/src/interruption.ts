@@ -28,6 +28,7 @@ export const INTERRUPTION_REASONS = [
   'permission_denied',
   'killed',
   'stopped',
+  'user_stop',
   'timeout',
   'turn_budget',
   'crash',
@@ -72,12 +73,17 @@ const LABELS: Record<InterruptionReason, string> = {
     + 'moves to its fallback backend when one exists, otherwise it is replayed later',
   permission_denied:
     'permission denied on a tool use (the CLI stops dead, the task is not closed out)',
-  killed: 'process killed (manual stop or idle-mission reap)',
+  killed: 'process killed (idle-mission reap or other system stop)',
   // Distinct from `killed`: a human cut THIS turn from the chat, knowing the
   // conversation stays alive. Conflating the two would replay the task (killed
   // is replayable) when the interruption is precisely how one takes it back in
   // hand.
   stopped: 'turn stopped by hand from the chat (the conversation stays resumable)',
+  // Distinct from `stopped` (cut the turn, conversation stays) and from `killed`
+  // (system death, replayable): a person stopped the mission itself. Never
+  // requeued, including after a daemon restart that finds the reason already
+  // written.
+  user_stop: 'mission stopped by hand — the work is not replayed',
   timeout: 'turn silent too long — no output from the agent within the hung threshold (hung reap)',
   // Distinct from `timeout`: the agent was still talking, the turn simply ran
   // past `TIMON_REAP_TURN_MAX_MS`. Calling that "hung" sent people looking for
@@ -182,6 +188,8 @@ export function interruptionMessage(
  *   - `stopped`: a human cut the turn, knowingly. Replaying it identically
  *     would redo exactly what they just stopped — the task is waiting on their
  *     decision (restart, corrected brief, abandon).
+ *   - `user_stop`: a human stopped the mission itself (DELETE, scope stop,
+ *     plugin `missions.kill`, task closed…). Same non-replay rule as `stopped`.
  *   - `turn_budget`: the turn was alive and working for hours. Replaying it
  *     identically would most likely burn the same budget again, up to
  *     `MAX_SYSTEM_REQUEUES` times over.
@@ -274,8 +282,9 @@ export function triggersBackendFallback(reason: InterruptionReason): boolean {
  * Deaths that say something about the TASK, hence the ones a crash loop is
  * counted from (TIM-0065). Left out: a backend outage, whose task is moved and
  * requeued by the series switchover (a long quota outage would otherwise
- * exhaust every task of the series), and `stopped`, which a human chose.
+ * exhaust every task of the series), and `stopped` / `user_stop`, which a human
+ * chose.
  */
 export function countsTowardCrashLoop(reason: InterruptionReason): boolean {
-  return !triggersBackendFallback(reason) && reason !== 'stopped';
+  return !triggersBackendFallback(reason) && reason !== 'stopped' && reason !== 'user_stop';
 }

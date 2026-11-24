@@ -1207,7 +1207,11 @@ export function registerRoutes(
   app.delete('/api/missions/:id', (req, res) => {
     const owned = ownedMissionOr404(req, res);
     if (!owned) return;
-    const outcome = killAgent(owned.id, { source: 'DELETE /api/missions/:id', actor: requestActor(req) });
+    // A mission's own token is an agent's stop, not a person's.
+    const person = req.auth?.kind !== 'api-token';
+    const outcome = killAgent(owned.id, {
+      source: 'DELETE /api/missions/:id', actor: requestActor(req), ...(person ? { reason: 'user_stop' as const } : {}),
+    });
     if (outcome !== 'not_found') auditRequest(req, 'mission.kill', owned.id);
     if (outcome === 'not_found') {
       res.status(404).json(apiError('mission_not_running', 'no running agent for that mission'));

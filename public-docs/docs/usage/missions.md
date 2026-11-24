@@ -79,7 +79,7 @@ A mission shown as "running" is only an open conversation: the agent's process s
 | **Working** | The agent's process is alive and a turn is running. |
 | **Turn done** | The process is alive, but the last turn is over: the agent waits for your next message. |
 | **Open** | The mission is still open but nothing is running: no process, or no finished turn yet. |
-| **Interrupted** | The mission was cut before the end. Hover the badge for the cause: usage limit reached, out of credit, model overloaded, permission denied, killed, stopped by hand, silent too long, turn budget reached or crashed. |
+| **Interrupted** | The mission was cut before the end. Hover the badge for the cause: usage limit reached, out of credit, model overloaded, permission denied, killed, turn stopped by hand, mission stopped by hand, silent too long, turn budget reached or crashed. |
 
 A finished mission shows no badge. Next to the badge, a letter icon counts the messages still waiting in the agent's inbox and an arrow icon the requests it received and has not answered yet.
 
@@ -87,7 +87,7 @@ On the Agents graph, the ring still pulses for an agent at work; a small dot on 
 
 The same fields (`liveness`, `interrupted_reason`, `pending_messages`, `open_deliveries`) come back from `GET /api/missions` and `GET /api/missions/:id`, and `timon status` reads them from the mission.
 
-To interrupt work deliberately, use the mission's stop control or `timon kill MISSION_ID`. Interruption does not mean the requested work was completed: check files and task status before retrying.
+To cut the current turn without ending the conversation, use the chat stop control (`POST /api/missions/:id/interrupt`). To stop the mission itself use the mission's stop control, `timon kill MISSION_ID`, or a scope stop (`timon stop agent|project …`). A stop you ask for is recorded as **mission stopped by hand** and is never replayed on its own, including after Timon restarts. On Windows a stop also ends the processes the mission's CLI started; on Linux and macOS it ends the CLI, which ends its own. A process that outlived its parent is not reached. Interruption does not mean the requested work was completed: check files and task status before retrying.
 
 If Timon itself restarts while a turn is running (a crash, an update, the background service restarted), the mission ends as **Interrupted** and its chat shows "turn interrupted: Timon restarted". The turn is not replayed on its own, since it may already have changed files or sent messages: check what it did, then send a message to carry on. When the backend can resume its session, the conversation picks up with its context.
 

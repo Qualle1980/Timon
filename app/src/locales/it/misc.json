@@ -258,6 +258,7 @@
       "permission_denied": "permesso negato",
       "killed": "processo terminato",
       "stopped": "fermata a mano",
+      "user_stop": "missione fermata a mano",
       "timeout": "turno silenzioso da troppo tempo",
       "turn_budget": "budget del turno raggiunto",
       "crash": "arresto imprevisto",
