@@ -6,7 +6,7 @@
  */
 import express, { type Router } from 'express';
 import { dbApi } from '../../db.js';
-import { viewerFromRequest } from '../../users/identity.js';
+import { rejectUnlessAskedByPerson, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { closeDreamsCardIfDone, isDreamEnabled, readDreamInstructionsRaw, runDreamNow, setDreamEnabled, writeDreamInstructions } from '../../dreaming.js';
 import { runScoringNow } from '../../memory-score.js';
@@ -15,6 +15,7 @@ import { apiError } from '../../api-error.js';
 
 export function registerRoutes(app: Router): void {
   app.post('/api/projects/score', (req, res) => {
+    if (rejectUnlessAskedByPerson(req, res)) return;
     const force = req.query.force !== '0';
     runScoringNow(force)
       .then((r) => res.json({ ok: true, ...r }))
@@ -56,7 +57,8 @@ export function registerRoutes(app: Router): void {
     res.json({ ok: true, dream: row });
   });
 
-  app.post('/api/dreams/run', (_req, res) => {
+  app.post('/api/dreams/run', (req, res) => {
+    if (rejectUnlessAskedByPerson(req, res)) return;
     runDreamNow()
       .then((r) => res.json({ ok: true, ...r }))
       .catch((err) => res.status(500).json(apiError('dream_run_failed', (err as Error).message, { detail: (err as Error).message })));

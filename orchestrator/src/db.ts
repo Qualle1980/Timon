@@ -6445,16 +6445,18 @@ export const dbApi = {
   /** Decision already taken for this (mission, tool_use_id), or null. Read from
    *  persisted events → survives an orchestrator restart, so the shim that
    *  re-POSTs the same tool_use_id recovers the answer instead of re-blocking or
-   *  recreating a card. */
+   *  recreating a card. Only for the request it was given to: an answer stored
+   *  without its digest answers nothing. */
   findResolvedPermission(
     missionId: string,
     toolUseId: string,
+    digest: string,
   ): { behavior: 'allow'; updatedInput?: unknown } | { behavior: 'deny'; message: string } | null {
     const rows = resolvedPermissionsStmt.all(missionId) as Array<{ payload: string }>;
     for (const r of rows) {
       try {
-        const p = JSON.parse(r.payload) as { tool_use_id?: string; decision?: unknown };
-        if (p.tool_use_id === toolUseId && p.decision) {
+        const p = JSON.parse(r.payload) as { tool_use_id?: string; input_digest?: string; decision?: unknown };
+        if (p.tool_use_id === toolUseId && p.input_digest === digest && p.decision) {
           return p.decision as ReturnType<typeof dbApi.findResolvedPermission>;
         }
       } catch { /* malformed payload — ignore */ }

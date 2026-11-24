@@ -28,6 +28,7 @@ import { loadConfig, spawnAgent, stderrExcerpt, type AgentConfig } from './agent
 import { getHost } from './host/index.js';
 import { agentDir } from './paths.js';
 import { settingNum } from './settings.js';
+import { BackgroundCallWithdrawnError, processNeverStarted, recordOneShotProviderMove } from './background-model-calls.js';
 import { systemEnv } from './secrets/env.js';
 import { redactText } from './secrets/redact.js';
 import { createLineSplitter } from './backends/engine/line-splitter.js';
@@ -253,15 +254,37 @@ export async function oneShotPrompt(
   systemPrompt: string = SUMMARY_SYSTEM_PROMPT,
   extraAllowedTools?: string[],
   timeoutMs?: number,
+  /** Called right before each process starts, with nothing awaited in between; throws to stop the launch. */
+  beforeLaunch?: () => void,
 ): Promise<string> {
   const target = oneShotTarget(agentCfg.backend, agentCfg.model);
   if (target.movedFrom) {
     console.warn(`[summary] ${agentName}: ${target.movedFrom} is remote, one-shot prompt runs on ${target.backend.name}`);
-    const { recordOneShotProviderMove } = await import('./background-model-calls.js');
-    recordOneShotProviderMove(target.movedFrom, target.backend.name, agentName);
   }
+  let launched = false;
+  let moved = false;
+  const onLaunch = (): void => {
+    beforeLaunch?.();
+    launched = true;
+  };
+  const run = async (model: string | undefined): Promise<string> => {
+    launched = false;
+    let failure: unknown;
+    try {
+      return await runOneShot(agentName, agentCfg, target.backend, model, userMessage, systemPrompt, extraAllowedTools, timeoutMs, onLaunch);
+    } catch (err) {
+      failure = err;
+      throw err;
+    } finally {
+      // A process that never started moved nothing to another provider.
+      if (target.movedFrom && launched && !moved && !processNeverStarted(failure)) {
+        moved = true;
+        recordOneShotProviderMove(target.movedFrom, target.backend.name, agentName);
+      }
+    }
+  };
   try {
-    return await runOneShot(agentName, agentCfg, target.backend, target.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs);
+    return await run(target.model);
   } catch (err) {
     // A model slug the CLI does not know (a copilot-style `claude-haiku-4.5`
     // handed to claude, a setting typed by hand) failed every memory capture
@@ -270,7 +293,7 @@ export async function oneShotPrompt(
     const fallback = unknownModelFallback(target.backend.name, target.model, (err as Error).message);
     if (!fallback.retry) throw err;
     console.warn(`[summary] ${agentName}: ${target.backend.name} does not know model ${target.model}; retrying with ${fallback.model ?? 'its default model'}`);
-    return await runOneShot(agentName, agentCfg, target.backend, fallback.model, userMessage, systemPrompt, extraAllowedTools, timeoutMs);
+    return await run(fallback.model);
   }
 }
 
@@ -295,6 +318,7 @@ async function runOneShot(
   systemPrompt: string,
   extraAllowedTools: string[] | undefined,
   timeoutMs: number | undefined,
+  beforeLaunch: (() => void) | undefined,
 ): Promise<string> {
   const minimalCfg: AgentConfig = {
     backend: backend.name as AgentConfig['backend'],
@@ -353,7 +377,7 @@ async function runOneShot(
   // waited for one until the timeout (TIM-0129). Its own driver runs the one-shot instead.
   if (backend.openSession) {
     return runSessionOneShot({
-      backend, spawnOpts, spec, release, timeoutMs,
+      backend, spawnOpts, spec, release, timeoutMs, beforeLaunch,
       env: { ...systemEnv(), ...(spec.env ?? {}) },
       openTimeoutMs: settingNum('TIMON_SESSION_ONE_SHOT_OPEN_MS'),
     });
@@ -366,6 +390,7 @@ async function runOneShot(
     let proc: ChildProcessWithoutNullStreams;
     try {
       assertSpawnPinned(spec);
+      beforeLaunch?.();
       proc = getHost().spawn(spec.cmd, spec.args, {
         cwd: spec.cwd ?? minimalCfg.cwd ?? process.cwd(),
         // Same reason as for `missionEnv` (SECRETS-VAULT.md §6.1): the summariser is
@@ -476,7 +501,7 @@ export function missionLlmConfig(mission: { agent_name: string; backend_override
 export async function summarizeMission(
   missionId: string,
   /** `llm`: run the summary on this backend/model instead of the mission's. */
-  opts: { force?: boolean; llm?: { backend: string; model: string | null } } = {},
+  opts: { force?: boolean; llm?: { backend: string; model: string | null }; beforeLaunch?: () => void } = {},
 ): Promise<{ summary: string; cached: boolean; eventId: number }> {
   const mission = dbApi.getMission(missionId);
   if (!mission) throw new Error(`mission ${missionId} not found`);
@@ -513,6 +538,7 @@ export async function summarizeMission(
     // so no reaper kills it, and every caller waiting on a summary (a backend
     // switch above all) waits with it.
     settingNum('TIMON_SUMMARY_TIMEOUT_MS'),
+    opts.beforeLaunch,
   );
   dbApi.setMissionSummary(missionId, summary, lastEventId);
   return { summary, cached: false, eventId: lastEventId };
@@ -540,17 +566,21 @@ export async function summarizeForSwitch(
   missionId: string,
   target: { backend: string; model: string | null },
   summarize: typeof summarizeMission = summarizeMission,
+  /** The summary serves a turn nobody asked for: each of its launches is asked. */
+  beforeLaunch?: () => void,
 ): Promise<{ summary: string; summarizedBy: 'source' | 'target'; sourceError: string | null }> {
   try {
-    return { summary: (await summarize(missionId)).summary, summarizedBy: 'source', sourceError: null };
+    return { summary: (await summarize(missionId, beforeLaunch ? { beforeLaunch } : {})).summary, summarizedBy: 'source', sourceError: null };
   } catch (err) {
+    if (err instanceof BackgroundCallWithdrawnError) throw err;
     const sourceError = (err as Error).message;
     console.warn(`[summary] ${missionId.slice(0, 8)}: ${sourceError}`);
     if (!runsOneShot(target.backend)) throw err;
     try {
-      const out = await summarize(missionId, { llm: target });
+      const out = await summarize(missionId, { llm: target, ...(beforeLaunch ? { beforeLaunch } : {}) });
       return { summary: out.summary, summarizedBy: 'target', sourceError };
     } catch (retryErr) {
+      if (retryErr instanceof BackgroundCallWithdrawnError) throw retryErr;
       const retryError = (retryErr as Error).message;
       console.warn(`[summary] ${missionId.slice(0, 8)} on ${target.backend}: ${retryError}`);
       throw new Error(`${sourceError}; on ${target.backend}: ${retryError}`);
