@@ -292,7 +292,7 @@
     },
     "TIMON_MEMORY_INJECTION_ENABLED": {
       "label": "Gedächtnis in Prompts einfügen",
-      "description": "Fügt erlernte Regeln und Fallstricke beim Start in den Prompt jedes Agents ein. Wird dies ausgeschaltet, vergessen Agenten von einer Mission zur nächsten alles."
+      "description": "Fügt erlernte Regeln und Fallstricke beim Start in den Prompt jedes Agenten ein. Wird dies ausgeschaltet, vergessen Agenten von einer Mission zur nächsten alles."
     },
     "TIMON_MEMORY_CORE_CAP": {
       "label": "Eingefügte Kernregeln (Obergrenze)",
@@ -513,7 +513,7 @@
     },
     "TIMON_AGENT_TRASH_ENABLED": {
       "label": "Gelöschte Agenten im Papierkorb behalten",
-      "description": "Beim Löschen eines Agents wird sein Ordner (Konfiguration, System-Prompt, Identitätsdokumente, Gedächtnis) in den Papierkorb des Timon-Arbeitsbereichs verschoben und kann von dort wiederhergestellt werden. Aus: Das Löschen ist endgültig."
+      "description": "Beim Löschen eines Agenten wird sein Ordner (Konfiguration, System-Prompt, Identitätsdokumente, Gedächtnis) in den Papierkorb des Timon-Arbeitsbereichs verschoben und kann von dort wiederhergestellt werden. Aus: Das Löschen ist endgültig."
     },
     "TIMON_AGENT_TRASH_RETENTION_DAYS": {
       "label": "Papierkorb leeren nach",
@@ -626,7 +626,7 @@
     },
     "TIMON_LEARNINGS_RETENTION_DAYS": {
       "label": "Aufbewahrung roher Gedächtnisfakten",
-      "description": "Rohe Fakten, die Agenten nach ihren Missionen notiert haben (learnings sowie die learnings.jsonl-Dateien jedes Agents), werden ab diesem Alter einmal täglich endgültig gelöscht. Kuratierte Gedächtnisregeln sind nicht betroffen. 0 behält alles.",
+      "description": "Rohe Fakten, die Agenten nach ihren Missionen notiert haben (learnings sowie die learnings.jsonl-Dateien jedes Agenten), werden ab diesem Alter einmal täglich endgültig gelöscht. Kuratierte Gedächtnisregeln sind nicht betroffen. 0 behält alles.",
       "unit": "Tage"
     },
     "TIMON_TRACE_SPANS_RETENTION_DAYS": {
