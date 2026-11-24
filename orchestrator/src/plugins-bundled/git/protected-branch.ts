@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 5_000;
+const GIT_NET_TIMEOUT_MS = 20_000;
 
 export type ProtectedBranchDecision =
   | { refuse: false; target: string }
@@ -26,11 +27,11 @@ type RemoteDefault =
 const PLAIN_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const REFS_HEADS = /^refs\/heads\/([A-Za-z0-9][A-Za-z0-9._/-]*)$/i;
 
-async function git(cwd: string, args: string[]): Promise<GitResult> {
+async function git(cwd: string, args: string[], timeout = GIT_TIMEOUT_MS): Promise<GitResult> {
   try {
     const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], {
       encoding: 'utf8',
-      timeout: GIT_TIMEOUT_MS,
+      timeout,
       windowsHide: true,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     });
@@ -102,12 +103,32 @@ async function localDefaultBranch(cwd: string, remote: string): Promise<string |
  * HEAD is an empty remote (`empty`).
  */
 export async function remoteDefaultBranch(cwd: string, remote: string): Promise<RemoteDefault> {
-  const ls = await git(cwd, ['ls-remote', '--symref', remote, 'HEAD']);
+  const ls = await git(cwd, ['ls-remote', '--symref', '--', remote, 'HEAD'], GIT_NET_TIMEOUT_MS);
   if (!ls.ok) return { status: 'failed' };
   const match = /^ref:\s+refs\/heads\/(\S+)/m.exec(ls.out);
   if (match?.[1]) return { status: 'ok', name: match[1] };
   return { status: 'empty' };
 }
+
+/**
+ * Where a push to the remote goes: its push addresses, which may differ from the
+ * one it fetches from. The remote's own name while both are the same.
+ */
+async function pushAddresses(cwd: string, remote: string): Promise<string[]> {
+  const [fetches, pushes] = await Promise.all([
+    git(cwd, ['remote', 'get-url', '--all', '--', remote]),
+    git(cwd, ['remote', 'get-url', '--push', '--all', '--', remote]),
+  ]);
+  if (pushes.ok && fetches.ok && pushes.out === fetches.out && !pushes.out.includes('\n')) return [remote];
+  const urls = pushes.ok ? pushes.out.split('\n').map((url) => url.trim()).filter(Boolean) : [];
+  return urls.length > 0 ? [...new Set(urls)] : [remote];
+}
+
+async function pushDefaultBranches(cwd: string, remote: string): Promise<RemoteDefault[]> {
+  return Promise.all((await pushAddresses(cwd, remote)).map((address) => remoteDefaultBranch(cwd, address)));
+}
+
+const defaultNames = (found: RemoteDefault[]): string[] => found.flatMap((d) => (d.status === 'ok' ? [d.name] : []));
 
 async function listRemotes(cwd: string): Promise<string[]> {
   const listed = await git(cwd, ['remote']);
@@ -168,7 +189,7 @@ export async function decidePushTarget(
   }
 
   const remote = await resolvePushRemote(cwd, localName, opts.remote);
-  let defaultBranch: string | null = null;
+  let defaults: string[] = [];
   let localDefault: string | null = null;
   if (remote) {
     localDefault = await localDefaultBranch(cwd, remote);
@@ -176,22 +197,25 @@ export async function decidePushTarget(
     if (named && isProtectedBranchName(named, localDefault)) {
       return { refuse: true, reason: 'protected', target: named };
     }
-    const defaultOf = await remoteDefaultBranch(cwd, remote);
-    // ls-remote failed for a declared remote: the default cannot be known.
-    if (defaultOf.status === 'failed') {
+    const found = await pushDefaultBranches(cwd, remote);
+    defaults = defaultNames(found);
+    if (named && isProtectedBranchName(named, ...defaults)) {
+      return { refuse: true, reason: 'protected', target: named };
+    }
+    // One push address of a declared remote did not answer: its default cannot be known.
+    if (found.some((d) => d.status === 'failed')) {
       return { refuse: true, reason: 'undetermined', target: localName };
     }
-    defaultBranch = defaultOf.status === 'ok' ? defaultOf.name : null;
   } else if (opts.remote !== undefined) {
     // Body names a remote the repository does not declare: still refuse
     // main/master here; `push` answers "remote not found" for the rest.
-    defaultBranch = null;
+    defaults = [];
   } else {
     return { refuse: true, reason: 'undetermined', target: localName };
   }
 
   if (nonPlainDestination) {
-    if (isProtectedBranchName(nonPlainDestination, defaultBranch, localDefault)) {
+    if (isProtectedBranchName(nonPlainDestination, ...defaults, localDefault)) {
       return { refuse: true, reason: 'protected', target: nonPlainDestination };
     }
     return { refuse: true, reason: 'undetermined', target: nonPlainDestination };
@@ -199,7 +223,7 @@ export async function decidePushTarget(
 
   if (!localName) return { refuse: true, reason: 'undetermined', target: null };
 
-  if (isProtectedBranchName(localName, defaultBranch, localDefault)) {
+  if (isProtectedBranchName(localName, ...defaults, localDefault)) {
     return { refuse: true, reason: 'protected', target: localName };
   }
 
@@ -207,7 +231,7 @@ export async function decidePushTarget(
   // It does not read `pushRemote` or `push.default=upstream`. Another remote
   // than the tracked one gets the branch under its own name (`pushElsewhere`).
   const upstream = remote === await resolvePushRemote(cwd, localName) ? await upstreamMergeBranch(cwd, localName) : null;
-  if (upstream && isProtectedBranchName(upstream, defaultBranch, localDefault)) {
+  if (upstream && isProtectedBranchName(upstream, ...defaults, localDefault)) {
     return { refuse: true, reason: 'protected', target: upstream };
   }
 
@@ -236,9 +260,8 @@ export async function decideDeleteTarget(cwd: string, branchField: string): Prom
   const remotes = await listRemotes(cwd);
   for (const remote of remotes) {
     // A remote that does not answer says nothing: the deletion is local.
-    const defaultOf = await remoteDefaultBranch(cwd, remote);
-    const live = defaultOf.status === 'ok' ? defaultOf.name : null;
-    if (isProtectedBranchName(target, live, await localDefaultBranch(cwd, remote))) {
+    const live = defaultNames(await pushDefaultBranches(cwd, remote));
+    if (isProtectedBranchName(target, ...live, await localDefaultBranch(cwd, remote))) {
       return { refuse: true, reason: 'protected', target };
     }
   }

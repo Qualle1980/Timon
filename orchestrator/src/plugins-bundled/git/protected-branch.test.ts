@@ -357,3 +357,31 @@ test('an upstream on main does not stop a push of the branch to another remote',
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('the default branch is asked where the push goes: a separate push address does not lift it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-git-pushurl-'));
+  try {
+    const repo = join(root, 'repo');
+    const real = join(root, 'real.git');
+    const other = join(root, 'other.git');
+    execFileSync('git', ['init', '-q', '-b', 'develop', repo]);
+    git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'first');
+    for (const [url, head] of [[real, 'develop'], [other, 'decoy']] as const) {
+      execFileSync('git', ['init', '-q', '--bare', '-b', head, url]);
+      git(repo, 'push', '-q', url, `develop:${head}`);
+    }
+    git(repo, 'remote', 'add', 'origin', other);
+    git(repo, 'config', 'remote.origin.pushurl', real);
+    assert.deepEqual(await decidePushTarget(repo, 'develop'), { refuse: true, reason: 'protected', target: 'develop' });
+    assert.equal((await decideDeleteTarget(repo, 'develop')).refuse, true);
+    assert.equal((await decidePushTarget(repo, 'feature')).refuse, false);
+    // Several push addresses: each one counts, and one that does not answer decides nothing.
+    git(repo, 'config', 'remote.origin.pushurl', other);
+    git(repo, 'config', '--add', 'remote.origin.pushurl', real);
+    assert.equal((await decidePushTarget(repo, 'develop')).refuse, true);
+    git(repo, 'config', '--add', 'remote.origin.pushurl', join(root, 'absent.git'));
+    assert.deepEqual(await decidePushTarget(repo, 'feature'), { refuse: true, reason: 'undetermined', target: 'feature' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
