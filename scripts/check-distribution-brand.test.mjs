@@ -298,7 +298,25 @@ test('the names of the desktop package are read too', () => {
   try {
     writeTree(dir);
     writeFileSync(join(dir, 'desktop', 'electron-builder.yml'), 'appId: com.timon.desktop\r\nproductName: Riverboat\r\n');
-    assert.deepEqual(reasonsForTree(dir).map((r) => r.split(' ')[0]), ['appId']);
+    assert.deepEqual(reasonsForTree(dir).map((r) => r.split(' ')[0]), ['desktop/electron-builder.yml:1']);
+    const refused = [
+      'productName: >\n  Timon\n', 'productName: A\nappId : com.timon.desktop\n', 'productName: A\ncopyright : Timon\n',
+      'productName: A\nproductName: Timon\n', 'productName: A\nlinux:\n  desktop:\n    Comment: Timon desktop client\n',
+    ];
+    for (const yml of refused) {
+      writeFileSync(join(dir, 'desktop', 'electron-builder.yml'), yml);
+      assert.notEqual(reasonsForTree(dir).length, 0, yml);
+    }
+    const allowed = ['productName: Riverboat # was Timon\n', '# Timon\nproductName: Riverboat\ncopyright: 2026 Riverboat. Not affiliated with Timon.\n'];
+    for (const yml of allowed) {
+      writeFileSync(join(dir, 'desktop', 'electron-builder.yml'), yml);
+      assert.deepEqual(reasonsForTree(dir), [], yml);
+    }
+    writeFileSync(join(dir, 'desktop', 'package.json'), JSON.stringify({ name: 'timon-desktop', author: { name: 'Timon' } }));
+    assert.match(reasonsForTree(dir).join(), /author "Timon"/);
+    writeFileSync(join(dir, 'desktop', 'package.json'), '{');
+    assert.match(reasonsForTree(dir).join(), /package\.json.*fail closed/);
+    rmSync(join(dir, 'desktop', 'package.json'));
     writeFileSync(join(dir, 'desktop', 'electron-builder.yml'), 'directories: {}\n');
     assert.match(reasonsForTree(dir).join(), /no productName: fail closed/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -309,9 +327,32 @@ test('an upstream SVG is recognised whatever its line endings', () => {
   try {
     writeTree(dir);
     const svg = readFileSync(join(ROOT, 'app/public/icon.svg'), 'utf8').replace(/\r\n/g, '\n');
-    for (const text of [svg, svg.replace(/\n/g, '\r\n')]) {
+    for (const text of [svg, svg.replace(/\n/g, '\r\n'), svg.replace(/\n/g, '\r'), `\uFEFF${svg}`]) {
       writeFileSync(join(dir, 'app', 'public', 'icon.svg'), text);
       assert.ok(reasonsForTree(dir).some((r) => r.includes('icon.svg')));
     }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a comment neither hides the protected name nor refuses a rebranded tree', () => {
+  const dir = scratch();
+  try {
+    writeTree(dir, { brand: `// displayName: 'Riverboat'\n${REBRANDED_BRAND.replace("'Riverboat'", "'Timon'")}` });
+    assert.ok(reasonsForTree(dir).some((r) => r.startsWith('displayName')));
+    writeTree(dir, { brand: `/* displayName: 'Timon' */\n// mascot: 'suricate'\n${REBRANDED_BRAND}` });
+    assert.deepEqual(reasonsForTree(dir), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the brand copy of the interface must be rebranded too', () => {
+  const dir = scratch();
+  try {
+    writeTree(dir);
+    mkdirSync(join(dir, 'app', 'src', 'lib'), { recursive: true });
+    const file = join(dir, 'app', 'src', 'lib', 'brand.ts');
+    writeFileSync(file, "export const BRAND = { displayName: 'Timon' };\n");
+    assert.ok(reasonsForTree(dir).some((r) => r.includes('app/src/lib/brand.ts')));
+    writeFileSync(file, "export const BRAND = { displayName: 'Riverboat' };\n");
+    assert.deepEqual(reasonsForTree(dir), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

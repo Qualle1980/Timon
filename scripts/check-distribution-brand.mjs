@@ -69,7 +69,12 @@ export const SHIPPED_ASSETS = Object.freeze([
   'app/src/styles/fonts/InterVariable.woff2',
 ]);
 
-const FIELD = (name) => new RegExp(`${name}\\s*:\\s*['"]([^'"]+)['"]`);
+const FIELD = (name) => new RegExp(`\\b${name}\\s*:\\s*['"]([^'"]+)['"]`);
+
+/** Comments say nothing about the brand, in either direction. A `//` inside a URL stays. */
+function withoutComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"])\/\/.*$/gm, '$1');
+}
 
 /** Parse the frozen BRAND object from orchestrator/src/brand.ts source text. */
 export function parseBrandSource(source) {
@@ -79,49 +84,83 @@ export function parseBrandSource(source) {
   if (!/\bBRAND\b/.test(source)) {
     throw new Error('brand source does not declare BRAND');
   }
-  const displayName = source.match(FIELD('displayName'))?.[1];
-  const mascot = source.match(FIELD('mascot'))?.[1];
-  const domain = source.match(FIELD('domain'))?.[1];
-  const id = source.match(FIELD('id'))?.[1];
-  const cliName = source.match(FIELD('cliName'))?.[1];
+  const code = withoutComments(source);
+  const displayName = code.match(FIELD('displayName'))?.[1];
+  const mascot = code.match(FIELD('mascot'))?.[1];
+  const domain = code.match(FIELD('domain'))?.[1];
+  const id = code.match(FIELD('id'))?.[1];
+  const cliName = code.match(FIELD('cliName'))?.[1];
   if (!displayName || !mascot || !domain || !id || !cliName) {
     throw new Error('brand source is missing displayName, mascot, domain, id or cliName');
   }
   return { displayName, mascot, domain, id, cliName };
 }
 
-/** A name that contains the protected one, whatever its case, is not a name of its own. */
+/** A name that contains the protected one, whatever its case, is not a name of its own.
+ *  Saying that a fork is not affiliated with it is allowed. */
 function carriesMark(value) {
-  return value.toLowerCase().includes(PROTECTED_DISPLAY_NAME.toLowerCase());
+  return value.replace(/not affiliated with timon\b/gi, '').toLowerCase().includes(PROTECTED_DISPLAY_NAME.toLowerCase());
 }
 
 /** A text file reads the same whatever line endings the checkout gave it. */
 function sha256File(abs) {
   const bytes = readFileSync(abs);
-  const same = abs.endsWith('.svg') ? Buffer.from(bytes.toString('utf8').replace(/\r\n/g, '\n')) : bytes;
+  const same = abs.endsWith('.svg') ? Buffer.from(bytes.toString('utf8').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')) : bytes;
   return createHash('sha256').update(same).digest('hex');
 }
 
-/** Names the desktop package shows to people and to the system. Absent in a tree without a desktop app. */
+/** What the desktop package shows to people and to the system. */
 export const DESKTOP_PACKAGING = 'desktop/electron-builder.yml';
-const DESKTOP_FIELDS = ['productName', 'appId', 'copyright'];
+export const DESKTOP_PACKAGE = 'desktop/package.json';
+/** The copy of the brand the interface shows: it must move with BRAND_SOURCE. */
+export const APP_BRAND_SOURCE = 'app/src/lib/brand.ts';
 
 function desktopReasons(root) {
-  const abs = join(root, ...DESKTOP_PACKAGING.split('/'));
-  if (!existsSync(abs)) return [];
-  let text;
-  try {
-    text = readFileSync(abs, 'utf8');
-  } catch (error) {
-    return [`cannot read ${DESKTOP_PACKAGING} (${error.message}): fail closed`];
+  const yml = join(root, ...DESKTOP_PACKAGING.split('/'));
+  const pkg = join(root, ...DESKTOP_PACKAGE.split('/'));
+  const reasons = [];
+  if (existsSync(yml)) {
+    try {
+      const lines = readFileSync(yml, 'utf8').split(/\r\n?|\n/);
+      if (!lines.some((line) => /^['"]?productName['"]?\s*:/.test(line))) reasons.push(`${DESKTOP_PACKAGING} has no productName: fail closed`);
+      // Line by line, whatever the key: YAML has many ways to write one value. The
+      // lower-case `timon-…` file and program names are technical, as `cliName` is.
+      for (const [index, raw] of lines.entries()) {
+        const line = raw.replace(/^\s*#.*$/, '').replace(/\s#.*$/, '');
+        const shown = /appId/i.test(line) ? line : line.replace(/\btimon-[a-z0-9-]+/g, '');
+        const name = /appId|productName|copyright|name/i.test(line) ? carriesMark(shown) : carriesMark(shown) && /Timon|TIMON/.test(shown);
+        if (name) reasons.push(`${DESKTOP_PACKAGING}:${index + 1} still carries "${PROTECTED_DISPLAY_NAME}": ${line.trim()} (TRADEMARKS.md: change the name before you distribute)`);
+      }
+    } catch (error) {
+      reasons.push(`cannot read ${DESKTOP_PACKAGING} (${error.message}): fail closed`);
+    }
   }
-  return DESKTOP_FIELDS.flatMap((field) => {
-    const value = text.match(new RegExp(`^${field}:[ \\t]*(.+)$`, 'm'))?.[1];
-    if (value === undefined) return field === 'productName' ? [`${DESKTOP_PACKAGING} has no productName: fail closed`] : [];
-    return carriesMark(value)
-      ? [`${field} "${value.trim()}" in ${DESKTOP_PACKAGING} still carries "${PROTECTED_DISPLAY_NAME}" (TRADEMARKS.md: change the name before you distribute)`]
-      : [];
-  });
+  if (existsSync(pkg)) {
+    try {
+      const { author, productName, description } = JSON.parse(readFileSync(pkg, 'utf8'));
+      for (const [field, value] of Object.entries({ author: typeof author === 'object' && author ? author.name : author, productName, description })) {
+        if (typeof value === 'string' && carriesMark(value)) reasons.push(`${field} "${value}" in ${DESKTOP_PACKAGE} still carries "${PROTECTED_DISPLAY_NAME}" (TRADEMARKS.md)`);
+      }
+    } catch (error) {
+      reasons.push(`cannot read ${DESKTOP_PACKAGE} (${error.message}): fail closed`);
+    }
+  }
+  return reasons;
+}
+
+/** The copy in the interface: any quoted value of a shown field. */
+function appBrandReasons(root) {
+  const abs = join(root, ...APP_BRAND_SOURCE.split('/'));
+  if (!existsSync(abs)) return [];
+  try {
+    const source = withoutComments(readFileSync(abs, 'utf8'));
+    const shown = [...source.matchAll(/\b(displayName|domain|mascot)\s*:\s*(['"`])(.*?)\2/g)];
+    if (!shown.some((m) => m[1] === 'displayName')) return [`${APP_BRAND_SOURCE} has no displayName: fail closed`];
+    return shown.filter((m) => carriesMark(m[3]) || m[3].toLowerCase().includes(PROTECTED_MASCOT))
+      .map((m) => `${m[1]} "${m[3]}" in ${APP_BRAND_SOURCE} still carries the upstream brand (TRADEMARKS.md)`);
+  } catch (error) {
+    return [`cannot read ${APP_BRAND_SOURCE} (${error.message}): fail closed`];
+  }
 }
 
 function readText(abs) {
@@ -180,7 +219,7 @@ export function reasonsForTree(root) {
     }
   }
 
-  reasons.push(...desktopReasons(root));
+  reasons.push(...desktopReasons(root), ...appBrandReasons(root));
 
   for (const rel of LOGO_PATHS) {
     const abs = join(root, ...rel.split('/'));
