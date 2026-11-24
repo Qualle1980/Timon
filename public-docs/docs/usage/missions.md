@@ -11,9 +11,12 @@ From a terminal:
 
 ```bash
 timon spawn project.writer "Describe the current project."
+timon spawn project.writer "Describe the current project." --idempotency-key daily-summary
 ```
 
 The response contains a `mission_id`. Use that ID with `timon status`, `timon send`, `timon steer` or `timon wait`. The mission history remains available for inspection.
+
+With `--idempotency-key`, a retry of the same request returns that same mission instead of starting another, including after Timon restarts. A second request that reuses the key with different content is refused. If a spawn was interrupted after it may have begun, the key becomes **ambiguous** until a person resolves it with `POST /api/idempotency/resolve` (`confirm` with the mission id, or `abandon` to free the key).
 
 ```bash
 timon status MISSION_ID

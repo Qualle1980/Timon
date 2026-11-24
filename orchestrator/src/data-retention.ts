@@ -148,5 +148,12 @@ export async function runDataRetention(opts: EventsPruneOptions = {}): Promise<R
   const learnings = pruneOldLearnings(opts.now);
   const events = await pruneOldEvents(opts);
   if (events) console.log(`[retention] ${events} mission event(s) past retention deleted`);
+  try {
+    const { pruneDoneIdempotency } = await import('./idempotency.js');
+    const idempotency = pruneDoneIdempotency(opts.now);
+    if (idempotency) console.log(`[retention] ${idempotency} done idempotency row(s) past retention deleted`);
+  } catch (err) {
+    console.warn(`[retention] idempotency prune skipped: ${(err as Error).message}`);
+  }
   return { events, learnings: learnings.rows, learningLines: learnings.lines };
 }

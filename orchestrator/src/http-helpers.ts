@@ -31,6 +31,17 @@ import { rejectIfDenied } from './users/identity.js';
 import { launchErrorStatus, missionLaunchErrorBody } from './resources.js';
 import { isPrivilegedCaller, overrideAuthority, rejectOverride, type SpawnOverrides, spawnOverrideRefusal, spawnWideningDenied } from './users/privileged-overrides.js';
 import { apiError } from './api-error.js';
+import {
+  completeIdempotent,
+  idempotencyKey,
+  markIdempotentAmbiguous,
+  ownerFromUserId,
+  releaseIdempotent,
+  reserveIdempotent,
+  spawnRequestFingerprint,
+} from './idempotency.js';
+
+export { idempotencyKey } from './idempotency.js';
 
 type SpawnBody = {
   trace_id?: string;
@@ -48,9 +59,9 @@ type SpawnBody = {
    */
   resume_session_id?: string | null;
   /**
-   * Optional caller-supplied dedup key. If a spawn with the same key has
-   * already produced a mission in the last IDEMPOTENCY_TTL ms, that
-   * mission_id is returned instead of starting a duplicate. Useful for
+   * Optional caller-supplied dedup key. Persisted per (scope, owner, key):
+   * a completed spawn returns the same mission_id; an in-flight or
+   * ambiguous key is refused instead of starting a duplicate. Useful for
    * LLM orchestrators that re-issue the same `timon spawn` after seeing a
    * permission card resolve, and for network retries.
    */
@@ -81,42 +92,6 @@ type SpawnBody = {
    *  conversation gets a generated title at the end of its first turn. */
   title?: string | null;
 };
-
-/** Recent (key → missionId) for spawn dedup. Cleared opportunistically on
- *  every spawn so the map can't grow unbounded; lookups also skip stale
- *  entries past IDEMPOTENCY_TTL. */
-const IDEMPOTENCY_TTL = 5 * 60 * 1000;
-const idempotency = new Map<string, { missionId: string; at: number }>();
-
-/**
- * secu-9 — the bucket is per owner, never global.
- *
- * `idempotency_key` is caller-chosen and often a readable slug
- * (`example-project-init-2026-05-15`). Shared across users, two accounts picking the
- * same string collide: the second gets back a `mission_id` it does not own —
- * a mission that `scopedDb` then hides from it — and its spawn silently never
- * happens. Scoping on the same value passed as `ownerUserId` keeps dedup and
- * ownership in agreement.
- */
-export function idempotencyKey(key: string, ownerUserId: string | null): string {
-  return `${ownerUserId ?? 'anonymous'}\u0000${key}`;
-}
-
-/**
- * The ONE dedup window, also read by the delegation route (TIM-0074): a second
- * map there would let a retry that switched routes spawn twice.
- */
-export function idempotentMission(key: string): string | null {
-  const now = Date.now();
-  for (const [k, v] of idempotency) {
-    if (now - v.at > IDEMPOTENCY_TTL) idempotency.delete(k);
-  }
-  return idempotency.get(key)?.missionId ?? null;
-}
-
-export function rememberIdempotentMission(key: string, missionId: string): void {
-  idempotency.set(key, { missionId, at: Date.now() });
-}
 
 const SPAWN_CONTENT_REQUIRED = 'agent (or agent_name) and mission (or input) required';
 
@@ -191,32 +166,79 @@ const handleSpawnOnce = async (req: express.Request, res: express.Response) => {
   }
   const slashCwd = agentConfig?.cwd;
   const slash = await expandSlashCommand(rawMission, { cwd: slashCwd });
-  // The id is drawn HERE, not by `spawnAgent`: the attachments of this first
-  // turn live under it, and their paths are inside the message it spawns with.
+  if (slash.skill) console.log(`[slash] spawn ${agent} with skill /${slash.skill}`);
+
+  // Persistent idempotency: reserve BEFORE attachments or spawn. Requests
+  // without a key behave as they always did.
+  const ownerUserId = req.auth?.user?.id ?? null;
+  const owner = ownerFromUserId(ownerUserId);
+  const rawKey = typeof body.idempotency_key === 'string' && body.idempotency_key.length > 0
+    ? body.idempotency_key
+    : null;
   const missionId = randomUUID();
+  let reservedKey: string | null = null;
+  if (rawKey) {
+    const fingerprint = spawnRequestFingerprint({
+      agent,
+      mission: rawMission,
+      resume_session_id: 'resume_session_id' in body ? body.resume_session_id ?? null : undefined,
+      model_override: body.model_override ?? null,
+      backend_override: body.backend_override ?? null,
+      reasoning_effort: body.reasoning_effort ?? null,
+      extra_skills: body.extra_skills ?? null,
+      extra_mcp_servers: body.extra_mcp_servers ?? null,
+      extra_allowed_tools: body.extra_allowed_tools ?? null,
+      title: body.title ?? null,
+      // Keep the partition helper in the hash surface so tests that still
+      // compose keys stay aligned with ownership (secu-9).
+      partition: idempotencyKey(rawKey, ownerUserId),
+    });
+    const reserved = reserveIdempotent({
+      scope: 'spawn',
+      owner,
+      key: rawKey,
+      fingerprint,
+      missionId,
+    });
+    if (reserved.kind === 'replay') {
+      res.status(200).json({ mission_id: reserved.missionId, idempotent: true });
+      return;
+    }
+    if (reserved.kind === 'in_progress') {
+      res.status(409).json(apiError('idempotency_in_progress', 'a spawn with this idempotency key is already in progress'));
+      return;
+    }
+    if (reserved.kind === 'ambiguous') {
+      res.status(409).json(apiError('idempotency_ambiguous', reserved.message, {
+        mission_id: reserved.missionId ?? '',
+      }));
+      return;
+    }
+    if (reserved.kind === 'fingerprint_conflict') {
+      res.status(422).json(apiError(
+        'idempotency_fingerprint_conflict',
+        'this idempotency key was already used with a different request',
+      ));
+      return;
+    }
+    if (reserved.kind === 'unavailable') {
+      res.status(503).json(apiError('idempotency_unavailable', reserved.message));
+      return;
+    }
+    reservedKey = rawKey;
+  }
+
+  // The id is drawn above (and stored on the reservation): the attachments of
+  // this first turn live under it, and their paths are inside the message.
   const skipped: SkippedAttachment[] = [];
   const persisted = persistChatAttachments(missionId, body.attachments, skipped);
   const turn = composeChatTurn(slash, persisted, body.pasted, body.voiceContext);
   const mission = turn.text;
   if (!mission.trim()) {
     discardChatAttachments(persisted);
+    if (reservedKey) releaseIdempotent({ scope: 'spawn', owner, key: reservedKey });
     res.status(400).json(apiError('spawn_fields_required', SPAWN_CONTENT_REQUIRED));
     return;
-  }
-  if (slash.skill) console.log(`[slash] spawn ${agent} with skill /${slash.skill}`);
-  // Idempotency: replay the cached mission_id when the same key fires
-  // again within TTL. Cleared inline of any stale entries to keep the
-  // map bounded without a separate sweeper.
-  const ownerUserId = req.auth?.user?.id ?? null;
-  const key = body.idempotency_key ? idempotencyKey(body.idempotency_key, ownerUserId) : undefined;
-  if (key) {
-    const hit = idempotentMission(key);
-    if (hit) {
-      // A replay: the first call already carried its own files.
-      discardChatAttachments(persisted);
-      res.status(200).json({ mission_id: hit, idempotent: true });
-      return;
-    }
   }
   const source = body.source_channel
     ? { channel: body.source_channel, meta: body.source_meta }
@@ -247,7 +269,7 @@ const handleSpawnOnce = async (req: express.Request, res: express.Response) => {
       title: body.title ?? null,
     });
     started = true;
-    if (key) rememberIdempotentMission(key, missionId);
+    if (reservedKey) completeIdempotent({ scope: 'spawn', owner, key: reservedKey, missionId });
     // Denormalises lineage from source_meta to allow indexed graph queries
     // (parent→children, task→missions) without re-parsing the JSON.
     if (source && source.meta && typeof source.meta === 'object') {
@@ -264,7 +286,12 @@ const handleSpawnOnce = async (req: express.Request, res: express.Response) => {
     }
     res.status(201).json({ mission_id: missionId, ...skippedAttachmentsField(skipped) });
   } catch (err) {
-    if (!started) discardChatAttachments(persisted);
+    if (!started) {
+      discardChatAttachments(persisted);
+      if (reservedKey) releaseIdempotent({ scope: 'spawn', owner, key: reservedKey });
+    } else if (reservedKey) {
+      markIdempotentAmbiguous({ scope: 'spawn', owner, key: reservedKey, missionId });
+    }
     res.status(launchErrorStatus(err, 500)).json(missionLaunchErrorBody(err));
   }
 };

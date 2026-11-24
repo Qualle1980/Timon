@@ -15,11 +15,19 @@ import { z } from 'zod';
 import { listAgents, spawnAgent } from './agent.js';
 import { dbApi } from './db.js';
 import { delegationRefusal } from './delegation-guard.js';
-import { idempotencyKey, idempotentMission, rememberIdempotentMission } from './http-helpers.js';
+import {
+  completeIdempotent,
+  markIdempotentAmbiguous,
+  ownerFromUserId,
+  releaseIdempotent,
+  reserveIdempotent,
+  spawnRequestFingerprint,
+} from './idempotency.js';
 import { loadConfig } from './agent-config.js';
 import { agentCommunicationAllowed, isDeveloperAccount } from './users/agent-permissions.js';
 import { overrideAuthority, rejectOverride, spawnOverrideRefusal, spawnWideningDenied } from './users/privileged-overrides.js';
 import { apiError } from './api-error.js';
+import { randomUUID } from 'node:crypto';
 
 const Ids = z.array(z.string().min(1).max(200)).max(50);
 const Body = z.object({
@@ -99,16 +107,62 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
       seen.add(ancestor.id);
       ancestor = ancestor.parent_mission_id ? (dbApi.getMission(ancestor.parent_mission_id) ?? null) : null;
     }
-    const key = data.idempotency_key ? idempotencyKey(data.idempotency_key, owner.id) : null;
-    const replayed = key ? idempotentMission(key) : null;
-    if (replayed) {
-      res.status(200).json({ mission_id: replayed, idempotent: true });
-      return;
+    const rawKey = data.idempotency_key ?? null;
+    const ownerKey = ownerFromUserId(owner.id);
+    const missionId = randomUUID();
+    let reservedKey: string | null = null;
+    if (rawKey) {
+      const fingerprint = spawnRequestFingerprint({
+        agent: target.name,
+        mission: data.mission,
+        model: data.model ?? null,
+        backend: data.backend ?? null,
+        extra_skills: data.extra_skills ?? null,
+        extra_mcp_servers: data.extra_mcp_servers ?? null,
+        extra_allowed_tools: data.extra_allowed_tools ?? null,
+        title: data.title ?? null,
+        parent_mission_id: parent.id,
+      });
+      const reserved = reserveIdempotent({
+        scope: 'spawn',
+        owner: ownerKey,
+        key: rawKey,
+        fingerprint,
+        missionId,
+      });
+      if (reserved.kind === 'replay') {
+        res.status(200).json({ mission_id: reserved.missionId, idempotent: true });
+        return;
+      }
+      if (reserved.kind === 'in_progress') {
+        res.status(409).json(apiError('idempotency_in_progress', 'a spawn with this idempotency key is already in progress'));
+        return;
+      }
+      if (reserved.kind === 'ambiguous') {
+        res.status(409).json(apiError('idempotency_ambiguous', reserved.message, {
+          mission_id: reserved.missionId ?? '',
+        }));
+        return;
+      }
+      if (reserved.kind === 'fingerprint_conflict') {
+        res.status(422).json(apiError(
+          'idempotency_fingerprint_conflict',
+          'this idempotency key was already used with a different request',
+        ));
+        return;
+      }
+      if (reserved.kind === 'unavailable') {
+        res.status(503).json(apiError('idempotency_unavailable', reserved.message));
+        return;
+      }
+      reservedKey = rawKey;
     }
+    let started = false;
     try {
-      const missionId = await launch(target.name, data.mission, {
+      await launch(target.name, data.mission, {
         channel: 'agent', meta: { parent_mission_id: parent.id, parent_agent: parent.agent_name },
       }, {
+        missionId,
         ownerUserId: owner.id,
         explicitResume: null,
         extraSkills: data.extra_skills,
@@ -118,10 +172,13 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
         backendOverride: data.backend ?? null,
         title: data.title ?? null,
       });
-      if (key) rememberIdempotentMission(key, missionId);
+      started = true;
+      if (reservedKey) completeIdempotent({ scope: 'spawn', owner: ownerKey, key: reservedKey, missionId });
       dbApi.setMissionLineage(missionId, { parentMissionId: parent.id, parentAgent: parent.agent_name });
       res.status(201).json({ mission_id: missionId });
     } catch (err) {
+      if (!started && reservedKey) releaseIdempotent({ scope: 'spawn', owner: ownerKey, key: reservedKey });
+      else if (started && reservedKey) markIdempotentAmbiguous({ scope: 'spawn', owner: ownerKey, key: reservedKey, missionId });
       res.status(500).json(apiError('delegation_failed', (err as Error).message, { detail: (err as Error).message }));
     }
   };
