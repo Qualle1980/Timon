@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { turnUsageOf } from '../../turn-usage.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -375,4 +376,22 @@ test('a turn without a cost update costs an unknown amount, not zero, after one 
   assert.equal(cost(m.finishTurn({ stopReason: 'end_turn' })), 0.5);
   m.beginTurn();
   assert.equal(cost(m.finishTurn({ stopReason: 'cancelled' })), undefined);
+  // What comes next may cover both turns: kept as reported, not as the cost of one.
+  const next = (amount: number) => {
+    m.beginTurn();
+    m.update(upd({ sessionUpdate: 'usage_update', used: 1, size: 10, cost: { amount, currency: 'USD' } }));
+    const p = m.finishTurn({ stopReason: 'end_turn' }).find((e) => e.type === 'result')!.payload;
+    return turnUsageOf(p);
+  };
+  const both = next(0.75);
+  assert.deepEqual([both.cost_usd, both.reported_cost_usd], [null, 0.75]);
+  assert.equal(next(1).cost_usd, 0.25);
+});
+
+test('a reopened session has counted before: its first amount is not the cost of a turn', () => {
+  const m = new AcpEventMapper({ resumed: true });
+  m.beginTurn();
+  m.update(upd({ sessionUpdate: 'usage_update', used: 1, size: 10, cost: { amount: 0.35, currency: 'USD' } }));
+  const first = turnUsageOf(m.finishTurn({ stopReason: 'end_turn' }).find((e) => e.type === 'result')!.payload);
+  assert.deepEqual([first.cost_usd, first.reported_cost_usd], [null, 0.35]);
 });

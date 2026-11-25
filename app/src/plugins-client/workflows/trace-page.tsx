@@ -18,7 +18,7 @@ import { formatDuration, formatRelative, formatTokens, type TraceSpan } from './
 type TraceMission = { id: string; agent_name: string; status: string; started_at: number; ended_at?: number | null; parent_mission_id?: string | null; mission?: string | null; workflow_run_id?: string | null; workflow_node_id?: string | null; task_id?: string | null };
 type TraceTask = { id: string; title: string; status: string; type?: string; agent_name?: string | null; created_at?: number };
 type TraceMessage = { id: string | number; from_agent?: string; to_agent?: string; body?: string; content?: string; created_at?: number; from_mission?: string | null };
-type TraceResponse = { trace_id: string; missions: TraceMission[]; tasks: TraceTask[]; agent_messages: TraceMessage[]; spans: TraceSpan[]; spans_total: number; spans_truncated: boolean; spans_pruned?: number; aggregates: { duration_ms: number; tokens_in: number; tokens_out: number; cost_usd: number; tools: number; errors: number; missions: number } };
+type TraceResponse = { trace_id: string; missions: TraceMission[]; tasks: TraceTask[]; agent_messages: TraceMessage[]; spans: TraceSpan[]; spans_total: number; spans_truncated: boolean; spans_pruned?: number; aggregates: { duration_ms: number; tokens_in: number; tokens_out: number; cost_usd: number | null; tools: number; errors: number; missions: number } };
 
 // The overview shows the latest spans of the whole trace; a mission's own view pages through all of its spans.
 const TRACE_SPAN_LIMIT = 500;
@@ -101,7 +101,7 @@ export function TracePage({ traceId }: { traceId: string }) {
             <Kpi label={t('workflows.kpi.errors')} value={String(a.errors)} tone={a.errors > 0 ? 'text-destructive' : undefined} />
             <Kpi label={t('workflows.kpi.duration')} value={formatDuration(a.duration_ms)} />
             <Kpi label={t('workflows.kpi.tokens')} value={formatTokens(a.tokens_in + a.tokens_out)} />
-            <Kpi label={t('workflows.kpi.cost')} value={`$${a.cost_usd.toFixed(3)}`} />
+            <Kpi label={t('workflows.kpi.cost')} value={a.cost_usd === null ? '—' : `$${a.cost_usd.toFixed(3)}`} />
           </div>
           <h2 className="mb-1 mt-4 inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground"><Bot className="size-3" />{t('workflows.kpi.missions')}</h2>
           <MissionTree missions={data.missions} selected={selected} onSelect={setSelected} />

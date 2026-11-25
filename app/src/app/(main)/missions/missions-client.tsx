@@ -33,6 +33,7 @@ import { MissionOriginIcon } from '@/components/mission-origin-icon';
 import { MISSION_ORIGIN_FILTERS, isMissionOrigin, type MissionOrigin } from '@/lib/mission-origin';
 import { getLocale, t } from '@/lib/i18n';
 import { dateTimeFormat, numberFormat } from '@/lib/intl';
+import { resultCost } from '@/components/chat/turn-usage-footer';
 import { chatHref } from '@/lib/chat-island-params';
 import { forgetChatMission } from '@/lib/chat-mission-cache';
 
@@ -1007,10 +1008,10 @@ function summarizePayload(p: unknown, formatCost?: Intl.NumberFormat): string {
       .join(' · ');
   }
   if (p.type === 'result') {
-    if (typeof p.total_cost_usd !== 'number') {
+    const cost = resultCost(p);
+    if (cost === null) {
       return formatCost ? t('missionsPage.detail.resultUnknownCost') : 'result · cost=—';
     }
-    const cost = p.total_cost_usd;
     return formatCost
       ? t('missionsPage.detail.resultCost', { cost: formatCost.format(cost) })
       : 'result · cost=$' + cost.toFixed(4);

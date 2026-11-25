@@ -183,6 +183,7 @@ const FAILED_STOP_REASONS = new Set(['refusal', 'max_tokens', 'max_turn_requests
 export type AcpEventMapperOptions = {
   /** When set, updates of any other session are ignored. */
   sessionId?: string;
+  resumed?: boolean;
   /** Recorded in `system:init` and nothing else. */
   backend?: string;
 };
@@ -200,12 +201,20 @@ export class AcpEventMapper {
   private cumulativeCost: number | null = null;
   /** The agent named an amount during this turn. */
   private costReported = false;
-  private turnCostBase = 0;
+  private begun = false;
+  /** What the counter stood at when the turn began; null when that is not known. */
+  private turnCostBase: number | null = 0;
   private context: { used: number; size: number } | null = null;
   private resulted = false;
 
   constructor(opts: AcpEventMapperOptions = {}) {
     this.sessionId = opts.sessionId;
+    if (opts.resumed) this.sessionResumed();
+  }
+
+  /** The session was open before this process: its counter may not start at 0. */
+  sessionResumed(): void {
+    this.turnCostBase = null;
   }
 
   /** Start of a turn: clears what belongs to one turn and pins the cost base.
@@ -218,7 +227,9 @@ export class AcpEventMapper {
     this.tools.clear();
     this.lastPlan = '';
     this.resulted = false;
-    this.turnCostBase = this.cumulativeCost ?? 0;
+    // Nothing named in the turn before: the next amount may cover it too.
+    if (this.begun) this.turnCostBase = this.costReported ? this.cumulativeCost : null;
+    this.begun = true;
     this.costReported = false;
   }
 
@@ -456,9 +467,11 @@ export class AcpEventMapper {
     const failed = Boolean(outcome.error) || (stop !== null && FAILED_STOP_REASONS.has(stop));
     // A cumulative cost that went down means the agent restarted its counter.
     // No usage_update with a USD amount → cost stays unknown (absent), never 0.
+    const base = this.turnCostBase;
     const cost = this.cumulativeCost === null || !this.costReported
       ? null
-      : this.cumulativeCost >= this.turnCostBase ? this.cumulativeCost - this.turnCostBase : this.cumulativeCost;
+      : base === null ? this.cumulativeCost
+      : this.cumulativeCost >= base ? this.cumulativeCost - base : this.cumulativeCost;
     const u = outcome.usage;
 
     out.push({
@@ -470,7 +483,7 @@ export class AcpEventMapper {
         ...(failed ? { error: outcome.error ?? `agent stopped: ${stop}` } : {}),
         ...(this.lastText ? { result: this.lastText } : {}),
         ...(stop ? { stop_reason: stop } : {}),
-        usage_counters: { cost: 'turn', tokens: 'turn' },
+        usage_counters: base === null ? { tokens: 'turn' } : { cost: 'turn', tokens: 'turn' },
         ...(cost !== null ? { total_cost_usd: cost } : {}),
         ...(u ? {
           usage: {

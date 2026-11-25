@@ -35,16 +35,9 @@ function mission(): string {
 
 /** What `processEvent` does with a `result`. `proc` is the running process. */
 function turn(id: string, payload: Record<string, unknown>, proc: { cost?: number } = {}, key?: string, backend = 'acme') {
-  const usage = turnUsageOf(payload, { processCost: proc.cost, earlierCost: proc.cost === undefined ? dbApi.lastReportedCost(id) : null });
+  const usage = turnUsageOf(payload, { processCost: proc.cost, earlierCost: proc.cost === undefined ? dbApi.lastReportedCost(id, backend) : null });
   proc.cost = usage.reported_cost_usd ?? proc.cost;
   const ev = dbApi.insertEvent(id, 'result', payload);
-  const u = payload.usage as { input_tokens?: number; output_tokens?: number } | undefined;
-  dbApi.updateMissionUsage(
-    id,
-    usage.cost_usd === null ? usage.reported_cost_usd : null,
-    usage.input_tokens === null ? u?.input_tokens ?? null : null,
-    usage.output_tokens === null ? u?.output_tokens ?? null : null,
-  );
   const write = { missionId: id, turnKey: key ?? `event:${ev.id}`, eventId: ev.id, ts: ev.timestamp, backend, requestedModel: 'asked', usage };
   dbApi.recordTurnUsage(write);
   return write;
@@ -70,7 +63,7 @@ test('an unreported output is still read as no answer by the quota detector', ()
 test('a turn: figures, cache columns apart, unknown null, zero 0', () => {
   assert.deepEqual(turnUsageOf(result(0.5)), {
     input_tokens: 10, cached_read_tokens: 3, cache_write_tokens: 2, output_tokens: 4, reasoning_tokens: null,
-    cost_usd: 0.5, reported_cost_usd: 0.5, used_model: null, status: 'reported',
+    cost_usd: 0.5, reported_cost_usd: 0.5, reported_input_tokens: 10, reported_output_tokens: 4, used_model: null, status: 'reported',
   });
   assert.equal(turnUsageOf(result(0)).cost_usd, 0);
   assert.equal(turnUsageOf(result(null)).cost_usd, null);
@@ -191,8 +184,8 @@ test('a report no codec attributed does not push the total below what was counte
 
 test('what no codec attributed stays in the total when the next turn is counted', () => {
   const id = mission();
-  turn(id, result(0.2, null));
-  turn(id, result(0.4, null));
+  turn(id, result(0.2, null), {}, undefined, 'other');
+  turn(id, result(0.4, null), {}, undefined, 'other');
   turn(id, result(0.1));
   turn(id, result(0.1));
   const m = dbApi.getMission(id)!;
@@ -216,6 +209,42 @@ test('deleting the history of a mission keeps its totals', () => {
   const m = dbApi.getMission(id)!;
   near(m.total_cost_usd, 0.85);
   assert.deepEqual([m.tokens_in, m.tokens_out], [30, 12]);
+});
+
+test('a first process amount after another backend, or after a total nobody attributed, is unknown', () => {
+  const id = mission();
+  turn(id, result(0.2, TURN), {}, undefined, 'pi');
+  const claude = {};
+  turn(id, result(0.05, PROCESS), claude, undefined, 'claude');
+  turn(id, result(0.15, PROCESS), claude, undefined, 'claude');
+  const costs = dbApi.listTurnUsage(id).map((r) => r.cost_usd);
+  assert.equal(costs[1], null);
+  near(costs[2]!, 0.1);
+  const old = mission();
+  dbApi.updateMissionUsage(old, 5, null, null);
+  turn(old, result(0.05, PROCESS));
+  assert.equal(dbApi.listTurnUsage(old)[0]!.cost_usd, null);
+});
+
+test('the total does not depend on which backend came first', () => {
+  const big = { type: 'result', usage: { input_tokens: 1000, output_tokens: 10 } };
+  const small = result(0.1, TURN, { usage: { input_tokens: 100, output_tokens: 1 } });
+  const a = mission();
+  turn(a, big, {}, undefined, 'codex');
+  turn(a, small, {}, undefined, 'pi');
+  const b = mission();
+  turn(b, small, {}, undefined, 'pi');
+  turn(b, big, {}, undefined, 'codex');
+  for (const id of [a, b]) assert.deepEqual([dbApi.getMission(id)!.tokens_in, dbApi.getMission(id)!.tokens_out], [1100, 11]);
+});
+
+test('an upgrade does not keep a zero nobody reported', () => {
+  const id = mission();
+  dbApi.updateMissionUsage(id, 0, 0, 50);
+  db.exec('DROP TABLE turn_usage; DROP TABLE IF EXISTS turn_usage_base;');
+  initTurnUsage(db);
+  const m = dbApi.getMission(id)!;
+  assert.deepEqual([m.total_cost_usd, m.tokens_in, m.tokens_out], [null, null, 50]);
 });
 
 test('codecs: usage counts for a turn when the caller says so', () => {

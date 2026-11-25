@@ -78,7 +78,7 @@ import {
   setRedactionSource,
 } from './secrets/redact.js';
 import { daemonMessage, encodeDaemonMessage, type DaemonMessage } from './daemon-message.js';
-import { initTurnUsage, type MonthlyUsageBucket, type TurnUsage, type TurnUsageRow } from './turn-usage.js';
+import { initTurnUsage, type EarlierCost, type MonthlyUsageBucket, type TurnUsage, type TurnUsageRow } from './turn-usage.js';
 import { splitBackendInstance } from './backends/instance-id.js';
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
@@ -3797,44 +3797,35 @@ const updateUsageStmt = db.prepare(
                        tokens_out = COALESCE(?, tokens_out)
    WHERE id = ?`,
 );
+// A floor of what the mission spent, the same whatever the order of its turns. A
+// figure nobody attributed may count a turn, a process or the whole conversation:
+// the highest one of a provider is at least spent, and may hold its counted turns
+// as well as the base.
+const turnUsageFloorSql = (base: string, figure: string, reported: string): string =>
+  `(SELECT MAX(COALESCE(SUM(p.known), 0) + COALESCE(MAX(b.${base}), 0), COALESCE(SUM(p.floor), 0))
+     FROM (SELECT SUM(u.${figure}) AS known,
+                  MAX(COALESCE(SUM(u.${figure}), 0), COALESCE(MAX(CASE WHEN u.${figure} IS NULL THEN u.${reported} END), 0)) AS floor,
+                  COUNT(u.${figure}) + COUNT(u.${reported}) AS figures
+             FROM turn_usage u WHERE u.mission_id = missions.id GROUP BY u.backend, u.account) p
+     LEFT JOIN turn_usage_base b ON b.mission_id = missions.id
+   HAVING SUM(p.figures) > 0 OR MAX(b.${base}) IS NOT NULL)`;
 const sumTurnUsageStmt = db.prepare(
-  `UPDATE missions SET (total_cost_usd, tokens_in, tokens_out) = (
-     SELECT COALESCE(SUM(u.cost_usd) + COALESCE(b.cost_usd, 0), MAX(missions.total_cost_usd, b.cost_usd), missions.total_cost_usd),
-            COALESCE(SUM(u.input_tokens) + COALESCE(b.tokens_in, 0), MAX(missions.tokens_in, b.tokens_in), missions.tokens_in),
-            COALESCE(SUM(u.output_tokens) + COALESCE(b.tokens_out, 0), MAX(missions.tokens_out, b.tokens_out), missions.tokens_out)
-       FROM turn_usage u LEFT JOIN turn_usage_base b ON b.mission_id = u.mission_id
-      WHERE u.mission_id = missions.id)
+  `UPDATE missions SET
+     total_cost_usd = COALESCE(${turnUsageFloorSql('cost_usd', 'cost_usd', 'reported_cost_usd')}, total_cost_usd),
+     tokens_in = COALESCE(${turnUsageFloorSql('tokens_in', 'input_tokens', 'reported_input_tokens')}, tokens_in),
+     tokens_out = COALESCE(${turnUsageFloorSql('tokens_out', 'output_tokens', 'reported_output_tokens')}, tokens_out)
    WHERE id = ?`,
-);
-// The first turn with a figure of its own, after turns that had none: what those
-// had reported is the mission's total so far, and becomes part of the base.
-const keepUncountedSql = (total: string, base: string, figure: string): string =>
-  `CASE WHEN @${figure} IS NOT NULL
-         AND EXISTS (SELECT 1 FROM turn_usage u WHERE u.mission_id = m.id AND u.turn_key <> @turn_key)
-         AND NOT EXISTS (SELECT 1 FROM turn_usage u WHERE u.mission_id = m.id AND u.${figure} IS NOT NULL)
-        THEN COALESCE(m.${total}, b.${base})
-        ELSE b.${base} END`;
-const keepUncountedStmt = db.prepare(
-  `INSERT OR REPLACE INTO turn_usage_base (mission_id, cost_usd, tokens_in, tokens_out)
-   SELECT m.id, ${keepUncountedSql('total_cost_usd', 'cost_usd', 'cost_usd')},
-          ${keepUncountedSql('tokens_in', 'tokens_in', 'input_tokens')},
-          ${keepUncountedSql('tokens_out', 'tokens_out', 'output_tokens')}
-     FROM missions m LEFT JOIN turn_usage_base b ON b.mission_id = m.id
-    WHERE m.id = @mission_id
-      AND EXISTS (SELECT 1 FROM turn_usage u WHERE u.mission_id = m.id AND u.turn_key <> @turn_key)
-      AND NOT EXISTS (SELECT 1 FROM turn_usage u WHERE u.mission_id = m.id
-                       AND u.cost_usd IS NOT NULL AND u.input_tokens IS NOT NULL AND u.output_tokens IS NOT NULL)`,
 );
 const turnUsageEventStmt = db.prepare(`SELECT 1 FROM turn_usage WHERE event_id = ?`);
 const upsertTurnUsageStmt = db.prepare(
   `INSERT INTO turn_usage (
       id, mission_id, turn_key, event_id, ts, backend, account, requested_model, used_model,
       input_tokens, cached_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens,
-      cost_usd, reported_cost_usd, status
+      cost_usd, reported_cost_usd, reported_input_tokens, reported_output_tokens, status
     ) VALUES (
       @id, @mission_id, @turn_key, @event_id, @ts, @backend, @account, @requested_model, @used_model,
       @input_tokens, @cached_read_tokens, @cache_write_tokens, @output_tokens, @reasoning_tokens,
-      @cost_usd, @reported_cost_usd, @status
+      @cost_usd, @reported_cost_usd, @reported_input_tokens, @reported_output_tokens, @status
     )
     ON CONFLICT(mission_id, turn_key) DO UPDATE SET
       event_id = excluded.event_id,
@@ -3847,6 +3838,8 @@ const upsertTurnUsageStmt = db.prepare(
       reasoning_tokens = COALESCE(excluded.reasoning_tokens, reasoning_tokens),
       cost_usd = COALESCE(excluded.cost_usd, cost_usd),
       reported_cost_usd = COALESCE(excluded.reported_cost_usd, reported_cost_usd),
+      reported_input_tokens = COALESCE(excluded.reported_input_tokens, reported_input_tokens),
+      reported_output_tokens = COALESCE(excluded.reported_output_tokens, reported_output_tokens),
       status = CASE WHEN excluded.status = 'missing' THEN status ELSE excluded.status END`,
 );
 const listTurnUsageStmt = db.prepare(`SELECT * FROM turn_usage WHERE mission_id = ? ORDER BY event_id`);
@@ -3856,7 +3849,7 @@ const keepTurnUsageTotalStmt = db.prepare(
 );
 const clearTurnUsageStmt = db.prepare(`DELETE FROM turn_usage WHERE mission_id = ?`);
 const lastReportedCostStmt = db.prepare(
-  `SELECT reported_cost_usd AS cost FROM turn_usage
+  `SELECT reported_cost_usd AS cost, backend, account FROM turn_usage
     WHERE mission_id = ? AND reported_cost_usd IS NOT NULL ORDER BY event_id DESC LIMIT 1`,
 );
 const updateSessionStmt = db.prepare(
@@ -3976,7 +3969,7 @@ const traceSpanAggregatesStmt = db.prepare(
           COALESCE(SUM(duration_ms), 0) AS duration_ms,
           COALESCE(SUM(tokens_in), 0) AS tokens_in,
           COALESCE(SUM(tokens_out), 0) AS tokens_out,
-          COALESCE(SUM(cost_usd), 0) AS cost_usd,
+          SUM(cost_usd) AS cost_usd,
           COALESCE(SUM(kind = 'tool'), 0) AS tools,
           COALESCE(SUM(status IN ('error', 'denied', 'timeout', 'interrupted')), 0) AS errors
      FROM trace_spans
@@ -6901,8 +6894,7 @@ export const dbApi = {
   },
 
   /** One finished turn, one row. The same event again changes nothing; a later report
-   *  of the same turn completes its row. The mission's totals follow the rows, and
-   *  keep the last report where no turn has a figure of its own. */
+   *  of the same turn completes its row. The mission's totals follow the rows. */
   recordTurnUsage(input: {
     missionId: string;
     turnKey: string;
@@ -6915,13 +6907,6 @@ export const dbApi = {
     db.transaction(() => {
       if (turnUsageEventStmt.get(input.eventId)) return;
       const { backend, accountId } = splitBackendInstance(input.backend);
-      keepUncountedStmt.run({
-        mission_id: input.missionId,
-        turn_key: input.turnKey,
-        cost_usd: input.usage.cost_usd,
-        input_tokens: input.usage.input_tokens,
-        output_tokens: input.usage.output_tokens,
-      });
       upsertTurnUsageStmt.run({
         ...input.usage,
         id: randomUUID(),
@@ -6945,10 +6930,13 @@ export const dbApi = {
       if (clearTurnUsageStmt.run(missionId).changes > 0) keepTurnUsageTotalStmt.run(missionId);
     })();
   },
-  /** The amount a provider last reported in this mission, whatever it counted. */
-  lastReportedCost(missionId: string): number | null {
-    const row = lastReportedCostStmt.get(missionId) as { cost: number } | undefined;
-    return row?.cost ?? (getMissionStmt.get(missionId) as MissionRow | undefined)?.total_cost_usd ?? null;
+  /** The amount this backend last reported in the mission, whatever it counted;
+   *  `unattributed` when the last one is another's, or a total without turns. */
+  lastReportedCost(missionId: string, instance: string): EarlierCost {
+    const { backend, accountId } = splitBackendInstance(instance);
+    const row = lastReportedCostStmt.get(missionId) as { cost: number; backend: string; account: string | null } | undefined;
+    if (row) return row.backend === backend && row.account === accountId ? row.cost : 'unattributed';
+    return (getMissionStmt.get(missionId) as MissionRow | undefined)?.total_cost_usd ? 'unattributed' : null;
   },
   /** Per calendar month (UTC) and backend: sums of the KNOWN figures, and how many turns have none. */
   monthlyTurnUsage(opts: { month?: string | null; backend?: string | null; viewer?: DbViewer | null } = {}): MonthlyUsageBucket[] {
@@ -7300,17 +7288,19 @@ export const dbApi = {
    *  so they stay exact when `spans` is capped. */
   summarizeTraceSpans(traceId: string, missionIds: string[], opts: { limit: number; payload: boolean }): {
     spans: Array<SpanSummary | SpanRow>;
-    aggregates: { spans: number; duration_ms: number; tokens_in: number; tokens_out: number; cost_usd: number; tools: number; errors: number };
+    aggregates: { spans: number; duration_ms: number; tokens_in: number; tokens_out: number; cost_usd: number | null; tools: number; errors: number };
     /** Spans removed by retention, already counted in the sums of `aggregates` but not in its `spans`. */
     pruned: number;
   } {
     const missions = JSON.stringify(missionIds);
-    type Sums = { spans: number; duration_ms: number; tokens_in: number; tokens_out: number; cost_usd: number; tools: number; errors: number };
+    type Sums = { spans: number; duration_ms: number; tokens_in: number; tokens_out: number; cost_usd: number | null; tools: number; errors: number };
     const live = traceSpanAggregatesStmt.get({ trace: traceId, missions }) as Sums;
     const gone = prunedTraceTotalsStmt.get(missions) as Sums;
     const aggregates: Sums = {
       spans: live.spans, duration_ms: live.duration_ms + gone.duration_ms, tokens_in: live.tokens_in + gone.tokens_in,
-      tokens_out: live.tokens_out + gone.tokens_out, cost_usd: live.cost_usd + gone.cost_usd,
+      tokens_out: live.tokens_out + gone.tokens_out,
+      // A pruned zero may stand for a cost nobody reported.
+      cost_usd: live.cost_usd === null && !gone.cost_usd ? null : (live.cost_usd ?? 0) + (gone.cost_usd ?? 0),
       tools: live.tools + gone.tools, errors: live.errors + gone.errors,
     };
     const columns = opts.payload ? '*' : SPAN_SUMMARY_COLUMNS;

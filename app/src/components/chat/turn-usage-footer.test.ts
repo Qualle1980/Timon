@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  resultCost,
   resultFigures,
   TurnUsageFooter,
   turnUsageView,
@@ -51,9 +52,23 @@ test('the view comes from the daemon alone: absent figures stay null', () => {
 
 test('what a result adds to the conversation: its turn, else its report, nothing for an echo', () => {
   const usage = { input_tokens: 7, output_tokens: 2 };
-  assert.deepEqual(resultFigures({ total_cost_usd: 3, usage, timon_turn_usage: { cost_usd: 1 } }), { cost: 1, inT: 7, outT: 2 });
-  assert.deepEqual(resultFigures({ total_cost_usd: 3, usage, timon_turn_usage: { cost_usd: null } }), { cost: 0, inT: 7, outT: 2 });
+  assert.deepEqual(resultFigures({ total_cost_usd: 3, usage, timon_turn_usage: { cost_usd: 1, input_tokens: 5, output_tokens: 1 } }), { cost: 1, inT: 5, outT: 1 });
+  assert.deepEqual(resultFigures({ total_cost_usd: 3, usage, timon_turn_usage: { cost_usd: null } }), { cost: 0, inT: 0, outT: 0 });
   assert.deepEqual(resultFigures({ total_cost_usd: 3, usage }), { cost: 3, inT: 7, outT: 2 });
   assert.deepEqual(resultFigures({}), { cost: 0, inT: 0, outT: 0 });
   assert.deepEqual(resultFigures({ total_cost_usd: 3, usage, timon_echo: true }), { cost: 0, inT: 0, outT: 0 });
+});
+
+test('what a result cost, for the event views: its turn, else its report, else unknown', () => {
+  assert.equal(resultCost({ total_cost_usd: 0.3, timon_turn_usage: { cost_usd: 0.2 } }), 0.2);
+  assert.equal(resultCost({ total_cost_usd: 0.3, timon_turn_usage: { cost_usd: null } }), null);
+  assert.equal(resultCost({ total_cost_usd: 0.3 }), 0.3);
+  assert.equal(resultCost({}), null);
+});
+
+test('a very small charge is not shown as zero', () => {
+  const html = renderToStaticMarkup(createElement(TurnUsageFooter, {
+    usage: { backend: 'pi', usedModel: 'm', inputTokens: 1, outputTokens: 1, costUsd: 0.00004 },
+  }));
+  assert.match(html, /&lt;\$0\.0001/);
 });

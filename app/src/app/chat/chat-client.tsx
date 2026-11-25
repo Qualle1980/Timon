@@ -4368,6 +4368,7 @@ export function ChatClient({
       const replaying = retryLine?.state === 'replaying';
       // The turn is over: it closes the bubble it was filling.
       const closedTurn = turnSeq.current;
+      const nextTurn = closedTurn + 1;
       turnSeq.current += 1;
       // A turn Timon replays is not over: the agent will speak again.
       setThinking(replaying);
@@ -4415,7 +4416,9 @@ export function ChatClient({
         setStats((s) => ({ tok: s.tok + tok, cost: s.cost + cost }));
       if (turnUsage) {
         setMessages((m) => {
-          const at = m.map((row) => row.role === 'agent' && row.turn === closedTurn).lastIndexOf(true);
+          // Media added above opened its own bubble: it is then the last of this answer.
+          const at = m.map((row) => row.role === 'agent'
+            && (row.turn === closedTurn || (generated.length > 0 && row.turn === nextTurn))).lastIndexOf(true);
           return at < 0 ? m : m.map((row, i) => (i === at ? { ...row, turnUsage } : row));
         });
       }

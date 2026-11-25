@@ -6439,7 +6439,7 @@ function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false, 
 /** The thread keeps the end of a turn that was not sent, for whoever waits on it.
  *  Not a word of the provider: neither its breaker nor the usage reads this row. */
 function logTurnNotSent(missionId: string, reason: string): void {
-  const payload = { type: 'result', subtype: 'error', is_error: true, error: `not sent: ${reason}`, timon_not_sent: true, total_cost_usd: 0 };
+  const payload = { type: 'result', subtype: 'error', is_error: true, error: `not sent: ${reason}`, timon_not_sent: true };
   const row = dbApi.insertEvent(missionId, 'result', payload);
   bus.publish({ kind: 'event', missionId, type: 'result', timestamp: row.timestamp, payload, id: row.id });
 }
@@ -6615,7 +6615,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   }
   const usage = type === 'result' && !echo ? turnUsageOf(stored, {
     processCost: agent.reportedCost,
-    earlierCost: agent.reportedCost === undefined ? dbApi.lastReportedCost(agent.missionId) : null,
+    earlierCost: agent.reportedCost === undefined ? dbApi.lastReportedCost(agent.missionId, agent.backend.name) : null,
   }) : null;
   if (usage) {
     agent.reportedCost = usage.reported_cost_usd ?? agent.reportedCost;
@@ -6629,21 +6629,6 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   recordSpans(agent.backend, agent.spans, stored === payload ? ev : { type, payload: stored }, row.id);
   if (type === 'assistant') journalDirectSkillReads(agent.missionId, payload);
   if (type === 'result') {
-    const obj = payload as {
-      total_cost_usd?: unknown;
-      usage?: { input_tokens?: number; output_tokens?: number };
-    };
-    const cost = typeof obj.total_cost_usd === 'number' ? obj.total_cost_usd : null;
-    // A figure of the turn is added by its row, and would replace the total here;
-    // so would the echo of a turn already counted.
-    if (usage) {
-      dbApi.updateMissionUsage(
-        agent.missionId,
-        usage.cost_usd === null ? cost : null,
-        usage.input_tokens === null && typeof obj.usage?.input_tokens === 'number' ? obj.usage.input_tokens : null,
-        usage.output_tokens === null && typeof obj.usage?.output_tokens === 'number' ? obj.usage.output_tokens : null,
-      );
-    }
     if (usage) {
       try {
         dbApi.recordTurnUsage({

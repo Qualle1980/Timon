@@ -25,6 +25,7 @@ function fmtTokens(n: number | null): string {
 
 function fmtCost(n: number | null): string {
   if (n === null) return '—';
+  if (n > 0 && n < 0.0001) return '<$0.0001';
   return `$${n.toFixed(n >= 0.01 || n === 0 ? 2 : 4)}`;
 }
 
@@ -51,9 +52,16 @@ export function resultFigures(payload: Record<string, any>): { cost: number; inT
   const turn = turnUsageView(payload.timon_turn_usage);
   return {
     cost: turn ? turn.costUsd ?? 0 : num(payload.total_cost_usd),
-    inT: num(payload.usage?.input_tokens),
-    outT: num(payload.usage?.output_tokens),
+    inT: turn ? turn.inputTokens ?? 0 : num(payload.usage?.input_tokens),
+    outT: turn ? turn.outputTokens ?? 0 : num(payload.usage?.output_tokens),
   };
+}
+
+/** What a `result` cost: its turn where the daemon worked it out, null when unknown. */
+export function resultCost(payload: Record<string, unknown>): number | null {
+  const turn = turnUsageView(payload.timon_turn_usage);
+  if (turn) return turn.costUsd;
+  return typeof payload.total_cost_usd === 'number' ? payload.total_cost_usd : null;
 }
 
 /** Compact footer painted under an agent bubble when the turn reported usage. */
