@@ -2458,7 +2458,11 @@ async function spawnTurn(args: {
   if (remote) {
     agent.session = openMissionSession(
       agent,
-      (host) => openRemoteSession(definition, { spawn: spawnOpts, host, ...(reattach ? { resume: reattach } : {}) }),
+      (host) => openRemoteSession(definition, {
+        spawn: spawnOpts, host, ...(reattach ? { resume: reattach } : {}),
+        // Asked again once the credentials are there: they may take a while. The launch is counted already.
+        ...(args.beforeLaunch ? { beforeOpen: () => args.beforeLaunch!({ checkOnly: true }) } : {}),
+      }),
       remote,
       launchObserver,
     );
@@ -2627,7 +2631,8 @@ async function spawnTurn(args: {
       // events yet, its conversation lives on the mission the session came from.
       const sourceMissionId = dbApi.getMissionBySessionId(resumeSession)?.id;
       dbApi.clearMissionSession(missionId);
-      spawnRecoveredTurn({ ...args, logUser: false }, historyEventId, sourceMissionId).catch((err) => {
+      // The guard of the turn that is open, which a later input of this process may have replaced.
+      spawnRecoveredTurn({ ...args, beforeLaunch: agent.beforeLaunch, logUser: false }, historyEventId, sourceMissionId).catch((err) => {
         process.stderr.write(
           `[${backend.name}:${missionId.slice(0, 8)}] fresh-fallback failed: ${(err as Error).message}\n`,
         );

@@ -22,7 +22,7 @@ const {
 } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
-const { registerDialect, registerProfile } = await import('./backends/registry.js');
+const { recheckCredentials, registerDialect, registerProfile } = await import('./backends/registry.js');
 const { invalidateSettingsCache } = await import('./settings.js');
 const { memoryDialect } = await import('../tests/helpers/example-dialects.js') as {
   memoryDialect: import('./backends/types.js').RemoteDialect;
@@ -180,6 +180,42 @@ test('a session that cannot open fails the mission, with the reason in the threa
   const error = results(missionId).find((e) => e.payload.is_error === true);
   assert.match(String(error?.payload.error), /refused the API key/);
   assert.equal(isRunning(missionId), false);
+});
+
+test('an allowance withdrawn while the credentials are resolved opens no session', async () => {
+  const { BackgroundCallWithdrawnError } = await import('./background-model-calls.js');
+  let opened = 0;
+  let asked = 0;
+  let allowed = true;
+  let withdraw = false;
+  disposers.push(registerDialect(OWNER, 'memory-remote-guarded', {
+    ...memoryDialect, id: 'memory-remote-guarded',
+    openSession: (args) => { opened += 1; return memoryDialect.openSession(args); },
+  }));
+  disposers.push(registerProfile(OWNER, {
+    id: 'memory-remote-guarded', dialect: 'memory-remote-guarded', label: 'guarded', defaultModel: null, models: [],
+    env: async () => { if (withdraw) allowed = false; return {}; },
+  }));
+  await recheckCredentials();
+  const launch = () => spawnAgent(AGENT, 'hello', undefined, {
+    explicitResume: null, backendOverride: 'memory-remote-guarded',
+    beforeLaunch: (opts) => {
+      if (!allowed) throw new BackgroundCallWithdrawnError('withdrawn');
+      if (!opts?.checkOnly) asked += 1;
+    },
+  });
+  const control = await launch();
+  await until(() => results(control).length === 1, 'the control turn');
+  assert.deepEqual([opened, asked], [1, 1], 'control: one session, counted once');
+  killAgent(control, { source: 'test' });
+  await until(() => ended(control), 'the kill');
+
+  withdraw = true;
+  const missionId = await launch();
+  await until(() => ended(missionId) || results(missionId).length > 0, 'the refusal');
+  assert.equal(opened, 1, 'no session was opened');
+  await until(() => ended(missionId), 'the end of the mission');
+  assert.match(String(results(missionId).at(-1)?.payload.error), /withdrawn/);
 });
 
 test('a dropped turn fails the mission like a session that died', async () => {
