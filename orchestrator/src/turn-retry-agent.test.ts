@@ -266,8 +266,13 @@ test('a turn after a background question is not held to its guard, and a follow-
     }
 
     // Marked on the first result while the CLI already holds a follow-up, then it crashes.
+    // The follow-up was sent between two turns, behind a question the CLI held.
+    allowed = true;
     assert.equal(await sendToAgent(id, 'One.'), 'delivered');
+    assert.equal(await question(), 'delivered');
+    emit(DONE);
     assert.equal(await sendToAgent(id, 'Two.'), 'delivered');
+    emit(SAYS);
     emit(DONE);
     dbApi.markMissionClosureRefused(id);
     child.exitCode = 1; child.emit('exit', 1); child.emit('close', 1);

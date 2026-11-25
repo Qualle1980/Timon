@@ -2841,11 +2841,12 @@ export async function sendToAgent(
       }
       if (live.session?.speaksProtocol) {
         // Its session sets the guard of each turn as that turn starts.
-      } else if (live.turnActive || (live.followUpOwed && live.queuedGuards?.length)) {
+      } else if (live.turnActive || live.followUpOwed) {
         (live.queuedGuards ??= []).push(turn.beforeLaunch);
+        // Between two turns, the one the CLI still owes may have been merged into the last: then this one runs next.
+        if (!live.turnActive && turn.beforeLaunch) live.beforeLaunch = turn.beforeLaunch;
       } else {
-        // The CLI may still owe the turn of a message it holds: its guard is not dropped for this one.
-        live.beforeLaunch = turn.beforeLaunch ?? (live.followUpOwed ? live.beforeLaunch : undefined);
+        live.beforeLaunch = turn.beforeLaunch;
         live.queuedGuards = undefined;
       }
       logUserInput(live, logMessage ?? cleaned, images, origin, presentation);
