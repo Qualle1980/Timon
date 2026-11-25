@@ -14,6 +14,7 @@ process.env.TIMON_FALLBACK_ENABLED = '1';
 const { getHost } = await import('./host/index.js');
 const { spawnAgent, upsertAgent, sendToAgent, switchMissionBackend, BackendExhaustedError } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
+const { BackgroundCallWithdrawnError } = await import('./background-model-calls.js');
 const { backendNames } = await import('./backends/index.js');
 const { invalidateSettingsCache } = await import('./settings.js');
 const { clearBackendCooldown, noteBackendRateLimit } = await import('./backend-fallback.js');
@@ -61,13 +62,13 @@ test('quota rejection resumes the same chat once, with its history and permissio
   }) as typeof host.spawn;
   const emit = (child: ChildProcessWithoutNullStreams, event: unknown) =>
     child.stdout.emit('data', Buffer.from(JSON.stringify(event) + '\n'));
-  const create = async (name: string) => {
+  const create = async (name: string, beforeLaunch?: (opts?: { checkOnly?: boolean }) => void) => {
     for (const backend of backendNames()) clearBackendCooldown(backend);
     upsertAgent({ name, system_prompt: 'Test chat agent.', config: {
       cwd: process.env.TIMON_HOME, backend: 'claude', model: 'sonnet',
       skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'acceptEdits',
     } });
-    const id = await spawnAgent(name, 'Keep the release plan and answer my last question.');
+    const id = await spawnAgent(name, 'Keep the release plan and answer my last question.', undefined, { beforeLaunch });
     const child = children.at(-1)!.child;
     // A plan can exist before a coordinator creates its first task.
     dbApi.setSeriesFallback(id, 'orchestrator', 'codex', 'gpt-6.1-sol');
@@ -149,6 +150,32 @@ test('quota rejection resumes the same chat once, with its history and permissio
     assert.match(new BackendExhaustedError('claude').message, /^backend claude is sidelined by the circuit breaker until .+ — turn refused before spawn$/);
     noteBackendRateLimit('claude', { kind: 'rate_limit', window: 'five_hour', resetsAt: Date.now() + 3600_000, source: 'event', pending: false });
     assert.equal(new BackendExhaustedError('claude').message, 'backend claude has no quota — turn refused before spawn');
+
+    // A turn nobody asked for (the librarian): its move to another provider is one more launch.
+    for (const when of ['never', 'before the switch', 'as the new CLI starts'] as const) {
+      let allowed = true;
+      let asked = 0;
+      const background = await create(`quota-background-${when.replaceAll(' ', '-')}`, (opts) => {
+        if (!allowed) throw new BackgroundCallWithdrawnError('withdrawn');
+        if (opts?.checkOnly) { if (when === 'as the new CLI starts') allowed = false; return; }
+        asked += 1;
+      });
+      assert.equal(asked, 1, 'control: the first launch was asked');
+      const launched = children.length;
+      if (when === 'before the switch') allowed = false;
+      emit(background.child, REJECTED); emit(background.child, RESULT);
+      if (when === 'never') {
+        await until(() => children.length === launched + 1);
+        assert.equal(asked, 2, 'the move is asked, so counted, as a second launch');
+        children.at(-1)!.child.kill();
+        continue;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      assert.equal(children.length, launched, `withdrawn ${when}: no other CLI starts`);
+      assert.notEqual(dbApi.getMission(background.id)!.backend_override, 'codex');
+      if (when === 'before the switch') assert.equal(background.child.exitCode, null, 'the idle process is left alone');
+      if (background.child.exitCode === null) background.child.kill();
+    }
 
     const disabled = await create('quota-disabled');
     process.env.TIMON_FALLBACK_ENABLED = '0';

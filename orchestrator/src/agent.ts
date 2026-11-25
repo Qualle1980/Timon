@@ -3657,6 +3657,8 @@ export async function switchMissionBackend(
     inputPresentation?: PromptPresentation | null;
     /** How the context should cross. Defaults to `auto`. */
     contextMode?: SwitchContextChoice;
+    /** Cf. `RunningAgent.beforeLaunch`: a switch made for a turn nobody asked for. */
+    beforeLaunch?: BeforeLaunch;
   } & SwitchOrigin,
 ): Promise<BackendSwitchOutcome | null> {
   assertLicensedExecution(licenseState());
@@ -3754,13 +3756,14 @@ export async function switchMissionBackend(
         // The summary is produced by the backend we're LEAVING (it's
         // still alive and knows the conversation), via a separate
         // one-shot process — or by the arriving one if that fails.
-      const out = await summarizeForSwitch(missionId, { backend, model });
+      const out = await summarizeForSwitch(missionId, { backend, model }, undefined, opts.beforeLaunch);
       context = out.summary;
       contextMode = 'summary';
       reason = out.summarizedBy === 'target'
         ? `${why} — summarized by ${backend} (${previousBackend} failed: ${out.sourceError})`
         : why;
     } catch (err) {
+      if (err instanceof BackgroundCallWithdrawnError) throw err;
       // Summary impossible (quota, silent CLI, timeout…): the tail of the
       // transcript beats nothing at all — that's where the current state
       // is. Reported as `tail`, never as a summary: nothing compressed
@@ -3800,6 +3803,8 @@ export async function switchMissionBackend(
   // gone: its saved state would reattach nothing.
   const before = dbApi.getMission(missionId) ?? m;
   const remoteResume = live ? null : dbApi.getMissionRemoteResume(missionId);
+  // Before the idle process is ended.
+  opts.beforeLaunch?.({ checkOnly: true });
   if (live) {
     live.switching = true;
     live.terminationIntent = 'stopped';
@@ -3834,6 +3839,7 @@ export async function switchMissionBackend(
       logMessage: opts.logMessage ?? opts.message ?? undefined,
       origin: opts.inputOrigin,
       presentation: opts.inputPresentation,
+      beforeLaunch: opts.beforeLaunch,
       // Written once the turn starts, ahead of its input and of the responses
       // it explains: the thread never announces a context nobody received.
       onStarted: () => logBackendSwitch(missionId, {
@@ -6381,6 +6387,7 @@ function fallbackRejectedChat(agent: RunningAgent): void {
     model: target.model,
     cause: 'fallback',
     causeDetail: `${agent.backend.name} ${agent.interruptedBy ?? 'rate_limit'}`,
+    beforeLaunch: agent.beforeLaunch,
     message: 'Your previous backend rejected the last turn because its quota is exhausted. '
       + 'Continue this same conversation and answer the latest user request in the context above.',
   }).catch((err: unknown) => {
