@@ -25,6 +25,7 @@ function fmtTokens(n: number | null): string {
 
 function fmtCost(n: number | null): string {
   if (n === null) return '—';
+  if (n > 0 && n < 0.0001) return '<$0.0001';
   return `$${n.toFixed(n >= 0.01 || n === 0 ? 2 : 4)}`;
 }
 
@@ -45,14 +46,70 @@ export function turnUsageView(value: unknown): TurnUsageView | null {
 
 /** What a `result` adds to the totals of the conversation. The second failed
  *  `result` of a turn (`timon_echo`) restates a turn already added. */
-export function resultFigures(payload: Record<string, any>): { cost: number; inT: number; outT: number } {
+export function resultFigures(payload: Record<string, unknown>): { cost: number; inT: number; outT: number } {
   if (payload.timon_echo === true) return { cost: 0, inT: 0, outT: 0 };
-  const num = (n: unknown): number => (typeof n === 'number' ? n : 0);
   const turn = turnUsageView(payload.timon_turn_usage);
   return {
-    cost: turn ? turn.costUsd ?? 0 : num(payload.total_cost_usd),
-    inT: num(payload.usage?.input_tokens),
-    outT: num(payload.usage?.output_tokens),
+    cost: turn?.costUsd ?? 0,
+    inT: turn?.inputTokens ?? 0,
+    outT: turn?.outputTokens ?? 0,
+  };
+}
+
+/** What a `result` cost, as the daemon worked it out. One from before may carry a
+ *  running total: unknown, like one without a figure. */
+export function resultCost(payload: Record<string, unknown>): number | null {
+  return turnUsageView(payload.timon_turn_usage)?.costUsd ?? null;
+}
+
+/** Figures of a mission: what its thread added up misses the turns nobody could
+ *  attribute, the daemon's row may be older. Both are floors: the higher one. */
+export function missionFigures(
+  stats: { tok: number; cost: number },
+  row: { total_cost_usd?: number | null; tokens_in?: number | null; tokens_out?: number | null } | null,
+): { cost: number | null; tokens: number | { in: number | null; out: number | null } | null } {
+  const stored = row?.total_cost_usd ?? null;
+  const tokens = { in: row?.tokens_in ?? null, out: row?.tokens_out ?? null };
+  const known = tokens.in !== null || tokens.out !== null;
+  return {
+    cost: stats.cost > (stored ?? 0) ? stats.cost : stored,
+    tokens: stats.tok > (tokens.in ?? 0) + (tokens.out ?? 0) ? stats.tok : known ? tokens : null,
+  };
+}
+
+/** Sum of what is known; null when nothing is, or when a zero is all that is known. */
+export function sumKnown(values: Array<number | null>): number | null {
+  const known = values.filter((n): n is number => n !== null);
+  const sum = known.reduce((s, n) => s + n, 0);
+  return known.length === 0 || (sum === 0 && known.length < values.length) ? null : sum;
+}
+
+type UsageRow = { role: string; turn?: number; turnUsage?: TurnUsageView; usageOnly?: boolean };
+
+/** Puts the usage under the last bubble of its turn. `steered`: the stop already
+ *  counted the turn over. `orphan` makes the row that carries it when the turn has
+ *  no bubble here: it said nothing, or is on an older page (`foldOrphanUsage`). */
+export function attachTurnUsage<T extends UsageRow & { id: string }>(
+  rows: T[], usage: TurnUsageView, at: { turn: number; steered?: boolean; mediaId?: string | null }, orphan: () => T,
+): T[] {
+  const last = (turn: number): number => rows.map((row) => row.role === 'agent' && row.turn === turn).lastIndexOf(true);
+  let index = at.mediaId ? rows.findIndex((row) => row.id === at.mediaId) : last(at.turn);
+  if (index < 0 && at.steered) index = last(at.turn - 1);
+  if (index >= 0) return rows.map((row, i) => (i === index ? { ...row, turnUsage: usage } : row));
+  const known = [usage.inputTokens, usage.outputTokens, usage.costUsd].some((n) => n !== null);
+  if (!known && rows.some((row) => row.role === 'agent' || row.role === 'user' || row.usageOnly)) return rows;
+  return [...rows, { ...orphan(), turnUsage: usage, usageOnly: true }];
+}
+
+/** Gives a usage row at the head of `current` to the answer that ends `older`. */
+export function foldOrphanUsage<T extends UsageRow>(older: T[], current: T[]): { older: T[]; current: T[] } {
+  const row = current.find((r) => r.usageOnly || r.role === 'agent' || r.role === 'user');
+  const index = older.map((r) => r.role === 'agent' || r.role === 'user').lastIndexOf(true);
+  const answer = older[index];
+  if (!row?.usageOnly || !answer || answer.role !== 'agent' || answer.turnUsage) return { older, current };
+  return {
+    older: older.map((r, i) => (i === index ? { ...r, turnUsage: row.turnUsage } : r)),
+    current: current.filter((r) => r !== row),
   };
 }
 

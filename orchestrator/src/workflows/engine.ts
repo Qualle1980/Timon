@@ -1,3 +1,4 @@
+import { sumKnown } from '../turn-usage.js';
 import { daemonMessage } from '../daemon-message.js';
 import { randomUUID } from 'node:crypto';
 import { db, dbApi, type WorkflowRow, type WorkflowRunNodeRow } from '../db.js';
@@ -664,13 +665,10 @@ function aggregateRunUsage(runId: string): void {
   const missions = [...new Set(rows.map((row) => row.mission_id!))].map((id) => dbApi.getMission(id)).filter((item): item is NonNullable<typeof item> => !!item);
   const pilot = dbApi.listMissionsByTrace(runId).find((mission) => mission.workflow_run_id === runId && mission.workflow_node_id === null);
   if (pilot && !missions.some((mission) => mission.id === pilot.id)) missions.push(pilot);
-  // Unknown stays unknown: only sum figures the missions actually reported.
-  const knownIn = missions.map((m) => m.tokens_in).filter((n): n is number => typeof n === 'number');
-  const knownOut = missions.map((m) => m.tokens_out).filter((n): n is number => typeof n === 'number');
-  const knownCost = missions.map((m) => m.total_cost_usd).filter((n): n is number => typeof n === 'number');
-  const tokensIn = knownIn.length ? knownIn.reduce((n, v) => n + v, 0) : null;
-  const tokensOut = knownOut.length ? knownOut.reduce((n, v) => n + v, 0) : null;
-  const cost = knownCost.length ? knownCost.reduce((n, v) => n + v, 0) : null;
+  // Unknown stays unknown.
+  const tokensIn = sumKnown(missions.map((m) => m.tokens_in));
+  const tokensOut = sumKnown(missions.map((m) => m.tokens_out));
+  const cost = sumKnown(missions.map((m) => m.total_cost_usd));
   dbApi.updateWorkflowRun(runId, { tokens_in: tokensIn, tokens_out: tokensOut, cost_usd: cost });
   const { definition } = load(runId);
   if (['running', 'waiting'].includes(dbApi.getWorkflowRun(runId)?.status ?? '') && definition.settings.maxCostUsd !== undefined && cost !== null && cost > definition.settings.maxCostUsd) {

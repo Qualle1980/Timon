@@ -5671,7 +5671,7 @@ async function cmdTrace(argv) {
     for (const span of result.spans.filter((s) => s.mission_id === mission.id)) {
       const time = new Date(span.started_at).toISOString().slice(11, 19);
       const duration = span.duration_ms == null ? '—' : span.duration_ms >= 1000 ? `${(span.duration_ms / 1000).toFixed(1)}s` : `${span.duration_ms}ms`;
-      const tokens = span.tokens_in != null || span.tokens_out != null ? ` ${span.tokens_in ?? 0}/${span.tokens_out ?? 0} tok` : '';
+      const tokens = span.tokens_in != null || span.tokens_out != null ? ` ${span.tokens_in ?? '—'}/${span.tokens_out ?? '—'} tok` : '';
       process.stdout.write(`│  ${time}  ${span.kind}  ${span.name}  ${span.status}  ${duration}${tokens}\n`);
     }
   }

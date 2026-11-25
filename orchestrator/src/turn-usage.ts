@@ -21,6 +21,8 @@ export type TurnUsage = {
   cost_usd: number | null;
   /** As the provider sent it, whatever it counts. */
   reported_cost_usd: number | null;
+  reported_input_tokens: number | null;
+  reported_output_tokens: number | null;
   /** Named by the provider, never copied from the request. */
   used_model: string | null;
   status: TurnUsageStatus;
@@ -34,6 +36,8 @@ export type TurnUsageRow = TurnUsage & {
   ts: number;
   backend: string | null;
   account: string | null;
+  /** Failed, and replayed by Timon: part of the turn that followed. */
+  replayed: 0 | 1;
   requested_model: string | null;
 };
 
@@ -52,6 +56,16 @@ function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
+/** Sum of what is known; null when nothing is, or when a zero is all that is known. */
+export function sumKnown(values: Array<number | null | undefined>): number | null {
+  const known = values.filter((n): n is number => typeof n === 'number');
+  const sum = known.reduce((s, n) => s + n, 0);
+  return known.length === 0 || (sum === 0 && known.length < values.length) ? null : sum;
+}
+
+/** The last amount of the same provider in this mission, null before any. */
+export type EarlierCost = number | 'unattributed' | null;
+
 function figure(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
@@ -64,29 +78,34 @@ function usedModel(p: Record<string, unknown> | null): string | null {
 
 /**
  * `processCost` is the last amount the running process reported, undefined
- * before its first. A process that resumes a conversation may go on counting
+ * before its first and null when its last turn named none: the next may cover
+ * that turn too. A process that resumes a conversation may go on counting
  * from where the previous one stopped (`earlierCost`) or start again: only an
- * amount below the earlier one proves a fresh counter, anything else is unknown.
+ * amount below the earlier one of the same provider proves a fresh counter,
+ * anything else is unknown.
  */
 function turnCost(
   scope: UsageCounters['cost'],
   reported: number | null,
-  processCost: number | undefined,
-  earlierCost: number | null,
+  processCost: number | null | undefined,
+  earlierCost: EarlierCost,
 ): number | null {
   if (reported === null || scope === undefined) return null;
   if (scope === 'turn') return reported;
+  if (processCost === null) return null;
   if (processCost !== undefined) return reported >= processCost ? reported - processCost : reported;
+  if (earlierCost === 'unattributed') return null;
   return earlierCost !== null && earlierCost > 0 && reported >= earlierCost ? null : reported;
 }
 
 export function turnUsageOf(
   payload: unknown,
-  seen: { processCost?: number; earlierCost: number | null } = { earlierCost: null },
+  seen: { processCost?: number | null; earlierCost: EarlierCost } = { earlierCost: null },
 ): TurnUsage {
   const p = record(payload);
   const counters = record(p?.usage_counters);
-  const usage = counters?.tokens === 'turn' ? record(p?.usage) : null;
+  const reportedUsage = record(p?.usage);
+  const usage = counters?.tokens === 'turn' ? reportedUsage : null;
   const scope = counters?.cost === 'turn' || counters?.cost === 'process' ? counters.cost : undefined;
   const reported = figure(p?.total_cost_usd);
   const figures = {
@@ -102,6 +121,8 @@ export function turnUsageOf(
   return {
     ...figures,
     reported_cost_usd: reported,
+    reported_input_tokens: figure(reportedUsage?.input_tokens),
+    reported_output_tokens: figure(reportedUsage?.output_tokens),
     used_model: usedModel(p),
     status: main.every((n) => n !== null) ? 'reported' : known ? 'partial' : 'missing',
   };
@@ -125,6 +146,9 @@ CREATE TABLE IF NOT EXISTS turn_usage (
   reasoning_tokens INTEGER,
   cost_usd REAL,
   reported_cost_usd REAL,
+  reported_input_tokens INTEGER,
+  reported_output_tokens INTEGER,
+  replayed INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL CHECK(status IN ('reported', 'partial', 'missing')),
   UNIQUE(event_id),
   UNIQUE(mission_id, turn_key),
@@ -137,13 +161,16 @@ CREATE INDEX IF NOT EXISTS idx_turn_usage_month ON turn_usage(ts, backend);
 /**
  * Adds the table. `turn_usage_base` holds what a mission had counted without rows
  * of its own: seeded once with the totals from before the table, then by
- * `clearTurnUsage`. The mission's total is the base plus its rows.
+ * `clearTurnUsage`. A zero from before the table is dropped: it was written for
+ * a figure nobody reported as well as for a real one.
  */
 export function initTurnUsage(db: Database): void {
   db.transaction(() => {
     db.exec(TURN_USAGE_TABLE_SQL);
     if (db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'turn_usage_base'`).get()) return;
     db.exec(`
+UPDATE missions SET total_cost_usd = NULLIF(total_cost_usd, 0), tokens_in = NULLIF(tokens_in, 0), tokens_out = NULLIF(tokens_out, 0)
+ WHERE total_cost_usd = 0 OR tokens_in = 0 OR tokens_out = 0;
 CREATE TABLE turn_usage_base (
   mission_id TEXT PRIMARY KEY,
   cost_usd REAL,

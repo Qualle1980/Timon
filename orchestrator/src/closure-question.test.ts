@@ -16,7 +16,7 @@ const { dbApi } = await import('./db.js');
 const { invalidateSettingsCache, setSetting } = await import('./settings.js');
 setSetting('TIMON_BACKGROUND_MODEL_CALLS', 'closure_question');
 invalidateSettingsCache();
-const { listBackgroundModelCallCounts } = await import('./background-model-calls.js');
+const { backgroundCallDay, listBackgroundModelCallCounts } = await import('./background-model-calls.js');
 const { askUnclosedTaskMission, CLOSURE_QUESTION } = await import('./wake.js');
 
 function taskMission(): { missionId: string; taskId: string } {
@@ -86,6 +86,20 @@ test('once no question can be sent any more, no decision is counted', async () =
     setSetting('TIMON_BACKGROUND_MODEL_CALLS', 'closure_question');
     invalidateSettingsCache();
   }
+});
+
+test('a question a queued message kept from being sent is neither spent nor counted', async () => {
+  setSetting('TIMON_BACKGROUND_MODEL_CALLS', 'closure_question');
+  invalidateSettingsCache();
+  const calls = (): number => {
+    const row = listBackgroundModelCallCounts(backgroundCallDay()).find((r) => r.reason === 'closure_question');
+    return (row?.made ?? 0) + (row?.unknown ?? 0);
+  };
+  const { missionId } = taskMission();
+  const before = calls();
+  for (let i = 0; i < 3; i += 1) assert.equal(await askUnclosedTaskMission(missionId, async () => 'turn_in_flight'), false);
+  assert.equal(calls(), before);
+  assert.equal(await askUnclosedTaskMission(missionId, async () => 'delivered'), true);
 });
 
 test('a mission without task is not asked', async () => {

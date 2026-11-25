@@ -271,3 +271,27 @@ test('a replay that never ran ends the request on its transient failure', () => 
   completeRequestReplies(recipient, 'failed');
   assert.match(replies(request.id)[0]?.payload ?? '', /unreachable \(transient\)/);
 });
+
+test('a background turn that was not sent never answers the request behind it', () => {
+  const { recipient, request } = setup();
+  result(recipient, { subtype: 'error', is_error: true, error: 'not sent: withdrawn', timon_not_sent: true });
+  completeRequestReplies(recipient);
+  assert.equal(replies(request.id).length, 0);
+  result(recipient, { result: 'The real answer' });
+  completeRequestReplies(recipient);
+  assert.equal(replies(request.id)[0]?.payload, 'The real answer');
+});
+
+test('the end of a background turn that was not sent settles no request on the bus', async () => {
+  const { startWake } = await import('./wake.js');
+  const { bus } = await import('./bus.js');
+  const { recipient, request } = setup();
+  const stop = startWake();
+  try {
+    result(recipient, { subtype: 'error', is_error: true, error: 'not sent: withdrawn', timon_not_sent: true });
+    bus.publish({ kind: 'turn_complete', missionId: recipient, outcome: 'failed', ended: true, notSent: true });
+    assert.equal(replies(request.id).length, 0);
+    bus.publish({ kind: 'turn_complete', missionId: recipient, outcome: 'failed', ended: true });
+    assert.equal(replies(request.id).length, 1, 'control: a turn that was sent and failed settles it');
+  } finally { stop(); }
+});

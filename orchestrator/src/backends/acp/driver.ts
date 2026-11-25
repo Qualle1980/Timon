@@ -358,6 +358,7 @@ export class AcpSessionDriver implements SessionDriver {
         }
       }
       const resumed = sessionId !== null;
+      if (resumed) this.mapper.sessionResumed();
       if (sessionId === null) {
         try {
           const authenticateWith = this.opts.fenced?.() ? undefined : this.opts.authenticateWith;

@@ -101,7 +101,7 @@ import { getHost, type Host } from './host/index.js';
 import {
   backgroundDescendants, cliBaseline, cliProcessPid, readProcessTable, type ProcessEntry,
 } from './host/process-tree.js';
-import { MissionSession, permissionHost, questionHost, type PermissionGate } from './mission-session.js';
+import { MissionSession, permissionHost, questionHost, type PermissionGate, type TurnGuard } from './mission-session.js';
 import { processHandle, remoteHandle, type MissionHandle, type RemoteMissionHandle } from './mission-handle.js';
 import { parseResumeState, serializeResumeState } from './backends/remote-session.js';
 import { developerAutoAllows } from './users/agent-permissions.js';
@@ -310,6 +310,10 @@ export type RunningAgent = {
   backend: Backend;
   /** What allows the open turn, when nobody asked for it: its replay is asked too. */
   beforeLaunch?: BeforeLaunch;
+  /** Same for the turns sent to a line CLI while it runs, in order: theirs once it ends. */
+  queuedGuards?: Array<BeforeLaunch | undefined>;
+  /** The last `result` left a message already sent: the CLI goes on with it. */
+  followUpOwed?: boolean;
   startedAt: number;
   /** True while the agent is processing a turn (from user input, or from the
    *  first message of a turn its CLI opened by itself, to the next `result`
@@ -416,8 +420,8 @@ export type RunningAgent = {
    *  stopped for the steer (`switching`) keeps it: the next turn runs in another
    *  process, so every `result` this one still flushes is the stopped turn's. */
   steerCancelled?: boolean;
-  /** The last amount this process reported (`turn-usage.ts`). */
-  reportedCost?: number;
+  /** The amount this process reported with its last turn, null when that named none (`turn-usage.ts`). */
+  reportedCost?: number | null;
   /** The last `result` was a failure: a clean process exit must not say otherwise. */
   lastTurnFailed?: boolean;
   /** The session broke and the process is being stopped: nobody may write to it. */
@@ -504,7 +508,10 @@ export function turnRetryAwaited(missionId: string): boolean {
 /** Any other input, a stop or a kill supersedes the replay. */
 function cancelTurnRetry(missionId: string): void {
   const state = turnRetries.get(missionId);
-  if (state?.timer) clearTimeout(state.timer);
+  if (state?.timer) {
+    clearTimeout(state.timer);
+    dbApi.endReplayedTurn(missionId);
+  }
   turnRetries.delete(missionId);
 }
 
@@ -2394,7 +2401,8 @@ async function spawnTurn(args: {
   // handle ends when that session does.
   const remote = backend.openRemoteSession ? remoteHandle() : null;
   if (reattach && !remote) throw new Error(`backend ${backend.name} has no remote session to reattach`);
-  if (remote) args.beforeLaunch?.();
+  // A reattached turn is running already: only its replay is one more call.
+  if (remote && !reattach) args.beforeLaunch?.();
   const launched = remote ? null : await whileTurnPrepares(missionId, () =>
     launchMissionProcess(backend, spawnOpts, cfg, missionId, agentName, !!args.onStarted, args.beforeLaunch));
   const proc = launched?.proc;
@@ -2478,7 +2486,12 @@ async function spawnTurn(args: {
   if (remote) {
     agent.session = openMissionSession(
       agent,
-      (host) => openRemoteSession(definition, { spawn: spawnOpts, host, ...(reattach ? { resume: reattach } : {}) }),
+      (host) => openRemoteSession(definition, {
+        spawn: spawnOpts, host, ...(reattach ? { resume: reattach } : {}),
+        // Asked again once the credentials are there: they may take a while. The launch is counted already.
+        // A stored conversation is opened all the same: only its turn is refused, in `begin` below.
+        ...(args.beforeLaunch && !reattach && (!resumeSession || launchObserver) ? { beforeOpen: () => args.beforeLaunch!({ checkOnly: true }) } : {}),
+      }),
       remote,
       launchObserver,
     );
@@ -2517,7 +2530,10 @@ async function spawnTurn(args: {
   // line-oriented one carries it in `initialStdin`, which its driver writes (and,
   // for a one-shot CLI, closes stdin after: the CLI reads its prompt until EOF).
   if (reattach) agent.session!.reattach(reattach.turnActive);
-  else agent.session!.begin(message, images);
+  else {
+    // A new session has nothing to keep, and a handover restores the one it left.
+    agent.session!.begin(message, images, turnGuard(args.beforeLaunch, !resumeSession || !!launchObserver, origin?.turn_retry !== undefined ? turnRetries.get(missionId) : undefined));
+  }
 
   // Spawn-time failures (ENOENT when the backend binary isn't in PATH,
   // EACCES, etc.) emit 'error' on the ChildProcess. Without a listener,
@@ -2580,6 +2596,8 @@ async function spawnTurn(args: {
     if (agent.terminationIntent) cancelTurnRetry(missionId);
     else if (turnRetryPending(missionId)) return;
     const failed = exitCode !== 0;
+    // Lost with a message it already held: that is work, whatever the turn before said.
+    if (failed && agent.followUpOwed && !agent.terminationIntent) dbApi.setMissionClosureIgnored(missionId, false);
     // The turn ended without the backend ever answering, and nobody asked it to stop: the user
     // would otherwise see "thinking", then nothing (TIM-0049). Say that, and show what it wrote.
     if (agent.turnActive && !agent.interruptedBy && !agent.terminationIntent
@@ -2647,7 +2665,8 @@ async function spawnTurn(args: {
       // events yet, its conversation lives on the mission the session came from.
       const sourceMissionId = dbApi.getMissionBySessionId(resumeSession)?.id;
       dbApi.clearMissionSession(missionId);
-      spawnRecoveredTurn({ ...args, logUser: false }, historyEventId, sourceMissionId).catch((err) => {
+      // The guard of the turn that is open, which a later input of this process may have replaced.
+      spawnRecoveredTurn({ ...args, beforeLaunch: agent.beforeLaunch, logUser: false }, historyEventId, sourceMissionId).catch((err) => {
         process.stderr.write(
           `[${backend.name}:${missionId.slice(0, 8)}] fresh-fallback failed: ${(err as Error).message}\n`,
         );
@@ -2655,7 +2674,8 @@ async function spawnTurn(args: {
         if (stoppedByPerson(missionId)) return;
         // Nobody may replay it any more: between two turns, as after any one-shot exit.
         if (err instanceof BackgroundCallWithdrawnError) {
-          bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed' });
+          logTurnNotSent(missionId, err.message);
+          bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
           return;
         }
         const reason = dbApi.finishMission(missionId, 'failed', exitCode ?? 1, 'crash');
@@ -2834,14 +2854,26 @@ export async function sendToAgent(
       // The re-test may have awaited a usage probe: the process can have
       // exited meanwhile, and a message written to a dead session is lost.
       if (running.get(missionId) !== live) return 'no_live_process';
+      // Queued, it would be sent later on an allowance read now. The end of the
+      // turn it would wait for asks again.
+      if (turn.beforeLaunch && live.session?.hasQueuedTurn) return 'turn_in_flight';
       // Before anything is stopped or sent: a relaunch below ends the idle process first.
       turn.beforeLaunch?.();
       if (!live.turnActive && permissionModeStale(live)) {
         return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage, turn.beforeLaunch);
       }
-      live.beforeLaunch = turn.beforeLaunch;
+      if (live.session?.speaksProtocol) {
+        // Its session sets the guard of each turn as that turn starts.
+      } else if (live.turnActive || live.followUpOwed) {
+        (live.queuedGuards ??= []).push(turn.beforeLaunch);
+        // Between two turns, the one the CLI still owes may have been merged into the last: then this one runs next.
+        if (!live.turnActive && turn.beforeLaunch) live.beforeLaunch = turn.beforeLaunch;
+      } else {
+        live.beforeLaunch = turn.beforeLaunch;
+        live.queuedGuards = undefined;
+      }
       logUserInput(live, logMessage ?? cleaned, images, origin, presentation);
-      live.session?.send(cleaned, images);
+      live.session?.send(cleaned, images, turnGuard(turn.beforeLaunch, false, origin?.turn_retry !== undefined ? turnRetries.get(missionId) : undefined));
       // New turn starts now — claude will work until it emits `result`.
       beginTurn(live);
       live.budgetSince = live.turnSince;
@@ -3677,6 +3709,8 @@ export async function switchMissionBackend(
     inputPresentation?: PromptPresentation | null;
     /** How the context should cross. Defaults to `auto`. */
     contextMode?: SwitchContextChoice;
+    /** Cf. `RunningAgent.beforeLaunch`: a switch made for a turn nobody asked for. */
+    beforeLaunch?: BeforeLaunch;
   } & SwitchOrigin,
 ): Promise<BackendSwitchOutcome | null> {
   assertLicensedExecution(licenseState());
@@ -3774,13 +3808,14 @@ export async function switchMissionBackend(
         // The summary is produced by the backend we're LEAVING (it's
         // still alive and knows the conversation), via a separate
         // one-shot process — or by the arriving one if that fails.
-      const out = await summarizeForSwitch(missionId, { backend, model });
+      const out = await summarizeForSwitch(missionId, { backend, model }, undefined, opts.beforeLaunch);
       context = out.summary;
       contextMode = 'summary';
       reason = out.summarizedBy === 'target'
         ? `${why} — summarized by ${backend} (${previousBackend} failed: ${out.sourceError})`
         : why;
     } catch (err) {
+      if (err instanceof BackgroundCallWithdrawnError) throw err;
       // Summary impossible (quota, silent CLI, timeout…): the tail of the
       // transcript beats nothing at all — that's where the current state
       // is. Reported as `tail`, never as a summary: nothing compressed
@@ -3820,6 +3855,8 @@ export async function switchMissionBackend(
   // gone: its saved state would reattach nothing.
   const before = dbApi.getMission(missionId) ?? m;
   const remoteResume = live ? null : dbApi.getMissionRemoteResume(missionId);
+  // Before the idle process is ended.
+  opts.beforeLaunch?.({ checkOnly: true });
   if (live) {
     live.switching = true;
     live.terminationIntent = 'stopped';
@@ -3854,6 +3891,7 @@ export async function switchMissionBackend(
       logMessage: opts.logMessage ?? opts.message ?? undefined,
       origin: opts.inputOrigin,
       presentation: opts.inputPresentation,
+      beforeLaunch: opts.beforeLaunch,
       // Written once the turn starts, ahead of its input and of the responses
       // it explains: the thread never announces a context nobody received.
       onStarted: () => logBackendSwitch(missionId, {
@@ -4623,6 +4661,8 @@ export async function reattachRemoteMissions(): Promise<Set<string>> {
     try {
       await spawnTurn({
         missionId: m.id, agentName: m.agent_name, message: '', resumeSession: m.session_id ?? null, logUser: false,
+        // Loaded here, not at module load: `wake.ts` imports this file.
+        beforeLaunch: (await import('./wake.js')).reattachedTurnGuard(m.id),
         reattach: { state, turnActive: !dbApi.missionTurnEnded(m.id) },
       });
       reattached.add(m.id);
@@ -6359,7 +6399,8 @@ function openMissionSession(
   return session = new MissionSession(driver, {
     emit,
     requestPermission: host.requestPermission,
-    onTurnStart: () => {
+    onTurnStart: (guard) => {
+      if (agent.session?.speaksProtocol) agent.beforeLaunch = guard?.beforeLaunch;
       if (!agent.turnActive) bus.publish({ kind: 'turn_started', missionId, at: Date.now() });
       agent.turnActive = true;
       agent.turnSince = Date.now();
@@ -6369,6 +6410,7 @@ function openMissionSession(
       for (const event of pendingEvents.splice(0)) emit(event);
       agent.turnOpenedByTimon = true;
     },
+    onTurnRefused: (reason, guard) => endRefusedTurn(agent, reason, guard.replay),
     onFailed: (message, cause) => {
       // A refused reattachment says nothing about the remote run, which may
       // still be going: its task is surfaced, not replayed into a second run.
@@ -6401,11 +6443,42 @@ function fallbackRejectedChat(agent: RunningAgent): void {
     model: target.model,
     cause: 'fallback',
     causeDetail: `${agent.backend.name} ${agent.interruptedBy ?? 'rate_limit'}`,
+    beforeLaunch: agent.beforeLaunch,
     message: 'Your previous backend rejected the last turn because its quota is exhausted. '
       + 'Continue this same conversation and answer the latest user request in the context above.',
   }).catch((err: unknown) => {
     console.warn(`[fallback] chat ${agent.missionId.slice(0, 8)} could not switch: ${(err as Error).message}`);
   });
+}
+
+/** The guard of a turn as its session asks it: the launch is counted already. */
+function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false, replay?: object): TurnGuard | undefined {
+  return beforeLaunch && { ask: () => beforeLaunch({ checkOnly: true }), refusalEnds, beforeLaunch, replay };
+}
+
+/** The thread keeps the end of a turn that was not sent, for whoever waits on it.
+ *  Not a word of the provider: neither its breaker nor the usage reads this row. */
+function logTurnNotSent(missionId: string, reason: string): void {
+  const payload = { type: 'result', subtype: 'error', is_error: true, error: `not sent: ${reason}`, timon_not_sent: true };
+  const row = dbApi.insertEvent(missionId, 'result', payload);
+  bus.publish({ kind: 'event', missionId, type: 'result', timestamp: row.timestamp, payload, id: row.id });
+}
+
+/** Its guard refused a turn right before it was sent: the agent sends no `result`. */
+function endRefusedTurn(agent: RunningAgent, reason: string, replay: object | undefined): void {
+  const { missionId } = agent;
+  console.warn(`[agent] ${missionId.slice(0, 8)} turn not sent: ${reason}`);
+  agent.beforeLaunch = undefined;
+  const open = agent.turnActive;
+  agent.turnActive = false;
+  agent.turnSince = Date.now();
+  agent.turnOpenedByTimon = false;
+  // Behind the input of a message that waits, it would read as the end of that one.
+  if (!agent.session?.hasQueuedTurn) logTurnNotSent(missionId, reason);
+  const retry = turnRetries.get(missionId);
+  if (retry && retry === replay && !retry.closed && !retry.timer) abandonTurnRetry(missionId, reason);
+  // The replay of another turn still waits: that turn is not over.
+  else if (open && !retry?.timer) bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
 }
 
 /** A turn begins on a live persistent process, whoever opened it. */
@@ -6456,7 +6529,11 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     return;
   }
   // Before the rate-limit reading below, whose verdict belongs to the new turn.
-  if (selfOpenedTurn(agent, type)) beginTurn(agent);
+  if (selfOpenedTurn(agent, type)) {
+    // Work of its own, not the question that ended before it.
+    if (!agent.followUpOwed) agent.beforeLaunch = undefined;
+    beginTurn(agent);
+  }
   // The provider retries on its own: the turn goes on (TODO #459). Counted so
   // that its giving up later reads as the end of a series of transport failures.
   if (type === PROVIDER_RETRY) agent.providerRetries = tallyProviderRetry(agent.providerRetries, payload);
@@ -6558,10 +6635,10 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   }
   const usage = type === 'result' && !echo ? turnUsageOf(stored, {
     processCost: agent.reportedCost,
-    earlierCost: agent.reportedCost === undefined ? dbApi.lastReportedCost(agent.missionId) : null,
+    earlierCost: agent.reportedCost === undefined ? dbApi.lastReportedCost(agent.missionId, agent.backend.name) : null,
   }) : null;
   if (usage) {
-    agent.reportedCost = usage.reported_cost_usd ?? agent.reportedCost;
+    agent.reportedCost = usage.reported_cost_usd;
     stored = { ...(stored as Record<string, unknown>), timon_turn_usage: { ...usage, backend: baseBackendId(agent.backend.name) } };
   }
   // Before `recordSpans`, which closes the turn.
@@ -6572,21 +6649,6 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   recordSpans(agent.backend, agent.spans, stored === payload ? ev : { type, payload: stored }, row.id);
   if (type === 'assistant') journalDirectSkillReads(agent.missionId, payload);
   if (type === 'result') {
-    const obj = payload as {
-      total_cost_usd?: unknown;
-      usage?: { input_tokens?: number; output_tokens?: number };
-    };
-    const cost = typeof obj.total_cost_usd === 'number' ? obj.total_cost_usd : null;
-    // A figure of the turn is added by its row, and would replace the total here;
-    // so would the echo of a turn already counted.
-    if (usage) {
-      dbApi.updateMissionUsage(
-        agent.missionId,
-        usage.cost_usd === null ? cost : null,
-        usage.input_tokens === null && typeof obj.usage?.input_tokens === 'number' ? obj.usage.input_tokens : null,
-        usage.output_tokens === null && typeof obj.usage?.output_tokens === 'number' ? obj.usage.output_tokens : null,
-      );
-    }
     if (usage) {
       try {
         dbApi.recordTurnUsage({
@@ -6597,6 +6659,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
           backend: agent.backend.name,
           requestedModel: dbApi.getMission(agent.missionId)?.model_override ?? null,
           usage,
+          replayed: (stored as Record<string, unknown>).timon_retry !== undefined,
         });
       } catch (e) {
         // A missing row is a gap in the figures; a throw would end the live agent's reader.
@@ -6666,7 +6729,13 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   appendAgentLog(agent.agentName, {
     missionId: agent.missionId, type, ts: row.timestamp, payload: stored,
   });
-  if (type === 'result') fallbackRejectedChat(agent);
+  if (type === 'result') {
+    fallbackRejectedChat(agent);
+    if (!echo) {
+      agent.followUpOwed = !!agent.queuedGuards?.length || !!agent.session?.hasQueuedTurn;
+      if (agent.queuedGuards?.length) agent.beforeLaunch = agent.queuedGuards.shift();
+    }
+  }
 }
 
 /* ── Replaying a turn the provider dropped (TODO #459) ──────────────────── */
@@ -6776,21 +6845,27 @@ async function deliverTurnRetry(missionId: string, attempt: number, max: number,
   const text = resumable ? turnRetryPrompt(attempt, max, cause) : lastInputText(missionId);
   if (!text) { abandonTurnRetry(missionId, 'nothing to replay: no session and no input'); return; }
   const origin: UserEventOrigin = { kind: 'system', from: 'orchestrator', mission_id: missionId, turn_retry: attempt };
-  const turn = { beforeLaunch: turnRetries.get(missionId)?.beforeLaunch };
+  const state = turnRetries.get(missionId);
+  const turn = { beforeLaunch: state?.beforeLaunch };
+  // Another turn may have failed while this one was on its way: its replay is not ours to give up.
+  const abandon = (reason: string): void => {
+    if (turnRetries.get(missionId) === state) abandonTurnRetry(missionId, reason);
+  };
   try {
     // Before a relaunch reopens or ends anything.
     turn.beforeLaunch?.({ checkOnly: true });
     let outcome: SendOutcome = await sendToAgent(missionId, text, undefined, origin, undefined, undefined, turn);
     if (outcome === 'no_live_process' && await respawnWithResume(missionId, text, undefined, origin, undefined, undefined, turn)) outcome = 'delivered';
-    if (outcome !== 'delivered') abandonTurnRetry(missionId, `the mission could not take the retry (${outcome})`);
+    if (outcome !== 'delivered') abandon(`the mission could not take the retry (${outcome})`);
   } catch (err) {
-    abandonTurnRetry(missionId, (err as Error).message);
+    abandon((err as Error).message);
   }
 }
 
 /** The replay never ran: the turn ends here, on its failure. */
 function abandonTurnRetry(missionId: string, reason: string): void {
   cancelTurnRetry(missionId);
+  dbApi.endReplayedTurn(missionId);
   console.warn(`[turn-retry] ${missionId.slice(0, 8)} retry abandoned: ${reason}`);
   const payload = { type: 'turn_retry_abandoned', reason };
   const row = dbApi.insertEvent(missionId, 'turn_retry_abandoned', payload);

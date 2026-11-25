@@ -267,7 +267,7 @@ import {
 } from '@/components/chat/chat-format';
 import { ChatComposerSlot } from '@/components/chat/composer';
 import { ComposerReplyProvider, MessageActionBar, mountMessageActionSlot, type ComposerReply } from '@/components/chat/message-actions';
-import { resultFigures, TurnUsageFooter, turnUsageView, type TurnUsageView } from '@/components/chat/turn-usage-footer';
+import { attachTurnUsage, foldOrphanUsage, resultFigures, TurnUsageFooter, turnUsageView, type TurnUsageView } from '@/components/chat/turn-usage-footer';
 import { ReplyQuote } from '@/components/chat/reply-quote';
 import type { SetupAvatarRequest } from '@/components/chat/setup-avatar-card';
 import { DelegationsBar } from '@/components/chat/delegations-bar';
@@ -514,6 +514,8 @@ type Msg = {
   danger?: boolean;
   /** Usage of the turn, under its last agent bubble. */
   turnUsage?: TurnUsageView;
+  /** Nothing but `turnUsage`: its turn has no bubble, or on an older page. */
+  usageOnly?: boolean;
   /** Permission-card payload (role === 'permission'). */
   perm?: {
     request_id: string;
@@ -3384,7 +3386,12 @@ export function ChatClient({
       if (!older.length) return false;
       const el = scrollRef.current;
       if (el) olderRestore.current = el.scrollHeight - el.scrollTop;
-      setMessages((current) => mergeOlderMessages(older, current));
+      // Counted apart: never a turn of the thread above.
+      const page = older.map((row) => (row.turn === undefined ? row : { ...row, turn: -1 - row.turn }));
+      setMessages((current) => {
+        const folded = foldOrphanUsage(page, current);
+        return mergeOlderMessages(folded.older, folded.current);
+      });
       setThreadAnchor(older[Math.max(0, older.length - THREAD_WINDOW_STEP)]!.id);
       return true;
     } catch {
@@ -4401,11 +4408,12 @@ export function ChatClient({
       // Images codex's `image_gen` wrote during the turn: the CLI never
       // mentions them, the daemon found and kept them (chat-media.ts).
       const generated = parseGeneratedMedia(payload.generated_media);
-      if (generated.length) {
+      const mediaId = generated.length ? crypto.randomUUID() : null;
+      if (mediaId) {
         const turn = turnSeq.current;
         setMessages((m) => [
           ...m,
-          { id: crypto.randomUUID(), role: 'agent', t: fmtTimeAt(meta.timestamp), content: '', media: generated, turn, step: 1 },
+          { id: mediaId, role: 'agent', t: fmtTimeAt(meta.timestamp), content: '', media: generated, turn, step: 1 },
         ]);
       }
       const turnUsage = turnUsageView(payload.timon_turn_usage);
@@ -4414,10 +4422,10 @@ export function ChatClient({
       if (cost || tok)
         setStats((s) => ({ tok: s.tok + tok, cost: s.cost + cost }));
       if (turnUsage) {
-        setMessages((m) => {
-          const at = m.map((row) => row.role === 'agent' && row.turn === closedTurn).lastIndexOf(true);
-          return at < 0 ? m : m.map((row, i) => (i === at ? { ...row, turnUsage } : row));
-        });
+        setMessages((m) => attachTurnUsage(
+          m, turnUsage, { turn: closedTurn, steered: payload.timon_steered === true, mediaId },
+          (): Msg => ({ id: crypto.randomUUID(), role: 'notice', t: fmtTimeAt(meta.timestamp), content: '' }),
+        ));
       }
       // result.usage is the SUMMED counters across every internal API
       // call of this turn — fine for cumulative totals (tokens in/out
@@ -6967,6 +6975,7 @@ function MessageBody({
           startedAt: tool.startedAt,
         }))
     : [];
+  if (msg.usageOnly && msg.turnUsage) return <TurnUsageFooter usage={msg.turnUsage} />;
   if (msg.role === 'notice' && msg.retryLine) {
     return <ProviderRetryNotice line={msg.retryLine} onRetry={onRetryTurn} />;
   }

@@ -25,6 +25,7 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { assertSpawnPinned } from './backends/sealed-spawn.js';
 import type { Backend, BuildSpawnOpts, NormalizedEvent, SessionDriver, SpawnResult } from './backends/types.js';
+import type { BeforeLaunch } from './background-model-calls.js';
 import { getHost } from './host/index.js';
 import { killProcessTree } from './host/kill-tree.js';
 import { stderrExcerpt } from './agent.js';
@@ -47,8 +48,8 @@ export type SessionOneShotArgs = {
   readonly openTimeoutMs: number;
   /** The whole one-shot, from the spawn; absent = only the driver's own idle limit. */
   readonly timeoutMs?: number;
-  /** Called right before the process starts; throws to stop the launch. */
-  readonly beforeLaunch?: () => void;
+  /** Called right before the process starts, and with `checkOnly` right before the prompt; throws to stop. */
+  readonly beforeLaunch?: BeforeLaunch;
   /** Seal and scratch folder of the launch; called more than once, so idempotent. */
   release(): void;
 };
@@ -202,6 +203,8 @@ export async function runSessionOneShot(args: SessionOneShotArgs): Promise<strin
       const left = Math.max(0, args.timeoutMs - (Date.now() - started));
       turnLimit = deadline(left, () => `oneShot timeout after ${duration(args.timeoutMs!)}`);
     }
+    // Withdrawn while the session opened: nothing was sent.
+    args.beforeLaunch?.({ checkOnly: true });
     const outcome = await Promise.race([
       orExit(driver.prompt(spawnOpts.message)),
       gone,

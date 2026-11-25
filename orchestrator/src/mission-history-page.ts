@@ -348,7 +348,7 @@ const emptyFold = (): PreludeFold => ({
 
 /** Bump when what a fold holds or how it is computed changes: a stored fold of
  *  another version would otherwise stay wrong for good, and is rebuilt instead. */
-export const PRELUDE_FOLD_VERSION = 2;
+export const PRELUDE_FOLD_VERSION = 5;
 
 const StoredFoldSchema = z.object({
   todo: z.array(z.object({ id: z.string(), name: z.string(), input: z.record(z.string(), z.unknown()) })),
@@ -394,11 +394,9 @@ function extendFold(missionId: string, base: PreludeFold, cut: number): PreludeF
   };
   type Result = { cost: number | null; tin: number | null; tout: number | null; mu: string | null };
   const results = scan<Result>(missionId, `id >= ? AND id < ? AND type = 'result' AND json_type(payload, '$.timon_echo') IS NOT 'true'`, [from, cut], 'ASC', {
-    columns: `id, CASE WHEN json_type(payload, '$.timon_turn_usage') = 'object'
-        THEN json_extract(payload, '$.timon_turn_usage.cost_usd')
-        ELSE json_extract(payload, '$.total_cost_usd') END AS cost,
-      json_extract(payload, '$.usage.input_tokens') AS tin,
-      json_extract(payload, '$.usage.output_tokens') AS tout,
+    columns: `id, json_extract(payload, '$.timon_turn_usage.cost_usd') AS cost,
+      json_extract(payload, '$.timon_turn_usage.input_tokens') AS tin,
+      json_extract(payload, '$.timon_turn_usage.output_tokens') AS tout,
       json_extract(payload, '$.modelUsage') AS mu`,
   });
   for (const r of results) {
