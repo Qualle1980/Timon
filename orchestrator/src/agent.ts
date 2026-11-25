@@ -309,7 +309,7 @@ export type RunningAgent = {
   backend: Backend;
   /** What allows the open turn, when nobody asked for it: its replay is asked too. */
   beforeLaunch?: BeforeLaunch;
-  /** Same for the turns sent while it runs, in order: theirs once it ends. */
+  /** Same for the turns sent to a line CLI while it runs, in order: theirs once it ends. */
   queuedGuards?: Array<BeforeLaunch | undefined>;
   /** The last `result` left a message already sent: the CLI goes on with it. */
   followUpOwed?: boolean;
@@ -2838,7 +2838,9 @@ export async function sendToAgent(
       if (!live.turnActive && permissionModeStale(live)) {
         return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage, turn.beforeLaunch);
       }
-      if (live.turnActive) {
+      if (live.session?.speaksProtocol) {
+        // Its session sets the guard of each turn as that turn starts.
+      } else if (live.turnActive) {
         (live.queuedGuards ??= []).push(turn.beforeLaunch);
       } else {
         live.beforeLaunch = turn.beforeLaunch;
@@ -6369,7 +6371,8 @@ function openMissionSession(
   return session = new MissionSession(driver, {
     emit,
     requestPermission: host.requestPermission,
-    onTurnStart: () => {
+    onTurnStart: (guard) => {
+      if (agent.session?.speaksProtocol) agent.beforeLaunch = guard?.beforeLaunch;
       if (!agent.turnActive) bus.publish({ kind: 'turn_started', missionId, at: Date.now() });
       agent.turnActive = true;
       agent.turnSince = Date.now();
@@ -6422,7 +6425,7 @@ function fallbackRejectedChat(agent: RunningAgent): void {
 
 /** The guard of a turn as its session asks it: the launch is counted already. */
 function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false): TurnGuard | undefined {
-  return beforeLaunch && { ask: () => beforeLaunch({ checkOnly: true }), refusalEnds };
+  return beforeLaunch && { ask: () => beforeLaunch({ checkOnly: true }), refusalEnds, beforeLaunch };
 }
 
 /** The thread keeps the end of a turn that was not sent, for whoever waits on it.
@@ -6437,7 +6440,7 @@ function logTurnNotSent(missionId: string, reason: string): void {
 function endRefusedTurn(agent: RunningAgent, reason: string): void {
   const { missionId } = agent;
   console.warn(`[agent] ${missionId.slice(0, 8)} turn not sent: ${reason}`);
-  agent.beforeLaunch = agent.queuedGuards?.shift();
+  agent.beforeLaunch = undefined;
   const open = agent.turnActive;
   agent.turnActive = false;
   agent.turnSince = Date.now();
@@ -6682,8 +6685,8 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   if (type === 'result') {
     fallbackRejectedChat(agent);
     if (!echo) {
-      agent.followUpOwed = !!agent.queuedGuards?.length;
-      if (agent.followUpOwed) agent.beforeLaunch = agent.queuedGuards!.shift();
+      agent.followUpOwed = !!agent.queuedGuards?.length || !!agent.session?.hasQueuedTurn;
+      if (agent.queuedGuards?.length) agent.beforeLaunch = agent.queuedGuards.shift();
     }
   }
 }

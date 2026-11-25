@@ -14,6 +14,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import type { BeforeLaunch } from './background-model-calls.js';
 import { isLineSessionDriver } from './backends/engine/index.js';
 import type {
   ApprovalScope, ImageAttachment, NormalizedEvent, PermissionDecision as SessionDecision, PermissionRequest, PermissionWait,
@@ -25,7 +26,7 @@ export type MissionSessionDeps = {
   /** The driver's events, into the runner's pipeline. */
   emit(ev: NormalizedEvent): void;
   /** A prompt is about to go to the agent: the turn is active from now on. */
-  onTurnStart(): void;
+  onTurnStart(guard?: TurnGuard): void;
   /** A turn was refused by its own guard right before it was sent: nothing reached
    *  the agent, and the session takes the next one. */
   onTurnRefused?(reason: string): void;
@@ -38,7 +39,7 @@ export type MissionSessionDeps = {
 };
 
 /** Asked right before a prompt goes to the agent; throws when it may not. */
-export type TurnGuard = { ask(): void; refusalEnds?: boolean };
+export type TurnGuard = { ask(): void; refusalEnds?: boolean; beforeLaunch?: BeforeLaunch };
 
 export class MissionSession {
   private chain: Promise<void> = Promise.resolve();
@@ -169,7 +170,7 @@ export class MissionSession {
         this.deps.onTurnRefused?.(err instanceof Error ? err.message : String(err));
         return;
       }
-      this.deps.onTurnStart();
+      this.deps.onTurnStart(guard);
       await this.driver.prompt(text, images);
     });
   }

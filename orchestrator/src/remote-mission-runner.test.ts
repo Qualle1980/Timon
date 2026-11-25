@@ -359,6 +359,73 @@ test('a background turn that waited behind another is asked again right before i
   await until(() => ended(missionId), 'the kill');
 });
 
+test('a question first in the queue keeps its guard when a message is sent before its turn starts', { timeout: 30_000 }, async () => {
+  const { BackgroundCallWithdrawnError } = await import('./background-model-calls.js');
+  const { turnRetryPending } = await import('./agent.js');
+  process.env.TIMON_TURN_RETRIES = '1';
+  process.env.TIMON_TURN_RETRY_BASE_MS = '20';
+  invalidateSettingsCache();
+  let hold: Promise<void> | null = null;
+  let release = (): void => {};
+  const prompts: string[] = [];
+  disposers.push(registerDialect(OWNER, 'memory-remote-late', {
+    ...memoryDialect, id: 'memory-remote-late',
+    openSession: (args) => {
+      const inner = memoryDialect.openSession({
+        ...args,
+        host: {
+          ...args.host,
+          emit: (ev) => args.host.emit(ev.type === 'result' && prompts.at(-1) === 'Is it done?'
+            ? { ...ev, payload: { type: 'result', subtype: 'success', is_error: true, result: 'API Error: Connection error.', duration_ms: 60_000, num_turns: 1 } }
+            : ev),
+        },
+      });
+      return {
+        get info() { return inner.info; },
+        start: () => inner.start(),
+        // The result is out before the prompt settles.
+        prompt: async (text, images) => {
+          prompts.push(text);
+          const outcome = await inner.prompt(text, images);
+          if (hold) await hold;
+          return outcome;
+        },
+        cancel: () => inner.cancel(),
+        close: () => inner.close(),
+      };
+    },
+  }));
+  disposers.push(registerProfile(OWNER, {
+    id: 'memory-remote-late', dialect: 'memory-remote-late', label: 'late', defaultModel: null, models: [], env: {},
+  }));
+  await recheckCredentials();
+  try {
+    const missionId = await spawnOn('memory-remote-late', 'hello', 'routine');
+    await until(() => results(missionId).length === 1, 'the first turn');
+    let allowed = true;
+    const beforeLaunch = (): void => { if (!allowed) throw new BackgroundCallWithdrawnError('withdrawn'); };
+    hold = new Promise<void>((resolve) => { release = resolve; });
+    assert.equal(await sendToAgent(missionId, 'a follow-up'), 'delivered');
+    await until(() => prompts.includes('a follow-up'), 'the running turn');
+    assert.equal(await sendToAgent(missionId, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch }), 'delivered');
+    await until(() => getTurnState(missionId)?.turnActive === false, 'its result');
+    assert.equal(await sendToAgent(missionId, 'one more'), 'delivered');
+    hold = null;
+    release();
+    await until(() => turnRetryPending(missionId), 'control: the question is to be replayed');
+    allowed = false;
+    await until(() => prompts.includes('one more') && !turnRetryPending(missionId), 'the end of the replay');
+    await tick(200);
+    assert.equal(prompts.filter((p) => p.includes('automatic retry')).length, 0, 'the replay was not sent');
+    killAgent(missionId, { source: 'test' });
+    await until(() => ended(missionId), 'the kill');
+  } finally {
+    delete process.env.TIMON_TURN_RETRIES;
+    delete process.env.TIMON_TURN_RETRY_BASE_MS;
+    invalidateSettingsCache();
+  }
+});
+
 test('a dropped turn fails the mission like a session that died', async () => {
   const missionId = await spawnOn(DROPS_TURN, 'hello');
   await until(() => ended(missionId), 'the failure');
