@@ -227,7 +227,6 @@ function draftsFor(agent: string, seg: PromptSegment): Draft[] {
             raw: r.text,
             edit_target: { kind: 'memory_rule' as const, rule_id: r.id },
           })),
-          ...(seg.pitfalls ?? []).map((text, i) => ({ id: `memory-pitfall-${i}`, label: 'pitfall', raw: text, edit_target: null })),
         ],
       }];
     case 'system-prompt':

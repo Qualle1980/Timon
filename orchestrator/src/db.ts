@@ -1678,7 +1678,7 @@ if (!ruleCols.includes('role')) db.exec(`ALTER TABLE memory_rules ADD COLUMN rol
 const proposalCols = new Set((db.prepare(`PRAGMA table_info(memory_proposals)`).all() as { name: string }[]).map((c) => c.name));
 for (const [name, type] of [
   ['role', 'TEXT'], ['tier', 'TEXT'], ['target_rule_id', 'INTEGER'], ['mission_id', 'TEXT'],
-  ['action', `TEXT NOT NULL DEFAULT 'new'`],
+  ['action', `TEXT NOT NULL DEFAULT 'new'`], ['change', 'TEXT'], ['target_state', 'TEXT'],
 ] as const) {
   if (!proposalCols.has(name)) db.exec(`ALTER TABLE memory_proposals ADD COLUMN ${name} ${type}`);
 }
@@ -4405,10 +4405,27 @@ export type MemoryProposalRow = {
   owner_user_id: string | null;
   role: string | null;
   tier: string | null;
-  action: 'new' | 'merge' | 'supersede';
+  action: 'new' | 'merge' | 'supersede' | 'update';
   target_rule_id: number | null;
   mission_id: string | null;
+  /** JSON `MemoryRuleChange` of an `update`. */
+  change: string | null;
+  /** `memoryRuleState` of the target when the proposal was made. */
+  target_state: string | null;
 };
+
+/** What accepting an `update` proposal does to its target. */
+export type MemoryRuleChange = {
+  scope?: string; project?: string | null; agent?: string | null; role?: string | null;
+  tier?: string; status?: 'archived';
+  /** The rule that takes over the target's support, and its state when proposed. */
+  into?: number; intoState?: string;
+};
+
+/** What a person decides on: a rule that differs in any of it is another one. */
+export function memoryRuleState(r: MemoryRuleRow): string {
+  return JSON.stringify([r.text, r.scope, r.project, r.agent, r.role, r.kind, r.tier, r.status]);
+}
 
 export type DreamProposalRow = {
   id: number;
@@ -8597,11 +8614,11 @@ export const dbApi = {
   countLearnings(): number {
     return (db.prepare(`SELECT COUNT(*) n FROM learnings`).get() as { n: number }).n;
   },
-  /** Aggregated counters for the Memory page. */
-  memoryCounts(): { learnings: number; pitfalls: number; rules: number } {
+  /** Aggregated counters for the Memory page; `agent`: the facts of that one only. */
+  memoryCounts(agent: string | null = null): { learnings: number; pitfalls: number; rules: number } {
     return {
-      learnings: (db.prepare(`SELECT COUNT(*) n FROM learnings`).get() as { n: number }).n,
-      pitfalls: (db.prepare(`SELECT COUNT(*) n FROM learnings WHERE kind='pitfall'`).get() as { n: number }).n,
+      learnings: (db.prepare(`SELECT COUNT(*) n FROM learnings WHERE ? IS NULL OR agent = ?`).get(agent, agent) as { n: number }).n,
+      pitfalls: (db.prepare(`SELECT COUNT(*) n FROM learnings WHERE kind='pitfall' AND (? IS NULL OR agent = ?)`).get(agent, agent) as { n: number }).n,
       rules: (db.prepare(`SELECT COUNT(*) n FROM memory_rules`).get() as { n: number }).n,
     };
   },
@@ -8627,7 +8644,7 @@ export const dbApi = {
     query: string,
     limit = 40,
     onlySource?: string,
-    opts: { project?: string | null; includeGlobal?: boolean; activeOnly?: boolean; reader?: { agent: string; role: string | null } } = {},
+    opts: { project?: string | null; agents?: readonly string[]; includeGlobal?: boolean; activeOnly?: boolean; reader?: { agent: string; role: string | null } } = {},
   ): { scope: string; id: string; file: string; kind: string; text: string; trust: MemoryRuleTrust }[] {
     const out: { scope: string; id: string; file: string; kind: string; text: string; trust: MemoryRuleTrust }[] = [];
     const fts = toFtsQuery(query);
@@ -8650,7 +8667,13 @@ export const dbApi = {
             scopeParts.push(`(r.scope = 'agent' AND r.agent = ?)`, `(r.scope = 'role' AND r.role = ? AND (r.project IS NULL OR r.project = ?))`);
             args.push(opts.reader.agent, opts.reader.role, opts.project);
           } else {
-            scopeParts.push(`(r.scope = 'agent')`, `(r.scope = 'role')`);
+            const agents = opts.agents ?? [];
+            scopeParts.push(`(r.scope = 'role' AND (r.project IS NULL OR r.project = ?))`);
+            args.push(opts.project);
+            if (agents.length) {
+              scopeParts.push(`(r.scope = 'agent' AND r.agent IN (${agents.map(() => '?').join(', ')}))`);
+              args.push(...agents);
+            }
           }
           filters.push(`(${scopeParts.join(' OR ')})`);
         }
@@ -8669,8 +8692,9 @@ export const dbApi = {
     }
     if (onlySource !== undefined) return out.slice(0, limit); // learnings belong to no plugin
     const like = `%${query.replace(/[%_\\]/g, '')}%`;
-    const learns = db.prepare(`SELECT agent, kind, text FROM learnings WHERE text LIKE ? AND (agent IS NULL OR agent NOT LIKE 'trash:%') AND (? IS NULL OR agent = ?) ORDER BY ts DESC LIMIT ?`)
-      .all(like, opts.reader?.agent ?? null, opts.reader?.agent ?? null, limit) as { agent: string | null; kind: string; text: string }[];
+    const learns = db.prepare(`SELECT agent, kind, text FROM learnings WHERE text LIKE ? AND (agent IS NULL OR agent NOT LIKE 'trash:%') AND (? IS NULL OR agent = ?) AND (? IS NULL OR project = ?) ORDER BY ts DESC LIMIT ?`)
+      .all(like, opts.reader?.agent ?? null, opts.reader?.agent ?? null,
+        opts.reader ? null : opts.project ?? null, opts.reader ? null : opts.project ?? null, limit) as { agent: string | null; kind: string; text: string }[];
     for (const l of learns) out.push({ scope: 'agent', id: l.agent ?? '?', file: 'learnings', kind: l.kind, text: l.text, trust: 'unknown' });
     const seen = new Set<string>();
     const dedup: typeof out = [];
@@ -8714,12 +8738,14 @@ export const dbApi = {
   updateRule(id: number, patch: {
     scope?: string; project?: string | null; agent?: string | null; role?: string | null;
     kind?: string; text?: string; tier?: string; status?: string; supersedes?: number | null;
+    /** Who wrote the new text; `editMemoryRule` sets them, never a request body. */
+    trust?: MemoryRuleTrust; actor?: string | null; mission_id?: string | null;
   }): MemoryRuleRow | undefined {
     const cur = db.prepare(`SELECT * FROM memory_rules WHERE id=?`).get(id) as MemoryRuleRow | undefined;
     if (!cur) return undefined;
     const sets: string[] = [];
     const args: unknown[] = [];
-    for (const k of ['scope', 'project', 'agent', 'role', 'kind', 'text', 'tier', 'status', 'supersedes'] as const) {
+    for (const k of ['scope', 'project', 'agent', 'role', 'kind', 'text', 'tier', 'status', 'supersedes', 'trust', 'actor', 'mission_id'] as const) {
       if (patch[k] !== undefined) { sets.push(`${k}=?`); args.push(patch[k]); }
     }
     if (!sets.length) return cur;
@@ -8787,7 +8813,9 @@ export const dbApi = {
                                     WHERE r.id = COALESCE(CASE WHEN a.action = 'merge' THEN a.target_rule_id END, a.rule_id))
                  THEN 1 ELSE 0 END AS rule_deleted
                  FROM memory_audit a ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.ts DESC LIMIT ?`;
-    return db.prepare(sql).all(...args, opts.limit ?? 100) as MemoryAuditRow[];
+    const rows = db.prepare(sql).all(...args, opts.limit ?? 100) as MemoryAuditRow[];
+    // The journal also holds what synthesis suggested and nobody accepted.
+    return opts.reader ? rows.map((r) => ({ ...r, candidate_text: null, rationale: null })) : rows;
   },
   listRules(opts: { scope?: string; project?: string | null; agent?: string | null; source?: string } = {}): MemoryRuleRow[] {
     const where: string[] = [];
@@ -8904,17 +8932,22 @@ export const dbApi = {
     scope?: string; project?: string | null; agent?: string | null;
     kind: string; text: string; rationale?: string | null; clusterSize?: number; source?: string;
     ownerUserId?: string | null; role?: string | null; tier?: string | null;
-    action?: 'new' | 'merge' | 'supersede'; targetRuleId?: number | null; missionId?: string | null;
+    action?: MemoryProposalRow['action']; targetRuleId?: number | null; missionId?: string | null;
+    change?: MemoryRuleChange | null;
+    /** The target as the proposer saw it; default: as it is now. */
+    target?: MemoryRuleRow;
   }): number {
+    const target = p.target ?? (p.targetRuleId == null ? undefined : this.getRule(p.targetRuleId));
     const info = db.prepare(
       `INSERT INTO memory_proposals (scope, project, agent, kind, text, rationale, cluster_size, source, status, created_at, owner_user_id,
-                                     role, tier, action, target_rule_id, mission_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
+                                     role, tier, action, target_rule_id, mission_id, change, target_state)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       p.scope ?? 'project', p.project ?? null, p.agent ?? null, p.kind, p.text,
       p.rationale ?? null, p.clusterSize ?? 1, p.source ?? 'synthesis', Date.now(),
       p.ownerUserId ?? null,
       p.role ?? null, p.tier ?? null, p.action ?? 'new', p.targetRuleId ?? null, p.missionId ?? null,
+      p.change ? JSON.stringify(p.change) : null, target ? memoryRuleState(target) : null,
     );
     return Number(info.lastInsertRowid);
   },
@@ -8942,11 +8975,21 @@ export const dbApi = {
   countPendingProposals(): number {
     return (db.prepare(`SELECT COUNT(*) n FROM memory_proposals WHERE status='pending'`).get() as { n: number }).n;
   },
-  mergeTargetGone(p: Pick<MemoryProposalRow, 'action' | 'target_rule_id'>): boolean {
-    return p.action === 'merge' && (p.target_rule_id === null || this.getRule(p.target_rule_id)?.status !== 'active');
+  /** A proposal that changes a rule speaks of the rule it was made from, not of what
+   *  an edit, a move or another decision made of it since. */
+  proposalStale(p: Pick<MemoryProposalRow, 'action' | 'target_rule_id' | 'target_state' | 'change'>): boolean {
+    if (p.action === 'new') return false;
+    const same = (id: number | null, state: string | null | undefined): boolean => {
+      const rule = id === null ? undefined : this.getRule(id);
+      return rule?.status === 'active' && memoryRuleState(rule) === state;
+    };
+    if (!same(p.target_rule_id, p.target_state)) return true;
+    const change = p.change ? JSON.parse(p.change) as MemoryRuleChange : {};
+    return change.into !== undefined && !same(change.into, change.intoState);
   },
   /** Decide a proposal. On 'accepted': insert the corresponding curated rule, or apply a
-   *  merge to its target. Sessions are fenced by the caller (`memory-queries.ts`). */
+   *  merge or a change to its target. Sessions are fenced by the caller
+   *  (`memory-session-fence.ts`). */
   decideProposal(
     id: number,
     status: 'accepted' | 'rejected',
@@ -8954,15 +8997,20 @@ export const dbApi = {
   ): MemoryRuleRow | undefined {
     const p = this.getProposal(id);
     if (!p || p.status !== 'pending') return undefined;
-    // A merge changes a rule that is there; without it, its text would come back as a new one.
-    if (status === 'accepted' && p.action === 'merge' && this.mergeTargetGone(p)) return undefined;
+    if (status === 'accepted' && this.proposalStale(p)) return undefined;
     const now = Date.now();
     let rule: MemoryRuleRow | undefined;
     const tx = db.transaction(() => {
       db.prepare(`UPDATE memory_proposals SET status=?, decided_at=? WHERE id=?`).run(status, now, id);
       if (status === 'accepted') {
         const target = p.target_rule_id === null ? undefined : this.getRule(p.target_rule_id);
-        if (p.action === 'merge' && target?.status === 'active') {
+        if (p.action === 'update' && target) {
+          const { into, intoState: _state, ...patch } = JSON.parse(p.change ?? '{}') as MemoryRuleChange;
+          if (into !== undefined) this.bumpRuleSupport(into, target.support || 1);
+          rule = this.updateRule(target.id, patch);
+          return;
+        }
+        if (p.action === 'merge' && target) {
           this.bumpRuleSupport(target.id, p.cluster_size);
           if (p.text !== target.text) {
             db.prepare(`UPDATE memory_rules SET text=?, trust='proposal_accepted', actor=?, mission_id=? WHERE id=?`)

@@ -14,7 +14,7 @@
  */
 import { daemonMessage } from './daemon-message.js';
 import { randomUUID } from 'node:crypto';
-import { dbApi, type LearningRow, type MemoryRuleRow } from './db.js';
+import { db, dbApi, type LearningRow, type MemoryRuleRow } from './db.js';
 import { loadConfig, type AgentConfig } from './agent.js';
 import { readMeta } from './projects.js';
 import { oneShotPrompt } from './summary.js';
@@ -170,7 +170,7 @@ export function applyCuration(
       dbApi.insertProposal({
         scope: target.scope, project: target.project, agent: target.agent,
         kind: target.kind, text, rationale, clusterSize: d.clusterSize ?? 1, source: 'synthesis',
-        role: target.role, action: 'merge', targetRuleId: target.id,
+        role: target.role, action: 'merge', targetRuleId: target.id, target,
       });
       dbApi.logMemoryAudit({
         ...auditBase, action: 'merge', targetRuleId: target.id,
@@ -194,6 +194,9 @@ export function applyCuration(
     if (effScope === 'project') ruleAgent = null;
     if (effScope === 'global') { project = null; ruleAgent = null; }
     if (!d.text) continue;
+    // A replacement of a rule that is not in the corpus replaces nothing: hallucinated, ignored.
+    const replaced = d.action === 'supersede' ? byId.get(d.targetId ?? -1) : undefined;
+    if (d.action === 'supersede' && !replaced) continue;
     const rationale = d.action === 'supersede'
       ? `${d.rationale ?? 'synthesis proposes a replacement'}; target_rule_id=${d.targetId ?? '?'}`
       : (d.rationale ?? 'synthesis proposes a new rule');
@@ -202,7 +205,7 @@ export function applyCuration(
       kind: d.kind ?? 'pitfall', text: d.text, rationale,
       clusterSize: d.clusterSize ?? 1, source: 'synthesis', role, tier: d.tier ?? null,
       action: d.action === 'supersede' ? 'supersede' : 'new',
-      targetRuleId: d.action === 'supersede' && d.targetId != null && byId.has(d.targetId) ? d.targetId : null,
+      targetRuleId: replaced?.id ?? null, target: replaced,
     });
     dbApi.logMemoryAudit({
       ...auditBase,
@@ -215,6 +218,21 @@ export function applyCuration(
     else stats.added++;
   }
   return stats;
+}
+
+/**
+ * Stores a run: the facts are consumed with the proposals and journal rows they
+ * led to, or not at all (the next run reads them again).
+ */
+export function storeCuration(
+  facts: LearningRow[], ...curation: Parameters<typeof applyCuration>
+): CurationStats {
+  return db.transaction(() => {
+    const stats = applyCuration(...curation);
+    // Even with 0 decisions: analysed, no point submitting them again.
+    dbApi.markLearningsSynthesized(facts.map((r) => r.id));
+    return stats;
+  })();
 }
 
 /** Curation of a scope (null slug = cross-project → global rules). */
@@ -251,16 +269,13 @@ async function curateProject(slug: string | null, requestedBy: ModelCallRequeste
   }
   const decisions = parseDecisions(out);
 
-  // Consumed facts → synthesized (even with 0 decisions: analysed, no point
-  // submitting them again).
-  dbApi.markLearningsSynthesized(rows.map((r) => r.id));
+  const runId = randomUUID();
+  const stats = storeCuration(rows, decisions, scope, slug, null, existing, runId);
   if (decisions.length === 0) {
     console.log(`[memory-curate] ${label}: ${rows.length} facts analysed, 0 decision`);
     return;
   }
 
-  const runId = randomUUID();
-  const stats = applyCuration(decisions, scope, slug, null, existing, runId);
   if (stats.proposed === 0 && stats.rejected === decisions.length) {
     console.log(`[memory-curate] ${label}: ${rows.length} facts → all rejected (${stats.rejected})`);
     return;

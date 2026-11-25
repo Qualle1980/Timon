@@ -20,7 +20,7 @@ import { agentAvatarSchema, applyAgentAvatar } from '../../agent-avatar.js';
 import { recordWriteOrigin } from '../../write-origin.js';
 import { GLOBAL_INSTRUCTIONS_FILE } from '../../paths.js';
 import { GLOBAL_INSTRUCTIONS_MAX_CHARS, readGlobalInstructions, writeGlobalInstructions } from '../../global-instructions.js';
-import { agentConfigRefusal, agentWideningDenied, canonicalizePermissionMode, isPrivilegedCaller, overrideAuthority, promptRewriteRefusal, rejectOverride, skillWideningDenied } from '../../users/privileged-overrides.js';
+import { agentConfigRefusal, agentWideningDenied, canonicalizePermissionMode, isPrivilegedCaller, memoryHomeRefusal, overrideAuthority, promptRewriteRefusal, rejectOverride, skillWideningDenied } from '../../users/privileged-overrides.js';
 import { listSkillAttachments } from '../../skill-attachments.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { browseAgentFiles, deleteAgentPath, mkdirAgentPath, moveAgentPath, openAgentFileRaw, openExternalFileRaw, readExternalFile, renameAgentPath, writeAgentFile, writeExternalFile } from '../../files.js';
@@ -819,7 +819,7 @@ export function registerRoutes(app: express.IRouter): void {
     const query = injectionsQuery.safeParse(req.query);
     if (!query.success) { res.status(400).json(apiError('invalid_query', 'Invalid query')); return; }
     if (!getAgent(req.params.name)) { res.status(404).json(apiError('agent_not_found', 'agent not found')); return; }
-    // The preview holds the rules and pitfalls of the agent: read like its memory.
+    // The preview holds the rules of the agent: read like its memory.
     const refusal = isMissionAuth(req.auth) ? delegationRefusal(req, req.params.name) : null;
     if (refusal) { rejectOverride(req, res, 'memory.read_denied', `agent:${req.params.name}`, refusal); return; }
     try {
@@ -942,6 +942,11 @@ export function registerRoutes(app: express.IRouter): void {
       const existing = existsSync(agentDir(body.name))
         ? (() => { try { return loadConfig(body.name!); } catch { return null; } })()
         : null;
+      const move = memoryHomeRefusal(req, existing, body.config ?? {});
+      if (move) {
+        rejectOverride(req, res, 'agent.config_denied', `agent:${body.name}`, move);
+        return;
+      }
       // Adding a tool or a stdio MCP server needs a person, whatever an
       // agent's token holds: checked before the privileged exemption, which a
       // developer-owner mission passes.
@@ -1222,6 +1227,11 @@ export function registerRoutes(app: express.IRouter): void {
         ?? ('skills' in patch ? skillWideningDenied(req, addedAgentSkills(req.params.name, patch.skills), req.params.name, configured) : null);
       if (widening) {
         rejectOverride(req, res, 'agent.config_denied', `agent:${req.params.name}`, widening);
+        return;
+      }
+      const move = configured && memoryHomeRefusal(req, configured, { ...configured, ...patch });
+      if (move) {
+        rejectOverride(req, res, 'agent.config_denied', `agent:${req.params.name}`, move);
         return;
       }
       // secu-4: same rule as the creation path — a non-superadmin may only

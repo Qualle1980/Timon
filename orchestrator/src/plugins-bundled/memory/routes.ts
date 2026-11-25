@@ -28,7 +28,7 @@ import { promptRewriteRefusal, rejectOverride } from '../../users/privileged-ove
 import { scopedDb } from '../../users/scoped-db.js';
 import { runBackfill } from '../../memory-backfill.js';
 import { MemoryRuleError, addMemoryRule, RULE_KINDS } from '../../memory-rule-add.js';
-import { addMemoryProposal, editMemoryRule, memoryOverview, removeMemoryRule, searchMemoryHits } from '../../memory-queries.js';
+import { addMemoryProposal, editMemoryRule, memoryOverview, removeMemoryRule, ruleReadableBy, searchMemoryHits, type MemoryReader } from '../../memory-queries.js';
 import { acceptMemoryProposal } from '../../memory-session-fence.js';
 import { runSynthesisNow } from '../../memory-synthesize.js';
 import { deleteProjectMemory, listProjectMemory, readProjectMemory, writeProjectMemory } from '../../projects.js';
@@ -144,8 +144,8 @@ function rejectForeignMemoryRead(req: Request, res: Response, target: { agent: s
 }
 
 /** What a mission may read of lists that span agents and projects; undefined for everyone else. */
-function missionScope(req: Request): { agent: string; project: string | null } | undefined {
-  return isMissionAuth(req.auth) ? { agent: missionReader(req).agent, project: missionProject(req) } : undefined;
+function missionScope(req: Request): MemoryReader | undefined {
+  return isMissionAuth(req.auth) ? { ...missionReader(req), project: missionProject(req) } : undefined;
 }
 
 /** A list that spans agents: the right the memory files need. A mission's is bounded to its own. */
@@ -346,8 +346,8 @@ export function registerRoutes(app: Router): void {
       const status = action === 'accept' ? 'accepted' : 'rejected';
       const changed = p.status === 'pending';
       let rule = undefined as ReturnType<typeof dbApi.decideProposal>;
-      if (changed && status === 'accepted' && dbApi.mergeTargetGone(p)) {
-        res.status(409).json(apiError('proposal_refused', 'the rule this proposal merges into is no longer active'));
+      if (changed && status === 'accepted' && dbApi.proposalStale(p)) {
+        res.status(409).json(apiError('proposal_refused', 'the rule this proposal changes is gone or was changed since'));
         return;
       }
       if (changed) {
@@ -456,15 +456,8 @@ export function registerRoutes(app: Router): void {
       if (typeof req.query.agent === 'string' && req.query.agent) opts.agent = req.query.agent;
       // P07.4: a mission of project A cannot list B by passing another project.
       let rules = dbApi.listRules(opts);
-      if (isMissionAuth(req.auth)) {
-        const project = missionProject(req);
-        const reader = missionReader(req);
-        rules = rules.filter((r) => r.status === 'active').filter((r) =>
-          r.scope === 'global'
-          || (r.scope === 'role' && r.role !== null && r.role === reader.role && (r.project === null || r.project === project))
-          || (r.scope === 'project' && r.project === project)
-          || (r.scope === 'agent' && r.agent === reader.agent));
-      }
+      const reader = missionScope(req);
+      if (reader) rules = rules.filter((r) => ruleReadableBy(r, reader));
       res.json({ rules });
     } catch (err) { res.status(400).json(apiError('memory_rule_refused', (err as Error).message, { detail: (err as Error).message })); }
   });
@@ -511,7 +504,9 @@ export function registerRoutes(app: Router): void {
         if (k in b) (patch as Record<string, unknown>)[k] = b[k];
       }
       if ('supersedes' in b) patch.supersedes = b.supersedes == null ? null : Number(b.supersedes);
-      const edited = editMemoryRule(id, patch);
+      const edited = editMemoryRule(id, patch, {
+        trust: isPersonAuth(req.auth) ? 'person' : 'unknown', actor: requestActor(req).id,
+      });
       if (!edited) { res.status(404).json(apiError('rule_not_found', 'rule not found')); return; }
       res.json({ ...edited.rule, fresh_conversation: edited.freshConversation });
     } catch (err) { res.status(400).json(apiError('memory_rule_refused', (err as Error).message, { detail: (err as Error).message })); }

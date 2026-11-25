@@ -21,14 +21,14 @@ import { existsSync, realpathSync } from 'node:fs';
 import { sep } from 'node:path';
 import { dbApi } from '../db.js';
 import { auditRequest } from './audit-actor.js';
-import { requestHasPermission, forbidden } from './identity.js';
+import { requestHasPermission, forbidden, isMissionAuth } from './identity.js';
 import { isDeveloperAccount } from './agent-permissions.js';
 import { userAllows } from './permissions.js';
 import { catalogBackend, catalogClaimsModel, resolvedPermissionModeFor } from '../backends/catalog.js';
 import { implicitBackendName, defaultBackendName } from '../backends/index.js';
 import { accountInstanceRefusal } from '../backends/account-launch.js';
 import { loadConfig, type AgentConfig } from '../agent-config.js';
-import { delegationRefusal } from '../delegation-guard.js';
+import { delegationRefusal, tokenMission } from '../delegation-guard.js';
 import { getMcp } from '../mcp.js';
 import { isInjectedMcpServer } from '../injected-mcp.js';
 import { readSkillsAllowedTools } from '../skills.js';
@@ -820,6 +820,24 @@ export function promptRewriteRefusal(req: Request, target: string): string | nul
     }
   }
   return delegationRefusal(req, target);
+}
+
+/**
+ * Project and role decide whose memory an agent reads and proposes to, so a
+ * mission does not set them: not on an agent that exists (its own included),
+ * and not on a new one outside its own project. A mission without a project
+ * still starts agents in one.
+ */
+export function memoryHomeRefusal(req: Request, current: AgentConfig | null, next: AgentConfig): string | null {
+  if (!isMissionAuth(req.auth)) return null;
+  const projectOf = (c: AgentConfig): string | null => c.project ?? projectFromCwd(c.cwd) ?? null;
+  const wanted = projectOf(next);
+  if (current) {
+    if (wanted !== projectOf(current)) return 'a mission does not move an agent to another project';
+    return (next.role ?? null) === (current.role ?? null) ? null : 'a mission does not change the role of an agent';
+  }
+  const own = (() => { try { return projectOf(loadConfig(tokenMission(req)?.agent_name ?? '')); } catch { return null; } })();
+  return own === null || wanted === null || wanted === own ? null : `project "${wanted}" is not the project of this mission`;
 }
 
 /* ── Kanban task (POST /api/tasks, PATCH /api/tasks/:id) ─────────────────── */

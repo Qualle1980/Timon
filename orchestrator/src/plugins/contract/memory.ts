@@ -6,6 +6,17 @@ export type MemoryOverview = {
   proposals: {
     id: number; hash: string; slug: string | null; scope: string; kind: string; text: string;
     rationale: string | null; count: number; ts: string;
+    agent: string | null; role: string | null; tier: string | null;
+    /** What accepting does: a new rule, or a change of the rule `targetText` quotes. */
+    action: 'new' | 'merge' | 'supersede' | 'update';
+    targetText: string | null;
+    /** An `update`: the fields it sets; `intoText`: the rule that absorbs the target. */
+    change: {
+      scope?: string; project?: string | null; agent?: string | null; role?: string | null;
+      tier?: string; status?: string; intoText?: string | null;
+    } | null;
+    /** The rule changed since the proposal: it can only be rejected. */
+    stale: boolean;
   }[];
 };
 

@@ -48,6 +48,11 @@ function installedAgents(): AgentTarget[] {
   return out;
 }
 
+/** The installed agents of a project, as the recall resolves it. */
+export function agentsOfProject(project: string): string[] {
+  return installedAgents().filter((a) => a.project === project).map((a) => a.name);
+}
+
 function reaches(rule: RuleTarget, agent: AgentTarget): boolean {
   switch (rule.scope) {
     case 'agent': return !!rule.agent && rule.agent.toLowerCase() === agent.name.toLowerCase();

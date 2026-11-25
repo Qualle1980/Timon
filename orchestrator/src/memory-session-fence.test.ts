@@ -23,7 +23,7 @@ const { upsertAgent, resolveSpawnResume } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
 const { registerDialect, registerProfile } = await import('./backends/registry.js');
 const { invalidateSettingsCache } = await import('./settings.js');
-const { agentsReachedByRule } = await import('./memory-session-fence.js');
+const { acceptMemoryProposal, agentsReachedByRule } = await import('./memory-session-fence.js');
 const { removeMemoryRule } = await import('./memory-queries.js');
 const { applyCuration } = await import('./memory-synthesize.js');
 const { applyBackfillDecisions } = await import('./memory-backfill.js');
@@ -240,7 +240,7 @@ test('synthesis: a supersede becomes a proposal and leaves the active rule', () 
   assert.equal(resolveSpawnResume(bystander.agent, randomUUID(), undefined), bystander.session);
 });
 
-test('backfill: archive, merge and re-scope fence the project agents, a re-tier does not', () => {
+test('backfill: accepting an archive, a merge or a re-scope fences the project agents, a re-tier does not', () => {
   type Decisions = Parameters<typeof applyBackfillDecisions>[0];
   const run = (project: string, decisions: (ids: number[]) => Decisions) => {
     const reached = agentWithSession({ project });
@@ -249,6 +249,8 @@ test('backfill: archive, merge and re-scope fence the project agents, a re-tier 
       storedRule({ scope: 'project', project, text: `${project} rule B` })];
     const rules = ids.map((id) => dbApi.getRule(id)!);
     applyBackfillDecisions(decisions(ids), rules, 'project', project, new Set([project]), randomUUID());
+    assert.equal(resolveSpawnResume(reached.agent, randomUUID(), undefined), reached.session, 'a proposal fences nobody');
+    for (const p of dbApi.listPendingProposals(project)) acceptMemoryProposal(p, 'accepted', null);
     return { reached, bystander, ids };
   };
   const slug = () => `bf-${randomUUID().slice(0, 6)}`;

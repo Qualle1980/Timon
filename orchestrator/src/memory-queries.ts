@@ -3,9 +3,9 @@
  * CLI / MCP tools that call them, and `ctx.memory` (`plugins/memory-facade.ts`).
  * Extracted verbatim from `plugins-bundled/memory/routes.ts`.
  */
-import { dbApi, type DbViewer, type MemoryProposalRow, type MemoryRuleRow } from './db.js';
+import { dbApi, type DbViewer, type MemoryProposalRow, type MemoryRuleChange, type MemoryRuleRow, type MemoryRuleTrust } from './db.js';
 import { emitMemoryRuleEvent, type PluginMemoryActor } from './memory-rule-events.js';
-import { deleteMemoryRuleAndFence, reviseMemoryRule } from './memory-session-fence.js';
+import { agentsOfProject, deleteMemoryRuleAndFence, reviseMemoryRule } from './memory-session-fence.js';
 import { listProjects } from './projects.js';
 import { settingNum } from './settings.js';
 import { scopedDb } from './users/scoped-db.js';
@@ -17,9 +17,22 @@ export type { MemoryOverview, MemorySearchResult } from './plugins/contract/memo
    LIKE, deduplicated. */
 const SEARCH_SNIPPET = 240;
 
-/** `reader`: a mission, which sees the proposals of its own agent and project only. */
-export function memoryOverview(viewer: DbViewer | null, reader?: { agent: string; project: string | null }): MemoryOverview {
-  const c = dbApi.memoryCounts();
+/** Who a mission is to the memory: its agent, and that agent's project and role. */
+export type MemoryReader = { agent: string; project: string | null; role: string | null };
+
+/** The rules a mission may read: those its own recall could bring. */
+export function ruleReadableBy(r: MemoryRuleRow, reader: MemoryReader): boolean {
+  return r.status === 'active' && (r.scope === 'global'
+    || (r.scope === 'role' && r.role !== null && r.role === reader.role && (r.project === null || r.project === reader.project))
+    || (r.scope === 'project' && r.project !== null && r.project === reader.project)
+    || (r.scope === 'agent' && r.agent === reader.agent));
+}
+
+/** `reader`: a mission, which sees and counts what its own agent and project hold only. */
+export function memoryOverview(viewer: DbViewer | null, reader?: MemoryReader): MemoryOverview {
+  const c = dbApi.memoryCounts(reader?.agent ?? null);
+  const rules = reader ? dbApi.listRules().filter((r) => ruleReadableBy(r, reader)).length : c.rules;
+  const projects = reader ? Number(reader.project !== null) : listProjects().length;
   const pending = scopedDb(viewer).listPendingProposals().filter((p) => !reader
     || (p.scope === 'agent' && p.agent === reader.agent)
     || (p.scope === 'project' && p.project !== null && p.project === reader.project));
@@ -29,11 +42,21 @@ export function memoryOverview(viewer: DbViewer | null, reader?: { agent: string
     id: p.id, hash: String(p.id), slug: p.project, scope: p.scope,
     kind: p.kind, text: p.text, rationale: p.rationale, count: p.cluster_size,
     ts: new Date(p.created_at).toISOString(),
+    agent: p.agent, role: p.role, tier: p.tier, action: p.action,
+    targetText: p.target_rule_id === null ? null : dbApi.getRule(p.target_rule_id)?.text ?? null,
+    change: changeView(p), stale: dbApi.proposalStale(p),
   }));
   return {
-    counts: { facts: c.learnings, pitfalls: c.pitfalls, rules: c.rules, pending: pending.length, projects: listProjects().length },
+    counts: { facts: c.learnings, pitfalls: c.pitfalls, rules, pending: pending.length, projects },
     proposals,
   };
+}
+
+/** What an `update` changes, without the bookkeeping of the proposal. */
+function changeView(p: MemoryProposalRow): MemoryOverview['proposals'][number]['change'] {
+  if (!p.change) return null;
+  const { into, intoState: _state, ...fields } = JSON.parse(p.change) as MemoryRuleChange;
+  return into === undefined ? fields : { ...fields, intoText: dbApi.getRule(into)?.text ?? null };
 }
 
 /** `onlySource` restricts the hits to the rules carrying that `source` (a plugin's own). */
@@ -46,6 +69,7 @@ export function searchMemoryHits(
   if (!q) return { q: '', count: 0, hits: [] };
   const hits = dbApi.searchMemory(q, settingNum('TIMON_MEMORY_SEARCH_CAP'), onlySource, {
     project: opts.project,
+    agents: opts.project && !opts.reader ? agentsOfProject(opts.project) : undefined,
     includeGlobal: opts.includeGlobal,
     reader: opts.reader,
     activeOnly: true,
@@ -89,13 +113,15 @@ export function deleteMemoryRule(id: number, actor: PluginMemoryActor = { kind: 
  * Manual edit of a rule. An edit that takes something away from the agents
  * (text, audience, deactivation) fences the agents the OLD rule reached, as a
  * deletion does; `freshConversation` names them. `undefined` when the rule
- * does not exist.
+ * does not exist. A new wording is `author`'s, not its former writer's.
  */
 export function editMemoryRule(
   id: number,
   patch: Parameters<typeof dbApi.updateRule>[1],
+  author: { trust: MemoryRuleTrust; actor: string | null },
 ): { rule: MemoryRuleRow; freshConversation: string[] } | undefined {
-  return reviseMemoryRule(id, patch);
+  const reworded = patch.text !== undefined && patch.text !== dbApi.getRule(id)?.text;
+  return reviseMemoryRule(id, reworded ? { ...patch, ...author, mission_id: null } : patch);
 }
 
 /** Stores a proposal and returns it to the caller that made it. */

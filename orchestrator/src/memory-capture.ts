@@ -126,8 +126,7 @@ async function captureMission(missionId: string): Promise<void> {
     if (batchSeen.has(hash)) continue; // same fact repeated within one extraction
     batchSeen.add(hash);
     // Raw facts → learnings table (status raw). The nightly synthesiser
-    // generalises them into candidate rules; the recent raw pitfalls are also
-    // surfaced at recall (recentPitfalls) while waiting for the synthesis.
+    // generalises them into candidate rules.
     dbApi.insertLearning({ missionId, agent, project, role, kind: f.kind, text: f.text, hash, ts });
     n++;
   }
