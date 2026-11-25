@@ -33,7 +33,7 @@ import { MissionOriginIcon } from '@/components/mission-origin-icon';
 import { MISSION_ORIGIN_FILTERS, isMissionOrigin, type MissionOrigin } from '@/lib/mission-origin';
 import { getLocale, t } from '@/lib/i18n';
 import { dateTimeFormat, numberFormat } from '@/lib/intl';
-import { resultCost } from '@/components/chat/turn-usage-footer';
+import { resultCost, sumKnown } from '@/components/chat/turn-usage-footer';
 import { chatHref } from '@/lib/chat-island-params';
 import { forgetChatMission } from '@/lib/chat-mission-cache';
 
@@ -115,12 +115,6 @@ const STATUS_TONE: Record<Row['status'], { chip: string; dot: string }> = {
     dot: 'bg-muted-foreground/50',
   },
 };
-
-/** Sum of what is known; null when nothing is. */
-function sumKnown(values: Array<number | null>): number | null {
-  const known = values.filter((n): n is number => n !== null);
-  return known.length ? known.reduce((s, n) => s + n, 0) : null;
-}
 
 function paletteFor(name: string) {
   const c = [

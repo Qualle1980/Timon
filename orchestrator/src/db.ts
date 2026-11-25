@@ -6945,11 +6945,17 @@ export const dbApi = {
     const owner = ownerSql(opts.viewer ?? null, 'missions', 'm.owner_user_id');
     const month = opts.month ?? null;
     const backend = opts.backend ?? null;
+    // The failed attempts Timon replayed before turn `t` are part of it.
+    const attemptWithout = (missing: string): string =>
+      `EXISTS (SELECT 1 FROM turn_usage r WHERE r.mission_id = t.mission_id AND r.replayed = 1 AND r.event_id < t.event_id AND ${missing}
+                AND NOT EXISTS (SELECT 1 FROM turn_usage n WHERE n.mission_id = t.mission_id AND n.replayed = 0
+                                 AND n.event_id > r.event_id AND n.event_id < t.event_id))`;
     return db.prepare(
       `SELECT strftime('%Y-%m', t.ts / 1000, 'unixepoch') AS month, t.backend AS backend, SUM(t.replayed = 0) AS turns,
               SUM(t.cost_usd) AS cost_usd, SUM(t.input_tokens) AS tokens_in, SUM(t.output_tokens) AS tokens_out,
-              SUM(t.replayed = 0 AND t.cost_usd IS NULL) AS unknown_cost_turns,
-              SUM(t.replayed = 0 AND (t.input_tokens IS NULL OR t.output_tokens IS NULL)) AS unknown_token_turns
+              SUM(t.replayed = 0 AND (t.cost_usd IS NULL OR ${attemptWithout('r.cost_usd IS NULL')})) AS unknown_cost_turns,
+              SUM(t.replayed = 0 AND (t.input_tokens IS NULL OR t.output_tokens IS NULL
+                OR ${attemptWithout('(r.input_tokens IS NULL OR r.output_tokens IS NULL)')})) AS unknown_token_turns
          FROM turn_usage t JOIN missions m ON m.id = t.mission_id
         WHERE (? IS NULL OR strftime('%Y-%m', t.ts / 1000, 'unixepoch') = ?)
           AND (? IS NULL OR t.backend = ?) AND ${owner.sql}

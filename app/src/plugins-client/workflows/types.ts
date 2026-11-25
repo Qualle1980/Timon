@@ -350,7 +350,13 @@ export function formatDuration(ms: number | null | undefined): string {
 export function formatTokensKnown(tokensIn: number | null | undefined, tokensOut: number | null | undefined): string {
   const total = (tokensIn ?? 0) + (tokensOut ?? 0);
   if (tokensIn != null && tokensOut != null) return formatTokens(total);
-  return total > 0 ? `≥${formatTokens(total)}` : '—';
+  if (total <= 0) return '—';
+  // Rounded down: a floor must not say more than was reported.
+  const down = (unit: number, step: number): number => Math.floor(total / (unit * step)) * step;
+  const floor = total < 1000 ? total
+    : total < 1_000_000 ? Math.round(down(1000, total < 10_000 ? 0.1 : 1) * 1000)
+    : Math.round(down(1_000_000, 0.1) * 1_000_000);
+  return `≥${formatTokens(floor)}`;
 }
 
 export function formatTokens(total: number | null | undefined): string {

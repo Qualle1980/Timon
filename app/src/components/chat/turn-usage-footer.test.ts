@@ -7,7 +7,10 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  attachTurnUsage,
+  foldOrphanUsage,
   missionFigures,
+  sumKnown,
   resultCost,
   resultFigures,
   TurnUsageFooter,
@@ -81,4 +84,38 @@ test('a very small charge is not shown as zero', () => {
     usage: { backend: 'pi', usedModel: 'm', inputTokens: 1, outputTokens: 1, costUsd: 0.00004 },
   }));
   assert.match(html, /&lt;\$0\.0001/);
+});
+
+test('a known zero beside an unknown figure is not a total of zero', () => {
+  assert.equal(sumKnown([0, null]), null);
+  assert.equal(sumKnown([5, null]), 5);
+  assert.equal(sumKnown([0, 0]), 0);
+  assert.equal(sumKnown([]), null);
+});
+
+const usage = turnUsageView({ backend: 'pi', cost_usd: 1 })!;
+type Row = { id: string; role: string; turn?: number; turnUsage?: typeof usage; usageOnly?: boolean };
+const orphan = (): Row => ({ id: 'o', role: 'notice' });
+const used = (rows: Row[]) => rows.filter((r) => r.turnUsage).map((r) => r.id);
+
+test('the footer goes under the last bubble of its turn, a steered one included', () => {
+  const rows: Row[] = [{ id: 'u', role: 'user' }, { id: 'a', role: 'agent', turn: 3 }, { id: 'b', role: 'agent', turn: 3 }];
+  assert.deepEqual(used(attachTurnUsage(rows, usage, { turn: 3 }, orphan)), ['b']);
+  // The stop moved the counter on before the stopped process had said its last.
+  assert.deepEqual(used(attachTurnUsage(rows, usage, { turn: 4, steered: true }, orphan)), ['b']);
+  assert.deepEqual(used(attachTurnUsage(rows, usage, { turn: 4 }, orphan)), []);
+  // The media bubble of this very result, never the one of the result before.
+  const media: Row[] = [...rows, { id: 'm', role: 'agent', turn: 4 }];
+  assert.deepEqual(used(attachTurnUsage(media, usage, { turn: 3, mediaId: 'm' }, orphan)), ['m']);
+});
+
+test('an answer cut from its result by a page boundary gets its footer back', () => {
+  const page = attachTurnUsage([] as Row[], usage, { turn: 0 }, orphan);
+  assert.deepEqual([used(page), page[0]!.usageOnly], [['o'], true]);
+  const current: Row[] = [...page, { id: 'u2', role: 'user' }, { id: 'a2', role: 'agent', turn: 1 }];
+  const folded = foldOrphanUsage<Row>([{ id: 'u', role: 'user' }, { id: 'a', role: 'agent', turn: 0 }], current);
+  assert.deepEqual([used(folded.older), folded.current.map((r) => r.id)], [['a'], ['u2', 'a2']]);
+  // An older page that ends on a person's message holds no answer to put it under.
+  const none = foldOrphanUsage<Row>([{ id: 'a', role: 'agent', turn: 0 }, { id: 'u', role: 'user' }], current);
+  assert.deepEqual([used(none.older), none.current], [[], current]);
 });

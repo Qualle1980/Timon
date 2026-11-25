@@ -249,8 +249,12 @@ test('month: a turn Timon replayed is one turn, what its failure cost is kept', 
   turn(id, { type: 'result', subtype: 'error', is_error: true, timon_retry: { attempt: 2 } }, {}, undefined, 'replayed');
   turn(id, result(0.2), {}, undefined, 'replayed');
   const [bucket] = dbApi.monthlyTurnUsage({ backend: 'replayed' });
-  assert.deepEqual([bucket!.turns, bucket!.unknown_cost_turns, bucket!.unknown_token_turns], [1, 0, 0]);
+  assert.deepEqual([bucket!.turns, bucket!.unknown_cost_turns, bucket!.unknown_token_turns], [1, 1, 1], 'an attempt of that turn reported nothing');
+  turn(id, result(0.2), {}, undefined, 'replayed');
+  const after = dbApi.monthlyTurnUsage({ backend: 'replayed' })[0]!;
+  assert.deepEqual([after.turns, after.unknown_cost_turns, after.unknown_token_turns], [2, 1, 1], 'the next turn is whole');
   near(bucket!.cost_usd, 0.3);
+
 });
 
 test('the total does not depend on which backend came first', () => {
