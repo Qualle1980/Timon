@@ -4106,7 +4106,12 @@ export async function steerMission(
   const session = live.session;
 
   if (session?.speaksProtocol && session.canSteer && !images?.length) {
+    const beforeLaunch = live.beforeLaunch;
     if (!(await session.steer(cleaned))) return { outcome: 'no_turn' };
+    // The accepted instruction owns the turn, even if it failed while the steer was acknowledged.
+    if (live.beforeLaunch === beforeLaunch) live.beforeLaunch = undefined;
+    const retry = turnRetries.get(missionId);
+    if (retry?.beforeLaunch && retry.beforeLaunch === beforeLaunch) retry.beforeLaunch = undefined;
     // The instruction is part of the conversation: it shows in the thread, and a
     // resumed session finds it in the transcript.
     logUserInput(live, cleaned, undefined, origin ?? null, presentation ?? null);

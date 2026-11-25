@@ -1420,6 +1420,25 @@ export const CLOSURE_QUESTION =
   '- If yes, close the task now with `kanban_mark_as_done` (comment mandatory).\n' +
   '- If not, finish your work, then close the task.';
 
+type TurnInputPayload = { message?: { content?: unknown }; origin?: { kind?: string; turn_retry?: unknown } };
+
+function isTurnInput(p: TurnInputPayload): boolean {
+  const content = p.message?.content;
+  return p.origin?.turn_retry === undefined && !(Array.isArray(content)
+    && content.every((block: { type?: unknown } | null) => block?.type === 'tool_result'));
+}
+
+function isClosureQuestion(p: TurnInputPayload): boolean {
+  return p.origin?.kind === 'system' && p.message?.content === CLOSURE_QUESTION;
+}
+
+function turnInputsAfter(missionId: string, eventId: number): TurnInputPayload[] {
+  const rows = dbApi.scanMissionEvents(missionId, {
+    where: "type = 'user' AND id > ?", params: [eventId], order: 'ASC', columns: 'id, payload',
+  }) as { payload: string }[];
+  return rows.map((row) => JSON.parse(row.payload) as TurnInputPayload).filter(isTurnInput);
+}
+
 /**
  * A task mission ended its turn without closing its task: ask the agent, who
  * is the one that knows, instead of deciding for it (TIM-0092). Without this,
@@ -1471,12 +1490,19 @@ export async function askUnclosedTaskMission(
   let launched = false;
   // The turn before the question: the question's own failure says nothing about the work.
   const workFailed = missionLastTurnFailed(missionId);
+  const beforeQuestion = dbApi.getLastEventId(missionId);
   // Kept for the replays of this turn: each is one more call, and the setting may be withdrawn meanwhile.
   const beforeLaunch: BeforeLaunch = (opts) => {
     try {
       assertBackgroundCallStillAllowed('closure_question');
     } catch (err) {
-      if (!workFailed) dbApi.markMissionClosureRefused(missionId);
+      if (!workFailed) {
+        // A newer input may already be running when this question's retry is refused.
+        const inputs = turnInputsAfter(missionId, beforeQuestion);
+        if (inputs.length === 0 || (launched && inputs.length === 1 && isClosureQuestion(inputs[0]!))) {
+          dbApi.markMissionClosureRefused(missionId);
+        }
+      }
       throw err;
     }
     if (opts?.checkOnly) return;
@@ -1521,8 +1547,7 @@ export function reattachedTurnGuard(missionId: string): BeforeLaunch | undefined
 export function reattachedTurnState(missionId: string): { beforeLaunch?: BeforeLaunch; continuingFallback: boolean } {
   const m = dbApi.getMission(missionId);
   if (!m) return { continuingFallback: false };
-  type TurnEvent = {
-    message?: { content?: unknown }; origin?: { kind?: string; turn_retry?: unknown };
+  type TurnEvent = TurnInputPayload & {
     timon_retry?: unknown; timon_steered?: unknown; timon_echo?: unknown;
     cause?: string; cause_detail?: string; previous_backend?: string; context_mode?: string;
   };
@@ -1546,9 +1571,7 @@ export function reattachedTurnState(missionId: string): { beforeLaunch?: BeforeL
   }
   const continuingFallback = continued.has(lastResultId);
   // A tool result is a `user` row too, and no input of a turn.
-  const inputs = rows.filter((row) => row.type === 'user' && row.p.origin?.turn_retry === undefined
-    && !(Array.isArray(row.p.message?.content)
-      && (row.p.message.content as { type?: unknown }[]).every((block) => block?.type === 'tool_result')));
+  const inputs = rows.filter((row) => row.type === 'user' && isTurnInput(row.p));
   // Each turn that ended took one input: what is left is the running one, then those that waited.
   // A retryable failure ends its turn when its replay is abandoned or replaced by new input.
   const ended = rows.filter((row, i) => {
@@ -1558,16 +1581,19 @@ export function reattachedTurnState(missionId: string): { beforeLaunch?: BeforeL
     return next !== undefined && (next.type === 'turn_retry_abandoned' || inputs.includes(next));
   }).length;
   const question = inputs.slice(Math.min(ended, Math.max(0, inputs.length - 1)))
-    .find((row) => row.p.origin?.kind === 'system' && row.p.message?.content === CLOSURE_QUESTION);
+    .find((row) => isClosureQuestion(row.p));
   const reason = question ? 'closure_question' : m.source_channel === 'librarian' && ended === 0 ? 'librarian' : null;
   if (!reason) return { continuingFallback };
   // The result before the question: what followed says nothing about the work.
   const workFailed = question && missionLastTurnFailed(missionId, question.id);
+  const beforeReattach = rows.at(-1)?.id ?? 0;
   const beforeLaunch: BeforeLaunch = (opts) => {
     try {
       assertBackgroundCallStillAllowed(reason);
     } catch (err) {
-      if (question && !workFailed) dbApi.markMissionClosureRefused(missionId);
+      if (question && !workFailed && turnInputsAfter(missionId, beforeReattach).length === 0) {
+        dbApi.markMissionClosureRefused(missionId);
+      }
       throw err;
     }
     // Its first call was counted before the restart; whatever launches now is one more.

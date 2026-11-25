@@ -165,6 +165,8 @@ Providers that come with Timon are not asked for any authorization.
 
 Librarian retries on a fallback provider still require the `librarian` allowance after a daemon restart. If a task closure question never starts, it does not count as an unknown call and can be asked again on a later turn.
 
+When a provider accepts a live steer during a closure question, automatic retries of the redirected turn can continue without the `closure_question` allowance. If you withdraw that allowance, newer follow-up turns still get normal crash recovery.
+
 ### Connection and API key on a provider's page
 
 Choose a provider in **Settings → AI models → Providers** to open its page. Two sections deal with how Timon reaches it, each shown only when it applies:
