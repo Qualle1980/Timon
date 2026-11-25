@@ -261,6 +261,51 @@ test('a question the background gate refuses: the idle reap ends the task instea
   } finally { stop(); }
 });
 
+test('a mission whose question was refused hands its task to a person when its process is lost, whoever notices', async (t) => {
+  const allow = (reasons: string): void => {
+    process.env.TIMON_BACKGROUND_MODEL_CALLS = reasons;
+    setSetting('TIMON_BACKGROUND_MODEL_CALLS', reasons);
+    invalidateSettingsCache();
+  };
+  allow('');
+  t.after(() => { allow('closure_question'); });
+  const { sweepZombieMissions } = await import('./agent.js');
+  const refused = async () => {
+    const m = reviewMission();
+    await cleanTurnsEnd(m.missionId, 1);
+    assert.equal(dbApi.getMission(m.missionId)?.closure_ignored, 3);
+    return m;
+  };
+  const handedOver = (taskId: string, what: string): void => {
+    const task = dbApi.getTask(taskId);
+    assert.deepEqual([task?.status, task?.requeue_count], ['BLOCKED', 0], what);
+    assert.match(task?.blocked_reason_code ?? '', /"missing":"answer"/, what);
+  };
+  const stop = watchMissionComplete();
+  try {
+    const orphan = await refused();
+    dbApi.setMissionLlmOverrides(orphan.missionId, 'claude', 'witness');
+    reapStaleMissions([], Date.now() + 10 * 60_000);
+    handedOver(orphan.taskId, 'the reaper');
+
+    const swept = await refused();
+    const cut = await refused();
+    handleTurnStarted(cut.missionId);
+    sweepZombieMissions();
+    handedOver(swept.taskId, 'the boot sweep');
+    assert.equal(dbApi.getTask(cut.taskId)?.status, 'PENDING', 'control: a turn cut short is a system death');
+
+    const killed = await refused();
+    killedBy(killed.missionId);
+    assert.equal(dbApi.getTask(killed.taskId)?.status, 'PENDING', 'control: a config reload stays one');
+  } finally { stop(); }
+
+  const missed = await refused();
+  sweepZombieMissions();
+  await reconcileOrphanedTasks();
+  handedOver(missed.taskId, 'the reconcile, when the event was lost');
+});
+
 test('a manual kill (DELETE /api/missions/:id, a plugin missions.kill) is user_stop, never a system death', async () => {
   const stop = watchMissionComplete();
   try {

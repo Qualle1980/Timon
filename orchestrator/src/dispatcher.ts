@@ -1960,8 +1960,15 @@ function autoCloseTask(task: TaskRow, missionId: string): 'DONE' | 'BLOCKED' {
  * The agent's prose is never read for a verdict.
  */
 function endedAfterIgnoredClosure(missionId: string, reason: InterruptionReason | null | undefined): boolean {
+  const mark = dbApi.getMission(missionId)?.closure_ignored ?? 0;
+  // The question was refused after a clean turn and no turn started since: a process
+  // lost then (daemon restart, session or replay given up) lost no work either.
+  if (reason === 'crash' && mark === 3) {
+    dbApi.confirmClosureIgnoredReap(missionId);
+    return true;
+  }
   if (reason !== 'killed') return false;
-  return [2, 4].includes(dbApi.getMission(missionId)?.closure_ignored ?? 0);
+  return [2, 4].includes(mark);
 }
 
 /** Wire the mission_complete bus event → task status update. Exported so
@@ -2089,7 +2096,7 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
     // blocks it (`ev.reason`), so must this one — DONE would lie.
     const diedCompleted = m.status === 'completed'
       && (toInterruptionReason(m.interrupted_reason) ?? dbApi.detectMissionDeathSignal(t.mission_id)?.reason) != null;
-    if (m.status === 'terminated' && !dbApi.detectMissionDeathSignal(t.mission_id)
+    if ((m.status === 'terminated' || m.status === 'failed') && !dbApi.detectMissionDeathSignal(t.mission_id)
       && endedAfterIgnoredClosure(t.mission_id, toInterruptionReason(m.interrupted_reason))) {
       // Same reading as the live path, for a reap whose event died with the daemon.
       const closed = autoCloseTask(t, t.mission_id);
