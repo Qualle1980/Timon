@@ -35,7 +35,7 @@ await ctx.memory.show('agent', 'support.bot', 'notes.md')  // { name, content }
 
 ## Who acts
 
-- **In a request** (a route, a webhook or a callback of a user): the account needs `agents:read` or `agents:manage` to read and `agents:manage` to write — the same floor as agent memory in the app — in addition to your manifest permission. Otherwise the call fails with `PluginCallerError`. An anonymous request is refused.
+- **In a request** (a route, a webhook or a callback of a user): the account needs `agents:read` or `agents:manage` to read and `memory:write` or `agents:manage` to write (a role that denies `memory:write` does not write) — the same floor as agent memory in the app — in addition to your manifest permission. Otherwise the call fails with `PluginCallerError`. An anonymous request is refused.
 - **In a job:** your plugin acts as itself and sees only what it wrote: its own rules, and the memory of the agents it created. It writes rules for its own agents only.
 
 ## Guarantees
@@ -43,7 +43,7 @@ await ctx.memory.show('agent', 'support.bot', 'notes.md')  // { name, content }
 - Every rule you write carries `source: "plugin:<your id>"`, set by Timon. Nobody else can write that prefix, by the API or by editing a rule.
 - `rules.rm` removes only rules your plugin wrote, unless the request comes from a superadmin. Another's rule answers `forbidden` in a request and `not_found` in a job.
 - Removing a rule makes the agents it could have reached start a fresh conversation at their next mission, since their earlier one still holds the rule ([Agents](../usage/agents.md#removing-or-rewriting-a-memory-rule)).
-- A request may target any existing agent, project or role. `scope: "global"` and `tier: "core"` are refused on the plugin path: only a signed-in person on the Memory routes may write those.
+- A request may target any existing agent, project or role. `scope: "global"` and `tier: "core"` are refused on the plugin path: only a signed-in person on the Memory routes may write those, and `rules.rm` refuses a rule a person made global or core.
 - Input is strict: an unknown field, a missing target or a rule that already exists on that scope fails with a typed error. `PluginMemoryError.code` is `invalid`, `not_found`, `conflict` or `forbidden`.
 - Each rule carries a `trust` label (`person`, `proposal_accepted`, `synthesis`, `import`, or `unknown` for older rows). Search and injection never call a rule "validated" unless a person accepted it.
 

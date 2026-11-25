@@ -8957,14 +8957,14 @@ export const dbApi = {
    */
   findActiveRuleByText(q: {
     scope: string; project?: string | null; agent?: string | null; role?: string | null; text: string;
-  }): MemoryRuleRow | undefined {
+  }, not?: number): MemoryRuleRow | undefined {
     const norm = (t: string) => t.trim().replace(/\s+/g, ' ').toLowerCase();
     const target = norm(q.text);
     const rows = db.prepare(
       `SELECT * FROM memory_rules
         WHERE status='active' AND scope=? AND project IS ? AND agent IS ? AND role IS ?`,
     ).all(q.scope, q.project ?? null, q.agent ?? null, q.role ?? null) as MemoryRuleRow[];
-    return rows.find((r) => norm(r.text) === target);
+    return rows.find((r) => r.id !== not && norm(r.text) === target);
   },
   deleteRule(id: number): void {
     db.prepare(`DELETE FROM memory_rules WHERE id=?`).run(id);
@@ -9045,14 +9045,33 @@ export const dbApi = {
     if (status === 'accepted' && this.proposalStale(p)) return undefined;
     const now = Date.now();
     let rule: MemoryRuleRow | undefined;
+    // The wording is there already, added by hand or through another card: one rule, not two.
+    // It takes over the one the card changes; accepted as core it becomes it, never the other way.
+    const absorb = (there: MemoryRuleRow, tier: string | null | undefined, gone?: MemoryRuleRow): MemoryRuleRow | undefined => {
+      if (gone) {
+        this.bumpRuleSupport(there.id, gone.support || 1);
+        this.supersedeRule(gone.id);
+      }
+      return tier === 'core' && there.tier !== 'core' ? this.updateRule(there.id, { tier: 'core' }) : this.getRule(there.id);
+    };
     const tx = db.transaction(() => {
       db.prepare(`UPDATE memory_proposals SET status=?, decided_at=? WHERE id=?`).run(status, now, id);
       if (status === 'accepted') {
         const target = p.target_rule_id === null ? undefined : this.getRule(p.target_rule_id);
         if (p.action === 'update' && target) {
           const { into, intoState: _state, ...patch } = JSON.parse(p.change ?? '{}') as MemoryRuleChange;
+          const there = patch.scope ? this.findActiveRuleByText({ ...target, ...patch }, target.id) : undefined;
+          if (there) { rule = absorb(there, patch.tier ?? target.tier, target); return; }
           if (into !== undefined) this.bumpRuleSupport(into, target.support || 1);
           rule = this.updateRule(target.id, patch);
+          return;
+        }
+        const merged = p.action === 'merge' ? target : undefined;
+        const there = merged && p.text === merged.text ? undefined
+          : this.findActiveRuleByText(merged ? { ...merged, text: p.text } : p, target?.id);
+        if (there) {
+          rule = absorb(there, merged ? merged.tier : p.tier, target);
+          db.prepare(`UPDATE memory_audit SET rule_id = ? WHERE rule_id IS NULL AND proposal_id = ?`).run(there.id, p.id);
           return;
         }
         if (p.action === 'merge' && target) {
@@ -9062,15 +9081,6 @@ export const dbApi = {
               .run(p.text, opts.actor ?? null, p.mission_id, target.id);
           }
           rule = this.getRule(target.id);
-          return;
-        }
-        // Added by hand or through another card since: one rule, not two.
-        const same = p.action === 'new' ? this.findActiveRuleByText(p) : undefined;
-        if (same) {
-          // Accepted as core: the rule that is there becomes it. Never the other way.
-          const raised = p.tier === 'core' && same.tier !== 'core' ? this.updateRule(same.id, { tier: 'core' }) : same;
-          db.prepare(`UPDATE memory_audit SET rule_id = ? WHERE rule_id IS NULL AND proposal_id = ?`).run(same.id, p.id);
-          rule = raised;
           return;
         }
         const ruleId = this.insertRule({

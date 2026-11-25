@@ -25,6 +25,20 @@ export function actionLabel(action: string, row?: { proposal_status?: string | n
   return label === key ? action : label;
 }
 
+/** What a run did, per action and fate of its proposals: what waits is not applied. */
+export function runLabels(rows: ReadonlyArray<{ action: string; proposal_status?: string | null }>): Array<{ key: string; action: string; text: string }> {
+  return (['new', 'merge', 'supersede', 'reject'] as const).flatMap((action) =>
+    (['pending', 'rejected', 'applied'] as const).flatMap((fate) => {
+      const count = rows.filter((r) => r.action === action
+        && (r.proposal_status === 'pending' || r.proposal_status === 'rejected' ? r.proposal_status : 'applied') === fate).length;
+      if (!count) return [];
+      const word = actionLabel(action).replace(/^\S+\s/, '');
+      const text = fate === 'pending' ? t('memoryPage.actionProposed', { action: word })
+        : fate === 'rejected' ? t('memoryPage.actionRejected', { action: word }) : word;
+      return [{ key: `${action}-${fate}`, action, text: `${count} ${text}` }];
+    }));
+}
+
 /**
  * The words in place of a row's missing text: the rule was deleted and its
  * wording with it, or the row never carried one (read the targeted rule).

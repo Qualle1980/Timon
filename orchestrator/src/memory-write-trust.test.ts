@@ -1223,6 +1223,25 @@ test('accepting a core card raises the rule that is already there, and lowers no
   assert.equal(add('lynx two', 'core', 'normal'), 'core');
 });
 
+test('an accepted replacement, rewording or move onto a rule that is already there leaves one', () => {
+  const add = (text: string, scope = 'project') => dbApi.insertRule({ scope, project: scope === 'project' ? 'proj-a' : null, kind: 'pitfall', text });
+  for (const action of ['supersede', 'merge']) {
+    const old = add(`caracal old ${action}`);
+    const card = synthesis({ action, targetId: old, text: `caracal new ${action}` }, old);
+    const there = add(`caracal new ${action}`);
+    assert.equal(dbApi.decideProposal(card.id, 'accepted', { actor: 'x' })?.id, there);
+    assert.notEqual(dbApi.getRule(old)!.status, 'active');
+    assert.equal(dbApi.listRules().filter((r) => r.status === 'active' && r.text === `caracal new ${action}`).length, 1);
+  }
+  const old = add('caracal moved');
+  const there = add('caracal moved', 'global');
+  applyBackfillDecisions([{ id: old, action: 'update', scope: 'global', tier: 'core' }], [dbApi.getRule(old)!], 'project', 'proj-a', new Set(['proj-a']), randomUUID());
+  const card = dbApi.listPendingProposals().find((p) => p.target_rule_id === old)!;
+  assert.equal(dbApi.decideProposal(card.id, 'accepted', { actor: 'x' })?.id, there);
+  assert.notEqual(dbApi.getRule(old)!.status, 'active');
+  assert.equal(dbApi.getRule(there)!.tier, 'core');
+});
+
 test('a pending change of a rule survives the rename of its agent', () => {
   const ruleId = dbApi.insertRule({ scope: 'agent', agent: 'p07.before', kind: 'pitfall', text: 'puma rule' });
   const id = dbApi.insertProposal({ scope: 'agent', agent: 'p07.before', kind: 'pitfall', text: 'puma better', action: 'merge',

@@ -17,7 +17,7 @@ import { mdToSafeHtml } from '@/lib/markdown';
 import { t } from '@/lib/i18n';
 import { formatDateTime, formatRelativeTime } from '@/lib/intl';
 import { apiErrorMessage, responseErrorMessage } from '@/lib/api-error';
-import { ACTION_CLASS, actionLabel, missingTextKey } from './audit-labels';
+import { ACTION_CLASS, actionLabel, missingTextKey, runLabels } from './audit-labels';
 import { acceptedLine, decisionUrl, proposalAudience, proposalChange, targetLine, type MemoryProposal } from './proposal-view';
 
 /* ───────── types ───────── */
@@ -265,8 +265,7 @@ type RunSummary = {
   runId: string;
   ts: number;
   project: string | null;
-  counts: Record<string, number>;
-  total: number;
+  rows: AuditRow[];
 };
 
 /**
@@ -293,12 +292,11 @@ function CurationRuns({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
         for (const row of j.audit ?? []) {
           let s = byRun.get(row.run_id);
           if (!s) {
-            s = { runId: row.run_id, ts: row.ts, project: row.project, counts: {}, total: 0 };
+            s = { runId: row.run_id, ts: row.ts, project: row.project, rows: [] };
             byRun.set(row.run_id, s);
           }
           s.ts = Math.max(s.ts, row.ts);
-          s.counts[row.action] = (s.counts[row.action] ?? 0) + 1;
-          s.total += 1;
+          s.rows.push(row);
         }
         setRuns([...byRun.values()].sort((a, b) => b.ts - a.ts).slice(0, 12));
       })
@@ -337,16 +335,11 @@ function CurationRuns({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
                   {r.project ?? 'transverse'}
                 </span>
                 <span className="ml-auto flex shrink-0 items-center gap-1.5 tabular-nums text-[10.5px]">
-                  {(['new', 'merge', 'supersede', 'reject'] as const).map((a) =>
-                    r.counts[a] ? (
-                      <span
-                        key={a}
-                        className={cn('rounded border px-1.5 py-0.5', ACTION_CLASS[a])}
-                      >
-                        {r.counts[a]} {actionLabel(a).replace(/^\S+\s/, '')}
-                      </span>
-                    ) : null,
-                  )}
+                  {runLabels(r.rows).map((l) => (
+                    <span key={l.key} className={cn('rounded border px-1.5 py-0.5', ACTION_CLASS[l.action])}>
+                      {l.text}
+                    </span>
+                  ))}
                 </span>
               </button>
             </li>
