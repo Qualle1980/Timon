@@ -66,10 +66,10 @@
     "noRuns": "No recorded runs.", "promote": "Promote", "reject": "Reject", "rejected": "Rejected",
     "promoted": "Promoted → {target}", 
     "noProjects": "No projects.", "noAgents": "No agents.", "chooseProject": "Choose a project.", "chooseAgent": "Choose an agent.",
-    "permanentInstructions": "Permanent instructions (always injected)", "technicalDecisions": "Technical decisions",
-    "editorPlaceholder": "No {file} for {slug}. Write permanent rules — they will be injected into every project agent.",
+    "permanentInstructions": "Project instructions (reference file)", "technicalDecisions": "Technical decisions",
+    "editorPlaceholder": "No {file} for {slug}. A reference for agents to read; a rule that must reach every agent belongs in the memory rules.",
     "noCapturedMemory": "No memory captured for {agent} (at least 3 turns and capture must be enabled).",
-    "injectedPitfalls": "Injected pitfalls (pieges.md)", "saving": "saving…", "saved": "saved ✓", "saveFailed": "failed",
+    "injectedPitfalls": "Old pitfalls (pieges.md, not injected)", "saving": "saving…", "saved": "saved ✓", "saveFailed": "failed",
     "browseByProject": "Browse by project"
   },
   "gitWidget": {

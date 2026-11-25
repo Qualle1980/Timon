@@ -1241,6 +1241,26 @@ test('a mission runs and publishes a memory node only in the published graph', a
   assert.equal((await call('POST', `/api/workflows/${wf}/run`, mission, { draft: true })).status, 201, 'the published graph runs');
 });
 
+test('a mission runs a foreign agent node of a draft only in the published graph', async () => {
+  const start = { id: 's', type: 'trigger.manual', label: 's', position: { x: 0, y: 0 }, config: {} };
+  const hook = { id: 't', type: 'trigger.schedule', label: 't', position: { x: 0, y: 0 }, config: { cron: '0 3 * * *' } };
+  const node = { id: 'm', type: 'agent', label: 'm', position: { x: 0, y: 0 }, config: { input: 'x', ref: 'p07.foreign' } };
+  const draft = (from: string) => ({
+    schemaVersion: 1, nodes: [start, hook, node], variables: [], settings: {},
+    edges: [{ id: 'e', from, fromPort: 'out', to: 'm', toPort: 'in', condition: null }],
+  });
+  const made = await call('POST', '/api/workflows', person, { slug: `wf-${randomUUID().slice(0, 8)}`, name: 'wf', agent_name: 'p07.coder', draft: draft('t') });
+  const wf = (made.json.workflow as { id: string }).id;
+  dbApi.insertWorkflowVersion({ workflow_id: wf, version: 1, definition: JSON.stringify(draft('t')), published_at: Date.now(), published_by: null });
+  db.prepare('UPDATE workflows SET published_version = 1 WHERE id = ?').run(wf);
+  assert.equal((await call('PUT', `/api/workflows/${wf}`, mission, { draft: draft('s') })).status, 200, 'a draft may be edited');
+  for (const [path, body] of [['run', { draft: true }], ['publish', {}]] as const) {
+    const r = await call('POST', `/api/workflows/${wf}/${path}`, mission, body);
+    assert.equal(r.status, 403, JSON.stringify(r.json));
+    assert.equal(r.json.code, 'workflow_agent_refused');
+  }
+});
+
 test('the journal tells a waiting, a rejected and an accepted proposal apart', async () => {
   const { applyBackfillDecisions } = await import('./memory-backfill.js');
   const id = dbApi.insertRule({ scope: 'project', project: 'proj-j', agent: null, kind: 'pitfall', text: 'journal rule', source: 'person' } as never);

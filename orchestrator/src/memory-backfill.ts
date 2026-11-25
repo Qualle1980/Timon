@@ -163,9 +163,9 @@ export function applyBackfillDecisions(
   const stats = { updated: 0, merged: 0, archived: 0, kept: 0 };
   const pending = new Set(dbApi.listPendingProposals().filter((p) => p.action === 'update')
     .map((p) => `${p.target_rule_id}|${p.target_state}|${p.change}`));
-  const propose = (rule: MemoryRuleRow, change: MemoryRuleChange, action: string, rationale: string | undefined): void => {
+  const propose = (rule: MemoryRuleRow, change: MemoryRuleChange, action: string, rationale: string | undefined): boolean => {
     const key = `${rule.id}|${memoryRuleState(rule)}|${JSON.stringify(change)}`;
-    if (pending.has(key)) return;
+    if (pending.has(key)) return false;
     pending.add(key);
     const proposalId = dbApi.insertProposal({
       scope: rule.scope, project: rule.project, agent: rule.agent, role: rule.role,
@@ -177,21 +177,20 @@ export function applyBackfillDecisions(
       ruleId: rule.id, targetRuleId: change.into ?? null, candidateText: rule.text,
       rationale: `proposed, waiting for a person${rationale ? `: ${rationale}` : ''}`,
     });
+    return true;
   };
   db.transaction(() => {
     for (const d of decisions) {
       const rule = byId.get(d.id);
       if (!rule || d.action === 'keep') { stats.kept++; continue; }
       if (d.action === 'archive') {
-        propose(rule, { status: 'archived' }, 'archive', d.rationale);
-        stats.archived++;
+        if (propose(rule, { status: 'archived' }, 'archive', d.rationale)) stats.archived++; else stats.kept++;
         continue;
       }
       if (d.action === 'merge') {
         const into = d.intoId != null ? byId.get(d.intoId) : undefined;
         if (!into || into.id === d.id) { stats.kept++; continue; }
-        propose(rule, { status: 'archived', into: into.id, intoState: memoryRuleState(into) }, 'merge', d.rationale);
-        stats.merged++;
+        if (propose(rule, { status: 'archived', into: into.id, intoState: memoryRuleState(into) }, 'merge', d.rationale)) stats.merged++; else stats.kept++;
         continue;
       }
       // update: re-tier and/or re-scope.
@@ -212,8 +211,7 @@ export function applyBackfillDecisions(
         Object.assign(change, { scope: 'global', project: null, role: null, agent: null });
       }
       if (Object.keys(change).length === 0) { stats.kept++; continue; }
-      propose(rule, change, change.scope ? 'rescope' : 'retier', d.rationale);
-      stats.updated++;
+      if (propose(rule, change, change.scope ? 'rescope' : 'retier', d.rationale)) stats.updated++; else stats.kept++;
     }
   })();
   return stats;

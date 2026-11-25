@@ -57,10 +57,10 @@
     "noRuns": "暂无整理记录。", "promote": "采纳", "reject": "拒绝", "rejected": "已拒绝",
     "promoted": "已采纳至 {target}", 
     "noProjects": "暂无项目。", "noAgents": "暂无智能体。", "chooseProject": "请选择项目。", "chooseAgent": "请选择智能体。",
-    "permanentInstructions": "永久指令（始终注入）", "technicalDecisions": "技术决策",
-    "editorPlaceholder": "{slug} 中没有 {file}。可在此编写永久规则，规则会注入项目中的每个智能体。",
+    "permanentInstructions": "项目说明（参考文件）", "technicalDecisions": "技术决策",
+    "editorPlaceholder": "{slug} 中没有 {file}。此文件供智能体查阅；需要传达给所有智能体的规则请添加到记忆规则中。",
     "noCapturedMemory": "尚未为 {agent} 捕获记忆（需启用记忆捕获且至少进行 3 轮对话）。",
-    "injectedPitfalls": "已注入的常见陷阱（pieges.md）", "saving": "正在保存…", "saved": "已保存 ✓", "saveFailed": "保存失败",
+    "injectedPitfalls": "旧的常见陷阱（pieges.md，不注入）", "saving": "正在保存…", "saved": "已保存 ✓", "saveFailed": "保存失败",
     "browseByProject": "按项目浏览"
   },
   "gitWidget": {
