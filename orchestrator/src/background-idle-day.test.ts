@@ -509,6 +509,15 @@ test('a question asked of a live process that then loses its session is not reco
     assert.equal(dbApi.getMission(taskMission)!.session_id, null, 'control: the lost session was noticed');
     assert.equal(children.length, 1);
     assert.equal(dbApi.missionTurnEnded(taskMission), true, 'the turn nobody will send has its end in the thread');
+    const { reapStaleMissions } = await import('./agent.js');
+    const { watchMissionComplete } = await import('./dispatcher.js');
+    const stop = watchMissionComplete();
+    try {
+      reapStaleMissions([], Date.now() + 10 * 60_000);
+    } finally { stop(); }
+    const task = dbApi.getTask(dbApi.getMission(taskMission)!.task_id!)!;
+    assert.deepEqual([task.status, task.requeue_count], ['BLOCKED', 0], 'a person decides, the work is not run again');
+    assert.match(task.blocked_reason_code ?? '', /task_auto_close_no_evidence.*answer/);
   } finally {
     clearInterval(available);
     host.spawn = spawn;

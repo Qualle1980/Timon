@@ -100,6 +100,7 @@ import { getHost, type Host } from './host/index.js';
 import {
   backgroundDescendants, cliBaseline, cliProcessPid, readProcessTable, type ProcessEntry,
 } from './host/process-tree.js';
+import { missionLastTurnNotSent } from './task-close-evidence.js';
 import { MissionSession, permissionHost, questionHost, type PermissionGate, type TurnGuard } from './mission-session.js';
 import { processHandle, remoteHandle, type MissionHandle, type RemoteMissionHandle } from './mission-handle.js';
 import { parseResumeState, serializeResumeState } from './backends/remote-session.js';
@@ -2646,7 +2647,7 @@ async function spawnTurn(args: {
         // Nobody may replay it any more: between two turns, as after any one-shot exit.
         if (err instanceof BackgroundCallWithdrawnError) {
           logTurnNotSent(missionId, err.message);
-          bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true });
+          bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
           return;
         }
         const reason = dbApi.finishMission(missionId, 'failed', exitCode ?? 1, 'crash');
@@ -4747,7 +4748,11 @@ export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = 
       // handler running: orchestrator restart, OOM, SIGKILL). finishMission
       // keeps a previously recorded cause — typically the `rate_limit` set
       // at exit, which is THE case that left tasks BLOCKED with no reason.
-      const reason = dbApi.finishMission(m.id, 'terminated', 0, 'crash');
+      // One orphan is known: its lost session was not recovered because its closure
+      // question may no longer be sent. Its work had ended, so this is the idle reap.
+      const refused = missionLastTurnNotSent(m.id) && m.closure_ignored === 3;
+      if (refused) dbApi.confirmClosureIgnoredReap(m.id);
+      const reason = dbApi.finishMission(m.id, 'terminated', 0, refused ? 'killed' : 'crash');
       bus.publish({ kind: 'mission_complete', missionId: m.id, status: 'terminated', exitCode: 0, reason });
       console.warn(`[reaper] orphan mission ${m.id.slice(0, 8)} (${m.agent_name}, process absent, DB running) → terminated (${reason ?? 'unknown cause'})`);
       orphaned++;
@@ -6440,7 +6445,7 @@ function endRefusedTurn(agent: RunningAgent, reason: string): void {
   logTurnNotSent(missionId, reason);
   const retry = turnRetries.get(missionId);
   if (retry && !retry.closed) abandonTurnRetry(missionId, reason);
-  else if (open) bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true });
+  else if (open) bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
 }
 
 /** A turn begins on a live persistent process, whoever opened it. */

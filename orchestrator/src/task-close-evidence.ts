@@ -45,6 +45,17 @@ function lastResultPayload(missionId: string): unknown | null {
   return null;
 }
 
+/** The mission's last turn was refused before it was sent. */
+export function missionLastTurnNotSent(missionId: string): boolean {
+  const last = dbApi.listEvents(missionId).filter((row) => row.type === 'result' || row.type === 'user').at(-1);
+  if (last?.type !== 'result') return false;
+  try {
+    return (JSON.parse(last.payload) as { timon_not_sent?: unknown } | null)?.timon_not_sent === true;
+  } catch {
+    return false;
+  }
+}
+
 /** True when the mission's last turn ended as a final failure (not a steered cancel). */
 export function missionLastTurnFailed(missionId: string): boolean {
   const payload = lastResultPayload(missionId);
