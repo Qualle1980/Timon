@@ -165,6 +165,17 @@ test('legacy agents:manage still writes (role migration)', async () => {
   assert.equal((r.json.rule as { trust: string }).trust, 'person');
 });
 
+test('a denied memory:write is not given back by agents:manage', async () => {
+  const denied = createTestAccount(dbApi, { email: `denied-${randomUUID()}@example.test`, name: 'Denied', passwordHash: 'x' });
+  grantTestPermissions(dbApi, denied.id, ['agents:manage', '-memory:write']);
+  const auth = { kind: 'cookie' as const, token: sessionFor(denied.id) };
+  const r = await call('POST', '/api/memory/rules', auth, { scope: 'agent', agent: 'p07.coder', text: 'denied rule' });
+  assert.equal(r.status, 403, JSON.stringify(r.json));
+  const id = dbApi.insertProposal({ scope: 'agent', agent: 'p07.coder', kind: 'pitfall', text: 'denied proposal', ownerUserId: denied.id });
+  assert.equal((await call('POST', `/api/memory/proposals/${id}`, auth, { action: 'accept' })).status, 403);
+  assert.ok(dbApi.listPendingProposals().some((p) => p.id === id));
+});
+
 test('an account without memory:write (and without agents:manage) is 403 on write', async () => {
   const r = await call('POST', '/api/memory/rules', noWrite, {
     scope: 'agent', agent: 'p07.coder', text: `denied ${randomUUID()}`,

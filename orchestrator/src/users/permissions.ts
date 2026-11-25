@@ -93,8 +93,9 @@ export function allowsMemoryWrite(
   user: { is_superadmin: boolean },
   permissions: readonly string[],
 ): boolean {
-  return userAllows(user, permissions, 'memory:write')
-    || userAllows(user, permissions, 'agents:manage');
+  // Through the grants, so that an explicit `-memory:write` still wins.
+  const grants = grantsAllow(permissions, 'agents:manage') ? [...permissions, 'memory:write'] : permissions;
+  return userAllows(user, grants, 'memory:write');
 }
 
 /**
