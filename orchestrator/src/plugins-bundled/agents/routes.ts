@@ -23,7 +23,7 @@ import { GLOBAL_INSTRUCTIONS_MAX_CHARS, readGlobalInstructions, writeGlobalInstr
 import { agentConfigRefusal, agentWideningDenied, canonicalizePermissionMode, isPrivilegedCaller, overrideAuthority, promptRewriteRefusal, rejectOverride, skillWideningDenied } from '../../users/privileged-overrides.js';
 import { listSkillAttachments } from '../../skill-attachments.js';
 import { scopedDb } from '../../users/scoped-db.js';
-import { browseAgentFiles, deleteAgentPath, mkdirAgentPath, moveAgentPath, openAgentFileRaw, openExternalFileRaw, readExternalFile, renameAgentPath, writeAgentFile, writeExternalFile } from '../../files.js';
+import { browseAgentFiles, deleteAgentPath, missionFilePolicy, mkdirAgentPath, moveAgentPath, openAgentFileRaw, openExternalFileRaw, readExternalFile, renameAgentPath, writeAgentFile, writeExternalFile } from '../../files.js';
 import { sendMedia } from '../../media-send.js';
 import { handleSpawn } from '../../http-helpers.js';
 import { defaultExcludedMcpIds, deleteMcp, getMcp, listMcp, missionTransport, presentMcpServer, redactMcpServer, setMcpOAuth, type McpHttpConfig, type McpStdioConfig, upsertMcp } from '../../mcp.js';
@@ -1720,7 +1720,7 @@ export function registerRoutes(app: express.IRouter): void {
     if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     try {
-      const r = browseAgentFiles(name, rel);
+      const r = browseAgentFiles(name, rel, isMissionAuth(req.auth) ? missionFilePolicy : undefined);
       res.json(r);
     } catch (err) {
       res.status(400).json(apiError('agent_file_refused', (err as Error).message, { detail: (err as Error).message }));
@@ -1735,10 +1735,13 @@ export function registerRoutes(app: express.IRouter): void {
     const name = workspaceFileAgent(req, res, req.params.name);
     if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
-    sendMedia(req, res, () => openAgentFileRaw(name, rel), false);
+    const policy = isMissionAuth(req.auth) ? missionFilePolicy : undefined;
+    sendMedia(req, res, () => openAgentFileRaw(name, rel, policy), false);
   });
 
-  // External links require files:external and are unavailable to missions.
+  // A file outside the agent's folder opens from a link after a person confirms
+  // it. Only absolute paths are accepted. External links require files:external
+  // and are unavailable to missions.
   app.get('/api/agents/:name/files/external', (req, res) => {
     if (rejectIfDenied(req, res, 'files:external')) return;
     if (rejectMissionExternalFile(req, res)) return;
@@ -1775,7 +1778,7 @@ export function registerRoutes(app: express.IRouter): void {
     if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     try {
-      const r = deleteAgentPath(name, rel);
+      const r = deleteAgentPath(name, rel, isMissionAuth(req.auth) ? missionFilePolicy : undefined);
       res.json(r);
     } catch (err) {
       res.status(400).json(apiError('agent_file_refused', (err as Error).message, { detail: (err as Error).message }));
@@ -1788,17 +1791,18 @@ export function registerRoutes(app: express.IRouter): void {
     if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     const action = typeof req.query.action === 'string' ? req.query.action : 'file';
+    const policy = isMissionAuth(req.auth) ? missionFilePolicy : undefined;
     try {
       if (action === 'mkdir') {
-        res.json(mkdirAgentPath(name, rel));
+        res.json(mkdirAgentPath(name, rel, policy));
       } else if (action === 'rename') {
         const newName = typeof req.query.name === 'string' ? req.query.name : '';
-        res.json(renameAgentPath(name, rel, newName));
+        res.json(renameAgentPath(name, rel, newName, policy));
       } else if (action === 'move') {
         const to = typeof req.query.to === 'string' ? req.query.to : '';
-        res.json(moveAgentPath(name, rel, to));
+        res.json(moveAgentPath(name, rel, to, policy));
       } else {
-        res.json(writeAgentFile(name, rel, ''));
+        res.json(writeAgentFile(name, rel, '', policy));
       }
     } catch (err) {
       res.status(400).json(apiError('agent_file_refused', (err as Error).message, { detail: (err as Error).message }));
@@ -1815,7 +1819,7 @@ export function registerRoutes(app: express.IRouter): void {
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     const content = typeof req.body === 'string' ? req.body : '';
     try {
-      res.json(writeAgentFile(name, rel, content));
+      res.json(writeAgentFile(name, rel, content, isMissionAuth(req.auth) ? missionFilePolicy : undefined));
     } catch (err) {
       res.status(400).json(apiError('agent_file_refused', (err as Error).message, { detail: (err as Error).message }));
     }
