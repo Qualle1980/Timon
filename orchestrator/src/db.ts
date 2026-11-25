@@ -3811,9 +3811,10 @@ const turnUsageFloorSql = (base: string, figure: string, reported: string): stri
    HAVING SUM(p.figures) > 0 OR MAX(b.${base}) IS NOT NULL)`;
 /** A figure, and the stored value it clears: a zero when it is unknown now, none when it was not given. */
 const usageFigure = (value: number | null | undefined): [number | null, 0 | null] => [value ?? null, value === null ? 0 : null];
-// Beside a turn without a figure a zero is no total.
+// Beside a turn without a figure a zero is no total. A zero no codec declared is none: some
+// providers write it for what they do not know.
 const turnUsageTotalSql = (column: string, base: string, figure: string, reported: string): string => {
-  const unknown = `CASE WHEN EXISTS (SELECT 1 FROM turn_usage u WHERE u.mission_id = missions.id AND u.${figure} IS NULL AND u.${reported} IS NULL)
+  const unknown = `CASE WHEN EXISTS (SELECT 1 FROM turn_usage u WHERE u.mission_id = missions.id AND u.${figure} IS NULL AND COALESCE(u.${reported}, 0) = 0)
       OR EXISTS (SELECT 1 FROM turn_usage_base b WHERE b.mission_id = missions.id AND b.${base} IS NULL) THEN 0 END`;
   return `${column} = COALESCE(NULLIF(${turnUsageFloorSql(base, figure, reported)}, ${unknown}), NULLIF(${column}, ${unknown}))`;
 };

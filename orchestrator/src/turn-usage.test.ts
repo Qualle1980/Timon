@@ -379,6 +379,16 @@ test('a mission and a month with a free turn and an unknown one have no total', 
   near(dbApi.monthlyTurnUsage({ backend: 'zero-mix' })[0]!.cost_usd, 0.2);
 });
 
+test('a zero nobody declared may stand for an unknown figure (grok): it makes no total', () => {
+  const id = mission();
+  turn(id, { type: 'result', subtype: 'success', total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } }, {}, undefined, 'grok');
+  let m = dbApi.getMission(id)!;
+  assert.deepEqual([m.total_cost_usd, m.tokens_in, m.tokens_out], [null, null, null]);
+  turn(id, { type: 'result', subtype: 'success', total_cost_usd: 0.4, usage: { input_tokens: 9, output_tokens: 2 } }, {}, undefined, 'grok');
+  m = dbApi.getMission(id)!;
+  assert.deepEqual([m.total_cost_usd, m.tokens_in, m.tokens_out], [0.4, 9, 2]);
+});
+
 test('a workflow run does not keep a zero once its total is unknown', () => {
   const wf = randomUUID();
   const run = randomUUID();
