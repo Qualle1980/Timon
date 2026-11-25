@@ -57,5 +57,5 @@ export function proposalChange(p: Pick<MemoryProposal, 'action' | 'change' | 'te
 
 /** What a person is told once the card is accepted: a change of a rule is no promotion. */
 export function acceptedLine(p: MemoryProposal): string {
-  return p.action === 'update' ? proposalChange(p) : t('memoryPage.promoted', { target: proposalAudience(p) });
+  return p.action === 'new' ? t('memoryPage.promoted', { target: proposalAudience(p) }) : proposalChange(p);
 }

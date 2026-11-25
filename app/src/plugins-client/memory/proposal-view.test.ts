@@ -47,4 +47,8 @@ test('an accepted card is said to be promoted only when it is a new rule', () =>
     const p: MemoryProposal = { ...base, action: 'update', change };
     assert.equal(acceptedLine(p), proposalChange(p));
   }
+  for (const action of ['merge', 'supersede'] as const) {
+    const p: MemoryProposal = { ...base, action, targetText: base.text };
+    assert.equal(acceptedLine(p), proposalChange(p));
+  }
 });

@@ -1239,6 +1239,13 @@ test('the preview a mission asks for without naming one is its own', async () =>
     assert.match(JSON.stringify(p.json), /narwhal known/);
     assert.doesNotMatch(JSON.stringify(p.json), /narwhal elsewhere/);
   }
+  const ownerless = randomUUID();
+  dbApi.createMission(ownerless, 'p07.coder', 'unattended');
+  dbApi.setMissionMemoryProject(ownerless, 'proj-preview');
+  assert.equal(dbApi.getMission(ownerless)?.owner_user_id, null);
+  const seen = await call('GET', '/api/agents/p07.coder/injections?mission_text=narwhal', { kind: 'bearer', token: issueMissionApiToken(ownerless) });
+  assert.equal(seen.status, 403, 'a mission nobody owns previews nothing');
+  assert.equal(seen.json.code, 'mission_without_owner');
 });
 
 test('a mission runs and publishes a memory node only in the published graph', async () => {
