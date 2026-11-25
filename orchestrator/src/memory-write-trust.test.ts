@@ -6,7 +6,9 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -399,8 +401,8 @@ test('synthesis writes proposals only and leaves active rules untouched', () => 
   assert.equal(after.text, existingText);
   assert.equal(after.support, before.support);
   assert.equal(dbApi.listRules({ project: 'proj-a' }).filter((r) => r.text === newText).length, 0);
-  assert.ok(dbApi.listPendingProposals('proj-a').length >= pendingBefore + 1);
-  assert.ok((stats as { proposed?: number }).proposed !== undefined || (stats as { added?: number }).added === 0);
+  assert.equal(dbApi.listPendingProposals('proj-a').length, pendingBefore + 3);
+  assert.deepEqual([stats.proposed, stats.added, stats.merged, stats.superseded, stats.rejected], [3, 1, 1, 1, 1]);
 });
 
 test('open proposals are listed in the API overview', async () => {
@@ -1127,7 +1129,26 @@ test('a person who may only accept rules sees the proposals', async () => {
   const solo = createTestAccount(dbApi, { email: `solo-${randomUUID()}@example.test`, name: 'Solo', passwordHash: 'x' });
   grantTestPermissions(dbApi, solo.id, ['memory:write']);
   const auth = { kind: 'cookie' as const, token: sessionFor(solo.id) };
-  assert.equal((await call('GET', '/api/memory/overview', auth)).status, 200);
+  const id = dbApi.insertProposal({ scope: 'agent', agent: 'p07.coder', kind: 'pitfall', text: 'solo proposal', ownerUserId: solo.id });
+  dbApi.insertProposal({ scope: 'agent', agent: 'p07.coder', kind: 'pitfall', text: 'proposal of the owner', ownerUserId: owner.id });
+  const r = await call('GET', '/api/memory/overview', auth);
+  assert.equal(r.status, 200);
+  const shown = (r.json.proposals as Array<{ id: number; text: string }>).map((p) => p.text);
+  assert.ok(shown.includes('solo proposal'));
+  assert.equal(shown.includes('proposal of the owner'), false);
+  assert.equal((await call('POST', `/api/memory/proposals/${id}`, auth, { action: 'accept' })).status, 200);
+});
+
+test('the CLI of a mission leaves the project to the daemon', async () => {
+  const id = randomUUID();
+  dbApi.createMission(id, 'p07.coder', 'in a worktree', undefined, owner.id);
+  dbApi.setMissionMemoryProject(id, 'proj-home');
+  const env: NodeJS.ProcessEnv = { ...process.env, TIMON_API: base, TIMON_ORCH_URL: base, TIMON_RESOURCE_GUARD_ENABLED: '0',
+    TIMON_AGENT: 'p07.coder', TIMON_MISSION_ID: id, TIMON_API_TOKEN: issueMissionApiToken(id) };
+  delete env.TIMON_PROJECT;
+  const cli = fileURLToPath(new URL('../bin/timon', import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, 'memory', 'rule', 'add', 'kiwi rule', '--scope', 'project', '--json'], { env });
+  assert.equal((JSON.parse(stdout) as { proposal: { project: string } }).proposal.project, 'proj-home');
 });
 
 test('a repeated proposal is one card, and accepting makes no second rule', async () => {

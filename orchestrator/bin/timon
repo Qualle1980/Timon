@@ -3385,7 +3385,8 @@ async function cmdMemoryRule(argv) {
       process.stderr.write("timon memory rule add: scope=agent and TIMON_AGENT missing — specify --agent NAME\n");
       process.exit(64);
     }
-    if (scope === 'project' && !project) {
+    // A mission's project is the one the daemon recorded for it.
+    if (scope === 'project' && !project && !process.env.TIMON_MISSION_ID) {
       process.stderr.write("timon memory rule add: scope=project and TIMON_PROJECT missing — specify --project SLUG\n");
       process.exit(64);
     }
