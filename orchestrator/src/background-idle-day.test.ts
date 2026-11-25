@@ -498,8 +498,7 @@ test('a question asked of a live process that then loses its session is not reco
     db.prepare('UPDATE missions SET session_id = ? WHERE id = ?').run('session-live', taskMission);
     const { respawnWithResume } = await import('./agent.js');
     assert.equal(await respawnWithResume(taskMission, 'Work.'), true);
-    children[0]!.stdout.emit('data', Buffer.from(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done', usage: { input_tokens: 1, output_tokens: 1 } })}
-`));
+    children[0]!.stdout.emit('data', Buffer.from(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done', usage: { input_tokens: 1, output_tokens: 1 } })}\n`));
     assert.equal(await askUnclosedTaskMission(taskMission), true);
     assert.equal(children.length, 1, 'control: the question went to the live process');
     configure({ TIMON_BACKGROUND_MODEL_CALLS: '' });

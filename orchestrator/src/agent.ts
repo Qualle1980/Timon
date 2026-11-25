@@ -309,6 +309,8 @@ export type RunningAgent = {
   backend: Backend;
   /** What allows the open turn, when nobody asked for it: its replay is asked too. */
   beforeLaunch?: BeforeLaunch;
+  /** Same for the turns sent while it runs, in order: theirs once it ends. */
+  queuedGuards?: Array<BeforeLaunch | undefined>;
   startedAt: number;
   /** True while the agent is processing a turn (from user input, or from the
    *  first message of a turn its CLI opened by itself, to the next `result`
@@ -2827,7 +2829,12 @@ export async function sendToAgent(
       if (!live.turnActive && permissionModeStale(live)) {
         return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage, turn.beforeLaunch);
       }
-      live.beforeLaunch = turn.beforeLaunch;
+      if (live.turnActive) {
+        (live.queuedGuards ??= []).push(turn.beforeLaunch);
+      } else {
+        live.beforeLaunch = turn.beforeLaunch;
+        live.queuedGuards = undefined;
+      }
       logUserInput(live, logMessage ?? cleaned, images, origin, presentation);
       live.session?.send(cleaned, images);
       // New turn starts now — claude will work until it emits `result`.
@@ -6630,7 +6637,10 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   appendAgentLog(agent.agentName, {
     missionId: agent.missionId, type, ts: row.timestamp, payload: stored,
   });
-  if (type === 'result') fallbackRejectedChat(agent);
+  if (type === 'result') {
+    fallbackRejectedChat(agent);
+    if (!echo && agent.queuedGuards?.length) agent.beforeLaunch = agent.queuedGuards.shift();
+  }
 }
 
 /* ── Replaying a turn the provider dropped (TODO #459) ──────────────────── */

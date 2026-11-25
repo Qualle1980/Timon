@@ -141,6 +141,53 @@ test('a dropped turn is replayed in its session on an unattended mission, never 
   }
 });
 
+test('a message queued behind a background question does not take its guard from the replay', { timeout: 60000 }, async () => {
+  const { BackgroundCallWithdrawnError } = await import('./background-model-calls.js');
+  const host = getHost();
+  const original = host.spawn;
+  const child = new EventEmitter() as ChildProcessWithoutNullStreams;
+  const input: string[] = [];
+  host.spawn = (() => {
+    child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    child.pid = 4344; child.exitCode = null; child.signalCode = null;
+    child.stdin.on('data', (data: Buffer) => input.push(data.toString()));
+    child.kill = () => { child.exitCode = 0; child.emit('exit', 0); child.emit('close', 0); return true; };
+    return child;
+  }) as typeof host.spawn;
+  const emit = (event: unknown) => child.stdout.emit('data', Buffer.from(JSON.stringify(event) + '\n'));
+  try {
+    for (const backend of backendNames()) clearBackendCooldown(backend);
+    upsertAgent({ name: 'retry-guard', system_prompt: 'Test agent.', config: {
+      cwd: process.env.TIMON_HOME, backend: 'claude', model: 'sonnet', skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'acceptEdits',
+    } });
+    const id = await spawnAgent('retry-guard', 'Summarise the night.', { channel: 'routine' });
+    emit({ type: 'system', subtype: 'init', session_id: 'retry-guard-session' });
+    emit(DONE);
+    let allowed = true;
+    let asked = 0;
+    const beforeLaunch = (): void => {
+      if (!allowed) throw new BackgroundCallWithdrawnError('withdrawn');
+      asked += 1;
+    };
+    assert.equal(await sendToAgent(id, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch }), 'delivered');
+    assert.equal(await sendToAgent(id, 'A follow-up.'), 'delivered');
+    emit(API_RETRY);
+    emit(DROPPED);
+    assert.equal(turnRetryPending(id), true, 'control: the question is to be replayed');
+    emit(DONE);
+    allowed = false;
+    const sent = input.length;
+    await waitUntil(() => !turnRetryPending(id), 'the end of the replay');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(asked, 1);
+    assert.equal(input.length, sent, 'the replay was not sent');
+    assert.ok(dbApi.listEvents(id).some((e) => e.type === 'turn_retry_abandoned'));
+  } finally {
+    if (child.exitCode === null) child.kill();
+    host.spawn = original;
+  }
+});
+
 test('a one-shot CLI that dropped its turn is respawned on its session, not finalised', { timeout: 60000 }, async () => {
   const host = getHost();
   const original = host.spawn;
