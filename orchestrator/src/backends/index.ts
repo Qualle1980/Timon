@@ -231,7 +231,9 @@ function remoteBackendFromProfile(
     parseLine: () => noProcess(),
     extractSessionId: dialect.extractSessionId.bind(dialect),
     ...(dialect.spans ? { spans: dialect.spans.bind(dialect) } : {}),
-    openRemoteSession: (args: Omit<RemoteSessionOpenArgs, 'profileId' | 'env' | 'launch'>) => deferredDriver(async () => {
+    // `beforeOpen` is the engine's, not part of the published `Backend` contract: called once
+    // the credentials are resolved, right before the session is opened; throws to stop it.
+    openRemoteSession: ({ beforeOpen, ...args }: Parameters<NonNullable<Backend['openRemoteSession']>>[0] & { beforeOpen?: () => void }) => deferredDriver(async () => {
       const { spawn } = args;
       // One context for the resolver and the driver: both pick the same account.
       const launch = launchContextFor(spawn);
@@ -239,6 +241,7 @@ function remoteBackendFromProfile(
       journalInjectedSecrets({ missionId: spawn.missionId, agent: spawn.agentName, injected });
       const model = spawn.cfg.model ?? catalogBackend(profile.id)?.defaultModel;
       const credentials = credentialValues(runtime.env, injected.map((secret) => secret.name));
+      beforeOpen?.();
       return dialect.openSession({
         ...args,
         spawn: model ? { ...spawn, cfg: { ...spawn.cfg, model } } : spawn,

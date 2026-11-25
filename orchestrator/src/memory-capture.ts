@@ -23,6 +23,7 @@ import {
 import { renderTranscript, oneShotPrompt } from './summary.js';
 import { settingBool, settingStr } from './settings.js';
 import { oneShotTarget } from './backends/index.js';
+import { backgroundCallAllowed, countedOneShot } from './background-model-calls.js';
 
 const LIBRARIAN_NAME = 'TIMON.librarian';
 const MIN_USER_TURNS = 3;
@@ -101,9 +102,12 @@ async function captureMission(missionId: string): Promise<void> {
   // The capture runs on the provider that serves the daemon's own tasks, whatever the agent's backend is.
   const captureCfg: AgentConfig = { ...cfg, ...oneShotTarget(settingStr('TIMON_FACT_CAPTURE_MODEL')) };
 
+  if (!backgroundCallAllowed('fact_capture')) return;
+
   let out: string;
   try {
-    out = await oneShotPrompt(agent, captureCfg, `# Mission transcript\n\n${capped}`, CAPTURE_SYSTEM_PROMPT);
+    out = await countedOneShot('fact_capture', 'background', (beforeLaunch) =>
+      oneShotPrompt(agent, captureCfg, `# Mission transcript\n\n${capped}`, CAPTURE_SYSTEM_PROMPT, undefined, undefined, beforeLaunch));
   } catch (err) {
     console.warn(`[memory-capture] extraction failed ${missionId.slice(0, 8)}: ${(err as Error).message}`);
     return;

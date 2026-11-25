@@ -1956,12 +1956,20 @@ function autoCloseTask(task: TaskRow, missionId: string): 'DONE' | 'BLOCKED' {
  * alone. Any other cause (crash, OOM, a turn cut short, a reap with no clean
  * turn) stays a system death, and so does any other `killed`: a manual kill, a
  * scope stop, a plugin's `missions.kill` or a config reload stop the work
- * someone may still want, so only the mark the reaper confirms (2) counts.
+ * someone may still want, so only the mark the reaper confirms (2, or 4 when the question was refused) counts.
  * The agent's prose is never read for a verdict.
  */
 function endedAfterIgnoredClosure(missionId: string, reason: InterruptionReason | null | undefined): boolean {
+  const mark = dbApi.getMission(missionId)?.closure_ignored ?? 0;
+  // The question was refused after a clean turn and no turn started since: a process
+  // lost then (daemon restart, session or replay given up) lost no work either.
+  if (reason === 'crash' && (mark === 3 || mark === 4)) {
+    // 4 already: the daemon stopped before the task was updated.
+    if (mark === 3) dbApi.confirmClosureIgnoredReap(missionId);
+    return true;
+  }
   if (reason !== 'killed') return false;
-  return dbApi.getMission(missionId)?.closure_ignored === 2;
+  return [2, 4].includes(mark);
 }
 
 /** Wire the mission_complete bus event → task status update. Exported so
@@ -1992,7 +2000,7 @@ export function watchMissionComplete(): () => void {
     // of 2026-07-30, cf. interruption.ts).
     if (newStatus === 'BLOCKED' && endedAfterIgnoredClosure(ev.missionId, ev.reason)) {
       const closed = autoCloseTask(task, ev.missionId);
-      console.log(`[dispatcher] task ${task.id} → ${closed}: mission ${ev.missionId} reaped idle after ignoring its closure questions`);
+      console.log(`[dispatcher] task ${task.id} → ${closed}: mission ${ev.missionId} reaped idle with its closure question unanswered`);
       return;
     }
     if (newStatus === 'BLOCKED') {
@@ -2089,11 +2097,11 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
     // blocks it (`ev.reason`), so must this one — DONE would lie.
     const diedCompleted = m.status === 'completed'
       && (toInterruptionReason(m.interrupted_reason) ?? dbApi.detectMissionDeathSignal(t.mission_id)?.reason) != null;
-    if (m.status === 'terminated' && !dbApi.detectMissionDeathSignal(t.mission_id)
+    if ((m.status === 'terminated' || m.status === 'failed') && !dbApi.detectMissionDeathSignal(t.mission_id)
       && endedAfterIgnoredClosure(t.mission_id, toInterruptionReason(m.interrupted_reason))) {
       // Same reading as the live path, for a reap whose event died with the daemon.
       const closed = autoCloseTask(t, t.mission_id);
-      console.log(`[dispatcher] reconcile: task ${t.id} IN_PROGRESS→${closed} (mission ${t.mission_id.slice(0, 8)} reaped idle after ignoring its closure questions)`);
+      console.log(`[dispatcher] reconcile: task ${t.id} IN_PROGRESS→${closed} (mission ${t.mission_id.slice(0, 8)} reaped idle with its closure question unanswered)`);
       fixed++;
     } else if (m.status === 'failed' || m.status === 'terminated' || diedCompleted) {
       // `failed` = a real problem; `terminated` = mission interrupted

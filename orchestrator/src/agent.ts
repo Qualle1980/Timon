@@ -52,6 +52,7 @@ import {
 import { getMcp, refreshToolsCacheFromInit, listMcp } from './mcp.js';
 import { ensureChatAttachmentsDir } from './chat-attachments.js';
 import { pluginPackageDirs, removeAgentPackageCache, worktreeGitDirs } from './mission-fence-target.js';
+import { BackgroundCallWithdrawnError, type BeforeLaunch } from './background-model-calls.js';
 import { forgetMissionFence, missionFenced, prepareMissionLaunch, recordMissionFence } from './mission-fence-state.js';
 import { setAcpFenceSource } from './backends/acp/provider.js';
 import type { FenceTarget } from './host/isolation.js';
@@ -99,7 +100,7 @@ import { getHost, type Host } from './host/index.js';
 import {
   backgroundDescendants, cliBaseline, cliProcessPid, readProcessTable, type ProcessEntry,
 } from './host/process-tree.js';
-import { MissionSession, permissionHost, questionHost, type PermissionGate } from './mission-session.js';
+import { MissionSession, permissionHost, questionHost, type PermissionGate, type TurnGuard } from './mission-session.js';
 import { processHandle, remoteHandle, type MissionHandle, type RemoteMissionHandle } from './mission-handle.js';
 import { parseResumeState, serializeResumeState } from './backends/remote-session.js';
 import { developerAutoAllows } from './users/agent-permissions.js';
@@ -306,6 +307,12 @@ export type RunningAgent = {
    *  `mission-handle.ts`). `proc` above is only its pipes. */
   handle: MissionHandle;
   backend: Backend;
+  /** What allows the open turn, when nobody asked for it: its replay is asked too. */
+  beforeLaunch?: BeforeLaunch;
+  /** Same for the turns sent to a line CLI while it runs, in order: theirs once it ends. */
+  queuedGuards?: Array<BeforeLaunch | undefined>;
+  /** The last `result` left a message already sent: the CLI goes on with it. */
+  followUpOwed?: boolean;
   startedAt: number;
   /** True while the agent is processing a turn (from user input, or from the
    *  first message of a turn its CLI opened by itself, to the next `result`
@@ -473,6 +480,8 @@ type TurnRetryState = {
   /** The backoff is over and the replay is being handed to the mission: its
    *  input is not written yet (a respawn awaits), so the turn is still open. */
   delivering?: boolean;
+  /** Cf. `RunningAgent.beforeLaunch`. */
+  beforeLaunch?: BeforeLaunch;
 };
 const turnRetries = new Map<string, TurnRetryState>();
 
@@ -1518,6 +1527,8 @@ function appendAgentLog(agentName: string, entry: unknown): void {
 }
 
 export type SpawnOptions = {
+  /** Called right before the process (or remote session) of the first turn starts; throws to stop it. */
+  beforeLaunch?: BeforeLaunch;
   /** Causal root supplied by the caller, otherwise the mission is its own root. */
   traceId?: string | null;
   /** Workflow ownership is persisted on the mission for event routing. */
@@ -1809,6 +1820,7 @@ export async function spawnAgent(
       images: opts.images, resumeSession, logUser: true, logMessage: opts.logMessage,
       origin: opts.origin ?? originFromSpawnSource(source),
       presentation: opts.presentation,
+      beforeLaunch: opts.beforeLaunch,
     });
   } catch (err) {
     if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
@@ -1843,7 +1855,7 @@ export async function spawnAgent(
  * relaunch and the steer restart, so none of them reads it as a crash.
  */
 function launchFailureCause(err: unknown): InterruptionReason | null {
-  return err instanceof CwdUnusableError ? null : 'crash';
+  return err instanceof CwdUnusableError || err instanceof BackgroundCallWithdrawnError ? null : 'crash';
 }
 
 /**
@@ -1936,6 +1948,7 @@ async function launchMissionProcess(
   missionId: string,
   agentName: string,
   confirmSpawn = false,
+  beforeLaunch?: BeforeLaunch,
 ): Promise<MissionLaunch> {
   // A CLI that a THIRD-PARTY provider plugin drives is not Timon's: it never sees
   // the mission's credentials (SECURITY.md, "Provider plugins"). One a plugin
@@ -1953,7 +1966,7 @@ async function launchMissionProcess(
   const fenced = account !== null && missionFenceExpected({ agent: agentName, ...(project ? { project } : {}) });
   const prepared = prepareMissionLaunch(missionId, { account, fenced });
   try {
-    return await spawnMissionProcess(backend, spawnOpts, cfg, missionId, agentName, seal, trust, confirmSpawn);
+    return await spawnMissionProcess(backend, spawnOpts, cfg, missionId, agentName, seal, trust, confirmSpawn, beforeLaunch);
   } catch (err) {
     // Whatever failed — the plugin's `buildSpawn`, the launcher, the spawn itself — the
     // references of a launch that never reached a process must not outlive it.
@@ -1973,6 +1986,7 @@ async function spawnMissionProcess(
   seal: ReturnType<typeof openLaunchSeal> | null,
   trust: BackendTrust,
   confirmSpawn: boolean,
+  beforeLaunch: BeforeLaunch | undefined,
 ): Promise<MissionLaunch> {
   const untrusted = trust === 'third-party';
   const spec: SpawnResult = await buildSealedSpawn(backend, spawnOpts, seal);
@@ -2075,6 +2089,7 @@ async function spawnMissionProcess(
   const missionToken = seal ? seal.token() : procEnv.TIMON_API_TOKEN ?? '';
   // Nothing awaited since: a third party's program is still the file checked for this launch.
   assertSpawnPinned(spec);
+  beforeLaunch?.();
   const proc = host.spawn(launch.cmd, launch.args, {
     cwd: cwd ?? process.cwd(),
     env: procEnv,
@@ -2163,6 +2178,8 @@ async function spawnTurn(args: {
   agentCommand?: boolean;
   /** A handover is committed only once the session can start its first turn. */
   onStarted?: () => void;
+  /** Called right before the process (or remote session) starts; throws to stop it. */
+  beforeLaunch?: BeforeLaunch;
 }): Promise<void> {
   assertLicensedExecution(licenseState());
   const { missionId, agentName, message, images, resumeSession, logUser, origin, reattach } = args;
@@ -2361,8 +2378,10 @@ async function spawnTurn(args: {
   // handle ends when that session does.
   const remote = backend.openRemoteSession ? remoteHandle() : null;
   if (reattach && !remote) throw new Error(`backend ${backend.name} has no remote session to reattach`);
+  // A reattached turn is running already: only its replay is one more call.
+  if (remote && !reattach) args.beforeLaunch?.();
   const launched = remote ? null : await whileTurnPrepares(missionId, () =>
-    launchMissionProcess(backend, spawnOpts, cfg, missionId, agentName, !!args.onStarted));
+    launchMissionProcess(backend, spawnOpts, cfg, missionId, agentName, !!args.onStarted, args.beforeLaunch));
   const proc = launched?.proc;
   const handle = launched ? processHandle(launched.proc) : remote!;
 
@@ -2383,6 +2402,7 @@ async function spawnTurn(args: {
     sessionNotFound: false,
     spans: loadSpanState(missionId),
     permissionMode: cfg.permission_mode,
+    beforeLaunch: args.beforeLaunch,
   };
   running.set(missionId, agent);
   if (!reattach) bus.publish({ kind: 'turn_started', missionId, at: agent.turnSince });
@@ -2443,7 +2463,12 @@ async function spawnTurn(args: {
   if (remote) {
     agent.session = openMissionSession(
       agent,
-      (host) => openRemoteSession(definition, { spawn: spawnOpts, host, ...(reattach ? { resume: reattach } : {}) }),
+      (host) => openRemoteSession(definition, {
+        spawn: spawnOpts, host, ...(reattach ? { resume: reattach } : {}),
+        // Asked again once the credentials are there: they may take a while. The launch is counted already.
+        // A stored conversation is opened all the same: only its turn is refused, in `begin` below.
+        ...(args.beforeLaunch && !reattach && (!resumeSession || launchObserver) ? { beforeOpen: () => args.beforeLaunch!({ checkOnly: true }) } : {}),
+      }),
       remote,
       launchObserver,
     );
@@ -2482,7 +2507,10 @@ async function spawnTurn(args: {
   // line-oriented one carries it in `initialStdin`, which its driver writes (and,
   // for a one-shot CLI, closes stdin after: the CLI reads its prompt until EOF).
   if (reattach) agent.session!.reattach(reattach.turnActive);
-  else agent.session!.begin(message, images);
+  else {
+    // A new session has nothing to keep, and a handover restores the one it left.
+    agent.session!.begin(message, images, turnGuard(args.beforeLaunch, !resumeSession || !!launchObserver, origin?.turn_retry !== undefined ? turnRetries.get(missionId) : undefined));
+  }
 
   // Spawn-time failures (ENOENT when the backend binary isn't in PATH,
   // EACCES, etc.) emit 'error' on the ChildProcess. Without a listener,
@@ -2545,6 +2573,8 @@ async function spawnTurn(args: {
     if (agent.terminationIntent) cancelTurnRetry(missionId);
     else if (turnRetryPending(missionId)) return;
     const failed = exitCode !== 0;
+    // Lost with a message it already held: that is work, whatever the turn before said.
+    if (failed && agent.followUpOwed && !agent.terminationIntent) dbApi.setMissionClosureIgnored(missionId, false);
     // The turn ended without the backend ever answering, and nobody asked it to stop: the user
     // would otherwise see "thinking", then nothing (TIM-0049). Say that, and show what it wrote.
     if (agent.turnActive && !agent.interruptedBy && !agent.terminationIntent
@@ -2612,12 +2642,19 @@ async function spawnTurn(args: {
       // events yet, its conversation lives on the mission the session came from.
       const sourceMissionId = dbApi.getMissionBySessionId(resumeSession)?.id;
       dbApi.clearMissionSession(missionId);
-      spawnRecoveredTurn({ ...args, logUser: false }, historyEventId, sourceMissionId).catch((err) => {
+      // The guard of the turn that is open, which a later input of this process may have replaced.
+      spawnRecoveredTurn({ ...args, beforeLaunch: agent.beforeLaunch, logUser: false }, historyEventId, sourceMissionId).catch((err) => {
         process.stderr.write(
           `[${backend.name}:${missionId.slice(0, 8)}] fresh-fallback failed: ${(err as Error).message}\n`,
         );
         // A person's stop during the replay already closed the mission, and said so.
         if (stoppedByPerson(missionId)) return;
+        // Nobody may replay it any more: between two turns, as after any one-shot exit.
+        if (err instanceof BackgroundCallWithdrawnError) {
+          logTurnNotSent(missionId, err.message);
+          bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
+          return;
+        }
         const reason = dbApi.finishMission(missionId, 'failed', exitCode ?? 1, 'crash');
         bus.publish({ kind: 'mission_complete', missionId, status: 'failed', exitCode: exitCode ?? 1, reason });
         appendAgentLog(agentName, {
@@ -2773,7 +2810,7 @@ export async function sendToAgent(
   /** `agentCommand`: `input` is a command of the agent (native compaction).
    *  `replayContext`: a mission without a session continues from its recorded
    *  thread; only a message written in that thread asks for it (it costs quota). */
-  turn: { agentCommand?: boolean; replayContext?: boolean } = {},
+  turn: { agentCommand?: boolean; replayContext?: boolean; beforeLaunch?: BeforeLaunch } = {},
 ): Promise<SendOutcome> {
   assertLicensedExecution(licenseState());
   assertFreeAccountAccess(dbApi.getMission(missionId)?.owner_user_id);
@@ -2794,11 +2831,26 @@ export async function sendToAgent(
       // The re-test may have awaited a usage probe: the process can have
       // exited meanwhile, and a message written to a dead session is lost.
       if (running.get(missionId) !== live) return 'no_live_process';
+      // Queued, it would be sent later on an allowance read now. The end of the
+      // turn it would wait for asks again.
+      if (turn.beforeLaunch && live.session?.hasQueuedTurn) return 'turn_in_flight';
+      // Before anything is stopped or sent: a relaunch below ends the idle process first.
+      turn.beforeLaunch?.();
       if (!live.turnActive && permissionModeStale(live)) {
-        return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage);
+        return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage, turn.beforeLaunch);
+      }
+      if (live.session?.speaksProtocol) {
+        // Its session sets the guard of each turn as that turn starts.
+      } else if (live.turnActive || live.followUpOwed) {
+        (live.queuedGuards ??= []).push(turn.beforeLaunch);
+        // Between two turns, the one the CLI still owes may have been merged into the last: then this one runs next.
+        if (!live.turnActive && turn.beforeLaunch) live.beforeLaunch = turn.beforeLaunch;
+      } else {
+        live.beforeLaunch = turn.beforeLaunch;
+        live.queuedGuards = undefined;
       }
       logUserInput(live, logMessage ?? cleaned, images, origin, presentation);
-      live.session?.send(cleaned, images);
+      live.session?.send(cleaned, images, turnGuard(turn.beforeLaunch, false, origin?.turn_retry !== undefined ? turnRetries.get(missionId) : undefined));
       // New turn starts now — claude will work until it emits `result`.
       beginTurn(live);
       live.budgetSince = live.turnSince;
@@ -2851,6 +2903,7 @@ export async function sendToAgent(
     origin,
     presentation,
     agentCommand: turn.agentCommand,
+    beforeLaunch: turn.beforeLaunch,
   };
   const backendId = m.backend_override ?? cfg.backend ?? defaultBackendName();
   const replay = turn.replayContext && owesContextReplay(m, backendId);
@@ -2922,10 +2975,18 @@ async function relaunchWithPermissionMode(
   origin: UserEventOrigin | null | undefined,
   presentation: PromptPresentation | null | undefined,
   logMessage?: string,
+  beforeLaunch?: BeforeLaunch,
 ): Promise<SendOutcome> {
   const missionId = live.missionId;
   const m = dbApi.getMission(missionId);
   if (!m?.session_id) return 'no_live_process';
+  // The caller asked for this launch before its process is ended; a veto after that
+  // would fail the mission. Whatever replays or recovers the turn later is asked again.
+  let asked = false;
+  const laterLaunches: BeforeLaunch | undefined = beforeLaunch && ((opts) => {
+    if (!asked && !opts?.checkOnly) { asked = true; return; }
+    beforeLaunch(opts);
+  });
   backendSwitches.add(missionId);
   try {
     live.switching = true;
@@ -2944,6 +3005,7 @@ async function relaunchWithPermissionMode(
         logMessage,
         origin,
         presentation,
+        beforeLaunch: laterLaunches,
       });
     } catch (err) {
       if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
@@ -3005,7 +3067,7 @@ export async function respawnWithResume(
   /** What the thread keeps instead of `message` (see `spawnTurn`'s `logMessage`). */
   logMessage?: string,
   /** Cf. `sendToAgent`. */
-  turn: { agentCommand?: boolean; replayContext?: boolean } = {},
+  turn: { agentCommand?: boolean; replayContext?: boolean; beforeLaunch?: BeforeLaunch } = {},
 ): Promise<boolean> {
   if (running.get(missionId)) return false; // still alive → sendToAgent
   const m = dbApi.getMission(missionId);
@@ -3023,11 +3085,14 @@ export async function respawnWithResume(
     origin,
     presentation,
     agentCommand: turn.agentCommand,
+    beforeLaunch: turn.beforeLaunch,
   };
   try {
     await (m.session_id ? spawnTurn(nextTurn) : spawnRecoveredTurn(nextTurn));
   } catch (err) {
     if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
+    // Nothing failed: nobody may start this turn any more, and the caller ends it.
+    if (err instanceof BackgroundCallWithdrawnError) throw err;
     // Explicit cause: the exception happened AT LAUNCH (missing system
     // prompt, binary not found…). It's a crash, not a mystery — saying so
     // avoids finishMission's `unknown` net flattening it. A folder that is
@@ -3502,6 +3567,7 @@ async function replayMissionContext(
   continuation: string | null,
   throughEventId?: number,
   sourceMissionId?: string,
+  beforeLaunch?: BeforeLaunch,
 ): Promise<string> {
   const mission = dbApi.getMission(missionId);
   if (!mission) throw new Error('mission not found');
@@ -3523,12 +3589,13 @@ async function replayMissionContext(
   const budget = Math.min(plan.hardBytes, plan.thresholdTokens > 0 ? plan.thresholdTokens * 4 : 16_000);
   if (mode === 'summary') {
     try {
-      context = (await summarizeForSwitch(historyId, { backend, model })).summary;
+      context = (await summarizeForSwitch(historyId, { backend, model }, undefined, beforeLaunch)).summary;
       if (Buffer.byteLength(context, 'utf8') > budget) {
         context = clampTailToBytes(plan.transcript, budget);
         mode = 'tail';
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof BackgroundCallWithdrawnError) throw err;
       context = clampTailToBytes(plan.transcript, budget);
       mode = 'tail';
     }
@@ -3552,8 +3619,10 @@ async function spawnRecoveredTurn(
 ): Promise<void> {
   backendSwitches.add(turn.missionId);
   try {
+    // The context may cost a summary of its own.
+    turn.beforeLaunch?.({ checkOnly: true });
     const kickoff = await replayMissionContext(
-      turn.missionId, turn.agentCommand ? null : turn.message, throughEventId, sourceMissionId,
+      turn.missionId, turn.agentCommand ? null : turn.message, throughEventId, sourceMissionId, turn.beforeLaunch,
     );
     // Stopped during the summary: whoever closed it already told everyone.
     if (dbApi.getMission(turn.missionId)?.status !== 'running') return;
@@ -3617,6 +3686,8 @@ export async function switchMissionBackend(
     inputPresentation?: PromptPresentation | null;
     /** How the context should cross. Defaults to `auto`. */
     contextMode?: SwitchContextChoice;
+    /** Cf. `RunningAgent.beforeLaunch`: a switch made for a turn nobody asked for. */
+    beforeLaunch?: BeforeLaunch;
   } & SwitchOrigin,
 ): Promise<BackendSwitchOutcome | null> {
   assertLicensedExecution(licenseState());
@@ -3714,13 +3785,14 @@ export async function switchMissionBackend(
         // The summary is produced by the backend we're LEAVING (it's
         // still alive and knows the conversation), via a separate
         // one-shot process — or by the arriving one if that fails.
-      const out = await summarizeForSwitch(missionId, { backend, model });
+      const out = await summarizeForSwitch(missionId, { backend, model }, undefined, opts.beforeLaunch);
       context = out.summary;
       contextMode = 'summary';
       reason = out.summarizedBy === 'target'
         ? `${why} — summarized by ${backend} (${previousBackend} failed: ${out.sourceError})`
         : why;
     } catch (err) {
+      if (err instanceof BackgroundCallWithdrawnError) throw err;
       // Summary impossible (quota, silent CLI, timeout…): the tail of the
       // transcript beats nothing at all — that's where the current state
       // is. Reported as `tail`, never as a summary: nothing compressed
@@ -3760,6 +3832,8 @@ export async function switchMissionBackend(
   // gone: its saved state would reattach nothing.
   const before = dbApi.getMission(missionId) ?? m;
   const remoteResume = live ? null : dbApi.getMissionRemoteResume(missionId);
+  // Before the idle process is ended.
+  opts.beforeLaunch?.({ checkOnly: true });
   if (live) {
     live.switching = true;
     live.terminationIntent = 'stopped';
@@ -3794,6 +3868,7 @@ export async function switchMissionBackend(
       logMessage: opts.logMessage ?? opts.message ?? undefined,
       origin: opts.inputOrigin,
       presentation: opts.inputPresentation,
+      beforeLaunch: opts.beforeLaunch,
       // Written once the turn starts, ahead of its input and of the responses
       // it explains: the thread never announces a context nobody received.
       onStarted: () => logBackendSwitch(missionId, {
@@ -4563,6 +4638,8 @@ export async function reattachRemoteMissions(): Promise<Set<string>> {
     try {
       await spawnTurn({
         missionId: m.id, agentName: m.agent_name, message: '', resumeSession: m.session_id ?? null, logUser: false,
+        // Loaded here, not at module load: `wake.ts` imports this file.
+        beforeLaunch: (await import('./wake.js')).reattachedTurnGuard(m.id),
         reattach: { state, turnActive: !dbApi.missionTurnEnded(m.id) },
       });
       reattached.add(m.id);
@@ -6299,7 +6376,8 @@ function openMissionSession(
   return session = new MissionSession(driver, {
     emit,
     requestPermission: host.requestPermission,
-    onTurnStart: () => {
+    onTurnStart: (guard) => {
+      if (agent.session?.speaksProtocol) agent.beforeLaunch = guard?.beforeLaunch;
       if (!agent.turnActive) bus.publish({ kind: 'turn_started', missionId, at: Date.now() });
       agent.turnActive = true;
       agent.turnSince = Date.now();
@@ -6309,6 +6387,7 @@ function openMissionSession(
       for (const event of pendingEvents.splice(0)) emit(event);
       agent.turnOpenedByTimon = true;
     },
+    onTurnRefused: (reason, guard) => endRefusedTurn(agent, reason, guard.replay),
     onFailed: (message, cause) => {
       // A refused reattachment says nothing about the remote run, which may
       // still be going: its task is surfaced, not replayed into a second run.
@@ -6341,11 +6420,42 @@ function fallbackRejectedChat(agent: RunningAgent): void {
     model: target.model,
     cause: 'fallback',
     causeDetail: `${agent.backend.name} ${agent.interruptedBy ?? 'rate_limit'}`,
+    beforeLaunch: agent.beforeLaunch,
     message: 'Your previous backend rejected the last turn because its quota is exhausted. '
       + 'Continue this same conversation and answer the latest user request in the context above.',
   }).catch((err: unknown) => {
     console.warn(`[fallback] chat ${agent.missionId.slice(0, 8)} could not switch: ${(err as Error).message}`);
   });
+}
+
+/** The guard of a turn as its session asks it: the launch is counted already. */
+function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false, replay?: object): TurnGuard | undefined {
+  return beforeLaunch && { ask: () => beforeLaunch({ checkOnly: true }), refusalEnds, beforeLaunch, replay };
+}
+
+/** The thread keeps the end of a turn that was not sent, for whoever waits on it.
+ *  Not a word of the provider: neither its breaker nor the usage reads this row. */
+function logTurnNotSent(missionId: string, reason: string): void {
+  const payload = { type: 'result', subtype: 'error', is_error: true, error: `not sent: ${reason}`, timon_not_sent: true, total_cost_usd: 0 };
+  const row = dbApi.insertEvent(missionId, 'result', payload);
+  bus.publish({ kind: 'event', missionId, type: 'result', timestamp: row.timestamp, payload, id: row.id });
+}
+
+/** Its guard refused a turn right before it was sent: the agent sends no `result`. */
+function endRefusedTurn(agent: RunningAgent, reason: string, replay: object | undefined): void {
+  const { missionId } = agent;
+  console.warn(`[agent] ${missionId.slice(0, 8)} turn not sent: ${reason}`);
+  agent.beforeLaunch = undefined;
+  const open = agent.turnActive;
+  agent.turnActive = false;
+  agent.turnSince = Date.now();
+  agent.turnOpenedByTimon = false;
+  // Behind the input of a message that waits, it would read as the end of that one.
+  if (!agent.session?.hasQueuedTurn) logTurnNotSent(missionId, reason);
+  const retry = turnRetries.get(missionId);
+  if (retry && retry === replay && !retry.closed && !retry.timer) abandonTurnRetry(missionId, reason);
+  // The replay of another turn still waits: that turn is not over.
+  else if (open && !retry?.timer) bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
 }
 
 /** A turn begins on a live persistent process, whoever opened it. */
@@ -6396,7 +6506,11 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     return;
   }
   // Before the rate-limit reading below, whose verdict belongs to the new turn.
-  if (selfOpenedTurn(agent, type)) beginTurn(agent);
+  if (selfOpenedTurn(agent, type)) {
+    // Work of its own, not the question that ended before it.
+    if (!agent.followUpOwed) agent.beforeLaunch = undefined;
+    beginTurn(agent);
+  }
   // The provider retries on its own: the turn goes on (TODO #459). Counted so
   // that its giving up later reads as the end of a series of transport failures.
   if (type === PROVIDER_RETRY) agent.providerRetries = tallyProviderRetry(agent.providerRetries, payload);
@@ -6575,7 +6689,13 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   appendAgentLog(agent.agentName, {
     missionId: agent.missionId, type, ts: row.timestamp, payload: stored,
   });
-  if (type === 'result') fallbackRejectedChat(agent);
+  if (type === 'result') {
+    fallbackRejectedChat(agent);
+    if (!echo) {
+      agent.followUpOwed = !!agent.queuedGuards?.length || !!agent.session?.hasQueuedTurn;
+      if (agent.queuedGuards?.length) agent.beforeLaunch = agent.queuedGuards.shift();
+    }
+  }
 }
 
 /* ── Replaying a turn the provider dropped (TODO #459) ──────────────────── */
@@ -6641,7 +6761,7 @@ function judgeTransientTurn(
   };
   const timer = setTimeout(() => { void runTurnRetry(missionId, attempt, max, failure.cause); }, delayMs);
   timer.unref?.();
-  turnRetries.set(missionId, { spent: attempt, timer, fields, closed: false });
+  turnRetries.set(missionId, { spent: attempt, timer, fields, closed: false, beforeLaunch: agent.beforeLaunch });
   console.warn(
     `[turn-retry] ${missionId.slice(0, 8)} (${agent.agentName}, ${agent.backend.name}) transient failure after `
     + `${failure.provider_retries} provider retries → Timon retry ${attempt}/${max} in ${Math.round(delayMs / 1000)} s`,
@@ -6685,12 +6805,20 @@ async function deliverTurnRetry(missionId: string, attempt: number, max: number,
   const text = resumable ? turnRetryPrompt(attempt, max, cause) : lastInputText(missionId);
   if (!text) { abandonTurnRetry(missionId, 'nothing to replay: no session and no input'); return; }
   const origin: UserEventOrigin = { kind: 'system', from: 'orchestrator', mission_id: missionId, turn_retry: attempt };
+  const state = turnRetries.get(missionId);
+  const turn = { beforeLaunch: state?.beforeLaunch };
+  // Another turn may have failed while this one was on its way: its replay is not ours to give up.
+  const abandon = (reason: string): void => {
+    if (turnRetries.get(missionId) === state) abandonTurnRetry(missionId, reason);
+  };
   try {
-    let outcome: SendOutcome = await sendToAgent(missionId, text, undefined, origin);
-    if (outcome === 'no_live_process' && await respawnWithResume(missionId, text, undefined, origin)) outcome = 'delivered';
-    if (outcome !== 'delivered') abandonTurnRetry(missionId, `the mission could not take the retry (${outcome})`);
+    // Before a relaunch reopens or ends anything.
+    turn.beforeLaunch?.({ checkOnly: true });
+    let outcome: SendOutcome = await sendToAgent(missionId, text, undefined, origin, undefined, undefined, turn);
+    if (outcome === 'no_live_process' && await respawnWithResume(missionId, text, undefined, origin, undefined, undefined, turn)) outcome = 'delivered';
+    if (outcome !== 'delivered') abandon(`the mission could not take the retry (${outcome})`);
   } catch (err) {
-    abandonTurnRetry(missionId, (err as Error).message);
+    abandon((err as Error).message);
   }
 }
 

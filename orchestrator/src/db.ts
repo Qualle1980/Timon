@@ -1695,6 +1695,30 @@ CREATE TABLE IF NOT EXISTS memory_audit (
 CREATE INDEX IF NOT EXISTS idx_audit_run ON memory_audit(run_id);
 `);
 
+// Background model-call counters (P09): per reason and UTC day. Additive and
+// idempotent — CREATE TABLE IF NOT EXISTS on every boot.
+db.exec(`
+CREATE TABLE IF NOT EXISTS background_model_call_counts (
+  day TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  allowed INTEGER NOT NULL DEFAULT 0,
+  refused INTEGER NOT NULL DEFAULT 0,
+  made INTEGER NOT NULL DEFAULT 0,
+  unknown INTEGER NOT NULL DEFAULT 0,
+  refused_logged INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, reason)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS one_shot_provider_moves (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  from_backend TEXT NOT NULL,
+  to_backend TEXT NOT NULL,
+  agent TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_one_shot_moves_day ON one_shot_provider_moves(day, ts DESC);
+`);
+
 // (value set by hand by the user → the scorer no longer touches it). `progress` (0-100) =
 // progress toward ship, itself always
 // auto-estimable. `score_rationale` = 1-2 sentences
@@ -1951,7 +1975,10 @@ if (!cols.includes('user_engaged')) db.exec(`ALTER TABLE missions ADD COLUMN use
 // closure question was delivered, and no turn has started since (1). The idle
 // reap confirms it (2) as it takes the process: only that death is the end of
 // its work, not a system death. A manual kill, a scope stop or a config reload
-// leave 1, and their death stays a system death.
+// leave 1, and their death stays a system death. Where the background gate
+// refused the question, the same two steps are 3 and 4: nobody asked the agent,
+// so its task is handed to a person and never becomes DONE on its own. A process
+// lost (`crash`) while the mark is 3 ends the same way: no turn was running.
 if (!cols.includes('closure_ignored')) db.exec(`ALTER TABLE missions ADD COLUMN closure_ignored INTEGER NOT NULL DEFAULT 0`);
 // The retention deleted this mission's history (data-retention.ts): the
 // retention in days that applied, NULL while nothing was deleted. The chat
@@ -6854,6 +6881,10 @@ export const dbApi = {
   markMissionUserEngaged(id: string): void {
     db.prepare(`UPDATE missions SET user_engaged = 1 WHERE id = ? AND user_engaged = 0`).run(id);
   },
+  /** See the `closure_ignored` column: the question was refused, nobody will ask. */
+  markMissionClosureRefused(id: string): void {
+    db.prepare(`UPDATE missions SET closure_ignored = 3 WHERE id = ? AND closure_ignored = 0`).run(id);
+  },
   /** See the `closure_ignored` column: set after the last ignored question, cleared when a turn starts. */
   setMissionClosureIgnored(id: string, ignored: boolean): void {
     if (ignored) db.prepare(`UPDATE missions SET closure_ignored = 1 WHERE id = ? AND closure_ignored = 0`).run(id);
@@ -6861,7 +6892,7 @@ export const dbApi = {
   },
   /** The idle reap takes a mission that ignored its closure questions: the only death that ends its task (see the column). */
   confirmClosureIgnoredReap(id: string): void {
-    db.prepare(`UPDATE missions SET closure_ignored = 2 WHERE id = ? AND closure_ignored = 1`).run(id);
+    db.prepare(`UPDATE missions SET closure_ignored = closure_ignored + 1 WHERE id = ? AND closure_ignored IN (1, 3)`).run(id);
   },
   getLatestSessionForAgent(agentName: string, ownerUserId?: string | null): string | null {
     const row = (ownerUserId === undefined ? latestSessionStmt.get(agentName)
@@ -10227,6 +10258,66 @@ export const dbApi = {
     return db.prepare(
       `SELECT * FROM audit_log ORDER BY at DESC, id DESC LIMIT ?`,
     ).all(Math.max(1, Math.min(limit, 1000))) as AuditLogRow[];
+  },
+
+  /**
+   * Bump one background-model-call counter for (day, reason).
+   * For `refused`, returns true the first time today (caller may log once).
+   */
+  bumpBackgroundModelCall(
+    day: string,
+    reason: string,
+    field: 'allowed' | 'refused' | 'made' | 'unknown',
+  ): boolean {
+    db.prepare(
+      `INSERT INTO background_model_call_counts (day, reason) VALUES (?, ?)
+       ON CONFLICT(day, reason) DO NOTHING`,
+    ).run(day, reason);
+    if (field === 'refused') {
+      const row = db.prepare(
+        `SELECT refused_logged AS logged FROM background_model_call_counts WHERE day = ? AND reason = ?`,
+      ).get(day, reason) as { logged: number };
+      db.prepare(
+        `UPDATE background_model_call_counts SET refused = refused + 1, refused_logged = 1
+         WHERE day = ? AND reason = ?`,
+      ).run(day, reason);
+      return row.logged === 0;
+    }
+    db.prepare(
+      `UPDATE background_model_call_counts SET ${field} = ${field} + 1 WHERE day = ? AND reason = ?`,
+    ).run(day, reason);
+    return false;
+  },
+
+  listBackgroundModelCallCounts(day: string): Array<{
+    day: string; reason: string; allowed: number; refused: number; made: number; unknown: number;
+  }> {
+    return db.prepare(
+      `SELECT day, reason, allowed, refused, made, unknown
+       FROM background_model_call_counts WHERE day = ? ORDER BY reason`,
+    ).all(day) as Array<{
+      day: string; reason: string; allowed: number; refused: number; made: number; unknown: number;
+    }>;
+  },
+
+  insertOneShotProviderMove(input: {
+    ts: number; day: string; fromBackend: string; toBackend: string; agent?: string | null;
+  }): void {
+    db.prepare(
+      `INSERT INTO one_shot_provider_moves (ts, day, from_backend, to_backend, agent)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).run(input.ts, input.day, input.fromBackend, input.toBackend, input.agent ?? null);
+  },
+
+  listOneShotProviderMoves(limit = 50): Array<{
+    id: number; ts: number; day: string; from_backend: string; to_backend: string; agent: string | null;
+  }> {
+    return db.prepare(
+      `SELECT id, ts, day, from_backend, to_backend, agent
+       FROM one_shot_provider_moves ORDER BY ts DESC, id DESC LIMIT ?`,
+    ).all(Math.max(1, Math.min(limit, 500))) as Array<{
+      id: number; ts: number; day: string; from_backend: string; to_backend: string; agent: string | null;
+    }>;
   },
 };
 
