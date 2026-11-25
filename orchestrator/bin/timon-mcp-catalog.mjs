@@ -1610,7 +1610,8 @@ async function runTool(rawName, args, ctx) {
       if (args.role !== undefined) body.role = args.role;
       if (args.tier !== undefined) body.tier = args.tier;
       const r = await call('POST', '/api/memory/rules', body);
-      return r.rule;
+      // A mission only proposes: there is no rule yet.
+      return r.rule ?? r;
     }
     case 'memory_rule_list': {
       const qs = new URLSearchParams();

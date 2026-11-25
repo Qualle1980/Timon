@@ -148,6 +148,11 @@ function missionScope(req: Request): { agent: string; project: string | null } |
   return isMissionAuth(req.auth) ? { agent: missionReader(req).agent, project: missionProject(req) } : undefined;
 }
 
+/** A list that spans agents: the right the memory files need. A mission's is bounded to its own. */
+function rejectMemoryRead(req: Request, res: Response): boolean {
+  return !isMissionAuth(req.auth) && rejectUnlessAny(req, res, AGENT_READ);
+}
+
 function wantsGlobalOrCore(body: Record<string, unknown>): boolean {
   return body.scope === 'global' || body.tier === 'core';
 }
@@ -282,6 +287,7 @@ export function registerRoutes(app: Router): void {
   });
 
   app.get('/api/memory/overview', (req, res) => {
+    if (rejectMemoryRead(req, res)) return;
     try {
       res.json(memoryOverview(viewerFromRequest(req), missionScope(req)));
     } catch (err) {
@@ -442,6 +448,7 @@ export function registerRoutes(app: Router): void {
   });
 
   app.get('/api/memory/rules', (req, res) => {
+    if (rejectMemoryRead(req, res)) return;
     try {
       const opts: Parameters<typeof dbApi.listRules>[0] = {};
       if (typeof req.query.scope === 'string' && req.query.scope) opts.scope = req.query.scope;
@@ -511,6 +518,7 @@ export function registerRoutes(app: Router): void {
   });
 
   app.get('/api/memory/audit', (req, res) => {
+    if (rejectMemoryRead(req, res)) return;
     try {
       const runId = typeof req.query.run === 'string' ? req.query.run : undefined;
       const limit = req.query.limit ? Number(req.query.limit) : undefined;
@@ -536,6 +544,7 @@ export function registerRoutes(app: Router): void {
   });
 
   app.get('/api/memory/search', (req, res) => {
+    if (rejectMemoryRead(req, res)) return;
     try {
       const q = String((req.query.q as string) ?? '');
       // P07.4: a mission is locked to its project; a body/query project name is ignored.

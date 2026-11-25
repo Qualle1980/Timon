@@ -76,6 +76,7 @@ import {
   currentPluginViewer,
   identityFromRequest,
   pluginCallerAllows,
+  pluginCallByMission,
   runPluginRequest,
   type PluginUser,
 } from './als.js';
@@ -883,6 +884,8 @@ export function createPluginContext(
     composition();
     const wanted: PluginPermission = write ? 'memory:write' : 'memory:read';
     assert(wanted);
+    // A mission reads and proposes over the daemon's own routes, bounded to its agent and project.
+    if (pluginCallByMission()) throw new PluginCallerError(id, wanted);
     const owner = currentPluginOwnerUserId(id);
     if (!owner) throw new PluginCallerError(id, wanted);
     const job = owner === `plugin:${id}`;

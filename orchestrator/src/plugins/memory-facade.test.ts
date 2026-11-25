@@ -64,6 +64,16 @@ mkdirSync(projectMemoryDir('demo'), { recursive: true });
 writeFileSync(join(projectMemoryDir('demo'), 'shared.md'), 'project shared memory');
 const humanRule = dbApi.insertRule({ scope: 'agent', agent: 'Human.Agent', kind: 'pitfall', text: 'a rule of the human zebra', source: 'manual' });
 
+test('a request a mission makes has no memory through a plugin, whoever owns the mission', async () => {
+  const { plugin, dispose } = await pluginWith(['memory:read', 'memory:write']);
+  const asMission: Identity = { ...admin, missionId: 'm-1' };
+  await assert.rejects(as(asMission, () => plugin.memory.search('zebra')), PluginCallerError);
+  await assert.rejects(as(asMission, () => plugin.memory.show('agent', 'Human.Agent')), PluginCallerError);
+  await assert.rejects(as(asMission, () => plugin.memory.rules.add(rule('from a mission'))), PluginCallerError);
+  await as(admin, () => plugin.memory.search('zebra'));
+  await dispose();
+});
+
 test('without `memory:*` in the manifest the facade refuses', async () => {
   const { plugin, dispose } = await pluginWith(['storage']);
   await assert.rejects(as(admin, () => plugin.memory.rules.list()), PluginPermissionError);

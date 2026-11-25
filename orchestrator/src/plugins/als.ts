@@ -22,6 +22,8 @@ export type PluginRequestIdentity = {
   user: PluginUser | undefined;
   /** `auth.user.id` when the caller is a real account; otherwise `null`. */
   ownerUserId: string | null;
+  /** The mission whose token made the call: its boundary is narrower than its owner's. */
+  missionId?: string;
   /**
    * Nobody is in front of this call although it acts for an account: an
    * event handler, an inbound webhook delivery, a workflow or transport
@@ -48,6 +50,7 @@ export function identityFromRequest(req: Request): PluginRequestIdentity {
     viewer: viewerFromRequest(req),
     user,
     ownerUserId: auth?.user?.id ?? null,
+    ...(auth?.missionId ? { missionId: auth.missionId } : {}),
   };
 }
 
@@ -72,6 +75,11 @@ export function inPluginRequest(): boolean {
 export function pluginCallUnattended(): boolean {
   const store = pluginRequestAls.getStore();
   return !store || store.unattended === true;
+}
+
+/** The call is a mission's: what its owner may do is not what it may. */
+export function pluginCallByMission(): boolean {
+  return pluginRequestAls.getStore()?.missionId !== undefined;
 }
 
 export function currentPluginUser(): PluginUser | undefined {

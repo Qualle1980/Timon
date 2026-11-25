@@ -15,7 +15,7 @@ import { dropTrashedAgentBrowserProfiles, resolveBrowserProfile } from '../../br
 import { resolveBrowserProject } from '../../browser-project.js';
 import { dropTrashedAgentMemory } from '../../agent-memory-trash.js';
 import { db, dbApi } from '../../db.js';
-import { forbidden, rejectIfDenied, rejectIfNotDaemonToken, rejectUnlessAny, requestHasPermission, viewerFromRequest } from '../../users/identity.js';
+import { forbidden, isMissionAuth, rejectIfDenied, rejectIfNotDaemonToken, rejectUnlessAny, requestHasPermission, viewerFromRequest } from '../../users/identity.js';
 import { agentAvatarSchema, applyAgentAvatar } from '../../agent-avatar.js';
 import { recordWriteOrigin } from '../../write-origin.js';
 import { GLOBAL_INSTRUCTIONS_FILE } from '../../paths.js';
@@ -38,7 +38,7 @@ import { chooseMainAgent, mainAgentName, mainSeatRemovalRefusal, mainSeatState, 
 import { missionLiveness, type MissionLiveness } from '../../mission-liveness.js';
 import { checkReportsTo } from '../../reports-to.js';
 import { orchestratesSchema, mayDelegate } from '../../agent-orchestration.js';
-import { delegatingAgent, effectiveOrchestration, UNKNOWN_CALLER } from '../../delegation-guard.js';
+import { delegatingAgent, delegationRefusal, effectiveOrchestration, UNKNOWN_CALLER } from '../../delegation-guard.js';
 import { auditActor, auditRequest } from '../../users/audit-actor.js';
 import { agentTrashEnabled, agentTrashRetentionDays, getAgentTrashEntry, isAgentTrashId, listAgentTrash, purgeAgentTrashEntry, readTrashedAgentConfig, trashedAgentSkills } from '../../agent-trash.js';
 import { listPending as listPendingPermissions } from '../../permissions.js';
@@ -819,6 +819,9 @@ export function registerRoutes(app: express.IRouter): void {
     const query = injectionsQuery.safeParse(req.query);
     if (!query.success) { res.status(400).json(apiError('invalid_query', 'Invalid query')); return; }
     if (!getAgent(req.params.name)) { res.status(404).json(apiError('agent_not_found', 'agent not found')); return; }
+    // The preview holds the rules and pitfalls of the agent: read like its memory.
+    const refusal = isMissionAuth(req.auth) ? delegationRefusal(req, req.params.name) : null;
+    if (refusal) { rejectOverride(req, res, 'memory.read_denied', `agent:${req.params.name}`, refusal); return; }
     try {
       // A mission of THIS agent only, and only one the caller may see.
       const mission = query.data.mission_id

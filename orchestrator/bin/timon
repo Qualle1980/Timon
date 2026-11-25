@@ -3402,6 +3402,11 @@ async function cmdMemoryRule(argv) {
       process.stderr.write(`timon memory rule add: ${msg}\n`);
       process.exit(r.status === 409 ? 3 : 2);
     }
+    // A mission only proposes: there is no rule yet.
+    if (r.body.proposed) {
+      process.stdout.write(json ? JSON.stringify(r.body) + '\n' : `${r.body.message}\n  ${text}\n`);
+      return;
+    }
     const rule = r.body.rule;
     if (json) process.stdout.write(JSON.stringify(rule) + '\n');
     else process.stdout.write(`rule #${rule.id} saved (${rule.scope})\n  ${rule.text}\n`);

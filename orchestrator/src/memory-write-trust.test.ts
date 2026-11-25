@@ -26,6 +26,7 @@ const { dbApi, db } = await import('./db.js');
 const { createDaemonAuthMiddleware, ensureDaemonToken } = await import('./plugins-bundled/http/auth.js');
 const { createBodyParser } = await import('./kernel/body-parser.js');
 const { registerRoutes: memory } = await import('./plugins-bundled/memory/routes.js');
+const { registerRoutes: agents } = await import('./plugins-bundled/agents/routes.js');
 const { issueMissionApiToken } = await import('./users/api-tokens.js');
 const { SESSION_COOKIE, hashSessionToken, issueSessionToken } = await import('./users/session.js');
 const { agentDir } = await import('./paths.js');
@@ -93,6 +94,7 @@ const app = express();
 app.use(createDaemonAuthMiddleware({ token: OPERATOR, required: true }));
 app.use(createBodyParser());
 memory(app);
+agents(app);
 const server = app.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -596,6 +598,26 @@ test('a mission proposes a known kind only, and for its own agent when it says s
   assert.equal(own.status, 201);
   const p = own.json.proposal as { scope: string; agent: string; project: string | null };
   assert.deepEqual([p.scope, p.agent, p.project], ['agent', 'p07.coder', null]);
+});
+
+test('a mission previews the injections of its own agent, not of one it does not orchestrate', async () => {
+  mkdirSync(agentDir('p07.preview'), { recursive: true });
+  writeFileSync(join(agentDir('p07.preview'), 'system-prompt.md'), 'test');
+  writeFileSync(join(agentDir('p07.preview'), 'config.json'), JSON.stringify({ cwd: process.env.TIMON_HOME, project: 'proj-b', backend: 'claude' }));
+  assert.equal((await call('GET', '/api/agents/p07.preview/injections', person)).status, 200, 'control: a person reads it');
+  assert.equal((await call('GET', '/api/agents/p07.coder/injections', mission)).status, 200);
+  assert.equal((await call('GET', '/api/agents/p07.preview/injections', mission)).status, 403);
+});
+
+test('an account without the right to read agents reads no rules, search, audit or overview', async () => {
+  const bare = createTestAccount(dbApi, { email: 'p07-bare@example.test', name: 'P07 Bare', passwordHash: 'x' });
+  grantTestPermissions(dbApi, bare.id, ['missions:read']);
+  const low = { kind: 'cookie' as const, token: sessionFor(bare.id) };
+  for (const path of ['/api/memory/rules', '/api/memory/search?q=a', '/api/memory/audit', '/api/memory/overview']) {
+    assert.equal((await call('GET', path, low)).status, 403, path);
+    assert.equal((await call('GET', path, noWrite)).status, 200, path);
+    assert.equal((await call('GET', path, mission)).status, 200, path);
+  }
 });
 
 test('person can delete and patch', async () => {
