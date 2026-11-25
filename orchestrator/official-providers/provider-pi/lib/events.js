@@ -235,7 +235,7 @@ export class PiEventMapper {
     const usage = asRecord(message.usage);
     const first = !this.called;
     this.called = true;
-    this.usedModel = str(message.model) || this.usedModel;
+    this.usedModel = str(message.model) || this.usedModel || this.model;
     const cost = asRecord(usage?.cost)?.total;
     if (!reported(usage?.input) || !reported(usage?.output)) this.partial.tokens = true;
     if (!reported(cost)) this.partial.cost = true;
@@ -310,7 +310,7 @@ export class PiEventMapper {
         ...(error && status !== null ? { api_error_status: status } : {}),
         ...(this.lastText ? { result: this.lastText } : {}),
         ...(this.stopReason ? { stop_reason: this.stopReason } : {}),
-        ...(this.usedModel || this.model ? { model: this.usedModel || this.model } : {}),
+        ...(this.usedModel ? { model: this.usedModel } : {}),
         usage_counters: {
           ...(this.partial.cost ? {} : { cost: 'turn' }),
           ...(this.partial.tokens ? {} : { tokens: 'turn' }),

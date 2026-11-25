@@ -343,6 +343,8 @@ test('pi: the model Pi named is the one the turn used, its own answer first', as
   assert.equal(used(), 'picked');
   assert.equal(used('answered'), 'answered');
   assert.equal(used(), 'picked');
+  m.beginTurn();
+  assert.equal(turnUsageOf(m.finish()[0]!.payload).used_model, null, 'a turn without a model call used none');
 });
 
 test('month: a replay given up ends its turn, and is no part of the next one', () => {
