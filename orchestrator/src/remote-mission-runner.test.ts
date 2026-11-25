@@ -351,6 +351,8 @@ test('a background turn that waited behind another is asked again right before i
   await until(() => echoes().includes('another one'), 'the message behind it');
   await until(() => getTurnState(missionId)?.turnActive === false, 'its end');
   assert.ok(!echoes().includes('Is it done?'), 'the refused question was not sent');
+  assert.equal(results(missionId).filter((r) => r.payload.timon_not_sent === true).length, 1,
+    'no end is written behind a message already waiting: it would read as the end of that one');
   assert.equal(status(missionId), 'running');
   allowed = true;
   assert.equal(await question(), 'delivered');

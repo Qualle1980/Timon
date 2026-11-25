@@ -6445,7 +6445,8 @@ function endRefusedTurn(agent: RunningAgent, reason: string): void {
   agent.turnActive = false;
   agent.turnSince = Date.now();
   agent.turnOpenedByTimon = false;
-  logTurnNotSent(missionId, reason);
+  // Behind the input of a message that waits, it would read as the end of that one.
+  if (!agent.session?.hasQueuedTurn) logTurnNotSent(missionId, reason);
   const retry = turnRetries.get(missionId);
   if (retry && !retry.closed) abandonTurnRetry(missionId, reason);
   else if (open) bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
