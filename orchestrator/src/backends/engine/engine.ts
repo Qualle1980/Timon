@@ -50,7 +50,7 @@ export function openProcessSession(def: ProviderDefinition, args: ProcessSession
 
 export function openRemoteSession(
   def: ProviderDefinition,
-  args: Omit<RemoteSessionOpenArgs, 'profileId' | 'env' | 'launch'>,
+  args: Omit<RemoteSessionOpenArgs, 'profileId' | 'env' | 'launch'> & { beforeOpen?: () => void },
 ): SessionDriver {
   if (!isRemoteDefinition(def)) {
     throw new Error(`provider ${def.id} runs a local process: it has no remote session to open`);

@@ -479,6 +479,51 @@ test('a question that relaunched its CLI in another permission mode is not recov
   }
 });
 
+test('a question asked of a live process that then loses its session is not recovered once withdrawn', async () => {
+  configure({ TIMON_BACKGROUND_MODEL_CALLS: 'closure_question' });
+  db.prepare('DELETE FROM background_model_call_counts').run();
+  const spawn = host.spawn;
+  const children: HeldChild[] = [];
+  host.spawn = (() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      pid: undefined, exitCode: null as number | null, signalCode: null, kill: () => { endProcess(child, 0); return true; },
+    });
+    children[children.length] = child;
+    return child;
+  }) as unknown as typeof host.spawn;
+  const available = setInterval(() => { for (const name of backendNames()) clearBackendCooldown(name); }, 5);
+  try {
+    const { taskMission } = seed();
+    db.prepare('UPDATE missions SET session_id = ? WHERE id = ?').run('session-live', taskMission);
+    const { respawnWithResume } = await import('./agent.js');
+    assert.equal(await respawnWithResume(taskMission, 'Work.'), true);
+    children[0]!.stdout.emit('data', Buffer.from(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done', usage: { input_tokens: 1, output_tokens: 1 } })}\n`));
+    assert.equal(await askUnclosedTaskMission(taskMission), true);
+    assert.equal(children.length, 1, 'control: the question went to the live process');
+    configure({ TIMON_BACKGROUND_MODEL_CALLS: '' });
+    children[0]!.stderr.emit('data', Buffer.from('No conversation found with session ID: gone'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    endProcess(children[0]!, 1);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    assert.equal(dbApi.getMission(taskMission)!.session_id, null, 'control: the lost session was noticed');
+    assert.equal(children.length, 1);
+    assert.equal(dbApi.missionTurnEnded(taskMission), true, 'the turn nobody will send has its end in the thread');
+    const { reapStaleMissions } = await import('./agent.js');
+    const { watchMissionComplete } = await import('./dispatcher.js');
+    const stop = watchMissionComplete();
+    try {
+      reapStaleMissions([], Date.now() + 10 * 60_000);
+    } finally { stop(); }
+    const task = dbApi.getTask(dbApi.getMission(taskMission)!.task_id!)!;
+    assert.deepEqual([task.status, task.requeue_count], ['BLOCKED', 0], 'a person decides, the work is not run again');
+    assert.match(task.blocked_reason_code ?? '', /task_auto_close_no_evidence.*answer/);
+  } finally {
+    clearInterval(available);
+    host.spawn = spawn;
+  }
+});
+
 test('a relaunch refused by its allowance leaves the mission running, not failed', async () => {
   const { respawnWithResume } = await import('./agent.js');
   const { BackgroundCallWithdrawnError } = await import('./background-model-calls.js');

@@ -1979,7 +1979,8 @@ if (!cols.includes('user_engaged')) db.exec(`ALTER TABLE missions ADD COLUMN use
 // its work, not a system death. A manual kill, a scope stop or a config reload
 // leave 1, and their death stays a system death. Where the background gate
 // refused the question, the same two steps are 3 and 4: nobody asked the agent,
-// so its task is handed to a person and never becomes DONE on its own.
+// so its task is handed to a person and never becomes DONE on its own. A process
+// lost (`crash`) while the mark is 3 ends the same way: no turn was running.
 if (!cols.includes('closure_ignored')) db.exec(`ALTER TABLE missions ADD COLUMN closure_ignored INTEGER NOT NULL DEFAULT 0`);
 // The retention deleted this mission's history (data-retention.ts): the
 // retention in days that applied, NULL while nothing was deleted. The chat

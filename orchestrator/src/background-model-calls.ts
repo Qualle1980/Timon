@@ -167,9 +167,15 @@ export async function countedOneShot(
   let launches = 0;
   let answered = false;
   try {
-    const out = await run(() => {
-      assertBackgroundCallStillAllowed(reason);
-      launches += 1;
+    const out = await run((opts) => {
+      try {
+        assertBackgroundCallStillAllowed(reason);
+      } catch (err) {
+        // Its process is up, but its prompt is not sent: no call.
+        if (opts?.checkOnly && launches > 0) launches -= 1;
+        throw err;
+      }
+      if (!opts?.checkOnly) launches += 1;
     });
     answered = true;
     return out;

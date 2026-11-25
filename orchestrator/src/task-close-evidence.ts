@@ -28,13 +28,16 @@ export type AutoCloseEvidence = {
   params: Record<string, string>;
 };
 
-function lastResultPayload(missionId: string): unknown | null {
-  const rows = dbApi.listEvents(missionId);
+function lastResultPayload(missionId: string, beforeEventId: number): unknown | null {
+  const rows = dbApi.listEvents(missionId).filter((row) => row.id < beforeEventId);
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]!;
     if (row.type !== 'result') continue;
     try {
-      return JSON.parse(row.payload) as unknown;
+      const payload = JSON.parse(row.payload) as { timon_not_sent?: unknown } | null;
+      // A turn refused before it was sent says nothing about the work.
+      if (payload?.timon_not_sent === true) continue;
+      return payload;
     } catch {
       return null;
     }
@@ -43,8 +46,8 @@ function lastResultPayload(missionId: string): unknown | null {
 }
 
 /** True when the mission's last turn ended as a final failure (not a steered cancel). */
-export function missionLastTurnFailed(missionId: string): boolean {
-  const payload = lastResultPayload(missionId);
+export function missionLastTurnFailed(missionId: string, beforeEventId = Infinity): boolean {
+  const payload = lastResultPayload(missionId, beforeEventId);
   if (!payload) {
     // A process that exited without a result left nothing to prove success.
     return true;
@@ -89,14 +92,19 @@ function artefactEvidence(taskId: string, missionId: string): boolean {
   }
 }
 
+/** The background gate refused its closure question (3), confirmed by the reap or not (4). */
+function closureRefused(missionId: string): boolean {
+  return [3, 4].includes(dbApi.getMission(missionId)?.closure_ignored ?? 0);
+}
+
 /** Without Timon tools an agent cannot close anything: its last reply is the only
- *  report there will ever be. Never a verdict nor a merged commit, and not for code whose
- *  closure question was refused: the reply may announce a command still running. */
+ *  report there will ever be. Never a verdict nor a merged commit, and not when its closure
+ *  question was refused: the reply may announce work still to come. */
 function replyIsReport(task: TaskRow, missionId: string): boolean {
   if (task.type === 'review' || task.type === 'merge') return false;
   try {
     const mission = dbApi.getMission(missionId);
-    if (task.type === 'code' && mission?.closure_ignored === 4) return false;
+    if (closureRefused(missionId)) return false;
     const backend = mission?.backend_override ?? loadConfig(task.agent_name).backend;
     return !backendCapabilities(backend).timonMcp && !!dbApi.getMissionFinalText(missionId)?.trim();
   } catch {
@@ -137,7 +145,7 @@ export function autoCloseEvidence(task: TaskRow, missionId: string): AutoCloseEv
 
   // Closure question refused by the background gate: the agent was never asked
   // whether it is finished, so no proof of work stands for its answer.
-  if (dbApi.getMission(missionId)?.closure_ignored === 4) {
+  if (closureRefused(missionId)) {
     return {
       refusal: `The mission ended without closing its task, and it was not asked whether it had finished. ${WAY_OUT}`,
       code: 'task_auto_close_no_evidence',
