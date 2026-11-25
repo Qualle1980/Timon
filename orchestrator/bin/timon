@@ -3352,7 +3352,7 @@ function ruleLine(r) {
   const cible = r.scope === 'agent' ? r.agent : r.scope === 'project' ? r.project : r.scope === 'role' ? r.role : '—';
   const tier = r.tier && r.tier !== 'normal' ? ` [${r.tier}]` : '';
   const st = r.status && r.status !== 'active' ? ` (${r.status})` : '';
-  return `[${r.id}] ${r.scope}:${cible} ${r.kind}${tier}${st}\n  ${r.text}\n`;
+  return `[${r.id}] ${r.scope}:${cible} ${r.kind}${tier}${st}${r.trust ? ` trust: ${r.trust}` : ''}\n  ${r.text}\n`;
 }
 
 async function cmdMemoryRule(argv) {
@@ -3464,7 +3464,7 @@ async function cmdMemory(argv) {
     for (const h of j.hits || []) {
       const k = h.kind ? ` (${h.kind})` : '';
       const u = h.uses ? ` ×${h.uses} usages` : '';
-      process.stdout.write(`[${h.scope}:${h.id}] ${h.file}${k}${u}\n  ${h.text}\n`);
+      process.stdout.write(`[${h.scope}:${h.id}] ${h.file}${k}${u}${h.trust ? ` trust: ${h.trust}` : ''}\n  ${h.text}\n`);
     }
     process.stdout.write(`\n${j.count || 0} hit(s) ranked by relevance${j.truncated ? ' (truncated)' : ''} for "${q}"\n`);
   } else if (sub === 'overview') {

@@ -33,7 +33,7 @@ import { getMcp } from '../mcp.js';
 import { isInjectedMcpServer } from '../injected-mcp.js';
 import { readSkillsAllowedTools } from '../skills.js';
 import { isSkillId, resolveAgentSkills } from '../skill-attachments.js';
-import { projectFromCwd } from '../task-project.js';
+import { missionMemoryProject, projectFromCwd } from '../task-project.js';
 import { skillFile } from '../paths.js';
 
 /**
@@ -833,7 +833,7 @@ export function newOrchestratorRefusal(req: Request): string | null {
 /**
  * Project and role decide whose memory an agent reads and proposes to, so a
  * mission does not set them: not on an agent that exists (its own included),
- * and not on a new one outside its own project. A mission without a project
+ * and not on a new one outside the project it started in. A mission without a project
  * still starts agents in one. A new orchestrator (the role of an agent created
  * without one) reads the memory of everyone, so only a mission that already
  * orchestrates everyone creates it.
@@ -848,7 +848,9 @@ export function memoryHomeRefusal(req: Request, current: AgentConfig | null, nex
   }
   const refusal = (next.role || 'orchestrator') === 'orchestrator' ? newOrchestratorRefusal(req) : null;
   if (refusal) return refusal;
-  const own = (() => { try { return projectOf(loadConfig(tokenMission(req)?.agent_name ?? '')); } catch { return null; } })();
+  const mission = tokenMission(req);
+  const config = (() => { try { return loadConfig(mission?.agent_name ?? ''); } catch { return {}; } })();
+  const own = missionMemoryProject(mission, config);
   return own === null || wanted === null || wanted === own ? null : `project "${wanted}" is not the project of this mission`;
 }
 

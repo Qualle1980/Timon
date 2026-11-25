@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
-import { decisionUrl, proposalAudience, proposalChange, targetLine, type MemoryProposal } from './proposal-view';
+import { acceptedLine, decisionUrl, proposalAudience, proposalChange, targetLine, type MemoryProposal } from './proposal-view';
 
 const base: MemoryProposal = {
   id: 7, text: 'new', rationale: null, scope: 'global', slug: null, agent: null, role: null,
@@ -39,4 +39,12 @@ test('each proposal says what accepting it does', () => {
   assert.equal(new Set(texts).size, texts.length);
   assert.ok(texts.every((x) => x && !x.includes('memoryPage.')), texts.join('\n'));
   assert.equal(texts[6], 'Changes whom it reaches: Everyone · Changes the level: core');
+});
+
+test('an accepted card is said to be promoted only when it is a new rule', () => {
+  assert.equal(acceptedLine(base), 'Promoted → Everyone');
+  for (const change of [{ status: 'archived' }, { status: 'archived', intoText: 'kept' }, { scope: 'global' }, { tier: 'core' }]) {
+    const p: MemoryProposal = { ...base, action: 'update', change };
+    assert.equal(acceptedLine(p), proposalChange(p));
+  }
 });

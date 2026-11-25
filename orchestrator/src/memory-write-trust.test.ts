@@ -659,11 +659,11 @@ test('the backfill proposes; the rules change when a person accepts', async () =
     { id, action: 'update', scope: 'global', tier: 'core' },
     { id: third, action: 'merge', intoId: into },
   ], rules, 'project', 'proj-a', new Set(['proj-a']), randomUUID());
-  run();
+  assert.deepEqual(run(), { updated: 1, merged: 1, archived: 0, kept: 0 });
   assert.deepEqual([id, into, third].map((r) => dbApi.getRule(r)), rules, 'no rule changed');
   const mine = () => dbApi.listPendingProposals().filter((p) => p.target_rule_id === id || p.target_rule_id === third);
   assert.equal(mine().length, 2);
-  run();
+  assert.deepEqual(run(), { updated: 0, merged: 0, archived: 0, kept: 2 }, 'nothing new is counted');
   assert.equal(mine().length, 2, 'a second run does not pile up the same proposals');
   for (const p of mine()) assert.equal((await decide(p.id)).status, 200);
   const changed = dbApi.getRule(id)!;
@@ -859,6 +859,31 @@ test('a mission that orchestrates few agents does not create one that orchestrat
   }
   const plain = await call('POST', '/api/agents', mission, { name: 'p07.plain', system_prompt: 'test', config: { project: 'proj-a', role: 'coder' } });
   assert.equal(plain.status, 200, JSON.stringify(plain.json));
+});
+
+test('a mission creates agents in the project it started in, wherever its agent moved', async () => {
+  const id = randomUUID();
+  dbApi.createMission(id, 'p07.coder', 'work', undefined, owner.id);
+  dbApi.setMissionMemoryProject(id, 'proj-start');
+  const started: Auth = { kind: 'bearer', token: issueMissionApiToken(id) };
+  const create = (name: string, project: string) => call('POST', '/api/agents', started, { name, system_prompt: 'test', config: { project, role: 'coder' } });
+  const foreign = await create('p07.helpera', 'proj-a');
+  assert.equal(foreign.status, 403, JSON.stringify(foreign.json));
+  const own = await create('p07.helperstart', 'proj-start');
+  assert.equal(own.status, 200, JSON.stringify(own.json));
+});
+
+test('the CLI says who vouches for a rule', async () => {
+  dbApi.insertRule({ scope: 'agent', project: null, agent: 'p07.coder', kind: 'pitfall', text: 'quokka known', trust: 'person' } as never);
+  dbApi.insertRule({ scope: 'agent', project: null, agent: 'p07.coder', kind: 'pitfall', text: 'quokka old', trust: 'unknown' } as never);
+  const token = (mission as { token: string }).token;
+  const env: NodeJS.ProcessEnv = { ...process.env, TIMON_API: base, TIMON_ORCH_URL: base, TIMON_RESOURCE_GUARD_ENABLED: '0', TIMON_API_TOKEN: token };
+  const cli = fileURLToPath(new URL('../bin/timon', import.meta.url));
+  for (const args of [['search', 'quokka'], ['rule', 'list', '--scope', 'agent', '--agent', 'p07.coder']]) {
+    const { stdout } = await promisify(execFile)(process.execPath, [cli, 'memory', ...args], { env });
+    assert.match(stdout, /trust: person\n +quokka known/, args[0]);
+    assert.match(stdout, /trust: unknown\n +quokka old/, args[0]);
+  }
 });
 
 test('a stale proposal shows a mission no text of where its rule went', async () => {

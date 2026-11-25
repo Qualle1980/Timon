@@ -44,8 +44,7 @@ export type BackfillScopeResult = {
   label: string;
   ruleCount: number;
   decisions: Array<BackfillDecision & { ruleText: string }>;
-  /** Proposals were stored; false on a dry run. */
-  proposed: boolean;
+  /** Proposals stored by this run; all zero on a dry run. */
   stats: { updated: number; merged: number; archived: number; kept: number };
 };
 
@@ -118,7 +117,7 @@ export async function backfillScope(
   ).filter((r) => r.status === 'active').slice(0, MAX_RULES_PER_SCOPE);
 
   const empty: BackfillScopeResult = {
-    scope, label, ruleCount: rules.length, decisions: [], proposed: false,
+    scope, label, ruleCount: rules.length, decisions: [],
     stats: { updated: 0, merged: 0, archived: 0, kept: 0 },
   };
   if (rules.length === 0) return empty;
@@ -146,7 +145,7 @@ export async function backfillScope(
 
   const runId = opts.runId ?? randomUUID();
   const stats = applyBackfillDecisions(decisions, rules, scope, slug, validSlugs, runId);
-  return { ...empty, decisions: withText, proposed: true, stats };
+  return { ...empty, decisions: withText, stats };
 }
 
 /** Stores the backfill decisions of one scope as proposals; logs each in memory_audit. */

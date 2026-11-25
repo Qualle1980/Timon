@@ -18,7 +18,7 @@ import { t } from '@/lib/i18n';
 import { formatDateTime, formatRelativeTime } from '@/lib/intl';
 import { apiErrorMessage, responseErrorMessage } from '@/lib/api-error';
 import { ACTION_CLASS, actionLabel, missingTextKey } from './audit-labels';
-import { decisionUrl, proposalAudience, proposalChange, targetLine, type MemoryProposal } from './proposal-view';
+import { acceptedLine, decisionUrl, proposalAudience, proposalChange, targetLine, type MemoryProposal } from './proposal-view';
 
 /* ───────── types ───────── */
 type Kind = 'decision' | 'pitfall' | 'preference';
@@ -217,7 +217,7 @@ function Dashboard({ onBrowse, onOpenRun }: { onBrowse: () => void; onOpenRun: (
       if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(apiErrorMessage(j, { status: r.status })); }
       const done = await r.json() as { changed?: boolean };
       if (done.changed === false) toast.info(t('memoryPage.alreadyDecided'));
-      else toast.success(action === 'accept' ? t('memoryPage.promoted', { target: proposalAudience(p.change?.scope ? p.change : p) }) : t('memoryPage.rejected'));
+      else toast.success(action === 'accept' ? acceptedLine(p) : t('memoryPage.rejected'));
     } catch (e) { toast.error((e as Error).message); }
     // A refused card may be out of date: show what is there now.
     fetchOverview();
