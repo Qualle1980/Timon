@@ -44,6 +44,7 @@ const { dbApi, db } = await import('./db.js');
 const { bus } = await import('./bus.js');
 const { backendNames, getBackend } = await import('./backends/index.js');
 const { clearBackendCooldown } = await import('./backend-fallback.js');
+const { resetBreakers } = await import('./backend-breaker.js');
 const { agentDir } = await import('./paths.js');
 const { upsertAgent } = await import('./agent.js');
 const { startDreamer } = await import('./dreaming.js');
@@ -70,6 +71,12 @@ for (const name of ['idle.chat', 'idle.worker', 'TIMON.librarian']) {
     name, system_prompt: 'Test agent.',
     config: { cwd: process.env.TIMON_HOME, backend: 'claude', skills: [], mcp_servers: [], memory_scope: 'NONE' },
   });
+}
+
+/** Forgets the launches that failed before: they trip the circuit breaker, which would refuse the next one first. */
+function freshProviders(): void {
+  resetBreakers();
+  for (const name of backendNames()) clearBackendCooldown(name);
 }
 
 /** Work waiting for every feature: what each of them would launch a model for. */
@@ -274,6 +281,7 @@ test('a setting withdrawn while the first launch is set up stops it: nothing sta
 });
 
 test('a setting withdrawn while a librarian is set up stops its launch', async () => {
+  freshProviders();
   configure({ TIMON_BACKGROUND_MODEL_CALLS: 'librarian' });
   db.prepare('DELETE FROM background_model_call_counts').run();
   const { chat } = seed();
@@ -295,6 +303,7 @@ test('a setting withdrawn while a librarian is set up stops its launch', async (
 /** A task mission whose one-shot backend is between two turns: the question starts a process. */
 async function closureTurn(withdraw: boolean): Promise<{ launches: number; refused: number; calls: number; mark: number; status: string }> {
   configure({ TIMON_BACKGROUND_MODEL_CALLS: 'closure_question' });
+  freshProviders();
   db.prepare('DELETE FROM background_model_call_counts').run();
   const { taskMission } = seed();
   dbApi.insertEvent(taskMission, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'done' });
@@ -326,8 +335,7 @@ type HeldChild = EventEmitter & { stdout: PassThrough; stderr: PassThrough; exit
 async function heldClosureTurn(): Promise<{ id: string; child: HeldChild; launches: () => number; restore: () => void }> {
   configure({ TIMON_BACKGROUND_MODEL_CALLS: 'closure_question' });
   db.prepare('DELETE FROM background_model_call_counts').run();
-  // The launches that failed above sidelined the provider.
-  for (const name of backendNames()) clearBackendCooldown(name);
+  freshProviders();
   const { taskMission } = seed();
   db.prepare('UPDATE missions SET session_id = ? WHERE id = ?').run(`session-${taskMission}`, taskMission);
   dbApi.insertEvent(taskMission, 'assistant', { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Some work was done.' }] } });
