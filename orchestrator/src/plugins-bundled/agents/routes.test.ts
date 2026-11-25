@@ -4,6 +4,7 @@
  * `X-TIMON-Agent`. Isolated TIMON_HOME, witness on 127.0.0.1:0.
  */
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync, unlinkSync, utimesSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -436,6 +437,109 @@ test('a file outside the agent folder opens only with files:external, as an abso
     assert.equal((await put(adminCookie, bad, 'x')).status, 400, bad);
   }
   assert.equal(readdirSync(outside).length, 1, 'a write never creates a file');
+});
+
+test('workspace files are scoped to the mission agent and external files require a non-mission caller', async (t) => {
+  const { listAgents, upsertAgent, setAgentOrchestrates } = await import('../../agent.js');
+  const { mayDelegate } = await import('../../agent-orchestration.js');
+  const { licenseState, setLicenseState } = await import('../../license/runtime.js');
+  const { hashApiToken, issueMissionApiToken } = await import('../../users/api-tokens.js');
+  const previousLicense = licenseState();
+  t.after(() => setLicenseState(previousLicense));
+  setLicenseState({ ...previousLicense, planId: 'internal', expiresAt: new Date(Date.now() + 60_000).toISOString() });
+
+  const root = mkdtempSync(join(tmpdir(), 'timon-files-scope-'));
+  const own = 'Scope.Caf\u00e9';
+  const foreign = 'scope.stranger';
+  const subordinate = 'scope.subordinate';
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  for (const name of [own, foreign, subordinate]) {
+    const cwd = join(root, name);
+    mkdirSync(cwd);
+    writeFileSync(join(cwd, 'note.txt'), 'original');
+    writeFileSync(join(cwd, 'pic.png'), png);
+    upsertAgent({ name, system_prompt: 'Files fixture', config: { cwd, role: 'coder' } });
+  }
+  setAgentOrchestrates(own, [subordinate]);
+  assert.equal(mayDelegate(own, subordinate, listAgents(), null), true);
+  assert.equal(mayDelegate(own, foreign, listAgents(), null), false);
+
+  const ownerId = (setup.json as { user: { id: string } }).user.id;
+  const issueToken = (agent: string): string => {
+    const missionId = randomUUID();
+    dbApi.createMission(missionId, agent, 'Files fixture', undefined, ownerId);
+    const token = issueMissionApiToken(missionId);
+    assert.deepEqual(dbApi.getLiveApiToken(hashApiToken(token))?.permissions, ['*']);
+    return token;
+  };
+  const mission = { authorization: `Bearer ${issueToken(own)}` };
+  const session = { cookie: `${SESSION_COOKIE}=${encodeURIComponent(adminCookie)}` };
+  const request = (method: string, route: string, path: string, auth: Record<string, string>) => fetch(
+    `${base}${route}?path=${encodeURIComponent(path)}`,
+    { method, headers: { 'content-type': 'text/plain', ...auth }, body: method === 'PUT' ? 'edited' : undefined },
+  );
+  const expectOutOfScope = async (res: Response, label: string) => {
+    assert.equal(res.status, 403, label);
+    assert.equal(((await res.json()) as { code: string }).code, 'out_of_scope', label);
+  };
+  const files = (name: string) => `/api/agents/${encodeURIComponent(name)}/files`;
+  const workspaceRequests = [
+    { method: 'GET', suffix: '', path: 'note.txt' },
+    { method: 'GET', suffix: '/raw', path: 'pic.png' },
+    { method: 'POST', suffix: '', path: 'created.txt' },
+    { method: 'PUT', suffix: '', path: 'note.txt' },
+    { method: 'DELETE', suffix: '', path: 'created.txt' },
+  ];
+
+  for (const name of [foreign, subordinate]) {
+    for (const { method, suffix, path } of workspaceRequests) {
+      const target = method === 'DELETE' ? 'note.txt' : path;
+      await expectOutOfScope(await request(method, files(name) + suffix, target, mission), `${method} ${name}${suffix}`);
+    }
+    const cwd = join(root, name);
+    assert.deepEqual(readdirSync(cwd).sort(), ['note.txt', 'pic.png']);
+    assert.equal(readFileSync(join(cwd, 'note.txt'), 'utf8'), 'original');
+    assert.deepEqual(readFileSync(join(cwd, 'pic.png')), png);
+  }
+
+  const missing = 'scope.missing';
+  await expectOutOfScope(await request('GET', files(missing), 'note.txt', {
+    authorization: `Bearer ${issueToken(missing)}`,
+  }), 'mission without an agent folder');
+
+  for (const [name, auth, cwd] of [
+    [own.toLowerCase().normalize('NFD'), mission, join(root, own)],
+    [foreign, session, join(root, foreign)],
+  ] as const) {
+    for (const { method, suffix, path } of workspaceRequests) {
+      const res = await request(method, files(name) + suffix, path, auth);
+      assert.equal(res.status, 200, `${method} ${name}${suffix}`);
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (suffix === '/raw') assert.deepEqual(bytes, png);
+      if (method === 'POST') assert.equal(readFileSync(join(cwd, path), 'utf8'), '');
+    }
+    assert.deepEqual(readdirSync(cwd).sort(), ['note.txt', 'pic.png']);
+    assert.equal(readFileSync(join(cwd, 'note.txt'), 'utf8'), 'edited');
+  }
+
+  const outsideNote = join(root, 'outside.txt');
+  const outsideImage = join(root, 'outside.png');
+  writeFileSync(outsideNote, 'external');
+  writeFileSync(outsideImage, png);
+  for (const { method, suffix, path } of [
+    { method: 'GET', suffix: '/external', path: outsideNote },
+    { method: 'GET', suffix: '/external/raw', path: outsideImage },
+    { method: 'PUT', suffix: '/external', path: outsideNote },
+  ]) {
+    const label = `${method} ${suffix}`;
+    await expectOutOfScope(await request(method, files(own) + suffix, path, mission), label);
+    assert.equal(readFileSync(outsideNote, 'utf8'), 'external');
+    const res = await request(method, files(own) + suffix, path, session);
+    assert.equal(res.status, 200, label);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (suffix.endsWith('/raw')) assert.deepEqual(bytes, png);
+  }
+  assert.equal(readFileSync(outsideNote, 'utf8'), 'edited');
 });
 
 test('skill creation persists markdown and rejects anonymous callers', async () => {

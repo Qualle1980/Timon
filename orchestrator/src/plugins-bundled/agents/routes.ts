@@ -15,7 +15,7 @@ import { dropTrashedAgentBrowserProfiles, resolveBrowserProfile } from '../../br
 import { resolveBrowserProject } from '../../browser-project.js';
 import { dropTrashedAgentMemory } from '../../agent-memory-trash.js';
 import { db, dbApi } from '../../db.js';
-import { forbidden, rejectIfDenied, rejectIfNotDaemonToken, rejectUnlessAny, requestHasPermission, viewerFromRequest } from '../../users/identity.js';
+import { forbidden, isMissionAuth, rejectIfDenied, rejectIfNotDaemonToken, rejectUnlessAny, requestHasPermission, viewerFromRequest } from '../../users/identity.js';
 import { agentAvatarSchema, applyAgentAvatar } from '../../agent-avatar.js';
 import { recordWriteOrigin } from '../../write-origin.js';
 import { GLOBAL_INSTRUCTIONS_FILE } from '../../paths.js';
@@ -38,7 +38,7 @@ import { chooseMainAgent, mainAgentName, mainSeatRemovalRefusal, mainSeatState, 
 import { missionLiveness, type MissionLiveness } from '../../mission-liveness.js';
 import { checkReportsTo } from '../../reports-to.js';
 import { orchestratesSchema, mayDelegate } from '../../agent-orchestration.js';
-import { delegatingAgent, effectiveOrchestration, UNKNOWN_CALLER } from '../../delegation-guard.js';
+import { delegatingAgent, effectiveOrchestration, tokenMission, UNKNOWN_CALLER } from '../../delegation-guard.js';
 import { auditActor, auditRequest } from '../../users/audit-actor.js';
 import { agentTrashEnabled, agentTrashRetentionDays, getAgentTrashEntry, isAgentTrashId, listAgentTrash, purgeAgentTrashEntry, readTrashedAgentConfig, trashedAgentSkills } from '../../agent-trash.js';
 import { listPending as listPendingPermissions } from '../../permissions.js';
@@ -266,6 +266,20 @@ function escapeHtml(s: string): string {
 
 /** Permissions that open the configuration of an agent for reading. */
 const AGENT_READ = ['agents:read', 'agents:manage'] as const;
+
+function workspaceFileAgent(req: express.Request, res: express.Response, name: string): string | null {
+  if (!isMissionAuth(req.auth)) return name;
+  const agent = tokenMission(req)?.agent_name;
+  const ownFolder = agent ? findAgentFolder(agent) : null;
+  if (ownFolder !== null && ownFolder === findAgentFolder(name)) return ownFolder;
+  forbidden(req, res, { kind: 'scope', reason: 'a mission may only access its own agent workspace files' });
+  return null;
+}
+
+function rejectMissionExternalFile(req: express.Request, res: express.Response): boolean {
+  return isMissionAuth(req.auth)
+    && forbidden(req, res, { kind: 'scope', reason: 'a mission may not access external files' });
+}
 
 /** Who a trash entry says deleted the agent: the agent of a mission, the CLI,
  *  or the person's email. Shown in the trash, never used to grant anything. */
@@ -1702,9 +1716,11 @@ export function registerRoutes(app: express.IRouter): void {
 
   app.get('/api/agents/:name/files', (req, res) => {
     if (rejectUnlessAny(req, res, AGENT_READ)) return;
+    const name = workspaceFileAgent(req, res, req.params.name);
+    if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     try {
-      const r = browseAgentFiles(req.params.name, rel);
+      const r = browseAgentFiles(name, rel);
       res.json(r);
     } catch (err) {
       res.status(400).json(apiError('agent_file_refused', (err as Error).message, { detail: (err as Error).message }));
@@ -1716,17 +1732,16 @@ export function registerRoutes(app: express.IRouter): void {
   // what leaves is decided by the file's magic bytes (see `openAgentFileRaw`).
   app.get('/api/agents/:name/files/raw', (req, res) => {
     if (rejectUnlessAny(req, res, AGENT_READ)) return;
+    const name = workspaceFileAgent(req, res, req.params.name);
+    if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
-    sendMedia(req, res, () => openAgentFileRaw(req.params.name, rel), false);
+    sendMedia(req, res, () => openAgentFileRaw(name, rel), false);
   });
 
-  // A file OUTSIDE the agent's folder, reached from a link the agent posted once
-  // the user confirmed it. Its own permission (`files:external`, held by a
-  // superadmin through `*`), absent from the mission-token cap so an agent can
-  // never use it on its own, and absolute paths only: the sandbox above stays
-  // as it is.
+  // External links require files:external and are unavailable to missions.
   app.get('/api/agents/:name/files/external', (req, res) => {
     if (rejectIfDenied(req, res, 'files:external')) return;
+    if (rejectMissionExternalFile(req, res)) return;
     const abs = typeof req.query.path === 'string' ? req.query.path : '';
     try {
       res.json(readExternalFile(abs));
@@ -1737,6 +1752,7 @@ export function registerRoutes(app: express.IRouter): void {
 
   app.get('/api/agents/:name/files/external/raw', (req, res) => {
     if (rejectIfDenied(req, res, 'files:external')) return;
+    if (rejectMissionExternalFile(req, res)) return;
     const abs = typeof req.query.path === 'string' ? req.query.path : '';
     sendMedia(req, res, () => openExternalFileRaw(abs), false);
   });
@@ -1744,6 +1760,7 @@ export function registerRoutes(app: express.IRouter): void {
   app.put('/api/agents/:name/files/external', express.text({ type: '*/*', limit: '5mb' }), (req, res) => {
     // Writing is also what `agents:manage` guards inside the folder: both are needed.
     if (rejectIfDenied(req, res, 'files:external') || rejectIfDenied(req, res, 'agents:manage')) return;
+    if (rejectMissionExternalFile(req, res)) return;
     const abs = typeof req.query.path === 'string' ? req.query.path : '';
     try {
       res.json(writeExternalFile(abs, typeof req.body === 'string' ? req.body : ''));
@@ -1754,9 +1771,11 @@ export function registerRoutes(app: express.IRouter): void {
 
   app.delete('/api/agents/:name/files', (req, res) => {
     if (rejectIfDenied(req, res, 'agents:manage')) return;
+    const name = workspaceFileAgent(req, res, req.params.name);
+    if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     try {
-      const r = deleteAgentPath(req.params.name, rel);
+      const r = deleteAgentPath(name, rel);
       res.json(r);
     } catch (err) {
       res.status(400).json(apiError('agent_file_refused', (err as Error).message, { detail: (err as Error).message }));
@@ -1765,19 +1784,21 @@ export function registerRoutes(app: express.IRouter): void {
 
   app.post('/api/agents/:name/files', (req, res) => {
     if (rejectIfDenied(req, res, 'agents:manage')) return;
+    const name = workspaceFileAgent(req, res, req.params.name);
+    if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     const action = typeof req.query.action === 'string' ? req.query.action : 'file';
     try {
       if (action === 'mkdir') {
-        res.json(mkdirAgentPath(req.params.name, rel));
+        res.json(mkdirAgentPath(name, rel));
       } else if (action === 'rename') {
-        const name = typeof req.query.name === 'string' ? req.query.name : '';
-        res.json(renameAgentPath(req.params.name, rel, name));
+        const newName = typeof req.query.name === 'string' ? req.query.name : '';
+        res.json(renameAgentPath(name, rel, newName));
       } else if (action === 'move') {
         const to = typeof req.query.to === 'string' ? req.query.to : '';
-        res.json(moveAgentPath(req.params.name, rel, to));
+        res.json(moveAgentPath(name, rel, to));
       } else {
-        res.json(writeAgentFile(req.params.name, rel, ''));
+        res.json(writeAgentFile(name, rel, ''));
       }
     } catch (err) {
       res.status(400).json(apiError('agent_file_refused', (err as Error).message, { detail: (err as Error).message }));
@@ -1789,10 +1810,12 @@ export function registerRoutes(app: express.IRouter): void {
   // GET/POST/DELETE), so every save came back 404 (bug #62 of the beta).
   app.put('/api/agents/:name/files', express.text({ type: '*/*', limit: '5mb' }), (req, res) => {
     if (rejectIfDenied(req, res, 'agents:manage')) return;
+    const name = workspaceFileAgent(req, res, req.params.name);
+    if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     const content = typeof req.body === 'string' ? req.body : '';
     try {
-      res.json(writeAgentFile(req.params.name, rel, content));
+      res.json(writeAgentFile(name, rel, content));
     } catch (err) {
       res.status(400).json(apiError('agent_file_refused', (err as Error).message, { detail: (err as Error).message }));
     }
