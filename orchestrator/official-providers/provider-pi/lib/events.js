@@ -103,6 +103,10 @@ export class PiEventMapper {
     this.events = runtime.events;
     /** @type {number | null} */
     this.contextWindow = null;
+    /** The session's, as Pi named it. @type {string | null} */
+    this.model = null;
+    /** The turn's, as its answers named it. @type {string | null} */
+    this.usedModel = null;
     /** @type {{ input: number | null, output: number | null, cacheRead: number | null, cacheWrite: number | null }} */
     this.usage = { input: null, output: null, cacheRead: null, cacheWrite: null };
     /** @type {number | null} */
@@ -126,6 +130,7 @@ export class PiEventMapper {
   /** Clears what belongs to one turn. */
   beginTurn() {
     this.called = false;
+    this.usedModel = null;
     /** @type {{ input: number | null, output: number | null, cacheRead: number | null, cacheWrite: number | null }} */
     this.usage = { input: null, output: null, cacheRead: null, cacheWrite: null };
     /** @type {number | null} */
@@ -154,6 +159,7 @@ export class PiEventMapper {
 
   /** @param {unknown} model Pi's model object (`get_state`, `set_model`). */
   setModel(model) {
+    this.model = str(asRecord(model)?.id) || this.model;
     const window = asRecord(model)?.contextWindow;
     if (typeof window === 'number' && Number.isFinite(window) && window > 0) this.contextWindow = window;
   }
@@ -229,6 +235,7 @@ export class PiEventMapper {
     const usage = asRecord(message.usage);
     const first = !this.called;
     this.called = true;
+    this.usedModel = str(message.model) || this.usedModel;
     const cost = asRecord(usage?.cost)?.total;
     if (!reported(usage?.input) || !reported(usage?.output)) this.partial.tokens = true;
     if (!reported(cost)) this.partial.cost = true;
@@ -303,6 +310,7 @@ export class PiEventMapper {
         ...(error && status !== null ? { api_error_status: status } : {}),
         ...(this.lastText ? { result: this.lastText } : {}),
         ...(this.stopReason ? { stop_reason: this.stopReason } : {}),
+        ...(this.usedModel || this.model ? { model: this.usedModel || this.model } : {}),
         usage_counters: {
           ...(this.partial.cost ? {} : { cost: 'turn' }),
           ...(this.partial.tokens ? {} : { tokens: 'turn' }),

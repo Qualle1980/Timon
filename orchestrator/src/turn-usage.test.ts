@@ -330,6 +330,21 @@ test('pi: a call without a figure makes the figure of the whole turn unknown', a
   assert.equal(end().cached_read_tokens, null);
 });
 
+test('pi: the model Pi named is the one the turn used, its own answer first', async () => {
+  const { PiEventMapper } = await import('../official-providers/provider-pi/lib/events.js');
+  const m = new PiEventMapper({ events: {} } as never);
+  const used = (model?: string) => {
+    m.beginTurn();
+    m.onMessageEnd({ role: 'assistant', stopReason: 'stop', content: [], ...(model ? { model } : {}) });
+    return turnUsageOf(m.finish()[0]!.payload).used_model;
+  };
+  assert.equal(used(), null);
+  m.setModel({ id: 'picked', contextWindow: 1000 });
+  assert.equal(used(), 'picked');
+  assert.equal(used('answered'), 'answered');
+  assert.equal(used(), 'picked');
+});
+
 test('month: a replay given up ends its turn, and is no part of the next one', () => {
   const id = mission();
   const failed = { type: 'result', subtype: 'error', is_error: true, timon_retry: { attempt: 1 } };
