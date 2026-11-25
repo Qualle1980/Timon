@@ -27,7 +27,7 @@ import { db, dbApi, type RenamedAgentTrigger, type Source, type MemoryRuleRow } 
 import { originFromSpawnSource, type UserEventOrigin } from './user-origin.js';
 import type { PromptPresentation } from './prompt-presentation.js';
 import { recordRequestDelivery } from './agent-request-replies.js';
-import { projectFromCwd } from './task-project.js';
+import { missionMemoryProject, projectFromCwd } from './task-project.js';
 import {
   dropAgentBrowserProfiles, holdAgentBrowserProfiles, resolveBrowserProfile, resolveMissionBrowserProfile,
   restoreAgentBrowserProfiles, revokeAgentBrowserGrants,
@@ -991,10 +991,9 @@ function preambleMemory(): string {
 
 Use Timon's memory, not the memory files of the CLI that runs you (they belong to an outer
 session). To note a pitfall, decision or preference: \`timon memory rule add "<one actionable
-sentence>"\` (or the \`memory_rule_add\` tool) — live at once, no rebuild. It targets you by default
-(\`--scope agent --kind pitfall\`); widen with \`--scope project [--project SLUG]\`, \`--scope role --role
-coder\` or \`--scope global\`; \`--tier core\` injects it every time on its scope. Read or remove:
-\`timon memory rule list\` / \`rm <id>\`. Raw facts go to
+sentence>"\` (or the \`memory_rule_add\` tool). It is a proposal: the rule counts once a person accepts it, so never
+report it as active. It targets your project, or you with \`--scope agent\`; the wider scopes, \`--tier core\`
+and removing or changing a rule are a person's. Read: \`timon memory rule list\`. Raw facts go to
 \`${timonPath('agents', '<your-name>', 'memory', 'learnings.jsonl')}\` (one JSON line
 \`{"kind":"decision|pitfall|preference","text":"…"}\`). **Memory \`.md\` files inject NOTHING** (\`pieges.md\`
 is dead; a project's \`memory/instructions.md\` / \`decisions.md\` are references to \`Read\`): a rule that
@@ -1094,7 +1093,10 @@ export type MemoryInjection = {
 /** What the memory module puts in the prompt, before it is formatted. Shared
  *  by the spawn (`buildMemoryBlock`) and the read-only view of the injections,
  *  so the view can never drift from what the agent actually receives. */
-export function collectMemoryInjection(agentName: string, cfg: AgentConfig, missionText = ''): MemoryInjection {
+export function collectMemoryInjection(
+  agentName: string, cfg: AgentConfig, missionText = '',
+  slug: string | null = cfg.project ?? projectFromCwd(cfg.cwd),
+): MemoryInjection {
   const empty: MemoryInjection = { globalDigest: '', rules: [], slug: null, role: null };
   // The module first, the setting second. This code reads `dbApi` directly: the
   // `memory_*` tables belong to `@timon/db` and stay readable while the
@@ -1102,7 +1104,6 @@ export function collectMemoryInjection(agentName: string, cfg: AgentConfig, miss
   // rules for a module the user switched off.
   if (!moduleActive(MEMORY_MODULE_ID)) return empty;
   if (!settingBool('TIMON_MEMORY_INJECTION_ENABLED')) return empty;
-  const slug = cfg.project ?? projectFromCwd(cfg.cwd);
   const role = cfg.role ?? null; // agent's trade → cross-cutting role rules
   // Cross-project digest: gated on the FLAG (not on project==null) → works
   // for _main AND every project-less specialist agent. Placed first
@@ -1426,7 +1427,7 @@ export type PromptSegment = {
 };
 
 /** What the agent editor holds unsaved and the prompt reads from storage otherwise. */
-export type PromptDraft = { skills?: AgentSkillsDraft; systemPrompt?: string };
+export type PromptDraft = { skills?: AgentSkillsDraft; systemPrompt?: string; memoryProject?: string | null };
 
 /**
  * The system prompt as an ordered list of segments. `buildEffectivePrompt` is
@@ -1461,7 +1462,7 @@ export function buildPromptSegments(
   // notes the user wrote, of the same nature.
   const docs = loadIdentityDocs(agentName);
   const memoryOn = moduleActive(MEMORY_MODULE_ID);
-  const inj = collectMemoryInjection(agentName, cfg, missionText);
+  const inj = collectMemoryInjection(agentName, cfg, missionText, draft.memoryProject);
   const memory = formatMemoryInjection(inj);
 
   const segments: PromptSegment[] = [];
@@ -1519,8 +1520,9 @@ export function buildEffectivePrompt(
   backend: Backend,
   missionText = '',
   forcedSkills: string[] = [],
+  memoryProject?: string | null,
 ): string {
-  const prompt = buildPromptSegments(agentName, cfg, backend, missionText, forcedSkills).map((s) => s.text).join('');
+  const prompt = buildPromptSegments(agentName, cfg, backend, missionText, forcedSkills, { memoryProject }).map((s) => s.text).join('');
   if (settingBool('TIMON_LOG_SYSTEM_PROMPT')) {
     // 30k characters per spawn buried the daemon log's useful lines (TODO #343).
     // Masked here only: the file outlives the mission, the prompt itself goes out as written.
@@ -2359,7 +2361,8 @@ async function spawnTurn(args: {
     agent: agentName, missionId, mode: cfg.permission_mode, permissionModel: backend.permissionModel,
     allowed: cfg.allowed_tools, modeSource: missionRow?.permission_mode_override ? 'mission' : 'agent',
   });
-  const systemPrompt = buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills);
+  // Where the agent lives, not the folder one mission runs in (`cwd_override`).
+  const systemPrompt = buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, missionMemoryProject(missionRow, loadConfig(agentName)));
 
   // Resolve memory dir based on scope. Create it if needed.
   const scope = cfg.memory_scope ?? 'NONE';

@@ -34,7 +34,7 @@ const { issueMissionApiToken } = await import('./users/api-tokens.js');
 const { SESSION_COOKIE, hashSessionToken, issueSessionToken } = await import('./users/session.js');
 const { agentDir } = await import('./paths.js');
 const { applyCuration, storeCuration } = await import('./memory-synthesize.js');
-const { capturedProject } = await import('./memory-capture.js');
+const { missionMemoryProject } = await import('./task-project.js');
 const { applyBackfillDecisions } = await import('./memory-backfill.js');
 const { collectMemoryInjection, formatMemoryInjection, loadConfig } = await import('./agent.js');
 const { searchMemoryHits } = await import('./memory-queries.js');
@@ -1041,12 +1041,12 @@ test('a mission keeps the project it started in for the facts drawn from it', ()
   const id = randomUUID();
   dbApi.createMission(id, 'p07.coder', 'work', undefined, owner.id);
   dbApi.setMissionMemoryProject(id, 'proj-a');
-  assert.equal(capturedProject(dbApi.getMission(id)!, { project: 'proj-b' }), 'proj-a');
+  assert.equal(missionMemoryProject(dbApi.getMission(id)!, { project: 'proj-b' }), 'proj-a');
   dbApi.setMissionMemoryProject(id, null);
-  assert.equal(capturedProject(dbApi.getMission(id)!, { project: 'proj-b' }), null, 'a mission outside any project stays outside');
+  assert.equal(missionMemoryProject(dbApi.getMission(id)!, { project: 'proj-b' }), null, 'a mission outside any project stays outside');
   const old = randomUUID();
   dbApi.createMission(old, 'p07.coder', 'before this version', undefined, owner.id);
-  assert.equal(capturedProject(dbApi.getMission(old)!, { project: 'proj-b' }), 'proj-b');
+  assert.equal(missionMemoryProject(dbApi.getMission(old)!, { project: 'proj-b' }), 'proj-b');
 });
 
 test('a mission saves the prompt of an agent whose project comes from its folder', async () => {
@@ -1060,6 +1060,70 @@ test('a mission saves the prompt of an agent whose project comes from its folder
   } finally {
     writeFileSync(join(agentDir('p07.coder'), 'config.json'), JSON.stringify({ cwd: process.env.TIMON_HOME, project: 'proj-a', role: 'coder', backend: 'claude' }));
   }
+});
+
+test('a mission imports no foreign agent and no routine of one', async () => {
+  const agent = await call('POST', '/api/workflows/import/agent/p07.foreign', mission, {});
+  assert.equal(agent.status, 403, JSON.stringify(agent.json));
+  const id = randomUUID();
+  dbApi.createRoutine({
+    id, name: 'foreign', agent_name: 'p07.foreign', prompt: 'x', task_type: 'chore', cron_expr: '0 3 * * *',
+    enabled: 1, project: null, next_run_at: null, owner_user_id: owner.id,
+  });
+  const r = await call('POST', `/api/workflows/import/routine/${id}`, mission, {});
+  assert.equal(r.status, 403, JSON.stringify(r.json));
+  assert.equal(dbApi.getRoutine(id)?.enabled, 1, 'the routine goes on');
+});
+
+test('recall, reads and proposals of a mission stay in the project it started in', async () => {
+  const id = randomUUID();
+  dbApi.createMission(id, 'p07.coder', 'work', undefined, owner.id);
+  dbApi.setMissionMemoryProject(id, 'proj-start');
+  const started: Auth = { kind: 'bearer', token: issueMissionApiToken(id) };
+  const made = await call('POST', '/api/memory/rules', started, { text: 'ocelot rule', scope: 'project' });
+  assert.equal(made.status, 201, JSON.stringify(made.json));
+  assert.equal((made.json.proposal as { project: string }).project, 'proj-start');
+  dbApi.insertRule({ scope: 'project', project: 'proj-start', agent: null, kind: 'pitfall', text: 'ocelot known', source: 'person' } as never);
+  const own = collectMemoryInjection('p07.coder', { project: 'proj-a' }, 'ocelot', 'proj-start');
+  assert.ok(own.rules.some((r) => r.text === 'ocelot known'));
+  const { buildEffectivePrompt } = await import('./agent.js');
+  const { getBackend } = await import('./backends/index.js');
+  assert.match(buildEffectivePrompt('p07.coder', loadConfig('p07.coder'), getBackend('claude'), 'ocelot', [], 'proj-start'), /ocelot known/);
+});
+
+test('a workflow writing for one agent proposes too', async () => {
+  const start = { id: 's', type: 'trigger.manual', label: 's', position: { x: 0, y: 0 }, config: {} };
+  const node = { id: 'm', type: 'memory.write', label: 'm', position: { x: 0, y: 0 }, config: { text: 'lemur rule', scope: 'agent', agent: 'p07.coder' } };
+  const draft = { schemaVersion: 1, nodes: [start, node], edges: [{ id: 'e', from: 's', fromPort: 'out', to: 'm', toPort: 'in', condition: null }], variables: [], settings: {} };
+  const made = await call('POST', '/api/workflows', person, { slug: `wf-${randomUUID().slice(0, 8)}`, name: 'wf', agent_name: 'p07.coder', draft });
+  const wf = (made.json.workflow as { id: string }).id;
+  dbApi.insertWorkflowVersion({ workflow_id: wf, version: 1, definition: JSON.stringify(draft), published_at: Date.now(), published_by: null });
+  db.prepare('UPDATE workflows SET published_version = 1 WHERE id = ?').run(wf);
+  const { advance, createRun } = await import('./workflows/engine.js');
+  await advance(createRun(wf, { trigger: { kind: 'api' } }).id);
+  for (let i = 0; i < 100 && !dbApi.listPendingProposals().some((p) => p.text === 'lemur rule'); i += 1) await new Promise((r) => setTimeout(r, 20));
+  const p = dbApi.listPendingProposals().find((x) => x.text === 'lemur rule');
+  assert.deepEqual([p?.scope, p?.agent, p?.source], ['agent', 'p07.coder', 'workflow']);
+});
+
+test('a repeated proposal is one card, and accepting makes no second rule', async () => {
+  const body = { text: 'okapi rule', scope: 'agent' };
+  const first = await call('POST', '/api/memory/rules', mission, body);
+  const again = await call('POST', '/api/memory/rules', mission, body);
+  const id = (first.json.proposal as { id: number }).id;
+  assert.equal((again.json.proposal as { id: number }).id, id);
+  dbApi.insertRule({ scope: 'agent', project: null, agent: 'p07.coder', kind: 'pitfall', text: 'okapi rule', source: 'person' } as never);
+  const accepted = dbApi.decideProposal(id, 'accepted', { actor: 'x' });
+  assert.equal(accepted?.text, 'okapi rule');
+  assert.equal(dbApi.listRules().filter((r) => r.text === 'okapi rule').length, 1);
+});
+
+test('the preamble calls a new rule a proposal', async () => {
+  const { buildEffectivePrompt } = await import('./agent.js');
+  const { getBackend } = await import('./backends/index.js');
+  const prompt = buildEffectivePrompt('p07.coder', loadConfig('p07.coder'), getBackend('claude'));
+  assert.doesNotMatch(prompt, /live at once/);
+  assert.match(prompt, /a person accepts it/);
 });
 
 test('person can delete and patch', async () => {

@@ -12,7 +12,7 @@ import { abortPluginExecutors, executePluginWorkflowNode, pluginExecutorActive }
 import { PluginIntegrationError } from '../plugins/integration-primitives.js';
 import { contextValue, interpolateTemplate } from './template.js';
 import { parseAgentOutput, spawnWorkflowAgent, workflowAgentName } from './nodes/agent.js';
-import { appendMemory, deleteAgent, killAgent, upsertAgent } from '../agent.js';
+import { deleteAgent, killAgent, upsertAgent } from '../agent.js';
 import type { AgentConfig } from '../agent-config.js';
 import { checkMemoryRule } from '../memory-rule-add.js';
 import { addMemoryProposal } from '../memory-queries.js';
@@ -474,9 +474,8 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
       case 'memory.write': {
         const cfg = node.config as { text: string; kind?: string; scope?: string; agent?: string; project?: string; role?: string };
         const text = interpolateTemplate(cfg.text, context);
-        if ((cfg.scope ?? 'agent') === 'agent' && cfg.agent) appendMemory(cfg.agent, 'learnings.jsonl', `${JSON.stringify({ kind: cfg.kind ?? 'pitfall', text, ts: new Date().toISOString() })}\n`);
         // The text holds what the run was given: a person accepts it before it is a rule.
-        else addMemoryProposal({ ...checkMemoryRule({ ...cfg, text }), source: 'workflow', ownerUserId: dbApi.getWorkflowRun(runId)!.owner_user_id });
+        addMemoryProposal({ ...checkMemoryRule({ ...cfg, text }), source: 'workflow', ownerUserId: dbApi.getWorkflowRun(runId)!.owner_user_id });
         output = { ok: true };
         break;
       }

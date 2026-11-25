@@ -48,9 +48,10 @@ test('rewriting a rule by hand drops its old wording from the audit, not the new
   dbApi.logMemoryAudit({ action: 'new', ruleId: id, candidateText: before });
 
   const after = uniq('new wording');
-  assert.ok(editMemoryRule(id, { text: after }));
+  assert.ok(editMemoryRule(id, { text: after }, { trust: 'person', actor: 'editor' }));
   dbApi.logMemoryAudit({ action: 'merge', targetRuleId: id, candidateText: after });
 
+  assert.deepEqual([dbApi.getRule(id)?.trust, dbApi.getRule(id)?.actor], ['person', 'editor']);
   assert.deepEqual(auditOf(id).map((r) => r.candidate_text), [null, after]);
 });
 
@@ -75,7 +76,7 @@ test('an edit that keeps the text leaves the audit untouched', () => {
   const text = uniq('stable wording');
   const id = newRule(text);
   dbApi.logMemoryAudit({ action: 'new', ruleId: id, candidateText: text });
-  assert.ok(editMemoryRule(id, { tier: 'core' }));
+  assert.ok(editMemoryRule(id, { tier: 'core' }, { trust: 'person', actor: 'editor' }));
   assert.equal(auditOf(id)[0]?.candidate_text, text);
 });
 

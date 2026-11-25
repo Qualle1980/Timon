@@ -130,7 +130,11 @@ export function editMemoryRule(
   return reviseMemoryRule(id, reworded ? { ...patch, ...author, mission_id: null } : patch);
 }
 
-/** Stores a proposal and returns it to the caller that made it. */
+/** Stores a proposal and returns it to the caller that made it: the waiting one when the same was sent before. */
 export function addMemoryProposal(input: Parameters<typeof dbApi.insertProposal>[0]): MemoryProposalRow {
-  return dbApi.getProposal(dbApi.insertProposal(input))!;
+  const waiting = dbApi.listPendingProposals().find((p) => p.action === 'new' && (input.action ?? 'new') === 'new'
+    && p.text === input.text && p.kind === input.kind && p.source === (input.source ?? 'synthesis') && p.scope === (input.scope ?? 'project')
+    && p.project === (input.project ?? null) && p.agent === (input.agent ?? null) && p.role === (input.role ?? null)
+    && (p.tier ?? 'normal') === (input.tier ?? 'normal') && p.owner_user_id === (input.ownerUserId ?? null));
+  return waiting ?? dbApi.getProposal(dbApi.insertProposal(input))!;
 }

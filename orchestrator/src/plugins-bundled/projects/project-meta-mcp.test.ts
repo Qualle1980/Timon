@@ -5,7 +5,7 @@
  * anonymous (the stand-in of `workspaces.test.ts` lets a missing identity
  * through, which is the first-run hole).
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -23,6 +23,9 @@ await import('../../../tests/helpers/claude-provider.js');
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 const TOKEN = 'witness-daemon-token';
 writeFileSync(join(process.env.TIMON_HOME, 'daemon-token'), TOKEN, { encoding: 'utf8', mode: 0o600 });
+mkdirSync(join(process.env.TIMON_HOME, 'agents', 'admin.agent'), { recursive: true });
+writeFileSync(join(process.env.TIMON_HOME, 'agents', 'admin.agent', 'system-prompt.md'), 'admin');
+writeFileSync(join(process.env.TIMON_HOME, 'agents', 'admin.agent', 'config.json'), JSON.stringify({ role: 'orchestrator', orchestrator: true }));
 
 const { createDaemonAuthMiddleware } = await import('../http/auth.js');
 const { registerRoutes: registerUserRoutes } = await import('../users/routes.js');

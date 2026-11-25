@@ -97,10 +97,10 @@ function requestActor(req: Request): { kind: string; id: string | null } {
   return req.auth?.user ? { kind: 'user', id: req.auth.user.id } : { kind: 'manual', id: null };
 }
 
-/** Project of the authenticated mission (agent config / cwd), never from the body. */
+/** Project the authenticated mission started in, never from the body. */
 function missionProject(req: Request): string | null {
   const mission = tokenMission(req);
-  return mission ? agentProject(mission.agent_name) : null;
+  return mission ? mission.memory_project === null ? agentProject(mission.agent_name) : mission.memory_project || null : null;
 }
 
 function agentProject(agent: string): string | null {
@@ -319,7 +319,7 @@ export function registerRoutes(app: Router): void {
     if (rejectUnlessAny(req, res, AGENT_READ)) return;
     if (rejectForeignMemoryRead(req, res, { agent: req.params.name })) return;
     try {
-      res.json({ facts: dbApi.groupedLearnings(req.params.name, isMissionAuth(req.auth) ? agentProject(req.params.name) : undefined) });
+      res.json({ facts: dbApi.groupedLearnings(req.params.name, !isMissionAuth(req.auth) ? undefined : canonicalAgentName(req.params.name) === tokenMission(req)?.agent_name ? missionProject(req) : agentProject(req.params.name)) });
     } catch (err) {
       res.status(400).json(apiError('memory_file_refused', (err as Error).message, { detail: (err as Error).message }));
     }

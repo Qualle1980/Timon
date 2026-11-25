@@ -9035,6 +9035,9 @@ export const dbApi = {
           rule = this.getRule(target.id);
           return;
         }
+        // Added by hand or through another card since: one rule, not two.
+        const same = p.action === 'new' ? this.findActiveRuleByText(p) : undefined;
+        if (same && same.tier === (p.tier ?? 'normal')) { rule = same; return; }
         const ruleId = this.insertRule({
           role: p.role, tier: p.tier ?? undefined, support: p.cluster_size,
           supersedes: p.action === 'supersede' ? target?.id ?? null : null,
