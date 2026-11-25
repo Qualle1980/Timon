@@ -130,5 +130,39 @@ test('TODO #631: a trace keeps its sums after retention and says what it removed
   assert.equal(after.aggregates.spans, 0);
   assert.deepEqual({ ...after.aggregates, spans: 1 }, before.aggregates);
   // Another viewer's scope leaves that mission out: its cost does not leak through the totals.
-  assert.equal(dbApi.summarizeTraceSpans(trace, [], { limit: 10, payload: false }).aggregates.cost_usd, 0);
+  assert.equal(dbApi.summarizeTraceSpans(trace, [], { limit: 10, payload: false }).aggregates.cost_usd, null, 'no cost was reported');
+  assert.equal(dbApi.summarizeTraceSpans(trace, [], { limit: 10, payload: false }).aggregates.tokens_in, null, 'no tokens either');
+});
+
+test('rebuilt spans: a result from before turns were worked out gives its turn no figure', async () => {
+  const { rebuildMissionSpans } = await import('./trace-span-backfill.js');
+  const id = randomUUID();
+  dbApi.createMission(id, 'a', 'old');
+  dbApi.insertEvent(id, 'assistant', { type: 'assistant', message: { content: [{ type: 'text', text: 'x' }] } });
+  dbApi.insertEvent(id, 'result', { type: 'result', total_cost_usd: 0.3, usage: { input_tokens: 9, output_tokens: 8 } });
+  dbApi.insertEvent(id, 'assistant', { type: 'assistant', message: { content: [{ type: 'text', text: 'y' }] } });
+  dbApi.insertEvent(id, 'result', { type: 'result', total_cost_usd: 0.5, timon_turn_usage: { cost_usd: 0.2, input_tokens: 4, output_tokens: 3 } });
+  rebuildMissionSpans({ id, trace_id: id });
+  const turns = dbApi.listSpans(id).filter((s) => s.kind === 'turn');
+  assert.deepEqual(turns.map((s) => [s.cost_usd, s.tokens_in, s.tokens_out]), [[null, null, null], [0.2, 4, 3]]);
+});
+
+test('trace sums: a free turn beside one of unknown cost is not a free trace', async () => {
+  const { rebuildMissionSpans } = await import('./trace-span-backfill.js');
+  const id = randomUUID();
+  dbApi.createMission(id, 'a', 'mixed');
+  const sums = () => {
+    rebuildMissionSpans({ id, trace_id: id });
+    const a = dbApi.summarizeTraceSpans(id, [id], { limit: 10, payload: false }).aggregates;
+    return [a.cost_usd, a.tokens_in, a.tokens_out];
+  };
+  const add = (usage: Record<string, unknown>) => {
+    dbApi.insertEvent(id, 'assistant', { type: 'assistant', message: { content: [{ type: 'text', text: 'x' }] } });
+    dbApi.insertEvent(id, 'result', { type: 'result', timon_turn_usage: usage });
+  };
+  add({ cost_usd: 0, input_tokens: 0, output_tokens: 3 });
+  assert.deepEqual(sums(), [0, 0, 3]);
+  db.prepare('DELETE FROM trace_spans WHERE mission_id = ?').run(id);
+  add({ cost_usd: null, input_tokens: null, output_tokens: null });
+  assert.deepEqual(sums(), [null, null, 3]);
 });

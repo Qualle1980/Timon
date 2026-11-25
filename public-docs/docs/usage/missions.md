@@ -426,3 +426,5 @@ Eligible pending work can move to another available backend. Running tasks are n
 When the provider answers that a **model is at capacity** (codex: "Selected model is at capacity", Anthropic: "Overloaded"), the task is not treated as a crash. It moves at once to its fallback backend, following the same order as above, and runs again there. The rest of the series and the backend's other models are not affected. If no fallback is available, the task is retried later on the same model, up to three times.
 
 The model catalogue and quota reset times come from the active backend. A missing usage probe is **unknown usage**, not a zero-percent gauge. A provider that does not report a reset time cannot give Timon an exact reopening promise.
+
+Each finished turn keeps its own usage (provider, model used, tokens, cost). A figure the provider did not report stays blank under the answer and in the mission totals — never shown as 0 or $0.00. Known zeros stay 0.

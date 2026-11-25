@@ -71,6 +71,7 @@
       "trace": "追踪",
       "toolUse": "工具调用（{name}）",
       "resultCost": "结果 · 费用={cost}",
+      "resultUnknownCost": "结果 · 费用=—",
       "noTrace": "暂无追踪记录。",
       "noOutput": "此任务会话暂无助手输出记录。",
       "noLogs": "暂无原始日志记录。"

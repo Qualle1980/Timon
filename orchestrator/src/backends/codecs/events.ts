@@ -18,11 +18,21 @@ import {
   type ProviderRetryPayload,
 } from '../types.js';
 
+/** What the figures of a `result` count (`turn-usage.ts`). */
+export type UsageCounters = { cost?: 'turn' | 'process'; tokens?: 'turn' };
+
 export type TokenUsage = {
-  inputTokens?: number;
-  outputTokens?: number;
-  cacheReadInputTokens?: number;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cacheReadInputTokens?: number | null;
+  cacheWriteInputTokens?: number | null;
+  reasoningTokens?: number | null;
 };
+
+/** A finite number for a usage field; undefined/null stay null (never coerced to 0). */
+function tokenField(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
 
 /** Opens a turn. Exactly one per turn, and the only event
  *  `extractInitSessionId` reads. `backend` is the PROFILE's name, never the
@@ -94,8 +104,12 @@ export function toolResultEvent(result: { toolUseId: string; content: string; is
 }
 
 /** Closes a turn that went well. The runner reads `usage` to tell a turn that
- *  worked from one that produced nothing. */
-export function resultSuccessEvent(done: { usage?: TokenUsage; totalCostUsd?: number } = {}): NormalizedEvent {
+ *  worked from one that produced nothing. A cost or token count the provider
+ *  did not report is omitted or null — never coerced to 0. `counters` says what the
+ *  figures count; without it they are not attributed to the turn (`turn-usage.ts`). */
+export function resultSuccessEvent(
+  done: { usage?: TokenUsage; totalCostUsd?: number | null; counters?: UsageCounters } = {},
+): NormalizedEvent {
   const usage = done.usage;
   return {
     type: 'result',
@@ -103,13 +117,22 @@ export function resultSuccessEvent(done: { usage?: TokenUsage; totalCostUsd?: nu
       type: 'result',
       subtype: 'success',
       is_error: false,
-      total_cost_usd: done.totalCostUsd ?? 0,
+      ...(done.counters ? { usage_counters: done.counters } : {}),
+      ...(done.totalCostUsd !== undefined && done.totalCostUsd !== null
+        ? { total_cost_usd: done.totalCostUsd }
+        : done.totalCostUsd === null ? { total_cost_usd: null } : {}),
       ...(usage
         ? {
           usage: {
-            input_tokens: usage.inputTokens ?? 0,
-            output_tokens: usage.outputTokens ?? 0,
-            cache_read_input_tokens: usage.cacheReadInputTokens ?? 0,
+            input_tokens: tokenField(usage.inputTokens),
+            output_tokens: tokenField(usage.outputTokens),
+            cache_read_input_tokens: tokenField(usage.cacheReadInputTokens),
+            ...(usage.cacheWriteInputTokens !== undefined
+              ? { cache_creation_input_tokens: tokenField(usage.cacheWriteInputTokens) }
+              : {}),
+            ...(usage.reasoningTokens !== undefined
+              ? { reasoning_tokens: tokenField(usage.reasoningTokens) }
+              : {}),
           },
         }
         : {}),
@@ -120,8 +143,8 @@ export function resultSuccessEvent(done: { usage?: TokenUsage; totalCostUsd?: nu
 /** Closes a turn that failed. `apiErrorStatus` is the HTTP status when the
  *  provider answered with one: the usage-limit detector reads 429 and 402 off it
  *  (see `rateLimitFromEvent`), so set it whenever you have it rather than
- *  leaving the text to be pattern-matched. */
-export function resultErrorEvent(failure: { error: string; apiErrorStatus?: number; totalCostUsd?: number }): NormalizedEvent {
+ *  leaving the text to be pattern-matched. Unknown cost stays absent. */
+export function resultErrorEvent(failure: { error: string; apiErrorStatus?: number; totalCostUsd?: number | null }): NormalizedEvent {
   return {
     type: 'result',
     payload: {
@@ -129,7 +152,9 @@ export function resultErrorEvent(failure: { error: string; apiErrorStatus?: numb
       subtype: 'error',
       is_error: true,
       error: failure.error,
-      total_cost_usd: failure.totalCostUsd ?? 0,
+      ...(failure.totalCostUsd !== undefined && failure.totalCostUsd !== null
+        ? { total_cost_usd: failure.totalCostUsd }
+        : failure.totalCostUsd === null ? { total_cost_usd: null } : {}),
       ...(failure.apiErrorStatus !== undefined ? { api_error_status: failure.apiErrorStatus } : {}),
     },
   };

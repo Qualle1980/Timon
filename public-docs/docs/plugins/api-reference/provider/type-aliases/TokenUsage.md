@@ -9,16 +9,28 @@
 
 ### cacheReadInputTokens?
 
-> `optional` **cacheReadInputTokens?**: `number`
+> `optional` **cacheReadInputTokens?**: `number` \| `null`
+
+***
+
+### cacheWriteInputTokens?
+
+> `optional` **cacheWriteInputTokens?**: `number` \| `null`
 
 ***
 
 ### inputTokens?
 
-> `optional` **inputTokens?**: `number`
+> `optional` **inputTokens?**: `number` \| `null`
 
 ***
 
 ### outputTokens?
 
-> `optional` **outputTokens?**: `number`
+> `optional` **outputTokens?**: `number` \| `null`
+
+***
+
+### reasoningTokens?
+
+> `optional` **reasoningTokens?**: `number` \| `null`

@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { TopBar } from '@/components/topbar';
 import { ModulePageGate } from '@/lib/plugin-host/module-page-gate';
 import { PageIslandHost } from '@/components/islands/page-island-host';
+import { resultCost } from '@/components/chat/turn-usage-footer';
 import { createMissionAgentResolver, eventAgentLabel, fetchMissionAgent } from '@/lib/event-agent-label';
 
 function escapeHtml(s: string) {
@@ -21,7 +22,8 @@ function deriveMsg(p: unknown): string {
     const tools = content.filter((b) => b.type === 'tool_use').map((b) => 'tool:' + b.name).join(' ');
     msg = txts || tools || 'assistant';
   } else if (payload?.type === 'result') {
-    msg = 'result · $' + ((payload.total_cost_usd as number) || 0).toFixed(4);
+    const cost = resultCost(payload);
+    msg = cost !== null ? 'result · $' + cost.toFixed(4) : 'result · —';
   }
   return msg;
 }

@@ -75,6 +75,7 @@ import {
   type ProviderRetryTally, type TransientFailureFields,
 } from './turn-retry.js';
 import { turnResultOutcome } from './turn-outcome.js';
+import { turnUsageOf } from './turn-usage.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
@@ -419,6 +420,8 @@ export type RunningAgent = {
    *  stopped for the steer (`switching`) keeps it: the next turn runs in another
    *  process, so every `result` this one still flushes is the stopped turn's. */
   steerCancelled?: boolean;
+  /** The amount this process reported with its last turn, null when that named none (`turn-usage.ts`). */
+  reportedCost?: number | null;
   /** The last `result` was a failure: a clean process exit must not say otherwise. */
   lastTurnFailed?: boolean;
   /** The session broke and the process is being stopped: nobody may write to it. */
@@ -505,7 +508,10 @@ export function turnRetryAwaited(missionId: string): boolean {
 /** Any other input, a stop or a kill supersedes the replay. */
 function cancelTurnRetry(missionId: string): void {
   const state = turnRetries.get(missionId);
-  if (state?.timer) clearTimeout(state.timer);
+  if (state?.timer) {
+    clearTimeout(state.timer);
+    dbApi.endReplayedTurn(missionId);
+  }
   turnRetries.delete(missionId);
 }
 
@@ -4615,7 +4621,7 @@ export async function reattachRemoteMissions(): Promise<Set<string>> {
       // may still be going remotely, so the task is surfaced, not replayed.
       dbApi.setMissionInterrupted(m.id, 'unknown');
       dbApi.insertEvent(m.id, 'result', {
-        type: 'result', subtype: 'error', is_error: true, total_cost_usd: 0,
+        type: 'result', subtype: 'error', is_error: true,
         error: `the remote session could not be resumed after the daemon restarted: ${why}`,
       });
     };
@@ -6335,7 +6341,7 @@ function openMissionSession(
     agent.sessionFailing = true;
     emit({
       type: 'result',
-      payload: { type: 'result', subtype: 'error', is_error: true, error: message, total_cost_usd: 0 },
+      payload: { type: 'result', subtype: 'error', is_error: true, error: message },
     });
     // `bounced` for a chat too, on purpose, though `finalizeBouncedTask`
     // reserves it for tasks: a chat whose session died ends `failed` (the
@@ -6436,7 +6442,7 @@ function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false, 
 /** The thread keeps the end of a turn that was not sent, for whoever waits on it.
  *  Not a word of the provider: neither its breaker nor the usage reads this row. */
 function logTurnNotSent(missionId: string, reason: string): void {
-  const payload = { type: 'result', subtype: 'error', is_error: true, error: `not sent: ${reason}`, timon_not_sent: true, total_cost_usd: 0 };
+  const payload = { type: 'result', subtype: 'error', is_error: true, error: `not sent: ${reason}`, timon_not_sent: true };
   const row = dbApi.insertEvent(missionId, 'result', payload);
   bus.publish({ kind: 'event', missionId, type: 'result', timestamp: row.timestamp, payload, id: row.id });
 }
@@ -6607,25 +6613,42 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     // Persisted with its mark: a request reply read from the transcript later
     // skips it, as it skips a replayed failure (`agent-request-replies.ts`).
     if (steered) stored = { ...(payload as Record<string, unknown>), timon_steered: true };
+    if (echo) stored = { ...(stored as Record<string, unknown>), timon_echo: true };
     agent.providerRetries = undefined;
   }
+  const usage = type === 'result' && !echo ? turnUsageOf(stored, {
+    processCost: agent.reportedCost,
+    earlierCost: agent.reportedCost === undefined ? dbApi.lastReportedCost(agent.missionId, agent.backend.name) : null,
+  }) : null;
+  if (usage) {
+    agent.reportedCost = usage.reported_cost_usd;
+    stored = { ...(stored as Record<string, unknown>), timon_turn_usage: { ...usage, backend: baseBackendId(agent.backend.name) } };
+  }
+  // Before `recordSpans`, which closes the turn.
+  const turnKey = type === 'result' ? agent.spans.turn?.id : undefined;
   const row = dbApi.insertEvent(agent.missionId, type, stored);
   // Trace spans (PRD §4.2): after the event, never before it, and never able
   // to fail it — `recordSpans` swallows everything (§12.1).
   recordSpans(agent.backend, agent.spans, stored === payload ? ev : { type, payload: stored }, row.id);
   if (type === 'assistant') journalDirectSkillReads(agent.missionId, payload);
   if (type === 'result') {
-    const obj = payload as {
-      total_cost_usd?: unknown;
-      usage?: { input_tokens?: number; output_tokens?: number };
-    };
-    const cost = typeof obj.total_cost_usd === 'number' ? obj.total_cost_usd : null;
-    dbApi.updateMissionUsage(
-      agent.missionId,
-      cost,
-      obj.usage?.input_tokens ?? null,
-      obj.usage?.output_tokens ?? null,
-    );
+    if (usage) {
+      try {
+        dbApi.recordTurnUsage({
+          missionId: agent.missionId,
+          turnKey: turnKey ?? `event:${row.id}`,
+          eventId: row.id,
+          ts: row.timestamp,
+          backend: agent.backend.name,
+          requestedModel: dbApi.getMission(agent.missionId)?.model_override ?? null,
+          usage,
+          replayed: (stored as Record<string, unknown>).timon_retry !== undefined,
+        });
+      } catch (e) {
+        // A missing row is a gap in the figures; a throw would end the live agent's reader.
+        console.warn(`[usage] mission ${agent.missionId}: turn not recorded: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     // Turn just finished. Persistent backends (claude) stay alive
     // waiting for the next user message — the mission row stays in
     // 'running' but the agent is now idle. The strip uses this to
@@ -6825,6 +6848,7 @@ async function deliverTurnRetry(missionId: string, attempt: number, max: number,
 /** The replay never ran: the turn ends here, on its failure. */
 function abandonTurnRetry(missionId: string, reason: string): void {
   cancelTurnRetry(missionId);
+  dbApi.endReplayedTurn(missionId);
   console.warn(`[turn-retry] ${missionId.slice(0, 8)} retry abandoned: ${reason}`);
   const payload = { type: 'turn_retry_abandoned', reason };
   const row = dbApi.insertEvent(missionId, 'turn_retry_abandoned', payload);

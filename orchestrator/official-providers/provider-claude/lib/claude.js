@@ -219,6 +219,9 @@ const legacy = {
                 cause: [status !== null ? `HTTP ${status}` : null, words].filter(Boolean).join(' ') || 'API request failed',
             })];
         }
+        // `usage` counts the turn, `total_cost_usd` the process since it started.
+        if (type === 'result')
+            return [{ type, payload: { ...obj, usage_counters: { cost: 'process', tokens: 'turn' } } }];
         return [{ type, payload: parsed }];
     },
     spans: streamJsonSpans,

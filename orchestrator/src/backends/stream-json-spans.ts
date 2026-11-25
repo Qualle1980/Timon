@@ -172,6 +172,7 @@ export function streamJsonSpans(ev: NormalizedEvent, state: SpanState, eventId: 
 
   if (ev.type === 'result') {
     const usage = payload.usage as Record<string, unknown> | undefined;
+    const turnUsage = payload.timon_turn_usage as Record<string, unknown> | undefined;
     const isError = payload.is_error === true;
     // A tool still open at the end of the turn never got its result (denied
     // permission, CLI cut short): it did not succeed, it was interrupted.
@@ -186,9 +187,9 @@ export function streamJsonSpans(ev: NormalizedEvent, state: SpanState, eventId: 
       const resultText = typeof payload.result === 'string' ? payload.result : null;
       ops.push({
         op: 'close', id: state.turn.id, status: isError ? 'error' : 'ok', ended_at: now,
-        tokens_in: asNumber(usage?.input_tokens),
-        tokens_out: asNumber(usage?.output_tokens),
-        cost_usd: asNumber(payload.total_cost_usd),
+        tokens_in: asNumber((turnUsage ?? usage)?.input_tokens),
+        tokens_out: asNumber((turnUsage ?? usage)?.output_tokens),
+        cost_usd: asNumber(turnUsage ? turnUsage.cost_usd : payload.total_cost_usd),
         output: spanPayload({
           subtype: payload.subtype ?? null,
           stop_reason: payload.stop_reason ?? null,

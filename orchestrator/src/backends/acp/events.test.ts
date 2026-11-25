@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { parseUsage } from './transport.js';
+import { turnUsageOf } from '../../turn-usage.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -124,6 +126,7 @@ test('opencode result: tokens from the prompt reply, USD cost from the cumulativ
     result: 'Two files: a.txt, b.txt. missing.txt does not exist.',
     stop_reason: 'end_turn',
     total_cost_usd: 0.0034,
+    usage_counters: { cost: 'turn' },
     usage: { input_tokens: 1500, output_tokens: 210, cache_read_input_tokens: 900, reasoning_tokens: 0 },
     context_tokens: 1800,
     context_window: 200000,
@@ -145,7 +148,7 @@ test('a cost in another currency is not read as dollars', () => {
   mapper.beginTurn();
   mapper.update(upd({ sessionUpdate: 'usage_update', used: 1, size: 2, cost: { amount: 9, currency: 'EUR' } }));
   const [result] = mapper.finishTurn({ stopReason: 'end_turn' });
-  assert.equal((result!.payload as { total_cost_usd: number }).total_cost_usd, 0);
+  assert.equal((result!.payload as { total_cost_usd?: number }).total_cost_usd, undefined);
 });
 
 test('opencode spans: turn, tool spans keyed by toolCallId, closed with their outcome', () => {
@@ -209,7 +212,7 @@ test('hermes turn: full sequence, plan as a todo list, tool content as result te
   const result = events.at(-1)!.payload as Rec;
   assert.equal(result.result, 'The directory is empty.');
   assert.deepEqual(result.usage, { input_tokens: 4200, output_tokens: 95, cache_read_input_tokens: 0, reasoning_tokens: 640 });
-  assert.equal(result.total_cost_usd, 0);
+  assert.equal(result.total_cost_usd, undefined, 'hermes reported no USD amount');
 });
 
 test('hermes spans: the thinking block is a span, the plan and the tool are instantaneous/closed', () => {
@@ -364,4 +367,40 @@ test('a thought that would never end is bounded', () => {
   const text = blocks(end[0]!)[0]!.thinking as string;
   assert.ok(text.length < 300 * 1024);
   assert.match(text, /reasoning truncated/);
+});
+
+test('a turn without a cost update costs an unknown amount, not zero, after one that had a cost', () => {
+  const m = new AcpEventMapper();
+  m.beginTurn();
+  m.update(upd({ sessionUpdate: 'usage_update', used: 1, size: 10, cost: { amount: 0.5, currency: 'USD' } }));
+  const cost = (events: ReturnType<typeof m.finishTurn>) => (events.find((e) => e.type === 'result')!.payload as { total_cost_usd?: number }).total_cost_usd;
+  assert.equal(cost(m.finishTurn({ stopReason: 'end_turn' })), 0.5);
+  m.beginTurn();
+  assert.equal(cost(m.finishTurn({ stopReason: 'cancelled' })), undefined);
+  // What comes next may cover both turns: kept as reported, not as the cost of one.
+  const next = (amount: number) => {
+    m.beginTurn();
+    m.update(upd({ sessionUpdate: 'usage_update', used: 1, size: 10, cost: { amount, currency: 'USD' } }));
+    const p = m.finishTurn({ stopReason: 'end_turn' }).find((e) => e.type === 'result')!.payload;
+    return turnUsageOf(p);
+  };
+  const both = next(0.75);
+  assert.deepEqual([both.cost_usd, both.reported_cost_usd], [null, 0.75]);
+  assert.equal(next(1).cost_usd, 0.25);
+});
+
+test('a reopened session has counted before: its first amount is not the cost of a turn', () => {
+  const m = new AcpEventMapper({ resumed: true });
+  m.beginTurn();
+  m.update(upd({ sessionUpdate: 'usage_update', used: 1, size: 10, cost: { amount: 0.35, currency: 'USD' } }));
+  const first = turnUsageOf(m.finishTurn({ stopReason: 'end_turn' }).find((e) => e.type === 'result')!.payload);
+  assert.deepEqual([first.cost_usd, first.reported_cost_usd], [null, 0.35]);
+});
+
+test('the tokens of a prompt reply are no turn figure: ACP leaves open whether they count the turn or the session', () => {
+  const m = new AcpEventMapper();
+  m.beginTurn();
+  const u = turnUsageOf(m.finishTurn({ stopReason: 'end_turn', usage: parseUsage({ inputTokens: 120 }) }).find((e) => e.type === 'result')!.payload);
+  assert.deepEqual([u.input_tokens, u.output_tokens, u.cached_read_tokens, u.reasoning_tokens], [null, null, null, null]);
+  assert.deepEqual([u.reported_input_tokens, u.reported_output_tokens], [120, null]);
 });

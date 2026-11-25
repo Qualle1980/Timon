@@ -1858,6 +1858,12 @@
     "thinkingLevelIcon": "Reasoning level",
     "composerProject": "Project {name}",
     "copyMarkdown": "Copy as Markdown",
+    "turnUsage": {
+      "unknownProvider": "unknown provider",
+      "unknownModel": "unknown model",
+      "tokens": "{in} in / {out} out",
+      "cost": "{cost}"
+    },
     "reply": "Reply",
     "replyToAgent": "In reply to the agent",
     "replyToSelf": "In reply to your message",

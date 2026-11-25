@@ -9,22 +9,22 @@
 
 ### cachedReadTokens
 
-> **cachedReadTokens**: `number`
+> **cachedReadTokens**: `number` \| `null`
 
 ***
 
 ### inputTokens
 
-> **inputTokens**: `number`
+> **inputTokens**: `number` \| `null`
 
 ***
 
 ### outputTokens
 
-> **outputTokens**: `number`
+> **outputTokens**: `number` \| `null`
 
 ***
 
 ### thoughtTokens
 
-> **thoughtTokens**: `number`
+> **thoughtTokens**: `number` \| `null`

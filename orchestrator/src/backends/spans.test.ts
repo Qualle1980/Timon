@@ -233,3 +233,15 @@ test('unexpected payloads yield no ops and never throw', () => {
   assert.deepEqual(streamJsonSpans({ type: 'rate_limit_event', payload: { foo: 1 } }, state, 4), []);
   assert.deepEqual(streamJsonSpans({ type: 'system', payload: { subtype: 'init' } }, state, 5), []);
 });
+
+test('a turn span carries the figures of the turn, not what the process had counted so far', () => {
+  const state = freshState();
+  const end = (payload: Record<string, unknown>) => {
+    streamJsonSpans({ type: 'assistant', payload: { type: 'assistant', message: { content: [{ type: 'text', text: 'x' }] } } }, state, 1);
+    return closes(streamJsonSpans({ type: 'result', payload: { type: 'result', total_cost_usd: 0.3, usage: { input_tokens: 9, output_tokens: 8 }, ...payload } }, state, 2)).at(-1)!;
+  };
+  const known = end({ timon_turn_usage: { cost_usd: 0.2, input_tokens: 4, output_tokens: 3 } });
+  assert.deepEqual([known.cost_usd, known.tokens_in, known.tokens_out], [0.2, 4, 3]);
+  const unknown = end({ timon_turn_usage: { cost_usd: null, input_tokens: null, output_tokens: null } });
+  assert.deepEqual([unknown.cost_usd ?? null, unknown.tokens_in ?? null, unknown.tokens_out ?? null], [null, null, null]);
+});

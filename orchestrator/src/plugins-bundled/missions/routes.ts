@@ -974,6 +974,8 @@ export function registerRoutes(
       total_cost_usd: m.total_cost_usd,
       tokens_in: m.tokens_in,
       tokens_out: m.tokens_out,
+      // The chat reads each turn's own from its `result`.
+      ...(lightView || view === 'chat' ? {} : { turn_usage: dbApi.listTurnUsage(m.id) }),
       backend_override: m.backend_override,
       model_override: m.model_override,
       reasoning_effort: m.reasoning_effort,

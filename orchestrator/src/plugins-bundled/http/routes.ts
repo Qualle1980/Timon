@@ -338,6 +338,20 @@ export function registerRoutes(app: Router): void {
     }
   });
 
+  /**
+   * Finished turns per calendar month and backend. Sums only KNOWN values;
+   * `unknown_*_turns` counts the rest.
+   * Scoped like neighbouring usage reads: a person sees their missions.
+   */
+  app.get('/api/usage/monthly', (req, res) => {
+    const month = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month)
+      ? req.query.month
+      : null;
+    const backend = typeof req.query.backend === 'string' ? req.query.backend : null;
+    const viewer = viewerFromRequest(req);
+    res.json({ months: dbApi.monthlyTurnUsage({ month, backend, viewer }) });
+  });
+
   app.get('/api/events/recent', (req, res) => {
     const viewer = viewerFromRequest(req);
     const scope = scopedDb(viewer);
