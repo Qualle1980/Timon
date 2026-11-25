@@ -29,7 +29,7 @@ export type MissionSessionDeps = {
   onTurnStart(guard?: TurnGuard): void;
   /** A turn was refused by its own guard right before it was sent: nothing reached
    *  the agent, and the session takes the next one. */
-  onTurnRefused?(reason: string): void;
+  onTurnRefused?(reason: string, guard: TurnGuard): void;
   /** The session cannot go on (handshake refused, session stuck, process gone).
    *  The message is safe to show. The runner ends the process. `reattach`: it
    *  was a session reopened after a daemon restart (`reattach`). */
@@ -39,7 +39,7 @@ export type MissionSessionDeps = {
 };
 
 /** Asked right before a prompt goes to the agent; throws when it may not. */
-export type TurnGuard = { ask(): void; refusalEnds?: boolean; beforeLaunch?: BeforeLaunch };
+export type TurnGuard = { ask(): void; refusalEnds?: boolean; beforeLaunch?: BeforeLaunch; /** The turn replays one the provider dropped. */ replay?: boolean };
 
 export class MissionSession {
   private chain: Promise<void> = Promise.resolve();
@@ -166,8 +166,8 @@ export class MissionSession {
       try {
         guard?.ask();
       } catch (err) {
-        if (guard?.refusalEnds) throw err;
-        this.deps.onTurnRefused?.(err instanceof Error ? err.message : String(err));
+        if (!guard || guard.refusalEnds) throw err;
+        this.deps.onTurnRefused?.(err instanceof Error ? err.message : String(err), guard);
         return;
       }
       this.deps.onTurnStart(guard);

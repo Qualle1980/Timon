@@ -369,6 +369,7 @@ test('a question first in the queue keeps its guard when a message is sent befor
   invalidateSettingsCache();
   let hold: Promise<void> | null = null;
   let release = (): void => {};
+  let drops = 'Is it done?';
   const prompts: string[] = [];
   disposers.push(registerDialect(OWNER, 'memory-remote-late', {
     ...memoryDialect, id: 'memory-remote-late',
@@ -377,7 +378,7 @@ test('a question first in the queue keeps its guard when a message is sent befor
         ...args,
         host: {
           ...args.host,
-          emit: (ev) => args.host.emit(ev.type === 'result' && prompts.at(-1) === 'Is it done?'
+          emit: (ev) => args.host.emit(ev.type === 'result' && prompts.at(-1) === drops
             ? { ...ev, payload: { type: 'result', subtype: 'success', is_error: true, result: 'API Error: Connection error.', duration_ms: 60_000, num_turns: 1 } }
             : ev),
         },
@@ -421,6 +422,27 @@ test('a question first in the queue keeps its guard when a message is sent befor
     assert.equal(prompts.filter((p) => p.includes('automatic retry')).length, 0, 'the replay was not sent');
     killAgent(missionId, { source: 'test' });
     await until(() => ended(missionId), 'the kill');
+
+    // A refused question gives up no replay but its own.
+    process.env.TIMON_TURN_RETRY_BASE_MS = '1000';
+    invalidateSettingsCache();
+    drops = 'some work';
+    allowed = true;
+    const work = await spawnOn('memory-remote-late', 'hello', 'routine');
+    await until(() => results(work).length === 1, 'the first turn');
+    hold = new Promise<void>((resolve) => { release = resolve; });
+    assert.equal(await sendToAgent(work, 'some work'), 'delivered');
+    await until(() => prompts.includes('some work'), 'the work turn');
+    assert.equal(await sendToAgent(work, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch }), 'delivered');
+    await until(() => turnRetryPending(work), 'control: the work is to be replayed');
+    allowed = false;
+    hold = null;
+    release();
+    await tick(100);
+    assert.equal(turnRetryPending(work), true, 'the work is still to be replayed');
+    assert.equal(events(work).filter((e) => e.type === 'turn_retry_abandoned').length, 0);
+    killAgent(work, { source: 'test' });
+    await until(() => ended(work), 'the last kill');
   } finally {
     delete process.env.TIMON_TURN_RETRIES;
     delete process.env.TIMON_TURN_RETRY_BASE_MS;

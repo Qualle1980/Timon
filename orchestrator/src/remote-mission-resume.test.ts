@@ -185,6 +185,72 @@ test('a restart mid-turn reattaches the session: the turn ends once, and the mis
   assert.equal(count('mission_complete', missionId), 1);
 });
 
+test('a closure question reattached after a restart is still held to its allowance', { timeout: 30_000 }, async () => {
+  const { setSetting } = await import('./settings.js');
+  const { askUnclosedTaskMission } = await import('./wake.js');
+  const { turnRetryPending } = await import('./agent.js');
+  const allow = (reasons: string): void => {
+    process.env.TIMON_BACKGROUND_MODEL_CALLS = reasons;
+    setSetting('TIMON_BACKGROUND_MODEL_CALLS', reasons);
+    invalidateSettingsCache();
+  };
+  process.env.TIMON_TURN_RETRIES = '1';
+  process.env.TIMON_TURN_RETRY_BASE_MS = '300';
+  let drop = false;
+  disposers.push(registerDialect(OWNER, 'memory-resumable-drops', {
+    ...resumable, id: 'memory-resumable-drops',
+    openSession: (args) => {
+      const host = gated(args.host);
+      return memoryDialect.openSession({
+        ...args,
+        host: {
+          ...host,
+          emit: (ev) => host.emit(drop && ev.type === 'result'
+            ? { ...ev, payload: { type: 'result', subtype: 'success', is_error: true, result: 'API Error: Connection error.', duration_ms: 60_000, num_turns: 1 } }
+            : ev),
+        },
+      });
+    },
+  }));
+  disposers.push(registerProfile(OWNER, {
+    id: 'memory-resumable-drops', dialect: 'memory-resumable-drops', label: 'drops', defaultModel: null, models: [],
+    env: { MEMORY_AGENT_DELAY_MS: String(TURN_MS) },
+  }));
+  try {
+    for (const withdrawn of [false, true]) {
+      drop = false;
+      allow('closure_question');
+      const taskId = randomUUID();
+      dbApi.createTask(taskId, 'remote task', AGENT, { type: 'chore' });
+      const missionId = await spawnAgent(AGENT, 'work', { channel: 'dispatcher', meta: { task_id: taskId } },
+        { explicitResume: null, backendOverride: 'memory-resumable-drops' });
+      dbApi.setMissionLineage(missionId, { taskId });
+      dbApi.assignTaskMission(taskId, missionId);
+      await until(() => results(missionId).length === 1, 'the work');
+      assert.equal(await askUnclosedTaskMission(missionId), true);
+      await until(() => getTurnState(missionId)?.turnActive === true, 'the question in flight');
+      drop = true;
+      assert.ok((await restart()).has(missionId), 'reattached');
+      await until(() => turnRetryPending(missionId), 'control: the question is to be replayed');
+      if (withdrawn) allow('');
+      await until(() => !turnRetryPending(missionId), 'the end of the backoff');
+      await tick(100);
+      const replays = events(missionId).filter((e) => e.type === 'user'
+        && (e.payload.origin as { turn_retry?: unknown } | undefined)?.turn_retry !== undefined);
+      assert.equal(replays.length, withdrawn ? 0 : 1);
+      if (withdrawn) assert.equal(dbApi.getMission(missionId)?.closure_ignored, 3, 'the work had ended cleanly');
+      killAgent(missionId, { source: 'test' });
+      await until(() => status(missionId) !== 'running', 'the kill');
+    }
+  } finally {
+    delete process.env.TIMON_TURN_RETRIES;
+    delete process.env.TIMON_TURN_RETRY_BASE_MS;
+    delete process.env.TIMON_BACKGROUND_MODEL_CALLS;
+    setSetting('TIMON_BACKGROUND_MODEL_CALLS', '');
+    invalidateSettingsCache();
+  }
+});
+
 // Only path where the launch's two clock reads survive: a reattached session
 // starts no turn, so nothing realigns them (TODO #718).
 test('a reattached turn starts the budget over at its end, even with its clocks a millisecond apart', async () => {

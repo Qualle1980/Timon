@@ -1511,6 +1511,33 @@ export async function askUnclosedTaskMission(
   }
 }
 
+/**
+ * The guard of the background turn a remote session may still be running when the
+ * daemon restarts: the one it was launched with died with that daemon.
+ */
+export function reattachedTurnGuard(missionId: string): BeforeLaunch | undefined {
+  const m = dbApi.getMission(missionId);
+  if (!m) return undefined;
+  const inputs = dbApi.listEvents(missionId).filter((row) => row.type === 'user')
+    .map((row) => JSON.parse(row.payload) as { message?: { content?: unknown }; origin?: { kind?: string; turn_retry?: unknown } })
+    .filter((p) => p.origin?.turn_retry === undefined);
+  const last = inputs.at(-1);
+  const question = last?.origin?.kind === 'system' && last.message?.content === CLOSURE_QUESTION;
+  const reason = question ? 'closure_question' : m.source_channel === 'librarian' && inputs.length <= 1 ? 'librarian' : null;
+  if (!reason) return undefined;
+  const workFailed = question && missionLastTurnFailed(missionId);
+  return (opts) => {
+    try {
+      assertBackgroundCallStillAllowed(reason);
+    } catch (err) {
+      if (question && !workFailed) dbApi.markMissionClosureRefused(missionId);
+      throw err;
+    }
+    // Its first call was counted before the restart; whatever launches now is one more.
+    if (!opts?.checkOnly) backgroundCallUnknown(reason);
+  };
+}
+
 /** A turn started: the mission is working again, whatever it ignored before. */
 export function handleTurnStarted(missionId: string): void {
   if (dbApi.getMission(missionId)?.closure_ignored) dbApi.setMissionClosureIgnored(missionId, false);

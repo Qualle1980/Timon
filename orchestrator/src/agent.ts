@@ -2378,7 +2378,8 @@ async function spawnTurn(args: {
   // handle ends when that session does.
   const remote = backend.openRemoteSession ? remoteHandle() : null;
   if (reattach && !remote) throw new Error(`backend ${backend.name} has no remote session to reattach`);
-  if (remote) args.beforeLaunch?.();
+  // A reattached turn is running already: only its replay is one more call.
+  if (remote && !reattach) args.beforeLaunch?.();
   const launched = remote ? null : await whileTurnPrepares(missionId, () =>
     launchMissionProcess(backend, spawnOpts, cfg, missionId, agentName, !!args.onStarted, args.beforeLaunch));
   const proc = launched?.proc;
@@ -2466,7 +2467,7 @@ async function spawnTurn(args: {
         spawn: spawnOpts, host, ...(reattach ? { resume: reattach } : {}),
         // Asked again once the credentials are there: they may take a while. The launch is counted already.
         // A stored conversation is opened all the same: only its turn is refused, in `begin` below.
-        ...(args.beforeLaunch && (!resumeSession || launchObserver) ? { beforeOpen: () => args.beforeLaunch!({ checkOnly: true }) } : {}),
+        ...(args.beforeLaunch && !reattach && (!resumeSession || launchObserver) ? { beforeOpen: () => args.beforeLaunch!({ checkOnly: true }) } : {}),
       }),
       remote,
       launchObserver,
@@ -2508,7 +2509,7 @@ async function spawnTurn(args: {
   if (reattach) agent.session!.reattach(reattach.turnActive);
   else {
     // A new session has nothing to keep, and a handover restores the one it left.
-    agent.session!.begin(message, images, turnGuard(args.beforeLaunch, !resumeSession || !!launchObserver));
+    agent.session!.begin(message, images, turnGuard(args.beforeLaunch, !resumeSession || !!launchObserver, origin?.turn_retry !== undefined));
   }
 
   // Spawn-time failures (ENOENT when the backend binary isn't in PATH,
@@ -2847,7 +2848,7 @@ export async function sendToAgent(
         live.queuedGuards = undefined;
       }
       logUserInput(live, logMessage ?? cleaned, images, origin, presentation);
-      live.session?.send(cleaned, images, turnGuard(turn.beforeLaunch));
+      live.session?.send(cleaned, images, turnGuard(turn.beforeLaunch, false, origin?.turn_retry !== undefined));
       // New turn starts now — claude will work until it emits `result`.
       beginTurn(live);
       live.budgetSince = live.turnSince;
@@ -4635,6 +4636,8 @@ export async function reattachRemoteMissions(): Promise<Set<string>> {
     try {
       await spawnTurn({
         missionId: m.id, agentName: m.agent_name, message: '', resumeSession: m.session_id ?? null, logUser: false,
+        // Loaded here, not at module load: `wake.ts` imports this file.
+        beforeLaunch: (await import('./wake.js')).reattachedTurnGuard(m.id),
         reattach: { state, turnActive: !dbApi.missionTurnEnded(m.id) },
       });
       reattached.add(m.id);
@@ -6382,7 +6385,7 @@ function openMissionSession(
       for (const event of pendingEvents.splice(0)) emit(event);
       agent.turnOpenedByTimon = true;
     },
-    onTurnRefused: (reason) => endRefusedTurn(agent, reason),
+    onTurnRefused: (reason, guard) => endRefusedTurn(agent, reason, guard.replay === true),
     onFailed: (message, cause) => {
       // A refused reattachment says nothing about the remote run, which may
       // still be going: its task is surfaced, not replayed into a second run.
@@ -6424,8 +6427,8 @@ function fallbackRejectedChat(agent: RunningAgent): void {
 }
 
 /** The guard of a turn as its session asks it: the launch is counted already. */
-function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false): TurnGuard | undefined {
-  return beforeLaunch && { ask: () => beforeLaunch({ checkOnly: true }), refusalEnds, beforeLaunch };
+function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false, replay = false): TurnGuard | undefined {
+  return beforeLaunch && { ask: () => beforeLaunch({ checkOnly: true }), refusalEnds, beforeLaunch, replay };
 }
 
 /** The thread keeps the end of a turn that was not sent, for whoever waits on it.
@@ -6437,7 +6440,7 @@ function logTurnNotSent(missionId: string, reason: string): void {
 }
 
 /** Its guard refused a turn right before it was sent: the agent sends no `result`. */
-function endRefusedTurn(agent: RunningAgent, reason: string): void {
+function endRefusedTurn(agent: RunningAgent, reason: string, replay: boolean): void {
   const { missionId } = agent;
   console.warn(`[agent] ${missionId.slice(0, 8)} turn not sent: ${reason}`);
   agent.beforeLaunch = undefined;
@@ -6448,8 +6451,9 @@ function endRefusedTurn(agent: RunningAgent, reason: string): void {
   // Behind the input of a message that waits, it would read as the end of that one.
   if (!agent.session?.hasQueuedTurn) logTurnNotSent(missionId, reason);
   const retry = turnRetries.get(missionId);
-  if (retry && !retry.closed) abandonTurnRetry(missionId, reason);
-  else if (open) bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
+  if (replay && retry && !retry.closed && !retry.timer) abandonTurnRetry(missionId, reason);
+  // The replay of another turn still waits: that turn is not over.
+  else if (open && !retry?.timer) bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
 }
 
 /** A turn begins on a live persistent process, whoever opened it. */
