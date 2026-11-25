@@ -1104,6 +1104,12 @@ test('a workflow writing for one agent proposes too', async () => {
   for (let i = 0; i < 100 && !dbApi.listPendingProposals().some((p) => p.text === 'lemur rule'); i += 1) await new Promise((r) => setTimeout(r, 20));
   const p = dbApi.listPendingProposals().find((x) => x.text === 'lemur rule');
   assert.deepEqual([p?.scope, p?.agent, p?.source], ['agent', 'p07.coder', 'workflow']);
+  assert.ok(dbApi.decideProposal(p!.id, 'accepted', { actor: 'x' }));
+  const second = createRun(wf, { trigger: { kind: 'api' } });
+  await advance(second.id);
+  for (let i = 0; i < 100 && dbApi.getWorkflowRun(second.id)?.status === 'running'; i += 1) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(dbApi.listWorkflowRunNodes(second.id).find((n) => n.node_id === 'm')?.status, 'ok', 'a rule that is already there fails no run');
+  assert.equal(dbApi.listRules().filter((r) => r.text === 'lemur rule').length, 1);
 });
 
 test('a repeated proposal is one card, and accepting makes no second rule', async () => {
@@ -1123,7 +1129,29 @@ test('the preamble calls a new rule a proposal', async () => {
   const { getBackend } = await import('./backends/index.js');
   const prompt = buildEffectivePrompt('p07.coder', loadConfig('p07.coder'), getBackend('claude'));
   assert.doesNotMatch(prompt, /live at once/);
+  assert.match(prompt, /It targets you by default/);
+  assert.doesNotMatch(prompt, /Raw facts go to/);
   assert.match(prompt, /a person accepts it/);
+});
+
+test('an agent that moved away is fenced with the rule of its former project', async () => {
+  const { agentsReachedByRule } = await import('./memory-session-fence.js');
+  const id = randomUUID();
+  dbApi.createMission(id, 'p07.foreign', 'in the former project', undefined, owner.id);
+  dbApi.setMissionMemoryProject(id, 'proj-former');
+  assert.ok(agentsReachedByRule({ scope: 'project', project: 'proj-former', agent: null, role: null }).includes('p07.foreign'));
+  assert.ok(agentsReachedByRule({ scope: 'role', project: 'proj-former', agent: null, role: 'coder' }).includes('p07.foreign'));
+  assert.equal(agentsReachedByRule({ scope: 'role', project: 'proj-former', agent: null, role: 'designer' }).includes('p07.foreign'), false);
+});
+
+test('the preview a mission asks for without naming one is its own', async () => {
+  const id = randomUUID();
+  dbApi.createMission(id, 'p07.coder', 'work', undefined, owner.id);
+  dbApi.setMissionMemoryProject(id, 'proj-preview');
+  dbApi.insertRule({ scope: 'project', project: 'proj-preview', agent: null, kind: 'pitfall', text: 'narwhal known', source: 'person' } as never);
+  const r = await call('GET', '/api/agents/p07.coder/injections?mission_text=narwhal', { kind: 'bearer', token: issueMissionApiToken(id) });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.match(JSON.stringify(r.json), /narwhal known/);
 });
 
 test('person can delete and patch', async () => {

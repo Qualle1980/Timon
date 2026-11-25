@@ -7267,6 +7267,10 @@ export const dbApi = {
   setMissionMcpOverride(id: string, mcpIds: string[]): void {
     setMissionMcpOverrideStmt.run(JSON.stringify(mcpIds), id);
   },
+  /** Agents with a mission that had this project's memory. */
+  agentsOfMemoryProject(project: string): string[] {
+    return (db.prepare(`SELECT DISTINCT agent_name FROM missions WHERE memory_project = ?`).all(project) as { agent_name: string }[]).map((r) => r.agent_name);
+  },
   setMissionMemoryProject(id: string, project: string | null): void {
     db.prepare(`UPDATE missions SET memory_project = ? WHERE id = ?`).run(project ?? '', id);
   },
@@ -9037,7 +9041,11 @@ export const dbApi = {
         }
         // Added by hand or through another card since: one rule, not two.
         const same = p.action === 'new' ? this.findActiveRuleByText(p) : undefined;
-        if (same && same.tier === (p.tier ?? 'normal')) { rule = same; return; }
+        if (same && same.tier === (p.tier ?? 'normal')) {
+          db.prepare(`UPDATE memory_audit SET rule_id = ? WHERE rule_id IS NULL AND proposal_id = ?`).run(same.id, p.id);
+          rule = same;
+          return;
+        }
         const ruleId = this.insertRule({
           role: p.role, tier: p.tier ?? undefined, support: p.cluster_size,
           supersedes: p.action === 'supersede' ? target?.id ?? null : null,

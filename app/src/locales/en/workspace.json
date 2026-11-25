@@ -48,6 +48,7 @@
     "deleting": "Deleting…", "dangerZone": "Danger zone", "dangerZoneHint": "Deleting a project is permanent."
   },
   "memoryPage": {
+    "actionProposed": "Proposed: {action}",
     "targetToday": "Today, {audience}: {text}",
     "alreadyDecided": "This proposal was already decided.",
     "audienceProject": "Project {name}", "audienceRole": "Role {name}", "audienceAgent": "Agent {name}",

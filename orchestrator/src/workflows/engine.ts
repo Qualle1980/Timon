@@ -14,7 +14,7 @@ import { contextValue, interpolateTemplate } from './template.js';
 import { parseAgentOutput, spawnWorkflowAgent, workflowAgentName } from './nodes/agent.js';
 import { deleteAgent, killAgent, upsertAgent } from '../agent.js';
 import type { AgentConfig } from '../agent-config.js';
-import { checkMemoryRule } from '../memory-rule-add.js';
+import { MemoryRuleError, checkMemoryRule } from '../memory-rule-add.js';
 import { addMemoryProposal } from '../memory-queries.js';
 import { isSkillId } from '../skill-attachments.js';
 import { getHost } from '../host/index.js';
@@ -475,7 +475,12 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         const cfg = node.config as { text: string; kind?: string; scope?: string; agent?: string; project?: string; role?: string };
         const text = interpolateTemplate(cfg.text, context);
         // The text holds what the run was given: a person accepts it before it is a rule.
-        addMemoryProposal({ ...checkMemoryRule({ ...cfg, text }), source: 'workflow', ownerUserId: dbApi.getWorkflowRun(runId)!.owner_user_id });
+        try {
+          addMemoryProposal({ ...checkMemoryRule({ ...cfg, text }), source: 'workflow', ownerUserId: dbApi.getWorkflowRun(runId)!.owner_user_id });
+        } catch (e) {
+          // Accepted since an earlier run: what the node asks for is already so.
+          if (!(e instanceof MemoryRuleError && e.duplicate)) throw e;
+        }
         output = { ok: true };
         break;
       }

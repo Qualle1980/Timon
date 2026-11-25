@@ -66,7 +66,10 @@ function reaches(rule: RuleTarget, agent: AgentTarget): boolean {
 
 /** Names of the installed agents whose prompt the rule may have reached. */
 export function agentsReachedByRule(rule: RuleTarget): string[] {
-  const agents = installedAgents().filter((a) => reaches(rule, a)).map((a) => a.name);
+  // An agent that moved away still holds the sessions it had in the rule's project.
+  const before = rule.project && (rule.scope === 'project' || rule.scope === 'role') ? dbApi.agentsOfMemoryProject(rule.project) : [];
+  const agents = installedAgents()
+    .filter((a) => reaches(rule, a) || (before.includes(a.name) && reaches(rule, { ...a, project: rule.project }))).map((a) => a.name);
   // An agent rule naming an agent with no folder (trashed, renamed by hand) still fences that name.
   if (rule.scope === 'agent' && rule.agent && agents.length === 0) agents.push(rule.agent);
   return agents.sort();

@@ -50,6 +50,7 @@ type AuditRow = {
   rule_id: number | null;
   target_rule_id: number | null;
   candidate_text: string | null;
+  proposal_id?: number | null;
   rationale: string | null;
   reverted: number;
   /** 1 when the rule this row speaks of was deleted, its text with it. */
@@ -112,7 +113,7 @@ function CurationRunDialog({ runId, onClose }: { runId: string; onClose: () => v
                 >
                   <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                     <span className={cn('rounded border px-1.5 py-0.5 text-[10px]', actionClass)}>
-                      {actionLabel(r.action)}
+                      {actionLabel(r.action, r)}
                     </span>
                     <span className="text-[10px] text-muted-foreground/70">
                       {t('memoryPage.scopeOf', { scope: r.scope })}

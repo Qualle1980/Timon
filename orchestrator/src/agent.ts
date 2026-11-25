@@ -992,10 +992,8 @@ function preambleMemory(): string {
 Use Timon's memory, not the memory files of the CLI that runs you (they belong to an outer
 session). To note a pitfall, decision or preference: \`timon memory rule add "<one actionable
 sentence>"\` (or the \`memory_rule_add\` tool). It is a proposal: the rule counts once a person accepts it, so never
-report it as active. It targets your project, or you with \`--scope agent\`; the wider scopes, \`--tier core\`
-and removing or changing a rule are a person's. Read: \`timon memory rule list\`. Raw facts go to
-\`${timonPath('agents', '<your-name>', 'memory', 'learnings.jsonl')}\` (one JSON line
-\`{"kind":"decision|pitfall|preference","text":"…"}\`). **Memory \`.md\` files inject NOTHING** (\`pieges.md\`
+report it as active. It targets you by default; \`--scope project\` reaches everyone in your project. Wider scopes,
+\`--tier core\` and changing or removing a rule are a person's. Read: \`timon memory rule list\`. **Memory \`.md\` files inject NOTHING** (\`pieges.md\`
 is dead; a project's \`memory/instructions.md\` / \`decisions.md\` are references to \`Read\`): a rule that
 must reach an agent has to exist in the database. Your agent name is in the header of this preamble;
 otherwise list \`${timonPath('agents')}\`.

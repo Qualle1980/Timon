@@ -16,8 +16,9 @@ export const ACTION_CLASS: Record<string, string> = {
   manual_delete: 'text-muted-foreground border-border',
 };
 
-/** A known action's label, the raw action for one a newer daemon adds. */
-export function actionLabel(action: string): string {
+/** A known action's label, the raw action for one a newer daemon adds. A proposal without its rule is not applied. */
+export function actionLabel(action: string, row?: { proposal_id?: number | null; rule_id: number | null }): string {
+  if (row?.proposal_id && row.rule_id === null) return t('memoryPage.actionProposed', { action: actionLabel(action) });
   const key = `memoryPage.action.${action}`;
   const label = t(key);
   return label === key ? action : label;

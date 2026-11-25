@@ -824,9 +824,9 @@ export function registerRoutes(app: express.IRouter): void {
     if (refusal) { rejectOverride(req, res, 'memory.read_denied', `agent:${req.params.name}`, refusal); return; }
     try {
       // A mission of THIS agent only, and only one the caller may see.
-      const mission = query.data.mission_id
-        ? scopedDb(viewerFromRequest(req)).getMission(query.data.mission_id)
-        : undefined;
+      // A mission that names none previews what it has itself.
+      const missionId = query.data.mission_id ?? (isMissionAuth(req.auth) ? req.auth.missionId : undefined);
+      const mission = missionId ? scopedDb(viewerFromRequest(req)).getMission(missionId) : undefined;
       const overrides = mission && mission.agent_name.toLowerCase() === req.params.name.toLowerCase() ? mission : null;
       res.json(buildInjections(req.params.name, query.data.mission_text ?? '', overrides));
     } catch (err) {
