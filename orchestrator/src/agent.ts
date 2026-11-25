@@ -4642,11 +4642,12 @@ export async function reattachRemoteMissions(): Promise<Set<string>> {
       continue;
     }
     try {
+      // Loaded here, not at module load: `wake.ts` imports this file.
+      const { beforeLaunch, continuingFallback } = (await import('./wake.js')).reattachedTurnState(m.id);
       await spawnTurn({
         missionId: m.id, agentName: m.agent_name, message: '', resumeSession: m.session_id ?? null, logUser: false,
-        // Loaded here, not at module load: `wake.ts` imports this file.
-        beforeLaunch: (await import('./wake.js')).reattachedTurnGuard(m.id),
-        reattach: { state, turnActive: !dbApi.missionTurnEnded(m.id) },
+        beforeLaunch,
+        reattach: { state, turnActive: continuingFallback || !dbApi.missionTurnEnded(m.id) },
       });
       reattached.add(m.id);
       // Its replay was waiting out its backoff when the daemon stopped: the

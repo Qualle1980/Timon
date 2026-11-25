@@ -260,6 +260,91 @@ test('a closure question reattached after a restart is still held to its allowan
   }
 });
 
+test('a librarian fallback reattached after a restart keeps its allowance guard', { timeout: 30_000 }, async () => {
+  const { turnRetryPending } = await import('./agent.js');
+  const { clearBackendCooldown } = await import('./backend-fallback.js');
+  const { reattachedTurnGuard } = await import('./wake.js');
+  const { assertBackgroundCallStillAllowed } = await import('./background-model-calls.js');
+  const source = 'memory-librarian-quota';
+  const fallback = 'memory-librarian-fallback';
+  let connectionFailure = false;
+  disposers.push(registerDialect(OWNER, 'memory-librarian', {
+    ...resumable, id: 'memory-librarian',
+    openSession: (args) => {
+      const host = gated(args.host);
+      return memoryDialect.openSession({
+        ...args,
+        host: {
+          ...host,
+          emit: (ev) => {
+            const quota = args.env.MEMORY_TEST_QUOTA === '1';
+            if (ev.type !== 'result' || (!quota && !connectionFailure)) { host.emit(ev); return; }
+            if (!quota) connectionFailure = false;
+            host.emit({ type: 'result', payload: {
+              type: 'result', subtype: 'success', is_error: true, duration_ms: 60_000, num_turns: 1,
+              ...(quota ? { api_error_status: 429, result: "You've hit your session limit" }
+                : { result: 'API Error: Connection error.' }),
+            } });
+          },
+        },
+      });
+    },
+  }));
+  for (const id of [source, fallback]) disposers.push(registerProfile(OWNER, {
+    id, dialect: 'memory-librarian', label: id, defaultModel: null, models: [],
+    env: { MEMORY_AGENT_DELAY_MS: String(TURN_MS), ...(id === source ? { MEMORY_TEST_QUOTA: '1' } : {}) },
+  }));
+  const settings = {
+    TIMON_BACKGROUND_MODEL_CALLS: 'librarian', TIMON_FALLBACK_ENABLED: '1',
+    TIMON_TURN_RETRIES: '1', TIMON_TURN_RETRY_BASE_MS: '300',
+  };
+  const previous = Object.keys(settings).map((name) => [name, process.env[name]] as const);
+  try {
+    for (const withdrawn of [false, true]) {
+      for (const [name, value] of Object.entries(settings)) process.env[name] = value;
+      invalidateSettingsCache();
+      clearBackendCooldown(source);
+      const missionId = await spawnAgent(AGENT, 'Archive the notes.', { channel: 'librarian' }, {
+        explicitResume: null, backendOverride: source,
+        beforeLaunch: () => assertBackgroundCallStillAllowed('librarian'),
+      });
+      dbApi.setSeriesFallback(missionId, 'orchestrator', fallback, null);
+      await until(() => events(missionId).some((ev) => ev.type === 'backend_switch') && savedState(missionId) !== null,
+        'the fallback turn in flight');
+      assert.equal(results(missionId).length, 1, 'only the quota rejection is recorded');
+      assert.equal(events(missionId).filter((ev) => ev.type === 'user').length, 1);
+      connectionFailure = true;
+      assert.ok((await restart()).has(missionId));
+      assert.equal(getTurnState(missionId)?.turnActive, true);
+      const guard = reattachedTurnGuard(missionId);
+      assert.ok(guard);
+      guard({ checkOnly: true });
+      await until(() => turnRetryPending(missionId), 'the fallback retry is pending');
+      if (withdrawn) {
+        process.env.TIMON_BACKGROUND_MODEL_CALLS = '';
+        invalidateSettingsCache();
+        await until(() => events(missionId).some((ev) => ev.type === 'turn_retry_abandoned'), 'the retry was refused');
+      } else {
+        await until(() => results(missionId).length === 3, 'the fallback retry answered');
+        assert.equal(results(missionId).at(-1)?.payload.is_error, false);
+      }
+      const replays = events(missionId).filter((ev) => ev.type === 'user'
+        && (ev.payload.origin as { turn_retry?: unknown } | undefined)?.turn_retry !== undefined);
+      assert.equal(replays.length, withdrawn ? 0 : 1);
+      assert.equal(reattachedTurnGuard(missionId), undefined, 'the turn ended');
+      killAgent(missionId, { source: 'test' });
+      await until(() => status(missionId) !== 'running', 'the kill');
+    }
+  } finally {
+    clearBackendCooldown(source);
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    invalidateSettingsCache();
+  }
+});
+
 test('the guard of a reattached turn is the one of the input that runs', async () => {
   const { CLOSURE_QUESTION, reattachedTurnGuard } = await import('./wake.js');
   const mission = (channel: string): string => {
