@@ -327,6 +327,8 @@ test('a background turn that waited behind another is asked again right before i
   await tick(100);
   assert.ok(!echoes().includes('Is it done?'), 'the question was not sent');
   assert.equal(getTurnState(missionId)?.turnActive, false);
+  assert.equal(results(missionId).at(-1)?.payload.timon_not_sent, true, 'the thread says it was not sent');
+  assert.equal(missionLastTurnFailed(missionId), false);
 
   // The session took no harm, and a message behind a refused question still goes.
   const late = (opts?: { checkOnly?: boolean }): void => { if (opts?.checkOnly) throw new BackgroundCallWithdrawnError('withdrawn'); };

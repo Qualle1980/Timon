@@ -2645,7 +2645,8 @@ async function spawnTurn(args: {
         if (stoppedByPerson(missionId)) return;
         // Nobody may replay it any more: between two turns, as after any one-shot exit.
         if (err instanceof BackgroundCallWithdrawnError) {
-          bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed' });
+          logTurnNotSent(missionId, err.message);
+          bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true });
           return;
         }
         const reason = dbApi.finishMission(missionId, 'failed', exitCode ?? 1, 'crash');
@@ -6419,6 +6420,14 @@ function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false):
   return beforeLaunch && { ask: () => beforeLaunch({ checkOnly: true }), refusalEnds };
 }
 
+/** The thread keeps the end of a turn that was not sent, for whoever waits on it.
+ *  Not a word of the provider: neither its breaker nor the usage reads this row. */
+function logTurnNotSent(missionId: string, reason: string): void {
+  const payload = { type: 'result', subtype: 'error', is_error: true, error: `not sent: ${reason}`, timon_not_sent: true, total_cost_usd: 0 };
+  const row = dbApi.insertEvent(missionId, 'result', payload);
+  bus.publish({ kind: 'event', missionId, type: 'result', timestamp: row.timestamp, payload, id: row.id });
+}
+
 /** Its guard refused a turn right before it was sent: the agent sends no `result`. */
 function endRefusedTurn(agent: RunningAgent, reason: string): void {
   const { missionId } = agent;
@@ -6428,13 +6437,7 @@ function endRefusedTurn(agent: RunningAgent, reason: string): void {
   agent.turnActive = false;
   agent.turnSince = Date.now();
   agent.turnOpenedByTimon = false;
-  if (open) {
-    // The thread keeps the end of the turn, for whoever waits on it. Not a word of
-    // the provider: neither its breaker nor the usage reads this row.
-    const payload = { type: 'result', subtype: 'error', is_error: true, error: `not sent: ${reason}`, timon_not_sent: true, total_cost_usd: 0 };
-    const row = dbApi.insertEvent(missionId, 'result', payload);
-    bus.publish({ kind: 'event', missionId, type: 'result', timestamp: row.timestamp, payload, id: row.id });
-  }
+  logTurnNotSent(missionId, reason);
   const retry = turnRetries.get(missionId);
   if (retry && !retry.closed) abandonTurnRetry(missionId, reason);
   else if (open) bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true });

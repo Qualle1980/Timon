@@ -508,6 +508,7 @@ test('a question asked of a live process that then loses its session is not reco
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     assert.equal(dbApi.getMission(taskMission)!.session_id, null, 'control: the lost session was noticed');
     assert.equal(children.length, 1);
+    assert.equal(dbApi.missionTurnEnded(taskMission), true, 'the turn nobody will send has its end in the thread');
   } finally {
     clearInterval(available);
     host.spawn = spawn;

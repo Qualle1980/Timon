@@ -88,7 +88,8 @@ function turnReply(events: EventRow[], terminal?: string): string | null {
     }
     if (row.type === 'result') {
       if (p.timon_retry !== undefined && p.timon_retry !== null) { replayed = p; continue; }
-      if (p.timon_steered === true) continue;
+      // Not sent: another turn's end, never the answer to a request.
+      if (p.timon_steered === true || p.timon_not_sent === true) continue;
       if (p.is_error === true || (typeof p.subtype === 'string' && p.subtype.startsWith('error'))) {
         const transient = transientFailure(p);
         return transient ? transientFailureReply(transient) : 'The recipient could not complete this request (turn failed).';

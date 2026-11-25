@@ -271,3 +271,13 @@ test('a replay that never ran ends the request on its transient failure', () => 
   completeRequestReplies(recipient, 'failed');
   assert.match(replies(request.id)[0]?.payload ?? '', /unreachable \(transient\)/);
 });
+
+test('a background turn that was not sent never answers the request behind it', () => {
+  const { recipient, request } = setup();
+  result(recipient, { subtype: 'error', is_error: true, error: 'not sent: withdrawn', timon_not_sent: true });
+  completeRequestReplies(recipient);
+  assert.equal(replies(request.id).length, 0);
+  result(recipient, { result: 'The real answer' });
+  completeRequestReplies(recipient);
+  assert.equal(replies(request.id)[0]?.payload, 'The real answer');
+});
