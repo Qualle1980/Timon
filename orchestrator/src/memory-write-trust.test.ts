@@ -582,7 +582,7 @@ test('a mission no account owns proposes and reads its project', async () => {
   const id = randomUUID();
   dbApi.createMission(id, 'p07.coder', 'system run');
   const auth = { kind: 'bearer' as const, token: issueMissionApiToken(id) };
-  const r = await call('POST', '/api/memory/rules', auth, { text: 'okapi proposal of a system run' });
+  const r = await call('POST', '/api/memory/rules', auth, { text: 'okapi proposal of a system run', scope: 'project' });
   assert.equal(r.status, 201, JSON.stringify(r.json));
   assert.equal((r.json.proposal as { project: string }).project, 'proj-a');
   dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'okapi rule of project a' });
@@ -1112,6 +1112,12 @@ test('a workflow writing for one agent proposes too', async () => {
   assert.equal(dbApi.listRules().filter((r) => r.text === 'lemur rule').length, 1);
 });
 
+test('a proposal that names no audience is for the agent alone', async () => {
+  const r = await call('POST', '/api/memory/rules', mission, { text: 'tapir rule' });
+  const p = r.json.proposal as { scope: string; agent: string | null; project: string | null };
+  assert.deepEqual([p.scope, p.agent, p.project], ['agent', 'p07.coder', null]);
+});
+
 test('a repeated proposal is one card, and accepting makes no second rule', async () => {
   const body = { text: 'okapi rule', scope: 'agent' };
   const first = await call('POST', '/api/memory/rules', mission, body);
@@ -1146,6 +1152,9 @@ test('an agent that moved away is fenced with the rule of its former project', a
   const later = randomUUID();
   dbApi.createMission(later, 'p07.foreign', 'in the new project', undefined, owner.id);
   dbApi.setMissionMemoryProject(later, 'proj-b');
+  dbApi.setMissionSession(later, 'session-former');
+  db.prepare('UPDATE missions SET started_at = started_at + 500 WHERE id = ?').run(later);
+  assert.ok(agentsReachedByRule({ scope: 'project', project: 'proj-former', agent: null, role: null }).includes('p07.foreign'), 'the same conversation went on');
   dbApi.setMissionSession(later, 'session-new');
   db.prepare('UPDATE missions SET started_at = started_at + 1000 WHERE id = ?').run(later);
   assert.equal(agentsReachedByRule({ scope: 'project', project: 'proj-former', agent: null, role: null }).includes('p07.foreign'), false, 'its conversation is another one now');
@@ -1189,6 +1198,8 @@ test('a mission runs and publishes a memory node only in the published graph', a
     assert.equal(r.status, 403, JSON.stringify(r.json));
     assert.equal(r.json.code, 'workflow_memory_by_agent');
   }
+  assert.equal((await call('PUT', `/api/workflows/${wf}`, mission, { draft: { ...draft('t'), settings: { onError: 'continue' } } })).status, 200);
+  assert.equal((await call('POST', `/api/workflows/${wf}/run`, mission, { draft: true })).status, 403, 'nor with other settings');
   assert.equal((await call('PUT', `/api/workflows/${wf}`, mission, { draft: draft('t') })).status, 200);
   assert.equal((await call('POST', `/api/workflows/${wf}/run`, mission, { draft: true })).status, 201, 'the published graph runs');
 });
@@ -1206,6 +1217,8 @@ test('the journal tells a waiting, a rejected and an accepted proposal apart', a
   const { applyCuration } = await import('./memory-synthesize.js');
   applyCuration([{ action: 'merge', targetId: id, text: 'journal rule better' }] as never, 'project', 'proj-j', null, [dbApi.getRule(id)!], merged);
   assert.equal(dbApi.listMemoryAudit({ runId: merged })[0]?.proposal_status, 'pending');
+  dbApi.decideProposal(dbApi.listPendingProposals().find((p) => p.target_rule_id === id)!.id, 'accepted', { actor: 'x' });
+  assert.equal(dbApi.listMemoryAudit({ runId: merged })[0]?.proposal_status, 'accepted');
 });
 
 test('person can delete and patch', async () => {

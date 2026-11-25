@@ -7272,7 +7272,7 @@ export const dbApi = {
   /** Agents whose latest conversation had this project's memory. */
   agentsOfMemoryProject(project: string): string[] {
     return (db.prepare(`SELECT m.agent_name FROM missions m WHERE m.memory_project = ? AND m.session_id IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM missions n WHERE n.agent_name = m.agent_name AND n.session_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM missions n WHERE n.agent_name = m.agent_name AND n.session_id IS NOT NULL AND n.session_id <> m.session_id
         AND n.owner_user_id IS m.owner_user_id AND n.started_at > m.started_at)`).all(project) as { agent_name: string }[]).map((r) => r.agent_name);
   },
   setMissionMemoryProject(id: string, project: string | null): void {

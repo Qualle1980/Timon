@@ -62,7 +62,7 @@ function refuseChangedMemoryGraph(req: Request, wf: WorkflowRow): void {
  const graph = (raw: string | undefined): string | null => {
   try {
    const d = parseWorkflowDraft(JSON.parse(raw ?? ''));
-   return canonical({ nodes: d.nodes.map((n) => ({ id: n.id, type: n.type, config: n.config })), edges: d.edges, variables: d.variables });
+   return canonical({ ...d, nodes: d.nodes.map((n) => ({ ...n, label: null, position: null })) });
   } catch { return null; }
  };
  const published = wf.published_version ? graph(dbApi.getWorkflowVersion(wf.id, wf.published_version)?.definition) : null;

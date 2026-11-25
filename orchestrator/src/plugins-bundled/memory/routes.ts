@@ -400,7 +400,7 @@ export function registerRoutes(app: Router): void {
           res.status(400).json(apiError('memory_rule_refused', `invalid kind '${kind}' — expected: ${RULE_KINDS.join('|')}`));
           return;
         }
-        const scope = project && body.scope !== 'agent' ? 'project' : 'agent';
+        const scope = project && typeof body.scope === 'string' && body.scope && body.scope !== 'agent' ? 'project' : 'agent';
         const proposal = addMemoryProposal({
           scope,
           project: scope === 'project' ? project : null,
