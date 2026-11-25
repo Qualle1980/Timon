@@ -100,7 +100,9 @@ function scoreLine(r: ProjectRow): string | null {
 
 function renderCard(r: ProjectRow, now: number): string {
   const tag = [r.kind, r.status].filter(Boolean).join(' · ');
-  const head = `[${tag}] ${r.slug}${r.speech ? ` — ${r.speech}` : ''}`;
+  // A description is anyone's text who manages projects: one short line, never a section of its own.
+  const speech = (r.speech ?? '').replace(/\s+/g, ' ').trim();
+  const head = `[${tag}] ${r.slug}${speech ? ` — ${speech.length > FOCUS_CAP ? `${speech.slice(0, FOCUS_CAP)}…` : speech}` : ''}`.replace(/\s+/g, ' ');
   const focus = brainFocus(r.slug);
   const lines = [head];
   if (focus) lines.push(`   ${focus}`);

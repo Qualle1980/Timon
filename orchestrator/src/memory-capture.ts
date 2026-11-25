@@ -16,7 +16,7 @@
 import { createHash } from 'node:crypto';
 import type { BusEvent } from './bus.js';
 import { bus } from './bus.js';
-import { dbApi } from './db.js';
+import { dbApi, type MissionRow } from './db.js';
 import {
   loadConfig, projectFromCwd, type AgentConfig,
 } from './agent.js';
@@ -78,6 +78,11 @@ export function parseFacts(out: string): Fact[] {
   return facts;
 }
 
+/** The project of the work, not the one its agent was moved to meanwhile. */
+export function capturedProject(mission: Pick<MissionRow, 'memory_project'>, cfg: AgentConfig): string | null {
+  return mission.memory_project === null ? cfg.project ?? projectFromCwd(cfg.cwd) : mission.memory_project || null;
+}
+
 async function captureMission(missionId: string): Promise<void> {
   const mission = dbApi.getMission(missionId);
   if (!mission) return;
@@ -115,7 +120,7 @@ async function captureMission(missionId: string): Promise<void> {
   const facts = parseFacts(out);
   if (facts.length === 0) return;
 
-  const project = cfg.project ?? projectFromCwd(cfg.cwd);
+  const project = capturedProject(mission, cfg);
   const role = cfg.role ?? null;
   const ts = Date.now();
   const batchSeen = new Set<string>();

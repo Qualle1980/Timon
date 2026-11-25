@@ -18,8 +18,10 @@ import { convertRoutine, importAgent, importPipeline } from '../../workflows/imp
 import { nativeBindings } from '../../workflows/native-bindings.js';
 import { entryNodes } from '../../workflows/native-triggers.js';
 import { acceptWorkflowProposal, listWorkflowProposals, proposeWorkflow, rejectWorkflowProposal } from '../../workflows/proposals.js';
-import { SCRIPT_NODE_AGENT_REFUSAL, assertScriptNodesAllowed, changedMemoryNodes, changedScriptNodes, deleteWorkflowScriptPins, pinWorkflowScripts, scriptNodeDenied } from '../../workflows/nodes/script.js';
+import { SCRIPT_NODE_AGENT_REFUSAL, assertScriptNodesAllowed, changedAgentNodes, changedMemoryNodes, changedScriptNodes, deleteWorkflowScriptPins, pinWorkflowScripts, scriptNodeDenied } from '../../workflows/nodes/script.js';
 import { auditRequest } from '../../users/audit-actor.js';
+import { delegationRefusal } from '../../delegation-guard.js';
+import { memoryHomeRefusal } from '../../users/privileged-overrides.js';
 import { apiError } from '../../api-error.js';
 type WorkflowNodes = Array<{ id: string; type: string; config: Record<string, unknown> }>;
 /** Mission, plugin and system tokens: none of them is a person at a screen. */
@@ -50,11 +52,21 @@ class MemoryAuthorRefused extends Error {
 function memoryAuthorRefusal(e: MemoryAuthorRefused) {
  return apiError('workflow_memory_by_agent', e.message, { nodes: e.nodes });
 }
+/** Whom a node runs is delegation: a mission hands work only where it may hand it directly. */
+class AgentNodeRefused extends Error {}
 function authorRefusal(e: unknown) {
+ if (e instanceof AgentNodeRefused) return apiError('workflow_agent_refused', e.message, { detail: e.message });
  return e instanceof ScriptAuthorRefused ? scriptAuthorRefusal(e) : e instanceof MemoryAuthorRefused ? memoryAuthorRefusal(e) : null;
 }
 function refuseAgentScripts(req: Request, next: WorkflowNodes, previous: WorkflowNodes): void {
  if (!callerIsAgent(req)) return;
+ for (const node of changedAgentNodes(next, previous)) {
+  const identity = node.config.identity as { project?: string; cwd?: string } | undefined;
+  // An inline agent is provisioned as an orchestrator.
+  const refusal = typeof node.config.ref === 'string' && node.config.ref ? delegationRefusal(req, node.config.ref)
+   : memoryHomeRefusal(req, null, { project: identity?.project, cwd: identity?.cwd });
+  if (refusal) throw new AgentNodeRefused(`${node.id}: ${refusal}`);
+ }
  const memory = changedMemoryNodes(next, previous);
  if (memory.length) throw new MemoryAuthorRefused(memory.join(', '));
  const changed = changedScriptNodes(next, previous);
@@ -74,10 +86,12 @@ function workflowError(res: { status: (code: number) => { json: (body: unknown) 
  res.status(400).json(describeWorkflowError(e));
 }
 /** An assigned agent must exist: the pilot is woken for every run and chat. */
-function assignedAgent(value: unknown, required: boolean): string | undefined {
+function assignedAgent(req: Request, value: unknown, required: boolean): string | undefined {
  if (value === undefined || value === null) { if (required) throw new Error('agent_name required'); return undefined; }
  if (typeof value !== 'string' || !value.trim()) throw new Error('agent_name required');
  if (!existsSync(agentDir(value))) throw new Error(`agent ${value} not found`);
+ const refusal = delegationRefusal(req, value);
+ if (refusal) throw new AgentNodeRefused(refusal);
  return value;
 }
 /** Spans the run view gets at most, payloads left out: a run of a few thousand
@@ -96,7 +110,7 @@ export function registerRoutes(app:Router):void{
  app.get('/api/workflows',(req,res)=>{const scope=scopedDb(viewerFromRequest(req));res.json({workflows:scope.listWorkflows().map((workflow)=>{const runs=scope.listWorkflowRuns(workflow.id);const last=runs[0];return {...workflow,run_count:runs.length,last_run:last?{id:last.id,status:last.status,started_at:last.started_at,ended_at:last.ended_at}:null};})});});
  // Recent runs across every visible workflow, newest first (cockpit widget).
  app.get('/api/workflows/runs',(req,res)=>{const scope=scopedDb(viewerFromRequest(req));const limit=Math.min(100,Math.max(1,Number(req.query.limit)||20));const names=new Map(scope.listWorkflows().map((workflow)=>[workflow.id,{slug:workflow.slug,name:workflow.name}]));const runs=[...names.keys()].flatMap((id)=>scope.listWorkflowRuns(id)).sort((a,b)=>b.started_at-a.started_at).slice(0,limit).map((run)=>({...run,context:undefined,workflow:names.get(run.workflow_id)??null}));res.json({runs});});
- app.post('/api/workflows/import/pipeline/:id',(req,res)=>{if(callerIsAgent(req)){res.status(403).json(apiError('workflow_pipeline_import_by_agent',`${SCRIPT_NODE_AGENT_REFUSAL} (a pipeline imports as a script node)`));return;}try{const body=req.body as {agent_name?:unknown};const workflow=importPipeline(req.params.id,viewerFromRequest(req)?.id??null,assignedAgent(body?.agent_name,false),viewerFromRequest(req));pinWorkflowScripts(workflow,{loose:storedNodes(workflow.draft)});res.status(201).json({workflow});}catch(e){res.status(400).json(apiError('workflow_import_failed', (e as Error).message, { detail: (e as Error).message }));}});
+ app.post('/api/workflows/import/pipeline/:id',(req,res)=>{if(callerIsAgent(req)){res.status(403).json(apiError('workflow_pipeline_import_by_agent',`${SCRIPT_NODE_AGENT_REFUSAL} (a pipeline imports as a script node)`));return;}try{const body=req.body as {agent_name?:unknown};const workflow=importPipeline(req.params.id,viewerFromRequest(req)?.id??null,assignedAgent(req,body?.agent_name,false),viewerFromRequest(req));pinWorkflowScripts(workflow,{loose:storedNodes(workflow.draft)});res.status(201).json({workflow});}catch(e){res.status(400).json(apiError('workflow_import_failed', (e as Error).message, { detail: (e as Error).message }));}});
  app.post('/api/workflows/import/agent/:name',(req,res)=>{try{res.status(201).json({workflow:importAgent(req.params.name,viewerFromRequest(req)?.id??null)});}catch(e){res.status(400).json(apiError('workflow_import_failed', (e as Error).message, { detail: (e as Error).message }));}});
  app.post('/api/workflows/import/routine/:id',(req,res)=>{try{res.status(201).json({workflow:convertRoutine(req.params.id,viewerFromRequest(req)?.id??null)});}catch(e){res.status(400).json(apiError('workflow_import_failed', (e as Error).message, { detail: (e as Error).message }));}});
  app.post('/api/workflows/:id/proposals',(req,res)=>{try{const missionId=req.auth?.missionId;if(!missionId){res.status(401).json(apiError('mission_token_required','mission token required'));return;}const body=req.body as {definition?:unknown;rationale?:unknown};res.status(201).json({proposal:proposeWorkflow(req.params.id,missionId,body.definition,body.rationale)});}catch(e){const msg=(e as Error).message;res.status(msg.includes('not found')?404:400).json(apiError('workflow_proposal_refused',msg,{detail:msg}));}});
@@ -106,7 +120,7 @@ export function registerRoutes(app:Router):void{
  // The client must discover this registry instead of carrying a second,
  // inevitably stale list of workflow nodes and ports.
  app.get('/api/workflows/node-types',(req,res)=>{const viewer=viewerFromRequest(req);res.json({nodeTypes:workflowNodeSpecs().filter((spec)=>{const ref=pluginNodeReference(spec.type);return !ref||thirdPartyPluginVisible(viewer,ref.pluginId);}).map((spec)=>({type:spec.type,ports:spec.ports}))});});
- app.post('/api/workflows',(req,res)=>{try{const b=req.body as Record<string,unknown>;const draft=parseWorkflowDraft(b.draft);refuseAgentScripts(req,draft.nodes,[]);const now=Date.now();const row={id:randomUUID(),slug:String(b.slug??''),name:String(b.name??''),description:typeof b.description==='string'?b.description:null,project:typeof b.project==='string'?b.project:null,owner_user_id:viewerFromRequest(req)?.id??null,draft:JSON.stringify(draft),published_version:null,enabled:1,created_at:now,updated_at:now,agent_name:assignedAgent(b.agent_name,true)!};if(!/^[a-z0-9._-]{1,64}$/.test(row.slug)||!row.name)throw new Error('valid slug and name required');dbApi.insertWorkflow(row);if(!callerIsAgent(req))pinWorkflowScripts(row,{loose:draft.nodes});res.status(201).json({workflow:row});}catch(e){const refused=authorRefusal(e);res.status(refused?403:400).json(refused??describeWorkflowError(e));}});
+ app.post('/api/workflows',(req,res)=>{try{const b=req.body as Record<string,unknown>;const draft=parseWorkflowDraft(b.draft);refuseAgentScripts(req,draft.nodes,[]);const now=Date.now();const row={id:randomUUID(),slug:String(b.slug??''),name:String(b.name??''),description:typeof b.description==='string'?b.description:null,project:typeof b.project==='string'?b.project:null,owner_user_id:viewerFromRequest(req)?.id??null,draft:JSON.stringify(draft),published_version:null,enabled:1,created_at:now,updated_at:now,agent_name:assignedAgent(req,b.agent_name,true)!};if(!/^[a-z0-9._-]{1,64}$/.test(row.slug)||!row.name)throw new Error('valid slug and name required');dbApi.insertWorkflow(row);if(!callerIsAgent(req))pinWorkflowScripts(row,{loose:draft.nodes});res.status(201).json({workflow:row});}catch(e){const refused=authorRefusal(e);res.status(refused?403:400).json(refused??describeWorkflowError(e));}});
  // A run executes a frozen version: the client must draw THAT definition, not
  // the current draft (PRD §12.7), so the version travels with the run.
  app.get('/api/workflows/runs/:runId',(req,res)=>{const run=scopedDb(viewerFromRequest(req)).getWorkflowRun(req.params.runId);if(!run){res.status(404).json(apiError('not_found', 'not found'));return;}const workflow=dbApi.getWorkflow(run.workflow_id);const version=dbApi.getWorkflowVersion(run.workflow_id,run.version);let definition:unknown=null;try{definition=version?JSON.parse(version.definition):null;}catch{definition=null;}res.json({run,workflow:workflow?{id:workflow.id,slug:workflow.slug,name:workflow.name,published_version:workflow.published_version}:null,definition,nodes:dbApi.listWorkflowRunNodes(run.id),...runSpans(run.id,req.query.spans_limit)});});
@@ -153,6 +167,6 @@ export function registerRoutes(app:Router):void{
  app.get('/api/workflows/:id/entry-nodes',(req,res)=>{const wf=scopedDb(viewerFromRequest(req)).getWorkflow(req.params.id);if(!wf){res.status(404).json(apiError('not_found', 'not found'));return;}res.json({nodes:entryNodes(wf.id)});});
  app.get('/api/human/:id',(req,res)=>{const run=scopedDb(viewerFromRequest(req)).getWorkflowRun(req.params.id);if(!run){res.status(404).json(apiError('not_found', 'not found'));return;}res.json({run,nodes:dbApi.listWorkflowRunNodes(run.id).filter(n=>n.status==='waiting')});});
  app.post('/api/human/:id/answer',(req,res)=>{if(!scopedDb(viewerFromRequest(req)).getWorkflowRun(req.params.id)){res.status(404).json(apiError('not_found', 'not found'));return;}const b=req.body as {node_id?:unknown;answer?:unknown};if(typeof b.node_id!=='string'||typeof b.answer!=='string'||!answerWorkflowHuman(req.params.id,b.node_id,b.answer)){res.status(409).json(apiError('workflow_human_not_waiting','human node is no longer waiting'));return;}res.json({ok:true});});
- app.put('/api/workflows/:id',(req,res)=>{try{const owned=scopedDb(viewerFromRequest(req)).getWorkflow(req.params.id);if(!owned){res.status(404).json(apiError('not_found', 'not found'));return;}const b=req.body as Record<string,unknown>;const draft=b.draft===undefined?undefined:parseWorkflowDraft(b.draft);const before=storedNodes(owned.draft);if(draft)refuseAgentScripts(req,draft.nodes,before);const touched=new Set(draft?changedScriptNodes(draft.nodes,before):[]);const workflow=dbApi.updateWorkflow(owned.id,{name:typeof b.name==='string'?b.name:undefined,description:typeof b.description==='string'?b.description:undefined,draft:b.draft===undefined?undefined:JSON.stringify(b.draft),enabled:typeof b.enabled==='boolean'?(b.enabled?1:0):undefined,agent_name:assignedAgent(b.agent_name,false)});if(!workflow){res.status(404).json(apiError('not_found', 'not found'));return;}if(draft&&!callerIsAgent(req))pinTouchedScripts(workflow,draft.nodes,touched);if(workflow.enabled===0)disarmWorkflowTriggers(workflow.id);else if(typeof b.enabled==='boolean')armWorkflowTriggers(workflow.id);res.json({workflow});}catch(e){const refused=authorRefusal(e);res.status(refused?403:400).json(refused??describeWorkflowError(e));}});
+ app.put('/api/workflows/:id',(req,res)=>{try{const owned=scopedDb(viewerFromRequest(req)).getWorkflow(req.params.id);if(!owned){res.status(404).json(apiError('not_found', 'not found'));return;}const b=req.body as Record<string,unknown>;const draft=b.draft===undefined?undefined:parseWorkflowDraft(b.draft);const before=storedNodes(owned.draft);if(draft)refuseAgentScripts(req,draft.nodes,before);const touched=new Set(draft?changedScriptNodes(draft.nodes,before):[]);const workflow=dbApi.updateWorkflow(owned.id,{name:typeof b.name==='string'?b.name:undefined,description:typeof b.description==='string'?b.description:undefined,draft:b.draft===undefined?undefined:JSON.stringify(b.draft),enabled:typeof b.enabled==='boolean'?(b.enabled?1:0):undefined,agent_name:assignedAgent(req,b.agent_name,false)});if(!workflow){res.status(404).json(apiError('not_found', 'not found'));return;}if(draft&&!callerIsAgent(req))pinTouchedScripts(workflow,draft.nodes,touched);if(workflow.enabled===0)disarmWorkflowTriggers(workflow.id);else if(typeof b.enabled==='boolean')armWorkflowTriggers(workflow.id);res.json({workflow});}catch(e){const refused=authorRefusal(e);res.status(refused?403:400).json(refused??describeWorkflowError(e));}});
  app.delete('/api/workflows/:id',(req,res)=>{const workflow=scopedDb(viewerFromRequest(req)).getWorkflow(req.params.id);if(!workflow){res.status(404).json(apiError('not_found', 'not found'));return;}const definitions=[parseStoredWorkflowDraft(JSON.parse(workflow.draft)),...Array.from({length:dbApi.nextWorkflowVersion(workflow.id)-1},(_,index)=>dbApi.getWorkflowVersion(workflow.id,index+1)).filter((version):version is NonNullable<typeof version>=>!!version).map((version)=>parseStoredWorkflowDefinition(JSON.parse(version.definition)))];for(const run of dbApi.listWorkflowRuns(workflow.id))cancelRun(run.id);removeWorkflowCoordinator(workflow.id);removeInlineWorkflowAgents(workflow.slug,definitions);dropWorkflowTriggers(workflow.id);deleteWorkflowScriptPins(workflow.id);dbApi.deleteWorkflow(workflow.id);res.json({ok:true});});
 }

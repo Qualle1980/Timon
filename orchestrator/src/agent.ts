@@ -1790,6 +1790,7 @@ export async function spawnAgent(
     opts.workflow ?? null,
   );
   dbApi.setMissionBrowserProfile(missionId, browserProfile?.id ?? null);
+  dbApi.setMissionMemoryProject(missionId, browserCfg.project ?? projectFromCwd(browserCfg.cwd));
   if (typeof opts.title === 'string' && opts.title.trim()) {
     dbApi.setMissionPresetTitle(missionId, opts.title.replace(/\s+/g, ' ').trim().slice(0, 200));
   }

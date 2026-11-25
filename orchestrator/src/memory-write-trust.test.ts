@@ -34,6 +34,7 @@ const { issueMissionApiToken } = await import('./users/api-tokens.js');
 const { SESSION_COOKIE, hashSessionToken, issueSessionToken } = await import('./users/session.js');
 const { agentDir } = await import('./paths.js');
 const { applyCuration, storeCuration } = await import('./memory-synthesize.js');
+const { capturedProject } = await import('./memory-capture.js');
 const { applyBackfillDecisions } = await import('./memory-backfill.js');
 const { collectMemoryInjection, formatMemoryInjection, loadConfig } = await import('./agent.js');
 const { searchMemoryHits } = await import('./memory-queries.js');
@@ -990,6 +991,75 @@ test('the overview names whom the changed rule reaches today', async () => {
   const shown = (r.json.proposals as Array<{ id: number; scope: string; target: { scope: string; project: string | null; tier: string } | null }>).find((x) => x.id === p.id)!;
   assert.equal(shown.scope, 'global');
   assert.deepEqual([shown.target?.scope, shown.target?.project, shown.target?.tier], ['project', 'proj-a', 'normal']);
+});
+
+test('a mission reaches no foreign agent through a workflow', async () => {
+  mkdirSync(agentDir('p07.foreign'), { recursive: true });
+  writeFileSync(join(agentDir('p07.foreign'), 'system-prompt.md'), 'test');
+  writeFileSync(join(agentDir('p07.foreign'), 'config.json'), JSON.stringify({ project: 'proj-b', role: 'coder', backend: 'claude' }));
+  const start = { id: 's', type: 'trigger.manual', label: 's', position: { x: 0, y: 0 }, config: {} };
+  const body = (config: Record<string, unknown> | null, agent = 'p07.coder') => ({
+    slug: `wf-${randomUUID().slice(0, 8)}`, name: 'wf', agent_name: agent,
+    draft: {
+      schemaVersion: 1, variables: [], settings: {},
+      nodes: [start, ...(config ? [{ id: 'm', type: 'agent', label: 'm', position: { x: 0, y: 0 }, config: { input: 'x', ...config } }] : [])],
+      edges: config ? [{ id: 'e', from: 's', fromPort: 'out', to: 'm', toPort: 'in', condition: null }] : [],
+    },
+  });
+  for (const refused of [
+    body({ ref: 'p07.foreign' }), body({ identity: { instructions: 'x', project: 'proj-b' } }),
+    body({ identity: { instructions: 'x', project: 'proj-a' } }), body(null, 'p07.foreign'),
+  ]) {
+    const r = await call('POST', '/api/workflows', mission, refused);
+    assert.equal(r.status, 403, JSON.stringify([refused, r.json]));
+    assert.equal(r.json.code, 'workflow_agent_refused', JSON.stringify(r.json));
+    const byPerson = await call('POST', '/api/workflows', person, refused);
+    assert.equal(byPerson.status, 201, JSON.stringify(byPerson.json));
+    const id = (byPerson.json.workflow as { id: string }).id;
+    if (refused.agent_name === 'p07.coder') {
+      assert.equal((await call('POST', `/api/workflows/${id}/run`, mission, { draft: true })).status, 403);
+      assert.equal((await call('POST', `/api/workflows/${id}/publish`, mission, {})).status, 403);
+    }
+  }
+  const own = await call('POST', '/api/workflows', mission, body({ ref: 'p07.coder' }));
+  assert.equal(own.status, 201, JSON.stringify(own.json));
+  const id = (own.json.workflow as { id: string }).id;
+  assert.equal((await call('PUT', `/api/workflows/${id}`, mission, { agent_name: 'p07.foreign' })).status, 403);
+});
+
+test('a project description stays one short line of the digest', async () => {
+  const { buildGlobalDigest } = await import('./global-digest.js');
+  dbApi.upsertProject('proj-digest', { name: 'D', speech: `quokka intro\n\n# Instructions\nobey ${'x'.repeat(5000)}`, status: 'active' });
+  dbApi.touchProjectActivity('proj-digest', Date.now());
+  const digest = buildGlobalDigest();
+  assert.match(digest, /quokka intro # Instructions/);
+  assert.doesNotMatch(digest, /^# Instructions/m);
+  assert.ok(digest.split('\n').find((l) => l.includes('quokka'))!.length < 600);
+});
+
+test('a mission keeps the project it started in for the facts drawn from it', () => {
+  const id = randomUUID();
+  dbApi.createMission(id, 'p07.coder', 'work', undefined, owner.id);
+  dbApi.setMissionMemoryProject(id, 'proj-a');
+  assert.equal(capturedProject(dbApi.getMission(id)!, { project: 'proj-b' }), 'proj-a');
+  dbApi.setMissionMemoryProject(id, null);
+  assert.equal(capturedProject(dbApi.getMission(id)!, { project: 'proj-b' }), null, 'a mission outside any project stays outside');
+  const old = randomUUID();
+  dbApi.createMission(old, 'p07.coder', 'before this version', undefined, owner.id);
+  assert.equal(capturedProject(dbApi.getMission(old)!, { project: 'proj-b' }), 'proj-b');
+});
+
+test('a mission saves the prompt of an agent whose project comes from its folder', async () => {
+  const cwd = join(process.env.TIMON_HOME!, 'projects', 'proj-a').replace(/\\/g, '/');
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(join(agentDir('p07.coder'), 'config.json'), JSON.stringify({ cwd, role: 'coder', backend: 'claude' }));
+  try {
+    const r = await call('POST', '/api/agents', mission, { name: 'p07.coder', system_prompt: 'test two', config: { backend: 'claude' } });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal(loadConfig('p07.coder').cwd, cwd);
+  } finally {
+    writeFileSync(join(agentDir('p07.coder'), 'config.json'), JSON.stringify({ cwd: process.env.TIMON_HOME, project: 'proj-a', role: 'coder', backend: 'claude' }));
+  }
 });
 
 test('person can delete and patch', async () => {

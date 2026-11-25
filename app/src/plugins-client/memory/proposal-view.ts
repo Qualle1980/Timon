@@ -40,7 +40,7 @@ export function proposalAudience(p: Target & { slug?: string | null }): string {
 /** The rule a proposal changes, as it is today; null when it changes none. */
 export function targetLine(p: Pick<MemoryProposal, 'target' | 'targetText'>): string | null {
   if (!p.target || p.targetText === null) return null;
-  return t('memoryPage.targetToday', { audience: proposalAudience(p.target), text: p.targetText });
+  return t('memoryPage.targetToday', { audience: proposalAudience(p.target) + (p.target.tier === 'core' ? ` · ${t('memoryPage.core')}` : ''), text: p.targetText });
 }
 
 export function proposalChange(p: Pick<MemoryProposal, 'action' | 'change' | 'text' | 'targetText'>): string {

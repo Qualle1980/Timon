@@ -2003,6 +2003,8 @@ if (!cols.includes('closure_ignored')) db.exec(`ALTER TABLE missions ADD COLUMN 
 // retention in days that applied, NULL while nothing was deleted. The chat
 // tells an emptied conversation from one that never had a message by it.
 if (!cols.includes('history_purged_days')) db.exec(`ALTER TABLE missions ADD COLUMN history_purged_days INTEGER`);
+// The project whose memory the mission was started with ('' = none, NULL = before this version).
+if (!cols.includes('memory_project')) db.exec(`ALTER TABLE missions ADD COLUMN memory_project TEXT`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_missions_trace ON missions(trace_id)`);
 // The run view reads the missions of one run on every refresh (listSpansByRun).
 // Partial: outside workflows the column stays NULL, which is almost every row.
@@ -2615,6 +2617,7 @@ export type MissionRow = {
   closure_ignored: number;
   /** Retention in days that deleted the history; NULL while nothing was deleted (see the column). */
   history_purged_days: number | null;
+  memory_project: string | null;
 };
 
 /** MissionRow + joins for UI listings: title/type of the Kanban task that spawned
@@ -7263,6 +7266,9 @@ export const dbApi = {
    *  cfg.mcp_servers with this array (even empty = zero MCP). NULL = legacy merge. */
   setMissionMcpOverride(id: string, mcpIds: string[]): void {
     setMissionMcpOverrideStmt.run(JSON.stringify(mcpIds), id);
+  },
+  setMissionMemoryProject(id: string, project: string | null): void {
+    db.prepare(`UPDATE missions SET memory_project = ? WHERE id = ?`).run(project ?? '', id);
   },
   setMissionLineage(
     id: string,

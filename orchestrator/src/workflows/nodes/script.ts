@@ -88,6 +88,12 @@ export function changedMemoryNodes(next: ReadonlyArray<NodeLike>, previous: Read
   return changedNodes(['memory.read', 'memory.write'], next, previous);
 }
 
+/** The nodes of `next` that run an agent `previous` did not run that way. */
+export function changedAgentNodes<T extends NodeLike>(next: readonly T[], previous: ReadonlyArray<NodeLike> | null | undefined): T[] {
+  const changed = new Set(changedNodes(['agent', 'skill'], next, previous));
+  return next.filter((node) => changed.has(node.id));
+}
+
 function changedNodes(types: readonly string[], next: ReadonlyArray<NodeLike>, previous: ReadonlyArray<NodeLike> | null | undefined): string[] {
   const state = (node: NodeLike): string => `${node.type} ${canonical(node.config)}`;
   const before = new Map((previous ?? []).filter((node) => types.includes(node.type)).map((node) => [node.id, state(node)]));

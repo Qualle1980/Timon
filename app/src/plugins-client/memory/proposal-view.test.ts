@@ -23,6 +23,7 @@ test('the changed rule is shown with its audience, even with the same wording', 
   assert.equal(targetLine(base), null);
   const target = { scope: 'project', project: 'a', agent: null, role: null, tier: 'normal' };
   assert.equal(targetLine({ target, targetText: base.text }), 'Today, Project a: new');
+  assert.equal(targetLine({ target: { ...target, tier: 'core' }, targetText: 'x' }), 'Today, Project a · core: x');
 });
 
 test('each proposal says what accepting it does', () => {
