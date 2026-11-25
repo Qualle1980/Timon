@@ -34,7 +34,10 @@ function lastResultPayload(missionId: string): unknown | null {
     const row = rows[i]!;
     if (row.type !== 'result') continue;
     try {
-      return JSON.parse(row.payload) as unknown;
+      const payload = JSON.parse(row.payload) as { timon_not_sent?: unknown } | null;
+      // A turn refused before it was sent says nothing about the work.
+      if (payload?.timon_not_sent === true) continue;
+      return payload;
     } catch {
       return null;
     }

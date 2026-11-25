@@ -28,7 +28,7 @@ import { loadConfig, spawnAgent, stderrExcerpt, type AgentConfig } from './agent
 import { getHost } from './host/index.js';
 import { agentDir } from './paths.js';
 import { settingNum } from './settings.js';
-import { BackgroundCallWithdrawnError, processNeverStarted, recordOneShotProviderMove } from './background-model-calls.js';
+import { BackgroundCallWithdrawnError, processNeverStarted, recordOneShotProviderMove, type BeforeLaunch } from './background-model-calls.js';
 import { systemEnv } from './secrets/env.js';
 import { redactText } from './secrets/redact.js';
 import { createLineSplitter } from './backends/engine/line-splitter.js';
@@ -255,7 +255,7 @@ export async function oneShotPrompt(
   extraAllowedTools?: string[],
   timeoutMs?: number,
   /** Called right before each process starts, with nothing awaited in between; throws to stop the launch. */
-  beforeLaunch?: () => void,
+  beforeLaunch?: BeforeLaunch,
 ): Promise<string> {
   const target = oneShotTarget(agentCfg.backend, agentCfg.model);
   if (target.movedFrom) {
@@ -263,8 +263,10 @@ export async function oneShotPrompt(
   }
   let launched = false;
   let moved = false;
-  const onLaunch = (): void => {
-    beforeLaunch?.();
+  const onLaunch: BeforeLaunch = (opts) => {
+    // A check that throws comes before the prompt: nothing reached the provider.
+    launched = false;
+    beforeLaunch?.(opts);
     launched = true;
   };
   const run = async (model: string | undefined): Promise<string> => {
@@ -318,7 +320,7 @@ async function runOneShot(
   systemPrompt: string,
   extraAllowedTools: string[] | undefined,
   timeoutMs: number | undefined,
-  beforeLaunch: (() => void) | undefined,
+  beforeLaunch: BeforeLaunch | undefined,
 ): Promise<string> {
   const minimalCfg: AgentConfig = {
     backend: backend.name as AgentConfig['backend'],
@@ -501,7 +503,7 @@ export function missionLlmConfig(mission: { agent_name: string; backend_override
 export async function summarizeMission(
   missionId: string,
   /** `llm`: run the summary on this backend/model instead of the mission's. */
-  opts: { force?: boolean; llm?: { backend: string; model: string | null }; beforeLaunch?: () => void } = {},
+  opts: { force?: boolean; llm?: { backend: string; model: string | null }; beforeLaunch?: BeforeLaunch } = {},
 ): Promise<{ summary: string; cached: boolean; eventId: number }> {
   const mission = dbApi.getMission(missionId);
   if (!mission) throw new Error(`mission ${missionId} not found`);
@@ -567,7 +569,7 @@ export async function summarizeForSwitch(
   target: { backend: string; model: string | null },
   summarize: typeof summarizeMission = summarizeMission,
   /** The summary serves a turn nobody asked for: each of its launches is asked. */
-  beforeLaunch?: () => void,
+  beforeLaunch?: BeforeLaunch,
 ): Promise<{ summary: string; summarizedBy: 'source' | 'target'; sourceError: string | null }> {
   try {
     return { summary: (await summarize(missionId, beforeLaunch ? { beforeLaunch } : {})).summary, summarizedBy: 'source', sourceError: null };

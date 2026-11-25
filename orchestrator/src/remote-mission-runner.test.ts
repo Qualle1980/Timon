@@ -21,6 +21,7 @@ const {
   spawnAgent, upsertAgent, sendToAgent, respawnWithResume, killAgent, interruptAgent, isRunning, getTurnState, reapStaleMissions,
 } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
+const { missionLastTurnFailed } = await import('./task-close-evidence.js');
 const { bus } = await import('./bus.js');
 const { recheckCredentials, registerDialect, registerProfile } = await import('./backends/registry.js');
 const { invalidateSettingsCache } = await import('./settings.js');
@@ -296,8 +297,12 @@ test('an allowance withdrawn while the session opens sends no first prompt', asy
   await until(() => prompts.length > 1 || getTurnState(resumed)?.turnActive === false, 'the refusal of the resumed turn');
   assert.equal(prompts.length, 1, 'no prompt was sent');
   assert.equal(status(resumed), 'running');
+  // Whoever waits for the turn reads its end from the thread, even after a restart.
+  assert.equal(dbApi.missionTurnEnded(resumed), true);
+  assert.match(String(results(resumed).at(-1)?.payload.error), /withdrawn/);
+  assert.equal(missionLastTurnFailed(resumed), false, 'the work before the question did not fail');
   assert.equal(await sendToAgent(resumed, 'a person writes'), 'delivered');
-  await until(() => results(resumed).length === 2, 'the answer');
+  await until(() => results(resumed).length === 3, 'the answer');
   assert.deepEqual(prompts.slice(1), ['a person writes']);
   killAgent(resumed, { source: 'test' });
   await until(() => ended(resumed), 'the kill');
