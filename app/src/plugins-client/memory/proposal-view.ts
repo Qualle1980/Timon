@@ -40,7 +40,7 @@ export function proposalChange(p: Pick<MemoryProposal, 'action' | 'change' | 'te
   if (p.action === 'supersede') return t('memoryPage.changeSupersede');
   if (p.action !== 'update') return t('memoryPage.changeNew');
   const c = p.change ?? {};
-  if (c.status === 'archived') return t('intoText' in c ? 'memoryPage.changeAbsorb' : 'memoryPage.changeArchive');
+  if (c.status === 'archived') return t(c.intoText !== undefined ? 'memoryPage.changeAbsorb' : 'memoryPage.changeArchive');
   return [
     c.scope ? t('memoryPage.changeAudience', { audience: proposalAudience(c) }) : '',
     c.tier ? t('memoryPage.changeTier', { tier: c.tier }) : '',
