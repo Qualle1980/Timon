@@ -378,13 +378,13 @@ function ProposalRow({ p, onAccept, onReject }: { p: Proposal; onAccept: () => v
           <Button size="sm" variant="ghost" className="h-6 px-2 text-[10px] text-muted-foreground" disabled={busy} onClick={wrap(onReject)}>✗ {t('memoryPage.reject')}</Button>
         </span>
       </div>
-      <p className="mt-1.5 text-[13px] leading-snug text-foreground/90">{p.text}</p>
+      <p className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-snug text-foreground/90">{p.text}</p>
       <p className="mt-1 text-[11px] font-medium text-foreground/80">→ {change}</p>
       {target !== null && (
-        <p className="mt-0.5 border-l-2 border-border pl-2 text-[11.5px] text-muted-foreground">{target}</p>
+        <p className="mt-0.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-[11.5px] text-muted-foreground">{target}</p>
       )}
       {p.change?.intoText && (
-        <p className="mt-0.5 border-l-2 border-border pl-2 text-[11.5px] text-muted-foreground">{p.change.intoText}</p>
+        <p className="mt-0.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-[11.5px] text-muted-foreground">{p.change.intoText}</p>
       )}
       {p.rationale && <p className="mt-0.5 text-[10.5px] text-muted-foreground/60">{p.rationale}</p>}
       {p.stale && <p className="mt-0.5 text-[10.5px] text-destructive">{t('memoryPage.proposalStale')}</p>}

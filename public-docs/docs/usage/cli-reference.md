@@ -359,7 +359,7 @@ Memory (rules injected into agents; a mission call proposes only until a person 
                                [--kind pitfall|decision|preference] [--tier normal|core]
                                [--text-file PATH] [--json]
       defaults: --scope agent, --kind pitfall, agent = $TIMON_AGENT, project = $TIMON_PROJECT.
-      An exact duplicate on the same scope is refused (exit 3).
+      The same words on the same scope, case and spacing aside, are refused (exit 3).
   timon memory rule list [--scope …] [--agent NAME] [--project SLUG] [--json]
   timon memory rule rm <id>
   timon memory search <query…>                 cross-cutting search (rules + facts)
