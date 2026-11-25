@@ -100,7 +100,7 @@ import { getHost, type Host } from './host/index.js';
 import {
   backgroundDescendants, cliBaseline, cliProcessPid, readProcessTable, type ProcessEntry,
 } from './host/process-tree.js';
-import { MissionSession, permissionHost, questionHost, type PermissionGate } from './mission-session.js';
+import { MissionSession, permissionHost, questionHost, type PermissionGate, type TurnGuard } from './mission-session.js';
 import { processHandle, remoteHandle, type MissionHandle, type RemoteMissionHandle } from './mission-handle.js';
 import { parseResumeState, serializeResumeState } from './backends/remote-session.js';
 import { developerAutoAllows } from './users/agent-permissions.js';
@@ -2503,7 +2503,10 @@ async function spawnTurn(args: {
   // line-oriented one carries it in `initialStdin`, which its driver writes (and,
   // for a one-shot CLI, closes stdin after: the CLI reads its prompt until EOF).
   if (reattach) agent.session!.reattach(reattach.turnActive);
-  else agent.session!.begin(message, images);
+  else {
+    // A new session has nothing to keep, and a handover restores the one it left.
+    agent.session!.begin(message, images, turnGuard(args.beforeLaunch, !resumeSession || !!launchObserver));
+  }
 
   // Spawn-time failures (ENOENT when the backend binary isn't in PATH,
   // EACCES, etc.) emit 'error' on the ChildProcess. Without a listener,
@@ -2836,7 +2839,7 @@ export async function sendToAgent(
         live.queuedGuards = undefined;
       }
       logUserInput(live, logMessage ?? cleaned, images, origin, presentation);
-      live.session?.send(cleaned, images);
+      live.session?.send(cleaned, images, turnGuard(turn.beforeLaunch));
       // New turn starts now — claude will work until it emits `result`.
       beginTurn(live);
       live.budgetSince = live.turnSince;
@@ -6370,6 +6373,7 @@ function openMissionSession(
       for (const event of pendingEvents.splice(0)) emit(event);
       agent.turnOpenedByTimon = true;
     },
+    onTurnRefused: (reason) => endRefusedTurn(agent, reason),
     onFailed: (message, cause) => {
       // A refused reattachment says nothing about the remote run, which may
       // still be going: its task is surfaced, not replayed into a second run.
@@ -6408,6 +6412,25 @@ function fallbackRejectedChat(agent: RunningAgent): void {
   }).catch((err: unknown) => {
     console.warn(`[fallback] chat ${agent.missionId.slice(0, 8)} could not switch: ${(err as Error).message}`);
   });
+}
+
+/** The guard of a turn as its session asks it: the launch is counted already. */
+function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false): TurnGuard | undefined {
+  return beforeLaunch && { ask: () => beforeLaunch({ checkOnly: true }), refusalEnds };
+}
+
+/** Its guard refused a turn right before it was sent: no `result` will follow. */
+function endRefusedTurn(agent: RunningAgent, reason: string): void {
+  const { missionId } = agent;
+  console.warn(`[agent] ${missionId.slice(0, 8)} turn not sent: ${reason}`);
+  agent.beforeLaunch = agent.queuedGuards?.shift();
+  const open = agent.turnActive;
+  agent.turnActive = false;
+  agent.turnSince = Date.now();
+  agent.turnOpenedByTimon = false;
+  const retry = turnRetries.get(missionId);
+  if (retry && !retry.closed) abandonTurnRetry(missionId, reason);
+  else if (open) bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true });
 }
 
 /** A turn begins on a live persistent process, whoever opened it. */

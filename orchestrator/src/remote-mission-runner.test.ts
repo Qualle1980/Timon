@@ -18,7 +18,7 @@ process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 
 const { getHost } = await import('./host/index.js');
 const {
-  spawnAgent, upsertAgent, sendToAgent, killAgent, interruptAgent, isRunning, getTurnState, reapStaleMissions,
+  spawnAgent, upsertAgent, sendToAgent, respawnWithResume, killAgent, interruptAgent, isRunning, getTurnState, reapStaleMissions,
 } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
@@ -222,7 +222,7 @@ test('a background question never waits behind a message already queued', async 
   const missionId = await spawnOn(SLOW, 'take your time');
   await until(() => events(missionId).some((e) => e.type === 'system'), 'the turn in flight');
   let asked = 0;
-  const question = () => sendToAgent(missionId, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch: () => { asked += 1; } });
+  const question = () => sendToAgent(missionId, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch: (opts) => { if (!opts?.checkOnly) asked += 1; } });
   assert.equal(await sendToAgent(missionId, 'a follow-up'), 'delivered');
   // Its allowance could be withdrawn while it waits: the end of the follow-up asks again.
   assert.equal(await question(), 'turn_in_flight');
@@ -232,14 +232,14 @@ test('a background question never waits behind a message already queued', async 
 
   const idle = await spawnOn(PLAIN, 'hello');
   await until(() => results(idle).length === 1 && turnCompletes(idle) === 1, 'the first turn');
-  assert.equal(await sendToAgent(idle, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch: () => { asked += 1; } }), 'delivered');
+  assert.equal(await sendToAgent(idle, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch: (opts) => { if (!opts?.checkOnly) asked += 1; } }), 'delivered');
   assert.equal(asked, 1, 'control: with nothing queued the question is asked and sent');
   await until(() => results(idle).length === 2, 'its answer');
   // Right on the result, before the prompt of that turn has returned.
   let onResult: Promise<string> | undefined;
   const onEvent = (ev: BusEvent): void => {
     if (ev.kind === 'turn_complete' && ev.missionId === idle) {
-      onResult ??= sendToAgent(idle, 'And now?', undefined, undefined, undefined, undefined, { beforeLaunch: () => { asked += 1; } });
+      onResult ??= sendToAgent(idle, 'And now?', undefined, undefined, undefined, undefined, { beforeLaunch: (opts) => { if (!opts?.checkOnly) asked += 1; } });
     }
   };
   bus.on('event', onEvent);
@@ -249,6 +249,94 @@ test('a background question never waits behind a message already queued', async 
   assert.equal(await onResult, 'delivered', 'control: the turn that just ended is not a queued one');
   killAgent(idle, { source: 'test' });
   await until(() => ended(idle), 'the kill');
+});
+
+test('an allowance withdrawn while the session opens sends no first prompt', async () => {
+  const { BackgroundCallWithdrawnError } = await import('./background-model-calls.js');
+  let allowed = true;
+  let withdraw = false;
+  const prompts: string[] = [];
+  disposers.push(registerDialect(OWNER, 'memory-remote-opening', {
+    ...memoryDialect, id: 'memory-remote-opening',
+    openSession: (args) => {
+      const inner = memoryDialect.openSession(args);
+      return {
+        get info() { return inner.info; },
+        start: async () => { const info = await inner.start(); if (withdraw) allowed = false; return info; },
+        prompt: (text, images) => { prompts.push(text); return inner.prompt(text, images); },
+        cancel: () => inner.cancel(),
+        close: () => inner.close(),
+      };
+    },
+  }));
+  disposers.push(registerProfile(OWNER, {
+    id: 'memory-remote-opening', dialect: 'memory-remote-opening', label: 'opening', defaultModel: null, models: [], env: {},
+  }));
+  const beforeLaunch = (): void => { if (!allowed) throw new BackgroundCallWithdrawnError('withdrawn'); };
+  const launch = () => spawnAgent(AGENT, 'hello', undefined, {
+    explicitResume: null, backendOverride: 'memory-remote-opening', beforeLaunch,
+  });
+  const control = await launch();
+  await until(() => results(control).length === 1, 'the control turn');
+  assert.equal(prompts.length, 1, 'control: the first prompt is sent');
+  killAgent(control, { source: 'test' });
+  await until(() => ended(control), 'the kill');
+
+  withdraw = true;
+  const fresh = await launch();
+  await until(() => ended(fresh) || results(fresh).length > 0, 'the refusal');
+  assert.equal(prompts.length, 1, 'no prompt was sent');
+  await until(() => ended(fresh), 'the end of the mission');
+  assert.match(String(results(fresh).at(-1)?.payload.error), /withdrawn/);
+
+  // A conversation being reopened is not lost: it stays up, between two turns.
+  allowed = true;
+  const resumed = control;
+  assert.equal(await respawnWithResume(resumed, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch }), true);
+  await until(() => prompts.length > 1 || getTurnState(resumed)?.turnActive === false, 'the refusal of the resumed turn');
+  assert.equal(prompts.length, 1, 'no prompt was sent');
+  assert.equal(status(resumed), 'running');
+  assert.equal(await sendToAgent(resumed, 'a person writes'), 'delivered');
+  await until(() => results(resumed).length === 2, 'the answer');
+  assert.deepEqual(prompts.slice(1), ['a person writes']);
+  killAgent(resumed, { source: 'test' });
+  await until(() => ended(resumed), 'the kill');
+});
+
+test('a background turn that waited behind another is asked again right before it is sent', async () => {
+  const { BackgroundCallWithdrawnError } = await import('./background-model-calls.js');
+  const missionId = await spawnOn(PLAIN, 'hello');
+  await until(() => results(missionId).length === 1 && turnCompletes(missionId) === 1, 'the first turn');
+  let allowed = true;
+  const beforeLaunch = (): void => { if (!allowed) throw new BackgroundCallWithdrawnError('withdrawn'); };
+  const question = () => sendToAgent(missionId, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch });
+  const echoes = () => JSON.stringify(events(missionId).filter((e) => e.type === 'assistant'));
+
+  // The running turn is no waiting one, so the question queues behind it.
+  assert.equal(await sendToAgent(missionId, 'a follow-up'), 'delivered');
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(await question(), 'delivered');
+  allowed = false;
+  await until(() => results(missionId).length >= 2, 'the follow-up');
+  await tick(100);
+  assert.ok(!echoes().includes('Is it done?'), 'the question was not sent');
+  assert.equal(getTurnState(missionId)?.turnActive, false);
+
+  // The session took no harm, and a message behind a refused question still goes.
+  const late = (opts?: { checkOnly?: boolean }): void => { if (opts?.checkOnly) throw new BackgroundCallWithdrawnError('withdrawn'); };
+  const asked = sendToAgent(missionId, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch: late });
+  const written = sendToAgent(missionId, 'another one');
+  assert.deepEqual(await Promise.all([asked, written]), ['delivered', 'delivered']);
+  await until(() => echoes().includes('another one'), 'the message behind it');
+  await until(() => getTurnState(missionId)?.turnActive === false, 'its end');
+  assert.ok(!echoes().includes('Is it done?'), 'the refused question was not sent');
+  assert.equal(status(missionId), 'running');
+  allowed = true;
+  assert.equal(await question(), 'delivered');
+  await until(() => echoes().includes('Is it done?'), 'control: an allowed question is sent');
+  killAgent(missionId, { source: 'test' });
+  await until(() => ended(missionId), 'the kill');
 });
 
 test('a dropped turn fails the mission like a session that died', async () => {

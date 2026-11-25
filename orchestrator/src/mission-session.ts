@@ -26,6 +26,9 @@ export type MissionSessionDeps = {
   emit(ev: NormalizedEvent): void;
   /** A prompt is about to go to the agent: the turn is active from now on. */
   onTurnStart(): void;
+  /** A turn was refused by its own guard right before it was sent: nothing reached
+   *  the agent, and the session takes the next one. */
+  onTurnRefused?(reason: string): void;
   /** The session cannot go on (handshake refused, session stuck, process gone).
    *  The message is safe to show. The runner ends the process. `reattach`: it
    *  was a session reopened after a daemon restart (`reattach`). */
@@ -33,6 +36,9 @@ export type MissionSessionDeps = {
   /** How the agent's tool uses are arbitrated (the Allow/Deny card). */
   requestPermission: SessionHost['requestPermission'];
 };
+
+/** Asked right before a prompt goes to the agent; throws when it may not. */
+export type TurnGuard = { ask(): void; refusalEnds?: boolean };
 
 export class MissionSession {
   private chain: Promise<void> = Promise.resolve();
@@ -49,20 +55,22 @@ export class MissionSession {
   ) {}
 
   /** Handshake, then the first turn. Returns at once: the runner's spawn must
-   *  not wait for an agent that may take seconds to start. */
-  begin(text: string, images?: ImageAttachment[]): void {
+   *  not wait for an agent that may take seconds to start. `guard` is asked again
+   *  after the handshake; with `refusalEnds` its veto fails the session. */
+  begin(text: string, images?: ImageAttachment[], guard?: TurnGuard): void {
     if (this.writesAtOnce) { this.promptNow(text, images); return; }
     this.enqueue(async () => {
       await this.driver.start();
-    }, text, images);
+    }, text, images, guard);
   }
 
   /** A follow-up turn. Turns sent while one runs wait for it, in order — a
    *  driver refuses a second concurrent prompt, and the persistent line-oriented
-   *  backends queue too. */
-  send(text: string, images?: ImageAttachment[]): void {
+   *  backends queue too. `guard` is asked again once its turn has come; a line
+   *  written at once was asked by the caller. */
+  send(text: string, images?: ImageAttachment[], guard?: TurnGuard): void {
     if (this.writesAtOnce) { this.promptNow(text, images); return; }
-    this.enqueue(async () => undefined, text, images);
+    this.enqueue(async () => undefined, text, images, guard);
   }
 
   /** The daemon restarted under a live remote session: reopen it, and when a
@@ -148,12 +156,19 @@ export class MissionSession {
     this.observeResult();
   }
 
-  private enqueue(before: () => Promise<void>, text: string, images?: ImageAttachment[]): void {
+  private enqueue(before: () => Promise<void>, text: string, images?: ImageAttachment[], guard?: TurnGuard): void {
     this.queued += 1;
     this.run(async () => {
       this.queued -= 1;
       await before();
       if (this.dead) return;
+      try {
+        guard?.ask();
+      } catch (err) {
+        if (guard?.refusalEnds) throw err;
+        this.deps.onTurnRefused?.(err instanceof Error ? err.message : String(err));
+        return;
+      }
       this.deps.onTurnStart();
       await this.driver.prompt(text, images);
     });
