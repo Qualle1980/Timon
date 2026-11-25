@@ -252,7 +252,7 @@ function Dashboard({ onBrowse, onOpenRun }: { onBrowse: () => void; onOpenRun: (
         </ul>
       )}
 
-      <CurationRuns onOpenRun={onOpenRun} />
+      <CurationRuns onOpenRun={onOpenRun} refresh={ov} />
 
       <button onClick={onBrowse} className="mt-6 text-[12px] text-muted-foreground hover:text-primary">
         {t('memoryPage.browseByProject')} →
@@ -271,13 +271,12 @@ type RunSummary = {
 /**
  * The nightly curator's latest passes, clickable.
  *
- * Why here: since the curator writes straight to the database (no more
- * approval queue), "To review — promotions" is structurally empty, so the
- * dashboard no longer showed anything of what the memory actually does. It is
- * also the way in for notifications sent before 2026-07-28, whose anchor is
- * `/memory` with no run id.
+ * What the memory did, next to what waits for a person. It is also the way in
+ * for notifications sent before 2026-07-28, whose anchor is `/memory` with no
+ * run id. `refresh`: read again whenever it changes, for a decision changes
+ * what a run did.
  */
-function CurationRuns({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
+function CurationRuns({ onOpenRun, refresh }: { onOpenRun: (runId: string) => void; refresh: unknown }) {
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
 
   useEffect(() => {
@@ -302,7 +301,7 @@ function CurationRuns({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
       })
       .catch(() => { if (!cancelled) setRuns([]); });
     return () => { cancelled = true; };
-  }, []);
+  }, [refresh]);
 
   return (
     <>

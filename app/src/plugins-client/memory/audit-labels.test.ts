@@ -23,9 +23,10 @@ test('a run counts what waits and what was rejected apart from what is applied',
   const rows = [
     { action: 'new', proposal_status: 'pending' }, { action: 'new', proposal_status: 'pending' },
     { action: 'new', proposal_status: 'rejected' }, { action: 'new', proposal_status: 'accepted' }, { action: 'new' },
-    { action: 'reject' },
+    { action: 'reject' }, { action: 'archive', proposal_status: 'pending' }, { action: 'rescope' }, { action: 'retier' },
   ];
-  assert.deepEqual(runLabels(rows).map((l) => l.text), ['2 Proposed: added', '1 Proposal rejected: added', '2 added', '1 rejected']);
+  assert.deepEqual(runLabels(rows).map((l) => l.text), ['2 Proposed: added', '1 Proposal rejected: added', '2 added', '1 rejected',
+    '1 Proposed: archived', '1 rescoped', '1 retiered']);
 });
 
 test('a text deleted with its rule says so, instead of pointing at a rule that is gone', () => {

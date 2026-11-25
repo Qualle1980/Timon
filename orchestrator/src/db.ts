@@ -9048,11 +9048,17 @@ export const dbApi = {
     // The wording is there already, added by hand or through another card: one rule, not two.
     // It takes over the one the card changes; accepted as core it becomes it, never the other way.
     const absorb = (there: MemoryRuleRow, tier: string | null | undefined, gone?: MemoryRuleRow): MemoryRuleRow | undefined => {
+      // What a change of a rule counts is the rule itself; any other card brings its own observations.
+      if (p.action !== 'update') this.bumpRuleSupport(there.id, p.cluster_size);
       if (gone) {
         this.bumpRuleSupport(there.id, gone.support || 1);
         this.supersedeRule(gone.id);
       }
-      return tier === 'core' && there.tier !== 'core' ? this.updateRule(there.id, { tier: 'core' }) : this.getRule(there.id);
+      return this.updateRule(there.id, {
+        ...(tier === 'core' ? { tier } : {}),
+        // Nobody vouched for it yet: the person who accepts the same words does.
+        ...(p.action !== 'update' && there.trust === 'unknown' ? { trust: 'proposal_accepted' as const, actor: opts.actor ?? null } : {}),
+      });
     };
     const tx = db.transaction(() => {
       db.prepare(`UPDATE memory_proposals SET status=?, decided_at=? WHERE id=?`).run(status, now, id);

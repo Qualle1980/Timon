@@ -1221,16 +1221,21 @@ test('accepting a core card raises the rule that is already there, and lowers no
   };
   assert.equal(add('lynx one', 'normal', 'core'), 'core');
   assert.equal(add('lynx two', 'core', 'normal'), 'core');
+  const legacy = dbApi.insertRule({ scope: 'agent', agent: 'p07.coder', kind: 'pitfall', text: 'lynx legacy' });
+  const card = dbApi.insertProposal({ scope: 'agent', agent: 'p07.coder', kind: 'pitfall', text: 'lynx legacy', ownerUserId: owner.id });
+  const vouched = dbApi.decideProposal(card, 'accepted', { actor: 'x' });
+  assert.deepEqual([vouched?.id, vouched?.trust, vouched?.actor], [legacy, 'proposal_accepted', 'x'], 'a person vouches for it now');
 });
 
 test('an accepted replacement, rewording or move onto a rule that is already there leaves one', () => {
   const add = (text: string, scope = 'project') => dbApi.insertRule({ scope, project: scope === 'project' ? 'proj-a' : null, kind: 'pitfall', text });
   for (const action of ['supersede', 'merge']) {
     const old = add(`caracal old ${action}`);
-    const card = synthesis({ action, targetId: old, text: `caracal new ${action}` }, old);
+    const card = synthesis({ action, targetId: old, text: `caracal new ${action}`, clusterSize: 3 }, old);
     const there = add(`caracal new ${action}`);
     assert.equal(dbApi.decideProposal(card.id, 'accepted', { actor: 'x' })?.id, there);
     assert.notEqual(dbApi.getRule(old)!.status, 'active');
+    assert.equal(dbApi.getRule(there)!.support, 5, 'its own, the old one and the three of the card');
     assert.equal(dbApi.listRules().filter((r) => r.status === 'active' && r.text === `caracal new ${action}`).length, 1);
   }
   const old = add('caracal moved');
