@@ -231,7 +231,9 @@ function remoteBackendFromProfile(
     parseLine: () => noProcess(),
     extractSessionId: dialect.extractSessionId.bind(dialect),
     ...(dialect.spans ? { spans: dialect.spans.bind(dialect) } : {}),
-    openRemoteSession: ({ beforeOpen, ...args }: Parameters<NonNullable<Backend['openRemoteSession']>>[0]) => deferredDriver(async () => {
+    // `beforeOpen` is the engine's, not part of the published `Backend` contract: called once
+    // the credentials are resolved, right before the session is opened; throws to stop it.
+    openRemoteSession: ({ beforeOpen, ...args }: Parameters<NonNullable<Backend['openRemoteSession']>>[0] & { beforeOpen?: () => void }) => deferredDriver(async () => {
       const { spawn } = args;
       // One context for the resolver and the driver: both pick the same account.
       const launch = launchContextFor(spawn);

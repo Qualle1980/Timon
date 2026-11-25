@@ -1219,10 +1219,7 @@ export interface Backend {
    * Credentials are resolved at `start()`, so a missing key surfaces in the
    * mission's thread like any session that could not open.
    */
-  openRemoteSession?(args: Omit<RemoteSessionOpenArgs, 'profileId' | 'env' | 'launch'> & {
-    /** Called once the credentials are resolved, right before the session is opened; throws to stop it. */
-    beforeOpen?: () => void;
-  }): SessionDriver;
+  openRemoteSession?(args: Omit<RemoteSessionOpenArgs, 'profileId' | 'env' | 'launch'>): SessionDriver;
 
   /** True if a chunk of the CLI's stderr signals that the session we tried
    *  to `--resume` no longer exists (pruned, or created under a different
