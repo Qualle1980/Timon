@@ -28,7 +28,7 @@ import {
 import { t } from '@/lib/i18n';
 import { chatMissionHref } from '@/lib/chat-island-params';
 import { cn } from '@/lib/utils';
-import { formatDuration, formatTokens, prettyJson, safeJson, type TraceSpan } from './types';
+import { formatDuration, formatTokensKnown, prettyJson, safeJson, type TraceSpan } from './types';
 
 export function RunStatusBadge({ status, className }: { status: string; className?: string }) {
   const tone = (() => {
@@ -78,9 +78,8 @@ function spanMeta(span: TraceSpan): string {
   const bits: string[] = [];
   if (span.duration_ms !== null && span.duration_ms !== undefined) bits.push(formatDuration(span.duration_ms));
   else if (span.status === 'running') bits.push(formatDuration(Date.now() - span.started_at));
-  const tokens = (span.tokens_in ?? 0) + (span.tokens_out ?? 0);
-  if (tokens > 0) bits.push(`${formatTokens(tokens)} tok`);
-  if (span.cost_usd) bits.push(`$${span.cost_usd.toFixed(3)}`);
+  if (span.tokens_in != null || span.tokens_out != null) bits.push(`${formatTokensKnown(span.tokens_in, span.tokens_out)} tok`);
+  if (span.cost_usd != null) bits.push(`$${span.cost_usd.toFixed(3)}`);
   return bits.join(' · ');
 }
 

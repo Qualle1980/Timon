@@ -133,3 +133,16 @@ test('TODO #631: a trace keeps its sums after retention and says what it removed
   assert.equal(dbApi.summarizeTraceSpans(trace, [], { limit: 10, payload: false }).aggregates.cost_usd, null, 'no cost was reported');
   assert.equal(dbApi.summarizeTraceSpans(trace, [], { limit: 10, payload: false }).aggregates.tokens_in, null, 'no tokens either');
 });
+
+test('rebuilt spans: a result from before turns were worked out gives its turn no figure', async () => {
+  const { rebuildMissionSpans } = await import('./trace-span-backfill.js');
+  const id = randomUUID();
+  dbApi.createMission(id, 'a', 'old');
+  dbApi.insertEvent(id, 'assistant', { type: 'assistant', message: { content: [{ type: 'text', text: 'x' }] } });
+  dbApi.insertEvent(id, 'result', { type: 'result', total_cost_usd: 0.3, usage: { input_tokens: 9, output_tokens: 8 } });
+  dbApi.insertEvent(id, 'assistant', { type: 'assistant', message: { content: [{ type: 'text', text: 'y' }] } });
+  dbApi.insertEvent(id, 'result', { type: 'result', total_cost_usd: 0.5, timon_turn_usage: { cost_usd: 0.2, input_tokens: 4, output_tokens: 3 } });
+  rebuildMissionSpans({ id, trace_id: id });
+  const turns = dbApi.listSpans(id).filter((s) => s.kind === 'turn');
+  assert.deepEqual(turns.map((s) => [s.cost_usd, s.tokens_in, s.tokens_out]), [[null, null, null], [0.2, 4, 3]]);
+});

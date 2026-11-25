@@ -322,7 +322,7 @@ function RunsSheet({ open, workflow, slug, onClose, onRun }: { open: boolean; wo
                     <div className="mt-1 flex gap-3 text-[10px] tabular-nums text-muted-foreground">
                       <span>{formatDuration(runDuration(run))}</span>
                       <span>{t('workflows.builder.tokens', { n: formatTokensKnown(run.tokens_in, run.tokens_out) })}</span>
-                      {run.cost_usd ? <span>${run.cost_usd.toFixed(3)}</span> : null}
+                      {run.cost_usd != null ? <span>${run.cost_usd.toFixed(3)}</span> : null}
                       {run.error && <span className="truncate text-destructive">{run.error}</span>}
                     </div>
                   </Link>

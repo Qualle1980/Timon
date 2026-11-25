@@ -48,12 +48,11 @@ export function turnUsageView(value: unknown): TurnUsageView | null {
  *  `result` of a turn (`timon_echo`) restates a turn already added. */
 export function resultFigures(payload: Record<string, any>): { cost: number; inT: number; outT: number } {
   if (payload.timon_echo === true) return { cost: 0, inT: 0, outT: 0 };
-  const num = (n: unknown): number => (typeof n === 'number' ? n : 0);
   const turn = turnUsageView(payload.timon_turn_usage);
   return {
     cost: turn?.costUsd ?? 0,
-    inT: turn ? turn.inputTokens ?? 0 : num(payload.usage?.input_tokens),
-    outT: turn ? turn.outputTokens ?? 0 : num(payload.usage?.output_tokens),
+    inT: turn?.inputTokens ?? 0,
+    outT: turn?.outputTokens ?? 0,
   };
 }
 
@@ -68,12 +67,13 @@ export function resultCost(payload: Record<string, unknown>): number | null {
 export function missionFigures(
   stats: { tok: number; cost: number },
   row: { total_cost_usd?: number | null; tokens_in?: number | null; tokens_out?: number | null } | null,
-): { cost: number | null; tokens: number | { in: number; out: number } | null } {
+): { cost: number | null; tokens: number | { in: number | null; out: number | null } | null } {
   const stored = row?.total_cost_usd ?? null;
-  const tokens = { in: row?.tokens_in ?? 0, out: row?.tokens_out ?? 0 };
+  const tokens = { in: row?.tokens_in ?? null, out: row?.tokens_out ?? null };
+  const known = tokens.in !== null || tokens.out !== null;
   return {
     cost: stats.cost > (stored ?? 0) ? stats.cost : stored,
-    tokens: stats.tok > tokens.in + tokens.out ? stats.tok : tokens.in + tokens.out > 0 ? tokens : null,
+    tokens: stats.tok > (tokens.in ?? 0) + (tokens.out ?? 0) ? stats.tok : known ? tokens : null,
   };
 }
 

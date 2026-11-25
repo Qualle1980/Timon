@@ -6948,8 +6948,8 @@ export const dbApi = {
     return db.prepare(
       `SELECT strftime('%Y-%m', t.ts / 1000, 'unixepoch') AS month, t.backend AS backend, SUM(t.replayed = 0) AS turns,
               SUM(t.cost_usd) AS cost_usd, SUM(t.input_tokens) AS tokens_in, SUM(t.output_tokens) AS tokens_out,
-              SUM(t.cost_usd IS NULL) AS unknown_cost_turns,
-              SUM(t.input_tokens IS NULL OR t.output_tokens IS NULL) AS unknown_token_turns
+              SUM(t.replayed = 0 AND t.cost_usd IS NULL) AS unknown_cost_turns,
+              SUM(t.replayed = 0 AND (t.input_tokens IS NULL OR t.output_tokens IS NULL)) AS unknown_token_turns
          FROM turn_usage t JOIN missions m ON m.id = t.mission_id
         WHERE (? IS NULL OR strftime('%Y-%m', t.ts / 1000, 'unixepoch') = ?)
           AND (? IS NULL OR t.backend = ?) AND ${owner.sql}

@@ -322,6 +322,8 @@ test('the prelude adds what each turn cost, not what a process had reported so f
     m.ins('result', { type: 'result', total_cost_usd: reported, usage: { input_tokens: 100, output_tokens: 1 }, timon_turn_usage: { cost_usd: turn, input_tokens: turn === null ? null : 1, output_tokens: 1 } });
   }
   m.ins('result', { type: 'result', total_cost_usd: 9, usage: { input_tokens: 50, output_tokens: 50 }, timon_echo: true });
+  // From before the daemon worked out turns: may be a running total.
+  m.ins('result', { type: 'result', total_cost_usd: 9, usage: { input_tokens: 50, output_tokens: 50 } });
   for (let i = 0; i < 6; i++) m.ins('assistant', says(`row ${i}`));
   const prelude = (await get(`/api/missions/${m.id}?tail=3`)).json.prelude!;
   assert.deepEqual(prelude.stats, { tok: 5, cost: 0.375 });

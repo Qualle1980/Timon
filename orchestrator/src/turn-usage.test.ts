@@ -246,9 +246,10 @@ test('back on a provider after one that reports no amount: its first one is unkn
 test('month: a turn Timon replayed is one turn, what its failure cost is kept', () => {
   const id = mission();
   turn(id, result(0.1, TURN, { subtype: 'error', is_error: true, timon_retry: { attempt: 1 } }), {}, undefined, 'replayed');
+  turn(id, { type: 'result', subtype: 'error', is_error: true, timon_retry: { attempt: 2 } }, {}, undefined, 'replayed');
   turn(id, result(0.2), {}, undefined, 'replayed');
   const [bucket] = dbApi.monthlyTurnUsage({ backend: 'replayed' });
-  assert.equal(bucket!.turns, 1);
+  assert.deepEqual([bucket!.turns, bucket!.unknown_cost_turns, bucket!.unknown_token_turns], [1, 0, 0]);
   near(bucket!.cost_usd, 0.3);
 });
 

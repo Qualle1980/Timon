@@ -183,7 +183,7 @@ export function WorkflowRunPage({ slug, runId }: { slug: string; runId: string }
           <span title={formatDateTime(run.started_at)}>{formatRelative(run.started_at)}</span>
           <span>{formatDuration(runDuration(run))}</span>
           <span>{t('workflows.builder.tokens', { n: tokens })}</span>
-          {run.cost_usd ? <span>${run.cost_usd.toFixed(3)}</span> : null}
+          {run.cost_usd != null ? <span>${run.cost_usd.toFixed(3)}</span> : null}
           {run.error && <span className="max-w-[24ch] truncate text-destructive" title={run.error}>{run.error}</span>}
         </div>
         {active && (

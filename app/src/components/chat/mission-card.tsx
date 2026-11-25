@@ -51,7 +51,7 @@ export function MissionCard({
   const mergedCost = figures.cost;
   const mergedTokens = figures.tokens === null ? null
     : typeof figures.tokens === 'number' ? formatNumber(figures.tokens)
-    : `${formatNumber(figures.tokens.in)} / ${formatNumber(figures.tokens.out)}`;
+    : [figures.tokens.in, figures.tokens.out].map((n) => (n === null ? '—' : formatNumber(n))).join(' / ');
 
   return (
     <div className="p-3">
