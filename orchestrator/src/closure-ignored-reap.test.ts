@@ -227,9 +227,9 @@ test('a question the background gate refuses: the idle reap ends the task instea
     assert.equal(dbApi.getTask(doc.taskId)?.status, 'BLOCKED');
     assert.match(dbApi.getTask(doc.taskId)?.blocked_reason_code ?? '', /"missing":"answer"/);
 
-    // A backend without Timon tools can never close a task: its reply is its report,
-    // asked or not. Code is different: a reply may announce a command still running.
-    const toolless = (type: 'doc' | 'code') => {
+    // A backend without Timon tools can never close a task, but a reply nobody asked
+    // about may be a wait for more: it is no report, whatever the type.
+    const toolless = (type: 'doc' | 'research' | 'code') => {
       const m = reviewMission();
       dbApi.updateTask(m.taskId, { type });
       dbApi.setMissionLlmOverrides(m.missionId, 'closure-ignored-no-tools', 'witness');
@@ -238,11 +238,11 @@ test('a question the background gate refuses: the idle reap ends the task instea
       return m;
     };
     t.mock.method(dbApi, 'countUiDocuments', () => ({ total: 0 }));
-    for (const [type, end] of [['doc', 'DONE'], ['code', 'BLOCKED']] as const) {
+    for (const type of ['doc', 'research', 'code'] as const) {
       const m = toolless(type);
       await cleanTurnsEnd(m.missionId, 1);
       reapedIdle(m.missionId);
-      assert.equal(dbApi.getTask(m.taskId)?.status, end, type);
+      assert.equal(dbApi.getTask(m.taskId)?.status, 'BLOCKED', type);
     }
 
     // A session that exits cleanly after the refusal was not asked either.

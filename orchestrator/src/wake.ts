@@ -1433,9 +1433,7 @@ export const CLOSURE_QUESTION =
  * after that clean turn qualifies.
  *
  * When the background gate refuses the question, a clean turn gets a mark of its
- * own: the idle reap then blocks the task for a person and never replays it. Only the
- * written reply of an agent that has no way to close a task still stands as its report
- * (`task-close-evidence.ts`).
+ * own: the idle reap then blocks the task for a person and never replays it.
  *
  * Exported with an injectable `send` so a test needs no live process.
  */

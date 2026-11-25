@@ -98,13 +98,13 @@ function closureRefused(missionId: string): boolean {
 }
 
 /** Without Timon tools an agent cannot close anything: its last reply is the only
- *  report there will ever be. Never a verdict nor a merged commit, and not for code whose
- *  closure question was refused: the reply may announce a command still running. */
+ *  report there will ever be. Never a verdict nor a merged commit, and not when its closure
+ *  question was refused: the reply may announce work still to come. */
 function replyIsReport(task: TaskRow, missionId: string): boolean {
   if (task.type === 'review' || task.type === 'merge') return false;
   try {
     const mission = dbApi.getMission(missionId);
-    if (task.type === 'code' && closureRefused(missionId)) return false;
+    if (closureRefused(missionId)) return false;
     const backend = mission?.backend_override ?? loadConfig(task.agent_name).backend;
     return !backendCapabilities(backend).timonMcp && !!dbApi.getMissionFinalText(missionId)?.trim();
   } catch {
