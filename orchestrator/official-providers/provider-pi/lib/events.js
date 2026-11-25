@@ -41,10 +41,11 @@ function count(v) {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
 }
 
-/** Sum of what was reported; null as long as nothing was.
- *  @param {number | null} sum @param {unknown} v @returns {number | null} */
-function add(sum, v) {
-  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? (sum ?? 0) + v : sum;
+/** Sum over the calls of a turn; null once one of them did not report it.
+ *  @param {number | null} sum @param {unknown} v @param {boolean} first @returns {number | null} */
+function add(sum, v, first) {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return null;
+  return first ? v : sum === null ? null : sum + v;
 }
 
 /**
@@ -105,10 +106,12 @@ export class PiEventMapper {
     /** @type {string | null} */
     this.stopReason = null;
     this.resulted = false;
+    this.called = false;
   }
 
   /** Clears what belongs to one turn. */
   beginTurn() {
+    this.called = false;
     /** @type {{ input: number | null, output: number | null, cacheRead: number | null, cacheWrite: number | null }} */
     this.usage = { input: null, output: null, cacheRead: null, cacheWrite: null };
     /** @type {number | null} */
@@ -209,12 +212,14 @@ export class PiEventMapper {
   onMessageEnd(message) {
     if (!message || message.role !== 'assistant') return [];
     const usage = asRecord(message.usage);
+    const first = !this.called;
+    this.called = true;
+    this.usage.input = add(this.usage.input, usage?.input, first);
+    this.usage.output = add(this.usage.output, usage?.output, first);
+    this.usage.cacheRead = add(this.usage.cacheRead, usage?.cacheRead, first);
+    this.usage.cacheWrite = add(this.usage.cacheWrite, usage?.cacheWrite, first);
+    this.cost = add(this.cost, asRecord(usage?.cost)?.total, first);
     if (usage) {
-      this.usage.input = add(this.usage.input, usage.input);
-      this.usage.output = add(this.usage.output, usage.output);
-      this.usage.cacheRead = add(this.usage.cacheRead, usage.cacheRead);
-      this.usage.cacheWrite = add(this.usage.cacheWrite, usage.cacheWrite);
-      this.cost = add(this.cost, asRecord(usage.cost)?.total);
       // What the model saw on this call, its own answer included: the context the next call starts from.
       const total = count(usage.totalTokens)
         || count(usage.input) + count(usage.output) + count(usage.cacheRead) + count(usage.cacheWrite);

@@ -325,7 +325,9 @@ test('the prelude adds what each turn cost, not what a process had reported so f
   // From before the daemon worked out turns: may be a running total.
   m.ins('result', { type: 'result', total_cost_usd: 9, usage: { input_tokens: 50, output_tokens: 50 } });
   for (let i = 0; i < 6; i++) m.ins('assistant', says(`row ${i}`));
-  const prelude = (await get(`/api/missions/${m.id}?tail=3`)).json.prelude!;
+  const page = (await get(`/api/missions/${m.id}?tail=3`)).json;
+  assert.equal('turn_usage' in page, false, 'a page does not carry the usage of the whole thread');
+  const prelude = page.prelude!;
   assert.deepEqual(prelude.stats, { tok: 5, cost: 0.375 });
   assert.deepEqual(prelude.totals, { in: 2, out: 3 });
 });

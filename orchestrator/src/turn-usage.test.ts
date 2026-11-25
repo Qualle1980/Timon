@@ -288,3 +288,23 @@ test('the table is added twice without harm and goes with its mission', () => {
   db.prepare(`DELETE FROM missions WHERE id = ?`).run(id);
   assert.deepEqual(dbApi.listTurnUsage(id), []);
 });
+
+test('pi: a call without a figure makes the figure of the whole turn unknown', async () => {
+  const { PiEventMapper } = await import('../official-providers/provider-pi/lib/events.js');
+  const m = new PiEventMapper({ events: {} } as never);
+  const call = (usage?: Record<string, unknown>) => m.onMessageEnd({ role: 'assistant', stopReason: 'stop', content: [], ...(usage ? { usage } : {}) });
+  const end = () => turnUsageOf(m.finish()[0]!.payload);
+  m.beginTurn();
+  call({ input: 10, output: 1, cost: { total: 0.12 } });
+  call({ input: 5, output: 2 });
+  const part = end();
+  assert.deepEqual([part.input_tokens, part.output_tokens, part.cost_usd], [15, 3, null]);
+  m.beginTurn();
+  call({ input: 10, output: 1, cost: { total: 0 } });
+  call();
+  assert.deepEqual([end().input_tokens], [null]);
+  m.beginTurn();
+  call({ input: 1, output: 1, cost: { total: 0.1 } });
+  call({ input: 1, output: 1, cost: { total: 0.1 } });
+  near(end().cost_usd, 0.2);
+});

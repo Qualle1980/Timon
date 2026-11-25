@@ -346,9 +346,11 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${hours}h ${minutes % 60}m`;
 }
 
-/** Input and output tokens together; a dash when neither was reported. */
+/** Input and output tokens together; a floor when one side was not reported, a dash when that says nothing. */
 export function formatTokensKnown(tokensIn: number | null | undefined, tokensOut: number | null | undefined): string {
-  return tokensIn == null && tokensOut == null ? '—' : formatTokens((tokensIn ?? 0) + (tokensOut ?? 0));
+  const total = (tokensIn ?? 0) + (tokensOut ?? 0);
+  if (tokensIn != null && tokensOut != null) return formatTokens(total);
+  return total > 0 ? `≥${formatTokens(total)}` : '—';
 }
 
 export function formatTokens(total: number | null | undefined): string {
