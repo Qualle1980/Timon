@@ -236,6 +236,35 @@ test('a turn after a background question is not held to its guard, and a follow-
     await waitUntil(() => !turnRetryPending(id), 'the end of the replay');
     assert.ok(dbApi.listEvents(id).some((e) => e.type === 'turn_retry_abandoned'));
 
+    // A message sent before the CLI says a first word of the question it already holds:
+    // the question is still the turn that runs. The second time, another message is ahead of it.
+    for (const ahead of [false, true]) {
+      allowed = true;
+      assert.equal(await sendToAgent(id, 'Foreground.'), 'delivered');
+      if (ahead) assert.equal(await sendToAgent(id, 'Ahead.'), 'delivered');
+      assert.equal(await question(), 'delivered');
+      emit(DONE);
+      allowed = false;
+      assert.equal(await sendToAgent(id, 'A return.'), 'delivered');
+      if (ahead) { emit(SAYS); emit(DONE); }
+      const abandoned = () => dbApi.listEvents(id).filter((e) => e.type === 'turn_retry_abandoned').length;
+      const before = abandoned();
+      const sent = input.length;
+      emit(SAYS);
+      emit(API_RETRY);
+      emit(DROPPED);
+      assert.equal(turnRetryPending(id), true, 'control: the question is to be replayed');
+      await waitUntil(() => !turnRetryPending(id), 'the end of the replay');
+      assert.equal(input.length, sent, 'the replay was not sent');
+      assert.equal(abandoned(), before + 1);
+      // The message behind it is work again.
+      emit(SAYS);
+      emit(API_RETRY);
+      emit(DROPPED);
+      await waitUntil(() => input.length > sent, 'the replay of the message');
+      emit(DONE);
+    }
+
     // Marked on the first result while the CLI already holds a follow-up, then it crashes.
     assert.equal(await sendToAgent(id, 'One.'), 'delivered');
     assert.equal(await sendToAgent(id, 'Two.'), 'delivered');
