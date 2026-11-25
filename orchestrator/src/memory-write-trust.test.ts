@@ -181,7 +181,7 @@ test('an open card of an agent in the trash is not accepted', async () => {
   const r = await call('POST', `/api/memory/proposals/${id}`, person, { action: 'accept' });
   assert.equal(r.status, 409, JSON.stringify(r.json));
   assert.equal(dbApi.getProposal(id)?.status, 'pending');
-  assert.equal(dbApi.listRules().some((x) => x.text === 'parked proposal'), false);
+  assert.equal((db.prepare(`SELECT COUNT(*) n FROM memory_rules WHERE text = 'parked proposal'`).get() as { n: number }).n, 0);
 });
 
 test('an account without memory:write (and without agents:manage) is 403 on write', async () => {
@@ -1208,6 +1208,28 @@ test('a repeated proposal is one card, and accepting makes no second rule', asyn
   const late = await call('POST', '/api/memory/rules', mission, body);
   assert.equal(late.status, 409, 'an accepted rule makes no new card');
   assert.equal(dbApi.listPendingProposals().some((p) => p.text === 'okapi rule'), false);
+});
+
+test('accepting a core card raises the rule that is already there, and lowers none', () => {
+  const add = (text: string, rule: string, card: string) => {
+    const ruleId = dbApi.insertRule({ scope: 'agent', agent: 'p07.coder', kind: 'pitfall', text, tier: rule, trust: 'person' } as never);
+    const id = dbApi.insertProposal({ scope: 'agent', agent: 'p07.coder', kind: 'pitfall', text, tier: card, ownerUserId: owner.id });
+    const done = dbApi.decideProposal(id, 'accepted', { actor: 'x' });
+    assert.equal(done?.id, ruleId);
+    assert.equal(dbApi.listRules().filter((r) => r.text === text).length, 1);
+    return dbApi.getRule(ruleId)!.tier;
+  };
+  assert.equal(add('lynx one', 'normal', 'core'), 'core');
+  assert.equal(add('lynx two', 'core', 'normal'), 'core');
+});
+
+test('a pending change of a rule survives the rename of its agent', () => {
+  const ruleId = dbApi.insertRule({ scope: 'agent', agent: 'p07.before', kind: 'pitfall', text: 'puma rule' });
+  const id = dbApi.insertProposal({ scope: 'agent', agent: 'p07.before', kind: 'pitfall', text: 'puma better', action: 'merge',
+    targetRuleId: ruleId, target: dbApi.getRule(ruleId), ownerUserId: owner.id } as never);
+  dbApi.renameAgentRefs('p07.before', 'p07.after');
+  assert.equal(dbApi.getRule(ruleId)?.agent, 'p07.after');
+  assert.equal(dbApi.proposalStale(dbApi.getProposal(id)!), false);
 });
 
 test('the preamble calls a new rule a proposal', async () => {

@@ -219,6 +219,9 @@ export function memoryFor(scope: MemoryCallerScope): ScopedMemory {
         if (!scope.superadmin && row.source !== origin) {
           throw new PluginMemoryError('forbidden', `rule ${id} was not written by this plugin`);
         }
+        if (row.scope === 'global' || row.tier === 'core') {
+          throw new PluginMemoryError('forbidden', 'global and core rules may only be changed by a signed-in person');
+        }
         const removed = deleteMemoryRule(id, actor);
         if (!removed) throw new PluginMemoryError('not_found', `rule not found: ${id}`);
         return view(removed);

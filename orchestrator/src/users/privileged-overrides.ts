@@ -19,7 +19,7 @@
 import type { Request, Response } from 'express';
 import { existsSync, realpathSync } from 'node:fs';
 import { sep } from 'node:path';
-import { dbApi } from '../db.js';
+import { dbApi, type MissionRow } from '../db.js';
 import { auditRequest } from './audit-actor.js';
 import { requestHasPermission, forbidden, isMissionAuth } from './identity.js';
 import { isDeveloperAccount } from './agent-permissions.js';
@@ -824,8 +824,11 @@ export function promptRewriteRefusal(req: Request, target: string): string | nul
 
 /** An orchestrator may read the memory of every agent: only a mission that already may creates one. */
 export function newOrchestratorRefusal(req: Request): string | null {
-  if (!isMissionAuth(req.auth)) return null;
-  const self = tokenMission(req)?.agent_name ?? '';
+  return isMissionAuth(req.auth) ? orchestratorRefusal(tokenMission(req)) : null;
+}
+
+function orchestratorRefusal(mission: MissionRow | null): string | null {
+  const self = mission?.agent_name ?? '';
   return effectiveOrchestration([self]).get(self)?.orchestrates === '*' ? null
     : 'a mission that does not orchestrate every agent does not create an orchestrator';
 }
@@ -839,16 +842,19 @@ export function newOrchestratorRefusal(req: Request): string | null {
  * orchestrates everyone creates it.
  */
 export function memoryHomeRefusal(req: Request, current: AgentConfig | null, next: AgentConfig): string | null {
-  if (!isMissionAuth(req.auth)) return null;
+  return isMissionAuth(req.auth) ? missionHomeRefusal(tokenMission(req), current, next) : null;
+}
+
+/** The same for a mission that comes through a plugin's facade. */
+export function missionHomeRefusal(mission: MissionRow | null, current: AgentConfig | null, next: AgentConfig): string | null {
   const projectOf = (c: AgentConfig): string | null => c.project ?? projectFromCwd(c.cwd) ?? null;
   const wanted = projectOf(next);
   if (current) {
     if (wanted !== projectOf(current)) return 'a mission does not move an agent to another project';
     return (next.role ?? null) === (current.role ?? null) ? null : 'a mission does not change the role of an agent';
   }
-  const refusal = (next.role || 'orchestrator') === 'orchestrator' ? newOrchestratorRefusal(req) : null;
+  const refusal = (next.role || 'orchestrator') === 'orchestrator' ? orchestratorRefusal(mission) : null;
   if (refusal) return refusal;
-  const mission = tokenMission(req);
   const config = (() => { try { return loadConfig(mission?.agent_name ?? ''); } catch { return {}; } })();
   const own = missionMemoryProject(mission, config);
   return own === null || wanted === null || wanted === own ? null : `project "${wanted}" is not the project of this mission`;

@@ -206,6 +206,18 @@ test('rm removes only what this plugin wrote, unless the caller is a superadmin'
   await dispose();
 });
 
+test('a rule a person made core or global is not removed on the plugin path', async () => {
+  const { plugin, dispose } = await pluginWith(['memory:read', 'memory:write'], 'acme-core');
+  for (const patch of [{ tier: 'core' }, { scope: 'global', agent: null }]) {
+    const id = (await as(manager, () => plugin.memory.rules.add(rule(`protected ${JSON.stringify(patch)}`)))).id;
+    dbApi.updateRule(id, patch);
+    await assert.rejects(plugin.memory.rules.rm(id), code('forbidden'));
+    await assert.rejects(as(admin, () => plugin.memory.rules.rm(id)), code('forbidden'));
+    assert.ok(dbApi.getRule(id));
+  }
+  await dispose();
+});
+
 test('a rule of plugin A is not removable by plugin B, nor listable by its job', async () => {
   const a = await pluginWith(['memory:read', 'memory:write'], 'plugin-a');
   const b = await pluginWith(['memory:read', 'memory:write'], 'plugin-b');

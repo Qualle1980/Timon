@@ -5506,6 +5506,9 @@ export const dbApi = {
       // An approval follows the agent it was given to, not its old name.
       db.prepare('UPDATE approval_rules SET agent = ? WHERE agent = ?').run(newName, oldName);
       db.prepare('UPDATE memory_proposals SET agent = ? WHERE agent = ?').run(newName, oldName);
+      // `memoryRuleState` holds the agent's name: the rename alone makes no card stale.
+      db.prepare(`UPDATE memory_proposals SET target_state = json_replace(target_state, '$[3]', ?)
+        WHERE status = 'pending' AND target_state IS NOT NULL AND json_extract(target_state, '$[3]') = ?`).run(newName, oldName);
       db.prepare('UPDATE learnings SET agent = ? WHERE agent = ?').run(newName, oldName);
       // A revoked rule stays revoked under the new name: the sessions it reached moved too.
       db.prepare('UPDATE OR REPLACE agent_session_fences SET agent_name = ? WHERE agent_name = ?').run(newName, oldName);
@@ -9063,9 +9066,11 @@ export const dbApi = {
         }
         // Added by hand or through another card since: one rule, not two.
         const same = p.action === 'new' ? this.findActiveRuleByText(p) : undefined;
-        if (same && same.tier === (p.tier ?? 'normal')) {
+        if (same) {
+          // Accepted as core: the rule that is there becomes it. Never the other way.
+          const raised = p.tier === 'core' && same.tier !== 'core' ? this.updateRule(same.id, { tier: 'core' }) : same;
           db.prepare(`UPDATE memory_audit SET rule_id = ? WHERE rule_id IS NULL AND proposal_id = ?`).run(same.id, p.id);
-          rule = same;
+          rule = raised;
           return;
         }
         const ruleId = this.insertRule({

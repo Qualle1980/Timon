@@ -80,7 +80,11 @@ export function pluginCallUnattended(): boolean {
 
 /** The call is a mission's: what its owner may do is not what it may. */
 export function pluginCallByMission(): boolean {
-  return pluginRequestAls.getStore()?.missionId !== undefined;
+  return pluginCallMission() !== undefined;
+}
+
+export function pluginCallMission(): string | undefined {
+  return pluginRequestAls.getStore()?.missionId;
 }
 
 export function currentPluginUser(): PluginUser | undefined {

@@ -77,6 +77,7 @@ import {
   identityFromRequest,
   pluginCallerAllows,
   pluginCallByMission,
+  pluginCallMission,
   runPluginRequest,
   type PluginUser,
 } from './als.js';
@@ -876,7 +877,7 @@ export function createPluginContext(
       if (!rights.some((r) => pluginCallerAllows(viewer, r))) throw new PluginCallerError(id, wanted);
     }
     if (!host.agents) throw new Error('Agent host unavailable');
-    return host.agents.open({ pluginId: id, job, superadmin: !job && viewer?.isSuperadmin === true, viewer: job ? null : viewer });
+    return host.agents.open({ pluginId: id, job, superadmin: !job && viewer?.isSuperadmin === true, viewer: job ? null : viewer, missionId: pluginCallMission() });
   };
 
   // `agents:manage` covers reading too (an account that manages may read).

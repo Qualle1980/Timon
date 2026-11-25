@@ -177,6 +177,26 @@ test('update reaches only this plugin\'s agents, unless the caller is a superadm
   await dispose();
 });
 
+test('a mission moves no agent to another project through a plugin, nor creates one there', async () => {
+  const { dbApi } = await import('../db.js');
+  const { plugin, dispose } = await pluginWith(['agents:read', 'agents:manage'], 'acme-home');
+  dbApi.upsertProject('home-a', { name: 'A' });
+  dbApi.upsertProject('home-b', { name: 'B' });
+  await as(admin, () => plugin.agents.create(input('home-bot', { project: 'home-a', role: 'coder' })));
+  dbApi.createMission('m-home', 'home-bot', 'work', undefined, 'ada');
+  dbApi.setMissionMemoryProject('m-home', 'home-a');
+  for (const who of [manager, admin]) {
+    const asMission: Identity = { ...who, missionId: 'm-home' };
+    await assert.rejects(as(asMission, () => plugin.agents.update('home-bot', { project: 'home-b' })), code('forbidden'));
+    await assert.rejects(as(asMission, () => plugin.agents.update('home-bot', { role: 'research' })), code('forbidden'));
+    await assert.rejects(as(asMission, () => plugin.agents.create(input('home-spy', { project: 'home-b' }))), code('forbidden'));
+    await as(asMission, () => plugin.agents.update('home-bot', { project: 'home-a', directives: 'same home' }));
+  }
+  await as({ ...manager, missionId: 'm-home' }, () => plugin.agents.create(input('home-mate', { project: 'home-a' })));
+  assert.equal((await as(manager, () => plugin.agents.update('home-bot', { project: 'home-b' }))).project, 'home-b', 'a person may');
+  await dispose();
+});
+
 test('the look: read back, written with the daemon\'s lists, cleared by null', async () => {
   const { plugin, dispose } = await pluginWith(['agents:manage']);
   const made = await as(manager, () => plugin.agents.create(input('hermes-look', {
