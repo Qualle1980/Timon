@@ -75,7 +75,7 @@ import {
   type ProviderRetryTally, type TransientFailureFields,
 } from './turn-retry.js';
 import { turnResultOutcome } from './turn-outcome.js';
-import { turnUsageOf } from './turn-usage.js';
+import { threadTokenTotalsOf, turnUsageOf } from './turn-usage.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
@@ -422,6 +422,8 @@ export type RunningAgent = {
   steerCancelled?: boolean;
   /** The amount this process reported with its last turn, null when that named none (`turn-usage.ts`). */
   reportedCost?: number | null;
+  /** Thread identity for this launch, independent of later mission switches. */
+  usageThread?: { id: string | null; fresh: boolean; reported?: boolean };
   /** The last `result` was a failure: a clean process exit must not say otherwise. */
   lastTurnFailed?: boolean;
   /** The session broke and the process is being stopped: nobody may write to it. */
@@ -2393,6 +2395,7 @@ async function spawnTurn(args: {
 
   const agent: RunningAgent = {
     missionId, agentName, proc, handle, backend, startedAt: Date.now(),
+    usageThread: { id: resumeSession, fresh: resumeSession === null },
     // A fresh spawn always begins a turn — there's a user message
     // primed into the args/stdin that claude is about to process. A
     // reattached session is mid-turn only if its `result` never came back;
@@ -6583,14 +6586,14 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // takes the failure for the answer.
   let stored = payload;
   let replaying = false;
-  // The second failed `result` of a turn already judged: it restates the
-  // verdict, and must not close the turn (or count it) a second time.
-  let echo = false;
+  const threadTotals = type === 'result' ? threadTokenTotalsOf(payload) : null;
+  // A one-shot process can complete only one turn.
+  let echo = !!threadTotals && !agent.backend.persistentProcess && agent.usageThread?.reported === true;
   if (type === 'result') {
     if (transient) {
       const judged = judgeTransientTurn(agent, payload, unattended);
       const fields = judged.fields;
-      echo = judged.echo;
+      echo ||= judged.echo;
       stored = { ...(payload as Record<string, unknown>), ...fields };
       replaying = !!fields.timon_retry;
       // An unattended turn the provider dropped AND Timon's replays could not
@@ -6616,17 +6619,33 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     if (echo) stored = { ...(stored as Record<string, unknown>), timon_echo: true };
     agent.providerRetries = undefined;
   }
-  const usage = type === 'result' && !echo ? turnUsageOf(stored, {
+  const seen = type === 'result' && !echo ? {
     processCost: agent.reportedCost,
     earlierCost: agent.reportedCost === undefined ? dbApi.lastReportedCost(agent.missionId, agent.backend.name) : null,
-  }) : null;
-  if (usage) {
+  } : null;
+  // Before `recordSpans`, which closes the turn.
+  const turnKey = type === 'result' ? agent.spans.turn?.id : undefined;
+  let threadResult: ReturnType<typeof dbApi.insertThreadUsageResult> | undefined;
+  if (seen && threadTotals && agent.usageThread) {
+    try {
+      threadResult = dbApi.insertThreadUsageResult({
+        missionId: agent.missionId, backend: agent.backend.name,
+        payload: stored as Record<string, unknown>, thread: agent.usageThread, totals: threadTotals, seen,
+      });
+      agent.usageThread.reported = true;
+    } catch (e) {
+      console.warn(`[usage] mission ${agent.missionId}: thread usage not recorded: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  const usage = seen && !threadResult ? turnUsageOf(stored, seen) : null;
+  if (threadResult) {
+    agent.reportedCost = threadResult.payload.timon_turn_usage.reported_cost_usd;
+    stored = threadResult.payload;
+  } else if (usage) {
     agent.reportedCost = usage.reported_cost_usd;
     stored = { ...(stored as Record<string, unknown>), timon_turn_usage: { ...usage, backend: baseBackendId(agent.backend.name) } };
   }
-  // Before `recordSpans`, which closes the turn.
-  const turnKey = type === 'result' ? agent.spans.turn?.id : undefined;
-  const row = dbApi.insertEvent(agent.missionId, type, stored);
+  const row = threadResult?.row ?? dbApi.insertEvent(agent.missionId, type, stored);
   // Trace spans (PRD §4.2): after the event, never before it, and never able
   // to fail it — `recordSpans` swallows everything (§12.1).
   recordSpans(agent.backend, agent.spans, stored === payload ? ev : { type, payload: stored }, row.id);
@@ -6636,12 +6655,13 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       try {
         dbApi.recordTurnUsage({
           missionId: agent.missionId,
-          turnKey: turnKey ?? `event:${row.id}`,
+          turnKey: (!threadTotals && turnKey) || `event:${row.id}`,
           eventId: row.id,
           ts: row.timestamp,
           backend: agent.backend.name,
           requestedModel: dbApi.getMission(agent.missionId)?.model_override ?? null,
           usage,
+          threadTokens: threadTotals !== null,
           replayed: (stored as Record<string, unknown>).timon_retry !== undefined,
         });
       } catch (e) {
@@ -6699,6 +6719,10 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   }
   const sid = agent.backend.extractSessionId(ev);
   if (sid) {
+    const thread = agent.usageThread;
+    if (thread && thread.id !== sid) {
+      agent.usageThread = { id: sid, fresh: thread.fresh && thread.id === null };
+    }
     try { dbApi.setMissionSession(agent.missionId, sid); } catch {}
   }
   bus.publish({

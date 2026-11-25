@@ -1355,6 +1355,9 @@ applies to any provider; the sections after it are what each CLI taught.
   as `-i <file>`. The session lives in a per-mission home that outlives the
   process, a killed mission included: `codex exec resume` finds the thread again,
   so declare `resumable: true` with a `notFound` for a purged rollout.
+- Declare `counters: { tokens: 'thread' }` for the running total in `turn.completed`.
+  Timon subtracts the previous total for that thread. Report input and output
+  as received, with cached input included in input and reasoning included in output.
 - Permissions are a sandbox frozen at launch (`read-only`, `workspace-write`,
   `danger-full-access`). `git commit` inside a sandboxed worktree needs the git
   directories writable: ask `ctx.provider.git.writableRoots(cwd)`; you cannot run

@@ -12,10 +12,11 @@ process.env.TIMON_HOME = home;
 process.env.PATH = join(home, 'empty-bin');
 writeFileSync(join(home, 'timon.config.json'), JSON.stringify({ agents: {} }));
 
-const { turnUsageOf, initTurnUsage } = await import('./turn-usage.js');
+const { turnUsageOf, initTurnUsage, threadTokenTotalsOf } = await import('./turn-usage.js');
 const { resultSuccessEvent, resultErrorEvent } = await import('./backends/codecs/events.js');
 const { quotaAnswerKind } = await import('./rate-limit.js');
 const { db, dbApi } = await import('./db.js');
+const { mapCodexEvent } = await import('../official-providers/provider-codex/lib/events.js');
 
 const TURN = { cost: 'turn', tokens: 'turn' };
 const PROCESS = { cost: 'process', tokens: 'turn' };
@@ -42,6 +43,83 @@ function turn(id: string, payload: Record<string, unknown>, proc: { cost?: numbe
   dbApi.recordTurnUsage(write);
   return write;
 }
+
+const total = (input: number, output: number, cached: number) => ({
+  input_tokens: input, output_tokens: output, cached_input_tokens: cached,
+});
+
+function codexReport(
+  missionId: string, usage: Record<string, unknown>, fresh = false,
+  { threadId = 'thread', backend = 'codex', api = dbApi } = {},
+) {
+  const [event] = mapCodexEvent({ type: 'turn.completed', usage });
+  const payload = event!.payload;
+  const totals = threadTokenTotalsOf(payload);
+  assert.ok(totals);
+  const saved = api.insertThreadUsageResult({
+    missionId, backend, payload, thread: { id: threadId, fresh }, totals, seen: { earlierCost: null },
+  });
+  const { input_tokens, output_tokens, cached_read_tokens } = saved.payload.timon_turn_usage;
+  return [input_tokens, output_tokens, cached_read_tokens];
+}
+
+test('upgrading P10 keeps old usage and a resumed Codex report seeds an unknown turn', () => {
+  const id = mission();
+  turn(id, { type: 'result', usage: { input_tokens: 10_000, output_tokens: 100 } }, {}, undefined, 'codex');
+  db.exec('DROP TABLE thread_token_totals; ALTER TABLE turn_usage DROP COLUMN thread_tokens;');
+  initTurnUsage(db);
+  initTurnUsage(db);
+  assert.equal(dbApi.listTurnUsage(id).length, 1);
+  assert.deepEqual(codexReport(id, total(15_000, 150, 2_000)), [null, null, null]);
+  assert.equal(dbApi.getMission(id)!.tokens_in, 10_000);
+  assert.deepEqual(codexReport(id, total(20_000, 200, 2_500)), [5_000, 50, 500]);
+  const row = dbApi.getMission(id)!;
+  assert.deepEqual([row.tokens_in, row.tokens_out], [15_000, 150]);
+});
+
+test('a lower Codex total is unknown for that field and becomes its new base', () => {
+  const id = mission();
+  assert.deepEqual(codexReport(id, total(10_000, 100, 2_000), true), [10_000, 100, 2_000]);
+  assert.deepEqual(codexReport(id, total(4_000, 110, 1_000)), [null, 10, null]);
+  assert.deepEqual(codexReport(id, total(7_000, 140, 1_500)), [3_000, 30, 500]);
+  assert.equal(dbApi.getMission(id)!.tokens_in, 13_000);
+});
+
+test('missing and invalid Codex fields leave the last valid totals intact', () => {
+  const id = mission();
+  assert.deepEqual(codexReport(id, { output_tokens: 100, cached_input_tokens: 2_000 }, true), [null, 100, 2_000]);
+  assert.deepEqual(codexReport(id, total(10_000, 120, 2_250)), [null, 20, 250]);
+  assert.deepEqual(codexReport(id, { output_tokens: -1, cached_input_tokens: 2_500.5 }), [null, null, null]);
+  assert.deepEqual(codexReport(id, total(11_000, 125, 2_500)), [1_000, 5, 250]);
+});
+
+test('Codex baselines follow the backend instance and thread through mission switches', () => {
+  const id = mission();
+  codexReport(id, total(10_000, 100, 2_000), true);
+  turn(id, result(0.1), {}, undefined, 'pi');
+  assert.deepEqual(codexReport(id, total(12_000, 120, 2_100), false, { backend: 'codex@another' }), [null, null, null]);
+  assert.deepEqual(codexReport(id, total(1_000, 10, 100), true, { threadId: 'new-thread' }), [1_000, 10, 100]);
+  assert.deepEqual(codexReport(id, total(15_000, 150, 2_500)), [5_000, 50, 500]);
+  assert.equal(dbApi.getMission(id)!.tokens_in, 16_010);
+});
+
+test('Codex resumes from the database after the writer restarts', async () => {
+  const id = mission();
+  const open = async () => await import(`./db.js?thread-usage=${randomUUID()}`) as typeof import('./db.js');
+  const first = await open();
+  try {
+    assert.deepEqual(codexReport(id, total(10_000, 100, 2_000), true, { api: first.dbApi }), [10_000, 100, 2_000]);
+  } finally {
+    first.db.close();
+  }
+  const restarted = await open();
+  try {
+    assert.deepEqual(codexReport(id, total(15_000, 150, 2_500), false, { api: restarted.dbApi }), [5_000, 50, 500]);
+    assert.deepEqual(restarted.dbApi.listTurnUsage(id).map((r) => r.input_tokens), [10_000, 5_000]);
+  } finally {
+    restarted.db.close();
+  }
+});
 
 test('codecs: what was not reported is absent or null, a known zero stays 0', () => {
   const bare = resultSuccessEvent().payload as Record<string, unknown>;
