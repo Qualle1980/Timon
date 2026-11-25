@@ -30,7 +30,7 @@ export function ruleReadableBy(r: MemoryRuleRow, reader: MemoryReader): boolean 
 
 /** `reader`: a mission, which sees and counts what its own agent and project hold only. */
 export function memoryOverview(viewer: DbViewer | null, reader?: MemoryReader): MemoryOverview {
-  const c = dbApi.memoryCounts(reader?.agent ?? null);
+  const c = dbApi.memoryCounts(reader);
   const rules = reader ? dbApi.listRules().filter((r) => ruleReadableBy(r, reader)).length : c.rules;
   const projects = reader ? Number(reader.project !== null) : listProjects().length;
   const pending = scopedDb(viewer).listPendingProposals().filter((p) => !reader
@@ -55,12 +55,14 @@ export function memoryOverview(viewer: DbViewer | null, reader?: MemoryReader): 
  * What a proposal changes, without its bookkeeping. A rule that changed since
  * may be out of a mission's reach now: the mission gets no text of it.
  */
-function targetView(p: MemoryProposalRow, mission: boolean): Pick<MemoryOverview['proposals'][number], 'targetText' | 'change' | 'stale'> {
+function targetView(p: MemoryProposalRow, mission: boolean): Pick<MemoryOverview['proposals'][number], 'target' | 'targetText' | 'change' | 'stale'> {
   const stale = dbApi.proposalStale(p);
-  const text = (id: number | null): string | null => (id === null || (stale && mission) ? null : dbApi.getRule(id)?.text ?? null);
+  const ruleOf = (id: number | null) => (id === null || (stale && mission) ? undefined : dbApi.getRule(id));
+  const rule = ruleOf(p.target_rule_id);
   const { into, intoState: _state, ...fields } = JSON.parse(p.change ?? '{}') as MemoryRuleChange;
-  const change = p.change === null ? null : into === undefined ? fields : { ...fields, intoText: text(into) };
-  return { targetText: text(p.target_rule_id), change, stale };
+  const change = p.change === null ? null : into === undefined ? fields : { ...fields, intoText: ruleOf(into)?.text ?? null };
+  const target = rule ? { scope: rule.scope, project: rule.project, agent: rule.agent, role: rule.role, tier: rule.tier } : null;
+  return { target, targetText: rule?.text ?? null, change, stale };
 }
 
 /** `onlySource` restricts the hits to the rules carrying that `source` (a plugin's own). */

@@ -200,7 +200,7 @@ export function applyCuration(
     const rationale = d.action === 'supersede'
       ? `${d.rationale ?? 'synthesis proposes a replacement'}; target_rule_id=${d.targetId ?? '?'}`
       : (d.rationale ?? 'synthesis proposes a new rule');
-    dbApi.insertProposal({
+    const proposalId = dbApi.insertProposal({
       scope: effScope, project, agent: ruleAgent,
       kind: d.kind ?? 'pitfall', text: d.text, rationale,
       clusterSize: d.clusterSize ?? 1, source: 'synthesis', role, tier: d.tier ?? null,
@@ -211,7 +211,7 @@ export function applyCuration(
       ...auditBase,
       action: d.action === 'supersede' ? 'supersede' : 'new',
       targetRuleId: d.action === 'supersede' ? d.targetId ?? null : null,
-      candidateText: d.text, rationale,
+      candidateText: d.text, rationale, proposalId,
     });
     stats.proposed++;
     if (d.action === 'supersede') stats.superseded++;

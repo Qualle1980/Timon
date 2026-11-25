@@ -1,11 +1,11 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
-import { decisionUrl, proposalAudience, proposalChange, type MemoryProposal } from './proposal-view';
+import { decisionUrl, proposalAudience, proposalChange, targetLine, type MemoryProposal } from './proposal-view';
 
 const base: MemoryProposal = {
   id: 7, text: 'new', rationale: null, scope: 'global', slug: null, agent: null, role: null,
-  tier: null, action: 'new', targetText: null, change: null, stale: false,
+  tier: null, action: 'new', targetText: null, target: null, change: null, stale: false,
 };
 
 test('a proposal without a project is decided by its id', () => {
@@ -17,6 +17,12 @@ test('the audience names its target', () => {
   assert.equal(proposalAudience({ scope: 'project', slug: 'a' }), 'Project a');
   assert.equal(proposalAudience({ scope: 'role', role: 'merger' }), 'Role merger');
   assert.equal(proposalAudience({ scope: 'agent', agent: 'x' }), 'Agent x');
+});
+
+test('the changed rule is shown with its audience, even with the same wording', () => {
+  assert.equal(targetLine(base), null);
+  const target = { scope: 'project', project: 'a', agent: null, role: null, tier: 'normal' };
+  assert.equal(targetLine({ target, targetText: base.text }), 'Today, Project a: new');
 });
 
 test('each proposal says what accepting it does', () => {

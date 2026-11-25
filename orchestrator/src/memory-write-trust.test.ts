@@ -29,6 +29,7 @@ const { createBodyParser } = await import('./kernel/body-parser.js');
 const { registerRoutes: memory } = await import('./plugins-bundled/memory/routes.js');
 const { registerRoutes: agents } = await import('./plugins-bundled/agents/routes.js');
 const { registerRoutes: projects } = await import('./plugins-bundled/projects/routes.js');
+const { registerRoutes: workflows } = await import('./plugins-bundled/workflows/routes.js');
 const { issueMissionApiToken } = await import('./users/api-tokens.js');
 const { SESSION_COOKIE, hashSessionToken, issueSessionToken } = await import('./users/session.js');
 const { agentDir } = await import('./paths.js');
@@ -99,6 +100,7 @@ app.use(createBodyParser());
 memory(app);
 agents(app);
 projects(app);
+workflows(app);
 const server = app.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -824,7 +826,7 @@ test('a search in one project returns no memory of another, and a mission sees n
   const hits = (await call('GET', '/api/memory/search?q=wombat&project=proj-a', person)).json.hits as Array<{ text: string }>;
   assert.deepEqual(hits.map((h) => h.text).sort(), ['wombat fact of proj-a', 'wombat habit of proj-a']);
   const counts = (await call('GET', '/api/memory/overview', mission)).json.counts as Record<string, number>;
-  const own = db.prepare(`SELECT COUNT(*) n FROM learnings WHERE agent = 'p07.coder'`).get() as { n: number };
+  const own = db.prepare(`SELECT COUNT(*) n FROM learnings WHERE agent = 'p07.coder' AND project = 'proj-a'`).get() as { n: number };
   assert.equal(counts.facts, own.n);
   assert.equal(counts.projects, 1);
   assert.ok(counts.rules! < (db.prepare('SELECT COUNT(*) n FROM memory_rules').get() as { n: number }).n);
@@ -913,6 +915,81 @@ test('a decision that came too late says what was decided', async () => {
   assert.equal((await call('POST', `/api/memory/proposals/${id}`, person, { action: 'reject' })).status, 200);
   const late = await call('POST', `/api/memory/proposals/${id}`, person, { action: 'accept' });
   assert.deepEqual([late.json.changed, late.json.status], [false, 'rejected']);
+});
+
+test('a mission puts no memory node in a workflow, and a workflow only proposes rules', async () => {
+  const node = { id: 'm', type: 'memory.write', label: 'm', position: { x: 0, y: 0 }, config: { text: 'gecko rule', kind: 'pitfall', scope: 'global' } };
+  const start = { id: 's', type: 'trigger.manual', label: 's', position: { x: 0, y: 0 }, config: {} };
+  const draft = (nodes: unknown[]) => ({
+    schemaVersion: 1, nodes, edges: nodes.length > 1 ? [{ id: 'e', from: 's', fromPort: 'out', to: 'm', toPort: 'in', condition: null }] : [], variables: [], settings: {},
+  });
+  const body = (nodes: unknown[]) => ({ slug: `wf-${randomUUID().slice(0, 8)}`, name: 'wf', agent_name: 'p07.coder', draft: draft(nodes) });
+  for (const type of ['memory.write', 'memory.read']) {
+    const config = type === 'memory.read' ? { query: 'x', project: 'proj-b' } : node.config;
+    const r = await call('POST', '/api/workflows', mission, body([start, { ...node, type, config }]));
+    assert.equal(r.status, 403, JSON.stringify(r.json));
+    assert.equal(r.json.code, 'workflow_memory_by_agent', JSON.stringify(r.json));
+  }
+  const own = await call('POST', '/api/workflows', mission, body([start]));
+  assert.equal(own.status, 201, JSON.stringify(own.json));
+  const ownId = (own.json.workflow as { id: string }).id;
+  assert.equal((await call('PUT', `/api/workflows/${ownId}`, mission, { draft: draft([start, node]) })).status, 403);
+
+  const made = await call('POST', '/api/workflows', person, body([start, node]));
+  assert.equal(made.status, 201, JSON.stringify(made.json));
+  const wf = (made.json.workflow as { id: string }).id;
+  assert.equal((await call('POST', `/api/workflows/${wf}/run`, mission, { draft: true })).status, 403, 'a draft no person published');
+  dbApi.insertWorkflowVersion({ workflow_id: wf, version: 1, definition: JSON.stringify(draft([start, node])), published_at: Date.now(), published_by: null });
+  db.prepare('UPDATE workflows SET published_version = 1 WHERE id = ?').run(wf);
+  const { advance, createRun } = await import('./workflows/engine.js');
+  const run = createRun(wf, { trigger: { kind: 'api' } });
+  await advance(run.id);
+  for (let i = 0; i < 100 && !dbApi.listPendingProposals().some((p) => p.text === 'gecko rule'); i += 1) await new Promise((r) => setTimeout(r, 20));
+  const p = dbApi.listPendingProposals().find((x) => x.text === 'gecko rule');
+  assert.deepEqual([p?.scope, p?.source, p?.owner_user_id], ['global', 'workflow', owner.id]);
+  assert.equal(dbApi.listRules().some((r) => r.text === 'gecko rule'), false);
+});
+
+test('a restricted mission creates no project with an orchestrator of its own', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'p07-proj-'));
+  const r = await call('POST', '/api/projects', mission, { slug: 'proj-orch', cwd, with_orchestrator: true });
+  assert.equal(r.status, 403, JSON.stringify(r.json));
+  assert.match(JSON.stringify(r.json), /orchestrator/);
+  assert.equal(dbApi.getProjectRow('proj-orch'), undefined, 'nothing was created');
+  assert.equal((await call('POST', '/api/projects/demo', mission, {})).status, 403);
+});
+
+test('an agent moved to another project leaves the facts of the old one', async () => {
+  for (const p of ['proj-a', 'proj-b']) dbApi.insertLearning({ agent: 'p07.coder', project: p, kind: 'pitfall', text: `ibex fact of ${p}`, hash: `ibex-${p}` });
+  const facts = async (auth: Auth) => ((await call('GET', '/api/agents/p07.coder/learnings', auth)).json.facts as Array<{ text: string }>).map((f) => f.text).filter((t) => t.startsWith('ibex')).sort();
+  assert.deepEqual(await facts(mission), ['ibex fact of proj-a']);
+  assert.deepEqual(await facts(person), ['ibex fact of proj-a', 'ibex fact of proj-b']);
+  const counts = (await call('GET', '/api/memory/overview', mission)).json.counts as { facts: number };
+  const own = db.prepare(`SELECT COUNT(*) n FROM learnings WHERE agent = 'p07.coder' AND project = 'proj-a'`).get() as { n: number };
+  assert.equal(counts.facts, own.n);
+});
+
+test('two proposals with one wording keep their own journal rows', async () => {
+  const anchor = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: `twin anchor ${randomUUID()}` });
+  const first = synthesis({ action: 'new', ruleScope: 'project', text: 'twin wording' }, anchor);
+  const second = synthesis({ action: 'new', ruleScope: 'global', text: 'twin wording' }, anchor);
+  const texts = () => (db.prepare(`SELECT candidate_text FROM memory_audit WHERE candidate_text = 'twin wording' AND action = 'new'`).all()).length;
+  assert.equal(texts(), 2);
+  const rule = (await decide(first.id)).json.rule as { id: number };
+  assert.equal((await call('DELETE', `/api/memory/rules/${rule.id}`, person)).status, 200);
+  assert.equal(texts(), 1, 'the other proposal is still open');
+  const other = (await decide(second.id)).json.rule as { id: number };
+  assert.equal((await call('DELETE', `/api/memory/rules/${other.id}`, { kind: 'cookie', token: adminSession })).status, 200);
+  assert.equal(texts(), 0);
+});
+
+test('the overview names whom the changed rule reaches today', async () => {
+  const id = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: `reach ${randomUUID()}` });
+  const p = synthesis({ action: 'supersede', targetId: id, ruleScope: 'global', text: dbApi.getRule(id)!.text }, id);
+  const r = await call('GET', '/api/memory/overview', { kind: 'cookie', token: adminSession });
+  const shown = (r.json.proposals as Array<{ id: number; scope: string; target: { scope: string; project: string | null; tier: string } | null }>).find((x) => x.id === p.id)!;
+  assert.equal(shown.scope, 'global');
+  assert.deepEqual([shown.target?.scope, shown.target?.project, shown.target?.tier], ['project', 'proj-a', 'normal']);
 });
 
 test('person can delete and patch', async () => {

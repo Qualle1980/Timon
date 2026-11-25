@@ -14,7 +14,7 @@ import { ensureProjectOrchestrator, inheritedLlm, previewRoleAgent, roleForTaskT
 import { readProjectIcon, saveProjectIcon } from '../../uploads.js';
 import { createDemoProject } from '../../project-demo.js';
 import { isMissionAuth, rejectIfDenied } from '../../users/identity.js';
-import { agentConfigRefusal, agentWideningDenied, isPrivilegedCaller, overrideAuthority, rejectOverride } from '../../users/privileged-overrides.js';
+import { agentConfigRefusal, agentWideningDenied, isPrivilegedCaller, newOrchestratorRefusal, overrideAuthority, rejectOverride } from '../../users/privileged-overrides.js';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import {
@@ -187,8 +187,14 @@ export function registerRoutes(app: Router): void {
   // of directories a spawn override may target — `privileged-overrides.ts`)
   // is `projects:manage` (SECU-USERS U-3). Reads stay open: slugs and meta
   // are what every picker needs.
+  const rejectNewOrchestrator = (req: Request, res: Response): boolean => {
+    const refusal = newOrchestratorRefusal(req);
+    if (refusal) rejectOverride(req, res, 'agent.config_denied', 'project:(new)', refusal);
+    return refusal !== null;
+  };
   app.post('/api/projects', (req, res) => {
     if (rejectIfDenied(req, res, 'projects:manage')) return;
+    if ((req.body as { with_orchestrator?: unknown } | undefined)?.with_orchestrator === true && rejectNewOrchestrator(req, res)) return;
     try {
       const { project, warnings } = createProjectFromBody(req.body, writerOf(req));
       // The onboarding tour asks for it: a project it creates has its own
@@ -208,6 +214,7 @@ export function registerRoutes(app: Router): void {
   // The developer tour's sample repository: same right as any project creation.
   app.post('/api/projects/demo', (req, res) => {
     if (rejectIfDenied(req, res, 'projects:manage')) return;
+    if (rejectNewOrchestrator(req, res)) return;
     try {
       res.json(createDemoProject({ inherit: inheritedLlm(req.auth?.missionId), origin: todoOriginFromRequest(req) }));
     } catch (err) {

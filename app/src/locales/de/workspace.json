@@ -87,6 +87,7 @@
     "dangerZoneHint": "Das Löschen eines Projekts ist endgültig."
   },
   "memoryPage": {
+    "targetToday": "Heute, {audience}: {text}",
     "alreadyDecided": "Über diesen Vorschlag wurde schon entschieden.",
     "audienceProject": "Projekt {name}", "audienceRole": "Rolle {name}", "audienceAgent": "Agent {name}",
     "audienceGlobal": "Alle", "core": "Kern", "changeNew": "Fügt eine Regel hinzu",

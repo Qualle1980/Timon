@@ -10,6 +10,8 @@ export type MemoryOverview = {
     /** What accepting does: a new rule, or a change of the rule `targetText` quotes. */
     action: 'new' | 'merge' | 'supersede' | 'update';
     targetText: string | null;
+    /** Whom that rule reaches today. */
+    target: { scope: string; project: string | null; agent: string | null; role: string | null; tier: string } | null;
     /** An `update`: the fields it sets; `intoText`: the rule that absorbs the target. */
     change: {
       scope?: string; project?: string | null; agent?: string | null; role?: string | null;

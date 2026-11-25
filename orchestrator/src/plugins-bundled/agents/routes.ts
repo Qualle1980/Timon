@@ -942,6 +942,8 @@ export function registerRoutes(app: express.IRouter): void {
       const existing = existsSync(agentDir(body.name))
         ? (() => { try { return loadConfig(body.name!); } catch { return null; } })()
         : null;
+      // A mission's save that does not mention them keeps the agent where it is.
+      if (existing && isMissionAuth(req.auth)) body.config = { ...(existing.project !== undefined && { project: existing.project }), ...(existing.role !== undefined && { role: existing.role }), ...body.config };
       const move = memoryHomeRefusal(req, existing, body.config ?? {});
       if (move) {
         rejectOverride(req, res, 'agent.config_denied', `agent:${body.name}`, move);

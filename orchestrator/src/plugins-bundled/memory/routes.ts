@@ -100,9 +100,12 @@ function requestActor(req: Request): { kind: string; id: string | null } {
 /** Project of the authenticated mission (agent config / cwd), never from the body. */
 function missionProject(req: Request): string | null {
   const mission = tokenMission(req);
-  if (!mission) return null;
+  return mission ? agentProject(mission.agent_name) : null;
+}
+
+function agentProject(agent: string): string | null {
   try {
-    const cfg = loadConfig(mission.agent_name);
+    const cfg = loadConfig(agent);
     return cfg.project ?? projectFromCwd(cfg.cwd) ?? null;
   } catch {
     return null;
@@ -316,7 +319,7 @@ export function registerRoutes(app: Router): void {
     if (rejectUnlessAny(req, res, AGENT_READ)) return;
     if (rejectForeignMemoryRead(req, res, { agent: req.params.name })) return;
     try {
-      res.json({ facts: dbApi.groupedLearnings(req.params.name) });
+      res.json({ facts: dbApi.groupedLearnings(req.params.name, isMissionAuth(req.auth) ? agentProject(req.params.name) : undefined) });
     } catch (err) {
       res.status(400).json(apiError('memory_file_refused', (err as Error).message, { detail: (err as Error).message }));
     }

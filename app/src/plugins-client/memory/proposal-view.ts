@@ -15,6 +15,8 @@ export type MemoryProposal = {
   action: 'new' | 'merge' | 'supersede' | 'update';
   /** The rule as it is now; null when the proposal changes none. */
   targetText: string | null;
+  /** Whom that rule reaches today. */
+  target: (Target & { tier: string }) | null;
   change: (Target & { tier?: string; status?: string; intoText?: string | null }) | null;
   /** The rule changed since the proposal: it can only be rejected. */
   stale: boolean;
@@ -33,6 +35,12 @@ export function proposalAudience(p: Target & { slug?: string | null }): string {
     case 'global': return t('memoryPage.audienceGlobal');
     default: return p.scope ?? '?';
   }
+}
+
+/** The rule a proposal changes, as it is today; null when it changes none. */
+export function targetLine(p: Pick<MemoryProposal, 'target' | 'targetText'>): string | null {
+  if (!p.target || p.targetText === null) return null;
+  return t('memoryPage.targetToday', { audience: proposalAudience(p.target), text: p.targetText });
 }
 
 export function proposalChange(p: Pick<MemoryProposal, 'action' | 'change' | 'text' | 'targetText'>): string {

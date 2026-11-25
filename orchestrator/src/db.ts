@@ -1709,6 +1709,10 @@ CREATE TABLE IF NOT EXISTS memory_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_run ON memory_audit(run_id);
 `);
+// The proposal a journal row is about: accepting it makes the row the new rule's.
+if (!(db.prepare(`PRAGMA table_info(memory_audit)`).all() as { name: string }[]).some((c) => c.name === 'proposal_id')) {
+  db.exec(`ALTER TABLE memory_audit ADD COLUMN proposal_id INTEGER`);
+}
 
 // Background model-call counters (P09): per reason and UTC day. Additive and
 // idempotent — CREATE TABLE IF NOT EXISTS on every boot.
@@ -8618,19 +8622,21 @@ export const dbApi = {
   countLearnings(): number {
     return (db.prepare(`SELECT COUNT(*) n FROM learnings`).get() as { n: number }).n;
   },
-  /** Aggregated counters for the Memory page; `agent`: the facts of that one only. */
-  memoryCounts(agent: string | null = null): { learnings: number; pitfalls: number; rules: number } {
+  /** Aggregated counters for the Memory page; `reader`: the facts of one agent in its project only. */
+  memoryCounts(reader?: { agent: string; project: string | null }): { learnings: number; pitfalls: number; rules: number } {
+    const where = reader ? 'agent = ? AND project IS ?' : '1=1';
+    const args = reader ? [reader.agent, reader.project] : [];
     return {
-      learnings: (db.prepare(`SELECT COUNT(*) n FROM learnings WHERE ? IS NULL OR agent = ?`).get(agent, agent) as { n: number }).n,
-      pitfalls: (db.prepare(`SELECT COUNT(*) n FROM learnings WHERE kind='pitfall' AND (? IS NULL OR agent = ?)`).get(agent, agent) as { n: number }).n,
+      learnings: (db.prepare(`SELECT COUNT(*) n FROM learnings WHERE ${where}`).get(...args) as { n: number }).n,
+      pitfalls: (db.prepare(`SELECT COUNT(*) n FROM learnings WHERE kind='pitfall' AND ${where}`).get(...args) as { n: number }).n,
       rules: (db.prepare(`SELECT COUNT(*) n FROM memory_rules`).get() as { n: number }).n,
     };
   },
   /** An agent's learnings grouped by hash (count = occurrences, text/kind =
    *  the most recent). Replaces groupLearnings(file) for the legacy route. */
-  groupedLearnings(agent: string): { hash: string; kind: string; text: string; count: number; lastTs: string }[] {
-    const rows = db.prepare(`SELECT hash, kind, text, ts FROM learnings WHERE agent=? ORDER BY ts`)
-      .all(agent) as { hash: string | null; kind: string; text: string; ts: number }[];
+  groupedLearnings(agent: string, project?: string | null): { hash: string; kind: string; text: string; count: number; lastTs: string }[] {
+    const rows = db.prepare(`SELECT hash, kind, text, ts FROM learnings WHERE agent=? AND (? = 0 OR project IS ?) ORDER BY ts`)
+      .all(agent, project === undefined ? 0 : 1, project ?? null) as { hash: string | null; kind: string; text: string; ts: number }[];
     const byHash = new Map<string, { hash: string; kind: string; text: string; count: number; lastTsNum: number }>();
     for (const r of rows) {
       const key = r.hash ?? `${r.kind}:${r.text}`;
@@ -8776,13 +8782,13 @@ export const dbApi = {
   logMemoryAudit(a: {
     runId?: string | null; scope?: string | null; project?: string | null; agent?: string | null;
     action: string; ruleId?: number | null; targetRuleId?: number | null;
-    candidateText?: string | null; rationale?: string | null;
+    candidateText?: string | null; rationale?: string | null; proposalId?: number | null;
   }): void {
     db.prepare(
-      `INSERT INTO memory_audit (ts, run_id, scope, project, agent, action, rule_id, target_rule_id, candidate_text, rationale)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO memory_audit (ts, run_id, scope, project, agent, action, rule_id, target_rule_id, candidate_text, rationale, proposal_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(Date.now(), a.runId ?? null, a.scope ?? null, a.project ?? null, a.agent ?? null,
-      a.action, a.ruleId ?? null, a.targetRuleId ?? null, a.candidateText ?? null, a.rationale ?? null);
+      a.action, a.ruleId ?? null, a.targetRuleId ?? null, a.candidateText ?? null, a.rationale ?? null, a.proposalId ?? null);
   },
   /**
    * Removes a rule's wording from the curation journal, keeping the decision
@@ -9037,8 +9043,7 @@ export const dbApi = {
         });
         if (p.action === 'supersede' && target) this.supersedeRule(target.id, ruleId);
         // The journal row of the proposal is the new rule's: a deletion empties it too.
-        db.prepare(`UPDATE memory_audit SET rule_id = ? WHERE rule_id IS NULL AND action IN ('new', 'supersede') AND candidate_text = ?`)
-          .run(ruleId, p.text);
+        db.prepare(`UPDATE memory_audit SET rule_id = ? WHERE rule_id IS NULL AND proposal_id = ?`).run(ruleId, p.id);
         rule = db.prepare(`SELECT * FROM memory_rules WHERE id=?`).get(ruleId) as MemoryRuleRow;
       }
     });

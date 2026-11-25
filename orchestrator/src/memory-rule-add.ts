@@ -59,14 +59,10 @@ export type AddRuleOptions = {
   commitSha?: string | null;
 };
 
-/**
- * Validates, deduplicates and inserts. Returns the created rule.
- * Throws `MemoryRuleError` (400 validation, 409 duplicate).
- */
-export function addMemoryRule(input: AddRuleInput, opts: AddRuleOptions = {}): MemoryRuleRow {
-  if (typeof input.source === 'string' && isPluginRuleSource(input.source)) {
-    throw new MemoryRuleError(`source: the \`${PLUGIN_RULE_SOURCE_PREFIX}\` prefix is reserved for plugins`, 400);
-  }
+/** A rule as it would be stored. Throws `MemoryRuleError` (400 validation, 409 duplicate). */
+export function checkMemoryRule(input: AddRuleInput): {
+  scope: string; project: string | null; agent: string | null; role: string | null; kind: string; text: string; tier: string;
+} {
   const scope = (input.scope || 'agent').trim();
   if (!(RULE_SCOPES as readonly string[]).includes(scope)) {
     throw new MemoryRuleError(`invalid scope '${scope}' — expected: ${RULE_SCOPES.join('|')}`, 400);
@@ -103,7 +99,18 @@ export function addMemoryRule(input: AddRuleInput, opts: AddRuleOptions = {}): M
       dup,
     );
   }
+  return { scope, project, agent, role, kind, text, tier };
+}
 
+/**
+ * Validates, deduplicates and inserts. Returns the created rule.
+ * Throws `MemoryRuleError` (400 validation, 409 duplicate).
+ */
+export function addMemoryRule(input: AddRuleInput, opts: AddRuleOptions = {}): MemoryRuleRow {
+  if (typeof input.source === 'string' && isPluginRuleSource(input.source)) {
+    throw new MemoryRuleError(`source: the \`${PLUGIN_RULE_SOURCE_PREFIX}\` prefix is reserved for plugins`, 400);
+  }
+  const { scope, project, agent, role, kind, text, tier } = checkMemoryRule(input);
   const actor = opts.actor ?? { kind: 'manual', id: null };
   const id = dbApi.insertRule({
     scope, project, agent, role, kind, text, tier,

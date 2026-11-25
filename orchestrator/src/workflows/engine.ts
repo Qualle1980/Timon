@@ -14,7 +14,8 @@ import { contextValue, interpolateTemplate } from './template.js';
 import { parseAgentOutput, spawnWorkflowAgent, workflowAgentName } from './nodes/agent.js';
 import { appendMemory, deleteAgent, killAgent, upsertAgent } from '../agent.js';
 import type { AgentConfig } from '../agent-config.js';
-import { addMemoryRule } from '../memory-rule-add.js';
+import { checkMemoryRule } from '../memory-rule-add.js';
+import { addMemoryProposal } from '../memory-queries.js';
 import { isSkillId } from '../skill-attachments.js';
 import { getHost } from '../host/index.js';
 import { TIMON_HOME } from '../paths.js';
@@ -474,7 +475,8 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         const cfg = node.config as { text: string; kind?: string; scope?: string; agent?: string; project?: string; role?: string };
         const text = interpolateTemplate(cfg.text, context);
         if ((cfg.scope ?? 'agent') === 'agent' && cfg.agent) appendMemory(cfg.agent, 'learnings.jsonl', `${JSON.stringify({ kind: cfg.kind ?? 'pitfall', text, ts: new Date().toISOString() })}\n`);
-        else addMemoryRule({ text, kind: cfg.kind, scope: cfg.scope, agent: cfg.agent, project: cfg.project, role: cfg.role, source: 'workflow' });
+        // The text holds what the run was given: a person accepts it before it is a rule.
+        else addMemoryProposal({ ...checkMemoryRule({ ...cfg, text }), source: 'workflow', ownerUserId: dbApi.getWorkflowRun(runId)!.owner_user_id });
         output = { ok: true };
         break;
       }

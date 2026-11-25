@@ -18,7 +18,7 @@ import { t } from '@/lib/i18n';
 import { formatDateTime, formatRelativeTime } from '@/lib/intl';
 import { apiErrorMessage, responseErrorMessage } from '@/lib/api-error';
 import { ACTION_CLASS, actionLabel, missingTextKey } from './audit-labels';
-import { decisionUrl, proposalAudience, proposalChange, type MemoryProposal } from './proposal-view';
+import { decisionUrl, proposalAudience, proposalChange, targetLine, type MemoryProposal } from './proposal-view';
 
 /* ───────── types ───────── */
 type Kind = 'decision' | 'pitfall' | 'preference';
@@ -371,6 +371,7 @@ function ProposalRow({ p, onAccept, onReject }: { p: Proposal; onAccept: () => v
   const [busy, setBusy] = useState(false);
   const wrap = (fn: () => void) => async () => { setBusy(true); try { await fn(); } finally { setBusy(false); } };
   const change = proposalChange(p);
+  const target = targetLine(p);
   return (
     <li className="rounded-lg border border-border bg-card/30 px-3.5 py-2.5">
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -385,8 +386,8 @@ function ProposalRow({ p, onAccept, onReject }: { p: Proposal; onAccept: () => v
       </div>
       <p className="mt-1.5 text-[13px] leading-snug text-foreground/90">{p.text}</p>
       <p className="mt-1 text-[11px] font-medium text-foreground/80">→ {change}</p>
-      {p.targetText !== null && p.targetText !== p.text && (
-        <p className="mt-0.5 border-l-2 border-border pl-2 text-[11.5px] text-muted-foreground">{p.targetText}</p>
+      {target !== null && (
+        <p className="mt-0.5 border-l-2 border-border pl-2 text-[11.5px] text-muted-foreground">{target}</p>
       )}
       {p.change?.intoText && (
         <p className="mt-0.5 border-l-2 border-border pl-2 text-[11.5px] text-muted-foreground">{p.change.intoText}</p>
