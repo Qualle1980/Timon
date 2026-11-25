@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
-import { postTestAccount } from '../../../tests/helpers/accounts.js';
+import { clearTestPermissions, grantTestPermissions, postTestAccount } from '../../../tests/helpers/accounts.js';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-owned-http-'));
 await import('../../../tests/helpers/paid-license.js');
@@ -203,11 +203,15 @@ test('external links of an idea follow its visibility; an anonymous caller is re
 });
 
 test('Ada does not see the superadmin\'s memory proposals', async () => {
+  // The overview needs the right the memory files need.
+  assert.equal((await call('GET', '/api/memory/overview', { cookie: adaCookie })).status, 403);
+  grantTestPermissions(dbApi, adaId, ['agents:read']);
   const list = await call('GET', '/api/memory/overview', { cookie: adaCookie });
   assert.equal(list.status, 200);
   const ids = ((list.json as { proposals: Array<{ id: number }> }).proposals).map((p) => p.id);
   assert.ok(ids.includes(adaMem));
   assert.ok(!ids.includes(adminMem));
+  clearTestPermissions();
 });
 
 test('Ada does not see the superadmin\'s dreams', async () => {

@@ -325,7 +325,7 @@ export function registerRoutes(app: Router): void {
   const decideMemoryProposal = (req: Request, res: Response, rawId: string): void => {
     try {
       if (rejectUnlessMemoryWrite(req, res)) return;
-      if (!isPersonAuth(req.auth) && req.auth?.kind !== 'daemon-token') {
+      if (!isPersonAuth(req.auth)) {
         forbidden(req, res, {
           kind: 'permission',
           permission: 'memory:write',

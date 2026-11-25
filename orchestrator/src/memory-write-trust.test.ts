@@ -620,6 +620,16 @@ test('an account without the right to read agents reads no rules, search, audit 
   }
 });
 
+test('only a signed-in person decides a proposal, not the operator token', async () => {
+  const proposed = await call('POST', '/api/memory/rules', mission, { text: `decide me ${randomUUID()}` });
+  const id = (proposed.json.proposal as { id: number }).id;
+  for (const action of ['accept', 'reject']) {
+    assert.equal((await call('POST', `/api/memory/proposals/${id}`, operator, { action })).status, 403, action);
+  }
+  assert.equal(dbApi.getProposal(id)!.status, 'pending');
+  assert.equal((await call('POST', `/api/memory/proposals/${id}`, person, { action: 'accept' })).status, 200);
+});
+
 test('person can delete and patch', async () => {
   const text = `editable ${randomUUID()}`;
   const created = await call('POST', '/api/memory/rules', person, {
