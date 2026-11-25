@@ -354,7 +354,7 @@ export function registerRoutes(app: Router): void {
         const actor = requestActor(req);
         rule = acceptMemoryProposal(p, status, actor.id);
       }
-      res.json({ ok: true, changed, status, ...(rule ? { rule } : {}) });
+      res.json({ ok: true, changed, status: changed ? status : p.status, ...(rule ? { rule } : {}) });
     } catch (err) {
       res.status(400).json(apiError('proposal_refused', (err as Error).message, { detail: (err as Error).message }));
     }

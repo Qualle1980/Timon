@@ -43,8 +43,7 @@ export function memoryOverview(viewer: DbViewer | null, reader?: MemoryReader): 
     kind: p.kind, text: p.text, rationale: p.rationale, count: p.cluster_size,
     ts: new Date(p.created_at).toISOString(),
     agent: p.agent, role: p.role, tier: p.tier, action: p.action,
-    targetText: p.target_rule_id === null ? null : dbApi.getRule(p.target_rule_id)?.text ?? null,
-    change: changeView(p), stale: dbApi.proposalStale(p),
+    ...targetView(p, reader !== undefined),
   }));
   return {
     counts: { facts: c.learnings, pitfalls: c.pitfalls, rules, pending: pending.length, projects },
@@ -52,11 +51,16 @@ export function memoryOverview(viewer: DbViewer | null, reader?: MemoryReader): 
   };
 }
 
-/** What an `update` changes, without the bookkeeping of the proposal. */
-function changeView(p: MemoryProposalRow): MemoryOverview['proposals'][number]['change'] {
-  if (!p.change) return null;
-  const { into, intoState: _state, ...fields } = JSON.parse(p.change) as MemoryRuleChange;
-  return into === undefined ? fields : { ...fields, intoText: dbApi.getRule(into)?.text ?? null };
+/**
+ * What a proposal changes, without its bookkeeping. A rule that changed since
+ * may be out of a mission's reach now: the mission gets no text of it.
+ */
+function targetView(p: MemoryProposalRow, mission: boolean): Pick<MemoryOverview['proposals'][number], 'targetText' | 'change' | 'stale'> {
+  const stale = dbApi.proposalStale(p);
+  const text = (id: number | null): string | null => (id === null || (stale && mission) ? null : dbApi.getRule(id)?.text ?? null);
+  const { into, intoState: _state, ...fields } = JSON.parse(p.change ?? '{}') as MemoryRuleChange;
+  const change = p.change === null ? null : into === undefined ? fields : { ...fields, intoText: text(into) };
+  return { targetText: text(p.target_rule_id), change, stale };
 }
 
 /** `onlySource` restricts the hits to the rules carrying that `source` (a plugin's own). */

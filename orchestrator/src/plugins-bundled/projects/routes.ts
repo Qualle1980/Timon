@@ -13,7 +13,7 @@ import { ProjectHasAgentsError, removeProject, type AgentsFate } from '../../pro
 import { ensureProjectOrchestrator, inheritedLlm, previewRoleAgent, roleForTaskType } from '../../agent-seed.js';
 import { readProjectIcon, saveProjectIcon } from '../../uploads.js';
 import { createDemoProject } from '../../project-demo.js';
-import { rejectIfDenied } from '../../users/identity.js';
+import { isMissionAuth, rejectIfDenied } from '../../users/identity.js';
 import { agentConfigRefusal, agentWideningDenied, isPrivilegedCaller, overrideAuthority, rejectOverride } from '../../users/privileged-overrides.js';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -259,6 +259,11 @@ export function registerRoutes(app: Router): void {
     const { agents, to } = query.data;
     // Deleting, detaching or moving agents changes agents, not just the project.
     if (agents && rejectIfDenied(req, res, 'agents:manage')) return;
+    // The project decides whose memory an agent reads (`memoryHomeRefusal`).
+    if ((agents === 'move' || agents === 'detach') && isMissionAuth(req.auth)) {
+      rejectOverride(req, res, 'agent.config_denied', `project:${req.params.slug}`, 'a mission does not move an agent to another project');
+      return;
+    }
     try {
       const fate: AgentsFate | undefined = agents === 'move' ? { mode: 'move', to: to! } : agents ? { mode: agents } : undefined;
       res.json({ ok: true, ...removeProject(req.params.slug, fate) });

@@ -8604,6 +8604,10 @@ export const dbApi = {
     return (db.prepare(`SELECT DISTINCT project FROM learnings WHERE status='raw'`).all() as { project: string | null }[])
       .map((r) => r.project);
   },
+  learningsStillRaw(ids: number[]): boolean {
+    const raw = db.prepare(`SELECT 1 FROM learnings WHERE id=? AND status='raw'`);
+    return ids.every((id) => raw.get(id) !== undefined);
+  },
   markLearningsSynthesized(ids: number[]): void {
     if (!ids.length) return;
     const stmt = db.prepare(`UPDATE learnings SET status='synthesized' WHERE id=?`);
@@ -8692,9 +8696,9 @@ export const dbApi = {
     }
     if (onlySource !== undefined) return out.slice(0, limit); // learnings belong to no plugin
     const like = `%${query.replace(/[%_\\]/g, '')}%`;
-    const learns = db.prepare(`SELECT agent, kind, text FROM learnings WHERE text LIKE ? AND (agent IS NULL OR agent NOT LIKE 'trash:%') AND (? IS NULL OR agent = ?) AND (? IS NULL OR project = ?) ORDER BY ts DESC LIMIT ?`)
+    const learns = db.prepare(`SELECT agent, kind, text FROM learnings WHERE text LIKE ? AND (agent IS NULL OR agent NOT LIKE 'trash:%') AND (? IS NULL OR agent = ?) AND (? = 0 OR project IS ?) ORDER BY ts DESC LIMIT ?`)
       .all(like, opts.reader?.agent ?? null, opts.reader?.agent ?? null,
-        opts.reader ? null : opts.project ?? null, opts.reader ? null : opts.project ?? null, limit) as { agent: string | null; kind: string; text: string }[];
+        opts.project === undefined ? 0 : 1, opts.project ?? null, limit) as { agent: string | null; kind: string; text: string }[];
     for (const l of learns) out.push({ scope: 'agent', id: l.agent ?? '?', file: 'learnings', kind: l.kind, text: l.text, trust: 'unknown' });
     const seen = new Set<string>();
     const dedup: typeof out = [];
@@ -9032,6 +9036,9 @@ export const dbApi = {
           commitSha: opts.commitSha ?? null,
         });
         if (p.action === 'supersede' && target) this.supersedeRule(target.id, ruleId);
+        // The journal row of the proposal is the new rule's: a deletion empties it too.
+        db.prepare(`UPDATE memory_audit SET rule_id = ? WHERE rule_id IS NULL AND action IN ('new', 'supersede') AND candidate_text = ?`)
+          .run(ruleId, p.text);
         rule = db.prepare(`SELECT * FROM memory_rules WHERE id=?`).get(ruleId) as MemoryRuleRow;
       }
     });

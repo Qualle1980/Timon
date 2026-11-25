@@ -28,6 +28,7 @@ const { createDaemonAuthMiddleware, ensureDaemonToken } = await import('./plugin
 const { createBodyParser } = await import('./kernel/body-parser.js');
 const { registerRoutes: memory } = await import('./plugins-bundled/memory/routes.js');
 const { registerRoutes: agents } = await import('./plugins-bundled/agents/routes.js');
+const { registerRoutes: projects } = await import('./plugins-bundled/projects/routes.js');
 const { issueMissionApiToken } = await import('./users/api-tokens.js');
 const { SESSION_COOKIE, hashSessionToken, issueSessionToken } = await import('./users/session.js');
 const { agentDir } = await import('./paths.js');
@@ -97,6 +98,7 @@ app.use(createDaemonAuthMiddleware({ token: OPERATOR, required: true }));
 app.use(createBodyParser());
 memory(app);
 agents(app);
+projects(app);
 const server = app.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -826,6 +828,91 @@ test('a search in one project returns no memory of another, and a mission sees n
   assert.equal(counts.facts, own.n);
   assert.equal(counts.projects, 1);
   assert.ok(counts.rules! < (db.prepare('SELECT COUNT(*) n FROM memory_rules').get() as { n: number }).n);
+});
+
+test('removing a project does not let a mission move or detach its agents', async () => {
+  dbApi.upsertProject('proj-gone', { name: 'Gone', cwd: process.env.TIMON_HOME });
+  mkdirSync(agentDir('p07.goner'), { recursive: true });
+  writeFileSync(join(agentDir('p07.goner'), 'system-prompt.md'), 'test');
+  writeFileSync(join(agentDir('p07.goner'), 'config.json'), JSON.stringify({ project: 'proj-gone', role: 'coder', backend: 'claude' }));
+  for (const query of ['agents=move&to=proj-b', 'agents=detach']) {
+    const r = await call('DELETE', `/api/projects/proj-gone?${query}`, mission);
+    assert.equal(r.status, 403, JSON.stringify(r.json));
+    assert.match(JSON.stringify(r.json), /another project/);
+  }
+  assert.equal(loadConfig('p07.goner').project, 'proj-gone');
+  const moved = await call('DELETE', '/api/projects/proj-gone?agents=move&to=proj-b', person);
+  assert.equal(moved.status, 200, JSON.stringify(moved.json));
+  assert.equal(loadConfig('p07.goner').project, 'proj-b');
+});
+
+test('a mission that orchestrates few agents does not create one that orchestrates all', async () => {
+  for (const config of [{ project: 'proj-a', role: 'orchestrator' }, { project: 'proj-a' }]) {
+    const r = await call('POST', '/api/agents', mission, { name: 'p07.boss', system_prompt: 'test', config });
+    assert.equal(r.status, 403, JSON.stringify(r.json));
+    assert.match(JSON.stringify(r.json), /orchestrator/);
+  }
+  const plain = await call('POST', '/api/agents', mission, { name: 'p07.plain', system_prompt: 'test', config: { project: 'proj-a', role: 'coder' } });
+  assert.equal(plain.status, 200, JSON.stringify(plain.json));
+});
+
+test('a stale proposal shows a mission no text of where its rule went', async () => {
+  const id = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: `walrus ${randomUUID()}` });
+  const p = synthesis({ action: 'merge', targetId: id, text: 'walrus refined' }, id);
+  assert.equal((await call('PATCH', `/api/memory/rules/${id}`, person, { project: 'proj-b', text: 'walrus secret of b' })).status, 200);
+  dbApi.insertProposal({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'walrus own', action: 'merge', targetRuleId: null, ownerUserId: owner.id });
+  db.prepare('UPDATE memory_proposals SET owner_user_id = ? WHERE id = ?').run(owner.id, p.id);
+  const r = await call('GET', '/api/memory/overview', mission);
+  const mine = (r.json.proposals as Array<{ id: number; stale: boolean }>).find((x) => x.id === p.id);
+  assert.equal(mine?.stale, true);
+  assert.doesNotMatch(JSON.stringify(r.json), /walrus secret of b/);
+});
+
+test('a mission finds the facts of its project, not those its agent learned in another', async () => {
+  for (const p of ['proj-a', 'proj-b']) dbApi.insertLearning({ agent: 'p07.coder', project: p, kind: 'decision', text: `lemur fact of ${p}` });
+  const r = await call('GET', '/api/memory/search?q=lemur', mission);
+  assert.deepEqual((r.json.hits as Array<{ text: string }>).map((h) => h.text), ['lemur fact of proj-a']);
+});
+
+test('deleting an accepted rule empties the journal row that proposed it', async () => {
+  const anchor = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: `otter anchor ${randomUUID()}` });
+  const p = synthesis({ action: 'new', ruleScope: 'project', text: 'otter wording' }, anchor);
+  const accepted = await decide(p.id);
+  assert.equal(accepted.status, 200);
+  assert.equal((await call('DELETE', `/api/memory/rules/${(accepted.json.rule as { id: number }).id}`, person)).status, 200);
+  assert.doesNotMatch(JSON.stringify((await call('GET', '/api/memory/audit', person)).json), /otter wording/);
+});
+
+test('facts another run consumed meanwhile lead to no second proposal', () => {
+  dbApi.insertLearning({ agent: 'p07.coder', project: 'proj-a', kind: 'pitfall', text: 'overlap fact' });
+  const row = dbApi.listRawLearnings('proj-a').find((l) => l.text === 'overlap fact')!;
+  const run = () => storeCuration([row], [{ action: 'new', kind: 'pitfall', text: 'overlap rule', ruleScope: 'project' }] as never, 'project', 'proj-a', null, [], randomUUID());
+  run();
+  run();
+  assert.equal(dbApi.listPendingProposals().filter((p) => p.text === 'overlap rule').length, 1);
+});
+
+test('an interrupted file import leaves nothing behind', async () => {
+  const { backfillMemoryFromFiles } = await import('./memory-migrate.js');
+  const { projectMemoryFile } = await import('./paths.js');
+  db.exec('DELETE FROM memory_rules');
+  dbApi.deleteSetting('memory.files.imported');
+  mkdirSync(join(projectMemoryFile('proj-a', 'x'), '..'), { recursive: true });
+  writeFileSync(projectMemoryFile('proj-a', 'instructions.md'), '- interrupted import\n');
+  const orig = dbApi.setSetting;
+  dbApi.setSetting = () => { throw new Error('stopped'); };
+  try { assert.throws(() => backfillMemoryFromFiles(), /stopped/); } finally { dbApi.setSetting = orig; }
+  assert.equal(dbApi.listPendingProposals().some((p) => p.text === 'interrupted import'), false);
+  backfillMemoryFromFiles();
+  assert.equal(dbApi.listPendingProposals().filter((p) => p.text === 'interrupted import').length, 1);
+  writeFileSync(projectMemoryFile('proj-a', 'instructions.md'), '');
+});
+
+test('a decision that came too late says what was decided', async () => {
+  const id = dbApi.insertProposal({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: `late ${randomUUID()}`, ownerUserId: owner.id });
+  assert.equal((await call('POST', `/api/memory/proposals/${id}`, person, { action: 'reject' })).status, 200);
+  const late = await call('POST', `/api/memory/proposals/${id}`, person, { action: 'accept' });
+  assert.deepEqual([late.json.changed, late.json.status], [false, 'rejected']);
 });
 
 test('person can delete and patch', async () => {

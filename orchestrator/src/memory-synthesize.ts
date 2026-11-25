@@ -228,6 +228,10 @@ export function storeCuration(
   facts: LearningRow[], ...curation: Parameters<typeof applyCuration>
 ): CurationStats {
   return db.transaction(() => {
+    // A run by hand may overlap the nightly one: the facts are the first one's.
+    if (!dbApi.learningsStillRaw(facts.map((r) => r.id))) {
+      return { proposed: 0, rejected: 0, added: 0, merged: 0, superseded: 0 };
+    }
     const stats = applyCuration(...curation);
     // Even with 0 decisions: analysed, no point submitting them again.
     dbApi.markLearningsSynthesized(facts.map((r) => r.id));

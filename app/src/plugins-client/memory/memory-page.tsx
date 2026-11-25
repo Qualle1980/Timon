@@ -214,7 +214,9 @@ function Dashboard({ onBrowse, onOpenRun }: { onBrowse: () => void; onOpenRun: (
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }),
       });
       if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(apiErrorMessage(j, { status: r.status })); }
-      toast.success(action === 'accept' ? t('memoryPage.promoted', { target: proposalAudience(p.change?.scope ? p.change : p) }) : t('memoryPage.rejected'));
+      const done = await r.json() as { changed?: boolean };
+      if (done.changed === false) toast.info(t('memoryPage.alreadyDecided'));
+      else toast.success(action === 'accept' ? t('memoryPage.promoted', { target: proposalAudience(p.change?.scope ? p.change : p) }) : t('memoryPage.rejected'));
       fetchOverview();
     } catch (e) { toast.error((e as Error).message); }
   }, [fetchOverview]);

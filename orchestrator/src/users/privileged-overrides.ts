@@ -28,7 +28,7 @@ import { catalogBackend, catalogClaimsModel, resolvedPermissionModeFor } from '.
 import { implicitBackendName, defaultBackendName } from '../backends/index.js';
 import { accountInstanceRefusal } from '../backends/account-launch.js';
 import { loadConfig, type AgentConfig } from '../agent-config.js';
-import { delegationRefusal, tokenMission } from '../delegation-guard.js';
+import { delegationRefusal, effectiveOrchestration, tokenMission } from '../delegation-guard.js';
 import { getMcp } from '../mcp.js';
 import { isInjectedMcpServer } from '../injected-mcp.js';
 import { readSkillsAllowedTools } from '../skills.js';
@@ -826,7 +826,9 @@ export function promptRewriteRefusal(req: Request, target: string): string | nul
  * Project and role decide whose memory an agent reads and proposes to, so a
  * mission does not set them: not on an agent that exists (its own included),
  * and not on a new one outside its own project. A mission without a project
- * still starts agents in one.
+ * still starts agents in one. A new orchestrator (the role of an agent created
+ * without one) reads the memory of everyone, so only a mission that already
+ * orchestrates everyone creates it.
  */
 export function memoryHomeRefusal(req: Request, current: AgentConfig | null, next: AgentConfig): string | null {
   if (!isMissionAuth(req.auth)) return null;
@@ -836,7 +838,11 @@ export function memoryHomeRefusal(req: Request, current: AgentConfig | null, nex
     if (wanted !== projectOf(current)) return 'a mission does not move an agent to another project';
     return (next.role ?? null) === (current.role ?? null) ? null : 'a mission does not change the role of an agent';
   }
-  const own = (() => { try { return projectOf(loadConfig(tokenMission(req)?.agent_name ?? '')); } catch { return null; } })();
+  const self = tokenMission(req)?.agent_name ?? '';
+  if ((next.role || 'orchestrator') === 'orchestrator' && effectiveOrchestration([self]).get(self)?.orchestrates !== '*') {
+    return 'a mission that does not orchestrate every agent does not create an orchestrator: name another role';
+  }
+  const own = (() => { try { return projectOf(loadConfig(self)); } catch { return null; } })();
   return own === null || wanted === null || wanted === own ? null : `project "${wanted}" is not the project of this mission`;
 }
 

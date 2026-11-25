@@ -14,7 +14,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { AGENTS_DIR, PROJECTS_DIR, agentMemoryFile, projectMemoryFile } from './paths.js';
-import { dbApi } from './db.js';
+import { db, dbApi } from './db.js';
 import { readMetaFile } from './projects.js';
 import { loadConfig } from './agent-config.js';
 import { projectFromCwd } from './task-project.js';
@@ -42,7 +42,12 @@ function parseListItems(md: string): string[] {
   return out;
 }
 
+/** All of it or nothing: a start cut short imports again, without doubles. */
 export function backfillMemoryFromFiles(): void {
+  db.transaction(importFromFiles)();
+}
+
+function importFromFiles(): void {
   let projN = 0;
   let learnN = 0;
   let ruleN = 0;
