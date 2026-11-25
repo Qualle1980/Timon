@@ -1247,6 +1247,22 @@ test('an accepted replacement, rewording or move onto a rule that is already the
   assert.equal(dbApi.getRule(there)!.tier, 'core');
 });
 
+test('accepting vouches for the exact words of the card, and for no look-alike', () => {
+  const look = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'serval: git branch -D x' });
+  const id = dbApi.insertProposal({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'serval: git branch -d x', ownerUserId: owner.id });
+  const rule = dbApi.decideProposal(id, 'accepted', { actor: 'x' });
+  assert.deepEqual([rule?.text, rule?.trust], ['serval: git branch -d x', 'proposal_accepted']);
+  assert.deepEqual([dbApi.getRule(look)!.text, dbApi.getRule(look)!.trust], ['serval: git branch -D x', 'unknown']);
+
+  const legacy = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'serval confirmed' });
+  const card = synthesis({ action: 'merge', targetId: legacy, text: 'serval confirmed' }, legacy);
+  const confirmed = dbApi.decideProposal(card.id, 'accepted', { actor: 'x' });
+  assert.deepEqual([confirmed?.id, confirmed?.trust, confirmed?.actor], [legacy, 'proposal_accepted', 'x']);
+  const mine = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'serval mine', trust: 'person', actor: 'me' });
+  dbApi.decideProposal(synthesis({ action: 'merge', targetId: mine, text: 'serval mine' }, mine).id, 'accepted', { actor: 'x' });
+  assert.deepEqual([dbApi.getRule(mine)!.trust, dbApi.getRule(mine)!.actor], ['person', 'me']);
+});
+
 test('a pending change of a rule survives the rename of its agent', () => {
   const ruleId = dbApi.insertRule({ scope: 'agent', agent: 'p07.before', kind: 'pitfall', text: 'puma rule' });
   const id = dbApi.insertProposal({ scope: 'agent', agent: 'p07.before', kind: 'pitfall', text: 'puma better', action: 'merge',

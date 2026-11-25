@@ -8957,8 +8957,9 @@ export const dbApi = {
    */
   findActiveRuleByText(q: {
     scope: string; project?: string | null; agent?: string | null; role?: string | null; text: string;
-  }, not?: number): MemoryRuleRow | undefined {
-    const norm = (t: string) => t.trim().replace(/\s+/g, ' ').toLowerCase();
+  }, not?: number, exact = false): MemoryRuleRow | undefined {
+    // `exact`: a person accepts these words, and `-d` is not `-D`.
+    const norm = (t: string) => exact ? t.trim() : t.trim().replace(/\s+/g, ' ').toLowerCase();
     const target = norm(q.text);
     const rows = db.prepare(
       `SELECT * FROM memory_rules
@@ -9045,6 +9046,8 @@ export const dbApi = {
     if (status === 'accepted' && this.proposalStale(p)) return undefined;
     const now = Date.now();
     let rule: MemoryRuleRow | undefined;
+    // Nobody vouched for it yet: the person who accepts the same words does.
+    const vouch = (r: MemoryRuleRow) => r.trust === 'unknown' ? { trust: 'proposal_accepted' as const, actor: opts.actor ?? null } : {};
     // The wording is there already, added by hand or through another card: one rule, not two.
     // It takes over the one the card changes; accepted as core it becomes it, never the other way.
     const absorb = (there: MemoryRuleRow, tier: string | null | undefined, gone?: MemoryRuleRow): MemoryRuleRow | undefined => {
@@ -9056,8 +9059,7 @@ export const dbApi = {
       }
       return this.updateRule(there.id, {
         ...(tier === 'core' ? { tier } : {}),
-        // Nobody vouched for it yet: the person who accepts the same words does.
-        ...(p.action !== 'update' && there.trust === 'unknown' ? { trust: 'proposal_accepted' as const, actor: opts.actor ?? null } : {}),
+        ...(p.action === 'update' ? {} : vouch(there)),
       });
     };
     const tx = db.transaction(() => {
@@ -9066,7 +9068,7 @@ export const dbApi = {
         const target = p.target_rule_id === null ? undefined : this.getRule(p.target_rule_id);
         if (p.action === 'update' && target) {
           const { into, intoState: _state, ...patch } = JSON.parse(p.change ?? '{}') as MemoryRuleChange;
-          const there = patch.scope ? this.findActiveRuleByText({ ...target, ...patch }, target.id) : undefined;
+          const there = patch.scope ? this.findActiveRuleByText({ ...target, ...patch }, target.id, true) : undefined;
           if (there) { rule = absorb(there, patch.tier ?? target.tier, target); return; }
           if (into !== undefined) this.bumpRuleSupport(into, target.support || 1);
           rule = this.updateRule(target.id, patch);
@@ -9074,7 +9076,7 @@ export const dbApi = {
         }
         const merged = p.action === 'merge' ? target : undefined;
         const there = merged && p.text === merged.text ? undefined
-          : this.findActiveRuleByText(merged ? { ...merged, text: p.text } : p, target?.id);
+          : this.findActiveRuleByText(merged ? { ...merged, text: p.text } : p, target?.id, true);
         if (there) {
           rule = absorb(there, merged ? merged.tier : p.tier, target);
           db.prepare(`UPDATE memory_audit SET rule_id = ? WHERE rule_id IS NULL AND proposal_id = ?`).run(there.id, p.id);
@@ -9085,7 +9087,7 @@ export const dbApi = {
           if (p.text !== target.text) {
             db.prepare(`UPDATE memory_rules SET text=?, trust='proposal_accepted', actor=?, mission_id=? WHERE id=?`)
               .run(p.text, opts.actor ?? null, p.mission_id, target.id);
-          }
+          } else this.updateRule(target.id, vouch(target));
           rule = this.getRule(target.id);
           return;
         }
