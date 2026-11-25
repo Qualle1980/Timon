@@ -113,6 +113,8 @@ test('the footer goes under the last bubble of its turn, a steered one included'
 });
 
 test('an answer cut from its result by a page boundary gets its footer back', () => {
+  const head = attachTurnUsage([] as Row[], { ...usage, inputTokens: null, outputTokens: null, costUsd: null }, { turn: 0 }, orphan);
+  assert.equal(head.length, 1, 'an unknown one at the head of a page waits for its answer too');
   const page = attachTurnUsage([] as Row[], usage, { turn: 0 }, orphan);
   assert.deepEqual([used(page), page[0]!.usageOnly], [['o'], true]);
   const current: Row[] = [...page, { id: 'u2', role: 'user' }, { id: 'a2', role: 'agent', turn: 1 }];

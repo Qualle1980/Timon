@@ -302,15 +302,32 @@ test('pi: a call without a figure makes the figure of the whole turn unknown', a
   call({ input: 10, output: 1, cost: { total: 0.12 } });
   call({ input: 5, output: 2 });
   const part = end();
-  assert.deepEqual([part.input_tokens, part.output_tokens, part.cost_usd], [15, 3, null]);
+  assert.deepEqual([part.input_tokens, part.output_tokens, part.cost_usd, part.reported_cost_usd], [15, 3, null, 0.12]);
+  const id = mission();
+  m.beginTurn();
+  call({ input: 10, output: 1, cost: { total: 0.12 } });
+  call();
+  turn(id, m.finish()[0]!.payload, {}, undefined, 'pi');
+  const row = dbApi.getMission(id)!;
+  assert.deepEqual([row.total_cost_usd, row.tokens_in, row.tokens_out], [0.12, 10, 1], 'what is known stays a floor');
   m.beginTurn();
   call({ input: 10, output: 1, cost: { total: 0 } });
   call();
-  assert.deepEqual([end().input_tokens], [null]);
+  const none = end();
+  assert.deepEqual([none.input_tokens, none.cost_usd, none.reported_cost_usd], [null, null, null]);
   m.beginTurn();
   call({ input: 1, output: 1, cost: { total: 0.1 } });
   call({ input: 1, output: 1, cost: { total: 0.1 } });
   near(end().cost_usd, 0.2);
+  m.beginTurn();
+  call({ input: 1, output: 0, cacheRead: 0, cost: { total: 0 } });
+  call({ input: 1, output: 0, cacheRead: 0, cost: { total: 0 } });
+  const free = end();
+  assert.deepEqual([free.output_tokens, free.cached_read_tokens, free.cost_usd], [0, 0, 0], 'a reported zero stays one');
+  m.beginTurn();
+  call({ input: 1, output: 1, cacheRead: 4 });
+  call({ input: 1, output: 1 });
+  assert.equal(end().cached_read_tokens, null);
 });
 
 test('month: a replay given up ends its turn, and is no part of the next one', () => {
@@ -327,4 +344,42 @@ test('month: a replay given up ends its turn, and is no part of the next one', (
 test('a zero beside an unknown figure is no total', async () => {
   const { sumKnown } = await import('./turn-usage.js');
   assert.deepEqual([sumKnown([0, null]), sumKnown([2, null]), sumKnown([0, 0]), sumKnown([])], [null, 2, 0, null]);
+});
+
+test('a mission and a month with a free turn and an unknown one have no total', () => {
+  const id = mission();
+  const free = { type: 'result', usage_counters: TURN, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } };
+  turn(id, free, {}, undefined, 'zero-mix');
+  let m = dbApi.getMission(id)!;
+  assert.deepEqual([m.total_cost_usd, m.tokens_in, m.tokens_out], [0, 0, 0]);
+  turn(id, { type: 'result', usage_counters: TURN, usage: { input_tokens: 0 } }, {}, undefined, 'zero-mix');
+  m = dbApi.getMission(id)!;
+  assert.deepEqual([m.total_cost_usd, m.tokens_in, m.tokens_out], [null, 0, null]);
+  const bucket = dbApi.monthlyTurnUsage({ backend: 'zero-mix' })[0]!;
+  assert.deepEqual([bucket.cost_usd, bucket.tokens_in, bucket.tokens_out], [null, 0, null]);
+  turn(id, result(0.2), {}, undefined, 'zero-mix');
+  near(dbApi.getMission(id)!.total_cost_usd, 0.2);
+  near(dbApi.monthlyTurnUsage({ backend: 'zero-mix' })[0]!.cost_usd, 0.2);
+});
+
+test('a workflow run does not keep a zero once its total is unknown', () => {
+  const wf = randomUUID();
+  const run = randomUUID();
+  dbApi.insertWorkflow({
+    id: wf, slug: wf, name: 'w', description: null, project: null, owner_user_id: null, draft: '{}',
+    published_version: null, enabled: 1, created_at: 1, updated_at: 1, agent_name: null,
+  } as never);
+  dbApi.insertWorkflowRun({
+    id: run, workflow_id: wf, version: 1, status: 'running', trigger: 'manual', input: null, context: '{}', error: null,
+    started_at: 1, ended_at: null, owner_user_id: null, tokens_in: 0, tokens_out: 0, cost_usd: 0,
+  } as never);
+  dbApi.updateWorkflowRun(run, { status: 'waiting' });
+  assert.equal(dbApi.getWorkflowRun(run)!.cost_usd, 0);
+  dbApi.updateWorkflowRun(run, { tokens_in: null, tokens_out: 7, cost_usd: null });
+  let r = dbApi.getWorkflowRun(run)!;
+  assert.deepEqual([r.tokens_in, r.tokens_out, r.cost_usd], [null, 7, null]);
+  dbApi.updateWorkflowRun(run, { tokens_out: null, cost_usd: 0.5 });
+  dbApi.updateWorkflowRun(run, { cost_usd: null });
+  r = dbApi.getWorkflowRun(run)!;
+  assert.deepEqual([r.tokens_out, r.cost_usd], [7, 0.5], 'a known amount stays');
 });

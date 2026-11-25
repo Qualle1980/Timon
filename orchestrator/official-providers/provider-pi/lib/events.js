@@ -41,10 +41,23 @@ function count(v) {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
 }
 
-/** Sum over the calls of a turn; null once one of them did not report it.
+/** @param {unknown} v @returns {v is number} */
+function reported(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
+/** Sum over the calls of a turn. Once one of them did not report it, the rest is a floor:
+ *  kept when positive, and not the figure of the turn (`partial`).
  *  @param {number | null} sum @param {unknown} v @param {boolean} first @returns {number | null} */
 function add(sum, v, first) {
-  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return null;
+  if (!reported(v)) return sum || null;
+  return first ? v : sum === null ? v || null : sum + v;
+}
+
+/** The same sum, null once a call did not report it.
+ *  @param {number | null} sum @param {unknown} v @param {boolean} first @returns {number | null} */
+function addAll(sum, v, first) {
+  if (!reported(v)) return null;
   return first ? v : sum === null ? null : sum + v;
 }
 
@@ -94,6 +107,7 @@ export class PiEventMapper {
     this.usage = { input: null, output: null, cacheRead: null, cacheWrite: null };
     /** @type {number | null} */
     this.cost = null;
+    this.partial = { tokens: false, cost: false };
     this.lastText = '';
     /** @type {number | null} */
     this.contextTokens = null;
@@ -116,6 +130,7 @@ export class PiEventMapper {
     this.usage = { input: null, output: null, cacheRead: null, cacheWrite: null };
     /** @type {number | null} */
     this.cost = null;
+    this.partial = { tokens: false, cost: false };
     this.lastText = '';
     this.contextTokens = null;
     this.toolsShown = new Set();
@@ -214,11 +229,14 @@ export class PiEventMapper {
     const usage = asRecord(message.usage);
     const first = !this.called;
     this.called = true;
+    const cost = asRecord(usage?.cost)?.total;
+    if (!reported(usage?.input) || !reported(usage?.output)) this.partial.tokens = true;
+    if (!reported(cost)) this.partial.cost = true;
     this.usage.input = add(this.usage.input, usage?.input, first);
     this.usage.output = add(this.usage.output, usage?.output, first);
-    this.usage.cacheRead = add(this.usage.cacheRead, usage?.cacheRead, first);
-    this.usage.cacheWrite = add(this.usage.cacheWrite, usage?.cacheWrite, first);
-    this.cost = add(this.cost, asRecord(usage?.cost)?.total, first);
+    this.usage.cacheRead = addAll(this.usage.cacheRead, usage?.cacheRead, first);
+    this.usage.cacheWrite = addAll(this.usage.cacheWrite, usage?.cacheWrite, first);
+    this.cost = add(this.cost, cost, first);
     if (usage) {
       // What the model saw on this call, its own answer included: the context the next call starts from.
       const total = count(usage.totalTokens)
@@ -285,7 +303,10 @@ export class PiEventMapper {
         ...(error && status !== null ? { api_error_status: status } : {}),
         ...(this.lastText ? { result: this.lastText } : {}),
         ...(this.stopReason ? { stop_reason: this.stopReason } : {}),
-        usage_counters: { cost: 'turn', tokens: 'turn' },
+        usage_counters: {
+          ...(this.partial.cost ? {} : { cost: 'turn' }),
+          ...(this.partial.tokens ? {} : { tokens: 'turn' }),
+        },
         total_cost_usd: this.cost,
         usage: {
           input_tokens: this.usage.input,

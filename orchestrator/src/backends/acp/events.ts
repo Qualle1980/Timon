@@ -483,7 +483,8 @@ export class AcpEventMapper {
         ...(failed ? { error: outcome.error ?? `agent stopped: ${stop}` } : {}),
         ...(this.lastText ? { result: this.lastText } : {}),
         ...(stop ? { stop_reason: stop } : {}),
-        usage_counters: base === null ? { tokens: 'turn' } : { cost: 'turn', tokens: 'turn' },
+        // Not the tokens: the protocol leaves open whether a reply counts the turn or the session.
+        usage_counters: base === null ? {} : { cost: 'turn' },
         ...(cost !== null ? { total_cost_usd: cost } : {}),
         ...(u ? {
           usage: {

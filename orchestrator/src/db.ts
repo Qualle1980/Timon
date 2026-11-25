@@ -3809,11 +3809,19 @@ const turnUsageFloorSql = (base: string, figure: string, reported: string): stri
              FROM turn_usage u WHERE u.mission_id = missions.id GROUP BY u.backend, u.account) p
      LEFT JOIN turn_usage_base b ON b.mission_id = missions.id
    HAVING SUM(p.figures) > 0 OR MAX(b.${base}) IS NOT NULL)`;
+/** A figure, and the stored value it clears: a zero when it is unknown now, none when it was not given. */
+const usageFigure = (value: number | null | undefined): [number | null, 0 | null] => [value ?? null, value === null ? 0 : null];
+// Beside a turn without a figure a zero is no total.
+const turnUsageTotalSql = (column: string, base: string, figure: string, reported: string): string => {
+  const unknown = `CASE WHEN EXISTS (SELECT 1 FROM turn_usage u WHERE u.mission_id = missions.id AND u.${figure} IS NULL AND u.${reported} IS NULL)
+      OR EXISTS (SELECT 1 FROM turn_usage_base b WHERE b.mission_id = missions.id AND b.${base} IS NULL) THEN 0 END`;
+  return `${column} = COALESCE(NULLIF(${turnUsageFloorSql(base, figure, reported)}, ${unknown}), NULLIF(${column}, ${unknown}))`;
+};
 const sumTurnUsageStmt = db.prepare(
   `UPDATE missions SET
-     total_cost_usd = COALESCE(${turnUsageFloorSql('cost_usd', 'cost_usd', 'reported_cost_usd')}, total_cost_usd),
-     tokens_in = COALESCE(${turnUsageFloorSql('tokens_in', 'input_tokens', 'reported_input_tokens')}, tokens_in),
-     tokens_out = COALESCE(${turnUsageFloorSql('tokens_out', 'output_tokens', 'reported_output_tokens')}, tokens_out)
+     ${turnUsageTotalSql('total_cost_usd', 'cost_usd', 'cost_usd', 'reported_cost_usd')},
+     ${turnUsageTotalSql('tokens_in', 'tokens_in', 'input_tokens', 'reported_input_tokens')},
+     ${turnUsageTotalSql('tokens_out', 'tokens_out', 'output_tokens', 'reported_output_tokens')}
    WHERE id = ?`,
 );
 const turnUsageEventStmt = db.prepare(`SELECT 1 FROM turn_usage WHERE event_id = ?`);
@@ -6955,6 +6963,8 @@ export const dbApi = {
     const owner = ownerSql(opts.viewer ?? null, 'missions', 'm.owner_user_id');
     const month = opts.month ?? null;
     const backend = opts.backend ?? null;
+    // Beside a turn without the figure a zero is no total.
+    const known = (figure: string): string => `NULLIF(SUM(t.${figure}), CASE WHEN COUNT(t.${figure}) < COUNT(*) THEN 0 END)`;
     // The failed attempts Timon replayed before turn `t` are part of it.
     const attemptWithout = (missing: string): string =>
       `EXISTS (SELECT 1 FROM turn_usage r WHERE r.mission_id = t.mission_id AND r.replayed = 1 AND r.event_id < t.event_id AND ${missing}
@@ -6962,7 +6972,7 @@ export const dbApi = {
                                  AND n.event_id > r.event_id AND n.event_id < t.event_id))`;
     return db.prepare(
       `SELECT strftime('%Y-%m', t.ts / 1000, 'unixepoch') AS month, t.backend AS backend, SUM(t.replayed = 0) AS turns,
-              SUM(t.cost_usd) AS cost_usd, SUM(t.input_tokens) AS tokens_in, SUM(t.output_tokens) AS tokens_out,
+              ${known('cost_usd')} AS cost_usd, ${known('input_tokens')} AS tokens_in, ${known('output_tokens')} AS tokens_out,
               SUM(t.replayed = 0 AND (t.cost_usd IS NULL OR ${attemptWithout('r.cost_usd IS NULL')})) AS unknown_cost_turns,
               SUM(t.replayed = 0 AND (t.input_tokens IS NULL OR t.output_tokens IS NULL
                 OR ${attemptWithout('(r.input_tokens IS NULL OR r.output_tokens IS NULL)')})) AS unknown_token_turns
@@ -8315,7 +8325,8 @@ export const dbApi = {
   insertWorkflowRun(row: WorkflowRunRow): void { db.prepare(`INSERT INTO workflow_runs (id,workflow_id,version,status,trigger,input,context,error,started_at,ended_at,owner_user_id,tokens_in,tokens_out,cost_usd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(row.id,row.workflow_id,row.version,row.status,row.trigger,row.input,row.context,row.error,row.started_at,row.ended_at,row.owner_user_id,row.tokens_in,row.tokens_out,row.cost_usd); },
   getWorkflowRun(id: string, viewer?: DbViewer | null): WorkflowRunRow | undefined { return rowVisible(db.prepare(`SELECT * FROM workflow_runs WHERE id=?`).get(id) as WorkflowRunRow | undefined,viewer,'workflow_runs'); },
   listWorkflowRuns(workflowId: string, viewer?: DbViewer | null): WorkflowRunRow[] { const o=ownerSql(viewer,'workflow_runs'); return db.prepare(`SELECT * FROM workflow_runs WHERE workflow_id=? AND ${o.sql} ORDER BY started_at DESC`).all(workflowId,...o.params) as WorkflowRunRow[]; },
-  updateWorkflowRun(id: string, fields: Partial<Pick<WorkflowRunRow,'status'|'context'|'error'|'ended_at'|'tokens_in'|'tokens_out'|'cost_usd'>>): void { db.prepare(`UPDATE workflow_runs SET status=COALESCE(?,status),context=COALESCE(?,context),error=COALESCE(?,error),ended_at=COALESCE(?,ended_at),tokens_in=COALESCE(?,tokens_in),tokens_out=COALESCE(?,tokens_out),cost_usd=COALESCE(?,cost_usd) WHERE id=?`).run(fields.status??null,fields.context??null,fields.error??null,fields.ended_at??null,fields.tokens_in??null,fields.tokens_out??null,fields.cost_usd??null,id); },
+  /** A usage figure given as null is unknown now: a stored zero goes, a known amount stays. */
+  updateWorkflowRun(id: string, fields: Partial<Pick<WorkflowRunRow,'status'|'context'|'error'|'ended_at'|'tokens_in'|'tokens_out'|'cost_usd'>>): void { db.prepare(`UPDATE workflow_runs SET status=COALESCE(?,status),context=COALESCE(?,context),error=COALESCE(?,error),ended_at=COALESCE(?,ended_at),tokens_in=COALESCE(?,NULLIF(tokens_in,?)),tokens_out=COALESCE(?,NULLIF(tokens_out,?)),cost_usd=COALESCE(?,NULLIF(cost_usd,?)) WHERE id=?`).run(fields.status??null,fields.context??null,fields.error??null,fields.ended_at??null,...usageFigure(fields.tokens_in),...usageFigure(fields.tokens_out),...usageFigure(fields.cost_usd),id); },
   insertWorkflowRunNode(row: WorkflowRunNodeRow): void { db.prepare(`INSERT OR IGNORE INTO workflow_run_nodes (run_id,node_id,attempt,status,mission_id,input,output,error,taken_port,started_at,ended_at,tokens_in,tokens_out) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(row.run_id,row.node_id,row.attempt,row.status,row.mission_id,row.input,row.output,row.error,row.taken_port,row.started_at,row.ended_at,row.tokens_in,row.tokens_out); },
   listWorkflowRunNodes(runId: string): WorkflowRunNodeRow[] { return db.prepare(`SELECT * FROM workflow_run_nodes WHERE run_id=? ORDER BY node_id,attempt`).all(runId) as WorkflowRunNodeRow[]; },
   updateWorkflowRunNode(runId:string,nodeId:string,fields:Partial<Pick<WorkflowRunNodeRow,'status'|'input'|'output'|'error'|'taken_port'|'started_at'|'ended_at'>>): void { db.prepare('UPDATE workflow_run_nodes SET status=COALESCE(?,status),input=COALESCE(?,input),output=COALESCE(?,output),error=COALESCE(?,error),taken_port=COALESCE(?,taken_port),started_at=COALESCE(?,started_at),ended_at=COALESCE(?,ended_at) WHERE run_id=? AND node_id=? AND attempt=(SELECT MAX(attempt) FROM workflow_run_nodes WHERE run_id=? AND node_id=?)').run(fields.status??null,fields.input??null,fields.output??null,fields.error??null,fields.taken_port??null,fields.started_at??null,fields.ended_at??null,runId,nodeId,runId,nodeId); },
