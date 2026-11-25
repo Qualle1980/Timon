@@ -6803,15 +6803,20 @@ async function deliverTurnRetry(missionId: string, attempt: number, max: number,
   const text = resumable ? turnRetryPrompt(attempt, max, cause) : lastInputText(missionId);
   if (!text) { abandonTurnRetry(missionId, 'nothing to replay: no session and no input'); return; }
   const origin: UserEventOrigin = { kind: 'system', from: 'orchestrator', mission_id: missionId, turn_retry: attempt };
-  const turn = { beforeLaunch: turnRetries.get(missionId)?.beforeLaunch };
+  const state = turnRetries.get(missionId);
+  const turn = { beforeLaunch: state?.beforeLaunch };
+  // Another turn may have failed while this one was on its way: its replay is not ours to give up.
+  const abandon = (reason: string): void => {
+    if (turnRetries.get(missionId) === state) abandonTurnRetry(missionId, reason);
+  };
   try {
     // Before a relaunch reopens or ends anything.
     turn.beforeLaunch?.({ checkOnly: true });
     let outcome: SendOutcome = await sendToAgent(missionId, text, undefined, origin, undefined, undefined, turn);
     if (outcome === 'no_live_process' && await respawnWithResume(missionId, text, undefined, origin, undefined, undefined, turn)) outcome = 'delivered';
-    if (outcome !== 'delivered') abandonTurnRetry(missionId, `the mission could not take the retry (${outcome})`);
+    if (outcome !== 'delivered') abandon(`the mission could not take the retry (${outcome})`);
   } catch (err) {
-    abandonTurnRetry(missionId, (err as Error).message);
+    abandon((err as Error).message);
   }
 }
 

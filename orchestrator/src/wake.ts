@@ -1521,12 +1521,15 @@ export function reattachedTurnGuard(missionId: string): BeforeLaunch | undefined
   type Input = { message?: { content?: unknown }; origin?: { kind?: string; turn_retry?: unknown }; timon_retry?: unknown; timon_steered?: unknown };
   const rows = dbApi.listEvents(missionId).filter((row) => row.type === 'user' || row.type === 'result')
     .map((row) => ({ id: row.id, type: row.type, p: JSON.parse(row.payload) as Input }));
-  const inputs = rows.filter((row) => row.type === 'user' && row.p.origin?.turn_retry === undefined);
+  // A tool result is a `user` row too, and no input of a turn.
+  const inputs = rows.filter((row) => row.type === 'user' && row.p.origin?.turn_retry === undefined
+    && !(Array.isArray(row.p.message?.content)
+      && (row.p.message.content as { type?: unknown }[]).every((block) => block?.type === 'tool_result')));
   // Each turn that ended took one input: what is left is the running one, then those that waited.
   const ended = rows.filter((row) => row.type === 'result' && !row.p.timon_retry && row.p.timon_steered !== true).length;
   const question = inputs.slice(Math.min(ended, Math.max(0, inputs.length - 1)))
     .find((row) => row.p.origin?.kind === 'system' && row.p.message?.content === CLOSURE_QUESTION);
-  const reason = question ? 'closure_question' : m.source_channel === 'librarian' && inputs.length <= 1 ? 'librarian' : null;
+  const reason = question ? 'closure_question' : m.source_channel === 'librarian' && ended === 0 ? 'librarian' : null;
   if (!reason) return undefined;
   // The result before the question: what followed says nothing about the work.
   const workFailed = question && missionLastTurnFailed(missionId, question.id);

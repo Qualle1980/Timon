@@ -245,7 +245,7 @@ test('a closure question reattached after a restart is still held to its allowan
       if (!withdrawn) {
         // Again during the replay: the question's own failure is no verdict on the work.
         allow('');
-        assert.throws(() => reattachedTurnGuard(missionId)!({ checkOnly: true }));
+        assert.throws(() => reattachedTurnGuard(missionId)!({ checkOnly: true }), /no longer allowed/);
         assert.equal(dbApi.getMission(missionId)?.closure_ignored, 3);
       }
       killAgent(missionId, { source: 'test' });
@@ -258,6 +258,58 @@ test('a closure question reattached after a restart is still held to its allowan
     setSetting('TIMON_BACKGROUND_MODEL_CALLS', '');
     invalidateSettingsCache();
   }
+});
+
+test('the guard of a reattached turn is the one of the input that runs', async () => {
+  const { CLOSURE_QUESTION, reattachedTurnGuard } = await import('./wake.js');
+  const mission = (channel: string): string => {
+    const id = randomUUID();
+    dbApi.createMission(id, AGENT, 'work', { channel });
+    return id;
+  };
+  const user = (id: string, content: unknown, kind = 'system'): void => {
+    dbApi.insertEvent(id, 'user', { type: 'user', message: { role: 'user', content }, ...(kind ? { origin: { kind } } : {}) });
+  };
+  const result = (id: string, failed = false): void => {
+    dbApi.insertEvent(id, 'result', failed
+      ? { type: 'result', subtype: 'error', is_error: true, error: 'Connection error.', timon_retry: { attempt: 1 } }
+      : { type: 'result', subtype: 'success', is_error: false, result: 'done' });
+  };
+
+  // A tool result is no input of a turn: the question is answered, the follow-up runs.
+  const tools = mission('dispatcher');
+  user(tools, 'work');
+  user(tools, [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }], '');
+  result(tools);
+  user(tools, CLOSURE_QUESTION);
+  result(tools);
+  user(tools, 'a follow-up', 'user');
+  assert.equal(reattachedTurnGuard(tools), undefined);
+
+  // Control: the same thread with the question running.
+  const asked = mission('dispatcher');
+  user(asked, 'work');
+  user(asked, [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }], '');
+  result(asked);
+  user(asked, CLOSURE_QUESTION);
+  assert.throws(() => reattachedTurnGuard(asked)!({ checkOnly: true }), /no longer allowed/);
+
+  // The question failed and its replay runs: its failure is no verdict on the work.
+  const replayed = mission('dispatcher');
+  user(replayed, 'work');
+  result(replayed);
+  user(replayed, CLOSURE_QUESTION);
+  result(replayed, true);
+  assert.throws(() => reattachedTurnGuard(replayed)!({ checkOnly: true }), /no longer allowed/);
+  assert.equal(dbApi.getMission(replayed)?.closure_ignored, 3);
+
+  // The librarian's first turn runs while a message waits; once it ended, the message is a person's.
+  const librarian = mission('librarian');
+  user(librarian, 'archive');
+  user(librarian, 'a person writes', 'user');
+  assert.throws(() => reattachedTurnGuard(librarian)!({ checkOnly: true }), /no longer allowed/);
+  result(librarian);
+  assert.equal(reattachedTurnGuard(librarian), undefined);
 });
 
 // Only path where the launch's two clock reads survive: a reattached session
