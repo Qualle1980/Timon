@@ -39,7 +39,7 @@ export type MissionSessionDeps = {
 };
 
 /** Asked right before a prompt goes to the agent; throws when it may not. */
-export type TurnGuard = { ask(): void; refusalEnds?: boolean; beforeLaunch?: BeforeLaunch; /** The turn replays one the provider dropped. */ replay?: boolean };
+export type TurnGuard = { ask(): void; refusalEnds?: boolean; beforeLaunch?: BeforeLaunch; /** The replay this turn is, when the provider dropped the turn before. */ replay?: object };
 
 export class MissionSession {
   private chain: Promise<void> = Promise.resolve();

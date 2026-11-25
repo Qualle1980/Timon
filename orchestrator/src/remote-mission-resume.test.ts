@@ -217,7 +217,7 @@ test('a closure question reattached after a restart is still held to its allowan
     env: { MEMORY_AGENT_DELAY_MS: String(TURN_MS) },
   }));
   try {
-    for (const withdrawn of [false, true]) {
+    for (const [withdrawn, followUp] of [[false, false], [true, false], [true, true]] as const) {
       drop = false;
       allow('closure_question');
       const taskId = randomUUID();
@@ -229,6 +229,8 @@ test('a closure question reattached after a restart is still held to its allowan
       await until(() => results(missionId).length === 1, 'the work');
       assert.equal(await askUnclosedTaskMission(missionId), true);
       await until(() => getTurnState(missionId)?.turnActive === true, 'the question in flight');
+      // A person's message waits behind the question, in the dead daemon's queue.
+      if (followUp) assert.equal(await sendToAgent(missionId, 'a person writes'), 'delivered');
       drop = true;
       assert.ok((await restart()).has(missionId), 'reattached');
       await until(() => turnRetryPending(missionId), 'control: the question is to be replayed');
@@ -239,6 +241,13 @@ test('a closure question reattached after a restart is still held to its allowan
         && (e.payload.origin as { turn_retry?: unknown } | undefined)?.turn_retry !== undefined);
       assert.equal(replays.length, withdrawn ? 0 : 1);
       if (withdrawn) assert.equal(dbApi.getMission(missionId)?.closure_ignored, 3, 'the work had ended cleanly');
+      const { reattachedTurnGuard } = await import('./wake.js');
+      if (!withdrawn) {
+        // Again during the replay: the question's own failure is no verdict on the work.
+        allow('');
+        assert.throws(() => reattachedTurnGuard(missionId)!({ checkOnly: true }));
+        assert.equal(dbApi.getMission(missionId)?.closure_ignored, 3);
+      }
       killAgent(missionId, { source: 'test' });
       await until(() => status(missionId) !== 'running', 'the kill');
     }

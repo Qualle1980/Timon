@@ -28,8 +28,8 @@ export type AutoCloseEvidence = {
   params: Record<string, string>;
 };
 
-function lastResultPayload(missionId: string): unknown | null {
-  const rows = dbApi.listEvents(missionId);
+function lastResultPayload(missionId: string, beforeEventId: number): unknown | null {
+  const rows = dbApi.listEvents(missionId).filter((row) => row.id < beforeEventId);
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]!;
     if (row.type !== 'result') continue;
@@ -46,8 +46,8 @@ function lastResultPayload(missionId: string): unknown | null {
 }
 
 /** True when the mission's last turn ended as a final failure (not a steered cancel). */
-export function missionLastTurnFailed(missionId: string): boolean {
-  const payload = lastResultPayload(missionId);
+export function missionLastTurnFailed(missionId: string, beforeEventId = Infinity): boolean {
+  const payload = lastResultPayload(missionId, beforeEventId);
   if (!payload) {
     // A process that exited without a result left nothing to prove success.
     return true;

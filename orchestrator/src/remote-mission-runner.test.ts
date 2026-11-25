@@ -370,6 +370,7 @@ test('a question first in the queue keeps its guard when a message is sent befor
   let hold: Promise<void> | null = null;
   let release = (): void => {};
   let drops = 'Is it done?';
+  let holdOnly = '';
   const prompts: string[] = [];
   disposers.push(registerDialect(OWNER, 'memory-remote-late', {
     ...memoryDialect, id: 'memory-remote-late',
@@ -378,7 +379,7 @@ test('a question first in the queue keeps its guard when a message is sent befor
         ...args,
         host: {
           ...args.host,
-          emit: (ev) => args.host.emit(ev.type === 'result' && prompts.at(-1) === drops
+          emit: (ev) => args.host.emit(ev.type === 'result' && (drops === '*' || prompts.at(-1) === drops)
             ? { ...ev, payload: { type: 'result', subtype: 'success', is_error: true, result: 'API Error: Connection error.', duration_ms: 60_000, num_turns: 1 } }
             : ev),
         },
@@ -390,7 +391,7 @@ test('a question first in the queue keeps its guard when a message is sent befor
         prompt: async (text, images) => {
           prompts.push(text);
           const outcome = await inner.prompt(text, images);
-          if (hold) await hold;
+          if (hold && (!holdOnly || text === holdOnly)) await hold;
           return outcome;
         },
         cancel: () => inner.cancel(),
@@ -399,7 +400,7 @@ test('a question first in the queue keeps its guard when a message is sent befor
     },
   }));
   disposers.push(registerProfile(OWNER, {
-    id: 'memory-remote-late', dialect: 'memory-remote-late', label: 'late', defaultModel: null, models: [], env: {},
+    id: 'memory-remote-late', dialect: 'memory-remote-late', label: 'late', defaultModel: null, models: [], env: { MEMORY_AGENT_DELAY_MS: '100' },
   }));
   await recheckCredentials();
   try {
@@ -443,6 +444,32 @@ test('a question first in the queue keeps its guard when a message is sent befor
     assert.equal(events(work).filter((e) => e.type === 'turn_retry_abandoned').length, 0);
     killAgent(work, { source: 'test' });
     await until(() => ended(work), 'the last kill');
+
+    // Two replays in one queue: the refused one takes only itself along.
+    process.env.TIMON_TURN_RETRY_BASE_MS = '20';
+    process.env.TIMON_TURN_RETRIES = '3';
+    invalidateSettingsCache();
+    drops = 'Is it done?';
+    allowed = true;
+    const both = await spawnOn('memory-remote-late', 'hello', 'routine');
+    await until(() => results(both).length === 1, 'the first turn');
+    const before = prompts.length;
+    holdOnly = 'person';
+    hold = new Promise<void>((resolve) => { release = resolve; });
+    drops = '*';
+    assert.equal(await sendToAgent(both, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch }), 'delivered');
+    assert.equal(await sendToAgent(both, 'person'), 'delivered');
+    await until(() => prompts.slice(before).includes('person'), 'the follow-up');
+    await until(() => events(both).filter((e) => e.type === 'user'
+      && (e.payload.origin as { turn_retry?: unknown } | undefined)?.turn_retry !== undefined).length >= 2, 'both replays in the queue');
+    await tick(150);
+    allowed = false;
+    hold = null;
+    release();
+    await until(() => prompts.slice(before).some((p) => p.includes('automatic retry')), 'the replay of the follow-up');
+    assert.equal(events(both).filter((e) => e.type === 'turn_retry_abandoned').length, 0);
+    killAgent(both, { source: 'test' });
+    await until(() => ended(both), 'the very last kill');
   } finally {
     delete process.env.TIMON_TURN_RETRIES;
     delete process.env.TIMON_TURN_RETRY_BASE_MS;

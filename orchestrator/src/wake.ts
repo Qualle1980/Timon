@@ -1518,14 +1518,18 @@ export async function askUnclosedTaskMission(
 export function reattachedTurnGuard(missionId: string): BeforeLaunch | undefined {
   const m = dbApi.getMission(missionId);
   if (!m) return undefined;
-  const inputs = dbApi.listEvents(missionId).filter((row) => row.type === 'user')
-    .map((row) => JSON.parse(row.payload) as { message?: { content?: unknown }; origin?: { kind?: string; turn_retry?: unknown } })
-    .filter((p) => p.origin?.turn_retry === undefined);
-  const last = inputs.at(-1);
-  const question = last?.origin?.kind === 'system' && last.message?.content === CLOSURE_QUESTION;
+  type Input = { message?: { content?: unknown }; origin?: { kind?: string; turn_retry?: unknown }; timon_retry?: unknown; timon_steered?: unknown };
+  const rows = dbApi.listEvents(missionId).filter((row) => row.type === 'user' || row.type === 'result')
+    .map((row) => ({ id: row.id, type: row.type, p: JSON.parse(row.payload) as Input }));
+  const inputs = rows.filter((row) => row.type === 'user' && row.p.origin?.turn_retry === undefined);
+  // Each turn that ended took one input: what is left is the running one, then those that waited.
+  const ended = rows.filter((row) => row.type === 'result' && !row.p.timon_retry && row.p.timon_steered !== true).length;
+  const question = inputs.slice(Math.min(ended, Math.max(0, inputs.length - 1)))
+    .find((row) => row.p.origin?.kind === 'system' && row.p.message?.content === CLOSURE_QUESTION);
   const reason = question ? 'closure_question' : m.source_channel === 'librarian' && inputs.length <= 1 ? 'librarian' : null;
   if (!reason) return undefined;
-  const workFailed = question && missionLastTurnFailed(missionId);
+  // The result before the question: what followed says nothing about the work.
+  const workFailed = question && missionLastTurnFailed(missionId, question.id);
   return (opts) => {
     try {
       assertBackgroundCallStillAllowed(reason);
