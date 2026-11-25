@@ -110,8 +110,8 @@
     "reject": "Afwijzen",
     "rejected": "Afgewezen",
     "promoted": "Gepromoveerd → {target}",
-    "projectFile": "projectbestand",
-    "target": "doel",
+    
+    
     "noProjects": "Geen projecten.",
     "noAgents": "Geen agents.",
     "chooseProject": "Kies een project.",

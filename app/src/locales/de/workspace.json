@@ -87,6 +87,11 @@
     "dangerZoneHint": "Das Löschen eines Projekts ist endgültig."
   },
   "memoryPage": {
+    "audienceProject": "Projekt {name}", "audienceRole": "Rolle {name}", "audienceAgent": "Agent {name}",
+    "audienceGlobal": "Alle", "core": "Kern", "changeNew": "Fügt eine Regel hinzu",
+    "changeMerge": "Formuliert die Regel neu", "changeSupport": "Bestätigt die Regel, Text unverändert", "changeSupersede": "Ersetzt die Regel",
+    "changeArchive": "Archiviert die Regel", "changeAbsorb": "Archiviert die Regel als Doppel dieser Regel", "changeAudience": "Ändert, für wen sie gilt: {audience}",
+    "changeTier": "Ändert die Stufe: {tier}", "proposalStale": "Die Regel wurde seit diesem Vorschlag geändert, er kann nur noch abgelehnt werden.",
     "title": "Gedächtnis",
     "dashboard": "Übersicht",
     "browse": "Durchsuchen",
@@ -110,8 +115,8 @@
     "reject": "Ablehnen",
     "rejected": "Abgelehnt",
     "promoted": "Befördert → {target}",
-    "projectFile": "Projektdatei",
-    "target": "Ziel",
+    
+    
     "noProjects": "Keine Projekte.",
     "noAgents": "Keine Agenten.",
     "chooseProject": "Wähle ein Projekt.",

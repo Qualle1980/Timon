@@ -110,8 +110,8 @@
     "reject": "Rejeitar",
     "rejected": "Rejeitada",
     "promoted": "Promovida → {target}",
-    "projectFile": "arquivo do projeto",
-    "target": "destino",
+    
+    
     "noProjects": "Nenhum projeto.",
     "noAgents": "Nenhum agente.",
     "chooseProject": "Escolha um projeto.",

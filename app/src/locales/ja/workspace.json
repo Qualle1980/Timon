@@ -110,8 +110,8 @@
     "reject": "却下",
     "rejected": "却下済み",
     "promoted": "昇格 → {target}",
-    "projectFile": "プロジェクトのファイル",
-    "target": "対象",
+    
+    
     "noProjects": "プロジェクトはありません。",
     "noAgents": "エージェントはいません。",
     "chooseProject": "プロジェクトを選んでください。",

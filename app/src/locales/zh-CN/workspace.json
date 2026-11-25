@@ -55,7 +55,7 @@
     "facts": "事实", "pitfalls": "常见陷阱", "pending": "待处理", "projects": "项目", "agents": "智能体",
     "pendingPromotions": "待采纳的提案", "noProposals": "没有待处理的提案。", "latestRuns": "最近的记忆整理记录",
     "noRuns": "暂无整理记录。", "promote": "采纳", "reject": "拒绝", "rejected": "已拒绝",
-    "promoted": "已采纳至 {target}", "projectFile": "项目文件", "target": "目标",
+    "promoted": "已采纳至 {target}", 
     "noProjects": "暂无项目。", "noAgents": "暂无智能体。", "chooseProject": "请选择项目。", "chooseAgent": "请选择智能体。",
     "permanentInstructions": "永久指令（始终注入）", "technicalDecisions": "技术决策",
     "editorPlaceholder": "{slug} 中没有 {file}。可在此编写永久规则，规则会注入项目中的每个智能体。",

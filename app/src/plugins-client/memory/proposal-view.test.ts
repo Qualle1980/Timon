@@ -1,0 +1,35 @@
+import { strict as assert } from 'node:assert';
+import { test } from 'node:test';
+
+import { decisionUrl, proposalAudience, proposalChange, type MemoryProposal } from './proposal-view';
+
+const base: MemoryProposal = {
+  id: 7, text: 'new', rationale: null, scope: 'global', slug: null, agent: null, role: null,
+  tier: null, action: 'new', targetText: null, change: null, stale: false,
+};
+
+test('a proposal without a project is decided by its id', () => {
+  assert.equal(decisionUrl(base), '/api/ui/memory/proposals/7');
+});
+
+test('the audience names its target', () => {
+  assert.equal(proposalAudience(base), 'Everyone');
+  assert.equal(proposalAudience({ scope: 'project', slug: 'a' }), 'Project a');
+  assert.equal(proposalAudience({ scope: 'role', role: 'merger' }), 'Role merger');
+  assert.equal(proposalAudience({ scope: 'agent', agent: 'x' }), 'Agent x');
+});
+
+test('each proposal says what accepting it does', () => {
+  const texts = [
+    proposalChange(base),
+    proposalChange({ ...base, action: 'merge', targetText: 'old' }),
+    proposalChange({ ...base, action: 'merge', targetText: 'new' }),
+    proposalChange({ ...base, action: 'supersede', targetText: 'old' }),
+    proposalChange({ ...base, action: 'update', change: { status: 'archived' } }),
+    proposalChange({ ...base, action: 'update', change: { status: 'archived', intoText: 'kept' } }),
+    proposalChange({ ...base, action: 'update', change: { scope: 'global', tier: 'core' } }),
+  ];
+  assert.equal(new Set(texts).size, texts.length);
+  assert.ok(texts.every((x) => x && !x.includes('memoryPage.')), texts.join('\n'));
+  assert.equal(texts[6], 'Changes whom it reaches: Everyone · Changes the level: core');
+});

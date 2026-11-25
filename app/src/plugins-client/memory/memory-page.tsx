@@ -18,13 +18,11 @@ import { t } from '@/lib/i18n';
 import { formatDateTime, formatRelativeTime } from '@/lib/intl';
 import { apiErrorMessage, responseErrorMessage } from '@/lib/api-error';
 import { ACTION_CLASS, actionLabel, missingTextKey } from './audit-labels';
+import { decisionUrl, proposalAudience, proposalChange, type MemoryProposal } from './proposal-view';
 
 /* ───────── types ───────── */
 type Kind = 'decision' | 'pitfall' | 'preference';
-type Proposal = {
-  hash: string; kind: Kind; count: number; agent: string; ts: string;
-  text: string; target: string; status: string; slug?: string;
-};
+type Proposal = MemoryProposal & { kind: Kind; count: number; ts: string };
 type Overview = {
   counts: { facts: number; pitfalls: number; pending: number; projects: number };
   proposals: Proposal[];
@@ -211,13 +209,12 @@ function Dashboard({ onBrowse, onOpenRun }: { onBrowse: () => void; onOpenRun: (
   useEffect(() => { fetchOverview(); }, [fetchOverview]);
 
   const act = useCallback(async (p: Proposal, action: 'accept' | 'reject') => {
-    if (!p.slug) return;
     try {
-      const r = await fetch(`/api/ui/memory/projects/${encodeURIComponent(p.slug)}/proposals/${encodeURIComponent(p.hash)}`, {
+      const r = await fetch(decisionUrl(p), {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }),
       });
       if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(apiErrorMessage(j, { status: r.status })); }
-      toast.success(action === 'accept' ? t('memoryPage.promoted', { target: p.target || t('memoryPage.projectFile') }) : t('memoryPage.rejected'));
+      toast.success(action === 'accept' ? t('memoryPage.promoted', { target: proposalAudience(p.change?.scope ? p.change : p) }) : t('memoryPage.rejected'));
       fetchOverview();
     } catch (e) { toast.error((e as Error).message); }
   }, [fetchOverview]);
@@ -246,7 +243,7 @@ function Dashboard({ onBrowse, onOpenRun }: { onBrowse: () => void; onOpenRun: (
       ) : (
         <ul className="mt-3 flex flex-col gap-2">
           {ov.proposals.map((p) => (
-            <ProposalRow key={p.slug + p.hash} p={p} onAccept={() => act(p, 'accept')} onReject={() => act(p, 'reject')} />
+            <ProposalRow key={p.id} p={p} onAccept={() => act(p, 'accept')} onReject={() => act(p, 'reject')} />
           ))}
         </ul>
       )}
@@ -371,20 +368,29 @@ function ProposalRow({ p, onAccept, onReject }: { p: Proposal; onAccept: () => v
   const k = KIND[p.kind];
   const [busy, setBusy] = useState(false);
   const wrap = (fn: () => void) => async () => { setBusy(true); try { await fn(); } finally { setBusy(false); } };
+  const change = proposalChange(p);
   return (
     <li className="rounded-lg border border-border bg-card/30 px-3.5 py-2.5">
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
         <Badge variant={k.variant} className="h-5 px-1.5 text-[10px]">{k.icon} {t(`memoryPage.kind.${p.kind}`)}</Badge>
         <span className="tabular-nums text-muted-foreground">×{p.count}</span>
-        {p.slug && <span className="text-muted-foreground/70">{p.slug}</span>}
-        {p.agent && <span className="text-muted-foreground/50">{p.agent}</span>}
+        <span className="text-muted-foreground/70">{proposalAudience(p)}</span>
+        {p.tier === 'core' && <Badge variant="outline" className="h-5 px-1.5 text-[10px]">{t('memoryPage.core')}</Badge>}
         <span className="ml-auto flex items-center gap-1.5">
-          <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" disabled={busy} onClick={wrap(onAccept)}>✓ {t('memoryPage.promote')}</Button>
+          <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" disabled={busy || p.stale} onClick={wrap(onAccept)}>✓ {t('memoryPage.promote')}</Button>
           <Button size="sm" variant="ghost" className="h-6 px-2 text-[10px] text-muted-foreground" disabled={busy} onClick={wrap(onReject)}>✗ {t('memoryPage.reject')}</Button>
         </span>
       </div>
       <p className="mt-1.5 text-[13px] leading-snug text-foreground/90">{p.text}</p>
-      {p.target && <p className="mt-0.5 text-[10.5px] text-muted-foreground/60">→ {t('memoryPage.target')}: <code>{p.target}</code></p>}
+      <p className="mt-1 text-[11px] font-medium text-foreground/80">→ {change}</p>
+      {p.targetText !== null && p.targetText !== p.text && (
+        <p className="mt-0.5 border-l-2 border-border pl-2 text-[11.5px] text-muted-foreground">{p.targetText}</p>
+      )}
+      {p.change?.intoText && (
+        <p className="mt-0.5 border-l-2 border-border pl-2 text-[11.5px] text-muted-foreground">{p.change.intoText}</p>
+      )}
+      {p.rationale && <p className="mt-0.5 text-[10.5px] text-muted-foreground/60">{p.rationale}</p>}
+      {p.stale && <p className="mt-0.5 text-[10.5px] text-destructive">{t('memoryPage.proposalStale')}</p>}
     </li>
   );
 }

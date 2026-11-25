@@ -48,6 +48,11 @@
     "deleting": "Deleting…", "dangerZone": "Danger zone", "dangerZoneHint": "Deleting a project is permanent."
   },
   "memoryPage": {
+    "audienceProject": "Project {name}", "audienceRole": "Role {name}", "audienceAgent": "Agent {name}",
+    "audienceGlobal": "Everyone", "core": "core", "changeNew": "Adds a rule",
+    "changeMerge": "Rewords the rule", "changeSupport": "Confirms the rule, text unchanged", "changeSupersede": "Replaces the rule",
+    "changeArchive": "Archives the rule", "changeAbsorb": "Archives the rule as a duplicate of this one", "changeAudience": "Changes whom it reaches: {audience}",
+    "changeTier": "Changes the level: {tier}", "proposalStale": "The rule changed since this proposal, which can only be rejected.",
     "saveError": "Could not save {title}: {error}",
     "title": "Memory", "dashboard": "Dashboard", "browse": "Browse", "loading": "Loading…",
     "curationRun": "Curation run", "decisionsRun": "{count, plural, one {# decision} other {# decisions}} · run {run}",
@@ -55,7 +60,7 @@
     "facts": "Facts", "pitfalls": "Pitfalls", "pending": "Pending", "projects": "Projects", "agents": "Agents",
     "pendingPromotions": "Pending promotions", "noProposals": "No pending proposals.", "latestRuns": "Latest curation runs",
     "noRuns": "No recorded runs.", "promote": "Promote", "reject": "Reject", "rejected": "Rejected",
-    "promoted": "Promoted → {target}", "projectFile": "project file", "target": "target",
+    "promoted": "Promoted → {target}", 
     "noProjects": "No projects.", "noAgents": "No agents.", "chooseProject": "Choose a project.", "chooseAgent": "Choose an agent.",
     "permanentInstructions": "Permanent instructions (always injected)", "technicalDecisions": "Technical decisions",
     "editorPlaceholder": "No {file} for {slug}. Write permanent rules — they will be injected into every project agent.",
