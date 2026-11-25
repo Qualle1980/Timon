@@ -1139,9 +1139,16 @@ test('an agent that moved away is fenced with the rule of its former project', a
   const id = randomUUID();
   dbApi.createMission(id, 'p07.foreign', 'in the former project', undefined, owner.id);
   dbApi.setMissionMemoryProject(id, 'proj-former');
+  dbApi.setMissionSession(id, 'session-former');
   assert.ok(agentsReachedByRule({ scope: 'project', project: 'proj-former', agent: null, role: null }).includes('p07.foreign'));
   assert.ok(agentsReachedByRule({ scope: 'role', project: 'proj-former', agent: null, role: 'coder' }).includes('p07.foreign'));
   assert.equal(agentsReachedByRule({ scope: 'role', project: 'proj-former', agent: null, role: 'designer' }).includes('p07.foreign'), false);
+  const later = randomUUID();
+  dbApi.createMission(later, 'p07.foreign', 'in the new project', undefined, owner.id);
+  dbApi.setMissionMemoryProject(later, 'proj-b');
+  dbApi.setMissionSession(later, 'session-new');
+  db.prepare('UPDATE missions SET started_at = started_at + 1000 WHERE id = ?').run(later);
+  assert.equal(agentsReachedByRule({ scope: 'project', project: 'proj-former', agent: null, role: null }).includes('p07.foreign'), false, 'its conversation is another one now');
 });
 
 test('the preview a mission asks for without naming one is its own', async () => {
@@ -1152,6 +1159,53 @@ test('the preview a mission asks for without naming one is its own', async () =>
   const r = await call('GET', '/api/agents/p07.coder/injections?mission_text=narwhal', { kind: 'bearer', token: issueMissionApiToken(id) });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.match(JSON.stringify(r.json), /narwhal known/);
+  const other = randomUUID();
+  dbApi.createMission(other, 'p07.coder', 'elsewhere', undefined, owner.id);
+  dbApi.setMissionMemoryProject(other, 'proj-else');
+  dbApi.insertRule({ scope: 'project', project: 'proj-else', agent: null, kind: 'pitfall', text: 'narwhal elsewhere', source: 'person' } as never);
+  for (const named of [other, randomUUID()]) {
+    const p = await call('GET', `/api/agents/p07.coder/injections?mission_text=narwhal&mission_id=${named}`, { kind: 'bearer', token: issueMissionApiToken(id) });
+    assert.match(JSON.stringify(p.json), /narwhal known/);
+    assert.doesNotMatch(JSON.stringify(p.json), /narwhal elsewhere/);
+  }
+});
+
+test('a mission runs and publishes a memory node only in the published graph', async () => {
+  const start = { id: 's', type: 'trigger.manual', label: 's', position: { x: 0, y: 0 }, config: {} };
+  const hook = { id: 't', type: 'trigger.schedule', label: 't', position: { x: 0, y: 0 }, config: { cron: '0 3 * * *' } };
+  const read = { id: 'm', type: 'memory.read', label: 'm', position: { x: 0, y: 0 }, config: { query: 'x', project: 'proj-b' } };
+  const draft = (from: string) => ({
+    schemaVersion: 1, nodes: [start, hook, read], variables: [], settings: {},
+    edges: [{ id: 'e', from, fromPort: 'out', to: 'm', toPort: 'in', condition: null }],
+  });
+  const made = await call('POST', '/api/workflows', person, { slug: `wf-${randomUUID().slice(0, 8)}`, name: 'wf', agent_name: 'p07.coder', draft: draft('t') });
+  assert.equal(made.status, 201, JSON.stringify(made.json));
+  const wf = (made.json.workflow as { id: string }).id;
+  dbApi.insertWorkflowVersion({ workflow_id: wf, version: 1, definition: JSON.stringify(draft('t')), published_at: Date.now(), published_by: null });
+  db.prepare('UPDATE workflows SET published_version = 1 WHERE id = ?').run(wf);
+  assert.equal((await call('PUT', `/api/workflows/${wf}`, mission, { draft: draft('s') })).status, 200, 'a draft may be edited');
+  for (const [path, body] of [['run', { draft: true }], ['publish', {}]] as const) {
+    const r = await call('POST', `/api/workflows/${wf}/${path}`, mission, body);
+    assert.equal(r.status, 403, JSON.stringify(r.json));
+    assert.equal(r.json.code, 'workflow_memory_by_agent');
+  }
+  assert.equal((await call('PUT', `/api/workflows/${wf}`, mission, { draft: draft('t') })).status, 200);
+  assert.equal((await call('POST', `/api/workflows/${wf}/run`, mission, { draft: true })).status, 201, 'the published graph runs');
+});
+
+test('the journal tells a waiting, a rejected and an accepted proposal apart', async () => {
+  const { applyBackfillDecisions } = await import('./memory-backfill.js');
+  const id = dbApi.insertRule({ scope: 'project', project: 'proj-j', agent: null, kind: 'pitfall', text: 'journal rule', source: 'person' } as never);
+  const runId = randomUUID();
+  applyBackfillDecisions([{ id, action: 'archive' }] as never, [dbApi.getRule(id)!], 'project', 'proj-j', new Set(['proj-j']), runId);
+  const status = () => dbApi.listMemoryAudit({ runId })[0]?.proposal_status;
+  assert.equal(status(), 'pending');
+  dbApi.decideProposal(dbApi.listPendingProposals().find((p) => p.target_rule_id === id)!.id, 'rejected');
+  assert.equal(status(), 'rejected');
+  const merged = randomUUID();
+  const { applyCuration } = await import('./memory-synthesize.js');
+  applyCuration([{ action: 'merge', targetId: id, text: 'journal rule better' }] as never, 'project', 'proj-j', null, [dbApi.getRule(id)!], merged);
+  assert.equal(dbApi.listMemoryAudit({ runId: merged })[0]?.proposal_status, 'pending');
 });
 
 test('person can delete and patch', async () => {

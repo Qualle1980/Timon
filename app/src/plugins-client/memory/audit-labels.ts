@@ -16,9 +16,10 @@ export const ACTION_CLASS: Record<string, string> = {
   manual_delete: 'text-muted-foreground border-border',
 };
 
-/** A known action's label, the raw action for one a newer daemon adds. A proposal without its rule is not applied. */
-export function actionLabel(action: string, row?: { proposal_id?: number | null; rule_id: number | null }): string {
-  if (row?.proposal_id && row.rule_id === null) return t('memoryPage.actionProposed', { action: actionLabel(action) });
+/** A known action's label, the raw action for one a newer daemon adds. A proposal is applied once accepted. */
+export function actionLabel(action: string, row?: { proposal_status?: string | null }): string {
+  if (row?.proposal_status === 'pending') return t('memoryPage.actionProposed', { action: actionLabel(action) });
+  if (row?.proposal_status === 'rejected') return t('memoryPage.actionRejected', { action: actionLabel(action) });
   const key = `memoryPage.action.${action}`;
   const label = t(key);
   return label === key ? action : label;

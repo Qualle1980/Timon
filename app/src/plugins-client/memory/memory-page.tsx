@@ -50,7 +50,7 @@ type AuditRow = {
   rule_id: number | null;
   target_rule_id: number | null;
   candidate_text: string | null;
-  proposal_id?: number | null;
+  proposal_status?: string | null;
   rationale: string | null;
   reverted: number;
   /** 1 when the rule this row speaks of was deleted, its text with it. */

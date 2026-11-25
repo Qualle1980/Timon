@@ -4394,6 +4394,8 @@ export type MemoryAuditRow = {
   reverted: number;
   /** 1 when the rule this row speaks of no longer exists (`listMemoryAudit`). */
   rule_deleted?: number;
+  /** What became of the proposal this row made; null when it made none. */
+  proposal_status?: string | null;
 };
 
 export type MemoryProposalRow = {
@@ -7267,9 +7269,11 @@ export const dbApi = {
   setMissionMcpOverride(id: string, mcpIds: string[]): void {
     setMissionMcpOverrideStmt.run(JSON.stringify(mcpIds), id);
   },
-  /** Agents with a mission that had this project's memory. */
+  /** Agents whose latest conversation had this project's memory. */
   agentsOfMemoryProject(project: string): string[] {
-    return (db.prepare(`SELECT DISTINCT agent_name FROM missions WHERE memory_project = ?`).all(project) as { agent_name: string }[]).map((r) => r.agent_name);
+    return (db.prepare(`SELECT m.agent_name FROM missions m WHERE m.memory_project = ? AND m.session_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM missions n WHERE n.agent_name = m.agent_name AND n.session_id IS NOT NULL
+        AND n.owner_user_id IS m.owner_user_id AND n.started_at > m.started_at)`).all(project) as { agent_name: string }[]).map((r) => r.agent_name);
   },
   setMissionMemoryProject(id: string, project: string | null): void {
     db.prepare(`UPDATE missions SET memory_project = ? WHERE id = ?`).run(project ?? '', id);
@@ -8831,7 +8835,8 @@ export const dbApi = {
     const sql = `SELECT a.*, CASE WHEN COALESCE(CASE WHEN a.action = 'merge' THEN a.target_rule_id END, a.rule_id) IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM memory_rules r
                                     WHERE r.id = COALESCE(CASE WHEN a.action = 'merge' THEN a.target_rule_id END, a.rule_id))
-                 THEN 1 ELSE 0 END AS rule_deleted
+                 THEN 1 ELSE 0 END AS rule_deleted,
+                 (SELECT p.status FROM memory_proposals p WHERE p.id = a.proposal_id) AS proposal_status
                  FROM memory_audit a ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.ts DESC LIMIT ?`;
     const rows = db.prepare(sql).all(...args, opts.limit ?? 100) as MemoryAuditRow[];
     // The journal also holds what synthesis suggested and nobody accepted.

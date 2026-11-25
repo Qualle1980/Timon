@@ -18,7 +18,7 @@ import { convertRoutine, importAgent, importPipeline } from '../../workflows/imp
 import { nativeBindings } from '../../workflows/native-bindings.js';
 import { entryNodes } from '../../workflows/native-triggers.js';
 import { acceptWorkflowProposal, listWorkflowProposals, proposeWorkflow, rejectWorkflowProposal } from '../../workflows/proposals.js';
-import { SCRIPT_NODE_AGENT_REFUSAL, assertScriptNodesAllowed, changedAgentNodes, changedMemoryNodes, changedScriptNodes, deleteWorkflowScriptPins, pinWorkflowScripts, scriptNodeDenied } from '../../workflows/nodes/script.js';
+import { SCRIPT_NODE_AGENT_REFUSAL, assertScriptNodesAllowed, canonical, changedAgentNodes, changedMemoryNodes, changedScriptNodes, deleteWorkflowScriptPins, pinWorkflowScripts, scriptNodeDenied } from '../../workflows/nodes/script.js';
 import { auditRequest } from '../../users/audit-actor.js';
 import { delegationRefusal } from '../../delegation-guard.js';
 import { memoryHomeRefusal } from '../../users/privileged-overrides.js';
@@ -54,6 +54,20 @@ function memoryAuthorRefusal(e: MemoryAuthorRefused) {
 }
 /** Whom a node runs is delegation: a mission hands work only where it may hand it directly. */
 class AgentNodeRefused extends Error {}
+/** A memory node acts by what leads to it and what reads it: an agent runs and publishes it only in the graph that is published. */
+function refuseChangedMemoryGraph(req: Request, wf: WorkflowRow): void {
+ if (!callerIsAgent(req)) return;
+ const memory = storedNodes(wf.draft).filter((node) => node.type.startsWith('memory.')).map((node) => node.id);
+ if (!memory.length) return;
+ const graph = (raw: string | undefined): string | null => {
+  try {
+   const d = parseWorkflowDraft(JSON.parse(raw ?? ''));
+   return canonical({ nodes: d.nodes.map((n) => ({ id: n.id, type: n.type, config: n.config })), edges: d.edges, variables: d.variables });
+  } catch { return null; }
+ };
+ const published = wf.published_version ? graph(dbApi.getWorkflowVersion(wf.id, wf.published_version)?.definition) : null;
+ if (published === null || graph(wf.draft) !== published) throw new MemoryAuthorRefused(memory.join(', '));
+}
 function authorRefusal(e: unknown) {
  if (e instanceof AgentNodeRefused) return apiError('workflow_agent_refused', e.message, { detail: e.message });
  return e instanceof ScriptAuthorRefused ? scriptAuthorRefusal(e) : e instanceof MemoryAuthorRefused ? memoryAuthorRefusal(e) : null;
@@ -129,8 +143,8 @@ export function registerRoutes(app:Router):void{
  app.post('/api/workflows/runs/:runId/cancel',(req,res)=>{if(!scopedDb(viewerFromRequest(req)).getWorkflowRun(req.params.runId)){res.status(404).json(apiError('not_found', 'not found'));return;}const cancelled=cancelRun(req.params.runId);const after=dbApi.getWorkflowRun(req.params.runId);if(cancelled&&after)emitAutomationEvent({kind:'workflow_run_cancelled',run:after,origin:automationOriginOf(req)});res.json({ok:cancelled});});
  app.post('/api/workflows/runs/:runId/nodes/:nodeId/done',(req,res)=>{const missionId=req.auth?.missionId;if(!missionId){res.status(401).json(apiError('mission_token_required','mission token required'));return;}const row=dbApi.listWorkflowRunNodes(req.params.runId).find((item)=>item.node_id===req.params.nodeId);if(!row||row.mission_id!==missionId){res.status(403).json(apiError('workflow_node_not_owned','mission token does not own this workflow node'));return;}const body=req.body as {output?:unknown;route?:unknown};if(typeof body.route!=='undefined'&&typeof body.route!=='string'){res.status(400).json(apiError('workflow_route_invalid','route must be a string'));return;}if(!completeWorkflowNode(req.params.runId,req.params.nodeId,body.output??{},body.route??'done')){res.status(409).json(apiError('workflow_node_inactive','workflow node is no longer active'));return;}res.json({ok:true});});
  app.get('/api/workflows/:id/runs',(req,res)=>{const scope=scopedDb(viewerFromRequest(req));const wf=scope.getWorkflow(req.params.id);if(!wf){res.status(404).json(apiError('not_found', 'not found'));return;}res.json({runs:scope.listWorkflowRuns(wf.id)});});
- app.post('/api/workflows/:id/publish',(req,res)=>{try{const wf=scopedDb(viewerFromRequest(req)).getWorkflow(req.params.id);if(!wf){res.status(404).json(apiError('not_found', 'not found'));return;}ensureWorkflowCoordinator(wf);const definition=parseWorkflowDefinition(JSON.parse(wf.draft));refuseAgentScripts(req,definition.nodes,publishedNodes(wf));assertScriptNodesAllowed(definition.nodes,wf.owner_user_id);assertHttpNodesAllowed(definition.nodes,wf.owner_user_id);checkWorkflowTriggers(wf,definition);if(!callerIsAgent(req))pinWorkflowScripts(wf,{strict:definition.nodes,keep:publishedNodes(wf)});provisionInlineWorkflowAgents(wf.slug,definition);const version=dbApi.nextWorkflowVersion(wf.id);dbApi.insertWorkflowVersion({workflow_id:wf.id,version,definition:JSON.stringify(definition),published_at:Date.now(),published_by:null});armWorkflowTriggers(wf.id);res.json({version});}catch(e){workflowError(res,e);}});
- app.post('/api/workflows/:id/run',(req,res)=>{try{const wf=scopedDb(viewerFromRequest(req)).getWorkflow(req.params.id);if(!wf){res.status(404).json(apiError('not_found', 'not found'));return;}const b=req.body as {input?:unknown;draft?:boolean};const published=publishedNodes(wf);const running=b.draft?storedNodes(wf.draft):published;refuseAgentScripts(req,running,published);assertScriptNodesAllowed(running,wf.owner_user_id);assertHttpNodesAllowed(running,wf.owner_user_id);const run=createRun(wf.id,{trigger:{kind:'api'},input:b.input,draft:b.draft});emitAutomationEvent({kind:'workflow_run_started',run,origin:automationOriginOf(req)});res.status(201).json({run});}catch(e){workflowError(res,e);}});
+ app.post('/api/workflows/:id/publish',(req,res)=>{try{const wf=scopedDb(viewerFromRequest(req)).getWorkflow(req.params.id);if(!wf){res.status(404).json(apiError('not_found', 'not found'));return;}ensureWorkflowCoordinator(wf);const definition=parseWorkflowDefinition(JSON.parse(wf.draft));refuseAgentScripts(req,definition.nodes,publishedNodes(wf));refuseChangedMemoryGraph(req,wf);assertScriptNodesAllowed(definition.nodes,wf.owner_user_id);assertHttpNodesAllowed(definition.nodes,wf.owner_user_id);checkWorkflowTriggers(wf,definition);if(!callerIsAgent(req))pinWorkflowScripts(wf,{strict:definition.nodes,keep:publishedNodes(wf)});provisionInlineWorkflowAgents(wf.slug,definition);const version=dbApi.nextWorkflowVersion(wf.id);dbApi.insertWorkflowVersion({workflow_id:wf.id,version,definition:JSON.stringify(definition),published_at:Date.now(),published_by:null});armWorkflowTriggers(wf.id);res.json({version});}catch(e){workflowError(res,e);}});
+ app.post('/api/workflows/:id/run',(req,res)=>{try{const wf=scopedDb(viewerFromRequest(req)).getWorkflow(req.params.id);if(!wf){res.status(404).json(apiError('not_found', 'not found'));return;}const b=req.body as {input?:unknown;draft?:boolean};const published=publishedNodes(wf);const running=b.draft?storedNodes(wf.draft):published;refuseAgentScripts(req,running,published);if(b.draft)refuseChangedMemoryGraph(req,wf);assertScriptNodesAllowed(running,wf.owner_user_id);assertHttpNodesAllowed(running,wf.owner_user_id);const run=createRun(wf.id,{trigger:{kind:'api'},input:b.input,draft:b.draft});emitAutomationEvent({kind:'workflow_run_started',run,origin:automationOriginOf(req)});res.status(201).json({run});}catch(e){workflowError(res,e);}});
  // What a script node runs is approved by a person saving or publishing the
  // workflow; this approves the files as they are now, after a run was refused
  // because one changed. Never a mission's to give, not even for its owner's

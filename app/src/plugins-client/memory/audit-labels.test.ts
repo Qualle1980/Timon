@@ -13,9 +13,10 @@ test('every curation action, deletion included, has a label', () => {
 });
 
 test('a row whose proposal waits says so', () => {
-  assert.equal(actionLabel('new', { proposal_id: 3, rule_id: null }), 'Proposed: + added');
-  assert.equal(actionLabel('new', { proposal_id: 3, rule_id: 9 }), '+ added');
-  assert.equal(actionLabel('new', { rule_id: null }), '+ added');
+  assert.equal(actionLabel('new', { proposal_status: 'pending' }), 'Proposed: + added');
+  assert.equal(actionLabel('archive', { proposal_status: 'rejected' }), 'Proposal rejected: ⌁ archived');
+  assert.equal(actionLabel('new', { proposal_status: 'accepted' }), '+ added');
+  assert.equal(actionLabel('new', {}), '+ added');
 });
 
 test('a text deleted with its rule says so, instead of pointing at a rule that is gone', () => {

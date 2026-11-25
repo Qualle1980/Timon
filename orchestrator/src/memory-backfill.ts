@@ -167,13 +167,13 @@ export function applyBackfillDecisions(
     const key = `${rule.id}|${memoryRuleState(rule)}|${JSON.stringify(change)}`;
     if (pending.has(key)) return;
     pending.add(key);
-    dbApi.insertProposal({
+    const proposalId = dbApi.insertProposal({
       scope: rule.scope, project: rule.project, agent: rule.agent, role: rule.role,
       kind: rule.kind, text: rule.text, rationale: rationale ?? null, source: 'backfill',
       action: 'update', targetRuleId: rule.id, target: rule, change,
     });
     dbApi.logMemoryAudit({
-      runId, scope, project: slug, agent: null, action,
+      runId, scope, project: slug, agent: null, action, proposalId,
       ruleId: rule.id, targetRuleId: change.into ?? null, candidateText: rule.text,
       rationale: `proposed, waiting for a person${rationale ? `: ${rationale}` : ''}`,
     });

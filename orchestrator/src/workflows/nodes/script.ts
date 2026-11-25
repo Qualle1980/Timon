@@ -67,7 +67,7 @@ export function assertScriptNodesAllowed(nodes: ReadonlyArray<NodeLike>, ownerUs
 }
 
 /** Key order aside: a stored config and the same one sent back by the builder. */
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
   return JSON.stringify(value, (_key, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v)
     ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)))
     : v));

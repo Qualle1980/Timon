@@ -88,6 +88,7 @@
   },
   "memoryPage": {
     "actionProposed": "Vorgeschlagen: {action}",
+    "actionRejected": "Vorschlag abgelehnt: {action}",
     "targetToday": "Heute, {audience}: {text}",
     "alreadyDecided": "Über diesen Vorschlag wurde schon entschieden.",
     "audienceProject": "Projekt {name}", "audienceRole": "Rolle {name}", "audienceAgent": "Agent {name}",

@@ -49,6 +49,7 @@
   },
   "memoryPage": {
     "actionProposed": "Proposed: {action}",
+    "actionRejected": "Proposal rejected: {action}",
     "targetToday": "Today, {audience}: {text}",
     "alreadyDecided": "This proposal was already decided.",
     "audienceProject": "Project {name}", "audienceRole": "Role {name}", "audienceAgent": "Agent {name}",

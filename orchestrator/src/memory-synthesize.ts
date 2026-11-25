@@ -167,14 +167,14 @@ export function applyCuration(
         `target_rule_id=${target.id}`,
         d.text && d.text !== target.text ? 'refined_text' : 'support_only',
       ].join('; ');
-      dbApi.insertProposal({
+      const proposalId = dbApi.insertProposal({
         scope: target.scope, project: target.project, agent: target.agent,
         kind: target.kind, text, rationale, clusterSize: d.clusterSize ?? 1, source: 'synthesis',
         role: target.role, action: 'merge', targetRuleId: target.id, target,
       });
       dbApi.logMemoryAudit({
         ...auditBase, action: 'merge', targetRuleId: target.id,
-        candidateText: d.text ?? null, rationale,
+        candidateText: d.text ?? null, rationale, proposalId,
       });
       stats.proposed++;
       stats.merged++;
