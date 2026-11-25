@@ -12,6 +12,7 @@ import type { Request } from 'express';
 import { PLUGIN_OWNER_PREFIX } from '../users/api-tokens.js';
 import { viewerFromRequest } from '../users/identity.js';
 import type { DbViewer } from '../users/owned.js';
+import { allowsMemoryWrite } from '../users/permissions.js';
 import { viewerAllows } from '../users/surfaces.js';
 
 import type { PluginUser } from './contract/core.js';
@@ -112,5 +113,6 @@ export function pluginCallerAllows(
   viewer: DbViewer | null | undefined,
   permission: string,
 ): boolean {
+  if (viewer && permission === 'memory:write') return allowsMemoryWrite({ is_superadmin: viewer.isSuperadmin }, viewer.permissions ?? []);
   return viewerAllows(viewer, permission);
 }

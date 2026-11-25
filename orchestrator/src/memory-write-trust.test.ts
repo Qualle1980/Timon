@@ -176,6 +176,14 @@ test('a denied memory:write is not given back by agents:manage', async () => {
   assert.ok(dbApi.listPendingProposals().some((p) => p.id === id));
 });
 
+test('an open card of an agent in the trash is not accepted', async () => {
+  const id = dbApi.insertProposal({ scope: 'agent', agent: 'trash:1-abc', kind: 'pitfall', text: 'parked proposal', ownerUserId: owner.id });
+  const r = await call('POST', `/api/memory/proposals/${id}`, person, { action: 'accept' });
+  assert.equal(r.status, 409, JSON.stringify(r.json));
+  assert.equal(dbApi.getProposal(id)?.status, 'pending');
+  assert.equal(dbApi.listRules().some((x) => x.text === 'parked proposal'), false);
+});
+
 test('an account without memory:write (and without agents:manage) is 403 on write', async () => {
   const r = await call('POST', '/api/memory/rules', noWrite, {
     scope: 'agent', agent: 'p07.coder', text: `denied ${randomUUID()}`,

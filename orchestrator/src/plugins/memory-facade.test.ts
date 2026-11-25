@@ -120,6 +120,11 @@ test('an account without the right is refused even when the plugin holds the per
   // `agents:read` reads, it does not write.
   await assert.rejects(as(reader, () => plugin.memory.rules.add(rule('sneaky'))), PluginCallerError);
   await assert.rejects(as(reader, () => plugin.memory.rules.rm(humanRule)), PluginCallerError);
+  // A denied `memory:write` is not given back by `agents:manage`, which still reads.
+  const denied = caller('dora', ['agents:manage', '-memory:write']);
+  await assert.rejects(as(denied, () => plugin.memory.rules.add(rule('sneaky'))), PluginCallerError);
+  await assert.rejects(as(denied, () => plugin.memory.rules.rm(humanRule)), PluginCallerError);
+  assert.ok(await as(denied, () => plugin.memory.search('zebra')));
   assert.ok(await as(reader, () => plugin.memory.search('zebra')));
   assert.equal(dbApi.listRules({ source: 'plugin:acme-memory' }).length, 0);
   await dispose();

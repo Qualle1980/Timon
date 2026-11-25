@@ -891,7 +891,7 @@ export function createPluginContext(
     const job = owner === `plugin:${id}`;
     const viewer = currentPluginViewer(id);
     if (!job) {
-      const rights = write ? ['memory:write', 'agents:manage'] : ['agents:read', 'agents:manage'];
+      const rights = write ? ['memory:write'] : ['agents:read', 'agents:manage'];
       if (!rights.some((r) => pluginCallerAllows(viewer, r))) throw new PluginCallerError(id, wanted);
     }
     if (!host.memory) throw new Error('Memory host unavailable');

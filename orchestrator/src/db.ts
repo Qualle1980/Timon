@@ -9017,7 +9017,9 @@ export const dbApi = {
   },
   /** A proposal that changes a rule speaks of the rule it was made from, not of what
    *  an edit, a move or another decision made of it since. */
-  proposalStale(p: Pick<MemoryProposalRow, 'action' | 'target_rule_id' | 'target_state' | 'change'>): boolean {
+  proposalStale(p: Pick<MemoryProposalRow, 'agent' | 'action' | 'target_rule_id' | 'target_state' | 'change'>): boolean {
+    // A trashed agent's proposals wait for its restore.
+    if (p.agent?.startsWith('trash:')) return true;
     if (p.action === 'new') return false;
     const same = (id: number | null, state: string | null | undefined): boolean => {
       const rule = id === null ? undefined : this.getRule(id);
