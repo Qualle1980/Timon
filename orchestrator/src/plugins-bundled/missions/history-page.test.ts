@@ -203,7 +203,7 @@ rich.ins('assistant', { ...uses('todo-sub', 'TaskCreate', { subject: 'sub-agent'
 rich.ins('user', answers('todo-1'));
 rich.ins('model_switch', { model: 'sonnet', previous_model: 'opus', status: 'applied' });
 rich.ins('assistant', { type: 'assistant', message: { content: [{ type: 'text', text: 'hi' }], usage: { input_tokens: 10, cache_read_input_tokens: 1000, cache_creation_input_tokens: 5 } } });
-rich.ins('result', { type: 'result', total_cost_usd: 0.5, usage: { input_tokens: 100, output_tokens: 20 }, modelUsage: { 'claude-sonnet-4-5-20250929': { contextWindow: 200000, canonicalModel: 'claude-sonnet-4-5' } } });
+rich.ins('result', { type: 'result', total_cost_usd: 0.5, usage: { input_tokens: 100, output_tokens: 20 }, timon_turn_usage: { cost_usd: 0.5, input_tokens: 100, output_tokens: 20 }, modelUsage: { 'claude-sonnet-4-5-20250929': { contextWindow: 200000, canonicalModel: 'claude-sonnet-4-5' } } });
 rich.ins('rate_limit_event', { type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'five_hour', status: 'allowed', resetsAt: 1 } });
 rich.ins('rate_limit_event', { type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'five_hour', status: 'allowed_warning', resetsAt: 2 } });
 const openPerm = rich.ins('permission_request', { id: 'perm-open', tool_name: 'Bash' });
@@ -214,7 +214,7 @@ const openCmd = rich.ins('command_request', { id: 'cmd-open', command: 'ls', sta
 rich.ins('ui_document', { id: 'doc-shown', status: 'shown' });
 rich.ins('user', user([{ type: 'text', text: 'last typed words' }]));
 rich.ins('user', { ...user('a task return'), origin: { kind: 'task_return' } });
-rich.ins('result', { type: 'result', total_cost_usd: 0.25, usage: { input_tokens: 7, output_tokens: 3 }, context_tokens: 4321 });
+rich.ins('result', { type: 'result', total_cost_usd: 0.25, usage: { input_tokens: 7, output_tokens: 3 }, timon_turn_usage: { cost_usd: 0.25, input_tokens: 7, output_tokens: 3 }, context_tokens: 4321 });
 const lateCard = rich.ins('layout_proposal', { id: 'layout-late', status: 'pending' });
 const cut = rich.ins('assistant', says('the tail starts here'));
 rich.ins('layout_proposal_resolved', { id: 'layout-late', status: 'applied' });
@@ -270,7 +270,7 @@ grow.ins('user', user('hello'));
 // more of them than one read of the newest candidates.
 for (let i = 0; i < 25; i++) grow.ins('user', { ...user(`sub-agent ${i}`), parent_tool_use_id: 'agent-1' });
 const growFirstTodo = grow.ins('assistant', uses('grow-1', 'TaskCreate', { subject: 'one' }));
-grow.ins('result', { type: 'result', total_cost_usd: 0.125, usage: { input_tokens: 1, output_tokens: 2 } });
+grow.ins('result', { type: 'result', total_cost_usd: 0.125, usage: { input_tokens: 1, output_tokens: 2 }, timon_turn_usage: { cost_usd: 0.125, input_tokens: 1, output_tokens: 2 } });
 for (let i = 0; i < 6; i++) grow.ins('assistant', says(`first stretch ${i}`));
 
 test('the prelude finds the typed words behind more than one read of other user rows', async () => {
@@ -289,7 +289,7 @@ test('a later opening folds only the rows after the last cut, and agrees with a 
   db.prepare('UPDATE events SET payload = replace(payload, ?, ?) WHERE id = ?').run('"subject":"one"', '"subject":"probe"', growFirstTodo);
   grow.ins('assistant', uses('grow-2', 'TaskUpdate', { id: 'grow-1', status: 'completed' }));
   grow.ins('user', user('again'));
-  grow.ins('result', { type: 'result', total_cost_usd: 0.25, usage: { input_tokens: 10, output_tokens: 20 }, modelUsage: { m: { contextWindow: 1000 } } });
+  grow.ins('result', { type: 'result', total_cost_usd: 0.25, usage: { input_tokens: 10, output_tokens: 20 }, timon_turn_usage: { cost_usd: 0.25, input_tokens: 10, output_tokens: 20 }, modelUsage: { m: { contextWindow: 1000 } } });
   for (let i = 0; i < 6; i++) grow.ins('assistant', says(`second stretch ${i}`));
 
   const folded = (await get(`/api/missions/${grow.id}?tail=3`)).json.prelude!;
@@ -333,7 +333,7 @@ function restartMission(): { id: string; ins: (type: string, payload: Record<str
   const m = newMission();
   m.ins('user', user('before the restart'));
   const firstTodo = m.ins('assistant', uses('r-1', 'TaskCreate', { subject: 'one' }));
-  m.ins('result', { type: 'result', total_cost_usd: 0.5, usage: { input_tokens: 1, output_tokens: 2 }, modelUsage: { m: { contextWindow: 1000, canonicalModel: 'model-m' } } });
+  m.ins('result', { type: 'result', total_cost_usd: 0.5, usage: { input_tokens: 1, output_tokens: 2 }, timon_turn_usage: { cost_usd: 0.5, input_tokens: 1, output_tokens: 2 }, modelUsage: { m: { contextWindow: 1000, canonicalModel: 'model-m' } } });
   for (let i = 0; i < 6; i++) m.ins('assistant', says(`first stretch ${i}`));
   return { ...m, firstTodo };
 }
@@ -353,7 +353,7 @@ test('after a restart the first opening reads only the rows after the stored fol
   probe.run('"subject":"one"', '"subject":"probe"', m.firstTodo);
   m.ins('assistant', uses('r-2', 'TaskUpdate', { id: 'r-1', status: 'completed' }));
   m.ins('user', user('after the restart'));
-  m.ins('result', { type: 'result', total_cost_usd: 0.25, usage: { input_tokens: 10, output_tokens: 20 } });
+  m.ins('result', { type: 'result', total_cost_usd: 0.25, usage: { input_tokens: 10, output_tokens: 20 }, timon_turn_usage: { cost_usd: 0.25, input_tokens: 10, output_tokens: 20 } });
   for (let i = 0; i < 6; i++) m.ins('assistant', says(`second stretch ${i}`));
 
   clearPreludeFolds();

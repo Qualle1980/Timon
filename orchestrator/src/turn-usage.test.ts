@@ -34,11 +34,11 @@ function mission(): string {
 }
 
 /** What `processEvent` does with a `result`. `proc` is the running process. */
-function turn(id: string, payload: Record<string, unknown>, proc: { cost?: number } = {}, key?: string, backend = 'acme') {
+function turn(id: string, payload: Record<string, unknown>, proc: { cost?: number | null } = {}, key?: string, backend = 'acme') {
   const usage = turnUsageOf(payload, { processCost: proc.cost, earlierCost: proc.cost === undefined ? dbApi.lastReportedCost(id, backend) : null });
-  proc.cost = usage.reported_cost_usd ?? proc.cost;
+  proc.cost = usage.reported_cost_usd;
   const ev = dbApi.insertEvent(id, 'result', payload);
-  const write = { missionId: id, turnKey: key ?? `event:${ev.id}`, eventId: ev.id, ts: ev.timestamp, backend, requestedModel: 'asked', usage };
+  const write = { missionId: id, turnKey: key ?? `event:${ev.id}`, eventId: ev.id, ts: ev.timestamp, backend, requestedModel: 'asked', usage, replayed: payload.timon_retry !== undefined };
   dbApi.recordTurnUsage(write);
   return write;
 }
@@ -224,6 +224,32 @@ test('a first process amount after another backend, or after a total nobody attr
   dbApi.updateMissionUsage(old, 5, null, null);
   turn(old, result(0.05, PROCESS));
   assert.equal(dbApi.listTurnUsage(old)[0]!.cost_usd, null);
+});
+
+test('per process: after a turn without an amount, the next amount may cover both', () => {
+  const id = mission();
+  const proc = {};
+  for (const cost of [0.1, null, 0.4, 0.5]) turn(id, result(cost, PROCESS), proc);
+  const costs = dbApi.listTurnUsage(id).map((r) => r.cost_usd);
+  assert.deepEqual(costs.slice(1, 3), [null, null]);
+  near(costs[3]!, 0.1);
+});
+
+test('back on a provider after one that reports no amount: its first one is unknown', () => {
+  const id = mission();
+  turn(id, result(0.4, PROCESS), {}, undefined, 'claude');
+  turn(id, { type: 'result', subtype: 'success' }, {}, undefined, 'codex');
+  turn(id, result(0.1, PROCESS), {}, undefined, 'claude');
+  assert.equal(dbApi.listTurnUsage(id)[2]!.cost_usd, null);
+});
+
+test('month: a turn Timon replayed is one turn, what its failure cost is kept', () => {
+  const id = mission();
+  turn(id, result(0.1, TURN, { subtype: 'error', is_error: true, timon_retry: { attempt: 1 } }), {}, undefined, 'replayed');
+  turn(id, result(0.2), {}, undefined, 'replayed');
+  const [bucket] = dbApi.monthlyTurnUsage({ backend: 'replayed' });
+  assert.equal(bucket!.turns, 1);
+  near(bucket!.cost_usd, 0.3);
 });
 
 test('the total does not depend on which backend came first', () => {

@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { parseUsage } from './transport.js';
 import { turnUsageOf } from '../../turn-usage.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -394,4 +395,11 @@ test('a reopened session has counted before: its first amount is not the cost of
   m.update(upd({ sessionUpdate: 'usage_update', used: 1, size: 10, cost: { amount: 0.35, currency: 'USD' } }));
   const first = turnUsageOf(m.finishTurn({ stopReason: 'end_turn' }).find((e) => e.type === 'result')!.payload);
   assert.deepEqual([first.cost_usd, first.reported_cost_usd], [null, 0.35]);
+});
+
+test('what a prompt reply left out of its usage is unknown', () => {
+  const m = new AcpEventMapper();
+  m.beginTurn();
+  const u = turnUsageOf(m.finishTurn({ stopReason: 'end_turn', usage: parseUsage({ inputTokens: 120 }) }).find((e) => e.type === 'result')!.payload);
+  assert.deepEqual([u.input_tokens, u.output_tokens, u.cached_read_tokens, u.reasoning_tokens], [120, null, null, null]);
 });

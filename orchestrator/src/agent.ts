@@ -420,8 +420,8 @@ export type RunningAgent = {
    *  stopped for the steer (`switching`) keeps it: the next turn runs in another
    *  process, so every `result` this one still flushes is the stopped turn's. */
   steerCancelled?: boolean;
-  /** The last amount this process reported (`turn-usage.ts`). */
-  reportedCost?: number;
+  /** The amount this process reported with its last turn, null when that named none (`turn-usage.ts`). */
+  reportedCost?: number | null;
   /** The last `result` was a failure: a clean process exit must not say otherwise. */
   lastTurnFailed?: boolean;
   /** The session broke and the process is being stopped: nobody may write to it. */
@@ -6618,7 +6618,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     earlierCost: agent.reportedCost === undefined ? dbApi.lastReportedCost(agent.missionId, agent.backend.name) : null,
   }) : null;
   if (usage) {
-    agent.reportedCost = usage.reported_cost_usd ?? agent.reportedCost;
+    agent.reportedCost = usage.reported_cost_usd;
     stored = { ...(stored as Record<string, unknown>), timon_turn_usage: { ...usage, backend: baseBackendId(agent.backend.name) } };
   }
   // Before `recordSpans`, which closes the turn.
@@ -6639,6 +6639,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
           backend: agent.backend.name,
           requestedModel: dbApi.getMission(agent.missionId)?.model_override ?? null,
           usage,
+          replayed: (stored as Record<string, unknown>).timon_retry !== undefined,
         });
       } catch (e) {
         // A missing row is a gap in the figures; a throw would end the live agent's reader.

@@ -16,10 +16,10 @@ export type AcpMcpServer = {
 };
 
 export type AcpUsage = {
-  inputTokens: number;
-  outputTokens: number;
-  thoughtTokens: number;
-  cachedReadTokens: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  thoughtTokens: number | null;
+  cachedReadTokens: number | null;
 };
 
 /** JSON-RPC 2.0 reserved codes Timon emits. */

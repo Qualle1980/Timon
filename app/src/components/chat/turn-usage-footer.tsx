@@ -51,17 +51,30 @@ export function resultFigures(payload: Record<string, any>): { cost: number; inT
   const num = (n: unknown): number => (typeof n === 'number' ? n : 0);
   const turn = turnUsageView(payload.timon_turn_usage);
   return {
-    cost: turn ? turn.costUsd ?? 0 : num(payload.total_cost_usd),
+    cost: turn?.costUsd ?? 0,
     inT: turn ? turn.inputTokens ?? 0 : num(payload.usage?.input_tokens),
     outT: turn ? turn.outputTokens ?? 0 : num(payload.usage?.output_tokens),
   };
 }
 
-/** What a `result` cost: its turn where the daemon worked it out, null when unknown. */
+/** What a `result` cost, as the daemon worked it out. One from before may carry a
+ *  running total: unknown, like one without a figure. */
 export function resultCost(payload: Record<string, unknown>): number | null {
-  const turn = turnUsageView(payload.timon_turn_usage);
-  if (turn) return turn.costUsd;
-  return typeof payload.total_cost_usd === 'number' ? payload.total_cost_usd : null;
+  return turnUsageView(payload.timon_turn_usage)?.costUsd ?? null;
+}
+
+/** Figures of a mission: what its thread added up misses the turns nobody could
+ *  attribute, the daemon's row may be older. Both are floors: the higher one. */
+export function missionFigures(
+  stats: { tok: number; cost: number },
+  row: { total_cost_usd?: number | null; tokens_in?: number | null; tokens_out?: number | null } | null,
+): { cost: number | null; tokens: number | { in: number; out: number } | null } {
+  const stored = row?.total_cost_usd ?? null;
+  const tokens = { in: row?.tokens_in ?? 0, out: row?.tokens_out ?? 0 };
+  return {
+    cost: stats.cost > (stored ?? 0) ? stats.cost : stored,
+    tokens: stats.tok > tokens.in + tokens.out ? stats.tok : tokens.in + tokens.out > 0 ? tokens : null,
+  };
 }
 
 /** Compact footer painted under an agent bubble when the turn reported usage. */

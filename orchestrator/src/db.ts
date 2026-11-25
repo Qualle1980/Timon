@@ -3821,11 +3821,11 @@ const upsertTurnUsageStmt = db.prepare(
   `INSERT INTO turn_usage (
       id, mission_id, turn_key, event_id, ts, backend, account, requested_model, used_model,
       input_tokens, cached_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens,
-      cost_usd, reported_cost_usd, reported_input_tokens, reported_output_tokens, status
+      cost_usd, reported_cost_usd, reported_input_tokens, reported_output_tokens, replayed, status
     ) VALUES (
       @id, @mission_id, @turn_key, @event_id, @ts, @backend, @account, @requested_model, @used_model,
       @input_tokens, @cached_read_tokens, @cache_write_tokens, @output_tokens, @reasoning_tokens,
-      @cost_usd, @reported_cost_usd, @reported_input_tokens, @reported_output_tokens, @status
+      @cost_usd, @reported_cost_usd, @reported_input_tokens, @reported_output_tokens, @replayed, @status
     )
     ON CONFLICT(mission_id, turn_key) DO UPDATE SET
       event_id = excluded.event_id,
@@ -3850,7 +3850,7 @@ const keepTurnUsageTotalStmt = db.prepare(
 const clearTurnUsageStmt = db.prepare(`DELETE FROM turn_usage WHERE mission_id = ?`);
 const lastReportedCostStmt = db.prepare(
   `SELECT reported_cost_usd AS cost, backend, account FROM turn_usage
-    WHERE mission_id = ? AND reported_cost_usd IS NOT NULL ORDER BY event_id DESC LIMIT 1`,
+    WHERE mission_id = ? ORDER BY event_id DESC LIMIT 1`,
 );
 const updateSessionStmt = db.prepare(
   `UPDATE missions SET session_id = ? WHERE id = ?`,
@@ -3967,8 +3967,8 @@ function splitSpanCursor(cursor: string): { seq: number; rid: number } {
 const traceSpanAggregatesStmt = db.prepare(
   `SELECT COUNT(*) AS spans,
           COALESCE(SUM(duration_ms), 0) AS duration_ms,
-          COALESCE(SUM(tokens_in), 0) AS tokens_in,
-          COALESCE(SUM(tokens_out), 0) AS tokens_out,
+          SUM(tokens_in) AS tokens_in,
+          SUM(tokens_out) AS tokens_out,
           SUM(cost_usd) AS cost_usd,
           COALESCE(SUM(kind = 'tool'), 0) AS tools,
           COALESCE(SUM(status IN ('error', 'denied', 'timeout', 'interrupted')), 0) AS errors
@@ -6903,6 +6903,7 @@ export const dbApi = {
     backend: string;
     requestedModel: string | null;
     usage: TurnUsage;
+    replayed?: boolean;
   }): void {
     db.transaction(() => {
       if (turnUsageEventStmt.get(input.eventId)) return;
@@ -6917,6 +6918,7 @@ export const dbApi = {
         backend,
         account: accountId,
         requested_model: input.requestedModel,
+        replayed: input.replayed ? 1 : 0,
       });
       sumTurnUsageStmt.run(input.missionId);
     })();
@@ -6931,11 +6933,11 @@ export const dbApi = {
     })();
   },
   /** The amount this backend last reported in the mission, whatever it counted;
-   *  `unattributed` when the last one is another's, or a total without turns. */
+   *  `unattributed` when its last turn named none, another's came since, or there is a total without turns. */
   lastReportedCost(missionId: string, instance: string): EarlierCost {
     const { backend, accountId } = splitBackendInstance(instance);
-    const row = lastReportedCostStmt.get(missionId) as { cost: number; backend: string; account: string | null } | undefined;
-    if (row) return row.backend === backend && row.account === accountId ? row.cost : 'unattributed';
+    const row = lastReportedCostStmt.get(missionId) as { cost: number | null; backend: string; account: string | null } | undefined;
+    if (row) return row.backend === backend && row.account === accountId ? row.cost ?? 'unattributed' : 'unattributed';
     return (getMissionStmt.get(missionId) as MissionRow | undefined)?.total_cost_usd ? 'unattributed' : null;
   },
   /** Per calendar month (UTC) and backend: sums of the KNOWN figures, and how many turns have none. */
@@ -6944,7 +6946,7 @@ export const dbApi = {
     const month = opts.month ?? null;
     const backend = opts.backend ?? null;
     return db.prepare(
-      `SELECT strftime('%Y-%m', t.ts / 1000, 'unixepoch') AS month, t.backend AS backend, COUNT(*) AS turns,
+      `SELECT strftime('%Y-%m', t.ts / 1000, 'unixepoch') AS month, t.backend AS backend, SUM(t.replayed = 0) AS turns,
               SUM(t.cost_usd) AS cost_usd, SUM(t.input_tokens) AS tokens_in, SUM(t.output_tokens) AS tokens_out,
               SUM(t.cost_usd IS NULL) AS unknown_cost_turns,
               SUM(t.input_tokens IS NULL OR t.output_tokens IS NULL) AS unknown_token_turns
@@ -7288,19 +7290,19 @@ export const dbApi = {
    *  so they stay exact when `spans` is capped. */
   summarizeTraceSpans(traceId: string, missionIds: string[], opts: { limit: number; payload: boolean }): {
     spans: Array<SpanSummary | SpanRow>;
-    aggregates: { spans: number; duration_ms: number; tokens_in: number; tokens_out: number; cost_usd: number | null; tools: number; errors: number };
+    aggregates: { spans: number; duration_ms: number; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null; tools: number; errors: number };
     /** Spans removed by retention, already counted in the sums of `aggregates` but not in its `spans`. */
     pruned: number;
   } {
     const missions = JSON.stringify(missionIds);
-    type Sums = { spans: number; duration_ms: number; tokens_in: number; tokens_out: number; cost_usd: number | null; tools: number; errors: number };
+    type Sums = { spans: number; duration_ms: number; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null; tools: number; errors: number };
     const live = traceSpanAggregatesStmt.get({ trace: traceId, missions }) as Sums;
     const gone = prunedTraceTotalsStmt.get(missions) as Sums;
+    // A pruned zero may stand for a figure nobody reported.
+    const known = (left: number | null, pruned: number | null): number | null => (left === null && !pruned ? null : (left ?? 0) + (pruned ?? 0));
     const aggregates: Sums = {
-      spans: live.spans, duration_ms: live.duration_ms + gone.duration_ms, tokens_in: live.tokens_in + gone.tokens_in,
-      tokens_out: live.tokens_out + gone.tokens_out,
-      // A pruned zero may stand for a cost nobody reported.
-      cost_usd: live.cost_usd === null && !gone.cost_usd ? null : (live.cost_usd ?? 0) + (gone.cost_usd ?? 0),
+      spans: live.spans, duration_ms: live.duration_ms + gone.duration_ms, tokens_in: known(live.tokens_in, gone.tokens_in),
+      tokens_out: known(live.tokens_out, gone.tokens_out), cost_usd: known(live.cost_usd, gone.cost_usd),
       tools: live.tools + gone.tools, errors: live.errors + gone.errors,
     };
     const columns = opts.payload ? '*' : SPAN_SUMMARY_COLUMNS;

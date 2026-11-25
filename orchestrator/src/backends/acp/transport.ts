@@ -177,11 +177,12 @@ function asRecord(v: unknown): AcpRecord | null {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as AcpRecord) : null;
 }
 
-function nonNegInt(v: unknown): number {
-  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+function nonNegInt(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null;
 }
 
-function parseUsage(v: unknown): AcpUsage | null {
+/** What the reply left out is null: unknown, not zero. */
+export function parseUsage(v: unknown): AcpUsage | null {
   const u = asRecord(v);
   if (!u) return null;
   return {

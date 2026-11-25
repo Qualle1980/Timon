@@ -131,4 +131,5 @@ test('TODO #631: a trace keeps its sums after retention and says what it removed
   assert.deepEqual({ ...after.aggregates, spans: 1 }, before.aggregates);
   // Another viewer's scope leaves that mission out: its cost does not leak through the totals.
   assert.equal(dbApi.summarizeTraceSpans(trace, [], { limit: 10, payload: false }).aggregates.cost_usd, null, 'no cost was reported');
+  assert.equal(dbApi.summarizeTraceSpans(trace, [], { limit: 10, payload: false }).aggregates.tokens_in, null, 'no tokens either');
 });

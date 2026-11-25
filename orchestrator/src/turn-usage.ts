@@ -36,6 +36,8 @@ export type TurnUsageRow = TurnUsage & {
   ts: number;
   backend: string | null;
   account: string | null;
+  /** Failed, and replayed by Timon: part of the turn that followed. */
+  replayed: 0 | 1;
   requested_model: string | null;
 };
 
@@ -69,7 +71,8 @@ function usedModel(p: Record<string, unknown> | null): string | null {
 
 /**
  * `processCost` is the last amount the running process reported, undefined
- * before its first. A process that resumes a conversation may go on counting
+ * before its first and null when its last turn named none: the next may cover
+ * that turn too. A process that resumes a conversation may go on counting
  * from where the previous one stopped (`earlierCost`) or start again: only an
  * amount below the earlier one of the same provider proves a fresh counter,
  * anything else is unknown.
@@ -77,11 +80,12 @@ function usedModel(p: Record<string, unknown> | null): string | null {
 function turnCost(
   scope: UsageCounters['cost'],
   reported: number | null,
-  processCost: number | undefined,
+  processCost: number | null | undefined,
   earlierCost: EarlierCost,
 ): number | null {
   if (reported === null || scope === undefined) return null;
   if (scope === 'turn') return reported;
+  if (processCost === null) return null;
   if (processCost !== undefined) return reported >= processCost ? reported - processCost : reported;
   if (earlierCost === 'unattributed') return null;
   return earlierCost !== null && earlierCost > 0 && reported >= earlierCost ? null : reported;
@@ -89,7 +93,7 @@ function turnCost(
 
 export function turnUsageOf(
   payload: unknown,
-  seen: { processCost?: number; earlierCost: EarlierCost } = { earlierCost: null },
+  seen: { processCost?: number | null; earlierCost: EarlierCost } = { earlierCost: null },
 ): TurnUsage {
   const p = record(payload);
   const counters = record(p?.usage_counters);
@@ -137,6 +141,7 @@ CREATE TABLE IF NOT EXISTS turn_usage (
   reported_cost_usd REAL,
   reported_input_tokens INTEGER,
   reported_output_tokens INTEGER,
+  replayed INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL CHECK(status IN ('reported', 'partial', 'missing')),
   UNIQUE(event_id),
   UNIQUE(mission_id, turn_key),
