@@ -1484,7 +1484,13 @@ export async function askUnclosedTaskMission(
     launched = true;
   };
   try {
-    const delivered = (await send(missionId, CLOSURE_QUESTION, beforeLaunch)) === 'delivered';
+    const outcome = await send(missionId, CLOSURE_QUESTION, beforeLaunch);
+    // Not sent: another turn is in the way, and its end asks again.
+    if (outcome === 'turn_in_flight' && !launched) {
+      closureQuestions.set(missionId, count);
+      return false;
+    }
+    const delivered = outcome === 'delivered';
     if (delivered) {
       const now = closureQuestions.get(missionId);
       if (now) now.delivered += 1;

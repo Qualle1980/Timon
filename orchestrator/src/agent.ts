@@ -2819,6 +2819,9 @@ export async function sendToAgent(
       // The re-test may have awaited a usage probe: the process can have
       // exited meanwhile, and a message written to a dead session is lost.
       if (running.get(missionId) !== live) return 'no_live_process';
+      // Queued, it would be sent later on an allowance read now. The end of the
+      // turn it would wait for asks again.
+      if (turn.beforeLaunch && live.session?.hasQueuedTurn) return 'turn_in_flight';
       // Before anything is stopped or sent: a relaunch below ends the idle process first.
       turn.beforeLaunch?.();
       if (!live.turnActive && permissionModeStale(live)) {

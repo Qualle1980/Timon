@@ -218,6 +218,39 @@ test('an allowance withdrawn while the credentials are resolved opens no session
   assert.match(String(results(missionId).at(-1)?.payload.error), /withdrawn/);
 });
 
+test('a background question never waits behind a message already queued', async () => {
+  const missionId = await spawnOn(SLOW, 'take your time');
+  await until(() => events(missionId).some((e) => e.type === 'system'), 'the turn in flight');
+  let asked = 0;
+  const question = () => sendToAgent(missionId, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch: () => { asked += 1; } });
+  assert.equal(await sendToAgent(missionId, 'a follow-up'), 'delivered');
+  // Its allowance could be withdrawn while it waits: the end of the follow-up asks again.
+  assert.equal(await question(), 'turn_in_flight');
+  assert.equal(asked, 0);
+  killAgent(missionId, { source: 'test' });
+  await until(() => ended(missionId), 'the kill');
+
+  const idle = await spawnOn(PLAIN, 'hello');
+  await until(() => results(idle).length === 1 && turnCompletes(idle) === 1, 'the first turn');
+  assert.equal(await sendToAgent(idle, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch: () => { asked += 1; } }), 'delivered');
+  assert.equal(asked, 1, 'control: with nothing queued the question is asked and sent');
+  await until(() => results(idle).length === 2, 'its answer');
+  // Right on the result, before the prompt of that turn has returned.
+  let onResult: Promise<string> | undefined;
+  const onEvent = (ev: BusEvent): void => {
+    if (ev.kind === 'turn_complete' && ev.missionId === idle) {
+      onResult ??= sendToAgent(idle, 'And now?', undefined, undefined, undefined, undefined, { beforeLaunch: () => { asked += 1; } });
+    }
+  };
+  bus.on('event', onEvent);
+  assert.equal(await sendToAgent(idle, 'one more'), 'delivered');
+  await until(() => onResult !== undefined, 'the question asked on the result');
+  bus.off('event', onEvent);
+  assert.equal(await onResult, 'delivered', 'control: the turn that just ended is not a queued one');
+  killAgent(idle, { source: 'test' });
+  await until(() => ended(idle), 'the kill');
+});
+
 test('a dropped turn fails the mission like a session that died', async () => {
   const missionId = await spawnOn(DROPS_TURN, 'hello');
   await until(() => ended(missionId), 'the failure');

@@ -40,6 +40,8 @@ export class MissionSession {
   /** A reattached turn waits here for its `result` (cf. `reattach`). */
   private resultWaiter: (() => void) | null = null;
   private resultSeen = false;
+  /** Turns sent that have not reached the agent: they wait for the one running. */
+  private queued = 0;
 
   constructor(
     readonly driver: SessionDriver,
@@ -111,6 +113,10 @@ export class MissionSession {
     });
   }
 
+  get hasQueuedTurn(): boolean {
+    return this.queued > 0;
+  }
+
   /** The driver can redirect a running turn (`SessionDriver.steer`). */
   get canSteer(): boolean {
     return typeof this.driver.steer === 'function';
@@ -143,7 +149,9 @@ export class MissionSession {
   }
 
   private enqueue(before: () => Promise<void>, text: string, images?: ImageAttachment[]): void {
+    this.queued += 1;
     this.run(async () => {
+      this.queued -= 1;
       await before();
       if (this.dead) return;
       this.deps.onTurnStart();
