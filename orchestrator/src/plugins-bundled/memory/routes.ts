@@ -27,7 +27,7 @@ import { recordWriteOrigin } from '../../write-origin.js';
 import { promptRewriteRefusal, rejectOverride } from '../../users/privileged-overrides.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { runBackfill } from '../../memory-backfill.js';
-import { MemoryRuleError, addMemoryRule, RULE_KINDS } from '../../memory-rule-add.js';
+import { MemoryRuleError, addMemoryRule, RULE_KINDS, RULE_SCOPES } from '../../memory-rule-add.js';
 import { addMemoryProposal, editMemoryRule, memoryOverview, removeMemoryRule, ruleReadableBy, searchMemoryHits, type MemoryReader } from '../../memory-queries.js';
 import { acceptMemoryProposal } from '../../memory-session-fence.js';
 import { runSynthesisNow } from '../../memory-synthesize.js';
@@ -290,7 +290,8 @@ export function registerRoutes(app: Router): void {
   });
 
   app.get('/api/memory/overview', (req, res) => {
-    if (rejectMemoryRead(req, res)) return;
+    // Who may accept a proposal may see it; the list is the viewer's own.
+    if (!isMissionAuth(req.auth) && rejectUnlessAny(req, res, [...AGENT_READ, 'memory:write'])) return;
     try {
       res.json(memoryOverview(viewerFromRequest(req), missionScope(req)));
     } catch (err) {
@@ -398,6 +399,10 @@ export function registerRoutes(app: Router): void {
         }
         if (!(RULE_KINDS as readonly string[]).includes(kind)) {
           res.status(400).json(apiError('memory_rule_refused', `invalid kind '${kind}' — expected: ${RULE_KINDS.join('|')}`));
+          return;
+        }
+        if (body.scope !== undefined && body.scope !== '' && !(RULE_SCOPES as readonly unknown[]).includes(body.scope)) {
+          res.status(400).json(apiError('memory_rule_refused', `invalid scope '${String(body.scope)}' — expected: ${RULE_SCOPES.join('|')}`));
           return;
         }
         const scope = project && typeof body.scope === 'string' && body.scope && body.scope !== 'agent' ? 'project' : 'agent';

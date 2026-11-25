@@ -1409,6 +1409,13 @@ db.exec(`CREATE TABLE IF NOT EXISTS agent_session_fences (
   agent_name TEXT PRIMARY KEY,
   fenced_at INTEGER NOT NULL
 )`);
+// The same for the conversations an agent had in a project it no longer belongs to.
+db.exec(`CREATE TABLE IF NOT EXISTS agent_project_session_fences (
+  agent_name TEXT NOT NULL,
+  project TEXT NOT NULL,
+  fenced_at INTEGER NOT NULL,
+  PRIMARY KEY (agent_name, project)
+)`);
 
 // What the opening of a mission's chat has folded so far (mission-history-page.ts).
 // Derived from `events` and rebuilt from them when absent, so nothing backfills
@@ -5502,6 +5509,7 @@ export const dbApi = {
       db.prepare('UPDATE learnings SET agent = ? WHERE agent = ?').run(newName, oldName);
       // A revoked rule stays revoked under the new name: the sessions it reached moved too.
       db.prepare('UPDATE OR REPLACE agent_session_fences SET agent_name = ? WHERE agent_name = ?').run(newName, oldName);
+      db.prepare('UPDATE OR REPLACE agent_project_session_fences SET agent_name = ? WHERE agent_name = ?').run(newName, oldName);
       // `acting_agent` is re-checked at every run: an old name would make the
       // trigger fail its delegation check from then on.
       db.prepare('UPDATE triggers SET creator_agent = ? WHERE creator_agent = ?').run(newName, oldName);
@@ -7122,6 +7130,14 @@ export const dbApi = {
     );
     db.transaction(() => { for (const name of agentNames) stmt.run(name, at); })();
   },
+  /** Bars only the sessions these agents had in `project`. */
+  fenceProjectSessions(agentNames: readonly string[], project: string, at: number): void {
+    const stmt = db.prepare(
+      `INSERT INTO agent_project_session_fences (agent_name, project, fenced_at) VALUES (?, ?, ?)
+       ON CONFLICT(agent_name, project) DO UPDATE SET fenced_at = MAX(fenced_at, excluded.fenced_at)`,
+    );
+    db.transaction(() => { for (const name of agentNames) stmt.run(name, project, at); })();
+  },
   agentSessionFence(agentName: string): number | null {
     const row = db.prepare(`SELECT fenced_at FROM agent_session_fences WHERE agent_name = ?`).get(agentName) as
       { fenced_at: number } | undefined;
@@ -7140,7 +7156,12 @@ export const dbApi = {
          LEFT JOIN agent_session_fences f ON f.agent_name = m.agent_name OR f.agent_name = ?
         WHERE m.session_id = ?`,
     ).get(agentName, sessionId) as { born: number | null; fence: number | null } | undefined;
-    return row?.born != null && row.fence != null && row.born <= row.fence;
+    if (row?.born != null && row.fence != null && row.born <= row.fence) return true;
+    return !!db.prepare(
+      `SELECT 1 FROM missions m JOIN agent_project_session_fences f
+          ON f.project = m.memory_project AND f.agent_name = m.agent_name AND m.started_at <= f.fenced_at
+        WHERE m.session_id = ?`,
+    ).get(sessionId);
   },
   /** Mission a provider session belongs to (the most recent if several share it,
    *  which happens when a mission is resumed in place). Returns enough to recover
@@ -7268,12 +7289,6 @@ export const dbApi = {
    *  cfg.mcp_servers with this array (even empty = zero MCP). NULL = legacy merge. */
   setMissionMcpOverride(id: string, mcpIds: string[]): void {
     setMissionMcpOverrideStmt.run(JSON.stringify(mcpIds), id);
-  },
-  /** Agents whose latest conversation had this project's memory. */
-  agentsOfMemoryProject(project: string): string[] {
-    return (db.prepare(`SELECT m.agent_name FROM missions m WHERE m.memory_project = ? AND m.session_id IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM missions n WHERE n.agent_name = m.agent_name AND n.session_id IS NOT NULL AND n.session_id <> m.session_id
-        AND n.owner_user_id IS m.owner_user_id AND n.started_at > m.started_at)`).all(project) as { agent_name: string }[]).map((r) => r.agent_name);
   },
   setMissionMemoryProject(id: string, project: string | null): void {
     db.prepare(`UPDATE missions SET memory_project = ? WHERE id = ?`).run(project ?? '', id);

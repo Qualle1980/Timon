@@ -66,10 +66,7 @@ function reaches(rule: RuleTarget, agent: AgentTarget): boolean {
 
 /** Names of the installed agents whose prompt the rule may have reached. */
 export function agentsReachedByRule(rule: RuleTarget): string[] {
-  // An agent that moved away still holds the sessions it had in the rule's project.
-  const before = rule.project && (rule.scope === 'project' || rule.scope === 'role') ? dbApi.agentsOfMemoryProject(rule.project) : [];
-  const agents = installedAgents()
-    .filter((a) => reaches(rule, a) || (before.includes(a.name) && reaches(rule, { ...a, project: rule.project }))).map((a) => a.name);
+  const agents = installedAgents().filter((a) => reaches(rule, a)).map((a) => a.name);
   // An agent rule naming an agent with no folder (trashed, renamed by hand) still fences that name.
   if (rule.scope === 'agent' && rule.agent && agents.length === 0) agents.push(rule.agent);
   return agents.sort();
@@ -82,6 +79,11 @@ export function agentsReachedByRule(rule: RuleTarget): string[] {
 export function fenceSessionsForRule(rule: RuleTarget, at: number = Date.now()): string[] {
   const agents = agentsReachedByRule(rule);
   if (agents.length > 0) dbApi.fenceAgentSessions(agents, at);
+  // An agent that moved away still holds the conversations it had in the rule's project: those, and no other.
+  if (rule.project && (rule.scope === 'project' || rule.scope === 'role')) {
+    const gone = installedAgents().filter((a) => a.project !== rule.project && reaches(rule, { ...a, project: rule.project }));
+    dbApi.fenceProjectSessions(gone.map((a) => a.name), rule.project, at);
+  }
   return agents;
 }
 

@@ -1118,6 +1118,18 @@ test('a proposal that names no audience is for the agent alone', async () => {
   assert.deepEqual([p.scope, p.agent, p.project], ['agent', 'p07.coder', null]);
 });
 
+test('a proposal for an unknown audience is refused', async () => {
+  const r = await call('POST', '/api/memory/rules', mission, { text: 'porject rule', scope: 'porject' });
+  assert.equal(r.status, 400, JSON.stringify(r.json));
+});
+
+test('a person who may only accept rules sees the proposals', async () => {
+  const solo = createTestAccount(dbApi, { email: `solo-${randomUUID()}@example.test`, name: 'Solo', passwordHash: 'x' });
+  grantTestPermissions(dbApi, solo.id, ['memory:write']);
+  const auth = { kind: 'cookie' as const, token: sessionFor(solo.id) };
+  assert.equal((await call('GET', '/api/memory/overview', auth)).status, 200);
+});
+
 test('a repeated proposal is one card, and accepting makes no second rule', async () => {
   const body = { text: 'okapi rule', scope: 'agent' };
   const first = await call('POST', '/api/memory/rules', mission, body);
@@ -1140,24 +1152,25 @@ test('the preamble calls a new rule a proposal', async () => {
   assert.match(prompt, /a person accepts it/);
 });
 
-test('an agent that moved away is fenced with the rule of its former project', async () => {
-  const { agentsReachedByRule } = await import('./memory-session-fence.js');
-  const id = randomUUID();
-  dbApi.createMission(id, 'p07.foreign', 'in the former project', undefined, owner.id);
-  dbApi.setMissionMemoryProject(id, 'proj-former');
-  dbApi.setMissionSession(id, 'session-former');
-  assert.ok(agentsReachedByRule({ scope: 'project', project: 'proj-former', agent: null, role: null }).includes('p07.foreign'));
-  assert.ok(agentsReachedByRule({ scope: 'role', project: 'proj-former', agent: null, role: 'coder' }).includes('p07.foreign'));
-  assert.equal(agentsReachedByRule({ scope: 'role', project: 'proj-former', agent: null, role: 'designer' }).includes('p07.foreign'), false);
-  const later = randomUUID();
-  dbApi.createMission(later, 'p07.foreign', 'in the new project', undefined, owner.id);
-  dbApi.setMissionMemoryProject(later, 'proj-b');
-  dbApi.setMissionSession(later, 'session-former');
-  db.prepare('UPDATE missions SET started_at = started_at + 500 WHERE id = ?').run(later);
-  assert.ok(agentsReachedByRule({ scope: 'project', project: 'proj-former', agent: null, role: null }).includes('p07.foreign'), 'the same conversation went on');
-  dbApi.setMissionSession(later, 'session-new');
-  db.prepare('UPDATE missions SET started_at = started_at + 1000 WHERE id = ?').run(later);
-  assert.equal(agentsReachedByRule({ scope: 'project', project: 'proj-former', agent: null, role: null }).includes('p07.foreign'), false, 'its conversation is another one now');
+test('every conversation had in a project is fenced with its rule, and no other', async () => {
+  const { fenceSessionsForRule } = await import('./memory-session-fence.js');
+  const begin = (session: string, project: string) => {
+    const id = randomUUID();
+    dbApi.createMission(id, 'p07.foreign', project, undefined, owner.id);
+    dbApi.setMissionMemoryProject(id, project);
+    dbApi.setMissionSession(id, session);
+  };
+  begin('s-former', 'proj-former');
+  begin('s-carried', 'proj-former');
+  begin('s-carried', 'proj-b');
+  begin('s-new', 'proj-b');
+  const at = Date.now() + 10;
+  fenceSessionsForRule({ scope: 'role', project: 'proj-former', agent: null, role: 'designer' }, at);
+  assert.equal(dbApi.sessionFenced('s-former', 'p07.foreign'), false, 'another role');
+  fenceSessionsForRule({ scope: 'project', project: 'proj-former', agent: null, role: null }, at);
+  assert.equal(dbApi.sessionFenced('s-former', 'p07.foreign'), true);
+  assert.equal(dbApi.sessionFenced('s-carried', 'p07.foreign'), true, 'it went on in the new project');
+  assert.equal(dbApi.sessionFenced('s-new', 'p07.foreign'), false);
 });
 
 test('the preview a mission asks for without naming one is its own', async () => {
