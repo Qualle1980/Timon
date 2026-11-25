@@ -1526,7 +1526,9 @@ export function reattachedTurnGuard(missionId: string): BeforeLaunch | undefined
     && !(Array.isArray(row.p.message?.content)
       && (row.p.message.content as { type?: unknown }[]).every((block) => block?.type === 'tool_result')));
   // Each turn that ended took one input: what is left is the running one, then those that waited.
-  const ended = rows.filter((row) => row.type === 'result' && !row.p.timon_retry && row.p.timon_steered !== true).length;
+  // A failure to be replayed ends its turn only once another input came instead of the replay.
+  const ended = rows.filter((row, i) => row.type === 'result' && row.p.timon_steered !== true
+    && (!row.p.timon_retry || inputs.includes(rows.slice(i + 1).find((next) => next.type === 'user')!))).length;
   const question = inputs.slice(Math.min(ended, Math.max(0, inputs.length - 1)))
     .find((row) => row.p.origin?.kind === 'system' && row.p.message?.content === CLOSURE_QUESTION);
   const reason = question ? 'closure_question' : m.source_channel === 'librarian' && ended === 0 ? 'librarian' : null;

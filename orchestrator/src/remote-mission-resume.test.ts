@@ -303,6 +303,18 @@ test('the guard of a reattached turn is the one of the input that runs', async (
   assert.throws(() => reattachedTurnGuard(replayed)!({ checkOnly: true }), /no longer allowed/);
   assert.equal(dbApi.getMission(replayed)?.closure_ignored, 3);
 
+  // Its replay given up, or replaced by a new input: the turn is over, and the follow-up is not held to it.
+  for (const abandoned of [true, false]) {
+    const over = mission('dispatcher');
+    user(over, 'work');
+    result(over);
+    user(over, CLOSURE_QUESTION);
+    result(over, true);
+    if (abandoned) dbApi.insertEvent(over, 'turn_retry_abandoned', { type: 'turn_retry_abandoned', reason: 'withdrawn' });
+    user(over, 'a follow-up', 'user');
+    assert.equal(reattachedTurnGuard(over), undefined);
+  }
+
   // The librarian's first turn runs while a message waits; once it ended, the message is a person's.
   const librarian = mission('librarian');
   user(librarian, 'archive');
