@@ -245,6 +245,15 @@ test('a question the background gate refuses: the idle reap ends the task instea
       assert.equal(dbApi.getTask(m.taskId)?.status, end, type);
     }
 
+    // A session that exits cleanly after the refusal was not asked either.
+    const clean = toolless('code');
+    await cleanTurnsEnd(clean.missionId, 1);
+    assert.equal(dbApi.getMission(clean.missionId)?.closure_ignored, 3);
+    dbApi.finishMission(clean.missionId, 'completed', 0);
+    bus.publish({ kind: 'mission_complete', missionId: clean.missionId, status: 'completed', exitCode: 0, reason: null });
+    assert.equal(dbApi.getTask(clean.taskId)?.status, 'BLOCKED');
+    assert.match(dbApi.getTask(clean.taskId)?.blocked_reason_code ?? '', /"missing":"answer"/);
+
     // A turn that failed but may be answered is no clean end.
     const failed = reviewMission();
     dbApi.insertEvent(failed.missionId, 'result', { type: 'result', subtype: 'error', is_error: true, error: 'provider down' });

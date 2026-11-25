@@ -92,6 +92,11 @@ function artefactEvidence(taskId: string, missionId: string): boolean {
   }
 }
 
+/** The background gate refused its closure question (3), confirmed by the reap or not (4). */
+function closureRefused(missionId: string): boolean {
+  return [3, 4].includes(dbApi.getMission(missionId)?.closure_ignored ?? 0);
+}
+
 /** Without Timon tools an agent cannot close anything: its last reply is the only
  *  report there will ever be. Never a verdict nor a merged commit, and not for code whose
  *  closure question was refused: the reply may announce a command still running. */
@@ -99,7 +104,7 @@ function replyIsReport(task: TaskRow, missionId: string): boolean {
   if (task.type === 'review' || task.type === 'merge') return false;
   try {
     const mission = dbApi.getMission(missionId);
-    if (task.type === 'code' && mission?.closure_ignored === 4) return false;
+    if (task.type === 'code' && closureRefused(missionId)) return false;
     const backend = mission?.backend_override ?? loadConfig(task.agent_name).backend;
     return !backendCapabilities(backend).timonMcp && !!dbApi.getMissionFinalText(missionId)?.trim();
   } catch {
@@ -140,7 +145,7 @@ export function autoCloseEvidence(task: TaskRow, missionId: string): AutoCloseEv
 
   // Closure question refused by the background gate: the agent was never asked
   // whether it is finished, so no proof of work stands for its answer.
-  if (dbApi.getMission(missionId)?.closure_ignored === 4) {
+  if (closureRefused(missionId)) {
     return {
       refusal: `The mission ended without closing its task, and it was not asked whether it had finished. ${WAY_OUT}`,
       code: 'task_auto_close_no_evidence',

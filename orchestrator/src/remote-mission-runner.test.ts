@@ -217,6 +217,19 @@ test('an allowance withdrawn while the credentials are resolved opens no session
   assert.equal(opened, 1, 'no session was opened');
   await until(() => ended(missionId), 'the end of the mission');
   assert.match(String(results(missionId).at(-1)?.payload.error), /withdrawn/);
+
+  // A stored conversation is reopened without the question, and stays usable.
+  allowed = true;
+  assert.equal(await respawnWithResume(control, 'Is it done?', undefined, undefined, undefined, undefined, {
+    beforeLaunch: () => { if (!allowed) throw new BackgroundCallWithdrawnError('withdrawn'); },
+  }), true);
+  await until(() => ended(control) || getTurnState(control)?.turnActive === false, 'the refusal of the resumed turn');
+  assert.equal(status(control), 'running');
+  assert.equal(results(control).at(-1)?.payload.timon_not_sent, true);
+  assert.equal(await sendToAgent(control, 'a person writes'), 'delivered');
+  await until(() => results(control).length === 3, 'the answer');
+  killAgent(control, { source: 'test' });
+  await until(() => ended(control), 'the second kill');
 });
 
 test('a background question never waits behind a message already queued', async () => {

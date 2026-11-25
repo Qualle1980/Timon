@@ -2465,7 +2465,8 @@ async function spawnTurn(args: {
       (host) => openRemoteSession(definition, {
         spawn: spawnOpts, host, ...(reattach ? { resume: reattach } : {}),
         // Asked again once the credentials are there: they may take a while. The launch is counted already.
-        ...(args.beforeLaunch ? { beforeOpen: () => args.beforeLaunch!({ checkOnly: true }) } : {}),
+        // A stored conversation is opened all the same: only its turn is refused, in `begin` below.
+        ...(args.beforeLaunch && (!resumeSession || launchObserver) ? { beforeOpen: () => args.beforeLaunch!({ checkOnly: true }) } : {}),
       }),
       remote,
       launchObserver,
