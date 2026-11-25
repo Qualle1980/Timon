@@ -103,7 +103,10 @@ test('the footer goes under the last bubble of its turn, a steered one included'
   assert.deepEqual(used(attachTurnUsage(rows, usage, { turn: 3 }, orphan)), ['b']);
   // The stop moved the counter on before the stopped process had said its last.
   assert.deepEqual(used(attachTurnUsage(rows, usage, { turn: 4, steered: true }, orphan)), ['b']);
-  assert.deepEqual(used(attachTurnUsage(rows, usage, { turn: 4 }, orphan)), []);
+  // No bubble: the known figures still show, where the turn ended.
+  assert.deepEqual(used(attachTurnUsage(rows, usage, { turn: 4 }, orphan)), ['o']);
+  const unknown = turnUsageView({ backend: 'pi' })!;
+  assert.equal(attachTurnUsage(rows, unknown, { turn: 4 }, orphan), rows);
   // The media bubble of this very result, never the one of the result before.
   const media: Row[] = [...rows, { id: 'm', role: 'agent', turn: 4 }];
   assert.deepEqual(used(attachTurnUsage(media, usage, { turn: 3, mediaId: 'm' }, orphan)), ['m']);

@@ -514,7 +514,7 @@ type Msg = {
   danger?: boolean;
   /** Usage of the turn, under its last agent bubble. */
   turnUsage?: TurnUsageView;
-  /** Nothing but `turnUsage`: its answer is on an older page. */
+  /** Nothing but `turnUsage`: its turn has no bubble, or on an older page. */
   usageOnly?: boolean;
   /** Permission-card payload (role === 'permission'). */
   perm?: {
@@ -3386,7 +3386,8 @@ export function ChatClient({
       if (!older.length) return false;
       const el = scrollRef.current;
       if (el) olderRestore.current = el.scrollHeight - el.scrollTop;
-      const page = older;
+      // Counted apart: never a turn of the thread above.
+      const page = older.map((row) => (row.turn === undefined ? row : { ...row, turn: -1 - row.turn }));
       setMessages((current) => {
         const folded = foldOrphanUsage(page, current);
         return mergeOlderMessages(folded.older, folded.current);

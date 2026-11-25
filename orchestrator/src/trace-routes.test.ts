@@ -146,3 +146,23 @@ test('rebuilt spans: a result from before turns were worked out gives its turn n
   const turns = dbApi.listSpans(id).filter((s) => s.kind === 'turn');
   assert.deepEqual(turns.map((s) => [s.cost_usd, s.tokens_in, s.tokens_out]), [[null, null, null], [0.2, 4, 3]]);
 });
+
+test('trace sums: a free turn beside one of unknown cost is not a free trace', async () => {
+  const { rebuildMissionSpans } = await import('./trace-span-backfill.js');
+  const id = randomUUID();
+  dbApi.createMission(id, 'a', 'mixed');
+  const sums = () => {
+    rebuildMissionSpans({ id, trace_id: id });
+    const a = dbApi.summarizeTraceSpans(id, [id], { limit: 10, payload: false }).aggregates;
+    return [a.cost_usd, a.tokens_in, a.tokens_out];
+  };
+  const add = (usage: Record<string, unknown>) => {
+    dbApi.insertEvent(id, 'assistant', { type: 'assistant', message: { content: [{ type: 'text', text: 'x' }] } });
+    dbApi.insertEvent(id, 'result', { type: 'result', timon_turn_usage: usage });
+  };
+  add({ cost_usd: 0, input_tokens: 0, output_tokens: 3 });
+  assert.deepEqual(sums(), [0, 0, 3]);
+  db.prepare('DELETE FROM trace_spans WHERE mission_id = ?').run(id);
+  add({ cost_usd: null, input_tokens: null, output_tokens: null });
+  assert.deepEqual(sums(), [null, null, 3]);
+});

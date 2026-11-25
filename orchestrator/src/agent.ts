@@ -508,7 +508,10 @@ export function turnRetryAwaited(missionId: string): boolean {
 /** Any other input, a stop or a kill supersedes the replay. */
 function cancelTurnRetry(missionId: string): void {
   const state = turnRetries.get(missionId);
-  if (state?.timer) clearTimeout(state.timer);
+  if (state?.timer) {
+    clearTimeout(state.timer);
+    dbApi.endReplayedTurn(missionId);
+  }
   turnRetries.delete(missionId);
 }
 
@@ -6845,6 +6848,7 @@ async function deliverTurnRetry(missionId: string, attempt: number, max: number,
 /** The replay never ran: the turn ends here, on its failure. */
 function abandonTurnRetry(missionId: string, reason: string): void {
   cancelTurnRetry(missionId);
+  dbApi.endReplayedTurn(missionId);
   console.warn(`[turn-retry] ${missionId.slice(0, 8)} retry abandoned: ${reason}`);
   const payload = { type: 'turn_retry_abandoned', reason };
   const row = dbApi.insertEvent(missionId, 'turn_retry_abandoned', payload);

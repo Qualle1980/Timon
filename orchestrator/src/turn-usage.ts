@@ -56,6 +56,13 @@ function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
+/** Sum of what is known; null when nothing is, or when a zero is all that is known. */
+export function sumKnown(values: Array<number | null | undefined>): number | null {
+  const known = values.filter((n): n is number => typeof n === 'number');
+  const sum = known.reduce((s, n) => s + n, 0);
+  return known.length === 0 || (sum === 0 && known.length < values.length) ? null : sum;
+}
+
 /** The last amount of the same provider in this mission, null before any. */
 export type EarlierCost = number | 'unattributed' | null;
 

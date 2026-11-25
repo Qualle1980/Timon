@@ -312,3 +312,19 @@ test('pi: a call without a figure makes the figure of the whole turn unknown', a
   call({ input: 1, output: 1, cost: { total: 0.1 } });
   near(end().cost_usd, 0.2);
 });
+
+test('month: a replay given up ends its turn, and is no part of the next one', () => {
+  const id = mission();
+  const failed = { type: 'result', subtype: 'error', is_error: true, timon_retry: { attempt: 1 } };
+  turn(id, failed, {}, undefined, 'given-up');
+  dbApi.endReplayedTurn(id);
+  dbApi.endReplayedTurn(id);
+  turn(id, result(0.2), {}, undefined, 'given-up');
+  const bucket = dbApi.monthlyTurnUsage({ backend: 'given-up' })[0]!;
+  assert.deepEqual([bucket.turns, bucket.unknown_cost_turns, bucket.unknown_token_turns], [2, 1, 1]);
+});
+
+test('a zero beside an unknown figure is no total', async () => {
+  const { sumKnown } = await import('./turn-usage.js');
+  assert.deepEqual([sumKnown([0, null]), sumKnown([2, null]), sumKnown([0, 0]), sumKnown([])], [null, 2, 0, null]);
+});

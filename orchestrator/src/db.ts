@@ -3842,6 +3842,10 @@ const upsertTurnUsageStmt = db.prepare(
       reported_output_tokens = COALESCE(excluded.reported_output_tokens, reported_output_tokens),
       status = CASE WHEN excluded.status = 'missing' THEN status ELSE excluded.status END`,
 );
+const endReplayedTurnStmt = db.prepare(
+  `UPDATE turn_usage SET replayed = 0
+    WHERE event_id = (SELECT MAX(event_id) FROM turn_usage WHERE mission_id = ?) AND replayed = 1`,
+);
 const listTurnUsageStmt = db.prepare(`SELECT * FROM turn_usage WHERE mission_id = ? ORDER BY event_id`);
 const keepTurnUsageTotalStmt = db.prepare(
   `INSERT OR REPLACE INTO turn_usage_base (mission_id, cost_usd, tokens_in, tokens_out)
@@ -3964,12 +3968,14 @@ function splitSpanCursor(cursor: string): { seq: number; rid: number } {
   const [seq, rid] = cursor.split('.');
   return { seq: Number(seq), rid: Number(rid) };
 }
+// A zero beside an ended turn of unknown figure is no total.
+const spanSum = (column: string): string =>
+  `CASE WHEN SUM(${column}) = 0 AND SUM(kind = 'turn' AND ended_at IS NOT NULL AND ${column} IS NULL) > 0 THEN NULL
+        ELSE SUM(${column}) END AS ${column}`;
 const traceSpanAggregatesStmt = db.prepare(
   `SELECT COUNT(*) AS spans,
           COALESCE(SUM(duration_ms), 0) AS duration_ms,
-          SUM(tokens_in) AS tokens_in,
-          SUM(tokens_out) AS tokens_out,
-          SUM(cost_usd) AS cost_usd,
+          ${spanSum('tokens_in')}, ${spanSum('tokens_out')}, ${spanSum('cost_usd')},
           COALESCE(SUM(kind = 'tool'), 0) AS tools,
           COALESCE(SUM(status IN ('error', 'denied', 'timeout', 'interrupted')), 0) AS errors
      FROM trace_spans
@@ -6922,6 +6928,10 @@ export const dbApi = {
       });
       sumTurnUsageStmt.run(input.missionId);
     })();
+  },
+  /** The replay of the last turn was given up: it ended on its failure. */
+  endReplayedTurn(missionId: string): void {
+    endReplayedTurnStmt.run(missionId);
   },
   listTurnUsage(missionId: string): TurnUsageRow[] {
     return listTurnUsageStmt.all(missionId) as TurnUsageRow[];

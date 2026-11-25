@@ -87,8 +87,8 @@ export function sumKnown(values: Array<number | null>): number | null {
 type UsageRow = { role: string; turn?: number; turnUsage?: TurnUsageView; usageOnly?: boolean };
 
 /** Puts the usage under the last bubble of its turn. `steered`: the stop already
- *  counted the turn over. `orphan` makes the row that carries it when the answer is
- *  on an older page (`foldOrphanUsage`). */
+ *  counted the turn over. `orphan` makes the row that carries it when the turn has
+ *  no bubble here: it said nothing, or is on an older page (`foldOrphanUsage`). */
 export function attachTurnUsage<T extends UsageRow & { id: string }>(
   rows: T[], usage: TurnUsageView, at: { turn: number; steered?: boolean; mediaId?: string | null }, orphan: () => T,
 ): T[] {
@@ -96,7 +96,8 @@ export function attachTurnUsage<T extends UsageRow & { id: string }>(
   let index = at.mediaId ? rows.findIndex((row) => row.id === at.mediaId) : last(at.turn);
   if (index < 0 && at.steered) index = last(at.turn - 1);
   if (index >= 0) return rows.map((row, i) => (i === index ? { ...row, turnUsage: usage } : row));
-  if (rows.some((row) => row.role === 'agent' || row.role === 'user' || row.usageOnly)) return rows;
+  const known = [usage.inputTokens, usage.outputTokens, usage.costUsd].some((n) => n !== null);
+  if (!known && rows.some((row) => row.role === 'agent' || row.role === 'user' || row.usageOnly)) return rows;
   return [...rows, { ...orphan(), turnUsage: usage, usageOnly: true }];
 }
 
