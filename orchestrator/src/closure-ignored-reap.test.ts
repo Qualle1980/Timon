@@ -300,6 +300,13 @@ test('a mission whose question was refused hands its task to a person when its p
     assert.equal(dbApi.getTask(killed.taskId)?.status, 'PENDING', 'control: a config reload stays one');
   } finally { stop(); }
 
+  // The daemon stopped between the mark and the task.
+  const half = await refused();
+  dbApi.confirmClosureIgnoredReap(half.missionId);
+  dbApi.finishMission(half.missionId, 'failed', -1, 'crash');
+  await reconcileOrphanedTasks();
+  handedOver(half.taskId, 'a confirmation cut short');
+
   const missed = await refused();
   sweepZombieMissions();
   await reconcileOrphanedTasks();

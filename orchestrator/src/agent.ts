@@ -311,6 +311,8 @@ export type RunningAgent = {
   beforeLaunch?: BeforeLaunch;
   /** Same for the turns sent while it runs, in order: theirs once it ends. */
   queuedGuards?: Array<BeforeLaunch | undefined>;
+  /** The last `result` left a message already sent: the CLI goes on with it. */
+  followUpOwed?: boolean;
   startedAt: number;
   /** True while the agent is processing a turn (from user input, or from the
    *  first message of a turn its CLI opened by itself, to the next `result`
@@ -2569,6 +2571,8 @@ async function spawnTurn(args: {
     if (agent.terminationIntent) cancelTurnRetry(missionId);
     else if (turnRetryPending(missionId)) return;
     const failed = exitCode !== 0;
+    // Lost with a message it already held: that is work, whatever the turn before said.
+    if (failed && agent.followUpOwed && !agent.terminationIntent) dbApi.setMissionClosureIgnored(missionId, false);
     // The turn ended without the backend ever answering, and nobody asked it to stop: the user
     // would otherwise see "thinking", then nothing (TIM-0049). Say that, and show what it wrote.
     if (agent.turnActive && !agent.interruptedBy && !agent.terminationIntent
@@ -6491,7 +6495,11 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     return;
   }
   // Before the rate-limit reading below, whose verdict belongs to the new turn.
-  if (selfOpenedTurn(agent, type)) beginTurn(agent);
+  if (selfOpenedTurn(agent, type)) {
+    // Work of its own, not the question that ended before it.
+    if (!agent.followUpOwed) agent.beforeLaunch = undefined;
+    beginTurn(agent);
+  }
   // The provider retries on its own: the turn goes on (TODO #459). Counted so
   // that its giving up later reads as the end of a series of transport failures.
   if (type === PROVIDER_RETRY) agent.providerRetries = tallyProviderRetry(agent.providerRetries, payload);
@@ -6672,7 +6680,10 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   });
   if (type === 'result') {
     fallbackRejectedChat(agent);
-    if (!echo && agent.queuedGuards?.length) agent.beforeLaunch = agent.queuedGuards.shift();
+    if (!echo) {
+      agent.followUpOwed = !!agent.queuedGuards?.length;
+      if (agent.followUpOwed) agent.beforeLaunch = agent.queuedGuards!.shift();
+    }
   }
 }
 

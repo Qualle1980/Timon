@@ -188,6 +188,68 @@ test('a message queued behind a background question does not take its guard from
   }
 });
 
+test('a turn after a background question is not held to its guard, and a follow-up lost in a crash clears its mark', { timeout: 60000 }, async () => {
+  const { BackgroundCallWithdrawnError } = await import('./background-model-calls.js');
+  const host = getHost();
+  const original = host.spawn;
+  const child = new EventEmitter() as ChildProcessWithoutNullStreams;
+  const input: string[] = [];
+  host.spawn = (() => {
+    child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    child.pid = 4345; child.exitCode = null; child.signalCode = null;
+    child.stdin.on('data', (data: Buffer) => input.push(data.toString()));
+    child.kill = () => { child.exitCode = 0; child.emit('exit', 0); child.emit('close', 0); return true; };
+    return child;
+  }) as typeof host.spawn;
+  const emit = (event: unknown) => child.stdout.emit('data', Buffer.from(JSON.stringify(event) + '\n'));
+  const SAYS = { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'The job finished.' }] } };
+  try {
+    for (const backend of backendNames()) clearBackendCooldown(backend);
+    upsertAgent({ name: 'retry-own-turn', system_prompt: 'Test agent.', config: {
+      cwd: process.env.TIMON_HOME, backend: 'claude', model: 'sonnet', skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'acceptEdits',
+    } });
+    const id = await spawnAgent('retry-own-turn', 'Summarise the night.', { channel: 'routine' });
+    emit({ type: 'system', subtype: 'init', session_id: 'retry-own-turn-session' });
+    emit(DONE);
+    let allowed = true;
+    const beforeLaunch = (): void => { if (!allowed) throw new BackgroundCallWithdrawnError('withdrawn'); };
+    const question = () => sendToAgent(id, 'Is it done?', undefined, undefined, undefined, undefined, { beforeLaunch });
+    assert.equal(await question(), 'delivered');
+    emit(DONE);
+    allowed = false;
+    // The CLI goes back to work on its own, and its provider drops that turn.
+    emit(SAYS);
+    emit(API_RETRY);
+    emit(DROPPED);
+    await waitUntil(() => input.some((line) => line.includes('automatic retry 1/3')), 'the replay of the work turn');
+    emit(DONE);
+
+    // A question queued behind a turn keeps its guard, though its first word looks like a turn of the CLI.
+    allowed = true;
+    assert.equal(await sendToAgent(id, 'A follow-up.'), 'delivered');
+    assert.equal(await question(), 'delivered');
+    emit(DONE);
+    emit(SAYS);
+    allowed = false;
+    emit(API_RETRY);
+    emit(DROPPED);
+    await waitUntil(() => !turnRetryPending(id), 'the end of the replay');
+    assert.ok(dbApi.listEvents(id).some((e) => e.type === 'turn_retry_abandoned'));
+
+    // Marked on the first result while the CLI already holds a follow-up, then it crashes.
+    assert.equal(await sendToAgent(id, 'One.'), 'delivered');
+    assert.equal(await sendToAgent(id, 'Two.'), 'delivered');
+    emit(DONE);
+    dbApi.markMissionClosureRefused(id);
+    child.exitCode = 1; child.emit('exit', 1); child.emit('close', 1);
+    await waitUntil(() => dbApi.getMission(id)!.status !== 'running', 'the crash');
+    assert.equal(dbApi.getMission(id)!.closure_ignored, 0, 'the lost follow-up is work');
+  } finally {
+    if (child.exitCode === null) child.kill();
+    host.spawn = original;
+  }
+});
+
 test('a one-shot CLI that dropped its turn is respawned on its session, not finalised', { timeout: 60000 }, async () => {
   const host = getHost();
   const original = host.spawn;

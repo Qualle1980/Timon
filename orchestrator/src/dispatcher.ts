@@ -1963,8 +1963,9 @@ function endedAfterIgnoredClosure(missionId: string, reason: InterruptionReason 
   const mark = dbApi.getMission(missionId)?.closure_ignored ?? 0;
   // The question was refused after a clean turn and no turn started since: a process
   // lost then (daemon restart, session or replay given up) lost no work either.
-  if (reason === 'crash' && mark === 3) {
-    dbApi.confirmClosureIgnoredReap(missionId);
+  if (reason === 'crash' && (mark === 3 || mark === 4)) {
+    // 4 already: the daemon stopped before the task was updated.
+    if (mark === 3) dbApi.confirmClosureIgnoredReap(missionId);
     return true;
   }
   if (reason !== 'killed') return false;
