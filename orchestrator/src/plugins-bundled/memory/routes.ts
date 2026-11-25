@@ -406,10 +406,11 @@ export function registerRoutes(app: Router): void {
           return;
         }
         const scope = project && typeof body.scope === 'string' && body.scope && body.scope !== 'agent' ? 'project' : 'agent';
+        const target = { scope, project: scope === 'project' ? project : null, agent: scope === 'agent' ? mission.agent_name : null };
+        const same = dbApi.findActiveRuleByText({ ...target, text });
+        if (same) throw new MemoryRuleError(`rule already present (id ${same.id}) on this scope — nothing proposed`, 409, same);
         const proposal = addMemoryProposal({
-          scope,
-          project: scope === 'project' ? project : null,
-          agent: scope === 'agent' ? mission.agent_name : null,
+          ...target,
           kind,
           text,
           rationale: typeof body.rationale === 'string' ? body.rationale : 'proposed by a mission',

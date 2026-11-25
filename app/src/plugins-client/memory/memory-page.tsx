@@ -218,8 +218,9 @@ function Dashboard({ onBrowse, onOpenRun }: { onBrowse: () => void; onOpenRun: (
       const done = await r.json() as { changed?: boolean };
       if (done.changed === false) toast.info(t('memoryPage.alreadyDecided'));
       else toast.success(action === 'accept' ? t('memoryPage.promoted', { target: proposalAudience(p.change?.scope ? p.change : p) }) : t('memoryPage.rejected'));
-      fetchOverview();
     } catch (e) { toast.error((e as Error).message); }
+    // A refused card may be out of date: show what is there now.
+    fetchOverview();
   }, [fetchOverview]);
 
   const c = ov?.counts;

@@ -1018,7 +1018,7 @@ test('a mission reaches no foreign agent through a workflow', async () => {
     const byPerson = await call('POST', '/api/workflows', person, refused);
     assert.equal(byPerson.status, 201, JSON.stringify(byPerson.json));
     const id = (byPerson.json.workflow as { id: string }).id;
-    if (refused.agent_name === 'p07.coder') {
+    {
       assert.equal((await call('POST', `/api/workflows/${id}/run`, mission, { draft: true })).status, 403);
       assert.equal((await call('POST', `/api/workflows/${id}/publish`, mission, {})).status, 403);
     }
@@ -1161,6 +1161,9 @@ test('a repeated proposal is one card, and accepting makes no second rule', asyn
   const accepted = dbApi.decideProposal(id, 'accepted', { actor: 'x' });
   assert.equal(accepted?.text, 'okapi rule');
   assert.equal(dbApi.listRules().filter((r) => r.text === 'okapi rule').length, 1);
+  const late = await call('POST', '/api/memory/rules', mission, body);
+  assert.equal(late.status, 409, 'an accepted rule makes no new card');
+  assert.equal(dbApi.listPendingProposals().some((p) => p.text === 'okapi rule'), false);
 });
 
 test('the preamble calls a new rule a proposal', async () => {
