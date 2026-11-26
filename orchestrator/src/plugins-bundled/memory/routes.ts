@@ -351,7 +351,7 @@ export function registerRoutes(app: Router): void {
       const changed = p.status === 'pending';
       let rule = undefined as ReturnType<typeof dbApi.decideProposal>;
       if (changed && status === 'accepted' && dbApi.proposalStale(p)) {
-        res.status(409).json(apiError('proposal_refused', 'the rule this proposal changes is gone or was changed since'));
+        res.status(409).json(apiError('proposal_refused', 'the rule this proposal changes, or the project it is for, is gone or was changed since'));
         return;
       }
       if (changed && status === 'accepted' && dbApi.proposalLowersCoreRule(p)) {

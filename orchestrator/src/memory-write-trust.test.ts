@@ -380,6 +380,8 @@ test('a database from before this version migrates at startup, twice, and keeps 
     for (const c of ['role', 'tier', 'target_rule_id', 'mission_id', 'action', 'change', 'target_state']) db.exec('ALTER TABLE memory_proposals DROP COLUMN ' + c);
     db.exec("INSERT INTO memory_rules (id, scope, kind, text, created_at) VALUES (1, 'global', 'pitfall', 'legacy rule', 1)");
     db.exec("INSERT INTO memory_proposals (id, scope, project, kind, text, status, created_at) VALUES (1, 'project', 'old', 'pitfall', 'legacy proposal', 'pending', 1)");
+    // Its project still exists: the card is waiting, not stale.
+    (await import('./src/db.js')).dbApi.upsertProject('old', { name: 'Old' });
     process.stdout.write('\\nRESULT' + JSON.stringify(db.prepare("PRAGMA table_info(memory_rules)").all().map((c) => c.name)));
     process.exit(0);
   `], { cwd: join(import.meta.dirname, '..'), env: { ...process.env, TIMON_HOME: home }, encoding: 'utf8' }).split('RESULT')[1]!) as string[];
@@ -1282,6 +1284,17 @@ test('a move into a project deleted since can only be rejected', async () => {
   assert.equal(dbApi.proposalStale(card), true);
   assert.equal((await decide(card.id)).status, 409);
   assert.deepEqual([dbApi.getRule(rule)!.scope, dbApi.getRule(rule)!.project], ['project', 'proj-a'], 'it still reaches its project');
+  assert.equal(dbApi.getProposal(card.id)!.status, 'pending');
+  assert.equal((await call('POST', `/api/memory/proposals/${card.id}`, { kind: 'cookie', token: adminSession }, { action: 'reject' })).status, 200);
+  assert.equal(dbApi.getProposal(card.id)!.status, 'rejected');
+
+  // A new rule proposed for a project deleted before anyone looked at it.
+  dbApi.upsertProject('proj-gone2', { name: 'Gone too', cwd: process.env.TIMON_HOME });
+  const fresh = dbApi.insertProposal({ scope: 'project', project: 'proj-gone2', kind: 'pitfall', text: 'margay new', ownerUserId: owner.id });
+  dbApi.deleteProjectRow('proj-gone2');
+  assert.equal((await decide(fresh)).status, 409);
+  assert.equal(dbApi.listRules().filter((r) => r.text === 'margay new').length, 0, 'no rule waits for a later project of that name');
+  assert.equal(dbApi.getProposal(fresh)!.status, 'pending');
 });
 
 test('a move that lowers the level onto a core rule already there is refused, not silently kept core', async () => {
@@ -1436,6 +1449,7 @@ test('a mission runs a foreign agent node of a draft only in the published graph
 
 test('the journal tells a waiting, a rejected and an accepted proposal apart', async () => {
   const { applyBackfillDecisions } = await import('./memory-backfill.js');
+  dbApi.upsertProject('proj-j', { name: 'J', cwd: process.env.TIMON_HOME });
   const id = dbApi.insertRule({ scope: 'project', project: 'proj-j', agent: null, kind: 'pitfall', text: 'journal rule', source: 'person' } as never);
   const runId = randomUUID();
   applyBackfillDecisions([{ id, action: 'archive' }] as never, [dbApi.getRule(id)!], 'project', 'proj-j', new Set(['proj-j']), runId);

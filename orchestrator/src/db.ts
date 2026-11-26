@@ -8963,8 +8963,10 @@ export const dbApi = {
     const target = norm(q.text);
     const rows = db.prepare(
       `SELECT * FROM memory_rules
-        WHERE status='active' AND scope=? AND project IS ? AND agent IS ? AND role IS ?`,
+        WHERE status='active' AND scope=? AND project IS ? AND agent IS ? AND role IS ?
+        ORDER BY id`,
     ).all(q.scope, q.project ?? null, q.agent ?? null, q.role ?? null) as MemoryRuleRow[];
+    // The oldest match first, so which look-alike is met does not depend on the query plan.
     return rows.find((r) => r.id !== not && norm(r.text) === target);
   },
   deleteRule(id: number): void {
@@ -9021,9 +9023,12 @@ export const dbApi = {
   },
   /** A proposal that changes a rule speaks of the rule it was made from, not of what
    *  an edit, a move or another decision made of it since. */
-  proposalStale(p: Pick<MemoryProposalRow, 'agent' | 'action' | 'target_rule_id' | 'target_state' | 'change'>): boolean {
+  proposalStale(p: Pick<MemoryProposalRow, 'agent' | 'action' | 'target_rule_id' | 'target_state' | 'change' | 'scope' | 'project'>): boolean {
     // A trashed agent's proposals wait for its restore.
     if (p.agent?.startsWith('trash:')) return true;
+    // A rule for a project deleted since would reach nobody, or a later project of that name.
+    const gone = (slug: string | null | undefined) => !!slug && !this.getProjectRow(slug) && !existsSync(projectDir(slug));
+    if (p.action !== 'update' && p.scope === 'project' && gone(p.project)) return true;
     if (p.action === 'new') return false;
     const same = (id: number | null, state: string | null | undefined): boolean => {
       const rule = id === null ? undefined : this.getRule(id);
@@ -9031,9 +9036,7 @@ export const dbApi = {
     };
     if (!same(p.target_rule_id, p.target_state)) return true;
     const change = p.change ? JSON.parse(p.change) as MemoryRuleChange : {};
-    // A move into a project deleted since would leave the rule reaching nobody.
-    if (change.scope === 'project' && change.project
-      && !this.getProjectRow(change.project) && !existsSync(projectDir(change.project))) return true;
+    if (change.scope === 'project' && gone(change.project)) return true;
     return change.into !== undefined && !same(change.into, change.intoState);
   },
   /** A move whose wording is already a core rule where it goes: that rule takes it over and

@@ -56,7 +56,7 @@
     "audienceGlobal": "Everyone", "core": "core", "changeNew": "Adds a rule",
     "changeMerge": "Rewords the rule", "changeSupport": "Confirms the rule, text unchanged", "changeSupersede": "Replaces the rule",
     "changeArchive": "Archives the rule", "changeAbsorb": "Archives the rule as a duplicate of this one", "changeAudience": "Changes whom it reaches: {audience}",
-    "changeTier": "Changes the level: {tier}", "proposalStale": "The rule changed since this proposal, which can only be rejected.",
+    "changeTier": "Changes the level: {tier}", "proposalStale": "The rule or its project changed since this proposal, which can only be rejected.",
     "saveError": "Could not save {title}: {error}",
     "title": "Memory", "dashboard": "Dashboard", "browse": "Browse", "loading": "Loading…",
     "curationRun": "Curation run", "decisionsRun": "{count, plural, one {# decision} other {# decisions}} · run {run}",
