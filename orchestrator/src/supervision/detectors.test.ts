@@ -76,10 +76,11 @@ function ageS5To(
   extra: Parameters<typeof createSupervisionDetector>[0] = {},
 ): void {
   // Caller must already have drained the inbox (runAll). These ticks are idle-only.
-  tickQuiet(t0 + windowMs + 100, extra);
+  // quiet_since is the first quiet tick (not the coverage tip).
+  const quietAt = t0 + windowMs + 100;
+  tickQuiet(quietAt, extra);
   if (target === 'quiet') return;
-  // quiet_since ≈ coverage tip ≈ last refusal event (~t0 + threshold).
-  tickQuiet(t0 + windowMs + 100 + windowMs + 100, extra);
+  tickQuiet(quietAt + windowMs + 100, extra);
 }
 
 function incidents(signal?: string) {
@@ -199,6 +200,8 @@ function usage(opts: {
   turnKey?: string;
   turnEndAt?: number;
   hourBucket?: string;
+  runId?: string;
+  runVersion?: number;
 }): void {
   recordEvidence({
     kind: 'usage',
@@ -213,6 +216,7 @@ function usage(opts: {
       tokensOut: opts.tokensOut === undefined ? 0 : opts.tokensOut,
       turnEndAt: opts.turnEndAt ?? opts.at,
       ...(opts.hourBucket ? { hourBucket: opts.hourBucket } : {}),
+      ...(opts.runId ? { runId: opts.runId, runVersion: opts.runVersion ?? 1 } : {}),
     },
   }, opts.at);
 }
@@ -309,6 +313,8 @@ test('W02: 19 S2 wakes + 1 replay through evaluator vs 20 distinct', () => {
 // ——— W03 / W04 late evidence via real quiet/resolve ——————————————————
 
 test('W03: late evidence within lateness lands in its historic window', () => {
+  // Wrong variant that fails this test: only `arrivedAt > closedUntil + ALLOWED`
+  // (skips the within-lateness branch this fixture hits).
   clearAll();
   markSupervisionStarted(0);
   const owner = 'u-w03';
@@ -333,7 +339,9 @@ test('W03: late evidence within lateness lands in its historic window', () => {
   ).get(`__incmeta__:S5`, owner, `${agent}|${code}`) as { state: string };
   const closed = (JSON.parse(meta.state) as { closed_until: number }).closed_until;
 
-  // Late refusal inside the closed window, arrived shortly after close.
+  // Hits the within-lateness branch: arrivedAt > closedUntil but <= closedUntil + ALLOWED.
+  const arrived = closed + Math.min(1_000, SUPERVISION_ALLOWED_LATENESS_MS - 1);
+  assert.ok(arrived <= closed + SUPERVISION_ALLOWED_LATENESS_MS, 'fixture must stay within lateness');
   refusal({
     key: 'w03-late-ref', owner, agent, code,
     at: closed - 500,
@@ -341,13 +349,18 @@ test('W03: late evidence within lateness lands in its historic window', () => {
   });
   db.prepare(
     `UPDATE supervision_inbox SET arrived_at = ?, event_at = ? WHERE logical_key = 'w03-late-ref'`,
-  ).run(closed + 1_000, closed - 500);
+  ).run(arrived, closed - 500);
+  const lateBefore = lateCount();
   runAll(opts);
-  assert.ok(lateCount() >= 1);
+  assert.ok(lateCount() > lateBefore, 'within-lateness branch must bump late');
   assert.equal(openIncidents('S5').length, 0, 'no reopen');
 });
 
 test('W04: late beyond closed window → late status, no phantom incident', () => {
+  // Wrong variant that fails this test: only `arrivedAt > closedUntil` without
+  // the beyond-ALLOWED branch (this fixture is past ALLOWED, so a merged
+  // condition still passes — assert the beyond-ALLOWED path by requiring
+  // arrivedAt - closedUntil > ALLOWED explicitly in the fixture).
   clearAll();
   markSupervisionStarted(0);
   const owner = 'u-w04';
@@ -371,6 +384,9 @@ test('W04: late beyond closed window → late status, no phantom incident', () =
   const closed = (JSON.parse(meta.state) as { closed_until: number }).closed_until;
   const before = incidents('S5').length;
 
+  // Hits the beyond-ALLOWED branch only.
+  const arrived = closed + SUPERVISION_ALLOWED_LATENESS_MS + 60_000;
+  assert.ok(arrived > closed + SUPERVISION_ALLOWED_LATENESS_MS, 'fixture must be beyond allowed lateness');
   refusal({
     key: 'w04-late-out', owner, agent, code,
     at: closed - 1_000,
@@ -378,9 +394,10 @@ test('W04: late beyond closed window → late status, no phantom incident', () =
   });
   db.prepare(
     `UPDATE supervision_inbox SET arrived_at = ?, event_at = ? WHERE logical_key = 'w04-late-out'`,
-  ).run(closed + SUPERVISION_ALLOWED_LATENESS_MS + 60_000, closed - 1_000);
+  ).run(arrived, closed - 1_000);
+  const lateBefore = lateCount();
   runAll(opts);
-  assert.ok(lateCount() >= 1);
+  assert.ok(lateCount() > lateBefore, 'beyond-lateness branch must bump late');
   assert.equal(incidents('S5').length, before, 'no phantom episode');
   assert.equal(openIncidents('S5').length, 0);
 });
@@ -388,108 +405,93 @@ test('W04: late beyond closed window → late status, no phantom incident', () =
 // ——— W05 backlog while quiet ————————————————————————————————————————
 
 test('W05: backlog while quiet freezes resolve; S4 partial lower bound opens', () => {
+  // Wrong variant that fails this test: asserting only after consuming the
+  // backlog row, or relying on an independent partial-usage blocker instead of
+  // backlog alone.
   clearAll();
   markSupervisionStarted(0);
   const owner = 'u-w05';
   const agent = 'a-w05';
-  usage({ key: 'w05-u1', owner, agent, at: 5_000_000, tokensIn: 10, tokensOut: 10 });
-  usage({ key: 'w05-u2', owner, agent, at: 5_000_100, tokensIn: null, tokensOut: null });
+  // Known-only over-limit hour (no unknown/partial blocker).
+  usage({
+    key: 'w05-big', owner, agent, at: 5_000_000,
+    tokensIn: S4_LIMIT, tokensOut: 1, turnKey: 't', attemptKey: 'a',
+  });
   runAll();
-  assert.equal(openIncidents('S4').length, 0);
-
-  usage({ key: 'w05-big', owner, agent, at: 5_000_200, tokensIn: S4_LIMIT, tokensOut: 1 });
-  usage({ key: 'w05-null', owner, agent, at: 5_000_300, tokensIn: null, tokensOut: null });
-  runAll();
-  assert.equal(openIncidents('S4').length, 1, 'partial lower bound may open');
+  assert.equal(openIncidents('S4').length, 1, 'known over-limit opens');
   const inc = openIncidents('S4')[0]!;
 
-  // Leave unread evidence so backlog > 0 while we try to quiet.
-  wake({ key: 'w05-backlog', owner, agent: 'other', causeKey: 'c', at: 5_000_400 });
-  // Process only up to the usage rows: set cursor behind the wake, force quiet.
-  const seqs = db.prepare(`SELECT seq, logical_key FROM supervision_inbox ORDER BY seq`).all() as Array<{ seq: number; logical_key: string }>;
-  const lastUsage = seqs.find((s) => s.logical_key === 'w05-null')!.seq;
-  db.prepare(
-    `INSERT INTO supervision_cursor (name, last_seq) VALUES (?, ?)
-     ON CONFLICT(name) DO UPDATE SET last_seq = excluded.last_seq`,
-  ).run(SUPERVISION_CURSOR_NAME, lastUsage);
   db.prepare(`UPDATE supervision_incidents SET state = 'quiet', updated_at = ? WHERE id = ?`)
-    .run(5_000_300, inc.id);
+    .run(5_000_000, inc.id);
+  // quiet_since far enough in the past that a resolve would succeed without backlog.
   db.prepare(
     `INSERT INTO supervision_detector_state (signal, owner_user_id, group_key, state)
      VALUES ('__incmeta__:S4', ?, ?, ?)
      ON CONFLICT(signal, owner_user_id, group_key) DO UPDATE SET state = excluded.state`,
-  ).run(owner, agent, JSON.stringify({ quiet_since: 5_000_000 }));
+  ).run(owner, agent, JSON.stringify({ quiet_since: 1_000 }));
 
-  // Idle quiet tick must see backlog (wake still above cursor) and stay quiet.
-  const backlog = (db.prepare(
-    `SELECT COUNT(*) AS n FROM supervision_inbox WHERE seq > ?`,
-  ).get(lastUsage) as { n: number }).n;
-  assert.ok(backlog > 0, 'backlog must exist while asserting');
-  evaluateStep({
-    maxRows: 0, budgetMs: 60_000, detector: detector(), now: 5_000_000 + 3_600_000 + 1,
+  // Other-agent usage (processed) then a wake left unread = backlog during quiet.
+  usage({
+    key: 'w05-other', owner, agent: 'other-agent', at: 5_000_050,
+    tokensIn: 1, tokensOut: 1, turnKey: 'o', attemptKey: 'o',
   });
-  // maxRows 0 still has hasNew true — process with tick after leaving backlog:
-  // Directly invoke tickQuiet path by not consuming the wake: use a detector tick
-  // while cursor stays behind. evaluateStep with hasNew will consume. So call
-  // tickQuiet on the detector inside a manual txn instead via empty-inbox trick:
-  // temporarily hide the wake by moving it... Simpler: evaluate with maxRows that
-  // cannot finish? Actually: delete is wrong. Use noteQuiet via tick after
-  // setting hasNew false by advancing cursor past wake then rewinding — messy.
-  // Assert state WHILE backlog exists by calling detector.tickQuiet in evaluate
-  // after making inbox appear empty to hasNew but restoring — easiest path:
-  const wakeSeq = seqs.find((s) => s.logical_key === 'w05-backlog')!.seq;
-  // Point cursor at wake so hasNew is false, but hasBacklogAfter(cursor) still
-  // sees nothing if cursor == wakeSeq. hasBacklogAfter(undefined) uses cursor.
-  // For tickQuiet, currentSeq = cursor. If cursor = lastUsage, and we need hasNew
-  // false: temporarily bump cursor to wakeSeq for the idle probe only — can't.
-  // Instead run tickQuiet through evaluateStep after moving wake's seq effect:
-  // Insert a high cursor, run idle tick, assert still quiet, then restore.
+  wake({ key: 'w05-backlog', owner, agent: 'other', causeKey: 'c', at: 5_000_100 });
+  const seqs = db.prepare(`SELECT seq, logical_key FROM supervision_inbox ORDER BY seq`).all() as Array<{ seq: number; logical_key: string }>;
+  const afterBig = seqs.find((s) => s.logical_key === 'w05-big')!.seq;
   db.prepare(
     `INSERT INTO supervision_cursor (name, last_seq) VALUES (?, ?)
      ON CONFLICT(name) DO UPDATE SET last_seq = excluded.last_seq`,
-  ).run(SUPERVISION_CURSOR_NAME, wakeSeq);
-  // Now inbox looks idle but we want backlog for quiet check. Pass currentSeq
-  // lower via... tickQuiet uses inboxCursorSeq which is wakeSeq → no backlog.
-  // So set meta and call with a synthetic approach: leave cursor at lastUsage,
-  // and use the row-evaluation path on a non-counting coverage row that is the
-  // LAST row — but wake is the last. Process wake with maxRows=1 after setting
-  // incident quiet; during wake apply, currentSeq=wakeSeq → no backlog after it
-  // → may try quiet. S4 observationComplete is false (unknown) so must stay.
-  db.prepare(
-    `INSERT INTO supervision_cursor (name, last_seq) VALUES (?, ?)
-     ON CONFLICT(name) DO UPDATE SET last_seq = excluded.last_seq`,
-  ).run(SUPERVISION_CURSOR_NAME, lastUsage);
-  evaluateStep({ maxRows: 1, budgetMs: 60_000, detector: detector(), now: 9_000_000 });
+  ).run(SUPERVISION_CURSOR_NAME, afterBig);
+
+  // Process only the other-agent usage; wake remains as backlog.
+  evaluateStep({
+    maxRows: 1, budgetMs: 60_000, detector: detector(), now: 5_000_000 + 3_600_000 + 1,
+  });
+  const wakeLeft = (db.prepare(
+    `SELECT COUNT(*) AS n FROM supervision_inbox i
+       WHERE i.logical_key = 'w05-backlog'
+         AND i.seq > (SELECT last_seq FROM supervision_cursor WHERE name = ?)`,
+  ).get(SUPERVISION_CURSOR_NAME) as { n: number }).n;
+  assert.ok(wakeLeft > 0, 'must assert before consuming the backlog row');
   const during = db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`)
     .get(inc.id) as { state: string };
-  assert.notEqual(during.state, 'resolved', 'must not resolve with partial/unknown or mid-backlog');
+  assert.equal(during.state, 'quiet', 'backlog alone must freeze resolve');
 });
 
 // ——— W06 clock jump with an open incident ————————————————————————————
 
 test('W06: coverage watermark never moves backwards; clock jump with open incident', () => {
+  // Wrong variant that fails this test: never advancing the idle clock (only
+  // the watermark assertion), so an open incident is never aged by ticks.
   clearAll();
+  markSupervisionStarted(0);
   const owner = 'u-w06';
-  outcome({
-    key: 'w06-1', owner, agent: 'a', at: 1000, outcome: 'failed_terminal', workKey: 'w1',
-  });
-  outcome({
-    key: 'w06-2', owner, agent: 'a', at: 2000, outcome: 'failed_terminal', workKey: 'w2',
-  });
-  outcome({
-    key: 'w06-3', owner, agent: 'a', at: 3000, outcome: 'failed_terminal', workKey: 'w3',
-  });
-  runAll();
-  assert.equal(openIncidents('S3').length, 1);
-  assert.equal(coverage('S3', owner), 3000);
+  const agent = 'a-w06';
+  const code = 'authz.denied:w06';
+  const t0 = 6_000_000;
+  const opts = { s5WindowMs: SHORT_S5_MS };
+  for (let i = 0; i < S5_REFUSAL_THRESHOLD; i++) {
+    refusal({ key: `w06-r${i}`, owner, agent, code, at: t0 + i, requestKey: `r-${i}` });
+  }
+  runAll(opts);
+  assert.equal(openIncidents('S5').length, 1);
+  assert.equal(coverage('S5', owner), t0 + S5_REFUSAL_THRESHOLD - 1);
 
   // Older event after open incident: watermark must not move backwards.
-  outcome({
-    key: 'w06-old', owner, agent: 'a', at: 500, outcome: 'quota', workKey: 'w-old',
+  refusal({
+    key: 'w06-old', owner, agent, code, at: t0 - 10_000, requestKey: 'old',
   });
-  runAll();
-  assert.equal(coverage('S3', owner), 3000, 'watermark not backwards');
-  assert.equal(openIncidents('S3').length, 1, 'open incident survives clock-order jump');
+  runAll(opts);
+  assert.equal(coverage('S5', owner), t0 + S5_REFUSAL_THRESHOLD - 1, 'watermark not backwards');
+  assert.equal(openIncidents('S5').length, 1, 'open incident survives clock-order jump');
+
+  // Advance the idle clock: open incident ages to quiet then resolved.
+  const id = openIncidents('S5')[0]!.id as string;
+  ageS5To('resolved', t0, SHORT_S5_MS, opts);
+  assert.equal(
+    (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(id) as { state: string }).state,
+    'resolved',
+  );
 });
 
 // ——— W07 quiet cycle via real ticks ——————————————————————————————————
@@ -740,6 +742,31 @@ test('W12: S4 replacement would exceed only if added; hour boundary does not mer
   // Same turn replaced → 20 tokens in 11:00 bucket, under limit.
   assert.equal(openIncidents('S4').length, 0);
 
+  // event_at and turnEndAt in different hours; expectation differs if the
+  // detector buckets by event_at instead of turnEndAt.
+  // Wrong variant that fails this test: bucket by event_at → 10:00 gets
+  // S4_LIMIT tokens and opens; turnEndAt bucketing keeps it in 11:00 alone.
+  clearAll();
+  usage({
+    key: 'w12-cross', owner, agent,
+    at: Date.parse('2026-01-01T10:30:00Z'),
+    tokensIn: S4_LIMIT, tokensOut: 1, turnKey: 'cross', attemptKey: 'c1',
+    turnEndAt: Date.parse('2026-01-01T11:15:00Z'),
+  });
+  runAll();
+  assert.equal(openIncidents('S4').length, 1, 'over-limit by turnEndAt hour');
+  // A second under-limit turn in the event_at hour must not merge if buckets
+  // are by turnEndAt (11:00 already open; 10:00 stays empty of this turn).
+  clearAll();
+  usage({
+    key: 'w12-cross2', owner, agent,
+    at: Date.parse('2026-01-01T10:45:00Z'),
+    tokensIn: 10, tokensOut: 10, turnKey: 'cross2', attemptKey: 'c2',
+    turnEndAt: Date.parse('2026-01-01T11:20:00Z'),
+  });
+  runAll();
+  assert.equal(openIncidents('S4').length, 0, 'under-limit turnEndAt hour must not open');
+
   // Hour-boundary case that fails if buckets merge: each hour just under limit.
   clearAll();
   usage({
@@ -796,13 +823,15 @@ test('B1: hook failure gap inside quiet window keeps incident open', () => {
   }
   runAll(opts);
   const id = openIncidents('S5')[0]!.id as string;
+  const quietAt = t0 + SHORT_S5_MS + 100;
   ageS5To('quiet', t0, SHORT_S5_MS, opts);
-  // Gap inside the quiet window (after quiet_since ≈ t0+threshold).
-  recordObservationGap(t0 + 100);
-  tickQuiet(t0 + SHORT_S5_MS + 100 + SHORT_S5_MS + 100, opts);
+  // Gap inside the quiet window (after quiet_since = first quiet tick).
+  recordObservationGap(quietAt + 50);
+  tickQuiet(quietAt + SHORT_S5_MS + 100, opts);
   assert.equal(
     (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(id) as { state: string }).state,
     'quiet',
+    'gap after quiet_since blocks that resolution (window restarts)',
   );
 });
 
@@ -835,6 +864,272 @@ test('B1: observe failure records a gap and never throws', () => {
   observe('test.gap', () => { throw new Error('boom'); });
   const obs = readObservation({ prepare: (sql: string) => db.prepare(sql) } as never);
   assert.ok(obs.gaps.length >= 1);
+});
+
+// ——— F1: old persisted detector state ————————————————————————————————
+
+test('F1: old S3 state without countingRuns still processes; cursor advances', () => {
+  clearAll();
+  const owner = 'u-f1';
+  const agent = 'a-f1';
+  // Persist the pre-B2 S3 shape (streak + lastWorkKey only).
+  db.prepare(
+    `INSERT INTO supervision_detector_state (signal, owner_user_id, group_key, state)
+     VALUES ('S3', ?, ?, ?)`,
+  ).run(owner, agent, JSON.stringify({ streak: 2, lastWorkKey: 'old-w' }));
+  outcome({
+    key: 'f1-new', owner, agent, at: 100, outcome: 'failed_terminal', workKey: 'new-w',
+    runId: 'run-f1', runVersion: 1,
+  });
+  // Later evidence that must still be evaluated after the upgrade path.
+  outcome({
+    key: 'f1-later', owner, agent, at: 200, outcome: 'completed', workKey: 'later-ok',
+  });
+  assert.doesNotThrow(() => runAll());
+  const tip = (db.prepare(
+    `SELECT last_seq AS n FROM supervision_cursor WHERE name = ?`,
+  ).get(SUPERVISION_CURSOR_NAME) as { n: number } | undefined)?.n ?? 0;
+  const maxSeq = (db.prepare(`SELECT MAX(seq) AS n FROM supervision_inbox`).get() as { n: number | null }).n ?? 0;
+  assert.equal(tip, maxSeq, 'cursor advances past the upgraded failure');
+  // Streak hit threshold on the new failure, then completed recovered it.
+  assert.equal(openIncidents('S3').length, 0);
+  assert.ok(incidents('S3').some((i) => i.state === 'resolved'));
+});
+
+test('F1: malformed detector state for a key is reset, never thrown', () => {
+  clearAll();
+  const owner = 'u-f1m';
+  const agent = 'a-f1m';
+  db.prepare(
+    `INSERT INTO supervision_detector_state (signal, owner_user_id, group_key, state)
+     VALUES ('S3', ?, ?, ?)`,
+  ).run(owner, agent, 'not-json{{{');
+  outcome({
+    key: 'f1m-1', owner, agent, at: 1, outcome: 'failed_terminal', workKey: 'w1',
+  });
+  assert.doesNotThrow(() => runAll());
+  assert.equal(openIncidents('S3').length, 0, 'streak starts fresh from fallback');
+});
+
+// ——— F2: S4 idle prunes stale over-limit buckets ——————————————————————
+
+test('F2: S4 over-limit at 10:00; idle next day → quiet → resolved', () => {
+  clearAll();
+  markSupervisionStarted(0);
+  const owner = 'u-f2';
+  const agent = 'a-f2';
+  const at = Date.parse('2026-01-01T10:15:00Z');
+  usage({
+    key: 'f2-big', owner, agent, at,
+    tokensIn: S4_LIMIT, tokensOut: 1, turnKey: 't', attemptKey: 'a',
+    turnEndAt: at,
+  });
+  runAll();
+  assert.equal(openIncidents('S4').length, 1);
+  const id = openIncidents('S4')[0]!.id as string;
+  // No further evidence; idle the next day must prune the 10:00 bucket and age.
+  const nextDay = Date.parse('2026-01-02T12:00:00Z');
+  tickQuiet(nextDay);
+  assert.equal(
+    (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(id) as { state: string }).state,
+    'quiet',
+  );
+  tickQuiet(nextDay + 3_600_000 + 100);
+  assert.equal(
+    (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(id) as { state: string }).state,
+    'resolved',
+  );
+});
+
+// ——— F3: quiet window continuity ————————————————————————————————————
+
+test('F3: quiet_since is the tick that first observed quiet, not an earlier tip', () => {
+  clearAll();
+  markSupervisionStarted(0);
+  const owner = 'u-f3qs';
+  const agent = 'a-f3qs';
+  const code = 'authz.denied:qs';
+  const t0 = 50_000_000;
+  const opts = { s5WindowMs: SHORT_S5_MS };
+  for (let i = 0; i < S5_REFUSAL_THRESHOLD; i++) {
+    refusal({ key: `f3qs-${i}`, owner, agent, code, at: t0 + i, requestKey: `r-${i}` });
+  }
+  runAll(opts);
+  const quietAt = t0 + SHORT_S5_MS + 100;
+  tickQuiet(quietAt, opts);
+  const meta = db.prepare(
+    `SELECT state FROM supervision_detector_state WHERE signal = ? AND owner_user_id = ? AND group_key = ?`,
+  ).get(`__incmeta__:S5`, owner, `${agent}|${code}`) as { state: string };
+  const qs = (JSON.parse(meta.state) as { quiet_since: number }).quiet_since;
+  assert.equal(qs, quietAt, 'quiet_since must be the quiet tick, not coverage tip');
+  assert.ok(qs > t0 + S5_REFUSAL_THRESHOLD, 'must not be backdated to the last refusal');
+});
+
+test('F3: restart inside window then a full clean window resolves', () => {
+  clearAll();
+  markSupervisionStarted(0);
+  const owner = 'u-f3r';
+  const agent = 'a-f3r';
+  const code = 'authz.denied:restart';
+  const t0 = 51_000_000;
+  const opts = { s5WindowMs: SHORT_S5_MS };
+  for (let i = 0; i < S5_REFUSAL_THRESHOLD; i++) {
+    refusal({ key: `f3r-${i}`, owner, agent, code, at: t0 + i, requestKey: `r-${i}` });
+  }
+  runAll(opts);
+  const id = openIncidents('S5')[0]!.id as string;
+  const quietAt = t0 + SHORT_S5_MS + 100;
+  tickQuiet(quietAt, opts);
+  // Restart after quiet entry: blocks that resolution, restarts the window.
+  markSupervisionStarted(quietAt + 50);
+  const blockedAt = quietAt + SHORT_S5_MS + 100;
+  tickQuiet(blockedAt, opts);
+  assert.equal(
+    (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(id) as { state: string }).state,
+    'quiet',
+    'gap/start inside window blocks that resolve',
+  );
+  const meta = db.prepare(
+    `SELECT state FROM supervision_detector_state WHERE signal = ? AND owner_user_id = ? AND group_key = ?`,
+  ).get(`__incmeta__:S5`, owner, `${agent}|${code}`) as { state: string };
+  const qs = (JSON.parse(meta.state) as { quiet_since: number }).quiet_since;
+  assert.ok(qs >= quietAt + 50, 'quiet_since restarts after the start marker');
+  // A full clean window after the restart resolves.
+  tickQuiet(qs + SHORT_S5_MS + 100, opts);
+  assert.equal(
+    (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(id) as { state: string }).state,
+    'resolved',
+  );
+});
+
+test('F3: failing inbox write via observe records a gap', () => {
+  clearAll();
+  resetObservationMemory();
+  // Same contract as hooks.requireEvidence: false from recordEvidence throws
+  // inside observe so the catch records a continuity gap.
+  observe('f3.evidence_gap', () => {
+    const ok = recordEvidence({
+      kind: 'usage',
+      logicalKey: `f3-gap-${Date.now()}`,
+      ownerUserId: 'u',
+      eventAt: 1,
+      data: { bad: BigInt(1) as unknown as number },
+    });
+    if (!ok) throw new Error('supervision evidence write failed');
+  });
+  const handle = { prepare: (sql: string) => db.prepare(sql) } as never;
+  const now = Date.now();
+  assert.equal(
+    quietBlockedByObservation(handle, now - 60_000, now + 60_000),
+    true,
+    'failed inbox write must record a gap that blocks quiet',
+  );
+});
+
+// ——— F6: quiet pass must not starve later signals ————————————————————
+
+test('F6: 64 S1 waiting + one S2 still goes quiet', () => {
+  clearAll();
+  markSupervisionStarted(0);
+  const owner = 'u-f6';
+  // 64 S1 journal episodes waiting for explicit recovery (oldest).
+  for (let i = 0; i < 64; i++) {
+    outcome({
+      key: `f6-s1-${i}`, owner, agent: 'a', at: 1000 + i,
+      outcome: 'failed_terminal', workKey: `wk-${i}`, brake: 'crash_loop_ceiling',
+    });
+  }
+  // One S2 incident that can go quiet once its window ages.
+  const t0 = Date.parse('2026-01-01T10:00:00Z');
+  for (let i = 0; i < S2_WAKE_THRESHOLD; i++) {
+    wake({
+      key: `f6-s2-${i}`, owner, agent: 'pilot', causeKey: 'cause-f6', at: t0 + i,
+    });
+  }
+  runAll({ s2WindowMs: SHORT_S2_MS });
+  assert.equal(openIncidents('S1').length, 64);
+  assert.equal(openIncidents('S2').length, 1);
+  const s2id = openIncidents('S2')[0]!.id as string;
+  tickQuiet(t0 + SHORT_S2_MS + 100, { s2WindowMs: SHORT_S2_MS });
+  assert.equal(
+    (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(s2id) as { state: string }).state,
+    'quiet',
+    'S2 must age even when 64 S1 episodes fill a global oldest-64 list',
+  );
+});
+
+// ——— F7: S6 for S1, S4, S5 ——————————————————————————————————————————
+
+test('F7: S6 attaches for S1 when counting row shares one run', () => {
+  clearAll();
+  const owner = 'u-f7s1';
+  outcome({
+    key: 'f7s1', owner, agent: 'a', at: 1, outcome: 'failed_terminal',
+    workKey: 'w', brake: 'verification_cap', runId: 'run-s1', runVersion: 2,
+  });
+  runAll();
+  const id = openIncidents('S1')[0]!.id as string;
+  assert.deepEqual(s6RunAttachment(db as never, owner, id), { runId: 'run-s1', runVersion: 2 });
+});
+
+test('F7: S6 attaches for S4 when counting turns share one run', () => {
+  clearAll();
+  const owner = 'u-f7s4';
+  const agent = 'a-f7s4';
+  usage({
+    key: 'f7s4', owner, agent, at: 1,
+    tokensIn: S4_LIMIT, tokensOut: 1, turnKey: 't', attemptKey: 'a',
+    runId: 'run-s4', runVersion: 3,
+  });
+  runAll();
+  const id = openIncidents('S4')[0]!.id as string;
+  assert.deepEqual(s6RunAttachment(db as never, owner, id), { runId: 'run-s4', runVersion: 3 });
+});
+
+test('F7: S6 attaches for S5 when counting refusals share one run', () => {
+  clearAll();
+  const owner = 'u-f7s5';
+  const agent = 'a-f7s5';
+  const code = 'authz.denied:f7';
+  for (let i = 0; i < S5_REFUSAL_THRESHOLD; i++) {
+    recordEvidence({
+      kind: 'refusal',
+      logicalKey: `f7s5-${i}`,
+      ownerUserId: owner,
+      eventAt: 100 + i,
+      data: {
+        agent, code, requestKey: `req-${i}`,
+        runId: 'run-s5', runVersion: 1,
+      },
+    });
+  }
+  runAll();
+  const id = openIncidents('S5')[0]!.id as string;
+  assert.deepEqual(s6RunAttachment(db as never, owner, id), { runId: 'run-s5', runVersion: 1 });
+});
+
+// ——— F8: S2 out-of-order progress ————————————————————————————————————
+
+test('F8: late progress at 10:01 does not erase 10:02 wakes; next wake fires', () => {
+  clearAll();
+  const owner = 'u-f8';
+  const pilot = 'pilot-f8';
+  const cause = 'task:f8';
+  const tWakes = Date.parse('2026-01-01T10:02:00Z');
+  for (let i = 0; i < 19; i++) {
+    wake({ key: `f8-${i}`, owner, agent: pilot, causeKey: cause, at: tWakes + i });
+  }
+  runAll();
+  assert.equal(openIncidents('S2').length, 0);
+  // Late progress dated before the wakes must not clear them or move newestAt back.
+  outcome({
+    key: 'f8-prog', owner, agent: 'worker', at: Date.parse('2026-01-01T10:01:00Z'),
+    outcome: 'completed', progressForCause: true, causeKey: cause,
+  });
+  runAll();
+  wake({ key: 'f8-20', owner, agent: pilot, causeKey: cause, at: tWakes + 100 });
+  runAll();
+  assert.equal(openIncidents('S2').length, 1, '20th distinct wake after late progress fires');
 });
 
 // ——— B2: S6 from counting evidence only ——————————————————————————————

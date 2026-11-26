@@ -77,7 +77,9 @@ import {
 import { turnResultOutcome } from './turn-outcome.js';
 import { turnUsageOf } from './turn-usage.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
-import { observe, recordRuleExposures, hookUsage, runFieldsOf } from './supervision/hooks.js';
+import {
+  observe, recordRuleExposures, bindExposureProviderSession, hookUsage, noteOpenTurn, runFieldsOf,
+} from './supervision/hooks.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
   sterileResultSignature, sterileExitSignature, noteSterileTurn, noteProductiveTurn,
@@ -427,6 +429,17 @@ export type RunningAgent = {
   lastTurnFailed?: boolean;
   /** The session broke and the process is being stopped: nobody may write to it. */
   sessionFailing?: boolean;
+  /**
+   * Rule exposure to write once the launch guard has passed and the prompt is
+   * handed off (`onTurnStart`). Cleared after flush or on turn refusal.
+   */
+  pendingRuleExposure?: {
+    resumeSession: string | null | undefined;
+    ownerUserId: string | null | undefined;
+    rules: ReadonlyArray<{ id: string | number; text: string }>;
+  };
+  /** Latest known end time per logical turn key (attempts share this turnEndAt). */
+  logicalTurnEndAt?: Map<string, number>;
   /** Open-span bookkeeping for the trace (`trace-recorder.ts`). Loaded at
    *  spawn from the mission's `running` spans, mutated by `backend.spans`. */
   spans: SpanState;
@@ -2532,25 +2545,16 @@ async function spawnTurn(args: {
   // for a one-shot CLI, closes stdin after: the CLI reads its prompt until EOF).
   if (reattach) agent.session!.reattach(reattach.turnActive);
   else {
+    // Exposure is flushed from onTurnStart after the launch guard passes and
+    // the prompt is handed off. A guard refusal writes nothing.
+    agent.pendingRuleExposure = {
+      resumeSession,
+      ownerUserId: missionRow?.owner_user_id ?? null,
+      rules: inj.rules,
+    };
     // A new session has nothing to keep, and a handover restores the one it left.
     agent.session!.begin(message, images, turnGuard(args.beforeLaunch, !resumeSession || !!launchObserver, origin?.turn_retry !== undefined ? turnRetries.get(missionId) : undefined));
   }
-
-  // Exposure only after launch + provider handoff succeeded. Inherited only
-  // when the same session already recorded that rule stand.
-  observe('agent.rule_exposure', () => {
-    const sessionId = typeof resumeSession === 'string' ? resumeSession : missionId;
-    const startId = `${missionId}:${sessionId}`;
-    const mode = typeof resumeSession === 'string' ? 'inherited' as const : 'fresh' as const;
-    recordRuleExposures({
-      missionId,
-      startId,
-      sessionId,
-      mode,
-      ownerUserId: missionRow?.owner_user_id ?? null,
-      rules: inj.rules,
-    });
-  });
 
   // Spawn-time failures (ENOENT when the backend binary isn't in PATH,
   // EACCES, etc.) emit 'error' on the ChildProcess. Without a listener,
@@ -6426,8 +6430,14 @@ function openMissionSession(
       started = true;
       for (const event of pendingEvents.splice(0)) emit(event);
       agent.turnOpenedByTimon = true;
+      // Logical turn opened: mission_complete-only exits still need a usage gap.
+      noteOpenTurn(missionId, `open:${missionId}:${agent.turnSince}`);
+      flushPendingRuleExposure(agent);
     },
-    onTurnRefused: (reason, guard) => endRefusedTurn(agent, reason, guard.replay),
+    onTurnRefused: (reason, guard) => {
+      agent.pendingRuleExposure = undefined;
+      endRefusedTurn(agent, reason, guard.replay);
+    },
     onFailed: (message, cause) => {
       // A refused reattachment says nothing about the remote run, which may
       // still be going: its task is surfaced, not replayed into a second run.
@@ -6471,6 +6481,32 @@ function fallbackRejectedChat(agent: RunningAgent): void {
 /** The guard of a turn as its session asks it: the launch is counted already. */
 function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false, replay?: object): TurnGuard | undefined {
   return beforeLaunch && { ask: () => beforeLaunch({ checkOnly: true }), refusalEnds, beforeLaunch, replay };
+}
+
+/**
+ * Write pending rule exposures after the launch guard passed and the prompt
+ * was handed off. Fresh rows use the mission id as sessionId until the
+ * provider session id is known (`bindExposureProviderSession`).
+ */
+function flushPendingRuleExposure(agent: RunningAgent): void {
+  const pending = agent.pendingRuleExposure;
+  if (!pending) return;
+  agent.pendingRuleExposure = undefined;
+  const { missionId } = agent;
+  observe('agent.rule_exposure', () => {
+    const resume = pending.resumeSession;
+    const sessionId = typeof resume === 'string' ? resume : missionId;
+    const startId = `${missionId}:${sessionId}`;
+    const mode = typeof resume === 'string' ? 'inherited' as const : 'fresh' as const;
+    recordRuleExposures({
+      missionId,
+      startId,
+      sessionId,
+      mode,
+      ownerUserId: pending.ownerUserId,
+      rules: pending.rules,
+    });
+  });
 }
 
 /** The thread keeps the end of a turn that was not sent, for whoever waits on it.
@@ -6667,7 +6703,11 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   if (type === 'assistant') journalDirectSkillReads(agent.missionId, payload);
   if (type === 'result') {
     const usageTurnKey = turnKey ?? `event:${row.id}`;
-    const turnEndAt = row.timestamp;
+    // Every attempt of a logical turn shares the turn's end (max of attempts).
+    agent.logicalTurnEndAt ??= new Map();
+    const prevEnd = agent.logicalTurnEndAt.get(usageTurnKey) ?? 0;
+    const turnEndAt = Math.max(prevEnd, row.timestamp);
+    agent.logicalTurnEndAt.set(usageTurnKey, turnEndAt);
     if (usage) {
       try {
         dbApi.recordTurnUsage({
@@ -6753,6 +6793,9 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   const sid = agent.backend.extractSessionId(ev);
   if (sid) {
     try { dbApi.setMissionSession(agent.missionId, sid); } catch {}
+    observe('agent.exposure_session', () => {
+      bindExposureProviderSession(agent.missionId, sid);
+    });
   }
   bus.publish({
     kind: 'event',

@@ -15,7 +15,7 @@ import {
   type DetectorStatement,
   type DetectorTx,
 } from './evaluator.js';
-import { quietBlockedByObservation } from './observation.js';
+import { quietRestartAt } from './observation.js';
 
 export type IncidentState = 'active' | 'quiet' | 'resolved';
 
@@ -39,6 +39,8 @@ type IncidentStmts = {
   getOpen: DetectorStatement;
   getResolvedRecent: DetectorStatement;
   listOpen: DetectorStatement;
+  listOpenBySignal: DetectorStatement;
+  listOpenS1ForWork: DetectorStatement;
   insert: DetectorStatement;
   setActive: DetectorStatement;
   setQuiet: DetectorStatement;
@@ -85,6 +87,21 @@ function stmts(tx: DetectorTx): IncidentStmts {
         WHERE state IN ('active', 'quiet')
         ORDER BY started_at, id
         LIMIT ?`,
+    ),
+    listOpenBySignal: tx.prepare(
+      `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
+         FROM supervision_incidents
+        WHERE signal = ? AND state IN ('active', 'quiet')
+        ORDER BY started_at, id
+        LIMIT ?`,
+    ),
+    listOpenS1ForWork: tx.prepare(
+      `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
+         FROM supervision_incidents
+        WHERE signal = 'S1' AND owner_user_id = ?
+          AND state IN ('active', 'quiet')
+          AND (group_key = ? OR group_key LIKE ?)
+        ORDER BY started_at, id`,
     ),
     insert: tx.prepare(
       `INSERT INTO supervision_incidents
@@ -174,6 +191,27 @@ export function listOpenIncidents(tx: DetectorTx, limit = QUIET_TICK_LIMIT): Ope
   return stmts(tx).listOpen.all(limit) as OpenIncident[];
 }
 
+/**
+ * Bounded open incidents for one signal. Quiet ticks page per signal so a
+ * backlog of S1/S3 episodes waiting for explicit recovery cannot starve S2/S5.
+ */
+export function listOpenIncidentsBySignal(
+  tx: DetectorTx,
+  signal: string,
+  limit = QUIET_TICK_LIMIT,
+): OpenIncident[] {
+  return stmts(tx).listOpenBySignal.all(signal, limit) as OpenIncident[];
+}
+
+/** Open S1 episodes for a work key (exact or `workKey|brake`), uncapped by quiet paging. */
+export function listOpenS1ForWorkKey(
+  tx: DetectorTx,
+  owner: string,
+  workKey: string,
+): OpenIncident[] {
+  return stmts(tx).listOpenS1ForWork.all(owner, workKey, `${workKey}|%`) as OpenIncident[];
+}
+
 /** True when at least one open incident exists (read-only probe for idle ticks). */
 export function hasOpenIncident(tx: DetectorTx): boolean {
   return listOpenIncidents(tx, 1).length > 0;
@@ -208,10 +246,13 @@ export function markLateIfClosed(
   const closedUntil = meta.closed_until;
   if (closedUntil === undefined) return false;
   if (eventAt > closedUntil) return false;
-  // Inside the closed window: always late for reopening.
-  // Beyond allowed lateness from close → still late (no phantom).
-  if (arrivedAt > closedUntil + SUPERVISION_ALLOWED_LATENESS_MS
-    || arrivedAt > closedUntil) {
+  // Two distinct late branches (F10): beyond allowed lateness, then within
+  // lateness but after close. Both count late and refuse reopen.
+  if (arrivedAt > closedUntil + SUPERVISION_ALLOWED_LATENESS_MS) {
+    s.bumpLate.run(dayNumber(arrivedAt));
+    return true;
+  }
+  if (arrivedAt > closedUntil) {
     s.bumpLate.run(dayNumber(arrivedAt));
     return true;
   }
@@ -287,8 +328,9 @@ function coveredUntil(tx: DetectorTx, signal: string, owner: string): number | n
 
 /**
  * Advance quiet/resolve when observation is complete. Freezes on backlog,
- * missing coverage, observation gaps / start markers, or a coverage tip that
- * has not reached the quiet start.
+ * missing coverage, or a coverage tip that has not reached the quiet start.
+ * A gap or start marker inside the window restarts quiet_since after that mark
+ * (never freezes forever); the same gap still blocks the resolution it interrupted.
  */
 export function noteQuietOpportunity(tx: DetectorTx, check: QuietCheck): void {
   const open = getOpenIncident(tx, check.signal, check.owner, check.group);
@@ -301,7 +343,9 @@ export function noteQuietOpportunity(tx: DetectorTx, check: QuietCheck): void {
   const s = stmts(tx);
   if (open.state === 'active') {
     s.setQuiet.run(check.eventAt, open.id);
-    writeMeta(tx, check.signal, check.owner, check.group, { quiet_since: tip });
+    // quiet_since is the tick/row time that first observed quiet — never an
+    // earlier coverage watermark (that would shrink the observed window).
+    writeMeta(tx, check.signal, check.owner, check.group, { quiet_since: check.eventAt });
     return;
   }
   if (open.state !== 'quiet') return;
@@ -312,9 +356,19 @@ export function noteQuietOpportunity(tx: DetectorTx, check: QuietCheck): void {
   const quietEnd = meta.quiet_since + needMs;
   // Wall/event clock must pass the quiet end (empty-inbox ticks age with now).
   if (check.eventAt < quietEnd) return;
-  // Coverage must have observed at least through the quiet start.
-  if (tip < meta.quiet_since) return;
-  if (quietBlockedByObservation(tx, meta.quiet_since, quietEnd)) return;
+  // quiet_since is a tick/row time, often after the last evidence tip (`tip`).
+  // Coverage existence (tip !== null above) is enough: unread rows are the
+  // backlog check, gaps/starts are quietRestartAt. Requiring tip >= quiet_since
+  // would freeze every idle quiet forever.
+  const restartAt = quietRestartAt(tx, meta.quiet_since, quietEnd);
+  if (restartAt !== null) {
+    // Gap/start inside the window: begin a fresh quiet window after the mark.
+    // quiet_since becomes the first re-observed quiet tick (never before the gap).
+    writeMeta(tx, check.signal, check.owner, check.group, {
+      quiet_since: Math.max(restartAt, check.eventAt),
+    });
+    return;
+  }
   s.setResolved.run(check.eventAt, 'quiet', open.id);
   writeMeta(tx, check.signal, check.owner, check.group, {
     quiet_since: meta.quiet_since,

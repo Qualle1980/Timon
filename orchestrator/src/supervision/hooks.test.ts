@@ -29,8 +29,16 @@ const {
   hookExposure,
   recordRuleExposures,
   priorRuleExposure,
+  bindExposureProviderSession,
+  noteOpenTurn,
+  noteTurnEnd,
+  resetUsageTurnMemory,
+  watchUsageGaps,
 } = await import('./hooks.js');
 const { resetEvidenceModeCache } = await import('./evidence.js');
+const { MissionSession } = await import('../mission-session.js');
+const { bus } = await import('../bus.js');
+const { dbApi } = await import('../db.js');
 
 function clearInbox(): void {
   db.exec(`DELETE FROM supervision_inbox`);
@@ -242,6 +250,166 @@ test('A3: resume after rule edit records nothing for the new stand; unchanged in
   const last = JSON.parse(rows[1]!.data) as Record<string, unknown>;
   assert.equal(last.mode, 'inherited');
   assert.equal(last.ruleStand, ruleStandOf(7, 'use node 22'));
+});
+
+// ——— F4: exposure after begin() guard; resume by provider session id ———
+
+const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 30));
+
+test('F4: begin() guard refusal writes no exposure; success flushes after handoff', async () => {
+  clearInbox();
+  delete process.env.TIMON_SUPERVISION;
+  resetObserveModeCache();
+  const log: string[] = [];
+  const driver = {
+    info: null,
+    async start() { log.push('start'); return { sessionId: 'prov-1', capabilities: { loadSession: false, resume: false, mcp: true, image: false }, resumed: false }; },
+    async prompt(text: string) { log.push(`prompt:${text}`); return { stopReason: 'end_turn' }; },
+    async cancel() {},
+    close() {},
+  };
+  let pending: { rules: Array<{ id: number; text: string }> } | undefined = {
+    rules: [{ id: 1, text: 'be kind' }],
+  };
+  const session = new MissionSession(driver as never, {
+    emit: () => undefined,
+    onTurnStart: () => {
+      const p = pending;
+      pending = undefined;
+      if (!p) return;
+      observe('f4.exposure', () => {
+        recordRuleExposures({
+          missionId: 'm-f4', startId: 'm-f4:m-f4', sessionId: 'm-f4', mode: 'fresh',
+          ownerUserId: 'u1', rules: p.rules,
+        });
+      });
+    },
+    onTurnRefused: () => { pending = undefined; },
+    onFailed: () => undefined,
+    requestPermission: async () => ({ allow: true }),
+  });
+  // Guard refuses before prompt: no exposure.
+  session.begin('hello', undefined, {
+    ask: () => { throw new Error('launch refused'); },
+    refusalEnds: false,
+  });
+  await settle();
+  assert.equal(inboxRows('exposure').length, 0, 'refusal must write no exposure');
+  assert.ok(!log.includes('prompt:hello'), 'prompt must not run after refusal');
+
+  // Fresh begin without refusal: exposure after handoff.
+  pending = { rules: [{ id: 1, text: 'be kind' }] };
+  session.begin('ok');
+  await settle();
+  assert.equal(inboxRows('exposure').length, 1);
+  assert.equal(JSON.parse(inboxRows('exposure')[0]!.data).mode, 'fresh');
+});
+
+test('F4: resume inheritance matches provider session id across missions', () => {
+  clearInbox();
+  // Fresh on mission A with placeholder sessionId = mission id, then bind provider id.
+  recordRuleExposures({
+    missionId: 'm-a', startId: 'm-a:m-a', sessionId: 'm-a', mode: 'fresh',
+    ownerUserId: 'u1', rules: [{ id: 9, text: 'use node 22' }],
+  });
+  bindExposureProviderSession('m-a', 'prov-shared');
+  const bound = JSON.parse(inboxRows('exposure')[0]!.data) as { sessionId: string };
+  assert.equal(bound.sessionId, 'prov-shared');
+
+  // Resume on mission B with same provider session + unchanged rule → inherited.
+  recordRuleExposures({
+    missionId: 'm-b', startId: 'm-b:prov-shared', sessionId: 'prov-shared', mode: 'inherited',
+    ownerUserId: 'u1', rules: [{ id: 9, text: 'use node 22' }],
+  });
+  assert.equal(inboxRows('exposure').length, 2);
+  assert.equal(JSON.parse(inboxRows('exposure')[1]!.data).mode, 'inherited');
+
+  // Different provider session + unchanged text → nothing inherited.
+  recordRuleExposures({
+    missionId: 'm-c', startId: 'm-c:other', sessionId: 'prov-other', mode: 'inherited',
+    ownerUserId: 'u1', rules: [{ id: 9, text: 'use node 22' }],
+  });
+  assert.equal(inboxRows('exposure').length, 2, 'different provider session does not inherit');
+});
+
+// ——— F5: usage per logical turn ——————————————————————————————————————
+
+test('F5: second turn_complete for the same logical turn writes nothing', () => {
+  clearInbox();
+  resetUsageTurnMemory();
+  resetObserveModeCache();
+  delete process.env.TIMON_SUPERVISION;
+  const stop = watchUsageGaps();
+  try {
+    const m = 'm-f5-dup';
+    dbApi.createMission(m, 'hooks.main', 'dup', undefined, 'u-f5');
+    // Ensure owner exists for gap writes — createMission may need a real owner;
+    // use hookUsage path: usage then two turn_completes.
+    hookUsage({
+      missionId: m, turnKey: 't1', attemptKey: `${m}:t1:a1`, ownerUserId: 'u-f5',
+      agent: 'hooks.main', tokensIn: 1, tokensOut: 2, turnEndAt: 1_000,
+    });
+    bus.publish({ kind: 'turn_complete', missionId: m });
+    bus.publish({ kind: 'turn_complete', missionId: m }); // clean exit duplicate
+    const rows = inboxRows('usage').filter((r) => JSON.parse(r.data).missionId === m);
+    assert.equal(rows.length, 1, 'duplicate turn_complete must not add a gap row');
+  } finally {
+    stop();
+    resetUsageTurnMemory();
+  }
+});
+
+test('F5: mission_complete with open turn and no usage writes a gap', () => {
+  clearInbox();
+  resetUsageTurnMemory();
+  resetObserveModeCache();
+  delete process.env.TIMON_SUPERVISION;
+  const stop = watchUsageGaps();
+  try {
+    const m = 'm-f5-mc';
+    dbApi.createMission(m, 'hooks.main', 'mc gap', undefined, 'u-f5');
+    noteOpenTurn(m, 'open-turn-1');
+    bus.publish({ kind: 'mission_complete', missionId: m, status: 'failed', exitCode: 1 });
+    const rows = inboxRows('usage').filter((r) => JSON.parse(r.data).missionId === m);
+    assert.equal(rows.length, 1, 'open turn + mission_complete must write unknown usage');
+    assert.equal(JSON.parse(rows[0]!.data).tokensIn, null);
+  } finally {
+    stop();
+    resetUsageTurnMemory();
+  }
+});
+
+test('F5: attempts share logical turnEndAt; S4 replaces across hour buckets', async () => {
+  clearInbox();
+  const { createSupervisionDetector } = await import('./detectors.js');
+  const { evaluateStep } = await import('./evaluator.js');
+  db.exec(`DELETE FROM supervision_incidents`);
+  db.exec(`DELETE FROM supervision_detector_state`);
+  db.exec(`DELETE FROM supervision_coverage`);
+  db.exec(`DELETE FROM supervision_cursor`);
+  const end = Date.parse('2026-01-01T11:01:00Z');
+  // First attempt event_at in 10:00, second in 11:00; both share turnEndAt.
+  hookUsage({
+    missionId: 'm', turnKey: 'shared', attemptKey: 'a1', ownerUserId: 'u-f5t',
+    agent: 'a', tokensIn: 900, tokensOut: 0,
+    turnEndAt: end, eventAt: Date.parse('2026-01-01T10:59:00Z'),
+  });
+  hookUsage({
+    missionId: 'm', turnKey: 'shared', attemptKey: 'a2', ownerUserId: 'u-f5t',
+    agent: 'a', tokensIn: 50, tokensOut: 0,
+    turnEndAt: end, eventAt: Date.parse('2026-01-01T11:01:00Z'),
+  });
+  for (;;) {
+    const r = evaluateStep({
+      maxRows: 500, budgetMs: 60_000,
+      detector: createSupervisionDetector({ s4TokenLimit: 1_000 }),
+    });
+    if (!r.more || r.processed === 0) break;
+  }
+  const open = db.prepare(
+    `SELECT * FROM supervision_incidents WHERE signal = 'S4' AND state IN ('active','quiet')`,
+  ).all() as unknown[];
+  assert.equal(open.length, 0, 'replacement by turnKey across hours must keep under limit');
 });
 
 // ——— A1: observe never throws / off skips callback ——————————————————————

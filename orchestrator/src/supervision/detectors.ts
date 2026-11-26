@@ -14,9 +14,9 @@ import {
 } from './constants.js';
 import type { Detector, DetectorStatement, DetectorTx, InboxRow } from './evaluator.js';
 import {
-  getOpenIncident,
   inboxCursorSeq,
-  listOpenIncidents,
+  listOpenIncidentsBySignal,
+  listOpenS1ForWorkKey,
   markLateIfClosed,
   noteCoverageOnly,
   noteQuietOpportunity,
@@ -63,13 +63,38 @@ function stateStmts(tx: DetectorTx): StateStmts {
   return s;
 }
 
-function loadState<T>(tx: DetectorTx, signal: string, owner: string, group: string, fallback: T): T {
+/**
+ * Read detector state, filling any field the fallback names that the stored
+ * JSON lacks (upgrade path for older shapes). Malformed JSON or a non-object
+ * resets that key to the fallback; never throws.
+ */
+function loadState<T extends Record<string, unknown>>(
+  tx: DetectorTx,
+  signal: string,
+  owner: string,
+  group: string,
+  fallback: T,
+): T {
   const row = stateStmts(tx).get.get(signal, owner, group) as { state: string } | undefined;
-  if (!row) return fallback;
+  if (!row) return { ...fallback };
   try {
-    return JSON.parse(row.state) as T;
+    const parsed = JSON.parse(row.state) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ...fallback };
+    const out = { ...fallback };
+    for (const key of Object.keys(fallback) as Array<keyof T>) {
+      if (Object.prototype.hasOwnProperty.call(parsed, key)) {
+        const v = (parsed as Record<string, unknown>)[key as string];
+        // Wrong runtime type for an array/object field → keep the default.
+        const sample = fallback[key];
+        if (Array.isArray(sample) && !Array.isArray(v)) continue;
+        if (sample !== null && typeof sample === 'object' && !Array.isArray(sample)
+          && (v === null || typeof v !== 'object' || Array.isArray(v))) continue;
+        out[key] = v as T[keyof T];
+      }
+    }
+    return out;
   } catch {
-    return fallback;
+    return { ...fallback };
   }
 }
 
@@ -160,7 +185,10 @@ function s2CauseOf(groupKey: string): string {
   return i < 0 ? groupKey : groupKey.slice(i + 1);
 }
 
-/** Progress on a cause resets that cause for every agent of the same owner. */
+/**
+ * Progress on a cause resets wakes of that cause with event time <= progress
+ * time for every agent of the same owner. `newestAt` never moves backwards.
+ */
 function resetS2CauseForOwner(
   tx: DetectorTx,
   owner: string,
@@ -170,16 +198,25 @@ function resetS2CauseForOwner(
   const groups = stateStmts(tx).listGroups.all('S2', owner) as Array<{ g: string }>;
   for (const { g } of groups) {
     if (s2CauseOf(g) !== cause) continue;
-    saveState(tx, 'S2', owner, g, { wakes: [], newestAt: eventAt } satisfies S2State);
-    noteRecovered(tx, 'S2', owner, g, eventAt);
+    const st = loadState<S2State>(tx, 'S2', owner, g, { wakes: [] });
+    const kept = st.wakes.filter((w) => w.at > eventAt);
+    const prevNewest = st.newestAt ?? st.wakes.reduce((m, w) => Math.max(m, w.at), 0);
+    saveState(tx, 'S2', owner, g, {
+      wakes: kept,
+      newestAt: Math.max(prevNewest, eventAt),
+    } satisfies S2State);
+    if (kept.length === 0) {
+      noteRecovered(tx, 'S2', owner, g, eventAt);
+    }
   }
-  // Also recover any open incident whose group matches even if state was empty.
-  const opens = listOpenIncidents(tx);
-  for (const inc of opens) {
-    if (inc.signal !== 'S2' || inc.owner_user_id !== owner) continue;
+  // Recover open incidents for this cause when no newer-than-progress wakes remain.
+  for (const inc of listOpenIncidentsBySignal(tx, 'S2')) {
+    if (inc.owner_user_id !== owner) continue;
     if (s2CauseOf(inc.group_key) !== cause) continue;
-    if (inc.state === 'resolved') continue;
-    noteRecovered(tx, 'S2', owner, inc.group_key, eventAt);
+    const st = loadState<S2State>(tx, 'S2', owner, inc.group_key, { wakes: [] });
+    if (st.wakes.length === 0) {
+      noteRecovered(tx, 'S2', owner, inc.group_key, eventAt);
+    }
   }
 }
 
@@ -336,6 +373,7 @@ type S4Turn = {
   tokens: number;
   known: boolean;
   attemptKey: string;
+  runKey?: string | null;
 };
 
 type S4Hour = {
@@ -357,6 +395,24 @@ function hourBucket(eventAt: number): string {
   const day = String(d.getUTCDate()).padStart(2, '0');
   const h = String(d.getUTCHours()).padStart(2, '0');
   return `${y}-${m}-${day}T${h}`;
+}
+
+/** UTC ms at the start of an `YYYY-MM-DDTHH` bucket, or NaN if malformed. */
+function hourBucketStartMs(bucket: string): number {
+  return Date.parse(`${bucket}:00:00.000Z`);
+}
+
+/**
+ * Drop hour buckets whose window has already ended. Only the current limit
+ * window may keep an S4 incident "still over limit" on an idle tick.
+ */
+function pruneS4Hours(st: S4State, now: number, windowMs: number): void {
+  for (const key of Object.keys(st.hours)) {
+    const start = hourBucketStartMs(key);
+    if (!Number.isFinite(start) || start + windowMs <= now) {
+      delete st.hours[key];
+    }
+  }
 }
 
 function applyS4(
@@ -388,16 +444,22 @@ function applyS4(
   const bucket = str(data.hourBucket) ?? hourBucket(turnEndAt);
 
   const st = loadState<S4State>(tx, 'S4', owner, group, { hours: {} });
+  // Replacement is by logical turn across hour buckets: a later attempt with a
+  // different turnEndAt must remove the prior attempt from its old hour.
+  for (const [bKey, h] of Object.entries(st.hours)) {
+    if (!h.byTurn) h.byTurn = {};
+    const prev = h.byTurn[turnKey];
+    if (!prev) continue;
+    h.tokens -= prev.tokens;
+    if (prev.known) h.known -= 1;
+    else h.unknown -= 1;
+    delete h.byTurn[turnKey];
+    if (h.known === 0 && h.unknown === 0) delete st.hours[bKey];
+    else st.hours[bKey] = h;
+  }
   const hour = st.hours[bucket] ?? { tokens: 0, known: 0, unknown: 0, byTurn: {} };
   if (!hour.byTurn) hour.byTurn = {};
-
-  const prev = hour.byTurn[turnKey];
-  if (prev) {
-    hour.tokens -= prev.tokens;
-    if (prev.known) hour.known -= 1;
-    else hour.unknown -= 1;
-  }
-  const next: S4Turn = { tokens, known, attemptKey };
+  const next: S4Turn = { tokens, known, attemptKey, runKey: runKeyOf(data) };
   hour.byTurn[turnKey] = next;
   hour.tokens += next.tokens;
   if (next.known) hour.known += 1;
@@ -409,10 +471,17 @@ function applyS4(
   const coverageComplete = hour.unknown === 0;
   // Partial = lower bound: may open an incident, must not resolve as "no problem".
   if (hour.tokens >= opts.s4TokenLimit) {
-    noteViolation(tx, 'S4', owner, group, row.event_at, {
+    const id = noteViolation(tx, 'S4', owner, group, row.event_at, {
       startSeq: row.seq,
       arrivedAt: row.arrived_at,
     });
+    // S6 from counting turns currently in the over-limit hour.
+    if (id) {
+      publishS6FromRuns(
+        tx, owner, id,
+        Object.values(hour.byTurn).map((t) => t.runKey ?? null),
+      );
+    }
   } else {
     noteCoverageOnly(tx, 'S4', owner, row.event_at);
     noteQuietOpportunity(tx, {
@@ -427,8 +496,10 @@ function applyS4(
 // —— S5 state: distinct refusal keys in window per agent+code —————————
 
 type S5State = {
-  keys: Array<{ key: string; at: number }>;
+  keys: Array<{ key: string; at: number; runKey?: string | null }>;
   newestAt?: number;
+  /** Run keys of counting refusals in the current window. */
+  countingRuns?: Array<string | null>;
 };
 
 function applyS5(
@@ -455,25 +526,30 @@ function applyS5(
     noteCoverageOnly(tx, 'S5', owner, row.event_at);
     return;
   }
-  const st = loadState<S5State>(tx, 'S5', owner, group, { keys: [] });
+  const st = loadState<S5State>(tx, 'S5', owner, group, { keys: [], countingRuns: [] });
+  if (!Array.isArray(st.countingRuns)) st.countingRuns = [];
   const newest = st.newestAt ?? st.keys.reduce((m, k) => Math.max(m, k.at), 0);
   if (newest > 0 && row.event_at < newest - opts.s5WindowMs) {
     noteCoverageOnly(tx, 'S5', owner, row.event_at);
     return;
   }
+  const runKey = runKeyOf(data);
   if (!st.keys.some((k) => k.key === requestKey)) {
-    st.keys.push({ key: requestKey, at: row.event_at });
+    st.keys.push({ key: requestKey, at: row.event_at, runKey });
+    st.countingRuns.push(runKey);
   }
   const tip = Math.max(newest, row.event_at);
   st.newestAt = tip;
   st.keys = pruneToTip(st.keys, tip, opts.s5WindowMs);
+  st.countingRuns = st.keys.map((k) => k.runKey ?? null);
   saveState(tx, 'S5', owner, group, st);
 
   if (st.keys.length >= opts.s5Threshold) {
-    noteViolation(tx, 'S5', owner, group, row.event_at, {
+    const id = noteViolation(tx, 'S5', owner, group, row.event_at, {
       startSeq: row.seq,
       arrivedAt: row.arrived_at,
     });
+    if (id) publishS6FromRuns(tx, owner, id, st.countingRuns);
   } else {
     noteCoverageOnly(tx, 'S5', owner, row.event_at);
     noteQuietOpportunity(tx, {
@@ -485,7 +561,11 @@ function applyS5(
 
 // —— S1 journal: brake transitions (crash-loop / verification / restart) —
 
-type S1State = { seen: string[] };
+type S1State = {
+  seen: string[];
+  /** Run key of the counting brake row (S6). */
+  countingRuns?: Array<string | null>;
+};
 
 function resolveS1ForWorkKey(
   tx: DetectorTx,
@@ -493,11 +573,8 @@ function resolveS1ForWorkKey(
   workKey: string,
   eventAt: number,
 ): void {
-  const opens = listOpenIncidents(tx);
-  const prefix = `${workKey}|`;
-  for (const inc of opens) {
-    if (inc.signal !== 'S1' || inc.owner_user_id !== owner) continue;
-    if (inc.group_key !== workKey && !inc.group_key.startsWith(prefix)) continue;
+  // Look up this work key directly — never through the capped quiet list.
+  for (const inc of listOpenS1ForWorkKey(tx, owner, workKey)) {
     noteRecovered(tx, 'S1', owner, inc.group_key, eventAt);
   }
   noteCoverageOnly(tx, 'S1', owner, eventAt);
@@ -529,20 +606,23 @@ function applyS1(
   }
   // Group key includes the brake so separate ceilings are separate episodes.
   const group = `${workKey}|${brake}`;
-  const st = loadState<S1State>(tx, 'S1', owner, group, { seen: [] });
+  const st = loadState<S1State>(tx, 'S1', owner, group, { seen: [], countingRuns: [] });
+  if (!Array.isArray(st.countingRuns)) st.countingRuns = [];
   const seenKey = brake + ':' + workKey;
   if (st.seen.includes(seenKey)) {
     noteCoverageOnly(tx, 'S1', owner, row.event_at);
     return;
   }
   st.seen.push(seenKey);
+  st.countingRuns.push(runKeyOf(data));
   saveState(tx, 'S1', owner, group, st);
   // Journal only — journal_only=1 so GA-1-C skips the card.
-  noteViolation(tx, 'S1', owner, group, row.event_at, {
+  const id = noteViolation(tx, 'S1', owner, group, row.event_at, {
     startSeq: row.seq,
     arrivedAt: row.arrived_at,
     journalOnly: true,
   });
+  if (id) publishS6FromRuns(tx, owner, id, st.countingRuns);
 }
 
 // —— S6: attach run id only when ALL counting evidence shares run+version ——
@@ -573,7 +653,8 @@ function s4HourComplete(st: S4State): boolean {
 
 /**
  * Idle quiet tick: prune time windows with `now`, then offer quiet/resolve for
- * open S2/S4/S5 incidents. Bounded by listOpenIncidents.
+ * open S2/S4/S5 incidents. Pages per signal so S1/S3 recovery waits cannot
+ * starve the quietable signals.
  */
 function tickQuietOpen(
   tx: DetectorTx,
@@ -581,47 +662,54 @@ function tickQuietOpen(
   o: Required<DetectorOptions>,
 ): void {
   const cursor = inboxCursorSeq(tx);
-  const opens = listOpenIncidents(tx);
-  for (const inc of opens) {
+  for (const inc of listOpenIncidentsBySignal(tx, 'S2')) {
     const owner = inc.owner_user_id;
     const group = inc.group_key;
-    if (inc.signal === 'S2') {
-      const st = loadState<S2State>(tx, 'S2', owner, group, { wakes: [] });
-      // Age with `now` for the threshold check, but do not advance newestAt past
-      // real evidence — a synthetic tick clock must not make later events look late.
-      const evidenceTip = st.newestAt ?? st.wakes.reduce((m, w) => Math.max(m, w.at), 0);
-      st.wakes = pruneToTip(st.wakes, Math.max(evidenceTip, now), o.s2WindowMs);
-      saveState(tx, 'S2', owner, group, st);
-      if (st.wakes.length < o.s2Threshold) {
-        noteQuietOpportunity(tx, {
-          signal: 'S2', owner, group, windowMs: o.s2WindowMs,
-          eventAt: now, observationComplete: true, currentSeq: cursor,
-        });
-      }
-    } else if (inc.signal === 'S5') {
-      const st = loadState<S5State>(tx, 'S5', owner, group, { keys: [] });
-      const evidenceTip = st.newestAt ?? st.keys.reduce((m, k) => Math.max(m, k.at), 0);
-      st.keys = pruneToTip(st.keys, Math.max(evidenceTip, now), o.s5WindowMs);
-      saveState(tx, 'S5', owner, group, st);
-      if (st.keys.length < o.s5Threshold) {
-        noteQuietOpportunity(tx, {
-          signal: 'S5', owner, group, windowMs: o.s5WindowMs,
-          eventAt: now, observationComplete: true, currentSeq: cursor,
-        });
-      }
-    } else if (inc.signal === 'S4') {
-      const st = loadState<S4State>(tx, 'S4', owner, group, { hours: {} });
-      // Still over the limit in any hour → stay active; otherwise offer quiet.
-      let over = false;
-      for (const h of Object.values(st.hours)) {
-        if (h.tokens >= o.s4TokenLimit) { over = true; break; }
-      }
-      if (!over) {
-        noteQuietOpportunity(tx, {
-          signal: 'S4', owner, group, windowMs: 3_600_000,
-          eventAt: now, observationComplete: s4HourComplete(st), currentSeq: cursor,
-        });
-      }
+    const st = loadState<S2State>(tx, 'S2', owner, group, { wakes: [] });
+    // Age with `now` for the threshold check, but do not advance newestAt past
+    // real evidence — a synthetic tick clock must not make later events look late.
+    const evidenceTip = st.newestAt ?? st.wakes.reduce((m, w) => Math.max(m, w.at), 0);
+    st.wakes = pruneToTip(st.wakes, Math.max(evidenceTip, now), o.s2WindowMs);
+    saveState(tx, 'S2', owner, group, st);
+    if (st.wakes.length < o.s2Threshold) {
+      noteQuietOpportunity(tx, {
+        signal: 'S2', owner, group, windowMs: o.s2WindowMs,
+        eventAt: now, observationComplete: true, currentSeq: cursor,
+      });
+    }
+  }
+  for (const inc of listOpenIncidentsBySignal(tx, 'S5')) {
+    const owner = inc.owner_user_id;
+    const group = inc.group_key;
+    const st = loadState<S5State>(tx, 'S5', owner, group, { keys: [], countingRuns: [] });
+    const evidenceTip = st.newestAt ?? st.keys.reduce((m, k) => Math.max(m, k.at), 0);
+    st.keys = pruneToTip(st.keys, Math.max(evidenceTip, now), o.s5WindowMs);
+    st.countingRuns = st.keys.map((k) => k.runKey ?? null);
+    saveState(tx, 'S5', owner, group, st);
+    if (st.keys.length < o.s5Threshold) {
+      noteQuietOpportunity(tx, {
+        signal: 'S5', owner, group, windowMs: o.s5WindowMs,
+        eventAt: now, observationComplete: true, currentSeq: cursor,
+      });
+    }
+  }
+  for (const inc of listOpenIncidentsBySignal(tx, 'S4')) {
+    const owner = inc.owner_user_id;
+    const group = inc.group_key;
+    const st = loadState<S4State>(tx, 'S4', owner, group, { hours: {} });
+    const windowMs = 3_600_000;
+    pruneS4Hours(st, now, windowMs);
+    saveState(tx, 'S4', owner, group, st);
+    // Only buckets still inside the limit window count as "still over".
+    let over = false;
+    for (const h of Object.values(st.hours)) {
+      if (h.tokens >= o.s4TokenLimit) { over = true; break; }
+    }
+    if (!over) {
+      noteQuietOpportunity(tx, {
+        signal: 'S4', owner, group, windowMs,
+        eventAt: now, observationComplete: s4HourComplete(st), currentSeq: cursor,
+      });
     }
   }
 }

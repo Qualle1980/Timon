@@ -64,16 +64,17 @@ function encodeData(data: RecordEvidenceInput['data']): string {
 
 /**
  * Records one evidence row (or bumps the unassigned counter). Swallow every
- * error after counting it; log the first failure only.
+ * error after counting it; log the first failure only. Returns false when the
+ * write failed so `observe` / hooks can record a continuity gap; never throws.
  */
-export function recordEvidence(input: RecordEvidenceInput, now: number = Date.now()): void {
+export function recordEvidence(input: RecordEvidenceInput, now: number = Date.now()): boolean {
   try {
-    if (!supervisionWritesEnabled()) return;
+    if (!supervisionWritesEnabled()) return true;
     const owner = input.ownerUserId?.trim() ?? '';
     const arrivedAt = now;
     if (!owner) {
       bumpUnassigned.run(input.kind, dayNumber(arrivedAt));
-      return;
+      return true;
     }
     insertInbox.run(
       input.kind,
@@ -83,6 +84,7 @@ export function recordEvidence(input: RecordEvidenceInput, now: number = Date.no
       arrivedAt,
       encodeData(input.data),
     );
+    return true;
   } catch (err) {
     evidenceErrors += 1;
     if (!evidenceErrorLogged) {
@@ -96,5 +98,6 @@ export function recordEvidence(input: RecordEvidenceInput, now: number = Date.no
         console.warn(`[supervision] recordEvidence failed: ${reason}`);
       } catch { /* logging must not reach the caller either */ }
     }
+    return false;
   }
 }

@@ -206,21 +206,34 @@ test('A1: forbidden still returns the same 403 when owner lookup throws', () => 
 });
 
 test('A1: usage owner lookup throw does not stop usage processing', async () => {
+  // Wrong variant that fails this test: a copied local callback that never
+  // reaches production hookUsage / observe('agent.usage') processing.
+  clearInbox();
   resetObserveModeCache();
   delete process.env.TIMON_SUPERVISION;
-  const { hookUsage } = await import('./hooks.js');
+  const { hookUsage, noteTurnEnd, resetUsageTurnMemory, watchUsageGaps } = await import('./hooks.js');
+  resetUsageTurnMemory();
+  const stop = watchUsageGaps();
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, 'hooks.main', 'usage isolation', undefined, owner.id);
   const orig = dbApi.getMission;
-  dbApi.getMission = (() => { throw new Error('usage owner boom'); }) as typeof dbApi.getMission;
+  let lookups = 0;
+  dbApi.getMission = ((id: string) => {
+    lookups += 1;
+    if (lookups === 1) throw new Error('usage owner boom');
+    return orig.call(dbApi, id);
+  }) as typeof dbApi.getMission;
   let continued = false;
   try {
     assert.doesNotThrow(() => {
-      // Mirrors agent.ts usage observe: lookup is inside observe, then processing continues.
+      // Production path: observe wraps the lookup; a throw records a gap and
+      // must not escape. Then a real turn_complete still processes usage gaps.
       observe('agent.usage', () => {
-        const mission = dbApi.getMission('missing');
+        const mission = dbApi.getMission(missionId);
         hookUsage({
-          missionId: 'm-usage',
+          missionId,
           turnKey: 't1',
-          attemptKey: 'm-usage:t1:event:1',
+          attemptKey: `${missionId}:t1:event:1`,
           ownerUserId: mission?.owner_user_id ?? null,
           agent: 'hooks.main',
           tokensIn: 1,
@@ -229,10 +242,16 @@ test('A1: usage owner lookup throw does not stop usage processing', async () => 
         });
       });
       continued = true;
+      noteTurnEnd({ kind: 'turn_complete', missionId });
     });
     assert.equal(continued, true);
+    // First observe failed before hookUsage; turn_complete with no usage → gap.
+    const rows = inbox('usage').filter((r) => JSON.parse(r.data).missionId === missionId);
+    assert.ok(rows.length >= 1, 'production usage/gap processing must run');
   } finally {
     dbApi.getMission = orig;
+    stop();
+    resetUsageTurnMemory();
   }
 });
 
@@ -300,6 +319,63 @@ test('A2: a live (non-sweep) mission_complete with requeue stays retry_recovered
   } finally {
     stop();
   }
+});
+
+// ——— F9: delegation refusal key only inside supervision-on path ————————
+
+test('F9: off mode skips refusal-key serialization; throwing toString still 403', async () => {
+  clearInbox();
+  const parentId = randomUUID();
+  dbApi.createMission(parentId, 'lead', 'f9 parent', undefined, owner.id);
+  // Not running → first gate refuses with not_allowed (uses req.body for the key).
+  dbApi.finishMission(parentId, 'completed', 0);
+  const handler = createDelegationHandler(async () => {
+    throw new Error('must not launch');
+  });
+  const throwingBody = {
+    toJSON() { throw new Error('json boom'); },
+    toString() { throw new Error('string boom'); },
+  };
+  const makeRes = () => {
+    const state = { statusCode: 0, body: undefined as unknown };
+    const res = {
+      status(code: number) { state.statusCode = code; return res; },
+      json(body: unknown) { state.body = body; return res; },
+    };
+    return { res: res as unknown as Response, state };
+  };
+  const baseReq = {
+    auth: {
+      kind: 'api-token' as const,
+      missionId: parentId,
+      user: { id: owner.id },
+      isSuperadmin: false,
+      permissions: [] as string[],
+    },
+    method: 'POST',
+    path: '/api/missions/delegate',
+    socket: { remoteAddress: '127.0.0.1' },
+  };
+
+  // Off mode: observe skips → throwing body is never serialized.
+  process.env.TIMON_SUPERVISION = 'off';
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  const off = makeRes();
+  await handler({ ...baseReq, body: throwingBody } as unknown as Request, off.res);
+  assert.equal(off.state.statusCode, 403);
+  assert.equal(inbox('refusal').length, 0);
+  delete process.env.TIMON_SUPERVISION;
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+
+  // On mode: serialization failure uses constant fallback; still 403, never throws.
+  const on = makeRes();
+  await assert.doesNotReject(async () => {
+    await handler({ ...baseReq, body: throwingBody } as unknown as Request, on.res);
+  });
+  assert.equal(on.state.statusCode, 403);
+  assert.equal(inbox('refusal').length, 1, 'fallback key still records one refusal');
 });
 
 // ——— A4: delegation request key identity ————————————————————————————————

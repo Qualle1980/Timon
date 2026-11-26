@@ -116,13 +116,32 @@ export function quietBlockedByObservation(
   quietSince: number,
   quietEnd: number,
 ): boolean {
+  return quietRestartAt(tx, quietSince, quietEnd) !== null;
+}
+
+/**
+ * When observation blocks resolve, the quiet window restarts just after the
+ * latest blocking start marker or gap (never freezes forever). Null = clear.
+ */
+export function quietRestartAt(
+  tx: DetectorTx,
+  quietSince: number,
+  quietEnd: number,
+): number | null {
   const obs = readObservation(tx);
   const started = Math.max(obs.startedAt ?? -Infinity, processStartedAt ?? -Infinity);
-  if (Number.isFinite(started) && quietSince < started) return true;
-  for (const g of [...obs.gaps, ...memoryGaps]) {
-    if (g >= quietSince && g <= quietEnd) return true;
+  let blockAt = -Infinity;
+  if (Number.isFinite(started) && quietSince < started) {
+    blockAt = Math.max(blockAt, started);
   }
-  return false;
+  for (const g of [...obs.gaps, ...memoryGaps]) {
+    if (g >= quietSince && g <= quietEnd) {
+      blockAt = Math.max(blockAt, g);
+    }
+  }
+  if (!Number.isFinite(blockAt) || blockAt === -Infinity) return null;
+  // Start counting quiet strictly after the blocking mark.
+  return blockAt + 1;
 }
 
 /** Test helper: forget the in-memory marks of this process. */

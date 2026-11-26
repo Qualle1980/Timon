@@ -88,11 +88,19 @@ export function ruleStandOf(ruleId: string | number, text: string): string {
   return `${ruleId}@sha256:${createHash('sha256').update(text).digest('hex')}`;
 }
 
-/** True when an exposure for this session/rule/stand was already recorded. */
+let priorExposureByMissionStmt: Database.Statement | null = null;
+let bindProviderSessionStmt: Database.Statement | null = null;
+
+/**
+ * True when an exposure for this rule/stand was already recorded for the
+ * provider session (preferred) or, when no provider id was ever stored on a
+ * prior row, for the same mission id alone.
+ */
 export function priorRuleExposure(
   sessionId: string,
   ruleId: string | number,
   ruleStand: string,
+  missionId?: string,
 ): boolean {
   try {
     priorExposureStmt ??= db.prepare(
@@ -103,15 +111,49 @@ export function priorRuleExposure(
           AND json_extract(data, '$.ruleStand') = ?
         LIMIT 1`,
     );
-    return !!priorExposureStmt.get(sessionId, String(ruleId), ruleStand);
+    if (priorExposureStmt.get(sessionId, String(ruleId), ruleStand)) return true;
+    // Fallback: prior fresh row never received a provider session id (sessionId
+    // still equals its missionId). Only when the caller names that mission.
+    if (!missionId || missionId === sessionId) return false;
+    priorExposureByMissionStmt ??= db.prepare(
+      `SELECT 1 AS ok FROM supervision_inbox
+        WHERE kind = 'exposure'
+          AND json_extract(data, '$.missionId') = ?
+          AND json_extract(data, '$.sessionId') = json_extract(data, '$.missionId')
+          AND json_extract(data, '$.ruleId') = ?
+          AND json_extract(data, '$.ruleStand') = ?
+        LIMIT 1`,
+    );
+    return !!priorExposureByMissionStmt.get(missionId, String(ruleId), ruleStand);
   } catch {
     return false;
   }
 }
 
 /**
+ * Once the provider session id is known, bind any fresh exposure rows that
+ * still used the mission id as a placeholder sessionId.
+ */
+export function bindExposureProviderSession(missionId: string, providerSessionId: string): void {
+  if (!missionId || !providerSessionId || providerSessionId === missionId) return;
+  try {
+    bindProviderSessionStmt ??= db.prepare(
+      `UPDATE supervision_inbox
+          SET data = json_set(data, '$.sessionId', ?)
+        WHERE kind = 'exposure'
+          AND json_extract(data, '$.missionId') = ?
+          AND json_extract(data, '$.sessionId') = ?`,
+    );
+    bindProviderSessionStmt.run(providerSessionId, missionId, missionId);
+  } catch {
+    /* best effort — inheritance can still fall back to mission id */
+  }
+}
+
+/**
  * Record rule exposures for a successful provider handoff.
- * `inherited` only when the same session already recorded that rule stand.
+ * `inherited` only when the same session (or mission fallback) already
+ * recorded that rule stand.
  */
 export function recordRuleExposures(input: {
   missionId: string;
@@ -124,7 +166,10 @@ export function recordRuleExposures(input: {
 }): void {
   for (const r of input.rules) {
     const ruleStand = ruleStandOf(r.id, r.text);
-    if (input.mode === 'inherited' && !priorRuleExposure(input.sessionId, r.id, ruleStand)) {
+    if (
+      input.mode === 'inherited'
+      && !priorRuleExposure(input.sessionId, r.id, ruleStand, input.missionId)
+    ) {
       continue;
     }
     hookExposure({
@@ -154,9 +199,14 @@ export type OutcomeHookInput = {
   backend?: string | null;
 };
 
+/** Throw inside `observe` so a failed inbox write records a continuity gap. */
+function requireEvidence(ok: boolean): void {
+  if (!ok) throw new Error('supervision evidence write failed');
+}
+
 /** One logical work outcome (task run / workflow node / request). */
 export function hookOutcome(input: OutcomeHookInput): void {
-  recordEvidence({
+  requireEvidence(recordEvidence({
     kind: 'outcome',
     logicalKey: `outcome:${input.workKey}:${input.outcome}:${input.brake ?? ''}`,
     ownerUserId: input.ownerUserId,
@@ -170,7 +220,7 @@ export function hookOutcome(input: OutcomeHookInput): void {
       ...encodeRunFields(input.runId, input.runVersion),
       ...(input.backend ? { backend: input.backend } : {}),
     },
-  });
+  }));
 }
 
 export type WakeHookInput = {
@@ -186,7 +236,7 @@ export type WakeHookInput = {
 
 /** One wake operation (delivered / error / backlog / retry). */
 export function hookWake(input: WakeHookInput): void {
-  recordEvidence({
+  requireEvidence(recordEvidence({
     kind: 'wake',
     logicalKey: `wake:${input.deliveryId}:${input.class}`,
     ownerUserId: input.ownerUserId,
@@ -198,7 +248,7 @@ export function hookWake(input: WakeHookInput): void {
       deliveryId: input.deliveryId,
       ...encodeRunFields(input.runId, input.runVersion),
     },
-  });
+  }));
 }
 
 export type RefusalHookInput = {
@@ -214,7 +264,7 @@ export type RefusalHookInput = {
 
 /** Agent refusal with a mission token (authz / delegation / merge_not_proven). */
 export function hookRefusal(input: RefusalHookInput): void {
-  recordEvidence({
+  requireEvidence(recordEvidence({
     kind: 'refusal',
     logicalKey: `refusal:${input.requestKey}`,
     ownerUserId: input.ownerUserId,
@@ -226,7 +276,7 @@ export function hookRefusal(input: RefusalHookInput): void {
       missionId: input.missionId,
       ...encodeRunFields(input.runId, input.runVersion),
     },
-  });
+  }));
 }
 
 export type ExposureHookInput = {
@@ -242,7 +292,7 @@ export type ExposureHookInput = {
 
 /** Rule exposure at provider handoff (fresh / inherited). */
 export function hookExposure(input: ExposureHookInput): void {
-  recordEvidence({
+  requireEvidence(recordEvidence({
     kind: 'exposure',
     logicalKey: `exposure:${input.missionId}:${input.startId}:${input.ruleId}`,
     ownerUserId: input.ownerUserId,
@@ -255,7 +305,7 @@ export function hookExposure(input: ExposureHookInput): void {
       startId: input.startId,
       sessionId: input.sessionId,
     },
-  });
+  }));
 }
 
 export type UsageHookInput = {
@@ -281,12 +331,12 @@ export type UsageHookInput = {
  * Known only when BOTH token counts are finite numbers; otherwise both null.
  */
 export function hookUsage(input: UsageHookInput): void {
-  noteUsageSeen(input.missionId);
+  noteUsageSeen(input.missionId, input.turnKey);
   const inOk = typeof input.tokensIn === 'number' && Number.isFinite(input.tokensIn);
   const outOk = typeof input.tokensOut === 'number' && Number.isFinite(input.tokensOut);
   const known = inOk && outOk;
   const turnEndAt = input.turnEndAt ?? input.eventAt ?? Date.now();
-  recordEvidence({
+  requireEvidence(recordEvidence({
     kind: 'usage',
     logicalKey: `usage:${input.attemptKey}`,
     ownerUserId: input.ownerUserId,
@@ -301,7 +351,7 @@ export function hookUsage(input: UsageHookInput): void {
       turnEndAt,
       ...encodeRunFields(input.runId, input.runVersion),
     },
-  });
+  }));
 }
 
 /**
@@ -336,48 +386,119 @@ export function outcomeKindFromInterruption(
 }
 
 /**
- * Missions whose current turn already has usage evidence. A turn end
- * (`turn_complete`, from any of its publishers) without one gets exactly one
- * unknown usage row, so S4 sees the gap instead of a silent zero.
- * Bounded: the oldest entries go first (a mission that dies mid-turn never
- * sends its turn end).
+ * Logical turns (mission + turn key) that already have usage evidence.
+ * Coverage is per logical turn: a second `turn_complete` for the same turn
+ * (one-shot result then clean exit) writes nothing. Bounded FIFO eviction.
  */
 const usageSeen = new Map<string, true>();
+/**
+ * Missions whose latest logical turn already recorded usage: the next
+ * `turn_complete` is absorbed.
+ */
+const usageAckPending = new Set<string>();
+/**
+ * After a turn_complete absorbed usage (or wrote a gap), a duplicate
+ * notification for the same logical turn is ignored until a new turn opens.
+ */
+const turnEndConsumed = new Set<string>();
+/** Mission ids with an open turn that still needs usage coverage. */
+const openTurns = new Map<string, string>();
 const USAGE_SEEN_CAP = 5_000;
 let gapSeq = 0;
 let missionFactsStmt: Database.Statement | null = null;
 
-function noteUsageSeen(missionId: string): void {
-  usageSeen.delete(missionId);
-  usageSeen.set(missionId, true);
+function usageSeenKey(missionId: string, turnKey: string): string {
+  return `${missionId}\0${turnKey}`;
+}
+
+function noteUsageSeen(missionId: string, turnKey: string): void {
+  const key = usageSeenKey(missionId, turnKey);
+  usageSeen.delete(key);
+  usageSeen.set(key, true);
+  usageAckPending.add(missionId);
+  turnEndConsumed.delete(missionId);
+  openTurns.delete(missionId);
   if (usageSeen.size > USAGE_SEEN_CAP) usageSeen.delete(usageSeen.keys().next().value!);
 }
 
-/** The turn-end half: called for every bus event; exported for tests. */
-export function noteTurnEnd(ev: BusEvent, now: number = Date.now()): void {
-  if (ev.kind !== 'turn_complete') return;
-  const hadUsage = usageSeen.delete(ev.missionId);
-  // Not sent: the provider never got the turn, nothing was consumed.
-  if (hadUsage || ev.notSent) return;
+/** Mark that a mission has an open logical turn awaiting usage (or a gap row). */
+export function noteOpenTurn(missionId: string, turnKey: string): void {
+  openTurns.set(missionId, turnKey);
+  usageAckPending.delete(missionId);
+  turnEndConsumed.delete(missionId);
+}
+
+/** Clear open-turn tracking (tests). */
+export function resetUsageTurnMemory(): void {
+  usageSeen.clear();
+  usageAckPending.clear();
+  turnEndConsumed.clear();
+  openTurns.clear();
+  gapSeq = 0;
+}
+
+function writeUnknownUsageGap(missionId: string, turnKey: string, now: number): void {
   observe('usage.turn_gap', () => {
     missionFactsStmt ??= db.prepare(`SELECT owner_user_id AS owner, agent_name AS agent FROM missions WHERE id = ?`);
-    const m = missionFactsStmt.get(ev.missionId) as { owner: string | null; agent: string } | undefined;
+    const m = missionFactsStmt.get(missionId) as { owner: string | null; agent: string } | undefined;
     if (!m) return;
-    const turnKey = `gap:${now}:${++gapSeq}`;
     hookUsage({
-      missionId: ev.missionId,
+      missionId,
       turnKey,
-      attemptKey: `${ev.missionId}:${turnKey}:unknown`,
+      attemptKey: `${missionId}:${turnKey}:unknown`,
       ownerUserId: m.owner,
       agent: m.agent,
       tokensIn: null,
       tokensOut: null,
       turnEndAt: now,
       eventAt: now,
-      ...runFieldsOf(ev.missionId),
+      ...runFieldsOf(missionId),
     });
-    usageSeen.delete(ev.missionId); // the gap row itself is not the next turn's usage
+    usageAckPending.delete(missionId);
+    turnEndConsumed.add(missionId);
   });
+}
+
+/**
+ * Turn-end / mission-end half: called for every bus event; exported for tests.
+ * Keyed by logical turn so duplicate notifications for the same turn are no-ops.
+ * A `mission_complete` with an open turn and no usage still writes the gap row.
+ */
+export function noteTurnEnd(ev: BusEvent, now: number = Date.now()): void {
+  if (ev.kind === 'mission_complete') {
+    if (usageAckPending.has(ev.missionId) || turnEndConsumed.has(ev.missionId)) {
+      usageAckPending.delete(ev.missionId);
+      turnEndConsumed.delete(ev.missionId);
+      openTurns.delete(ev.missionId);
+      return;
+    }
+    const openKey = openTurns.get(ev.missionId);
+    if (!openKey) return;
+    openTurns.delete(ev.missionId);
+    writeUnknownUsageGap(ev.missionId, openKey, now);
+    return;
+  }
+  if (ev.kind !== 'turn_complete') return;
+  // Usage for this logical turn already recorded: absorb this notification.
+  if (usageAckPending.has(ev.missionId)) {
+    usageAckPending.delete(ev.missionId);
+    turnEndConsumed.add(ev.missionId);
+    openTurns.delete(ev.missionId);
+    return;
+  }
+  // Second notification for the same turn (e.g. clean exit after result).
+  if (turnEndConsumed.has(ev.missionId)) {
+    turnEndConsumed.delete(ev.missionId);
+    return;
+  }
+  // Not sent: the provider never got the turn, nothing was consumed.
+  if (ev.notSent) {
+    openTurns.delete(ev.missionId);
+    return;
+  }
+  const turnKey = openTurns.get(ev.missionId) ?? `gap:${now}:${++gapSeq}`;
+  openTurns.delete(ev.missionId);
+  writeUnknownUsageGap(ev.missionId, turnKey, now);
 }
 
 /**
