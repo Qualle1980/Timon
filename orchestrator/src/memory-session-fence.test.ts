@@ -243,6 +243,8 @@ test('synthesis: a supersede becomes a proposal and leaves the active rule', () 
 test('backfill: accepting an archive, a merge or a re-scope fences the project agents, a re-tier does not', () => {
   type Decisions = Parameters<typeof applyBackfillDecisions>[0];
   const run = (project: string, decisions: (ids: number[]) => Decisions) => {
+    // A card for a rule of a project that does not exist can only be rejected.
+    dbApi.upsertProject(project, { name: project });
     const reached = agentWithSession({ project });
     const bystander = agentWithSession({ project: `${project}-other` });
     const ids = [storedRule({ scope: 'project', project, text: `${project} rule A` }),

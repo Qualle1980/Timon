@@ -1304,10 +1304,30 @@ test('removing a project decides its waiting cards, so a later project of that n
   applyBackfillDecisions([{ id: rule, action: 'update', scope: 'global' }], [dbApi.getRule(rule)!], 'project', 'proj-src', new Set(['proj-src']), randomUUID());
   const move = dbApi.listPendingProposals().find((p) => p.target_rule_id === rule)!;
   const fresh = dbApi.insertProposal({ scope: 'project', project: 'proj-src', kind: 'pitfall', text: 'jaguarundi new', ownerUserId: owner.id });
+  // Found only through its target rule: the card itself is global.
+  const replace = dbApi.insertProposal({ scope: 'global', kind: 'pitfall', text: 'jaguarundi everywhere', action: 'supersede',
+    targetRuleId: rule, target: dbApi.getRule(rule), ownerUserId: owner.id } as never);
+  // Found only through where it moves a rule: the rule and the card belong to another project.
+  dbApi.upsertProject('proj-dest', { name: 'Dest', cwd: process.env.TIMON_HOME });
+  const other = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'jaguarundi to dest' });
+  applyBackfillDecisions([{ id: other, action: 'update', scope: 'project', project: 'proj-dest' }], [dbApi.getRule(other)!], 'project', 'proj-a', new Set(['proj-a', 'proj-dest']), randomUUID());
+  const into = dbApi.listPendingProposals().find((p) => p.target_rule_id === other)!;
+  assert.equal(into.project, 'proj-a');
+  deleteProject('proj-dest');
+  assert.equal(dbApi.getProposal(into.id)!.status, 'rejected', 'a move into the removed project');
+  assert.equal(dbApi.getProposal(replace)!.status, 'pending', 'not yet: its rule\'s project is still there');
   deleteProject('proj-src');
-  assert.deepEqual([dbApi.getProposal(move.id)!.status, dbApi.getProposal(fresh)!.status], ['rejected', 'rejected']);
+  assert.deepEqual([dbApi.getProposal(move.id)!.status, dbApi.getProposal(fresh)!.status, dbApi.getProposal(replace)!.status],
+    ['rejected', 'rejected', 'rejected']);
   assert.equal((await decide(move.id)).json.changed, false, 'nothing left to accept');
   assert.equal(dbApi.getRule(rule)!.scope, 'project', 'the removed project\'s rule did not become global');
+  // A cleanup pass still running made its card after the removal.
+  applyBackfillDecisions([{ id: rule, action: 'update', scope: 'global' }], [dbApi.getRule(rule)!], 'project', 'proj-src', new Set(['proj-src']), randomUUID());
+  const late = dbApi.listPendingProposals().find((p) => p.target_rule_id === rule)!;
+  assert.ok(late, 'the late card exists');
+  assert.equal((await decide(late.id)).status, 409);
+  assert.equal(dbApi.getRule(rule)!.scope, 'project');
+  dbApi.decideProposal(late.id, 'rejected');
 
   dbApi.upsertProject('proj-src', { name: 'Src again', cwd: process.env.TIMON_HOME });
   assert.equal(dbApi.getProposal(fresh)!.status, 'rejected', 'the new project of that name does not inherit it');

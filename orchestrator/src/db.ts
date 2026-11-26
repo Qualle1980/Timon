@@ -9045,6 +9045,9 @@ export const dbApi = {
       return rule?.status === 'active' && memoryRuleState(rule) === state;
     };
     if (!same(p.target_rule_id, p.target_state)) return true;
+    // Nor does a card made late from a rule of a removed project carry it anywhere.
+    const target = p.target_rule_id === null ? undefined : this.getRule(p.target_rule_id);
+    if (target?.scope === 'project' && gone(target.project)) return true;
     const change = p.change ? JSON.parse(p.change) as MemoryRuleChange : {};
     if (change.scope === 'project' && gone(change.project)) return true;
     return change.into !== undefined && !same(change.into, change.intoState);
