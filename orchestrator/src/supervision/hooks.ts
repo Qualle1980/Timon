@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { db } from '../db.js';
+import { bus, type BusEvent } from '../bus.js';
 import { recordEvidence } from './evidence.js';
 import { parseSupervisionMode } from './evaluator.js';
 import type { ExposureMode, OutcomeKind, WakeClass } from './constants.js';
@@ -277,6 +278,7 @@ export type UsageHookInput = {
  * Known only when BOTH token counts are finite numbers; otherwise both null.
  */
 export function hookUsage(input: UsageHookInput): void {
+  noteUsageSeen(input.missionId);
   const inOk = typeof input.tokensIn === 'number' && Number.isFinite(input.tokensIn);
   const outOk = typeof input.tokensOut === 'number' && Number.isFinite(input.tokensOut);
   const known = inOk && outOk;
@@ -328,4 +330,56 @@ export function outcomeKindFromInterruption(
   if (outcome === 'escalated') return 'failed_terminal';
   // blocked without requeue budget (business / non-requeueable system)
   return 'failed_terminal';
+}
+
+/**
+ * Missions whose current turn already has usage evidence. A turn end
+ * (`turn_complete`, from any of its publishers) without one gets exactly one
+ * unknown usage row, so S4 sees the gap instead of a silent zero.
+ * Bounded: the oldest entries go first (a mission that dies mid-turn never
+ * sends its turn end).
+ */
+const usageSeen = new Map<string, true>();
+const USAGE_SEEN_CAP = 5_000;
+let gapSeq = 0;
+let missionFactsStmt: Database.Statement | null = null;
+
+function noteUsageSeen(missionId: string): void {
+  usageSeen.delete(missionId);
+  usageSeen.set(missionId, true);
+  if (usageSeen.size > USAGE_SEEN_CAP) usageSeen.delete(usageSeen.keys().next().value!);
+}
+
+/** The turn-end half: called for every bus event; exported for tests. */
+export function noteTurnEnd(ev: BusEvent, now: number = Date.now()): void {
+  if (ev.kind !== 'turn_complete') return;
+  const hadUsage = usageSeen.delete(ev.missionId);
+  // Not sent: the provider never got the turn, nothing was consumed.
+  if (hadUsage || ev.notSent) return;
+  observe('usage.turn_gap', () => {
+    missionFactsStmt ??= db.prepare(`SELECT owner_user_id AS owner, agent_name AS agent FROM missions WHERE id = ?`);
+    const m = missionFactsStmt.get(ev.missionId) as { owner: string | null; agent: string } | undefined;
+    if (!m) return;
+    const turnKey = `gap:${now}:${++gapSeq}`;
+    hookUsage({
+      missionId: ev.missionId,
+      turnKey,
+      attemptKey: `${ev.missionId}:${turnKey}:unknown`,
+      ownerUserId: m.owner,
+      agent: m.agent,
+      tokensIn: null,
+      tokensOut: null,
+      turnEndAt: now,
+      eventAt: now,
+      ...runFieldsOf(ev.missionId),
+    });
+    usageSeen.delete(ev.missionId); // the gap row itself is not the next turn's usage
+  });
+}
+
+/** Watch turn ends for usage gaps; returns the stop function. */
+export function watchUsageGaps(): () => void {
+  const onEvent = (ev: BusEvent) => noteTurnEnd(ev);
+  bus.on('event', onEvent);
+  return () => { bus.off('event', onEvent); };
 }

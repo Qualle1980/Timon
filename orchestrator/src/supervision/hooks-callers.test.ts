@@ -98,8 +98,8 @@ test('A1: throwing task lookup in recordWakeEvidence does not throw to the calle
     from_agent: 'hooks.worker',
     from_mission: randomUUID(),
     to_mission: null as string | null,
-    kind: 'return' as const,
-    payload: JSON.stringify({ task_id: taskId, summary: 'done' }),
+    kind: 'notification' as const,
+    payload: JSON.stringify({ kind: 'task_closed', task_id: taskId, summary: 'done' }),
     in_reply_to: null as string | null,
     created_at: Date.now(),
     picked_at: null as number | null,
@@ -108,7 +108,8 @@ test('A1: throwing task lookup in recordWakeEvidence does not throw to the calle
     trace_id: null as string | null,
   };
   const orig = dbApi.getTask;
-  dbApi.getTask = (() => { throw new Error('lookup boom'); }) as typeof dbApi.getTask;
+  let thrown = 0;
+  dbApi.getTask = (() => { thrown += 1; throw new Error('lookup boom'); }) as typeof dbApi.getTask;
   try {
     assert.doesNotThrow(() => {
       recordWakeEvidence('hooks.main', [msg], 'delivered', `spawn:test:${msg.id}`);
@@ -116,6 +117,7 @@ test('A1: throwing task lookup in recordWakeEvidence does not throw to the calle
   } finally {
     dbApi.getTask = orig;
   }
+  assert.ok(thrown > 0, 'the throwing task lookup must really have run');
 });
 
 test('A1: with supervision off, wake evidence lookups are not called', () => {
@@ -138,8 +140,8 @@ test('A1: with supervision off, wake evidence lookups are not called', () => {
     from_agent: 'hooks.worker',
     from_mission: randomUUID(),
     to_mission: null as string | null,
-    kind: 'return' as const,
-    payload: JSON.stringify({ task_id: taskId }),
+    kind: 'notification' as const,
+    payload: JSON.stringify({ kind: 'task_closed', task_id: taskId }),
     in_reply_to: null as string | null,
     created_at: Date.now(),
     picked_at: null as number | null,
@@ -480,36 +482,48 @@ test('A5: unknown attempt (null tokens) still carries turnEndAt', async () => {
   assert.equal(data.turnEndAt, 99_000);
 });
 
-test('A5: turn ending without result usage emits one unknown usage attempt', async () => {
+test('A5: a turn end without usage evidence (any publisher) gets exactly one unknown usage row', async () => {
   clearInbox();
   resetObserveModeCache();
   delete process.env.TIMON_SUPERVISION;
-  const { hookUsage } = await import('./hooks.js');
-  // Mirrors agent.ts usage_gap path when a turn completes with no result usage.
-  const missionId = randomUUID();
-  dbApi.createMission(missionId, 'hooks.main', 'usage gap', undefined, owner.id);
-  const turnKey = 'event:gap-1';
-  const turnEndAt = 55_000;
-  observe('agent.usage_gap', () => {
-    const mission = dbApi.getMission(missionId);
-    hookUsage({
-      missionId,
-      turnKey,
-      attemptKey: `${missionId}:${turnKey}:event:gap-1:unknown`,
-      ownerUserId: mission?.owner_user_id ?? null,
-      agent: 'hooks.main',
-      tokensIn: null,
-      tokensOut: null,
-      turnEndAt,
-      eventAt: turnEndAt,
-      ...runFieldsOf(missionId),
-    });
-  });
-  const rows = inbox('usage');
-  assert.equal(rows.length, 1);
-  const data = JSON.parse(rows[0]!.data) as Record<string, unknown>;
-  assert.equal(data.tokensIn, null);
-  assert.equal(data.tokensOut, null);
-  assert.equal(data.turnEndAt, turnEndAt);
-  assert.equal(data.turnKey, turnKey);
+  const { hookUsage, watchUsageGaps } = await import('./hooks.js');
+  const { bus } = await import('../bus.js');
+  const stop = watchUsageGaps();
+  try {
+    // 1. No usage before the turn end -> one unknown row, owner and agent from the mission.
+    const m1 = randomUUID();
+    dbApi.createMission(m1, 'hooks.main', 'usage gap', undefined, owner.id);
+    bus.publish({ kind: 'turn_complete', missionId: m1, outcome: 'failed', ended: true });
+    let rows = inbox('usage').filter((r) => JSON.parse(r.data).missionId === m1);
+    assert.equal(rows.length, 1);
+    const d = JSON.parse(rows[0]!.data) as Record<string, unknown>;
+    assert.equal(d.tokensIn, null);
+    assert.equal(d.tokensOut, null);
+    assert.equal(d.agent, 'hooks.main');
+    assert.equal(rows[0]!.owner_user_id, owner.id);
+    assert.equal(typeof d.turnEndAt, 'number');
+    // 2. Next turn has usage -> its turn end adds no gap row.
+    hookUsage({ missionId: m1, turnKey: 't2', attemptKey: `${m1}:t2:e1`, ownerUserId: owner.id,
+      agent: 'hooks.main', tokensIn: 5, tokensOut: 7 });
+    bus.publish({ kind: 'turn_complete', missionId: m1 });
+    rows = inbox('usage').filter((r) => JSON.parse(r.data).missionId === m1);
+    assert.equal(rows.length, 2);
+    assert.equal(rows.filter((r) => JSON.parse(r.data).tokensIn === null).length, 1);
+    // 3. A turn that was never sent consumed nothing -> no row.
+    bus.publish({ kind: 'turn_complete', missionId: m1, outcome: 'failed', ended: true, notSent: true });
+    assert.equal(inbox('usage').filter((r) => JSON.parse(r.data).missionId === m1).length, 2);
+    // 4. Supervision off -> no row, no read.
+    process.env.TIMON_SUPERVISION = 'off';
+    bus.publish({ kind: 'turn_complete', missionId: m1 });
+    delete process.env.TIMON_SUPERVISION;
+    assert.equal(inbox('usage').filter((r) => JSON.parse(r.data).missionId === m1).length, 2);
+  } finally {
+    stop();
+  }
+  // 5. Stopped watcher -> nothing.
+  const m2 = randomUUID();
+  dbApi.createMission(m2, 'hooks.main', 'after stop', undefined, owner.id);
+  bus.publish({ kind: 'turn_complete', missionId: m2 });
+  assert.equal(inbox('usage').filter((r) => JSON.parse(r.data).missionId === m2).length, 0);
 });
+

@@ -6668,7 +6668,6 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   if (type === 'result') {
     const usageTurnKey = turnKey ?? `event:${row.id}`;
     const turnEndAt = row.timestamp;
-    let usageEvidenceWritten = false;
     if (usage) {
       try {
         dbApi.recordTurnUsage({
@@ -6702,7 +6701,6 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
           ...runFieldsOf(agent.missionId),
         });
       });
-      usageEvidenceWritten = true;
     }
     // Turn just finished. Persistent backends (claude) stay alive
     // waiting for the next user message — the mission row stays in
@@ -6726,46 +6724,12 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     }
     if (steered) {
       if (!agent.switching) agent.steerCancelled = false;
-      if (!usageEvidenceWritten && !echo) {
-        observe('agent.usage_gap', () => {
-          const mission = dbApi.getMission(agent.missionId);
-          hookUsage({
-            missionId: agent.missionId,
-            turnKey: usageTurnKey,
-            attemptKey: `${agent.missionId}:${usageTurnKey}:event:${row.id}:unknown`,
-            ownerUserId: mission?.owner_user_id ?? null,
-            agent: agent.agentName,
-            tokensIn: null,
-            tokensOut: null,
-            turnEndAt,
-            eventAt: row.timestamp,
-            ...runFieldsOf(agent.missionId),
-          });
-        });
-      }
       bus.publish({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' });
     } else if (!replaying && !echo) {
       // No outcome reads as completed; a failure says so (P03.1). The process may
       // stay up for long: the pilot hears of the failure now (`ended`). The open task
       // is only asked about when the provider can answer, not after a bounce or a limit.
       const recoverable = !agent.rateLimited && !sterile && !tripped && !agent.sessionFailing;
-      if (!usageEvidenceWritten) {
-        observe('agent.usage_gap', () => {
-          const mission = dbApi.getMission(agent.missionId);
-          hookUsage({
-            missionId: agent.missionId,
-            turnKey: usageTurnKey,
-            attemptKey: `${agent.missionId}:${usageTurnKey}:event:${row.id}:unknown`,
-            ownerUserId: mission?.owner_user_id ?? null,
-            agent: agent.agentName,
-            tokensIn: null,
-            tokensOut: null,
-            turnEndAt,
-            eventAt: row.timestamp,
-            ...runFieldsOf(agent.missionId),
-          });
-        });
-      }
       bus.publish({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const, ended: true, recoverable } : {}) });
     }
     if (((sterile && !replaying) || tripped) && !echo && !steered) finalizeBouncedTask(agent);

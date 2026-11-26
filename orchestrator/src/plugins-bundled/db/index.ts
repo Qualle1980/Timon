@@ -15,6 +15,7 @@ import { backfillTraceIdsAtBoot } from '../../trace-backfill.js';
 import { startMissionStatsBackfill } from '../../mission-stats.js';
 import { setSupervisionDetector, startSupervision } from '../../supervision/evaluator.js';
 import { createSupervisionDetector } from '../../supervision/detectors.js';
+import { watchUsageGaps } from '../../supervision/hooks.js';
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -43,4 +44,5 @@ export function apply(ctx: Context): void {
   // Stop runs on module dispose (ctx.effect).
   setSupervisionDetector(createSupervisionDetector());
   ctx.effect(() => startSupervision(process.env.TIMON_SUPERVISION ?? 'observe'));
+  ctx.effect(() => watchUsageGaps());
 }
