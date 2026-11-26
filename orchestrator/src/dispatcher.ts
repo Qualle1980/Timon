@@ -48,7 +48,7 @@ import {
 import { MissionFenceRefusedError, profileLimits } from './resources.js';
 import { approvedCommits, branchHeadSha, reviewBinding, reviewSources } from './code-gate.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
-import { hookOutcome, outcomeKindFromInterruption } from './supervision/hooks.js';
+import { hookOutcome, outcomeKindFromInterruption, runFieldsOf } from './supervision/hooks.js';
 import { ensureIntegrationBranch, usesIntegrationBranch } from './git-integration.js';
 import { chainLanding } from './chain-landing.js';
 import { spawnWideningRefusal } from './users/privileged-overrides.js';
@@ -1520,7 +1520,7 @@ async function dispatch(): Promise<void> {
         const outcome = dbApi.setTaskInterrupted(
           taskId, 'user_stop', interruptionText(err.missionId, 'user_stop'), null, interruptionCode(err.missionId, 'user_stop'),
         );
-        reportInterruptionOutcome(task, 'user_stop', outcome, `mission ${err.missionId}`);
+        reportInterruptionOutcome(task, 'user_stop', outcome, `mission ${err.missionId}`, 'spawn');
         continue;
       }
       // Refused before spawn: nothing failed, and no spawn would do better until
@@ -1559,7 +1559,7 @@ async function dispatch(): Promise<void> {
           null,
           daemonMessage('task_spawn_failed', { attempts: MAX_SPAWN_FAILURES, error: msg, exhausted: 0, taskId: '' }),
         );
-        reportInterruptionOutcome(task, 'crash', outcome, `spawn failed: ${msg}`);
+        reportInterruptionOutcome(task, 'crash', outcome, `spawn failed: ${msg}`, 'spawn');
       }
     } finally {
       liveClaims.delete(claim);
@@ -1640,7 +1640,7 @@ function blockOnRefusedSpawn(task: TaskRow, backend: string): void {
     exact?.until ?? null,
     interruptionMessage(reason, Date.now(), detail, { context: 'spawn_refused' }),
   );
-  reportInterruptionOutcome(task, reason, outcome, `spawn refused on ${backend}`);
+  reportInterruptionOutcome(task, reason, outcome, `spawn refused on ${backend}`, 'spawn');
   if (task.series_id) {
     void switchSeriesToFallback(task.series_id, {
       pilotMissionId: task.creator_mission_id,
@@ -1696,11 +1696,10 @@ function reportInterruptionOutcome(
   reason: InterruptionReason,
   outcome: TaskInterruptionOutcome,
   context: string,
+  phase: 'run' | 'spawn' | 'reconcile',
 ): void {
   if (outcome === 'noop') return;
-  const kind = outcomeKindFromInterruption(reason, outcome, {
-    restart: context.includes('reconcile'),
-  });
+  const kind = outcomeKindFromInterruption(reason, outcome, { phase });
   if (kind) {
     hookOutcome({
       workKey: `task:${task.id}`,
@@ -1710,8 +1709,7 @@ function reportInterruptionOutcome(
       brake: outcome === 'escalated' ? 'crash_loop_ceiling' : undefined,
       causeKey: task.id,
       progressForCause: false,
-      runId: task.mission_id,
-      runVersion: 1,
+      ...runFieldsOf(task.mission_id),
       backend: task.backend_override,
     });
   }
@@ -2025,8 +2023,7 @@ export function watchMissionComplete(): () => void {
         outcome: closed === 'DONE' ? 'completed' : 'failed_terminal',
         causeKey: task.id,
         progressForCause: closed === 'DONE',
-        runId: task.mission_id,
-        runVersion: 1,
+        ...runFieldsOf(task.mission_id),
       });
       console.log(`[dispatcher] task ${task.id} → ${closed}: mission ${ev.missionId} reaped idle with its closure question unanswered`);
       return;
@@ -2046,7 +2043,7 @@ export function watchMissionComplete(): () => void {
         quotaResetsAt,
         interruptionCode(ev.missionId, reason, detail),
       );
-      reportInterruptionOutcome(task, reason, outcome, `mission ${ev.missionId}`);
+      reportInterruptionOutcome(task, reason, outcome, `mission ${ev.missionId}`, 'run');
       if (reason === 'overloaded' && outcome === 'requeued') moveOverloadedTask(task);
       // Quota exhausted, or backend structurally unavailable (circuit
       // breaker): the task didn't fail, its backend shut down. It's the
@@ -2082,8 +2079,7 @@ export function watchMissionComplete(): () => void {
       outcome: closed === 'DONE' ? 'completed' : 'failed_terminal',
       causeKey: task.id,
       progressForCause: closed === 'DONE',
-      runId: task.mission_id,
-      runVersion: 1,
+      ...runFieldsOf(task.mission_id),
     });
     console.log(`[dispatcher] task ${task.id} → ${closed} (mission ${ev.missionId})`);
   };
@@ -2168,7 +2164,7 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
         quotaResetsAt,
         interruptionCode(t.mission_id, reason, detail, 'boot_orphan'),
       );
-      reportInterruptionOutcome(t, reason, outcome, `reconcile, mission ${t.mission_id.slice(0, 8)} ${m.status}`);
+      reportInterruptionOutcome(t, reason, outcome, `reconcile, mission ${t.mission_id.slice(0, 8)} ${m.status}`, 'reconcile');
       // Same conclusion as the live path (`watchMissionComplete`): the work did
       // not fail, its backend shut down, so the WHOLE series has to move. It
       // was missing here, and that is the incident of 2026-09-01 replayed

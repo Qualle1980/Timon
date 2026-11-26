@@ -14,7 +14,7 @@ import { codeCloseRefusal, effectiveMergeSha, evaluateCodeDone, inspectGitBranch
 export { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal } from '../../code-gate.js';
 import { config } from '../../config/load.js';
 import { CRASH_LOOP_HARD_CEILING, FALLBACK_SCOPES, TASK_TYPES, db, dbApi, isCodeOnlyPipeline, isFallbackScope, isTaskType, normalizeTaskStatusInput, rowVisible, type TaskDeleteOutcome, type TaskDeleteResult, type TaskRow, type TaskType } from '../../db.js';
-import { hookOutcome, hookRefusal } from '../../supervision/hooks.js';
+import { hookOutcome, hookRefusal, runFieldsOf } from '../../supervision/hooks.js';
 import { forbidden, forbiddenBody, isMissionAuth, isPersonAuth, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { resolveTaskLlm, type SeriesLlmChoice } from '../../dispatcher.js';
@@ -1432,8 +1432,7 @@ export function registerRoutes(app: Router): void {
             outcome: 'failed_terminal',
             brake: 'agent_restart_ceiling',
             causeKey: task.id,
-            runId: task.mission_id,
-            runVersion: 1,
+            ...runFieldsOf(task.mission_id),
           });
         }
         res.status(409).json(apiError('crash_loop', refusal, { detail: refusal }));

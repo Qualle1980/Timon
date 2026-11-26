@@ -74,7 +74,7 @@ import { CRASH_LOOP_HARD_CEILING, MAX_SYSTEM_REQUEUES, dbApi, type TaskRow, type
 import { diedOfSystemCause } from './crash-loop.js';
 import { isRequeueableInterruption, requeueBackoffMs, toInterruptionReason } from './interruption.js';
 import { presentInboxDigest, isUrgentReturn, returnPayloadOf, type ReturnPayload } from './wake-digest.js';
-import { hookWake } from './supervision/hooks.js';
+import { hookWake, runFieldsOf } from './supervision/hooks.js';
 import { planTodoClosure } from './todo-closure.js';
 import { originOfDigest, type UserEventOrigin } from './user-origin.js';
 import { completeRequestReplies, latestRequestMission, reconcileRequestReplies, requestDeliveryBatch } from './agent-request-replies.js';
@@ -1053,7 +1053,8 @@ function deliveryOwner(batch: AgentMessageRow[]): string | null {
 /** Verified owner of one cause (message); null when unknown. */
 function causeOwner(m: AgentMessageRow): string | null {
   if (m.owner_user_id) return m.owner_user_id;
-  if (m.kind === 'request') return m.owner_user_id ?? null;
+  // A request carries its owner itself (as in the batch owner above): never inferred from missions.
+  if (m.kind === 'request') return null;
   const task = returnPayloadOf(m)?.task_id ? dbApi.getTask(returnPayloadOf(m)!.task_id!) : null;
   return task?.owner_user_id
     ?? dbApi.missionOwnerId(m.from_mission)
@@ -1104,8 +1105,7 @@ function recordWakeEvidence(
       agent,
       causeKey: cause,
       class: wakeClass,
-      runId: task?.mission_id ?? m.to_mission ?? m.from_mission,
-      runVersion: 1,
+      ...runFieldsOf(task?.mission_id ?? m.to_mission ?? m.from_mission),
     });
   }
 }

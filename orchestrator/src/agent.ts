@@ -77,7 +77,7 @@ import {
 import { turnResultOutcome } from './turn-outcome.js';
 import { turnUsageOf } from './turn-usage.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
-import { hookExposure, hookUsage } from './supervision/hooks.js';
+import { hookExposure, hookUsage, ruleStandOf } from './supervision/hooks.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
   sterileResultSignature, sterileExitSignature, noteSterileTurn, noteProductiveTurn,
@@ -1426,7 +1426,11 @@ export type PromptSegment = {
 };
 
 /** What the agent editor holds unsaved and the prompt reads from storage otherwise. */
-export type PromptDraft = { skills?: AgentSkillsDraft; systemPrompt?: string; memoryProject?: string | null };
+export type PromptDraft = {
+  skills?: AgentSkillsDraft; systemPrompt?: string; memoryProject?: string | null;
+  /** Already collected for this spawn: the prompt and the exposure evidence see the same rules. */
+  memoryInjection?: MemoryInjection;
+};
 
 /**
  * The system prompt as an ordered list of segments. `buildEffectivePrompt` is
@@ -1461,7 +1465,7 @@ export function buildPromptSegments(
   // notes the user wrote, of the same nature.
   const docs = loadIdentityDocs(agentName);
   const memoryOn = moduleActive(MEMORY_MODULE_ID);
-  const inj = collectMemoryInjection(agentName, cfg, missionText, draft.memoryProject);
+  const inj = draft.memoryInjection ?? collectMemoryInjection(agentName, cfg, missionText, draft.memoryProject);
   const memory = formatMemoryInjection(inj);
 
   const segments: PromptSegment[] = [];
@@ -1520,8 +1524,9 @@ export function buildEffectivePrompt(
   missionText = '',
   forcedSkills: string[] = [],
   memoryProject?: string | null,
+  memoryInjection?: MemoryInjection,
 ): string {
-  const prompt = buildPromptSegments(agentName, cfg, backend, missionText, forcedSkills, { memoryProject }).map((s) => s.text).join('');
+  const prompt = buildPromptSegments(agentName, cfg, backend, missionText, forcedSkills, { memoryProject, memoryInjection }).map((s) => s.text).join('');
   if (settingBool('TIMON_LOG_SYSTEM_PROMPT')) {
     // 30k characters per spawn buried the daemon log's useful lines (TODO #343).
     // Masked here only: the file outlives the mission, the prompt itself goes out as written.
@@ -2362,9 +2367,9 @@ async function spawnTurn(args: {
   });
   // Where the agent lives, not the folder one mission runs in (`cwd_override`).
   const memoryProject = missionMemoryProject(missionRow, loadConfig(agentName));
-  const systemPrompt = buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject);
+  const inj = collectMemoryInjection(agentName, cfg, message, memoryProject);
+  const systemPrompt = buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj);
   {
-    const inj = collectMemoryInjection(agentName, cfg, message, memoryProject);
     const sessionId = typeof resumeSession === 'string' ? resumeSession : missionId;
     const startId = `${missionId}:${sessionId}`;
     const mode = typeof resumeSession === 'string' ? 'inherited' as const : 'fresh' as const;
@@ -2375,7 +2380,7 @@ async function spawnTurn(args: {
         startId,
         sessionId,
         ruleId: r.id,
-        ruleStand: `${r.id}@${r.created_at}:${r.text.length}`,
+        ruleStand: ruleStandOf(r.id, r.text),
         mode,
         ownerUserId: owner,
       });

@@ -2,8 +2,42 @@
  * Thin evidence hooks for decision points. Each call is synchronous, bounded,
  * and isolated: recordEvidence never throws into the caller.
  */
+import { createHash } from 'node:crypto';
+import { db } from '../db.js';
 import { recordEvidence } from './evidence.js';
 import type { ExposureMode, OutcomeKind, WakeClass } from './constants.js';
+
+let runOfMissionStmt: ReturnType<typeof db.prepare> | null = null;
+
+/**
+ * The workflow run (and its stored version) a mission belongs to, for S6.
+ * A mission outside any workflow has no run: null, never the mission id.
+ */
+export function workflowRunOf(missionId: string | null | undefined): { runId: string; runVersion: number } | null {
+  if (!missionId) return null;
+  try {
+    runOfMissionStmt ??= db.prepare(
+      `SELECT m.workflow_run_id AS runId, w.version AS runVersion
+         FROM missions m LEFT JOIN workflow_runs w ON w.id = m.workflow_run_id
+        WHERE m.id = ?`,
+    );
+    const row = runOfMissionStmt.get(missionId) as { runId: string | null; runVersion: number | null } | undefined;
+    if (!row?.runId || typeof row.runVersion !== 'number') return null;
+    return { runId: row.runId, runVersion: row.runVersion };
+  } catch {
+    return null;
+  }
+}
+
+/** Hook fields for the run of a mission: both null when it belongs to no workflow run. */
+export function runFieldsOf(missionId: string | null | undefined): { runId: string | null; runVersion: number | null } {
+  return workflowRunOf(missionId) ?? { runId: null, runVersion: null };
+}
+
+/** Immutable stand of a rule's text: a change of the same length still changes it. */
+export function ruleStandOf(ruleId: string | number, text: string): string {
+  return `${ruleId}@sha256:${createHash('sha256').update(text).digest('hex')}`;
+}
 
 export type OutcomeHookInput = {
   workKey: string;
@@ -164,12 +198,17 @@ export function hookUsage(input: UsageHookInput): void {
 export function outcomeKindFromInterruption(
   reason: string,
   outcome: 'requeued' | 'blocked' | 'escalated' | 'noop',
-  opts?: { restart?: boolean },
+  opts?: { phase?: 'run' | 'spawn' | 'reconcile' },
 ): OutcomeKind | null {
   if (outcome === 'noop') return null;
-  if (reason === 'user_stop') return 'planned_stop';
-  if (reason === 'rate_limit' || reason === 'overloaded' || reason === 'exhausted') return 'quota';
-  if (outcome === 'requeued') return opts?.restart ? 'restart_interrupted' : 'retry_recovered';
+  if (reason === 'user_stop' || reason === 'stopped') return 'planned_stop';
+  // Provider-side: the agent's work did not fail.
+  if (reason === 'rate_limit' || reason === 'overloaded' || reason === 'exhausted' || reason === 'backend_unavailable') {
+    return 'quota';
+  }
+  if (outcome === 'requeued') return opts?.phase === 'reconcile' ? 'restart_interrupted' : 'retry_recovered';
+  // The mission never started (spawn failed or refused): not a failure of the work.
+  if (opts?.phase === 'spawn') return 'unknown';
   if (outcome === 'escalated') return 'failed_terminal';
   // blocked without requeue budget (business / non-requeueable system)
   return 'failed_terminal';
