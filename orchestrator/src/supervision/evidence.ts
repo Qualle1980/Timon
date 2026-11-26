@@ -50,10 +50,10 @@ function encodeData(data: RecordEvidenceInput['data']): string {
  * Records one evidence row (or bumps the unassigned counter). Swallow every
  * error after counting it; log the first failure only.
  */
-export function recordEvidence(input: RecordEvidenceInput): void {
+export function recordEvidence(input: RecordEvidenceInput, now: number = Date.now()): void {
   try {
     const owner = input.ownerUserId?.trim() ?? '';
-    const arrivedAt = Date.now();
+    const arrivedAt = now;
     if (!owner) {
       bumpUnassigned.run(input.kind, dayNumber(arrivedAt));
       return;
@@ -70,7 +70,14 @@ export function recordEvidence(input: RecordEvidenceInput): void {
     evidenceErrors += 1;
     if (!evidenceErrorLogged) {
       evidenceErrorLogged = true;
-      console.warn(`[supervision] recordEvidence failed: ${(err as Error).message}`);
+      // The thrown value can be anything (null, an object whose toString throws).
+      let reason = 'unprintable error';
+      try {
+        reason = err instanceof Error ? err.message : String(err);
+      } catch { /* keep the fallback */ }
+      try {
+        console.warn(`[supervision] recordEvidence failed: ${reason}`);
+      } catch { /* logging must not reach the caller either */ }
     }
   }
 }

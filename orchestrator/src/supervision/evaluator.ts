@@ -19,7 +19,10 @@ const DEFAULT_MAX_ROWS = 500;
 const DEFAULT_BUDGET_MS = 15;
 const TICK_MS = 60_000;
 const ERROR_DELAY_MS = 30_000;
-const BUSY_ATTEMPTS = 8;
+/** How long one step waits for another writer's lock before giving up. */
+const BUSY_WAIT_MS = 25;
+/** Next try after a busy step: soon, but not in a tight loop. */
+const BUSY_DELAY_MS = 1_000;
 
 export type InboxRow = {
   seq: number;
@@ -44,6 +47,8 @@ export type EvaluateResult = {
   more: boolean;
   backlog: number;
   processed: number;
+  /** Another writer held the lock: nothing was done, try again later. */
+  busy?: boolean;
 };
 
 export type EvaluateOptions = {
@@ -87,29 +92,38 @@ export function advanceCoverage(
 }
 
 function isBusy(err: unknown): boolean {
-  const code = (err as { code?: string }).code;
+  const code = (err as { code?: string } | null)?.code;
   return code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED';
 }
 
-function sleepSync(ms: number): void {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    /* bounded spin for SQLITE_BUSY back-off inside sync better-sqlite3 */
+/**
+ * Runs `fn` with a short SQLite busy timeout on `database`, then restores the
+ * previous one. The connection's own timeout (seconds) would hold the event
+ * loop while another writer keeps the lock; supervision is never urgent, so it
+ * gives up after BUSY_WAIT_MS and the next tick tries again. Synchronous, so
+ * no other code runs while the short timeout is set.
+ */
+function withShortBusyTimeout<T>(database: Database.Database, fn: () => T): T {
+  const previous = database.pragma('busy_timeout', { simple: true }) as number;
+  database.pragma(`busy_timeout = ${BUSY_WAIT_MS}`);
+  try {
+    return fn();
+  } finally {
+    database.pragma(`busy_timeout = ${previous}`);
   }
 }
 
-function withBusyRetry<T>(fn: () => T): T {
-  let last: unknown;
-  for (let attempt = 0; attempt < BUSY_ATTEMPTS; attempt++) {
-    try {
-      return fn();
-    } catch (err) {
-      if (!isBusy(err)) throw err;
-      last = err;
-      sleepSync(5 * (attempt + 1));
-    }
+/** A printable reason for any thrown value; never throws itself. */
+export function describeError(err: unknown): string {
+  try {
+    return err instanceof Error ? err.message : String(err);
+  } catch {
+    return 'unprintable error';
   }
-  throw last;
+}
+
+function isThenable(value: unknown): boolean {
+  return typeof (value as { then?: unknown } | null)?.then === 'function';
 }
 
 type Stmts = {
@@ -160,12 +174,17 @@ function runChunk(
   if (!stmts.hasNew.get(SUPERVISION_CURSOR_NAME)) {
     return { more: false, backlog: 0, processed: 0 };
   }
-  return withBusyRetry(() => {
-    let processed = 0;
-    let lastSeq = 0;
-    let more = false;
-
-    const body = database.transaction(() => {
+  // Backlog from the newest COMMITTED cursor: another evaluator may have moved
+  // it past this step's own one.
+  const backlogNow = (): number => {
+    const committed = (stmts.getCursor.get(SUPERVISION_CURSOR_NAME) as { n: number } | undefined)?.n ?? 0;
+    return (stmts.backlog.get(committed) as { n: number }).n;
+  };
+  let processed = 0;
+  let lastSeq = 0;
+  let more = false;
+  try {
+    withShortBusyTimeout(database, () => database.transaction(() => {
       const cur = (stmts.getCursor.get(SUPERVISION_CURSOR_NAME) as { n: number } | undefined)?.n ?? 0;
       // Fetch one extra to know whether more remain after this chunk.
       const rows = stmts.readRows.all(cur, opts.maxRows + 1) as InboxRow[];
@@ -183,22 +202,25 @@ function runChunk(
           break;
         }
         const row = batch[i]!;
-        opts.detector.apply(row, tx);
+        // A detector's work must finish inside this transaction. An async one
+        // would run after the commit, outside it, with the cursor already moved.
+        const result: unknown = opts.detector.apply(row, tx);
+        if (isThenable(result)) {
+          throw new Error('[supervision] a detector must be synchronous');
+        }
         lastSeq = row.seq;
         processed += 1;
       }
       if (processed > 0) {
         stmts.setCursor.run(SUPERVISION_CURSOR_NAME, lastSeq);
       }
-    });
-    body.immediate();
-
-    const finalCursor = processed > 0
-      ? lastSeq
-      : ((stmts.getCursor.get(SUPERVISION_CURSOR_NAME) as { n: number } | undefined)?.n ?? 0);
-    const backlog = (stmts.backlog.get(finalCursor) as { n: number }).n;
-    return { more: more || backlog > 0, backlog, processed };
-  });
+    }).immediate());
+  } catch (err) {
+    if (!isBusy(err)) throw err;
+    return { more: true, backlog: backlogNow(), processed: 0, busy: true };
+  }
+  const backlog = backlogNow();
+  return { more: more || backlog > 0, backlog, processed };
 }
 
 /** Evaluate one chunk on the main database connection. */
@@ -270,9 +292,10 @@ export function startSupervision(
     running = true;
     let delay = intervalMs;
     try {
-      await Promise.resolve(evaluate());
+      const result = await Promise.resolve(evaluate());
+      if (result.busy) delay = Math.min(intervalMs, BUSY_DELAY_MS);
     } catch (err) {
-      console.warn(`[supervision] evaluate paused: ${(err as Error).message}`);
+      console.warn(`[supervision] evaluate paused: ${describeError(err)}`);
       delay = ERROR_DELAY_MS;
     } finally {
       running = false;

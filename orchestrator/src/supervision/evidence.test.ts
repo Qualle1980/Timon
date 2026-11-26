@@ -39,21 +39,29 @@ test('Owner: CHECK refuses an empty owner on a direct insert', () => {
   );
 });
 
-test('C06: same (kind, logicalKey) recorded twice yields one row', () => {
+test('C06: same (kind, logicalKey) recorded twice, arriving at different times, yields one row', () => {
   recordEvidence({
     kind: 'wake', logicalKey: 'wake-dup', ownerUserId: 'u1', eventAt: 10, data: { n: 1 },
-  });
-  // Force a later arrived_at by writing after a tiny delay is unnecessary:
-  // recordEvidence stamps arrived_at itself; the second call must IGNORE.
+  }, 5_000);
   recordEvidence({
     kind: 'wake', logicalKey: 'wake-dup', ownerUserId: 'u1', eventAt: 20, data: { n: 2 },
-  });
+  }, 9_000);
   const rows = db.prepare(
-    `SELECT seq, event_at, data FROM supervision_inbox WHERE kind = 'wake' AND logical_key = 'wake-dup'`,
-  ).all() as { seq: number; event_at: number; data: string }[];
+    `SELECT seq, event_at, arrived_at, data FROM supervision_inbox WHERE kind = 'wake' AND logical_key = 'wake-dup'`,
+  ).all() as { seq: number; event_at: number; arrived_at: number; data: string }[];
   assert.equal(rows.length, 1);
   assert.equal(rows[0]!.event_at, 10);
+  assert.equal(rows[0]!.arrived_at, 5_000);
   assert.equal(JSON.parse(rows[0]!.data).n, 1);
+});
+
+test('recordEvidence never throws, even when the failure is not an Error', () => {
+  const hostile = { toJSON() { throw null; } };
+  const nastier = { toJSON() { throw { toString() { throw new Error('no text'); } }; } };
+  assert.doesNotThrow(() => {
+    recordEvidence({ kind: 'usage', logicalKey: 'err-null', ownerUserId: 'u1', eventAt: 1, data: { hostile } });
+    recordEvidence({ kind: 'usage', logicalKey: 'err-obj', ownerUserId: 'u1', eventAt: 1, data: { nastier } });
+  });
 });
 
 test('recordEvidence never throws into the caller', () => {

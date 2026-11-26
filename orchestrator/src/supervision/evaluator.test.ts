@@ -269,18 +269,30 @@ test('C05: two processes evaluating at the same time — no double, none lost', 
       kind: 'outcome', logicalKey: `c05p-${i}`, ownerUserId: 'u', eventAt: i, data: {},
     });
   }
+  db.exec(`CREATE TABLE IF NOT EXISTS test_c05_ready (pid INTEGER NOT NULL)`);
+  db.exec(`DELETE FROM test_c05_ready`);
   const evaluatorUrl = new URL('./evaluator.ts', import.meta.url).href;
+  const dbUrl = new URL('../db.ts', import.meta.url).href;
   const runner = join(home, 'c05-runner.mts');
   writeFileSync(runner, `
 const { evaluateStep } = await import(${JSON.stringify(evaluatorUrl)});
-const detector = { apply(row, tx) { tx.prepare('INSERT INTO test_c05_seen (seq) VALUES (?)').run(row.seq); } };
+const { db } = await import(${JSON.stringify(dbUrl)});
+// Barrier: both processes register, then wait for each other before evaluating.
+db.prepare('INSERT INTO test_c05_ready (pid) VALUES (?)').run(process.pid);
+for (let i = 0; db.prepare('SELECT COUNT(*) AS n FROM test_c05_ready').get().n < 2; i++) {
+  if (i > 20000) throw new Error('barrier timeout');
+  await new Promise((r) => setTimeout(r, 1));
+}
+let mine = 0;
+const detector = { apply(row, tx) { tx.prepare('INSERT INTO test_c05_seen (seq) VALUES (?)').run(row.seq); mine += 1; } };
 let guard = 0;
 for (;;) {
   const r = evaluateStep({ maxRows: 2, budgetMs: 60000, detector });
-  if (++guard > 5000) throw new Error('endless loop');
+  if (++guard > 20000) throw new Error('endless loop');
   if (!r.more && r.processed === 0) break;
+  if (r.busy) await new Promise((res) => setTimeout(res, 2));
 }
-process.stdout.write('done');
+process.stdout.write(String(mine));
 `);
   const run = () => new Promise<string>((resolve, reject) => {
     const child = spawn(process.execPath, ['--import', 'tsx', runner], {
@@ -295,8 +307,10 @@ process.stdout.write('done');
     child.on('error', reject);
     child.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error(`exit ${code}: ${err.slice(-800)}`))));
   });
-  const outs = await Promise.all([run(), run()]);
-  assert.deepEqual(outs, ['done', 'done']);
+  const outs = (await Promise.all([run(), run()])).map(Number);
+  // Both really evaluated while work remained (the barrier makes this the normal case).
+  assert.ok(outs.every((n) => n > 0), `work split ${outs.join('/')}`);
+  assert.equal(outs[0]! + outs[1]!, N);
   const seen = db.prepare(
     `SELECT COUNT(*) AS n, COUNT(DISTINCT seq) AS d FROM test_c05_seen`,
   ).get() as { n: number; d: number };
@@ -382,6 +396,55 @@ test('C07: empty inbox — repeated steps and ticks make zero writes; ticks do n
   stop();
 });
 
+test('C07: the default scheduled path on an empty inbox writes nothing', async () => {
+  clearInbox();
+  const before = totalChanges();
+  let ticks = 0;
+  const stop = startSupervision('observe', {
+    intervalMs: 2,
+    setTimeoutFn: ((fn: () => void, ms: number) => setTimeout(() => { ticks += 1; fn(); }, ms)) as typeof setTimeout,
+  });
+  for (let i = 0; i < 200 && ticks < 5; i++) await new Promise((r) => setTimeout(r, 5));
+  stop();
+  assert.ok(ticks >= 5, `only ${ticks} ticks ran`);
+  assert.equal(totalChanges(), before, 'an idle scheduled tick must not write');
+  assert.equal(cursor(), 0);
+});
+
+test('an async detector is refused: nothing commits and the row is not skipped', () => {
+  clearInbox();
+  recordEvidence({ kind: 'outcome', logicalKey: 'async-1', ownerUserId: 'u', eventAt: 1, data: {} });
+  const detector = { apply: async () => { /* would run after the commit */ } };
+  assert.throws(
+    () => evaluateStep({ maxRows: 10, budgetMs: 60_000, detector: detector as never }),
+    /synchronous/,
+  );
+  assert.equal(cursor(), 0);
+  assert.equal(backlog(), 1);
+});
+
+test('a writer holding the lock does not freeze the event loop: the step gives up fast and retries later', () => {
+  clearInbox();
+  recordEvidence({ kind: 'outcome', logicalKey: 'busy-1', ownerUserId: 'u', eventAt: 1, data: {} });
+  const other = new Database(join(home, 'timon.db'));
+  const before = db.pragma('busy_timeout', { simple: true }) as number;
+  try {
+    other.exec('BEGIN IMMEDIATE');
+    const t0 = performance.now();
+    const r = evaluateStep({ maxRows: 10, budgetMs: 15 });
+    const ms = performance.now() - t0;
+    assert.ok(ms < 500, `step blocked the loop for ${ms.toFixed(0)} ms`);
+    assert.equal(r.processed, 0);
+    assert.equal(r.busy, true);
+    assert.equal(r.more, true);
+    assert.equal(db.pragma('busy_timeout', { simple: true }), before, 'busy timeout restored');
+  } finally {
+    other.exec('ROLLBACK');
+    other.close();
+  }
+  assert.equal(evaluateStep({ maxRows: 10, budgetMs: 60_000 }).processed, 1);
+});
+
 test('C08: prune deletes only old rows at or below the cursor; rows above keep their seq', () => {
   clearInbox();
   const now = Date.now();
@@ -392,6 +455,8 @@ test('C08: prune deletes only old rows at or below the cursor; rows above keep t
   );
   for (let i = 0; i < 5; i++) insert.run(`old-${i}`, old, old);
   for (let i = 0; i < 3; i++) insert.run(`new-${i}`, now, now);
+  // Expired but NOT processed yet: must survive the prune and reach the detector.
+  insert.run('old-unprocessed', old, old);
   const seqs = (db.prepare(`SELECT seq FROM supervision_inbox ORDER BY seq`).all() as { seq: number }[])
     .map((r) => r.seq);
   // Process first 5 (the old ones).
@@ -400,19 +465,23 @@ test('C08: prune deletes only old rows at or below the cursor; rows above keep t
   const aboveBefore = db.prepare(
     `SELECT seq FROM supervision_inbox WHERE seq > ? ORDER BY seq`,
   ).all(cursor()) as { seq: number }[];
-  assert.equal(aboveBefore.length, 3);
+  assert.equal(aboveBefore.length, 4);
 
   pruneSupervision(now);
 
   const left = db.prepare(`SELECT seq, logical_key FROM supervision_inbox ORDER BY seq`)
     .all() as { seq: number; logical_key: string }[];
-  assert.equal(left.length, 3);
-  assert.deepEqual(left.map((r) => r.logical_key), ['new-0', 'new-1', 'new-2']);
+  assert.deepEqual(left.map((r) => r.logical_key), ['new-0', 'new-1', 'new-2', 'old-unprocessed']);
   // seq values above the cursor are unchanged.
   assert.deepEqual(left.map((r) => r.seq), aboveBefore.map((r) => r.seq));
-  // Cursor unchanged; those rows are still processable.
-  const cont = evaluateStep({ maxRows: 10, budgetMs: 60_000 });
-  assert.equal(cont.processed, 3);
+  // Cursor unchanged; those rows are still processable, the expired one included.
+  const keys: string[] = [];
+  const cont = evaluateStep({
+    maxRows: 10, budgetMs: 60_000,
+    detector: { apply(row) { keys.push((row as { logical_key: string }).logical_key); } },
+  });
+  assert.equal(cont.processed, 4);
+  assert.deepEqual(keys, ['new-0', 'new-1', 'new-2', 'old-unprocessed']);
   assert.equal(backlog(), 0);
 
   // Resolved incidents older than retention go; active stay.
@@ -524,6 +593,11 @@ test('static boundary: supervision modules import none of the forbidden writers'
     '../daemon-message.js',
     '../api-tokens.js',
   ];
+  // Any quoted mention counts: static `from`, `import()`, `require()`, re-export.
+  const mentions = (src: string, mod: string) =>
+    [`'${mod}'`, `"${mod}"`, `\`${mod}\``].some((q) => src.includes(q));
+  assert.ok(mentions(`const n = await import('../notifications.js');`, '../notifications.js'));
+  assert.ok(mentions(`export { x } from "../agent.js";`, '../agent.js'));
   const files: string[] = [];
   const walk = (d: string) => {
     for (const name of readdirSync(d)) {
@@ -537,8 +611,7 @@ test('static boundary: supervision modules import none of the forbidden writers'
   for (const file of files) {
     const src = readFileSync(file, 'utf8');
     for (const mod of forbidden) {
-      const re = new RegExp(`from ['"]${mod.replace(/\./g, '\\.')}['"]`);
-      if (re.test(src) || src.includes(`from '${mod}'`) || src.includes(`from "${mod}"`)) {
+      if (mentions(src, mod)) {
         hits.push(`${relative(process.cwd(), file)} imports ${mod}`);
       }
     }
