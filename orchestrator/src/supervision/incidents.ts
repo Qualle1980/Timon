@@ -13,6 +13,7 @@ import {
 import {
   advanceCoverage,
   makeIncidentId,
+  type DetectorStatement,
   type DetectorTx,
 } from './evaluator.js';
 
@@ -35,18 +36,18 @@ type IncidentMeta = {
 };
 
 type IncidentStmts = {
-  getOpen: Database.Statement;
-  getResolvedRecent: Database.Statement;
-  insert: Database.Statement;
-  setActive: Database.Statement;
-  setQuiet: Database.Statement;
-  setResolved: Database.Statement;
-  getCoverage: Database.Statement;
-  bumpLate: Database.Statement;
-  backlog: Database.Statement;
-  getCursor: Database.Statement;
-  getMeta: Database.Statement;
-  upsertMeta: Database.Statement;
+  getOpen: DetectorStatement;
+  getResolvedRecent: DetectorStatement;
+  insert: DetectorStatement;
+  setActive: DetectorStatement;
+  setQuiet: DetectorStatement;
+  setResolved: DetectorStatement;
+  getCoverage: DetectorStatement;
+  bumpLate: DetectorStatement;
+  backlog: DetectorStatement;
+  getCursor: DetectorStatement;
+  getMeta: DetectorStatement;
+  upsertMeta: DetectorStatement;
 };
 
 const stmtsByTx = new WeakMap<object, IncidentStmts>();
@@ -147,9 +148,6 @@ function dayNumber(ms: number): number {
   return Math.floor(ms / 86_400_000);
 }
 
-function asDb(tx: DetectorTx): Database.Database {
-  return tx as unknown as Database.Database;
-}
 
 export function getOpenIncident(
   tx: DetectorTx,
@@ -218,7 +216,7 @@ export function noteViolation(
 ): string | null {
   const arrivedAt = opts.arrivedAt ?? eventAt;
   if (markLateIfClosed(tx, signal, owner, group, eventAt, arrivedAt)) {
-    advanceCoverage(asDb(tx), signal, owner, eventAt);
+    advanceCoverage(tx, signal, owner, eventAt);
     return null;
   }
   const open = getOpenIncident(tx, signal, owner, group);
@@ -226,13 +224,13 @@ export function noteViolation(
   if (open) {
     s.setActive.run(eventAt, open.id);
     writeMeta(tx, signal, owner, group, {});
-    advanceCoverage(asDb(tx), signal, owner, eventAt);
+    advanceCoverage(tx, signal, owner, eventAt);
     return open.id;
   }
   const id = makeIncidentId(signal, owner, group, opts.startSeq);
   s.insert.run(id, signal, owner, group, eventAt, eventAt, opts.journalOnly ? 1 : 0);
   writeMeta(tx, signal, owner, group, {});
-  advanceCoverage(asDb(tx), signal, owner, eventAt);
+  advanceCoverage(tx, signal, owner, eventAt);
   return id;
 }
 
@@ -299,12 +297,12 @@ export function noteRecovered(
 ): void {
   const open = getOpenIncident(tx, signal, owner, group);
   if (!open) {
-    advanceCoverage(asDb(tx), signal, owner, eventAt);
+    advanceCoverage(tx, signal, owner, eventAt);
     return;
   }
   stmts(tx).setResolved.run(eventAt, 'recovered', open.id);
   writeMeta(tx, signal, owner, group, { closed_until: eventAt });
-  advanceCoverage(asDb(tx), signal, owner, eventAt);
+  advanceCoverage(tx, signal, owner, eventAt);
 }
 
 /** Advance coverage without changing incident state. */
@@ -314,5 +312,5 @@ export function noteCoverageOnly(
   owner: string,
   eventAt: number,
 ): void {
-  advanceCoverage(asDb(tx), signal, owner, eventAt);
+  advanceCoverage(tx, signal, owner, eventAt);
 }

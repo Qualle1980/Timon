@@ -13,7 +13,7 @@ import {
   type OutcomeKind,
   type WakeClass,
 } from './constants.js';
-import type { Detector, DetectorTx, InboxRow } from './evaluator.js';
+import type { Detector, DetectorStatement, DetectorTx, InboxRow } from './evaluator.js';
 import {
   getOpenIncident,
   noteCoverageOnly,
@@ -32,8 +32,8 @@ export type DetectorOptions = {
 };
 
 type StateStmts = {
-  get: Database.Statement;
-  upsert: Database.Statement;
+  get: DetectorStatement;
+  upsert: DetectorStatement;
 };
 
 const stateByTx = new WeakMap<object, StateStmts>();
