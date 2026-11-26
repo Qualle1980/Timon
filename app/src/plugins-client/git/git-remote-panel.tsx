@@ -183,8 +183,8 @@ export function GitPublish({ g, repo = null, repoName = null }: {
       ahead: elsewhere ? there?.ahead ?? null : ahead,
     }));
     if (!yes) return;
-    // The remote the dialog showed, not whatever is the default by the time it arrives.
-    await act('push', uploadRequestBody(target, pushRemote ?? g.remote_name ?? null));
+    // The remote and url the dialog showed, not whatever they are by the time it arrives.
+    await act('push', uploadRequestBody(target, pushRemote ?? g.remote_name ?? null, url));
   };
 
   return (

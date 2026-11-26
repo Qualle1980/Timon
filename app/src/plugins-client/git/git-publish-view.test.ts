@@ -116,10 +116,12 @@ test('another remote than the upstream keeps the stronger warning', () => {
   assert.equal(c.confirmLabel, 'Push to mirror');
 });
 
-// P24.5: the request names the remote the dialog showed, so a default
-// remote changed while the dialog was open is not where the branch goes.
-test('the upload request names the remote the confirmation showed', () => {
-  assert.deepEqual(uploadRequestBody('topic', 'origin'), { branch: 'topic', remote: 'origin' });
-  assert.deepEqual(uploadRequestBody('topic', 'mirror'), { branch: 'topic', remote: 'mirror' });
-  assert.deepEqual(uploadRequestBody('topic', null), { branch: 'topic' });
+// P24.5: the request names the remote and the url the dialog showed, so a
+// default remote changed, or a remote pointed elsewhere, while the dialog was
+// open is refused by the server instead of being where the branch goes.
+test('the upload request names the remote and the url the confirmation showed', () => {
+  assert.deepEqual(uploadRequestBody('topic', 'origin', 'git@github.com:o/p.git'),
+    { branch: 'topic', remote: 'origin', url: 'git@github.com:o/p.git' });
+  assert.deepEqual(uploadRequestBody('topic', 'mirror', null), { branch: 'topic', remote: 'mirror' });
+  assert.deepEqual(uploadRequestBody('topic', null, null), { branch: 'topic' });
 });

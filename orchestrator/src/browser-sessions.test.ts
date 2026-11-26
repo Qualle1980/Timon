@@ -513,6 +513,38 @@ test('P24.4: a running browser without the hardening is removed and marked stopp
   assert.equal(calls.length, before);
 });
 
+// A docker inspect that times out or answers garbage says nothing about the
+// container: it is not removed, only kept off `live` until a later check
+// reads it (so no mission attaches to it meanwhile).
+test('P24.4: an unreadable inspection removes nothing and is asked again next time', () => {
+  const slug = `flaky-${Date.now().toString(36)}`;
+  seedRunning(slug, 9316);
+  const name = `timon-browser-${slug}`;
+  const calls: string[] = [];
+  const answers: Run[] = [
+    { ok: false, out: '', err: 'timeout' },
+    { ok: true, out: 'not json', err: '' },
+    { ok: true, out: JSON.stringify(HARDENED), err: '' },
+  ];
+  const exec = (args: string[], _timeout: number): Run => {
+    calls[calls.length] = args.join(' ');
+    if (args[0] === 'inspect') return answers.shift() ?? { ok: false, out: '', err: 'none left' };
+    return { ok: true, out: '', err: '' };
+  };
+  const rows = dbApi.listBrowserSessions().filter((row) => row.project === slug);
+  for (const label of ['timeout', 'garbage']) {
+    const live = new Set([name]);
+    assert.deepEqual(retireUnhardenedBrowsers(rows, live, exec), [], label);
+    assert.ok(!live.has(name), `${label}: not offered to a mission until read`);
+    assert.equal(dbApi.getBrowserSession(slug)?.status, 'running', `${label}: the row is left to the status diff`);
+  }
+  assert.ok(!calls.some((c) => c.startsWith('rm')), calls.join(' | '));
+  const live = new Set([name]);
+  assert.deepEqual(retireUnhardenedBrowsers(rows, live, exec), []);
+  assert.ok(live.has(name), 'read as hardened: live again');
+  assert.equal(calls.filter((c) => c.startsWith('inspect')).length, 3, 'asked again after each unreadable answer');
+});
+
 /* ── nommage et labels Traefik ───────────────────────────────────────────── */
 
 test('deterministic container name', () => {

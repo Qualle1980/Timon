@@ -31,13 +31,13 @@ import { GIT_LOG_MAX, GitNoAnswerError, gitCheckout, gitDashboard, gitDeleteBran
 import { rejectIfDenied, rejectUnlessAny, requireAuth } from '../../users/identity.js';
 import {
   addRemote, createRemote as createGitRemote, fetch as gitRemoteFetch, getStatus as getGitRemoteStatus,
-  listRemotes, push as gitRemotePush, removeRemote, setRemoteUrl,
+  listRemotes, push as gitRemotePush, remoteShownUrls, removeRemote, setRemoteUrl,
 } from '../../gitremote.js';
 import { checkRemoteUrl, REMOTE_URL_MAX, REMOTE_URL_MESSAGES } from '../../git-remote-url.js';
 import { apiError } from '../../api-error.js';
 import { discoverRepos, REPO_PATH, resolveRepoCwd } from '../../project-repos.js';
-import { decideDeleteTarget, decidePushTarget } from './protected-branch.js';
-import { repoLockKey, withCheckoutLock, withRepoLock } from './repo-lock.js';
+import { decideDeleteTarget, decidePushTarget, resolvePushRemote } from './protected-branch.js';
+import { withCheckoutLock } from './repo-lock.js';
 
 /** Resolves a project's host working dir from its meta. Returns null if the
  *  project has no `cwd` configured. */
@@ -115,6 +115,9 @@ const PushBranchField = z.string().max(255).refine((value) => {
 const PushBody = z.object({
   branch: z.union([z.literal(''), PushBranchField]).optional(),
   remote: REMOTE_NAME.optional(),
+  // The destination url the confirmation showed (credentials redacted): the
+  // upload is refused when the remote points elsewhere by the time it runs.
+  url: z.string().min(1).max(REMOTE_URL_MAX).optional(),
 }).strict();
 // `check: false` saves without contacting the remote.
 const AddRemoteBody = z.object({ name: REMOTE_NAME, url: REMOTE_URL, check: z.boolean().optional() }).strict();
@@ -173,14 +176,6 @@ function workCwdOr400(slug: string, repo: string | undefined, res: Response): st
   catch (err) { res.status(400).json(apiError('invalid_repo', (err as Error).message)); return null; }
 }
 
-/** The `withRepoLock` key of a project's repository: its folder when there is one. */
-function repoKey(slug: string, repo: string | undefined): string {
-  const cwd = resolveProjectCwd(slug);
-  if (cwd) {
-    try { return repoLockKey(resolveRepoCwd(cwd, repo)); } catch { /* the route answers the error itself */ }
-  }
-  return `project:${slug}:${repo ?? ''}`;
-}
 
 export function registerRoutes(app: Router): void {
   app.get('/api/agents/:name/git', async (req, res) => {
@@ -224,8 +219,11 @@ export function registerRoutes(app: Router): void {
     const query = params && parseOr400(RepoQuery, req.query, res);
     const body = query && parseOr400(CreateRemoteBody, req.body, res);
     if (!params || !query || !body) return;
+    // One folder for the lock and the change (P24.5): resolved once, never read again.
+    const cwd = workCwdOr400(params.slug, query.repo, res);
+    if (!cwd) return;
     try {
-      res.json({ git: await withRepoLock(repoKey(params.slug, query.repo), () => createGitRemote(params.slug, body, query.repo)) });
+      res.json({ git: await withCheckoutLock(cwd, () => createGitRemote(params.slug, body, query.repo, { cwd })) });
     } catch (err) { res.status(400).json(apiError('git_remote_create_failed', (err as Error).message, { detail: (err as Error).message })); }
   });
 
@@ -248,7 +246,9 @@ export function registerRoutes(app: Router): void {
     const query = params && parseOr400(RepoQuery, req.query, res);
     const body = query && parseOr400(AddRemoteBody, req.body, res);
     if (!params || !query || !body) return;
-    try { res.json(await withRepoLock(repoKey(params.slug, query.repo), () => addRemote(params.slug, body, query.repo))); }
+    const cwd = workCwdOr400(params.slug, query.repo, res);
+    if (!cwd) return;
+    try { res.json(await withCheckoutLock(cwd, () => addRemote(params.slug, body, query.repo, { cwd }))); }
     catch (err) { res.status(400).json(apiError('git_remote_add_failed', (err as Error).message, { detail: (err as Error).message })); }
   });
 
@@ -259,8 +259,10 @@ export function registerRoutes(app: Router): void {
     const query = params && parseOr400(RepoQuery, req.query, res);
     const body = query && parseOr400(SetRemoteUrlBody, req.body, res);
     if (!params || !query || !body) return;
+    const cwd = workCwdOr400(params.slug, query.repo, res);
+    if (!cwd) return;
     try {
-      res.json(await withRepoLock(repoKey(params.slug, query.repo), () => setRemoteUrl(params.slug, { name: params.name, ...body }, query.repo)));
+      res.json(await withCheckoutLock(cwd, () => setRemoteUrl(params.slug, { name: params.name, ...body }, query.repo, { cwd })));
     }
     catch (err) { res.status(400).json(apiError('git_remote_update_failed', (err as Error).message, { detail: (err as Error).message })); }
   });
@@ -271,7 +273,9 @@ export function registerRoutes(app: Router): void {
     const params = parseOr400(RemoteParams, req.params, res);
     const query = params && parseOr400(RepoQuery, req.query, res);
     if (!params || !query || !parseOr400(EmptyBody, req.body, res)) return;
-    try { res.json(await withRepoLock(repoKey(params.slug, query.repo), () => removeRemote(params.slug, params.name, query.repo))); }
+    const cwd = workCwdOr400(params.slug, query.repo, res);
+    if (!cwd) return;
+    try { res.json(await withCheckoutLock(cwd, () => removeRemote(params.slug, params.name, query.repo, { cwd }))); }
     catch (err) { res.status(400).json(apiError('git_remote_remove_failed', (err as Error).message, { detail: (err as Error).message })); }
   });
 
@@ -292,6 +296,17 @@ export function registerRoutes(app: Router): void {
       if (decision.refuse) {
         refuseProtected(res, decision);
         return;
+      }
+      if (body.url !== undefined) {
+        const name = await resolvePushRemote(cwd, decision.target, body.remote);
+        const shown = name ? await remoteShownUrls(cwd, name) : null;
+        if (!shown?.includes(body.url)) {
+          res.status(409).json(apiError(
+            'git_push_destination_changed',
+            'the remote no longer points where the confirmation showed; check it and confirm again',
+          ));
+          return;
+        }
       }
       try {
         // The folder just checked, never the project's folder read again.

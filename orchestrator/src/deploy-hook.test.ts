@@ -33,6 +33,8 @@ import {
 import { rememberApproval } from './approval-rules.js';
 import {
   checkoutIsAt,
+  composeConfigArgs,
+  composeFile,
   composeRebuildArgs,
   handleMergeDeploy,
   rebuildAfterApproval,
@@ -82,6 +84,7 @@ function ports(over: Partial<DeployHookPorts> = {}): DeployHookPorts & { rebuild
     changedFiles: async () => ['app/src/page.tsx'],
     rebuildService: (_repo, service) => { rebuilds.push(service); },
     checkoutIsAt: async () => true,
+    composeInputs: async () => 'inputs-a',
     ...over,
   };
 }
@@ -420,11 +423,59 @@ test('checkoutIsAt: true only for the merged commit with no tracked change', asy
   assert.equal(await checkoutIsAt(join(repo, 'missing'), a), false, 'no repository is no match');
 });
 
-test('the rebuild names its compose file: no override file is read on the side', () => {
+// Compose's own order: compose.yaml, compose.yml, docker-compose.yaml,
+// docker-compose.yml. Naming the file must not change which one is used.
+test('the rebuild names its compose file in the order Compose uses, no override read on the side', () => {
   const repo = join(TIMON_HOME, 'repos', `compose-${randomUUID().slice(0, 8)}`);
   mkdirSync(repo, { recursive: true });
-  writeFileSync(join(repo, 'compose.yml'), 'services: {}\n');
-  assert.deepEqual(composeRebuildArgs(repo, 'app'), ['compose', '-f', join(repo, 'compose.yml'), 'up', '-d', '--build', 'app']);
+  assert.equal(composeFile(repo), null, 'no compose file');
   writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
   assert.deepEqual(composeRebuildArgs(repo, 'app'), ['compose', '-f', join(repo, 'docker-compose.yml'), 'up', '-d', '--build', 'app']);
+  writeFileSync(join(repo, 'docker-compose.yaml'), 'services: {}\n');
+  assert.equal(composeFile(repo), join(repo, 'docker-compose.yaml'));
+  writeFileSync(join(repo, 'compose.yml'), 'services: {}\n');
+  assert.deepEqual(composeRebuildArgs(repo, 'app'), ['compose', '-f', join(repo, 'compose.yml'), 'up', '-d', '--build', 'app'],
+    'compose.yml wins over the older docker-compose.yml');
+  writeFileSync(join(repo, 'compose.yaml'), 'services: {}\n');
+  assert.equal(composeFile(repo), join(repo, 'compose.yaml'));
+  assert.deepEqual(composeConfigArgs(repo), ['compose', '-f', join(repo, 'compose.yaml'), 'config']);
+});
+
+// The card covers the resolved Compose model too: .env (interpolated into a
+// host mount) and env files are not tracked, so git cannot see them change.
+test('approved, but the Compose inputs changed while the card was open: no build', async () => {
+  const repo = join(TIMON_HOME, 'repos', `inputs-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  const order: string[] = [];
+  const seen = ['inputs-a', 'inputs-b'];
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async (ctx) => { order[order.length] = `ask ${ctx.inputs}`; return true; },
+    composeInputs: async () => { const v = seen.shift() ?? null; order[order.length] = `inputs ${v}`; return v; },
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.deepEqual(p.rebuilds, []);
+  assert.deepEqual(order, ['inputs inputs-a', 'ask inputs-a', 'inputs inputs-b'], 'read before the card and after the click');
+});
+
+test('Compose inputs unreadable: no card, no build', async () => {
+  const repo = join(TIMON_HOME, 'repos', `noinputs-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  let asked = 0;
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async () => { asked += 1; return true; },
+    composeInputs: async () => null,
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.deepEqual(p.rebuilds, []);
+  assert.equal(asked, 0);
+});
+
+test('approved with the same Compose inputs: the rebuild runs', async () => {
+  const repo = join(TIMON_HOME, 'repos', `sameinputs-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  const p = ports({ isEnabled: () => true, askPerson: async () => true });
+  await handleMergeDeploy(missionId, p);
+  assert.deepEqual(p.rebuilds, ['app']);
 });

@@ -103,11 +103,17 @@ export type PushPlan = {
  * and a remote other than the upstream is painted as a danger.
  */
 /**
- * Body of the upload request: it names the remote the confirmation showed,
- * so a default changed while the dialog was open is not where the branch goes.
+ * Body of the upload request: it names the remote and the url the
+ * confirmation showed. The server refuses when the remote points elsewhere by
+ * then, so neither a default changed nor a remote re-pointed while the dialog
+ * was open is where the branch goes.
  */
-export function uploadRequestBody(branch: string, remote: string | null): { branch: string; remote?: string } {
-  return remote ? { branch, remote } : { branch };
+export function uploadRequestBody(
+  branch: string,
+  remote: string | null,
+  url: string | null,
+): { branch: string; remote?: string; url?: string } {
+  return { branch, ...(remote ? { remote } : {}), ...(remote && url ? { url } : {}) };
 }
 
 export function pushConfirmation(p: PushPlan): ConfirmRequest {

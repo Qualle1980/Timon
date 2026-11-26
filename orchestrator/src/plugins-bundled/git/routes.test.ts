@@ -295,6 +295,30 @@ test('the upload uses the checked folder, not the project folder read again', as
   }
 });
 
+// P24.5: a remote edit queued behind the lock of checkout A edits A, even when
+// the project's folder moved to B meanwhile.
+test('a remote edit uses the checkout it was locked on, not the project folder read again', async () => {
+  const { setRemoteUrl } = await import('../../gitremote.js');
+  const root = mkdtempSync(join(tmpdir(), 'timon-git-seturl-'));
+  try {
+    const make = (name: string) => {
+      const w = join(root, name);
+      execFileSync('git', ['init', '-q', '-b', 'main', w]);
+      git(w, 'remote', 'add', 'origin', join(root, `${name}-origin.git`));
+      return w;
+    };
+    const a = make('a');
+    const b = make('b');
+    writeMeta('seturlproj', { cwd: b });
+    const target = join(root, 'new-origin.git');
+    await setRemoteUrl('seturlproj', { name: 'origin', url: target, check: false }, undefined, { cwd: a });
+    assert.equal(git(a, 'remote', 'get-url', 'origin'), target);
+    assert.equal(git(b, 'remote', 'get-url', 'origin'), join(root, 'b-origin.git'), 'the other checkout is untouched');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // The client keeps its last known state on a failed read, and reads a 200 as a
 // fact: a git that did not answer must not look like a repository that is not one.
 test('an agent read git did not answer is a 503, never an empty 200', async (t) => {
@@ -945,6 +969,22 @@ test('push refuses a remote the repository does not declare, or a malformed one'
     assert.equal(r.status, 400, `remote ${JSON.stringify(remote)}`);
   }
   assert.equal(git(twoMirror, 'for-each-ref', '--format=%(refname) %(objectname)'), before);
+});
+
+// P24.5: the dialog names a destination. If the remote was pointed elsewhere
+// while it was open, the upload is refused instead of going to the new place.
+test('the upload refuses when the remote no longer points where the dialog showed', async () => {
+  const mirrorBefore = git(twoMirror, 'for-each-ref', '--format=%(refname) %(objectname)');
+  const originBefore = git(twoOrigin, 'for-each-ref', '--format=%(refname) %(objectname)');
+  // origin: a remote with a default branch (the mirror has branches but no HEAD, refused anyway).
+  const moved = await post('/api/git-remote/twoproj/push', { branch: 'topic', remote: 'origin', url: twoMirror });
+  assert.equal(moved.status, 409, await moved.clone().text());
+  assert.equal((await moved.json() as { code: string }).code, 'git_push_destination_changed');
+  assert.equal(git(twoMirror, 'for-each-ref', '--format=%(refname) %(objectname)'), mirrorBefore);
+  assert.equal(git(twoOrigin, 'for-each-ref', '--format=%(refname) %(objectname)'), originBefore);
+  const same = await post('/api/git-remote/twoproj/push', { branch: 'topic', remote: 'origin', url: twoOrigin });
+  assert.equal(same.status, 200, await same.clone().text());
+  assert.equal((await post('/api/git-remote/twoproj/push', { branch: 'topic', url: 'x'.repeat(5000) })).status, 400, 'an oversized url is refused');
 });
 
 test('push to a named remote refuses an anonymous caller and an account without projects:manage', async () => {

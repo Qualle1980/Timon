@@ -304,26 +304,37 @@ export function assertDockerSeccomp(
 }
 
 /**
- * Whether a running container was started with the P24.4 hardening: every
- * capability dropped, no-new-privileges, nothing unconfined, a process limit.
- * Unreadable counts as not hardened.
+ * What docker says about a running container's P24.4 hardening (every
+ * capability dropped, no-new-privileges, nothing unconfined, a process
+ * limit): `hardened`, `unhardened` (read and found lacking) or `unreadable`
+ * (inspect failed or answered something that is not its HostConfig).
  */
-export function runsHardened(
+export function inspectHardening(
   name: string,
   exec: (args: string[], timeout: number) => Run = run,
-): boolean {
+): 'hardened' | 'unhardened' | 'unreadable' {
   const r = exec(['inspect', '-f', '{{json .HostConfig}}', name], PS_TIMEOUT_MS);
-  if (!r.ok) return false;
+  if (!r.ok) return 'unreadable';
   let config: unknown;
-  try { config = JSON.parse(r.out || 'null'); } catch { return false; }
-  if (!config || typeof config !== 'object') return false;
+  try { config = JSON.parse(r.out || 'null'); } catch { return 'unreadable'; }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return 'unreadable';
   const { SecurityOpt, CapDrop, PidsLimit } = config as { SecurityOpt?: unknown; CapDrop?: unknown; PidsLimit?: unknown };
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((o): o is string => typeof o === 'string') : []);
   const options = strings(SecurityOpt);
   return options.some((o) => /^no-new-privileges(?:[:=]true)?$/i.test(o.trim()))
     && !options.some((o) => /unconfined/i.test(o))
     && strings(CapDrop).some((c) => c.trim().toUpperCase() === 'ALL')
-    && typeof PidsLimit === 'number' && PidsLimit > 0;
+    && typeof PidsLimit === 'number' && PidsLimit > 0
+    ? 'hardened'
+    : 'unhardened';
+}
+
+/** Whether a running container is known hardened. Unreadable counts as not. */
+export function runsHardened(
+  name: string,
+  exec: (args: string[], timeout: number) => Run = run,
+): boolean {
+  return inspectHardening(name, exec) === 'hardened';
 }
 
 /** Who asks to start a project browser. A person's signed-in request is the
@@ -685,9 +696,12 @@ const knownHardened = new Set<string>();
 /**
  * A browser started before P24.4 may still run (seccomp unconfined, default
  * capabilities) after an upgrade, and a new mission would attach to it over
- * CDP. Each running browser is inspected once; one without the hardening is
- * removed with its relays, taken out of `live` and marked stopped. Its profile
- * stays: the next start, after the same approval, recreates it hardened.
+ * CDP. Each running browser is inspected until docker answers; one read and
+ * found without the hardening is removed with its relays, taken out of `live`
+ * and marked stopped. Its profile stays: the next start, after the same
+ * approval, recreates it hardened. An unreadable inspection removes nothing:
+ * the container is only kept off `live` for this check (the status diff marks
+ * it stopped, so no mission attaches) and asked again next time.
  * Returns the projects removed. Injectable docker for tests.
  */
 export function retireUnhardenedBrowsers(
@@ -699,7 +713,13 @@ export function retireUnhardenedBrowsers(
   for (const row of rows) {
     const name = row.container_name;
     if (!live.has(name) || knownHardened.has(name)) continue;
-    if (runsHardened(name, exec)) { knownHardened.add(name); continue; }
+    const state = inspectHardening(name, exec);
+    if (state === 'hardened') { knownHardened.add(name); continue; }
+    if (state === 'unreadable') {
+      live.delete(name);
+      console.warn(`[browser] ${row.project}: hardening unreadable, not offered until docker answers`);
+      continue;
+    }
     // Relays first: docker refuses to remove a container whose network stack another borrows.
     exec(['rm', '-f', proxyName(row.project)], STOP_TIMEOUT_MS);
     exec(['rm', '-f', webProxyName(row.project)], STOP_TIMEOUT_MS);

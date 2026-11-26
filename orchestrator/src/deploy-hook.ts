@@ -16,7 +16,7 @@
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 /** docker binary resolved as an absolute path (systemd --user services have a
  *  restricted PATH; we do not depend on PATH resolution). Fallback 'docker'. */
@@ -98,14 +98,47 @@ export async function checkoutIsAt(repoDir: string, sha: string): Promise<boolea
   }
 }
 
+/** The names Compose looks for, in its own order of preference. */
+const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
+
+/** The compose file Compose itself would pick in `repoDir`, or null. */
+export function composeFile(repoDir: string): string | null {
+  return COMPOSE_FILES.map((f) => join(repoDir, f)).find((f) => existsSync(f)) ?? null;
+}
+
 /**
- * `docker compose` arguments of a rebuild. The compose file is named, so no
- * `docker-compose.override.yml` beside it joins in unasked.
+ * `docker compose` arguments of a rebuild. The compose file is named (the one
+ * Compose would pick), so no `docker-compose.override.yml` beside it joins in
+ * unasked.
  */
 export function composeRebuildArgs(repoDir: string, service: string): string[] {
-  const file = ['docker-compose.yml', 'compose.yml'].map((f) => join(repoDir, f)).find((f) => existsSync(f))
-    ?? join(repoDir, 'docker-compose.yml');
-  return ['compose', '-f', file, 'up', '-d', '--build', service];
+  return ['compose', '-f', composeFile(repoDir) ?? join(repoDir, 'docker-compose.yml'), 'up', '-d', '--build', service];
+}
+
+/** `docker compose config` of the same file: the model the rebuild would run. */
+export function composeConfigArgs(repoDir: string): string[] {
+  return ['compose', '-f', composeFile(repoDir) ?? join(repoDir, 'docker-compose.yml'), 'config'];
+}
+
+/**
+ * Digest of the resolved Compose model (`docker compose config`): `.env`
+ * interpolation (host mounts such as TIMON_HOST_HOME), env files, includes and
+ * extends, none of which git sees when they are untracked or ignored. Read
+ * before the card and again after the click; any difference refuses the build.
+ * Null when Compose cannot resolve it. Not covered: files git ignores inside a
+ * build context, and an edit in the moment between this second read and
+ * Docker's own read.
+ */
+async function composeInputs(repoDir: string): Promise<string | null> {
+  if (!composeFile(repoDir)) return null;
+  try {
+    const r = await getHost().execAsync(DOCKER_BIN, composeConfigArgs(repoDir), {
+      cwd: repoDir, timeout: 60_000, maxBuffer: 16 * 1024 * 1024,
+    });
+    return r.code === 0 && r.stdout.trim() ? createHash('sha256').update(r.stdout).digest('hex') : null;
+  } catch {
+    return null;
+  }
 }
 
 function rebuildService(repoDir: string, service: string, task: TaskRow, sha: string): void {
@@ -176,11 +209,15 @@ export type DeployHookPorts = {
     sha: string;
     services: string[];
     repoDir: string;
+    /** Digest of the Compose model this card covers (`composeInputs`). */
+    inputs: string;
   }) => Promise<boolean>;
   changedFiles: (repoDir: string, sha: string) => Promise<string[]>;
   rebuildService: (repoDir: string, service: string, task: TaskRow, sha: string) => void;
   /** The checkout is still the approved merge (`checkoutIsAt`). */
   checkoutIsAt: (repoDir: string, sha: string) => Promise<boolean>;
+  /** Digest of the resolved Compose model, null when unreadable (`composeInputs`). */
+  composeInputs: (repoDir: string) => Promise<string | null>;
 };
 
 async function defaultAskPerson(ctx: {
@@ -189,6 +226,7 @@ async function defaultAskPerson(ctx: {
   sha: string;
   services: string[];
   repoDir: string;
+  inputs: string;
 }): Promise<boolean> {
   const decision = await requestPermission({
     mission_id: ctx.missionId,
@@ -199,6 +237,7 @@ async function defaultAskPerson(ctx: {
       sha: ctx.sha,
       title: ctx.task.title,
       repo: ctx.repoDir,
+      compose_config: ctx.inputs.slice(0, 16),
       message: `Rebuild ${ctx.services.join(', ')} after merge ${ctx.sha.slice(0, 8)} ("${ctx.task.title}")?`,
     },
     tool_use_id: `deploy-rebuild-${ctx.missionId}-${ctx.sha.slice(0, 12)}-${randomUUID().slice(0, 8)}`,
@@ -212,6 +251,7 @@ const defaultPorts: DeployHookPorts = {
   changedFiles: gitChangedFiles,
   rebuildService,
   checkoutIsAt,
+  composeInputs,
 };
 
 /**
@@ -245,8 +285,7 @@ export async function handleMergeDeploy(
   // Docker containers → rebuild only after person approval. Gated on the
   // presence of a docker-compose.yml at the root of the repo (projects without
   // compose are ignored silently).
-  const hasCompose =
-    existsSync(join(repoDir, 'docker-compose.yml')) || existsSync(join(repoDir, 'compose.yml'));
+  const hasCompose = composeFile(repoDir) !== null;
   const services = hasCompose
     ? [...new Set([...topDirs].filter((d) => DOCKER_DIRS[d]).map((d) => DOCKER_DIRS[d]!))]
     : [];
@@ -264,14 +303,22 @@ export async function handleMergeDeploy(
     enabled: ports.isEnabled(),
     services,
     // Docker builds what is on disk, the card named one merge: checked after
-    // the click, a later merge or an edit in between refuses the build.
+    // the click, a later merge or an edit in between refuses the build. The
+    // Compose model (.env, env files) is pinned the same way: read before the
+    // card, read again after it, the same digest or no build.
     askPerson: async () => {
-      if (!(await ports.askPerson({ missionId, task, sha, services, repoDir }))) return false;
-      if (await ports.checkoutIsAt(repoDir, sha)) return true;
-      console.warn(`[deploy] ${repoDir} is no longer at merge ${sha.slice(0, 8)} — no build started`);
+      const inputs = await ports.composeInputs(repoDir);
+      if (!inputs) {
+        console.warn(`[deploy] Compose model of ${repoDir} unreadable — no card, no build`);
+        return false;
+      }
+      if (!(await ports.askPerson({ missionId, task, sha, services, repoDir, inputs }))) return false;
+      if (await ports.checkoutIsAt(repoDir, sha) && (await ports.composeInputs(repoDir)) === inputs) return true;
+      console.warn(`[deploy] ${repoDir} is no longer at merge ${sha.slice(0, 8)} or its Compose model changed — no build started`);
       notifyUser(
         `Rebuild not started: ${services.join(', ')}`,
-        `The checkout in ${repoDir} is no longer merge ${sha.slice(0, 8)} ("${task.title}"), so the approved ` +
+        `The checkout in ${repoDir} is no longer merge ${sha.slice(0, 8)} ("${task.title}") or its Compose ` +
+          `settings (.env, env files) changed since the card, so the approved ` +
           `rebuild did not start. Manual rebuild: \`docker compose up -d --build ${services.join(' ')}\` (in ${repoDir}).`,
         { taskId: task.id },
       );

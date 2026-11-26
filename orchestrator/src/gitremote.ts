@@ -617,8 +617,10 @@ export async function createRemote(
   slug: string,
   opts: { private?: boolean; name?: string; description?: string } = {},
   repo?: string,
+  /** `cwd`: the folder the caller already resolved and locked (P24.5). */
+  at: { cwd?: string } = {},
 ): Promise<GitRemoteStatus> {
-  const cwd = workCwd(slug, repo);
+  const cwd = at.cwd ?? workCwd(slug, repo);
   if (!await hasGh()) throw new Error('`gh` CLI not found — install GitHub CLI then run `gh auth login`');
 
   const before = await buildStatus(slug, cwd);
@@ -774,8 +776,9 @@ export type RemoteChange = { git: GitRemoteStatus; remotes: GitRemoteEntry[]; ch
  *  (ssh asking for a passphrase) must not hold the dialog for two minutes. */
 const CHECK_TIMEOUT_MS = 30_000;
 
-async function repoCwd(slug: string, repo?: string): Promise<string> {
-  const cwd = workCwd(slug, repo);
+/** `pinned`: the folder the caller already resolved and locked (P24.5), used as it is. */
+async function repoCwd(slug: string, repo?: string, pinned?: string): Promise<string> {
+  const cwd = pinned ?? workCwd(slug, repo);
   if (await git(['rev-parse', '--is-inside-work-tree'], cwd) !== 'true') {
     throw new Error('not a git repository — run `git init` first');
   }
@@ -805,6 +808,20 @@ async function readRemotes(cwd: string): Promise<GitRemoteEntry[]> {
   const [names, urls] = await Promise.all([git(['remote'], cwd), readRemoteUrls(cwd)]);
   return (names ?? '').split('\n').map((n) => n.trim()).filter(Boolean)
     .map((name) => ({ name, url: urls.get(name)?.url ?? null, push_url: urls.get(name)?.push_url ?? null }));
+}
+
+/**
+ * The addresses a remote is shown under, credentials redacted: its configured
+ * push or fetch url (what the status lists) and git's resolved url (what the
+ * status shows as `remote`). Null when the remote does not exist. A caller
+ * compares the url a person confirmed against these (P24.5).
+ */
+export async function remoteShownUrls(cwd: string, name: string): Promise<string[] | null> {
+  const [urls, resolved] = await Promise.all([readRemoteUrls(cwd), git(['remote', 'get-url', '--', name], cwd)]);
+  const entry = urls.get(name);
+  if (!entry && !resolved) return null;
+  const configured = entry?.push_url ?? entry?.url ?? null;
+  return [configured, resolved ? redactUrlCredentials(resolved) : null].filter((u): u is string => !!u);
 }
 
 /** Every remote of the project's repository, not only the publication one. */
@@ -857,8 +874,9 @@ export async function addRemote(
   slug: string,
   opts: { name: string; url: string; check?: boolean },
   repo?: string,
+  at: { cwd?: string } = {},
 ): Promise<RemoteChange> {
-  const cwd = await repoCwd(slug, repo);
+  const cwd = await repoCwd(slug, repo, at.cwd);
   const url = assertRemoteUrl(opts.url, cwd);
   // `--`: neither the name nor the url can ever be read as an option.
   const r = await run('git', ['remote', 'add', '--', opts.name, url], cwd);
@@ -871,8 +889,9 @@ export async function setRemoteUrl(
   slug: string,
   opts: { name: string; url: string; check?: boolean },
   repo?: string,
+  at: { cwd?: string } = {},
 ): Promise<RemoteChange> {
-  const cwd = await repoCwd(slug, repo);
+  const cwd = await repoCwd(slug, repo, at.cwd);
   const url = assertRemoteUrl(opts.url, cwd);
   await assertRemoteExists(cwd, opts.name);
   const r = await run('git', ['remote', 'set-url', '--', opts.name, url], cwd);
@@ -882,8 +901,13 @@ export async function setRemoteUrl(
 
 /** `git remote remove`: git also drops the remote-tracking branches and the
  *  tracking configuration of the branches that followed it. */
-export async function removeRemote(slug: string, name: string, repo?: string): Promise<RemoteChange> {
-  const cwd = await repoCwd(slug, repo);
+export async function removeRemote(
+  slug: string,
+  name: string,
+  repo?: string,
+  at: { cwd?: string } = {},
+): Promise<RemoteChange> {
+  const cwd = await repoCwd(slug, repo, at.cwd);
   await assertRemoteExists(cwd, name);
   const r = await run('git', ['remote', 'remove', '--', name], cwd);
   if (!r.ok) throw new Error(`git remote remove failed: ${failure(r)}`);
