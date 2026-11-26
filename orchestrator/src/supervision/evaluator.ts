@@ -105,9 +105,10 @@ export function advanceCoverage(
   ).run(signal, ownerUserId, coveredUntil);
 }
 
+/** Every lock-contention code: SQLITE_BUSY, _RECOVERY, _SNAPSHOT, _TIMEOUT, SQLITE_LOCKED, _SHAREDCACHE... */
 function isBusy(err: unknown): boolean {
-  const code = (err as { code?: string } | null)?.code;
-  return code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED';
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && (code.startsWith('SQLITE_BUSY') || code.startsWith('SQLITE_LOCKED'));
 }
 
 /**
@@ -169,72 +170,106 @@ function stmtsFor(database: Database.Database): Stmts {
       `INSERT INTO supervision_cursor (name, last_seq) VALUES (?, ?)
        ON CONFLICT(name) DO UPDATE SET last_seq = excluded.last_seq`,
     ),
+    // One statement = one snapshot: cursor and count can never describe different states.
     backlog: database.prepare(
-      `SELECT COUNT(*) AS n FROM supervision_inbox WHERE seq > ?`,
+      `SELECT COUNT(*) AS n FROM supervision_inbox
+        WHERE seq > COALESCE((SELECT last_seq FROM supervision_cursor WHERE name = ?), 0)`,
     ),
   };
 }
 
 const mainStmts = stmtsFor(db);
 
+/**
+ * The transaction handle a detector gets: usable only while the evaluator's
+ * transaction is open. A detector that keeps it (or a statement from it) past
+ * that point, e.g. after an await, gets an error instead of writing outside
+ * the transaction.
+ */
+function guardedTx(database: Database.Database, isOpen: () => boolean): DetectorTx {
+  const check = () => {
+    if (!isOpen()) throw new Error('[supervision] detector used the transaction after it ended');
+  };
+  const guarded = new Set<PropertyKey>(['run', 'get', 'all', 'iterate']);
+  return {
+    exec(sql: string) {
+      check();
+      return database.exec(sql);
+    },
+    prepare(sql: string) {
+      check();
+      const stmt = database.prepare(sql);
+      return new Proxy(stmt, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop, target) as unknown;
+          if (typeof value !== 'function') return value;
+          if (!guarded.has(prop)) return value.bind(target);
+          return (...args: unknown[]) => {
+            check();
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      });
+    },
+  } as DetectorTx;
+}
+
 function runChunk(
   database: Database.Database,
   stmts: Stmts,
   opts: Required<Pick<EvaluateOptions, 'maxRows' | 'budgetMs' | 'clock' | 'detector'>>,
 ): EvaluateResult {
-  // Idle check outside any transaction: under WAL a read never waits for a
-  // writer, so an idle tick neither takes nor waits for the write lock. A row
-  // committed right after this check is picked up by the next tick.
-  if (!stmts.hasNew.get(SUPERVISION_CURSOR_NAME)) {
-    return { more: false, backlog: 0, processed: 0 };
-  }
-  // Backlog from the newest COMMITTED cursor: another evaluator may have moved
-  // it past this step's own one.
-  const backlogNow = (): number => {
-    const committed = (stmts.getCursor.get(SUPERVISION_CURSOR_NAME) as { n: number } | undefined)?.n ?? 0;
-    return (stmts.backlog.get(committed) as { n: number }).n;
-  };
-  let processed = 0;
-  let lastSeq = 0;
-  let more = false;
-  try {
-    withShortBusyTimeout(database, () => database.transaction(() => {
-      const cur = (stmts.getCursor.get(SUPERVISION_CURSOR_NAME) as { n: number } | undefined)?.n ?? 0;
-      // Fetch one extra to know whether more remain after this chunk.
-      const rows = stmts.readRows.all(cur, opts.maxRows + 1) as InboxRow[];
-      more = rows.length > opts.maxRows;
-      const batch = more ? rows.slice(0, opts.maxRows) : rows;
-      if (batch.length === 0) {
-        // Idle: do not touch the cursor row.
-        return;
+  // Every statement of the step, the idle probe and the backlog count included,
+  // runs under the short busy timeout: a lock never holds the event loop.
+  return withShortBusyTimeout(database, () => {
+    const backlogNow = (): number => (stmts.backlog.get(SUPERVISION_CURSOR_NAME) as { n: number }).n;
+    try {
+      // Idle check outside any transaction: under WAL a read never waits for a
+      // writer, so an idle tick neither takes nor waits for the write lock. A row
+      // committed right after this check is picked up by the next tick.
+      if (!stmts.hasNew.get(SUPERVISION_CURSOR_NAME)) {
+        return { more: false, backlog: 0, processed: 0 };
       }
-      const deadline = opts.clock() + opts.budgetMs;
-      const tx: DetectorTx = database;
-      for (let i = 0; i < batch.length; i++) {
-        if (i > 0 && opts.clock() >= deadline) {
-          more = true;
-          break;
-        }
-        const row = batch[i]!;
-        // A detector's work must finish inside this transaction. An async one
-        // would run after the commit, outside it, with the cursor already moved.
-        const result: unknown = opts.detector.apply(row, tx);
-        if (isThenable(result)) {
-          throw new Error('[supervision] a detector must be synchronous');
-        }
-        lastSeq = row.seq;
-        processed += 1;
+      let processed = 0;
+      let open = false;
+      const tx = guardedTx(database, () => open);
+      try {
+        database.transaction(() => {
+          open = true;
+          const cur = (stmts.getCursor.get(SUPERVISION_CURSOR_NAME) as { n: number } | undefined)?.n ?? 0;
+          const batch = stmts.readRows.all(cur, opts.maxRows) as InboxRow[];
+          if (batch.length === 0) return; // Idle: do not touch the cursor row.
+          const deadline = opts.clock() + opts.budgetMs;
+          let lastSeq = 0;
+          for (let i = 0; i < batch.length; i++) {
+            if (i > 0 && opts.clock() >= deadline) break;
+            const row = batch[i]!;
+            // A detector's work must finish inside this transaction.
+            const result: unknown = opts.detector.apply(row, tx);
+            if (isThenable(result)) {
+              // Its later rejection must not become an unhandled one.
+              (result as PromiseLike<unknown>).then(undefined, () => { /* reported by the throw below */ });
+              throw new Error('[supervision] a detector must be synchronous');
+            }
+            lastSeq = row.seq;
+            processed += 1;
+          }
+          if (processed > 0) stmts.setCursor.run(SUPERVISION_CURSOR_NAME, lastSeq);
+        }).immediate();
+      } finally {
+        open = false;
       }
-      if (processed > 0) {
-        stmts.setCursor.run(SUPERVISION_CURSOR_NAME, lastSeq);
-      }
-    }).immediate());
-  } catch (err) {
-    if (!isBusy(err)) throw err;
-    return { more: true, backlog: backlogNow(), processed: 0, busy: true };
-  }
-  const backlog = backlogNow();
-  return { more: more || backlog > 0, backlog, processed };
+      // After the commit, one snapshot: backlog and `more` always agree.
+      const backlog = backlogNow();
+      return { more: backlog > 0, backlog, processed };
+    } catch (err) {
+      if (!isBusy(err)) throw err;
+      // Locked: nothing was done. The count is best effort; `busy` says to retry.
+      let backlog = 0;
+      try { backlog = backlogNow(); } catch (e) { if (!isBusy(e)) throw e; }
+      return { more: true, backlog, processed: 0, busy: true };
+    }
+  });
 }
 
 /** Evaluate one chunk on the main database connection. */
