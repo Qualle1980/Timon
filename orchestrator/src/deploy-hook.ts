@@ -15,10 +15,13 @@
  * doc-task. To register AFTER the dispatcher (which sets status=DONE).
  */
 import {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync, type Stats,
+  closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync,
+  unlinkSync, writeFileSync, type BigIntStats, type Stats,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { redactUrlCredentials } from './git-remote-url.js';
+import { redactText } from './secrets/redact.js';
 import { createHash, randomUUID } from 'node:crypto';
 
 /** docker binary resolved as an absolute path (systemd --user services have a
@@ -89,14 +92,18 @@ function gitChangedFiles(dir: string, sha: string): Promise<string[]> {
 export async function checkoutIsAt(repoDir: string, sha: string): Promise<boolean> {
   if (!existsSync(repoDir)) return false;
   const host = getHost();
+  const want = sha.trim().toLowerCase();
+  // One after the other, HEAD read again last: a merge landing between two
+  // reads cannot pair the approved commit with a newer, clean tree.
+  const headIsWanted = async (): Promise<boolean> => {
+    const head = await host.execAsync('git', ['-C', repoDir, 'rev-parse', '--verify', 'HEAD^{commit}'], {});
+    return head.code === 0 && head.stdout.trim().toLowerCase() === want;
+  };
   try {
-    const [head, status] = await Promise.all([
-      host.execAsync('git', ['-C', repoDir, 'rev-parse', '--verify', 'HEAD^{commit}'], {}),
-      host.execAsync('git', ['-C', repoDir, 'status', '--porcelain', '--untracked-files=normal'], {}),
-    ]);
-    return head.code === 0 && status.code === 0
-      && head.stdout.trim().toLowerCase() === sha.trim().toLowerCase()
-      && status.stdout.trim() === '';
+    if (!(await headIsWanted())) return false;
+    const status = await host.execAsync('git', ['-C', repoDir, 'status', '--porcelain', '--untracked-files=normal'], {});
+    if (status.code !== 0 || status.stdout.trim() !== '') return false;
+    return await headIsWanted();
   } catch {
     return false;
   }
@@ -144,6 +151,30 @@ function lstatOrNull(p: string): Stats | null {
 }
 
 /**
+ * The content of `p` if it is a regular file, read through one handle opened
+ * once: the handle must be the very file lstat saw (same device and inode),
+ * so a swap for a link between the check and the open reads nothing.
+ * Undefined when there is no file, null when it is refused.
+ */
+export function readRegularFile(p: string, hooks: { afterLstat?: () => void } = {}): Buffer | null | undefined {
+  let seen: BigIntStats;
+  try { seen = lstatSync(p, { bigint: true }); } catch { return undefined; }
+  if (!seen.isFile()) return null;
+  hooks.afterLstat?.();
+  let fd: number;
+  try { fd = openSync(p, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); } catch { return null; }
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.dev !== seen.dev || opened.ino !== seen.ino) return null;
+    return readFileSync(fd);
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
  * The approved commit's files in a new folder (`base/tree`), read from git's
  * objects through a private index: the live checkout and its index are not
  * touched. Nothing edited, untracked or ignored in the checkout is copied, so
@@ -171,15 +202,14 @@ export async function snapshotFiles(repoDir: string, sha: string): Promise<{ bas
     // read another file) nor one the merge committed as a link or a folder
     // (the copy would write outside the snapshot). A fresh file, created
     // exclusively, receives it.
-    const dotEnv = join(repoDir, '.env');
-    const source = lstatOrNull(dotEnv);
-    if (source) {
-      if (!source.isFile()) return fail();
+    const content = readRegularFile(join(repoDir, '.env'));
+    if (content === null) return fail();
+    if (content !== undefined) {
       const target = join(tree, '.env');
       const committed = lstatOrNull(target);
       if (committed && !committed.isFile()) return fail();
       if (committed) unlinkSync(target);
-      writeFileSync(target, readFileSync(dotEnv), { flag: 'wx' });
+      writeFileSync(target, content, { flag: 'wx' });
     }
     return { base, tree };
   } catch {
@@ -192,6 +222,11 @@ function realOr(p: string): string {
   try { return realpathSync.native(p); } catch { return p; }
 }
 
+/** `p` with every link resolved, or null when it does not exist. */
+function realOrNull(p: string): string | null {
+  try { return realpathSync.native(p); } catch { return null; }
+}
+
 /** Whether `p` is `root` or below it (`..cache` is a name inside, not a way out). */
 function under(root: string, p: string): boolean {
   const rel = relative(root, p);
@@ -202,27 +237,57 @@ function under(root: string, p: string): boolean {
 const NOT_A_PATH = /^(?:docker-image:\/\/|service:)/i;
 const URL_LIKE = /^(?:[a-z][a-z0-9+.-]*:\/\/|git@)/i;
 
+/** A refusal goes to the log and to a notification: no credentials in it. */
+const clean = (text: string): string => redactText(redactUrlCredentials(text));
+
 /**
  * Why `services` (and what they depend on) cannot be rebuilt from the
  * snapshot `tree`, or null. Two ways out of the snapshot are refused:
  *  - a bind mount into it: the container would run on a folder removed
- *    after the build;
+ *    after the build (judged on the path as given and with links resolved:
+ *    either one inside refuses);
  *  - a build input outside it (context, Dockerfile, additional context, env
  *    file, secret or config file): files the card never covered, e.g. the
  *    live checkout, would enter the image while the model digest matches.
- * Paths are compared as given and with links resolved, so a link committed
- * in the snapshot cannot lead out of it either.
+ *    An input is judged on what it really is, every link resolved (a link
+ *    committed in the merge, to a file or a folder, cannot lead out); a
+ *    missing one on its nearest existing folder.
+ * The model must come from `snapshotConfigArgs` (--no-env-resolution):
+ * Compose's default output resolves env files and drops their paths.
+ * Credentials are removed from the answer.
  */
 export function snapshotProblem(config: unknown, tree: string, services: readonly string[]): string | null {
+  const problem = findSnapshotProblem(config, tree, services);
+  return problem === null ? null : clean(problem);
+}
+
+function findSnapshotProblem(config: unknown, tree: string, services: readonly string[]): string | null {
   type Build = { context?: unknown; dockerfile?: unknown; additional_contexts?: unknown };
   type Service = { volumes?: unknown; depends_on?: unknown; build?: unknown; env_file?: unknown };
   const model = (config ?? {}) as { services?: Record<string, Service>; secrets?: unknown; configs?: unknown };
   const all = model.services ?? {};
   const base = resolve(tree);
-  const roots = [...new Set([base, realOr(base)])];
-  const inside = (p: string): boolean => {
+  const realBase = realOr(base);
+  const roots = [...new Set([base, realBase])];
+  // A bind mount touching the snapshot, as written or as resolved.
+  const touches = (p: string): boolean => {
     const abs = resolve(base, p);
     return roots.some((r) => under(r, abs) || under(r, realOr(abs)));
+  };
+  // A build input really inside: its real path, or, when it does not exist,
+  // its nearest existing folder's real path plus the rest.
+  const inside = (p: string): boolean => {
+    let probe = resolve(base, p);
+    let rest = '';
+    let real = realOrNull(probe);
+    while (real === null) {
+      const up = dirname(probe);
+      if (up === probe) return false;
+      rest = rest ? join(basename(probe), rest) : basename(probe);
+      probe = up;
+      real = realOrNull(probe);
+    }
+    return under(realBase, rest ? join(real, rest) : real);
   };
   const strings = (v: unknown): string[] => (typeof v === 'string' ? [v]
     : Array.isArray(v) ? v.flatMap((x) => (typeof x === 'string' ? [x]
@@ -242,7 +307,7 @@ export function snapshotProblem(config: unknown, tree: string, services: readonl
     }
     for (const v of Array.isArray(service.volumes) ? service.volumes : []) {
       const { type, source } = (v ?? {}) as { type?: unknown; source?: unknown };
-      if (type === 'bind' && typeof source === 'string' && inside(source)) return `${name}: bind mount of ${source}`;
+      if (type === 'bind' && typeof source === 'string' && touches(source)) return `${name}: bind mount of ${source}`;
     }
     const build: Build | null = typeof service.build === 'string' ? { context: service.build }
       : service.build && typeof service.build === 'object' ? service.build as Build : null;
@@ -277,6 +342,16 @@ export function snapshotProblem(config: unknown, tree: string, services: readonl
   return null;
 }
 
+/**
+ * `docker compose config` of the snapshot for `services`, as JSON, with env
+ * files left as paths (--no-env-resolution, Docker Compose v5.6.1 has it):
+ * the default output resolves them into `environment` and drops the paths,
+ * which `snapshotProblem` must see.
+ */
+export function snapshotConfigArgs(dir: string, project: string, services: readonly string[]): string[] {
+  return composeArgs(dir, project, 'config', '--format', 'json', '--no-env-resolution', ...services);
+}
+
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 async function dockerOut(args: string[], cwd: string): Promise<string | null> {
@@ -290,7 +365,7 @@ async function dockerOut(args: string[], cwd: string): Promise<string | null> {
 
 /** Digest of the snapshot's resolved Compose model, null when Compose cannot resolve it. */
 async function modelOf(snap: DeploySnapshot): Promise<string | null> {
-  const out = await dockerOut(composeArgs(snap.dir, snap.project, 'config', '--format', 'json', ...(snap.services ?? [])), snap.dir);
+  const out = await dockerOut(snapshotConfigArgs(snap.dir, snap.project, snap.services ?? []), snap.dir);
   return out ? sha256(out) : null;
 }
 
@@ -320,7 +395,7 @@ export async function prepareDeploySnapshot(
   const dispose = () => { rmSync(files.base, { recursive: true, force: true }); };
   const refuse = (why: string): string => { dispose(); return why; };
   if (!composeFile(files.tree)) return refuse('the merge has no compose file');
-  const out = await dockerOut(composeArgs(files.tree, project, 'config', '--format', 'json', ...services), files.tree);
+  const out = await dockerOut(snapshotConfigArgs(files.tree, project, services), files.tree);
   if (!out) return refuse('Compose could not resolve the merge\'s model (an env file that is not committed?)');
   let config: unknown = null;
   try { config = JSON.parse(out); } catch { /* unreadable */ }
@@ -517,10 +592,11 @@ export async function handleMergeDeploy(
     askPerson: async () => {
       const prepared = await ports.snapshot(repoDir, sha, services);
       if (typeof prepared === 'string') {
-        console.warn(`[deploy] no snapshot of merge ${sha.slice(0, 8)}: ${prepared} — no card, no build`);
+        const why = clean(prepared);
+        console.warn(`[deploy] no snapshot of merge ${sha.slice(0, 8)}: ${why} — no card, no build`);
         notifyUser(
           `Rebuild not offered: ${services.join(', ')}`,
-          `Merge ${sha.slice(0, 8)} ("${task.title}") cannot be rebuilt from its commit: ${prepared}. ` +
+          `Merge ${sha.slice(0, 8)} ("${task.title}") cannot be rebuilt from its commit: ${why}. ` +
             `Manual rebuild: \`docker compose up -d --build ${services.join(' ')}\` (in ${repoDir}).`,
           { taskId: task.id },
         );

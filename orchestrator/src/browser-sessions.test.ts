@@ -385,7 +385,7 @@ const HARDENED = { SecurityOpt: ['no-new-privileges'], CapDrop: ['ALL'], PidsLim
 const SECCOMP_DAEMON = JSON.stringify(['name=seccomp,profile=default']);
 
 /** A docker that answers `inspect` of the browser with `config` (either format). */
-function runningDocker(slug: string, config: unknown, opts: { info?: string; live?: () => boolean } = {}) {
+function runningDocker(slug: string, config: unknown, opts: { info?: string; live?: () => boolean; running?: boolean } = {}) {
   const calls: string[] = [];
   const exec = (args: string[], _timeout: number): Run => {
     calls[calls.length] = args.join(' ');
@@ -398,6 +398,9 @@ function runningDocker(slug: string, config: unknown, opts: { info?: string; liv
         : { ok: true, out: JSON.stringify((config as { SecurityOpt?: unknown } | null)?.SecurityOpt ?? null), err: '' };
     }
     if (args[0] === 'info') return { ok: true, out: opts.info ?? SECCOMP_DAEMON, err: '' };
+    if (args[0] === 'inspect' && args.includes('{{.State.Running}}')) {
+      return { ok: true, out: (opts.running ?? true) ? 'true' : 'false', err: '' };
+    }
     return { ok: true, out: '', err: '' };
   };
   return { exec, calls };
@@ -583,7 +586,39 @@ test('P24.4: a Start never removes a found container whose hardening is unreadab
     () => startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec }),
     (err: Error) => /did not report|try again/i.test(err.message),
   );
-  assert.ok(!d.calls.some((c) => c === `rm -f timon-browser-${slug}` || c.startsWith('run')), d.calls.join(' | '));
+  // Nothing at all: neither the browser nor its relays.
+  assert.ok(!d.calls.some((c) => c.startsWith('rm') || c.startsWith('run')), d.calls.join(' | '));
+});
+
+// docker ps failed, the row says stopped, but the container runs hardened:
+// handed back, never removed, relays included.
+test('P24.4: a Start hands back a running hardened browser docker ps did not list', async () => {
+  const slug = `unlisted-${Date.now().toString(36)}`;
+  seedStopped(slug, 9320);
+  const d = runningDocker(slug, HARDENED, { live: () => false, running: true });
+  const session = await startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec });
+  assert.equal(session.status, 'running');
+  assert.equal(dbApi.getBrowserSession(slug)?.status, 'running');
+  assert.ok(!d.calls.some((c) => c.startsWith('rm') || c.startsWith('run')), d.calls.join(' | '));
+});
+
+// Only a container read and found without the hardening, or one that does not
+// run, is removed and recreated.
+test('P24.4: a Start removes a found container only once it is confirmed unhardened or stopped', async () => {
+  for (const [label, config, running] of [
+    ['unhardened', { ...HARDENED, CapDrop: null }, true],
+    ['hardened but not running', HARDENED, false],
+  ] as const) {
+    const slug = `confirmed-${Date.now().toString(36)}-${label.length}`;
+    seedStopped(slug, 9321);
+    const d = runningDocker(slug, config, { live: () => false, running });
+    await startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec });
+    const removed = d.calls.indexOf(`rm -f timon-browser-${slug}`);
+    assert.ok(removed >= 0, `${label}: removed: ${d.calls.join(' | ')}`);
+    const inspected = d.calls.findIndex((c) => c.includes('{{json .HostConfig}}') && c.endsWith(`timon-browser-${slug}`));
+    const relay = d.calls.findIndex((c) => c.startsWith('rm -f timon-cdp-'));
+    assert.ok(inspected >= 0 && inspected < relay, `${label}: inspected before any relay is removed`);
+  }
 });
 
 // Start while docker does not report how the running browser was started:

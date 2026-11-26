@@ -860,22 +860,35 @@ export async function startBrowserSession(
   const existing = dbApi.getBrowserSession(slug);
 
   // Leftover of a previous cycle (stopped container never cleaned, or crash between
-  // the run and the database write): `docker run` would refuse the name. The relay
-  // goes FIRST: docker refuses to remove a container whose network stack
-  // is borrowed by another.
+  // the run and the database write): `docker run` would refuse the name.
   const exists = (n: string) => options.exec
     ? exec(['inspect', '-f', '{{.Id}}', n], PS_TIMEOUT_MS).ok
     : containerExists(n);
+  // The browser is judged BEFORE anything is removed (P24.4): a docker ps that
+  // failed may have left a running browser off the list and its row stopped.
+  // Unreadable: nothing changes, relays included. Hardened and running: handed
+  // back, never removed. Only one confirmed unhardened, or not running, goes.
+  const browserFound = exists(name);
+  if (browserFound) {
+    const retry = 'docker did not report how the existing browser was started; nothing was changed, try again';
+    const state = inspectHardening(name, exec);
+    if (state === 'unreadable') throw new Error(retry);
+    if (state === 'hardened') {
+      const running = exec(['inspect', '-f', '{{.State.Running}}', name], PS_TIMEOUT_MS);
+      if (!running.ok) throw new Error(retry);
+      if (running.out.trim() === 'true') {
+        const row = dbApi.getBrowserSession(slug);
+        if (!row) throw new Error('a hardened browser runs for this project without its session record; nothing was changed');
+        if (row.status !== 'running') dbApi.setBrowserSessionStatus(slug, 'running', row.started_at ?? Date.now());
+        return enrich(dbApi.getBrowserSession(slug) ?? row);
+      }
+    }
+  }
+  // The relays go FIRST: docker refuses to remove a container whose network
+  // stack is borrowed by another.
   if (exists(proxyName(slug))) exec(['rm', '-f', proxyName(slug)], STOP_TIMEOUT_MS);
   if (exists(webProxyName(slug))) exec(['rm', '-f', webProxyName(slug)], STOP_TIMEOUT_MS);
-  if (exists(name)) {
-    // Found but not listed as running: removed only once docker said how it
-    // was started (P24.4); a browser docker cannot describe is left alone.
-    if (inspectHardening(name, exec) === 'unreadable') {
-      throw new Error('docker did not report how the existing browser was started; nothing was changed, try again');
-    }
-    exec(['rm', '-f', name], STOP_TIMEOUT_MS);
-  }
+  if (browserFound) exec(['rm', '-f', name], STOP_TIMEOUT_MS);
 
   const used = options.exec ? new Set<number>() : publishedHostPorts();
   for (const p of dbApi.reservedBrowserCdpPorts(slug)) used.add(p);
