@@ -1247,6 +1247,20 @@ test('an accepted replacement, rewording or move onto a rule that is already the
   assert.equal(dbApi.getRule(there)!.tier, 'core');
 });
 
+test('a move that lowers the level onto a core rule already there is refused, not silently kept core', async () => {
+  const old = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'ocelot moved down', tier: 'core' });
+  const there = dbApi.insertRule({ scope: 'global', kind: 'pitfall', text: 'ocelot moved down', tier: 'core' });
+  applyBackfillDecisions([{ id: old, action: 'update', scope: 'global', tier: 'normal' }], [dbApi.getRule(old)!], 'project', 'proj-a', new Set(['proj-a']), randomUUID());
+  const card = dbApi.listPendingProposals().find((p) => p.target_rule_id === old)!;
+  assert.equal(JSON.parse(card.change!).tier, 'normal', 'the card promises the lower level');
+  assert.equal((await decide(card.id)).status, 409, 'the result would differ from what the card says');
+  assert.equal(dbApi.decideProposal(card.id, 'accepted', { actor: 'x' }), undefined);
+  assert.equal(dbApi.getProposal(card.id)!.status, 'pending', 'it can still be rejected');
+  assert.deepEqual([dbApi.getRule(old)!.status, dbApi.getRule(old)!.tier], ['active', 'core']);
+  assert.deepEqual([dbApi.getRule(there)!.status, dbApi.getRule(there)!.tier], ['active', 'core']);
+  assert.equal((await call('POST', `/api/memory/proposals/${card.id}`, { kind: 'cookie', token: adminSession }, { action: 'reject' })).status, 200);
+});
+
 test('accepting vouches for the exact words of the card, and for no look-alike', () => {
   const look = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'serval: git branch -D x' });
   const id = dbApi.insertProposal({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'serval: git branch -d x', ownerUserId: owner.id });

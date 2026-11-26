@@ -9033,6 +9033,17 @@ export const dbApi = {
     const change = p.change ? JSON.parse(p.change) as MemoryRuleChange : {};
     return change.into !== undefined && !same(change.into, change.intoState);
   },
+  /** A move whose wording is already a core rule where it goes: that rule takes it over and
+   *  stays core, so a card that lowers the level would not do what it says. */
+  proposalLowersCoreRule(p: Pick<MemoryProposalRow, 'action' | 'target_rule_id' | 'change'>): boolean {
+    if (p.action !== 'update' || p.target_rule_id === null) return false;
+    const target = this.getRule(p.target_rule_id);
+    if (!target) return false;
+    const { into: _into, intoState: _state, ...patch } = JSON.parse(p.change ?? '{}') as MemoryRuleChange;
+    if (!patch.scope) return false;
+    const there = this.findActiveRuleByText({ ...target, ...patch }, target.id, true);
+    return there?.tier === 'core' && (patch.tier ?? target.tier) !== 'core';
+  },
   /** Decide a proposal. On 'accepted': insert the corresponding curated rule, or apply a
    *  merge or a change to its target. Sessions are fenced by the caller
    *  (`memory-session-fence.ts`). */
@@ -9043,7 +9054,7 @@ export const dbApi = {
   ): MemoryRuleRow | undefined {
     const p = this.getProposal(id);
     if (!p || p.status !== 'pending') return undefined;
-    if (status === 'accepted' && this.proposalStale(p)) return undefined;
+    if (status === 'accepted' && (this.proposalStale(p) || this.proposalLowersCoreRule(p))) return undefined;
     const now = Date.now();
     let rule: MemoryRuleRow | undefined;
     // Nobody vouched for it yet: the person who accepts the same words does.

@@ -354,6 +354,10 @@ export function registerRoutes(app: Router): void {
         res.status(409).json(apiError('proposal_refused', 'the rule this proposal changes is gone or was changed since'));
         return;
       }
+      if (changed && status === 'accepted' && dbApi.proposalLowersCoreRule(p)) {
+        res.status(409).json(apiError('proposal_refused', 'the same rule is already core where this moves it; it would stay core, not take the lower level'));
+        return;
+      }
       if (changed) {
         const actor = requestActor(req);
         rule = acceptMemoryProposal(p, status, actor.id);

@@ -1088,6 +1088,8 @@ Memory (rules injected into agents — a mission proposes, a person accepts):
                                [--text-file PATH] [--json]
       defaults: --scope agent, --kind pitfall, agent = $TIMON_AGENT, project = $TIMON_PROJECT.
       This is THE way to memorize: writing to pieges.md no longer injects anything.
+      From a mission it is a proposal at level normal: --scope role|global becomes its
+      project (agent without one), --tier is ignored; --json shows what was proposed.
       The same words on the same scope, case and spacing aside, are refused (exit 3).
   timon memory rule list [--scope …] [--agent NAME] [--project SLUG] [--json]
   timon memory rule rm <id>
