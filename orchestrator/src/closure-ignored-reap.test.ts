@@ -17,8 +17,12 @@ process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-closure-ignored-test-
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 process.env.TIMON_REAP_IDLE_MS = '60000';
 process.env.TIMON_REAP_ORPHAN_GRACE_MS = '60000';
+process.env.TIMON_BACKGROUND_MODEL_CALLS = 'closure_question';
 
 const { dbApi } = await import('./db.js');
+const { invalidateSettingsCache, setSetting } = await import('./settings.js');
+setSetting('TIMON_BACKGROUND_MODEL_CALLS', 'closure_question');
+invalidateSettingsCache();
 const { bus } = await import('./bus.js');
 const { watchMissionComplete, reconcileOrphanedTasks } = await import('./dispatcher.js');
 const { askUnclosedTaskMission, handleTurnStarted } = await import('./wake.js');
@@ -42,6 +46,10 @@ registerDialect('closure-ignored-test', 'closure-ignored-one-shot', oneShot);
 registerProfile('closure-ignored-test', {
   id: 'closure-ignored-one-shot', dialect: 'closure-ignored-one-shot', label: 'One shot', vendor: 'Test', custom: true,
   defaultModel: 'witness', models: [{ slug: 'witness', label: 'Witness' }],
+});
+registerProfile('closure-ignored-test', {
+  id: 'closure-ignored-no-tools', dialect: 'closure-ignored-one-shot', label: 'No tools', vendor: 'Test', custom: true,
+  defaultModel: 'witness', models: [{ slug: 'witness', label: 'Witness' }], capabilities: { timonMcp: false },
 });
 
 const delivered = async (): Promise<string> => 'delivered';
@@ -190,19 +198,145 @@ test('the reaper itself: an idle one-shot task mission that ignored its question
   } finally { stop(); }
 });
 
-test('a manual kill (DELETE /api/missions/:id, a plugin missions.kill) stays a system death', async () => {
+test('a question the background gate refuses: the idle reap ends the task instead of running it again', async (t) => {
+  const allow = (reasons: string): void => {
+    process.env.TIMON_BACKGROUND_MODEL_CALLS = reasons;
+    setSetting('TIMON_BACKGROUND_MODEL_CALLS', reasons);
+    invalidateSettingsCache();
+  };
+  allow('');
+  t.after(() => { allow('closure_question'); });
+  const stop = watchMissionComplete();
+  try {
+    const { taskId, missionId } = reviewMission();
+    dbApi.setMissionLlmOverrides(missionId, 'closure-ignored-one-shot', 'witness');
+    await cleanTurnsEnd(missionId, 1, async () => assert.fail('nothing is sent'));
+    reapStaleMissions([], Date.now() + 10 * 60_000);
+    const task = dbApi.getTask(taskId);
+    assert.equal(task?.status, 'BLOCKED');
+    assert.match(task?.blocked_reason_code ?? '', /task_auto_close_no_evidence/);
+    assert.equal(task?.requeue_count, 0);
+
+    // Nobody asked the agent: what looks like proof of work is not its word that it is
+    // finished (it may wait for a command it left running), so nothing becomes DONE.
+    t.mock.method(dbApi, 'countUiDocuments', () => ({ total: 1 }));
+    const doc = reviewMission();
+    dbApi.updateTask(doc.taskId, { type: 'doc' });
+    await cleanTurnsEnd(doc.missionId, 1);
+    reapedIdle(doc.missionId);
+    assert.equal(dbApi.getTask(doc.taskId)?.status, 'BLOCKED');
+    assert.match(dbApi.getTask(doc.taskId)?.blocked_reason_code ?? '', /"missing":"answer"/);
+
+    // A backend without Timon tools can never close a task, but a reply nobody asked
+    // about may be a wait for more: it is no report, whatever the type.
+    const toolless = (type: 'doc' | 'research' | 'code') => {
+      const m = reviewMission();
+      dbApi.updateTask(m.taskId, { type });
+      dbApi.setMissionLlmOverrides(m.missionId, 'closure-ignored-no-tools', 'witness');
+      dbApi.insertEvent(m.missionId, 'assistant', { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Report.' }] } });
+      dbApi.insertEvent(m.missionId, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'Report.' });
+      return m;
+    };
+    t.mock.method(dbApi, 'countUiDocuments', () => ({ total: 0 }));
+    for (const type of ['doc', 'research', 'code'] as const) {
+      const m = toolless(type);
+      await cleanTurnsEnd(m.missionId, 1);
+      reapedIdle(m.missionId);
+      assert.equal(dbApi.getTask(m.taskId)?.status, 'BLOCKED', type);
+    }
+
+    // A session that exits cleanly after the refusal was not asked either.
+    const clean = toolless('code');
+    await cleanTurnsEnd(clean.missionId, 1);
+    assert.equal(dbApi.getMission(clean.missionId)?.closure_ignored, 3);
+    dbApi.finishMission(clean.missionId, 'completed', 0);
+    bus.publish({ kind: 'mission_complete', missionId: clean.missionId, status: 'completed', exitCode: 0, reason: null });
+    assert.equal(dbApi.getTask(clean.taskId)?.status, 'BLOCKED');
+    assert.match(dbApi.getTask(clean.taskId)?.blocked_reason_code ?? '', /"missing":"answer"/);
+
+    // A turn that failed but may be answered is no clean end.
+    const failed = reviewMission();
+    dbApi.insertEvent(failed.missionId, 'result', { type: 'result', subtype: 'error', is_error: true, error: 'provider down' });
+    await cleanTurnsEnd(failed.missionId, 1);
+    reapedIdle(failed.missionId);
+    assert.equal(dbApi.getTask(failed.taskId)?.status, 'PENDING');
+
+    // A turn cut short is still a system death: nothing ended cleanly there.
+    const cut = reviewMission();
+    await cleanTurnsEnd(cut.missionId, 1);
+    handleTurnStarted(cut.missionId);
+    reapedIdle(cut.missionId);
+    assert.equal(dbApi.getTask(cut.taskId)?.status, 'PENDING');
+  } finally { stop(); }
+});
+
+test('a mission whose question was refused hands its task to a person when its process is lost, whoever notices', async (t) => {
+  const allow = (reasons: string): void => {
+    process.env.TIMON_BACKGROUND_MODEL_CALLS = reasons;
+    setSetting('TIMON_BACKGROUND_MODEL_CALLS', reasons);
+    invalidateSettingsCache();
+  };
+  allow('');
+  t.after(() => { allow('closure_question'); });
+  const { sweepZombieMissions } = await import('./agent.js');
+  const refused = async () => {
+    const m = reviewMission();
+    await cleanTurnsEnd(m.missionId, 1);
+    assert.equal(dbApi.getMission(m.missionId)?.closure_ignored, 3);
+    return m;
+  };
+  const handedOver = (taskId: string, what: string): void => {
+    const task = dbApi.getTask(taskId);
+    assert.deepEqual([task?.status, task?.requeue_count], ['BLOCKED', 0], what);
+    assert.match(task?.blocked_reason_code ?? '', /"missing":"answer"/, what);
+  };
+  const stop = watchMissionComplete();
+  try {
+    const orphan = await refused();
+    dbApi.setMissionLlmOverrides(orphan.missionId, 'claude', 'witness');
+    reapStaleMissions([], Date.now() + 10 * 60_000);
+    handedOver(orphan.taskId, 'the reaper');
+
+    const swept = await refused();
+    const cut = await refused();
+    handleTurnStarted(cut.missionId);
+    sweepZombieMissions();
+    handedOver(swept.taskId, 'the boot sweep');
+    assert.equal(dbApi.getTask(cut.taskId)?.status, 'PENDING', 'control: a turn cut short is a system death');
+
+    const killed = await refused();
+    killedBy(killed.missionId);
+    assert.equal(dbApi.getTask(killed.taskId)?.status, 'PENDING', 'control: a config reload stays one');
+  } finally { stop(); }
+
+  // The daemon stopped between the mark and the task.
+  const half = await refused();
+  dbApi.confirmClosureIgnoredReap(half.missionId);
+  dbApi.finishMission(half.missionId, 'failed', -1, 'crash');
+  await reconcileOrphanedTasks();
+  handedOver(half.taskId, 'a confirmation cut short');
+
+  const missed = await refused();
+  sweepZombieMissions();
+  await reconcileOrphanedTasks();
+  handedOver(missed.taskId, 'the reconcile, when the event was lost');
+});
+
+test('a manual kill (DELETE /api/missions/:id, a plugin missions.kill) is user_stop, never a system death', async () => {
   const stop = watchMissionComplete();
   try {
     const { taskId, missionId } = reviewMission();
     await cleanTurnsEnd(missionId, 3);
-    assert.equal(killAgent(missionId, { source: 'DELETE /api/missions/:id' }), 'closed');
-    assert.equal(dbApi.getMission(missionId)?.interrupted_reason, 'killed');
+    assert.equal(killAgent(missionId, { source: 'DELETE /api/missions/:id', reason: 'user_stop' }), 'closed');
+    assert.equal(dbApi.getMission(missionId)?.interrupted_reason, 'user_stop');
     assert.equal(dbApi.getMission(missionId)?.closure_ignored, 1, 'never confirmed');
-    assertSystemDeath(taskId);
+    assert.equal(dbApi.getTask(taskId)?.interrupted_reason, 'user_stop');
+    assert.equal(dbApi.getTask(taskId)?.status, 'BLOCKED');
+    assert.equal(dbApi.getTask(taskId)?.requeue_count, 0);
   } finally { stop(); }
 });
 
-test('a scope stop stays a system death', async () => {
+test('a scope stop is user_stop, never a system death', async () => {
   const stop = watchMissionComplete();
   try {
     const { taskId, missionId } = reviewMission();
@@ -213,11 +347,11 @@ test('a scope stop stays a system death', async () => {
     });
     const report = stopScope({ agent: 'p.reviewer' }, { owner: undefined, by: 'test' });
     assert.ok(report.missions.some((m) => m.id === missionId));
-    assert.equal(dbApi.getMission(missionId)?.interrupted_reason, 'killed');
-    assertSystemDeath(taskId);
+    assert.equal(dbApi.getMission(missionId)?.interrupted_reason, 'user_stop');
     // The stop blocks the task itself, before the kill: the person's verdict stands.
     assert.equal(dbApi.getTask(taskId)?.status, 'BLOCKED');
     assert.match(dbApi.getTask(taskId)?.blocked_reason ?? '', /Stopped by test/);
+    assert.equal(dbApi.getTask(taskId)?.requeue_count ?? 0, 0);
   } finally { stop(); }
 });
 

@@ -29,6 +29,12 @@ import { GLOBAL_MEMORY_DIR } from './paths.js';
 import { settingBool, settingNum, settingStr } from './settings.js';
 import { oneShotTarget } from './backends/index.js';
 import { isObjectivesPlaceholder } from './global-digest.js';
+import {
+  backgroundCallAllowed,
+  countedOneShot,
+  type ModelCallRequester,
+  type NightlyJobClock,
+} from './background-model-calls.js';
 
 const TICK_MS = 30 * 60_000;
 
@@ -117,7 +123,12 @@ function needsScoring(r: ProjectRow, now: number, force: boolean): boolean {
   return false;
 }
 
-async function scoreProject(slug: string, objectives: string, now: number): Promise<boolean> {
+async function scoreProject(
+  slug: string,
+  objectives: string,
+  now: number,
+  requestedBy: ModelCallRequester,
+): Promise<boolean> {
   const meta = dbApi.getProjectRow(slug);
   if (!meta) return false;
   const userMsg = `# The user's profitability grid (their objectives)\n${objectives}\n\n` +
@@ -129,7 +140,8 @@ async function scoreProject(slug: string, objectives: string, now: number): Prom
   const { name, cfg } = baseCfg(slug);
   let out: string;
   try {
-    out = await oneShotPrompt(name, cfg, userMsg, SCORE_SYSTEM_PROMPT);
+    out = await countedOneShot('project_score', requestedBy, (beforeLaunch) =>
+      oneShotPrompt(name, cfg, userMsg, SCORE_SYSTEM_PROMPT, undefined, undefined, beforeLaunch));
   } catch (err) {
     console.warn(`[score] ${slug}: estimate failed — ${(err as Error).message}`);
     return false;
@@ -146,7 +158,11 @@ async function scoreProject(slug: string, objectives: string, now: number): Prom
 }
 
 /** Scoring pass over all the eligible active projects. */
-export async function runScoringPass(force = false): Promise<{ scored: number; skipped: number }> {
+export async function runScoringPass(
+  force = false,
+  opts: { requestedBy?: ModelCallRequester } = {},
+): Promise<{ scored: number; skipped: number }> {
+  const requestedBy = opts.requestedBy ?? 'background';
   const now = Date.now();
   const objectives = readObjectivesFull();
   const rows = dbApi.listProjectRows();
@@ -158,7 +174,8 @@ export async function runScoringPass(force = false): Promise<{ scored: number; s
   console.log(`[score] pass: ${targets.length} project(s) to score (force=${force})`);
   let scored = 0;
   for (const r of targets) {
-    try { if (await scoreProject(r.slug, objectives, now)) scored++; }
+    if (requestedBy !== 'person' && !backgroundCallAllowed('project_score')) break;
+    try { if (await scoreProject(r.slug, objectives, now, requestedBy)) scored++; }
     catch (err) { console.error(`[score] error ${r.slug}: ${(err as Error).message}`); }
     await new Promise((res) => setTimeout(res, settingNum('TIMON_SCORE_SPACING_MS')));
   }
@@ -166,27 +183,31 @@ export async function runScoringPass(force = false): Promise<{ scored: number; s
   return { scored, skipped: rows.length - targets.length };
 }
 
-export function startProjectScorer(): () => void {
+export function startProjectScorer(deps: NightlyJobClock = {}): () => void {
   if (!settingBool('TIMON_SCORE_ENABLED')) {
     console.log('[score] disabled (TIMON_SCORE_ENABLED=0)');
     return () => { /* nothing was started */ };
   }
+  const nowFn = deps.now ?? (() => new Date());
+  const setInt = deps.setInterval ?? setInterval;
+  const clearInt = deps.clearInterval ?? clearInterval;
+  const tickMs = deps.tickMs ?? TICK_MS;
   let lastRunDay = '';
   const tick = () => {
-    const now = new Date();
+    const now = nowFn();
     const day = now.toISOString().slice(0, 10);
     const h = now.getHours();
     if (day === lastRunDay) return;
     if (h < settingNum('TIMON_SCORE_HOUR') || h >= settingNum('TIMON_SCORE_HOUR') + settingNum('TIMON_SCORE_WINDOW_H')) return;
     lastRunDay = day;
-    runScoringPass(false).catch((err) => console.error(`[score] pass failed: ${(err as Error).message}`));
+    runScoringPass(false, { requestedBy: 'background' }).catch((err) => console.error(`[score] pass failed: ${(err as Error).message}`));
   };
-  const timer = setInterval(tick, TICK_MS);
+  const timer = setInt(tick, tickMs);
   console.log(`[score] active (window ${settingNum('TIMON_SCORE_HOUR')}h–${settingNum('TIMON_SCORE_HOUR') + settingNum('TIMON_SCORE_WINDOW_H')}h, model ${settingStr('TIMON_SCORE_MODEL')})`);
-  return () => clearInterval(timer);
+  return () => clearInt(timer);
 }
 
-/** Backfill / manual trigger (debug endpoint). force=true = score everything. */
+/** Backfill / manual trigger (debug endpoint). Person HTTP. force=true = score everything. */
 export async function runScoringNow(force = true): Promise<{ scored: number; skipped: number }> {
-  return runScoringPass(force);
+  return runScoringPass(force, { requestedBy: 'person' });
 }

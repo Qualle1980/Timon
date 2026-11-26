@@ -20,6 +20,8 @@ const replayMission = db.transaction((missionId: string, traceId: string): { eve
   for (const event of dbApi.listEvents(missionId)) {
     let payload: unknown;
     try { payload = JSON.parse(event.payload); } catch { continue; }
+    // From before turns were worked out: its figures may be running totals.
+    if (event.type === 'result') payload = { timon_turn_usage: {}, ...(payload as Record<string, unknown>) };
     const ops = streamJsonSpans({ type: event.type, payload } as NormalizedEvent, state, event.id);
     if (ops.length) {
       const changed = dbApi.upsertSpans(ops);

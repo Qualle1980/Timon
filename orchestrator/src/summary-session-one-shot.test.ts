@@ -102,6 +102,34 @@ async function run(
   return { out, launch: () => launches[before]! };
 }
 
+test('a background call withdrawn during the handshake sends no prompt and is not counted as made', async () => {
+  const { countedOneShot, BackgroundCallWithdrawnError } = await import('./background-model-calls.js');
+  const { db } = await import('./db.js');
+  const allow = (value: string): void => { process.env.TIMON_BACKGROUND_MODEL_CALLS = value; invalidateSettingsCache(); };
+  process.env.TIMON_SESSION_ONE_SHOT_OPEN_MS = String(OPEN_MS);
+  agentEnv = {};
+  const counts = () => db.prepare("SELECT allowed, refused, made, unknown FROM background_model_call_counts WHERE reason = 'project_score'").get() as Record<string, number> | undefined;
+  const ask = (withdraw: boolean) => countedOneShot('project_score', 'background', (beforeLaunch) =>
+    oneShotPrompt('acme.summarizer', cfg, 'hello', 'Summarize.', undefined, undefined, (opts) => {
+      beforeLaunch!(opts);
+      // The process is about to start: the handshake is still ahead.
+      if (withdraw && !opts?.checkOnly) allow('');
+    }));
+  try {
+    allow('project_score');
+    assert.equal(await ask(false), 'Hello');
+    const control = counts()!;
+    assert.deepEqual([control.made, control.unknown], [1, 0], 'control: an allowed call is made');
+    await assert.rejects(ask(true), BackgroundCallWithdrawnError);
+    const after = counts()!;
+    assert.deepEqual([after.made, after.unknown, after.refused], [1, 0, 1]);
+    await stopped(launches.at(-1)!.child);
+  } finally {
+    delete process.env.TIMON_BACKGROUND_MODEL_CALLS;
+    invalidateSettingsCache();
+  }
+});
+
 test('opencode: the summary comes back through a throwaway session, a model the agent cannot set is tolerated, the process is stopped', async () => {
   const { out, launch } = await run('hello', { FAKE_ACP_NO_SET_MODEL: '1' });
   assert.equal(await out, 'Hello');
@@ -116,6 +144,15 @@ test('opencode: the session is opened with no Timon server', async () => {
   const { out, launch } = await run('mcp');
   assert.deepEqual(JSON.parse(await out), []);
   await stopped(launch().child);
+});
+
+test('opencode: a launch refused at the last moment starts no process', async () => {
+  const before = launches.length;
+  await assert.rejects(
+    oneShotPrompt('acme.summarizer', cfg, 'hello', 'Summarize.', undefined, undefined, () => { throw new Error('withdrawn'); }),
+    /withdrawn/,
+  );
+  assert.equal(launches.length, before);
 });
 
 test('a tool use the agent asks for is refused', async () => {

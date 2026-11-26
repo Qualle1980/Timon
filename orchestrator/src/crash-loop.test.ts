@@ -100,7 +100,7 @@ test('a death past the cap is still counted, so the database knows the loop', ()
 });
 
 test('a backend outage or a human stop never counts toward a crash loop', () => {
-  for (const reason of ['rate_limit', 'exhausted', 'backend_unavailable', 'stopped'] as const) {
+  for (const reason of ['rate_limit', 'exhausted', 'backend_unavailable', 'stopped', 'user_stop'] as const) {
     const id = newTask();
     dispatch(id);
     assert.equal(dbApi.setTaskInterrupted(id, reason, 'not the task'), 'blocked');

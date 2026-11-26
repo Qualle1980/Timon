@@ -13,6 +13,15 @@
  * exited, what it left behind is reparented and no parent pid leads to it any
  * more, whereas the group still holds it and the kernel signals it atomically.
  *
+ * A polite interrupt stays on the held root only (`child.kill(SIGTERM)`): the CLI
+ * finishes its turn. On POSIX a stop asks first (SIGTERM) and forces the end after
+ * a grace so a file being written can finish. Windows has no such request for a
+ * console program (`taskkill` without `/F` is refused, SIGTERM ends it at once):
+ * there a stop ends the tree at once. Never signal by a raw pid that may
+ * have been reused: only through the child we hold, and only while it has not
+ * exited. Without a Windows job object, a grandchild whose parent already exited
+ * (reparented) cannot be reached from a dead root — that is a known gap.
+ *
  * Never throws: the child may already be gone.
  */
 import type { ChildProcess } from 'node:child_process';
@@ -26,23 +35,52 @@ import type { ExecResult, SpawnOpts } from './types.js';
  */
 const TASKKILL_WAIT_MS = 1_500;
 
+/** Default grace between the request to end and the forced end, on POSIX. */
+export const MISSION_STOP_GRACE_MS = 3_000;
+
+function alreadyExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
 /**
- * Returns at once on every platform: on Windows the root ends a little later, and
- * a caller that needs it gone waits for its `exit`. `taskkill` is started before
- * this returns, so a daemon exiting right after still takes the tree.
+ * Asks a POSIX child to end: its group where it was started detached, else the
+ * held root. No-op once it has exited (its pid may belong to someone else).
  */
-export function killProcessTree(child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
+export function softStopProcessTree(child: ChildProcess): void {
+  if (alreadyExited(child)) return;
+  const pid = child.pid;
+  if (pid !== undefined && pid > 1) {
+    try { process.kill(-pid, 'SIGTERM'); return; } catch { /* already gone, or no group */ }
+  }
+  try { child.kill('SIGTERM'); } catch { /* already gone */ }
+}
+
+/**
+ * Forced end of the tree. Returns at once on every platform: on Windows the root
+ * ends a little later, and a caller that needs it gone waits for its `exit`.
+ * `taskkill /T /F` is started before this returns, so a daemon exiting right
+ * after still takes the tree. No-op when the held child has already exited.
+ */
+export function killProcessTree(
+  child: ChildProcess,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  if (alreadyExited(child)) return;
   const endRoot = () => { try { child.kill('SIGTERM'); } catch { /* already gone */ } };
   if (platform !== 'win32' || !child.pid) { endRoot(); return; }
-  // `exit` can precede `close`: Windows may already have reused the root's pid.
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  const answer = getHost().execAsync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { timeout: 5_000, windowsHide: true });
+  let answer: Promise<ExecResult>;
+  try {
+    answer = getHost().execAsync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { timeout: 5_000, windowsHide: true });
+  } catch {
+    endRoot();
+    return;
+  }
   let ended = false;
   const endOnce = () => {
     if (ended) return;
     ended = true;
     clearTimeout(wait);
-    endRoot();
+    if (!alreadyExited(child)) endRoot();
   };
   const wait = setTimeout(endOnce, TASKKILL_WAIT_MS);
   wait.unref();
@@ -53,15 +91,64 @@ export function killProcessTree(child: ChildProcess, platform: NodeJS.Platform =
 /**
  * Signals the group of a child started with `detached: true` (POSIX), and falls
  * back on `killProcessTree` where there is no group: Windows, or a group gone.
+ * No-op when the held child has already exited (except POSIX group signal, which
+ * still reaches members after the leader is gone).
  */
 export function stopProcessGroup(child: ChildProcess, signal: NodeJS.Signals, platform: NodeJS.Platform = process.platform): void {
   const pid = child.pid;
   // Negative pid = the group `detached` gave it. Never 0, which is our own
-  // group, nor 1: -1 reaches every process this user may signal.
+  // group, nor 1: -1 reaches every process this user may signal. A group can
+  // still be signalled after its leader exits; on Windows there is no group.
   if (platform !== 'win32' && pid !== undefined && pid > 1) {
     try { process.kill(-pid, signal); return; } catch { /* already gone, or no group */ }
   }
   killProcessTree(child, platform);
+}
+
+/** Ends a held child for good: its tree on Windows, its group and itself on POSIX. */
+export function forceEndProcessTree(child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
+  if (alreadyExited(child)) return;
+  stopProcessGroup(child, 'SIGKILL', platform);
+  // A mission is not detached: without a group the call above only asked (SIGTERM).
+  if (platform !== 'win32') { try { child.kill('SIGKILL'); } catch { /* already gone */ } }
+}
+
+/**
+ * Asks the tree to end, then forces it after `graceMs`; Windows forces at once.
+ * Interrupt stays elsewhere (`child.kill(SIGTERM)` on the root only).
+ */
+export function stopProcessTreeWithGrace(
+  child: ChildProcess,
+  opts: { graceMs?: number; platform?: NodeJS.Platform; log?: (line: string) => void } = {},
+): void {
+  if (alreadyExited(child)) return;
+  const platform = opts.platform ?? process.platform;
+  const graceMs = opts.graceMs ?? MISSION_STOP_GRACE_MS;
+  const log = opts.log ?? ((line: string) => { console.warn(line); });
+  if (platform === 'win32') {
+    log(`[stop] forced end pid=${child.pid ?? '?'} at ${new Date().toISOString()}`);
+    forceEndProcessTree(child, platform);
+    return;
+  }
+  const softAt = Date.now();
+  log(`[stop] soft stop pid=${child.pid ?? '?'} at ${new Date(softAt).toISOString()}`);
+  softStopProcessTree(child);
+  const force = () => {
+    settle();
+    if (alreadyExited(child)) return;
+    const forcedAt = Date.now();
+    log(`[stop] forced end pid=${child.pid ?? '?'} at ${new Date(forcedAt).toISOString()} (${forcedAt - softAt} ms after soft)`);
+    forceEndProcessTree(child, platform);
+  };
+  const timer = setTimeout(force, graceMs);
+  timer.unref();
+  // A daemon that exits inside the grace must not leave the tree to run on.
+  process.once('exit', force);
+  function settle(): void {
+    clearTimeout(timer);
+    process.off('exit', force);
+  }
+  child.once('exit', settle);
 }
 
 /** What a program that left the group keeps open is given this long after its exit. */

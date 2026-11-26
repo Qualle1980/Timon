@@ -21,7 +21,7 @@ import { AgentFacets } from './agent-facets';
 import { nodeTypeLabel } from './node-catalog';
 import { RunStatusBadge, TraceTimeline, type TraceGroup } from './trace-panel';
 import { WorkflowCanvas, type CanvasSelection } from './workflow-canvas';
-import { formatDuration, formatRelative, formatTokens, parseDefinition, runDuration, safeJson, sameJson, type NodeType, type RunNode, type TraceSpan, type Workflow, type WorkflowDefinition, type WorkflowRun } from './types';
+import { formatDuration, formatRelative, formatTokensKnown, parseDefinition, runDuration, safeJson, sameJson, type NodeType, type RunNode, type TraceSpan, type Workflow, type WorkflowDefinition, type WorkflowRun } from './types';
 
 const ACTIVE = new Set(['pending', 'running', 'waiting']);
 
@@ -167,7 +167,7 @@ export function WorkflowRunPage({ slug, runId }: { slug: string; runId: string }
   const { run, workflow } = detail;
   const slugValue = slug || workflow?.slug || '';
   const trigger = safeJson(run.trigger) as { kind?: string } | null;
-  const tokens = (run.tokens_in ?? 0) + (run.tokens_out ?? 0);
+  const tokens = formatTokensKnown(run.tokens_in, run.tokens_out);
   const selectedLabel = selection?.kind === 'node' ? definition.nodes.find((node) => node.id === selection.id)?.label ?? selection.id : null;
 
   return (
@@ -182,8 +182,8 @@ export function WorkflowRunPage({ slug, runId }: { slug: string; runId: string }
         <div className="ml-auto flex items-center gap-3 text-[11px] tabular-nums text-muted-foreground">
           <span title={formatDateTime(run.started_at)}>{formatRelative(run.started_at)}</span>
           <span>{formatDuration(runDuration(run))}</span>
-          <span>{t('workflows.builder.tokens', { n: formatTokens(tokens) })}</span>
-          {run.cost_usd ? <span>${run.cost_usd.toFixed(3)}</span> : null}
+          <span>{t('workflows.builder.tokens', { n: tokens })}</span>
+          {run.cost_usd != null ? <span>${run.cost_usd.toFixed(3)}</span> : null}
           {run.error && <span className="max-w-[24ch] truncate text-destructive" title={run.error}>{run.error}</span>}
         </div>
         {active && (

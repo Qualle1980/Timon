@@ -30,6 +30,8 @@ function researchMission(opts: { withResult?: 'ok' | 'error' | 'none' } = {}) {
   const missionId = randomUUID();
   dbApi.createTask(taskId, 'research topic', 'p.researcher', { type: 'research' });
   dbApi.createMission(missionId, 'p.researcher', 'research');
+  // A file's time comes from the file system, which lags a few ms behind the clock.
+  db.prepare('UPDATE missions SET started_at = started_at - 1000 WHERE id = ?').run(missionId);
   dbApi.assignTaskMission(taskId, missionId);
   if (opts.withResult === 'ok') {
     dbApi.insertEvent(missionId, 'assistant', {

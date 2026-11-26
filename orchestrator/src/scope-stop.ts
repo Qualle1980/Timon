@@ -263,7 +263,7 @@ export function stopScope(scope: StopScope, opts: { owner: string | undefined; b
 
   const outcomes = new Map<string, StopReport['missions'][number]['outcome']>();
   const kill = (id: string) => {
-    if (!outcomes.has(id)) outcomes.set(id, killAgent(id, { source: 'stop scope', actor: opts.by, detail: `${resolved.kind} ${resolved.name}` }));
+    if (!outcomes.has(id)) outcomes.set(id, killAgent(id, { source: 'stop scope', actor: opts.by, detail: `${resolved.kind} ${resolved.name}`, reason: 'user_stop' }));
   };
   for (const run of done.runs) cancelRun(run.id, kill);
   const reports = done.runs.length === 0 ? [] : db.prepare(

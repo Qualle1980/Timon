@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { missionFigures } from './turn-usage-footer';
 import { Plus, Tag } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -46,17 +47,11 @@ export function MissionCard({
   const current = missions.find((m) => m.id === currentMissionId) ?? null;
   const catalog = useBackendCatalog();
   const modelShort = model.replace(/^claude-/, '').replace(/-\d{8}$/, '');
-  // Cost/tokens: prefer the live SSE-driven `stats` (updates while a mission
-  // runs), fall back to the mission row (covers historical / replayed views
-  // where `stats` is reset to 0).
-  const mergedCost: number | null =
-    stats.cost > 0 ? stats.cost : current?.total_cost_usd ?? null;
-  const mergedTokens: string | null =
-    stats.tok > 0
-      ? formatNumber(stats.tok)
-      : current && (current.tokens_in || current.tokens_out)
-        ? `${formatNumber(current.tokens_in || 0)} / ${formatNumber(current.tokens_out || 0)}`
-        : null;
+  const figures = missionFigures(stats, current);
+  const mergedCost = figures.cost;
+  const mergedTokens = figures.tokens === null ? null
+    : typeof figures.tokens === 'number' ? formatNumber(figures.tokens)
+    : [figures.tokens.in, figures.tokens.out].map((n) => (n === null ? '—' : formatNumber(n))).join(' / ');
 
   return (
     <div className="p-3">

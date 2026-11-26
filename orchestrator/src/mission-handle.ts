@@ -10,15 +10,36 @@
  *
  * The process's pipes are not part of it: they belong to the dialect that
  * speaks over them (stream parser, `writeUserInput`, a session driver's stdio).
+ *
+ * Signals on a process handle:
+ *   - polite interrupt (`kill(SIGTERM|SIGINT)`): the held root only — the CLI
+ *     finishes its turn; descendants are left alone.
+ *   - stop (`stop()`): POSIX asks, then forces after a grace (the group where the
+ *     CLI was started detached); Windows ends the tree at once.
  */
-import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { MISSION_STOP_GRACE_MS, forceEndProcessTree, stopProcessTreeWithGrace } from './host/kill-tree.js';
+
+export type MissionStopOpts = {
+  /** How long a soft stop waits before the forced end. */
+  graceMs?: number;
+};
 
 export type MissionHandle = {
   /** OS pid, for logs and the liveness probe. Absent when nothing runs here. */
   readonly pid: number | undefined;
-  /** Ask it to stop (`SIGTERM`), or insist (`SIGKILL`). The end is announced
-   *  through `onExit`, always on a later tick, never by this call. */
+  /**
+   * Polite interrupt: signal the held root only (`SIGTERM` / `SIGINT`) so the
+   * CLI can finish its turn. `SIGKILL` force-ends the process tree. No-op when
+   * the held child has already exited — never by a raw pid that may have been
+   * reused.
+   */
   kill(signal: NodeJS.Signals): void;
+  /**
+   * Stop the mission (POSIX: SIGTERM, then forced after a grace so a file being
+   * written can finish; Windows: the tree at once). Idempotent. No-op when already ended.
+   */
+  stop(opts?: MissionStopOpts): void;
   /** True once its end was observed. */
   ended(): boolean;
   /** True when it is gone, whether its end was observed or not (a process that
@@ -51,9 +72,29 @@ function isProcessAlive(pid: number | undefined): boolean {
 /** The handle of a spawned backend CLI. */
 export function processHandle(proc: ChildProcessWithoutNullStreams): MissionHandle {
   const ended = (): boolean => proc.exitCode !== null || proc.signalCode !== null;
+  // A tree is ended by the pid of its root: only a process Node itself started
+  // has one that is certainly ours. Anything else is asked through its own `kill`.
+  const spawned: boolean = proc instanceof ChildProcess;
+  // A value, not `!== null`: an object that never carried the field has not exited.
+  const exitSeen = (): boolean => typeof proc.exitCode === 'number' || typeof proc.signalCode === 'string';
+  let stopping = false;
   return {
     get pid() { return proc.pid; },
-    kill: (signal) => { proc.kill(signal); },
+    kill: (signal) => {
+      if (exitSeen()) return;
+      if (signal === 'SIGKILL' && spawned) {
+        forceEndProcessTree(proc);
+        return;
+      }
+      // Polite interrupt: root only — the CLI finishes its turn.
+      try { proc.kill(signal); } catch { /* already gone */ }
+    },
+    stop: (opts) => {
+      if (exitSeen() || stopping) return;
+      stopping = true;
+      if (!spawned) { proc.kill('SIGTERM'); return; }
+      stopProcessTreeWithGrace(proc, { graceMs: opts?.graceMs ?? MISSION_STOP_GRACE_MS });
+    },
     ended,
     // Non-null `exitCode`/`signalCode` = Node saw the child die; the
     // `kill(pid, 0)` probe covers the inverse (process gone without Node
@@ -98,6 +139,7 @@ export function remoteHandle(): RemoteMissionHandle {
     pid: undefined,
     // Killed by a signal, as the runner reads it: no exit code.
     kill: () => end(null),
+    stop: () => end(null),
     ended: () => exited,
     gone: () => exited,
     onExit: (listener) => { exitListeners.push(listener); },

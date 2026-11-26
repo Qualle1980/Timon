@@ -1858,6 +1858,12 @@
     "thinkingLevelIcon": "Niveau de raisonnement",
     "composerProject": "Projet {name}",
     "copyMarkdown": "Copier en Markdown",
+    "turnUsage": {
+      "unknownProvider": "fournisseur inconnu",
+      "unknownModel": "modèle inconnu",
+      "tokens": "{in} entrants / {out} sortants",
+      "cost": "{cost}"
+    },
     "reply": "Répondre",
     "replyToAgent": "En réponse à l'agent",
     "replyToSelf": "En réponse à votre message",

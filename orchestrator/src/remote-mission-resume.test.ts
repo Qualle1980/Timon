@@ -122,6 +122,17 @@ async function restart(): Promise<Set<string>> {
   return kept;
 }
 
+test('a remote mission a person stopped is not reattached when the daemon died before its end', async () => {
+  const missionId = await spawnOn(STEADY, 'hello');
+  await until(() => savedState(missionId) !== null, 'a state saved at start');
+  dbApi.setMissionInterrupted(missionId, 'user_stop');
+  const kept = await restart();
+  assert.equal(kept.has(missionId), false);
+  assert.equal(dbApi.getMissionRemoteResume(missionId), null);
+  assert.notEqual(status(missionId), 'running');
+  assert.equal(dbApi.getMission(missionId)?.interrupted_reason, 'user_stop');
+});
+
 test('the driver saves its resume state as the turn goes, and it is gone with the mission', async () => {
   const missionId = await spawnOn(STEADY, 'hello');
   await until(() => savedState(missionId) !== null, 'a state saved at start');
@@ -172,6 +183,145 @@ test('a restart mid-turn reattaches the session: the turn ends once, and the mis
   killAgent(missionId, { source: 'test' });
   await until(() => status(missionId) !== 'running', 'the kill');
   assert.equal(count('mission_complete', missionId), 1);
+});
+
+test('a closure question reattached after a restart is still held to its allowance', { timeout: 30_000 }, async () => {
+  const { setSetting } = await import('./settings.js');
+  const { askUnclosedTaskMission } = await import('./wake.js');
+  const { turnRetryPending } = await import('./agent.js');
+  const allow = (reasons: string): void => {
+    process.env.TIMON_BACKGROUND_MODEL_CALLS = reasons;
+    setSetting('TIMON_BACKGROUND_MODEL_CALLS', reasons);
+    invalidateSettingsCache();
+  };
+  process.env.TIMON_TURN_RETRIES = '1';
+  process.env.TIMON_TURN_RETRY_BASE_MS = '300';
+  let drop = false;
+  disposers.push(registerDialect(OWNER, 'memory-resumable-drops', {
+    ...resumable, id: 'memory-resumable-drops',
+    openSession: (args) => {
+      const host = gated(args.host);
+      return memoryDialect.openSession({
+        ...args,
+        host: {
+          ...host,
+          emit: (ev) => host.emit(drop && ev.type === 'result'
+            ? { ...ev, payload: { type: 'result', subtype: 'success', is_error: true, result: 'API Error: Connection error.', duration_ms: 60_000, num_turns: 1 } }
+            : ev),
+        },
+      });
+    },
+  }));
+  disposers.push(registerProfile(OWNER, {
+    id: 'memory-resumable-drops', dialect: 'memory-resumable-drops', label: 'drops', defaultModel: null, models: [],
+    env: { MEMORY_AGENT_DELAY_MS: String(TURN_MS) },
+  }));
+  try {
+    for (const [withdrawn, followUp] of [[false, false], [true, false], [true, true]] as const) {
+      drop = false;
+      allow('closure_question');
+      const taskId = randomUUID();
+      dbApi.createTask(taskId, 'remote task', AGENT, { type: 'chore' });
+      const missionId = await spawnAgent(AGENT, 'work', { channel: 'dispatcher', meta: { task_id: taskId } },
+        { explicitResume: null, backendOverride: 'memory-resumable-drops' });
+      dbApi.setMissionLineage(missionId, { taskId });
+      dbApi.assignTaskMission(taskId, missionId);
+      await until(() => results(missionId).length === 1, 'the work');
+      assert.equal(await askUnclosedTaskMission(missionId), true);
+      await until(() => getTurnState(missionId)?.turnActive === true, 'the question in flight');
+      // A person's message waits behind the question, in the dead daemon's queue.
+      if (followUp) assert.equal(await sendToAgent(missionId, 'a person writes'), 'delivered');
+      drop = true;
+      assert.ok((await restart()).has(missionId), 'reattached');
+      await until(() => turnRetryPending(missionId), 'control: the question is to be replayed');
+      if (withdrawn) allow('');
+      await until(() => !turnRetryPending(missionId), 'the end of the backoff');
+      await tick(100);
+      const replays = events(missionId).filter((e) => e.type === 'user'
+        && (e.payload.origin as { turn_retry?: unknown } | undefined)?.turn_retry !== undefined);
+      assert.equal(replays.length, withdrawn ? 0 : 1);
+      if (withdrawn) assert.equal(dbApi.getMission(missionId)?.closure_ignored, 3, 'the work had ended cleanly');
+      const { reattachedTurnGuard } = await import('./wake.js');
+      if (!withdrawn) {
+        // Again during the replay: the question's own failure is no verdict on the work.
+        allow('');
+        assert.throws(() => reattachedTurnGuard(missionId)!({ checkOnly: true }), /no longer allowed/);
+        assert.equal(dbApi.getMission(missionId)?.closure_ignored, 3);
+      }
+      killAgent(missionId, { source: 'test' });
+      await until(() => status(missionId) !== 'running', 'the kill');
+    }
+  } finally {
+    delete process.env.TIMON_TURN_RETRIES;
+    delete process.env.TIMON_TURN_RETRY_BASE_MS;
+    delete process.env.TIMON_BACKGROUND_MODEL_CALLS;
+    setSetting('TIMON_BACKGROUND_MODEL_CALLS', '');
+    invalidateSettingsCache();
+  }
+});
+
+test('the guard of a reattached turn is the one of the input that runs', async () => {
+  const { CLOSURE_QUESTION, reattachedTurnGuard } = await import('./wake.js');
+  const mission = (channel: string): string => {
+    const id = randomUUID();
+    dbApi.createMission(id, AGENT, 'work', { channel });
+    return id;
+  };
+  const user = (id: string, content: unknown, kind = 'system'): void => {
+    dbApi.insertEvent(id, 'user', { type: 'user', message: { role: 'user', content }, ...(kind ? { origin: { kind } } : {}) });
+  };
+  const result = (id: string, failed = false): void => {
+    dbApi.insertEvent(id, 'result', failed
+      ? { type: 'result', subtype: 'error', is_error: true, error: 'Connection error.', timon_retry: { attempt: 1 } }
+      : { type: 'result', subtype: 'success', is_error: false, result: 'done' });
+  };
+
+  // A tool result is no input of a turn: the question is answered, the follow-up runs.
+  const tools = mission('dispatcher');
+  user(tools, 'work');
+  user(tools, [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }], '');
+  result(tools);
+  user(tools, CLOSURE_QUESTION);
+  result(tools);
+  user(tools, 'a follow-up', 'user');
+  assert.equal(reattachedTurnGuard(tools), undefined);
+
+  // Control: the same thread with the question running.
+  const asked = mission('dispatcher');
+  user(asked, 'work');
+  user(asked, [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }], '');
+  result(asked);
+  user(asked, CLOSURE_QUESTION);
+  assert.throws(() => reattachedTurnGuard(asked)!({ checkOnly: true }), /no longer allowed/);
+
+  // The question failed and its replay runs: its failure is no verdict on the work.
+  const replayed = mission('dispatcher');
+  user(replayed, 'work');
+  result(replayed);
+  user(replayed, CLOSURE_QUESTION);
+  result(replayed, true);
+  assert.throws(() => reattachedTurnGuard(replayed)!({ checkOnly: true }), /no longer allowed/);
+  assert.equal(dbApi.getMission(replayed)?.closure_ignored, 3);
+
+  // Its replay given up, or replaced by a new input: the turn is over, and the follow-up is not held to it.
+  for (const abandoned of [true, false]) {
+    const over = mission('dispatcher');
+    user(over, 'work');
+    result(over);
+    user(over, CLOSURE_QUESTION);
+    result(over, true);
+    if (abandoned) dbApi.insertEvent(over, 'turn_retry_abandoned', { type: 'turn_retry_abandoned', reason: 'withdrawn' });
+    user(over, 'a follow-up', 'user');
+    assert.equal(reattachedTurnGuard(over), undefined);
+  }
+
+  // The librarian's first turn runs while a message waits; once it ended, the message is a person's.
+  const librarian = mission('librarian');
+  user(librarian, 'archive');
+  user(librarian, 'a person writes', 'user');
+  assert.throws(() => reattachedTurnGuard(librarian)!({ checkOnly: true }), /no longer allowed/);
+  result(librarian);
+  assert.equal(reattachedTurnGuard(librarian), undefined);
 });
 
 // Only path where the launch's two clock reads survive: a reattached session

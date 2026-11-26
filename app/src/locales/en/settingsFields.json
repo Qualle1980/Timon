@@ -90,6 +90,10 @@
       "label": "Denied providers",
       "description": "Comma-separated provider ids that must never run (automatic choice, fallback, seeding, agent config, or an explicit override). Case-insensitive; spaces around ids are ignored. Denying codex also denies every provider that starts the same Codex process (for example Ollama Cloud). Default: codex. Only an exactly empty value lifts the denial; spaces/commas alone or any unreadable value keep the default."
     },
+    "TIMON_BACKGROUND_MODEL_CALLS": {
+      "label": "Background model calls",
+      "description": "Comma-separated reason ids that may call a model without a person, task or mission asking in that moment (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question). Empty (default) = none. An unreadable value allows nothing. Each feature's own switch still applies. Only a signed-in person may change this setting."
+    },
     "TIMON_FALLBACK_BACKEND": {
       "label": "Fallback backend (last resort)",
       "description": "Fallback used LAST, when neither the task, nor the series, nor the model-equivalence matrix proposed a workable target. Must be the id of a provider that is installed and active (claude, codex, a provider plugin…). Empty (default) = stop at equivalence: nothing assumes a given provider exists."

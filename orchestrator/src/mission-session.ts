@@ -14,6 +14,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import type { BeforeLaunch } from './background-model-calls.js';
 import { isLineSessionDriver } from './backends/engine/index.js';
 import type {
   ApprovalScope, ImageAttachment, NormalizedEvent, PermissionDecision as SessionDecision, PermissionRequest, PermissionWait,
@@ -25,7 +26,10 @@ export type MissionSessionDeps = {
   /** The driver's events, into the runner's pipeline. */
   emit(ev: NormalizedEvent): void;
   /** A prompt is about to go to the agent: the turn is active from now on. */
-  onTurnStart(): void;
+  onTurnStart(guard?: TurnGuard): void;
+  /** A turn was refused by its own guard right before it was sent: nothing reached
+   *  the agent, and the session takes the next one. */
+  onTurnRefused?(reason: string, guard: TurnGuard): void;
   /** The session cannot go on (handshake refused, session stuck, process gone).
    *  The message is safe to show. The runner ends the process. `reattach`: it
    *  was a session reopened after a daemon restart (`reattach`). */
@@ -34,12 +38,17 @@ export type MissionSessionDeps = {
   requestPermission: SessionHost['requestPermission'];
 };
 
+/** Asked right before a prompt goes to the agent; throws when it may not. */
+export type TurnGuard = { ask(): void; refusalEnds?: boolean; beforeLaunch?: BeforeLaunch; /** The replay this turn is, when the provider dropped the turn before. */ replay?: object };
+
 export class MissionSession {
   private chain: Promise<void> = Promise.resolve();
   private dead = false;
   /** A reattached turn waits here for its `result` (cf. `reattach`). */
   private resultWaiter: (() => void) | null = null;
   private resultSeen = false;
+  /** Turns sent that have not reached the agent: they wait for the one running. */
+  private queued = 0;
 
   constructor(
     readonly driver: SessionDriver,
@@ -47,20 +56,22 @@ export class MissionSession {
   ) {}
 
   /** Handshake, then the first turn. Returns at once: the runner's spawn must
-   *  not wait for an agent that may take seconds to start. */
-  begin(text: string, images?: ImageAttachment[]): void {
+   *  not wait for an agent that may take seconds to start. `guard` is asked again
+   *  after the handshake; with `refusalEnds` its veto fails the session. */
+  begin(text: string, images?: ImageAttachment[], guard?: TurnGuard): void {
     if (this.writesAtOnce) { this.promptNow(text, images); return; }
     this.enqueue(async () => {
       await this.driver.start();
-    }, text, images);
+    }, text, images, guard);
   }
 
   /** A follow-up turn. Turns sent while one runs wait for it, in order — a
    *  driver refuses a second concurrent prompt, and the persistent line-oriented
-   *  backends queue too. */
-  send(text: string, images?: ImageAttachment[]): void {
+   *  backends queue too. `guard` is asked again once its turn has come; a line
+   *  written at once was asked by the caller. */
+  send(text: string, images?: ImageAttachment[], guard?: TurnGuard): void {
     if (this.writesAtOnce) { this.promptNow(text, images); return; }
-    this.enqueue(async () => undefined, text, images);
+    this.enqueue(async () => undefined, text, images, guard);
   }
 
   /** The daemon restarted under a live remote session: reopen it, and when a
@@ -111,6 +122,10 @@ export class MissionSession {
     });
   }
 
+  get hasQueuedTurn(): boolean {
+    return this.queued > 0;
+  }
+
   /** The driver can redirect a running turn (`SessionDriver.steer`). */
   get canSteer(): boolean {
     return typeof this.driver.steer === 'function';
@@ -142,11 +157,20 @@ export class MissionSession {
     this.observeResult();
   }
 
-  private enqueue(before: () => Promise<void>, text: string, images?: ImageAttachment[]): void {
+  private enqueue(before: () => Promise<void>, text: string, images?: ImageAttachment[], guard?: TurnGuard): void {
+    this.queued += 1;
     this.run(async () => {
+      this.queued -= 1;
       await before();
       if (this.dead) return;
-      this.deps.onTurnStart();
+      try {
+        guard?.ask();
+      } catch (err) {
+        if (!guard || guard.refusalEnds) throw err;
+        this.deps.onTurnRefused?.(err instanceof Error ? err.message : String(err), guard);
+        return;
+      }
+      this.deps.onTurnStart(guard);
       await this.driver.prompt(text, images);
     });
   }

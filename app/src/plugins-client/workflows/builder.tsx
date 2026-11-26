@@ -53,7 +53,7 @@ import {
   MAX_LOOP_ITERATIONS,
   formatDuration,
   formatRelative,
-  formatTokens,
+  formatTokensKnown,
   newNodeId,
   parseDefinition,
   removeEdges,
@@ -321,8 +321,8 @@ function RunsSheet({ open, workflow, slug, onClose, onRun }: { open: boolean; wo
                     </div>
                     <div className="mt-1 flex gap-3 text-[10px] tabular-nums text-muted-foreground">
                       <span>{formatDuration(runDuration(run))}</span>
-                      <span>{t('workflows.builder.tokens', { n: formatTokens((run.tokens_in ?? 0) + (run.tokens_out ?? 0)) })}</span>
-                      {run.cost_usd ? <span>${run.cost_usd.toFixed(3)}</span> : null}
+                      <span>{t('workflows.builder.tokens', { n: formatTokensKnown(run.tokens_in, run.tokens_out) })}</span>
+                      {run.cost_usd != null ? <span>${run.cost_usd.toFixed(3)}</span> : null}
                       {run.error && <span className="truncate text-destructive">{run.error}</span>}
                     </div>
                   </Link>

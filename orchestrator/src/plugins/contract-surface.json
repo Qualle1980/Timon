@@ -3268,9 +3268,11 @@
       "since": 11,
       "signature": "TokenUsage",
       "members": {
-        "inputTokens?": "number | undefined",
-        "outputTokens?": "number | undefined",
-        "cacheReadInputTokens?": "number | undefined"
+        "inputTokens?": "number | null | undefined",
+        "outputTokens?": "number | null | undefined",
+        "cacheReadInputTokens?": "number | null | undefined",
+        "cacheWriteInputTokens?": "number | null | undefined",
+        "reasoningTokens?": "number | null | undefined"
       }
     },
     "SessionOpenArgs": {
@@ -3357,10 +3359,10 @@
       "since": 11,
       "signature": "AcpUsage",
       "members": {
-        "inputTokens": "number",
-        "outputTokens": "number",
-        "thoughtTokens": "number",
-        "cachedReadTokens": "number"
+        "inputTokens": "number | null",
+        "outputTokens": "number | null",
+        "thoughtTokens": "number | null",
+        "cachedReadTokens": "number | null"
       }
     },
     "RefreshedToken": {

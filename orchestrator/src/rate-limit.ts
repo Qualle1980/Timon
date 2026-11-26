@@ -128,7 +128,7 @@ function asRecord(v: unknown): Record<string, unknown> | null {
 export function quotaAnswerKind(payload: unknown): RateLimitHit['kind'] | null {
   const p = asRecord(payload);
   const usage = asRecord(p?.usage);
-  if (!p || !usage || usage.output_tokens !== 0) return null;
+  if (!p || !usage || (usage.output_tokens !== 0 && usage.output_tokens !== null)) return null;
   const spent = [usage.input_tokens, usage.reasoning_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens, p.total_cost_usd]
     .some((n) => typeof n === 'number' && n > 0);
   if (spent) return null;

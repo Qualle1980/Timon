@@ -10,7 +10,7 @@
  */
 import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
-import { BackendExhaustedError, ContextTooLargeError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, respawnWithResume, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
+import { BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, respawnWithResume, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
 import { sendAgentMessage, CrossTeamError, UnknownAgentError, UnknownMissionError, InvalidReplyError } from '../../agent-messages.js';
 import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
 import { messageDateTime } from '../../message-dates.js';
@@ -28,7 +28,7 @@ import { isDeltaQuery, parseHistoryQuery, readHistoryDelta, readHistoryPage, rea
 import { MISSION_ORIGIN_FILTERS, isMissionOriginFilter } from '../../mission-origin.js';
 import { parseTimeBound } from '../../mission-search.js';
 import { APPROVAL_SCOPES } from '../../backends/types.js';
-import { DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
+import { DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
 import { decideAccess } from '../terminal-web/access.js';
 import { resolve } from '../../settings.js';
 import { expandSlashCommand } from '../../slash.js';
@@ -455,7 +455,7 @@ async function deliverMissionTurn(
         },
       };
     }
-    return { status: launchErrorStatus(err, 500), body: { ...missionLaunchErrorBody(err) } };
+    return { status: err instanceof MissionStoppedError ? 409 : launchErrorStatus(err, 500), body: { ...missionLaunchErrorBody(err) } };
   } finally {
     if (!delivered) discardChatAttachments(persisted);
   }
@@ -974,6 +974,8 @@ export function registerRoutes(
       total_cost_usd: m.total_cost_usd,
       tokens_in: m.tokens_in,
       tokens_out: m.tokens_out,
+      // The chat reads each turn's own from its `result`.
+      ...(lightView || view === 'chat' ? {} : { turn_usage: dbApi.listTurnUsage(m.id) }),
       backend_override: m.backend_override,
       model_override: m.model_override,
       reasoning_effort: m.reasoning_effort,
@@ -1214,7 +1216,11 @@ export function registerRoutes(
   app.delete('/api/missions/:id', (req, res) => {
     const owned = ownedMissionOr404(req, res);
     if (!owned) return;
-    const outcome = killAgent(owned.id, { source: 'DELETE /api/missions/:id', actor: requestActor(req) });
+    // A mission's own token is an agent's stop, not a person's.
+    const person = req.auth?.kind !== 'api-token';
+    const outcome = killAgent(owned.id, {
+      source: 'DELETE /api/missions/:id', actor: requestActor(req), ...(person ? { reason: 'user_stop' as const } : {}),
+    });
     if (outcome !== 'not_found') auditRequest(req, 'mission.kill', owned.id);
     if (outcome === 'not_found') {
       res.status(404).json(apiError('mission_not_running', 'no running agent for that mission'));
@@ -1491,7 +1497,7 @@ export function registerRoutes(
       // transcript was demanded and physically doesn't fit — the caller
       // must choose the summary itself, we don't decide for it. 400 =
       // backend/model refused.
-      const status = err instanceof TurnInFlightError ? 409
+      const status = err instanceof TurnInFlightError || err instanceof MissionStoppedError ? 409
         : err instanceof ContextTooLargeError ? 413
           : launchErrorStatus(err, 400);
       res.status(status).json(missionLaunchErrorBody(err));
@@ -1670,7 +1676,7 @@ export function registerRoutes(
       // mission, or an already-persisted recoverable decision, goes through.)
     const m = scopedDb(viewerFromRequest(req)).getMission(body.mission_id);
     if (m && m.status !== 'running'
-        && !dbApi.findResolvedPermission(body.mission_id, body.tool_use_id)) {
+        && !dbApi.findResolvedPermission(body.mission_id, body.tool_use_id, requestDigest(body.tool_name, body.input))) {
       res.status(410).json(apiError('permission_request_expired', 'mission finished — permission expired'));
       return;
     }
