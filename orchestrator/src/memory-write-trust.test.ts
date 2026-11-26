@@ -1168,7 +1168,17 @@ test('a workflow writing for one agent proposes too', async () => {
   const third = createRun(wfNear, { trigger: { kind: 'api' } });
   await advance(third.id);
   for (let i = 0; i < 100 && dbApi.getWorkflowRun(third.id)?.status === 'running'; i += 1) await new Promise((r) => setTimeout(r, 20));
-  assert.notEqual(dbApi.listWorkflowRunNodes(third.id).find((n) => n.node_id === 'm')?.status, 'ok', 'a look-alike is not reported as remembered');
+  const failed = dbApi.listWorkflowRunNodes(third.id).find((n) => n.node_id === 'm');
+  assert.equal(failed?.status, 'error', 'a look-alike is not reported as remembered');
+  assert.match(failed?.error ?? '', /rule already present/);
+  assert.ok(!dbApi.listPendingProposals().some((p) => p.text === 'lemur: git branch -d x'), 'nothing proposed');
+
+  // Once a person accepted the exact words next to the look-alike, the node finds them.
+  dbApi.insertRule({ scope: 'agent', agent: 'p07.coder', kind: 'pitfall', text: 'lemur: git branch -d x' });
+  const fourth = createRun(wfNear, { trigger: { kind: 'api' } });
+  await advance(fourth.id);
+  for (let i = 0; i < 100 && dbApi.getWorkflowRun(fourth.id)?.status === 'running'; i += 1) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(dbApi.listWorkflowRunNodes(fourth.id).find((n) => n.node_id === 'm')?.status, 'ok', 'the exact words are there');
 });
 
 test('a proposal that names no audience is for the agent alone', async () => {

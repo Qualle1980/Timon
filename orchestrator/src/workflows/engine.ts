@@ -480,7 +480,11 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         } catch (e) {
           // Accepted since an earlier run: what the node asks for is already so.
           // A rule that differs in case or spacing is not, and `-d` is not `-D`.
-          if (!(e instanceof MemoryRuleError && e.duplicate?.text.trim() === text.trim())) throw e;
+          // The look-alike found first may sit next to the exact words: look for those.
+          const there = e instanceof MemoryRuleError && e.duplicate
+            ? dbApi.findActiveRuleByText({ ...e.duplicate, text }, undefined, true)
+            : undefined;
+          if (!there) throw e;
         }
         output = { ok: true };
         break;
