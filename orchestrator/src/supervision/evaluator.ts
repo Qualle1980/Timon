@@ -89,7 +89,7 @@ export function makeIncidentId(
  * Advance coverage watermark; never moves backwards (MAX in the upsert).
  */
 export function advanceCoverage(
-  database: Database.Database,
+  database: Database.Database | DetectorTx, // a detector passes its handle
   signal: string,
   ownerUserId: string,
   coveredUntil: number,
