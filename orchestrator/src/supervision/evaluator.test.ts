@@ -1,0 +1,483 @@
+/**
+ * Supervision cursor evaluator: chunked IMMEDIATE transactions, budget, rollback,
+ * restart, concurrency, idle zero-writes, prune, off mode, static boundary (C01–C08).
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const home = mkdtempSync(join(tmpdir(), 'timon-supervision-eval-'));
+process.env.TIMON_HOME = home;
+delete process.env.TIMON_SUPERVISION;
+
+const require = createRequire(import.meta.url);
+const Database = require('better-sqlite3') as typeof import('better-sqlite3');
+
+const { db } = await import('../db.js');
+const { recordEvidence } = await import('./evidence.js');
+const {
+  evaluateStep,
+  evaluateStepWith,
+  startSupervision,
+  pruneSupervision,
+  SUPERVISION_CURSOR_NAME,
+  SUPERVISION_EVIDENCE_DAYS,
+  SUPERVISION_INCIDENT_DAYS,
+  makeIncidentId,
+} = await import('./evaluator.js');
+
+type Detector = {
+  apply(
+    row: { seq: number; owner_user_id: string; event_at: number },
+    tx: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } },
+  ): void;
+};
+
+const DAY_MS = 86_400_000;
+
+function seed(n: number, owner = 'owner-a', kind: 'outcome' = 'outcome'): number[] {
+  const seqs: number[] = [];
+  for (let i = 0; i < n; i++) {
+    recordEvidence({
+      kind,
+      logicalKey: `k-${owner}-${kind}-${i}-${Math.random().toString(36).slice(2)}`,
+      ownerUserId: owner,
+      eventAt: 1_000 + i,
+      data: { i },
+    });
+  }
+  const rows = db.prepare(
+    `SELECT seq FROM supervision_inbox WHERE owner_user_id = ? ORDER BY seq`,
+  ).all(owner) as { seq: number }[];
+  // Return only the ones we just added is hard; callers use maxRows against total.
+  for (const r of rows) seqs.push(r.seq);
+  return seqs;
+}
+
+function cursor(): number {
+  const row = db.prepare(
+    `SELECT last_seq FROM supervision_cursor WHERE name = ?`,
+  ).get(SUPERVISION_CURSOR_NAME) as { last_seq: number } | undefined;
+  return row?.last_seq ?? 0;
+}
+
+function backlog(): number {
+  return (db.prepare(
+    `SELECT COUNT(*) AS n FROM supervision_inbox WHERE seq > ?`,
+  ).get(cursor()) as { n: number }).n;
+}
+
+function totalChanges(): number {
+  return (db.prepare(`SELECT total_changes() AS n`).get() as { n: number }).n;
+}
+
+function clearInbox(): void {
+  db.exec(`DELETE FROM supervision_inbox`);
+  db.exec(`DELETE FROM supervision_cursor`);
+  db.exec(`DELETE FROM supervision_incidents`);
+  db.exec(`DELETE FROM supervision_coverage`);
+  db.exec(`DELETE FROM supervision_unassigned`);
+}
+
+test('C01: N+1 rows, maxRows N → cursor on N-th seq, backlog 1', () => {
+  clearInbox();
+  const N = 5;
+  for (let i = 0; i < N + 1; i++) {
+    recordEvidence({
+      kind: 'outcome', logicalKey: `c01-${i}`, ownerUserId: 'u', eventAt: i, data: {},
+    });
+  }
+  const seqs = (db.prepare(`SELECT seq FROM supervision_inbox ORDER BY seq`).all() as { seq: number }[])
+    .map((r) => r.seq);
+  assert.equal(seqs.length, N + 1);
+  const result = evaluateStep({ maxRows: N, budgetMs: 60_000 });
+  assert.equal(cursor(), seqs[N - 1]);
+  assert.equal(result.backlog, 1);
+  assert.equal(backlog(), 1);
+  assert.equal(result.more, true);
+  assert.equal(result.processed, N);
+});
+
+test('C02: budget expires after 2 of N rows; next step continues', () => {
+  clearInbox();
+  const N = 6;
+  for (let i = 0; i < N; i++) {
+    recordEvidence({
+      kind: 'wake', logicalKey: `c02-${i}`, ownerUserId: 'u', eventAt: i, data: {},
+    });
+  }
+  const seqs = (db.prepare(`SELECT seq FROM supervision_inbox ORDER BY seq`).all() as { seq: number }[])
+    .map((r) => r.seq);
+  let calls = 0;
+  const clock = () => {
+    // call 1: deadline = 0 + 10; row 0 always runs; call 2 before row 1 (ok);
+    // call 3 before row 2 expires the budget.
+    calls += 1;
+    if (calls === 1) return 0;
+    if (calls === 2) return 1;
+    return 100;
+  };
+  const first = evaluateStep({ maxRows: N, budgetMs: 10, clock });
+  assert.equal(first.processed, 2);
+  assert.equal(cursor(), seqs[1]);
+  const second = evaluateStep({ maxRows: N, budgetMs: 60_000 });
+  assert.equal(second.processed, N - 2);
+  assert.equal(cursor(), seqs[N - 1]);
+  assert.equal(backlog(), 0);
+});
+
+test('C03: detector writes then throws → incident and cursor rolled back; next step retries', () => {
+  clearInbox();
+  for (let i = 0; i < 3; i++) {
+    recordEvidence({
+      kind: 'refusal', logicalKey: `c03-${i}`, ownerUserId: 'u', eventAt: i, data: {},
+    });
+  }
+  const seqs = (db.prepare(`SELECT seq FROM supervision_inbox ORDER BY seq`).all() as { seq: number }[])
+    .map((r) => r.seq);
+  let throws = true;
+  const detector: Detector = {
+    apply(row, tx) {
+      const group = `g-${row.seq}`;
+      const id = makeIncidentId('S3', row.owner_user_id, group, row.seq);
+      tx.prepare(
+        `INSERT INTO supervision_incidents
+           (id, signal, owner_user_id, group_key, state, started_at, updated_at)
+         VALUES (?, 'S3', ?, ?, 'active', ?, ?)`,
+      ).run(id, row.owner_user_id, group, row.event_at, row.event_at);
+      if (throws) throw new Error('detector boom');
+    },
+  };
+  assert.throws(() => evaluateStep({ maxRows: 10, budgetMs: 60_000, detector }));
+  assert.equal(cursor(), 0);
+  assert.equal(
+    (db.prepare(`SELECT COUNT(*) AS n FROM supervision_incidents`).get() as { n: number }).n,
+    0,
+  );
+  throws = false;
+  const ok = evaluateStep({ maxRows: 10, budgetMs: 60_000, detector });
+  assert.equal(ok.processed, 3);
+  assert.equal(cursor(), seqs[2]);
+  assert.equal(
+    (db.prepare(`SELECT COUNT(*) AS n FROM supervision_incidents`).get() as { n: number }).n,
+    3,
+  );
+});
+
+test('C04: commit then restart (second connection) — no double process, incident once', () => {
+  clearInbox();
+  for (let i = 0; i < 4; i++) {
+    recordEvidence({
+      kind: 'exposure', logicalKey: `c04-${i}`, ownerUserId: 'u', eventAt: i, data: {},
+    });
+  }
+  const detector: Detector = {
+    apply(row, tx) {
+      const group = `g-${row.seq}`;
+      const id = makeIncidentId('S5', row.owner_user_id, group, row.seq);
+      tx.prepare(
+        `INSERT INTO supervision_incidents
+           (id, signal, owner_user_id, group_key, state, started_at, updated_at)
+         VALUES (?, 'S5', ?, ?, 'active', ?, ?)`,
+      ).run(id, row.owner_user_id, group, row.event_at, row.event_at);
+    },
+  };
+  evaluateStep({ maxRows: 2, budgetMs: 60_000, detector });
+  const mid = cursor();
+  assert.ok(mid > 0);
+
+  const db2 = new Database(join(home, 'timon.db'));
+  db2.pragma('busy_timeout = 5000');
+  const incidents = db2.prepare(`SELECT COUNT(*) AS n FROM supervision_incidents`).get() as { n: number };
+  assert.equal(incidents.n, 2);
+  const cur2 = db2.prepare(`SELECT last_seq FROM supervision_cursor WHERE name = ?`)
+    .get(SUPERVISION_CURSOR_NAME) as { last_seq: number };
+  assert.equal(cur2.last_seq, mid);
+
+  // Fresh evaluator path on the second connection continues without redoing.
+  const cont = evaluateStepWith(db2, { maxRows: 10, budgetMs: 60_000, detector });
+  assert.equal(cont.processed, 2);
+  assert.equal(
+    (db2.prepare(`SELECT COUNT(*) AS n FROM supervision_incidents`).get() as { n: number }).n,
+    4,
+  );
+  // Re-run: zero more.
+  const again = evaluateStepWith(db2, { maxRows: 10, budgetMs: 60_000, detector });
+  assert.equal(again.processed, 0);
+  assert.equal(
+    (db2.prepare(`SELECT COUNT(*) AS n FROM supervision_incidents`).get() as { n: number }).n,
+    4,
+  );
+  db2.close();
+});
+
+test('C05: two connections evaluating concurrently — no double, none lost', async () => {
+  clearInbox();
+  const N = 40;
+  for (let i = 0; i < N; i++) {
+    recordEvidence({
+      kind: 'outcome', logicalKey: `c05-${i}`, ownerUserId: 'u', eventAt: i, data: {},
+    });
+  }
+  const dbPath = join(home, 'timon.db');
+  const open = () => {
+    const c = new Database(dbPath);
+    c.pragma('busy_timeout = 200');
+    return c;
+  };
+  const a = open();
+  const b = open();
+  const detector: Detector = {
+    apply(row, tx) {
+      const id = `seen:${row.seq}`;
+      tx.prepare(
+        `INSERT OR IGNORE INTO supervision_incidents
+           (id, signal, owner_user_id, group_key, state, started_at, updated_at)
+         VALUES (?, 'S1', ?, ?, 'active', ?, ?)`,
+      ).run(id, row.owner_user_id, id, row.event_at, row.event_at);
+    },
+  };
+  const drain = async (conn: import('better-sqlite3').Database) => {
+    let guard = 0;
+    for (;;) {
+      const r = evaluateStepWith(conn, { maxRows: 3, budgetMs: 60_000, detector });
+      if (++guard > 200) throw new Error('C05 endless loop');
+      if (!r.more && r.processed === 0) break;
+      // Yield so the sibling drain can interleave and hit SQLITE_BUSY.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  };
+  await Promise.all([drain(a), drain(b)]);
+  const seen = (db.prepare(
+    `SELECT COUNT(*) AS n FROM supervision_incidents WHERE id LIKE 'seen:%'`,
+  ).get() as { n: number }).n;
+  assert.equal(seen, N);
+  assert.equal(backlog(), 0);
+  a.close();
+  b.close();
+});
+
+test('C06 (evaluator): duplicate evidence is seen once by the detector', () => {
+  clearInbox();
+  recordEvidence({ kind: 'usage', logicalKey: 'dup-ev', ownerUserId: 'u', eventAt: 1, data: {} });
+  recordEvidence({ kind: 'usage', logicalKey: 'dup-ev', ownerUserId: 'u', eventAt: 2, data: {} });
+  let seen = 0;
+  const detector: Detector = { apply() { seen += 1; } };
+  evaluateStep({ maxRows: 10, budgetMs: 60_000, detector });
+  assert.equal(seen, 1);
+});
+
+test('C07: empty inbox — repeated steps and ticks make zero writes; ticks do not overlap', async () => {
+  clearInbox();
+  const before = totalChanges();
+  for (let i = 0; i < 5; i++) {
+    const r = evaluateStep({ maxRows: 10, budgetMs: 60_000 });
+    assert.equal(r.processed, 0);
+    assert.equal(r.more, false);
+    assert.equal(r.backlog, 0);
+  }
+  assert.equal(totalChanges(), before, 'idle evaluateStep must not write');
+  assert.equal(cursor(), 0);
+
+  let concurrent = 0;
+  let maxConcurrent = 0;
+  let ticks = 0;
+  // Drive the scheduler with a slow evaluate that holds the tick flag.
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const stop = startSupervision('observe', {
+    intervalMs: 5,
+    evaluate: async () => {
+      concurrent += 1;
+      maxConcurrent = Math.max(maxConcurrent, concurrent);
+      ticks += 1;
+      if (ticks === 1) await gate;
+      concurrent -= 1;
+      return { more: false, backlog: 0, processed: 0 };
+    },
+    setTimeoutFn: ((fn, ms) => setTimeout(fn, ms)) as typeof setTimeout,
+    clearTimeoutFn: ((t) => clearTimeout(t)) as typeof clearTimeout,
+  });
+  // Wait until first tick is inside the gate.
+  for (let i = 0; i < 100 && ticks < 1; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(ticks, 1);
+  // While first tick is held, enough time passes that a naive scheduler would overlap.
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(ticks, 1, 'second tick must wait for the first to finish');
+  release();
+  for (let i = 0; i < 100 && ticks < 2; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(ticks >= 2);
+  assert.equal(maxConcurrent, 1);
+  stop();
+});
+
+test('C08: prune deletes only old rows at or below the cursor; rows above keep their seq', () => {
+  clearInbox();
+  const now = Date.now();
+  const old = now - (SUPERVISION_EVIDENCE_DAYS + 2) * DAY_MS;
+  const insert = db.prepare(
+    `INSERT INTO supervision_inbox (kind, logical_key, owner_user_id, event_at, arrived_at, data)
+     VALUES ('outcome', ?, 'u', ?, ?, '{}')`,
+  );
+  for (let i = 0; i < 5; i++) insert.run(`old-${i}`, old, old);
+  for (let i = 0; i < 3; i++) insert.run(`new-${i}`, now, now);
+  const seqs = (db.prepare(`SELECT seq FROM supervision_inbox ORDER BY seq`).all() as { seq: number }[])
+    .map((r) => r.seq);
+  // Process first 5 (the old ones).
+  evaluateStep({ maxRows: 5, budgetMs: 60_000 });
+  assert.equal(cursor(), seqs[4]);
+  const aboveBefore = db.prepare(
+    `SELECT seq FROM supervision_inbox WHERE seq > ? ORDER BY seq`,
+  ).all(cursor()) as { seq: number }[];
+  assert.equal(aboveBefore.length, 3);
+
+  pruneSupervision(now);
+
+  const left = db.prepare(`SELECT seq, logical_key FROM supervision_inbox ORDER BY seq`)
+    .all() as { seq: number; logical_key: string }[];
+  assert.equal(left.length, 3);
+  assert.deepEqual(left.map((r) => r.logical_key), ['new-0', 'new-1', 'new-2']);
+  // seq values above the cursor are unchanged.
+  assert.deepEqual(left.map((r) => r.seq), aboveBefore.map((r) => r.seq));
+  // Cursor unchanged; those rows are still processable.
+  const cont = evaluateStep({ maxRows: 10, budgetMs: 60_000 });
+  assert.equal(cont.processed, 3);
+  assert.equal(backlog(), 0);
+
+  // Resolved incidents older than retention go; active stay.
+  const oldInc = now - (SUPERVISION_INCIDENT_DAYS + 1) * DAY_MS;
+  db.prepare(
+    `INSERT INTO supervision_incidents
+       (id, signal, owner_user_id, group_key, state, started_at, updated_at, resolved_reason)
+     VALUES ('old-res', 'S3', 'u', 'g', 'resolved', ?, ?, 'done')`,
+  ).run(oldInc, oldInc);
+  db.prepare(
+    `INSERT INTO supervision_incidents
+       (id, signal, owner_user_id, group_key, state, started_at, updated_at)
+     VALUES ('old-act', 'S3', 'u', 'g2', 'active', ?, ?)`,
+  ).run(oldInc, oldInc);
+  pruneSupervision(now);
+  assert.equal(
+    (db.prepare(`SELECT COUNT(*) AS n FROM supervision_incidents WHERE id = 'old-res'`).get() as { n: number }).n,
+    0,
+  );
+  assert.equal(
+    (db.prepare(`SELECT COUNT(*) AS n FROM supervision_incidents WHERE id = 'old-act'`).get() as { n: number }).n,
+    1,
+  );
+});
+
+test('Partial unique index: one open incident per (signal, owner, group); resolved frees the slot', () => {
+  clearInbox();
+  const ins = db.prepare(
+    `INSERT INTO supervision_incidents
+       (id, signal, owner_user_id, group_key, state, started_at, updated_at)
+     VALUES (?, 'S2', 'u', 'agent-a', ?, 1, 1)`,
+  );
+  ins.run('ep-1', 'active');
+  assert.throws(() => ins.run('ep-2', 'quiet'));
+  db.prepare(`UPDATE supervision_incidents SET state = 'resolved', resolved_reason = 'x' WHERE id = 'ep-1'`).run();
+  assert.doesNotThrow(() => ins.run('ep-3', 'active'));
+});
+
+test('off mode: startSupervision schedules no timer and runs no statement', () => {
+  clearInbox();
+  let scheduled = 0;
+  let evaluated = 0;
+  const before = totalChanges();
+  const stop = startSupervision('off', {
+    setTimeoutFn: ((fn, _ms) => {
+      scheduled += 1;
+      fn();
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout,
+    evaluate: () => {
+      evaluated += 1;
+      return { more: false, backlog: 0, processed: 0 };
+    },
+  });
+  assert.equal(scheduled, 0);
+  assert.equal(evaluated, 0);
+  assert.equal(totalChanges(), before);
+  stop();
+});
+
+test('unknown TIMON_SUPERVISION value is off with one warning', () => {
+  let warned = 0;
+  const orig = console.warn;
+  console.warn = (...args: unknown[]) => {
+    if (String(args[0] ?? '').includes('TIMON_SUPERVISION')) warned += 1;
+  };
+  try {
+    const stop = startSupervision('act');
+    stop();
+    assert.equal(warned, 1);
+  } finally {
+    console.warn = orig;
+  }
+});
+
+test('coverage covered_until never moves backwards', () => {
+  clearInbox();
+  db.prepare(
+    `INSERT INTO supervision_coverage (signal, owner_user_id, covered_until) VALUES ('S4', 'u', 100)`,
+  ).run();
+  db.prepare(
+    `INSERT INTO supervision_coverage (signal, owner_user_id, covered_until) VALUES ('S4', 'u', 50)
+     ON CONFLICT(signal, owner_user_id) DO UPDATE SET
+       covered_until = MAX(supervision_coverage.covered_until, excluded.covered_until)`,
+  ).run();
+  const row = db.prepare(
+    `SELECT covered_until FROM supervision_coverage WHERE signal = 'S4' AND owner_user_id = 'u'`,
+  ).get() as { covered_until: number };
+  assert.equal(row.covered_until, 100);
+});
+
+test('static boundary: supervision modules import none of the forbidden writers', () => {
+  const dir = dirname(fileURLToPath(import.meta.url));
+  const forbidden = [
+    '../agent.js',
+    '../dispatcher.js',
+    '../wake.js',
+    '../merge-gate.js',
+    '../notifications.js',
+    '../mission-delegation.js',
+    '../mission-compact.js',
+    '../triggers/events.js',
+    '../memory-rule-add.js',
+    '../memory-promote.js',
+    '../memory-capture.js',
+    '../users/identity.js',
+    '../users/accounts.js',
+    '../users/permissions.js',
+    '../daemon-message.js',
+    '../api-tokens.js',
+  ];
+  const files: string[] = [];
+  const walk = (d: string) => {
+    for (const name of readdirSync(d)) {
+      const full = join(d, name);
+      if (statSync(full).isDirectory()) walk(full);
+      else if (name.endsWith('.ts') && !name.endsWith('.test.ts')) files.push(full);
+    }
+  };
+  walk(dir);
+  const hits: string[] = [];
+  for (const file of files) {
+    const src = readFileSync(file, 'utf8');
+    for (const mod of forbidden) {
+      const re = new RegExp(`from ['"]${mod.replace(/\./g, '\\.')}['"]`);
+      if (re.test(src) || src.includes(`from '${mod}'`) || src.includes(`from "${mod}"`)) {
+        hits.push(`${relative(process.cwd(), file)} imports ${mod}`);
+      }
+    }
+  }
+  assert.deepEqual(hits, []);
+});
+
+// Silence unused helper kept for local experiments.
+void seed;

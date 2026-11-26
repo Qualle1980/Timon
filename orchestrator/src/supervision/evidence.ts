@@ -1,0 +1,76 @@
+/**
+ * Supervision evidence intake (GA-1 observe).
+ *
+ * One indexed write per call. Missing/empty owner → unassigned counter only.
+ * Same (kind, logical_key) → one row (INSERT OR IGNORE). Never throws to the
+ * caller: a dispatcher hook must not change its result because supervision failed.
+ */
+import { db } from '../db.js';
+
+export type EvidenceKind = 'outcome' | 'wake' | 'refusal' | 'exposure' | 'usage';
+
+export type RecordEvidenceInput = {
+  kind: EvidenceKind;
+  logicalKey: string;
+  ownerUserId: string | null | undefined;
+  eventAt: number;
+  data?: Record<string, unknown> | string;
+};
+
+const insertInbox = db.prepare(
+  `INSERT OR IGNORE INTO supervision_inbox
+     (kind, logical_key, owner_user_id, event_at, arrived_at, data)
+   VALUES (?, ?, ?, ?, ?, ?)`,
+);
+
+const bumpUnassigned = db.prepare(
+  `INSERT INTO supervision_unassigned (kind, day, count) VALUES (?, ?, 1)
+   ON CONFLICT(kind, day) DO UPDATE SET count = count + 1`,
+);
+
+let evidenceErrors = 0;
+let evidenceErrorLogged = false;
+
+/** Test/observability: how many recordEvidence calls failed since process start. */
+export function evidenceErrorCount(): number {
+  return evidenceErrors;
+}
+
+function dayNumber(ms: number): number {
+  return Math.floor(ms / 86_400_000);
+}
+
+function encodeData(data: RecordEvidenceInput['data']): string {
+  if (data === undefined) return '{}';
+  if (typeof data === 'string') return data;
+  return JSON.stringify(data);
+}
+
+/**
+ * Records one evidence row (or bumps the unassigned counter). Swallow every
+ * error after counting it; log the first failure only.
+ */
+export function recordEvidence(input: RecordEvidenceInput): void {
+  try {
+    const owner = input.ownerUserId?.trim() ?? '';
+    const arrivedAt = Date.now();
+    if (!owner) {
+      bumpUnassigned.run(input.kind, dayNumber(arrivedAt));
+      return;
+    }
+    insertInbox.run(
+      input.kind,
+      input.logicalKey,
+      owner,
+      input.eventAt,
+      arrivedAt,
+      encodeData(input.data),
+    );
+  } catch (err) {
+    evidenceErrors += 1;
+    if (!evidenceErrorLogged) {
+      evidenceErrorLogged = true;
+      console.warn(`[supervision] recordEvidence failed: ${(err as Error).message}`);
+    }
+  }
+}
