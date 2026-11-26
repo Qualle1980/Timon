@@ -460,6 +460,33 @@ test('an async detector cannot write after the rollback and its rejection is not
   assert.equal(cursor(), 0);
 });
 
+test('the detector handle exposes no native statement, database, exec, bind or iterator', async () => {
+  clearInbox();
+  db.exec('CREATE TABLE IF NOT EXISTS test_late_write (n INTEGER)');
+  db.exec('DELETE FROM test_late_write');
+  recordEvidence({ kind: 'outcome', logicalKey: 'leak-1', ownerUserId: 'u', eventAt: 1, data: {} });
+  let handle: Record<string, unknown> = {};
+  let stmt: Record<string, unknown> = {};
+  const r = evaluateStep({
+    maxRows: 10, budgetMs: 60_000,
+    detector: { apply(_row, tx) {
+      handle = tx as never;
+      stmt = tx.prepare('INSERT INTO test_late_write (n) VALUES (?)') as never;
+    } },
+  });
+  assert.equal(r.processed, 1);
+  for (const k of ['exec', 'transaction', 'pragma', 'close']) assert.equal(handle[k], undefined, k);
+  for (const k of ['bind', 'database', 'iterate', 'pluck', 'raw', 'expand']) assert.equal(stmt[k], undefined, k);
+  assert.deepEqual(Object.keys(stmt).sort(), ['all', 'get', 'run']);
+  assert.ok(Object.isFrozen(handle) && Object.isFrozen(stmt));
+  await new Promise((res) => setTimeout(res, 5));
+  for (const call of ['run', 'get', 'all'] as const) {
+    assert.throws(() => (stmt[call] as (...a: unknown[]) => unknown)(9), /after it ended/, call);
+  }
+  assert.throws(() => (handle.prepare as (sql: string) => unknown)('SELECT 1'), /after it ended/);
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM test_late_write').get() as { n: number }).n, 0);
+});
+
 test('a sync detector keeping a statement cannot use it after the commit', () => {
   clearInbox();
   db.exec('CREATE TABLE IF NOT EXISTS test_late_write (n INTEGER)');
@@ -500,6 +527,25 @@ test('rollback journal: an exclusive lock makes even the idle probe give up fast
   } finally {
     other.exec('ROLLBACK');
     other.close();
+  }
+  // A fresh connection that has not read the schema yet: preparing must not wait either.
+  const other2 = new Database(file);
+  const fresh = new Database(file);
+  fresh.pragma('busy_timeout = 5000');
+  try {
+    other2.exec('BEGIN EXCLUSIVE');
+    other2.prepare('DELETE FROM supervision_cursor').run();
+    const t1 = performance.now();
+    const r2 = evaluateStepWith(fresh, { maxRows: 10, budgetMs: 60_000 });
+    const ms2 = performance.now() - t1;
+    assert.ok(ms2 < 1000, `fresh connection waited ${ms2.toFixed(0)} ms`);
+    assert.equal(r2.busy, true);
+    assert.equal(r2.processed, 0);
+    assert.equal(fresh.pragma('busy_timeout', { simple: true }), 5000, 'busy timeout restored');
+  } finally {
+    other2.exec('ROLLBACK');
+    other2.close();
+    fresh.close();
   }
   const done = evaluateStepWith(conn, { maxRows: 10, budgetMs: 60_000 });
   assert.equal(done.processed, 1);
