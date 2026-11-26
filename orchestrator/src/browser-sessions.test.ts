@@ -49,6 +49,7 @@ import {
 } from './browser-sessions.js';
 import type { BrowserSessionStatus, Run } from './browser-sessions.js';
 import { dbApi } from './db.js';
+import { listPending, resolvePermission } from './permissions.js';
 
 /* ── validation du slug ──────────────────────────────────────────────────── */
 
@@ -378,72 +379,103 @@ test('P24.4: omitted caller is refused (fail closed)', async () => {
   );
 });
 
-test('P24.4: already running session returns without docker info or approval', async () => {
-  const slug = `run-${Date.now().toString(36)}`;
+const HARDENED = { SecurityOpt: ['no-new-privileges'], CapDrop: ['ALL'], PidsLimit: 2048 };
+const SECCOMP_DAEMON = JSON.stringify(['name=seccomp,profile=default']);
+
+/** A docker that answers `inspect` of the browser with `config` (either format). */
+function runningDocker(slug: string, config: unknown, opts: { info?: string; live?: () => boolean } = {}) {
+  const calls: string[] = [];
+  const exec = (args: string[], _timeout: number): Run => {
+    calls[calls.length] = args.join(' ');
+    if (args[0] === 'ps') return { ok: true, out: (opts.live?.() ?? true) ? `timon-browser-${slug}` : '', err: '' };
+    if (args[0] === 'inspect' && args.includes('{{json .HostConfig}}')) {
+      return config === undefined ? { ok: false, out: '', err: 'no such container' } : { ok: true, out: JSON.stringify(config), err: '' };
+    }
+    if (args[0] === 'inspect' && args.includes('{{json .HostConfig.SecurityOpt}}')) {
+      return config === undefined ? { ok: false, out: '', err: 'no such container' }
+        : { ok: true, out: JSON.stringify((config as { SecurityOpt?: unknown } | null)?.SecurityOpt ?? null), err: '' };
+    }
+    if (args[0] === 'info') return { ok: true, out: opts.info ?? SECCOMP_DAEMON, err: '' };
+    return { ok: true, out: '', err: '' };
+  };
+  return { exec, calls };
+}
+
+function seedRunning(slug: string, cdpPort: number): void {
   dbApi.upsertBrowserSession({
     project: slug,
     containerName: `timon-browser-${slug}`,
-    cdpPort: 9311,
+    cdpPort,
     novncPort: 3000,
     status: 'running',
     startedAt: Date.now(),
     stoppedAt: null,
     ownerUserId: null,
   });
-  const calls: string[] = [];
-  const exec = (args: string[], _timeout: number): Run => {
-    calls.push(args.join(' '));
-    if (args[0] === 'ps') return { ok: true, out: `timon-browser-${slug}`, err: '' };
-    if (args[0] === 'inspect') return { ok: true, out: JSON.stringify(['no-new-privileges']), err: '' };
-    return { ok: true, out: '', err: '' };
-  };
-  const session = await startBrowserSession(slug, null, {
-    caller: { person: false },
-    exec,
-  });
+}
+
+test('P24.4: an already running hardened session returns without approval', async () => {
+  const slug = `run-${Date.now().toString(36)}`;
+  seedRunning(slug, 9311);
+  const d = runningDocker(slug, HARDENED);
+  const session = await startBrowserSession(slug, null, { caller: { person: false }, exec: d.exec });
   assert.equal(session.status, 'running');
-  assert.ok(calls.every((c) => c.startsWith('ps') || c.startsWith('inspect')), `only ps and inspect expected: ${calls.join(' | ')}`);
+  assert.ok(d.calls.every((c) => /^(ps|inspect|info) /.test(c)), `only reads expected: ${d.calls.join(' | ')}`);
 });
 
-// A container started before P24.4 still runs with seccomp=unconfined: it is
-// not handed back as it is. It goes through the approval and is recreated.
-for (const [label, inspect] of [
-  ['runs with seccomp=unconfined', { ok: true, out: JSON.stringify(['seccomp=unconfined']), err: '' }],
-  ['lacks no-new-privileges', { ok: true, out: 'null', err: '' }],
-  ['cannot be inspected', { ok: false, out: '', err: 'no such container' }],
+// A container started before P24.4 still runs with seccomp=unconfined, or
+// with docker's default capabilities: it is not handed back as it is. It goes
+// through the approval and is recreated. The same on a daemon without seccomp.
+for (const [label, config, info] of [
+  ['runs with seccomp=unconfined', { ...HARDENED, SecurityOpt: ['no-new-privileges', 'seccomp=unconfined'] }, undefined],
+  ['lacks no-new-privileges', { ...HARDENED, SecurityOpt: null }, undefined],
+  ['keeps the default capabilities', { ...HARDENED, CapDrop: null }, undefined],
+  ['has no process limit', { ...HARDENED, PidsLimit: 0 }, undefined],
+  ['cannot be inspected', undefined, undefined],
+  ['runs on a daemon without seccomp', HARDENED, JSON.stringify([])],
 ] as const) {
   test(`P24.4: a running browser that ${label} is not reused without approval`, async () => {
     const slug = `old-${Date.now().toString(36)}-${label.length}`;
-    dbApi.upsertBrowserSession({
-      project: slug,
-      containerName: `timon-browser-${slug}`,
-      cdpPort: 9312,
-      novncPort: 3000,
-      status: 'running',
-      startedAt: Date.now(),
-      stoppedAt: null,
-      ownerUserId: null,
-    });
-    const calls: string[] = [];
-    const exec = (args: string[], _timeout: number): Run => {
-      calls.push(args.join(' '));
-      if (args[0] === 'ps') return { ok: true, out: `timon-browser-${slug}`, err: '' };
-      if (args[0] === 'inspect' && args.includes('{{json .HostConfig.SecurityOpt}}')) return inspect;
-      if (args[0] === 'info') return { ok: true, out: JSON.stringify([]), err: '' };
-      return { ok: true, out: '', err: '' };
-    };
+    seedRunning(slug, 9312);
+    const d = runningDocker(slug, config, { info: info ?? JSON.stringify([]) });
     await assert.rejects(
-      () => startBrowserSession(slug, null, { caller: { person: false }, exec }),
+      () => startBrowserSession(slug, null, { caller: { person: false }, exec: d.exec }),
       (err: Error) => /person's approval|permission card/i.test(err.message),
     );
     // A person's request goes on to the seccomp check and recreation, never a reuse.
     await assert.rejects(
-      () => startBrowserSession(slug, null, { caller: { person: true }, exec }),
+      () => startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec }),
       (err: Error) => /seccomp/i.test(err.message),
     );
-    assert.ok(!calls.some((c) => c.startsWith('rm')), `nothing removed before the checks: ${calls.join(' | ')}`);
+    assert.ok(!d.calls.some((c) => c.startsWith('rm')), `nothing removed before the checks: ${d.calls.join(' | ')}`);
   });
 }
+
+// While the card waits, someone else starts the browser: the approval hands
+// back that browser, it never removes and recreates it under its user.
+test('P24.4: a browser started while the card waited is kept', async () => {
+  const slug = `wait-${Date.now().toString(36)}`;
+  const missionId = `m-${slug}`;
+  dbApi.createMission(missionId, 'browser.witness', 'work');
+  let started = false;
+  const d = runningDocker(slug, HARDENED, { live: () => started });
+  const pending = startBrowserSession(slug, null, {
+    caller: { person: false, missionId, agent: 'browser.witness' },
+    exec: d.exec,
+  });
+  let card: ReturnType<typeof listPending>[number] | undefined;
+  for (let i = 0; i < 100 && !card; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+    card = listPending(missionId).find((p) => p.tool_name === 'browser_start');
+  }
+  assert.ok(card, 'the browser_start card is pending');
+  seedRunning(slug, 9313);
+  started = true;
+  assert.equal(resolvePermission(card.id, { behavior: 'allow', updatedInput: card.input }, 'chat_card'), true);
+  const session = await pending;
+  assert.equal(session.status, 'running');
+  assert.ok(!d.calls.some((c) => c.startsWith('rm') || c.startsWith('run')), `kept as it is: ${d.calls.join(' | ')}`);
+});
 
 /* ── nommage et labels Traefik ───────────────────────────────────────────── */
 

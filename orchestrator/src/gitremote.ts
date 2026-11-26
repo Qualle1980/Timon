@@ -690,10 +690,13 @@ export async function push(slug: string, branch?: string, repo?: string, remote?
 
   // Explicit refspec when an upstream exists: the local ref alone would push to
   // a remote branch of the same name, not necessarily the tracked one (locally
-  // renamed branch, upstream under another name).
+  // renamed branch, upstream under another name). Always a destination: without
+  // one, a configured `remote.<name>.push` mapping would pick it, past the
+  // protected-branch check that read the branch name (P24.5).
+  const sameName = `refs/heads/${targetBranch}:refs/heads/${targetBranch}`;
   const args = upstream
-    ? ['push', remoteName, mergeRef ? `refs/heads/${targetBranch}:${mergeRef}` : `refs/heads/${targetBranch}`]
-    : ['push', '-u', remoteName, targetBranch];
+    ? ['push', remoteName, mergeRef ? `refs/heads/${targetBranch}:${mergeRef}` : sameName]
+    : ['push', '-u', remoteName, sameName];
   const r = await run('git', args, cwd, NET_TIMEOUT_MS);
   if (!r.ok) throw new Error(`git push failed: ${failure(r)}`);
 

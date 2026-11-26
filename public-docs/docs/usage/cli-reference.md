@@ -369,6 +369,7 @@ Memory (rules injected into agents — DIRECT write to the database):
 Project's embedded browser:
   timon browser status [<slug>] [--json]     does the project have a browser up?
   timon browser start  [<slug>]              starts it (persistent profile, sessions kept)
+                                             from a mission: asks you first (permission card); with the daemon token: refused, start it from the web interface
   timon browser stop   [<slug>]              stops it (the profile itself survives)
   timon browser list   [--json]              all known sessions
   timon browser recording get <id>           the recording your conversion mission learns (that mission only)

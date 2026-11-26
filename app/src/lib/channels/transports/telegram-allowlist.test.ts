@@ -81,12 +81,9 @@ test('missing from is refused', () => {
   assert.throws(() => normalizeInbound('tg', cfg, raw, signed(raw)), rejects(403));
 });
 
-test('a refusal names the allowlist setting and never calls a spawn hook', () => {
-  let spawned = 0;
-  const spawn = () => {
-    spawned += 1;
-    throw new Error('model must not run');
-  };
+// normalizeInbound runs before any dispatch: a refusal here is a throw, so
+// nothing downstream (mission, model) is reached.
+test('a refusal names the allowlist setting and carries no message content', () => {
   const cfg = { ...base, allowed_chat_ids: [] };
   const raw = envelope(42, 'hello', 42);
   try {
@@ -98,9 +95,6 @@ test('a refusal names the allowlist setting and never calls a spawn hook', () =>
     assert.match(error.message, /allowed_chat_ids/);
     assert.doesNotMatch(error.message, /hello|test-secret|TEST_CHANNEL_TOKEN/);
   }
-  // The inbound path throws before any mission spawn; keep the hook unused.
-  assert.equal(spawned, 0);
-  void spawn;
 });
 
 test('unreadable allowlist (non-array) refuses every chat', () => {

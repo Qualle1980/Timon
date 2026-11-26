@@ -247,6 +247,27 @@ test('well-formed requests still reach git', async () => {
   assert.equal(git(work, 'branch', '--list', 'gone'), '');
 });
 
+// P24.5: a configured mapping (`remote.<name>.push`) must not send a checked
+// feature branch onto the remote's default branch.
+test('a configured mapping does not carry a feature branch onto main', async () => {
+  const mainBefore = git(bare, 'rev-parse', 'refs/heads/main');
+  if (!git(work, 'branch', '--list', 'mapped')) git(work, 'branch', 'mapped');
+  git(work, 'checkout', '-q', 'mapped');
+  writeFileSync(join(work, 'mapped-file'), 'm');
+  git(work, 'add', '.');
+  git(work, 'commit', '-qm', 'mapped');
+  git(work, 'checkout', '-q', 'main');
+  git(work, 'config', 'remote.origin.push', 'refs/heads/mapped:refs/heads/main');
+  try {
+    const r = await post('/api/git-remote/gitproj/push', { branch: 'mapped' });
+    assert.equal(git(bare, 'rev-parse', 'refs/heads/main'), mainBefore, `main unchanged (status ${r.status})`);
+    assert.equal(r.status, 200);
+    assert.equal(git(bare, 'rev-parse', 'refs/heads/mapped'), git(work, 'rev-parse', 'mapped'));
+  } finally {
+    git(work, 'config', '--unset-all', 'remote.origin.push');
+  }
+});
+
 // The client keeps its last known state on a failed read, and reads a 200 as a
 // fact: a git that did not answer must not look like a repository that is not one.
 test('an agent read git did not answer is a 503, never an empty 200', async (t) => {

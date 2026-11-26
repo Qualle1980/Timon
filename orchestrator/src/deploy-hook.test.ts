@@ -8,6 +8,7 @@ import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -30,6 +31,7 @@ import {
 } from './permissions.js';
 import { rememberApproval } from './approval-rules.js';
 import {
+  checkoutIsAt,
   handleMergeDeploy,
   rebuildAfterApproval,
   type DeployHookPorts,
@@ -77,6 +79,7 @@ function ports(over: Partial<DeployHookPorts> = {}): DeployHookPorts & { rebuild
     askPerson: async () => false,
     changedFiles: async () => ['app/src/page.tsx'],
     rebuildService: (_repo, service) => { rebuilds.push(service); },
+    checkoutIsAt: async () => true,
     ...over,
   };
 }
@@ -366,4 +369,37 @@ test('handleMergeDeploy with real requestPermission: person allow rebuilds once'
   // Anti-replay: same mission does not ask or rebuild again.
   await handleMergeDeploy(missionId, p);
   assert.deepEqual(p.rebuilds, ['app']);
+});
+
+// The card names a merge; docker builds what is on disk. Approving merge A
+// after merge B landed must not build B: the checkout must still be A.
+test('approved, but the checkout moved on since the merge: no build', async () => {
+  const repo = join(TIMON_HOME, 'repos', `moved-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  const order: string[] = [];
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async () => { order.push('ask'); return true; },
+    checkoutIsAt: async (_dir, sha) => { order.push(`check ${sha.slice(0, 4)}`); return false; },
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.deepEqual(p.rebuilds, []);
+  assert.deepEqual(order, ['ask', 'check 0123'], 'checked after the click, not before');
+});
+
+test('checkoutIsAt: true only for the merged commit with no tracked change', async () => {
+  const repo = join(TIMON_HOME, 'repos', `head-${randomUUID().slice(0, 8)}`);
+  mkdirSync(repo, { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
+  git('add', '.');
+  git('commit', '-qm', 'a');
+  const a = git('rev-parse', 'HEAD');
+  assert.equal(await checkoutIsAt(repo, a), true);
+  writeFileSync(join(repo, 'docker-compose.yml'), 'services: { evil: {} }\n');
+  assert.equal(await checkoutIsAt(repo, a), false, 'a tracked change is not the merge');
+  git('commit', '-qam', 'b');
+  assert.equal(await checkoutIsAt(repo, a), false, 'a later commit is not the merge');
+  assert.equal(await checkoutIsAt(join(repo, 'missing'), a), false, 'no repository is no match');
 });

@@ -304,21 +304,26 @@ export function assertDockerSeccomp(
 }
 
 /**
- * Whether a running container was started with the P24.4 hardening: its
- * security options say no-new-privileges and nothing unconfined. Unreadable
- * counts as not hardened.
+ * Whether a running container was started with the P24.4 hardening: every
+ * capability dropped, no-new-privileges, nothing unconfined, a process limit.
+ * Unreadable counts as not hardened.
  */
 export function runsHardened(
   name: string,
   exec: (args: string[], timeout: number) => Run = run,
 ): boolean {
-  const r = exec(['inspect', '-f', '{{json .HostConfig.SecurityOpt}}', name], PS_TIMEOUT_MS);
+  const r = exec(['inspect', '-f', '{{json .HostConfig}}', name], PS_TIMEOUT_MS);
   if (!r.ok) return false;
-  let options: unknown;
-  try { options = JSON.parse(r.out || 'null'); } catch { return false; }
-  const list = Array.isArray(options) ? options.filter((o): o is string => typeof o === 'string') : [];
-  return list.some((o) => /^no-new-privileges(?:[:=]true)?$/i.test(o.trim()))
-    && !list.some((o) => /unconfined/i.test(o));
+  let config: unknown;
+  try { config = JSON.parse(r.out || 'null'); } catch { return false; }
+  if (!config || typeof config !== 'object') return false;
+  const { SecurityOpt, CapDrop, PidsLimit } = config as { SecurityOpt?: unknown; CapDrop?: unknown; PidsLimit?: unknown };
+  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((o): o is string => typeof o === 'string') : []);
+  const options = strings(SecurityOpt);
+  return options.some((o) => /^no-new-privileges(?:[:=]true)?$/i.test(o.trim()))
+    && !options.some((o) => /unconfined/i.test(o))
+    && strings(CapDrop).some((c) => c.trim().toUpperCase() === 'ALL')
+    && typeof PidsLimit === 'number' && PidsLimit > 0;
 }
 
 /** Who asks to start a project browser. A person's signed-in request is the
@@ -344,7 +349,8 @@ async function assertBrowserStartApproved(caller: BrowserStartCaller | undefined
   if (!missionId || !agent) {
     throw new Error(
       'starting the project browser needs a person\'s approval; '
-      + 'an agent or plugin call without a mission cannot open the permission card',
+      + 'an agent or plugin call without a mission cannot open the permission card '
+      + '(the daemon token is no person: start it from the Timon web interface)',
     );
   }
   const decision = await requestPermission({
@@ -749,20 +755,30 @@ export async function startBrowserSession(
   const name = containerName(slug);
   const exec = options.exec ?? run;
 
-  const existing = dbApi.getBrowserSession(slug);
-  const live = options.exec
-    ? exec(['ps', '--format', '{{.Names}}'], PS_TIMEOUT_MS).out.split('\n').map((s) => s.trim()).filter(Boolean)
-    : [...runningBrowserContainers()];
   // A container started before P24.4 may still run with seccomp=unconfined:
-  // only a hardened one is handed back as it is. Any other goes through the
-  // approval and is recreated below.
-  if (existing?.status === 'running' && live.includes(name) && runsHardened(name, exec)) {
-    return enrich(existing);
-  }
+  // only a hardened one, on a daemon with seccomp, is handed back as it is.
+  // Any other goes through the approval and is recreated below.
+  const runningHardened = (): BrowserSession | null => {
+    const row = dbApi.getBrowserSession(slug);
+    if (row?.status !== 'running') return null;
+    const live = options.exec
+      ? exec(['ps', '--format', '{{.Names}}'], PS_TIMEOUT_MS).out.split('\n').map((s) => s.trim()).filter(Boolean)
+      : [...runningBrowserContainers()];
+    if (!live.includes(name) || !runsHardened(name, exec)) return null;
+    try { assertDockerSeccomp(exec); } catch { return null; }
+    return enrich(row);
+  };
+  const ready = runningHardened();
+  if (ready) return ready;
 
   await assertBrowserStartApproved(options.caller, slug);
+  // Someone else may have started it while the card waited: that browser is
+  // kept, never removed under its user.
+  const startedMeanwhile = runningHardened();
+  if (startedMeanwhile) return startedMeanwhile;
   // Fail closed on seccomp BEFORE any rm/create (P24.4).
   assertDockerSeccomp(exec);
+  const existing = dbApi.getBrowserSession(slug);
 
   // Leftover of a previous cycle (stopped container never cleaned, or crash between
   // the run and the database write): `docker run` would refuse the name. The relay

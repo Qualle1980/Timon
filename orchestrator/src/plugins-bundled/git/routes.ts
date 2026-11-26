@@ -37,6 +37,7 @@ import { checkRemoteUrl, REMOTE_URL_MAX, REMOTE_URL_MESSAGES } from '../../git-r
 import { apiError } from '../../api-error.js';
 import { discoverRepos, REPO_PATH, resolveRepoCwd } from '../../project-repos.js';
 import { decideDeleteTarget, decidePushTarget } from './protected-branch.js';
+import { withRepoLock } from './repo-lock.js';
 
 /** Resolves a project's host working dir from its meta. Returns null if the
  *  project has no `cwd` configured. */
@@ -172,6 +173,15 @@ function workCwdOr400(slug: string, repo: string | undefined, res: Response): st
   catch (err) { res.status(400).json(apiError('invalid_repo', (err as Error).message)); return null; }
 }
 
+/** The `withRepoLock` key of a project's repository: its folder when there is one. */
+function repoKey(slug: string, repo: string | undefined): string {
+  const cwd = resolveProjectCwd(slug);
+  if (cwd) {
+    try { return resolveRepoCwd(cwd, repo); } catch { /* the route answers the error itself */ }
+  }
+  return `project:${slug}:${repo ?? ''}`;
+}
+
 export function registerRoutes(app: Router): void {
   app.get('/api/agents/:name/git', async (req, res) => {
     if (!requireAuth(req, res)) return;
@@ -215,7 +225,7 @@ export function registerRoutes(app: Router): void {
     const body = query && parseOr400(CreateRemoteBody, req.body, res);
     if (!params || !query || !body) return;
     try {
-      res.json({ git: await createGitRemote(params.slug, body, query.repo) });
+      res.json({ git: await withRepoLock(repoKey(params.slug, query.repo), () => createGitRemote(params.slug, body, query.repo)) });
     } catch (err) { res.status(400).json(apiError('git_remote_create_failed', (err as Error).message, { detail: (err as Error).message })); }
   });
 
@@ -238,7 +248,7 @@ export function registerRoutes(app: Router): void {
     const query = params && parseOr400(RepoQuery, req.query, res);
     const body = query && parseOr400(AddRemoteBody, req.body, res);
     if (!params || !query || !body) return;
-    try { res.json(await addRemote(params.slug, body, query.repo)); }
+    try { res.json(await withRepoLock(repoKey(params.slug, query.repo), () => addRemote(params.slug, body, query.repo))); }
     catch (err) { res.status(400).json(apiError('git_remote_add_failed', (err as Error).message, { detail: (err as Error).message })); }
   });
 
@@ -249,7 +259,9 @@ export function registerRoutes(app: Router): void {
     const query = params && parseOr400(RepoQuery, req.query, res);
     const body = query && parseOr400(SetRemoteUrlBody, req.body, res);
     if (!params || !query || !body) return;
-    try { res.json(await setRemoteUrl(params.slug, { name: params.name, ...body }, query.repo)); }
+    try {
+      res.json(await withRepoLock(repoKey(params.slug, query.repo), () => setRemoteUrl(params.slug, { name: params.name, ...body }, query.repo)));
+    }
     catch (err) { res.status(400).json(apiError('git_remote_update_failed', (err as Error).message, { detail: (err as Error).message })); }
   });
 
@@ -259,7 +271,7 @@ export function registerRoutes(app: Router): void {
     const params = parseOr400(RemoteParams, req.params, res);
     const query = params && parseOr400(RepoQuery, req.query, res);
     if (!params || !query || !parseOr400(EmptyBody, req.body, res)) return;
-    try { res.json(await removeRemote(params.slug, params.name, query.repo)); }
+    try { res.json(await withRepoLock(repoKey(params.slug, query.repo), () => removeRemote(params.slug, params.name, query.repo))); }
     catch (err) { res.status(400).json(apiError('git_remote_remove_failed', (err as Error).message, { detail: (err as Error).message })); }
   });
 
@@ -274,14 +286,17 @@ export function registerRoutes(app: Router): void {
     if (!params || !query || !body) return;
     const cwd = workCwdOr400(params.slug, query.repo, res);
     if (!cwd) return;
-    const decision = await decidePushTarget(cwd, body.branch || undefined, { remote: body.remote });
-    if (decision.refuse) {
-      refuseProtected(res, decision);
-      return;
-    }
-    try {
-      res.json({ git: await gitRemotePush(params.slug, decision.target, query.repo, body.remote) });
-    } catch (err) { res.status(400).json(apiError('git_push_failed', (err as Error).message, { detail: (err as Error).message })); }
+    // Check and publish as one step: no remote change slips in between (P24.5).
+    await withRepoLock(cwd, async () => {
+      const decision = await decidePushTarget(cwd, body.branch || undefined, { remote: body.remote });
+      if (decision.refuse) {
+        refuseProtected(res, decision);
+        return;
+      }
+      try {
+        res.json({ git: await gitRemotePush(params.slug, decision.target, query.repo, body.remote) });
+      } catch (err) { res.status(400).json(apiError('git_push_failed', (err as Error).message, { detail: (err as Error).message })); }
+    });
   });
 
   app.post('/api/git-remote/:slug/fetch', async (req, res) => {
@@ -359,13 +374,15 @@ export function registerRoutes(app: Router): void {
     const { slug, branch, force, repo } = body;
     const cwd = workCwdOr400(slug, repo, res);
     if (!cwd) return;
-    const decision = await decideDeleteTarget(cwd, branch);
-    if (decision.refuse) {
-      refuseProtected(res, decision);
-      return;
-    }
-    const r = await gitDeleteBranch(cwd, decision.target, Boolean(force));
-    if (!r.ok) { res.status(400).json(r); return; }
-    res.json(r);
+    await withRepoLock(cwd, async () => {
+      const decision = await decideDeleteTarget(cwd, branch);
+      if (decision.refuse) {
+        refuseProtected(res, decision);
+        return;
+      }
+      const r = await gitDeleteBranch(cwd, decision.target, Boolean(force));
+      if (!r.ok) { res.status(400).json(r); return; }
+      res.json(r);
+    });
   });
 }
