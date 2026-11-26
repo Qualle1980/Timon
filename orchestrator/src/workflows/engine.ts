@@ -479,7 +479,8 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
           addMemoryProposal({ ...checkMemoryRule({ ...cfg, text }), source: 'workflow', ownerUserId: dbApi.getWorkflowRun(runId)!.owner_user_id });
         } catch (e) {
           // Accepted since an earlier run: what the node asks for is already so.
-          if (!(e instanceof MemoryRuleError && e.duplicate)) throw e;
+          // A rule that differs in case or spacing is not, and `-d` is not `-D`.
+          if (!(e instanceof MemoryRuleError && e.duplicate?.text.trim() === text.trim())) throw e;
         }
         output = { ok: true };
         break;

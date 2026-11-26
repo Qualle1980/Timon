@@ -9042,7 +9042,8 @@ export const dbApi = {
     const { into: _into, intoState: _state, ...patch } = JSON.parse(p.change ?? '{}') as MemoryRuleChange;
     if (!patch.scope) return false;
     const there = this.findActiveRuleByText({ ...target, ...patch }, target.id, true);
-    return there?.tier === 'core' && (patch.tier ?? target.tier) !== 'core';
+    // Only a card that names a lower level promises one; a plain move joins the rule there.
+    return there?.tier === 'core' && patch.tier !== undefined && patch.tier !== 'core';
   },
   /** Decide a proposal. On 'accepted': insert the corresponding curated rule, or apply a
    *  merge or a change to its target. Sessions are fenced by the caller

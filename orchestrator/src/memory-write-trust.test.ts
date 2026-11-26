@@ -1156,6 +1156,19 @@ test('a workflow writing for one agent proposes too', async () => {
   for (let i = 0; i < 100 && dbApi.getWorkflowRun(second.id)?.status === 'running'; i += 1) await new Promise((r) => setTimeout(r, 20));
   assert.equal(dbApi.listWorkflowRunNodes(second.id).find((n) => n.node_id === 'm')?.status, 'ok', 'a rule that is already there fails no run');
   assert.equal(dbApi.listRules().filter((r) => r.text === 'lemur rule').length, 1);
+
+  // A rule that only looks the same is not what the node asks for: the run says so.
+  dbApi.insertRule({ scope: 'agent', agent: 'p07.coder', kind: 'pitfall', text: 'lemur: git branch -D x' });
+  const near = { ...node, config: { ...node.config, text: 'lemur: git branch -d x' } };
+  const nearDraft = { ...draft, nodes: [start, near] };
+  const madeNear = await call('POST', '/api/workflows', person, { slug: `wf-${randomUUID().slice(0, 8)}`, name: 'wf', agent_name: 'p07.coder', draft: nearDraft });
+  const wfNear = (madeNear.json.workflow as { id: string }).id;
+  dbApi.insertWorkflowVersion({ workflow_id: wfNear, version: 1, definition: JSON.stringify(nearDraft), published_at: Date.now(), published_by: null });
+  db.prepare('UPDATE workflows SET published_version = 1 WHERE id = ?').run(wfNear);
+  const third = createRun(wfNear, { trigger: { kind: 'api' } });
+  await advance(third.id);
+  for (let i = 0; i < 100 && dbApi.getWorkflowRun(third.id)?.status === 'running'; i += 1) await new Promise((r) => setTimeout(r, 20));
+  assert.notEqual(dbApi.listWorkflowRunNodes(third.id).find((n) => n.node_id === 'm')?.status, 'ok', 'a look-alike is not reported as remembered');
 });
 
 test('a proposal that names no audience is for the agent alone', async () => {
@@ -1259,6 +1272,15 @@ test('a move that lowers the level onto a core rule already there is refused, no
   assert.deepEqual([dbApi.getRule(old)!.status, dbApi.getRule(old)!.tier], ['active', 'core']);
   assert.deepEqual([dbApi.getRule(there)!.status, dbApi.getRule(there)!.tier], ['active', 'core']);
   assert.equal((await call('POST', `/api/memory/proposals/${card.id}`, { kind: 'cookie', token: adminSession }, { action: 'reject' })).status, 200);
+
+  // A move that leaves the level alone still joins the core rule there.
+  const plain = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'ocelot moved plain' });
+  const core = dbApi.insertRule({ scope: 'global', kind: 'pitfall', text: 'ocelot moved plain', tier: 'core' });
+  applyBackfillDecisions([{ id: plain, action: 'update', scope: 'global' }], [dbApi.getRule(plain)!], 'project', 'proj-a', new Set(['proj-a']), randomUUID());
+  const move = dbApi.listPendingProposals().find((p) => p.target_rule_id === plain)!;
+  assert.equal((await decide(move.id)).status, 200);
+  assert.notEqual(dbApi.getRule(plain)!.status, 'active');
+  assert.deepEqual([dbApi.getRule(core)!.status, dbApi.getRule(core)!.tier], ['active', 'core']);
 });
 
 test('accepting vouches for the exact words of the card, and for no look-alike', () => {
