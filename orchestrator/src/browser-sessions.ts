@@ -410,9 +410,14 @@ export function allocatePort(
  *  ones: a stopped container that restarts keeps its mapping). Crossed with the
  *  table so we never aim at a port docker will refuse to bind. */
 export function publishedHostPorts(): Set<number> {
-  const r = run(['ps', '-a', '--format', '{{.Ports}}'], PS_TIMEOUT_MS);
+  return publishedPortsLookup() ?? new Set();
+}
+
+/** The published host ports, or null when docker did not answer (failed, timed out). */
+export function publishedPortsLookup(exec: (args: string[], timeout: number) => Run = run): Set<number> | null {
+  const r = exec(['ps', '-a', '--format', '{{.Ports}}'], PS_TIMEOUT_MS);
+  if (!r.ok) return null;
   const ports = new Set<number>();
-  if (!r.ok) return ports;
   // Docker format: `127.0.0.1:9300->9222/tcp, :::8080->80/tcp`.
   for (const m of r.out.matchAll(/:(\d+)->/g)) {
     const p = Number(m[1]);
@@ -421,13 +426,18 @@ export function publishedHostPorts(): Set<number> {
   return ports;
 }
 
-/** Names of browser containers that are ACTUALLY running. */
+/** Names of browser containers that are ACTUALLY running (empty when docker did not answer). */
 export function runningBrowserContainers(): Set<string> {
-  const r = run(
+  return runningBrowserLookup() ?? new Set();
+}
+
+/** Names of the running browser containers, or null when docker did not answer: never "none". */
+export function runningBrowserLookup(exec: (args: string[], timeout: number) => Run = run): Set<string> | null {
+  const r = exec(
     ['ps', '--filter', 'label=timon.browser=1', '--format', '{{.Names}}'],
     PS_TIMEOUT_MS,
   );
-  if (!r.ok) return new Set();
+  if (!r.ok) return null;
   return new Set(r.out.split('\n').map((s) => s.trim()).filter(Boolean));
 }
 
@@ -446,8 +456,17 @@ export function runningProxyContainers(): Set<string> {
 /** Does the container exist, even if stopped? A `docker run` on a name already
  *  taken fails, including when the container is dead. */
 function containerExists(name: string): boolean {
-  const r = run(['ps', '-a', '--filter', `name=^/${name}$`, '--format', '{{.Names}}'], PS_TIMEOUT_MS);
-  return r.ok && r.out.split('\n').some((n) => n.trim() === name);
+  return containerPresence(name) === 'present';
+}
+
+/** Whether a container exists, even if stopped; `unknown` when docker did not answer (failed, timed out). */
+export function containerPresence(
+  name: string,
+  exec: (args: string[], timeout: number) => Run = run,
+): 'present' | 'absent' | 'unknown' {
+  const r = exec(['ps', '-a', '--filter', `name=^/${name}$`, '--format', '{{.Names}}'], PS_TIMEOUT_MS);
+  if (!r.ok) return 'unknown';
+  return r.out.split('\n').some((n) => n.trim() === name) ? 'present' : 'absent';
 }
 
 /**
@@ -823,6 +842,9 @@ export async function startBrowserSession(
   assertSlug(slug);
   const name = containerName(slug);
   const exec = options.exec ?? run;
+  // Any lookup docker does not answer (failed, timed out) says nothing about
+  // what runs: Start then changes nothing at all and asks to try again.
+  const retryLookup = 'docker did not answer a lookup of the browser or its relays; nothing was changed, try again';
 
   // A container started before P24.4 may still run with seccomp=unconfined:
   // only a hardened one, on a daemon with seccomp, is handed back as it is.
@@ -833,10 +855,9 @@ export async function startBrowserSession(
   const runningHardened = (): BrowserSession | null => {
     const row = dbApi.getBrowserSession(slug);
     if (!row) return null;
-    const live = options.exec
-      ? exec(['ps', '--format', '{{.Names}}'], PS_TIMEOUT_MS).out.split('\n').map((s) => s.trim()).filter(Boolean)
-      : [...runningBrowserContainers()];
-    if (!live.includes(name)) return null;
+    const live = runningBrowserLookup(exec);
+    if (live === null) throw new Error(retryLookup);
+    if (!live.has(name)) return null;
     const state = inspectHardening(name, exec);
     // Docker did not say how it runs: neither handed back nor removed.
     if (state === 'unreadable') {
@@ -861,14 +882,22 @@ export async function startBrowserSession(
 
   // Leftover of a previous cycle (stopped container never cleaned, or crash between
   // the run and the database write): `docker run` would refuse the name.
-  const exists = (n: string) => options.exec
-    ? exec(['inspect', '-f', '{{.Id}}', n], PS_TIMEOUT_MS).ok
-    : containerExists(n);
+  // Every lookup is made, and answered, before anything is removed: one
+  // unanswered (failed, timed out) is not "absent", it refuses the Start.
+  const exists = (n: string): boolean => {
+    const presence = containerPresence(n, exec);
+    if (presence === 'unknown') throw new Error(retryLookup);
+    return presence === 'present';
+  };
+  const browserFound = exists(name);
+  const proxyFound = exists(proxyName(slug));
+  const webProxyFound = exists(webProxyName(slug));
+  const used = publishedPortsLookup(exec);
+  if (used === null) throw new Error(retryLookup);
   // The browser is judged BEFORE anything is removed (P24.4): a docker ps that
   // failed may have left a running browser off the list and its row stopped.
   // Unreadable: nothing changes, relays included. Hardened and running: handed
   // back, never removed. Only one confirmed unhardened, or not running, goes.
-  const browserFound = exists(name);
   if (browserFound) {
     const retry = 'docker did not report how the existing browser was started; nothing was changed, try again';
     const state = inspectHardening(name, exec);
@@ -886,11 +915,16 @@ export async function startBrowserSession(
   }
   // The relays go FIRST: docker refuses to remove a container whose network
   // stack is borrowed by another.
-  if (exists(proxyName(slug))) exec(['rm', '-f', proxyName(slug)], STOP_TIMEOUT_MS);
-  if (exists(webProxyName(slug))) exec(['rm', '-f', webProxyName(slug)], STOP_TIMEOUT_MS);
+  if (proxyFound) exec(['rm', '-f', proxyName(slug)], STOP_TIMEOUT_MS);
+  if (webProxyFound) exec(['rm', '-f', webProxyName(slug)], STOP_TIMEOUT_MS);
   if (browserFound) exec(['rm', '-f', name], STOP_TIMEOUT_MS);
-
-  const used = options.exec ? new Set<number>() : publishedHostPorts();
+  // Read again: the removed containers' own ports (the project's CDP port)
+  // are free now. Unanswered this time, the first answer stands (a port of
+  // its own may then change, nothing more).
+  if (proxyFound || webProxyFound || browserFound) {
+    const after = publishedPortsLookup(exec);
+    if (after) { used.clear(); for (const p of after) used.add(p); }
+  }
   for (const p of dbApi.reservedBrowserCdpPorts(slug)) used.add(p);
   const cdpPort = allocatePort(CDP_PORT_RANGE, used, existing?.cdp_port ?? null);
 

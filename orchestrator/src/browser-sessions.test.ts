@@ -384,12 +384,30 @@ test('P24.4: omitted caller is refused (fail closed)', async () => {
 const HARDENED = { SecurityOpt: ['no-new-privileges'], CapDrop: ['ALL'], PidsLimit: 2048 };
 const SECCOMP_DAEMON = JSON.stringify(['name=seccomp,profile=default']);
 
-/** A docker that answers `inspect` of the browser with `config` (either format). */
-function runningDocker(slug: string, config: unknown, opts: { info?: string; live?: () => boolean; running?: boolean } = {}) {
+/**
+ * A docker that answers the lookups Start makes in production (`ps` of the
+ * running browsers, `ps -a` by name, `ps -a` of the ports) and `inspect` of
+ * the browser with `config` (either format). Every container exists unless
+ * `exists` says otherwise; a call `fail` matches times out.
+ */
+function runningDocker(slug: string, config: unknown, opts: {
+  info?: string; live?: () => boolean; running?: boolean; exists?: boolean; fail?: (call: string) => boolean;
+} = {}) {
   const calls: string[] = [];
+  const browser = `timon-browser-${slug}`;
   const exec = (args: string[], _timeout: number): Run => {
-    calls[calls.length] = args.join(' ');
-    if (args[0] === 'ps') return { ok: true, out: (opts.live?.() ?? true) ? `timon-browser-${slug}` : '', err: '' };
+    const call = args.join(' ');
+    calls[calls.length] = call;
+    if (opts.fail?.(call)) return { ok: false, out: '', err: 'timeout' };
+    if (args[0] === 'ps') {
+      if (args.includes('{{.Ports}}')) return { ok: true, out: '', err: '' };
+      const named = /^name=\^\/(.+)\$$/.exec(args[args.indexOf('--filter') + 1] ?? '')?.[1];
+      if (named) return { ok: true, out: named !== browser || (opts.exists ?? true) ? named : '', err: '' };
+      return { ok: true, out: (opts.live?.() ?? true) ? browser : '', err: '' };
+    }
+    if (args[0] === 'inspect' && args.includes('{{.Id}}')) {
+      return args.at(-1) !== browser || (opts.exists ?? true) ? { ok: true, out: 'id', err: '' } : { ok: false, out: '', err: 'no such container' };
+    }
     if (args[0] === 'inspect' && args.includes('{{json .HostConfig}}')) {
       return config === undefined ? { ok: false, out: '', err: 'no such container' } : { ok: true, out: JSON.stringify(config), err: '' };
     }
@@ -618,8 +636,38 @@ test('P24.4: a Start removes a found container only once it is confirmed unharde
     const inspected = d.calls.findIndex((c) => c.includes('{{json .HostConfig}}') && c.endsWith(`timon-browser-${slug}`));
     const relay = d.calls.findIndex((c) => c.startsWith('rm -f timon-cdp-'));
     assert.ok(inspected >= 0 && inspected < relay, `${label}: inspected before any relay is removed`);
+    // The production lookups, not a test-only shortcut.
+    assert.ok(d.calls.includes(`ps -a --filter name=^/timon-browser-${slug}$ --format {{.Names}}`), d.calls.join(' | '));
+    assert.ok(d.calls.includes('ps --filter label=timon.browser=1 --format {{.Names}}'), d.calls.join(' | '));
   }
 });
+
+// Any lookup Start depends on fails or times out: docker said nothing, so
+// nothing is changed (no relay removed, nothing run) and the person is asked
+// to try again. Driven through the lookups production makes.
+for (const [label, failing, setup] of [
+  ['the list of running browsers', (_s: string, c: string) => c.startsWith('ps --filter label=timon.browser=1') || c === 'ps --format {{.Names}}', 'running'],
+  ['the lookup of the browser', (s: string, c: string) => c === `ps -a --filter name=^/timon-browser-${s}$ --format {{.Names}}` || c === `inspect -f {{.Id}} timon-browser-${s}`, 'unlisted'],
+  ['a relay lookup', (s: string, c: string) => c === `ps -a --filter name=^/timon-cdp-${s}$ --format {{.Names}}` || c === `inspect -f {{.Id}} timon-cdp-${s}`, 'stopped'],
+  ['the lookup of the published ports', (_s: string, c: string) => c.includes('{{.Ports}}'), 'stopped'],
+] as const) {
+  test(`P24.4: a Start whose ${label} fails or times out changes nothing`, async () => {
+    const slug = `lookup-${Date.now().toString(36)}-${label.length}`;
+    if (setup === 'running') seedRunning(slug, 9322); else seedStopped(slug, 9322);
+    const status = dbApi.getBrowserSession(slug)?.status;
+    const d = runningDocker(slug, setup === 'stopped' ? { ...HARDENED, CapDrop: null } : HARDENED, {
+      live: () => setup === 'running',
+      running: setup !== 'stopped',
+      fail: (c) => failing(slug, c),
+    });
+    await assert.rejects(
+      () => startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec }),
+      (err: Error) => /try again/i.test(err.message),
+    );
+    assert.ok(!d.calls.some((c) => c.startsWith('rm') || c.startsWith('run')), d.calls.join(' | '));
+    assert.equal(dbApi.getBrowserSession(slug)?.status, status);
+  });
+}
 
 // Start while docker does not report how the running browser was started:
 // nothing is removed or recreated, the person is asked to try again.

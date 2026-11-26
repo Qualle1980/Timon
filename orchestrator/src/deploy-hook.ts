@@ -15,11 +15,11 @@
  * doc-task. To register AFTER the dispatcher (which sets status=DONE).
  */
 import {
-  closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync,
-  unlinkSync, writeFileSync, type BigIntStats, type Stats,
+  closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync,
+  rmSync, statSync, unlinkSync, writeFileSync, type BigIntStats, type Stats,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { redactUrlCredentials } from './git-remote-url.js';
 import { redactText } from './secrets/redact.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -112,9 +112,9 @@ export async function checkoutIsAt(repoDir: string, sha: string): Promise<boolea
 /** The names Compose looks for, in its own order of preference. */
 const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
 
-/** The compose file Compose itself would pick in `dir`, or null. */
+/** The compose file Compose itself would pick in `dir`, or null (a link counts as present, so it is judged, not skipped). */
 export function composeFile(dir: string): string | null {
-  return COMPOSE_FILES.map((f) => join(dir, f)).find((f) => existsSync(f)) ?? null;
+  return COMPOSE_FILES.map((f) => join(dir, f)).find((f) => lstatOrNull(f) !== null) ?? null;
 }
 
 /**
@@ -162,7 +162,11 @@ export function readRegularFile(p: string, hooks: { afterLstat?: () => void } = 
   if (!seen.isFile()) return null;
   hooks.afterLstat?.();
   let fd: number;
-  try { fd = openSync(p, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); } catch { return null; }
+  // O_NONBLOCK: a FIFO swapped in after the lstat opens at once instead of
+  // blocking the daemon until a writer appears; fstat then refuses it.
+  // O_NOFOLLOW: a link swapped in is not followed. Windows defines neither
+  // and has no FIFOs; the fstat identity check covers the link swap there.
+  try { fd = openSync(p, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); } catch { return null; }
   try {
     const opened = fstatSync(fd, { bigint: true });
     if (!opened.isFile() || opened.dev !== seen.dev || opened.ino !== seen.ino) return null;
@@ -180,17 +184,31 @@ export function readRegularFile(p: string, hooks: { afterLstat?: () => void } = 
  * touched. Nothing edited, untracked or ignored in the checkout is copied, so
  * a file git ignores (e.g. `app/public/*.glb`) no longer goes into the image:
  * only what the merge committed does. The one exception is the root `.env`,
- * copied at this moment because Compose's settings are never committed. Null
- * when git cannot produce the commit.
+ * copied at this moment because Compose's settings are never committed.
+ *
+ * Symlinks in the repo block the rebuild: a merge committing any symbolic
+ * link (mode 120000), wherever it points, gives no snapshot, checked before a
+ * file is written. The written folder is then scanned: a link, junction or
+ * other entry that is not where it lies refuses it too. A string says why
+ * there is no snapshot.
  */
-export async function snapshotFiles(repoDir: string, sha: string): Promise<{ base: string; tree: string } | null> {
-  if (!SHA_RE.test(sha)) return null;
+export async function snapshotFiles(repoDir: string, sha: string): Promise<{ base: string; tree: string } | string> {
+  const broken = `git could not produce merge ${sha.slice(0, 8)}`;
+  if (!SHA_RE.test(sha)) return broken;
+  const host = getHost();
+  const listed = await host.execAsync('git', ['-C', repoDir, 'ls-tree', '-r', '-z', '--full-tree', `${sha}^{tree}`], {
+    maxBuffer: 64 * 1024 * 1024,
+  }).catch(() => null);
+  if (!listed || listed.code !== 0) return broken;
+  const link = listed.stdout.split('\0').find((entry) => entry.startsWith('120000 '));
+  if (link !== undefined) {
+    return `the merge commits a symbolic link (${link.slice(link.indexOf('\t') + 1)}); symlinks in the repo block the rebuild`;
+  }
   const base = mkdtempSync(join(tmpdir(), 'timon-deploy-'));
   const tree = join(base, 'tree');
-  const fail = (): null => { rmSync(base, { recursive: true, force: true }); return null; };
+  const fail = (why: string = broken): string => { rmSync(base, { recursive: true, force: true }); return why; };
   try {
     mkdirSync(tree);
-    const host = getHost();
     const env = { ...process.env, GIT_INDEX_FILE: join(base, 'index') };
     const read = await host.execAsync('git', ['-C', repoDir, 'read-tree', `${sha}^{tree}`], { env });
     if (read.code !== 0) return fail();
@@ -203,18 +221,50 @@ export async function snapshotFiles(repoDir: string, sha: string): Promise<{ bas
     // (the copy would write outside the snapshot). A fresh file, created
     // exclusively, receives it.
     const content = readRegularFile(join(repoDir, '.env'));
-    if (content === null) return fail();
+    if (content === null) return fail('the live .env is not a regular file');
     if (content !== undefined) {
       const target = join(tree, '.env');
       const committed = lstatOrNull(target);
-      if (committed && !committed.isFile()) return fail();
+      if (committed && !committed.isFile()) return fail('the merge commits .env as something other than a file');
       if (committed) unlinkSync(target);
       writeFileSync(target, content, { flag: 'wx' });
     }
+    const special = specialEntryIn(tree);
+    if (special !== null) return fail(`the merge's files hold a link or special entry (${special}); symlinks in the repo block the rebuild`);
     return { base, tree };
   } catch {
     return fail();
   }
+}
+
+/**
+ * The first entry below `tree` (relative path) that is not a plain file or
+ * folder lying where it is named: a symbolic link, a junction, another
+ * reparse point that redirects (its real path differs), a FIFO, socket or
+ * device. Null when there is none.
+ */
+export function specialEntryIn(tree: string): string | null {
+  const root = realOrNull(tree);
+  if (root === null) return '.';
+  const same = process.platform === 'win32'
+    ? (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+    : (a: string, b: string) => a === b;
+  const walk = (dir: string, realDir: string): string | null => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name);
+      const st = lstatOrNull(p);
+      const real = realOrNull(p);
+      if (!st || st.isSymbolicLink() || !(st.isFile() || st.isDirectory()) || real === null || !same(real, join(realDir, name))) {
+        return relative(tree, p);
+      }
+      if (st.isDirectory()) {
+        const found = walk(p, real);
+        if (found !== null) return found;
+      }
+    }
+    return null;
+  };
+  return walk(tree, root);
 }
 
 /** `p` as the file system names it (links and short names resolved), or as given. */
@@ -226,6 +276,9 @@ function realOr(p: string): string {
 function realOrNull(p: string): string | null {
   try { return realpathSync.native(p); } catch { return null; }
 }
+
+/** What kind of entry a build input must be. */
+type Kind = 'file' | 'folder';
 
 /** Whether `p` is `root` or below it (`..cache` is a name inside, not a way out). */
 function under(root: string, p: string): boolean {
@@ -249,9 +302,10 @@ const clean = (text: string): string => redactText(redactUrlCredentials(text));
  *  - a build input outside it (context, Dockerfile, additional context, env
  *    file, secret or config file): files the card never covered, e.g. the
  *    live checkout, would enter the image while the model digest matches.
- *    An input is judged on what it really is, every link resolved (a link
- *    committed in the merge, to a file or a folder, cannot lead out); a
- *    missing one on its nearest existing folder.
+ *    An input is judged on what it really is, every link resolved: it must
+ *    exist in the snapshot (optional env files too) as a regular file or a
+ *    folder, as its kind asks, with its real path inside. A missing one is
+ *    refused by its path. A remote context is refused by service name only.
  * The model must come from `snapshotConfigArgs` (--no-env-resolution):
  * Compose's default output resolves env files and drops their paths.
  * Credentials are removed from the answer.
@@ -274,20 +328,17 @@ function findSnapshotProblem(config: unknown, tree: string, services: readonly s
     const abs = resolve(base, p);
     return roots.some((r) => under(r, abs) || under(r, realOr(abs)));
   };
-  // A build input really inside: its real path, or, when it does not exist,
-  // its nearest existing folder's real path plus the rest.
-  const inside = (p: string): boolean => {
-    let probe = resolve(base, p);
-    let rest = '';
-    let real = realOrNull(probe);
-    while (real === null) {
-      const up = dirname(probe);
-      if (up === probe) return false;
-      rest = rest ? join(basename(probe), rest) : basename(probe);
-      probe = up;
-      real = realOrNull(probe);
-    }
-    return under(realBase, rest ? join(real, rest) : real);
+  // Why a build input is not a `kind` of the snapshot, or null: it must exist
+  // (a missing one is never judged on its parent: it could appear later, or
+  // only in the live checkout), be that kind, and really lie inside.
+  const notInside = (p: string, kind: Kind): string | null => {
+    const real = realOrNull(resolve(base, p));
+    if (real === null) return 'is missing from the merge';
+    if (!under(realBase, real)) return 'is outside the merge';
+    let st: Stats;
+    try { st = statSync(real); } catch { return 'is missing from the merge'; }
+    if (kind === 'file' ? !st.isFile() : !st.isDirectory()) return `is not a ${kind} of the merge`;
+    return null;
   };
   const strings = (v: unknown): string[] => (typeof v === 'string' ? [v]
     : Array.isArray(v) ? v.flatMap((x) => (typeof x === 'string' ? [x]
@@ -313,11 +364,14 @@ function findSnapshotProblem(config: unknown, tree: string, services: readonly s
       : service.build && typeof service.build === 'object' ? service.build as Build : null;
     if (build) {
       const context = typeof build.context === 'string' ? build.context : '.';
-      if (URL_LIKE.test(context)) return `${name}: build context ${context} is not in the merge`;
+      // Never printed: a presigned url carries its signature in the query.
+      if (URL_LIKE.test(context)) return `${name}: remote build context refused`;
       const contextDir = resolve(base, context);
-      if (!inside(contextDir)) return `${name}: build context ${context} is outside the merge`;
-      if (typeof build.dockerfile === 'string' && !inside(resolve(contextDir, build.dockerfile))) {
-        return `${name}: Dockerfile ${build.dockerfile} is outside the merge`;
+      const bad = notInside(contextDir, 'folder');
+      if (bad) return `${name}: build context ${context} ${bad}`;
+      if (typeof build.dockerfile === 'string') {
+        const why = notInside(resolve(contextDir, build.dockerfile), 'file');
+        if (why) return `${name}: Dockerfile ${build.dockerfile} ${why}`;
       }
       const extra = build.additional_contexts;
       const extras = Array.isArray(extra)
@@ -325,18 +379,23 @@ function findSnapshotProblem(config: unknown, tree: string, services: readonly s
         : extra && typeof extra === 'object' ? Object.values(extra).filter((x): x is string => typeof x === 'string') : [];
       for (const x of extras) {
         if (NOT_A_PATH.test(x)) continue;
-        if (URL_LIKE.test(x) || !inside(x)) return `${name}: additional build context ${x} is outside the merge`;
+        if (URL_LIKE.test(x)) return `${name}: remote additional build context refused`;
+        const why = notInside(x, 'folder');
+        if (why) return `${name}: additional build context ${x} ${why}`;
       }
     }
     for (const f of strings(service.env_file)) {
-      if (!inside(f)) return `${name}: env file ${f} is outside the merge`;
+      const why = notInside(f, 'file');
+      if (why) return `${name}: env file ${f} ${why}`;
     }
   }
   for (const [kind, entries] of [['secret', model.secrets], ['config', model.configs]] as const) {
     if (!entries || typeof entries !== 'object') continue;
     for (const [key, entry] of Object.entries(entries as Record<string, unknown>)) {
       const file = (entry as { file?: unknown } | null)?.file;
-      if (typeof file === 'string' && !inside(file)) return `${kind} ${key}: file ${file} is outside the merge`;
+      if (typeof file !== 'string') continue;
+      const why = notInside(file, 'file');
+      if (why) return `${kind} ${key}: file ${file} ${why}`;
     }
   }
   return null;
@@ -391,10 +450,16 @@ export async function prepareDeploySnapshot(
   } catch { /* unreadable */ }
   if (!project) return 'Compose could not resolve the checkout\'s project name';
   const files = await snapshotFiles(repoDir, sha);
-  if (!files) return `git could not produce merge ${sha.slice(0, 8)}`;
+  if (typeof files === 'string') return files;
   const dispose = () => { rmSync(files.base, { recursive: true, force: true }); };
   const refuse = (why: string): string => { dispose(); return why; };
-  if (!composeFile(files.tree)) return refuse('the merge has no compose file');
+  const recipe = composeFile(files.tree);
+  if (!recipe) return refuse('the merge has no compose file');
+  // The recipe Compose reads must be the merge's own regular file.
+  const recipeReal = realOrNull(recipe);
+  if (!lstatOrNull(recipe)?.isFile() || recipeReal === null || !under(realOr(files.tree), recipeReal)) {
+    return refuse(`the merge's compose file ${basename(recipe)} is not a regular file of the merge`);
+  }
   const out = await dockerOut(snapshotConfigArgs(files.tree, project, services), files.tree);
   if (!out) return refuse('Compose could not resolve the merge\'s model (an env file that is not committed?)');
   let config: unknown = null;

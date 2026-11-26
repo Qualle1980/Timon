@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { getHost } from './host/index.js';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
@@ -40,6 +40,8 @@ import {
   composeArgs,
   composeFile,
   snapshotFiles,
+  specialEntryIn,
+  prepareDeploySnapshot,
   type DeploySnapshot,
   handleMergeDeploy,
   rebuildAfterApproval,
@@ -471,7 +473,7 @@ test('the snapshot holds the approved commit only, plus the .env of that moment'
   writeFileSync(join(repo, '.env'), 'TIMON_HOST_HOME=/approved\n');
   git('commit', '-qam', 'b');
   const snap = await snapshotFiles(repo, a);
-  assert.ok(snap, 'a snapshot of the approved commit');
+  assert.ok(typeof snap === 'object', `a snapshot of the approved commit: ${String(snap)}`);
   try {
     assert.equal(readFileSync(join(snap.tree, 'app', 'a.txt'), 'utf8').replace(/\r\n/g, '\n'), 'approved\n');
     assert.ok(existsSync(join(snap.tree, 'docker-compose.yml')));
@@ -484,7 +486,7 @@ test('the snapshot holds the approved commit only, plus the .env of that moment'
   } finally {
     rmSync(snap.base, { recursive: true, force: true });
   }
-  assert.equal(await snapshotFiles(repo, '0'.repeat(40)), null, 'an unknown commit gives no snapshot');
+  assert.equal(typeof await snapshotFiles(repo, '0'.repeat(40)), 'string', 'an unknown commit gives no snapshot');
 });
 
 // A bind mount into the snapshot would point the running container at a
@@ -507,9 +509,22 @@ test('a service mounting a folder of the snapshot is refused', () => {
 // Dockerfile, additional context, env file, secret or config file pointing
 // back at the live checkout would put files the card never covered into the
 // image while the model digest still matches.
+/** A snapshot folder with an app context, its Dockerfile and an env file, beside a live checkout. */
+function inputTree(): { tree: string; live: string } {
+  const root = join(TIMON_HOME, `inputs-${randomUUID().slice(0, 8)}`);
+  const tree = join(root, 'tree');
+  const live = join(root, 'live');
+  mkdirSync(join(tree, 'app'), { recursive: true });
+  mkdirSync(join(live, 'app'), { recursive: true });
+  mkdirSync(join(live, 'assets'), { recursive: true });
+  writeFileSync(join(tree, 'app', 'Dockerfile'), 'FROM alpine\n');
+  writeFileSync(join(tree, 'inside.env'), 'A=1\n');
+  for (const f of ['Dockerfile', '.env', 'outside.env', 'secret.txt', 'token', 'conf']) writeFileSync(join(live, f), 'x\n');
+  return { tree, live };
+}
+
 test('a build input outside the snapshot is refused', () => {
-  const tree = join(TIMON_HOME, 'snap-tree');
-  const live = join(TIMON_HOME, 'live-checkout');
+  const { tree, live } = inputTree();
   const ok = { context: join(tree, 'app'), dockerfile: 'Dockerfile' };
   const with_ = (build: unknown, extra: Record<string, unknown> = {}) => ({ services: { app: { build, ...extra } } });
   assert.equal(snapshotProblem(with_(ok), tree, ['app']), null, 'context and Dockerfile inside');
@@ -530,15 +545,51 @@ test('a build input outside the snapshot is refused', () => {
   }
 });
 
+// Every input must exist in the snapshot, as the kind of entry it is: a
+// required env file that only the live checkout has (git-ignored) would pass
+// the card and fail the build, an optional one could appear later outside.
+// A missing input is refused by its path, never judged on its parent folder.
+test('a build input missing from the snapshot is refused by its path', () => {
+  const { tree } = inputTree();
+  const ok = { context: join(tree, 'app'), dockerfile: 'Dockerfile' };
+  const with_ = (build: unknown, extra: Record<string, unknown> = {}) => ({ services: { app: { build, ...extra } } });
+  assert.equal(snapshotProblem(with_(ok, { env_file: [{ path: join(tree, 'inside.env'), required: false }] }), tree, ['app']), null);
+  for (const [label, config, path] of [
+    ['required env file', with_(ok, { env_file: [{ path: join(tree, 'app', '.env'), required: true }] }), /app[\\/]\.env/],
+    ['optional env file', with_(ok, { env_file: [{ path: join(tree, 'later.env'), required: false }] }), /later\.env/],
+    ['env file as text', with_(ok, { env_file: [join(tree, 'gone.env')] }), /gone\.env/],
+    ['context', with_({ context: join(tree, 'nope') }), /nope/],
+    ['dockerfile', with_({ ...ok, dockerfile: 'Missing.Dockerfile' }), /Missing\.Dockerfile/],
+    ['additional context', with_({ ...ok, additional_contexts: { extra: join(tree, 'extra') } }), /extra/],
+    ['secret', { ...with_(ok), secrets: { tok: { file: join(tree, 'token') } } }, /token/],
+    ['config', { ...with_(ok), configs: { conf: { file: join(tree, 'conf') } } }, /conf/],
+    ['context that is a file', with_({ context: join(tree, 'inside.env') }), /inside\.env/],
+    ['env file that is a folder', with_(ok, { env_file: [join(tree, 'app')] }), /app/],
+  ] as const) {
+    const why = snapshotProblem(config, tree, ['app']);
+    assert.ok(why, label);
+    assert.match(why, path, `${label}: ${why}`);
+  }
+});
+
 /**
  * `docker compose config --format json` as Docker Compose v5.6.1 printed it
- * for a small project (scratch capture, no daemon), with its two folders
- * replaced by `__TREE__` (the snapshot) and `__LIVE__` (elsewhere).
+ * for a small project (scratch capture on Windows, no daemon), with its two
+ * folders replaced by `__TREE__` (the snapshot) and `__LIVE__` (elsewhere).
+ * The capture kept Windows separators after the placeholders: the rest of
+ * each path is split on both and joined with `p` (CI runs on Linux).
  */
-function capturedModel(name: string, tree: string, live: string): unknown {
-  const text = readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
-  const esc = (p: string) => JSON.stringify(p).slice(1, -1);
-  return JSON.parse(text.replaceAll('__TREE__', esc(tree)).replaceAll('__LIVE__', esc(live)));
+function capturedModel(name: string, tree: string, live: string, p: { join: (...parts: string[]) => string } = { join }): unknown {
+  const fill = (v: unknown): unknown => {
+    if (typeof v === 'string') {
+      const m = /^__(TREE|LIVE)__(.*)$/s.exec(v);
+      return m ? p.join(m[1] === 'TREE' ? tree : live, ...m[2]!.split(/[\\/]/).filter(Boolean)) : v;
+    }
+    if (Array.isArray(v)) return v.map(fill);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)]));
+    return v;
+  };
+  return fill(JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')));
 }
 
 // Compose's default JSON resolves env_file into `environment` and drops the
@@ -547,10 +598,17 @@ test('the snapshot model keeps env file paths, and each input of the captured mo
   assert.deepEqual(snapshotConfigArgs('/snap', 'proj', ['app']),
     ['compose', '-f', join('/snap', 'docker-compose.yml'), '-p', 'proj', '--project-directory', '/snap',
       'config', '--format', 'json', '--no-env-resolution', 'app']);
-  const tree = join(TIMON_HOME, 'captured-tree');
-  const live = join(TIMON_HOME, 'captured-live');
-  type Model = { services: { app: { volumes?: unknown; env_file?: unknown; build: { additional_contexts: Record<string, string> } } }; secrets?: unknown };
+  const { tree, live } = inputTree();
+  type Model = {
+    services: { app: { volumes?: unknown; env_file?: unknown; build: { context: string; additional_contexts: Record<string, string> } } };
+    secrets?: unknown;
+  };
+  // Under POSIX path rules the placeholders still give real child paths.
+  const onPosix = capturedModel('compose-config-no-env-resolution.json', '/srv/tree', '/srv/live', posix) as Model;
+  assert.equal(onPosix.services.app.build.context, '/srv/tree/app');
+  assert.deepEqual(onPosix.services.app.env_file, [{ path: '/srv/tree/inside.env' }, { path: '/srv/live/outside.env' }]);
   const model = capturedModel('compose-config-no-env-resolution.json', tree, live) as Model;
+  assert.equal(model.services.app.build.context, join(tree, 'app'));
   assert.match(snapshotProblem(model, tree, ['app']) ?? '', /bind mount/);
   delete model.services.app.volumes;
   assert.match(snapshotProblem(model, tree, ['app']) ?? '', /additional build context/);
@@ -567,15 +625,15 @@ test('the snapshot model keeps env file paths, and each input of the captured mo
   assert.equal(snapshotProblem(model, tree, ['app']), null);
 });
 
-// A link committed in the merge leads out of the snapshot although its path
-// lies inside: every input is judged on the file it really resolves to.
-test('a committed link to a file or folder outside the snapshot is refused', async () => {
+/** A git repo with one clean commit; `withLink` makes a commit on top of it adding one symlink. */
+function linkRepo(): { repo: string; outside: string; clean: string; withLink: (path: string, target: string) => string } {
   const root = join(TIMON_HOME, 'repos', `inlink-${randomUUID().slice(0, 8)}`);
   const repo = join(root, 'repo');
   const outside = join(root, 'live');
   mkdirSync(join(repo, 'app'), { recursive: true });
   mkdirSync(outside, { recursive: true });
   writeFileSync(join(outside, 'secret.txt'), 'live secret\n');
+  writeFileSync(join(outside, 'evil.yaml'), 'services: { app: { build: /etc } }\n');
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { encoding: 'utf8' }).trim();
   git('init', '-q', '-b', 'main');
   git('config', 'core.symlinks', 'true');
@@ -583,32 +641,107 @@ test('a committed link to a file or folder outside the snapshot is refused', asy
   writeFileSync(join(repo, 'app', 'Dockerfile'), 'FROM alpine\n');
   writeFileSync(join(repo, 'inside.txt'), 'in\n');
   git('add', '.');
-  const link = (target: string) => execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: target, encoding: 'utf8' }).trim();
-  git('update-index', '--add', '--cacheinfo', `120000,${link(join(outside, 'secret.txt'))},secret.txt`);
-  git('update-index', '--add', '--cacheinfo', `120000,${link(outside)},ctx`);
-  git('commit', '-qm', 'links out');
-  const snap = await snapshotFiles(repo, git('rev-parse', 'HEAD'));
-  assert.ok(snap);
-  try {
-    const tree = snap.tree;
-    const build = { context: join(tree, 'app'), dockerfile: 'Dockerfile' };
-    assert.equal(snapshotProblem({ services: { app: { build } }, secrets: { tok: { file: join(tree, 'inside.txt') } } }, tree, ['app']), null);
-    assert.match(snapshotProblem({ services: { app: { build } }, secrets: { tok: { file: join(tree, 'secret.txt') } } }, tree, ['app']) ?? '',
-      /secret tok/, 'a secret file linked outside');
-    assert.match(snapshotProblem({ services: { app: { build: { context: join(tree, 'ctx') } } } }, tree, ['app']) ?? '',
-      /build context/, 'a context folder linked outside');
-  } finally {
-    rmSync(snap.base, { recursive: true, force: true });
+  git('commit', '-qm', 'clean');
+  const clean = git('rev-parse', 'HEAD');
+  const withLink = (path: string, target: string): string => {
+    git('read-tree', clean);
+    const blob = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: target, encoding: 'utf8' }).trim();
+    git('update-index', '--add', '--cacheinfo', `120000,${blob},${path}`);
+    const tree = git('write-tree');
+    git('read-tree', clean);
+    return git('commit-tree', tree, '-p', clean, '-m', `link ${path}`);
+  };
+  return { repo, outside, clean, withLink };
+}
+
+// Symlinks in the repo block the rebuild: a link committed in the merge,
+// wherever it points (inside, outside, nowhere yet, the compose file itself),
+// gives no snapshot. Nothing is written for it and the target is untouched.
+test('symlinks in the merge block the rebuild, wherever they point', async () => {
+  const { repo, outside, clean, withLink } = linkRepo();
+  const ok = await snapshotFiles(repo, clean);
+  assert.ok(typeof ok === 'object', `a merge without links is a snapshot: ${String(ok)}`);
+  rmSync(ok.base, { recursive: true, force: true });
+  for (const [label, path, target] of [
+    ['a link to a file inside', 'alias.txt', 'inside.txt'],
+    ['a link to a file outside', 'secret.txt', join(outside, 'secret.txt')],
+    ['a link to a folder outside', 'ctx', outside],
+    ['a dangling link outside', 'app/.env.local', join(outside, 'later.env')],
+    ['the compose file as a link', 'compose.yaml', join(outside, 'evil.yaml')],
+  ] as const) {
+    const why = await snapshotFiles(repo, withLink(path, target));
+    assert.equal(typeof why, 'string', label);
+    assert.match(String(why), /symbolic link/, label);
+    assert.ok(String(why).includes(path), `${label}: names ${path}: ${String(why)}`);
   }
+  assert.equal(readFileSync(join(outside, 'secret.txt'), 'utf8'), 'live secret\n');
+  assert.ok(!existsSync(join(outside, 'later.env')));
 });
 
-// A refusal is logged and sent as a notification: credentials in a context
-// url never go with it.
-test('a refusal never carries the credentials of a url', () => {
-  const tree = join(TIMON_HOME, 'snap-tree');
-  const why = snapshotProblem({ services: { app: { build: { context: 'https://user:s3cr3t-token@example.test/r.git' } } } }, tree, ['app']) ?? '';
-  assert.match(why, /build context/);
-  assert.doesNotMatch(why, /s3cr3t-token/);
+// The compose file Compose would read is a committed link to a recipe
+// outside the merge: refused before Compose is asked about the snapshot.
+test('a merge whose compose file is a committed link gets no card and no snapshot model', async (t) => {
+  const { repo, outside, withLink } = linkRepo();
+  const sha = withLink('compose.yaml', join(outside, 'evil.yaml'));
+  const host = getHost();
+  const real = host.execAsync.bind(host);
+  const docker: string[][] = [];
+  t.mock.method(host, 'execAsync', async (bin: string, args: string[], opts: Parameters<typeof real>[2]) => {
+    if (args[0] !== 'compose') return real(bin, args, opts);
+    docker[docker.length] = args;
+    return { code: 0, stdout: '{"name":"proj","services":{}}', stderr: '' };
+  });
+  const prepared = await prepareDeploySnapshot(repo, sha, ['app']);
+  assert.equal(typeof prepared, 'string');
+  assert.match(String(prepared), /symbolic link.*compose\.yaml/);
+  assert.equal(docker.length, 1, `only the live project name was asked: ${JSON.stringify(docker)}`);
+});
+
+// The written snapshot is checked too: a link, a junction or any entry whose
+// real path is not where it lies refuses it.
+test('a written snapshot holding a link or a junction is refused', () => {
+  const root = join(TIMON_HOME, `written-${randomUUID().slice(0, 8)}`);
+  const tree = join(root, 'tree');
+  const outside = join(root, 'live');
+  mkdirSync(join(tree, 'app'), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(tree, 'app', 'a.txt'), 'a\n');
+  writeFileSync(join(outside, 'secret.txt'), 'live\n');
+  assert.equal(specialEntryIn(tree), null);
+  symlinkSync(join(outside, 'secret.txt'), join(tree, 'app', 's.txt'), 'file');
+  assert.match(specialEntryIn(tree) ?? '', /app[\\/]s\.txt/);
+  unlinkSync(join(tree, 'app', 's.txt'));
+  symlinkSync(outside, join(tree, 'app', 'j'), 'junction');
+  assert.match(specialEntryIn(tree) ?? '', /app[\\/]j/);
+});
+
+// Inputs are judged on what they really are: a link (made outside git here)
+// to a folder outside, or a dangling one whose target could appear later.
+test('an input that resolves outside, or to nothing, is refused', () => {
+  const { tree, live } = inputTree();
+  symlinkSync(live, join(tree, 'ctx'), 'junction');
+  symlinkSync(join(live, 'not-yet.env'), join(tree, 'opt.env'), 'file');
+  assert.match(snapshotProblem({ services: { app: { build: { context: join(tree, 'ctx') } } } }, tree, ['app']) ?? '',
+    /build context/, 'a context folder linked outside');
+  const ok = { context: join(tree, 'app'), dockerfile: 'Dockerfile' };
+  assert.match(snapshotProblem({ services: { app: { build: ok, env_file: [{ path: join(tree, 'opt.env'), required: false }] } } }, tree, ['app']) ?? '',
+    /env file .*opt\.env/, 'a dangling optional env file');
+});
+
+// A refusal is logged and sent as a notification: a refused remote context
+// is never printed (a presigned url carries its signature in the query),
+// only the service is named.
+test('a refused remote build context is never printed, only its service', () => {
+  const { tree } = inputTree();
+  for (const url of [
+    'https://user:s3cr3t-token@example.test/r.git',
+    'https://bucket.example.test/ctx.tar.gz?X-Amz-Signature=s3cr3t-sig&X-Amz-Credential=AKIA',
+    'git@example.test:org/r.git',
+  ]) {
+    assert.equal(snapshotProblem({ services: { app: { build: { context: url } } } }, tree, ['app']), 'app: remote build context refused');
+    assert.equal(snapshotProblem({ services: { app: { build: { context: join(tree, 'app'), additional_contexts: { x: url } } } } }, tree, ['app']),
+      'app: remote additional build context refused');
+  }
 });
 
 // HEAD, then the status, then HEAD again, one after the other: a merge that
@@ -652,6 +785,18 @@ test('readRegularFile reads only the regular file it checked', (t) => {
   void t;
 });
 
+// POSIX only (Windows has no FIFOs): a `.env` swapped for a FIFO between the
+// check and the open must not block the daemon until a writer appears.
+test('readRegularFile does not block on a FIFO swapped in after the check', { skip: process.platform === 'win32' }, () => {
+  const dir = join(TIMON_HOME, `envfifo-${randomUUID().slice(0, 8)}`);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, '.env');
+  writeFileSync(file, 'A=1\n');
+  const swapped = readRegularFile(file, { afterLstat: () => { unlinkSync(file); execFileSync('mkfifo', [file]); } });
+  assert.equal(swapped, null, 'refused at once');
+  assert.equal(readRegularFile(file), null, 'a FIFO is refused');
+});
+
 // The merge commit may hold `.env` as a symlink: copying the live `.env`
 // must never write through it, outside the snapshot.
 test('a .env symlink in the merge is never written through', async () => {
@@ -670,7 +815,7 @@ test('a .env symlink in the merge is never written through', async () => {
   git('commit', '-qm', 'env as a link');
   const sha = git('rev-parse', 'HEAD');
   writeFileSync(join(repo, '.env'), 'TIMON_HOST_HOME=/live\n');
-  assert.equal(await snapshotFiles(repo, sha), null, 'refused');
+  assert.equal(typeof await snapshotFiles(repo, sha), 'string', 'refused');
   assert.equal(readFileSync(victim, 'utf8'), 'original\n', 'nothing written outside the snapshot');
 });
 
