@@ -1297,6 +1297,23 @@ test('a move into a project deleted since can only be rejected', async () => {
   assert.equal(dbApi.getProposal(fresh)!.status, 'pending');
 });
 
+test('removing a project decides its waiting cards, so a later project of that name gets none', async () => {
+  const { deleteProject } = await import('./projects.js');
+  dbApi.upsertProject('proj-src', { name: 'Src', cwd: process.env.TIMON_HOME });
+  const rule = dbApi.insertRule({ scope: 'project', project: 'proj-src', kind: 'pitfall', text: 'jaguarundi from src' });
+  applyBackfillDecisions([{ id: rule, action: 'update', scope: 'global' }], [dbApi.getRule(rule)!], 'project', 'proj-src', new Set(['proj-src']), randomUUID());
+  const move = dbApi.listPendingProposals().find((p) => p.target_rule_id === rule)!;
+  const fresh = dbApi.insertProposal({ scope: 'project', project: 'proj-src', kind: 'pitfall', text: 'jaguarundi new', ownerUserId: owner.id });
+  deleteProject('proj-src');
+  assert.deepEqual([dbApi.getProposal(move.id)!.status, dbApi.getProposal(fresh)!.status], ['rejected', 'rejected']);
+  assert.equal((await decide(move.id)).json.changed, false, 'nothing left to accept');
+  assert.equal(dbApi.getRule(rule)!.scope, 'project', 'the removed project\'s rule did not become global');
+
+  dbApi.upsertProject('proj-src', { name: 'Src again', cwd: process.env.TIMON_HOME });
+  assert.equal(dbApi.getProposal(fresh)!.status, 'rejected', 'the new project of that name does not inherit it');
+  assert.equal(dbApi.listRules().filter((r) => r.text === 'jaguarundi new').length, 0);
+});
+
 test('a move that lowers the level onto a core rule already there is refused, not silently kept core', async () => {
   const old = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'ocelot moved down', tier: 'core' });
   const there = dbApi.insertRule({ scope: 'global', kind: 'pitfall', text: 'ocelot moved down', tier: 'core' });

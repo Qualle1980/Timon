@@ -8542,6 +8542,16 @@ export const dbApi = {
   deleteProjectRow(slug: string): void {
     db.prepare(`DELETE FROM projects WHERE slug = ?`).run(slug);
   },
+  /** A removed project's waiting cards are decided with it: a card for it, for one of its
+   *  rules or moving a rule into it would otherwise wait for a later project of that name. */
+  rejectProposalsOfProject(slug: string): number {
+    return db.prepare(
+      `UPDATE memory_proposals SET status='rejected', decided_at=?
+        WHERE status='pending' AND (lower(project) = lower(?)
+          OR target_rule_id IN (SELECT id FROM memory_rules WHERE lower(project) = lower(?))
+          OR lower(json_extract(change, '$.project')) = lower(?))`,
+    ).run(Date.now(), slug, slug, slug).changes;
+  },
 
   // ── workspaces ──────────────────────────────────────────────────────────────
   getWorkspaceRow(slug: string): WorkspaceRow | undefined {

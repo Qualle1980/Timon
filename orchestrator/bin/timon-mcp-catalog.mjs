@@ -920,7 +920,7 @@ const TOOLS = [
       + 'as knowledge until a person accepts it on the Memory page. A signed-in person '
       + '(or the operator daemon token) may create an active rule. Global and core '
       + 'rules need a signed-in person. By default the rule targets the calling agent '
-      + '(scope=agent, kind=pitfall). An exact duplicate on the same scope is refused.',
+      + '(scope=agent, kind=pitfall). The same words on the same scope, case and spacing aside, are refused.',
     inputSchema: {
       type: 'object',
       properties: {
