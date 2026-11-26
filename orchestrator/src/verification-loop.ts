@@ -60,6 +60,7 @@ import { parseReviewVerdict } from './review-verdict.js';
 import { execFileHost } from './host/index.js';
 import { integrateMergeMessage } from './worktree.js';
 import { branchWork, correctionUnchanged, outsideGit, reviewBinding, taskRepo } from './code-gate.js';
+import { hookOutcome } from './supervision/hooks.js';
 
 const exec = execFileHost;
 const MAX_ITERATIONS = 3;
@@ -541,6 +542,16 @@ async function handleReviewDone(task: TaskRow): Promise<void> {
       blockedReasonCode: daemonMessage('verification_cap_reached', {
         max: MAX_ITERATIONS, reviewId: task.id, feedback: parsed.feedback || 'none',
       }),
+    });
+    hookOutcome({
+      workKey: `task:${rootId}`,
+      ownerUserId: root.owner_user_id,
+      agent: root.agent_name,
+      outcome: 'failed_terminal',
+      brake: 'verification_cap',
+      causeKey: rootId,
+      runId: root.mission_id,
+      runVersion: 1,
     });
     console.warn(
       `[verification] root ${rootId} → BLOCKED (cap ${MAX_ITERATIONS} reached, review ${task.id})`,

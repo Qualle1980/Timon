@@ -1,0 +1,318 @@
+/**
+ * Incident state machine (Prometheus-like): active → quiet → resolved.
+ * A new violation in quiet returns to active with the same id. resolved only
+ * after one full window of OBSERVED quiet with complete coverage and no backlog.
+ * Gaps (restart, off, failed hook, partial coverage) freeze transitions.
+ * S3 resolves on recovery of the same group, not on quiet.
+ */
+import type Database from 'better-sqlite3';
+import {
+  QUIET_WINDOWS_REQUIRED,
+  SUPERVISION_ALLOWED_LATENESS_MS,
+} from './constants.js';
+import {
+  advanceCoverage,
+  makeIncidentId,
+  type DetectorTx,
+} from './evaluator.js';
+
+export type IncidentState = 'active' | 'quiet' | 'resolved';
+
+export type OpenIncident = {
+  id: string;
+  signal: string;
+  owner_user_id: string;
+  group_key: string;
+  state: IncidentState;
+  started_at: number;
+  updated_at: number;
+  journal_only: number;
+};
+
+type IncidentMeta = {
+  quiet_since?: number;
+  closed_until?: number;
+};
+
+type IncidentStmts = {
+  getOpen: Database.Statement;
+  getResolvedRecent: Database.Statement;
+  insert: Database.Statement;
+  setActive: Database.Statement;
+  setQuiet: Database.Statement;
+  setResolved: Database.Statement;
+  getCoverage: Database.Statement;
+  bumpLate: Database.Statement;
+  backlog: Database.Statement;
+  getCursor: Database.Statement;
+  getMeta: Database.Statement;
+  upsertMeta: Database.Statement;
+};
+
+const stmtsByTx = new WeakMap<object, IncidentStmts>();
+
+function metaSignal(signal: string): string {
+  return `__incmeta__:${signal}`;
+}
+
+function stmts(tx: DetectorTx): IncidentStmts {
+  let s = stmtsByTx.get(tx);
+  if (s) return s;
+  s = {
+    getOpen: tx.prepare(
+      `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
+         FROM supervision_incidents
+        WHERE signal = ? AND owner_user_id = ? AND group_key = ?
+          AND state IN ('active', 'quiet')
+        LIMIT 1`,
+    ),
+    getResolvedRecent: tx.prepare(
+      `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
+         FROM supervision_incidents
+        WHERE signal = ? AND owner_user_id = ? AND group_key = ?
+          AND state = 'resolved'
+        ORDER BY updated_at DESC
+        LIMIT 1`,
+    ),
+    insert: tx.prepare(
+      `INSERT INTO supervision_incidents
+         (id, signal, owner_user_id, group_key, state, started_at, updated_at,
+          resolved_reason, card_created, journal_only)
+       VALUES (?, ?, ?, ?, 'active', ?, ?, NULL, 0, ?)`,
+    ),
+    setActive: tx.prepare(
+      `UPDATE supervision_incidents
+          SET state = 'active', updated_at = ?, resolved_reason = NULL
+        WHERE id = ? AND state IN ('active', 'quiet')`,
+    ),
+    setQuiet: tx.prepare(
+      `UPDATE supervision_incidents
+          SET state = 'quiet', updated_at = ?
+        WHERE id = ? AND state = 'active'`,
+    ),
+    setResolved: tx.prepare(
+      `UPDATE supervision_incidents
+          SET state = 'resolved', updated_at = ?, resolved_reason = ?
+        WHERE id = ? AND state IN ('active', 'quiet')`,
+    ),
+    getCoverage: tx.prepare(
+      `SELECT covered_until AS n FROM supervision_coverage
+        WHERE signal = ? AND owner_user_id = ?`,
+    ),
+    bumpLate: tx.prepare(
+      `INSERT INTO supervision_late (day, count) VALUES (?, 1)
+       ON CONFLICT(day) DO UPDATE SET count = count + 1`,
+    ),
+    backlog: tx.prepare(
+      `SELECT COUNT(*) AS n FROM supervision_inbox WHERE seq > ?`,
+    ),
+    getCursor: tx.prepare(
+      `SELECT last_seq AS n FROM supervision_cursor WHERE name = 'inbox'`,
+    ),
+    getMeta: tx.prepare(
+      `SELECT state FROM supervision_detector_state
+        WHERE signal = ? AND owner_user_id = ? AND group_key = ?`,
+    ),
+    upsertMeta: tx.prepare(
+      `INSERT INTO supervision_detector_state (signal, owner_user_id, group_key, state)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(signal, owner_user_id, group_key) DO UPDATE SET state = excluded.state`,
+    ),
+  };
+  stmtsByTx.set(tx, s);
+  return s;
+}
+
+function readMeta(tx: DetectorTx, signal: string, owner: string, group: string): IncidentMeta {
+  const row = stmts(tx).getMeta.get(metaSignal(signal), owner, group) as { state: string } | undefined;
+  if (!row) return {};
+  try {
+    return JSON.parse(row.state) as IncidentMeta;
+  } catch {
+    return {};
+  }
+}
+
+function writeMeta(
+  tx: DetectorTx,
+  signal: string,
+  owner: string,
+  group: string,
+  meta: IncidentMeta,
+): void {
+  stmts(tx).upsertMeta.run(metaSignal(signal), owner, group, JSON.stringify(meta));
+}
+
+function dayNumber(ms: number): number {
+  return Math.floor(ms / 86_400_000);
+}
+
+function asDb(tx: DetectorTx): Database.Database {
+  return tx as unknown as Database.Database;
+}
+
+export function getOpenIncident(
+  tx: DetectorTx,
+  signal: string,
+  owner: string,
+  group: string,
+): OpenIncident | null {
+  const row = stmts(tx).getOpen.get(signal, owner, group) as OpenIncident | undefined;
+  return row ?? null;
+}
+
+export function getIncidentMeta(
+  tx: DetectorTx,
+  signal: string,
+  owner: string,
+  group: string,
+): IncidentMeta {
+  return readMeta(tx, signal, owner, group);
+}
+
+/**
+ * Evidence whose event time falls inside a closed (resolved) quiet window:
+ * count as late and never reopen. Returns true when the caller must skip
+ * creating/updating an incident from this row.
+ */
+export function markLateIfClosed(
+  tx: DetectorTx,
+  signal: string,
+  owner: string,
+  group: string,
+  eventAt: number,
+  arrivedAt: number,
+): boolean {
+  const s = stmts(tx);
+  const resolved = s.getResolvedRecent.get(signal, owner, group) as { updated_at: number } | undefined;
+  if (!resolved) return false;
+  const meta = readMeta(tx, signal, owner, group);
+  const closedUntil = meta.closed_until;
+  if (closedUntil === undefined) return false;
+  if (eventAt > closedUntil) return false;
+  // Inside the closed window: always late for reopening.
+  // Beyond allowed lateness from close → still late (no phantom).
+  if (arrivedAt > closedUntil + SUPERVISION_ALLOWED_LATENESS_MS
+    || arrivedAt > closedUntil) {
+    s.bumpLate.run(dayNumber(arrivedAt));
+    return true;
+  }
+  return false;
+}
+
+export type SignalOptions = {
+  journalOnly?: boolean;
+  startSeq: number;
+  /** Real arrival time (for lateness); defaults to eventAt. */
+  arrivedAt?: number;
+};
+
+/** Record a threshold violation: open/create active, or re-activate quiet. */
+export function noteViolation(
+  tx: DetectorTx,
+  signal: string,
+  owner: string,
+  group: string,
+  eventAt: number,
+  opts: SignalOptions,
+): string | null {
+  const arrivedAt = opts.arrivedAt ?? eventAt;
+  if (markLateIfClosed(tx, signal, owner, group, eventAt, arrivedAt)) {
+    advanceCoverage(asDb(tx), signal, owner, eventAt);
+    return null;
+  }
+  const open = getOpenIncident(tx, signal, owner, group);
+  const s = stmts(tx);
+  if (open) {
+    s.setActive.run(eventAt, open.id);
+    writeMeta(tx, signal, owner, group, {});
+    advanceCoverage(asDb(tx), signal, owner, eventAt);
+    return open.id;
+  }
+  const id = makeIncidentId(signal, owner, group, opts.startSeq);
+  s.insert.run(id, signal, owner, group, eventAt, eventAt, opts.journalOnly ? 1 : 0);
+  writeMeta(tx, signal, owner, group, {});
+  advanceCoverage(asDb(tx), signal, owner, eventAt);
+  return id;
+}
+
+export type QuietCheck = {
+  signal: string;
+  owner: string;
+  group: string;
+  windowMs: number;
+  eventAt: number;
+  /** false freezes (backlog / partial / unknown coverage). */
+  observationComplete: boolean;
+};
+
+function hasBacklog(tx: DetectorTx): boolean {
+  const s = stmts(tx);
+  const cur = (s.getCursor.get() as { n: number } | undefined)?.n ?? 0;
+  return ((s.backlog.get(cur) as { n: number }).n) > 0;
+}
+
+function coveredUntil(tx: DetectorTx, signal: string, owner: string): number | null {
+  const row = stmts(tx).getCoverage.get(signal, owner) as { n: number } | undefined;
+  return row ? row.n : null;
+}
+
+/**
+ * Advance quiet/resolve when observation is complete. Freezes on backlog,
+ * missing coverage, or a coverage gap (covered_until short of the quiet end).
+ */
+export function noteQuietOpportunity(tx: DetectorTx, check: QuietCheck): void {
+  const open = getOpenIncident(tx, check.signal, check.owner, check.group);
+  if (!open) return;
+  if (!check.observationComplete || hasBacklog(tx)) return;
+
+  const tip = coveredUntil(tx, check.signal, check.owner);
+  if (tip === null) return;
+
+  const s = stmts(tx);
+  if (open.state === 'active') {
+    s.setQuiet.run(check.eventAt, open.id);
+    writeMeta(tx, check.signal, check.owner, check.group, { quiet_since: tip });
+    return;
+  }
+  if (open.state !== 'quiet') return;
+  const meta = readMeta(tx, check.signal, check.owner, check.group);
+  // Restart with unknown coverage: keep state, invent no quiet proof.
+  if (meta.quiet_since === undefined) return;
+  const needMs = check.windowMs * QUIET_WINDOWS_REQUIRED;
+  const quietEnd = meta.quiet_since + needMs;
+  if (tip < quietEnd) return;
+  s.setResolved.run(check.eventAt, 'quiet', open.id);
+  writeMeta(tx, check.signal, check.owner, check.group, {
+    quiet_since: meta.quiet_since,
+    closed_until: quietEnd,
+  });
+}
+
+/** S3 recovery: success of the same group closes as "recovered". */
+export function noteRecovered(
+  tx: DetectorTx,
+  signal: string,
+  owner: string,
+  group: string,
+  eventAt: number,
+): void {
+  const open = getOpenIncident(tx, signal, owner, group);
+  if (!open) {
+    advanceCoverage(asDb(tx), signal, owner, eventAt);
+    return;
+  }
+  stmts(tx).setResolved.run(eventAt, 'recovered', open.id);
+  writeMeta(tx, signal, owner, group, { closed_until: eventAt });
+  advanceCoverage(asDb(tx), signal, owner, eventAt);
+}
+
+/** Advance coverage without changing incident state. */
+export function noteCoverageOnly(
+  tx: DetectorTx,
+  signal: string,
+  owner: string,
+  eventAt: number,
+): void {
+  advanceCoverage(asDb(tx), signal, owner, eventAt);
+}

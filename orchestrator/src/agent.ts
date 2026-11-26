@@ -77,6 +77,7 @@ import {
 import { turnResultOutcome } from './turn-outcome.js';
 import { turnUsageOf } from './turn-usage.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
+import { hookExposure, hookUsage } from './supervision/hooks.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
   sterileResultSignature, sterileExitSignature, noteSterileTurn, noteProductiveTurn,
@@ -2360,7 +2361,26 @@ async function spawnTurn(args: {
     allowed: cfg.allowed_tools, modeSource: missionRow?.permission_mode_override ? 'mission' : 'agent',
   });
   // Where the agent lives, not the folder one mission runs in (`cwd_override`).
-  const systemPrompt = buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, missionMemoryProject(missionRow, loadConfig(agentName)));
+  const memoryProject = missionMemoryProject(missionRow, loadConfig(agentName));
+  const systemPrompt = buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject);
+  {
+    const inj = collectMemoryInjection(agentName, cfg, message, memoryProject);
+    const sessionId = typeof resumeSession === 'string' ? resumeSession : missionId;
+    const startId = `${missionId}:${sessionId}`;
+    const mode = typeof resumeSession === 'string' ? 'inherited' as const : 'fresh' as const;
+    const owner = missionRow?.owner_user_id ?? null;
+    for (const r of inj.rules) {
+      hookExposure({
+        missionId,
+        startId,
+        sessionId,
+        ruleId: r.id,
+        ruleStand: `${r.id}@${r.created_at}:${r.text.length}`,
+        mode,
+        ownerUserId: owner,
+      });
+    }
+  }
 
   // Resolve memory dir based on scope. Create it if needed.
   const scope = cfg.memory_scope ?? 'NONE';
@@ -6643,10 +6663,11 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   if (type === 'assistant') journalDirectSkillReads(agent.missionId, payload);
   if (type === 'result') {
     if (usage) {
+      const usageTurnKey = turnKey ?? `event:${row.id}`;
       try {
         dbApi.recordTurnUsage({
           missionId: agent.missionId,
-          turnKey: turnKey ?? `event:${row.id}`,
+          turnKey: usageTurnKey,
           eventId: row.id,
           ts: row.timestamp,
           backend: agent.backend.name,
@@ -6658,6 +6679,19 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
         // A missing row is a gap in the figures; a throw would end the live agent's reader.
         console.warn(`[usage] mission ${agent.missionId}: turn not recorded: ${e instanceof Error ? e.message : String(e)}`);
       }
+      // attemptKey includes event id so an upsert replacement of (mission, turn_key)
+      // still leaves each attempt distinct in the supervision inbox.
+      const mission = dbApi.getMission(agent.missionId);
+      hookUsage({
+        missionId: agent.missionId,
+        turnKey: usageTurnKey,
+        attemptKey: `${agent.missionId}:${usageTurnKey}:event:${row.id}`,
+        ownerUserId: mission?.owner_user_id ?? null,
+        agent: agent.agentName,
+        tokensIn: usage.input_tokens ?? null,
+        tokensOut: usage.output_tokens ?? null,
+        eventAt: row.timestamp,
+      });
     }
     // Turn just finished. Persistent backends (claude) stay alive
     // waiting for the next user message — the mission row stays in

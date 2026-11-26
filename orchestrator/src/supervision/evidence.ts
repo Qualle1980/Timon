@@ -4,6 +4,7 @@
  * One indexed write per call. Missing/empty owner → unassigned counter only.
  * Same (kind, logical_key) → one row (INSERT OR IGNORE). Never throws to the
  * caller: a dispatcher hook must not change its result because supervision failed.
+ * TIMON_SUPERVISION=off → no writes (mode read once, then cached).
  */
 import { db } from '../db.js';
 
@@ -30,6 +31,21 @@ const bumpUnassigned = db.prepare(
 
 let evidenceErrors = 0;
 let evidenceErrorLogged = false;
+/** null = not yet read; false = off / unknown; true = observe. */
+let writesEnabled: boolean | null = null;
+
+/** Test helper: drop the cached TIMON_SUPERVISION read. */
+export function resetEvidenceModeCache(): void {
+  writesEnabled = null;
+}
+
+function supervisionWritesEnabled(): boolean {
+  if (writesEnabled === null) {
+    const v = (process.env.TIMON_SUPERVISION ?? 'observe').trim().toLowerCase();
+    writesEnabled = v === 'observe';
+  }
+  return writesEnabled;
+}
 
 /** Test/observability: how many recordEvidence calls failed since process start. */
 export function evidenceErrorCount(): number {
@@ -52,6 +68,7 @@ function encodeData(data: RecordEvidenceInput['data']): string {
  */
 export function recordEvidence(input: RecordEvidenceInput, now: number = Date.now()): void {
   try {
+    if (!supervisionWritesEnabled()) return;
     const owner = input.ownerUserId?.trim() ?? '';
     const arrivedAt = now;
     if (!owner) {

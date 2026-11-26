@@ -13,6 +13,8 @@ import { dbApi } from '../../db.js';
 import { attachEventsArchiveIfPresent, startEventsArchive } from '../../events-archive.js';
 import { backfillTraceIdsAtBoot } from '../../trace-backfill.js';
 import { startMissionStatsBackfill } from '../../mission-stats.js';
+import { setSupervisionDetector, startSupervision } from '../../supervision/evaluator.js';
+import { createSupervisionDetector } from '../../supervision/detectors.js';
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -37,4 +39,8 @@ export function apply(ctx: Context): void {
   // Fold the events that predate `mission_stats` into it, in slices of a few
   // ms on a timer: the mission list reads the subqueries until a row is ready.
   ctx.effect(() => startMissionStatsBackfill());
+  // GA-1 observe: register detectors, then the timer (off = no timer).
+  // Stop runs on module dispose (ctx.effect).
+  setSupervisionDetector(createSupervisionDetector());
+  ctx.effect(() => startSupervision(process.env.TIMON_SUPERVISION ?? 'observe'));
 }

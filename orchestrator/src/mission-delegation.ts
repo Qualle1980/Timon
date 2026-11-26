@@ -29,7 +29,23 @@ import { loadConfig } from './agent-config.js';
 import { agentCommunicationAllowed, isDeveloperAccount } from './users/agent-permissions.js';
 import { overrideAuthority, rejectOverride, spawnOverrideRefusal, spawnWideningDenied } from './users/privileged-overrides.js';
 import { apiError } from './api-error.js';
+import { hookRefusal } from './supervision/hooks.js';
 import { randomUUID } from 'node:crypto';
+
+/** Mission-token delegation refusal → supervision S5 evidence (owner at the gate). */
+function noteDelegationRefusal(
+  parent: { id: string; owner_user_id: string | null; agent_name: string },
+  reason: string,
+  requestKey: string,
+): void {
+  hookRefusal({
+    requestKey,
+    ownerUserId: parent.owner_user_id,
+    agent: parent.agent_name,
+    code: `delegation_refused:${reason}`,
+    missionId: parent.id,
+  });
+}
 
 const Ids = z.array(z.string().min(1).max(200)).max(50);
 const Body = z.object({
@@ -55,6 +71,9 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
     if (!parent || !owner || owner.status !== 'active' || parent.owner_user_id !== owner.id
         || parent.status !== 'running'
         || !agentCommunicationAllowed(owner, dbApi.listPermissionsForUser(owner.id), 'missions:spawn')) {
+      if (parent) {
+        noteDelegationRefusal(parent, 'not_allowed', `${parent.id}:delegate:not_allowed`);
+      }
       res.status(403).json(apiError('delegation_not_allowed', 'delegation requires a running owned mission and no explicit communication or spawn denial'));
       return;
     }
@@ -81,6 +100,7 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
     }
     const refusal = delegationRefusal(req, target.name);
     if (refusal) {
+      noteDelegationRefusal(parent, refusal, `${parent.id}:delegate:${target.name}:${refusal}`);
       res.status(403).json(apiError('orchestration_denied', `delegation refused: ${refusal}`, { detail: refusal }));
       return;
     }
@@ -103,6 +123,7 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
     const seen = new Set<string>();
     while (ancestor) {
       if (seen.has(ancestor.id) || (!isDeveloperAccount(owner) && ancestor.agent_name === target.name)) {
+        noteDelegationRefusal(parent, 'cycle', `${parent.id}:delegate:${target.name}:cycle`);
         res.status(403).json(apiError('delegation_cycle', 'delegation cycle refused'));
         return;
       }

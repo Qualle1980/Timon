@@ -2032,7 +2032,31 @@ CREATE TABLE IF NOT EXISTS supervision_incidents (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_supervision_incidents_open
   ON supervision_incidents(signal, owner_user_id, group_key)
   WHERE state IN ('active', 'quiet');
+
+-- Detector sliding-window / streak state (same txn as cursor + incident).
+CREATE TABLE IF NOT EXISTS supervision_detector_state (
+  signal TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL CHECK(owner_user_id <> ''),
+  group_key TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY (signal, owner_user_id, group_key)
+) WITHOUT ROWID;
+
+-- Evidence that arrived after its historic window was closed (never reopens).
+CREATE TABLE IF NOT EXISTS supervision_late (
+  day INTEGER NOT NULL PRIMARY KEY,
+  count INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
 `);
+
+// S1 is journal-only: GA-1-C skips card creation when journal_only = 1.
+{
+  const incidentCols = (db.prepare(`PRAGMA table_info(supervision_incidents)`).all() as { name: string }[])
+    .map((c) => c.name);
+  if (!incidentCols.includes('journal_only')) {
+    db.exec(`ALTER TABLE supervision_incidents ADD COLUMN journal_only INTEGER NOT NULL DEFAULT 0`);
+  }
+}
 
 // Phase W.0 — traceability (docs/PRD-WORKFLOWS.md §3). `trace_id` is the causal
 // root shared by a mission, everything it spawns, the tasks it creates and the

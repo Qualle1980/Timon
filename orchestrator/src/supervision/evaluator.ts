@@ -58,7 +58,21 @@ export type EvaluateOptions = {
   detector?: Detector;
 };
 
-const noopDetector: Detector = { apply() { /* GA-1-B registers real detectors */ } };
+const noopDetector: Detector = { apply() { /* GA-1-B registers the real detector at boot */ } };
+
+let registeredDetector: Detector | undefined;
+
+/**
+ * Register the S1–S6 detector used when evaluateStep is called without one.
+ * Kept out of this module's static imports so detectors ↔ evaluator stay acyclic.
+ */
+export function setSupervisionDetector(detector: Detector): void {
+  registeredDetector = detector;
+}
+
+function defaultDetector(): Detector {
+  return registeredDetector ?? noopDetector;
+}
 
 /**
  * Deterministic incident id from (signal, owner, group, startSeq). A JSON array,
@@ -238,7 +252,7 @@ export function evaluateStepWith(
     maxRows: opts.maxRows ?? DEFAULT_MAX_ROWS,
     budgetMs: opts.budgetMs ?? DEFAULT_BUDGET_MS,
     clock: opts.clock ?? (() => performance.now()),
-    detector: opts.detector ?? noopDetector,
+    detector: opts.detector ?? defaultDetector(),
   });
 }
 

@@ -48,6 +48,7 @@ import {
 import { MissionFenceRefusedError, profileLimits } from './resources.js';
 import { approvedCommits, branchHeadSha, reviewBinding, reviewSources } from './code-gate.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
+import { hookOutcome, outcomeKindFromInterruption } from './supervision/hooks.js';
 import { ensureIntegrationBranch, usesIntegrationBranch } from './git-integration.js';
 import { chainLanding } from './chain-landing.js';
 import { spawnWideningRefusal } from './users/privileged-overrides.js';
@@ -1697,6 +1698,23 @@ function reportInterruptionOutcome(
   context: string,
 ): void {
   if (outcome === 'noop') return;
+  const kind = outcomeKindFromInterruption(reason, outcome, {
+    restart: context.includes('reconcile'),
+  });
+  if (kind) {
+    hookOutcome({
+      workKey: `task:${task.id}`,
+      ownerUserId: task.owner_user_id,
+      agent: task.agent_name,
+      outcome: kind,
+      brake: outcome === 'escalated' ? 'crash_loop_ceiling' : undefined,
+      causeKey: task.id,
+      progressForCause: false,
+      runId: task.mission_id,
+      runVersion: 1,
+      backend: task.backend_override,
+    });
+  }
   if (outcome === 'requeued') {
     const attempt = (task.requeue_count ?? 0) + 1;
     console.warn(
@@ -2000,6 +2018,16 @@ export function watchMissionComplete(): () => void {
     // of 2026-07-30, cf. interruption.ts).
     if (newStatus === 'BLOCKED' && endedAfterIgnoredClosure(ev.missionId, ev.reason)) {
       const closed = autoCloseTask(task, ev.missionId);
+      hookOutcome({
+        workKey: `task:${task.id}`,
+        ownerUserId: task.owner_user_id,
+        agent: task.agent_name,
+        outcome: closed === 'DONE' ? 'completed' : 'failed_terminal',
+        causeKey: task.id,
+        progressForCause: closed === 'DONE',
+        runId: task.mission_id,
+        runVersion: 1,
+      });
       console.log(`[dispatcher] task ${task.id} → ${closed}: mission ${ev.missionId} reaped idle with its closure question unanswered`);
       return;
     }
@@ -2047,6 +2075,16 @@ export function watchMissionComplete(): () => void {
     // closure. Without it the pilot received a mute `task_closed`,
     // indistinguishable from an agent who simply had nothing to say.
     const closed = autoCloseTask(task, ev.missionId);
+    hookOutcome({
+      workKey: `task:${task.id}`,
+      ownerUserId: task.owner_user_id,
+      agent: task.agent_name,
+      outcome: closed === 'DONE' ? 'completed' : 'failed_terminal',
+      causeKey: task.id,
+      progressForCause: closed === 'DONE',
+      runId: task.mission_id,
+      runVersion: 1,
+    });
     console.log(`[dispatcher] task ${task.id} → ${closed} (mission ${ev.missionId})`);
   };
   bus.on('event', onBusEvent);
