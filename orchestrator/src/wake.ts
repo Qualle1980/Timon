@@ -74,7 +74,7 @@ import { CRASH_LOOP_HARD_CEILING, MAX_SYSTEM_REQUEUES, dbApi, type TaskRow, type
 import { diedOfSystemCause } from './crash-loop.js';
 import { isRequeueableInterruption, requeueBackoffMs, toInterruptionReason } from './interruption.js';
 import { presentInboxDigest, isUrgentReturn, returnPayloadOf, type ReturnPayload } from './wake-digest.js';
-import { hookWake, runFieldsOf } from './supervision/hooks.js';
+import { hookWake, observe, runFieldsOf } from './supervision/hooks.js';
 import { planTodoClosure } from './todo-closure.js';
 import { originOfDigest, type UserEventOrigin } from './user-origin.js';
 import { completeRequestReplies, latestRequestMission, reconcileRequestReplies, requestDeliveryBatch } from './agent-request-replies.js';
@@ -1068,46 +1068,50 @@ function causeKeyOf(m: AgentMessageRow): string {
 /**
  * One wake evidence row per cause. Mixed/unclear owner across the batch →
  * a single unassigned bump (null owner) and no per-cause rows.
+ * Supervision-only: lookups and hooks run inside observe so a throw never
+ * turns a delivered wake into a spawn failure.
  */
-function recordWakeEvidence(
+export function recordWakeEvidence(
   agent: string,
   batch: AgentMessageRow[],
   wakeClass: 'delivered' | 'error' | 'backlog' | 'retry',
   deliveryId: string,
 ): void {
-  const owners = new Set<string>();
-  let unclear = false;
-  for (const m of batch) {
-    const o = causeOwner(m);
-    if (!o) { unclear = true; break; }
-    owners.add(o);
-  }
-  if (unclear || owners.size !== 1) {
-    hookWake({
-      deliveryId,
-      ownerUserId: null,
-      agent,
-      causeKey: 'mixed',
-      class: wakeClass,
-    });
-    return;
-  }
-  const owner = [...owners][0]!;
-  const seen = new Set<string>();
-  for (const m of batch) {
-    const cause = causeKeyOf(m);
-    if (seen.has(cause)) continue;
-    seen.add(cause);
-    const task = returnPayloadOf(m)?.task_id ? dbApi.getTask(returnPayloadOf(m)!.task_id!) : null;
-    hookWake({
-      deliveryId: `${deliveryId}:${cause}`,
-      ownerUserId: owner,
-      agent,
-      causeKey: cause,
-      class: wakeClass,
-      ...runFieldsOf(task?.mission_id ?? m.to_mission ?? m.from_mission),
-    });
-  }
+  observe('wake.recordWakeEvidence', () => {
+    const owners = new Set<string>();
+    let unclear = false;
+    for (const m of batch) {
+      const o = causeOwner(m);
+      if (!o) { unclear = true; break; }
+      owners.add(o);
+    }
+    if (unclear || owners.size !== 1) {
+      hookWake({
+        deliveryId,
+        ownerUserId: null,
+        agent,
+        causeKey: 'mixed',
+        class: wakeClass,
+      });
+      return;
+    }
+    const owner = [...owners][0]!;
+    const seen = new Set<string>();
+    for (const m of batch) {
+      const cause = causeKeyOf(m);
+      if (seen.has(cause)) continue;
+      seen.add(cause);
+      const task = returnPayloadOf(m)?.task_id ? dbApi.getTask(returnPayloadOf(m)!.task_id!) : null;
+      hookWake({
+        deliveryId: `${deliveryId}:${cause}`,
+        ownerUserId: owner,
+        agent,
+        causeKey: cause,
+        class: wakeClass,
+        ...runFieldsOf(task?.mission_id ?? m.to_mission ?? m.from_mission),
+      });
+    }
+  });
 }
 
 /** A wake spawn threw. Back off, and past the ceiling give the batch up: the

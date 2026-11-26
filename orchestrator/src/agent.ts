@@ -77,7 +77,7 @@ import {
 import { turnResultOutcome } from './turn-outcome.js';
 import { turnUsageOf } from './turn-usage.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
-import { hookExposure, hookUsage, ruleStandOf } from './supervision/hooks.js';
+import { observe, recordRuleExposures, hookUsage, runFieldsOf } from './supervision/hooks.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
   sterileResultSignature, sterileExitSignature, noteSterileTurn, noteProductiveTurn,
@@ -2369,23 +2369,6 @@ async function spawnTurn(args: {
   const memoryProject = missionMemoryProject(missionRow, loadConfig(agentName));
   const inj = collectMemoryInjection(agentName, cfg, message, memoryProject);
   const systemPrompt = buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj);
-  {
-    const sessionId = typeof resumeSession === 'string' ? resumeSession : missionId;
-    const startId = `${missionId}:${sessionId}`;
-    const mode = typeof resumeSession === 'string' ? 'inherited' as const : 'fresh' as const;
-    const owner = missionRow?.owner_user_id ?? null;
-    for (const r of inj.rules) {
-      hookExposure({
-        missionId,
-        startId,
-        sessionId,
-        ruleId: r.id,
-        ruleStand: ruleStandOf(r.id, r.text),
-        mode,
-        ownerUserId: owner,
-      });
-    }
-  }
 
   // Resolve memory dir based on scope. Create it if needed.
   const scope = cfg.memory_scope ?? 'NONE';
@@ -2552,6 +2535,22 @@ async function spawnTurn(args: {
     // A new session has nothing to keep, and a handover restores the one it left.
     agent.session!.begin(message, images, turnGuard(args.beforeLaunch, !resumeSession || !!launchObserver, origin?.turn_retry !== undefined ? turnRetries.get(missionId) : undefined));
   }
+
+  // Exposure only after launch + provider handoff succeeded. Inherited only
+  // when the same session already recorded that rule stand.
+  observe('agent.rule_exposure', () => {
+    const sessionId = typeof resumeSession === 'string' ? resumeSession : missionId;
+    const startId = `${missionId}:${sessionId}`;
+    const mode = typeof resumeSession === 'string' ? 'inherited' as const : 'fresh' as const;
+    recordRuleExposures({
+      missionId,
+      startId,
+      sessionId,
+      mode,
+      ownerUserId: missionRow?.owner_user_id ?? null,
+      rules: inj.rules,
+    });
+  });
 
   // Spawn-time failures (ENOENT when the backend binary isn't in PATH,
   // EACCES, etc.) emit 'error' on the ChildProcess. Without a listener,
@@ -4724,7 +4723,7 @@ export function sweepZombieMissions(keep: ReadonlySet<string> = new Set()): stri
     });
   }
   for (const { id, reason } of swept) {
-    bus.publish({ kind: 'mission_complete', missionId: id, status: 'failed', exitCode: -1, reason });
+    bus.publish({ kind: 'mission_complete', missionId: id, status: 'failed', exitCode: -1, reason, fromSweep: true });
   }
   return swept.map((s) => s.id);
 }
@@ -6667,8 +6666,10 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   recordSpans(agent.backend, agent.spans, stored === payload ? ev : { type, payload: stored }, row.id);
   if (type === 'assistant') journalDirectSkillReads(agent.missionId, payload);
   if (type === 'result') {
+    const usageTurnKey = turnKey ?? `event:${row.id}`;
+    const turnEndAt = row.timestamp;
+    let usageEvidenceWritten = false;
     if (usage) {
-      const usageTurnKey = turnKey ?? `event:${row.id}`;
       try {
         dbApi.recordTurnUsage({
           missionId: agent.missionId,
@@ -6686,17 +6687,22 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       }
       // attemptKey includes event id so an upsert replacement of (mission, turn_key)
       // still leaves each attempt distinct in the supervision inbox.
-      const mission = dbApi.getMission(agent.missionId);
-      hookUsage({
-        missionId: agent.missionId,
-        turnKey: usageTurnKey,
-        attemptKey: `${agent.missionId}:${usageTurnKey}:event:${row.id}`,
-        ownerUserId: mission?.owner_user_id ?? null,
-        agent: agent.agentName,
-        tokensIn: usage.input_tokens ?? null,
-        tokensOut: usage.output_tokens ?? null,
-        eventAt: row.timestamp,
+      observe('agent.usage', () => {
+        const mission = dbApi.getMission(agent.missionId);
+        hookUsage({
+          missionId: agent.missionId,
+          turnKey: usageTurnKey,
+          attemptKey: `${agent.missionId}:${usageTurnKey}:event:${row.id}`,
+          ownerUserId: mission?.owner_user_id ?? null,
+          agent: agent.agentName,
+          tokensIn: usage.input_tokens ?? null,
+          tokensOut: usage.output_tokens ?? null,
+          turnEndAt,
+          eventAt: row.timestamp,
+          ...runFieldsOf(agent.missionId),
+        });
       });
+      usageEvidenceWritten = true;
     }
     // Turn just finished. Persistent backends (claude) stay alive
     // waiting for the next user message — the mission row stays in
@@ -6720,12 +6726,46 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     }
     if (steered) {
       if (!agent.switching) agent.steerCancelled = false;
+      if (!usageEvidenceWritten && !echo) {
+        observe('agent.usage_gap', () => {
+          const mission = dbApi.getMission(agent.missionId);
+          hookUsage({
+            missionId: agent.missionId,
+            turnKey: usageTurnKey,
+            attemptKey: `${agent.missionId}:${usageTurnKey}:event:${row.id}:unknown`,
+            ownerUserId: mission?.owner_user_id ?? null,
+            agent: agent.agentName,
+            tokensIn: null,
+            tokensOut: null,
+            turnEndAt,
+            eventAt: row.timestamp,
+            ...runFieldsOf(agent.missionId),
+          });
+        });
+      }
       bus.publish({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' });
     } else if (!replaying && !echo) {
       // No outcome reads as completed; a failure says so (P03.1). The process may
       // stay up for long: the pilot hears of the failure now (`ended`). The open task
       // is only asked about when the provider can answer, not after a bounce or a limit.
       const recoverable = !agent.rateLimited && !sterile && !tripped && !agent.sessionFailing;
+      if (!usageEvidenceWritten) {
+        observe('agent.usage_gap', () => {
+          const mission = dbApi.getMission(agent.missionId);
+          hookUsage({
+            missionId: agent.missionId,
+            turnKey: usageTurnKey,
+            attemptKey: `${agent.missionId}:${usageTurnKey}:event:${row.id}:unknown`,
+            ownerUserId: mission?.owner_user_id ?? null,
+            agent: agent.agentName,
+            tokensIn: null,
+            tokensOut: null,
+            turnEndAt,
+            eventAt: row.timestamp,
+            ...runFieldsOf(agent.missionId),
+          });
+        });
+      }
       bus.publish({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const, ended: true, recoverable } : {}) });
     }
     if (((sterile && !replaying) || tripped) && !echo && !steered) finalizeBouncedTask(agent);

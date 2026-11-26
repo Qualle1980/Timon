@@ -1,13 +1,47 @@
 /**
  * Thin evidence hooks for decision points. Each call is synchronous, bounded,
- * and isolated: recordEvidence never throws into the caller.
+ * and isolated: recordEvidence never throws into the caller. Supervision-only
+ * reads at call sites run inside `observe`, which also never throws.
  */
 import { createHash } from 'node:crypto';
+import type Database from 'better-sqlite3';
 import { db } from '../db.js';
 import { recordEvidence } from './evidence.js';
+import { parseSupervisionMode } from './evaluator.js';
 import type { ExposureMode, OutcomeKind, WakeClass } from './constants.js';
 
-let runOfMissionStmt: ReturnType<typeof db.prepare> | null = null;
+let runOfMissionStmt: Database.Statement | null = null;
+let priorExposureStmt: Database.Statement | null = null;
+
+const observeLogged = new Set<string>();
+
+/** Test helper: clear the once-per-site observe failure log. */
+export function resetObserveModeCache(): void {
+  observeLogged.clear();
+}
+
+/**
+ * Run supervision-only work. Never throws into the caller. When supervision is
+ * off the callback does not run (no extra reads). Logs at most once per site.
+ * Mode is read from the env on every call so a test (or operator) flip of
+ * TIMON_SUPERVISION takes effect immediately.
+ */
+export function observe(site: string, fn: () => void): void {
+  try {
+    if (parseSupervisionMode(process.env.TIMON_SUPERVISION) !== 'observe') return;
+    fn();
+  } catch (err) {
+    if (observeLogged.has(site)) return;
+    observeLogged.add(site);
+    let reason = 'unprintable error';
+    try {
+      reason = err instanceof Error ? err.message : String(err);
+    } catch { /* keep fallback */ }
+    try {
+      console.warn(`[supervision] observe failed at ${site}: ${reason}`);
+    } catch { /* logging must not reach the caller */ }
+  }
+}
 
 /**
  * The workflow run (and its stored version) a mission belongs to, for S6.
@@ -22,7 +56,7 @@ export function workflowRunOf(missionId: string | null | undefined): { runId: st
         WHERE m.id = ?`,
     );
     const row = runOfMissionStmt.get(missionId) as { runId: string | null; runVersion: number | null } | undefined;
-    if (!row?.runId || typeof row.runVersion !== 'number') return null;
+    if (!row?.runId || typeof row.runVersion !== 'number' || !Number.isFinite(row.runVersion)) return null;
     return { runId: row.runId, runVersion: row.runVersion };
   } catch {
     return null;
@@ -34,9 +68,72 @@ export function runFieldsOf(missionId: string | null | undefined): { runId: stri
   return workflowRunOf(missionId) ?? { runId: null, runVersion: null };
 }
 
+/** Encode run attribution only when both id and a finite version are present. Never invent a version. */
+export function encodeRunFields(
+  runId?: string | null,
+  runVersion?: number | null,
+): { runId: string; runVersion: number } | Record<string, never> {
+  if (runId && typeof runVersion === 'number' && Number.isFinite(runVersion)) {
+    return { runId, runVersion };
+  }
+  return {};
+}
+
 /** Immutable stand of a rule's text: a change of the same length still changes it. */
 export function ruleStandOf(ruleId: string | number, text: string): string {
   return `${ruleId}@sha256:${createHash('sha256').update(text).digest('hex')}`;
+}
+
+/** True when an exposure for this session/rule/stand was already recorded. */
+export function priorRuleExposure(
+  sessionId: string,
+  ruleId: string | number,
+  ruleStand: string,
+): boolean {
+  try {
+    priorExposureStmt ??= db.prepare(
+      `SELECT 1 AS ok FROM supervision_inbox
+        WHERE kind = 'exposure'
+          AND json_extract(data, '$.sessionId') = ?
+          AND json_extract(data, '$.ruleId') = ?
+          AND json_extract(data, '$.ruleStand') = ?
+        LIMIT 1`,
+    );
+    return !!priorExposureStmt.get(sessionId, String(ruleId), ruleStand);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Record rule exposures for a successful provider handoff.
+ * `inherited` only when the same session already recorded that rule stand.
+ */
+export function recordRuleExposures(input: {
+  missionId: string;
+  startId: string;
+  sessionId: string;
+  mode: ExposureMode;
+  ownerUserId: string | null | undefined;
+  rules: ReadonlyArray<{ id: string | number; text: string }>;
+  eventAt?: number;
+}): void {
+  for (const r of input.rules) {
+    const ruleStand = ruleStandOf(r.id, r.text);
+    if (input.mode === 'inherited' && !priorRuleExposure(input.sessionId, r.id, ruleStand)) {
+      continue;
+    }
+    hookExposure({
+      missionId: input.missionId,
+      startId: input.startId,
+      sessionId: input.sessionId,
+      ruleId: r.id,
+      ruleStand,
+      mode: input.mode,
+      ownerUserId: input.ownerUserId,
+      eventAt: input.eventAt,
+    });
+  }
 }
 
 export type OutcomeHookInput = {
@@ -66,7 +163,7 @@ export function hookOutcome(input: OutcomeHookInput): void {
       workKey: input.workKey,
       ...(input.brake ? { brake: input.brake } : {}),
       ...(input.progressForCause ? { progressForCause: true, causeKey: input.causeKey } : {}),
-      ...(input.runId ? { runId: input.runId, runVersion: input.runVersion ?? 1 } : {}),
+      ...encodeRunFields(input.runId, input.runVersion),
       ...(input.backend ? { backend: input.backend } : {}),
     },
   });
@@ -95,7 +192,7 @@ export function hookWake(input: WakeHookInput): void {
       agent: input.agent,
       causeKey: input.causeKey,
       deliveryId: input.deliveryId,
-      ...(input.runId ? { runId: input.runId, runVersion: input.runVersion ?? 1 } : {}),
+      ...encodeRunFields(input.runId, input.runVersion),
     },
   });
 }
@@ -107,6 +204,8 @@ export type RefusalHookInput = {
   code: string;
   missionId: string;
   eventAt?: number;
+  runId?: string | null;
+  runVersion?: number | null;
 };
 
 /** Agent refusal with a mission token (authz / delegation / merge_not_proven). */
@@ -121,6 +220,7 @@ export function hookRefusal(input: RefusalHookInput): void {
       code: input.code,
       requestKey: input.requestKey,
       missionId: input.missionId,
+      ...encodeRunFields(input.runId, input.runVersion),
     },
   });
 }
@@ -163,27 +263,38 @@ export type UsageHookInput = {
   agent: string;
   tokensIn: number | null;
   tokensOut: number | null;
+  /** Logical turn end time for S4 hour bucketing (part B). */
+  turnEndAt?: number;
   eventAt?: number;
+  runId?: string | null;
+  runVersion?: number | null;
 };
 
 /**
  * Usage per attempt. attemptKey must include event id (or equivalent) so a
  * later upsert of the same (mission, turn_key) does not erase prior attempts
  * from the supervision inbox.
+ * Known only when BOTH token counts are finite numbers; otherwise both null.
  */
 export function hookUsage(input: UsageHookInput): void {
+  const inOk = typeof input.tokensIn === 'number' && Number.isFinite(input.tokensIn);
+  const outOk = typeof input.tokensOut === 'number' && Number.isFinite(input.tokensOut);
+  const known = inOk && outOk;
+  const turnEndAt = input.turnEndAt ?? input.eventAt ?? Date.now();
   recordEvidence({
     kind: 'usage',
     logicalKey: `usage:${input.attemptKey}`,
     ownerUserId: input.ownerUserId,
-    eventAt: input.eventAt ?? Date.now(),
+    eventAt: input.eventAt ?? turnEndAt,
     data: {
       agent: input.agent,
       missionId: input.missionId,
       turnKey: input.turnKey,
       attemptKey: input.attemptKey,
-      tokensIn: input.tokensIn,
-      tokensOut: input.tokensOut,
+      tokensIn: known ? input.tokensIn : null,
+      tokensOut: known ? input.tokensOut : null,
+      turnEndAt,
+      ...encodeRunFields(input.runId, input.runVersion),
     },
   });
 }
@@ -192,6 +303,7 @@ export function hookUsage(input: UsageHookInput): void {
  * Map a dispatcher interruption outcome to an OutcomeKind.
  * escalated → failed_terminal (+ optional S1 brake).
  * requeued → retry_recovered (not terminal); boot reconcile → restart_interrupted.
+ * Budget spent during reconcile (blocked/escalated) is also restart_interrupted.
  * user_stop → planned_stop.
  * rate_limit / overloaded / exhausted → quota.
  */
@@ -206,7 +318,11 @@ export function outcomeKindFromInterruption(
   if (reason === 'rate_limit' || reason === 'overloaded' || reason === 'exhausted' || reason === 'backend_unavailable') {
     return 'quota';
   }
-  if (outcome === 'requeued') return opts?.phase === 'reconcile' ? 'restart_interrupted' : 'retry_recovered';
+  if (opts?.phase === 'reconcile') {
+    // Interrupted by daemon restart / orphan reconcile: never a terminal failure of the work.
+    return 'restart_interrupted';
+  }
+  if (outcome === 'requeued') return 'retry_recovered';
   // The mission never started (spawn failed or refused): not a failure of the work.
   if (opts?.phase === 'spawn') return 'unknown';
   if (outcome === 'escalated') return 'failed_terminal';

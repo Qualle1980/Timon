@@ -19,7 +19,7 @@ import { isOwnMissionTask } from '../kanban/own-task.js';
 import { mergeCloseRefusal } from '../kanban/routes.js';
 import { parseEmptyBody, parseMergedShaBody, parseWorktreeCreateBody } from '../kanban/task-write-bodies.js';
 import { apiError } from '../../api-error.js';
-import { hookRefusal } from '../../supervision/hooks.js';
+import { hookRefusal, observe, runFieldsOf } from '../../supervision/hooks.js';
 
 export function registerRoutes(app: Router): void {
   const answer = (res: Response, err: unknown): void => {
@@ -92,13 +92,17 @@ export function registerRoutes(app: Router): void {
     if (refusal) {
       if (isMissionAuth(req.auth)) {
         const missionId = req.auth!.missionId!;
-        // Owner/agent from the task row (already viewer-scoped); no unscoped mission read.
-        hookRefusal({
-          requestKey: `${missionId}:merge_not_proven:${task.id}`,
-          ownerUserId: task.owner_user_id ?? req.auth!.user?.id ?? null,
-          agent: task.agent_name,
-          code: 'merge_not_proven',
-          missionId,
+        // Actor = refusing mission's agent/owner; key includes the refused sha.
+        observe('kanban-code.merge_not_proven', () => {
+          const mission = dbApi.getMission(missionId);
+          hookRefusal({
+            requestKey: `${missionId}:merge_not_proven:${task.id}:${sha}`,
+            ownerUserId: mission?.owner_user_id ?? null,
+            agent: mission?.agent_name ?? 'unknown',
+            code: 'merge_not_proven',
+            missionId,
+            ...runFieldsOf(missionId),
+          });
         });
       }
       res.status(409).json(apiError('merge_not_proven', refusal, { detail: refusal }));

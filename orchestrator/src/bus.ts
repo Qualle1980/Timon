@@ -102,7 +102,9 @@ export type BusEvent =
   // `reason` qualifies the death when it is SUFFERED (rate_limit/killed/timeout/
   // crash) — null on a clean end. The dispatcher uses it to label the
   // task instead of blocking it without a reason (see interruption.ts).
-  | { kind: 'mission_complete'; missionId: string; status: 'completed' | 'failed' | 'terminated'; exitCode: number | null; reason?: InterruptionReason | null }
+  // `fromSweep`: set only by the boot zombie sweep so the dispatcher maps the
+  // interruption to phase `reconcile` (restart_interrupted), not live `run`.
+  | { kind: 'mission_complete'; missionId: string; status: 'completed' | 'failed' | 'terminated'; exitCode: number | null; reason?: InterruptionReason | null; fromSweep?: boolean }
   // Emitted for one-shot backends (codex) when a turn's subprocess exits
   // cleanly but the mission is still alive and waiting for the next user
   // input. UI can use this to drop the "running" spinner without marking

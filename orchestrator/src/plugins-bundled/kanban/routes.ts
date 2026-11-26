@@ -14,7 +14,7 @@ import { codeCloseRefusal, effectiveMergeSha, evaluateCodeDone, inspectGitBranch
 export { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal } from '../../code-gate.js';
 import { config } from '../../config/load.js';
 import { CRASH_LOOP_HARD_CEILING, FALLBACK_SCOPES, TASK_TYPES, db, dbApi, isCodeOnlyPipeline, isFallbackScope, isTaskType, normalizeTaskStatusInput, rowVisible, type TaskDeleteOutcome, type TaskDeleteResult, type TaskRow, type TaskType } from '../../db.js';
-import { hookOutcome, hookRefusal, runFieldsOf } from '../../supervision/hooks.js';
+import { hookOutcome, hookRefusal, observe, runFieldsOf } from '../../supervision/hooks.js';
 import { forbidden, forbiddenBody, isMissionAuth, isPersonAuth, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { resolveTaskLlm, type SeriesLlmChoice } from '../../dispatcher.js';
@@ -392,15 +392,20 @@ function rejectUnprovenClose(
   if (mergeRefusal) {
     // GA-1 observe: mission-token merge refusals only (humans → nothing).
     // Normal waiting without a close attempt is not a refusal.
+    // Actor = refusing mission's agent/owner (not the task assignee/owner).
     if (isMissionAuth(req.auth)) {
       const missionId = req.auth!.missionId!;
-      // Owner/agent from the task row (already viewer-scoped); no unscoped mission read.
-      hookRefusal({
-        requestKey: `${missionId}:merge_not_proven:${task.id}`,
-        ownerUserId: task.owner_user_id ?? req.auth!.user?.id ?? null,
-        agent: task.agent_name,
-        code: 'merge_not_proven',
-        missionId,
+      const refusedSha = sha ?? 'none';
+      observe('kanban.merge_not_proven', () => {
+        const mission = dbApi.getMission(missionId);
+        hookRefusal({
+          requestKey: `${missionId}:merge_not_proven:${task.id}:${refusedSha}`,
+          ownerUserId: mission?.owner_user_id ?? null,
+          agent: mission?.agent_name ?? 'unknown',
+          code: 'merge_not_proven',
+          missionId,
+          ...runFieldsOf(missionId),
+        });
       });
     }
     res.status(409).json(apiError('merge_not_proven', mergeRefusal, { detail: mergeRefusal }));
@@ -1425,14 +1430,16 @@ export function registerRoutes(app: Router): void {
         auditRequest(req, 'task.requeue_refused', task.id);
         // S1 journal: hard ceiling for agent restarts (distinct from MAX_SYSTEM_REQUEUES).
         if ((task.requeue_count ?? 0) >= CRASH_LOOP_HARD_CEILING) {
-          hookOutcome({
-            workKey: `task:${task.id}`,
-            ownerUserId: task.owner_user_id,
-            agent: task.agent_name,
-            outcome: 'failed_terminal',
-            brake: 'agent_restart_ceiling',
-            causeKey: task.id,
-            ...runFieldsOf(task.mission_id),
+          observe('kanban.agent_restart_ceiling', () => {
+            hookOutcome({
+              workKey: `task:${task.id}`,
+              ownerUserId: task.owner_user_id,
+              agent: task.agent_name,
+              outcome: 'failed_terminal',
+              brake: 'agent_restart_ceiling',
+              causeKey: task.id,
+              ...runFieldsOf(task.mission_id),
+            });
           });
         }
         res.status(409).json(apiError('crash_loop', refusal, { detail: refusal }));

@@ -48,7 +48,7 @@ import {
 import { MissionFenceRefusedError, profileLimits } from './resources.js';
 import { approvedCommits, branchHeadSha, reviewBinding, reviewSources } from './code-gate.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
-import { hookOutcome, outcomeKindFromInterruption, runFieldsOf } from './supervision/hooks.js';
+import { hookOutcome, observe, outcomeKindFromInterruption, runFieldsOf } from './supervision/hooks.js';
 import { ensureIntegrationBranch, usesIntegrationBranch } from './git-integration.js';
 import { chainLanding } from './chain-landing.js';
 import { spawnWideningRefusal } from './users/privileged-overrides.js';
@@ -1701,16 +1701,18 @@ function reportInterruptionOutcome(
   if (outcome === 'noop') return;
   const kind = outcomeKindFromInterruption(reason, outcome, { phase });
   if (kind) {
-    hookOutcome({
-      workKey: `task:${task.id}`,
-      ownerUserId: task.owner_user_id,
-      agent: task.agent_name,
-      outcome: kind,
-      brake: outcome === 'escalated' ? 'crash_loop_ceiling' : undefined,
-      causeKey: task.id,
-      progressForCause: false,
-      ...runFieldsOf(task.mission_id),
-      backend: task.backend_override,
+    observe('dispatcher.interruption_outcome', () => {
+      hookOutcome({
+        workKey: `task:${task.id}`,
+        ownerUserId: task.owner_user_id,
+        agent: task.agent_name,
+        outcome: kind,
+        brake: outcome === 'escalated' ? 'crash_loop_ceiling' : undefined,
+        causeKey: task.id,
+        progressForCause: false,
+        ...runFieldsOf(task.mission_id),
+        backend: task.backend_override,
+      });
     });
   }
   if (outcome === 'requeued') {
@@ -2016,14 +2018,16 @@ export function watchMissionComplete(): () => void {
     // of 2026-07-30, cf. interruption.ts).
     if (newStatus === 'BLOCKED' && endedAfterIgnoredClosure(ev.missionId, ev.reason)) {
       const closed = autoCloseTask(task, ev.missionId);
-      hookOutcome({
-        workKey: `task:${task.id}`,
-        ownerUserId: task.owner_user_id,
-        agent: task.agent_name,
-        outcome: closed === 'DONE' ? 'completed' : 'failed_terminal',
-        causeKey: task.id,
-        progressForCause: closed === 'DONE',
-        ...runFieldsOf(task.mission_id),
+      observe('dispatcher.auto_close', () => {
+        hookOutcome({
+          workKey: `task:${task.id}`,
+          ownerUserId: task.owner_user_id,
+          agent: task.agent_name,
+          outcome: closed === 'DONE' ? 'completed' : 'failed_terminal',
+          causeKey: task.id,
+          progressForCause: closed === 'DONE',
+          ...runFieldsOf(task.mission_id),
+        });
       });
       console.log(`[dispatcher] task ${task.id} → ${closed}: mission ${ev.missionId} reaped idle with its closure question unanswered`);
       return;
@@ -2043,7 +2047,9 @@ export function watchMissionComplete(): () => void {
         quotaResetsAt,
         interruptionCode(ev.missionId, reason, detail),
       );
-      reportInterruptionOutcome(task, reason, outcome, `mission ${ev.missionId}`, 'run');
+      // Boot zombie sweep marks fromSweep: treat as reconcile, not a live run retry.
+      const phase = ev.fromSweep ? 'reconcile' : 'run';
+      reportInterruptionOutcome(task, reason, outcome, `mission ${ev.missionId}`, phase);
       if (reason === 'overloaded' && outcome === 'requeued') moveOverloadedTask(task);
       // Quota exhausted, or backend structurally unavailable (circuit
       // breaker): the task didn't fail, its backend shut down. It's the
@@ -2072,14 +2078,16 @@ export function watchMissionComplete(): () => void {
     // closure. Without it the pilot received a mute `task_closed`,
     // indistinguishable from an agent who simply had nothing to say.
     const closed = autoCloseTask(task, ev.missionId);
-    hookOutcome({
-      workKey: `task:${task.id}`,
-      ownerUserId: task.owner_user_id,
-      agent: task.agent_name,
-      outcome: closed === 'DONE' ? 'completed' : 'failed_terminal',
-      causeKey: task.id,
-      progressForCause: closed === 'DONE',
-      ...runFieldsOf(task.mission_id),
+    observe('dispatcher.mission_complete_close', () => {
+      hookOutcome({
+        workKey: `task:${task.id}`,
+        ownerUserId: task.owner_user_id,
+        agent: task.agent_name,
+        outcome: closed === 'DONE' ? 'completed' : 'failed_terminal',
+        causeKey: task.id,
+        progressForCause: closed === 'DONE',
+        ...runFieldsOf(task.mission_id),
+      });
     });
     console.log(`[dispatcher] task ${task.id} → ${closed} (mission ${ev.missionId})`);
   };

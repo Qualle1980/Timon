@@ -29,8 +29,33 @@ import { loadConfig } from './agent-config.js';
 import { agentCommunicationAllowed, isDeveloperAccount } from './users/agent-permissions.js';
 import { overrideAuthority, rejectOverride, spawnOverrideRefusal, spawnWideningDenied } from './users/privileged-overrides.js';
 import { apiError } from './api-error.js';
-import { hookRefusal } from './supervision/hooks.js';
-import { randomUUID } from 'node:crypto';
+import { hookRefusal, observe, runFieldsOf } from './supervision/hooks.js';
+import { createHash, randomUUID } from 'node:crypto';
+
+/** Stable identity of one delegation request for S5 dedup. */
+function delegationRequestIdentity(body: unknown): string {
+  if (body && typeof body === 'object' && !Array.isArray(body)) {
+    const key = (body as Record<string, unknown>).idempotency_key;
+    if (typeof key === 'string' && key.trim()) return `idemp:${key.trim()}`;
+  }
+  let raw: string;
+  try {
+    raw = JSON.stringify(body ?? null) ?? 'null';
+  } catch {
+    raw = String(body);
+  }
+  return `body:${createHash('sha256').update(raw).digest('hex')}`;
+}
+
+function delegationRefusalKey(
+  parentId: string,
+  reason: string,
+  body: unknown,
+  target?: string,
+): string {
+  const identity = delegationRequestIdentity(body);
+  return `${parentId}:delegate:${target ?? '_'}:${reason}:${identity}`;
+}
 
 /** Mission-token delegation refusal → supervision S5 evidence (owner at the gate). */
 function noteDelegationRefusal(
@@ -38,12 +63,15 @@ function noteDelegationRefusal(
   reason: string,
   requestKey: string,
 ): void {
-  hookRefusal({
-    requestKey,
-    ownerUserId: parent.owner_user_id,
-    agent: parent.agent_name,
-    code: `delegation_refused:${reason}`,
-    missionId: parent.id,
+  observe('mission-delegation.refusal', () => {
+    hookRefusal({
+      requestKey,
+      ownerUserId: parent.owner_user_id,
+      agent: parent.agent_name,
+      code: `delegation_refused:${reason}`,
+      missionId: parent.id,
+      ...runFieldsOf(parent.id),
+    });
   });
 }
 
@@ -72,7 +100,7 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
         || parent.status !== 'running'
         || !agentCommunicationAllowed(owner, dbApi.listPermissionsForUser(owner.id), 'missions:spawn')) {
       if (parent) {
-        noteDelegationRefusal(parent, 'not_allowed', `${parent.id}:delegate:not_allowed`);
+        noteDelegationRefusal(parent, 'not_allowed', delegationRefusalKey(parent.id, 'not_allowed', req.body));
       }
       res.status(403).json(apiError('delegation_not_allowed', 'delegation requires a running owned mission and no explicit communication or spawn denial'));
       return;
@@ -100,7 +128,7 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
     }
     const refusal = delegationRefusal(req, target.name);
     if (refusal) {
-      noteDelegationRefusal(parent, refusal, `${parent.id}:delegate:${target.name}:${refusal}`);
+      noteDelegationRefusal(parent, refusal, delegationRefusalKey(parent.id, refusal, parsed.data, target.name));
       res.status(403).json(apiError('orchestration_denied', `delegation refused: ${refusal}`, { detail: refusal }));
       return;
     }
@@ -123,7 +151,7 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
     const seen = new Set<string>();
     while (ancestor) {
       if (seen.has(ancestor.id) || (!isDeveloperAccount(owner) && ancestor.agent_name === target.name)) {
-        noteDelegationRefusal(parent, 'cycle', `${parent.id}:delegate:${target.name}:cycle`);
+        noteDelegationRefusal(parent, 'cycle', delegationRefusalKey(parent.id, 'cycle', parsed.data, target.name));
         res.status(403).json(apiError('delegation_cycle', 'delegation cycle refused'));
         return;
       }
