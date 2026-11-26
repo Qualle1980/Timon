@@ -394,6 +394,7 @@ test('P24.4: already running session returns without docker info or approval', a
   const exec = (args: string[], _timeout: number): Run => {
     calls.push(args.join(' '));
     if (args[0] === 'ps') return { ok: true, out: `timon-browser-${slug}`, err: '' };
+    if (args[0] === 'inspect') return { ok: true, out: JSON.stringify(['no-new-privileges']), err: '' };
     return { ok: true, out: '', err: '' };
   };
   const session = await startBrowserSession(slug, null, {
@@ -401,8 +402,48 @@ test('P24.4: already running session returns without docker info or approval', a
     exec,
   });
   assert.equal(session.status, 'running');
-  assert.ok(calls.every((c) => c.startsWith('ps')), `only ps expected: ${calls.join(' | ')}`);
+  assert.ok(calls.every((c) => c.startsWith('ps') || c.startsWith('inspect')), `only ps and inspect expected: ${calls.join(' | ')}`);
 });
+
+// A container started before P24.4 still runs with seccomp=unconfined: it is
+// not handed back as it is. It goes through the approval and is recreated.
+for (const [label, inspect] of [
+  ['runs with seccomp=unconfined', { ok: true, out: JSON.stringify(['seccomp=unconfined']), err: '' }],
+  ['lacks no-new-privileges', { ok: true, out: 'null', err: '' }],
+  ['cannot be inspected', { ok: false, out: '', err: 'no such container' }],
+] as const) {
+  test(`P24.4: a running browser that ${label} is not reused without approval`, async () => {
+    const slug = `old-${Date.now().toString(36)}-${label.length}`;
+    dbApi.upsertBrowserSession({
+      project: slug,
+      containerName: `timon-browser-${slug}`,
+      cdpPort: 9312,
+      novncPort: 3000,
+      status: 'running',
+      startedAt: Date.now(),
+      stoppedAt: null,
+      ownerUserId: null,
+    });
+    const calls: string[] = [];
+    const exec = (args: string[], _timeout: number): Run => {
+      calls.push(args.join(' '));
+      if (args[0] === 'ps') return { ok: true, out: `timon-browser-${slug}`, err: '' };
+      if (args[0] === 'inspect' && args.includes('{{json .HostConfig.SecurityOpt}}')) return inspect;
+      if (args[0] === 'info') return { ok: true, out: JSON.stringify([]), err: '' };
+      return { ok: true, out: '', err: '' };
+    };
+    await assert.rejects(
+      () => startBrowserSession(slug, null, { caller: { person: false }, exec }),
+      (err: Error) => /person's approval|permission card/i.test(err.message),
+    );
+    // A person's request goes on to the seccomp check and recreation, never a reuse.
+    await assert.rejects(
+      () => startBrowserSession(slug, null, { caller: { person: true }, exec }),
+      (err: Error) => /seccomp/i.test(err.message),
+    );
+    assert.ok(!calls.some((c) => c.startsWith('rm')), `nothing removed before the checks: ${calls.join(' | ')}`);
+  });
+}
 
 /* ── nommage et labels Traefik ───────────────────────────────────────────── */
 

@@ -303,6 +303,24 @@ export function assertDockerSeccomp(
   }
 }
 
+/**
+ * Whether a running container was started with the P24.4 hardening: its
+ * security options say no-new-privileges and nothing unconfined. Unreadable
+ * counts as not hardened.
+ */
+export function runsHardened(
+  name: string,
+  exec: (args: string[], timeout: number) => Run = run,
+): boolean {
+  const r = exec(['inspect', '-f', '{{json .HostConfig.SecurityOpt}}', name], PS_TIMEOUT_MS);
+  if (!r.ok) return false;
+  let options: unknown;
+  try { options = JSON.parse(r.out || 'null'); } catch { return false; }
+  const list = Array.isArray(options) ? options.filter((o): o is string => typeof o === 'string') : [];
+  return list.some((o) => /^no-new-privileges(?:[:=]true)?$/i.test(o.trim()))
+    && !list.some((o) => /unconfined/i.test(o));
+}
+
 /** Who asks to start a project browser. A person's signed-in request is the
  *  approval; an agent / api-token / plugin job needs the permission card. */
 export type BrowserStartCaller = {
@@ -717,7 +735,8 @@ export function dockerRunError(slug: string, what: string, r: Run): Error {
  *
  * A person's signed-in request is the approval. An agent / api-token / plugin
  * job without a person must pass the `browser_start` permission card first.
- * Returning an already running session stays allowed without a new card.
+ * Returning an already running session stays allowed without a new card, but
+ * only one started with the P24.4 hardening (`runsHardened`).
  * `docker info` without seccomp (or unreadable) refuses before any container
  * is removed or created (P24.4).
  */
@@ -734,7 +753,10 @@ export async function startBrowserSession(
   const live = options.exec
     ? exec(['ps', '--format', '{{.Names}}'], PS_TIMEOUT_MS).out.split('\n').map((s) => s.trim()).filter(Boolean)
     : [...runningBrowserContainers()];
-  if (existing?.status === 'running' && live.includes(name)) {
+  // A container started before P24.4 may still run with seccomp=unconfined:
+  // only a hardened one is handed back as it is. Any other goes through the
+  // approval and is recreated below.
+  if (existing?.status === 'running' && live.includes(name) && runsHardened(name, exec)) {
     return enrich(existing);
   }
 

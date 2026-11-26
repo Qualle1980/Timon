@@ -179,6 +179,9 @@ function communicationAllowed(req: Request, res: Response): boolean {
   return true;
 }
 
+/** Cards whose Allow only a signed-in person gives (P24.3, P24.4). */
+const PERSON_ONLY_CARDS: ReadonlySet<string> = new Set(['deploy_rebuild', 'browser_start']);
+
 const SPAN_CURSOR = z.string().regex(SPAN_CURSOR_PATTERN);
 const SpansQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(200),
@@ -1801,6 +1804,17 @@ export function registerRoutes(
     const governed = pending ? scopedDb(viewerFromRequest(req)).getMission(pending.mission_id) : undefined;
     if (!pending || !governed) {
       res.status(404).json(apiError('permission_request_gone', 'permission request not found (already resolved or expired)'));
+      return;
+    }
+    // A post-merge Docker rebuild and a project browser start act outside the
+    // mission (P24.3, P24.4). The daemon token sits on the machine the agents
+    // run on: only a signed-in person allows those two cards. Deny stays open.
+    if (PERSON_ONLY_CARDS.has(pending.tool_name) && decision.behavior !== 'deny' && !isPersonAuth(req.auth)) {
+      forbidden(req, res, {
+        kind: 'scope',
+        reason: `only a signed-in person can approve ${pending.tool_name}`,
+        hint: 'Answer the card from the browser, or answer "deny" to cancel it.',
+      });
       return;
     }
     // Only what the card offered: a scope the agent never listed is not a thing
