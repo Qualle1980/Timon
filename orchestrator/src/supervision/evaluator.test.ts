@@ -35,7 +35,9 @@ type DetectorTx = Parameters<Detector["apply"]>[1];
 type Detector = {
   apply(
     row: { seq: number; owner_user_id: string; event_at: number },
-    tx: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } },
+    tx: { prepare: (sql: string) => {
+      run: (...args: unknown[]) => unknown; get: (...args: unknown[]) => unknown; all: (...args: unknown[]) => unknown[];
+    } },
   ): void;
 };
 
@@ -385,7 +387,7 @@ test('C07: empty inbox — repeated steps and ticks make zero writes; ticks do n
       concurrent -= 1;
       return { more: false, backlog: 0, processed: 0 };
     },
-    setTimeoutFn: ((fn, ms) => setTimeout(fn, ms)) as typeof setTimeout,
+    setTimeoutFn: ((fn: () => void, ms: number) => setTimeout(fn, ms)) as typeof setTimeout,
     clearTimeoutFn: ((t) => clearTimeout(t)) as typeof clearTimeout,
   });
   // Wait until first tick is inside the gate.
@@ -513,6 +515,46 @@ test('a detector cannot run transaction control or other non-data SQL', () => {
   assert.equal(ok.processed, 1);
 });
 
+test('a conflict that rolls back the transaction stops every later detector write', () => {
+  clearInbox();
+  db.exec('CREATE TABLE IF NOT EXISTS test_uniq (k TEXT PRIMARY KEY)');
+  db.exec('DELETE FROM test_uniq');
+  db.exec(`INSERT INTO test_uniq (k) VALUES ('taken')`);
+  db.exec('CREATE TABLE IF NOT EXISTS test_late_write (n INTEGER)');
+  db.exec('DELETE FROM test_late_write');
+  recordEvidence({ kind: 'outcome', logicalKey: 'or-rollback', ownerUserId: 'u', eventAt: 1, data: {} });
+  let lateError: unknown = null;
+  const detector: Detector = { apply(_row, tx) {
+    try { tx.prepare(`INSERT OR ROLLBACK INTO test_uniq (k) VALUES ('taken')`).run(); } catch { /* swallowed */ }
+    try { tx.prepare('INSERT INTO test_late_write (n) VALUES (1)').run(); } catch (e) { lateError = e; }
+  } };
+  assert.throws(() => evaluateStep({ maxRows: 10, budgetMs: 60_000, detector }), /ended the transaction/);
+  assert.match(String(lateError), /after it ended/);
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM test_late_write').get() as { n: number }).n, 0);
+  assert.equal(cursor(), 0);
+});
+
+test('an async detector that ends the transaction before its first await: rejection is handled', async () => {
+  clearInbox();
+  db.exec('CREATE TABLE IF NOT EXISTS test_uniq (k TEXT PRIMARY KEY)');
+  db.exec(`INSERT OR IGNORE INTO test_uniq (k) VALUES ('taken')`);
+  recordEvidence({ kind: 'outcome', logicalKey: 'async-rollback', ownerUserId: 'u', eventAt: 1, data: {} });
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown) => { unhandled.push(e); };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const detector = { apply: async (_row: unknown, tx: DetectorTx) => {
+      tx.prepare(`INSERT OR ROLLBACK INTO test_uniq (k) VALUES ('taken')`).run();
+    } };
+    assert.throws(() => evaluateStep({ maxRows: 10, budgetMs: 60_000, detector: detector as never }), /synchronous/);
+    await new Promise((r) => setTimeout(r, 30));
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+  assert.deepEqual(unhandled, []);
+  assert.equal(cursor(), 0);
+});
+
 test('evaluate refuses to run inside a caller transaction', () => {
   clearInbox();
   recordEvidence({ kind: 'outcome', logicalKey: 'nested-1', ownerUserId: 'u', eventAt: 1, data: {} });
@@ -529,7 +571,11 @@ test('a sync detector keeping a statement cannot use it after the commit', () =>
   let kept: { run(...a: unknown[]): unknown } | null = null;
   const r = evaluateStep({
     maxRows: 10, budgetMs: 60_000,
-    detector: { apply(_row, tx) { kept = tx.prepare('INSERT INTO test_late_write (n) VALUES (?)') as never; kept!.run(7); } },
+    detector: { apply(_row, tx) {
+      const st = tx.prepare('INSERT INTO test_late_write (n) VALUES (?)');
+      kept = st;
+      st.run(7);
+    } },
   });
   assert.equal(r.processed, 1);
   assert.throws(() => kept!.run(8), /after it ended/);
@@ -717,7 +763,7 @@ test('off mode: startSupervision schedules no timer and runs no statement', () =
   let evaluated = 0;
   const before = totalChanges();
   const stop = startSupervision('off', {
-    setTimeoutFn: ((fn, _ms) => {
+    setTimeoutFn: ((fn: () => void, _ms: number) => {
       scheduled += 1;
       fn();
       return 0 as unknown as ReturnType<typeof setTimeout>;
