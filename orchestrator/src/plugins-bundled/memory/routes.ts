@@ -351,11 +351,11 @@ export function registerRoutes(app: Router): void {
       const changed = p.status === 'pending';
       let rule = undefined as ReturnType<typeof dbApi.decideProposal>;
       if (changed && status === 'accepted' && dbApi.proposalStale(p)) {
-        res.status(409).json(apiError('proposal_refused', 'the rule this proposal changes, or the project it is for, is gone or was changed since'));
+        res.status(409).json(apiError('proposal_refused', 'the rule this proposal changes, or the project it is for, is gone or was changed since', { detail: 'the rule this proposal changes, or the project it is for, is gone or was changed since' }));
         return;
       }
       if (changed && status === 'accepted' && dbApi.proposalLowersCoreRule(p)) {
-        res.status(409).json(apiError('proposal_refused', 'the same rule is already core where this moves it; it would stay core, not take the lower level'));
+        res.status(409).json(apiError('proposal_refused', 'the same rule is already core where this moves it; it would stay core, not take the lower level', { detail: 'the same rule is already core where this moves it; it would stay core, not take the lower level' }));
         return;
       }
       if (changed) {
@@ -398,15 +398,15 @@ export function registerRoutes(app: Router): void {
         const kind = typeof body.kind === 'string' && body.kind ? body.kind : 'pitfall';
         const text = typeof body.text === 'string' ? body.text.trim() : '';
         if (!text) {
-          res.status(400).json(apiError('memory_rule_refused', 'text is required and cannot be empty'));
+          res.status(400).json(apiError('memory_rule_refused', 'text is required and cannot be empty', { detail: 'text is required and cannot be empty' }));
           return;
         }
         if (!(RULE_KINDS as readonly string[]).includes(kind)) {
-          res.status(400).json(apiError('memory_rule_refused', `invalid kind '${kind}' — expected: ${RULE_KINDS.join('|')}`));
+          res.status(400).json(apiError('memory_rule_refused', `invalid kind '${kind}' — expected: ${RULE_KINDS.join('|')}`, { detail: `invalid kind '${kind}' — expected: ${RULE_KINDS.join('|')}` }));
           return;
         }
         if (body.scope !== undefined && body.scope !== '' && !(RULE_SCOPES as readonly unknown[]).includes(body.scope)) {
-          res.status(400).json(apiError('memory_rule_refused', `invalid scope '${String(body.scope)}' — expected: ${RULE_SCOPES.join('|')}`));
+          res.status(400).json(apiError('memory_rule_refused', `invalid scope '${String(body.scope)}' — expected: ${RULE_SCOPES.join('|')}`, { detail: `invalid scope '${String(body.scope)}' — expected: ${RULE_SCOPES.join('|')}` }));
           return;
         }
         const scope = project && typeof body.scope === 'string' && body.scope && body.scope !== 'agent' ? 'project' : 'agent';

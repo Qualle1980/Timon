@@ -322,6 +322,7 @@
     "proposal_action_invalid": "Accept or reject the proposal.",
     "proposal_id_invalid": "Invalid proposal identifier.",
     "proposal_refused": "The decision on this proposal was refused: {detail}",
+    "unauthorized": "Sign in to use memory.",
     "memory_rule_refused": "This memory rule request was refused: {detail}",
     "rule_id_invalid": "Invalid rule identifier.",
     "memory_backfill_failed": "The memory rule cleanup failed: {detail}",
