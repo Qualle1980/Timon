@@ -1175,6 +1175,8 @@ test('a workflow writing for one agent proposes too', async () => {
 
   // Once a person accepted the exact words next to the look-alike, the node finds them.
   dbApi.insertRule({ scope: 'agent', agent: 'p07.coder', kind: 'pitfall', text: 'lemur: git branch -d x' });
+  assert.equal(dbApi.findActiveRuleByText({ scope: 'agent', agent: 'p07.coder', text: 'lemur: git branch -d x' })?.text,
+    'lemur: git branch -D x', 'the duplicate check meets the look-alike first, so the node has to look further');
   const fourth = createRun(wfNear, { trigger: { kind: 'api' } });
   await advance(fourth.id);
   for (let i = 0; i < 100 && dbApi.getWorkflowRun(fourth.id)?.status === 'running'; i += 1) await new Promise((r) => setTimeout(r, 20));
@@ -1268,6 +1270,18 @@ test('an accepted replacement, rewording or move onto a rule that is already the
   assert.equal(dbApi.decideProposal(card.id, 'accepted', { actor: 'x' })?.id, there);
   assert.notEqual(dbApi.getRule(old)!.status, 'active');
   assert.equal(dbApi.getRule(there)!.tier, 'core');
+});
+
+test('a move into a project deleted since can only be rejected', async () => {
+  dbApi.upsertProject('proj-gone', { name: 'Gone', cwd: process.env.TIMON_HOME });
+  const rule = dbApi.insertRule({ scope: 'project', project: 'proj-a', kind: 'pitfall', text: 'margay moved away' });
+  applyBackfillDecisions([{ id: rule, action: 'update', scope: 'project', project: 'proj-gone' }], [dbApi.getRule(rule)!], 'project', 'proj-a', new Set(['proj-a', 'proj-gone']), randomUUID());
+  const card = dbApi.listPendingProposals().find((p) => p.target_rule_id === rule)!;
+  assert.equal(JSON.parse(card.change!).project, 'proj-gone');
+  dbApi.deleteProjectRow('proj-gone');
+  assert.equal(dbApi.proposalStale(card), true);
+  assert.equal((await decide(card.id)).status, 409);
+  assert.deepEqual([dbApi.getRule(rule)!.scope, dbApi.getRule(rule)!.project], ['project', 'proj-a'], 'it still reaches its project');
 });
 
 test('a move that lowers the level onto a core rule already there is refused, not silently kept core', async () => {

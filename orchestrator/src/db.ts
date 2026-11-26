@@ -31,7 +31,7 @@ export { OWNED_TABLES, ownerSql, rowVisible, viewerSeesAll } from './users/owned
 export type { DbViewer, OwnedTable } from './users/owned.js';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { DB_PATH, LEGACY_ACCOUNT_TABLES_FILE, TIMON_HOME } from './paths.js';
+import { DB_PATH, LEGACY_ACCOUNT_TABLES_FILE, TIMON_HOME, projectDir } from './paths.js';
 import {
   LEGACY_ACCOUNT_TABLES,
   moveLegacyAccountTables,
@@ -9031,6 +9031,9 @@ export const dbApi = {
     };
     if (!same(p.target_rule_id, p.target_state)) return true;
     const change = p.change ? JSON.parse(p.change) as MemoryRuleChange : {};
+    // A move into a project deleted since would leave the rule reaching nobody.
+    if (change.scope === 'project' && change.project
+      && !this.getProjectRow(change.project) && !existsSync(projectDir(change.project))) return true;
     return change.into !== undefined && !same(change.into, change.intoState);
   },
   /** A move whose wording is already a core rule where it goes: that rule takes it over and
