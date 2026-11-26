@@ -169,10 +169,15 @@ export function GitPublish({ g, repo = null, repoName = null }: {
 
   const push = async () => {
     if (!target) return;
-    // The url of the destination, as the picker reads it; a single remote is
-    // only known through `g.remote`, the url of the branch's own.
+    // The address git uploads to, as the status reads it (`remotes[].url`,
+    // aliases resolved). Unknown: no confirmation, since the server could not
+    // compare what the person saw with where the branch goes (P24.5).
     const name = pushRemote ?? g.remote_name ?? t('gitWidget.publish.remote');
-    const url = remotes.find((r) => r.name === name)?.url ?? (elsewhere ? null : g.remote);
+    const url = remotes.find((r) => r.name === name)?.url ?? null;
+    if (!url) {
+      setErr(t('gitWidget.publish.destinationUnknown', { remote: name }));
+      return;
+    }
     const yes = await confirmAction(pushConfirmation({
       repo: repoName,
       branch: target,

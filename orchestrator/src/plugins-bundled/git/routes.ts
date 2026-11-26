@@ -31,7 +31,7 @@ import { GIT_LOG_MAX, GitNoAnswerError, gitCheckout, gitDashboard, gitDeleteBran
 import { rejectIfDenied, rejectUnlessAny, requireAuth } from '../../users/identity.js';
 import {
   addRemote, createRemote as createGitRemote, fetch as gitRemoteFetch, getStatus as getGitRemoteStatus,
-  listRemotes, push as gitRemotePush, remoteShownUrls, removeRemote, setRemoteUrl,
+  listRemotes, push as gitRemotePush, remotePushDestination, removeRemote, setRemoteUrl,
 } from '../../gitremote.js';
 import { checkRemoteUrl, REMOTE_URL_MAX, REMOTE_URL_MESSAGES } from '../../git-remote-url.js';
 import { apiError } from '../../api-error.js';
@@ -299,8 +299,9 @@ export function registerRoutes(app: Router): void {
       }
       if (body.url !== undefined) {
         const name = await resolvePushRemote(cwd, decision.target, body.remote);
-        const shown = name ? await remoteShownUrls(cwd, name) : null;
-        if (!shown?.includes(body.url)) {
+        // The address git will use now, never the configured string (an alias).
+        const destination = name ? await remotePushDestination(cwd, name) : null;
+        if (destination === null || destination !== body.url) {
           res.status(409).json(apiError(
             'git_push_destination_changed',
             'the remote no longer points where the confirmation showed; check it and confirm again',

@@ -987,6 +987,29 @@ test('the upload refuses when the remote no longer points where the dialog showe
   assert.equal((await post('/api/git-remote/twoproj/push', { branch: 'topic', url: 'x'.repeat(5000) })).status, 400, 'an oversized url is refused');
 });
 
+// An alias (`url.<base>.insteadOf`) keeps the configured string while git
+// sends elsewhere: only the address git really uses counts, in the status the
+// dialog shows and in the comparison.
+test('the upload compares the address git uses, not the configured alias', async () => {
+  git(twoWork, 'remote', 'add', 'aliased', 'timonalias:');
+  git(twoWork, 'config', `url.${twoOrigin}.insteadOf`, 'timonalias:');
+  try {
+    // The status is cached for 3 s; the remote was added behind its back.
+    await new Promise((resolve) => setTimeout(resolve, 3100));
+    const r = await fetch(`${base}/api/git-remote/twoproj`, { headers: auth });
+    const { git: s } = await r.json() as TwoStatus;
+    const shown = s.remotes.find((t) => t.name === 'aliased')?.url;
+    assert.ok(shown && shown !== 'timonalias:', `the status shows the resolved address: ${shown}`);
+    const alias = await post('/api/git-remote/twoproj/push', { branch: 'topic', remote: 'aliased', url: 'timonalias:' });
+    assert.equal(alias.status, 409, await alias.clone().text());
+    const real = await post('/api/git-remote/twoproj/push', { branch: 'topic', remote: 'aliased', url: shown });
+    assert.equal(real.status, 200, await real.clone().text());
+  } finally {
+    git(twoWork, 'config', '--unset', `url.${twoOrigin}.insteadOf`);
+    git(twoWork, 'remote', 'remove', 'aliased');
+  }
+});
+
 test('push to a named remote refuses an anonymous caller and an account without projects:manage', async () => {
   writeFileSync(join(twoWork, 'h'), 'third');
   git(twoWork, 'add', '.');

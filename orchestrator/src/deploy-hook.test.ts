@@ -7,7 +7,7 @@
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -32,10 +32,12 @@ import {
 } from './permissions.js';
 import { rememberApproval } from './approval-rules.js';
 import {
+  bindIntoSnapshot,
   checkoutIsAt,
-  composeConfigArgs,
+  composeArgs,
   composeFile,
-  composeRebuildArgs,
+  snapshotFiles,
+  type DeploySnapshot,
   handleMergeDeploy,
   rebuildAfterApproval,
   type DeployHookPorts,
@@ -75,16 +77,20 @@ function freshMerge(repoDir: string, ownerUserId?: string | null): { missionId: 
   return { missionId, taskId };
 }
 
-function ports(over: Partial<DeployHookPorts> = {}): DeployHookPorts & { rebuilds: string[] } {
+function ports(over: Partial<DeployHookPorts> = {}): DeployHookPorts & { rebuilds: string[]; disposed: () => number } {
   const rebuilds: string[] = [];
+  let disposed = 0;
+  const fakeSnapshot = (): DeploySnapshot => ({ dir: '/snap/tree', project: 'proj', inputs: 'inputs-a', dispose: () => { disposed += 1; } });
   return {
     rebuilds,
+    disposed: () => disposed,
     isEnabled: () => false,
     askPerson: async () => false,
     changedFiles: async () => ['app/src/page.tsx'],
-    rebuildService: (_repo, service) => { rebuilds.push(service); },
+    rebuildService: (_repo, service, _task, _sha, _snap, done) => { rebuilds[rebuilds.length] = service; done(); },
     checkoutIsAt: async () => true,
-    composeInputs: async () => 'inputs-a',
+    snapshot: async () => fakeSnapshot(),
+    modelOf: async (snap) => snap.inputs,
     ...over,
   };
 }
@@ -430,52 +436,117 @@ test('the rebuild names its compose file in the order Compose uses, no override 
   mkdirSync(repo, { recursive: true });
   assert.equal(composeFile(repo), null, 'no compose file');
   writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
-  assert.deepEqual(composeRebuildArgs(repo, 'app'), ['compose', '-f', join(repo, 'docker-compose.yml'), 'up', '-d', '--build', 'app']);
+  assert.deepEqual(composeArgs(repo, 'proj', 'up', '-d', '--build', 'app'),
+    ['compose', '-f', join(repo, 'docker-compose.yml'), '-p', 'proj', '--project-directory', repo, 'up', '-d', '--build', 'app']);
   writeFileSync(join(repo, 'docker-compose.yaml'), 'services: {}\n');
   assert.equal(composeFile(repo), join(repo, 'docker-compose.yaml'));
   writeFileSync(join(repo, 'compose.yml'), 'services: {}\n');
-  assert.deepEqual(composeRebuildArgs(repo, 'app'), ['compose', '-f', join(repo, 'compose.yml'), 'up', '-d', '--build', 'app'],
-    'compose.yml wins over the older docker-compose.yml');
+  assert.equal(composeFile(repo), join(repo, 'compose.yml'), 'compose.yml wins over the older docker-compose.yml');
   writeFileSync(join(repo, 'compose.yaml'), 'services: {}\n');
-  assert.equal(composeFile(repo), join(repo, 'compose.yaml'));
-  assert.deepEqual(composeConfigArgs(repo), ['compose', '-f', join(repo, 'compose.yaml'), 'config']);
+  assert.deepEqual(composeArgs(repo, 'proj', 'config', '--format', 'json'),
+    ['compose', '-f', join(repo, 'compose.yaml'), '-p', 'proj', '--project-directory', repo, 'config', '--format', 'json']);
 });
 
-// The card covers the resolved Compose model too: .env (interpolated into a
-// host mount) and env files are not tracked, so git cannot see them change.
-test('approved, but the Compose inputs changed while the card was open: no build', async () => {
+// P24.3: the build context is the approved commit, read from git's objects
+// into a folder of its own: nothing edited, added or ignored in the live
+// checkout reaches the image. Only the live `.env` (Compose's settings, never
+// committed) is copied in, when the snapshot is made, before the card.
+test('the snapshot holds the approved commit only, plus the .env of that moment', async () => {
+  const repo = join(TIMON_HOME, 'repos', `snap-${randomUUID().slice(0, 8)}`);
+  mkdirSync(join(repo, 'app'), { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, '.gitignore'), '*.glb\n.env\n');
+  writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
+  writeFileSync(join(repo, 'app', 'a.txt'), 'approved\n');
+  git('add', '.');
+  git('commit', '-qm', 'a');
+  const a = git('rev-parse', 'HEAD');
+  writeFileSync(join(repo, 'app', 'a.txt'), 'edited after the merge\n');
+  writeFileSync(join(repo, 'app', 'model.glb'), 'ignored binary');
+  writeFileSync(join(repo, 'untracked.txt'), 'untracked');
+  writeFileSync(join(repo, '.env'), 'TIMON_HOST_HOME=/approved\n');
+  git('commit', '-qam', 'b');
+  const snap = await snapshotFiles(repo, a);
+  assert.ok(snap, 'a snapshot of the approved commit');
+  try {
+    assert.equal(readFileSync(join(snap.tree, 'app', 'a.txt'), 'utf8').replace(/\r\n/g, '\n'), 'approved\n');
+    assert.ok(existsSync(join(snap.tree, 'docker-compose.yml')));
+    assert.ok(!existsSync(join(snap.tree, 'app', 'model.glb')), 'an ignored file is not built');
+    assert.ok(!existsSync(join(snap.tree, 'untracked.txt')), 'an untracked file is not built');
+    assert.equal(readFileSync(join(snap.tree, '.env'), 'utf8'), 'TIMON_HOST_HOME=/approved\n');
+    writeFileSync(join(repo, '.env'), 'TIMON_HOST_HOME=/elsewhere\n');
+    assert.equal(readFileSync(join(snap.tree, '.env'), 'utf8'), 'TIMON_HOST_HOME=/approved\n', 'a later .env edit does not reach it');
+    assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', 'the live index is untouched');
+  } finally {
+    rmSync(snap.base, { recursive: true, force: true });
+  }
+  assert.equal(await snapshotFiles(repo, '0'.repeat(40)), null, 'an unknown commit gives no snapshot');
+});
+
+// A bind mount into the snapshot would point the running container at a
+// folder removed after the build: such a service is not rebuilt this way.
+test('a service mounting a folder of the snapshot is refused', () => {
+  const tree = join(TIMON_HOME, 'snap-tree');
+  const config = { services: {
+    app: { volumes: [{ type: 'bind', source: '/home/u/.timon', target: '/data' }, { type: 'volume', source: 'data', target: '/v' }] },
+    dev: { volumes: [{ type: 'bind', source: join(tree, 'app', 'src'), target: '/app/src' }] },
+  } };
+  assert.equal(bindIntoSnapshot(config, tree, ['app']), null);
+  assert.match(bindIntoSnapshot(config, tree, ['app', 'dev']) ?? '', /dev/);
+  assert.equal(bindIntoSnapshot({}, tree, ['app']), null);
+});
+
+// The card covers the snapshot's resolved Compose model: read before the
+// card; after the click the snapshot must still resolve to it.
+test('approved, but the snapshot model changed while the card was open: no build', async () => {
   const repo = join(TIMON_HOME, 'repos', `inputs-${randomUUID().slice(0, 8)}`);
   const { missionId } = freshMerge(repo);
   const order: string[] = [];
-  const seen = ['inputs-a', 'inputs-b'];
   const p = ports({
     isEnabled: () => true,
     askPerson: async (ctx) => { order[order.length] = `ask ${ctx.inputs}`; return true; },
-    composeInputs: async () => { const v = seen.shift() ?? null; order[order.length] = `inputs ${v}`; return v; },
+    modelOf: async () => { order[order.length] = 'model inputs-b'; return 'inputs-b'; },
   });
   await handleMergeDeploy(missionId, p);
   assert.deepEqual(p.rebuilds, []);
-  assert.deepEqual(order, ['inputs inputs-a', 'ask inputs-a', 'inputs inputs-b'], 'read before the card and after the click');
+  assert.deepEqual(order, ['ask inputs-a', 'model inputs-b']);
+  assert.equal(p.disposed(), 1, 'the snapshot is removed');
 });
 
-test('Compose inputs unreadable: no card, no build', async () => {
+test('no snapshot: no card, no build', async () => {
   const repo = join(TIMON_HOME, 'repos', `noinputs-${randomUUID().slice(0, 8)}`);
   const { missionId } = freshMerge(repo);
   let asked = 0;
   const p = ports({
     isEnabled: () => true,
     askPerson: async () => { asked += 1; return true; },
-    composeInputs: async () => null,
+    snapshot: async () => 'Compose could not resolve the model',
   });
   await handleMergeDeploy(missionId, p);
   assert.deepEqual(p.rebuilds, []);
   assert.equal(asked, 0);
 });
 
-test('approved with the same Compose inputs: the rebuild runs', async () => {
+test('refused at the card: the snapshot is removed, no build', async () => {
+  const repo = join(TIMON_HOME, 'repos', `refusedsnap-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  const p = ports({ isEnabled: () => true, askPerson: async () => false });
+  await handleMergeDeploy(missionId, p);
+  assert.deepEqual(p.rebuilds, []);
+  assert.equal(p.disposed(), 1);
+});
+
+test('approved with the same model: the rebuild runs from the snapshot, removed after', async () => {
   const repo = join(TIMON_HOME, 'repos', `sameinputs-${randomUUID().slice(0, 8)}`);
   const { missionId } = freshMerge(repo);
-  const p = ports({ isEnabled: () => true, askPerson: async () => true });
+  const dirs: string[] = [];
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async () => true,
+    rebuildService: (_repo, service, _task, _sha, snap, done) => { dirs[dirs.length] = `${service} ${snap.dir}`; done(); },
+  });
   await handleMergeDeploy(missionId, p);
-  assert.deepEqual(p.rebuilds, ['app']);
+  assert.deepEqual(dirs, ['app /snap/tree']);
+  assert.equal(p.disposed(), 1);
 });

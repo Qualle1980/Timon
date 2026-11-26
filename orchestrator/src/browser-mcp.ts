@@ -44,6 +44,14 @@ export function setBrowserStatusVerifier(fn: () => void): void {
   verifyStatuses = fn;
 }
 
+/** Whether a mission may attach to a project's browser (P24.4: not while
+ *  docker has not reported its hardening). Injected like the verifier. */
+let attachGuard: ((slug: string) => boolean) | null = null;
+
+export function setBrowserAttachGuard(fn: (slug: string) => boolean): void {
+  attachGuard = fn;
+}
+
 /** Bumps the activity signal — same contract as `touchBrowserSessionActivity`
  *  of `browser-sessions.ts`, which stays its public facade. */
 function touchBrowserSessionActivity(slug: string, at: number = Date.now()): void {
@@ -102,6 +110,7 @@ export type CdpTarget = {
  *  `enrich()` does in `browser-sessions.ts`. */
 function defaultLookup(slug: string): CdpTarget | null {
   verifyStatuses?.();
+  if (attachGuard && !attachGuard(slug)) return null;
   const row = dbApi.getBrowserSession(slug);
   if (!row) return null;
   // The project row, not `readMeta`: `projects.ts` would drag the backend

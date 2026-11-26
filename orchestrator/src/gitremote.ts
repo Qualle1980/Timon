@@ -387,13 +387,13 @@ function toWebUrl(remote: string): string | null {
 async function listRemoteTargets(
   cwd: string,
   remotes: string[],
-  urls: Map<string, RemoteUrls>,
   branches: GitBranchInfo[],
   refs: RemoteRefs,
 ): Promise<GitRemoteTarget[]> {
   return Promise.all(remotes.map(async (name): Promise<GitRemoteTarget> => {
-    const entry = urls.get(name);
-    const url = entry?.push_url ?? entry?.url ?? null;
+    // The address git uploads to, not the configured string: an alias
+    // (insteadOf) would show one place and send to another (P24.5).
+    const url = await remotePushDestination(cwd, name);
     const targets = await Promise.all(branches.map(async (b): Promise<GitRemoteTargetBranch> => {
       const ref = `${name}/${b.name}`;
       if (!refs.names.has(`refs/remotes/${ref}`)) return { name: b.name, published: false, ahead: null };
@@ -496,7 +496,7 @@ async function buildStatus(
     listBranches(cwd, localBranches, remoteRefs, currentBranch, remoteName),
     countAheadBehind(),
   ]);
-  const targets = await listRemoteTargets(cwd, remotes, urls, branches, remoteRefs);
+  const targets = await listRemoteTargets(cwd, remotes, branches, remoteRefs);
 
   const state: GitRemoteState = !remoteName
     ? 'no-remote'
@@ -811,17 +811,16 @@ async function readRemotes(cwd: string): Promise<GitRemoteEntry[]> {
 }
 
 /**
- * The addresses a remote is shown under, credentials redacted: its configured
- * push or fetch url (what the status lists) and git's resolved url (what the
- * status shows as `remote`). Null when the remote does not exist. A caller
- * compares the url a person confirmed against these (P24.5).
+ * The address git really sends a remote's uploads to (`git remote get-url
+ * --push`: pushurl, insteadOf and pushInsteadOf applied), credentials
+ * redacted. Null when the remote does not exist, git does not answer, or it
+ * names several addresses. The status lists it and a caller compares the url
+ * a person confirmed against it (P24.5): a configured alias is never enough.
  */
-export async function remoteShownUrls(cwd: string, name: string): Promise<string[] | null> {
-  const [urls, resolved] = await Promise.all([readRemoteUrls(cwd), git(['remote', 'get-url', '--', name], cwd)]);
-  const entry = urls.get(name);
-  if (!entry && !resolved) return null;
-  const configured = entry?.push_url ?? entry?.url ?? null;
-  return [configured, resolved ? redactUrlCredentials(resolved) : null].filter((u): u is string => !!u);
+export async function remotePushDestination(cwd: string, name: string): Promise<string | null> {
+  const out = await git(['remote', 'get-url', '--push', '--', name], cwd);
+  const lines = (out ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  return lines.length === 1 ? redactUrlCredentials(lines[0]!) : null;
 }
 
 /** Every remote of the project's repository, not only the publication one. */

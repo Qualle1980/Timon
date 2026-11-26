@@ -14,8 +14,9 @@
  * Trigger: bus `mission_complete` (completed), same hook point as
  * doc-task. To register AFTER the dispatcher (which sets status=DONE).
  */
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 /** docker binary resolved as an absolute path (systemd --user services have a
@@ -77,10 +78,11 @@ function gitChangedFiles(dir: string, sha: string): Promise<string[]> {
 }
 
 /**
- * Whether the checkout docker would build is the approved merge: HEAD is that
- * commit, no tracked file differs and no untracked file lies beside it (an
- * override or a context file changes the build). Files git ignores are not
- * seen here. Anything unreadable is no match.
+ * Whether the live checkout is still the approved merge: HEAD is that commit,
+ * no tracked file differs and no untracked file lies beside it. The build
+ * itself comes from the snapshot (`snapshotFiles`), not from this checkout:
+ * this check only keeps an approval from deploying a merge the checkout has
+ * since moved past (a newer merge, local edits). Anything unreadable is no match.
  */
 export async function checkoutIsAt(repoDir: string, sha: string): Promise<boolean> {
   if (!existsSync(repoDir)) return false;
@@ -101,60 +103,177 @@ export async function checkoutIsAt(repoDir: string, sha: string): Promise<boolea
 /** The names Compose looks for, in its own order of preference. */
 const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
 
-/** The compose file Compose itself would pick in `repoDir`, or null. */
-export function composeFile(repoDir: string): string | null {
-  return COMPOSE_FILES.map((f) => join(repoDir, f)).find((f) => existsSync(f)) ?? null;
+/** The compose file Compose itself would pick in `dir`, or null. */
+export function composeFile(dir: string): string | null {
+  return COMPOSE_FILES.map((f) => join(dir, f)).find((f) => existsSync(f)) ?? null;
 }
 
 /**
- * `docker compose` arguments of a rebuild. The compose file is named (the one
- * Compose would pick), so no `docker-compose.override.yml` beside it joins in
- * unasked.
+ * `docker compose` on a snapshot: its compose file named (the one Compose
+ * would pick, so no `docker-compose.override.yml` joins in unasked), the live
+ * project's name (the rebuild replaces the running containers instead of
+ * starting a second project) and the snapshot as project folder.
  */
-export function composeRebuildArgs(repoDir: string, service: string): string[] {
-  return ['compose', '-f', composeFile(repoDir) ?? join(repoDir, 'docker-compose.yml'), 'up', '-d', '--build', service];
-}
-
-/** `docker compose config` of the same file: the model the rebuild would run. */
-export function composeConfigArgs(repoDir: string): string[] {
-  return ['compose', '-f', composeFile(repoDir) ?? join(repoDir, 'docker-compose.yml'), 'config'];
+export function composeArgs(dir: string, project: string, ...rest: string[]): string[] {
+  return ['compose', '-f', composeFile(dir) ?? join(dir, 'docker-compose.yml'), '-p', project, '--project-directory', dir, ...rest];
 }
 
 /**
- * Digest of the resolved Compose model (`docker compose config`): `.env`
- * interpolation (host mounts such as TIMON_HOST_HOME), env files, includes and
- * extends, none of which git sees when they are untracked or ignored. Read
- * before the card and again after the click; any difference refuses the build.
- * Null when Compose cannot resolve it. Not covered: files git ignores inside a
- * build context, and an edit in the moment between this second read and
- * Docker's own read.
+ * What an approved rebuild builds from (P24.3): the merge commit's files in a
+ * folder of their own, and the digest of the Compose model resolved there.
  */
-async function composeInputs(repoDir: string): Promise<string | null> {
-  if (!composeFile(repoDir)) return null;
+export type DeploySnapshot = {
+  /** The commit's files plus the live `.env` of the moment the card was made. */
+  dir: string;
+  /** Compose project name of the live checkout. */
+  project: string;
+  /** Digest of `docker compose config` on `dir` for the services rebuilt. */
+  inputs: string;
+  /** Removes the snapshot folder. */
+  dispose: () => void;
+  /** The services the model was resolved for. */
+  services?: readonly string[];
+};
+
+const SHA_RE = /^[0-9a-f]{7,64}$/i;
+
+/**
+ * The approved commit's files in a new folder (`base/tree`), read from git's
+ * objects through a private index: the live checkout and its index are not
+ * touched. Nothing edited, untracked or ignored in the checkout is copied, so
+ * a file git ignores (e.g. `app/public/*.glb`) no longer goes into the image:
+ * only what the merge committed does. The one exception is the root `.env`,
+ * copied at this moment because Compose's settings are never committed. Null
+ * when git cannot produce the commit.
+ */
+export async function snapshotFiles(repoDir: string, sha: string): Promise<{ base: string; tree: string } | null> {
+  if (!SHA_RE.test(sha)) return null;
+  const base = mkdtempSync(join(tmpdir(), 'timon-deploy-'));
+  const tree = join(base, 'tree');
+  const fail = (): null => { rmSync(base, { recursive: true, force: true }); return null; };
   try {
-    const r = await getHost().execAsync(DOCKER_BIN, composeConfigArgs(repoDir), {
-      cwd: repoDir, timeout: 60_000, maxBuffer: 16 * 1024 * 1024,
+    mkdirSync(tree);
+    const host = getHost();
+    const env = { ...process.env, GIT_INDEX_FILE: join(base, 'index') };
+    const read = await host.execAsync('git', ['-C', repoDir, 'read-tree', `${sha}^{tree}`], { env });
+    if (read.code !== 0) return fail();
+    const out = await host.execAsync('git', ['-C', repoDir, 'checkout-index', '--all', '--force', `--prefix=${tree}/`], {
+      env, maxBuffer: 16 * 1024 * 1024,
     });
-    return r.code === 0 && r.stdout.trim() ? createHash('sha256').update(r.stdout).digest('hex') : null;
+    if (out.code !== 0) return fail();
+    const dotEnv = join(repoDir, '.env');
+    if (existsSync(dotEnv) && lstatSync(dotEnv).isFile()) copyFileSync(dotEnv, join(tree, '.env'));
+    return { base, tree };
+  } catch {
+    return fail();
+  }
+}
+
+/**
+ * The first bind mount into `tree` among `services` and what they depend on,
+ * as `service: source`, or null. Such a container would run on a folder
+ * removed after the build, so it is not rebuilt from a snapshot.
+ */
+export function bindIntoSnapshot(config: unknown, tree: string, services: readonly string[]): string | null {
+  type Service = { volumes?: unknown; depends_on?: unknown };
+  const all = ((config ?? {}) as { services?: Record<string, Service> }).services ?? {};
+  const root = resolve(tree);
+  const seen = new Set<string>();
+  const queue = [...services];
+  while (queue.length) {
+    const name = queue.shift()!;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const service = all[name];
+    if (!service) continue;
+    const deps = service.depends_on;
+    for (const d of Array.isArray(deps) ? deps : deps && typeof deps === 'object' ? Object.keys(deps) : []) {
+      if (typeof d === 'string') queue[queue.length] = d;
+    }
+    for (const v of Array.isArray(service.volumes) ? service.volumes : []) {
+      const { type, source } = (v ?? {}) as { type?: unknown; source?: unknown };
+      if (type !== 'bind' || typeof source !== 'string') continue;
+      const rel = relative(root, resolve(source));
+      if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) return `${name}: ${source}`;
+    }
+  }
+  return null;
+}
+
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+async function dockerOut(args: string[], cwd: string): Promise<string | null> {
+  try {
+    const r = await getHost().execAsync(DOCKER_BIN, args, { cwd, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
+    return r.code === 0 && r.stdout.trim() ? r.stdout : null;
   } catch {
     return null;
   }
 }
 
-function rebuildService(repoDir: string, service: string, task: TaskRow, sha: string): void {
+/** Digest of the snapshot's resolved Compose model, null when Compose cannot resolve it. */
+async function modelOf(snap: DeploySnapshot): Promise<string | null> {
+  const out = await dockerOut(composeArgs(snap.dir, snap.project, 'config', '--format', 'json', ...(snap.services ?? [])), snap.dir);
+  return out ? sha256(out) : null;
+}
+
+/**
+ * The snapshot an approval covers, made before the card: the merge's files,
+ * the live `.env`, the live project's name, and the digest of the Compose
+ * model resolved on them (`.env` interpolation such as TIMON_HOST_HOME, env
+ * files, includes). Nothing in the live checkout changes it afterwards. A
+ * string says why there is none (no card is shown then).
+ */
+export async function prepareDeploySnapshot(
+  repoDir: string,
+  sha: string,
+  services: readonly string[],
+): Promise<DeploySnapshot | string> {
+  const live = composeFile(repoDir);
+  if (!live) return 'the checkout has no compose file';
+  const liveModel = await dockerOut(['compose', '-f', live, 'config', '--format', 'json', ...services], repoDir);
+  let project = '';
+  try {
+    const name = (JSON.parse(liveModel ?? 'null') as { name?: unknown } | null)?.name;
+    if (typeof name === 'string' && /^[a-z0-9][a-z0-9_-]*$/.test(name)) project = name;
+  } catch { /* unreadable */ }
+  if (!project) return 'Compose could not resolve the checkout\'s project name';
+  const files = await snapshotFiles(repoDir, sha);
+  if (!files) return `git could not produce merge ${sha.slice(0, 8)}`;
+  const dispose = () => { rmSync(files.base, { recursive: true, force: true }); };
+  const refuse = (why: string): string => { dispose(); return why; };
+  if (!composeFile(files.tree)) return refuse('the merge has no compose file');
+  const out = await dockerOut(composeArgs(files.tree, project, 'config', '--format', 'json', ...services), files.tree);
+  if (!out) return refuse('Compose could not resolve the merge\'s model (an env file that is not committed?)');
+  let config: unknown = null;
+  try { config = JSON.parse(out); } catch { /* unreadable */ }
+  if (!config) return refuse('Compose answered no readable model for the merge');
+  const bound = bindIntoSnapshot(config, files.tree, services);
+  if (bound) return refuse(`a service mounts a folder of the checkout (${bound}), which a snapshot build cannot serve`);
+  return { dir: files.tree, project, inputs: sha256(out), dispose, services };
+}
+
+function rebuildService(
+  repoDir: string,
+  service: string,
+  task: TaskRow,
+  sha: string,
+  snap: DeploySnapshot,
+  done: () => void,
+): void {
   const key = `${repoDir}::${service}`;
   if (inFlight.has(key)) {
-    console.log(`[deploy] rebuild of ${service} already running — skip (the running build includes HEAD)`);
+    console.log(`[deploy] rebuild of ${service} already running — skip (approve the next merge once it finished)`);
+    done();
     return;
   }
   inFlight.add(key);
-  console.log(`[deploy] rebuild of service \`${service}\` after person approval (merge ${sha.slice(0, 8)}, repo ${repoDir})`);
+  console.log(`[deploy] rebuild of service \`${service}\` after person approval (merge ${sha.slice(0, 8)}, snapshot of ${repoDir})`);
   void getHost().execAsync(
     DOCKER_BIN,
-    composeRebuildArgs(repoDir, service),
-    { cwd: repoDir, timeout: 15 * 60_000, maxBuffer: 16 * 1024 * 1024 },
+    composeArgs(snap.dir, snap.project, 'up', '-d', '--build', service),
+    { cwd: snap.dir, timeout: 15 * 60_000, maxBuffer: 16 * 1024 * 1024 },
   ).then((r) => {
-    inFlight.delete(key);
     if (r.code !== 0) {
       const stderr = r.stderr || r.stdout;
       console.error(`[deploy] rebuild of ${service} failed: ${stderr.trim() || `code ${r.code}`}`);
@@ -179,6 +298,11 @@ function rebuildService(repoDir: string, service: string, task: TaskRow, sha: st
         `rebuilt and restarted after your approval. The change is live.`,
       { taskId: task.id, message: daemonMessage('deploy_rebuilt', { service, sha: sha.slice(0, 8), title: task.title }) },
     );
+  }).catch((err: unknown) => {
+    console.error(`[deploy] rebuild of ${service} could not run: ${(err as Error).message}`);
+  }).finally(() => {
+    inFlight.delete(key);
+    done();
   });
 }
 
@@ -209,15 +333,18 @@ export type DeployHookPorts = {
     sha: string;
     services: string[];
     repoDir: string;
-    /** Digest of the Compose model this card covers (`composeInputs`). */
+    /** Digest of the snapshot's Compose model this card covers. */
     inputs: string;
   }) => Promise<boolean>;
   changedFiles: (repoDir: string, sha: string) => Promise<string[]>;
-  rebuildService: (repoDir: string, service: string, task: TaskRow, sha: string) => void;
-  /** The checkout is still the approved merge (`checkoutIsAt`). */
+  /** Builds `service` from the snapshot; calls `done` once it finished or was skipped. */
+  rebuildService: (repoDir: string, service: string, task: TaskRow, sha: string, snap: DeploySnapshot, done: () => void) => void;
+  /** The live checkout is still the approved merge (`checkoutIsAt`). */
   checkoutIsAt: (repoDir: string, sha: string) => Promise<boolean>;
-  /** Digest of the resolved Compose model, null when unreadable (`composeInputs`). */
-  composeInputs: (repoDir: string) => Promise<string | null>;
+  /** The snapshot an approval covers, or why there is none (`prepareDeploySnapshot`). */
+  snapshot: (repoDir: string, sha: string, services: readonly string[]) => Promise<DeploySnapshot | string>;
+  /** Digest of the snapshot's model now, null when unreadable. */
+  modelOf: (snap: DeploySnapshot) => Promise<string | null>;
 };
 
 async function defaultAskPerson(ctx: {
@@ -251,7 +378,8 @@ const defaultPorts: DeployHookPorts = {
   changedFiles: gitChangedFiles,
   rebuildService,
   checkoutIsAt,
-  composeInputs,
+  snapshot: prepareDeploySnapshot,
+  modelOf,
 };
 
 /**
@@ -299,32 +427,54 @@ export async function handleMergeDeploy(
   }
 
   // Last: it waits for a person, and the notice above must not.
+  let snap: DeploySnapshot | null = null;
+  let left = services.length;
   await rebuildAfterApproval({
     enabled: ports.isEnabled(),
     services,
-    // Docker builds what is on disk, the card named one merge: checked after
-    // the click, a later merge or an edit in between refuses the build. The
-    // Compose model (.env, env files) is pinned the same way: read before the
-    // card, read again after it, the same digest or no build.
+    // The card names one merge, so the build is that merge: a snapshot of its
+    // commit (and of the .env of that moment) made before the card, which
+    // nothing in the live checkout changes afterwards. After the click, the
+    // checkout must still be at the merge (no newer one rolled back) and the
+    // snapshot must still resolve to the model the card covered.
     askPerson: async () => {
-      const inputs = await ports.composeInputs(repoDir);
-      if (!inputs) {
-        console.warn(`[deploy] Compose model of ${repoDir} unreadable — no card, no build`);
+      const prepared = await ports.snapshot(repoDir, sha, services);
+      if (typeof prepared === 'string') {
+        console.warn(`[deploy] no snapshot of merge ${sha.slice(0, 8)}: ${prepared} — no card, no build`);
+        notifyUser(
+          `Rebuild not offered: ${services.join(', ')}`,
+          `Merge ${sha.slice(0, 8)} ("${task.title}") cannot be rebuilt from its commit: ${prepared}. ` +
+            `Manual rebuild: \`docker compose up -d --build ${services.join(' ')}\` (in ${repoDir}).`,
+          { taskId: task.id },
+        );
         return false;
       }
-      if (!(await ports.askPerson({ missionId, task, sha, services, repoDir, inputs }))) return false;
-      if (await ports.checkoutIsAt(repoDir, sha) && (await ports.composeInputs(repoDir)) === inputs) return true;
-      console.warn(`[deploy] ${repoDir} is no longer at merge ${sha.slice(0, 8)} or its Compose model changed — no build started`);
-      notifyUser(
-        `Rebuild not started: ${services.join(', ')}`,
-        `The checkout in ${repoDir} is no longer merge ${sha.slice(0, 8)} ("${task.title}") or its Compose ` +
-          `settings (.env, env files) changed since the card, so the approved ` +
-          `rebuild did not start. Manual rebuild: \`docker compose up -d --build ${services.join(' ')}\` (in ${repoDir}).`,
-        { taskId: task.id },
-      );
-      return false;
+      snap = prepared;
+      let go = false;
+      try {
+        if (!(await ports.askPerson({ missionId, task, sha, services, repoDir, inputs: prepared.inputs }))) return false;
+        go = await ports.checkoutIsAt(repoDir, sha) && (await ports.modelOf(prepared)) === prepared.inputs;
+        if (go) return true;
+        console.warn(`[deploy] ${repoDir} is no longer at merge ${sha.slice(0, 8)} or its snapshot changed — no build started`);
+        notifyUser(
+          `Rebuild not started: ${services.join(', ')}`,
+          `The checkout in ${repoDir} is no longer merge ${sha.slice(0, 8)} ("${task.title}"), or the snapshot ` +
+            `made for the card no longer resolves to the same Compose model, so the approved rebuild did not ` +
+            `start. Manual rebuild: \`docker compose up -d --build ${services.join(' ')}\` (in ${repoDir}).`,
+          { taskId: task.id },
+        );
+        return false;
+      } finally {
+        if (!go) prepared.dispose();
+      }
     },
-    rebuild: (service) => ports.rebuildService(repoDir, service, task, sha),
+    rebuild: (service) => {
+      const current = snap!;
+      ports.rebuildService(repoDir, service, task, sha, current, () => {
+        left -= 1;
+        if (left === 0) current.dispose();
+      });
+    },
   });
 }
 

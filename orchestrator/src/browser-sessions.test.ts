@@ -28,6 +28,7 @@ import {
   containerName,
   diffSessions,
   ensureBrowserNetwork,
+  browserAttachable,
   retireUnhardenedBrowsers,
   startBrowserSession,
   hashPages,
@@ -432,7 +433,6 @@ for (const [label, config, info] of [
   ['lacks no-new-privileges', { ...HARDENED, SecurityOpt: null }, undefined],
   ['keeps the default capabilities', { ...HARDENED, CapDrop: null }, undefined],
   ['has no process limit', { ...HARDENED, PidsLimit: 0 }, undefined],
-  ['cannot be inspected', undefined, undefined],
   ['runs on a daemon without seccomp', HARDENED, JSON.stringify([])],
 ] as const) {
   test(`P24.4: a running browser that ${label} is not reused without approval`, async () => {
@@ -514,8 +514,9 @@ test('P24.4: a running browser without the hardening is removed and marked stopp
 });
 
 // A docker inspect that times out or answers garbage says nothing about the
-// container: it is not removed, only kept off `live` until a later check
-// reads it (so no mission attaches to it meanwhile).
+// container: it is not removed and its row is not marked stopped (a Start
+// would then remove the live container). Only missions do not attach to it
+// until a later check reads it.
 test('P24.4: an unreadable inspection removes nothing and is asked again next time', () => {
   const slug = `flaky-${Date.now().toString(36)}`;
   seedRunning(slug, 9316);
@@ -535,14 +536,30 @@ test('P24.4: an unreadable inspection removes nothing and is asked again next ti
   for (const label of ['timeout', 'garbage']) {
     const live = new Set([name]);
     assert.deepEqual(retireUnhardenedBrowsers(rows, live, exec), [], label);
-    assert.ok(!live.has(name), `${label}: not offered to a mission until read`);
-    assert.equal(dbApi.getBrowserSession(slug)?.status, 'running', `${label}: the row is left to the status diff`);
+    assert.ok(live.has(name), `${label}: still live, so the status check writes no stopped row`);
+    assert.equal(dbApi.getBrowserSession(slug)?.status, 'running', `${label}: the row is kept as it is`);
+    assert.equal(browserAttachable(slug), false, `${label}: no mission attaches until read`);
   }
   assert.ok(!calls.some((c) => c.startsWith('rm')), calls.join(' | '));
   const live = new Set([name]);
   assert.deepEqual(retireUnhardenedBrowsers(rows, live, exec), []);
-  assert.ok(live.has(name), 'read as hardened: live again');
+  assert.ok(live.has(name));
+  assert.equal(browserAttachable(slug), true, 'read as hardened: missions attach again');
   assert.equal(calls.filter((c) => c.startsWith('inspect')).length, 3, 'asked again after each unreadable answer');
+});
+
+// Start while docker does not report how the running browser was started:
+// nothing is removed or recreated, the person is asked to try again.
+test('P24.4: a Start while the running browser cannot be inspected removes nothing', async () => {
+  const slug = `flakystart-${Date.now().toString(36)}`;
+  seedRunning(slug, 9317);
+  const d = runningDocker(slug, undefined);
+  await assert.rejects(
+    () => startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec }),
+    (err: Error) => /did not report|try again/i.test(err.message),
+  );
+  assert.ok(!d.calls.some((c) => c.startsWith('rm') || c.startsWith('run')), d.calls.join(' | '));
+  assert.equal(dbApi.getBrowserSession(slug)?.status, 'running');
 });
 
 /* ── nommage et labels Traefik ───────────────────────────────────────────── */

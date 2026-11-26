@@ -170,7 +170,7 @@ const RESTORE_SETTLE_MS = 2_000;
    `agent ↔ backends ↔ browser-sessions` cycle. Re-exported: no other import moves. */
 import {
   CHROME_DEVTOOLS_MCP_KEY, GENERAL_BROWSER_SLUG, chromeDevtoolsMcpEntry, isValidSlug,
-  noteBrowserSessionSpawned, setBrowserStatusVerifier,
+  noteBrowserSessionSpawned, setBrowserAttachGuard, setBrowserStatusVerifier,
   type CdpTarget, type McpStdioEntry,
 } from './browser-mcp.js';
 export {
@@ -693,15 +693,25 @@ let lastVerifyAt = 0;
 /** Containers found hardened once: not inspected again on every check. */
 const knownHardened = new Set<string>();
 
+/** Running browsers whose hardening docker has not reported yet (inspect
+ *  failed or answered garbage): left running, but no mission attaches. */
+const unverified = new Set<string>();
+
+/** Whether a mission may attach to the project's browser over CDP. */
+export function browserAttachable(slug: string): boolean {
+  return !unverified.has(containerName(slug));
+}
+
 /**
  * A browser started before P24.4 may still run (seccomp unconfined, default
  * capabilities) after an upgrade, and a new mission would attach to it over
  * CDP. Each running browser is inspected until docker answers; one read and
  * found without the hardening is removed with its relays, taken out of `live`
  * and marked stopped. Its profile stays: the next start, after the same
- * approval, recreates it hardened. An unreadable inspection removes nothing:
- * the container is only kept off `live` for this check (the status diff marks
- * it stopped, so no mission attaches) and asked again next time.
+ * approval, recreates it hardened. An unreadable inspection changes nothing:
+ * the container stays live and its row as it is (a stopped row would let a
+ * Start remove the live container); only missions do not attach to it
+ * (`browserAttachable`) until a later check reads it.
  * Returns the projects removed. Injectable docker for tests.
  */
 export function retireUnhardenedBrowsers(
@@ -714,12 +724,13 @@ export function retireUnhardenedBrowsers(
     const name = row.container_name;
     if (!live.has(name) || knownHardened.has(name)) continue;
     const state = inspectHardening(name, exec);
-    if (state === 'hardened') { knownHardened.add(name); continue; }
+    if (state === 'hardened') { knownHardened.add(name); unverified.delete(name); continue; }
     if (state === 'unreadable') {
-      live.delete(name);
-      console.warn(`[browser] ${row.project}: hardening unreadable, not offered until docker answers`);
+      unverified.add(name);
+      console.warn(`[browser] ${row.project}: hardening unreadable, no mission attaches until docker answers`);
       continue;
     }
+    unverified.delete(name);
     // Relays first: docker refuses to remove a container whose network stack another borrows.
     exec(['rm', '-f', proxyName(row.project)], STOP_TIMEOUT_MS);
     exec(['rm', '-f', webProxyName(row.project)], STOP_TIMEOUT_MS);
@@ -764,6 +775,7 @@ export function verifyBrowserStatuses(): void {
 // (`getBrowserSession`) used to do for it. Without this line, the MCP
 // could be wired to a dead container's port — silent failure.
 setBrowserStatusVerifier(verifyBrowserStatuses);
+setBrowserAttachGuard(browserAttachable);
 
 export function getBrowserSession(slug: string, viewer?: DbViewer | null): BrowserSession | null {
   if (!isValidSlug(slug)) return null;
@@ -821,7 +833,13 @@ export async function startBrowserSession(
     const live = options.exec
       ? exec(['ps', '--format', '{{.Names}}'], PS_TIMEOUT_MS).out.split('\n').map((s) => s.trim()).filter(Boolean)
       : [...runningBrowserContainers()];
-    if (!live.includes(name) || !runsHardened(name, exec)) return null;
+    if (!live.includes(name)) return null;
+    const state = inspectHardening(name, exec);
+    // Docker did not say how it runs: neither handed back nor removed.
+    if (state === 'unreadable') {
+      throw new Error('docker did not report how the running browser was started; nothing was changed, try again');
+    }
+    if (state !== 'hardened') return null;
     try { assertDockerSeccomp(exec); } catch { return null; }
     return enrich(row);
   };
