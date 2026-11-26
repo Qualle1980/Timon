@@ -290,7 +290,10 @@ for (;;) {
   const r = evaluateStep({ maxRows: 2, budgetMs: 60000, detector });
   if (++guard > 20000) throw new Error('endless loop');
   if (!r.more && r.processed === 0) break;
-  if (r.busy) await new Promise((res) => setTimeout(res, 2));
+  // Yield after every step, like the real scheduler does between ticks: without
+  // it one process re-takes the lock in a tight loop and the other never gets a
+  // turn (seen: work split 300/0), which proves nothing about concurrency.
+  await new Promise((res) => setTimeout(res, r.busy ? 2 : 0));
 }
 process.stdout.write(String(mine));
 `);
