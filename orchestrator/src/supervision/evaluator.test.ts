@@ -487,6 +487,41 @@ test('the detector handle exposes no native statement, database, exec, bind or i
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM test_late_write').get() as { n: number }).n, 0);
 });
 
+test('a detector cannot run transaction control or other non-data SQL', () => {
+  db.exec('CREATE TABLE IF NOT EXISTS test_late_write (n INTEGER)');
+  for (const sql of ['COMMIT', ' /* x */ commit', '-- c\nEND', 'ROLLBACK', 'SAVEPOINT s1', 'RELEASE s1',
+    'BEGIN', 'PRAGMA busy_timeout = 1', `ATTACH DATABASE ':memory:' AS x`, 'DETACH x', 'VACUUM']) {
+    clearInbox();
+    db.exec('DELETE FROM test_late_write');
+    recordEvidence({ kind: 'outcome', logicalKey: `ctl-${sql}`, ownerUserId: 'u', eventAt: 1, data: {} });
+    const detector: Detector = { apply(_row, tx) {
+      tx.prepare('INSERT INTO test_late_write (n) VALUES (?)').run(1);
+      tx.prepare(sql).run();
+    } };
+    assert.throws(() => evaluateStep({ maxRows: 10, budgetMs: 60_000, detector }), /may only run/, sql);
+    assert.equal(db.inTransaction, false, sql);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM test_late_write').get() as { n: number }).n, 0, sql);
+    assert.equal(cursor(), 0, sql);
+  }
+  // Data statements, with leading comments too, still work.
+  clearInbox();
+  recordEvidence({ kind: 'outcome', logicalKey: 'ctl-ok', ownerUserId: 'u', eventAt: 1, data: {} });
+  const ok = evaluateStep({ maxRows: 10, budgetMs: 60_000, detector: { apply(_row, tx) {
+    tx.prepare('/* c */ WITH v(n) AS (SELECT 2) INSERT INTO test_late_write (n) SELECT n FROM v').run();
+    tx.prepare('  select 1').get();
+  } } });
+  assert.equal(ok.processed, 1);
+});
+
+test('evaluate refuses to run inside a caller transaction', () => {
+  clearInbox();
+  recordEvidence({ kind: 'outcome', logicalKey: 'nested-1', ownerUserId: 'u', eventAt: 1, data: {} });
+  assert.throws(() => db.transaction(() => evaluateStep({ maxRows: 10, budgetMs: 60_000 }))(), /inside another transaction/);
+  assert.equal(cursor(), 0);
+  assert.equal(backlog(), 1);
+  assert.equal(evaluateStep({ maxRows: 10, budgetMs: 60_000 }).processed, 1);
+});
+
 test('a sync detector keeping a statement cannot use it after the commit', () => {
   clearInbox();
   db.exec('CREATE TABLE IF NOT EXISTS test_late_write (n INTEGER)');

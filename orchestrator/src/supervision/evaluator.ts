@@ -191,6 +191,14 @@ function stmtsFor(database: Database.Database): Stmts {
 
 const mainStmts = stmtsFor(db);
 
+/** Data statements only: transaction control, PRAGMA, ATTACH and the like would escape the evaluator's txn. */
+const DETECTOR_SQL = /^(SELECT|INSERT|UPDATE|DELETE|REPLACE|WITH)\b/i;
+
+/** The SQL without leading blanks and comments; better-sqlite3 prepares exactly one statement. */
+function leadingKeyword(sql: string): string {
+  return sql.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, '');
+}
+
 /**
  * The transaction handle a detector gets: usable only while the evaluator's
  * transaction is open. A detector that keeps it (or a statement from it) past
@@ -204,6 +212,9 @@ function guardedTx(database: Database.Database, isOpen: () => boolean): Detector
   return Object.freeze({
     prepare(sql: string): DetectorStatement {
       check();
+      if (!DETECTOR_SQL.test(leadingKeyword(sql))) {
+        throw new Error('[supervision] a detector may only run SELECT, INSERT, UPDATE, DELETE, REPLACE or WITH');
+      }
       const stmt = database.prepare(sql); // stays in this closure, never handed out
       return Object.freeze({
         run: (...params: unknown[]) => { check(); return stmt.run(...params); },
@@ -251,6 +262,8 @@ function runChunk(
             const row = batch[i]!;
             // A detector's work must finish inside this transaction.
             const result: unknown = opts.detector.apply(row, tx);
+            // Belt and braces: whatever the detector ran, the transaction must still be ours.
+            if (!database.inTransaction) throw new Error('[supervision] a detector ended the transaction');
             if (isThenable(result)) {
               // Its later rejection must not become an unhandled one.
               (result as PromiseLike<unknown>).then(undefined, () => { /* reported by the throw below */ });
@@ -290,6 +303,9 @@ export function evaluateStepWith(
   database: Database.Database,
   opts: EvaluateOptions = {},
 ): EvaluateResult {
+  // Inside a caller's transaction .immediate() is only a savepoint: the caller could
+  // still roll back what this step reports as processed.
+  if (database.inTransaction) throw new Error('[supervision] evaluate must not run inside another transaction');
   return runChunk(database, () => (database === db ? mainStmts : stmtsFor(database)), {
     maxRows: opts.maxRows ?? DEFAULT_MAX_ROWS,
     budgetMs: opts.budgetMs ?? DEFAULT_BUDGET_MS,
