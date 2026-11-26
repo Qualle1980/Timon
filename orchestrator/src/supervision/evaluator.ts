@@ -192,8 +192,12 @@ function leadingKeyword(sql: string): string {
  * the transaction.
  */
 function guardedTx(database: Database.Database, isOpen: () => boolean): DetectorTx {
+  // Both: our own flag (the step is over) and SQLite's (a conflict clause such as
+  // OR ROLLBACK, or anything else, ended the transaction: the next write would autocommit).
   const check = () => {
-    if (!isOpen()) throw new Error('[supervision] detector used the transaction after it ended');
+    if (!isOpen() || !database.inTransaction) {
+      throw new Error('[supervision] detector used the transaction after it ended');
+    }
   };
   return Object.freeze({
     prepare(sql: string): DetectorStatement {
@@ -248,13 +252,13 @@ function runChunk(
             const row = batch[i]!;
             // A detector's work must finish inside this transaction.
             const result: unknown = opts.detector.apply(row, tx);
-            // Belt and braces: whatever the detector ran, the transaction must still be ours.
-            if (!database.inTransaction) throw new Error('[supervision] a detector ended the transaction');
             if (isThenable(result)) {
-              // Its later rejection must not become an unhandled one.
+              // First, before any other throw: its rejection must never become an unhandled one.
               (result as PromiseLike<unknown>).then(undefined, () => { /* reported by the throw below */ });
               throw new Error('[supervision] a detector must be synchronous');
             }
+            // Belt and braces: whatever the detector ran, the transaction must still be ours.
+            if (!database.inTransaction) throw new Error('[supervision] a detector ended the transaction');
             lastSeq = row.seq;
             processed += 1;
           }
