@@ -180,8 +180,10 @@ test('a push to the upstream is confirmed with its destination, and sends the re
       await render(remote, async (host, act) => {
         await act(async () => { button(host, /Push/).click(); await new Promise((r) => setTimeout(r, 10)); });
         assert.equal(asked.length, 1, 'a single remote is confirmed too');
-        assert.equal(asked[0]!.title, 'Push 2 commits of main to o/p?');
-        assert.match(asked[0]!.description ?? '', /origin \(o\/p\)/);
+        // The whole address git uploads to, host included (credentials are
+        // redacted by the daemon): `team/repo` alone could name two hosts.
+        assert.equal(asked[0]!.title, 'Push 2 commits of main to git@github.com:o/p.git?');
+        assert.match(asked[0]!.description ?? '', /origin \(git@github\.com:o\/p\.git\)/);
         assert.equal(asked[0]!.destructive, false);
         assert.ok(!calls.some((c) => c.method === 'POST'), 'a no sends nothing');
         answer = true;
@@ -193,7 +195,7 @@ test('a push to the upstream is confirmed with its destination, and sends the re
         calls.length = 0;
         await act(async () => { button(host, /Push/).click(); await new Promise((r) => setTimeout(r, 10)); });
         assert.equal(asked.length, 3);
-        assert.match(asked[2]!.title, /o\/p/);
+        assert.match(asked[2]!.title, /git@github\.com:o\/p\.git/);
         const sent = calls.find((c) => c.url === '/api/ui/git-remote/p/push');
         assert.deepEqual(JSON.parse(sent?.body ?? '{}'), { branch: 'main', remote: 'origin', url: 'git@github.com:o/p.git' });
       });
@@ -258,7 +260,7 @@ test('another remote is confirmed with its name and count, and a no sends nothin
         assert.match(push.textContent ?? '', /\(5\)/);
         await act(async () => { push.click(); await new Promise((r) => setTimeout(r, 10)); });
         assert.equal(asked.length, 1);
-        assert.match(asked[0]!.title, /backup\/p/);
+        assert.match(asked[0]!.title, /\/srv\/backup\/p\.git/);
         assert.match(asked[0]!.description ?? '', /mirror is not the upstream/);
         assert.match(asked[0]!.description ?? '', /5 commit/);
         assert.match(asked[0]!.description ?? '', /backup\/p/);

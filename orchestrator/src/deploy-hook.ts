@@ -14,7 +14,9 @@
  * Trigger: bus `mission_complete` (completed), same hook point as
  * doc-task. To register AFTER the dispatcher (which sets status=DONE).
  */
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync, type Stats,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -137,6 +139,10 @@ export type DeploySnapshot = {
 
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
+function lstatOrNull(p: string): Stats | null {
+  try { return lstatSync(p); } catch { return null; }
+}
+
 /**
  * The approved commit's files in a new folder (`base/tree`), read from git's
  * objects through a private index: the live checkout and its index are not
@@ -161,23 +167,67 @@ export async function snapshotFiles(repoDir: string, sha: string): Promise<{ bas
       env, maxBuffer: 16 * 1024 * 1024,
     });
     if (out.code !== 0) return fail();
+    // The live `.env`, never through a link: neither the live one (it would
+    // read another file) nor one the merge committed as a link or a folder
+    // (the copy would write outside the snapshot). A fresh file, created
+    // exclusively, receives it.
     const dotEnv = join(repoDir, '.env');
-    if (existsSync(dotEnv) && lstatSync(dotEnv).isFile()) copyFileSync(dotEnv, join(tree, '.env'));
+    const source = lstatOrNull(dotEnv);
+    if (source) {
+      if (!source.isFile()) return fail();
+      const target = join(tree, '.env');
+      const committed = lstatOrNull(target);
+      if (committed && !committed.isFile()) return fail();
+      if (committed) unlinkSync(target);
+      writeFileSync(target, readFileSync(dotEnv), { flag: 'wx' });
+    }
     return { base, tree };
   } catch {
     return fail();
   }
 }
 
+/** `p` as the file system names it (links and short names resolved), or as given. */
+function realOr(p: string): string {
+  try { return realpathSync.native(p); } catch { return p; }
+}
+
+/** Whether `p` is `root` or below it (`..cache` is a name inside, not a way out). */
+function under(root: string, p: string): boolean {
+  const rel = relative(root, p);
+  return rel === '' || (!isAbsolute(rel) && rel.split(/[\\/]/)[0] !== '..');
+}
+
+/** A context or file source that is not a path: an image, another service, a URL. */
+const NOT_A_PATH = /^(?:docker-image:\/\/|service:)/i;
+const URL_LIKE = /^(?:[a-z][a-z0-9+.-]*:\/\/|git@)/i;
+
 /**
- * The first bind mount into `tree` among `services` and what they depend on,
- * as `service: source`, or null. Such a container would run on a folder
- * removed after the build, so it is not rebuilt from a snapshot.
+ * Why `services` (and what they depend on) cannot be rebuilt from the
+ * snapshot `tree`, or null. Two ways out of the snapshot are refused:
+ *  - a bind mount into it: the container would run on a folder removed
+ *    after the build;
+ *  - a build input outside it (context, Dockerfile, additional context, env
+ *    file, secret or config file): files the card never covered, e.g. the
+ *    live checkout, would enter the image while the model digest matches.
+ * Paths are compared as given and with links resolved, so a link committed
+ * in the snapshot cannot lead out of it either.
  */
-export function bindIntoSnapshot(config: unknown, tree: string, services: readonly string[]): string | null {
-  type Service = { volumes?: unknown; depends_on?: unknown };
-  const all = ((config ?? {}) as { services?: Record<string, Service> }).services ?? {};
-  const root = resolve(tree);
+export function snapshotProblem(config: unknown, tree: string, services: readonly string[]): string | null {
+  type Build = { context?: unknown; dockerfile?: unknown; additional_contexts?: unknown };
+  type Service = { volumes?: unknown; depends_on?: unknown; build?: unknown; env_file?: unknown };
+  const model = (config ?? {}) as { services?: Record<string, Service>; secrets?: unknown; configs?: unknown };
+  const all = model.services ?? {};
+  const base = resolve(tree);
+  const roots = [...new Set([base, realOr(base)])];
+  const inside = (p: string): boolean => {
+    const abs = resolve(base, p);
+    return roots.some((r) => under(r, abs) || under(r, realOr(abs)));
+  };
+  const strings = (v: unknown): string[] => (typeof v === 'string' ? [v]
+    : Array.isArray(v) ? v.flatMap((x) => (typeof x === 'string' ? [x]
+      : x && typeof x === 'object' && typeof (x as { path?: unknown }).path === 'string' ? [(x as { path: string }).path] : []))
+      : []);
   const seen = new Set<string>();
   const queue = [...services];
   while (queue.length) {
@@ -192,9 +242,36 @@ export function bindIntoSnapshot(config: unknown, tree: string, services: readon
     }
     for (const v of Array.isArray(service.volumes) ? service.volumes : []) {
       const { type, source } = (v ?? {}) as { type?: unknown; source?: unknown };
-      if (type !== 'bind' || typeof source !== 'string') continue;
-      const rel = relative(root, resolve(source));
-      if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) return `${name}: ${source}`;
+      if (type === 'bind' && typeof source === 'string' && inside(source)) return `${name}: bind mount of ${source}`;
+    }
+    const build: Build | null = typeof service.build === 'string' ? { context: service.build }
+      : service.build && typeof service.build === 'object' ? service.build as Build : null;
+    if (build) {
+      const context = typeof build.context === 'string' ? build.context : '.';
+      if (URL_LIKE.test(context)) return `${name}: build context ${context} is not in the merge`;
+      const contextDir = resolve(base, context);
+      if (!inside(contextDir)) return `${name}: build context ${context} is outside the merge`;
+      if (typeof build.dockerfile === 'string' && !inside(resolve(contextDir, build.dockerfile))) {
+        return `${name}: Dockerfile ${build.dockerfile} is outside the merge`;
+      }
+      const extra = build.additional_contexts;
+      const extras = Array.isArray(extra)
+        ? extra.filter((x): x is string => typeof x === 'string').map((x) => x.slice(x.indexOf('=') + 1))
+        : extra && typeof extra === 'object' ? Object.values(extra).filter((x): x is string => typeof x === 'string') : [];
+      for (const x of extras) {
+        if (NOT_A_PATH.test(x)) continue;
+        if (URL_LIKE.test(x) || !inside(x)) return `${name}: additional build context ${x} is outside the merge`;
+      }
+    }
+    for (const f of strings(service.env_file)) {
+      if (!inside(f)) return `${name}: env file ${f} is outside the merge`;
+    }
+  }
+  for (const [kind, entries] of [['secret', model.secrets], ['config', model.configs]] as const) {
+    if (!entries || typeof entries !== 'object') continue;
+    for (const [key, entry] of Object.entries(entries as Record<string, unknown>)) {
+      const file = (entry as { file?: unknown } | null)?.file;
+      if (typeof file === 'string' && !inside(file)) return `${kind} ${key}: file ${file} is outside the merge`;
     }
   }
   return null;
@@ -248,8 +325,8 @@ export async function prepareDeploySnapshot(
   let config: unknown = null;
   try { config = JSON.parse(out); } catch { /* unreadable */ }
   if (!config) return refuse('Compose answered no readable model for the merge');
-  const bound = bindIntoSnapshot(config, files.tree, services);
-  if (bound) return refuse(`a service mounts a folder of the checkout (${bound}), which a snapshot build cannot serve`);
+  const problem = snapshotProblem(config, files.tree, services);
+  if (problem) return refuse(`the merge cannot be built from its own files alone (${problem})`);
   return { dir: files.tree, project, inputs: sha256(out), dispose, services };
 }
 
@@ -453,7 +530,9 @@ export async function handleMergeDeploy(
       let go = false;
       try {
         if (!(await ports.askPerson({ missionId, task, sha, services, repoDir, inputs: prepared.inputs }))) return false;
-        go = await ports.checkoutIsAt(repoDir, sha) && (await ports.modelOf(prepared)) === prepared.inputs;
+        // The checkout last, after every other await: the build starts right
+        // after it, so a merge landing meanwhile is not rolled back.
+        go = (await ports.modelOf(prepared)) === prepared.inputs && await ports.checkoutIsAt(repoDir, sha);
         if (go) return true;
         console.warn(`[deploy] ${repoDir} is no longer at merge ${sha.slice(0, 8)} or its snapshot changed — no build started`);
         notifyUser(

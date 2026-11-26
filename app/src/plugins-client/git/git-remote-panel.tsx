@@ -182,7 +182,9 @@ export function GitPublish({ g, repo = null, repoName = null }: {
       repo: repoName,
       branch: target,
       remote: name,
-      url: url ? shortRepo(url) : name,
+      // The whole address, host included: `owner/name` alone could stand for
+      // two hosts. The daemon already hides any credentials in it.
+      url,
       upstream: !elsewhere,
       published: elsewhere ? there?.published ?? true : branchPublished,
       ahead: elsewhere ? there?.ahead ?? null : ahead,

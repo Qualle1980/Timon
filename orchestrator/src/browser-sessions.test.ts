@@ -548,6 +548,44 @@ test('P24.4: an unreadable inspection removes nothing and is asked again next ti
   assert.equal(calls.filter((c) => c.startsWith('inspect')).length, 3, 'asked again after each unreadable answer');
 });
 
+function seedStopped(slug: string, cdpPort: number): void {
+  dbApi.upsertBrowserSession({
+    project: slug,
+    containerName: `timon-browser-${slug}`,
+    cdpPort,
+    novncPort: 3000,
+    status: 'stopped',
+    startedAt: Date.now(),
+    stoppedAt: Date.now(),
+    ownerUserId: null,
+  });
+}
+
+// A row says stopped (a docker ps that failed once) while the browser still
+// runs: a Start hands back a hardened one instead of removing it, and never
+// removes one whose hardening docker does not report.
+test('P24.4: a Start on a stopped row hands back the live hardened browser', async () => {
+  const slug = `stalerow-${Date.now().toString(36)}`;
+  seedStopped(slug, 9318);
+  const d = runningDocker(slug, HARDENED);
+  const session = await startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec });
+  assert.equal(session.status, 'running');
+  assert.equal(dbApi.getBrowserSession(slug)?.status, 'running');
+  assert.ok(!d.calls.some((c) => c.startsWith('rm') || c.startsWith('run')), d.calls.join(' | '));
+});
+
+test('P24.4: a Start never removes a found container whose hardening is unreadable', async () => {
+  const slug = `staleunread-${Date.now().toString(36)}`;
+  seedStopped(slug, 9319);
+  // docker ps does not list it, inspect of its id answers, of its settings not.
+  const d = runningDocker(slug, undefined, { live: () => false });
+  await assert.rejects(
+    () => startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec }),
+    (err: Error) => /did not report|try again/i.test(err.message),
+  );
+  assert.ok(!d.calls.some((c) => c === `rm -f timon-browser-${slug}` || c.startsWith('run')), d.calls.join(' | '));
+});
+
 // Start while docker does not report how the running browser was started:
 // nothing is removed or recreated, the person is asked to try again.
 test('P24.4: a Start while the running browser cannot be inspected removes nothing', async () => {

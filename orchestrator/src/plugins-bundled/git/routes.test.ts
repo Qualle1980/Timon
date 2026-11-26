@@ -987,6 +987,26 @@ test('the upload refuses when the remote no longer points where the dialog showe
   assert.equal((await post('/api/git-remote/twoproj/push', { branch: 'topic', url: 'x'.repeat(5000) })).status, 400, 'an oversized url is refused');
 });
 
+// Two push urls: git sends to both, no single address can be confirmed. The
+// status shows none and the server refuses any url a dialog sends for it.
+test('a remote with several upload addresses shows none and is refused', async () => {
+  git(twoWork, 'remote', 'add', 'multi', twoOrigin);
+  git(twoWork, 'remote', 'set-url', '--add', '--push', 'multi', twoOrigin);
+  git(twoWork, 'remote', 'set-url', '--add', '--push', 'multi', twoMirror);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 3100));
+    const r = await fetch(`${base}/api/git-remote/twoproj`, { headers: auth });
+    const { git: s } = await r.json() as TwoStatus;
+    const entry = s.remotes.find((t) => t.name === 'multi');
+    assert.ok(entry, 'the remote is listed');
+    assert.equal(entry.url, null, 'no single address is shown');
+    const sent = await post('/api/git-remote/twoproj/push', { branch: 'topic', remote: 'multi', url: twoOrigin });
+    assert.notEqual(sent.status, 200, await sent.clone().text());
+  } finally {
+    git(twoWork, 'remote', 'remove', 'multi');
+  }
+});
+
 // An alias (`url.<base>.insteadOf`) keeps the configured string while git
 // sends elsewhere: only the address git really uses counts, in the status the
 // dialog shows and in the comparison.

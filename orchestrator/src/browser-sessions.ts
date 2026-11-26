@@ -827,9 +827,12 @@ export async function startBrowserSession(
   // A container started before P24.4 may still run with seccomp=unconfined:
   // only a hardened one, on a daemon with seccomp, is handed back as it is.
   // Any other goes through the approval and is recreated below.
+  // The container is asked, not the row: a row marked stopped by a docker
+  // ps that failed once may stand for a browser that still runs. A live
+  // hardened one is handed back (and its row set running), never removed.
   const runningHardened = (): BrowserSession | null => {
     const row = dbApi.getBrowserSession(slug);
-    if (row?.status !== 'running') return null;
+    if (!row) return null;
     const live = options.exec
       ? exec(['ps', '--format', '{{.Names}}'], PS_TIMEOUT_MS).out.split('\n').map((s) => s.trim()).filter(Boolean)
       : [...runningBrowserContainers()];
@@ -841,7 +844,8 @@ export async function startBrowserSession(
     }
     if (state !== 'hardened') return null;
     try { assertDockerSeccomp(exec); } catch { return null; }
-    return enrich(row);
+    if (row.status !== 'running') dbApi.setBrowserSessionStatus(slug, 'running', row.started_at ?? Date.now());
+    return enrich(dbApi.getBrowserSession(slug) ?? row);
   };
   const ready = runningHardened();
   if (ready) return ready;
@@ -864,7 +868,14 @@ export async function startBrowserSession(
     : containerExists(n);
   if (exists(proxyName(slug))) exec(['rm', '-f', proxyName(slug)], STOP_TIMEOUT_MS);
   if (exists(webProxyName(slug))) exec(['rm', '-f', webProxyName(slug)], STOP_TIMEOUT_MS);
-  if (exists(name)) exec(['rm', '-f', name], STOP_TIMEOUT_MS);
+  if (exists(name)) {
+    // Found but not listed as running: removed only once docker said how it
+    // was started (P24.4); a browser docker cannot describe is left alone.
+    if (inspectHardening(name, exec) === 'unreadable') {
+      throw new Error('docker did not report how the existing browser was started; nothing was changed, try again');
+    }
+    exec(['rm', '-f', name], STOP_TIMEOUT_MS);
+  }
 
   const used = options.exec ? new Set<number>() : publishedHostPorts();
   for (const p of dbApi.reservedBrowserCdpPorts(slug)) used.add(p);

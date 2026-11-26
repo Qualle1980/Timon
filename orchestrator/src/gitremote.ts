@@ -818,7 +818,9 @@ async function readRemotes(cwd: string): Promise<GitRemoteEntry[]> {
  * a person confirmed against it (P24.5): a configured alias is never enough.
  */
 export async function remotePushDestination(cwd: string, name: string): Promise<string | null> {
-  const out = await git(['remote', 'get-url', '--push', '--', name], cwd);
+  // `--all`: without it git names only the first of several push urls,
+  // which would look like a single destination.
+  const out = await git(['remote', 'get-url', '--push', '--all', '--', name], cwd);
   const lines = (out ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
   return lines.length === 1 ? redactUrlCredentials(lines[0]!) : null;
 }

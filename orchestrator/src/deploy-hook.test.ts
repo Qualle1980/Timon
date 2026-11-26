@@ -32,7 +32,7 @@ import {
 } from './permissions.js';
 import { rememberApproval } from './approval-rules.js';
 import {
-  bindIntoSnapshot,
+  snapshotProblem,
   checkoutIsAt,
   composeArgs,
   composeFile,
@@ -486,15 +486,84 @@ test('the snapshot holds the approved commit only, plus the .env of that moment'
 
 // A bind mount into the snapshot would point the running container at a
 // folder removed after the build: such a service is not rebuilt this way.
+// A folder whose name starts with `..` is still inside.
 test('a service mounting a folder of the snapshot is refused', () => {
   const tree = join(TIMON_HOME, 'snap-tree');
   const config = { services: {
     app: { volumes: [{ type: 'bind', source: '/home/u/.timon', target: '/data' }, { type: 'volume', source: 'data', target: '/v' }] },
     dev: { volumes: [{ type: 'bind', source: join(tree, 'app', 'src'), target: '/app/src' }] },
+    cache: { volumes: [{ type: 'bind', source: join(tree, '..cache'), target: '/c' }] },
   } };
-  assert.equal(bindIntoSnapshot(config, tree, ['app']), null);
-  assert.match(bindIntoSnapshot(config, tree, ['app', 'dev']) ?? '', /dev/);
-  assert.equal(bindIntoSnapshot({}, tree, ['app']), null);
+  assert.equal(snapshotProblem(config, tree, ['app']), null);
+  assert.match(snapshotProblem(config, tree, ['app', 'dev']) ?? '', /dev/);
+  assert.match(snapshotProblem(config, tree, ['cache']) ?? '', /cache/, './..cache is inside the snapshot');
+  assert.equal(snapshotProblem({}, tree, ['app']), null);
+});
+
+// Every build input must come from the snapshot: an absolute context,
+// Dockerfile, additional context, env file, secret or config file pointing
+// back at the live checkout would put files the card never covered into the
+// image while the model digest still matches.
+test('a build input outside the snapshot is refused', () => {
+  const tree = join(TIMON_HOME, 'snap-tree');
+  const live = join(TIMON_HOME, 'live-checkout');
+  const ok = { context: join(tree, 'app'), dockerfile: 'Dockerfile' };
+  const with_ = (build: unknown, extra: Record<string, unknown> = {}) => ({ services: { app: { build, ...extra } } });
+  assert.equal(snapshotProblem(with_(ok), tree, ['app']), null, 'context and Dockerfile inside');
+  assert.equal(snapshotProblem(with_({ ...ok, additional_contexts: { base: 'docker-image://alpine:3' } }), tree, ['app']), null,
+    'an image is not a file of the checkout');
+  for (const [label, config] of [
+    ['context', with_({ context: join(live, 'app') })],
+    ['context url', with_({ context: 'https://example.test/repo.git' })],
+    ['dockerfile', with_({ ...ok, dockerfile: join(live, 'Dockerfile') })],
+    ['dockerfile climbing out', with_({ ...ok, dockerfile: '../../live/Dockerfile' })],
+    ['additional context', with_({ ...ok, additional_contexts: { extra: join(live, 'assets') } })],
+    ['env file', with_(ok, { env_file: [{ path: join(live, '.env'), required: true }] })],
+    ['env file as text', with_(ok, { env_file: [join(live, '.env')] })],
+    ['secret', { ...with_(ok), secrets: { token: { file: join(live, 'token') } } }],
+    ['config', { ...with_(ok), configs: { conf: { file: join(live, 'conf') } } }],
+  ] as const) {
+    assert.ok(snapshotProblem(config, tree, ['app']), label);
+  }
+});
+
+// The merge commit may hold `.env` as a symlink: copying the live `.env`
+// must never write through it, outside the snapshot.
+test('a .env symlink in the merge is never written through', async () => {
+  const root = join(TIMON_HOME, 'repos', `envlink-${randomUUID().slice(0, 8)}`);
+  const repo = join(root, 'repo');
+  const victim = join(root, 'victim.txt');
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(victim, 'original\n');
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'core.symlinks', 'true');
+  writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
+  const blob = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: victim, encoding: 'utf8' }).trim();
+  git('add', 'docker-compose.yml');
+  git('update-index', '--add', '--cacheinfo', `120000,${blob},.env`);
+  git('commit', '-qm', 'env as a link');
+  const sha = git('rev-parse', 'HEAD');
+  writeFileSync(join(repo, '.env'), 'TIMON_HOST_HOME=/live\n');
+  assert.equal(await snapshotFiles(repo, sha), null, 'refused');
+  assert.equal(readFileSync(victim, 'utf8'), 'original\n', 'nothing written outside the snapshot');
+});
+
+// A newer merge may land while Compose resolves the older snapshot: the
+// checkout is checked last, right before the build starts.
+test('the checkout is checked after the model, right before the build', async () => {
+  const repo = join(TIMON_HOME, 'repos', `order-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  const order: string[] = [];
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async () => { order[order.length] = 'ask'; return true; },
+    modelOf: async (snap) => { order[order.length] = 'model'; return snap.inputs; },
+    checkoutIsAt: async () => { order[order.length] = 'check'; return true; },
+    rebuildService: (_repo, service, _task, _sha, _snap, done) => { order[order.length] = `build ${service}`; done(); },
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.deepEqual(order, ['ask', 'model', 'check', 'build app']);
 });
 
 // The card covers the snapshot's resolved Compose model: read before the
