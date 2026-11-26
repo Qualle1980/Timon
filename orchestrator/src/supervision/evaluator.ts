@@ -7,6 +7,7 @@
  */
 import Database from 'better-sqlite3';
 import { db } from '../db.js';
+import { markSupervisionStarted } from './observation.js';
 
 /** Evidence retention in days. Setting name when exposed: TIMON_SUPERVISION_EVIDENCE_DAYS. */
 export const SUPERVISION_EVIDENCE_DAYS = 30;
@@ -50,6 +51,11 @@ export type DetectorTx = { prepare(sql: string): DetectorStatement };
 
 export type Detector = {
   apply(row: InboxRow, tx: DetectorTx): void;
+  /**
+   * Bounded quiet/resolve pass for open incidents when the inbox is idle.
+   * Omitted detectors skip the idle quiet path (zero writes when empty).
+   */
+  tickQuiet?(tx: DetectorTx, now: number): void;
 };
 
 export type Clock = () => number;
@@ -67,6 +73,8 @@ export type EvaluateOptions = {
   budgetMs?: number;
   clock?: Clock;
   detector?: Detector;
+  /** Wall-clock ms for idle quiet aging (Date.now by default). */
+  now?: number | Clock;
 };
 
 const noopDetector: Detector = { apply() { /* GA-1-B registers the real detector at boot */ } };
@@ -229,10 +237,24 @@ function guardedTx(database: Database.Database, isOpen: () => boolean): Detector
   });
 }
 
+function hasOpenIncident(database: Database.Database): boolean {
+  return !!database.prepare(
+    `SELECT 1 AS ok FROM supervision_incidents WHERE state IN ('active', 'quiet') LIMIT 1`,
+  ).get();
+}
+
+function wallNow(now: number | Clock | undefined): number {
+  if (typeof now === 'number') return now;
+  if (typeof now === 'function') return now();
+  return Date.now();
+}
+
 function runChunk(
   database: Database.Database,
   stmtsOf: () => Stmts,
-  opts: Required<Pick<EvaluateOptions, 'maxRows' | 'budgetMs' | 'clock' | 'detector'>>,
+  opts: Required<Pick<EvaluateOptions, 'maxRows' | 'budgetMs' | 'clock' | 'detector'>> & {
+    now?: number | Clock;
+  },
 ): EvaluateResult {
   // Every statement of the step, the idle probe and the backlog count included,
   // runs under the short busy timeout: a lock never holds the event loop.
@@ -249,6 +271,27 @@ function runChunk(
       // writer, so an idle tick neither takes nor waits for the write lock. A row
       // committed right after this check is picked up by the next tick.
       if (!st.hasNew.get(SUPERVISION_CURSOR_NAME)) {
+        // Empty inbox: quiet/resolve only when an open incident exists. No open
+        // incident → zero writes (C07). The probe is a SELECT (no total_changes).
+        if (typeof opts.detector.tickQuiet !== 'function' || !hasOpenIncident(database)) {
+          return { more: false, backlog: 0, processed: 0 };
+        }
+        let open = false;
+        const tx = guardedTx(database, () => open);
+        try {
+          database.transaction(() => {
+            open = true;
+            const result: unknown = opts.detector.tickQuiet!(tx, wallNow(opts.now));
+            if (isThenable(result)) {
+              (result as PromiseLike<unknown>).then(undefined, () => { /* reported below */ });
+              throw new Error('[supervision] a detector must be synchronous');
+            }
+            if (!database.inTransaction) throw new Error('[supervision] a detector ended the transaction');
+          }).immediate();
+          committed = true;
+        } finally {
+          open = false;
+        }
         return { more: false, backlog: 0, processed: 0 };
       }
       let open = false;
@@ -261,6 +304,7 @@ function runChunk(
           if (batch.length === 0) return; // Idle: do not touch the cursor row.
           const deadline = opts.clock() + opts.budgetMs;
           let lastSeq = 0;
+          let newestEventAt = -Infinity;
           for (let i = 0; i < batch.length; i++) {
             if (i > 0 && opts.clock() >= deadline) break;
             const row = batch[i]!;
@@ -274,9 +318,23 @@ function runChunk(
             // Belt and braces: whatever the detector ran, the transaction must still be ours.
             if (!database.inTransaction) throw new Error('[supervision] a detector ended the transaction');
             lastSeq = row.seq;
+            newestEventAt = Math.max(newestEventAt, row.event_at);
             processed += 1;
           }
           if (processed > 0) st.setCursor.run(SUPERVISION_CURSOR_NAME, lastSeq);
+          // Open incidents of groups without new evidence must age while other
+          // evidence keeps arriving too, not only on an empty inbox. Same txn,
+          // after the cursor moved, so "backlog after" sees what is really left.
+          // Aged by the newest evidence time of this chunk: never ahead of what
+          // was observed (the idle tick, with no evidence at all, uses the clock).
+          if (processed > 0 && typeof opts.detector.tickQuiet === 'function' && hasOpenIncident(database)) {
+            const quiet: unknown = opts.detector.tickQuiet(tx, newestEventAt);
+            if (isThenable(quiet)) {
+              (quiet as PromiseLike<unknown>).then(undefined, () => { /* reported by the throw below */ });
+              throw new Error('[supervision] a detector must be synchronous');
+            }
+            if (!database.inTransaction) throw new Error('[supervision] a detector ended the transaction');
+          }
         }).immediate();
         committed = true;
       } finally {
@@ -315,6 +373,7 @@ export function evaluateStepWith(
     budgetMs: opts.budgetMs ?? DEFAULT_BUDGET_MS,
     clock: opts.clock ?? (() => performance.now()),
     detector: opts.detector ?? defaultDetector(),
+    now: opts.now,
   });
 }
 
@@ -347,6 +406,9 @@ export function startSupervision(
   if (mode === 'off') {
     return () => { /* nothing to stop */ };
   }
+
+  // Quiet time only counts after this mark (restart inside a quiet window freezes resolve).
+  markSupervisionStarted(Date.now());
 
   const intervalMs = opts.intervalMs ?? TICK_MS;
   const setTimeoutFn = opts.setTimeoutFn ?? setTimeout;

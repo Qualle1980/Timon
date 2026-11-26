@@ -9,6 +9,7 @@ import { db } from '../db.js';
 import { bus, type BusEvent } from '../bus.js';
 import { recordEvidence } from './evidence.js';
 import { parseSupervisionMode } from './evaluator.js';
+import { recordObservationGap } from './observation.js';
 import type { ExposureMode, OutcomeKind, WakeClass } from './constants.js';
 
 let runOfMissionStmt: Database.Statement | null = null;
@@ -32,6 +33,8 @@ export function observe(site: string, fn: () => void): void {
     if (parseSupervisionMode(process.env.TIMON_SUPERVISION) !== 'observe') return;
     fn();
   } catch (err) {
+    // Best-effort gap mark so quiet/resolve does not treat the hole as calm.
+    try { recordObservationGap(Date.now()); } catch { /* never throw */ }
     if (observeLogged.has(site)) return;
     observeLogged.add(site);
     let reason = 'unprintable error';

@@ -2,7 +2,6 @@
  * Pure detectors S1–S6 over inbox rows + stored detector state.
  * No model call, no network. Statements prepared once per connection.
  */
-import type Database from 'better-sqlite3';
 import {
   S2_WAKE_THRESHOLD,
   S2_WINDOW_MS,
@@ -16,6 +15,9 @@ import {
 import type { Detector, DetectorStatement, DetectorTx, InboxRow } from './evaluator.js';
 import {
   getOpenIncident,
+  inboxCursorSeq,
+  listOpenIncidents,
+  markLateIfClosed,
   noteCoverageOnly,
   noteQuietOpportunity,
   noteRecovered,
@@ -34,6 +36,7 @@ export type DetectorOptions = {
 type StateStmts = {
   get: DetectorStatement;
   upsert: DetectorStatement;
+  listGroups: DetectorStatement;
 };
 
 const stateByTx = new WeakMap<object, StateStmts>();
@@ -50,6 +53,10 @@ function stateStmts(tx: DetectorTx): StateStmts {
       `INSERT INTO supervision_detector_state (signal, owner_user_id, group_key, state)
        VALUES (?, ?, ?, ?)
        ON CONFLICT(signal, owner_user_id, group_key) DO UPDATE SET state = excluded.state`,
+    ),
+    listGroups: tx.prepare(
+      `SELECT group_key AS g FROM supervision_detector_state
+        WHERE signal = ? AND owner_user_id = ?`,
     ),
   };
   stateByTx.set(tx, s);
@@ -96,12 +103,17 @@ function bool(v: unknown): boolean {
 type S2Wake = { id: string; at: number; runKey: string | null };
 type S2State = {
   wakes: S2Wake[];
+  /** Newest event time ever kept in this group (pruning anchor). */
+  newestAt?: number;
 };
 
-/** Inclusive window [eventAt - W, eventAt]. */
-function pruneWindow<T extends { at: number }>(items: T[], eventAt: number, windowMs: number): T[] {
-  const lo = eventAt - windowMs;
-  return items.filter((x) => x.at >= lo && x.at <= eventAt);
+/**
+ * Inclusive window ending at `tip` (newest seen in state), never at an
+ * arriving late row's time — a late row must not drop newer evidence.
+ */
+function pruneToTip<T extends { at: number }>(items: T[], tip: number, windowMs: number): T[] {
+  const lo = tip - windowMs;
+  return items.filter((x) => x.at >= lo && x.at <= tip);
 }
 
 function runKeyOf(data: Record<string, unknown>): string | null {
@@ -111,28 +123,64 @@ function runKeyOf(data: Record<string, unknown>): string | null {
   return `${runId}|${runVersion}`;
 }
 
-/** Persist S6 attachment from the counting wake set (mixed → no run). */
+/** Persist S6 attachment from the counting evidence set (mixed → no run). */
+function publishS6FromRuns(
+  tx: DetectorTx,
+  owner: string,
+  incidentId: string,
+  runKeys: Array<string | null>,
+): void {
+  const byRun: Record<string, number[]> = {};
+  for (const rk of runKeys) {
+    if (!rk) continue;
+    const list = byRun[rk] ?? [];
+    list.push(0);
+    byRun[rk] = list;
+  }
+  const keys = Object.keys(byRun);
+  const allSame = keys.length === 1 && runKeys.every((r) => r === keys[0]);
+  saveState(tx, 'S6', owner, incidentId, {
+    byRun: allSame ? byRun : {},
+    mixed: !allSame,
+  } satisfies S6State);
+}
+
 function publishS6FromWakes(
   tx: DetectorTx,
   owner: string,
   incidentId: string,
   wakes: S2Wake[],
 ): void {
-  const byRun: Record<string, number[]> = {};
-  for (const w of wakes) {
-    if (!w.runKey) continue;
-    const list = byRun[w.runKey] ?? [];
-    list.push(0);
-    byRun[w.runKey] = list;
+  publishS6FromRuns(tx, owner, incidentId, wakes.map((w) => w.runKey));
+}
+
+/** Cause suffix of an S2 group key `agent|cause`. */
+function s2CauseOf(groupKey: string): string {
+  const i = groupKey.indexOf('|');
+  return i < 0 ? groupKey : groupKey.slice(i + 1);
+}
+
+/** Progress on a cause resets that cause for every agent of the same owner. */
+function resetS2CauseForOwner(
+  tx: DetectorTx,
+  owner: string,
+  cause: string,
+  eventAt: number,
+): void {
+  const groups = stateStmts(tx).listGroups.all('S2', owner) as Array<{ g: string }>;
+  for (const { g } of groups) {
+    if (s2CauseOf(g) !== cause) continue;
+    saveState(tx, 'S2', owner, g, { wakes: [], newestAt: eventAt } satisfies S2State);
+    noteRecovered(tx, 'S2', owner, g, eventAt);
   }
-  const keys = Object.keys(byRun);
-  const mixed = keys.length > 1 || (keys.length === 1 && wakes.some((w) => w.runKey === null));
-  // Spec: attach only if ALL counting evidence belongs to that run+version.
-  const allSame = keys.length === 1 && wakes.every((w) => w.runKey === keys[0]);
-  saveState(tx, 'S6', owner, incidentId, {
-    byRun: allSame ? byRun : {},
-    mixed: !allSame || mixed,
-  } satisfies S6State);
+  // Also recover any open incident whose group matches even if state was empty.
+  const opens = listOpenIncidents(tx);
+  for (const inc of opens) {
+    if (inc.signal !== 'S2' || inc.owner_user_id !== owner) continue;
+    if (s2CauseOf(inc.group_key) !== cause) continue;
+    if (inc.state === 'resolved') continue;
+    noteRecovered(tx, 'S2', owner, inc.group_key, eventAt);
+  }
 }
 
 function applyS2(
@@ -144,19 +192,22 @@ function applyS2(
   const wakeClass = str(data.class) as WakeClass | null;
   const cause = str(data.causeKey);
   const agent = str(data.agent);
-  if (!cause || !agent) {
-    noteCoverageOnly(tx, 'S2', row.owner_user_id, row.event_at);
-    return;
-  }
-  const group = `${agent}|${cause}`;
   const owner = row.owner_user_id;
 
   if (row.kind === 'outcome' && bool(data.progressForCause)) {
-    // Progress of this cause resets the wake streak and closes an open loop.
-    saveState(tx, 'S2', owner, group, { wakes: [] } satisfies S2State);
-    noteRecovered(tx, 'S2', owner, group, row.event_at);
+    if (!cause) {
+      noteCoverageOnly(tx, 'S2', owner, row.event_at);
+      return;
+    }
+    resetS2CauseForOwner(tx, owner, cause, row.event_at);
     return;
   }
+
+  if (!cause || !agent) {
+    noteCoverageOnly(tx, 'S2', owner, row.event_at);
+    return;
+  }
+  const group = `${agent}|${cause}`;
 
   if (row.kind !== 'wake') {
     noteCoverageOnly(tx, 'S2', owner, row.event_at);
@@ -169,13 +220,29 @@ function applyS2(
     return;
   }
 
+  if (markLateIfClosed(tx, 'S2', owner, group, row.event_at, row.arrived_at)) {
+    noteCoverageOnly(tx, 'S2', owner, row.event_at);
+    return;
+  }
+
   const deliveryId = str(data.deliveryId) ?? row.logical_key;
   const st = loadState<S2State>(tx, 'S2', owner, group, { wakes: [] });
+  const newest = st.newestAt ?? st.wakes.reduce((m, w) => Math.max(m, w.at), 0);
+
+  // A late row older than the window relative to newest state is ignored: it
+  // must never prune newer wakes already stored.
+  if (newest > 0 && row.event_at < newest - opts.s2WindowMs) {
+    noteCoverageOnly(tx, 'S2', owner, row.event_at);
+    return;
+  }
+
   // Distinct deliveries only (replay of same id ignored).
   if (!st.wakes.some((w) => w.id === deliveryId)) {
     st.wakes.push({ id: deliveryId, at: row.event_at, runKey: runKeyOf(data) });
   }
-  st.wakes = pruneWindow(st.wakes, row.event_at, opts.s2WindowMs);
+  const tip = Math.max(newest, row.event_at);
+  st.newestAt = tip;
+  st.wakes = pruneToTip(st.wakes, tip, opts.s2WindowMs);
   saveState(tx, 'S2', owner, group, st);
 
   if (st.wakes.length >= opts.s2Threshold) {
@@ -188,7 +255,7 @@ function applyS2(
     noteCoverageOnly(tx, 'S2', owner, row.event_at);
     noteQuietOpportunity(tx, {
       signal: 'S2', owner, group, windowMs: opts.s2WindowMs,
-      eventAt: row.event_at, observationComplete: true,
+      eventAt: row.event_at, observationComplete: true, currentSeq: row.seq,
     });
   }
 }
@@ -198,6 +265,8 @@ function applyS2(
 type S3State = {
   streak: number;
   lastWorkKey: string | null;
+  /** Run key of every counting failed_terminal in the current streak. */
+  countingRuns: Array<string | null>;
 };
 
 function applyS3(
@@ -219,19 +288,21 @@ function applyS3(
   }
   const owner = row.owner_user_id;
   const group = agent;
-  const st = loadState<S3State>(tx, 'S3', owner, group, { streak: 0, lastWorkKey: null });
+  const st = loadState<S3State>(tx, 'S3', owner, group, {
+    streak: 0, lastWorkKey: null, countingRuns: [],
+  });
 
   if (outcome === 'completed') {
     st.streak = 0;
     st.lastWorkKey = workKey;
+    st.countingRuns = [];
     saveState(tx, 'S3', owner, group, st);
     noteRecovered(tx, 'S3', owner, group, row.event_at);
     return;
   }
 
-  // Only failed_terminal counts; others are coverage only.
+  // Only failed_terminal counts; others are coverage only (never touch S6).
   if (outcome !== 'failed_terminal') {
-    // Same logical work already counted: ignore duplicate.
     saveState(tx, 'S3', owner, group, st);
     noteCoverageOnly(tx, 'S3', owner, row.event_at);
     return;
@@ -244,27 +315,35 @@ function applyS3(
   }
   st.streak += 1;
   st.lastWorkKey = workKey;
+  st.countingRuns.push(runKeyOf(data));
   saveState(tx, 'S3', owner, group, st);
 
   if (st.streak >= opts.s3Threshold) {
-    noteViolation(tx, 'S3', owner, group, row.event_at, {
+    const id = noteViolation(tx, 'S3', owner, group, row.event_at, {
       startSeq: row.seq,
       arrivedAt: row.arrived_at,
     });
+    // S6 from counting evidence only; non-counting rows never change this.
+    if (id) publishS6FromRuns(tx, owner, id, st.countingRuns);
   } else {
     noteCoverageOnly(tx, 'S3', owner, row.event_at);
   }
 }
 
-// —— S4 state: tokens per agent per hour bucket ——————————————————————
+// —— S4 state: tokens per agent per hour bucket (by turn end) ————————
+
+type S4Turn = {
+  tokens: number;
+  known: boolean;
+  attemptKey: string;
+};
 
 type S4Hour = {
   tokens: number;
-  /** Known attempts (token fields present). */
   known: number;
-  /** Attempts with null token fields → partial coverage. */
   unknown: number;
-  attemptKeys: string[];
+  /** Latest attempt state per logical turn. */
+  byTurn: Record<string, S4Turn>;
 };
 
 type S4State = {
@@ -298,42 +377,38 @@ function applyS4(
   const owner = row.owner_user_id;
   const group = agent;
   const attemptKey = str(data.attemptKey) ?? row.logical_key;
+  const turnKey = str(data.turnKey) ?? attemptKey;
   const tokensIn = num(data.tokensIn);
   const tokensOut = num(data.tokensOut);
-  const known = tokensIn !== null || tokensOut !== null;
-  const tokens = (tokensIn ?? 0) + (tokensOut ?? 0);
-  const bucket = str(data.hourBucket) ?? hourBucket(row.event_at);
+  // Known only when BOTH token fields are present (partial otherwise).
+  const known = tokensIn !== null && tokensOut !== null;
+  const tokens = known ? tokensIn + tokensOut : 0;
+  // Bucket by logical turn end, not each attempt's own timestamp.
+  const turnEndAt = num(data.turnEndAt) ?? row.event_at;
+  const bucket = str(data.hourBucket) ?? hourBucket(turnEndAt);
 
   const st = loadState<S4State>(tx, 'S4', owner, group, { hours: {} });
-  const hour = st.hours[bucket] ?? { tokens: 0, known: 0, unknown: 0, attemptKeys: [] };
-  // Each attempt once; a replacement value for the same attempt updates the sum.
-  const prevIdx = hour.attemptKeys.indexOf(attemptKey);
-  if (prevIdx >= 0) {
-    // Replacement: we cannot recover the old token delta from state alone when
-    // only the latest value is stored — store per-attempt totals.
+  const hour = st.hours[bucket] ?? { tokens: 0, known: 0, unknown: 0, byTurn: {} };
+  if (!hour.byTurn) hour.byTurn = {};
+
+  const prev = hour.byTurn[turnKey];
+  if (prev) {
+    hour.tokens -= prev.tokens;
+    if (prev.known) hour.known -= 1;
+    else hour.unknown -= 1;
   }
-  type S4HourFull = S4Hour & { byAttempt?: Record<string, number> };
-  const full = hour as S4HourFull;
-  if (!full.byAttempt) full.byAttempt = {};
-  const prev = full.byAttempt[attemptKey] ?? 0;
-  if (known) {
-    full.byAttempt[attemptKey] = tokens;
-    full.tokens = full.tokens - prev + tokens;
-    if (prevIdx < 0) {
-      full.known += 1;
-      full.attemptKeys.push(attemptKey);
-    }
-  } else if (prevIdx < 0) {
-    full.unknown += 1;
-    full.attemptKeys.push(attemptKey);
-    full.byAttempt[attemptKey] = 0;
-  }
-  st.hours[bucket] = full;
+  const next: S4Turn = { tokens, known, attemptKey };
+  hour.byTurn[turnKey] = next;
+  hour.tokens += next.tokens;
+  if (next.known) hour.known += 1;
+  else hour.unknown += 1;
+
+  st.hours[bucket] = hour;
   saveState(tx, 'S4', owner, group, st);
 
-  const coverageComplete = full.unknown === 0;
+  const coverageComplete = hour.unknown === 0;
   // Partial = lower bound: may open an incident, must not resolve as "no problem".
-  if (full.tokens >= opts.s4TokenLimit) {
+  if (hour.tokens >= opts.s4TokenLimit) {
     noteViolation(tx, 'S4', owner, group, row.event_at, {
       startSeq: row.seq,
       arrivedAt: row.arrived_at,
@@ -344,6 +419,7 @@ function applyS4(
       signal: 'S4', owner, group, windowMs: 3_600_000,
       eventAt: row.event_at,
       observationComplete: coverageComplete,
+      currentSeq: row.seq,
     });
   }
 }
@@ -352,6 +428,7 @@ function applyS4(
 
 type S5State = {
   keys: Array<{ key: string; at: number }>;
+  newestAt?: number;
 };
 
 function applyS5(
@@ -373,11 +450,23 @@ function applyS5(
   }
   const owner = row.owner_user_id;
   const group = `${agent}|${code}`;
+  // Closed-window evidence is late even when it does not re-cross the threshold.
+  if (markLateIfClosed(tx, 'S5', owner, group, row.event_at, row.arrived_at)) {
+    noteCoverageOnly(tx, 'S5', owner, row.event_at);
+    return;
+  }
   const st = loadState<S5State>(tx, 'S5', owner, group, { keys: [] });
+  const newest = st.newestAt ?? st.keys.reduce((m, k) => Math.max(m, k.at), 0);
+  if (newest > 0 && row.event_at < newest - opts.s5WindowMs) {
+    noteCoverageOnly(tx, 'S5', owner, row.event_at);
+    return;
+  }
   if (!st.keys.some((k) => k.key === requestKey)) {
     st.keys.push({ key: requestKey, at: row.event_at });
   }
-  st.keys = pruneWindow(st.keys, row.event_at, opts.s5WindowMs);
+  const tip = Math.max(newest, row.event_at);
+  st.newestAt = tip;
+  st.keys = pruneToTip(st.keys, tip, opts.s5WindowMs);
   saveState(tx, 'S5', owner, group, st);
 
   if (st.keys.length >= opts.s5Threshold) {
@@ -389,14 +478,30 @@ function applyS5(
     noteCoverageOnly(tx, 'S5', owner, row.event_at);
     noteQuietOpportunity(tx, {
       signal: 'S5', owner, group, windowMs: opts.s5WindowMs,
-      eventAt: row.event_at, observationComplete: true,
+      eventAt: row.event_at, observationComplete: true, currentSeq: row.seq,
     });
   }
 }
 
-// —— S1 journal: brake transitions (crash-loop ceiling / verification cap) —
+// —— S1 journal: brake transitions (crash-loop / verification / restart) —
 
 type S1State = { seen: string[] };
+
+function resolveS1ForWorkKey(
+  tx: DetectorTx,
+  owner: string,
+  workKey: string,
+  eventAt: number,
+): void {
+  const opens = listOpenIncidents(tx);
+  const prefix = `${workKey}|`;
+  for (const inc of opens) {
+    if (inc.signal !== 'S1' || inc.owner_user_id !== owner) continue;
+    if (inc.group_key !== workKey && !inc.group_key.startsWith(prefix)) continue;
+    noteRecovered(tx, 'S1', owner, inc.group_key, eventAt);
+  }
+  noteCoverageOnly(tx, 'S1', owner, eventAt);
+}
 
 function applyS1(
   row: InboxRow,
@@ -407,20 +512,30 @@ function applyS1(
     noteCoverageOnly(tx, 'S1', row.owner_user_id, row.event_at);
     return;
   }
+  const owner = row.owner_user_id;
+  const workKey = str(data.workKey) ?? row.logical_key;
+  const outcome = str(data.outcome) as OutcomeKind | null;
   const brake = str(data.brake);
-  if (!brake) {
-    noteCoverageOnly(tx, 'S1', row.owner_user_id, row.event_at);
+
+  // A later completed / retry_recovered of the same work key closes open S1 episodes.
+  if (!brake && (outcome === 'completed' || outcome === 'retry_recovered')) {
+    resolveS1ForWorkKey(tx, owner, workKey, row.event_at);
     return;
   }
-  const workKey = str(data.workKey) ?? row.logical_key;
-  const owner = row.owner_user_id;
-  const group = workKey;
-  const st = loadState<S1State>(tx, 'S1', owner, group, { seen: [] });
-  if (st.seen.includes(brake + ':' + workKey)) {
+
+  if (!brake) {
     noteCoverageOnly(tx, 'S1', owner, row.event_at);
     return;
   }
-  st.seen.push(brake + ':' + workKey);
+  // Group key includes the brake so separate ceilings are separate episodes.
+  const group = `${workKey}|${brake}`;
+  const st = loadState<S1State>(tx, 'S1', owner, group, { seen: [] });
+  const seenKey = brake + ':' + workKey;
+  if (st.seen.includes(seenKey)) {
+    noteCoverageOnly(tx, 'S1', owner, row.event_at);
+    return;
+  }
+  st.seen.push(seenKey);
   saveState(tx, 'S1', owner, group, st);
   // Journal only — journal_only=1 so GA-1-C skips the card.
   noteViolation(tx, 'S1', owner, group, row.event_at, {
@@ -433,58 +548,10 @@ function applyS1(
 // —— S6: attach run id only when ALL counting evidence shares run+version ——
 
 type S6State = {
-  /** runId|version → evidence seqs that counted toward an open incident. */
+  /** runId|version → evidence markers that counted toward an open incident. */
   byRun: Record<string, number[]>;
   mixed: boolean;
 };
-
-/**
- * After S1–S5 create/update an incident, S6 records which run the counting
- * evidence belongs to. If evidence spans two runs, the incident stays without
- * a run attachment (mixed → no run).
- */
-function applyS6Attach(
-  tx: DetectorTx,
-  signal: string,
-  owner: string,
-  group: string,
-  row: InboxRow,
-  data: Record<string, unknown>,
-): void {
-  const runId = str(data.runId);
-  const runVersion = num(data.runVersion);
-  const open = getOpenIncident(tx, signal, owner, group);
-  if (!open) return;
-
-  const s6Group = open.id;
-  const st = loadState<S6State>(tx, 'S6', owner, s6Group, { byRun: {}, mixed: false });
-  if (!runId || runVersion === null) {
-    // Evidence without a run: cannot attach.
-    st.mixed = Object.keys(st.byRun).length > 0 ? true : st.mixed;
-    saveState(tx, 'S6', owner, s6Group, st);
-    // Clear any prior attachment.
-    tx.prepare(
-      `UPDATE supervision_incidents SET resolved_reason = CASE
-         WHEN resolved_reason IS NULL OR resolved_reason = 'recovered' OR resolved_reason = 'quiet'
-         THEN resolved_reason
-         ELSE resolved_reason END
-       WHERE id = ?`,
-    ).run(open.id);
-    return;
-  }
-  const key = `${runId}|${runVersion}`;
-  const list = st.byRun[key] ?? [];
-  if (!list.includes(row.seq)) list.push(row.seq);
-  st.byRun[key] = list;
-  const keys = Object.keys(st.byRun);
-  st.mixed = keys.length > 1;
-  saveState(tx, 'S6', owner, s6Group, st);
-
-  // Persist attachment hint on the incident via detector state only; GA-1-C reads S6 state.
-  // No schema column for run_id yet — store under detector state key S6/owner/incidentId.
-  void signal;
-  void group;
-}
 
 function defaults(opts: DetectorOptions = {}): Required<DetectorOptions> {
   return {
@@ -497,8 +564,71 @@ function defaults(opts: DetectorOptions = {}): Required<DetectorOptions> {
   };
 }
 
+function s4HourComplete(st: S4State): boolean {
+  for (const h of Object.values(st.hours)) {
+    if ((h.unknown ?? 0) > 0) return false;
+  }
+  return true;
+}
+
 /**
- * Composite detector: applies S1–S5, then S6 attachment when an incident is open.
+ * Idle quiet tick: prune time windows with `now`, then offer quiet/resolve for
+ * open S2/S4/S5 incidents. Bounded by listOpenIncidents.
+ */
+function tickQuietOpen(
+  tx: DetectorTx,
+  now: number,
+  o: Required<DetectorOptions>,
+): void {
+  const cursor = inboxCursorSeq(tx);
+  const opens = listOpenIncidents(tx);
+  for (const inc of opens) {
+    const owner = inc.owner_user_id;
+    const group = inc.group_key;
+    if (inc.signal === 'S2') {
+      const st = loadState<S2State>(tx, 'S2', owner, group, { wakes: [] });
+      // Age with `now` for the threshold check, but do not advance newestAt past
+      // real evidence — a synthetic tick clock must not make later events look late.
+      const evidenceTip = st.newestAt ?? st.wakes.reduce((m, w) => Math.max(m, w.at), 0);
+      st.wakes = pruneToTip(st.wakes, Math.max(evidenceTip, now), o.s2WindowMs);
+      saveState(tx, 'S2', owner, group, st);
+      if (st.wakes.length < o.s2Threshold) {
+        noteQuietOpportunity(tx, {
+          signal: 'S2', owner, group, windowMs: o.s2WindowMs,
+          eventAt: now, observationComplete: true, currentSeq: cursor,
+        });
+      }
+    } else if (inc.signal === 'S5') {
+      const st = loadState<S5State>(tx, 'S5', owner, group, { keys: [] });
+      const evidenceTip = st.newestAt ?? st.keys.reduce((m, k) => Math.max(m, k.at), 0);
+      st.keys = pruneToTip(st.keys, Math.max(evidenceTip, now), o.s5WindowMs);
+      saveState(tx, 'S5', owner, group, st);
+      if (st.keys.length < o.s5Threshold) {
+        noteQuietOpportunity(tx, {
+          signal: 'S5', owner, group, windowMs: o.s5WindowMs,
+          eventAt: now, observationComplete: true, currentSeq: cursor,
+        });
+      }
+    } else if (inc.signal === 'S4') {
+      const st = loadState<S4State>(tx, 'S4', owner, group, { hours: {} });
+      // Still over the limit in any hour → stay active; otherwise offer quiet.
+      let over = false;
+      for (const h of Object.values(st.hours)) {
+        if (h.tokens >= o.s4TokenLimit) { over = true; break; }
+      }
+      if (!over) {
+        noteQuietOpportunity(tx, {
+          signal: 'S4', owner, group, windowMs: 3_600_000,
+          eventAt: now, observationComplete: s4HourComplete(st), currentSeq: cursor,
+        });
+      }
+    }
+  }
+}
+
+/**
+ * Composite detector: applies S1–S5; S6 attachment is published from counting
+ * evidence only at violation time (never from a later non-counting row).
  */
 export function createSupervisionDetector(opts: DetectorOptions = {}): Detector {
   const o = defaults(opts);
@@ -510,23 +640,9 @@ export function createSupervisionDetector(opts: DetectorOptions = {}): Detector 
       applyS3(row, tx, data, o);
       applyS4(row, tx, data, o);
       applyS5(row, tx, data, o);
-      // S6 for S2 is published from the wake window at open time (publishS6FromWakes).
-      // Other signals: attach only when every counting row so far shares one run.
-      const agent = str(data.agent);
-      if (!agent) return;
-      for (const signal of ['S3', 'S4', 'S5', 'S1'] as const) {
-        let group: string | null = null;
-        if (signal === 'S3' || signal === 'S4') group = agent;
-        else if (signal === 'S5') {
-          const code = str(data.code);
-          if (code) group = `${agent}|${code}`;
-        } else if (signal === 'S1') {
-          if (str(data.brake)) group = str(data.workKey) ?? row.logical_key;
-        }
-        if (!group) continue;
-        const open = getOpenIncident(tx, signal, row.owner_user_id, group);
-        if (open) applyS6Attach(tx, signal, row.owner_user_id, group, row, data);
-      }
+    },
+    tickQuiet(tx: DetectorTx, now: number): void {
+      tickQuietOpen(tx, now, o);
     },
   };
 }

@@ -5,7 +5,6 @@
  * Gaps (restart, off, failed hook, partial coverage) freeze transitions.
  * S3 resolves on recovery of the same group, not on quiet.
  */
-import type Database from 'better-sqlite3';
 import {
   QUIET_WINDOWS_REQUIRED,
   SUPERVISION_ALLOWED_LATENESS_MS,
@@ -16,6 +15,7 @@ import {
   type DetectorStatement,
   type DetectorTx,
 } from './evaluator.js';
+import { quietBlockedByObservation } from './observation.js';
 
 export type IncidentState = 'active' | 'quiet' | 'resolved';
 
@@ -38,6 +38,7 @@ type IncidentMeta = {
 type IncidentStmts = {
   getOpen: DetectorStatement;
   getResolvedRecent: DetectorStatement;
+  listOpen: DetectorStatement;
   insert: DetectorStatement;
   setActive: DetectorStatement;
   setQuiet: DetectorStatement;
@@ -51,6 +52,9 @@ type IncidentStmts = {
 };
 
 const stmtsByTx = new WeakMap<object, IncidentStmts>();
+
+/** Max open incidents examined on one idle quiet tick. */
+export const QUIET_TICK_LIMIT = 64;
 
 function metaSignal(signal: string): string {
   return `__incmeta__:${signal}`;
@@ -74,6 +78,13 @@ function stmts(tx: DetectorTx): IncidentStmts {
           AND state = 'resolved'
         ORDER BY updated_at DESC
         LIMIT 1`,
+    ),
+    listOpen: tx.prepare(
+      `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
+         FROM supervision_incidents
+        WHERE state IN ('active', 'quiet')
+        ORDER BY started_at, id
+        LIMIT ?`,
     ),
     insert: tx.prepare(
       `INSERT INTO supervision_incidents
@@ -148,7 +159,6 @@ function dayNumber(ms: number): number {
   return Math.floor(ms / 86_400_000);
 }
 
-
 export function getOpenIncident(
   tx: DetectorTx,
   signal: string,
@@ -157,6 +167,16 @@ export function getOpenIncident(
 ): OpenIncident | null {
   const row = stmts(tx).getOpen.get(signal, owner, group) as OpenIncident | undefined;
   return row ?? null;
+}
+
+/** Bounded list of open (active/quiet) incidents for an idle quiet tick. */
+export function listOpenIncidents(tx: DetectorTx, limit = QUIET_TICK_LIMIT): OpenIncident[] {
+  return stmts(tx).listOpen.all(limit) as OpenIncident[];
+}
+
+/** True when at least one open incident exists (read-only probe for idle ticks). */
+export function hasOpenIncident(tx: DetectorTx): boolean {
+  return listOpenIncidents(tx, 1).length > 0;
 }
 
 export function getIncidentMeta(
@@ -242,12 +262,22 @@ export type QuietCheck = {
   eventAt: number;
   /** false freezes (backlog / partial / unknown coverage). */
   observationComplete: boolean;
+  /**
+   * Seq of the row currently under evaluation. Backlog means rows AFTER this
+   * seq (the cursor advances only after the chunk). On an idle tick, omit or
+   * pass the current cursor tip.
+   */
+  currentSeq?: number;
 };
 
-function hasBacklog(tx: DetectorTx): boolean {
+/**
+ * Backlog for quiet/resolve: rows with seq strictly greater than `afterSeq`.
+ * When `afterSeq` is omitted, uses the persisted inbox cursor.
+ */
+export function hasBacklogAfter(tx: DetectorTx, afterSeq?: number): boolean {
   const s = stmts(tx);
-  const cur = (s.getCursor.get() as { n: number } | undefined)?.n ?? 0;
-  return ((s.backlog.get(cur) as { n: number }).n) > 0;
+  const tip = afterSeq ?? ((s.getCursor.get() as { n: number } | undefined)?.n ?? 0);
+  return ((s.backlog.get(tip) as { n: number }).n) > 0;
 }
 
 function coveredUntil(tx: DetectorTx, signal: string, owner: string): number | null {
@@ -257,12 +287,13 @@ function coveredUntil(tx: DetectorTx, signal: string, owner: string): number | n
 
 /**
  * Advance quiet/resolve when observation is complete. Freezes on backlog,
- * missing coverage, or a coverage gap (covered_until short of the quiet end).
+ * missing coverage, observation gaps / start markers, or a coverage tip that
+ * has not reached the quiet start.
  */
 export function noteQuietOpportunity(tx: DetectorTx, check: QuietCheck): void {
   const open = getOpenIncident(tx, check.signal, check.owner, check.group);
   if (!open) return;
-  if (!check.observationComplete || hasBacklog(tx)) return;
+  if (!check.observationComplete || hasBacklogAfter(tx, check.currentSeq)) return;
 
   const tip = coveredUntil(tx, check.signal, check.owner);
   if (tip === null) return;
@@ -279,7 +310,11 @@ export function noteQuietOpportunity(tx: DetectorTx, check: QuietCheck): void {
   if (meta.quiet_since === undefined) return;
   const needMs = check.windowMs * QUIET_WINDOWS_REQUIRED;
   const quietEnd = meta.quiet_since + needMs;
-  if (tip < quietEnd) return;
+  // Wall/event clock must pass the quiet end (empty-inbox ticks age with now).
+  if (check.eventAt < quietEnd) return;
+  // Coverage must have observed at least through the quiet start.
+  if (tip < meta.quiet_since) return;
+  if (quietBlockedByObservation(tx, meta.quiet_since, quietEnd)) return;
   s.setResolved.run(check.eventAt, 'quiet', open.id);
   writeMeta(tx, check.signal, check.owner, check.group, {
     quiet_since: meta.quiet_since,
@@ -287,7 +322,7 @@ export function noteQuietOpportunity(tx: DetectorTx, check: QuietCheck): void {
   });
 }
 
-/** S3 recovery: success of the same group closes as "recovered". */
+/** S3 / S1 recovery: success of the same group closes as "recovered". */
 export function noteRecovered(
   tx: DetectorTx,
   signal: string,
@@ -313,4 +348,9 @@ export function noteCoverageOnly(
   eventAt: number,
 ): void {
   advanceCoverage(tx, signal, owner, eventAt);
+}
+
+/** Inbox cursor tip (0 when unset). Used by idle quiet ticks as currentSeq. */
+export function inboxCursorSeq(tx: DetectorTx): number {
+  return (stmts(tx).getCursor.get() as { n: number } | undefined)?.n ?? 0;
 }

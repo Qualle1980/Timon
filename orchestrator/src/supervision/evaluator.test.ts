@@ -405,16 +405,17 @@ test('C07: empty inbox — repeated steps and ticks make zero writes; ticks do n
 
 test('C07: the default scheduled path on an empty inbox writes nothing', async () => {
   clearInbox();
-  const before = totalChanges();
+  // startSupervision writes a one-time observation start marker; idle ticks must not.
   let ticks = 0;
   const stop = startSupervision('observe', {
     intervalMs: 2,
     setTimeoutFn: ((fn: () => void, ms: number) => setTimeout(() => { ticks += 1; fn(); }, ms)) as typeof setTimeout,
   });
+  const afterStart = totalChanges();
   for (let i = 0; i < 200 && ticks < 5; i++) await new Promise((r) => setTimeout(r, 5));
   stop();
   assert.ok(ticks >= 5, `only ${ticks} ticks ran`);
-  assert.equal(totalChanges(), before, 'an idle scheduled tick must not write');
+  assert.equal(totalChanges(), afterStart, 'an idle scheduled tick must not write');
   assert.equal(cursor(), 0);
 });
 
