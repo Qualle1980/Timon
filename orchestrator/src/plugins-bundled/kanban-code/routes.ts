@@ -19,7 +19,7 @@ import { isOwnMissionTask } from '../kanban/own-task.js';
 import { mergeCloseRefusal } from '../kanban/routes.js';
 import { parseEmptyBody, parseMergedShaBody, parseWorktreeCreateBody } from '../kanban/task-write-bodies.js';
 import { apiError } from '../../api-error.js';
-import { hookRefusal, observe, runFieldsOf } from '../../supervision/hooks.js';
+import { hookRefusal, missionActorOf, observe, runFieldsOf } from '../../supervision/hooks.js';
 
 export function registerRoutes(app: Router): void {
   const answer = (res: Response, err: unknown): void => {
@@ -94,11 +94,11 @@ export function registerRoutes(app: Router): void {
         const missionId = req.auth!.missionId!;
         // Actor = refusing mission's agent/owner; key includes the refused sha.
         observe('kanban-code.merge_not_proven', () => {
-          const mission = dbApi.getMission(missionId);
+          const actor = missionActorOf(missionId);
           hookRefusal({
             requestKey: `${missionId}:merge_not_proven:${task.id}:${sha}`,
-            ownerUserId: mission?.owner_user_id ?? null,
-            agent: mission?.agent_name ?? 'unknown',
+            ownerUserId: actor.ownerUserId,
+            agent: actor.agent,
             code: 'merge_not_proven',
             missionId,
             ...runFieldsOf(missionId),

@@ -377,6 +377,17 @@ export function noteTurnEnd(ev: BusEvent, now: number = Date.now()): void {
   });
 }
 
+/**
+ * Owner and agent of a mission, for evidence only (the refusing actor of S5).
+ * Supervision-internal read: the result goes into evidence, never back to an
+ * HTTP caller, so routes need no owned-read of their own for it.
+ */
+export function missionActorOf(missionId: string): { ownerUserId: string | null; agent: string } {
+  missionFactsStmt ??= db.prepare(`SELECT owner_user_id AS owner, agent_name AS agent FROM missions WHERE id = ?`);
+  const m = missionFactsStmt.get(missionId) as { owner: string | null; agent: string } | undefined;
+  return { ownerUserId: m?.owner ?? null, agent: m?.agent ?? 'unknown' };
+}
+
 /** Watch turn ends for usage gaps; returns the stop function. */
 export function watchUsageGaps(): () => void {
   const onEvent = (ev: BusEvent) => noteTurnEnd(ev);

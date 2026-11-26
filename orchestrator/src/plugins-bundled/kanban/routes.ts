@@ -14,7 +14,7 @@ import { codeCloseRefusal, effectiveMergeSha, evaluateCodeDone, inspectGitBranch
 export { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal } from '../../code-gate.js';
 import { config } from '../../config/load.js';
 import { CRASH_LOOP_HARD_CEILING, FALLBACK_SCOPES, TASK_TYPES, db, dbApi, isCodeOnlyPipeline, isFallbackScope, isTaskType, normalizeTaskStatusInput, rowVisible, type TaskDeleteOutcome, type TaskDeleteResult, type TaskRow, type TaskType } from '../../db.js';
-import { hookOutcome, hookRefusal, observe, runFieldsOf } from '../../supervision/hooks.js';
+import { hookOutcome, hookRefusal, missionActorOf, observe, runFieldsOf } from '../../supervision/hooks.js';
 import { forbidden, forbiddenBody, isMissionAuth, isPersonAuth, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { resolveTaskLlm, type SeriesLlmChoice } from '../../dispatcher.js';
@@ -397,11 +397,11 @@ function rejectUnprovenClose(
       const missionId = req.auth!.missionId!;
       const refusedSha = sha ?? 'none';
       observe('kanban.merge_not_proven', () => {
-        const mission = dbApi.getMission(missionId);
+        const actor = missionActorOf(missionId);
         hookRefusal({
           requestKey: `${missionId}:merge_not_proven:${task.id}:${refusedSha}`,
-          ownerUserId: mission?.owner_user_id ?? null,
-          agent: mission?.agent_name ?? 'unknown',
+          ownerUserId: actor.ownerUserId,
+          agent: actor.agent,
           code: 'merge_not_proven',
           missionId,
           ...runFieldsOf(missionId),
