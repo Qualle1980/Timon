@@ -34,8 +34,19 @@ export type InboxRow = {
   data: string;
 };
 
-/** Transaction handle passed to detectors: statements run in the evaluator's IMMEDIATE txn. */
-export type DetectorTx = Pick<Database.Database, 'prepare' | 'exec'>;
+/** A statement a detector may run: only these three calls, each refused once the transaction ended. */
+export type DetectorStatement = {
+  run(...params: unknown[]): Database.RunResult;
+  get(...params: unknown[]): unknown;
+  all(...params: unknown[]): unknown[];
+};
+
+/**
+ * Transaction handle passed to detectors: statements run in the evaluator's
+ * IMMEDIATE txn. No native statement, database, exec, bind or iterator is
+ * reachable through it, so nothing can be kept and used after the commit.
+ */
+export type DetectorTx = { prepare(sql: string): DetectorStatement };
 
 export type Detector = {
   apply(row: InboxRow, tx: DetectorTx): void;
@@ -176,54 +187,48 @@ function guardedTx(database: Database.Database, isOpen: () => boolean): Detector
   const check = () => {
     if (!isOpen()) throw new Error('[supervision] detector used the transaction after it ended');
   };
-  const guarded = new Set<PropertyKey>(['run', 'get', 'all', 'iterate']);
-  return {
-    exec(sql: string) {
+  return Object.freeze({
+    prepare(sql: string): DetectorStatement {
       check();
-      return database.exec(sql);
-    },
-    prepare(sql: string) {
-      check();
-      const stmt = database.prepare(sql);
-      return new Proxy(stmt, {
-        get(target, prop) {
-          const value = Reflect.get(target, prop, target) as unknown;
-          if (typeof value !== 'function') return value;
-          if (!guarded.has(prop)) return value.bind(target);
-          return (...args: unknown[]) => {
-            check();
-            return (value as (...a: unknown[]) => unknown).apply(target, args);
-          };
-        },
+      const stmt = database.prepare(sql); // stays in this closure, never handed out
+      return Object.freeze({
+        run: (...params: unknown[]) => { check(); return stmt.run(...params); },
+        get: (...params: unknown[]) => { check(); return stmt.get(...params); },
+        all: (...params: unknown[]) => { check(); return stmt.all(...params); },
       });
     },
-  } as DetectorTx;
+  });
 }
 
 function runChunk(
   database: Database.Database,
-  stmts: Stmts,
+  stmtsOf: () => Stmts,
   opts: Required<Pick<EvaluateOptions, 'maxRows' | 'budgetMs' | 'clock' | 'detector'>>,
 ): EvaluateResult {
   // Every statement of the step, the idle probe and the backlog count included,
   // runs under the short busy timeout: a lock never holds the event loop.
   return withShortBusyTimeout(database, () => {
-    const backlogNow = (): number => (stmts.backlog.get(SUPERVISION_CURSOR_NAME) as { n: number }).n;
+    let stmts: Stmts | null = null;
+    const backlogNow = (): number => (stmts!.backlog.get(SUPERVISION_CURSOR_NAME) as { n: number }).n;
+    let processed = 0;
+    let committed = false;
     try {
+      // Preparing can read the schema, so it is under the short timeout too.
+      const st = stmtsOf();
+      stmts = st;
       // Idle check outside any transaction: under WAL a read never waits for a
       // writer, so an idle tick neither takes nor waits for the write lock. A row
       // committed right after this check is picked up by the next tick.
-      if (!stmts.hasNew.get(SUPERVISION_CURSOR_NAME)) {
+      if (!st.hasNew.get(SUPERVISION_CURSOR_NAME)) {
         return { more: false, backlog: 0, processed: 0 };
       }
-      let processed = 0;
       let open = false;
       const tx = guardedTx(database, () => open);
       try {
         database.transaction(() => {
           open = true;
-          const cur = (stmts.getCursor.get(SUPERVISION_CURSOR_NAME) as { n: number } | undefined)?.n ?? 0;
-          const batch = stmts.readRows.all(cur, opts.maxRows) as InboxRow[];
+          const cur = (st.getCursor.get(SUPERVISION_CURSOR_NAME) as { n: number } | undefined)?.n ?? 0;
+          const batch = st.readRows.all(cur, opts.maxRows) as InboxRow[];
           if (batch.length === 0) return; // Idle: do not touch the cursor row.
           const deadline = opts.clock() + opts.budgetMs;
           let lastSeq = 0;
@@ -240,8 +245,9 @@ function runChunk(
             lastSeq = row.seq;
             processed += 1;
           }
-          if (processed > 0) stmts.setCursor.run(SUPERVISION_CURSOR_NAME, lastSeq);
+          if (processed > 0) st.setCursor.run(SUPERVISION_CURSOR_NAME, lastSeq);
         }).immediate();
+        committed = true;
       } finally {
         open = false;
       }
@@ -250,10 +256,12 @@ function runChunk(
       return { more: backlog > 0, backlog, processed };
     } catch (err) {
       if (!isBusy(err)) throw err;
-      // Locked: nothing was done. The count is best effort; `busy` says to retry.
+      // Locked. Either nothing was done (processed 0), or the chunk committed and
+      // only the backlog read after it was locked: the committed work still counts.
       let backlog = 0;
-      try { backlog = backlogNow(); } catch (e) { if (!isBusy(e)) throw e; }
-      return { more: true, backlog, processed: 0, busy: true };
+      try { if (stmts) backlog = backlogNow(); } catch (e) { if (!isBusy(e)) throw e; }
+      // A lock at COMMIT (rollback journal) rolls the chunk back: then nothing counts.
+      return { more: true, backlog, processed: committed ? processed : 0, busy: true };
     }
   });
 }
@@ -268,8 +276,7 @@ export function evaluateStepWith(
   database: Database.Database,
   opts: EvaluateOptions = {},
 ): EvaluateResult {
-  const stmts = database === db ? mainStmts : stmtsFor(database);
-  return runChunk(database, stmts, {
+  return runChunk(database, () => (database === db ? mainStmts : stmtsFor(database)), {
     maxRows: opts.maxRows ?? DEFAULT_MAX_ROWS,
     budgetMs: opts.budgetMs ?? DEFAULT_BUDGET_MS,
     clock: opts.clock ?? (() => performance.now()),
