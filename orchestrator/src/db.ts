@@ -1995,7 +1995,6 @@ CREATE TABLE IF NOT EXISTS supervision_inbox (
   data TEXT NOT NULL DEFAULT '{}',
   UNIQUE(kind, logical_key)
 );
-CREATE INDEX IF NOT EXISTS idx_supervision_inbox_seq ON supervision_inbox(seq);
 CREATE INDEX IF NOT EXISTS idx_supervision_inbox_arrived ON supervision_inbox(arrived_at);
 
 -- Evidence without a verified owner never enters the inbox; counted per kind/day.

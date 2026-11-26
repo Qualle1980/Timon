@@ -55,14 +55,18 @@ export type EvaluateOptions = {
 
 const noopDetector: Detector = { apply() { /* GA-1-B registers real detectors */ } };
 
-/** Deterministic incident id: signal|owner|group|startSeq (no truncating encoding). */
+/**
+ * Deterministic incident id from (signal, owner, group, startSeq). A JSON array,
+ * not a joined string: an owner or a group holding the separator could
+ * otherwise give two different incidents the same id.
+ */
 export function makeIncidentId(
   signal: string,
   ownerUserId: string,
   groupKey: string,
   startSeq: number,
 ): string {
-  return `${signal}|${ownerUserId}|${groupKey}|${startSeq}`;
+  return JSON.stringify([signal, ownerUserId, groupKey, startSeq]);
 }
 
 /**
@@ -110,6 +114,7 @@ function withBusyRetry<T>(fn: () => T): T {
 
 type Stmts = {
   getCursor: Database.Statement;
+  hasNew: Database.Statement;
   readRows: Database.Statement;
   setCursor: Database.Statement;
   backlog: Database.Statement;
@@ -119,6 +124,11 @@ function stmtsFor(database: Database.Database): Stmts {
   return {
     getCursor: database.prepare(
       `SELECT last_seq AS n FROM supervision_cursor WHERE name = ?`,
+    ),
+    hasNew: database.prepare(
+      `SELECT 1 FROM supervision_inbox
+        WHERE seq > COALESCE((SELECT last_seq FROM supervision_cursor WHERE name = ?), 0)
+        LIMIT 1`,
     ),
     readRows: database.prepare(
       `SELECT seq, kind, logical_key, owner_user_id, event_at, arrived_at, data
@@ -144,6 +154,12 @@ function runChunk(
   stmts: Stmts,
   opts: Required<Pick<EvaluateOptions, 'maxRows' | 'budgetMs' | 'clock' | 'detector'>>,
 ): EvaluateResult {
+  // Idle check outside any transaction: under WAL a read never waits for a
+  // writer, so an idle tick neither takes nor waits for the write lock. A row
+  // committed right after this check is picked up by the next tick.
+  if (!stmts.hasNew.get(SUPERVISION_CURSOR_NAME)) {
+    return { more: false, backlog: 0, processed: 0 };
+  }
   return withBusyRetry(() => {
     let processed = 0;
     let lastSeq = 0;

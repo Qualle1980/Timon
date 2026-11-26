@@ -4,7 +4,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { createRequire } from 'node:module';
@@ -215,8 +216,10 @@ test('C04: commit then restart (second connection) — no double process, incide
   db2.close();
 });
 
-test('C05: two connections evaluating concurrently — no double, none lost', async () => {
+test('C05: two connections evaluating in turn — no double, none lost', async () => {
   clearInbox();
+  db.exec(`CREATE TABLE IF NOT EXISTS test_c05_seen (seq INTEGER NOT NULL)`);
+  db.exec(`DELETE FROM test_c05_seen`);
   const N = 40;
   for (let i = 0; i < N; i++) {
     recordEvidence({
@@ -231,14 +234,10 @@ test('C05: two connections evaluating concurrently — no double, none lost', as
   };
   const a = open();
   const b = open();
+  // A plain INSERT (no OR IGNORE): a row processed twice shows up twice.
   const detector: Detector = {
     apply(row, tx) {
-      const id = `seen:${row.seq}`;
-      tx.prepare(
-        `INSERT OR IGNORE INTO supervision_incidents
-           (id, signal, owner_user_id, group_key, state, started_at, updated_at)
-         VALUES (?, 'S1', ?, ?, 'active', ?, ?)`,
-      ).run(id, row.owner_user_id, id, row.event_at, row.event_at);
+      tx.prepare(`INSERT INTO test_c05_seen (seq) VALUES (?)`).run(row.seq);
     },
   };
   const drain = async (conn: import('better-sqlite3').Database) => {
@@ -247,18 +246,86 @@ test('C05: two connections evaluating concurrently — no double, none lost', as
       const r = evaluateStepWith(conn, { maxRows: 3, budgetMs: 60_000, detector });
       if (++guard > 200) throw new Error('C05 endless loop');
       if (!r.more && r.processed === 0) break;
-      // Yield so the sibling drain can interleave and hit SQLITE_BUSY.
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
   };
   await Promise.all([drain(a), drain(b)]);
-  const seen = (db.prepare(
-    `SELECT COUNT(*) AS n FROM supervision_incidents WHERE id LIKE 'seen:%'`,
-  ).get() as { n: number }).n;
-  assert.equal(seen, N);
+  const seen = db.prepare(
+    `SELECT COUNT(*) AS n, COUNT(DISTINCT seq) AS d FROM test_c05_seen`,
+  ).get() as { n: number; d: number };
+  assert.deepEqual(seen, { n: N, d: N });
   assert.equal(backlog(), 0);
   a.close();
   b.close();
+});
+
+test('C05: two processes evaluating at the same time — no double, none lost', async () => {
+  clearInbox();
+  db.exec(`CREATE TABLE IF NOT EXISTS test_c05_seen (seq INTEGER NOT NULL)`);
+  db.exec(`DELETE FROM test_c05_seen`);
+  const N = 300;
+  for (let i = 0; i < N; i++) {
+    recordEvidence({
+      kind: 'outcome', logicalKey: `c05p-${i}`, ownerUserId: 'u', eventAt: i, data: {},
+    });
+  }
+  const evaluatorUrl = new URL('./evaluator.ts', import.meta.url).href;
+  const runner = join(home, 'c05-runner.mts');
+  writeFileSync(runner, `
+const { evaluateStep } = await import(${JSON.stringify(evaluatorUrl)});
+const detector = { apply(row, tx) { tx.prepare('INSERT INTO test_c05_seen (seq) VALUES (?)').run(row.seq); } };
+let guard = 0;
+for (;;) {
+  const r = evaluateStep({ maxRows: 2, budgetMs: 60000, detector });
+  if (++guard > 5000) throw new Error('endless loop');
+  if (!r.more && r.processed === 0) break;
+}
+process.stdout.write('done');
+`);
+  const run = () => new Promise<string>((resolve, reject) => {
+    const child = spawn(process.execPath, ['--import', 'tsx', runner], {
+      env: { ...process.env, TIMON_HOME: home },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 60_000,
+    });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+    child.stderr.on('data', (d: Buffer) => { err += d.toString(); });
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error(`exit ${code}: ${err.slice(-800)}`))));
+  });
+  const outs = await Promise.all([run(), run()]);
+  assert.deepEqual(outs, ['done', 'done']);
+  const seen = db.prepare(
+    `SELECT COUNT(*) AS n, COUNT(DISTINCT seq) AS d FROM test_c05_seen`,
+  ).get() as { n: number; d: number };
+  assert.deepEqual(seen, { n: N, d: N });
+  assert.equal(backlog(), 0);
+});
+
+test('incident ids of different (owner, group) pairs never collide', () => {
+  assert.notEqual(makeIncidentId('S3', 'a|b', 'c', 1), makeIncidentId('S3', 'a', 'b|c', 1));
+  assert.equal(makeIncidentId('S3', 'a', 'b', 1), makeIncidentId('S3', 'a', 'b', 1));
+});
+
+test('idle step takes no write lock: another writer holding the lock does not block it', () => {
+  clearInbox();
+  const other = new Database(join(home, 'timon.db'));
+  const before = db.pragma('busy_timeout', { simple: true }) as number;
+  db.pragma('busy_timeout = 50');
+  try {
+    other.exec('BEGIN IMMEDIATE');
+    const t0 = performance.now();
+    const r = evaluateStep({ maxRows: 10, budgetMs: 60_000 });
+    const ms = performance.now() - t0;
+    assert.deepEqual(r, { more: false, backlog: 0, processed: 0 });
+    assert.ok(ms < 40, `idle step waited ${ms.toFixed(1)} ms for the write lock`);
+  } finally {
+    other.exec('ROLLBACK');
+    other.close();
+    db.pragma(`busy_timeout = ${before}`);
+  }
 });
 
 test('C06 (evaluator): duplicate evidence is seen once by the detector', () => {
