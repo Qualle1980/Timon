@@ -102,6 +102,14 @@ export type PushPlan = {
  * destination is always spelled out (repository, remote, url, branch, count),
  * and a remote other than the upstream is painted as a danger.
  */
+/**
+ * Body of the upload request: it names the remote the confirmation showed,
+ * so a default changed while the dialog was open is not where the branch goes.
+ */
+export function uploadRequestBody(branch: string, remote: string | null): { branch: string; remote?: string } {
+  return remote ? { branch, remote } : { branch };
+}
+
 export function pushConfirmation(p: PushPlan): ConfirmRequest {
   const vars = { branch: p.branch, remote: p.remote, url: p.url };
   const title = !p.published

@@ -41,7 +41,7 @@ import { t } from '@/lib/i18n';
 import { responseErrorText } from '@/lib/permission-refusal';
 import { cn } from '@/lib/utils';
 import { agoLabel } from './git-format';
-import { defaultPushRemote, publishTone, publishView, pushConfirmation, remotePending } from './git-publish-view';
+import { defaultPushRemote, publishTone, publishView, pushConfirmation, remotePending, uploadRequestBody } from './git-publish-view';
 import { GitRemotesDialog } from './git-remotes-dialog';
 
 /** The repository as one reads it, `owner/name`, not the whole url. */
@@ -183,7 +183,8 @@ export function GitPublish({ g, repo = null, repoName = null }: {
       ahead: elsewhere ? there?.ahead ?? null : ahead,
     }));
     if (!yes) return;
-    await act('push', elsewhere ? { branch: target, remote: pushRemote } : { branch: target });
+    // The remote the dialog showed, not whatever is the default by the time it arrives.
+    await act('push', uploadRequestBody(target, pushRemote ?? g.remote_name ?? null));
   };
 
   return (

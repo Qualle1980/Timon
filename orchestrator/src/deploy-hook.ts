@@ -78,7 +78,9 @@ function gitChangedFiles(dir: string, sha: string): Promise<string[]> {
 
 /**
  * Whether the checkout docker would build is the approved merge: HEAD is that
- * commit and no tracked file differs from it. Anything unreadable is no match.
+ * commit, no tracked file differs and no untracked file lies beside it (an
+ * override or a context file changes the build). Files git ignores are not
+ * seen here. Anything unreadable is no match.
  */
 export async function checkoutIsAt(repoDir: string, sha: string): Promise<boolean> {
   if (!existsSync(repoDir)) return false;
@@ -86,7 +88,7 @@ export async function checkoutIsAt(repoDir: string, sha: string): Promise<boolea
   try {
     const [head, status] = await Promise.all([
       host.execAsync('git', ['-C', repoDir, 'rev-parse', '--verify', 'HEAD^{commit}'], {}),
-      host.execAsync('git', ['-C', repoDir, 'status', '--porcelain', '--untracked-files=no'], {}),
+      host.execAsync('git', ['-C', repoDir, 'status', '--porcelain', '--untracked-files=normal'], {}),
     ]);
     return head.code === 0 && status.code === 0
       && head.stdout.trim().toLowerCase() === sha.trim().toLowerCase()
@@ -94,6 +96,16 @@ export async function checkoutIsAt(repoDir: string, sha: string): Promise<boolea
   } catch {
     return false;
   }
+}
+
+/**
+ * `docker compose` arguments of a rebuild. The compose file is named, so no
+ * `docker-compose.override.yml` beside it joins in unasked.
+ */
+export function composeRebuildArgs(repoDir: string, service: string): string[] {
+  const file = ['docker-compose.yml', 'compose.yml'].map((f) => join(repoDir, f)).find((f) => existsSync(f))
+    ?? join(repoDir, 'docker-compose.yml');
+  return ['compose', '-f', file, 'up', '-d', '--build', service];
 }
 
 function rebuildService(repoDir: string, service: string, task: TaskRow, sha: string): void {
@@ -106,7 +118,7 @@ function rebuildService(repoDir: string, service: string, task: TaskRow, sha: st
   console.log(`[deploy] rebuild of service \`${service}\` after person approval (merge ${sha.slice(0, 8)}, repo ${repoDir})`);
   void getHost().execAsync(
     DOCKER_BIN,
-    ['compose', 'up', '-d', '--build', service],
+    composeRebuildArgs(repoDir, service),
     { cwd: repoDir, timeout: 15 * 60_000, maxBuffer: 16 * 1024 * 1024 },
   ).then((r) => {
     inFlight.delete(key);

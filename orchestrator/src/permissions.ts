@@ -1364,7 +1364,7 @@ export function resolvePermission(
   //   on its own: DO NOT inject a message (would break the turn's stream).
   // - process dead (mission no longer in memory) → we cannot reinject: we
   //   escalate so the user relaunches the mission.
-  if (final.behavior === 'allow') {
+  if (final.behavior === 'allow' && replaysLateAnswer(p.tool_name)) {
     nudgeIfOrphaned(p, final).catch((err) =>
       console.error(`[permissions] re-trigger ${p.mission_id.slice(0, 8)}: ${(err as Error).message}`),
     );
@@ -1441,6 +1441,15 @@ export function buildContinuation(p: Omit<Pending, 'resolve'>, final: Permission
     `[system] Permission granted (late) for tool \`${p.tool_name}\`. ` +
     `If this action was needed and could not be carried out for lack of timely authorization, resume it now. Otherwise ignore this message.`
   );
+}
+
+/**
+ * Whether a late Allow is replayed into the mission. `deploy_rebuild` is the
+ * daemon's own question after the merge finished (P24.3): no agent waits on
+ * it, and replaying would reopen the finished merge mission.
+ */
+export function replaysLateAnswer(toolName: string): boolean {
+  return toolName !== 'deploy_rebuild';
 }
 
 async function nudgeIfOrphaned(p: Omit<Pending, 'resolve'>, final: PermissionDecision): Promise<void> {

@@ -425,3 +425,27 @@ test('the question runs the git of the host: a planted ssh command is not execut
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// A remote with branches but no HEAD (HEAD on a branch with no commit yet)
+// cannot say which branch is its default: refused, never assumed free. A
+// remote with no branch at all has nothing to protect yet.
+test('a remote with branches but no default branch refuses the upload', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-git-nohead-'));
+  try {
+    const repo = join(root, 'repo');
+    const bare = join(root, 'origin.git');
+    execFileSync('git', ['init', '-q', '-b', 'trunk', repo]);
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'trunk', bare]);
+    git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'first');
+    git(repo, 'branch', 'feature');
+    git(repo, 'remote', 'add', 'origin', bare);
+    assert.equal((await decidePushTarget(repo, 'feature')).refuse, false, 'an empty remote has nothing to protect');
+    git(repo, 'push', '-q', bare, 'trunk:other');
+    const trunk = await decidePushTarget(repo, 'trunk');
+    assert.equal(trunk.refuse, true, 'the unborn default of a remote with branches');
+    const feature = await decidePushTarget(repo, 'feature');
+    assert.equal(feature.refuse, true, 'any branch while the remote names no default');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

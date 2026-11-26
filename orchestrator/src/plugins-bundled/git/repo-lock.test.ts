@@ -4,7 +4,11 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withRepoLock } from './repo-lock.js';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { repoLockKey, withRepoLock } from './repo-lock.js';
 
 test('work on the same repository runs one after the other', async () => {
   const order: string[] = [];
@@ -30,6 +34,23 @@ test('another repository does not wait', async () => {
   assert.equal(await withRepoLock('/b', async () => 'done'), 'done');
   release();
   await slow;
+});
+
+test('a linked worktree shares the lock of its main checkout', () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-repo-lock-'));
+  try {
+    const main = join(root, 'main');
+    execFileSync('git', ['init', '-q', '-b', 'main', main]);
+    execFileSync('git', ['-C', main, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'a']);
+    const linked = join(root, 'linked');
+    execFileSync('git', ['-C', main, 'worktree', 'add', '-q', '-b', 'side', linked]);
+    assert.equal(repoLockKey(linked), repoLockKey(main));
+    const other = join(root, 'other');
+    execFileSync('git', ['init', '-q', '-b', 'main', other]);
+    assert.notEqual(repoLockKey(other), repoLockKey(main));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('a failure releases the lock and reaches its caller', async () => {

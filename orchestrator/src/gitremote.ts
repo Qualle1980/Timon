@@ -655,8 +655,15 @@ export async function createRemote(
  *  fails on a branch that was never published. A push to another remote than
  *  that one never touches the upstream: it publishes a copy, the branch keeps
  *  tracking where it did. */
-export async function push(slug: string, branch?: string, repo?: string, remote?: string): Promise<GitRemoteStatus> {
-  const cwd = workCwd(slug, repo);
+export async function push(
+  slug: string,
+  branch?: string,
+  repo?: string,
+  remote?: string,
+  /** `cwd`: the folder the caller already checked (P24.5), used as it is. */
+  opts: { cwd?: string } = {},
+): Promise<GitRemoteStatus> {
+  const cwd = opts.cwd ?? workCwd(slug, repo);
 
   const before = await buildStatus(slug, cwd);
   const targetBranch = branch ?? before.branch;

@@ -679,6 +679,42 @@ function enrich(row: BrowserSessionRow): BrowserSession {
 const VERIFY_THROTTLE_MS = 5_000;
 let lastVerifyAt = 0;
 
+/** Containers found hardened once: not inspected again on every check. */
+const knownHardened = new Set<string>();
+
+/**
+ * A browser started before P24.4 may still run (seccomp unconfined, default
+ * capabilities) after an upgrade, and a new mission would attach to it over
+ * CDP. Each running browser is inspected once; one without the hardening is
+ * removed with its relays, taken out of `live` and marked stopped. Its profile
+ * stays: the next start, after the same approval, recreates it hardened.
+ * Returns the projects removed. Injectable docker for tests.
+ */
+export function retireUnhardenedBrowsers(
+  rows: readonly Pick<BrowserSessionRow, 'project' | 'container_name'>[],
+  live: Set<string>,
+  exec: (args: string[], timeout: number) => Run = run,
+): string[] {
+  const retired: string[] = [];
+  for (const row of rows) {
+    const name = row.container_name;
+    if (!live.has(name) || knownHardened.has(name)) continue;
+    if (runsHardened(name, exec)) { knownHardened.add(name); continue; }
+    // Relays first: docker refuses to remove a container whose network stack another borrows.
+    exec(['rm', '-f', proxyName(row.project)], STOP_TIMEOUT_MS);
+    exec(['rm', '-f', webProxyName(row.project)], STOP_TIMEOUT_MS);
+    const removed = exec(['rm', '-f', name], STOP_TIMEOUT_MS);
+    live.delete(name);
+    dbApi.setBrowserSessionStatus(row.project, 'stopped');
+    retired[retired.length] = row.project;
+    console.warn(
+      `[browser] ${row.project}: container ran without the P24.4 hardening, `
+      + `${removed.ok ? 'removed' : `not removed (${removed.err})`}; start it again to recreate it`,
+    );
+  }
+  return retired;
+}
+
 /**
  * Live-check that DB statuses match the living Docker containers. Unlike
  * `reconcileBrowserSessions`, this version restarts NOTHING (no proxy, no
@@ -693,6 +729,7 @@ export function verifyBrowserStatuses(): void {
   const rows = dbApi.listBrowserSessions();
   if (!rows.length) return;
   const live = runningBrowserContainers();
+  retireUnhardenedBrowsers(rows, live);
   const { toStop, toStart } = diffSessions(rows, live);
   for (const project of toStop) {
     dbApi.setBrowserSessionStatus(project, 'stopped');
@@ -929,6 +966,7 @@ export function reconcileBrowserSessions(): void {
   if (!probe.ok) return;
 
   const live = runningBrowserContainers();
+  retireUnhardenedBrowsers(rows, live);
   const proxies = runningProxyContainers();
 
   const { toStop, toStart } = diffSessions(rows, live);

@@ -3,7 +3,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultPushRemote, publishTone, publishView, pushConfirmation, remotePending } from './git-publish-view';
+import { defaultPushRemote, publishTone, publishView, pushConfirmation, remotePending, uploadRequestBody } from './git-publish-view';
 import type { GitRemote } from '@/lib/git-store';
 
 const base: GitRemote = {
@@ -114,4 +114,12 @@ test('another remote than the upstream keeps the stronger warning', () => {
   assert.match(c.description ?? '', /5 commits of main will be published on mirror \(backup\/p\)/);
   assert.equal(c.destructive, true);
   assert.equal(c.confirmLabel, 'Push to mirror');
+});
+
+// P24.5: the request names the remote the dialog showed, so a default
+// remote changed while the dialog was open is not where the branch goes.
+test('the upload request names the remote the confirmation showed', () => {
+  assert.deepEqual(uploadRequestBody('topic', 'origin'), { branch: 'topic', remote: 'origin' });
+  assert.deepEqual(uploadRequestBody('topic', 'mirror'), { branch: 'topic', remote: 'mirror' });
+  assert.deepEqual(uploadRequestBody('topic', null), { branch: 'topic' });
 });

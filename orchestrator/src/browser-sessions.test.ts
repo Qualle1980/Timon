@@ -28,6 +28,7 @@ import {
   containerName,
   diffSessions,
   ensureBrowserNetwork,
+  retireUnhardenedBrowsers,
   startBrowserSession,
   hashPages,
   isIdleExpired,
@@ -437,16 +438,20 @@ for (const [label, config, info] of [
   test(`P24.4: a running browser that ${label} is not reused without approval`, async () => {
     const slug = `old-${Date.now().toString(36)}-${label.length}`;
     seedRunning(slug, 9312);
-    const d = runningDocker(slug, config, { info: info ?? JSON.stringify([]) });
+    // A daemon with seccomp unless the case is about the daemon: only the
+    // container's own settings decide here.
+    const d = runningDocker(slug, config, { info: info ?? SECCOMP_DAEMON });
     await assert.rejects(
       () => startBrowserSession(slug, null, { caller: { person: false }, exec: d.exec }),
       (err: Error) => /person's approval|permission card/i.test(err.message),
     );
-    // A person's request goes on to the seccomp check and recreation, never a reuse.
-    await assert.rejects(
-      () => startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec }),
-      (err: Error) => /seccomp/i.test(err.message),
-    );
+    if (info) {
+      // A person's request goes on to the seccomp check, never a reuse.
+      await assert.rejects(
+        () => startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec }),
+        (err: Error) => /seccomp/i.test(err.message),
+      );
+    }
     assert.ok(!d.calls.some((c) => c.startsWith('rm')), `nothing removed before the checks: ${d.calls.join(' | ')}`);
   });
 }
@@ -475,6 +480,37 @@ test('P24.4: a browser started while the card waited is kept', async () => {
   const session = await pending;
   assert.equal(session.status, 'running');
   assert.ok(!d.calls.some((c) => c.startsWith('rm') || c.startsWith('run')), `kept as it is: ${d.calls.join(' | ')}`);
+});
+
+// After an upgrade a browser started before P24.4 may still run: a new
+// mission would attach to it over CDP. The status check removes it once.
+test('P24.4: a running browser without the hardening is removed and marked stopped', () => {
+  const stamp = Date.now().toString(36);
+  const good = `keep-${stamp}`;
+  const bad = `legacy-${stamp}`;
+  seedRunning(good, 9314);
+  seedRunning(bad, 9315);
+  const calls: string[] = [];
+  const exec = (args: string[], _timeout: number): Run => {
+    calls[calls.length] = args.join(' ');
+    if (args[0] === 'inspect') {
+      const legacy = args.includes(`timon-browser-${bad}`);
+      return { ok: true, out: JSON.stringify(legacy ? { ...HARDENED, SecurityOpt: ['seccomp=unconfined'] } : HARDENED), err: '' };
+    }
+    return { ok: true, out: '', err: '' };
+  };
+  const rows = dbApi.listBrowserSessions().filter((row) => row.project === good || row.project === bad);
+  const live = new Set([`timon-browser-${good}`, `timon-browser-${bad}`]);
+  assert.deepEqual(retireUnhardenedBrowsers(rows, live, exec), [bad]);
+  assert.equal(dbApi.getBrowserSession(bad)?.status, 'stopped');
+  assert.equal(dbApi.getBrowserSession(good)?.status, 'running');
+  assert.ok(!live.has(`timon-browser-${bad}`) && live.has(`timon-browser-${good}`));
+  assert.ok(calls.includes(`rm -f timon-browser-${bad}`), calls.join(' | '));
+  assert.ok(!calls.some((c) => c.startsWith('rm') && c.includes(good)), calls.join(' | '));
+  // A browser found hardened is not inspected again on every check.
+  const before = calls.length;
+  retireUnhardenedBrowsers(rows.filter((row) => row.project === good), new Set([`timon-browser-${good}`]), exec);
+  assert.equal(calls.length, before);
 });
 
 /* ── nommage et labels Traefik ───────────────────────────────────────────── */

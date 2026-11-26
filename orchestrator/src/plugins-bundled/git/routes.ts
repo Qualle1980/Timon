@@ -37,7 +37,7 @@ import { checkRemoteUrl, REMOTE_URL_MAX, REMOTE_URL_MESSAGES } from '../../git-r
 import { apiError } from '../../api-error.js';
 import { discoverRepos, REPO_PATH, resolveRepoCwd } from '../../project-repos.js';
 import { decideDeleteTarget, decidePushTarget } from './protected-branch.js';
-import { withRepoLock } from './repo-lock.js';
+import { repoLockKey, withCheckoutLock, withRepoLock } from './repo-lock.js';
 
 /** Resolves a project's host working dir from its meta. Returns null if the
  *  project has no `cwd` configured. */
@@ -177,7 +177,7 @@ function workCwdOr400(slug: string, repo: string | undefined, res: Response): st
 function repoKey(slug: string, repo: string | undefined): string {
   const cwd = resolveProjectCwd(slug);
   if (cwd) {
-    try { return resolveRepoCwd(cwd, repo); } catch { /* the route answers the error itself */ }
+    try { return repoLockKey(resolveRepoCwd(cwd, repo)); } catch { /* the route answers the error itself */ }
   }
   return `project:${slug}:${repo ?? ''}`;
 }
@@ -287,14 +287,15 @@ export function registerRoutes(app: Router): void {
     const cwd = workCwdOr400(params.slug, query.repo, res);
     if (!cwd) return;
     // Check and publish as one step: no remote change slips in between (P24.5).
-    await withRepoLock(cwd, async () => {
+    await withCheckoutLock(cwd, async () => {
       const decision = await decidePushTarget(cwd, body.branch || undefined, { remote: body.remote });
       if (decision.refuse) {
         refuseProtected(res, decision);
         return;
       }
       try {
-        res.json({ git: await gitRemotePush(params.slug, decision.target, query.repo, body.remote) });
+        // The folder just checked, never the project's folder read again.
+        res.json({ git: await gitRemotePush(params.slug, decision.target, query.repo, body.remote, { cwd }) });
       } catch (err) { res.status(400).json(apiError('git_push_failed', (err as Error).message, { detail: (err as Error).message })); }
     });
   });
@@ -374,7 +375,7 @@ export function registerRoutes(app: Router): void {
     const { slug, branch, force, repo } = body;
     const cwd = workCwdOr400(slug, repo, res);
     if (!cwd) return;
-    await withRepoLock(cwd, async () => {
+    await withCheckoutLock(cwd, async () => {
       const decision = await decideDeleteTarget(cwd, branch);
       if (decision.refuse) {
         refuseProtected(res, decision);

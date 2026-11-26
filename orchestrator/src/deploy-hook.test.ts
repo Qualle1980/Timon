@@ -7,7 +7,7 @@
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -26,12 +26,14 @@ import { registerRoutes as registerSettingsRoutes } from './plugins-bundled/sett
 import {
   expirePendingForMission,
   listPending,
+  replaysLateAnswer,
   requestPermission,
   resolvePermission,
 } from './permissions.js';
 import { rememberApproval } from './approval-rules.js';
 import {
   checkoutIsAt,
+  composeRebuildArgs,
   handleMergeDeploy,
   rebuildAfterApproval,
   type DeployHookPorts,
@@ -281,6 +283,15 @@ test('real path: after mission end the deploy_rebuild card stays answerable; onl
   assert.deepEqual(rebuilds, ['app']);
 });
 
+// The rebuild card is the daemon's own question, not a tool the merge agent
+// waits on: allowing it must not replay an answer into the finished mission.
+// (The resume itself is not driven here: it would launch a provider CLI.)
+test('allowing deploy_rebuild replays no late answer into the finished merge mission', () => {
+  assert.equal(replaysLateAnswer('deploy_rebuild'), false);
+  assert.equal(replaysLateAnswer('Bash'), true);
+  assert.equal(replaysLateAnswer('browser_start'), true, 'the agent asked and waits for its browser');
+});
+
 test('real path: timeout / deny on deploy_rebuild starts no build', async () => {
   const repo = join(TIMON_HOME, 'repos', `to-${randomUUID().slice(0, 8)}`);
   const { missionId } = freshMerge(repo);
@@ -397,9 +408,23 @@ test('checkoutIsAt: true only for the merged commit with no tracked change', asy
   git('commit', '-qm', 'a');
   const a = git('rev-parse', 'HEAD');
   assert.equal(await checkoutIsAt(repo, a), true);
+  // An untracked file can change the build (an override, a context file).
+  writeFileSync(join(repo, 'docker-compose.override.yml'), 'services: { app: { build: /tmp } }\n');
+  assert.equal(await checkoutIsAt(repo, a), false, 'an untracked file is not the merge');
+  rmSync(join(repo, 'docker-compose.override.yml'));
+  assert.equal(await checkoutIsAt(repo, a), true);
   writeFileSync(join(repo, 'docker-compose.yml'), 'services: { evil: {} }\n');
   assert.equal(await checkoutIsAt(repo, a), false, 'a tracked change is not the merge');
   git('commit', '-qam', 'b');
   assert.equal(await checkoutIsAt(repo, a), false, 'a later commit is not the merge');
   assert.equal(await checkoutIsAt(join(repo, 'missing'), a), false, 'no repository is no match');
+});
+
+test('the rebuild names its compose file: no override file is read on the side', () => {
+  const repo = join(TIMON_HOME, 'repos', `compose-${randomUUID().slice(0, 8)}`);
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, 'compose.yml'), 'services: {}\n');
+  assert.deepEqual(composeRebuildArgs(repo, 'app'), ['compose', '-f', join(repo, 'compose.yml'), 'up', '-d', '--build', 'app']);
+  writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
+  assert.deepEqual(composeRebuildArgs(repo, 'app'), ['compose', '-f', join(repo, 'docker-compose.yml'), 'up', '-d', '--build', 'app']);
 });

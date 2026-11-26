@@ -91,15 +91,18 @@ async function localDefaultBranch(cwd: string, remote: string): Promise<string |
 /**
  * Default branch of one remote, asked at the remote: the local symref is not
  * updated by a fetch and anyone who can write the repository can plant one.
- * A failed answer is `failed` (undetermined for push); an answer without a
- * HEAD is an empty remote (`empty`).
+ * A failed answer is `failed` (undetermined for push). No HEAD and no branch
+ * at all is an empty remote (`empty`): nothing there to protect yet. Branches
+ * without a HEAD (HEAD on a branch with no commit) do not say which one is
+ * the default: `failed`.
  */
 export async function remoteDefaultBranch(cwd: string, remote: string): Promise<RemoteDefault> {
   const ls = await git(cwd, ['ls-remote', '--symref', '--', remote, 'HEAD'], GIT_NET_TIMEOUT_MS);
   if (!ls.ok) return { status: 'failed' };
   const match = /^ref:\s+refs\/heads\/(\S+)/m.exec(ls.out);
   if (match?.[1]) return { status: 'ok', name: match[1] };
-  return { status: 'empty' };
+  const heads = await git(cwd, ['ls-remote', '--heads', '--', remote], GIT_NET_TIMEOUT_MS);
+  return heads.ok && !heads.out.trim() ? { status: 'empty' } : { status: 'failed' };
 }
 
 /**

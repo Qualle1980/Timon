@@ -268,6 +268,33 @@ test('a configured mapping does not carry a feature branch onto main', async () 
   }
 });
 
+// P24.5: the upload goes from the folder the check looked at, even when the
+// project's folder is changed in between.
+test('the upload uses the checked folder, not the project folder read again', async () => {
+  const { push: gitRemotePush } = await import('../../gitremote.js');
+  const root = mkdtempSync(join(tmpdir(), 'timon-git-swap-'));
+  try {
+    const make = (name: string) => {
+      const b = join(root, `${name}.git`);
+      const w = join(root, name);
+      execFileSync('git', ['init', '-q', '--bare', '-b', 'main', b]);
+      execFileSync('git', ['init', '-q', '-b', 'main', w]);
+      git(w, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', name);
+      git(w, 'remote', 'add', 'origin', b);
+      git(w, 'branch', 'topic');
+      return { b, w };
+    };
+    const a = make('a');
+    const other = make('b');
+    writeMeta('swapproj', { cwd: other.w });
+    await gitRemotePush('swapproj', 'topic', undefined, undefined, { cwd: a.w });
+    assert.equal(git(a.b, 'rev-parse', 'refs/heads/topic'), git(a.w, 'rev-parse', 'topic'));
+    assert.equal(git(other.b, 'for-each-ref', 'refs/heads/topic'), '', 'nothing reached the other folder\'s remote');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // The client keeps its last known state on a failed read, and reads a 200 as a
 // fact: a git that did not answer must not look like a repository that is not one.
 test('an agent read git did not answer is a 503, never an empty 200', async (t) => {
