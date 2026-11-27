@@ -83,6 +83,10 @@ import {
   type ThreadTokenTotals, type TurnUsage, type TurnUsageRow,
 } from './turn-usage.js';
 import { baseBackendId, splitBackendInstance } from './backends/instance-id.js';
+import { initGeneralSchema } from './general/schema.js';
+import {
+  createGeneralStore, GeneralNoDirectWorkError, type GeneralLink,
+} from './general/store.js';
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
 
@@ -2315,6 +2319,12 @@ CREATE TABLE IF NOT EXISTS mission_span_totals (
 // replay a no-op; UNIQUE(mission_id, turn_key) lets a later complete report
 // correct the same turn without adding a row.
 initTurnUsage(db);
+
+// P13 General (design §3.1, §2.2): new general_* tables only, `CREATE ... IF NOT EXISTS`.
+// Purely additive — an older daemon ignores them — so NOT in DESTRUCTIVE_MIGRATIONS.
+initGeneralSchema(db);
+/** The General's tables; callers publish on the bus after its transactions commit (§3.2). */
+export const generalStore = createGeneralStore(db);
 
 export {
   SPAN_KINDS, SPAN_STATUSES,
@@ -5412,46 +5422,66 @@ export const dbApi = {
        *  pass their root's. */
       integrationMode?: string | null;
       baseRef?: string | null;
+      /** P13 §3.2: skip `task_created`; the caller creates the task inside its own transaction
+       *  and publishes (`publishTaskCreated`) after the commit. Nothing is published on rollback. */
+      deferPublish?: boolean;
+      /** P13 §2.1 narrow authority: the plan step (and role) this task belongs to. Written to
+       *  general_task_links in the task's own transaction; required when the creator is a General mission. */
+      generalLink?: GeneralLink | null;
     } = {},
   ): void {
-    const now = Date.now();
-    const seriesId = opts.seriesId ?? resolveSeriesId(opts.creatorMissionId ?? null);
-    const traceId = opts.traceId ?? missionTrace(opts.creatorMissionId ?? null);
-    insertTaskStmt.run(
-      id,
-      title,
-      opts.description ?? null,
-      agentName,
-      opts.priority ?? 3,
-      JSON.stringify(opts.deps ?? []),
-      now,
-      now,
-      opts.scheduledAt ?? null,
-      opts.extraSkills?.length ? JSON.stringify(opts.extraSkills) : null,
-      opts.extraMcpServers?.length ? JSON.stringify(opts.extraMcpServers) : null,
-      opts.extraAllowedTools?.length ? JSON.stringify(opts.extraAllowedTools) : null,
-      opts.type ?? 'chore',
-      opts.backendOverride ?? null,
-      opts.modelOverride ?? null,
-      opts.fallbackBackendOverride ?? null,
-      opts.fallbackModelOverride ?? null,
-      opts.permissionModeOverride ?? null,
-      opts.groupId ?? null,
-      opts.creatorMissionId ?? null,
-      seriesId,
-      opts.pipeline ?? null,
-      opts.project ?? null,
-      resolveTaskOwner(opts, seriesId),
-      traceId,
-      opts.mirror ? 1 : 0,
-      opts.planGroup ?? null,
-    );
-    if (opts.silentReturn) markTaskSilentReturnStmt.run(id);
-    if (opts.baseBranch) setTaskBaseBranchStmt.run(opts.baseBranch, now, id);
-    if (opts.integrationMode || opts.baseRef) {
-      setTaskIntegrationStmt.run(opts.integrationMode ?? null, opts.baseRef ?? null, now, id);
+    // P13 §2.1 second lock line: a General mission creates no work, except through a generalLink
+    // that derives from a stored plan step (approve.ts, the check listener, the verification chain).
+    if (opts.creatorMissionId && !opts.generalLink && generalStore.isGeneralMission(opts.creatorMissionId)) {
+      throw new GeneralNoDirectWorkError(`task creation by General mission ${opts.creatorMissionId}`);
     }
-    if (opts.parentTaskId) setTaskParentStmt.run(opts.parentTaskId, id);
+    if (opts.generalLink) generalStore.assertLinkAllowed(opts.generalLink, opts.parentTaskId ?? null);
+    db.transaction(() => {
+      const now = Date.now();
+      const seriesId = opts.seriesId ?? resolveSeriesId(opts.creatorMissionId ?? null);
+      const traceId = opts.traceId ?? missionTrace(opts.creatorMissionId ?? null);
+      insertTaskStmt.run(
+        id,
+        title,
+        opts.description ?? null,
+        agentName,
+        opts.priority ?? 3,
+        JSON.stringify(opts.deps ?? []),
+        now,
+        now,
+        opts.scheduledAt ?? null,
+        opts.extraSkills?.length ? JSON.stringify(opts.extraSkills) : null,
+        opts.extraMcpServers?.length ? JSON.stringify(opts.extraMcpServers) : null,
+        opts.extraAllowedTools?.length ? JSON.stringify(opts.extraAllowedTools) : null,
+        opts.type ?? 'chore',
+        opts.backendOverride ?? null,
+        opts.modelOverride ?? null,
+        opts.fallbackBackendOverride ?? null,
+        opts.fallbackModelOverride ?? null,
+        opts.permissionModeOverride ?? null,
+        opts.groupId ?? null,
+        opts.creatorMissionId ?? null,
+        seriesId,
+        opts.pipeline ?? null,
+        opts.project ?? null,
+        resolveTaskOwner(opts, seriesId),
+        traceId,
+        opts.mirror ? 1 : 0,
+        opts.planGroup ?? null,
+      );
+      if (opts.silentReturn) markTaskSilentReturnStmt.run(id);
+      if (opts.baseBranch) setTaskBaseBranchStmt.run(opts.baseBranch, now, id);
+      if (opts.integrationMode || opts.baseRef) {
+        setTaskIntegrationStmt.run(opts.integrationMode ?? null, opts.baseRef ?? null, now, id);
+      }
+      if (opts.parentTaskId) setTaskParentStmt.run(opts.parentTaskId, id);
+      // Same transaction as the task: lineage exists before publication and before any dispatch.
+      if (opts.generalLink) generalStore.linkTask(id, opts.generalLink, now);
+    })();
+    if (!opts.deferPublish) bus.publish({ kind: 'task_created', taskId: id });
+  },
+  /** The `task_created` a `deferPublish` caller emits once its transaction committed. */
+  publishTaskCreated(id: string): void {
     bus.publish({ kind: 'task_created', taskId: id });
   },
   getTask(id: string, viewer?: DbViewer | null): TaskRow | undefined {
@@ -5599,6 +5629,8 @@ export const dbApi = {
       db.prepare('UPDATE missions SET agent_name = ? WHERE agent_name = ?').run(newName, oldName);
       db.prepare('UPDATE missions SET parent_agent = ? WHERE parent_agent = ?').run(newName, oldName);
       db.prepare('UPDATE tasks SET agent_name = ? WHERE agent_name = ?').run(newName, oldName);
+      // P13 §8 S1: the person's General instance keeps running under the new name (test 8b).
+      db.prepare('UPDATE general_instances SET agent_name = ? WHERE agent_name = ?').run(newName, oldName);
       db.prepare('UPDATE routines SET agent_name = ? WHERE agent_name = ?').run(newName, oldName);
       db.prepare('UPDATE agent_messages SET from_agent = ? WHERE from_agent = ?').run(newName, oldName);
       db.prepare('UPDATE agent_messages SET to_agent = ? WHERE to_agent = ?').run(newName, oldName);
@@ -6452,6 +6484,14 @@ export const dbApi = {
     traceId?: string | null,
     workflow?: { runId: string; nodeId: string | null } | null,
   ): void {
+    // P13 §2.1 second lock line: no child mission of a General mission (mission_spawn, delegation,
+    // any spawn carrying `parent_mission_id`). The parent is read from the source, the only
+    // lineage known before the row exists; dispatcher task missions carry none.
+    const meta = source?.meta;
+    const parent = meta && typeof meta === 'object' ? (meta as Record<string, unknown>).parent_mission_id : undefined;
+    if (typeof parent === 'string' && generalStore.isGeneralMission(parent)) {
+      throw new GeneralNoDirectWorkError(`mission spawn under General mission ${parent}`);
+    }
     insertMissionStmt.run(
       id,
       agent,

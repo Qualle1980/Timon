@@ -1,0 +1,820 @@
+/**
+ * P13 S1 — General store (design §3.2, §2.1 second lock line, §2.2 turn inbox).
+ *
+ * Every plan transition is ONE synchronous transaction: check state + version, write the new
+ * state, append general_plan_transitions, record progress if any. The store never publishes on
+ * the bus: it returns what happened and the caller emits after commit.
+ *
+ * The database handle is injected (structural type) so this folder keeps its import guard (§0.1);
+ * db.ts owns the real connection and builds one store over it.
+ */
+
+import { randomUUID } from 'node:crypto';
+import { decidePlan } from './decision.js';
+import { canTransition, isEditable, revise } from './plan-state.js';
+import type {
+  DecisionOutcome,
+  DecisionRequest,
+  Evidence,
+  GeneralMode,
+  Plan,
+  PlanEdit,
+  PlanScope,
+  PlanState,
+  PlanStep,
+  ProgressPhase,
+  Surface,
+  TurnKind,
+  TurnState,
+} from './types.js';
+
+// --- injected database shape (better-sqlite3 satisfies it) ---
+
+export interface SqlRunResult {
+  readonly changes: number;
+  readonly lastInsertRowid: number | bigint;
+}
+export interface SqlStatement {
+  run(...params: unknown[]): SqlRunResult;
+  get(...params: unknown[]): unknown;
+  all(...params: unknown[]): unknown[];
+}
+export interface GeneralDb {
+  prepare(sql: string): SqlStatement;
+  transaction<T>(fn: () => T): () => T;
+}
+
+// --- errors (second lock line, §2.1) ---
+
+/** A General mission tried to create work directly (§2.1): only a narrow generalLink may. */
+export class GeneralNoDirectWorkError extends Error {
+  readonly code = 'general_no_direct_work';
+  constructor(detail: string) {
+    super(`general_no_direct_work: ${detail} — submit a plan via general_plan_submit`);
+    this.name = 'GeneralNoDirectWorkError';
+  }
+}
+
+/** A generalLink that does not derive from a stored plan step / root link (§2.1). */
+export class GeneralLinkError extends Error {
+  readonly code = 'general_link_invalid';
+  constructor(detail: string) {
+    super(`general_link_invalid: ${detail}`);
+    this.name = 'GeneralLinkError';
+  }
+}
+
+// --- public shapes ---
+
+export type TaskLinkRole = 'step' | 'iteration' | 'review' | 'merge' | 'check';
+/** Roles a verification chain derives from its root's link (§2.1, v5). */
+export const CHAIN_ROLES: readonly TaskLinkRole[] = ['iteration', 'review', 'merge'];
+
+export interface GeneralLink {
+  readonly planId: string;
+  readonly stepId: string;
+  readonly role: TaskLinkRole;
+}
+
+export interface Actor {
+  readonly kind: 'person' | 'general' | 'system';
+  readonly id: string | null;
+}
+
+export interface GeneralInstance {
+  readonly id: string;
+  readonly ownerUserId: string;
+  readonly agentName: string | null;
+  readonly conversationMissionId: string | null;
+  readonly inflightTurnId: string | null;
+  readonly createdAt: number;
+}
+
+export interface TurnReceiptRow {
+  readonly id: string;
+  readonly generalId: string;
+  readonly ownerUserId: string;
+  readonly kind: TurnKind;
+  readonly idemKey: string | null;
+  readonly fingerprint: string | null;
+  readonly surface: Surface | null;
+  readonly mode: GeneralMode | null;
+  readonly inputText: string;
+  readonly inputAttachments: readonly string[];
+  readonly replyTo: string | null;
+  readonly state: TurnState;
+  readonly missionId: string | null;
+  readonly userEventId: number | null;
+  readonly answerEventId: number | null;
+  readonly outcome: string | null;
+  readonly error: string | null;
+  readonly launchStartedAt: number | null;
+  readonly steerMethod: string | null;
+  readonly mergedInto: string | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface TurnInput {
+  readonly id: string;
+  readonly generalId: string;
+  readonly ownerUserId: string;
+  readonly kind: TurnKind;
+  readonly idemKey: string | null;
+  readonly fingerprint: string | null;
+  readonly surface: Surface | null;
+  readonly mode: GeneralMode | null;
+  readonly inputText: string;
+  /** Attachment ids only; the files are stored before reserving (§2.2). */
+  readonly inputAttachments?: readonly string[];
+  readonly replyTo?: string | null;
+  readonly now: number;
+}
+
+export type TurnPatch = Partial<{
+  state: TurnState;
+  missionId: string | null;
+  userEventId: number | null;
+  answerEventId: number | null;
+  outcome: string | null;
+  error: string | null;
+  launchStartedAt: number | null;
+  steerMethod: string | null;
+  mergedInto: string | null;
+}>;
+
+export interface TransitionInput {
+  readonly planId: string;
+  readonly expectedVersion: number;
+  readonly expectedState: PlanState;
+  readonly to: PlanState;
+  readonly actor: Actor;
+  readonly reason?: string | null;
+  readonly now: number;
+  /** Phase row written in the same transaction (idempotent by PRIMARY KEY). */
+  readonly progress?: { readonly phase: ProgressPhase; readonly eventId?: string | null };
+  /** Set with a gate pass (→ researched). */
+  readonly evidenceSetId?: string | null;
+  /** A gate re-run that yields another evidence set bumps version (§3 Revision). */
+  readonly bumpVersion?: boolean;
+}
+
+export type TransitionResult =
+  | {
+      kind: 'ok';
+      plan: Plan;
+      from: PlanState;
+      seq: number;
+      progressRecorded: ProgressPhase | null;
+    }
+  | { kind: 'conflict'; currentVersion: number; currentState: PlanState }
+  | { kind: 'invalid'; from: PlanState; to: PlanState }
+  | { kind: 'not_found' };
+
+export type ReviseResult =
+  | { kind: 'ok'; plan: Plan; seq: number }
+  | { kind: 'conflict'; currentVersion: number; currentState: PlanState }
+  | { kind: 'not_editable'; state: PlanState }
+  | { kind: 'not_found' };
+
+export interface DecideInput<R> {
+  readonly planId: string;
+  readonly request: DecisionRequest;
+  readonly decidedBy: string;
+  readonly mode: GeneralMode;
+  readonly executable: boolean;
+  readonly now: number;
+  /** Shadow only: what approval would have created (§7 shadow). */
+  readonly wouldCreate?: unknown;
+  /**
+   * Runs INSIDE the decide transaction after researched → approved, e.g. task creation with
+   * `deferPublish`. Throwing rolls back the decision, the transition and every task.
+   */
+  readonly onApprove?: (plan: Plan) => R;
+}
+
+export type DecideResult<R> =
+  | { kind: 'not_found' }
+  | { kind: 'replay'; outcome: DecisionOutcome; result: unknown }
+  | { kind: 'recorded'; outcome: DecisionOutcome; plan: Plan; result: R | null; shadowId?: string }
+  | { kind: 'refused'; outcome: DecisionOutcome };
+
+export interface StoredDecision {
+  readonly planId: string;
+  readonly planVersion: number;
+  readonly evidenceSetId: string;
+  readonly decision: 'approve' | 'reject';
+  readonly decidedBy: string;
+  readonly idemKey: string;
+  readonly result: unknown;
+  readonly at: number;
+}
+
+export interface TransitionRow {
+  readonly seq: number;
+  readonly planId: string;
+  readonly planVersion: number;
+  readonly fromState: PlanState | null;
+  readonly toState: PlanState;
+  readonly actorKind: string;
+  readonly actorId: string | null;
+  readonly reason: string | null;
+  readonly at: number;
+}
+
+// --- row shapes ---
+
+type PlanRow = {
+  id: string;
+  general_id: string;
+  goal: string;
+  state: PlanState;
+  version: number;
+  scope: string;
+  scope_digest: string;
+  evidence_set_id: string | null;
+  blocked_reason: string | null;
+  prev_state: PlanState | null;
+  follows_plan_id: string | null;
+};
+type StepRow = {
+  id: string;
+  title: string;
+  kind: PlanStep['kind'];
+  repo: string | null;
+  repo_path: string | null;
+  target_branch: string | null;
+  base_sha: string | null;
+  paths: string;
+  agent_name: string | null;
+  acceptance: string;
+  depends_on: string;
+  user_override: string | null;
+  task_id: string | null;
+};
+type TurnRow = {
+  id: string;
+  general_id: string;
+  owner_user_id: string;
+  kind: TurnKind;
+  idem_key: string | null;
+  fingerprint: string | null;
+  surface: Surface | null;
+  mode: GeneralMode | null;
+  input_text: string;
+  input_attachments: string | null;
+  reply_to: string | null;
+  state: TurnState;
+  mission_id: string | null;
+  user_event_id: number | null;
+  answer_event_id: number | null;
+  outcome: string | null;
+  error: string | null;
+  launch_started_at: number | null;
+  steer_method: string | null;
+  merged_into: string | null;
+  created_at: number;
+  updated_at: number;
+};
+type DecisionRow = {
+  plan_id: string;
+  plan_version: number;
+  evidence_set_id: string;
+  decision: 'approve' | 'reject';
+  decided_by: string;
+  idem_key: string;
+  result: string | null;
+  at: number;
+};
+
+/** Turns a restart must still deliver or settle (§3.2 Abgleich, §2.2). */
+const INBOX_STATES: readonly TurnState[] = ['reserved', 'linked', 'delivered'];
+
+const TURN_PATCH_COLUMNS: Readonly<Record<keyof TurnPatch, string>> = {
+  state: 'state',
+  missionId: 'mission_id',
+  userEventId: 'user_event_id',
+  answerEventId: 'answer_event_id',
+  outcome: 'outcome',
+  error: 'error',
+  launchStartedAt: 'launch_started_at',
+  steerMethod: 'steer_method',
+  mergedInto: 'merged_into',
+};
+
+function parseJson<T>(raw: string | null, fallback: T): T {
+  if (raw === null) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function toStep(r: StepRow): PlanStep {
+  return {
+    id: r.id,
+    title: r.title,
+    kind: r.kind,
+    repo: r.repo,
+    repoPath: r.repo_path,
+    targetBranch: r.target_branch,
+    baseSha: r.base_sha,
+    paths: parseJson<string[]>(r.paths, []),
+    agentName: r.agent_name,
+    acceptance: r.acceptance,
+    dependsOn: parseJson<string[]>(r.depends_on, []),
+    userOverride: parseJson<PlanStep['userOverride']>(r.user_override, null),
+    taskId: r.task_id,
+  };
+}
+
+function toTurn(r: TurnRow): TurnReceiptRow {
+  return {
+    id: r.id,
+    generalId: r.general_id,
+    ownerUserId: r.owner_user_id,
+    kind: r.kind,
+    idemKey: r.idem_key,
+    fingerprint: r.fingerprint,
+    surface: r.surface,
+    mode: r.mode,
+    inputText: r.input_text,
+    inputAttachments: parseJson<string[]>(r.input_attachments, []),
+    replyTo: r.reply_to,
+    state: r.state,
+    missionId: r.mission_id,
+    userEventId: r.user_event_id,
+    answerEventId: r.answer_event_id,
+    outcome: r.outcome,
+    error: r.error,
+    launchStartedAt: r.launch_started_at,
+    steerMethod: r.steer_method,
+    mergedInto: r.merged_into,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function toDecision(r: DecisionRow): StoredDecision {
+  return {
+    planId: r.plan_id,
+    planVersion: r.plan_version,
+    evidenceSetId: r.evidence_set_id,
+    decision: r.decision,
+    decidedBy: r.decided_by,
+    idemKey: r.idem_key,
+    result: parseJson<unknown>(r.result, null),
+    at: r.at,
+  };
+}
+
+export type GeneralStore = ReturnType<typeof createGeneralStore>;
+
+export function createGeneralStore(db: GeneralDb) {
+  const tx = <T>(fn: () => T): T => db.transaction(fn)();
+
+  const q = {
+    planById: db.prepare(`SELECT * FROM general_plans WHERE id = ?`),
+    stepsOf: db.prepare(`SELECT * FROM general_plan_steps WHERE plan_id = ? ORDER BY ord ASC`),
+    stepExists: db.prepare(`SELECT 1 FROM general_plan_steps WHERE plan_id = ? AND id = ?`),
+    insertPlan: db.prepare(
+      `INSERT INTO general_plans (id, general_id, goal, state, version, scope, scope_digest, evidence_set_id,
+        blocked_reason, prev_state, follows_plan_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+    ),
+    writePlan: db.prepare(
+      `UPDATE general_plans SET goal = ?, state = ?, version = ?, scope = ?, scope_digest = ?, evidence_set_id = ?,
+        blocked_reason = ?, prev_state = ?, follows_plan_id = ?, updated_at = ? WHERE id = ?`,
+    ),
+    insertStep: db.prepare(
+      `INSERT INTO general_plan_steps (id, plan_id, ord, title, kind, repo, repo_path, target_branch, base_sha, paths,
+        agent_name, acceptance, depends_on, user_override, recommended, accepted_at, task_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+    ),
+    deleteSteps: db.prepare(`DELETE FROM general_plan_steps WHERE plan_id = ?`),
+    setStepTask: db.prepare(`UPDATE general_plan_steps SET task_id = ? WHERE plan_id = ? AND id = ?`),
+    appendTransition: db.prepare(
+      `INSERT INTO general_plan_transitions (plan_id, plan_version, from_state, to_state, actor_kind, actor_id, reason, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ),
+    transitionsOf: db.prepare(`SELECT * FROM general_plan_transitions WHERE plan_id = ? ORDER BY seq ASC`),
+    insertProgress: db.prepare(
+      `INSERT OR IGNORE INTO general_progress (plan_id, plan_version, phase, event_id, at) VALUES (?, ?, ?, ?, ?)`,
+    ),
+    progressOf: db.prepare(
+      `SELECT plan_version AS planVersion, phase FROM general_progress WHERE plan_id = ? ORDER BY at ASC`,
+    ),
+    decisionAt: db.prepare(`SELECT * FROM general_decisions WHERE plan_id = ? AND plan_version = ?`),
+    insertDecision: db.prepare(
+      `INSERT INTO general_decisions (plan_id, plan_version, evidence_set_id, decision, decided_by, idem_key, result, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ),
+    setDecisionResult: db.prepare(`UPDATE general_decisions SET result = ? WHERE plan_id = ? AND plan_version = ?`),
+    insertShadow: db.prepare(
+      `INSERT INTO general_shadow_decisions (id, plan_id, plan_version, evidence_set_id, decision, decided_by, would_create, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ),
+    shadowOf: db.prepare(`SELECT * FROM general_shadow_decisions WHERE plan_id = ? ORDER BY at ASC, rowid ASC`),
+    insertEvidence: db.prepare(
+      `INSERT INTO general_plan_evidence (id, plan_id, plan_version, kind, subject, scope_digest, head_sha, payload,
+        digest, recorded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ),
+    evidenceOf: db.prepare(
+      `SELECT * FROM general_plan_evidence WHERE plan_id = ? AND plan_version = ? ORDER BY created_at ASC, rowid ASC`,
+    ),
+    insertLink: db.prepare(
+      `INSERT INTO general_task_links (task_id, plan_id, step_id, role, created_at) VALUES (?, ?, ?, ?, ?)`,
+    ),
+    linkOf: db.prepare(`SELECT task_id AS taskId, plan_id AS planId, step_id AS stepId, role FROM general_task_links WHERE task_id = ?`),
+    claimCheck: db.prepare(
+      `INSERT OR IGNORE INTO general_step_checks (plan_id, step_id, attempt, check_task_id, created_at) VALUES (?, ?, ?, ?, ?)`,
+    ),
+    checkAt: db.prepare(
+      `SELECT check_task_id AS checkTaskId FROM general_step_checks WHERE plan_id = ? AND step_id = ? AND attempt = ?`,
+    ),
+    insertInstance: db.prepare(
+      `INSERT OR IGNORE INTO general_instances (id, owner_user_id, agent_name, conversation_mission_id, inflight_turn_id, created_at)
+       VALUES (?, ?, ?, NULL, NULL, ?)`,
+    ),
+    instanceByOwner: db.prepare(`SELECT * FROM general_instances WHERE owner_user_id = ?`),
+    instanceById: db.prepare(`SELECT * FROM general_instances WHERE id = ?`),
+    setConversation: db.prepare(`UPDATE general_instances SET conversation_mission_id = ? WHERE id = ?`),
+    setInflight: db.prepare(`UPDATE general_instances SET inflight_turn_id = ? WHERE id = ?`),
+    insertGeneralMission: db.prepare(
+      `INSERT OR IGNORE INTO general_missions (mission_id, general_id, created_at) VALUES (?, ?, ?)`,
+    ),
+    isGeneralMission: db.prepare(`SELECT 1 FROM general_missions WHERE mission_id = ?`),
+    turnById: db.prepare(`SELECT * FROM general_turns WHERE id = ?`),
+    turnByKey: db.prepare(`SELECT * FROM general_turns WHERE owner_user_id = ? AND idem_key = ?`),
+    insertTurn: db.prepare(
+      `INSERT INTO general_turns (id, general_id, owner_user_id, kind, idem_key, fingerprint, surface, mode, input_text,
+        input_attachments, reply_to, state, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)`,
+    ),
+    inbox: db.prepare(
+      `SELECT * FROM general_turns WHERE general_id = ? AND state IN (${INBOX_STATES.map(() => '?').join(',')})
+       ORDER BY created_at ASC, rowid ASC`,
+    ),
+  };
+
+  function readPlan(id: string): (Plan & { prevState: PlanState | null }) | null {
+    const row = q.planById.get(id) as PlanRow | undefined;
+    if (!row) return null;
+    const steps = (q.stepsOf.all(id) as StepRow[]).map(toStep);
+    return {
+      id: row.id,
+      generalId: row.general_id,
+      goal: row.goal,
+      state: row.state,
+      version: row.version,
+      evidenceSetId: row.evidence_set_id,
+      scope: parseJson<PlanScope>(row.scope, { goal: row.goal, repos: [], dependencies: [] }),
+      scopeDigest: row.scope_digest,
+      steps,
+      blockedReason: row.blocked_reason,
+      followsPlanId: row.follows_plan_id,
+      prevState: row.prev_state,
+    };
+  }
+
+  function stripPrev(p: Plan & { prevState?: PlanState | null }): Plan {
+    const { prevState: _prev, ...plan } = p;
+    return plan;
+  }
+
+  function writeSteps(planId: string, steps: readonly PlanStep[]): void {
+    steps.forEach((s, ord) => {
+      q.insertStep.run(
+        s.id, planId, ord, s.title, s.kind, s.repo, s.repoPath, s.targetBranch, s.baseSha, JSON.stringify(s.paths),
+        s.agentName, s.acceptance, JSON.stringify(s.dependsOn), s.userOverride ? JSON.stringify(s.userOverride) : null,
+        s.taskId,
+      );
+    });
+  }
+
+  function appendTransition(
+    planId: string, version: number, from: PlanState | null, to: PlanState, actor: Actor, reason: string | null, at: number,
+  ): number {
+    return Number(q.appendTransition.run(planId, version, from, to, actor.kind, actor.id, reason, at).lastInsertRowid);
+  }
+
+  /** The transition body; the caller holds the transaction. */
+  function transitionIn(input: TransitionInput): TransitionResult {
+    const cur = readPlan(input.planId);
+    if (!cur) return { kind: 'not_found' };
+    // Optimistic lock: the caller read (version, state); anything else committed in between wins.
+    if (cur.version !== input.expectedVersion || cur.state !== input.expectedState) {
+      return { kind: 'conflict', currentVersion: cur.version, currentState: cur.state };
+    }
+    const from = cur.state;
+    const to = input.to;
+    if (!canTransition(from, to)) return { kind: 'invalid', from, to };
+    // Kap. 3: blocked goes back into the state it came from (or fails for good).
+    if (from === 'blocked' && to !== 'failed' && cur.prevState !== null && to !== cur.prevState) {
+      return { kind: 'invalid', from, to };
+    }
+    const version = input.bumpVersion ? cur.version + 1 : cur.version;
+    const evidenceSetId = input.evidenceSetId !== undefined ? input.evidenceSetId : cur.evidenceSetId;
+    const reason = input.reason ?? null;
+    const prevState = to === 'blocked' ? from : null;
+    const blockedReason = to === 'blocked' ? reason : null;
+    q.writePlan.run(
+      cur.goal, to, version, JSON.stringify(cur.scope), cur.scopeDigest, evidenceSetId, blockedReason, prevState,
+      cur.followsPlanId, input.now, cur.id,
+    );
+    const seq = appendTransition(cur.id, version, from, to, input.actor, reason, input.now);
+    let progressRecorded: ProgressPhase | null = null;
+    if (input.progress) {
+      const r = q.insertProgress.run(cur.id, version, input.progress.phase, input.progress.eventId ?? null, input.now);
+      if (r.changes > 0) progressRecorded = input.progress.phase;
+    }
+    const plan = stripPrev(readPlan(cur.id)!);
+    return { kind: 'ok', plan, from, seq, progressRecorded };
+  }
+
+  return {
+    // ── plans ────────────────────────────────────────────────────────────
+    /** Stores a new plan with its steps and its first transition row (from NULL). */
+    insertPlan(plan: Plan, actor: Actor, now: number): { kind: 'ok'; seq: number } | { kind: 'exists' } {
+      return tx(() => {
+        if (q.planById.get(plan.id)) return { kind: 'exists' as const };
+        q.insertPlan.run(
+          plan.id, plan.generalId, plan.goal, plan.state, plan.version, JSON.stringify(plan.scope), plan.scopeDigest,
+          plan.evidenceSetId, plan.blockedReason, plan.followsPlanId, now, now,
+        );
+        writeSteps(plan.id, plan.steps);
+        const seq = appendTransition(plan.id, plan.version, null, plan.state, actor, 'submit', now);
+        return { kind: 'ok' as const, seq };
+      });
+    },
+
+    getPlan(id: string): Plan | null {
+      const p = readPlan(id);
+      return p ? stripPrev(p) : null;
+    },
+
+    /** One transaction: check (version, state), write, append transition, progress if any (§3.2). */
+    transition(input: TransitionInput): TransitionResult {
+      return tx(() => transitionIn(input));
+    },
+
+    /** Edit in draft/researched: version+1, state draft, evidence cleared (S0 `revise`). */
+    revisePlan(input: {
+      planId: string; expectedVersion: number; edit: PlanEdit; actor: Actor; now: number;
+    }): ReviseResult {
+      return tx(() => {
+        const cur = readPlan(input.planId);
+        if (!cur) return { kind: 'not_found' as const };
+        if (cur.version !== input.expectedVersion) {
+          return { kind: 'conflict' as const, currentVersion: cur.version, currentState: cur.state };
+        }
+        if (!isEditable(cur.state)) return { kind: 'not_editable' as const, state: cur.state };
+        const next = revise(stripPrev(cur), input.edit);
+        q.writePlan.run(
+          next.goal, next.state, next.version, JSON.stringify(next.scope), next.scopeDigest, next.evidenceSetId,
+          next.blockedReason, null, next.followsPlanId, input.now, next.id,
+        );
+        q.deleteSteps.run(next.id);
+        writeSteps(next.id, next.steps);
+        const seq = appendTransition(next.id, next.version, cur.state, 'draft', input.actor, 'revise', input.now);
+        return { kind: 'ok' as const, plan: stripPrev(readPlan(next.id)!), seq };
+      });
+    },
+
+    setStepTask(planId: string, stepId: string, taskId: string): void {
+      q.setStepTask.run(taskId, planId, stepId);
+    },
+
+    listTransitions(planId: string): TransitionRow[] {
+      return (q.transitionsOf.all(planId) as Array<Record<string, unknown>>).map((r) => ({
+        seq: r.seq as number,
+        planId: r.plan_id as string,
+        planVersion: r.plan_version as number,
+        fromState: (r.from_state as PlanState | null) ?? null,
+        toState: r.to_state as PlanState,
+        actorKind: r.actor_kind as string,
+        actorId: (r.actor_id as string | null) ?? null,
+        reason: (r.reason as string | null) ?? null,
+        at: r.at as number,
+      }));
+    },
+
+    // ── progress ─────────────────────────────────────────────────────────
+    /** Idempotent by PRIMARY KEY; true when this call wrote the row. */
+    recordProgress(planId: string, planVersion: number, phase: ProgressPhase, eventId: string | null, now: number): boolean {
+      return q.insertProgress.run(planId, planVersion, phase, eventId, now).changes > 0;
+    },
+    listProgress(planId: string): { planVersion: number; phase: ProgressPhase }[] {
+      return q.progressOf.all(planId) as { planVersion: number; phase: ProgressPhase }[];
+    },
+
+    // ── evidence ─────────────────────────────────────────────────────────
+    addEvidence(e: Evidence): void {
+      q.insertEvidence.run(
+        e.id, e.planId, e.planVersion, e.kind, e.subject, e.scopeDigest, e.headSha,
+        e.payload === undefined ? null : JSON.stringify(e.payload), e.digest, e.recordedBy, e.createdAt,
+      );
+    },
+    listEvidence(planId: string, planVersion: number): Evidence[] {
+      return (q.evidenceOf.all(planId, planVersion) as Array<Record<string, unknown>>).map((r) => ({
+        id: r.id as string,
+        planId: r.plan_id as string,
+        planVersion: r.plan_version as number,
+        kind: r.kind as Evidence['kind'],
+        subject: r.subject as string,
+        scopeDigest: r.scope_digest as string,
+        headSha: (r.head_sha as string | null) ?? null,
+        payload: parseJson<unknown>((r.payload as string | null) ?? null, null),
+        digest: r.digest as string,
+        recordedBy: r.recorded_by as string,
+        createdAt: r.created_at as number,
+      }));
+    },
+
+    // ── decisions (§3.1: one executable decision per version; shadow log separate) ──
+    getDecision(planId: string, planVersion: number): StoredDecision | null {
+      const r = q.decisionAt.get(planId, planVersion) as DecisionRow | undefined;
+      return r ? toDecision(r) : null;
+    },
+    listShadowDecisions(planId: string): Array<Record<string, unknown>> {
+      return q.shadowOf.all(planId) as Array<Record<string, unknown>>;
+    },
+
+    /**
+     * The decide transaction (Kap. 3.3 steps 1-3 via S0 `decidePlan`). An approve writes the decision,
+     * researched → approved and progress `approved`, then runs `onApprove` in the same transaction.
+     * Nothing is published here.
+     */
+    decide<R>(input: DecideInput<R>): DecideResult<R> {
+      return tx((): DecideResult<R> => {
+        const cur = readPlan(input.planId);
+        if (!cur) return { kind: 'not_found' };
+        const plan = stripPrev(cur);
+        const asExisting = (r: DecisionRow | undefined) =>
+          r ? { planVersion: r.plan_version, evidenceSetId: r.evidence_set_id, decision: r.decision, idemKey: r.idem_key } : null;
+        const base = { mode: input.mode, executable: input.executable, plan, request: input.request };
+        // A lost answer for an older version replays from that version's row; otherwise the current one counts.
+        const byRequest = q.decisionAt.get(plan.id, input.request.version) as DecisionRow | undefined;
+        let outcome = decidePlan({ ...base, existing: asExisting(byRequest) });
+        let stored = byRequest;
+        if (outcome.kind !== 'replay') {
+          stored = q.decisionAt.get(plan.id, plan.version) as DecisionRow | undefined;
+          outcome = decidePlan({ ...base, existing: asExisting(stored) });
+        }
+        if (outcome.kind === 'replay') {
+          return { kind: 'replay', outcome, result: parseJson<unknown>(stored?.result ?? null, null) };
+        }
+        if (outcome.kind === 'shadow_record') {
+          const shadowId = randomUUID();
+          q.insertShadow.run(
+            shadowId, plan.id, plan.version, input.request.evidenceSetId, input.request.decision, input.decidedBy,
+            input.wouldCreate === undefined ? null : JSON.stringify(input.wouldCreate), input.now,
+          );
+          return { kind: 'recorded', outcome, plan, result: null, shadowId };
+        }
+        if (outcome.kind !== 'approve' && outcome.kind !== 'reject') return { kind: 'refused', outcome };
+
+        q.insertDecision.run(
+          plan.id, plan.version, input.request.evidenceSetId, input.request.decision, input.decidedBy,
+          input.request.idemKey, null, input.now,
+        );
+        const actor: Actor = { kind: 'person', id: input.decidedBy };
+        const moved = transitionIn({
+          planId: plan.id,
+          expectedVersion: plan.version,
+          expectedState: 'researched',
+          to: outcome.kind === 'approve' ? 'approved' : 'draft',
+          actor,
+          reason: outcome.kind,
+          now: input.now,
+          progress: outcome.kind === 'approve' ? { phase: 'approved' } : undefined,
+        });
+        if (moved.kind !== 'ok') throw new Error(`decide: unexpected transition result ${moved.kind}`);
+        const result = outcome.kind === 'approve' && input.onApprove ? input.onApprove(moved.plan) : null;
+        q.setDecisionResult.run(JSON.stringify({ decision: outcome.kind, result }), plan.id, plan.version);
+        return { kind: 'recorded', outcome, plan: stripPrev(readPlan(plan.id)!), result };
+      });
+    },
+
+    // ── task links / step checks ────────────────────────────────────────
+    /**
+     * The narrow authority of §2.1: the step must be stored; a chain role (iteration/review/merge)
+     * derives from its root, so `parentTaskId` must carry a link to the same plan and step.
+     */
+    assertLinkAllowed(link: GeneralLink, parentTaskId: string | null): void {
+      if (!q.stepExists.get(link.planId, link.stepId)) {
+        throw new GeneralLinkError(`no stored step ${link.stepId} in plan ${link.planId}`);
+      }
+      if (CHAIN_ROLES.includes(link.role)) {
+        const root = parentTaskId ? (q.linkOf.get(parentTaskId) as { planId: string; stepId: string } | undefined) : undefined;
+        if (!root || root.planId !== link.planId || root.stepId !== link.stepId) {
+          throw new GeneralLinkError(`role ${link.role} needs a parent task linked to ${link.planId}/${link.stepId}`);
+        }
+      }
+    },
+    /** Written by createTask in the task's own transaction. */
+    linkTask(taskId: string, link: GeneralLink, now: number): void {
+      q.insertLink.run(taskId, link.planId, link.stepId, link.role, now);
+    },
+    getTaskLink(taskId: string): (GeneralLink & { taskId: string }) | null {
+      return (q.linkOf.get(taskId) as (GeneralLink & { taskId: string }) | undefined) ?? null;
+    },
+    /** Exactly one check task per step and attempt (§3.1); claim before createTask in the same transaction. */
+    claimStepCheck(input: {
+      planId: string; stepId: string; attempt: number; checkTaskId: string; now: number;
+    }): { kind: 'claimed' } | { kind: 'exists'; checkTaskId: string } {
+      const r = q.claimCheck.run(input.planId, input.stepId, input.attempt, input.checkTaskId, input.now);
+      if (r.changes > 0) return { kind: 'claimed' };
+      const row = q.checkAt.get(input.planId, input.stepId, input.attempt) as { checkTaskId: string } | undefined;
+      if (!row) throw new Error('claimStepCheck: check task id already used by another step');
+      return { kind: 'exists', checkTaskId: row.checkTaskId };
+    },
+
+    // ── instances / General missions ────────────────────────────────────
+    /** One instance per person (§11.3 Nr. 1): a second call returns the stored one. */
+    ensureInstance(input: { id: string; ownerUserId: string; agentName: string | null; now: number }): {
+      instance: GeneralInstance; created: boolean;
+    } {
+      return tx(() => {
+        const created = q.insertInstance.run(input.id, input.ownerUserId, input.agentName, input.now).changes > 0;
+        const row = q.instanceByOwner.get(input.ownerUserId) as Record<string, unknown>;
+        return { instance: toInstance(row), created };
+      });
+    },
+    getInstanceByOwner(ownerUserId: string): GeneralInstance | null {
+      const row = q.instanceByOwner.get(ownerUserId) as Record<string, unknown> | undefined;
+      return row ? toInstance(row) : null;
+    },
+    getInstance(id: string): GeneralInstance | null {
+      const row = q.instanceById.get(id) as Record<string, unknown> | undefined;
+      return row ? toInstance(row) : null;
+    },
+    /** Marks a mission as the General's (the only source of "is General mission", §3.1). */
+    linkGeneralMission(input: { generalId: string; missionId: string; now: number }): void {
+      tx(() => {
+        q.insertGeneralMission.run(input.missionId, input.generalId, input.now);
+        q.setConversation.run(input.missionId, input.generalId);
+      });
+    },
+    isGeneralMission(missionId: string): boolean {
+      return q.isGeneralMission.get(missionId) !== undefined;
+    },
+    setInflightTurn(generalId: string, turnId: string | null): void {
+      q.setInflight.run(turnId, generalId);
+    },
+
+    // ── turn inbox (§2.2) ───────────────────────────────────────────────
+    /** Stores the input with the receipt; the same key returns the stored receipt, never a second turn. */
+    reserveTurn(input: TurnInput):
+      | { kind: 'reserved'; turn: TurnReceiptRow }
+      | { kind: 'duplicate'; turn: TurnReceiptRow; sameFingerprint: boolean } {
+      return tx(() => {
+        if (input.idemKey !== null) {
+          const prior = q.turnByKey.get(input.ownerUserId, input.idemKey) as TurnRow | undefined;
+          if (prior) {
+            return { kind: 'duplicate' as const, turn: toTurn(prior), sameFingerprint: prior.fingerprint === input.fingerprint };
+          }
+        }
+        q.insertTurn.run(
+          input.id, input.generalId, input.ownerUserId, input.kind, input.idemKey, input.fingerprint, input.surface,
+          input.mode, input.inputText, JSON.stringify(input.inputAttachments ?? []), input.replyTo ?? null,
+          input.now, input.now,
+        );
+        return { kind: 'reserved' as const, turn: toTurn(q.turnById.get(input.id) as TurnRow) };
+      });
+    },
+    getTurn(id: string): TurnReceiptRow | null {
+      const r = q.turnById.get(id) as TurnRow | undefined;
+      return r ? toTurn(r) : null;
+    },
+    /** What a restart still has to deliver or settle, oldest first; needs nothing from the client. */
+    listInbox(generalId: string): TurnReceiptRow[] {
+      return (q.inbox.all(generalId, ...INBOX_STATES) as TurnRow[]).map(toTurn);
+    },
+    /** Compare-and-set on the receipt state; the S0 reducer decides the next state. */
+    updateTurn(id: string, expectedState: TurnState, patch: TurnPatch, now: number): 'ok' | 'conflict' | 'not_found' {
+      return tx(() => {
+        const cur = q.turnById.get(id) as TurnRow | undefined;
+        if (!cur) return 'not_found' as const;
+        if (cur.state !== expectedState) return 'conflict' as const;
+        const keys = (Object.keys(patch) as (keyof TurnPatch)[]).filter((k) => patch[k] !== undefined);
+        const sets = keys.map((k) => `${TURN_PATCH_COLUMNS[k]} = ?`);
+        const values = keys.map((k) => patch[k] as unknown);
+        db.prepare(`UPDATE general_turns SET ${[...sets, 'updated_at = ?'].join(', ')} WHERE id = ?`).run(...values, now, id);
+        return 'ok' as const;
+      });
+    },
+  };
+}
+
+function toInstance(r: Record<string, unknown>): GeneralInstance {
+  return {
+    id: r.id as string,
+    ownerUserId: r.owner_user_id as string,
+    agentName: (r.agent_name as string | null) ?? null,
+    conversationMissionId: (r.conversation_mission_id as string | null) ?? null,
+    inflightTurnId: (r.inflight_turn_id as string | null) ?? null,
+    createdAt: r.created_at as number,
+  };
+}
