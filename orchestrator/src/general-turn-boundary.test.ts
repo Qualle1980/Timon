@@ -19,7 +19,7 @@ import { waitUntil } from '../tests/helpers/wait-until.js';
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 
 const { getHost } = await import('./host/index.js');
-const { spawnAgent, upsertAgent, sendToAgent, steerMission, respawnWithResume, killAgent, isRunning } = await import('./agent.js');
+const { spawnAgent, upsertAgent, sendToAgent, steerMission, respawnWithResume, killAgent, isRunning, interruptAgent } = await import('./agent.js');
 const { db, dbApi, generalStore } = await import('./db.js');
 const { bus } = await import('./bus.js');
 const { GeneralNoDirectWorkError } = await import('./general/store.js');
@@ -495,6 +495,13 @@ test('fix2 Nr. 1: a fresh fallback that fails closes B before the mission ends',
     link(b, missionId);
     let spawns = 0;
     onSpawn = () => { spawns++; if (spawns === 2) throw new Error('fresh launch refused'); };
+    const order: string[] = [];
+    const onOrder = (ev: BusEvent): void => {
+      if (ev.missionId !== missionId) return;
+      if (ev.kind === 'mission_complete') order.push('mission_complete');
+      else if (ev.kind === 'turn_complete' && ev.generalTurnId) order.push(`turn:${ev.generalTurnId}`);
+    };
+    bus.on('event', onOrder);
     try {
       assert.equal(await respawnWithResume(missionId, 'B on a lost session', undefined, null, undefined, undefined, { general: key(b) }), true);
       await waitUntil(() => spawns === 1, 'the resume process');
@@ -502,11 +509,52 @@ test('fix2 Nr. 1: a fresh fallback that fails closes B before the mission ends',
       const resumed = children.at(-1)!;
       resumed.err('No conversation found with session ID sess-x');
       resumed.exit(1);
-      await waitUntil(() => ends.ids(missionId).includes(b), 'B closed after the failed fallback');
-    } finally { onSpawn = null; }
+      await waitUntil(() => order.includes('mission_complete'), 'the mission to end');
+    } finally { onSpawn = null; bus.off('event', onOrder); }
+    // The fallback was really attempted (wrong: a broken not-found detection takes the crash path).
+    assert.equal(spawns, 2, 'the fresh launch was attempted');
     const endB = ends.all(missionId).filter((ev) => ev.generalTurnId === b);
     assert.equal(endB.length, 1, 'B closed once');
     assert.equal(endB[0]!.outcome, 'failed');
+    assert.ok(order.indexOf(`turn:${b}`) >= 0 && order.indexOf(`turn:${b}`) < order.indexOf('mission_complete'), 'B closed before mission_complete');
+  } finally { ends.stop(); }
+});
+
+test('fix4 Nr. 1: a result that acknowledges a cancel closes A as cancelled, not answered', async () => {
+  // Wrong variant: a session/cancel acknowledged as subtype cancelled without is_error reads as success.
+  const ends = turnCompletes();
+  try {
+    const { missionId, first, fake } = await generalMission('work A');
+    await waitUntil(() => generalStore.getTurn(first)!.state === 'delivered', 'A delivered');
+    fake.line({ type: 'result', subtype: 'cancelled', is_error: false, stop_reason: 'cancelled', usage: { input_tokens: 1, output_tokens: 1 } });
+    await waitUntil(() => ends.ids(missionId).includes(first), 'A closed');
+    assert.equal(ends.all(missionId).find((ev) => ev.generalTurnId === first)!.outcome, 'cancelled');
+  } finally { ends.stop(); }
+});
+
+test('fix4 Nr. 2: an interrupt during the fallback replay closes B as cancelled and launches nothing', async () => {
+  // Wrong variant: interruptAgent answers not_running and the replay launches the interrupted turn.
+  const ends = turnCompletes();
+  try {
+    const { missionId, first, fake } = await generalMission('work A', `${AGENT}-one-shot`);
+    fake.line(SUCCESS);
+    await waitUntil(() => ends.ids(missionId).includes(first), 'A answered');
+    fake.exit(0);
+    await waitUntil(() => !isRunning(missionId), 'the first process to leave');
+    const b = reserve('B on a lost session');
+    link(b, missionId);
+    const spawned = children.length;
+    assert.equal(await respawnWithResume(missionId, 'B on a lost session', undefined, null, undefined, undefined, { general: key(b) }), true);
+    await waitUntil(() => children.length > spawned, 'the resume process');
+    await waitUntil(() => generalStore.getTurn(b)!.state === 'delivered', 'B delivered');
+    const resumed = children.at(-1)!;
+    resumed.err('No conversation found with session ID sess-x');
+    resumed.exit(1);
+    assert.equal(interruptAgent(missionId).status, 'interrupted');
+    await waitUntil(() => ends.ids(missionId).includes(b), 'B closed');
+    assert.equal(ends.all(missionId).find((ev) => ev.generalTurnId === b)!.outcome, 'cancelled');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(children.length, spawned + 1, 'no replay launched');
   } finally { ends.stop(); }
 });
 
@@ -543,6 +591,20 @@ test('fix3: a stop during the fresh fallback closes B (cancelled) before mission
 });
 
 // Last in the file: a rate limit sidelines the backend for the rest of the process.
+test('fix4 Nr. 2: an interrupt beats a rate limit seen before the exit: A cancelled, mission ended', async () => {
+  // Wrong variant: the rate-limit branch closes A as failed and leaves the mission running.
+  const ends = turnCompletes();
+  try {
+    const { missionId, first, fake } = await generalMission('work A', `${AGENT}-one-shot`);
+    await waitUntil(() => generalStore.getTurn(first)!.state === 'delivered', 'A delivered');
+    fake.line({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 3600 } });
+    assert.equal(interruptAgent(missionId).status, 'interrupted');
+    await waitUntil(() => ends.ids(missionId).includes(first), 'A closed');
+    assert.equal(ends.all(missionId).find((ev) => ev.generalTurnId === first)!.outcome, 'cancelled');
+    await waitUntil(() => dbApi.getMission(missionId)?.status !== 'running', 'the mission to end');
+  } finally { ends.stop(); }
+});
+
 test('fix2 Nr. 2: a rate-limited exit closes A with reason process_ended', async () => {
   // Wrong variant: the generic rate-limit turn_complete takes the id of A without reason.
   const ends = turnCompletes();

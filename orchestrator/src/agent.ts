@@ -495,7 +495,11 @@ function openGeneralTurn(missionId: string, turnId: string): void {
 type TurnCompleteEvent = Extract<Parameters<typeof bus.publish>[0], { kind: 'turn_complete' }>;
 
 /** Every `turn_complete` of agent.ts goes out here, with the receipt id of the turn it ends. */
-function publishTurnComplete(ev: TurnCompleteEvent): void {
+function publishTurnComplete(ev: TurnCompleteEvent, from?: RunningAgent): void {
+  // A late result of a process already replaced (backend switch, restart steer past its grace)
+  // ends no receipt: the head of the queue belongs to the replacement (p13s2acodex4 Nr. 3).
+  const current = from ? running.get(ev.missionId) : undefined;
+  if (from && current && current !== from) { bus.publish(ev); return; }
   const q = generalOpenTurns.get(ev.missionId);
   const turnId = q?.shift();
   if (q && q.length === 0) generalOpenTurns.delete(ev.missionId);
@@ -2756,7 +2760,9 @@ async function spawnTurn(args: {
     // their quota replenishes. We DON'T tear down codex's per-mission HOME
     // here either — the rollout file is what makes resume possible.
     // A person's stop is the end of the mission whatever its CLI was waiting for.
-    if (failed && agent.rateLimited && !personStop) {
+    // An interrupt is ours on purpose: the generic end below closes it as cut (p13s2acodex4 Nr. 2).
+    const interrupted = agent.terminationIntent === 'interrupted';
+    if (failed && agent.rateLimited && !personStop && !interrupted) {
       // We persist the cause BEFORE handing back control: the mission
       // stays `running` with no process, so it's the reaper (several
       // minutes later, with no in-memory state) or the next boot's
@@ -2781,7 +2787,7 @@ async function spawnTurn(args: {
     // null), and the retry passes resumeSession=null. logUser=false: the
     // message was already logged on the first attempt. The new session
     // id will be persisted via the init event.
-    if (failed && resumeSession && agent.sessionNotFound && !personStop) {
+    if (failed && resumeSession && agent.sessionNotFound && !personStop && !interrupted) {
       console.warn(
         `[${backend.name}:${missionId.slice(0, 8)}] session ${resumeSession.slice(0, 8)} ` +
           `not found — replaying mission context on a fresh session`,
@@ -3799,6 +3805,7 @@ async function spawnRecoveredTurn(
   sourceMissionId?: string,
 ): Promise<void> {
   backendSwitches.add(turn.missionId);
+  recoveringTurns.add(turn.missionId);
   try {
     // The context may cost a summary of its own.
     turn.beforeLaunch?.({ checkOnly: true });
@@ -3807,14 +3814,25 @@ async function spawnRecoveredTurn(
     );
     // Stopped during the summary: whoever closed it already told everyone.
     if (dbApi.getMission(turn.missionId)?.status !== 'running') return;
+    // Interrupted during the summary: the turn is cut, the conversation stays resumable.
+    if (interruptedRecoveries.has(turn.missionId)) {
+      endOpenGeneralTurns(turn.missionId, 'cancelled');
+      return;
+    }
     await spawnTurn({
       ...turn, message: kickoff, resumeSession: null, agentCommand: false, reattach: undefined,
       logMessage: turn.logMessage ?? turn.message,
     });
   } finally {
     backendSwitches.delete(turn.missionId);
+    recoveringTurns.delete(turn.missionId);
+    interruptedRecoveries.delete(turn.missionId);
   }
 }
+
+/** Missions whose fresh-fallback replay runs now, and those a person interrupted meanwhile. */
+const recoveringTurns = new Set<string>();
+const interruptedRecoveries = new Set<string>();
 
 /** Stops a process tree and waits for its exit. Soft tree stop, then forced
  *  end after the grace period, then we hand back control regardless: an HTTP
@@ -4447,6 +4465,13 @@ export function interruptAgent(missionId: string): InterruptOutcome {
     // fact.
     && !!m?.session_id;
   if (!live) {
+    // The fresh fallback replays the context with no process registered: the interrupt is
+    // remembered and the replay launches nothing (p13s2acodex4 Nr. 2).
+    if (recoveringTurns.has(missionId)) {
+      interruptedRecoveries.add(missionId);
+      logTurnInterrupted(missionId, { resumable, backend: backendName, turn_active: true });
+      return { status: 'interrupted', resumable, backend: backendName, turnActive: true };
+    }
     return { status: 'not_running', resumable, backend: backendName, turnActive: false };
   }
   const turnActive = live.turnActive;
@@ -7289,13 +7314,17 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     }
     if (steered) {
       if (!agent.switching) agent.steerCancelled = false;
-      publishTurnComplete({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' });
+      publishTurnComplete({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' }, agent);
+    } else if (!replaying && !echo && !failed && (stored as Record<string, unknown>).subtype === 'cancelled') {
+      // A protocol session acknowledged `session/cancel` (an interrupt that kept the process):
+      // the turn was cut, not answered (p13s2acodex4 Nr. 1).
+      publishTurnComplete({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' }, agent);
     } else if (!replaying && !echo) {
       // No outcome reads as completed; a failure says so (P03.1). The process may
       // stay up for long: the pilot hears of the failure now (`ended`). The open task
       // is only asked about when the provider can answer, not after a bounce or a limit.
       const recoverable = !agent.rateLimited && !sterile && !tripped && !agent.sessionFailing;
-      publishTurnComplete({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const, ended: true, recoverable, ...(agent.terminationIntent ? { stopping: true } : {}) } : {}) });
+      publishTurnComplete({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const, ended: true, recoverable, ...(agent.terminationIntent ? { stopping: true } : {}) } : {}) }, agent);
     }
     if (((sterile && !replaying) || tripped) && !echo && !steered) finalizeBouncedTask(agent);
     // A model switch requested during the turn: the process is idle now, so
