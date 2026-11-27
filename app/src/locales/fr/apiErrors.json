@@ -623,6 +623,12 @@
     "general_repo_not_in_scope": "Ce projet ne fait pas partie du plan.",
     "general_repo_unavailable": "Le projet est inconnu ou son dossier est inaccessible.",
     "general_branch_unknown": "La branche du plan n'a aucun commit dans ce projet.",
-    "general_stream_full": "Trop de vues en direct du Général sont ouvertes. Fermez-en une et réessayez."
+    "general_stream_full": "Trop de vues en direct du Général sont ouvertes. Fermez-en une et réessayez.",
+    "general_already_decided": "Cette version du plan a déjà été décidée sur un autre appareil.",
+    "general_not_executable": "Approuver un plan ne lance pas encore de travail. Utilisez le mode fantôme pour essayer des plans.",
+    "general_evidence_stale": "Les recherches de ce plan sont dépassées. Le Général les vérifie à nouveau.",
+    "general_decision_invalid": "La décision est illisible. Rouvrez le plan et décidez-y.",
+    "general_step_invalid": "Une étape du plan créerait une tâche que vous ne pouvez pas créer. Le Général doit la modifier.",
+    "general_repo_agent_mismatch": "Aucun agent ne travaille dans le dossier de ce projet. Configurez-en d'abord un pour le projet."
   }
 }

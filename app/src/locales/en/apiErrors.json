@@ -625,6 +625,12 @@
     "general_repo_not_in_scope": "This project is not part of the plan.",
     "general_repo_unavailable": "The project is unknown or its folder cannot be reached.",
     "general_branch_unknown": "The branch of the plan has no commit in this project.",
-    "general_stream_full": "Too many live views of the General are open. Close one and try again."
+    "general_stream_full": "Too many live views of the General are open. Close one and try again.",
+    "general_already_decided": "This version of the plan was already decided on another device.",
+    "general_not_executable": "Approving a plan does not start work yet. Use the shadow mode to try plans.",
+    "general_evidence_stale": "The research behind this plan is out of date. The General checks it again.",
+    "general_decision_invalid": "The decision could not be read. Open the plan again and decide there.",
+    "general_step_invalid": "A step of the plan would create a task you cannot create. The General must change it.",
+    "general_repo_agent_mismatch": "No agent works in the folder of this project. Set one up for the project first."
   }
 }

@@ -299,7 +299,8 @@ function evidenceOf(plan: Plan): Evidence[] {
   return all;
 }
 
-async function runGate(plan: Plan): Promise<GateResult> {
+/** The PlanGate with the state of now: branch HEADs read before the pure check (also at approval, 3.3 step 4). */
+export async function runGate(plan: Plan): Promise<GateResult> {
   const heads = new Map<string, string | null>();
   for (const entry of plan.scope.repos) {
     const path = projectPath(entry.repo);

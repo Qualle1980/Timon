@@ -10,6 +10,7 @@ import type { ModuleManifest } from '../../kernel/registry.js';
 import { startGeneralQueue } from '../../general-port.js';
 import { registerGeneralRoutes } from './routes.js';
 import { registerGeneralEvidenceRoutes } from './evidence-routes.js';
+import { registerGeneralPlanRoutes } from './plan-routes.js';
 
 export const manifest: ModuleManifest = {
   name: '@timon/general',
@@ -23,5 +24,6 @@ export const inject = manifest.inject;
 export function apply(ctx: Context): void {
   registerGeneralRoutes(ctx.http.router());
   registerGeneralEvidenceRoutes(ctx.http.router());
+  registerGeneralPlanRoutes(ctx.http.router());
   ctx.effect(() => startGeneralQueue());
 }
