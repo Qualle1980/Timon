@@ -25,7 +25,7 @@ import {
   existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type Stats,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { redactUrlCredentials } from './git-remote-url.js';
@@ -38,7 +38,7 @@ import { getHost } from './host/index.js';
 import { notifyUser } from './notify.js';
 import { daemonMessage } from './daemon-message.js';
 import { restartStatus } from './onboarding-restart.js';
-import { settingBool } from './settings.js';
+import { settingBool, settingStr } from './settings.js';
 import { requestPermission } from './permissions.js';
 
 /** docker binary resolved as an absolute path (systemd --user services have a
@@ -92,6 +92,12 @@ function restartLine(): string {
 
 /** One deploy at a time per repository (not per service). */
 const repoInFlight = new Set<string>();
+
+/**
+ * While a deploy holds the repo lock, keep only the newest approved plan for
+ * that repo and run it after the lock is released.
+ */
+const pendingByRepo = new Map<string, { task: TaskRow; plan: DeployPlan }>();
 
 /**
  * Merge generation per repo: each merge that prepares a card bumps it. An older
@@ -594,32 +600,46 @@ export async function contextDigestsOf(
 }
 
 /**
- * Compose project name from a trusted source: directory basename (Compose's
- * default when the recipe has no `name:`), never from parsing agent-writable
- * compose through a config call used only for the name.
+ * Compose project from trusted daemon settings (`TIMON_COMPOSE_PROJECT`).
+ * Never guessed from the checkout directory name.
  */
-export function composeProjectName(repoDir: string): string {
-  const base = basename(repoDir).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
-  return /^[a-z0-9][a-z0-9_-]*$/.test(base) ? base : 'timon';
+export function trustedComposeProject(): string | null {
+  const raw = String(settingStr('TIMON_COMPOSE_PROJECT') ?? '').trim();
+  if (!raw) return null;
+  const normalized = raw.toLowerCase();
+  return /^[a-z0-9][a-z0-9_-]*$/.test(normalized) ? normalized : null;
+}
+
+/**
+ * @deprecated Prefer `trustedComposeProject`. Kept for older call sites that
+ * still need a non-empty shape in unit fixtures; production never uses this
+ * as a directory-name guess.
+ */
+export function composeProjectName(_repoDir: string): string {
+  return trustedComposeProject() ?? 'timon';
 }
 
 /**
  * Plan an approval covers, made before the card. A string says why there is
  * none (no card is shown then). Symlinks in the repo block the rebuild.
+ * The Compose project must come from trusted daemon settings (or an explicit
+ * argument in tests); an empty/unset project offers no card.
  */
 export async function prepareDeployPlan(
   repoDir: string,
   sha: string,
   services: readonly string[],
   generation: number,
-  project: string = composeProjectName(repoDir),
+  project?: string,
 ): Promise<DeployPlan | string> {
   if (!SHA_RE.test(sha)) {
     return `git could not use merge ${sha.slice(0, 8)} (need a full 40-character commit id)`;
   }
   const composePath = composeFile(repoDir);
   if (!composePath) return 'the checkout has no compose file';
-  if (!/^[a-z0-9][a-z0-9_-]*$/.test(project)) return 'Compose project name is not usable';
+  const resolved = (project ?? trustedComposeProject() ?? '').trim().toLowerCase();
+  if (!resolved) return 'compose project not configured';
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(resolved)) return 'Compose project name is not usable';
   const digests: Record<string, string> = {};
   for (const service of services) {
     const ctx = REBUILD_PROFILE[service];
@@ -628,11 +648,11 @@ export async function prepareDeployPlan(
     if (typeof built === 'string') return built;
     digests[service] = built.digest;
   }
-  const runtime = await resolveRuntimeModel(repoDir, project, composePath, services);
+  const runtime = await resolveRuntimeModel(repoDir, resolved, composePath, services);
   if (!runtime) return 'Compose could not resolve the live runtime model';
   return {
     sha,
-    project,
+    project: resolved,
     services,
     contextDigests: digests,
     runtimeDigest: runtime.digest,
@@ -652,9 +672,10 @@ export function currentMergeGeneration(repoDir: string): number {
   return mergeGenerationByRepo.get(repoDir) ?? 0;
 }
 
-/** Test helper: clear in-flight and generation state between cases. */
+/** Test helper: clear in-flight, queued, and generation state between cases. */
 export function resetDeployHookStateForTests(): void {
   repoInFlight.clear();
+  pendingByRepo.clear();
   mergeGenerationByRepo.clear();
   handled.clear();
 }
@@ -750,6 +771,10 @@ export async function deployServiceFromGit(
     }
     if (!(await checkoutIsAt(repoDir, plan.sha))) {
       return `the checkout is no longer merge ${plan.sha.slice(0, 8)}`;
+    }
+    // Last generation read: after runtime + checkout awaits, immediately before up.
+    if (currentMergeGeneration(repoDir) !== plan.generation) {
+      return `a newer merge landed for ${repoDir}; this approved deploy was aborted before up`;
     }
     // Apply the exact approved model bytes (never re-read live compose / .env).
     const up = await runBinary(
@@ -928,7 +953,9 @@ const defaultPorts: DeployHookPorts = {
   askPerson: defaultAskPerson,
   changedFiles: gitChangedFiles,
   checkoutIsAt,
-  preparePlan: prepareDeployPlan,
+  // Production passes the trusted daemon setting; prepareDeployPlan refuses when unset.
+  preparePlan: (repoDir, sha, services, generation) =>
+    prepareDeployPlan(repoDir, sha, services, generation, trustedComposeProject() ?? ''),
   runtimeDigestOf,
   contextDigestsOf,
   mergeGeneration: currentMergeGeneration,
@@ -1048,13 +1075,24 @@ export async function handleMergeDeploy(
     rebuild: () => {
       if (!plan) return;
       if (repoInFlight.has(repoDir)) {
-        console.log(`[deploy] a deploy for ${repoDir} is already running — skip`);
+        // Keep only the newest approval; it runs after the lock is released.
+        pendingByRepo.set(repoDir, { task, plan });
+        console.log(`[deploy] a deploy for ${repoDir} is already running — queued newest approval`);
         return;
       }
       repoInFlight.add(repoDir);
-      ports.deployServices(repoDir, task, plan, () => {
-        repoInFlight.delete(repoDir);
-      });
+      const run = (nextTask: TaskRow, nextPlan: DeployPlan): void => {
+        ports.deployServices(repoDir, nextTask, nextPlan, () => {
+          const queued = pendingByRepo.get(repoDir);
+          pendingByRepo.delete(repoDir);
+          if (queued) {
+            run(queued.task, queued.plan);
+            return;
+          }
+          repoInFlight.delete(repoDir);
+        });
+      };
+      run(task, plan);
     },
   });
 }

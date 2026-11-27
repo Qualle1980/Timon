@@ -38,6 +38,7 @@ import {
   composeArgs,
   composeFile,
   composeProjectName,
+  currentMergeGeneration,
   contextTarFromGit,
   deployChildEnv,
   deployProcess,
@@ -136,6 +137,7 @@ function ports(over: Partial<DeployHookPorts> = {}): DeployHookPorts & {
 
 test.beforeEach(() => {
   setSetting('TIMON_DEPLOY_HOOK_ENABLED', null);
+  setSetting('TIMON_COMPOSE_PROJECT', null);
   invalidateSettingsCache();
   resetDeployHookStateForTests();
 });
@@ -731,7 +733,7 @@ test('no secret in refusal messages from a remote-looking path', async () => {
   assert.equal(String(refused).includes('s3cr3t'), false);
 });
 
-test('lock is per repo: a second deploy while one is in flight is skipped', async () => {
+test('lock is per repo: a second deploy while one is in flight is queued', async () => {
   const repo = join(TIMON_HOME, 'repos', `lock-${randomUUID().slice(0, 8)}`);
   const first = freshMerge(repo);
   seedAgent(repo);
@@ -746,6 +748,8 @@ test('lock is per repo: a second deploy while one is in flight is skipped', asyn
 
   let releaseFirst: () => void = () => {};
   const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let finishSecond: () => void = () => {};
+  const secondDone = new Promise<void>((resolve) => { finishSecond = resolve; });
   const logged: string[] = [];
   const log = console.log;
   console.log = (...args: unknown[]) => { logged.push(args.join(' ')); };
@@ -769,6 +773,7 @@ test('lock is per repo: a second deploy while one is in flight is skipped', asyn
         return;
       }
       done();
+      finishSecond();
     },
   });
   try {
@@ -776,13 +781,15 @@ test('lock is per repo: a second deploy while one is in flight is skipped', asyn
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
     await handleMergeDeploy(missionId2, shared);
+    assert.equal(started, 1, 'only one deploy runs while the repo lock is held');
+    assert.ok(logged.some((l) => l.includes('queued newest')), logged.join('\n'));
     releaseFirst();
     await run1;
+    await Promise.race([secondDone, new Promise((_, rej) => setTimeout(() => rej(new Error('queued deploy did not run')), 2000))]);
   } finally {
     console.log = log;
   }
-  assert.equal(started, 1, 'only one deploy runs while the repo lock is held');
-  assert.ok(logged.some((l) => l.includes('already running')), logged.join('\n'));
+  assert.equal(started, 2, 'queued approval runs after the lock is released');
 });
 
 test('no plan: no card, no build', async () => {
@@ -1220,4 +1227,165 @@ test('gitChangedFiles ignores inherited GIT_DIR', async () => {
     if (prev === undefined) delete process.env.GIT_DIR;
     else process.env.GIT_DIR = prev;
   }
+});
+
+test('no compose project setting: production preparePlan offers no card', async () => {
+  // Catches: guessing Compose project from the checkout directory basename when
+  // TIMON_COMPOSE_PROJECT is unset, so a card is offered against the wrong -p name.
+  assert.equal(setSetting('TIMON_COMPOSE_PROJECT', null).ok, true);
+  invalidateSettingsCache();
+  const repo = join(TIMON_HOME, 'repos', `noproj-${randomUUID().slice(0, 8)}`);
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
+  const why = await prepareDeployPlan(repo, SHA, ['app'], 1);
+  assert.equal(typeof why, 'string', 'must refuse without a trusted project');
+  assert.match(String(why), /compose project not configured/i);
+
+  const { missionId } = freshMerge(repo);
+  let asked = 0;
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async () => { asked += 1; return true; },
+    // Production preparePlan — do not inject a test copy of the callback.
+    preparePlan: prepareDeployPlan,
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.equal(asked, 0, 'no permission card when project is not configured');
+  assert.deepEqual(p.rebuilds, []);
+});
+
+test('generation bumped during checkout check: production deploy reaches no up', async (t) => {
+  // Catches: generation only checked before the runtime/checkout awaits, so an older
+  // approved deploy can still reach `up` after a newer merge bumps the generation.
+  const { repo, sha } = appRepo();
+  const configJson = '{"name":"proj","services":{"app":{"image":"proj-app"}}}\n';
+  const runtimeModel = Buffer.from(configJson, 'utf8');
+  const runtimeDigest = createHash('sha256').update(runtimeModel).digest('hex');
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  const generation = bumpMergeGeneration(repo);
+  const plan: DeployPlan = {
+    sha,
+    project: 'proj',
+    services: ['app'],
+    contextDigests: { app: built.digest },
+    runtimeDigest,
+    runtimeModel,
+    generation,
+    composePath: composeFile(repo)!,
+  };
+
+  const realExec = getHost().execAsync.bind(getHost());
+  t.mock.method(getHost(), 'execAsync', async (file: string, args: string[], opts?: object) => {
+    if (args.includes('config') && args.includes('--format')) {
+      return { code: 0, stdout: configJson, stderr: '' };
+    }
+    if (args.includes('status') && args.includes('--porcelain')) {
+      // Bump during the checkout guard (after runtime digest recheck).
+      bumpMergeGeneration(repo);
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    if (args.includes('rev-parse')) {
+      return { code: 0, stdout: `${sha}\n`, stderr: '' };
+    }
+    if (args.includes('ps') && args.includes('-q')) {
+      return { code: 0, stdout: 'cid\n', stderr: '' };
+    }
+    if (args[0] === 'inspect' || args.includes('inspect')) {
+      return { code: 0, stdout: 'sha256:built-iid\n', stderr: '' };
+    }
+    return realExec(file, args, opts as never);
+  });
+
+  const spawnCalls: string[][] = [];
+  const realSpawn = deployProcess.spawn.bind(deployProcess);
+  t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+    const dockerish = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
+    if (!dockerish) return realSpawn(file, [...args], opts);
+    const child = fakeChild({ code: 0 });
+    const origEnd = child.stdin!.end.bind(child.stdin);
+    child.stdin!.end = ((...endArgs: unknown[]) => {
+      spawnCalls.push([...args]);
+      const iidIdx = args.indexOf('--iidfile');
+      if (iidIdx >= 0 && args[iidIdx + 1]) writeFileSync(args[iidIdx + 1]!, 'sha256:built-iid\n');
+      return (origEnd as (...a: unknown[]) => void)(...endArgs);
+    }) as typeof child.stdin.end;
+    return child;
+  });
+
+  const err = await deployServiceFromGit(repo, 'app', plan);
+  assert.ok(err, 'must abort before up');
+  assert.match(String(err), /newer merge|aborted before up/i);
+  assert.equal(spawnCalls.some((a) => a.includes('up')), false, 'up must not run after generation bump');
+});
+
+test('approval while deploy in flight: newest queued runs after lock', async () => {
+  // Catches: repo lock dropping a newer approval with only a log entry, so the
+  // newest approved merge never deploys after the in-flight one finishes.
+  const repo = join(TIMON_HOME, 'repos', `queue-${randomUUID().slice(0, 8)}`);
+  const first = freshMerge(repo, null, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+  seedAgent(repo);
+
+  const secondSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const thirdSha = 'cccccccccccccccccccccccccccccccccccccccc';
+  function mergeAt(sha: string, title: string): string {
+    const taskId = randomUUID();
+    const missionId = randomUUID();
+    dbApi.createTask(taskId, title, AGENT, { type: 'merge' });
+    dbApi.setTaskMergedSha(taskId, sha);
+    dbApi.updateTaskStatus(taskId, 'DONE');
+    dbApi.createMission(missionId, AGENT, 'merge', undefined, null);
+    dbApi.finishMission(missionId, 'completed', 0);
+    linkTaskMission(taskId, missionId);
+    return missionId;
+  }
+  const missionId2 = mergeAt(secondSha, 'merge second');
+  const missionId3 = mergeAt(thirdSha, 'merge third');
+
+  let releaseFirst: () => void = () => {};
+  const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const started: string[] = [];
+  let finishSecond: () => void = () => {};
+  const secondDone = new Promise<void>((resolve) => { finishSecond = resolve; });
+
+  const shared: DeployHookPorts = ports({
+    isEnabled: () => true,
+    askPerson: async () => true,
+    changedFiles: async () => ['app/a.ts'],
+    // Real generation: each card bumps it; only the lock/queue path is under test.
+    mergeGeneration: currentMergeGeneration,
+    preparePlan: async (_r, sha, services, generation) => fakePlan({
+      sha,
+      services,
+      generation,
+      contextDigests: Object.fromEntries(services.map((s) => [s, `ctx-${s}`])),
+    }),
+    deployServices: (_repo, _task, plan, done) => {
+      started.push(plan.sha);
+      if (started.length === 1) {
+        void firstHeld.then(() => done());
+        return;
+      }
+      done();
+      if (plan.sha === thirdSha) finishSecond();
+    },
+  });
+
+  const run1 = handleMergeDeploy(first.missionId, shared);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(started.length, 1, 'first deploy holds the lock');
+
+  await handleMergeDeploy(missionId2, shared);
+  await handleMergeDeploy(missionId3, shared);
+  assert.equal(started.length, 1, 'queued approvals must not start while locked');
+
+  releaseFirst();
+  await run1;
+  await Promise.race([secondDone, new Promise((_, rej) => setTimeout(() => rej(new Error('queued deploy did not run')), 2000))]);
+
+  assert.deepEqual(started, [
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    thirdSha,
+  ], 'only the newest queued approval runs after the lock');
 });
