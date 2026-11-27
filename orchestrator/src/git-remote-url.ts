@@ -115,8 +115,10 @@ export function checkRemoteUrl(raw: string): RemoteUrlCheck {
  * host.
  */
 export function redactUrlCredentials(text: string): string {
+  // Userinfo is only between scheme:// and the first @ that comes before any
+  // ?, #, or / — otherwise host?sig=secret@x eats the query as userinfo.
   const withoutUserinfo = text.replace(
-    /\b([A-Za-z][A-Za-z0-9+.-]*):\/\/([^\s/@'"`]+)@/g,
+    /\b([A-Za-z][A-Za-z0-9+.-]*):\/\/([^\s/@'"`?#]+)@/g,
     (match, scheme: string, userinfo: string) => {
       const web = /^https?$/i.test(scheme);
       return web || userinfo.includes(':') ? `${scheme}://***@` : match;

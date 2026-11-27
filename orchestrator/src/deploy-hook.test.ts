@@ -988,6 +988,102 @@ test('build failure never falls back to a live build; hint is not P24-verified',
   );
 });
 
+test('buildx stderr with certificate not verified is a hard failure; later services skipped', async (t) => {
+  // Catches: classifying any error matching /not verified/ as a soft verify miss, so a
+  // buildx TLS failure continues the loop and deploys later services on old images.
+  const { repo, sha } = appRepo();
+  const configJson = '{"services":{"app":{},"telegram-poll":{}}}\n';
+  const runtimeModel = Buffer.from(configJson, 'utf8');
+  const runtimeDigest = createHash('sha256').update(runtimeModel).digest('hex');
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  const generation = bumpMergeGeneration(repo);
+  const plan: DeployPlan = {
+    sha,
+    project: composeProjectName(repo),
+    services: ['app', 'telegram-poll'],
+    contextDigests: { app: built.digest, 'telegram-poll': built.digest },
+    runtimeDigest,
+    runtimeModel,
+    generation,
+    composePath: composeFile(repo)!,
+  };
+
+  const upServices: string[] = [];
+  const realSpawn = deployProcess.spawn.bind(deployProcess);
+  t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+    const dockerish = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
+    if (!dockerish) return realSpawn(file, [...args], opts);
+    if (args[0] === 'buildx') {
+      return fakeChild({ code: 1, stderr: 'ERROR: failed to authorize: certificate not verified\n' });
+    }
+    const child = fakeChild({ code: 0 });
+    const origEnd = child.stdin!.end.bind(child.stdin);
+    child.stdin!.end = ((...endArgs: unknown[]) => {
+      if (args.includes('up')) upServices.push(args[args.length - 1]!);
+      const iidIdx = args.indexOf('--iidfile');
+      if (iidIdx >= 0 && args[iidIdx + 1]) writeFileSync(args[iidIdx + 1]!, 'sha256:built-iid\n');
+      return (origEnd as (...a: unknown[]) => void)(...endArgs);
+    }) as typeof child.stdin.end;
+    return child;
+  });
+
+  const taskId = randomUUID();
+  const task = {
+    id: taskId,
+    title: 'merge app',
+    agent_name: AGENT,
+    type: 'merge',
+    status: 'DONE',
+  } as ReturnType<typeof dbApi.getTaskByMission> & object;
+
+  const logged: string[] = [];
+  const log = console.log;
+  const errLog = console.error;
+  console.log = (...a: unknown[]) => { logged.push(a.join(' ')); };
+  console.error = (...a: unknown[]) => { logged.push(a.join(' ')); };
+  try {
+    await new Promise<void>((done) => {
+      rebuildServices(repo, task as never, plan, done);
+    });
+  } finally {
+    console.log = log;
+    console.error = errLog;
+  }
+
+  const notes = (db.prepare(
+    `SELECT payload FROM agent_messages WHERE kind = 'notification' ORDER BY created_at DESC LIMIT 20`,
+  ).all() as { payload: string }[])
+    .map((r) => {
+      try { return JSON.parse(r.payload) as { title?: string; body?: string; task_id?: string }; }
+      catch { return {}; }
+    })
+    .filter((p) => p.task_id === taskId);
+
+  assert.equal(upServices.length, 0, `no up after buildx failure; got ${upServices.join(',')}`);
+  assert.ok(
+    logged.some((l) => /build of app failed/i.test(l) && /certificate not verified/i.test(l)),
+    `expected hard build failure: ${logged.join('\n')}`,
+  );
+  assert.ok(
+    logged.some((l) => /skipped after failure of app/i.test(l) && l.includes('telegram-poll')),
+    `expected telegram-poll named as skipped: ${logged.join('\n')}`,
+  );
+  assert.ok(
+    notes.some((n) => /Deploy failed:\s*app/i.test(n.title ?? '') || /Deploy failed:\s*app/i.test(n.body ?? '')),
+    `expected Deploy failed notification, not soft verify: ${JSON.stringify(notes)}`,
+  );
+  assert.equal(
+    notes.some((n) => /Deploy not verified/i.test(n.title ?? '') || /Deploy not verified/i.test(n.body ?? '')),
+    false,
+    `must not treat TLS stderr as soft verify: ${JSON.stringify(notes)}`,
+  );
+  assert.ok(
+    notes.some((n) => /Skipped \(not attempted\):\s*telegram-poll/i.test(n.body ?? '')),
+    `expected skipped service named in body: ${notes.map((n) => n.body).join('\n')}`,
+  );
+});
+
 test('build stderr is redacted before the tail cut; presigned query values stay masked', async (t) => {
   // Catches: slicing stderr before redaction (secret straddling the cut stays visible)
   // and leaving signed query parameter values intact in the failure message.
@@ -1038,19 +1134,19 @@ test('build stderr is redacted before the tail cut; presigned query values stay 
     });
 
     const err = await deployServiceFromGit(repo, 'app', plan);
-    assert.ok(err, 'build must fail');
-    assert.match(String(err), /build of app failed/);
-    assert.equal(String(err).includes(secret), false, `secret leaked in: ${err}`);
+    assert.equal(err.kind, 'failed', 'build must fail');
+    assert.match(err.message, /build of app failed/);
+    assert.equal(err.message.includes(secret), false, `secret leaked in: ${err.message}`);
     for (let i = 1; i < secret.length; i++) {
       assert.equal(
-        String(err).includes(secret.slice(i)),
+        err.message.includes(secret.slice(i)),
         false,
-        `secret suffix from cut point leaked (${i}): ${err}`,
+        `secret suffix from cut point leaked (${i}): ${err.message}`,
       );
     }
-    assert.equal(String(err).includes('presignSIG999'), false, `signature leaked in: ${err}`);
-    assert.equal(String(err).includes('leakTok'), false, `token leaked in: ${err}`);
-    assert.match(String(err), /X-Amz-Signature=\*\*\*/);
+    assert.equal(err.message.includes('presignSIG999'), false, `signature leaked in: ${err.message}`);
+    assert.equal(err.message.includes('leakTok'), false, `token leaked in: ${err.message}`);
+    assert.match(err.message, /X-Amz-Signature=\*\*\*/);
   } finally {
     setRedactionSource(previous);
   }
@@ -1308,7 +1404,7 @@ test('deployServiceFromGit: up feeds hashed config bytes on stdin (-f -); COMPOS
   });
 
   const err = await deployServiceFromGit(repo, 'app', plan);
-  assert.equal(err, null, String(err));
+  assert.equal(err.kind, 'ok', err.message);
 
   const configCall = execCalls.find((c) => c[0] === 'config');
   assert.ok(configCall, 'compose config was called');
@@ -1652,8 +1748,8 @@ test('generation bumped during checkout check: production deploy reaches no up',
   });
 
   const err = await deployServiceFromGit(repo, 'app', plan);
-  assert.ok(err, 'must abort before up');
-  assert.match(String(err), /newer merge|aborted before up/i);
+  assert.equal(err.kind, 'failed', 'must abort before up');
+  assert.match(err.message, /newer merge|aborted before up/i);
   assert.equal(spawnCalls.some((a) => a.includes('up')), false, 'up must not run after generation bump');
 });
 
@@ -1726,4 +1822,92 @@ test('approval while deploy in flight: newest queued runs after lock', async () 
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     thirdSha,
   ], 'only the newest queued approval runs after the lock');
+});
+
+test('slow older merge cannot bump past newer: B deploys, A does nothing', async () => {
+  // Catches: bumpMergeGeneration after await changedFiles, so a slow A resumes late,
+  // bumps past B's queued approval, and B aborts as stale when the lock drains.
+  const repo = join(TIMON_HOME, 'repos', `slow-gen-${randomUUID().slice(0, 8)}`);
+  const holdSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const shaA = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const shaB = 'cccccccccccccccccccccccccccccccccccccccc';
+  const hold = freshMerge(repo, null, holdSha);
+  seedAgent(repo);
+
+  function mergeAt(sha: string, title: string): string {
+    const taskId = randomUUID();
+    const missionId = randomUUID();
+    dbApi.createTask(taskId, title, AGENT, { type: 'merge' });
+    dbApi.setTaskMergedSha(taskId, sha);
+    dbApi.updateTaskStatus(taskId, 'DONE');
+    dbApi.createMission(missionId, AGENT, 'merge', undefined, null);
+    dbApi.finishMission(missionId, 'completed', 0);
+    linkTaskMission(taskId, missionId);
+    return missionId;
+  }
+  const missionA = mergeAt(shaA, 'merge A slow');
+  const missionB = mergeAt(shaB, 'merge B newer');
+
+  let releaseHold: () => void = () => {};
+  const holdGate = new Promise<void>((resolve) => { releaseHold = resolve; });
+  let releaseAChanged: () => void = () => {};
+  const aChangedGate = new Promise<void>((resolve) => { releaseAChanged = resolve; });
+  let finishB: () => void = () => {};
+  const bDone = new Promise<void>((resolve) => { finishB = resolve; });
+  const started: string[] = [];
+  // Whether each plan's generation was still current when its deploy began:
+  // the production deploy step (deployServiceFromGit) aborts a stale one.
+  const currentAtStart: Record<string, boolean> = {};
+
+  const shared: DeployHookPorts = ports({
+    isEnabled: () => true,
+    askPerson: async () => true,
+    // The checkout already moved on to B: the slow A fails its checkout check.
+    checkoutIsAt: async (_repo, sha) => sha !== shaA,
+    changedFiles: async (_repo, sha) => {
+      if (sha === shaA) await aChangedGate;
+      return ['app/a.ts'];
+    },
+    mergeGeneration: currentMergeGeneration,
+    preparePlan: async (_r, sha, services, generation) => fakePlan({
+      sha,
+      services,
+      generation,
+      contextDigests: Object.fromEntries(services.map((s) => [s, `ctx-${s}`])),
+    }),
+    deployServices: (_repo, _task, plan, done) => {
+      started.push(plan.sha);
+      currentAtStart[plan.sha] = currentMergeGeneration(repo) === plan.generation;
+      if (plan.sha === holdSha) {
+        void holdGate.then(() => done());
+        return;
+      }
+      done();
+      if (plan.sha === shaB) finishB();
+    },
+  });
+
+  const runHold = handleMergeDeploy(hold.missionId, shared);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(started.length, 1, 'hold deploy must own the lock');
+
+  const runA = handleMergeDeploy(missionA, shared);
+  await new Promise((r) => setImmediate(r));
+  await handleMergeDeploy(missionB, shared);
+  assert.equal(started.length, 1, 'A and B must not start while hold owns the lock');
+
+  releaseAChanged();
+  await runA;
+
+  releaseHold();
+  await runHold;
+  await Promise.race([
+    bDone,
+    new Promise((_, rej) => setTimeout(() => rej(new Error('B queued approval did not deploy')), 2000)),
+  ]);
+
+  assert.deepEqual(started, [holdSha, shaB], 'B deploys after the lock; A must do nothing');
+  assert.equal(started.includes(shaA), false, 'slow A must not deploy');
+  assert.equal(currentAtStart[shaB], true, 'the slow A must not have made B stale before B ran');
 });

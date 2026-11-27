@@ -109,3 +109,19 @@ test('redaction masks query parameter values and keeps the keys', () => {
     'https://***@example.com/r.git?access_token=***',
   );
 });
+
+test('redaction userinfo must not cross ?, #, or / before @', () => {
+  // Catches: userinfo regex allowing ?/# so host?sig=abc@def treats "host?sig=abc" as
+  // userinfo, strips the query delimiter, and leaves the suffix after @ in the clear.
+  const queryAt = redactUrlCredentials('https://host?sig=abc@def');
+  assert.equal(queryAt.includes('abc'), false, `sig value leaked in: ${queryAt}`);
+  assert.equal(queryAt.includes('def'), false, `sig suffix after @ leaked in: ${queryAt}`);
+  assert.match(queryAt, /sig=\*\*\*/);
+
+  const userAndQuery = redactUrlCredentials('https://user:pw@host/p?token=x@y');
+  assert.equal(userAndQuery.includes('pw'), false, `password leaked in: ${userAndQuery}`);
+  assert.equal(userAndQuery.includes('x@y'), false, `token value leaked in: ${userAndQuery}`);
+  assert.equal(userAndQuery.includes('=x'), false, `token prefix leaked in: ${userAndQuery}`);
+  assert.equal(userAndQuery.includes('@y'), false, `token suffix leaked in: ${userAndQuery}`);
+  assert.match(userAndQuery, /^https:\/\/\*\*\*@host\/p\?token=\*\*\*$/);
+});

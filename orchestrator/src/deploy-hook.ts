@@ -546,6 +546,16 @@ export type DeployPlan = {
   composePath: string;
 };
 
+/**
+ * Result of one service deploy step. `kind` is set by the runner — never by
+ * matching child stderr — so a buildx line like "certificate not verified"
+ * stays a hard `failed`, while only an unreadable running image is `not_verified`.
+ */
+export type DeployServiceResult = {
+  kind: 'failed' | 'not_verified' | 'ok';
+  message: string;
+};
+
 /** Resolved Compose model bytes + digest (env resolution on). */
 export type RuntimeModel = { model: Buffer; digest: string };
 
@@ -726,19 +736,20 @@ export async function deployServiceFromGit(
   repoDir: string,
   service: string,
   plan: DeployPlan,
-): Promise<string | null> {
+): Promise<DeployServiceResult> {
+  const fail = (message: string): DeployServiceResult => ({ kind: 'failed', message });
   const ctx = REBUILD_PROFILE[service];
-  if (!ctx) return `service ${service} is not in the fixed rebuild profile`;
+  if (!ctx) return fail(`service ${service} is not in the fixed rebuild profile`);
   if (currentMergeGeneration(repoDir) !== plan.generation) {
-    return `a newer merge landed for ${repoDir}; this approved deploy was aborted`;
+    return fail(`a newer merge landed for ${repoDir}; this approved deploy was aborted`);
   }
   const built = await contextTarFromGit(repoDir, plan.sha, ctx);
-  if (typeof built === 'string') return built;
+  if (typeof built === 'string') return fail(built);
   if (built.digest !== plan.contextDigests[service]) {
-    return `the build context of ${service} no longer matches the approved digest`;
+    return fail(`the build context of ${service} no longer matches the approved digest`);
   }
   if (currentMergeGeneration(repoDir) !== plan.generation) {
-    return `a newer merge landed for ${repoDir}; this approved deploy was aborted`;
+    return fail(`a newer merge landed for ${repoDir}; this approved deploy was aborted`);
   }
   const iidDir = mkdtempSync(join(tmpdir(), 'timon-iid-'));
   const iidFile = join(iidDir, 'iid');
@@ -753,31 +764,31 @@ export async function deployServiceFromGit(
     );
     if (build.code !== 0) {
       const detail = clean(build.stderr.toString('utf8')).slice(-1500) || `code ${build.code}`;
-      return `build of ${service} failed: ${detail}`;
+      return fail(`build of ${service} failed: ${detail}`);
     }
     const iid = await readIidFile(iidFile);
-    if (!iid) return `build of ${service} wrote no image id`;
+    if (!iid) return fail(`build of ${service} wrote no image id`);
     const defaultImage = composeDefaultImage(plan.project, service);
     const tagged = await runBinary(dockerBin, ['tag', iid, defaultImage], { timeoutMs: 60_000 });
     if (tagged.code !== 0) {
-      return `tag of ${service} failed: ${clean(tagged.stderr.toString('utf8')).slice(-500)}`;
+      return fail(`tag of ${service} failed: ${clean(tagged.stderr.toString('utf8')).slice(-500)}`);
     }
     if (currentMergeGeneration(repoDir) !== plan.generation) {
-      return `a newer merge landed for ${repoDir}; this approved deploy was aborted before up`;
+      return fail(`a newer merge landed for ${repoDir}; this approved deploy was aborted before up`);
     }
     const runtime = await runtimeDigestOf(repoDir, plan.project, plan.composePath, plan.services);
     if (runtime !== plan.runtimeDigest) {
-      return 'the live Compose runtime model no longer matches the approval';
+      return fail('the live Compose runtime model no longer matches the approval');
     }
     if (sha256(plan.runtimeModel) !== plan.runtimeDigest) {
-      return 'the approved Compose runtime model no longer matches its digest';
+      return fail('the approved Compose runtime model no longer matches its digest');
     }
     if (!(await checkoutIsAt(repoDir, plan.sha))) {
-      return `the checkout is no longer merge ${plan.sha.slice(0, 8)}`;
+      return fail(`the checkout is no longer merge ${plan.sha.slice(0, 8)}`);
     }
     // Last generation read: after runtime + checkout awaits, immediately before up.
     if (currentMergeGeneration(repoDir) !== plan.generation) {
-      return `a newer merge landed for ${repoDir}; this approved deploy was aborted before up`;
+      return fail(`a newer merge landed for ${repoDir}; this approved deploy was aborted before up`);
     }
     // Apply the exact approved model bytes (never re-read live compose / .env).
     // COMPOSE_DISABLE_ENV_FILE after scrub: hashed model already has resolved
@@ -796,29 +807,27 @@ export async function deployServiceFromGit(
     );
     if (up.code !== 0) {
       const detail = clean(up.stderr.toString('utf8')).slice(-1500) || `code ${up.code}`;
-      return `up of ${service} failed: ${detail}`;
+      return fail(`up of ${service} failed: ${detail}`);
     }
     const running = await containerImageId(plan.project, plan.composePath, service, repoDir);
     if (!running) {
-      return `image of ${service} was not verified (container id unreadable)`;
+      return {
+        kind: 'not_verified',
+        message: `image of ${service} was not verified (container id unreadable)`,
+      };
     }
     if (running !== iid) {
-      return `container image of ${service} does not match the built image id`;
+      return fail(`container image of ${service} does not match the built image id`);
     }
-    return null;
+    return { kind: 'ok', message: '' };
   } finally {
     rmSync(iidDir, { recursive: true, force: true });
   }
 }
 
-/** True when deploy failed only because the running image could not be read. */
-function isNotVerified(err: string): boolean {
-  return /not verified/i.test(err);
-}
-
 /**
- * Build + up each approved service. A "not verified" image check continues with
- * the remaining services; a hard failure stops and names the services skipped.
+ * Build + up each approved service. A `not_verified` image check continues with
+ * the remaining services; a hard `failed` stops and names the services skipped.
  */
 export function rebuildServices(
   repoDir: string,
@@ -831,12 +840,12 @@ export function rebuildServices(
   void (async () => {
     for (let i = 0; i < plan.services.length; i++) {
       const service = plan.services[i]!;
-      const err = await deployServiceFromGit(repoDir, service, plan);
-      if (err) {
-        const why = clean(err);
+      const result = await deployServiceFromGit(repoDir, service, plan);
+      if (result.kind !== 'ok') {
+        const why = clean(result.message);
         const remaining = plan.services.slice(i + 1);
         console.error(`[deploy] deploy of ${service} failed: ${why}`);
-        if (isNotVerified(err)) {
+        if (result.kind === 'not_verified') {
           const skipNote = remaining.length
             ? ` Continuing with: ${remaining.join(', ')}.`
             : '';
@@ -996,7 +1005,12 @@ export async function handleMergeDeploy(
     return;
   }
 
+  // Claim generation before any await so a slow older handler can never bump
+  // past a newer merge that arrived while it was waiting on git.
+  const generation = bumpMergeGeneration(repoDir);
+
   const changed = await ports.changedFiles(repoDir, sha);
+  if (currentMergeGeneration(repoDir) !== generation) return;
   if (changed.length === 0) return;
   const { services, notifyDirs } = servicesForChanges(changed);
   const hasCompose = composeFile(repoDir) !== null;
@@ -1014,7 +1028,7 @@ export async function handleMergeDeploy(
     // One logical rebuild for the whole plan; deployServices walks every service.
     services: rebuildable.length ? [rebuildable[0]!] : [],
     askPerson: async () => {
-      const generation = bumpMergeGeneration(repoDir);
+      if (currentMergeGeneration(repoDir) !== generation) return false;
       const prepared = await ports.preparePlan(repoDir, sha, rebuildable, generation);
       if (typeof prepared === 'string') {
         const why = clean(prepared);
