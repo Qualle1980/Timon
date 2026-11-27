@@ -662,10 +662,11 @@ function resultFailureMessage(payload: unknown): string {
   return 'agent result failed';
 }
 
-export function failWorkflowMission(missionId: string, error: string): void {
+/** `kind`: what this failure says about the work (cf. `outcomeKindOfMissionEnd`). */
+export function failWorkflowMission(missionId: string, error: string, kind: OutcomeKind = 'failed_terminal'): void {
   const mission = dbApi.getMission(missionId); if (!mission?.workflow_run_id) return;
   const nodeId = mission.workflow_node_id ?? missionNodeId(missionId, mission.workflow_run_id);
-  if (nodeId) finishAgentNode(mission.workflow_run_id, nodeId, 'error', error);
+  if (nodeId) finishAgentNode(mission.workflow_run_id, nodeId, 'error', error, {}, 'failed', kind);
 }
 
 export function completeWorkflowNode(runId: string, nodeId: string, output: unknown, route = 'done'): boolean {

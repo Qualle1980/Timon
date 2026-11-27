@@ -24,6 +24,7 @@ await import('../../tests/helpers/claude-provider.js');
 
 const { db, dbApi, MAX_SYSTEM_REQUEUES } = await import('../db.js');
 const { bus } = await import('../bus.js');
+type BusEvent = import('../bus.js').BusEvent;
 const { agentDir } = await import('../paths.js');
 const { createTestAccount } = await import('../../tests/helpers/accounts.js');
 const { issueMissionApiToken } = await import('../users/api-tokens.js');
@@ -1052,6 +1053,79 @@ test('C2: a workflow node reconciled after a restart records restart_interrupted
   assert.equal(rows.length, 1);
   assert.equal((JSON.parse(rows[0]!.data) as { outcome: string }).outcome, 'restart_interrupted');
   cancelRun(runId);
+});
+
+test('C3: workflow bus failures carry their kind: rate limit quota, stop planned, sweep restart', async () => {
+  // Wrong variant (ga1bcodex6 #1): the workflow bus handler forwards every
+  // interruption to failWorkflowMission with the default failed_terminal —
+  // three rate-limited nodes without retries open S3 for the agent.
+  clearInbox();
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+  const { workflowBusEvent } = await import('../plugins-bundled/workflows/index.js');
+  const agent = `hooks.wfkind.${randomUUID().slice(0, 6)}`;
+  ensureAgent(agent);
+  const cases: Array<[string, (missionId: string) => BusEvent, string]> = [
+    ['rl', (id) => ({ kind: 'event', missionId: id, type: 'rate_limit', payload: {}, timestamp: Date.now() } as BusEvent), 'quota'],
+    ['stop', (id) => ({ kind: 'event', missionId: id, type: 'turn_interrupted', payload: {}, timestamp: Date.now() } as BusEvent), 'planned_stop'],
+    ['sweep', (id) => ({ kind: 'mission_complete', missionId: id, status: 'failed', exitCode: null, fromSweep: true }), 'restart_interrupted'],
+    ['quota-end', (id) => ({ kind: 'mission_complete', missionId: id, status: 'failed', exitCode: 1, reason: 'rate_limit' }), 'quota'],
+    ['failed', (id) => ({ kind: 'mission_complete', missionId: id, status: 'failed', exitCode: 1 }), 'failed_terminal'],
+  ];
+  for (const [name, ev, want] of cases) {
+    const { missionId, runId, nodeId } = workflowNodeFixture(agent, { nodeId: `k-${name}` });
+    workflowBusEvent(ev(missionId));
+    const rows = inbox('outcome').filter((r) => JSON.parse(r.data).workKey?.startsWith(`node:${runId}:${nodeId}:`));
+    assert.equal(rows.length, 1, name);
+    assert.equal((JSON.parse(rows[0]!.data) as { outcome: string }).outcome, want, name);
+    cancelRun(runId);
+  }
+});
+
+test('C3: a request settled on a 429 or by the boot sweep never counts as failed_terminal', async () => {
+  // Wrong variant (ga1bcodex6 #2): only `transient_failure` marks a provider
+  // failure — a 429 result (deliberately not annotated) and a mission the boot
+  // sweep ended `failed` both settle the request as failed_terminal.
+  clearInbox();
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+  const { reconcileRequestReplies } = await import('../agent-request-replies.js');
+  const agent = `hooks.req429.${randomUUID().slice(0, 6)}`;
+  ensureAgent(agent);
+  ensureAgent('hooks.asker');
+  const open = (): { recipient: string; requestId: string } => {
+    const sender = randomUUID();
+    const recipient = randomUUID();
+    dbApi.createMission(sender, 'hooks.asker', 'question', undefined, owner.id);
+    dbApi.createMission(recipient, agent, 'answer', undefined, owner.id);
+    const request = dbApi.enqueueMessage({
+      id: randomUUID(), fromMission: sender, fromAgent: 'hooks.asker',
+      toAgent: agent, kind: 'request', payload: 'Need a status?', ownerUserId: owner.id,
+    });
+    const event = dbApi.insertEvent(recipient, 'user', { message: { content: request.payload } });
+    recordRequestDelivery(recipient, event.id, [request.id]);
+    return { recipient, requestId: request.id };
+  };
+  const kindOf = (requestId: string): string => {
+    const rows = inbox('outcome').filter((r) => JSON.parse(r.data).workKey === `request:${requestId}`);
+    assert.equal(rows.length, 1);
+    return (JSON.parse(rows[0]!.data) as { outcome: string }).outcome;
+  };
+  // A 429 result, without Timon's transient annotation.
+  const a = open();
+  dbApi.insertEvent(a.recipient, 'result', {
+    type: 'result', subtype: 'success', is_error: true, api_error_status: 429,
+    result: 'API Error: 429 rate_limit_error',
+  });
+  completeRequestReplies(a.recipient, 'failed');
+  assert.equal(kindOf(a.requestId), 'quota');
+  // The boot sweep ended the mission `failed`; the request settles at boot.
+  const b = open();
+  dbApi.finishMission(b.recipient, 'failed', null);
+  reconcileRequestReplies();
+  assert.equal(kindOf(b.requestId), 'restart_interrupted');
 });
 
 test('C2: supervision off writes no workflow-node or request evidence', () => {

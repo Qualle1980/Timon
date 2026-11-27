@@ -1,6 +1,7 @@
 import { db, dbApi, type AgentMessageRow, type EventRow } from './db.js';
 import { transientFailureReply, type TransientFailureFields } from './turn-retry.js';
-import { hookOutcome, observe, runFieldsOf } from './supervision/hooks.js';
+import { hookOutcome, observe, outcomeKindOfMissionEnd, runFieldsOf } from './supervision/hooks.js';
+import { bestRateLimit } from './rate-limit.js';
 import type { OutcomeKind } from './supervision/constants.js';
 
 type Delivery = { request_id: string; mission_id: string; event_id: number };
@@ -72,7 +73,7 @@ function transientFailure(p: Record<string, unknown>): TransientFailureFields['t
  *  `kind` is what the settled request says about the recipient's work (S3):
  *  a provider-side failure is `quota`, a new input that cut the turn a
  *  `planned_stop`, never `failed_terminal`. */
-function turnReply(events: EventRow[], terminal?: string): { text: string; kind: OutcomeKind } | null {
+function turnReply(events: EventRow[], terminal?: string, endKind?: OutcomeKind): { text: string; kind: OutcomeKind } | null {
   let lastText = '';
   // The last transient failure Timon decided to replay (TODO #459): the turn
   // goes on, and what it ends on is the answer.
@@ -80,9 +81,13 @@ function turnReply(events: EventRow[], terminal?: string): { text: string; kind:
   // A steer stopped the turn (TODO #568): its instruction is the next input,
   // and the answer is what the steered turn ends on, not a new input's verdict.
   let steerInput = false;
+  // A usage limit seen in this turn (dedicated event, 429 result or text: the
+  // shared recognizer): a failure it ends on is the provider's, not the work's.
+  let rateLimited = false;
   for (const row of events) {
     const p = payload(row);
     if (p.parent_tool_use_id) continue;
+    if (!rateLimited && bestRateLimit([{ type: row.type, payload: p }])) rateLimited = true;
     if (row.type === 'turn_interrupted' && p.reason === 'steered') { steerInput = true; continue; }
     // The replay never ran: the turn ended on the failure it was replaying.
     if (row.type === 'turn_retry_abandoned') {
@@ -101,7 +106,7 @@ function turnReply(events: EventRow[], terminal?: string): { text: string; kind:
         const transient = transientFailure(p);
         return {
           text: transient ? transientFailureReply(transient) : 'The recipient could not complete this request (turn failed).',
-          kind: transient ? 'quota' : 'failed_terminal',
+          kind: transient || rateLimited ? 'quota' : 'failed_terminal',
         };
       }
       return {
@@ -125,15 +130,20 @@ function turnReply(events: EventRow[], terminal?: string): { text: string; kind:
   }
   // The mission ended while its turn waited for a replay: that failure is the answer.
   if (replayed) return { text: transientFailureReply(transientFailure(replayed)), kind: 'quota' };
-  // Only a mission that failed says the work failed; a stop or a reap says nothing about it.
+  // The end decides: a limit, a stop or the boot sweep never reads as failed work.
   return {
     text: `The recipient could not complete this request (mission ${terminal}).`,
-    kind: terminal === 'failed' ? 'failed_terminal' : 'unknown',
+    kind: rateLimited ? 'quota' : endKind ?? outcomeKindOfMissionEnd(terminal),
   };
 }
 
 /** Durable outbox: replay after a restart or duplicate turn_complete is harmless. */
-export function completeRequestReplies(missionId: string, terminal?: string): void {
+/** `end`: how the mission ended, when `terminal` is its end (cf. `outcomeKindOfMissionEnd`). */
+export function completeRequestReplies(
+  missionId: string,
+  terminal?: string,
+  end?: { reason?: string | null; fromSweep?: boolean },
+): void {
   const deliveries = db.prepare(`SELECT request_id, mission_id, event_id FROM agent_request_deliveries
     WHERE mission_id = ? AND settled_at IS NULL`).all(missionId) as Delivery[];
   if (!deliveries.length) return;
@@ -145,7 +155,8 @@ export function completeRequestReplies(missionId: string, terminal?: string): vo
     if (!request || request.owner_user_id !== mission.owner_user_id || request.to_agent !== mission.agent_name) continue;
     const sender = dbApi.getMission(request.from_mission);
     if (!sender || sender.owner_user_id !== request.owner_user_id || sender.agent_name !== request.from_agent) continue;
-    const reply = turnReply(events.filter((e) => e.id > delivery.event_id), terminal);
+    const reply = turnReply(events.filter((e) => e.id > delivery.event_id), terminal,
+      terminal && end ? outcomeKindOfMissionEnd(terminal, end.reason, end.fromSweep) : undefined);
     if (reply === null) continue;
     db.transaction(() => {
       // Only a response correlated to THIS request already woke the requester
@@ -183,6 +194,9 @@ export function reconcileRequestReplies(): void {
     .all() as { mission_id: string }[];
   for (const { mission_id: id } of rows) {
     const mission = dbApi.getMission(id);
-    completeRequestReplies(id, mission && mission.status !== 'running' ? mission.status : undefined);
+    // At boot: a mission that ended without settling its request ended under
+    // the restart (or before it), with the reason it persisted.
+    completeRequestReplies(id, mission && mission.status !== 'running' ? mission.status : undefined,
+      { reason: mission?.interrupted_reason ?? null, fromSweep: true });
   }
 }

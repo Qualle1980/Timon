@@ -1819,7 +1819,7 @@ export function startWake(): () => void {
       }
     } else if (ev.kind === 'mission_complete') {
       try {
-        completeRequestReplies(ev.missionId, ev.status);
+        completeRequestReplies(ev.missionId, ev.status, { reason: ev.reason ?? null, fromSweep: ev.fromSweep === true });
         handleMissionComplete(ev.missionId, ev.status);
       } catch (err) {
         console.error(`[wake] mission_complete handler error ${ev.missionId}: ${(err as Error).message}`);

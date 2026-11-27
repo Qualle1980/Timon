@@ -452,6 +452,24 @@ export function outcomeKindFromInterruption(
 }
 
 /**
+ * What a mission's end says about its work, for evidence that settles with it
+ * (a workflow node, an open request). Same reading as the task paths
+ * (`outcomeKindFromInterruption`): a provider limit is `quota`, a stop is
+ * `planned_stop`, the boot sweep is `restart_interrupted`; only a failure
+ * with no such reason is `failed_terminal`, and a bare `terminated` says nothing.
+ */
+export function outcomeKindOfMissionEnd(
+  status: string,
+  reason?: string | null,
+  fromSweep?: boolean,
+): OutcomeKind {
+  if (status === 'completed' && !reason) return 'completed';
+  if (fromSweep) return 'restart_interrupted';
+  if (reason) return outcomeKindFromInterruption(reason, 'blocked') ?? 'unknown';
+  return status === 'failed' ? 'failed_terminal' : 'unknown';
+}
+
+/**
  * Logical turns (mission + turn key) that already have usage evidence.
  * Coverage is per logical turn: a second `turn_complete` for the same turn
  * (one-shot result then clean exit) writes nothing. Bounded FIFO eviction.
