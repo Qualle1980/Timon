@@ -1,0 +1,345 @@
+/**
+ * P11 host tools — the executor (slice S5): `callTool`.
+ *
+ * One call, in this order:
+ *   1. classify (pure) to build the envelope and its digest; a refusal before
+ *      an envelope exists (unknown tool, bad input, path escape, no root) is
+ *      returned without a journal row, so the agent may retry the same callId
+ *      with a corrected input;
+ *   2. journal `record` (received, digest). Same callId + same digest after
+ *      the end returns the stored result; another digest is call_id_conflict;
+ *   3. per-mission mutex (calls of one mission run one at a time; missions do
+ *      not wait on each other). Inside it the row is read again (a parallel
+ *      twin may have finished it) and the call is classified again;
+ *   4. BLOCK -> blocked. ASK -> unattended mission or no worktree -> denied
+ *      without a card, else one card through `requestApproval` with a unique
+ *      tool_use_id (`approvalToolUseId(callId, 1)`), no remembered scopes;
+ *      denied / expired -> denied. An approval carrying a changed input is
+ *      digest_changed: updatedInput is never applied;
+ *   5. right before the effect: classify again (path guard included) and
+ *      compare the digest with the recorded one; any change voids the card;
+ *   6. approve (CAS with the row digest) -> redeem (one-time, committed
+ *      before the effect) -> effect on the RESOLVED target -> finish with a
+ *      redacted summary and the digest of the full output.
+ * SAFE and MONITOR skip the card but take the same approve -> redeem path;
+ * MONITOR also emits a visible event before the effect.
+ *
+ * Every dependency is injected: S7 wires the daemon (journal on the shared
+ * db, requestPermission, isAutonomousMission, insertEvent), tests drive fakes.
+ * This module imports nothing from the daemon at runtime.
+ */
+import type { PermissionDecision, RequestInput } from '../permissions.js';
+import { classify } from './classify.js';
+import type { HostToolCallRow, HostToolJournal } from './journal.js';
+import type { ToolRegistry } from './registry.js';
+import {
+  approvalToolUseId, canonicalJson, envelopeDigest, isTerminalState, sha256Hex,
+  type ClassifyContext, type ClassifyOutcome, type JournalState, type PathCheck, type RegisteredTool,
+  type ResolvedTarget, type ToolCallEnvelope, type ToolCallRequest, type ToolError, type ToolErrorCode,
+  type ToolResult, TOOL_ERROR_CODES,
+} from './types.js';
+
+// ---------------------------------------------------------------------------
+// Contract with the wiring (S7) and the tools (S4/S6)
+
+/** One card for one call. `cardInput` is what the person sees and what the approval covers. */
+export interface ApprovalRequest {
+  readonly missionId: string;
+  /** `p11:<callId>:<n>`: never reused, so no cached decision answers a new card. */
+  readonly toolUseId: string;
+  /** `host_tool:<name>`: a name no shell or form rule of permissions.ts matches. */
+  readonly toolName: string;
+  readonly cardInput: unknown;
+  readonly envelopeDigest: string;
+  readonly signal?: AbortSignal;
+}
+
+export type ApprovalOutcome =
+  | { readonly kind: 'allow'; readonly updatedInput?: unknown; readonly approvedBy?: string }
+  | { readonly kind: 'deny'; readonly message: string }
+  | { readonly kind: 'expired' };
+
+/** What an effect is given: the parsed input and the resolved target, never the raw request. */
+export interface EffectContext {
+  readonly missionId: string;
+  readonly callId: string;
+  readonly input: unknown;
+  readonly target: ResolvedTarget;
+}
+
+export type ToolEffectFn = (ctx: EffectContext) => Promise<unknown>;
+
+/** The mission facts classify needs, minus the path guard (injected separately). */
+export interface MissionContext {
+  readonly root: string | null;
+  readonly conversionMission: boolean;
+  readonly protectedBranches?: readonly string[];
+}
+
+export interface ExecutorDeps {
+  readonly registry: ToolRegistry;
+  /** The implementation of a registered tool; undefined = not callable (unknown_tool). */
+  readonly effects: (tool: RegisteredTool) => ToolEffectFn | undefined;
+  /** Read on every classification, so a change between card and effect is seen. */
+  readonly missionContext: (missionId: string) => MissionContext;
+  readonly pathCheck: PathCheck;
+  readonly journal: Pick<HostToolJournal, 'record' | 'transition' | 'redeem' | 'finish' | 'get'>;
+  /** Opens one card. Production: `permissionApproval(requestPermission, agent)`, never a gate with auto-allow. */
+  readonly requestApproval: (request: ApprovalRequest) => Promise<ApprovalOutcome>;
+  /** True when nobody watches the mission (production: isAutonomousMission). */
+  readonly isUnattended: (missionId: string) => boolean;
+  /** True when the mission runs in its own worktree (a chat cwd is not one). */
+  readonly hasWorktree: (missionId: string) => boolean;
+  /** A visible event in the mission thread (MONITOR). A throw is ignored. */
+  readonly emitEvent: (missionId: string, type: string, payload: unknown) => void;
+  /** Removes secrets from text before it is stored or returned as an error. */
+  readonly redact: (text: string) => string;
+}
+
+export interface HostToolExecutor {
+  callTool(request: ToolCallRequest, signal?: AbortSignal): Promise<ToolResult>;
+}
+
+export const MONITOR_EVENT_TYPE = 'host_tool_monitor';
+const CARD_TOOL_PREFIX = 'host_tool:';
+const SUMMARY_MAX = 2000;
+
+// ---------------------------------------------------------------------------
+// Production adapter for permissions.ts
+
+/** Start of the deny permissions.ts sends when an autonomous card times out (`autoTimeoutPending`). */
+const AUTO_TIMEOUT_PREFIX = 'Permission not granted within the allotted time';
+
+/**
+ * Wraps `requestPermission` (not `sessionPermissionGate`): no developer
+ * auto-allow, no conversion pre-check (classify blocks that), and neither
+ * `timonScopes` nor `scopes`, so no remembered "session"/"always" rule can
+ * answer and the card offers "this once" only.
+ */
+export function permissionApproval(
+  requestPermission: (input: RequestInput) => Promise<PermissionDecision>,
+  agent: string,
+): ExecutorDeps['requestApproval'] {
+  return async (r) => {
+    const input: RequestInput = {
+      mission_id: r.missionId,
+      agent,
+      tool_name: r.toolName,
+      input: r.cardInput,
+      tool_use_id: r.toolUseId,
+      retireAtOnce: true,
+      ...(r.signal ? { signal: r.signal } : {}),
+    };
+    const decision = await requestPermission(input);
+    if (decision.behavior === 'allow') {
+      return decision.updatedInput === undefined
+        ? { kind: 'allow', approvedBy: 'card' }
+        : { kind: 'allow', updatedInput: decision.updatedInput, approvedBy: 'card' };
+    }
+    if (decision.message.startsWith(AUTO_TIMEOUT_PREFIX)) return { kind: 'expired' };
+    return { kind: 'deny', message: decision.message };
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Executor
+
+function err(callId: string, state: JournalState, code: ToolErrorCode, message: string, ruleId?: string): ToolResult {
+  const error: ToolError = ruleId ? { code, message, ruleId: ruleId as ToolError['ruleId'] } : { code, message };
+  return { ok: false, callId, state, error };
+}
+
+function isErrorCode(code: string | null): code is ToolErrorCode {
+  return code !== null && (TOOL_ERROR_CODES as readonly string[]).includes(code);
+}
+
+/** Where a refusal that has no envelope yet would end: escapes are blocked, the rest failed. */
+function refusalState(code: ToolErrorCode): 'blocked' | 'failed' {
+  return code === 'path_escape' || code === 'no_worktree' ? 'blocked' : 'failed';
+}
+
+/** The stored outcome of a finished call: no second card, no second effect. */
+function storedResult(row: HostToolCallRow): ToolResult {
+  if (row.state === 'succeeded') {
+    // The redacted summary, not the original output: the journal never holds that.
+    return { ok: true, callId: row.call_id, state: 'succeeded', output: row.result_summary };
+  }
+  const code = isErrorCode(row.error_code) ? row.error_code : row.state === 'unknown' ? 'outcome_unknown' : 'execution_failed';
+  return err(row.call_id, row.state, code, `call ${row.call_id} already ended: ${row.state}`);
+}
+
+/** What the person is shown and approves: the parsed input and the resolved target, bound to the digest. */
+function cardInputOf(env: ToolCallEnvelope, digest: string): unknown {
+  return {
+    tool: env.tool,
+    version: env.version,
+    input: env.input,
+    root: env.target.root,
+    paths: env.target.paths,
+    refs: env.target.refs,
+    pathspecs: env.target.pathspecs,
+    digest,
+  };
+}
+
+export function createExecutor(deps: ExecutorDeps): HostToolExecutor {
+  const { journal } = deps;
+  /** Tail of each mission's queue; deleted when the last waiter leaves. */
+  const tails = new Map<string, Promise<void>>();
+
+  async function serial<T>(missionId: string, fn: () => Promise<T>): Promise<T> {
+    const previous = tails.get(missionId) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((resolve) => { release = resolve; });
+    const tail = previous.then(() => mine);
+    tails.set(missionId, tail);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (tails.get(missionId) === tail) tails.delete(missionId);
+    }
+  }
+
+  const classifyNow = (request: ToolCallRequest): ClassifyOutcome => {
+    const m = deps.missionContext(request.missionId);
+    const ctx: ClassifyContext = {
+      root: m.root,
+      conversionMission: m.conversionMission,
+      ...(m.protectedBranches ? { protectedBranches: m.protectedBranches } : {}),
+      checkPaths: deps.pathCheck,
+    };
+    return classify(deps.registry, request, ctx);
+  };
+
+  const safeRedact = (text: string): string => {
+    let out: string;
+    try { out = deps.redact(text); } catch { return '[redaction failed]'; }
+    return out.length <= SUMMARY_MAX ? out : out.slice(0, SUMMARY_MAX);
+  };
+
+  /** Ends a refused call in the journal and returns the refusal. */
+  const refuse = (
+    request: ToolCallRequest, state: 'denied' | 'blocked' | 'failed', code: ToolErrorCode, message: string, ruleId?: string,
+  ): ToolResult => {
+    const safe = safeRedact(message);
+    journal.finish(request.missionId, request.callId, state, null, safe, code);
+    return err(request.callId, state, code, safe, ruleId);
+  };
+
+  async function underMutex(request: ToolCallRequest, digest: string, signal?: AbortSignal): Promise<ToolResult> {
+    const { missionId, callId } = request;
+    const row = journal.get(missionId, callId);
+    if (!row) return err(callId, 'failed', 'execution_failed', 'journal row vanished');
+    if (row.digest !== digest) return err(callId, row.state, 'call_id_conflict', `call ${callId} was recorded with another digest`);
+    // A parallel twin with the same callId finished it while this one queued.
+    if (isTerminalState(row.state)) return storedResult(row);
+    if (row.state !== 'received') {
+      // Another process holds it, or a daemon stopped before it ran.
+      return err(callId, row.state, 'outcome_unknown', `call ${callId} is already in progress (${row.state})`);
+    }
+
+    // Classify again under the mutex: the mission may have changed while queued.
+    const cl = classifyNow(request);
+    if (!cl.ok) return refuse(request, refusalState(cl.error.code), cl.error.code, cl.error.message, cl.error.ruleId);
+    if (envelopeDigest(cl.envelope) !== digest) return refuse(request, 'denied', 'digest_changed', 'the call changed while it was queued');
+    if (cl.class === 'BLOCK') return refuse(request, 'blocked', 'blocked', `${cl.envelope.tool} is blocked by ${cl.ruleId}`, cl.ruleId);
+
+    const tool = deps.registry.get(request.tool, request.version)!;
+    const effect = deps.effects(tool);
+    if (!effect) return refuse(request, 'failed', 'unknown_tool', `${tool.name}@${tool.version} has no implementation`);
+
+    let approvedBy: string;
+    let from: JournalState = 'received';
+    if (cl.class === 'ASK') {
+      if (deps.isUnattended(missionId)) {
+        return refuse(request, 'denied', 'unattended_denied', `${tool.name} needs a person's approval and nobody watches this mission`, cl.ruleId);
+      }
+      if (!deps.hasWorktree(missionId)) {
+        return refuse(request, 'denied', 'no_worktree', `${tool.name} needs approval and runs only in a mission worktree`, cl.ruleId);
+      }
+      if (!journal.transition(missionId, callId, 'received', 'awaiting_approval')) {
+        return err(callId, 'received', 'outcome_unknown', `call ${callId} changed state before its card`);
+      }
+      from = 'awaiting_approval';
+      const cardInput = cardInputOf(cl.envelope, digest);
+      let outcome: ApprovalOutcome;
+      try {
+        outcome = await deps.requestApproval({
+          missionId,
+          toolUseId: approvalToolUseId(callId, 1),
+          toolName: `${CARD_TOOL_PREFIX}${tool.name}`,
+          cardInput,
+          envelopeDigest: digest,
+          ...(signal ? { signal } : {}),
+        });
+      } catch {
+        return refuse(request, 'denied', 'denied', 'the approval card could not be opened');
+      }
+      if (outcome.kind === 'expired') return refuse(request, 'denied', 'approval_expired', 'the approval card timed out');
+      if (outcome.kind === 'deny') return refuse(request, 'denied', 'denied', outcome.message || 'denied');
+      // updatedInput is never applied: an approval for anything but what was shown is void.
+      if (outcome.updatedInput !== undefined && canonicalJson(outcome.updatedInput) !== canonicalJson(cardInput)) {
+        return refuse(request, 'denied', 'digest_changed', 'the approval carried a different input');
+      }
+      approvedBy = outcome.approvedBy ?? 'card';
+
+      // Right before the effect: the target (junctions, files) may have changed while the card was open.
+      const again = classifyNow(request);
+      if (!again.ok) return refuse(request, 'denied', again.error.code, again.error.message, again.error.ruleId);
+      if (again.class === 'BLOCK') return refuse(request, 'denied', 'blocked', `${tool.name} is blocked by ${again.ruleId}`, again.ruleId);
+      if (envelopeDigest(again.envelope) !== digest) return refuse(request, 'denied', 'digest_changed', 'the call changed after it was approved');
+    } else {
+      approvedBy = `class:${cl.class}`;
+    }
+
+    if (!journal.transition(missionId, callId, from, 'approved', { approval_digest: digest, approved_by: approvedBy })) {
+      return err(callId, from, 'outcome_unknown', `call ${callId} changed state before approval`);
+    }
+    // One-time consumption, committed before the effect.
+    const redeemed = journal.redeem(missionId, callId, digest);
+    if (!redeemed.ok) {
+      const code: ToolErrorCode = redeemed.code === 'digest_changed' ? 'digest_changed' : 'already_consumed';
+      return refuse(request, 'denied', code, `approval not redeemable: ${redeemed.code}`);
+    }
+
+    if (cl.class === 'MONITOR') {
+      try {
+        deps.emitEvent(missionId, MONITOR_EVENT_TYPE, {
+          call_id: callId, tool: tool.name, version: tool.version, effect: tool.effect,
+          paths: cl.envelope.target.paths, refs: cl.envelope.target.refs,
+        });
+      } catch { /* the journal holds the record; a lost event must not stop the call */ }
+    }
+
+    let output: unknown;
+    try {
+      output = await effect({ missionId, callId, input: cl.envelope.input, target: cl.envelope.target });
+    } catch (e) {
+      const message = safeRedact(`${tool.name} failed: ${e instanceof Error ? e.message : String(e)}`);
+      journal.finish(missionId, callId, 'failed', null, message, 'execution_failed');
+      return err(callId, 'failed', 'execution_failed', message);
+    }
+    let serialized: string;
+    try { serialized = canonicalJson(output ?? null); } catch { serialized = 'null'; }
+    journal.finish(missionId, callId, 'succeeded', sha256Hex(serialized), safeRedact(serialized), null);
+    return { ok: true, callId, state: 'succeeded', output };
+  }
+
+  async function callTool(request: ToolCallRequest, signal?: AbortSignal): Promise<ToolResult> {
+    const first = classifyNow(request);
+    if (!first.ok) {
+      return err(request.callId, refusalState(first.error.code), first.error.code, first.error.message, first.error.ruleId);
+    }
+    const digest = envelopeDigest(first.envelope);
+    const rec = journal.record(request.missionId, request.callId, digest, {
+      tool: first.envelope.tool, version: first.envelope.version, class: first.class, rule: first.ruleId,
+    });
+    if (!rec.ok) return err(request.callId, rec.row.state, 'call_id_conflict', `call ${request.callId} was recorded with another digest`);
+    if (isTerminalState(rec.row.state)) return storedResult(rec.row);
+    return serial(request.missionId, () => underMutex(request, digest, signal));
+  }
+
+  return { callTool };
+}
