@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS general_turns (
   input_text TEXT NOT NULL,
   input_attachments TEXT,
   reply_to TEXT,
+  input_origin TEXT,
   state TEXT NOT NULL CHECK (state IN (${turnStates})),
   mission_id TEXT,
   user_event_id INTEGER,

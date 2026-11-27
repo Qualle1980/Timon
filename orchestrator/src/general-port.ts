@@ -138,8 +138,17 @@ async function pumpOnce(generalId: string): Promise<void> {
 
 const keyOf = (t: TurnReceiptRow): GeneralTurnKey => ({ turnId: t.id, surface: t.surface, kind: t.kind });
 
-/** A system receipt is the daemon's text, never a bubble of the person. */
-const originOf = (t: TurnReceiptRow): UserEventOrigin | null => (t.kind === 'system' ? { kind: 'system', from: 'timon' } : null);
+/**
+ * A system receipt is the daemon's text, never a bubble of the person. It keeps the sender it
+ * was queued with (a worker request's ids), so the delivery is recorded against that request.
+ */
+function originOf(t: TurnReceiptRow): UserEventOrigin | null {
+  if (t.kind !== 'system') return null;
+  if (t.inputOrigin) {
+    try { return JSON.parse(t.inputOrigin) as UserEventOrigin; } catch { /* stored by us: fall back */ }
+  }
+  return { kind: 'system', from: 'timon' };
+}
 
 /** Steps 6-7: link before the start, spawn in process with the same id, or deliver to the live mission. */
 async function deliver(generalId: string, turn: TurnReceiptRow): Promise<void> {

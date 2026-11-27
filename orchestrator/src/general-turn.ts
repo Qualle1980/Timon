@@ -14,6 +14,7 @@ import { reduceTurn, type TurnReceipt } from './general/turn-state.js';
 import type { TurnReceiptRow } from './general/store.js';
 import type { Surface, TurnKind, TurnState } from './general/types.js';
 import { turnResultOutcome } from './turn-outcome.js';
+import type { UserEventOrigin } from './user-origin.js';
 
 /** What the General turn module hands agent.ts for the one turn it opens (§2 step 10). */
 export interface GeneralTurnKey {
@@ -78,6 +79,8 @@ export function generalGate(
   key: GeneralTurnKey | null | undefined,
   text: string,
   turnRetry: boolean,
+  /** The sender the queued input came with: its delivery keeps it (worker request ids, p13s21codex2). */
+  origin?: UserEventOrigin | null,
 ): GeneralGate {
   const generalId = generalStore.generalOfMission(missionId);
   if (generalId === null) {
@@ -90,7 +93,7 @@ export function generalGate(
   if (!instance) throw new GeneralTurnError(`General ${generalId} of mission ${missionId} has no instance`);
   const r = generalStore.reserveTurn({
     id: randomUUID(), generalId, ownerUserId: instance.ownerUserId, kind: 'system', idemKey: null, fingerprint: null,
-    surface: null, mode: null, inputText: text, now: Date.now(),
+    surface: null, mode: null, inputText: text, inputOrigin: origin ? JSON.stringify(origin) : null, now: Date.now(),
   });
   if (r.kind === 'conflict') throw new GeneralTurnError(`system receipt for mission ${missionId} not stored (write lock busy)`);
   // An idle General must still pick it up (a worker report after the answer, p13s21codex1).

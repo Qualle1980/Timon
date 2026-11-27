@@ -110,6 +110,7 @@ export interface TurnReceiptRow {
   readonly inputText: string;
   readonly inputAttachments: readonly string[];
   readonly replyTo: string | null;
+  readonly inputOrigin: string | null;
   readonly state: TurnState;
   readonly missionId: string | null;
   readonly userEventId: number | null;
@@ -136,6 +137,8 @@ export interface TurnInput {
   /** Attachment ids only; the files are stored before reserving (§2.2). */
   readonly inputAttachments?: readonly string[];
   readonly replyTo?: string | null;
+  /** JSON of the sender a system receipt came with (worker request ids), kept for its delivery. */
+  readonly inputOrigin?: string | null;
   readonly now: number;
 }
 
@@ -285,6 +288,7 @@ type TurnRow = {
   input_text: string;
   input_attachments: string | null;
   reply_to: string | null;
+  input_origin: string | null;
   state: TurnState;
   mission_id: string | null;
   user_event_id: number | null;
@@ -363,6 +367,7 @@ function toTurn(r: TurnRow): TurnReceiptRow {
     inputText: r.input_text,
     inputAttachments: parseJson<string[]>(r.input_attachments, []),
     replyTo: r.reply_to,
+    inputOrigin: r.input_origin ?? null,
     state: r.state,
     missionId: r.mission_id,
     userEventId: r.user_event_id,
@@ -493,8 +498,8 @@ export function createGeneralStore(db: GeneralDb) {
     turnByKey: db.prepare(`SELECT * FROM general_turns WHERE owner_user_id = ? AND idem_key = ?`),
     insertTurn: db.prepare(
       `INSERT INTO general_turns (id, general_id, owner_user_id, kind, idem_key, fingerprint, surface, mode, input_text,
-        input_attachments, reply_to, state, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)`,
+        input_attachments, reply_to, input_origin, state, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)`,
     ),
     inbox: db.prepare(
       `SELECT * FROM general_turns WHERE general_id = ? AND state IN (${INBOX_STATES.map(() => '?').join(',')})
@@ -852,7 +857,7 @@ export function createGeneralStore(db: GeneralDb) {
         }
         q.insertTurn.run(
           input.id, input.generalId, input.ownerUserId, input.kind, input.idemKey, input.fingerprint, input.surface,
-          input.mode, input.inputText, JSON.stringify(input.inputAttachments ?? []), input.replyTo ?? null,
+          input.mode, input.inputText, JSON.stringify(input.inputAttachments ?? []), input.replyTo ?? null, input.inputOrigin ?? null,
           input.now, input.now,
         );
         return { kind: 'reserved' as const, turn: toTurn(q.turnById.get(input.id) as TurnRow) };

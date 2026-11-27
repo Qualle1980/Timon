@@ -2986,7 +2986,7 @@ export async function sendToAgent(
   assertFreeAccountAccess(dbApi.getMission(missionId)?.owner_user_id);
   // P13 §2 step 10: on a General mission only the turn module opens a turn; any other input is
   // stored as a system receipt and counts as accepted (callers never fall back to another path).
-  if (generalGate(missionId, turn.general, input.replace(/\n+$/, ''), origin?.turn_retry !== undefined) === 'queued') return 'delivered';
+  if (generalGate(missionId, turn.general, input.replace(/\n+$/, ''), origin?.turn_retry !== undefined, origin) === 'queued') return 'delivered';
   if (backendSwitches.has(missionId)) return 'turn_in_flight';
   // A new input starts a new turn: a replay still waiting would answer a
   // request nobody is asking any more.
@@ -3249,7 +3249,7 @@ export async function respawnWithResume(
   turn: { agentCommand?: boolean; replayContext?: boolean; beforeLaunch?: BeforeLaunch; general?: GeneralTurnKey } = {},
 ): Promise<boolean> {
   // P13 §2 step 10 (cf. `sendToAgent`): queued as a system receipt = accepted, nothing launched.
-  if (generalGate(missionId, turn.general, message, origin?.turn_retry !== undefined) === 'queued') return true;
+  if (generalGate(missionId, turn.general, message, origin?.turn_retry !== undefined, origin) === 'queued') return true;
   if (running.get(missionId)) return false; // still alive → sendToAgent
   const m = dbApi.getMission(missionId);
   if (!m || (!m.session_id && !turn.replayContext)) return false;
@@ -4320,7 +4320,7 @@ export async function steerMission(
   assertFreeAccountAccess(mission?.owner_user_id);
   if (!mission) return { outcome: 'not_running' };
   // P13 §2 step 10: without the turn module's key, a General mission takes the text as a system receipt.
-  if (generalGate(missionId, general, input.replace(/\n+$/, ''), false) === 'queued') return { outcome: 'steered', general: 'queued' };
+  if (generalGate(missionId, general, input.replace(/\n+$/, ''), false, origin) === 'queued') return { outcome: 'steered', general: 'queued' };
   const live = running.get(missionId);
   if (!live || !live.turnActive) return { outcome: 'no_turn' };
   // A backend switch or a relaunch owns the process: nothing to redirect yet.

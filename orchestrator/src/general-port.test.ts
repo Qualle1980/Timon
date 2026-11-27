@@ -293,3 +293,19 @@ test('fix1 (Low): a receipt claimed but never linked before a crash is delivered
   const m = generalStore.getTurn(r.turn.id)!.missionId;
   if (m) missions.push(m);
 });
+
+test('fix2: a queued worker report keeps its sender and message ids up to the user event (wrong: generic daemon text, the reply is not linked to the request)', async () => {
+  const { generalId, missionId, fake, a } = await idleGeneral();
+  fake.line({ type: 'system', subtype: 'init', session_id: `sess-${missionId.slice(0, 6)}` });
+  fake.line(SUCCESS);
+  await waitUntil(() => state(a) === 'answered' && generalStore.getInstance(generalId)!.inflightTurnId === null, 'idle');
+  const origin = { kind: 'agent' as const, from: 'p.coder', mission_id: 'worker-mission', message_ids: ['msg-1'] };
+  assert.equal(await sendToAgent(missionId, 'worker report: done', undefined, origin), 'delivered');
+  const sys = generalStore.listInbox(generalId).find((t) => t.kind === 'system')
+    ?? (() => { throw new Error('no system receipt'); })();
+  await waitUntil(() => state(sys.id) === 'delivered', 'the report delivered');
+  const ev = dbApi.listEvents(missionId).filter((e) => e.type === 'user').at(-1)!;
+  const payload = JSON.parse(ev.payload) as { origin?: { kind?: string; from?: string; message_ids?: string[] } };
+  assert.equal(payload.origin?.from, 'p.coder');
+  assert.deepEqual(payload.origin?.message_ids, ['msg-1']);
+});
