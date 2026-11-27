@@ -54,7 +54,7 @@ test('6: every General table exists after db.ts opens the database', () => {
   // Catches: a §3.1/§2.2 table forgotten in the schema (e.g. general_step_checks or general_turns).
   const names = tableNames(db);
   for (const t of GENERAL_TABLES) assert.ok(names.has(t), `${t} missing`);
-  assert.equal(GENERAL_TABLES.length, 12);
+  assert.equal(GENERAL_TABLES.length, 14);
 });
 
 test('6: the schema change is purely additive (only CREATE ... IF NOT EXISTS on general_* names)', () => {

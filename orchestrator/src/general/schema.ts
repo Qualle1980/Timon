@@ -27,6 +27,8 @@ export const GENERAL_TABLES = [
   'general_shadow_decisions',
   'general_task_links',
   'general_step_checks',
+  'general_events',
+  'general_event_floor',
 ] as const;
 
 export const GENERAL_SCHEMA_SQL = `
@@ -177,6 +179,19 @@ CREATE TABLE IF NOT EXISTS general_step_checks (
   check_task_id TEXT UNIQUE NOT NULL,
   created_at INTEGER NOT NULL,
   PRIMARY KEY (plan_id, step_id, attempt)
+);
+CREATE TABLE IF NOT EXISTS general_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  general_id TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_general_events_owner ON general_events(owner_user_id, id);
+CREATE TABLE IF NOT EXISTS general_event_floor (
+  owner_user_id TEXT PRIMARY KEY,
+  pruned_through INTEGER NOT NULL
 );
 `;
 

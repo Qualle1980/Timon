@@ -154,6 +154,28 @@ export type TurnPatch = Partial<{
   mergedInto: string | null;
 }>;
 
+/** What a client sees of a receipt (never the fingerprint, the key or the stored input). */
+export function turnView(t: TurnReceiptRow): Record<string, unknown> {
+  return {
+    id: t.id, kind: t.kind, state: t.state, surface: t.surface, missionId: t.missionId,
+    userEventId: t.userEventId, answerEventId: t.answerEventId, outcome: t.outcome, error: t.error,
+    mergedInto: t.mergedInto, createdAt: t.createdAt, updatedAt: t.updatedAt,
+  };
+}
+
+/** One persisted entry of a person's General stream (2.3); `id` is the cursor. */
+export interface GeneralEventRow {
+  readonly id: number;
+  readonly generalId: string;
+  readonly kind: string;
+  readonly payload: unknown;
+  readonly createdAt: number;
+}
+
+/** Events kept per person; older ones are pruned and a reader behind them gets a reset. */
+export const GENERAL_EVENTS_KEEP = 1000;
+const PRUNE_EVERY = 100;
+
 export interface TransitionInput {
   readonly planId: string;
   readonly expectedVersion: number;
@@ -505,7 +527,61 @@ export function createGeneralStore(db: GeneralDb) {
       `SELECT * FROM general_turns WHERE general_id = ? AND state IN (${INBOX_STATES.map(() => '?').join(',')})
        ORDER BY created_at ASC, rowid ASC`,
     ),
+    insertEvent: db.prepare(
+      `INSERT INTO general_events (general_id, owner_user_id, kind, payload, created_at) VALUES (?, ?, ?, ?, ?)`,
+    ),
+    eventsAfter: db.prepare(
+      `SELECT id, general_id, kind, payload, created_at FROM general_events WHERE owner_user_id = ? AND id > ?
+       ORDER BY id ASC LIMIT ?`,
+    ),
+    lastEventId: db.prepare(`SELECT MAX(id) AS id FROM general_events WHERE owner_user_id = ?`),
+    pruneCutoff: db.prepare(
+      `SELECT id FROM general_events WHERE owner_user_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?`,
+    ),
+    pruneEvents: db.prepare(`DELETE FROM general_events WHERE owner_user_id = ? AND id <= ?`),
+    setFloor: db.prepare(
+      `INSERT INTO general_event_floor (owner_user_id, pruned_through) VALUES (?, ?)
+       ON CONFLICT(owner_user_id) DO UPDATE SET pruned_through = MAX(pruned_through, excluded.pruned_through)`,
+    ),
+    floorOf: db.prepare(`SELECT pruned_through AS through FROM general_event_floor WHERE owner_user_id = ?`),
   };
+
+  /**
+   * Stream listeners hear only "something new for this person", never the payload: the write may
+   * sit inside an outer transaction that is still open (or rolls back). They read from the table,
+   * after the current synchronous work, so they only ever see committed rows.
+   */
+  const listeners = new Set<(ownerUserId: string) => void>();
+  const pendingOwners = new Set<string>();
+  let flushArmed = false;
+  const notify = (ownerUserId: string): void => {
+    pendingOwners.add(ownerUserId);
+    if (flushArmed) return;
+    flushArmed = true;
+    setImmediate(() => {
+      flushArmed = false;
+      const owners = [...pendingOwners];
+      pendingOwners.clear();
+      for (const o of owners) for (const l of [...listeners]) {
+        try { l(o); } catch { /* a broken listener must not stop the others */ }
+      }
+    });
+  };
+
+  /** Appends a turn event in the caller's transaction; prunes the person's oldest now and then. */
+  function appendTurnEvent(turnId: string, now: number): void {
+    const row = q.turnById.get(turnId) as TurnRow | undefined;
+    if (!row) return;
+    const id = Number(q.insertEvent.run(row.general_id, row.owner_user_id, 'general_turn', JSON.stringify(turnView(toTurn(row))), now).lastInsertRowid);
+    if (id % PRUNE_EVERY === 0) {
+      const cut = q.pruneCutoff.get(row.owner_user_id, GENERAL_EVENTS_KEEP) as { id: number } | undefined;
+      if (cut) {
+        q.pruneEvents.run(row.owner_user_id, cut.id);
+        q.setFloor.run(row.owner_user_id, cut.id);
+      }
+    }
+    notify(row.owner_user_id);
+  }
 
   function readPlan(id: string): (Plan & { prevState: PlanState | null }) | null {
     const row = q.planById.get(id) as PlanRow | undefined;
@@ -860,6 +936,7 @@ export function createGeneralStore(db: GeneralDb) {
           input.mode, input.inputText, JSON.stringify(input.inputAttachments ?? []), input.replyTo ?? null, input.inputOrigin ?? null,
           input.now, input.now,
         );
+        appendTurnEvent(input.id, input.now);
         return { kind: 'reserved' as const, turn: toTurn(q.turnById.get(input.id) as TurnRow) };
       }, () => ({ kind: 'conflict' as const }));
     },
@@ -881,8 +958,37 @@ export function createGeneralStore(db: GeneralDb) {
         const sets = keys.map((k) => `${TURN_PATCH_COLUMNS[k]} = ?`);
         const values = keys.map((k) => patch[k] as unknown);
         db.prepare(`UPDATE general_turns SET ${[...sets, 'updated_at = ?'].join(', ')} WHERE id = ?`).run(...values, now, id);
+        appendTurnEvent(id, now);
         return 'ok' as const;
       }, () => 'conflict' as const);
+    },
+
+    // ── the person's stream (§2.3) ──────────────────────────────────────
+    /** Highest event id of the person = the `cursor` of `GET /api/general/state` (0 = none yet). */
+    eventCursor(ownerUserId: string): number {
+      const r = q.lastEventId.get(ownerUserId) as { id: number | null } | undefined;
+      return Math.max(r?.id ?? 0, (q.floorOf.get(ownerUserId) as { through: number } | undefined)?.through ?? 0);
+    },
+    /**
+     * The person's events after `after`, oldest first. `gap`: events after `after` were pruned
+     * (or more than `limit` wait): the reader must reload the state instead of replaying.
+     */
+    eventsAfter(ownerUserId: string, after: number, limit: number): { events: GeneralEventRow[]; gap: boolean } {
+      const floor = (q.floorOf.get(ownerUserId) as { through: number } | undefined)?.through ?? 0;
+      if (after < floor) return { events: [], gap: true };
+      const rows = q.eventsAfter.all(ownerUserId, after, limit + 1) as {
+        id: number; general_id: string; kind: string; payload: string; created_at: number;
+      }[];
+      if (rows.length > limit) return { events: [], gap: true };
+      return {
+        gap: false,
+        events: rows.map((r) => ({ id: r.id, generalId: r.general_id, kind: r.kind, payload: parseJson<unknown>(r.payload, null), createdAt: r.created_at })),
+      };
+    },
+    /** Called (asynchronously, after commit) with the owner of every new event. */
+    onEvents(listener: (ownerUserId: string) => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
   };
 }

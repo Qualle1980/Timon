@@ -9,14 +9,15 @@ import type { Request, Response, Router } from 'express';
 import { apiError } from '../../api-error.js';
 import { generalStore } from '../../db.js';
 import { generalMode, submit, turnOf, type SubmitResult } from '../../general-port.js';
-import type { TurnReceiptRow } from '../../general/store.js';
+import { turnView } from '../../general/store.js';
 import type { Surface } from '../../general/types.js';
 import { isPersonAuth } from '../../users/identity.js';
+import { generalStreamHandler } from './stream.js';
 
 const SURFACES: ReadonlySet<Surface> = new Set<Surface>(['desktop', 'mobile', 'voice', 'cli', 'telegram']);
 
 /** The person behind the request, or an answer already sent (off / not a person). */
-function personOf(req: Request, res: Response): string | null {
+export function personOf(req: Request, res: Response): string | null {
   if (generalMode() === 'off') {
     res.status(404).json(apiError('general_off', 'the General is switched off'));
     return null;
@@ -26,15 +27,6 @@ function personOf(req: Request, res: Response): string | null {
     return null;
   }
   return req.auth.user.id;
-}
-
-/** What a client sees of a receipt (never the fingerprint or the key). */
-export function turnView(t: TurnReceiptRow): Record<string, unknown> {
-  return {
-    id: t.id, kind: t.kind, state: t.state, surface: t.surface, missionId: t.missionId,
-    userEventId: t.userEventId, answerEventId: t.answerEventId, outcome: t.outcome, error: t.error,
-    mergedInto: t.mergedInto, createdAt: t.createdAt, updatedAt: t.updatedAt,
-  };
 }
 
 function sendFailure(res: Response, r: Extract<SubmitResult, { ok: false }>): void {
@@ -80,15 +72,24 @@ export function registerGeneralRoutes(app: Router): void {
   app.get('/api/general/state', (req, res) => {
     const userId = personOf(req, res);
     if (!userId) return;
+    // Read the cursor first: an event written while the rest is read is replayed, never lost (2.3).
+    const cursor = generalStore.eventCursor(userId);
     const instance = generalStore.getInstanceByOwner(userId);
-    if (!instance) { res.json({ mode: generalMode(), instance: null, openTurns: [] }); return; }
+    if (!instance) { res.json({ mode: generalMode(), cursor, instance: null, openTurns: [] }); return; }
     res.json({
       mode: generalMode(),
+      cursor,
       instance: {
         id: instance.id, conversationMissionId: instance.conversationMissionId,
         inflightTurnId: instance.inflightTurnId, createdAt: instance.createdAt,
       },
       openTurns: generalStore.listInbox(instance.id).map(turnView),
     });
+  });
+
+  app.get('/api/general/stream', (req, res) => {
+    const userId = personOf(req, res);
+    if (!userId) return;
+    generalStreamHandler(req, res, userId);
   });
 }
