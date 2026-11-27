@@ -461,7 +461,7 @@ export function QuotaRows({ entries, compact = false, warning = 70, critical = 9
           // quota must never look alike. A missing CLI session is idle, not
           // an error — no destructive colour, no retry copy.
           : h('div', { className: 'mt-1 text-muted-foreground', style: SMALL },
-            entry.state === 'disconnected' && entry.reason === 'usage_source_unavailable'
+            entry.state === 'source_unavailable'
               // The pool is read through another backend that is not here: no
               // sign-in would help, so none is asked for.
               ? h('p', { role: 'status' }, t('sourceUnavailable', { name: sharedSource(entry.sharedWith).name }))

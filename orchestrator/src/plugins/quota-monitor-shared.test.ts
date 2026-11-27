@@ -143,11 +143,11 @@ test('a stale entry shows the time of the reading it keeps (wrong: "stale" with 
 
 test('a shared entry whose source is gone says so instead of asking for a sign-in (wrong: "run codex login" for a missing backend)', () => {
   locale = 'en';
-  const gone = { ...planEntry(), available: false, usage: null, risk: null, connected: false, reason: 'usage_source_unavailable', state: 'disconnected', readAt: undefined };
+  const gone = { ...planEntry(), available: false, usage: null, risk: null, connected: undefined, reason: 'usage_source_unavailable', state: 'source_unavailable', readAt: undefined };
   const all = lines(rows([gone]));
   assert.ok(all.includes('Usage is read through Codex, which is not available here.'), all.join(' | '));
   assert.ok(!all.some((line) => line.includes('codex login')));
   // Not signed in to Codex: the Codex sign-in is what to ask for.
-  const signedOut = { ...gone, reason: 'not_signed_in' };
+  const signedOut = { ...gone, connected: false, reason: 'not_signed_in', state: 'disconnected' };
   assert.ok(lines(rows([signedOut])).includes('Sign in to Codex from the CLI: run codex login.'));
 });

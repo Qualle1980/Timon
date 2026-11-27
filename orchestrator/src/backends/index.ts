@@ -407,7 +407,7 @@ export function defaultBackendName(): BackendName {
   return chosen;
 }
 
-export { assertBackendEnabled } from './registry.js';
+export { assertBackendEnabled, deniedUsageProbe } from './registry.js';
 
 /** What stopping or cleaning a mission needs of a backend that no longer exists. */
 const VANISHED_BACKEND = Object.freeze({

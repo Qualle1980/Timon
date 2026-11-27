@@ -136,7 +136,8 @@ test('a source backend that does not exist is "source unavailable", never anothe
     const entry = await collectUsageFor(catalogBackend('shared-witness')!);
     assert.deepEqual(
       { available: entry.available, usage: entry.usage, connected: entry.connected, reason: entry.reason, sharedWith: entry.sharedWith, error: entry.error },
-      { available: false, usage: null, connected: false, reason: 'usage_source_unavailable', sharedWith: 'no-such-backend', error: undefined },
+      // No `connected: false`: that would stop the monitor polling every other entry.
+      { available: false, usage: null, connected: undefined, reason: 'usage_source_unavailable', sharedWith: 'no-such-backend', error: undefined },
     );
     assert.equal(fetched.calls, 0);
   } finally {
@@ -162,6 +163,86 @@ test('codex and the shared entry probed together cost one request, and share its
     assert.ok(readAt, 'the codex reading carries its time');
     assert.equal(shared.readAt, readAt, 'readAt is the time of the underlying reading, not of this call');
   } finally {
+    release();
+    resetForcedUsageProbes();
+  }
+});
+
+// ── Codex review p12qcodex1 ──────────────────────────────────────────────────
+await import('../tests/helpers/paid-license.js');
+const { createTestAccount } = await import('../tests/helpers/accounts.js');
+const { invalidateSettingsCache } = await import('./settings.js');
+const { dbApi } = await import('./db.js');
+const accounts = await import('./backends/accounts.js');
+const { getBackend } = await import('./backends/index.js');
+
+test('a shared entry never shows a private account source to a viewer who may not use it (wrong: the quota and the id leak through usageFrom)', async (t) => {
+  stubUsageFetch(t, 77);
+  const owner = createTestAccount(dbApi, { email: 'p12q-owner@example.com', name: 'owner', passwordHash: 'x', isSuperadmin: false });
+  const other = createTestAccount(dbApi, { email: 'p12q-other@example.com', name: 'other', passwordHash: 'x', isSuperadmin: false });
+  const row = accounts.createBackendAccount({ backend: 'codex', name: 'Private', ownerUserId: owner.id });
+  writeFileSync(join(accounts.accountConfigDir(row.id), 'auth.json'), JSON.stringify({
+    tokens: { access_token: jwt(Math.floor(Date.now() / 1000) + 3600), account_id: 'acct-private' },
+  }));
+  const source = accounts.accountInstance(row);
+  assert.ok(catalogBackend(source)?.account, `the account instance is in the catalogue: ${source}`);
+  const release = sharedWitness(source);
+  resetForcedUsageProbes();
+  try {
+    const ownerView = await collectBackendUsage('shared-witness', { id: owner.id, isSuperadmin: false, permissions: [] }, { force: true });
+    assert.equal(ownerView?.available, true, 'the owner sees the figures');
+    assert.equal(ownerView?.sharedWith, source);
+    const otherView = await collectBackendUsage('shared-witness', { id: other.id, isSuperadmin: false, permissions: [] }, { force: true });
+    assert.equal(otherView?.available, false);
+    assert.equal(otherView?.usage, null);
+    assert.equal(otherView?.sharedWith, undefined, 'the source id does not leak');
+    assert.equal(otherView?.readAt, undefined);
+    const anonymous = await collectBackendUsage('shared-witness', null);
+    assert.equal(anonymous?.usage, null, 'no viewer, no account');
+  } finally {
+    release();
+    resetForcedUsageProbes();
+  }
+});
+
+test('a forced refresh of codex then of the shared entry inside the floor reads upstream once (wrong: the floor keyed by row id)', async (t) => {
+  codexSignIn(true);
+  const fetched = stubUsageFetch(t, 12);
+  const release = sharedWitness('codex');
+  resetForcedUsageProbes();
+  try {
+    await collectBackendUsage('codex', null, { force: true });
+    // The first request has settled; a second forced read of the same pool is inside the 5 s floor.
+    const shared = await collectBackendUsage('shared-witness', null, { force: true });
+    assert.equal(shared?.usage?.windows.five_hour?.utilization, 12);
+    assert.equal(fetched.calls, 1, 'one upstream request for one pool inside the floor');
+  } finally {
+    release();
+    resetForcedUsageProbes();
+  }
+});
+
+test('a codex denied for work still feeds the shared gauge, and stays unstartable (wrong: gauge lost, or the deny list bypassed)', async (t) => {
+  codexSignIn(true);
+  const fetched = stubUsageFetch(t, 55);
+  const release = sharedWitness('codex');
+  const previous = process.env.TIMON_DENIED_BACKENDS;
+  process.env.TIMON_DENIED_BACKENDS = 'codex';
+  invalidateSettingsCache();
+  resetForcedUsageProbes();
+  try {
+    assert.throws(() => getBackend('codex'), /denied by TIMON_DENIED_BACKENDS/, 'no mission can start on codex');
+    const shared = await collectBackendUsage('shared-witness', null, { force: true });
+    assert.equal(shared?.available, true, `read through the probe alone: ${JSON.stringify(shared)}`);
+    assert.equal(shared?.usage?.windows.five_hour?.utilization, 55);
+    assert.equal(shared?.sharedWith, 'codex');
+    assert.equal(fetched.calls, 1);
+    assert.equal(await collectBackendUsage('codex', null), null, 'the denied backend has no entry of its own');
+    assert.throws(() => getBackend('codex'), /denied/, 'reading the gauge did not enable it');
+  } finally {
+    if (previous === undefined) delete process.env.TIMON_DENIED_BACKENDS;
+    else process.env.TIMON_DENIED_BACKENDS = previous;
+    invalidateSettingsCache();
     release();
     resetForcedUsageProbes();
   }

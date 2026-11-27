@@ -38,6 +38,7 @@ import type { SecretTarget } from '../secrets/resolve.js';
 import type { InjectedSecret } from '../secrets/env.js';
 import {
   BACKEND_CAPABILITIES, isRemoteDialect, probeLaunchContext, type AnyDialect, type BackendLaunchContext, type BackendProfile, type EnvResolver, type ProfileRuntime, type RegisteredProfile,
+  type AccountUsage, type UsageProbeOptions,
 } from './types.js';
 import { definitionProblems, dialectFromDefinition, type NativeProviderDefinition } from './engine/index.js';
 import type { ProviderAuthStatus, ProviderBinaryDeclaration, ProviderDeclarations, ProviderProtocol } from './provider-declarations.js';
@@ -1178,6 +1179,32 @@ export function getDialect(id: string): AnyDialect | undefined {
 /** Raw definitions stay authoritative for execution and cannot be overwritten by an overlay. */
 export function installedProfiles(): readonly BackendProfile[] {
   return profiles;
+}
+
+/**
+ * Read-only usage probe of a profile that is installed but denied for work
+ * (`TIMON_DENIED_BACKENDS`), or null. A denied backend stays out of the
+ * registry, so no mission, task or spawn can reach it; another entry that
+ * shares its quota (`usageFrom`) may still read the gauge. Only the dialect's
+ * `accountUsage` is exposed, never a `Backend` (no `buildSpawn`). Base ids
+ * only: an account instance of a denied backend stays unreadable. A profile
+ * inactive for any other reason (switched off, no credentials, no binary)
+ * gets null as well.
+ */
+export function deniedUsageProbe(id: string): ((options?: UsageProbeOptions) => Promise<AccountUsage | null>) | null {
+  if (isAccountInstanceId(id)) return null;
+  if (inactiveProfiles().find((entry) => entry.id === id)?.reason !== DENIED_BACKEND_REASON) return null;
+  const profile = profiles.find((candidate) => candidate.id === id);
+  if (!profile || profile.custom) return null;
+  const dialect = dialects.get(profile.dialect);
+  if (!dialect?.accountUsage) return null;
+  const probe = dialect.accountUsage.bind(dialect);
+  return async (options) => {
+    const { env } = await resolveProfileEnv(profile, envResolvers.get(profile.id), {}, probeLaunchContext());
+    const cmd = isRemoteDialect(dialect) ? '' : profile.cmd ?? dialect.defaultCmd;
+    const runtime: ProfileRuntime = { id: profile.id, cmd, env, providerConfig: profile.providerConfig, minCliVersion: profile.minCliVersion };
+    return probe(runtime, options);
+  };
 }
 
 export function assertBackendEnabled(id: string | null | undefined): void {
