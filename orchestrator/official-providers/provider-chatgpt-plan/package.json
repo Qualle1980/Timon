@@ -1,0 +1,60 @@
+{
+  "name": "@timon-ai/provider-chatgpt-plan",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "timon": {
+    "id": "provider-chatgpt-plan",
+    "apiVersion": 18,
+    "kind": "provider",
+    "label": "ChatGPT Plan",
+    "description": "Sign in with ChatGPT and run missions on the signed-in ChatGPT plan. No API key.",
+    "author": "Timon",
+    "permissions": [
+      "backends:register",
+      "http:outbound",
+      "settings",
+      "storage"
+    ],
+    "http": {
+      "hosts": [
+        {
+          "host": "auth.openai.com",
+          "why": "Sign in with ChatGPT: authorize, token, revocation, and JWKS for the OAuth session."
+        },
+        {
+          "host": "api.openai.com",
+          "why": "Responses API inference for the signed-in ChatGPT plan (Bearer access token only)."
+        }
+      ]
+    },
+    "provider": {
+      "oauthSession": true,
+      "backends": [
+        {
+          "id": "chatgpt-plan",
+          "rank": 90,
+          "credentialDirs": []
+        }
+      ]
+    },
+    "settings": [
+      {
+        "key": "enabled",
+        "type": "boolean",
+        "label": "Enable ChatGPT Plan provider",
+        "default": false
+      },
+      {
+        "key": "backgroundConsent",
+        "type": "boolean",
+        "label": "Allow background use of the signed-in ChatGPT account. Autonomous missions consume the ChatGPT plan. Turn this off to revoke background use.",
+        "default": false
+      }
+    ],
+    "license": {
+      "required": false
+    }
+  }
+}
