@@ -576,7 +576,7 @@ test('refresh_not_ready is transient with retryAt; revoked maps cleanly (wrong: 
 
 test('the wire copy of a host tool schema drops look-around/back-reference patterns the API refuses, keeps plain ones (wrong: invalid_json_schema from git_stage)', () => {
   // Same pattern as host-tools/tools/git-write.ts NAMED_FILE: look-aheads.
-  const NAMED_FILE = /^(?![-:])(?!(?:.*[\/])?\.{1,2}(?:[\/]|$))[^*?[\] -]*[^*?[\] -\/]$/;
+  const NAMED_FILE = /^(?![-:])(?!(?:.*[\\/])?\.{1,2}(?:[\\/]|$))[^*?[\]\u0000-\u001f]*[^*?[\]\u0000-\u001f\\/]$/;
   const input = z.object({ files: z.array(z.string().regex(NAMED_FILE)).min(1), sha: z.string().regex(/^[0-9a-f]{64}$/) }).strict();
   const built = toResponsesTools([{ name: 'git_stage', description: 'stage', inputSchema: z.toJSONSchema(input) as Record<string, unknown> }]);
   assert.ok(built);
