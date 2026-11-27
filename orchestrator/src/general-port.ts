@@ -1,0 +1,251 @@
+/**
+ * P13 S2-1 — `GeneralPort.submit` and the turn queue (design Kap. 2 steps 1-7 and 9, 2.2).
+ *
+ * One General instance per person. Every input (a person's message, or a system receipt the
+ * S2a turn boundary queued instead of delivering) waits as a durable receipt in `general_turns`;
+ * exactly one turn per General is in work (`inflight_turn_id`), the next one is delivered only
+ * after the end result of the running one (`turn_complete` carrying its `generalTurnId`).
+ * The HTTP routes, the stream and the person/owner check of the request live in S2-2; this module
+ * takes the already resolved identity and never reads it from a body.
+ */
+import { createHash, randomUUID } from 'node:crypto';
+import { bus, type BusEvent } from './bus.js';
+import { dbApi, generalStore } from './db.js';
+import { respawnWithResume, sendToAgent, spawnAgent, turnRetryPending } from './agent.js';
+import { durableTurnEnd, receiptOf, type GeneralTurnKey } from './general-turn.js';
+import { mainAgentName } from './main-agent.js';
+import { settingStr } from './settings.js';
+import type { UserEventOrigin } from './user-origin.js';
+import type { TurnReceiptRow } from './general/store.js';
+import { reduceTurn } from './general/turn-state.js';
+import type { GeneralMode, Surface, TurnState } from './general/types.js';
+
+export const GENERAL_SETTING = 'TIMON_GENERAL';
+const MAX_TEXT = 20_000;
+const MAX_KEY = 200;
+const TERMINAL: ReadonlySet<TurnState> = new Set<TurnState>(['answered', 'cancelled', 'failed', 'merged', 'uncertain']);
+
+/** `TIMON_GENERAL`: anything but `shadow`/`on` reads `off` (design 7, default off). */
+export function generalMode(): GeneralMode {
+  const v = settingStr(GENERAL_SETTING).trim().toLowerCase();
+  return v === 'on' || v === 'shadow' ? v : 'off';
+}
+
+/** Who submits, resolved by the route from the auth chain (2.3) — never from the body. */
+export interface SubmitActor {
+  readonly person: boolean;
+  readonly userId: string;
+}
+
+export interface SubmitInput {
+  readonly actor: SubmitActor;
+  readonly surface: Surface;
+  readonly text: string;
+  readonly idempotencyKey: string;
+  readonly replyTo?: number | null;
+}
+
+export type SubmitResult =
+  | { ok: true; generalId: string; missionId: string | null; turnId: string; state: TurnState; duplicate: boolean }
+  | { ok: false; code: 'general_off' | 'not_person' | 'input_invalid' | 'no_main_seat' | 'fingerprint_conflict' | 'busy'; message: string };
+
+function fingerprintOf(input: SubmitInput): string {
+  const stable = JSON.stringify({ text: input.text, replyTo: input.replyTo ?? null, surface: input.surface });
+  return createHash('sha256').update(stable).digest('hex');
+}
+
+const fail = (code: Extract<SubmitResult, { ok: false }>['code'], message: string): SubmitResult => ({ ok: false, code, message });
+
+/** Steps 1-5: switch, person, instance, durable receipt with the full input; then the queue runs. */
+export async function submit(input: SubmitInput): Promise<SubmitResult> {
+  if (generalMode() === 'off') return fail('general_off', 'the General is switched off');
+  if (!input.actor.person || !input.actor.userId) return fail('not_person', 'only the signed-in person may write to the General');
+  if (typeof input.text !== 'string' || input.text.trim().length === 0 || input.text.length > MAX_TEXT) {
+    return fail('input_invalid', `text must be 1..${MAX_TEXT} characters`);
+  }
+  if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0 || input.idempotencyKey.length > MAX_KEY) {
+    return fail('input_invalid', 'idempotencyKey required');
+  }
+  const owner = input.actor.userId;
+  let instance = generalStore.getInstanceByOwner(owner);
+  if (!instance) {
+    const agentName = mainAgentName();
+    if (!agentName) return fail('no_main_seat', 'no main agent is set up yet');
+    instance = generalStore.ensureInstance({ id: randomUUID(), ownerUserId: owner, agentName, now: Date.now() }).instance;
+  }
+  const r = generalStore.reserveTurn({
+    id: randomUUID(), generalId: instance.id, ownerUserId: owner, kind: 'person', idemKey: input.idempotencyKey,
+    fingerprint: fingerprintOf(input), surface: input.surface, mode: null, inputText: input.text,
+    replyTo: input.replyTo == null ? null : String(input.replyTo), now: Date.now(),
+  });
+  if (r.kind === 'conflict') return fail('busy', 'the receipt could not be stored, try again');
+  if (r.kind === 'duplicate') {
+    if (!r.sameFingerprint) return fail('fingerprint_conflict', 'this idempotencyKey was used for a different input');
+    return { ok: true, generalId: instance.id, missionId: r.turn.missionId, turnId: r.turn.id, state: r.turn.state, duplicate: true };
+  }
+  await pump(instance.id);
+  const now = generalStore.getTurn(r.turn.id)!;
+  return { ok: true, generalId: instance.id, missionId: now.missionId, turnId: now.id, state: now.state, duplicate: false };
+}
+
+/** The receipt of one of the person's turns (a client asking after a lost answer); foreign = null. */
+export function turnOf(ownerUserId: string, turnId: string): TurnReceiptRow | null {
+  const t = generalStore.getTurn(turnId);
+  return t && t.ownerUserId === ownerUserId ? t : null;
+}
+
+// --- the queue: one turn in work per General ---
+
+/** Pumps run one after another per General: two submits never deliver two turns. */
+const pumps = new Map<string, Promise<void>>();
+
+export function pump(generalId: string): Promise<void> {
+  const prev = pumps.get(generalId) ?? Promise.resolve();
+  const next = prev.then(() => pumpOnce(generalId)).catch((err: unknown) => {
+    console.warn(`[general] queue of ${generalId.slice(0, 8)}: ${(err as Error).message}`);
+  });
+  pumps.set(generalId, next);
+  void next.finally(() => { if (pumps.get(generalId) === next) pumps.delete(generalId); });
+  return next;
+}
+
+async function pumpOnce(generalId: string): Promise<void> {
+  const instance = generalStore.getInstance(generalId);
+  if (!instance) return;
+  if (instance.inflightTurnId) {
+    const cur = generalStore.getTurn(instance.inflightTurnId);
+    if (cur && !TERMINAL.has(cur.state)) {
+      // Linked but not delivered (the backend said turn_in_flight): try the delivery again.
+      if (cur.state === 'linked') await deliver(instance.id, cur);
+      return;
+    }
+    generalStore.setInflightTurn(generalId, null);
+  }
+  const next = generalStore.listInbox(generalId).find((t) => t.state === 'reserved');
+  if (!next) return;
+  generalStore.setInflightTurn(generalId, next.id);
+  await deliver(generalId, next);
+}
+
+const keyOf = (t: TurnReceiptRow): GeneralTurnKey => ({ turnId: t.id, surface: t.surface, kind: t.kind });
+
+/** A system receipt is the daemon's text, never a bubble of the person. */
+const originOf = (t: TurnReceiptRow): UserEventOrigin | null => (t.kind === 'system' ? { kind: 'system', from: 'timon' } : null);
+
+/** Steps 6-7: link before the start, spawn in process with the same id, or deliver to the live mission. */
+async function deliver(generalId: string, turn: TurnReceiptRow): Promise<void> {
+  const instance = generalStore.getInstance(generalId)!;
+  const now = Date.now();
+  try {
+    let missionId = turn.missionId ?? instance.conversationMissionId;
+    const row = missionId ? dbApi.getMission(missionId) : undefined;
+    if (!row) {
+      // Link without a mission row: spawn with the SAME id (never a second mission).
+      missionId = missionId ?? randomUUID();
+      generalStore.linkGeneralMission({ generalId, missionId, now });
+      if (turn.state === 'reserved') settle(turn, 'reserved', { state: 'linked', missionId });
+      const agentName = instance.agentName ?? mainAgentName();
+      if (!agentName) throw new Error('no main agent');
+      await spawnAgent(agentName, turn.inputText, { channel: 'general' }, { missionId, general: keyOf(turn), origin: originOf(turn) ?? undefined });
+      return;
+    }
+    if (turn.state === 'reserved') settle(turn, 'reserved', { state: 'linked', missionId });
+    const linked = generalStore.getTurn(turn.id)!;
+    const outcome = await sendToAgent(missionId!, linked.inputText, undefined, originOf(linked), undefined, undefined, { general: keyOf(linked) });
+    if (outcome === 'no_live_process') {
+      await respawnWithResume(missionId!, linked.inputText, undefined, originOf(linked), undefined, undefined, { general: keyOf(linked) });
+    }
+    // 'turn_in_flight': the receipt stays linked; the next turn_complete of the mission retries.
+  } catch (err) {
+    const cur = generalStore.getTurn(turn.id);
+    if (cur && !TERMINAL.has(cur.state)) {
+      // The text may have reached a backend once the launch began: no automatic resend (2.2).
+      const state: TurnState = cur.launchStartedAt !== null || cur.userEventId !== null ? 'uncertain' : 'failed';
+      settle(cur, cur.state, { state, error: `delivery failed: ${(err as Error).message}` });
+    }
+    generalStore.setInflightTurn(generalId, null);
+    queueMicrotask(() => { void pump(generalId); });
+  }
+}
+
+function settle(turn: TurnReceiptRow, expected: TurnState, patch: Parameters<typeof generalStore.updateTurn>[2]): void {
+  const r = generalStore.updateTurn(turn.id, expected, patch, Date.now());
+  if (r !== 'ok') throw new Error(`receipt ${turn.id} moved meanwhile (${r})`);
+}
+
+// --- step 9: the end result of a turn, then the next one ---
+
+/** Writes the end of the turn a `turn_complete` names; returns the General to pump, if any. */
+export function onTurnComplete(ev: Extract<BusEvent, { kind: 'turn_complete' }>): string | null {
+  const generalId = generalStore.generalOfMission(ev.missionId);
+  if (generalId === null) return null;
+  if (!ev.generalTurnId) return generalId; // a turn_in_flight delivery may now go through
+  const t = generalStore.getTurn(ev.generalTurnId);
+  if (!t || TERMINAL.has(t.state)) return generalId;
+  if (turnRetryPending(ev.missionId)) return null; // a Timon replay is not the end
+  if (t.state === 'delivered') {
+    const next = reduceTurn(receiptOf(t), { type: 'turn_complete', outcome: ev.outcome ?? null }).receipt;
+    const answer = next.state === 'answered' && t.userEventId !== null ? durableTurnEnd(ev.missionId, t.userEventId)?.eventId ?? null : null;
+    generalStore.updateTurn(t.id, 'delivered', {
+      state: next.state, outcome: next.outcome, answerEventId: answer,
+      error: next.state === 'failed' ? (ev.reason ?? next.error) : null,
+    }, Date.now());
+  } else if (t.state === 'linked') {
+    // Ended before its user event was written: never answered here; the text may have arrived.
+    const state: TurnState = t.launchStartedAt !== null ? 'uncertain' : 'failed';
+    generalStore.updateTurn(t.id, t.state, { state, error: `turn ended before delivery (${ev.outcome ?? 'completed'})` }, Date.now());
+  }
+  return generalId;
+}
+
+/**
+ * Restart (2.2): what a crash left in the inbox is settled from the receipt alone — reserved
+ * waits for its turn, a linked row without launch resumes, anything that may have reached a
+ * backend is never sent twice. A delivered turn whose result is in the events is answered.
+ */
+export function recoverGeneral(generalId: string): void {
+  const instance = generalStore.getInstance(generalId);
+  if (!instance) return;
+  for (const t of generalStore.listInbox(generalId)) {
+    if (t.state === 'reserved') continue;
+    if (t.state === 'delivered' && t.missionId && t.userEventId !== null) {
+      const end = durableTurnEnd(t.missionId, t.userEventId);
+      if (end) {
+        generalStore.updateTurn(t.id, 'delivered', { state: end.state, outcome: end.outcome, answerEventId: end.state === 'answered' ? end.eventId : null }, Date.now());
+        continue;
+      }
+    }
+    const missionRow = !!t.missionId && !!dbApi.getMission(t.missionId);
+    const r = reduceTurn({ ...receiptOf(t), missionRow }, { type: 'restart' });
+    if (r.action === 'deliver' || r.action === 'resume') {
+      // Text reached no backend: it is delivered again when it is its turn (it stays in work).
+      generalStore.setInflightTurn(generalId, t.id);
+      continue;
+    }
+    if (r.receipt.state !== t.state) {
+      generalStore.updateTurn(t.id, t.state, { state: r.receipt.state, error: r.receipt.error }, Date.now());
+    }
+  }
+  const cur = generalStore.getInstance(generalId)!.inflightTurnId;
+  const t = cur ? generalStore.getTurn(cur) : null;
+  if (t && TERMINAL.has(t.state)) generalStore.setInflightTurn(generalId, null);
+}
+
+let started = false;
+
+/** Boot: settles every instance, then listens for turn ends. Idempotent. */
+export function startGeneralQueue(): () => void {
+  if (started) return () => {};
+  started = true;
+  for (const id of generalStore.listInstanceIds()) {
+    recoverGeneral(id);
+    void pump(id);
+  }
+  const on = (ev: BusEvent): void => {
+    if (ev.kind !== 'turn_complete' && ev.kind !== 'mission_complete') return;
+    const generalId = ev.kind === 'turn_complete' ? onTurnComplete(ev) : generalStore.generalOfMission(ev.missionId);
+    if (generalId) void pump(generalId);
+  };
+  bus.on('event', on);
+  return () => { bus.off('event', on); started = false; };
+}

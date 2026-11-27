@@ -481,6 +481,7 @@ export function createGeneralStore(db: GeneralDb) {
     ),
     instanceByOwner: db.prepare(`SELECT * FROM general_instances WHERE owner_user_id = ?`),
     instanceById: db.prepare(`SELECT * FROM general_instances WHERE id = ?`),
+    instanceIds: db.prepare(`SELECT id FROM general_instances ORDER BY created_at ASC`),
     setConversation: db.prepare(`UPDATE general_instances SET conversation_mission_id = ? WHERE id = ?`),
     setInflight: db.prepare(`UPDATE general_instances SET inflight_turn_id = ? WHERE id = ?`),
     insertGeneralMission: db.prepare(
@@ -808,6 +809,10 @@ export function createGeneralStore(db: GeneralDb) {
     getInstanceByOwner(ownerUserId: string): GeneralInstance | null {
       const row = q.instanceByOwner.get(ownerUserId) as Record<string, unknown> | undefined;
       return row ? toInstance(row) : null;
+    },
+    /** Every instance, oldest first (the queue settles each one at boot). */
+    listInstanceIds(): string[] {
+      return (q.instanceIds.all() as { id: string }[]).map((r) => r.id);
     },
     getInstance(id: string): GeneralInstance | null {
       const row = q.instanceById.get(id) as Record<string, unknown> | undefined;
