@@ -33,7 +33,16 @@ const UNATTENDED_LAUNCH_EXTRA = new Set(['workflow', 'system']);
  * Whether a launch of this mission has nobody watching, so it must never fall
  * back to an unfenced launch. Wider than isAutonomousMission, which decides
  * idle reaping and stays unchanged. // P16a-2: per-turn provenance
+ *
+ * A workflow or system conversation a person wrote in (`user_engaged`) has
+ * someone watching: their follow-up launches attended. Task and autonomous
+ * missions stay unattended whoever wrote in once — the next dispatch of the
+ * same mission has nobody at the screen.
  */
-export function isUnattendedLaunch(m: { source_channel: string | null; task_id: string | null }): boolean {
-  return isAutonomousMission(m) || (!!m.source_channel && UNATTENDED_LAUNCH_EXTRA.has(m.source_channel));
+export function isUnattendedLaunch(
+  m: { source_channel: string | null; task_id: string | null; user_engaged?: number | null },
+): boolean {
+  if (isAutonomousMission(m)) return true;
+  if (!m.source_channel || !UNATTENDED_LAUNCH_EXTRA.has(m.source_channel)) return false;
+  return !m.user_engaged;
 }

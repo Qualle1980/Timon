@@ -1141,8 +1141,11 @@ export function registerRoutes(
       return;
     }
     const origin = agentCallerOrigin(req);
+    // Marked BEFORE the turn: a relaunch this follow-up causes reads the flag to
+    // decide whether someone is watching (`isUnattendedLaunch`). A person who
+    // wrote took part, whether or not the delivery then succeeds.
+    if (personWrote(req, origin)) dbApi.markMissionUserEngaged(m.id);
     const outcome = await sendMissionTurn(m, body, origin);
-    if (outcome.status < 300 && personWrote(req, origin)) dbApi.markMissionUserEngaged(m.id);
     res.status(outcome.status).json(outcome.body);
   });
 
