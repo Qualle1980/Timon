@@ -68,6 +68,7 @@ export type PluginProviderDecl = {
     service: string;
     account?: string | undefined;
   }[];
+  oauthSession: boolean;
   credentialDirs: string[];
   backends?: unknown[] | undefined;
 };

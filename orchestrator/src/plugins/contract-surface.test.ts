@@ -125,7 +125,7 @@ const KIT_TYPE_NAMES: Record<'provider' | 'testing', readonly string[]> = {
     'ProviderProbeResult', 'ProviderServeOptions', 'ProviderServer', 'ProviderGeneratedMedia',
     'ProviderAccount', 'ProviderAccountContext', 'ProviderAccountsDeclaration', 'ProviderLoginDriver', 'AcpAgentSpec', 'AcpSignIn',
     'AcpExtensionHandler', 'AcpExtensionCards', 'AcpCardQuestion', 'AcpCardOption', 'AcpCardAnswer', 'AcpCardOutcome',
-    'AcpPlanApproval', 'AcpPlanVerdict', 'ProviderBinaryIdentity', 'ProviderUnverified'],
+    'AcpPlanApproval', 'AcpPlanVerdict', 'ProviderBinaryIdentity', 'ProviderUnverified', 'ProviderOAuthSession', 'ProviderOAuthSessionSpec'],
   testing: ['ConformanceCheck', 'ConformanceContext', 'LineExpectation', 'RemoteExpectation', 'TestFn', 'BoundProfile',
     'FakeCli', 'FakeCliOptions', 'ReplayResult', 'Chunking', 'ProviderContextOptions', 'LoggedLine',
     // The dictation bench (API 14): what an engine author writes a test against.

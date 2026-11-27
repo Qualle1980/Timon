@@ -67,6 +67,7 @@ import {
 import { isRemoteDialect, type Dialect, type RemoteDialect, type UsageProbeOptions } from '../backends/types.js';
 import type { ProviderPluginContext } from '../backends/provider-plugin-context.js';
 import { providerServicesFor } from './provider-facade.js';
+import { OAUTH_SESSION_KV_PREFIX } from '../backends/provider-oauth-session.js';
 import { thirdPartyPluginVisible } from '../users/surfaces.js';
 import { DICTATION_DAEMON_BODY_LIMIT, registerRouteBodyLimit } from './route-body-limit.js';
 import {
@@ -401,6 +402,8 @@ export const PLUGIN_ROUTE_PREFIX = '/api/plugins';
  */
 const SETTINGS_PREFIX = '@settings/';
 const CONNECTION_SECRETS_PREFIX = '@connections/';
+/** The daemon's OAuth session data of the plugin (its host id): never the plugin's to read or write. */
+const OAUTH_SESSION_PREFIX = OAUTH_SESSION_KV_PREFIX;
 
 /** Thrown when a facade is called without the corresponding permission (§10.4). */
 export class PluginPermissionError extends Error {
@@ -1076,6 +1079,7 @@ export function createPluginContext(
     }
     // Same table again: user connection secrets are read through their facade only.
     if (key.startsWith(CONNECTION_SECRETS_PREFIX)) throw new Error(`plugin \`${id}\`: prefix \`${CONNECTION_SECRETS_PREFIX}\` is reserved`);
+    if (key.startsWith(OAUTH_SESSION_PREFIX)) throw new Error(`plugin \`${id}\`: prefix \`${OAUTH_SESSION_PREFIX}\` is reserved`);
     return key;
   };
 
@@ -1098,7 +1102,7 @@ export function createPluginContext(
         assert('storage');
         return host.kv
           .list(id, p)
-          .filter((r) => !r.key.startsWith(SETTINGS_PREFIX) && !r.key.startsWith(CONNECTION_SECRETS_PREFIX))
+          .filter((r) => !r.key.startsWith(SETTINGS_PREFIX) && !r.key.startsWith(CONNECTION_SECRETS_PREFIX) && !r.key.startsWith(OAUTH_SESSION_PREFIX))
           .map((r) => ({ key: r.key, value: JSON.parse(r.value) as unknown }));
       },
     },
@@ -1854,6 +1858,16 @@ export function createPluginContext(
       authorizedCredentialDirs: spec.manifest.provider?.credentialDirs ?? [],
       osCredentials: spec.manifest.provider?.osCredentials ?? [],
       effect: (register) => ctx.effect(register),
+      oauthSession: {
+        declared: spec.manifest.provider?.oauthSession === true,
+        assertOutbound: () => assert('http:outbound'),
+        // The plugin's own allowlist, like `ctx.fetch`, but no approved-destination fallback and no
+        // redirect: an OAuth request goes to the host the spec names, or nowhere.
+        fetch: async (input, init) => {
+          assertFetchAllowed(id, input);
+          return host.fetch(input, { ...init, redirect: 'error' });
+        },
+      },
     }),
     ui: {
       /** JWT HS256, 10 min, `aud: plugin:<id>` — the browser half uses it to

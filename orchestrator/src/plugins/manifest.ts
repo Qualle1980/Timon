@@ -561,6 +561,12 @@ const PluginProviderSchema = z.object({
     account: z.string().min(1).max(200).regex(/^[^\u0000-\u001f\u007f]+$/, 'invalid credential account').optional(),
   })).max(4).default([]),
   /**
+   * API 18 — the provider signs the person in with OAuth through the daemon
+   * (`ctx.provider.oauthSession`): the daemon keeps the session, sealed, under this
+   * plugin's own id. Declared so the capability is visible; without it the call is refused.
+   */
+  oauthSession: z.boolean().default(false),
+  /**
    * Folders of the home the provider's CLI keeps its sign-in in (`declares.credentialDirs`,
    * what `ctx.provider.scratch.link` reads from). The operator sees them on the install
    * screen, and the provider can declare no others. Never the user's own key stores.
