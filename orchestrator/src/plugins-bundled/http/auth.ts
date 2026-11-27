@@ -29,6 +29,7 @@ import { authenticateRemoteMcp, isRemoteMcpPath } from '../../remote-mcp/auth.js
 import { setupListenerExposed } from '../../users/setup-token.js';
 import { isDeviceToken, lookupDevice } from '../../users/devices.js';
 import { rejectConversionRoute } from '../../users/conversion-mission.js';
+import { rejectGeneralRoute } from '../../general-guard.js';
 import { auditDeadDeviceUse, deviceTransportAllowed, noteDeviceUse, sendDeviceRequiresTls } from '../../users/devices-http.js';
 import { apiError } from '../../api-error.js';
 import { daemonHostPolicy, hostAllowed, type HostPolicy } from '../../http-host.js';
@@ -279,6 +280,8 @@ export function createDaemonAuthMiddleware(opts: {
         dbApi.touchApiToken(live.token.token_hash);
         // Before any route: the token of a conversion mission reaches a closed list (#467).
         if (rejectConversionRoute(req, res)) return;
+        // The General mission plans and starts no work itself: a closed list, in every mode (P13 2.1).
+        if (rejectGeneralRoute(req, res)) return;
         next();
         return;
       }

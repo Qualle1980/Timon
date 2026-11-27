@@ -53,6 +53,7 @@ import { viewerFromRequest, type DbViewer, type RequestAuth, isPersonAuth } from
 import { scopedDb } from '../../users/scoped-db.js';
 import { auditRequest, requestActor } from '../../users/audit-actor.js';
 import { conversionFormRefusal, conversionMissionOf, conversionToolCardRefusal } from '../../users/conversion-mission.js';
+import { rejectGeneralForm } from '../../general-guard.js';
 import { backfillTraceSpans, rebuildMissionSpans } from '../../trace-span-backfill.js';
 import { recordRequestDelivery } from '../../agent-request-replies.js';
 import { stopScope, StopBodySchema, UnknownScopeError } from '../../scope-stop.js';
@@ -1667,6 +1668,8 @@ export function registerRoutes(
       forbidden(req, res, { kind: 'scope', reason: 'mission_id differs from the mission this token belongs to', hint: 'Ask for permission on your own mission only.' });
       return;
     }
+    // A General mission opens no typed form: a kanban_plan would be work before any approval (P13 2.1).
+    if (rejectGeneralForm(req, res, body.input)) return;
     const conversion = conversionMissionOf(req);
     const formRefusal = conversion ? conversionFormRefusal(body.input) : null;
     if (formRefusal) {
