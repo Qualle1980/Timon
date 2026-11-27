@@ -85,6 +85,8 @@ A finished mission shows no badge. Next to the badge, a letter icon counts the m
 
 On the Agents graph, the ring still pulses for an agent at work; a small dot on the node marks the other cases: green for a finished turn, grey for an open mission, red for an interrupted one. Hover the dot for the detail.
 
+Codex turns show the change in input and output tokens since the previous report for that thread. When Timon first resumes a thread with no saved total, the token counts stay unknown for that turn. Its report gives Timon a starting point for the next turn.
+
 The same fields (`liveness`, `interrupted_reason`, `pending_messages`, `open_deliveries`) come back from `GET /api/missions` and `GET /api/missions/:id`, and `timon status` reads them from the mission.
 
 To cut the current turn without ending the conversation, use the chat stop control (`POST /api/missions/:id/interrupt`). To stop the mission itself use the mission's stop control, `timon kill MISSION_ID`, or a scope stop (`timon stop agent|project …`). A stop you ask for is recorded as **mission stopped by hand** and is never replayed on its own, including after Timon restarts. Messages and returns owed to that mission wait in its inbox until you write to it again. On Windows a stop also ends the processes the mission's CLI started; on Linux and macOS it ends the CLI, which ends its own. A process that outlived its parent is not reached. Interruption does not mean the requested work was completed: check files and task status before retrying.

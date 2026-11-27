@@ -37,6 +37,7 @@ function mapCodexEvent(raw) {
                         type: 'result',
                         subtype: 'success',
                         is_error: false,
+                        usage_counters: { tokens: 'thread' },
                         ...(usage ? {
                             usage: {
                                 input_tokens: typeof usage.input_tokens === 'number' ? usage.input_tokens : null,

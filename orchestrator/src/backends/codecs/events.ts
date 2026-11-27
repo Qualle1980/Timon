@@ -18,8 +18,8 @@ import {
   type ProviderRetryPayload,
 } from '../types.js';
 
-/** What the figures of a `result` count (`turn-usage.ts`). */
-export type UsageCounters = { cost?: 'turn' | 'process'; tokens?: 'turn' };
+/** What the figures of a `result` count (`turn-usage.ts`). `thread` uses the session ID. */
+export type UsageCounters = { cost?: 'turn' | 'process'; tokens?: 'turn' | 'thread' };
 
 export type TokenUsage = {
   inputTokens?: number | null;
