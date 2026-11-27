@@ -29,6 +29,8 @@ import {
 import { defaultBackendName } from './backends/index.js';
 import { attachmentsRefusal } from './backends/capabilities.js';
 import { isPersonAuth, rejectIfDenied } from './users/identity.js';
+import { anonymousCallerIsPerson } from './users/setup-token.js';
+import { config } from './config/load.js';
 import { launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from './resources.js';
 import type { LaunchProvenance } from './launch-boundary.js';
 import { runAttendedByPerson } from './mission-autonomy.js';
@@ -180,10 +182,11 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
     }
     const slashCwd = agentConfig?.cwd;
     // P16a-2: who asks. A person's own session (or the first-run setup, which
-    // has no account yet) is attended; a token — an agent's `timon spawn`, an
-    // operator script — is not. The launch boundary answers before the slash
-    // command is expanded: a refused launch runs nothing and reads nothing.
-    const person = !req.auth || isPersonAuth(req.auth);
+    // has no account yet, where nobody else reaches the open API) is attended;
+    // a token — an agent's `timon spawn`, an operator script — is not. The
+    // launch boundary answers before the slash command is expanded: a refused
+    // launch runs nothing and reads nothing.
+    const person = req.auth ? isPersonAuth(req.auth) : anonymousCallerIsPerson(config());
     const askedBy: LaunchProvenance = person
       ? { attended: true, userId: req.auth?.user?.id ?? 'local', via: 'ui-session', requestId: randomUUID() }
       : { attended: false, cause: req.auth?.missionId ? 'delegation' : 'api-token' };

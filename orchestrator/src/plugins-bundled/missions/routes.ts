@@ -17,6 +17,7 @@ import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
 import { messageDateTime } from '../../message-dates.js';
 import { asBackendName, defaultBackendName } from '../../backends/index.js';
 import { config } from '../../config/load.js';
+import { anonymousCallerIsPerson } from '../../users/setup-token.js';
 import { db, dbApi, SPAN_CURSOR_PATTERN, type EventRow, type MissionRow } from '../../db.js';
 import { handleSpawn } from '../../http-helpers.js';
 import { agentCommunicationAllowed, developerAutoAllows } from '../../users/agent-permissions.js';
@@ -259,9 +260,11 @@ export function agentCallerOrigin(req: Request): UserEventOrigin | null {
 }
 
 /** A person typed this turn: a session or a paired device, or the open API of a
- *  first run. Never a mission token, nor the daemon-token (CLI, scripts, plugins). */
+ *  first run where nobody else reaches it (`anonymousCallerIsPerson`). Never a
+ *  mission token, nor the daemon-token (CLI, scripts, plugins). */
 export function personWrote(req: Pick<Request, 'auth'>, origin: UserEventOrigin | null): boolean {
-  return origin === null && (!req.auth || isPersonAuth(req.auth));
+  if (origin !== null) return false;
+  return req.auth ? isPersonAuth(req.auth) : anonymousCallerIsPerson(config());
 }
 
 /** What `POST /api/missions/:id/steer` takes: an instruction, and the images

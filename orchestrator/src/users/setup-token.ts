@@ -57,6 +57,20 @@ export function setupTokenRequired(
 }
 
 /**
+ * P16a-2: whether a caller without any identity (the open API of a first run)
+ * counts as the person at the screen. Not where the setup token is required:
+ * there another account on the PC (Windows) or a visitor of an exposed
+ * listener reaches the same open API, so an anonymous launch is unattended
+ * and the Windows `block` setting holds it back.
+ */
+export function anonymousCallerIsPerson(
+  cfg: Parameters<typeof setupListenerExposed>[0],
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return !setupTokenRequired(cfg, platform);
+}
+
+/**
  * `TIMON_SETUP_TOKEN_LOCAL` (default on): the Windows rule above. Read from the
  * environment of the daemon, which no other account on the PC can set. The
  * test runner turns it off (`scripts/run-tests.mjs`): its HTTP

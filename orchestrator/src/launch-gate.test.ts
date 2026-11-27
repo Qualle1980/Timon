@@ -225,6 +225,31 @@ test('a spawn by an API token with source_channel chat is unattended: under bloc
   }
 });
 
+test('an anonymous first-run spawn on windows is unattended: under block it launches nothing (wrong: the open loopback counted as the person, another account started an unfenced mission)', winOnly, async () => {
+  seedAgent('gate-agent');
+  const { personWrote } = await import('./plugins-bundled/missions/routes.js');
+  const before = process.env.TIMON_SETUP_TOKEN_LOCAL;
+  assert.deepEqual(setSetting('TIMON_WINDOWS_UNATTENDED', 'block'), { ok: true });
+  try {
+    // The Windows rule on: another account on this PC reaches the same open API.
+    process.env.TIMON_SETUP_TOKEN_LOCAL = '1';
+    const r = await spawnAs(undefined, { agent: 'gate-agent', mission: 'hello' });
+    assert.equal(r.status, 503);
+    assert.equal(r.body.code, 'launch_deferred');
+    assert.equal(r.launches, 0);
+    assert.equal(personWrote({ auth: undefined }, null), false, 'an anonymous steer or follow-up is not the person');
+    // The rule off (nobody else reaches the loopback): the first run stays the person's.
+    process.env.TIMON_SETUP_TOKEN_LOCAL = '0';
+    const ok = await spawnAs(undefined, { agent: 'gate-agent', mission: 'hello' });
+    assert.equal(ok.status, 201);
+    assert.equal(personWrote({ auth: undefined }, null), true);
+  } finally {
+    if (before === undefined) delete process.env.TIMON_SETUP_TOKEN_LOCAL;
+    else process.env.TIMON_SETUP_TOKEN_LOCAL = before;
+    setSetting('TIMON_WINDOWS_UNATTENDED', null);
+  }
+});
+
 test('deferrals are listed newest first for the app and the doctor', () => {
   const rows = listLaunchDeferrals();
   assert.ok(rows.length > 0);
