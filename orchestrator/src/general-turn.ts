@@ -93,7 +93,17 @@ export function generalGate(
     surface: null, mode: null, inputText: text, now: Date.now(),
   });
   if (r.kind === 'conflict') throw new GeneralTurnError(`system receipt for mission ${missionId} not stored (write lock busy)`);
+  // An idle General must still pick it up (a worker report after the answer, p13s21codex1).
+  const listener = receiptQueuedListener;
+  if (listener) queueMicrotask(() => listener(generalId));
   return 'queued';
+}
+
+let receiptQueuedListener: ((generalId: string) => void) | null = null;
+
+/** The turn queue (general-port.ts) hears of every system receipt queued here. */
+export function onSystemReceiptQueued(fn: ((generalId: string) => void) | null): void {
+  receiptQueuedListener = fn;
 }
 
 /** The `general` field of the user event (§2 step 8), next to `origin`. */

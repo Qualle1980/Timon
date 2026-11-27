@@ -24,8 +24,10 @@ const { submit, turnOf, startGeneralQueue, recoverGeneral } = await import('./ge
 
 type Fake = { written: string[]; line: (event: unknown) => void; exit: (code: number) => void };
 const children: Fake[] = [];
+let spawnProbe: (() => void) | null = null;
 const host = getHost();
 host.spawn = (() => {
+  spawnProbe?.();
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;
   child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
   child.pid = 7000 + children.length; child.exitCode = null; child.signalCode = null;
@@ -91,9 +93,16 @@ test('first submit links before the start and spawns the General mission with th
   // Wrong variant: the mission is created first and linked after (a crash in between leaves a mission nobody owns).
   mode('on');
   const { userId, generalId } = person();
-  const r = await say(userId, 'first question');
+  let linkedAtSpawn: string | null = null;
+  spawnProbe = () => {
+    const conv = generalStore.getInstance(generalId)!.conversationMissionId;
+    linkedAtSpawn = conv && generalStore.generalOfMission(conv) === generalId ? conv : null;
+  };
+  const r = await say(userId, 'first question').finally(() => { spawnProbe = null; });
   assert.ok(r.ok);
   const missionId = r.ok ? r.missionId! : '';
+  assert.equal(linkedAtSpawn, missionId, 'linked BEFORE the process started');
+  assert.equal(dbApi.getMission(missionId)?.owner_user_id, userId, 'the mission acts for the owner, not as system');
   missions.push(missionId);
   assert.equal(generalStore.getInstance(generalId)!.conversationMissionId, missionId);
   assert.equal(generalStore.generalOfMission(missionId), generalId);
@@ -205,4 +214,82 @@ test('restart: delivered with a result is answered, delivered without one is los
   assert.equal(state(answered), 'answered');
   assert.equal(state(lost), 'failed');
   assert.equal(state(unsure), 'uncertain');
+});
+
+/** A General with turn A answered and nothing in work. */
+async function idleGeneral(): Promise<{ userId: string; generalId: string; missionId: string; fake: Fake; a: string }> {
+  mode('on');
+  const { userId, generalId } = person();
+  const r = await say(userId, 'work A');
+  assert.ok(r.ok);
+  if (!r.ok) throw new Error('submit failed');
+  missions.push(r.missionId!);
+  await waitUntil(() => state(r.turnId) === 'delivered', 'A delivered');
+  const fake = children.at(-1)!;
+  return { userId, generalId, missionId: r.missionId!, fake, a: r.turnId };
+}
+
+test('fix1: a worker report that arrives while the General is idle is delivered at once (wrong: it waits for the next person message)', async () => {
+  const { generalId, missionId, fake, a } = await idleGeneral();
+  fake.line({ type: 'system', subtype: 'init', session_id: `sess-${missionId.slice(0, 6)}` });
+  fake.line(SUCCESS);
+  await waitUntil(() => state(a) === 'answered' && generalStore.getInstance(generalId)!.inflightTurnId === null, 'idle');
+  assert.equal(await sendToAgent(missionId, 'worker report: done'), 'delivered');
+  const sys = generalStore.listInbox(generalId).find((t) => t.kind === 'system')
+    ?? (() => { throw new Error('no system receipt'); })();
+  await waitUntil(() => state(sys.id) === 'delivered', 'the report delivered without another trigger');
+});
+
+test('fix1: a dead process without a provider session resumes from the thread; B is delivered, not stuck (wrong: the queue jams)', async () => {
+  const { userId, generalId, missionId, fake, a } = await idleGeneral();
+  // No init line: the provider never named a session. Then the process dies.
+  fake.line(SUCCESS);
+  await waitUntil(() => state(a) === 'answered', 'A answered');
+  fake.exit(1);
+  await waitUntil(() => dbApi.getMission(missionId)?.status !== 'running', 'the mission ended with its process');
+  const spawned = children.length;
+  const b = await say(userId, 'B after the crash');
+  assert.ok(b.ok);
+  if (!b.ok) return;
+  await waitUntil(() => children.length > spawned, 'a new process for B');
+  await waitUntil(() => state(b.turnId) === 'delivered', 'B delivered');
+  assert.equal(generalStore.getTurn(b.turnId)!.missionId, missionId, 'same conversation');
+  assert.equal(generalStore.getInstance(generalId)!.inflightTurnId, b.turnId);
+});
+
+test('fix1: a reply carries the quoted message to the agent; a reply to a foreign message is refused (wrong: only the bare text arrives)', async () => {
+  const { userId, missionId, fake, a } = await idleGeneral();
+  fake.line({ type: 'system', subtype: 'init', session_id: `sess-${missionId.slice(0, 6)}` });
+  fake.line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Option one or option two?' }] } });
+  fake.line(SUCCESS);
+  await waitUntil(() => state(a) === 'answered', 'A answered');
+  const target = dbApi.listEvents(missionId).filter((e) => e.type === 'assistant').at(-1)
+    ?? (() => { throw new Error('no assistant event'); })();
+  const written = fake.written.length;
+  const r = await submit({ actor: { person: true, userId }, surface: 'desktop', text: 'the second one', idempotencyKey: randomUUID(), replyTo: target.id });
+  assert.ok(r.ok);
+  await waitUntil(() => fake.written.length > written, 'the reply written to the process');
+  const sent = fake.written.slice(written).join('');
+  assert.ok(sent.includes('reply-to'), 'the quote header reached the agent');
+  assert.ok(sent.includes('Option one or option two?'), 'with the quoted text');
+  const bad = await submit({ actor: { person: true, userId }, surface: 'desktop', text: 'x', idempotencyKey: randomUUID(), replyTo: 999_999_999 });
+  assert.equal(!bad.ok && bad.code, 'input_invalid');
+});
+
+test('fix1 (Low): a receipt claimed but never linked before a crash is delivered on the next pump (wrong: the queue stays wedged)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const r = generalStore.reserveTurn({
+    id: randomUUID(), generalId, ownerUserId: userId, kind: 'person', idemKey: randomUUID(), fingerprint: 'fp',
+    surface: 'desktop', mode: null, inputText: 'claimed only', now: Date.now(),
+  });
+  assert.equal(r.kind, 'reserved');
+  if (r.kind !== 'reserved') return;
+  generalStore.setInflightTurn(generalId, r.turn.id);
+  recoverGeneral(generalId);
+  const { pump } = await import('./general-port.js');
+  await pump(generalId);
+  await waitUntil(() => state(r.turn.id) === 'delivered', 'delivered');
+  const m = generalStore.getTurn(r.turn.id)!.missionId;
+  if (m) missions.push(m);
 });

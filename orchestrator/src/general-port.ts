@@ -12,7 +12,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi, generalStore } from './db.js';
 import { respawnWithResume, sendToAgent, spawnAgent, turnRetryPending } from './agent.js';
-import { durableTurnEnd, receiptOf, type GeneralTurnKey } from './general-turn.js';
+import { durableTurnEnd, onSystemReceiptQueued, receiptOf, type GeneralTurnKey } from './general-turn.js';
+import { composeChatTurn } from './chat-attachments.js';
+import { resolveReplyTo } from './reply-to.js';
 import { mainAgentName } from './main-agent.js';
 import { settingStr } from './settings.js';
 import type { UserEventOrigin } from './user-origin.js';
@@ -73,6 +75,12 @@ export async function submit(input: SubmitInput): Promise<SubmitResult> {
     if (!agentName) return fail('no_main_seat', 'no main agent is set up yet');
     instance = generalStore.ensureInstance({ id: randomUUID(), ownerUserId: owner, agentName, now: Date.now() }).instance;
   }
+  if (input.replyTo != null) {
+    // Only a message of this General's conversation can be replied to (as in the chat route).
+    const conv = instance.conversationMissionId;
+    const reply = conv ? resolveReplyTo(conv, { event_id: input.replyTo }) : null;
+    if (!reply || !reply.ok) return fail('input_invalid', 'the message replied to is not part of this conversation');
+  }
   const r = generalStore.reserveTurn({
     id: randomUUID(), generalId: instance.id, ownerUserId: owner, kind: 'person', idemKey: input.idempotencyKey,
     fingerprint: fingerprintOf(input), surface: input.surface, mode: null, inputText: input.text,
@@ -115,8 +123,9 @@ async function pumpOnce(generalId: string): Promise<void> {
   if (instance.inflightTurnId) {
     const cur = generalStore.getTurn(instance.inflightTurnId);
     if (cur && !TERMINAL.has(cur.state)) {
-      // Linked but not delivered (the backend said turn_in_flight): try the delivery again.
-      if (cur.state === 'linked') await deliver(instance.id, cur);
+      // Linked but not delivered (the backend said turn_in_flight), or claimed and never linked
+      // (a crash between the two writes): try the delivery again.
+      if (cur.state === 'linked' || cur.state === 'reserved') await deliver(instance.id, cur);
       return;
     }
     generalStore.setInflightTurn(generalId, null);
@@ -146,14 +155,22 @@ async function deliver(generalId: string, turn: TurnReceiptRow): Promise<void> {
       if (turn.state === 'reserved') settle(turn, 'reserved', { state: 'linked', missionId });
       const agentName = instance.agentName ?? mainAgentName();
       if (!agentName) throw new Error('no main agent');
-      await spawnAgent(agentName, turn.inputText, { channel: 'general' }, { missionId, general: keyOf(turn), origin: originOf(turn) ?? undefined });
+      // The mission acts for the person who owns the General, never with system identity.
+      await spawnAgent(agentName, turn.inputText, { channel: 'general' }, {
+        missionId, general: keyOf(turn), origin: originOf(turn) ?? undefined, ownerUserId: instance.ownerUserId,
+      });
       return;
     }
     if (turn.state === 'reserved') settle(turn, 'reserved', { state: 'linked', missionId });
     const linked = generalStore.getTurn(turn.id)!;
-    const outcome = await sendToAgent(missionId!, linked.inputText, undefined, originOf(linked), undefined, undefined, { general: keyOf(linked) });
+    const { text, presentation } = turnText(missionId!, linked);
+    // A message written in the thread continues it, session or not (as the chat route does).
+    const how = { general: keyOf(linked), replayContext: true };
+    const outcome = await sendToAgent(missionId!, text, undefined, originOf(linked), presentation, linked.inputText, how);
     if (outcome === 'no_live_process') {
-      await respawnWithResume(missionId!, linked.inputText, undefined, originOf(linked), undefined, undefined, { general: keyOf(linked) });
+      const resumed = await respawnWithResume(missionId!, text, undefined, originOf(linked), presentation, linked.inputText, how);
+      // Refused before any launch: the text reached no backend, the next turn must not wait on it.
+      if (!resumed) throw new Error('the conversation could not be resumed');
     }
     // 'turn_in_flight': the receipt stays linked; the next turn_complete of the mission retries.
   } catch (err) {
@@ -166,6 +183,14 @@ async function deliver(generalId: string, turn: TurnReceiptRow): Promise<void> {
     generalStore.setInflightTurn(generalId, null);
     queueMicrotask(() => { void pump(generalId); });
   }
+}
+
+/** The stored input as the agent reads it: with the quoted message it replies to. */
+function turnText(missionId: string, t: TurnReceiptRow): { text: string; presentation?: ReturnType<typeof composeChatTurn>['presentation'] } {
+  if (t.replyTo === null) return { text: t.inputText };
+  const reply = resolveReplyTo(missionId, { event_id: Number(t.replyTo) });
+  if (!reply.ok || !reply.target) throw new Error('the message replied to is gone');
+  return composeChatTurn({ expanded: t.inputText }, [], undefined, undefined, reply.target);
 }
 
 function settle(turn: TurnReceiptRow, expected: TurnState, patch: Parameters<typeof generalStore.updateTurn>[2]): void {
@@ -247,5 +272,6 @@ export function startGeneralQueue(): () => void {
     if (generalId) void pump(generalId);
   };
   bus.on('event', on);
-  return () => { bus.off('event', on); started = false; };
+  onSystemReceiptQueued((generalId) => { void pump(generalId); });
+  return () => { bus.off('event', on); onSystemReceiptQueued(null); started = false; };
 }
