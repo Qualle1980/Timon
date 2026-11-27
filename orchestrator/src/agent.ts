@@ -442,8 +442,9 @@ export type RunningAgent = {
   /** Latest known end time per logical turn key (attempts share this turnEndAt). */
   logicalTurnEndAt?: Map<string, number>;
   /**
-   * Monotonic logical-turn sequence for this live agent. Usage coverage keys
-   * from this — never from a fresh span UUID — so replays of the same turn share one key.
+   * Mirror of the mission-scoped usage turn sequence on this live agent.
+   * The durable counter lives in `usageTurnSeqByMission` / `turn_usage` so a
+   * respawn does not restart at 1.
    */
   usageTurnSeq?: number;
   /** Stable usage turn key for the currently open logical turn, if any. */
@@ -2555,7 +2556,7 @@ async function spawnTurn(args: {
     agent.session!.reattach(reattach.turnActive);
     // An active remote turn still owes usage coverage after the daemon restart.
     if (reattach.turnActive) {
-      noteOpenTurn(missionId, beginLogicalUsageTurn(agent));
+      noteOpenTurnOnReattach(agent);
     }
   } else {
     // Exposure is flushed from onPromptHandedOff after driver.prompt succeeds.
@@ -6500,34 +6501,89 @@ function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false, 
 }
 
 /**
+ * Mission-scoped logical-turn sequence and open key. Survives a RunningAgent
+ * respawn (one-shot follow-up or retry relaunch). Seeded from turn_usage so a
+ * daemon restart mid-mission continues after the last recorded turn.
+ */
+const usageTurnSeqByMission = new Map<string, number>();
+const openUsageTurnByMission = new Map<string, string>();
+
+let countTurnUsageStmt: ReturnType<typeof db.prepare> | null = null;
+
+function recordedUsageTurnCount(missionId: string): number {
+  try {
+    countTurnUsageStmt ??= db.prepare(`SELECT COUNT(*) AS n FROM turn_usage WHERE mission_id = ?`);
+    return (countTurnUsageStmt.get(missionId) as { n: number } | undefined)?.n ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+function lastRecordedUsageTurnKey(missionId: string): string | null {
+  const rows = dbApi.listTurnUsage(missionId);
+  if (!rows.length) return null;
+  return rows[rows.length - 1]!.turn_key;
+}
+
+/** Next sequence for a new logical turn of this mission (not a retry). */
+function nextUsageTurnSeq(missionId: string): number {
+  const recorded = recordedUsageTurnCount(missionId);
+  const remembered = usageTurnSeqByMission.get(missionId) ?? 0;
+  const seq = Math.max(recorded, remembered) + 1;
+  usageTurnSeqByMission.set(missionId, seq);
+  return seq;
+}
+
+/**
  * Stable S4/usage turn key for the agent's current logical turn. Derived from
- * mission + turn sequence — never a fresh span UUID or event id — so a replay
- * of the same turn replaces the prior attempt instead of opening a second entry.
+ * mission + durable turn sequence — never a fresh span UUID or event id — so a
+ * replay of the same turn replaces the prior attempt instead of opening a
+ * second entry, and a new RunningAgent of the same mission does not restart at 1.
  */
 function stableUsageTurnKey(agent: RunningAgent): string {
   if (agent.openUsageTurnKey) return agent.openUsageTurnKey;
-  agent.usageTurnSeq = (agent.usageTurnSeq ?? 0) + 1;
-  const key = `${agent.missionId}:turn:${agent.usageTurnSeq}`;
-  agent.openUsageTurnKey = key;
-  return key;
+  const open = openUsageTurnByMission.get(agent.missionId);
+  if (open) {
+    agent.openUsageTurnKey = open;
+    return open;
+  }
+  return beginLogicalUsageTurn(agent);
 }
 
 /**
  * Begin a logical usage turn: reuse the key when a Timon replay of the same
- * turn is still in flight; otherwise allocate the next sequence number.
+ * turn is still in flight (including after a RunningAgent respawn); otherwise
+ * allocate the next mission-scoped sequence number.
  */
 function beginLogicalUsageTurn(agent: RunningAgent): string {
-  if (agent.openUsageTurnKey && turnRetryAwaited(agent.missionId)) {
-    return agent.openUsageTurnKey;
+  const missionId = agent.missionId;
+  if (turnRetryAwaited(missionId)) {
+    const open = agent.openUsageTurnKey
+      ?? openUsageTurnByMission.get(missionId)
+      ?? lastRecordedUsageTurnKey(missionId);
+    if (open) {
+      agent.openUsageTurnKey = open;
+      openUsageTurnByMission.set(missionId, open);
+      return open;
+    }
   }
-  agent.usageTurnSeq = (agent.usageTurnSeq ?? 0) + 1;
-  agent.openUsageTurnKey = `${agent.missionId}:turn:${agent.usageTurnSeq}`;
-  return agent.openUsageTurnKey;
+  const seq = nextUsageTurnSeq(missionId);
+  const key = `${missionId}:turn:${seq}`;
+  agent.usageTurnSeq = seq;
+  agent.openUsageTurnKey = key;
+  openUsageTurnByMission.set(missionId, key);
+  return key;
 }
 
 /** Close the logical usage turn once it is truly done (not pending a replay). */
 function clearOpenUsageTurnKey(agent: RunningAgent): void {
   agent.openUsageTurnKey = undefined;
+  openUsageTurnByMission.delete(agent.missionId);
+}
+
+/** Production reattach(turnActive) usage-coverage mark — single call site body. */
+function noteOpenTurnOnReattach(agent: RunningAgent): void {
+  noteOpenTurn(agent.missionId, beginLogicalUsageTurn(agent));
 }
 
 /**
@@ -6605,14 +6661,59 @@ export function beginTurnForTest(live: RunningAgent): void {
   beginTurn(live);
 }
 
-/** Production reattach(turnActive) usage-coverage path for F5b tests. */
+/**
+ * Production reattach(turnActive) usage-coverage path. Same function the spawn
+ * reattach branch calls — not a duplicated statement.
+ */
 export function noteOpenTurnOnReattachForTest(agent: RunningAgent): void {
-  noteOpenTurn(agent.missionId, beginLogicalUsageTurn(agent));
+  noteOpenTurnOnReattach(agent);
 }
 
 /** Stable usage turn key used by processEvent (never span UUID / event id). */
 export function stableUsageTurnKeyForTest(agent: RunningAgent): string {
   return stableUsageTurnKey(agent);
+}
+
+/** Production processEvent path for F5 usage/replay tests. */
+export function processEventForTest(agent: RunningAgent, ev: NormalizedEvent): void {
+  processEvent(agent, ev);
+}
+
+/**
+ * Mark a mission's turn retry as in-flight (delivering) so beginLogicalUsageTurn
+ * reuses the open / last-recorded key after a RunningAgent respawn.
+ */
+export function armTurnRetryAwaitedForTest(missionId: string): void {
+  const prior = turnRetries.get(missionId);
+  turnRetries.set(missionId, {
+    spent: prior?.spent ?? 1,
+    timer: null,
+    fields: prior?.fields ?? {
+      transient_failure: {
+        cause: 'test',
+        provider_retries: 0,
+        provider_max: null,
+        timon_retries: 1,
+        timon_max: 3,
+      },
+    },
+    closed: false,
+    delivering: true,
+    beforeLaunch: prior?.beforeLaunch,
+  });
+}
+
+/** Drop an armed test retry (and clear any real timer). */
+export function clearTurnRetryForTest(missionId: string): void {
+  const state = turnRetries.get(missionId);
+  if (state?.timer) clearTimeout(state.timer);
+  turnRetries.delete(missionId);
+}
+
+/** Clear mission-scoped usage turn sequence / open-key maps (tests). */
+export function resetUsageTurnKeysForTest(): void {
+  usageTurnSeqByMission.clear();
+  openUsageTurnByMission.clear();
 }
 
 /** The thread keeps the end of a turn that was not sent, for whoever waits on it.

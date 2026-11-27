@@ -519,65 +519,112 @@ test('F5: beginTurn + three completions stay gap-free after usage', async () => 
   }
 });
 
-test('F5: reattach(turnActive) notes open turn; three completions stay gap-free', async () => {
-  // Wrong variant: reattach path omits noteOpenTurn — third completion or
-  // mission_complete-without-usage would mis-record.
+test('F5: reattach(turnActive) notes open turn; mission_complete without usage writes gap', async () => {
+  // Wrong variant: reattach path omits noteOpenTurnOnReattach — mission_complete
+  // writes nothing. Drive the production reattach helper (same function spawn
+  // calls); do not call hookUsage (that would pass even without the open mark).
   clearInbox();
   resetUsageTurnMemory();
   resetObserveModeCache();
   delete process.env.TIMON_SUPERVISION;
-  const { noteOpenTurnOnReattachForTest, stableUsageTurnKeyForTest } = await import('../agent.js');
+  const {
+    noteOpenTurnOnReattachForTest, resetUsageTurnKeysForTest,
+  } = await import('../agent.js');
+  resetUsageTurnKeysForTest();
   const stop = watchUsageGaps();
   try {
     const m = 'm-f5-reattach';
     dbApi.createMission(m, 'hooks.main', 'reattach path', undefined, 'u-f5');
     const agent = { missionId: m } as import('../agent.js').RunningAgent;
     noteOpenTurnOnReattachForTest(agent);
-    const turnKey = stableUsageTurnKeyForTest(agent);
-    hookUsage({
-      missionId: m, turnKey, attemptKey: `${turnKey}:a1`, ownerUserId: 'u-f5',
-      agent: 'hooks.main', tokensIn: 1, tokensOut: 1, turnEndAt: 3_000,
-    });
-    bus.publish({ kind: 'turn_complete', missionId: m });
-    bus.publish({ kind: 'turn_complete', missionId: m });
-    bus.publish({ kind: 'turn_complete', missionId: m });
+    bus.publish({ kind: 'mission_complete', missionId: m, status: 'failed', exitCode: 1 });
     const rows = inboxRows('usage').filter((r) => JSON.parse(r.data).missionId === m);
-    assert.equal(rows.length, 1, 'reattach open + usage + three completions → one row');
+    assert.equal(rows.length, 1, 'reattach open turn + mission_complete must write unknown usage');
+    assert.equal(JSON.parse(rows[0]!.data).tokensIn, null);
+    assert.equal(JSON.parse(rows[0]!.data).turnKey, `${m}:turn:1`);
   } finally {
     stop();
     resetUsageTurnMemory();
+    resetUsageTurnKeysForTest();
   }
 });
 
-test('F5: attempts share logical turnEndAt; S4 replaces across hour buckets', async () => {
-  // Wrong variant on base: different turn keys per attempt (span UUID / event id)
-  // leave two over-limit entries; or same end timestamp twice under the limit.
-  // Different end timestamps + over-limit then under-limit replay on one stable key.
+test('F5: processEvent replay shares turn key; S4 replaces across hour buckets', async () => {
+  // Wrong variant: processEvent uses a fresh span UUID / event id per result —
+  // two over-limit entries survive. Drive processEventForTest (production path);
+  // supplying keys/timestamps to hookUsage directly would stay green.
   clearInbox();
   const { createSupervisionDetector } = await import('./detectors.js');
   const { evaluateStep } = await import('./evaluator.js');
-  const { stableUsageTurnKeyForTest } = await import('../agent.js');
+  const { resultSuccessEvent } = await import('../backends/codecs/events.js');
+  const {
+    beginTurnForTest, processEventForTest, armTurnRetryAwaitedForTest,
+    clearTurnRetryForTest, resetUsageTurnKeysForTest,
+  } = await import('../agent.js');
+  resetUsageTurnKeysForTest();
+  resetUsageTurnMemory();
+  resetObserveModeCache();
+  delete process.env.TIMON_SUPERVISION;
   db.exec(`DELETE FROM supervision_incidents`);
   db.exec(`DELETE FROM supervision_detector_state`);
   db.exec(`DELETE FROM supervision_coverage`);
   db.exec(`DELETE FROM supervision_cursor`);
+  const m = 'm-f5t';
+  dbApi.createMission(m, 'a', 'replay via processEvent', undefined, 'u-f5t');
   const t1059 = Date.parse('2026-01-01T10:59:00Z');
   const t1101 = Date.parse('2026-01-01T11:01:00Z');
-  // Production stable key (mission+seq), never a fresh span UUID.
-  const agent = { missionId: 'm-f5t' } as import('../agent.js').RunningAgent;
-  const turnKey = stableUsageTurnKeyForTest(agent);
-  const turnKeyAgain = stableUsageTurnKeyForTest(agent);
-  assert.equal(turnKeyAgain, turnKey, 'replay of same open turn reuses the key');
-  hookUsage({
-    missionId: 'm-f5t', turnKey, attemptKey: 'a1', ownerUserId: 'u-f5t',
-    agent: 'a', tokensIn: 2_000, tokensOut: 0,
-    turnEndAt: t1059, eventAt: t1059,
-  });
-  hookUsage({
-    missionId: 'm-f5t', turnKey, attemptKey: 'a2', ownerUserId: 'u-f5t',
-    agent: 'a', tokensIn: 50, tokensOut: 0,
-    turnEndAt: t1101, eventAt: t1101,
-  });
+  const backend = {
+    name: 'hooks-test',
+    extractSessionId: () => null,
+  } as import('../backends/types.js').Backend;
+  const spans = { missionId: m, traceId: m, turn: null, tools: new Map(), maxBytes: 256 };
+  const agent = {
+    missionId: m,
+    agentName: 'a',
+    backend,
+    spans,
+    turnActive: false,
+    turnSince: t1059,
+    budgetSince: t1059,
+    turnOpenedByTimon: false,
+    rateLimited: false,
+    interruptedBy: null,
+    authFailed: false,
+    sessionNotFound: false,
+    handle: { closing: () => false } as import('../agent.js').RunningAgent['handle'],
+  } as import('../agent.js').RunningAgent;
+  beginTurnForTest(agent);
+  const realNow = Date.now;
+  try {
+    Date.now = () => t1059;
+    processEventForTest(agent, resultSuccessEvent({
+      usage: { inputTokens: 2_000, outputTokens: 0 },
+      totalCostUsd: 0.1,
+      counters: { cost: 'turn', tokens: 'turn' },
+    }));
+    // Respawned retry of the same logical turn: new RunningAgent, retry still owed.
+    armTurnRetryAwaitedForTest(m);
+    const agent2 = {
+      ...agent,
+      openUsageTurnKey: undefined,
+      usageTurnSeq: undefined,
+      logicalTurnEndAt: undefined,
+    } as import('../agent.js').RunningAgent;
+    beginTurnForTest(agent2);
+    Date.now = () => t1101;
+    processEventForTest(agent2, resultSuccessEvent({
+      usage: { inputTokens: 50, outputTokens: 0 },
+      totalCostUsd: 0.01,
+      counters: { cost: 'turn', tokens: 'turn' },
+    }));
+  } finally {
+    Date.now = realNow;
+    clearTurnRetryForTest(m);
+  }
+  const usageRows = dbApi.listTurnUsage(m);
+  assert.equal(usageRows.length, 1, 'retry replaces the same turn_usage row');
+  assert.equal(usageRows[0]!.turn_key, `${m}:turn:1`);
+  assert.equal(usageRows[0]!.input_tokens, 50);
   for (;;) {
     const r = evaluateStep({
       maxRows: 500, budgetMs: 60_000,
@@ -594,6 +641,146 @@ test('F5: attempts share logical turnEndAt; S4 replaces across hour buckets', as
   assert.equal(bucketKeys[0], '2026-01-01T11', 'replay turnEndAt lands in 11:00');
   assert.equal(hours[bucketKeys[0]!]!.tokens, 50, 'stored entry takes the replay token count');
   assert.equal(Object.keys(hours[bucketKeys[0]!]!.byTurn).length, 1, 'one logical turn entry');
+  resetUsageTurnKeysForTest();
+});
+
+test('F5: two RunningAgent instances of one mission keep distinct keys; S4 counts 1200', async () => {
+  // Wrong variant: usageTurnSeq lives only on RunningAgent — each one-shot
+  // spawn restarts at turn:1, turn_usage upserts, S4 sees 600 not 1200.
+  clearInbox();
+  const { createSupervisionDetector } = await import('./detectors.js');
+  const { evaluateStep } = await import('./evaluator.js');
+  const {
+    beginTurnForTest, stableUsageTurnKeyForTest, resetUsageTurnKeysForTest,
+  } = await import('../agent.js');
+  resetUsageTurnKeysForTest();
+  resetUsageTurnMemory();
+  resetObserveModeCache();
+  delete process.env.TIMON_SUPERVISION;
+  db.exec(`DELETE FROM supervision_incidents`);
+  db.exec(`DELETE FROM supervision_detector_state`);
+  db.exec(`DELETE FROM supervision_coverage`);
+  db.exec(`DELETE FROM supervision_cursor`);
+  const m = 'm-f5-respawn-sum';
+  const owner = 'u-f5-sum';
+  const agentName = 'hooks.main';
+  dbApi.createMission(m, agentName, 'two one-shot turns', undefined, owner);
+  const end = Date.parse('2026-01-01T10:30:00Z');
+  const a1 = { missionId: m, turnActive: false } as import('../agent.js').RunningAgent;
+  beginTurnForTest(a1);
+  const k1 = stableUsageTurnKeyForTest(a1);
+  hookUsage({
+    missionId: m, turnKey: k1, attemptKey: `${k1}:a1`, ownerUserId: owner,
+    agent: agentName, tokensIn: 600, tokensOut: 0, turnEndAt: end, eventAt: end,
+  });
+  // Persist the turn so a later agent seeds from durable mission state.
+  const ev1 = dbApi.insertEvent(m, 'result', { type: 'result', subtype: 'success' });
+  dbApi.recordTurnUsage({
+    missionId: m, turnKey: k1, eventId: ev1.id, ts: end, backend: 'hooks-test',
+    requestedModel: null,
+    usage: {
+      input_tokens: 600, cached_read_tokens: null, cache_write_tokens: null,
+      output_tokens: 0, reasoning_tokens: null, cost_usd: 0.1,
+      reported_cost_usd: 0.1, reported_input_tokens: 600, reported_output_tokens: 0,
+      used_model: null, status: 'reported',
+    },
+  });
+  a1.openUsageTurnKey = undefined;
+  bus.publish({ kind: 'turn_complete', missionId: m });
+
+  const a2 = { missionId: m, turnActive: false } as import('../agent.js').RunningAgent;
+  beginTurnForTest(a2);
+  const k2 = stableUsageTurnKeyForTest(a2);
+  assert.notEqual(k2, k1, 'second RunningAgent must not reuse turn:1');
+  assert.equal(k2, `${m}:turn:2`);
+  hookUsage({
+    missionId: m, turnKey: k2, attemptKey: `${k2}:a1`, ownerUserId: owner,
+    agent: agentName, tokensIn: 600, tokensOut: 0, turnEndAt: end + 1, eventAt: end + 1,
+  });
+  for (;;) {
+    const r = evaluateStep({
+      maxRows: 500, budgetMs: 60_000,
+      detector: createSupervisionDetector({ s4TokenLimit: 10_000 }),
+    });
+    if (!r.more || r.processed === 0) break;
+  }
+  const stRow = db.prepare(
+    `SELECT state FROM supervision_detector_state WHERE signal = 'S4' AND owner_user_id = ? AND group_key = ?`,
+  ).get(owner, agentName) as { state: string };
+  const hours = (JSON.parse(stRow.state) as { hours: Record<string, { tokens: number; byTurn: Record<string, { tokens: number }> }> }).hours;
+  const bucket = hours['2026-01-01T10']!;
+  assert.ok(bucket, 'hour bucket present');
+  assert.equal(bucket.tokens, 1_200, 'two distinct 600-token turns sum to 1200');
+  assert.equal(Object.keys(bucket.byTurn).length, 2, 'two logical turn entries');
+  resetUsageTurnKeysForTest();
+});
+
+test('F5: respawned retry after turn 2 keeps turn 2 key (replaces, does not allocate turn 1)', async () => {
+  // Wrong variant: new RunningAgent after turn 2 restarts seq at 1 — retry
+  // overwrites turn 1, or allocates turn 3 and leaves a duplicate S4 entry.
+  clearInbox();
+  const {
+    beginTurnForTest, stableUsageTurnKeyForTest, armTurnRetryAwaitedForTest,
+    clearTurnRetryForTest, resetUsageTurnKeysForTest,
+  } = await import('../agent.js');
+  resetUsageTurnKeysForTest();
+  resetUsageTurnMemory();
+  const m = 'm-f5-retry-keep';
+  dbApi.createMission(m, 'hooks.main', 'retry keeps turn 2', undefined, 'u-f5');
+  const a1 = { missionId: m, turnActive: false } as import('../agent.js').RunningAgent;
+  beginTurnForTest(a1);
+  const turn1 = stableUsageTurnKeyForTest(a1);
+  assert.equal(turn1, `${m}:turn:1`);
+  const ev1 = dbApi.insertEvent(m, 'result', { type: 'result' });
+  dbApi.recordTurnUsage({
+    missionId: m, turnKey: turn1, eventId: ev1.id, ts: 1, backend: 't',
+    requestedModel: null,
+    usage: {
+      input_tokens: 10, cached_read_tokens: null, cache_write_tokens: null,
+      output_tokens: 0, reasoning_tokens: null, cost_usd: null,
+      reported_cost_usd: null, reported_input_tokens: 10, reported_output_tokens: 0,
+      used_model: null, status: 'partial',
+    },
+  });
+  a1.openUsageTurnKey = undefined;
+
+  beginTurnForTest(a1);
+  const turn2 = stableUsageTurnKeyForTest(a1);
+  assert.equal(turn2, `${m}:turn:2`);
+  const ev2 = dbApi.insertEvent(m, 'result', { type: 'result' });
+  dbApi.recordTurnUsage({
+    missionId: m, turnKey: turn2, eventId: ev2.id, ts: 2, backend: 't',
+    requestedModel: null,
+    usage: {
+      input_tokens: 99, cached_read_tokens: null, cache_write_tokens: null,
+      output_tokens: 0, reasoning_tokens: null, cost_usd: null,
+      reported_cost_usd: null, reported_input_tokens: 99, reported_output_tokens: 0,
+      used_model: null, status: 'partial',
+    },
+  });
+  // Respawn: new agent instance, retry still awaited for turn 2.
+  armTurnRetryAwaitedForTest(m);
+  const a2 = { missionId: m, turnActive: false } as import('../agent.js').RunningAgent;
+  beginTurnForTest(a2);
+  const retryKey = stableUsageTurnKeyForTest(a2);
+  assert.equal(retryKey, turn2, 'respawned retry must keep turn 2 key');
+  const ev3 = dbApi.insertEvent(m, 'result', { type: 'result' });
+  dbApi.recordTurnUsage({
+    missionId: m, turnKey: retryKey, eventId: ev3.id, ts: 3, backend: 't',
+    requestedModel: null,
+    usage: {
+      input_tokens: 40, cached_read_tokens: null, cache_write_tokens: null,
+      output_tokens: 0, reasoning_tokens: null, cost_usd: null,
+      reported_cost_usd: null, reported_input_tokens: 40, reported_output_tokens: 0,
+      used_model: null, status: 'partial',
+    },
+  });
+  const rows = dbApi.listTurnUsage(m);
+  assert.equal(rows.length, 2, 'turn 1 + replaced turn 2');
+  assert.equal(rows.find((r) => r.turn_key === turn2)?.input_tokens, 40);
+  assert.equal(rows.find((r) => r.turn_key === turn1)?.input_tokens, 10);
+  clearTurnRetryForTest(m);
+  resetUsageTurnKeysForTest();
 });
 
 // ——— A1: observe never throws / off skips callback ——————————————————————
