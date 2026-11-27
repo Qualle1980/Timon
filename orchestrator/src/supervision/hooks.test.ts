@@ -415,7 +415,7 @@ test('F4b: fresh launch clears stale provider id; bind rewrites placeholder', as
   delete process.env.TIMON_SUPERVISION;
   resetObserveModeCache();
   const {
-    flushPendingRuleExposure, processEventForTest, productionExposureLifecycle,
+    flushPendingRuleExposure, processEventForTest, productionExposureLifecycle, prepareLaunchExposure,
   } = await import('../agent.js');
   const { systemInitEvent, extractInitSessionId } = await import('../backends/codecs/events.js');
   const missionId = 'm-f4b';
@@ -423,9 +423,6 @@ test('F4b: fresh launch clears stale provider id; bind rewrites placeholder', as
   // Prior launch cached an id for this mission.
   noteExposureSession(missionId, 'prov-old');
   assert.equal(knownProviderSessionOf(missionId), 'prov-old');
-  // Fresh launch (production spawnTurn / backend-switch call site).
-  clearPendingProviderSession(missionId);
-  assert.equal(knownProviderSessionOf(missionId), undefined, 'fresh launch must drop the cache');
 
   const backend = {
     name: 'hooks-test',
@@ -445,12 +442,11 @@ test('F4b: fresh launch clears stale provider id; bind rewrites placeholder', as
     authFailed: false,
     sessionNotFound: false,
     handle: { closing: () => false },
-    pendingRuleExposure: {
-      resumeSession: undefined as string | null | undefined,
-      ownerUserId: 'u1',
-      rules: [{ id: 2, text: 'use node 22' }],
-    },
   } as import('../agent.js').RunningAgent;
+  // Fresh launch through spawnTurn's production step (it drops the cache):
+  // deleting the clear from prepareLaunchExposure goes red here.
+  prepareLaunchExposure(agent, undefined, 'u1', [{ id: 2, text: 'use node 22' }]);
+  assert.equal(knownProviderSessionOf(missionId), undefined, 'fresh launch must drop the cache');
   // Handoff before the new backend emits its id: must not write prov-old.
   productionExposureLifecycle(agent).onPromptHandedOff();
   assert.equal(inboxRows('exposure').length, 1);
@@ -469,12 +465,8 @@ test('F4b: fresh launch clears stale provider id; bind rewrites placeholder', as
   // Same-launch superseded id: flush wrote prov-a, then bind brings prov-b.
   clearInbox();
   resetPendingProviderSessions();
+  prepareLaunchExposure(agent, undefined, 'u1', [{ id: 3, text: 'stay brief' }]);
   noteExposureSession(missionId, 'prov-a');
-  agent.pendingRuleExposure = {
-    resumeSession: undefined,
-    ownerUserId: 'u1',
-    rules: [{ id: 3, text: 'stay brief' }],
-  };
   flushPendingRuleExposure(agent);
   assert.equal(JSON.parse(inboxRows('exposure')[0]!.data).sessionId, 'prov-a');
   processEventForTest(agent, systemInitEvent({ sessionId: 'prov-b' }));
@@ -482,6 +474,44 @@ test('F4b: fresh launch clears stale provider id; bind rewrites placeholder', as
     JSON.parse(inboxRows('exposure')[0]!.data).sessionId, 'prov-b',
     'bind must replace a superseded id from the same launch',
   );
+});
+
+test('F4: a resume that opens session B never relabels what session A saw', async () => {
+  // Wrong variant: bind rewrites every exposure row holding the cached id —
+  // ACP fails to reopen A, creates B, and A's rows of an earlier launch become
+  // B's, so B "inherits" a rule only A was ever shown.
+  clearInbox();
+  resetPendingProviderSessions();
+  delete process.env.TIMON_SUPERVISION;
+  resetObserveModeCache();
+  const { flushPendingRuleExposure, processEventForTest, prepareLaunchExposure } = await import('../agent.js');
+  const { systemInitEvent, extractInitSessionId } = await import('../backends/codecs/events.js');
+  const missionId = 'm-f4-relabel';
+  dbApi.createMission(missionId, 'hooks.main', 'resume A, get B', undefined, 'u1');
+  const agent = {
+    missionId,
+    agentName: 'hooks.main',
+    backend: { name: 'hooks-test', extractSessionId: extractInitSessionId } as import('../backends/types.js').Backend,
+    spans: { missionId, traceId: missionId, turn: null, tools: new Map(), maxBytes: 256 },
+    turnActive: false, turnSince: Date.now(), budgetSince: Date.now(), turnOpenedByTimon: false,
+    rateLimited: false, interruptedBy: null, authFailed: false, sessionNotFound: false,
+    handle: { closing: () => false },
+  } as import('../agent.js').RunningAgent;
+  // Launch 1: fresh, provider session A, rule 7 shown to A.
+  prepareLaunchExposure(agent, undefined, 'u1', [{ id: 7, text: 'only A saw this' }]);
+  processEventForTest(agent, systemInitEvent({ sessionId: 'prov-A' }));
+  flushPendingRuleExposure(agent);
+  assert.equal(JSON.parse(inboxRows('exposure')[0]!.data).sessionId, 'prov-A');
+  // Launch 2: resume of A (cache still A); the provider cannot reopen it and emits B.
+  prepareLaunchExposure(agent, 'prov-A', 'u1', [{ id: 7, text: 'only A saw this' }]);
+  processEventForTest(agent, systemInitEvent({ sessionId: 'prov-B' }));
+  const rows = inboxRows('exposure').map((r) => JSON.parse(r.data) as { ruleId: string; sessionId: string });
+  assert.equal(rows.find((r) => r.ruleId === '7')?.sessionId, 'prov-A', 'the launch-1 exposure of A keeps session A');
+  flushPendingRuleExposure(agent);
+  const after = inboxRows('exposure').map((r) => JSON.parse(r.data) as { ruleId: string; sessionId: string });
+  assert.equal(after.find((r) => r.ruleId === '7')?.sessionId, 'prov-A');
+  assert.equal(after.length, 1, 'B inherits nothing A alone was shown');
+  assert.equal(after.some((r) => r.sessionId === 'prov-B'), false);
 });
 
 test('F4: resume inheritance matches provider session id across missions', async () => {

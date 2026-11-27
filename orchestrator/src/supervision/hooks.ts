@@ -92,6 +92,20 @@ let priorExposureByMissionStmt: Database.Statement | null = null;
 let bindProviderSessionStmt: Database.Statement | null = null;
 /** Provider session ids seen during start() before the exposure row exists. */
 const pendingProviderSessions = new Map<string, string>();
+/** The launch in progress per mission: only its own exposure rows may be rebound. */
+const currentExposureLaunch = new Map<string, string>();
+let launchSeq = 0;
+
+/**
+ * A backend launch begins (fresh or resume): its exposure rows carry this id,
+ * and a provider session id emitted later rebinds only those rows — never rows
+ * an earlier launch wrote for a session this launch failed to reopen.
+ */
+export function beginExposureLaunch(missionId: string): string {
+  const id = `${missionId}:launch:${Date.now().toString(36)}:${(launchSeq += 1).toString(36)}`;
+  currentExposureLaunch.set(missionId, id);
+  return id;
+}
 
 /**
  * True when an exposure for this rule/stand was already recorded for the
@@ -142,19 +156,25 @@ export function bindExposureProviderSession(missionId: string, providerSessionId
   if (!missionId || !providerSessionId || providerSessionId === missionId) return;
   const previous = pendingProviderSessions.get(missionId);
   pendingProviderSessions.set(missionId, providerSessionId);
+  // No launch of this process (e.g. a reattach after a restart): nothing to rebind.
+  const launchId = currentExposureLaunch.get(missionId);
+  if (!launchId) return;
   try {
     bindProviderSessionStmt ??= db.prepare(
       `UPDATE supervision_inbox
           SET data = json_set(data, '$.sessionId', ?)
         WHERE kind = 'exposure'
           AND json_extract(data, '$.missionId') = ?
-          AND json_extract(data, '$.sessionId') = ?`,
+          AND json_extract(data, '$.sessionId') = ?
+          AND json_extract(data, '$.launchId') = ?`,
     );
-    // Placeholder from a flush that ran before the provider id arrived.
-    bindProviderSessionStmt.run(providerSessionId, missionId, missionId);
-    // Same launch wrote a superseded id; rewrite those rows to the new id.
+    // Placeholder from a flush of this launch that ran before the provider id arrived.
+    bindProviderSessionStmt.run(providerSessionId, missionId, missionId, launchId);
+    // This launch wrote a superseded id; rewrite its own rows to the new id.
+    // Rows of earlier launches keep their session (a failed reopen of A that
+    // opened B must not relabel what only A saw).
     if (previous && previous !== providerSessionId) {
-      bindProviderSessionStmt.run(providerSessionId, missionId, previous);
+      bindProviderSessionStmt.run(providerSessionId, missionId, previous, launchId);
     }
   } catch {
     /* best effort — inheritance can still fall back to mission id */
@@ -185,9 +205,10 @@ export function knownProviderSessionOf(missionId: string): string | undefined {
   return pendingProviderSessions.get(missionId);
 }
 
-/** Test helper: drop remembered provider session ids. */
+/** Test helper: drop remembered provider session ids and launches. */
 export function resetPendingProviderSessions(): void {
   pendingProviderSessions.clear();
+  currentExposureLaunch.clear();
 }
 
 /**
@@ -198,6 +219,8 @@ export function resetPendingProviderSessions(): void {
 export function recordRuleExposures(input: {
   missionId: string;
   startId: string;
+  /** Cf. `beginExposureLaunch`. */
+  launchId?: string;
   sessionId: string;
   mode: ExposureMode;
   ownerUserId: string | null | undefined;
@@ -215,6 +238,7 @@ export function recordRuleExposures(input: {
     hookExposure({
       missionId: input.missionId,
       startId: input.startId,
+      launchId: input.launchId,
       sessionId: input.sessionId,
       ruleId: r.id,
       ruleStand,
@@ -322,6 +346,7 @@ export function hookRefusal(input: RefusalHookInput): void {
 export type ExposureHookInput = {
   missionId: string;
   startId: string;
+  launchId?: string;
   sessionId: string;
   ruleId: string | number;
   ruleStand: string;
@@ -344,6 +369,7 @@ export function hookExposure(input: ExposureHookInput): void {
       missionId: input.missionId,
       startId: input.startId,
       sessionId: input.sessionId,
+      ...(input.launchId ? { launchId: input.launchId } : {}),
     },
   }));
 }

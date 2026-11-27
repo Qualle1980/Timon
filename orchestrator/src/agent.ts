@@ -79,7 +79,7 @@ import { turnUsageOf } from './turn-usage.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
 import {
   observe, recordRuleExposures, knownProviderSessionOf, noteExposureSession,
-  clearPendingProviderSession, hookUsage, noteOpenTurn, runFieldsOf,
+  clearPendingProviderSession, beginExposureLaunch, hookUsage, noteOpenTurn, runFieldsOf,
 } from './supervision/hooks.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
@@ -435,6 +435,8 @@ export type RunningAgent = {
    * handed off (`onPromptHandedOff`). Cleared after flush or on turn refusal.
    */
   pendingRuleExposure?: {
+    /** Cf. `beginExposureLaunch`. */
+    launchId?: string;
     resumeSession: string | null | undefined;
     ownerUserId: string | null | undefined;
     rules: ReadonlyArray<{ id: string | number; text: string }>;
@@ -2564,15 +2566,8 @@ async function spawnTurn(args: {
     }
   } else {
     // Exposure is flushed from onPromptHandedOff after driver.prompt succeeds.
-    // A guard refusal or failed prompt writes nothing. A fresh launch (no
-    // resume) must not inherit a provider session id cached from a prior
-    // backend on this mission.
-    if (!resumeSession) clearPendingProviderSession(missionId);
-    agent.pendingRuleExposure = {
-      resumeSession,
-      ownerUserId: missionRow?.owner_user_id ?? null,
-      rules: inj.rules,
-    };
+    // A guard refusal or failed prompt writes nothing.
+    prepareLaunchExposure(agent, resumeSession, missionRow?.owner_user_id ?? null, inj.rules);
     // A new session has nothing to keep, and a handover restores the one it left.
     agent.session!.begin(message, images, turnGuard(args.beforeLaunch, !resumeSession || !!launchObserver, origin?.turn_retry !== undefined ? turnRetries.get(missionId) : undefined));
   }
@@ -6613,6 +6608,29 @@ function noteOpenTurnOnReattach(agent: RunningAgent): void {
 }
 
 /**
+ * The exposure half of a backend launch (spawnTurn's only call site). A fresh
+ * launch (no resume) must not inherit a provider session id cached from a prior
+ * backend on this mission; every launch opens its own exposure launch id so a
+ * provider id emitted later rebinds only this launch's rows. Exported so F4
+ * tests drive this production step instead of clearing the cache themselves.
+ */
+export function prepareLaunchExposure(
+  agent: RunningAgent,
+  resumeSession: string | null | undefined,
+  ownerUserId: string | null,
+  rules: ReadonlyArray<{ id: string | number; text: string }>,
+): void {
+  const { missionId } = agent;
+  if (!resumeSession) clearPendingProviderSession(missionId);
+  agent.pendingRuleExposure = {
+    launchId: beginExposureLaunch(missionId),
+    resumeSession,
+    ownerUserId,
+    rules,
+  };
+}
+
+/**
  * Write pending rule exposures after the launch guard passed and the prompt
  * was handed off. Prefer a provider session id already remembered from start()
  * (`bindExposureProviderSession`); otherwise use the resume id or mission id.
@@ -6633,6 +6651,7 @@ export function flushPendingRuleExposure(agent: RunningAgent): void {
     recordRuleExposures({
       missionId,
       startId,
+      launchId: pending.launchId,
       sessionId,
       mode,
       ownerUserId: pending.ownerUserId,
