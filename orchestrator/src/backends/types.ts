@@ -411,6 +411,13 @@ export type BackendProfile = {
   /** Served by a third-party provider rather than a first-party CLI (UI badge). */
   custom?: boolean;
   /**
+   * Id of the backend whose usage probe measures THIS profile's quota, when both
+   * draw on one pool (ChatGPT Plan and Codex share the ChatGPT account's). The
+   * quota list then reuses that probe instead of a second reader of the same
+   * figures. Only consulted when this profile has no probe of its own.
+   */
+  usageFrom?: string;
+  /**
    * How this backend is billed / authenticated, to display as-is in the
    * agent editor. DECLARATIVE on purpose: it is the only way to have a
    * provider-specific message without the UI comparing `backend.id` to a

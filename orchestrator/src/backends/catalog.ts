@@ -77,6 +77,8 @@ export type CatalogBackend = {
   /** Can the backend report the ACCOUNT's usage? False → the UI
    *  shows no quota gauge rather than a gauge at zero. */
   accountUsage: boolean;
+  /** Backend whose probe measures this entry's quota (see `BackendProfile.usageFrom`). */
+  usageFrom?: string;
   /** Does the session survive the death of the process (see `Backend.sessionResumable`)?
    *  False → cutting a turn is a HARD stop: the UI must warn before
    *  offering it, instead of promising a resume the CLI will refuse. */
@@ -303,7 +305,10 @@ function staticCatalogEntries(): CatalogBackend[] {
     // may exist, but it measures the first-party account (see
     // `claudeDialect.accountUsage`, which returns null in that case). So it is announced
     // as absent instead of promising a gauge that will stay empty.
-    accountUsage: !!dialect.accountUsage && !profile.custom,
+    // A profile that shares another backend's pool (`usageFrom`) is measured by
+    // that backend's probe, so it has a gauge even when it is custom.
+    accountUsage: (!!dialect.accountUsage && !profile.custom) || !!profile.usageFrom,
+    ...(profile.usageFrom ? { usageFrom: profile.usageFrom } : {}),
     ...(dialect.permissionsByAgent?.(profile.id) ? { selfManagedPermissions: true } : {}),
     ...(dialect.appliesPermissionMode ? { permissionModeApplied: true } : {}),
     ...(dialect.supportedPermissionModes ? { supportedPermissionModes: [...dialect.supportedPermissionModes] } : {}),

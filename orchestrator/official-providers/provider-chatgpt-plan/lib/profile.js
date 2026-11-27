@@ -17,6 +17,8 @@ export const CHATGPT_PLAN_PROFILE = {
   vendor: 'OpenAI',
   brand: 'openai', // the ChatGPT logo is OpenAI's mark; 'chatgpt' had no logo (letter pill)
   custom: true,
+  // Same ChatGPT pool as Codex: the quota list reuses the Codex probe, no second reader.
+  usageFrom: 'codex',
   credentialDirs: manifestBackend('chatgpt-plan').credentialDirs,
   // No vault key and no envFrom: OPENAI_API_KEY must never authorize a turn.
   env: {},
