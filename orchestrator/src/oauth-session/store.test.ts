@@ -97,8 +97,9 @@ test('two real child processes: exactly one mocked exchange under the lease (wro
 
   const a = startChild('holder-a');
   const b = startChild('holder-b');
-  const [codeA] = await once(a, 'exit') as [number | null];
-  const [codeB] = await once(b, 'exit') as [number | null];
+  // Subscribe to both exits before awaiting either: under load b may exit first,
+  // and a listener attached after its 'exit' would wait forever.
+  const [[codeA], [codeB]] = await Promise.all([once(a, 'exit'), once(b, 'exit')]) as [[number | null], [number | null]];
   const exits = [codeA, codeB].sort();
   // One winner (0), one loser (1).
   assert.deepEqual(exits, [0, 1], `exit codes a=${codeA} b=${codeB}`);
