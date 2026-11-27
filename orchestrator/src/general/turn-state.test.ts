@@ -178,3 +178,22 @@ test('user_event on a reserved turn without the steer marker changes nothing', (
   assert.equal(r.receipt.state, 'reserved');
   assert.equal(r.receipt.userEvent, false);
 });
+
+test('native steer: input logged before the ack -> the late steer_native still links the answering turn', () => {
+  // Catches: user_event making the receipt terminal with mergedInto null, so the ack's target turn is dropped (p13s0codex2).
+  const r = run([{ type: 'reserve' }, { type: 'steer_send_started' }, { type: 'user_event' }, { type: 'steer_native', into: 'turn-a' }]);
+  assert.equal(r.receipt.state, 'merged');
+  assert.equal(r.receipt.mergedInto, 'turn-a');
+  assert.equal(r.actions.at(-1), 'none');
+  // A second ack never re-points an existing link.
+  const again = run([{ type: 'steer_native', into: 'turn-b' }], r.receipt);
+  assert.equal(again.receipt.mergedInto, 'turn-a');
+});
+
+test('native steer: restart marked it uncertain, then the ack arrives -> merged with its turn, no resend', () => {
+  // Catches: an authoritative ack after a restart being ignored, leaving the person to resend a delivered steer.
+  const r = run([{ type: 'reserve' }, { type: 'steer_send_started' }, { type: 'restart' }, { type: 'steer_native', into: 'turn-a' }]);
+  assert.equal(r.receipt.state, 'merged');
+  assert.equal(r.receipt.mergedInto, 'turn-a');
+  assert.equal(r.actions.at(-1), 'none');
+});

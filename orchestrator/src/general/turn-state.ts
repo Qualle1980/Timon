@@ -38,6 +38,17 @@ export function reduceTurn(
     return { receipt: fresh(), action: 'deliver' };
   }
   const same = { receipt, action: 'none' as TurnAction };
+  // A native steer's ack names the turn that answers it, and it is authoritative. It may come
+  // after the logged input already merged the receipt (agent.ts logs before it returns), or
+  // after a restart marked the send uncertain: in both cases it links the turn, once.
+  if (event.type === 'steer_native' && receipt.steerSendStarted) {
+    if (receipt.state === 'merged' && receipt.mergedInto == null) {
+      return { receipt: { ...receipt, mergedInto: event.into ?? null }, action: 'none' };
+    }
+    if (receipt.state === 'uncertain') {
+      return { receipt: { ...receipt, state: 'merged', mergedInto: event.into ?? null }, action: 'none' };
+    }
+  }
   // `uncertain` waits for the person ("maybe arrived — send again?"); nothing moves it automatically.
   if (TERMINAL.has(receipt.state)) return same;
   const s = receipt.state;
