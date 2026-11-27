@@ -105,6 +105,7 @@ async function consumeResponsesStream(response, signal) {
     } catch {
       body = null;
     }
+    logRejection(response, body);
     return { error: classify(response.status, body) };
   }
   if (!response.body) {
@@ -252,6 +253,18 @@ function readBudget(budget) {
   if (typeof maxRequestBytes !== 'number' || !(maxRequestBytes > 0)
     || typeof maxRoundOutputBytes !== 'number' || !(maxRoundOutputBytes > 0)) return null;
   return { maxRequestBytes, maxRoundOutputBytes };
+}
+
+/**
+ * One safe diagnostic line for a refused request: HTTP status, request id, and the API's own
+ * error code/param/message (never the bearer token, never the request body).
+ * @param {Response} response
+ * @param {unknown} body
+ */
+function logRejection(response, body) {
+  const err = body && typeof body === 'object' && 'error' in body && body.error && typeof body.error === 'object' ? /** @type {Record<string, unknown>} */ (body.error) : {};
+  const str = (v) => (typeof v === 'string' ? v.slice(0, 400) : null);
+  console.warn(`[chatgpt-plan] responses refused status=${response.status} request_id=${response.headers.get('x-request-id') ?? '-'} code=${str(err.code) ?? '-'} param=${str(err.param) ?? '-'} message=${str(err.message) ?? '-'}`);
 }
 
 /**
