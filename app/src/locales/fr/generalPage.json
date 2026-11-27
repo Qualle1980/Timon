@@ -1,0 +1,112 @@
+{
+  "generalPage": {
+    "heading": "Général",
+    "shadowHint": "Mode fantôme : le Général planifie et montre ce qu’il lancerait, mais ne crée rien.",
+    "mode": {
+      "shadow": "Mode fantôme",
+      "on": "Activé"
+    },
+    "live": "En direct",
+    "connecting": "Connexion…",
+    "tab": {
+      "chat": "Chat",
+      "plans": "Plans"
+    },
+    "retry": "Réessayer",
+    "refresh": "Actualiser",
+    "loading": "Chargement…",
+    "unreachable": "Le daemon est injoignable pour le moment. Vérifie qu’il tourne, puis réessaie.",
+    "notPerson": {
+      "title": "Rien que pour toi",
+      "body": "Le Général ne répond qu’à la personne connectée qui le possède. Connecte-toi avec ton propre compte pour l’utiliser."
+    },
+    "off": {
+      "title": "Le Général est désactivé",
+      "body": "Ouvre {path} et règle « General » sur l’une de ces valeurs :",
+      "shadow": "pour essayer : le Général discute, planifie et montre ce qu’il lancerait, mais ne crée rien.",
+      "on": "plein effet : un plan approuvé devient des tâches.",
+      "check": "Vérifier à nouveau"
+    },
+    "chat": {
+      "title": "Parler au Général",
+      "fullConversation": "Conversation complète",
+      "empty": "Dis au Général ce que tu veux faire. Il cherche d’abord, puis te propose un plan à approuver.",
+      "foreignOpen": "{count, plural, one {Le Général traite # message d’un autre appareil.} other {Le Général traite # messages d’un autre appareil.}}",
+      "placeholder": "Message au Général",
+      "send": "Envoyer",
+      "resend": "Renvoyer comme nouveau message",
+      "answerInConversation": "La réponse est dans la conversation complète."
+    },
+    "turn": {
+      "sending": "Envoi…",
+      "reserved": "Reçu, en attente du Général",
+      "delivered": "Le Général y travaille…",
+      "answered": "Répondu",
+      "cancelled": "Annulé",
+      "failed": "Échec",
+      "merged": "Regroupé avec un message suivant",
+      "uncertain": "Impossible de savoir si le Général l’a reçu. Il n’est pas renvoyé."
+    },
+    "plans": {
+      "title": "Plans",
+      "empty": "Aucun plan pour l’instant. Les plans apparaissent ici dès que le Général a étudié un objectif.",
+      "progress": "Avancement",
+      "steps": "{count, plural, one {# étape} other {# étapes}}",
+      "back": "Tous les plans"
+    },
+    "planState": {
+      "draft": "Brouillon",
+      "researched": "En attente de toi",
+      "approved": "Approuvé",
+      "running": "En cours",
+      "verified": "Vérifié",
+      "done": "Terminé",
+      "blocked": "Bloqué",
+      "failed": "Échec",
+      "unknown": "Inconnu"
+    },
+    "plan": {
+      "version": "Version {version}",
+      "decidedApprove": "Tu as approuvé cette version.",
+      "decidedReject": "Tu as refusé cette version.",
+      "steps": "Étapes",
+      "noSteps": "Ce plan n’a pas encore d’étapes.",
+      "acceptance": "Terminé quand :",
+      "agent": "Agent : {name}",
+      "dependsOn": "Après : {steps}",
+      "evidence": "Preuves",
+      "noEvidence": "Aucune preuve enregistrée pour l’instant.",
+      "evidenceOlder": "de la version {version}",
+      "evidenceRaw": "Détails",
+      "shadowDecisions": "Décisions en mode fantôme",
+      "shadowApprove": "Approuvé en mode fantôme",
+      "shadowReject": "Refusé en mode fantôme",
+      "wouldCreate": "créerait : {title} (agent {agent})",
+      "history": "Historique",
+      "noHistory": "Aucun changement pour l’instant."
+    },
+    "actor": {
+      "person": "par toi",
+      "general": "par le Général",
+      "daemon": "par le daemon"
+    },
+    "origin": {
+      "daemonSearch": "cherché par le daemon",
+      "daemonCheck": "vérifié par le daemon",
+      "daemonFailed": "recherche échouée",
+      "model": "indiqué par le modèle"
+    },
+    "decide": {
+      "title": "Ta décision",
+      "intro": "Le Général a étudié ce plan. Approuve-le pour lancer le travail, ou refuse-le pour que le Général le revoie.",
+      "shadowIntro": "Le Général a étudié ce plan. En mode fantôme, ta décision est seulement enregistrée : rien n’est créé.",
+      "approve": "Approuver",
+      "reject": "Refuser",
+      "sending": "Envoi…",
+      "shadowDone": "Mode fantôme : rien n’a été créé.",
+      "shadowNothing": "Une approbation ne créerait aucune tâche.",
+      "recorded": "Ta décision est enregistrée.",
+      "reloaded": "La version actuelle est de nouveau affichée."
+    }
+  }
+}

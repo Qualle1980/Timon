@@ -50,6 +50,11 @@ function scope(): string[] {
     join(SRC, 'lib', 'first-run-gate.ts'),
     join(SRC, 'components', 'first-run-gate.tsx'),
     join(SRC, 'lib', 'setup-plan.ts'),
+    // The General's view (P13 S7), written clean.
+    join(SRC, 'lib', 'general-view.ts'),
+    join(SRC, 'plugins-client', 'general.tsx'),
+    ...sources(join(SRC, 'plugins-client', 'general')),
+    ...sources(join(SRC, 'app', 'api', 'ui', 'general')),
   ];
 }
 

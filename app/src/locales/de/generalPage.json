@@ -1,0 +1,112 @@
+{
+  "generalPage": {
+    "heading": "General",
+    "shadowHint": "Schattenmodus: Der General plant und zeigt, was er starten würde, legt aber nichts an.",
+    "mode": {
+      "shadow": "Schattenmodus",
+      "on": "An"
+    },
+    "live": "Live",
+    "connecting": "Verbinde…",
+    "tab": {
+      "chat": "Chat",
+      "plans": "Pläne"
+    },
+    "retry": "Erneut versuchen",
+    "refresh": "Aktualisieren",
+    "loading": "Lädt…",
+    "unreachable": "Der Daemon ist gerade nicht erreichbar. Prüfe, ob er läuft, und versuche es erneut.",
+    "notPerson": {
+      "title": "Nur für dich",
+      "body": "Der General antwortet nur der angemeldeten Person, der er gehört. Melde dich mit deinem eigenen Konto an, um ihn zu nutzen."
+    },
+    "off": {
+      "title": "Der General ist ausgeschaltet",
+      "body": "Öffne {path} und stelle „General“ auf einen dieser Werte:",
+      "shadow": "ausprobieren: Der General redet und plant und zeigt, was er starten würde, legt aber nichts an.",
+      "on": "volle Wirkung: Ein freigegebener Plan wird zu Tasks.",
+      "check": "Erneut prüfen"
+    },
+    "chat": {
+      "title": "Mit dem General sprechen",
+      "fullConversation": "Ganze Unterhaltung",
+      "empty": "Sag dem General, was erledigt werden soll. Er recherchiert zuerst und bringt dir einen Plan zur Freigabe.",
+      "foreignOpen": "{count, plural, one {Der General arbeitet an # Nachricht von einem anderen Gerät.} other {Der General arbeitet an # Nachrichten von einem anderen Gerät.}}",
+      "placeholder": "Nachricht an den General",
+      "send": "Senden",
+      "resend": "Als neue Nachricht erneut senden",
+      "answerInConversation": "Die Antwort steht in der ganzen Unterhaltung."
+    },
+    "turn": {
+      "sending": "Wird gesendet…",
+      "reserved": "Angekommen, wartet auf den General",
+      "delivered": "Der General arbeitet daran…",
+      "answered": "Beantwortet",
+      "cancelled": "Abgebrochen",
+      "failed": "Fehlgeschlagen",
+      "merged": "Mit einer späteren Nachricht zusammengefasst",
+      "uncertain": "Unklar, ob der General sie bekommen hat. Sie wird nicht doppelt gesendet."
+    },
+    "plans": {
+      "title": "Pläne",
+      "empty": "Noch keine Pläne. Pläne erscheinen hier, sobald der General ein Ziel recherchiert hat.",
+      "progress": "Fortschritt",
+      "steps": "{count, plural, one {# Schritt} other {# Schritte}}",
+      "back": "Alle Pläne"
+    },
+    "planState": {
+      "draft": "Entwurf",
+      "researched": "Wartet auf dich",
+      "approved": "Freigegeben",
+      "running": "Läuft",
+      "verified": "Geprüft",
+      "done": "Fertig",
+      "blocked": "Blockiert",
+      "failed": "Fehlgeschlagen",
+      "unknown": "Unbekannt"
+    },
+    "plan": {
+      "version": "Fassung {version}",
+      "decidedApprove": "Du hast diese Fassung freigegeben.",
+      "decidedReject": "Du hast diese Fassung abgelehnt.",
+      "steps": "Schritte",
+      "noSteps": "Dieser Plan hat noch keine Schritte.",
+      "acceptance": "Abnahme:",
+      "agent": "Agent: {name}",
+      "dependsOn": "Nach: {steps}",
+      "evidence": "Belege",
+      "noEvidence": "Noch keine Belege festgehalten.",
+      "evidenceOlder": "aus Fassung {version}",
+      "evidenceRaw": "Details",
+      "shadowDecisions": "Schatten-Entscheidungen",
+      "shadowApprove": "Im Schattenmodus freigegeben",
+      "shadowReject": "Im Schattenmodus abgelehnt",
+      "wouldCreate": "würde anlegen: {title} (Agent {agent})",
+      "history": "Verlauf",
+      "noHistory": "Noch keine Änderungen."
+    },
+    "actor": {
+      "person": "von dir",
+      "general": "vom General",
+      "daemon": "vom Daemon"
+    },
+    "origin": {
+      "daemonSearch": "vom Daemon gesucht",
+      "daemonCheck": "vom Daemon geprüft",
+      "daemonFailed": "Suche fehlgeschlagen",
+      "model": "vom Modell angegeben"
+    },
+    "decide": {
+      "title": "Deine Entscheidung",
+      "intro": "Der General hat diesen Plan recherchiert. Gib ihn frei, um die Arbeit zu starten, oder lehne ihn ab, damit der General ihn überarbeitet.",
+      "shadowIntro": "Der General hat diesen Plan recherchiert. Im Schattenmodus wird deine Entscheidung nur festgehalten: Es wird nichts angelegt.",
+      "approve": "Freigeben",
+      "reject": "Ablehnen",
+      "sending": "Wird gesendet…",
+      "shadowDone": "Schattenmodus: Es wurde nichts angelegt.",
+      "shadowNothing": "Eine Freigabe würde keinen Task anlegen.",
+      "recorded": "Deine Entscheidung ist festgehalten.",
+      "reloaded": "Die aktuelle Fassung wird wieder angezeigt."
+    }
+  }
+}

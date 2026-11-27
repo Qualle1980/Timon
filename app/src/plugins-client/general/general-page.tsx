@@ -1,0 +1,899 @@
+'use client';
+
+/**
+ * `/general`: the General's own slim view (P13 design 11.2). Only the signed-in owner gets
+ * anything from the daemon; everyone else sees why not. The page talks to the General,
+ * follows its own stream (state on open and after every reconnect, design 2.3, no push),
+ * lists the plans with their progress and shows one plan with its approval card.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { ArrowLeft, Compass, RefreshCw, Send } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Textarea } from '@/components/ui/textarea';
+import { cn } from '@/lib/utils';
+import { t } from '@/lib/i18n';
+import { formatRelativeTime } from '@/lib/intl';
+import { apiErrorMessage } from '@/lib/api-error';
+import { settingsPath } from '@/lib/settings-path';
+import {
+  GENERAL_RESET_KIND, GENERAL_STREAM_KINDS, GeneralStreamSync, answerFromEvents, canDecide, decideView,
+  evidenceOriginKey, evidenceSummary, generalGate, isTerminalTurn, newIdemKey, parseStreamFrame, parseTurn,
+  planStateKey, progressText, shadowDecisionViews, surfaceFor,
+  type DecideView, type GeneralGate, type GeneralState, type GeneralStreamEvent, type GeneralSurface,
+  type GeneralTurn, type PlanDetail, type PlanSummary, type TurnState,
+} from '@/lib/general-view';
+
+const STORAGE_KEY = 'timon.general.chat.v1';
+const KEEP_ENTRIES = 40;
+const TURN_POLL_MS = 4000;
+
+/** One message of this device and what became of it. */
+interface ChatEntry {
+  key: string;
+  text: string;
+  at: number;
+  turn: GeneralTurn | null;
+  answer: string | null;
+  /** The answer could not be read here: the full conversation has it. */
+  answerMissing: boolean;
+  sending: boolean;
+  sendError: string | null;
+}
+
+const TURN_STATE_KEY: Readonly<Record<TurnState, string>> = {
+  reserved: 'generalPage.turn.reserved',
+  linked: 'generalPage.turn.reserved',
+  delivered: 'generalPage.turn.delivered',
+  answered: 'generalPage.turn.answered',
+  cancelled: 'generalPage.turn.cancelled',
+  failed: 'generalPage.turn.failed',
+  merged: 'generalPage.turn.merged',
+  uncertain: 'generalPage.turn.uncertain',
+};
+
+function readEntries(): ChatEntry[] {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const list = raw ? (JSON.parse(raw) as ChatEntry[]) : [];
+    return Array.isArray(list) ? list.map((e) => ({ ...e, sending: false })) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeEntries(entries: ChatEntry[]): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.slice(-KEEP_ENTRIES)));
+  } catch {
+    // Storage blocked or full: the chat still works for this visit.
+  }
+}
+
+function currentSurface(): GeneralSurface {
+  if (typeof window === 'undefined') return 'desktop';
+  const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+    && !window.matchMedia('(pointer: fine)').matches;
+  return surfaceFor(window.innerWidth, coarse);
+}
+
+async function readJson(res: Response): Promise<unknown> {
+  return res.json().catch(() => null);
+}
+
+const percent = (n: number): string => `${n} %`;
+
+export function GeneralPage() {
+  const [state, setState] = useState<GeneralState | null>(null);
+  const [gate, setGate] = useState<GeneralGate>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [live, setLive] = useState(false);
+  const [entries, setEntries] = useState<ChatEntry[]>([]);
+  const [plans, setPlans] = useState<PlanSummary[] | null>(null);
+  const [plansError, setPlansError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [detail, setDetail] = useState<PlanDetail | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [tab, setTab] = useState<'chat' | 'plans'>('chat');
+  const [openTurns, setOpenTurns] = useState<GeneralTurn[]>([]);
+  const answerAsked = useRef(new Set<string>());
+  const selectedRef = useRef<string | null>(null);
+  selectedRef.current = selected;
+
+  useEffect(() => { setEntries(readEntries()); }, []);
+
+  const patchEntry = useCallback((key: string, patch: Partial<ChatEntry>) => {
+    setEntries((list) => {
+      const next = list.map((e) => (e.key === key ? { ...e, ...patch } : e));
+      writeEntries(next);
+      return next;
+    });
+  }, []);
+
+  /** A turn's newer view, from the stream, a poll or the state. */
+  const applyTurn = useCallback((turn: GeneralTurn) => {
+    setEntries((list) => {
+      let changed = false;
+      const next = list.map((e) => {
+        if (e.turn?.id !== turn.id || e.turn.updatedAt > turn.updatedAt) return e;
+        changed = true;
+        return { ...e, turn };
+      });
+      if (changed) writeEntries(next);
+      return changed ? next : list;
+    });
+    setOpenTurns((list) => {
+      const rest = list.filter((x) => x.id !== turn.id);
+      return isTerminalTurn(turn.state) ? rest : [...rest, turn];
+    });
+  }, []);
+
+  const loadPlans = useCallback(async () => {
+    try {
+      const res = await fetch('/api/ui/general/plans', { cache: 'no-store' });
+      const body = await readJson(res);
+      if (!res.ok) {
+        const g = generalGate(res.status, body);
+        if (g) setGate(g);
+        setPlansError(apiErrorMessage(body, { status: res.status }));
+        return;
+      }
+      setPlans(Array.isArray((body as { plans?: unknown })?.plans) ? (body as { plans: PlanSummary[] }).plans : []);
+      setPlansError(null);
+    } catch {
+      setPlansError(t('generalPage.unreachable'));
+    }
+  }, []);
+
+  const loadPlan = useCallback(async (id: string) => {
+    try {
+      const res = await fetch(`/api/ui/general/plans/${encodeURIComponent(id)}`, { cache: 'no-store' });
+      const body = await readJson(res);
+      if (selectedRef.current !== id) return;
+      if (!res.ok) {
+        const g = generalGate(res.status, body);
+        if (g) setGate(g);
+        setDetailError(apiErrorMessage(body, { status: res.status }));
+        return;
+      }
+      setDetail(body as PlanDetail);
+      setDetailError(null);
+    } catch {
+      if (selectedRef.current === id) setDetailError(t('generalPage.unreachable'));
+    }
+  }, []);
+
+  /** The full state; its cursor, or null when it could not be read. */
+  const loadState = useCallback(async (): Promise<number | null> => {
+    try {
+      const res = await fetch('/api/ui/general/state', { cache: 'no-store' });
+      const body = await readJson(res);
+      if (!res.ok) {
+        setGate(generalGate(res.status, body));
+        setLoadError(apiErrorMessage(body, { status: res.status }));
+        return null;
+      }
+      const next = body as GeneralState;
+      setGate(null);
+      setLoadError(null);
+      setState(next);
+      const open = (Array.isArray(next.openTurns) ? next.openTurns : []).map(parseTurn).filter((x): x is GeneralTurn => x !== null);
+      setOpenTurns(open);
+      for (const turn of open) applyTurn(turn);
+      void loadPlans();
+      if (selectedRef.current) void loadPlan(selectedRef.current);
+      return typeof next.cursor === 'number' ? next.cursor : 0;
+    } catch {
+      setLoadError(t('generalPage.unreachable'));
+      return null;
+    }
+  }, [applyTurn, loadPlan, loadPlans]);
+
+  const plansTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshPlansSoon = useCallback(() => {
+    if (plansTimer.current) clearTimeout(plansTimer.current);
+    plansTimer.current = setTimeout(() => {
+      void loadPlans();
+      if (selectedRef.current) void loadPlan(selectedRef.current);
+    }, 600);
+  }, [loadPlan, loadPlans]);
+
+  const onEvent = useCallback((event: GeneralStreamEvent) => {
+    if (event.kind === 'general_turn') {
+      const turn = parseTurn(event.payload);
+      if (turn) applyTurn(turn);
+      // An answer may come with a new or changed plan.
+      if (turn && isTerminalTurn(turn.state)) refreshPlansSoon();
+      return;
+    }
+    refreshPlansSoon();
+  }, [applyTurn, refreshPlansSoon]);
+
+  useGeneralStream(gate === null, loadState, onEvent, setLive);
+
+  // Waiting for an answer: the stream normally brings it, a slow poll covers a missed frame.
+  const pending = entries.filter((e) => e.turn && !isTerminalTurn(e.turn.state)).map((e) => e.turn!.id).join(',');
+  useEffect(() => {
+    if (!pending || gate) return;
+    const ids = pending.split(',');
+    const timer = setInterval(() => {
+      for (const id of ids) {
+        void fetch(`/api/ui/general/turns/${encodeURIComponent(id)}`, { cache: 'no-store' })
+          .then(async (res) => (res.ok ? parseTurn((await readJson(res) as { turn?: unknown })?.turn) : null))
+          .then((turn) => { if (turn) applyTurn(turn); })
+          .catch(() => undefined);
+      }
+    }, TURN_POLL_MS);
+    return () => clearInterval(timer);
+  }, [pending, gate, applyTurn]);
+
+  // An answered turn: read its text once from the conversation.
+  useEffect(() => {
+    for (const e of entries) {
+      const turn = e.turn;
+      if (!turn || turn.state !== 'answered' || e.answer !== null || e.answerMissing || !turn.missionId) continue;
+      if (answerAsked.current.has(turn.id)) continue;
+      answerAsked.current.add(turn.id);
+      const after = turn.userEventId !== null ? `?after=${turn.userEventId}` : '?tail=50';
+      void fetch(`/api/ui/missions/${encodeURIComponent(turn.missionId)}${after}`, { cache: 'no-store' })
+        .then(async (res) => (res.ok ? answerFromEvents((await readJson(res) as { events?: unknown })?.events, turn.userEventId, turn.answerEventId) : null))
+        .catch(() => null)
+        .then((text) => patchEntry(e.key, text ? { answer: text } : { answerMissing: true }));
+    }
+  }, [entries, patchEntry]);
+
+  const submit = useCallback(async (entry: ChatEntry) => {
+    patchEntry(entry.key, { sending: true, sendError: null });
+    try {
+      const res = await fetch('/api/ui/general/submit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ surface: currentSurface(), text: entry.text, idempotencyKey: entry.key }),
+      });
+      const body = await readJson(res);
+      if (!res.ok) {
+        const g = generalGate(res.status, body);
+        if (g) setGate(g);
+        patchEntry(entry.key, { sending: false, sendError: apiErrorMessage(body, { status: res.status }) });
+        return;
+      }
+      const turn = parseTurn((body as { turn?: unknown })?.turn);
+      patchEntry(entry.key, { sending: false, turn });
+      if (turn) setOpenTurns((list) => list.filter((x) => x.id !== turn.id));
+    } catch {
+      patchEntry(entry.key, { sending: false, sendError: t('generalPage.unreachable') });
+    }
+  }, [patchEntry]);
+
+  const send = useCallback((text: string) => {
+    const entry: ChatEntry = {
+      key: newIdemKey('general'), text, at: Date.now(), turn: null, answer: null, answerMissing: false, sending: true, sendError: null,
+    };
+    setEntries((list) => {
+      const next = [...list, entry];
+      writeEntries(next);
+      return next;
+    });
+    void submit(entry);
+  }, [submit]);
+
+  const openPlan = useCallback((id: string | null) => {
+    setSelected(id);
+    setDetail(null);
+    setDetailError(null);
+    selectedRef.current = id;
+    if (id) void loadPlan(id);
+  }, [loadPlan]);
+
+  // Messages of another device still being worked on (this device's own are in the chat).
+  const sendingHere = entries.some((e) => e.sending);
+  const foreignOpen = sendingHere ? 0 : openTurns.filter((x) => !entries.some((e) => e.turn?.id === x.id)).length;
+
+  if (gate === 'off') return <OffNotice onRetry={() => { setGate(null); void loadState(); }} />;
+  if (gate === 'not_person') return <Notice title={t('generalPage.notPerson.title')} body={t('generalPage.notPerson.body')} />;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <div className="flex flex-wrap items-center gap-2 px-4 py-2.5">
+        <h1 className="mr-1 flex items-center gap-1.5 text-sm font-semibold">
+          <Compass className="size-4" aria-hidden />
+          {t('generalPage.heading')}
+        </h1>
+        {state?.mode === 'shadow' && (
+          <Badge variant="secondary" className="text-[10px]" title={t('generalPage.shadowHint')}>{t('generalPage.mode.shadow')}</Badge>
+        )}
+        {state?.mode === 'on' && <Badge variant="outline" className="text-[10px]">{t('generalPage.mode.on')}</Badge>}
+        <span className="flex items-center gap-1 text-[11px] text-muted-foreground" aria-live="polite">
+          <span className={cn('size-1.5 rounded-full', live ? 'bg-emerald-500' : 'bg-muted-foreground/50')} />
+          {live ? t('generalPage.live') : t('generalPage.connecting')}
+        </span>
+        <div className="ml-auto inline-flex gap-0.5 rounded-md border border-border bg-muted/30 p-0.5 lg:hidden">
+          {(['chat', 'plans'] as const).map((id) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={cn(
+                'rounded px-3 py-1 text-[12px] font-medium transition-colors',
+                tab === id ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {id === 'chat' ? t('generalPage.tab.chat') : t('generalPage.tab.plans')}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {loadError && !state && (
+        <div className="mx-4 mb-2 flex flex-wrap items-center gap-2 rounded-md bg-destructive/10 px-3 py-2 text-[13px] text-destructive">
+          <span>{loadError}</span>
+          <Button size="sm" variant="outline" onClick={() => void loadState()}>{t('generalPage.retry')}</Button>
+        </div>
+      )}
+
+      <div className="grid min-h-0 flex-1 grid-rows-1 gap-3 px-3 pb-3 lg:grid-cols-2">
+        <section className={cn('min-h-0 flex-col rounded-lg bg-card shadow-sm', tab === 'chat' ? 'flex' : 'hidden lg:flex')}>
+          <ChatPane
+            entries={entries}
+            foreignOpen={foreignOpen}
+            conversationId={state?.instance?.conversationMissionId ?? null}
+            disabled={!state}
+            onSend={send}
+            onRetry={(entry) => void submit(entry)}
+            onResend={(entry) => send(entry.text)}
+          />
+        </section>
+        <section className={cn('min-h-0 flex-col rounded-lg bg-card shadow-sm', tab === 'plans' ? 'flex' : 'hidden lg:flex')}>
+          {selected ? (
+            <PlanView
+              key={selected}
+              detail={detail}
+              error={detailError}
+              mode={state?.mode ?? null}
+              onBack={() => openPlan(null)}
+              onReload={() => { void loadPlan(selected); void loadPlans(); }}
+            />
+          ) : (
+            <PlanList plans={plans} error={plansError} onOpen={openPlan} onRefresh={() => void loadPlans()} />
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The person's General stream: on every (re)connect it buffers, reads the state, then applies
+ * the buffered events above the state's cursor. A lost connection reconnects with a growing
+ * pause, and at once when the page becomes visible or the device comes back online.
+ */
+function useGeneralStream(
+  enabled: boolean,
+  loadState: () => Promise<number | null>,
+  onEvent: (event: GeneralStreamEvent) => void,
+  setLive: (live: boolean) => void,
+): void {
+  const handlers = useRef({ loadState, onEvent, setLive });
+  handlers.current = { loadState, onEvent, setLive };
+
+  useEffect(() => {
+    if (!enabled || typeof window === 'undefined') return;
+    const sync = new GeneralStreamSync();
+    let source: EventSource | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let pause = 3000;
+    let stopped = false;
+
+    const resync = async (): Promise<void> => {
+      const cursor = await handlers.current.loadState();
+      if (stopped || cursor === null) return;
+      for (const event of sync.stateLoaded(cursor)) handlers.current.onEvent(event);
+    };
+
+    const connect = (): void => {
+      if (stopped || source) return;
+      if (timer) { clearTimeout(timer); timer = null; }
+      sync.resync();
+      if (typeof EventSource === 'undefined') { void resync(); return; }
+      const es = new EventSource('/api/ui/general/stream');
+      source = es;
+      const onFrame = (message: MessageEvent<string>): void => {
+        const event = parseStreamFrame(message.data);
+        if (!event) return;
+        for (const ready of sync.push(event)) handlers.current.onEvent(ready);
+      };
+      for (const kind of GENERAL_STREAM_KINDS) es.addEventListener(kind, onFrame as EventListener);
+      es.addEventListener(GENERAL_RESET_KIND, () => { sync.resync(); void resync(); });
+      es.onopen = () => {
+        pause = 3000;
+        handlers.current.setLive(true);
+        void resync();
+      };
+      es.onerror = () => {
+        es.close();
+        if (source === es) source = null;
+        handlers.current.setLive(false);
+        if (stopped) return;
+        // The state tells why (switched off, signed out) or simply refreshes the view.
+        void handlers.current.loadState();
+        timer = setTimeout(connect, pause);
+        pause = Math.min(pause * 2, 30_000);
+      };
+    };
+
+    const wake = (): void => {
+      if (document.visibilityState === 'visible' && !source) connect();
+    };
+    connect();
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('online', wake);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      source?.close();
+      source = null;
+      handlers.current.setLive(false);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('online', wake);
+    };
+  }, [enabled]);
+}
+
+function Notice({ title, body, children }: { title: string; body: string; children?: React.ReactNode }) {
+  return (
+    <div className="flex h-full min-h-0 items-start justify-center bg-background p-4 sm:items-center">
+      <div className="w-full max-w-md rounded-lg bg-card p-5 shadow-sm">
+        <h1 className="mb-2 flex items-center gap-2 text-[15px] font-semibold">
+          <Compass className="size-4" aria-hidden />
+          {title}
+        </h1>
+        <p className="whitespace-pre-line text-[13px] leading-relaxed text-muted-foreground">{body}</p>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function OffNotice({ onRetry }: { onRetry: () => void }) {
+  return (
+    <Notice title={t('generalPage.off.title')} body={t('generalPage.off.body', { path: settingsPath('missions', 'permissions') })}>
+      <ul className="mt-3 space-y-1 text-[13px] leading-relaxed">
+        <li><span className="font-medium">shadow</span> — {t('generalPage.off.shadow')}</li>
+        <li><span className="font-medium">on</span> — {t('generalPage.off.on')}</li>
+      </ul>
+      <Button className="mt-4" size="sm" variant="outline" onClick={onRetry}>
+        <RefreshCw className="mr-1.5 size-3.5" aria-hidden />
+        {t('generalPage.off.check')}
+      </Button>
+    </Notice>
+  );
+}
+
+function ChatPane({ entries, foreignOpen, conversationId, disabled, onSend, onRetry, onResend }: {
+  entries: ChatEntry[];
+  foreignOpen: number;
+  conversationId: string | null;
+  disabled: boolean;
+  onSend: (text: string) => void;
+  onRetry: (entry: ChatEntry) => void;
+  onResend: (entry: ChatEntry) => void;
+}) {
+  const [draft, setDraft] = useState('');
+  const end = useRef<HTMLDivElement | null>(null);
+  const last = entries[entries.length - 1];
+  const lastSignature = last ? `${last.key}:${last.turn?.state ?? ''}:${last.answer ? 1 : 0}` : '';
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [lastSignature]);
+
+  const submit = (): void => {
+    const text = draft.trim();
+    if (!text || disabled) return;
+    onSend(text);
+    setDraft('');
+  };
+
+  return (
+    <>
+      <div className="flex items-center gap-2 px-3 pt-3">
+        <h2 className="text-[13px] font-semibold">{t('generalPage.chat.title')}</h2>
+        {conversationId && (
+          <Link href={`/missions?selected=${encodeURIComponent(conversationId)}`} className="ml-auto text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground">
+            {t('generalPage.chat.fullConversation')}
+          </Link>
+        )}
+      </div>
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
+        {entries.length === 0 && <p className="text-[13px] text-muted-foreground">{t('generalPage.chat.empty')}</p>}
+        {entries.map((entry) => (
+          <ChatItem key={entry.key} entry={entry} conversationId={conversationId} onRetry={onRetry} onResend={onResend} />
+        ))}
+        {foreignOpen > 0 && (
+          <p className="text-[12px] text-muted-foreground">{t('generalPage.chat.foreignOpen', { count: foreignOpen })}</p>
+        )}
+        <div ref={end} />
+      </div>
+      <form
+        className="flex items-end gap-2 p-3"
+        onSubmit={(e) => { e.preventDefault(); submit(); }}
+      >
+        <Textarea
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            // On a phone Enter is a new line; elsewhere Enter sends and Shift+Enter breaks the line.
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && currentSurface() === 'desktop') {
+              e.preventDefault();
+              submit();
+            }
+          }}
+          rows={2}
+          placeholder={t('generalPage.chat.placeholder')}
+          aria-label={t('generalPage.chat.placeholder')}
+          className="min-h-[44px] flex-1 resize-none text-[14px]"
+        />
+        <Button type="submit" size="icon" disabled={disabled || !draft.trim()} aria-label={t('generalPage.chat.send')} title={t('generalPage.chat.send')}>
+          <Send className="size-4" aria-hidden />
+        </Button>
+      </form>
+    </>
+  );
+}
+
+function ChatItem({ entry, conversationId, onRetry, onResend }: {
+  entry: ChatEntry;
+  conversationId: string | null;
+  onRetry: (entry: ChatEntry) => void;
+  onResend: (entry: ChatEntry) => void;
+}) {
+  const turn = entry.turn;
+  const missionId = turn?.missionId ?? conversationId;
+  const ended = turn && (turn.state === 'failed' || turn.state === 'cancelled' || turn.state === 'uncertain');
+  return (
+    <div className="space-y-1.5">
+      <div className="ml-auto max-w-[85%] rounded-lg bg-primary/10 px-3 py-2 text-[14px] leading-relaxed">
+        <p className="whitespace-pre-wrap break-words">{entry.text}</p>
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2 text-[11px] text-muted-foreground">
+        <span>{formatRelativeTime(entry.at)}</span>
+        <span aria-live="polite">
+          {entry.sending ? t('generalPage.turn.sending')
+            : entry.sendError ? null
+              : turn ? t(TURN_STATE_KEY[turn.state] ?? 'generalPage.turn.reserved')
+                : t('generalPage.turn.sending')}
+        </span>
+        {turn && !isTerminalTurn(turn.state) && <span className="size-1.5 animate-pulse rounded-full bg-primary" aria-hidden />}
+      </div>
+      {entry.sendError && (
+        <div className="ml-auto flex max-w-[85%] flex-wrap items-center justify-end gap-2 text-[12px] text-destructive">
+          <span>{entry.sendError}</span>
+          <Button size="sm" variant="outline" onClick={() => onRetry(entry)}>{t('generalPage.retry')}</Button>
+        </div>
+      )}
+      {ended && (
+        <div className="ml-auto flex max-w-[85%] flex-wrap items-center justify-end gap-2 text-[12px] text-muted-foreground">
+          {turn.error && <span className="break-words">{turn.error}</span>}
+          <Button size="sm" variant="outline" onClick={() => onResend(entry)}>{t('generalPage.chat.resend')}</Button>
+        </div>
+      )}
+      {entry.answer && (
+        <div className="mr-auto max-w-[90%] rounded-lg bg-muted/60 px-3 py-2 text-[14px] leading-relaxed">
+          <p className="whitespace-pre-wrap break-words">{entry.answer}</p>
+        </div>
+      )}
+      {turn?.state === 'answered' && !entry.answer && entry.answerMissing && missionId && (
+        <Link href={`/missions?selected=${encodeURIComponent(missionId)}`} className="block text-[12px] text-muted-foreground underline underline-offset-2 hover:text-foreground">
+          {t('generalPage.chat.answerInConversation')}
+        </Link>
+      )}
+    </div>
+  );
+}
+
+function PlanList({ plans, error, onOpen, onRefresh }: {
+  plans: PlanSummary[] | null;
+  error: string | null;
+  onOpen: (id: string) => void;
+  onRefresh: () => void;
+}) {
+  return (
+    <>
+      <div className="flex items-center gap-2 px-3 pt-3">
+        <h2 className="text-[13px] font-semibold">{t('generalPage.plans.title')}</h2>
+        <Button size="sm" variant="ghost" className="ml-auto" onClick={onRefresh} aria-label={t('generalPage.refresh')} title={t('generalPage.refresh')}>
+          <RefreshCw className="size-3.5" aria-hidden />
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3">
+        {error && <p className="text-[13px] text-destructive">{error}</p>}
+        {!error && plans === null && <p className="text-[13px] text-muted-foreground">{t('generalPage.loading')}</p>}
+        {plans?.length === 0 && <p className="text-[13px] text-muted-foreground">{t('generalPage.plans.empty')}</p>}
+        {plans?.map((plan) => (
+          <button
+            key={plan.id}
+            type="button"
+            onClick={() => onOpen(plan.id)}
+            className="block w-full rounded-md bg-background px-3 py-2.5 text-left shadow-sm transition-colors hover:bg-muted/50"
+          >
+            <div className="flex items-start gap-2">
+              <span className="flex-1 text-[14px] font-medium leading-snug">{plan.goal}</span>
+              <span className="text-[13px] font-semibold tabular-nums" title={t('generalPage.plans.progress')}>{progressText(plan.percent, percent)}</span>
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+              <PlanStateBadge state={plan.state} />
+              <span>{t('generalPage.plans.steps', { count: plan.steps })}</span>
+              {plan.updatedAt !== null && <span>{formatRelativeTime(plan.updatedAt)}</span>}
+            </div>
+            <ProgressBar percent={plan.percent} />
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function ProgressBar({ percent }: { percent: number | null }) {
+  const value = typeof percent === 'number' ? Math.max(0, Math.min(100, percent)) : 0;
+  return (
+    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={typeof percent === 'number' ? value : undefined}>
+      <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${value}%` }} />
+    </div>
+  );
+}
+
+function PlanStateBadge({ state }: { state: string }) {
+  const tone = state === 'researched' ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+    : state === 'done' || state === 'verified' ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+      : state === 'blocked' || state === 'failed' ? 'bg-destructive/15 text-destructive'
+        : 'bg-muted text-muted-foreground';
+  return <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-medium', tone)}>{t(planStateKey(state))}</span>;
+}
+
+function PlanView({ detail, error, mode, onBack, onReload }: {
+  detail: PlanDetail | null;
+  error: string | null;
+  mode: GeneralState['mode'] | null;
+  onBack: () => void;
+  onReload: () => void;
+}) {
+  const shadows = useMemo(() => shadowDecisionViews(detail?.shadowDecisions), [detail]);
+  // A refusal outlives the card: after a reload the version it was for may no longer show one.
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const plan = detail?.plan;
+  return (
+    <>
+      <div className="flex items-center gap-2 px-3 pt-3">
+        <Button size="sm" variant="ghost" onClick={onBack}>
+          <ArrowLeft className="mr-1 size-3.5" aria-hidden />
+          {t('generalPage.plans.back')}
+        </Button>
+        <Button size="sm" variant="ghost" className="ml-auto" onClick={onReload} aria-label={t('generalPage.refresh')} title={t('generalPage.refresh')}>
+          <RefreshCw className="size-3.5" aria-hidden />
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-3">
+        {error && <p className="text-[13px] text-destructive">{error}</p>}
+        {!error && !detail && <p className="text-[13px] text-muted-foreground">{t('generalPage.loading')}</p>}
+        {detail && plan && (
+          <>
+            <div>
+              <h2 className="text-[15px] font-semibold leading-snug">{plan.goal}</h2>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                <PlanStateBadge state={plan.state} />
+                <span>{t('generalPage.plan.version', { version: plan.version })}</span>
+                <span className="font-semibold tabular-nums text-foreground">{progressText(plan.percent, percent)}</span>
+              </div>
+              <ProgressBar percent={plan.percent} />
+              {plan.blockedReason && <p className="mt-2 text-[13px] text-destructive">{plan.blockedReason}</p>}
+            </div>
+
+            {refusal && (
+              <p className="rounded-md bg-destructive/10 px-3 py-2 text-[13px] text-destructive" role="alert">{refusal}</p>
+            )}
+            {canDecide(detail) && (
+              <DecideCard key={`${plan.id}:${plan.version}`} detail={detail} mode={mode} onReload={onReload} onRefused={setRefusal} />
+            )}
+            {detail.decision && detail.decision.planVersion === plan.version && (
+              <p className="rounded-md bg-muted/50 px-3 py-2 text-[13px]">
+                {detail.decision.decision === 'approve' ? t('generalPage.plan.decidedApprove') : t('generalPage.plan.decidedReject')}
+                {' · '}{formatRelativeTime(detail.decision.at)}
+              </p>
+            )}
+
+            <PlanSection title={t('generalPage.plan.steps')}>
+              {plan.steps.length === 0 && <p className="text-[13px] text-muted-foreground">{t('generalPage.plan.noSteps')}</p>}
+              <ol className="space-y-2">
+                {plan.steps.map((step, index) => (
+                  <li key={step.id} className="rounded-md bg-background px-3 py-2 shadow-sm">
+                    <div className="flex items-start gap-2">
+                      <span className="text-[12px] font-semibold tabular-nums text-muted-foreground">{index + 1}.</span>
+                      <span className="flex-1 text-[13px] font-medium leading-snug">{step.title}</span>
+                      <Badge variant="outline" className="text-[10px]">{step.kind}</Badge>
+                    </div>
+                    <p className="mt-1 text-[12px] leading-relaxed">
+                      <span className="font-medium">{t('generalPage.plan.acceptance')}</span> {step.acceptance}
+                    </p>
+                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                      {step.repo && <span>{step.targetBranch ? `${step.repo} · ${step.targetBranch}` : step.repo}</span>}
+                      {step.agentName && <span>{t('generalPage.plan.agent', { name: step.agentName })}</span>}
+                      {step.dependsOn.length > 0 && <span>{t('generalPage.plan.dependsOn', { steps: step.dependsOn.join(', ') })}</span>}
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </PlanSection>
+
+            <PlanSection title={t('generalPage.plan.evidence')}>
+              {detail.evidence.length === 0 && <p className="text-[13px] text-muted-foreground">{t('generalPage.plan.noEvidence')}</p>}
+              <ul className="space-y-2">
+                {detail.evidence.map((e) => {
+                  const summary = evidenceSummary(e.payload);
+                  return (
+                    <li key={e.id} className="rounded-md bg-background px-3 py-2 shadow-sm">
+                      <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                        <span className="font-medium">{e.kind}</span>
+                        {e.subject && <span className="text-muted-foreground">{e.subject}</span>}
+                        <OriginBadge origin={e.origin} />
+                        {(!e.current || e.planVersion !== plan.version) && (
+                          <span className="text-[10px] text-muted-foreground">{t('generalPage.plan.evidenceOlder', { version: e.planVersion })}</span>
+                        )}
+                      </div>
+                      {summary && <p className="mt-1 text-[12px] leading-relaxed text-foreground/90">{summary}</p>}
+                      {e.payload !== null && e.payload !== undefined && (
+                        <details className="mt-1 text-[11px] text-muted-foreground">
+                          <summary className="cursor-pointer">{t('generalPage.plan.evidenceRaw')}</summary>
+                          <div className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/50 p-2 text-[11px]">
+                            {JSON.stringify(e.payload, null, 2).slice(0, 4000)}
+                          </div>
+                        </details>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </PlanSection>
+
+            {shadows.length > 0 && (
+              <PlanSection title={t('generalPage.plan.shadowDecisions')}>
+                <ul className="space-y-2">
+                  {shadows.map((s) => (
+                    <li key={s.id} className="rounded-md bg-background px-3 py-2 text-[12px] shadow-sm">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">
+                          {s.decision === 'approve' ? t('generalPage.plan.shadowApprove') : t('generalPage.plan.shadowReject')}
+                        </span>
+                        <span className="text-muted-foreground">{t('generalPage.plan.version', { version: s.planVersion })}</span>
+                        <span className="text-muted-foreground">{formatRelativeTime(s.at)}</span>
+                      </div>
+                      <WouldCreateList items={s.wouldCreate} />
+                    </li>
+                  ))}
+                </ul>
+              </PlanSection>
+            )}
+
+            <PlanSection title={t('generalPage.plan.history')}>
+              {detail.transitions.length === 0 && <p className="text-[13px] text-muted-foreground">{t('generalPage.plan.noHistory')}</p>}
+              <ol className="space-y-1">
+                {[...detail.transitions].reverse().map((tr) => (
+                  <li key={tr.seq} className="flex flex-wrap items-center gap-x-2 text-[12px]">
+                    <span>{tr.fromState ? `${t(planStateKey(tr.fromState))} → ${t(planStateKey(tr.toState))}` : t(planStateKey(tr.toState))}</span>
+                    <span className="text-muted-foreground">{actorText(tr.actorKind)}</span>
+                    {tr.reason && <span className="text-muted-foreground">· {tr.reason}</span>}
+                    <span className="ml-auto text-[11px] text-muted-foreground">{formatRelativeTime(tr.at)}</span>
+                  </li>
+                ))}
+              </ol>
+            </PlanSection>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+function actorText(kind: string): string {
+  if (kind === 'person') return t('generalPage.actor.person');
+  if (kind === 'general') return t('generalPage.actor.general');
+  if (kind === 'daemon') return t('generalPage.actor.daemon');
+  return kind;
+}
+
+function PlanSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section>
+      <h3 className="mb-1.5 text-[12px] font-semibold uppercase tracking-wide text-muted-foreground">{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+function OriginBadge({ origin }: { origin: string }) {
+  const tone = origin === 'daemon_search' || origin === 'daemon_check' ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+    : origin === 'daemon_failed' ? 'bg-destructive/15 text-destructive'
+      : 'bg-amber-500/15 text-amber-600 dark:text-amber-400';
+  return <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-medium', tone)}>{t(evidenceOriginKey(origin))}</span>;
+}
+
+function WouldCreateList({ items }: { items: { stepId: string; agentName: string; title: string; project: string | null }[] }) {
+  if (items.length === 0) return null;
+  return (
+    <ul className="mt-1 space-y-0.5">
+      {items.map((item) => (
+        <li key={item.stepId} className="text-[12px] leading-relaxed">
+          {t('generalPage.plan.wouldCreate', { title: item.title, agent: item.agentName || '—' })}
+          {item.project && <span className="text-muted-foreground"> · {item.project}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The approval card of one researched version: the keys are made once per decision and kept for every retry. */
+function DecideCard({ detail, mode, onReload, onRefused }: {
+  detail: PlanDetail;
+  mode: GeneralState['mode'] | null;
+  onReload: () => void;
+  onRefused: (message: string | null) => void;
+}) {
+  const [busy, setBusy] = useState<'approve' | 'reject' | null>(null);
+  const [result, setResult] = useState<DecideView | null>(null);
+  const keys = useRef<Record<'approve' | 'reject', string | null>>({ approve: null, reject: null });
+  const { plan } = detail;
+
+  const decide = async (decision: 'approve' | 'reject'): Promise<void> => {
+    if (!plan.evidenceSetId) return;
+    keys.current[decision] ??= newIdemKey(`decide-${decision}`);
+    setBusy(decision);
+    onRefused(null);
+    try {
+      const res = await fetch(`/api/ui/general/plans/${encodeURIComponent(plan.id)}/decide`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ decision, version: plan.version, evidenceSetId: plan.evidenceSetId, idemKey: keys.current[decision] }),
+      });
+      const body = await readJson(res);
+      const view = decideView(res.status, body, decision);
+      setResult(view);
+      if (view.kind === 'refused') {
+        const text = apiErrorMessage(body, { status: res.status });
+        onRefused(view.reload ? `${text} ${t('generalPage.decide.reloaded')}` : text);
+      }
+      if (view.kind !== 'refused' || view.reload) onReload();
+    } catch {
+      setResult(null);
+      onRefused(t('generalPage.unreachable'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="rounded-lg bg-amber-500/10 p-3">
+      <h3 className="text-[14px] font-semibold">{t('generalPage.decide.title')}</h3>
+      <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+        {mode === 'shadow' ? t('generalPage.decide.shadowIntro') : t('generalPage.decide.intro')}
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button size="sm" disabled={busy !== null} onClick={() => void decide('approve')}>
+          {busy === 'approve' ? t('generalPage.decide.sending') : t('generalPage.decide.approve')}
+        </Button>
+        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void decide('reject')}>
+          {busy === 'reject' ? t('generalPage.decide.sending') : t('generalPage.decide.reject')}
+        </Button>
+      </div>
+      {result?.kind === 'shadow' && (
+        <div className="mt-3 rounded-md bg-background px-3 py-2 text-[13px] shadow-sm" role="status">
+          <p className="font-medium">{t('generalPage.decide.shadowDone')}</p>
+          {result.decision === 'approve' && result.wouldCreate.length === 0 && (
+            <p className="mt-1 text-[12px] text-muted-foreground">{t('generalPage.decide.shadowNothing')}</p>
+          )}
+          <WouldCreateList items={result.wouldCreate} />
+        </div>
+      )}
+      {result?.kind === 'recorded' && (
+        <p className="mt-3 text-[13px]" role="status">{t('generalPage.decide.recorded')}</p>
+      )}
+    </div>
+  );
+}

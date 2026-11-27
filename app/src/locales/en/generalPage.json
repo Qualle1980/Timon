@@ -1,0 +1,112 @@
+{
+  "generalPage": {
+    "heading": "General",
+    "shadowHint": "Shadow mode: the General plans and shows what it would start, but creates nothing.",
+    "mode": {
+      "shadow": "Shadow mode",
+      "on": "On"
+    },
+    "live": "Live",
+    "connecting": "Connecting…",
+    "tab": {
+      "chat": "Chat",
+      "plans": "Plans"
+    },
+    "retry": "Try again",
+    "refresh": "Refresh",
+    "loading": "Loading…",
+    "unreachable": "The daemon cannot be reached right now. Check that it runs, then try again.",
+    "notPerson": {
+      "title": "Only for you",
+      "body": "The General answers only the signed-in person who owns it. Sign in with your own account to use it."
+    },
+    "off": {
+      "title": "The General is switched off",
+      "body": "Open {path} and set “General” to one of these values:",
+      "shadow": "try it out: the General talks and plans and shows what it would start, but creates nothing.",
+      "on": "full effect: an approved plan becomes tasks.",
+      "check": "Check again"
+    },
+    "chat": {
+      "title": "Talk to the General",
+      "fullConversation": "Full conversation",
+      "empty": "Tell the General what you want done. It researches first and brings back a plan for you to approve.",
+      "foreignOpen": "{count, plural, one {The General is working on # message from another device.} other {The General is working on # messages from another device.}}",
+      "placeholder": "Message to the General",
+      "send": "Send",
+      "resend": "Send again as a new message",
+      "answerInConversation": "The answer is in the full conversation."
+    },
+    "turn": {
+      "sending": "Sending…",
+      "reserved": "Received, waiting for the General",
+      "delivered": "The General is working on it…",
+      "answered": "Answered",
+      "cancelled": "Cancelled",
+      "failed": "Failed",
+      "merged": "Joined with a later message",
+      "uncertain": "Unclear whether the General got it. It is not sent twice."
+    },
+    "plans": {
+      "title": "Plans",
+      "empty": "No plans yet. Plans appear here once the General has researched a goal.",
+      "progress": "Progress",
+      "steps": "{count, plural, one {# step} other {# steps}}",
+      "back": "All plans"
+    },
+    "planState": {
+      "draft": "Draft",
+      "researched": "Waiting for you",
+      "approved": "Approved",
+      "running": "Running",
+      "verified": "Verified",
+      "done": "Done",
+      "blocked": "Blocked",
+      "failed": "Failed",
+      "unknown": "Unknown"
+    },
+    "plan": {
+      "version": "Version {version}",
+      "decidedApprove": "You approved this version.",
+      "decidedReject": "You rejected this version.",
+      "steps": "Steps",
+      "noSteps": "This plan has no steps yet.",
+      "acceptance": "Done when:",
+      "agent": "Agent: {name}",
+      "dependsOn": "After: {steps}",
+      "evidence": "Evidence",
+      "noEvidence": "No evidence recorded yet.",
+      "evidenceOlder": "from version {version}",
+      "evidenceRaw": "Details",
+      "shadowDecisions": "Shadow decisions",
+      "shadowApprove": "Approved in shadow mode",
+      "shadowReject": "Rejected in shadow mode",
+      "wouldCreate": "would create: {title} (agent {agent})",
+      "history": "History",
+      "noHistory": "No changes yet."
+    },
+    "actor": {
+      "person": "by you",
+      "general": "by the General",
+      "daemon": "by the daemon"
+    },
+    "origin": {
+      "daemonSearch": "searched by the daemon",
+      "daemonCheck": "checked by the daemon",
+      "daemonFailed": "search failed",
+      "model": "stated by the model"
+    },
+    "decide": {
+      "title": "Your decision",
+      "intro": "The General has researched this plan. Approve it to start the work, or reject it so the General revises it.",
+      "shadowIntro": "The General has researched this plan. In shadow mode your decision is only recorded: nothing is created.",
+      "approve": "Approve",
+      "reject": "Reject",
+      "sending": "Sending…",
+      "shadowDone": "Shadow mode: nothing was created.",
+      "shadowNothing": "Approval would create no task.",
+      "recorded": "Your decision is recorded.",
+      "reloaded": "The current version is shown again."
+    }
+  }
+}

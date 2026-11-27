@@ -22,6 +22,7 @@ import { routinesClient } from './routines';
 import { triggersClient } from './triggers';
 import { memoryClient } from './memory';
 import { dreamsClient } from './dreams';
+import { generalClient } from './general';
 import { mcpAppsClient } from './mcp-apps';
 import { agentChatClient } from './agent-chat';
 import { coreSettingsClient } from './settings';
@@ -60,6 +61,7 @@ export const BUNDLED_CLIENT_PLUGINS: readonly BundledClientPlugin[] = [
   routinesClient,
   memoryClient,
   dreamsClient,
+  generalClient,
   mcpAppsClient,
   agentChatClient,
   coreSettingsClient,
