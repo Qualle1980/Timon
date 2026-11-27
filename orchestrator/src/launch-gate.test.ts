@@ -168,6 +168,26 @@ test('canSpawnMission defers unattended work on linux without a fence, labels it
   assert.deepEqual(win, { ok: true, label: 'UNGESCHUETZT' });
 });
 
+test('queued tasks the dispatcher holds back for a missing fence are reported, and go once admitted (wrong: it returned before picking a task and recorded nothing)', async () => {
+  const { noteHeldBackTasks } = await import('./dispatcher.js');
+  const none = { state: 'unsupported' as const, reason: 'no landlock', abi: 0 };
+  const taskId = randomUUID();
+  dbApi.createTask(taskId, 'A nightly routine', 'gate-agent', { type: 'chore' });
+  assert.ok(dbApi.listPendingReady().some((t) => t.id === taskId), 'the task is queued and ready');
+  noteHeldBackTasks(canSpawnMission({ platform: 'linux', fence: none }));
+  const row = launchDeferralOf('task', taskId);
+  assert.ok(row, 'the held-back task has a deferral row');
+  assert.equal(row!.code, 'fence_unavailable');
+  assert.match(deferralSentence(row!), /^A queued task \(.{8}\) waits because .* Next step: /);
+  assert.ok(listLaunchDeferrals(50).some((d) => d.subject_kind === 'task' && d.subject_id === taskId), 'doctor and the Security card read it');
+  // A cap or load refusal is not a launch deferral; admitted again, the row goes.
+  noteHeldBackTasks({ ok: false, reason: 'global cap reached' });
+  assert.ok(launchDeferralOf('task', taskId));
+  noteHeldBackTasks({ ok: true });
+  assert.equal(launchDeferralOf('task', taskId), null);
+  dbApi.updateTaskStatus(taskId, 'DONE');
+});
+
 test('launchPrecheck throws before a turn of an unattended caller on linux without a fence', () => {
   assert.throws(() => launchPrecheck(unattended, { kind: 'turn', id: 'pre-1' }, { mode: 'auto', fence: countingFence(false), platform: 'linux' }), LaunchRefusedError);
   assert.doesNotThrow(() => launchPrecheck(attended, { kind: 'turn', id: 'pre-2' }, { mode: 'auto', fence: countingFence(false), platform: 'linux' }));

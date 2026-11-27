@@ -10,7 +10,7 @@
 import { db } from './db.js';
 import type { LaunchRefusal } from './launch-boundary.js';
 
-export type DeferralSubject = 'mission' | 'turn' | 'one-shot' | 'script' | 'repo-script';
+export type DeferralSubject = 'mission' | 'turn' | 'one-shot' | 'script' | 'repo-script' | 'task';
 
 export type LaunchDeferral = {
   subject_kind: DeferralSubject;
@@ -110,6 +110,17 @@ export function clearLaunchDeferral(subjectKind: DeferralSubject, subjectId: str
   } catch { /* best effort, like the record */ }
 }
 
+/** Every deferral of one kind is over except `keep` (the dispatcher: what is still queued and held back). */
+export function clearLaunchDeferralsExcept(subjectKind: DeferralSubject, keep: readonly string[]): void {
+  try {
+    ensure();
+    const rows = db.prepare('SELECT subject_id FROM launch_deferrals WHERE subject_kind = ?').all(subjectKind) as { subject_id: string }[];
+    const kept = new Set(keep);
+    const drop = db.prepare('DELETE FROM launch_deferrals WHERE subject_kind = ? AND subject_id = ?');
+    for (const row of rows) if (!kept.has(row.subject_id)) drop.run(subjectKind, row.subject_id);
+  } catch { /* best effort, like the record */ }
+}
+
 export function listLaunchDeferrals(limit = 50): LaunchDeferral[] {
   ensure();
   return db.prepare('SELECT * FROM launch_deferrals ORDER BY updated_at DESC LIMIT ?').all(limit) as LaunchDeferral[];
@@ -127,6 +138,7 @@ const SUBJECT_WORDS: Record<DeferralSubject, string> = {
   'one-shot': 'A background job',
   script: 'A script',
   'repo-script': 'A repository check',
+  task: 'A queued task',
 };
 
 /** The one sentence the app and `timon doctor` show (F2): what waits, why, and what to do. */

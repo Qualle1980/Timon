@@ -106,7 +106,7 @@ import { config } from './config/load.js';
 import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './mission-autonomy.js';
 import { hostFenceStatus, missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { decideLaunchHere, gateTurn, refuseLaunch } from './launch-gate.js';
-import type { LaunchDecision } from './launch-boundary.js';
+import type { LaunchDecision, LaunchRefusal } from './launch-boundary.js';
 import type { FenceStatus } from './host/fence.js';
 import { getHost, type Host } from './host/index.js';
 import {
@@ -645,7 +645,11 @@ export function loadStatus(deps: SpawnAdmissionDeps = {}): { high: boolean; load
  *  when we are at the global cap or overheating. Returns ok=false + a
  *  human-readable reason. On Windows, loadavg is always 0, so a physical
  *  free-RAM floor (`host.resources.minFreeRamMb`) applies instead when set. */
-export function canSpawnMission(deps: SpawnAdmissionDeps = {}): { ok: boolean; reason?: string; code?: string; label?: 'UNGESCHUETZT' } {
+export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
+  ok: boolean; reason?: string; code?: string; label?: 'UNGESCHUETZT';
+  /** Set when the launch boundary (no fence, Windows `block`) holds the work back: what a deferral row records. */
+  refusal?: { code: LaunchRefusal; reason: string; nextStep: string };
+} {
   const live = running.size;
   if (live >= GLOBAL_MAX_LIVE()) {
     // The slots are often held by processes that have nothing left to do: a
@@ -693,7 +697,12 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): { ok: boolean; r
     platform: deps.fence ? platform : getHost().platform,
     ...(deps.windowsUnattended ? { windowsUnattended: deps.windowsUnattended } : {}),
   });
-  if (!decision.ok) return { ok: false, code: decision.code, reason: `${decision.reason} ${decision.nextStep}` };
+  if (!decision.ok) {
+    return {
+      ok: false, code: decision.code, reason: `${decision.reason} ${decision.nextStep}`,
+      refusal: { code: decision.code, reason: decision.reason, nextStep: decision.nextStep },
+    };
+  }
   if (!decision.fenced) return { ok: true, label: decision.label };
   return { ok: true };
 }
