@@ -161,7 +161,9 @@ function refuseVaultWrite(policy: MissionFilePolicy | undefined, target: string)
   if (!vault) return;
   let real = target;
   try { real = realpathSync.native(target); } catch { /* missing target: already resolved through its parents */ }
-  if (containsNative(vault, real) || containsNative(real, vault)) {
+  // The entry itself counts too: removing or moving a link that sits in the
+  // vault changes the vault even when the link points elsewhere.
+  if (containsNative(vault, target) || containsNative(vault, real) || containsNative(real, vault)) {
     throw new MediaError(403, 'path refused: the Obsidian vault changes only through approved proposals', 'path_refused');
   }
 }

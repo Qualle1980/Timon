@@ -76,12 +76,16 @@ export function configuredVaultRoot(): string | null {
   }
 }
 
-function samePathOrInside(parent: string, child: string): boolean {
+/** `..` only as a whole first segment leaves the parent; a child named `..x` stays inside. */
+const LEAVES = /^\.\.(?:[\\/]|$)/;
+
+export function pathInsideOrSame(parent: string, child: string): boolean {
   const a = process.platform === 'win32' ? parent.toLowerCase() : parent;
   const b = process.platform === 'win32' ? child.toLowerCase() : child;
   const rel = relative(a, b);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return rel === '' || (!LEAVES.test(rel) && !isAbsolute(rel));
 }
+const samePathOrInside = pathInsideOrSame;
 
 export function requireVaultRoot(): string {
   const root = configuredVaultRoot();
@@ -93,7 +97,7 @@ const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 
 function isInside(root: string, abs: string): boolean {
   const rel = relative(root, abs);
-  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+  return rel !== '' && !LEAVES.test(rel) && !isAbsolute(rel);
 }
 
 /**

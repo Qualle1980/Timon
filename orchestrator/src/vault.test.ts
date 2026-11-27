@@ -10,7 +10,7 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import express from 'express';
 
@@ -315,6 +315,29 @@ test('R1 a mission cannot write, remove, move or mkdir inside the vault through 
   assert.equal(snapshot(), before);
   assert.ok(existsSync(join(VAULT, 'Ops')));
   assert.equal(existsSync(join(VAULT, 'Ops', 'newdir')), false);
+});
+
+test('R1b a link inside the vault that points elsewhere in the workspace cannot be deleted, moved or renamed', async (t) => {
+  const asWs: Auth = { kind: 'bearer', token: wsMissionToken };
+  const shared = join(WS, 'shared-notes');
+  mkdirSync(shared, { recursive: true });
+  writeFileSync(join(shared, 'n.md'), 'shared');
+  const link = join(VAULT, 'shared-link');
+  try { symlinkSync(shared, link, 'junction'); } catch { t.skip('cannot create a link here'); return; }
+  const q = (p: string, extra = '') => `/api/agents/p17.ws/files?path=${encodeURIComponent(p)}${extra}`;
+  assert.notEqual((await call('DELETE', q('vault/shared-link'), asWs)).status, 200, 'DELETE the link');
+  assert.notEqual((await call('POST', q('vault/shared-link', '&action=move&to=.'), asWs)).status, 200, 'move the link out');
+  assert.notEqual((await call('POST', q('vault/shared-link', '&action=rename&name=gone'), asWs)).status, 200, 'rename the link');
+  assert.ok(existsSync(link), 'the link stays in the vault');
+  assert.ok(existsSync(join(shared, 'n.md')));
+});
+
+test('R6b a TIMON_HOME named like ..x inside the vault counts as inside', () => {
+  const base = resolve(tmpdir(), 'data', 'vault');
+  assert.equal(vault.pathInsideOrSame(base, base + sep + '..timon'), true);
+  assert.equal(vault.pathInsideOrSame(base, base + sep + '..' + sep + 'x'), false);
+  assert.equal(vault.pathInsideOrSame(join(base, 'a'), join(base, 'b')), false);
+  assert.equal(vault.pathInsideOrSame(base, base), true);
 });
 
 test('R2 agents:manage alone does not approve a vault proposal', async () => {
