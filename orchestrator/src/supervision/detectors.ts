@@ -144,11 +144,15 @@ function sanitizeRunKeys(raw: unknown): Array<string | null> {
  * Old S3 shape had streak without countingRuns. Pad unknown entries so a later
  * known failure cannot invent attribution for the pre-migration failures.
  * (Chosen over resetting the streak: keeps the incident threshold honest.)
+ * Cap the padded streak to the detector threshold so a corrupt value like
+ * 1e9 cannot allocate a huge array on the next outcome.
  */
-function migrateS3CountingRuns(st: S3State): void {
+function migrateS3CountingRuns(st: S3State, threshold: number): void {
   if (!Array.isArray(st.countingRuns)) st.countingRuns = [];
   st.countingRuns = sanitizeRunKeys(st.countingRuns);
-  const streak = typeof st.streak === 'number' && Number.isFinite(st.streak) ? Math.max(0, Math.floor(st.streak)) : 0;
+  const raw = typeof st.streak === 'number' && Number.isFinite(st.streak) ? Math.max(0, Math.floor(st.streak)) : 0;
+  const cap = Number.isFinite(threshold) && threshold > 0 ? Math.floor(threshold) : 0;
+  const streak = cap > 0 ? Math.min(raw, cap) : raw;
   st.streak = streak;
   if (st.lastWorkKey !== null && typeof st.lastWorkKey !== 'string') st.lastWorkKey = null;
   while (st.countingRuns.length < streak) st.countingRuns.push(null);
@@ -427,7 +431,7 @@ function applyS3(
   const st = loadState<S3State>(tx, 'S3', owner, group, {
     streak: 0, lastWorkKey: null, countingRuns: [],
   });
-  migrateS3CountingRuns(st);
+  migrateS3CountingRuns(st, opts.s3Threshold);
 
   if (outcome === 'completed') {
     st.streak = 0;

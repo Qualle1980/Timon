@@ -53,8 +53,16 @@ function detector(extra: Parameters<typeof createSupervisionDetector>[0] = {}) {
 
 function runAll(extra: Parameters<typeof createSupervisionDetector>[0] = {}, now?: number): void {
   for (;;) {
+    // When the caller omits `now`, age quiet from the newest inbox event_at so
+    // synthetic fixtures are not pruned by Date.now() on a backlog-draining tick.
+    // Production evaluateStep() still defaults to wall clock when `now` is omitted.
+    let tickNow = now;
+    if (tickNow === undefined) {
+      const tip = (db.prepare(`SELECT MAX(event_at) AS n FROM supervision_inbox`).get() as { n: number | null }).n;
+      if (tip != null) tickNow = tip;
+    }
     const r = evaluateStep({
-      maxRows: 500, budgetMs: 60_000, detector: detector(extra), now,
+      maxRows: 500, budgetMs: 60_000, detector: detector(extra), now: tickNow,
     });
     if (!r.more || r.processed === 0) break;
   }
@@ -963,6 +971,72 @@ test('F1: nested wakes [null] / non-numeric at are dropped; cursor advances', ()
   assert.equal(tip, maxSeq, 'cursor advances past nested-malformed state');
 });
 
+test('F1: incident meta JSON null is empty; S5 refusal still advances cursor', () => {
+  // Wrong variant: JSON.parse('null') cast to IncidentMeta → markLateIfClosed
+  // throws on meta.closed_until and the evaluator rolls back the cursor.
+  clearAll();
+  markSupervisionStarted(0);
+  const owner = 'u-f1null';
+  const agent = 'a-f1null';
+  const code = 'authz.denied:null-meta';
+  const group = `${agent}|${code}`;
+  const t0 = 54_000_000;
+  const opts = { s5WindowMs: SHORT_S5_MS };
+  for (let i = 0; i < S5_REFUSAL_THRESHOLD; i++) {
+    refusal({ key: `f1n-${i}`, owner, agent, code, at: t0 + i, requestKey: `r-${i}` });
+  }
+  runAll(opts);
+  ageS5To('resolved', t0, SHORT_S5_MS, opts);
+  assert.equal(openIncidents('S5').length, 0);
+  db.prepare(
+    `UPDATE supervision_detector_state SET state = ?
+      WHERE signal = ? AND owner_user_id = ? AND group_key = ?`,
+  ).run('null', `__incmeta__:S5`, owner, group);
+  const closedAt = t0 + SHORT_S5_MS + 100 + SHORT_S5_MS + 100;
+  refusal({
+    key: 'f1n-late', owner, agent, code,
+    at: closedAt - 1_000,
+    requestKey: 'late-after-null-meta',
+  });
+  db.prepare(
+    `UPDATE supervision_inbox SET arrived_at = ?, event_at = ? WHERE logical_key = 'f1n-late'`,
+  ).run(closedAt + SUPERVISION_ALLOWED_LATENESS_MS + 60_000, closedAt - 1_000);
+  assert.doesNotThrow(() => runAll(opts));
+  const tip = (db.prepare(
+    `SELECT last_seq AS n FROM supervision_cursor WHERE name = ?`,
+  ).get(SUPERVISION_CURSOR_NAME) as { n: number } | undefined)?.n ?? 0;
+  const maxSeq = (db.prepare(`SELECT MAX(seq) AS n FROM supervision_inbox`).get() as { n: number | null }).n ?? 0;
+  assert.equal(tip, maxSeq, 'cursor advances past null incident meta');
+});
+
+test('F1: corrupt S3 streak is capped to threshold; migrate does not pad huge arrays', () => {
+  // Wrong variant: while (countingRuns.length < streak) with streak 1e9 OOMs /
+  // hangs the evaluator on the next outcome.
+  clearAll();
+  const owner = 'u-f1streak';
+  const agent = 'a-f1streak';
+  db.prepare(
+    `INSERT INTO supervision_detector_state (signal, owner_user_id, group_key, state)
+     VALUES ('S3', ?, ?, ?)`,
+  ).run(owner, agent, JSON.stringify({ streak: 1_000_000_000, lastWorkKey: 'old-w' }));
+  outcome({
+    key: 'f1s-new', owner, agent, at: 100, outcome: 'failed_terminal', workKey: 'new-w',
+    runId: 'run-f1s', runVersion: 1,
+  });
+  assert.doesNotThrow(() => runAll());
+  const tip = (db.prepare(
+    `SELECT last_seq AS n FROM supervision_cursor WHERE name = ?`,
+  ).get(SUPERVISION_CURSOR_NAME) as { n: number } | undefined)?.n ?? 0;
+  const maxSeq = (db.prepare(`SELECT MAX(seq) AS n FROM supervision_inbox`).get() as { n: number | null }).n ?? 0;
+  assert.equal(tip, maxSeq, 'cursor advances after capped streak migrate');
+  const st = db.prepare(
+    `SELECT state FROM supervision_detector_state WHERE signal = 'S3' AND owner_user_id = ? AND group_key = ?`,
+  ).get(owner, agent) as { state: string };
+  const parsed = JSON.parse(st.state) as { streak: number; countingRuns: unknown[] };
+  assert.ok(parsed.streak <= S3_FAILURE_THRESHOLD + 1, 'streak must stay near threshold after one new failure');
+  assert.ok(parsed.countingRuns.length <= S3_FAILURE_THRESHOLD + 1, 'countingRuns must not explode');
+});
+
 // ——— F2: S4 idle prunes stale over-limit buckets ——————————————————————
 
 test('F2: S4 over-limit at 10:00; idle next day → quiet → resolved', () => {
@@ -1090,6 +1164,72 @@ test('F3: gap after quiet window but before resolve tick keeps incident open', (
   assert.equal(
     (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(id) as { state: string }).state,
     'resolved',
+  );
+});
+
+test('F3: backlog-draining tick ages quiet by wall time so a post-row gap stays open', () => {
+  // Wrong variant: after draining, tickQuiet(newestEventAt) — cutoff is the
+  // drained row's event_at (10:05:30), so a gap at 10:06 is invisible and the
+  // quiet window resolves. Must drive evaluateStep with a non-empty inbox
+  // (not an empty-inbox tickQuiet that already uses wallNow).
+  // Production observe stamps gaps with Date.now(), so the quiet timeline is
+  // anchored to wall clock: quiet ~10:00, window end ~10:05, write-fail ~10:06,
+  // drained row ~10:05:30, evaluate now ~10:07.
+  clearAll();
+  markSupervisionStarted(0);
+  const owner = 'u-f3drain';
+  const agent = 'a-f3drain';
+  const code = 'authz.denied:drain-cutoff';
+  const opts = { s5WindowMs: SHORT_S5_MS };
+  const wallAt = Date.now();
+  const quietAt = wallAt - SHORT_S5_MS - 2_000; // ~10:00
+  const t0 = quietAt - SHORT_S5_MS - 100;
+  for (let i = 0; i < S5_REFUSAL_THRESHOLD; i++) {
+    refusal({ key: `f3d-${i}`, owner, agent, code, at: t0 + i, requestKey: `r-${i}` });
+  }
+  runAll(opts, t0 + S5_REFUSAL_THRESHOLD);
+  const id = openIncidents('S5')[0]!.id as string;
+  tickQuiet(quietAt, opts);
+  assert.equal(
+    (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(id) as { state: string }).state,
+    'quiet',
+  );
+  // Inbox-write failure (~10:06): production observe → recordObservationGap(Date.now()).
+  observe('f3.drain_gap', () => {
+    db.exec(`ALTER TABLE supervision_inbox RENAME TO supervision_inbox_f3drain`);
+    try {
+      hookUsage({
+        missionId: 'm-f3d',
+        turnKey: 't-f3d',
+        attemptKey: `f3d-gap-${wallAt}`,
+        ownerUserId: owner,
+        agent: 'gap-agent',
+        tokensIn: 1,
+        tokensOut: 1,
+        turnEndAt: wallAt,
+        eventAt: wallAt,
+      });
+    } finally {
+      db.exec(`ALTER TABLE supervision_inbox_f3drain RENAME TO supervision_inbox`);
+    }
+  });
+  const afterGap = Date.now();
+  // Unrelated row stamped ~10:05:30 (after quiet window end, before the gap).
+  const drainedAt = quietAt + SHORT_S5_MS + 500;
+  assert.ok(drainedAt < afterGap, 'drained row must sit before the write-fail gap');
+  usage({
+    key: 'f3d-unrelated', owner, agent: 'other-agent', at: drainedAt,
+    tokensIn: 1, tokensOut: 1, turnKey: 't-u', attemptKey: 'a-u', turnEndAt: drainedAt,
+  });
+  const resolveNow = afterGap + 1_000; // ~10:07
+  const r = evaluateStep({
+    maxRows: 500, budgetMs: 60_000, detector: detector(opts), now: resolveNow,
+  });
+  assert.ok(r.processed >= 1, 'tick must drain the unrelated row (non-empty inbox)');
+  assert.equal(
+    (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(id) as { state: string }).state,
+    'quiet',
+    'wall-time cutoff must see the 10:06 gap; row event_at cutoff would resolve',
   );
 });
 

@@ -629,6 +629,9 @@ test('F5: processEvent replay shares turn key; S4 replaces across hour buckets',
     const r = evaluateStep({
       maxRows: 500, budgetMs: 60_000,
       detector: createSupervisionDetector({ s4TokenLimit: 1_000 }),
+      // The evaluator ages by the tick's wall time (C4-2, F3): run it at the scenario's time, one minute
+      // after the replay, so the 11:00 bucket is current instead of pruned as a past hour.
+      now: t1101 + 60_000,
     });
     if (!r.more || r.processed === 0) break;
   }

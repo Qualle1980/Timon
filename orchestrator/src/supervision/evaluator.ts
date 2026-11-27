@@ -325,10 +325,14 @@ function runChunk(
           // Open incidents of groups without new evidence must age while other
           // evidence keeps arriving too, not only on an empty inbox. Same txn,
           // after the cursor moved, so "backlog after" sees what is really left.
-          // Aged by the newest evidence time of this chunk: never ahead of what
-          // was observed (the idle tick, with no evidence at all, uses the clock).
+          // Cutoff is the tick's real time (wall clock), never only the last
+          // drained row's event_at: a gap after that stamp (quiet 10:00, window
+          // ends 10:05, write-fail gap 10:06, drain of a 10:05:30 row at 10:07)
+          // must still block resolve. Max with newestEventAt so future-stamped
+          // evidence still ages when it leads the clock.
           if (processed > 0 && typeof opts.detector.tickQuiet === 'function' && hasOpenIncident(database)) {
-            const quiet: unknown = opts.detector.tickQuiet(tx, newestEventAt);
+            const quietAt = Math.max(newestEventAt, wallNow(opts.now));
+            const quiet: unknown = opts.detector.tickQuiet(tx, quietAt);
             if (isThenable(quiet)) {
               (quiet as PromiseLike<unknown>).then(undefined, () => { /* reported by the throw below */ });
               throw new Error('[supervision] a detector must be synchronous');

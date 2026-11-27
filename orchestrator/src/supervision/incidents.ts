@@ -171,7 +171,11 @@ function readMeta(tx: DetectorTx, signal: string, owner: string, group: string):
   const row = stmts(tx).getMeta.get(metaSignal(signal), owner, group) as { state: string } | undefined;
   if (!row) return {};
   try {
-    return JSON.parse(row.state) as IncidentMeta;
+    const parsed = JSON.parse(row.state) as unknown;
+    // Valid JSON null / non-object must reset like missing state: markLateIfClosed
+    // and every other reader dereference fields (closed_until, quiet_since).
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as IncidentMeta;
   } catch {
     return {};
   }
