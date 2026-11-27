@@ -11,6 +11,8 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { waitUntil } from '../tests/helpers/wait-until.js';
@@ -21,6 +23,7 @@ const { upsertAgent, sendToAgent, killAgent } = await import('./agent.js');
 const { dbApi, generalStore } = await import('./db.js');
 const { setSetting, invalidateSettingsCache } = await import('./settings.js');
 const { submit, turnOf, startGeneralQueue, recoverGeneral } = await import('./general-port.js');
+const { chatAttachmentsRoot } = await import('./chat-attachments.js');
 
 type Fake = { written: string[]; line: (event: unknown) => void; exit: (code: number) => void };
 const children: Fake[] = [];
@@ -456,4 +459,80 @@ test('steer with no turn in work waits like a message; a steer and a message und
   if (!again.ok) assert.equal(again.code, 'fingerprint_conflict');
   children.at(-1)!.line(SUCCESS);
   await waitUntil(() => state(b.turnId) === 'answered', 'answered');
+});
+
+// --- S2-2b: attachments (stored before the receipt, in the conversation's own folder) ---
+
+const fileSay = (userId: string, text: string, attachments: unknown[], key = randomUUID()) => submit({
+  actor: { person: true, userId }, surface: 'desktop', text, idempotencyKey: key, attachments,
+});
+const b64 = (s: string) => Buffer.from(s).toString('base64');
+
+test('files: stored in the folder of the conversation the first turn spawns, announced to the agent; a retry stores nothing new (wrong: files outside the fence, or one folder per retry)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const key = randomUUID();
+  const files = [{ name: 'plan.txt', data: b64('the plan'), mime: 'text/plain' }];
+  const a = await fileSay(userId, 'read this', files, key);
+  assert.ok(a.ok); if (!a.ok) return;
+  missions.push(a.missionId!);
+  const conv = generalStore.getInstance(generalId)!.conversationMissionId;
+  assert.equal(a.missionId, conv, 'the turn spawned the reserved conversation id');
+  const row = generalStore.getTurn(a.turnId)!;
+  assert.equal(row.inputAttachments.length, 1);
+  const stored = row.inputAttachments[0]!;
+  assert.ok(stored.path.startsWith(join(chatAttachmentsRoot(), a.missionId!)), 'inside the mission folder');
+  assert.equal(readFileSync(stored.path, 'utf8'), 'the plan');
+  assert.ok(!JSON.stringify(row).includes(files[0]!.data), 'no bytes in the receipt');
+  await waitUntil(() => state(a.turnId) === 'delivered', 'delivered');
+  const ev = dbApi.listEvents(a.missionId!).find((e) => e.type === 'user');
+  assert.ok(ev && ev.payload.includes(stored.path.replace(/\\/g, '\\\\')), 'the agent is told the path');
+  const again = await fileSay(userId, 'read this', files, key);
+  assert.ok(again.ok && again.duplicate, 'same receipt');
+  assert.equal(readdirSync(join(chatAttachmentsRoot(), a.missionId!)).length, 1, 'one turn folder only');
+  const other = await fileSay(userId, 'read this', [{ ...files[0], data: b64('another plan') }], key);
+  assert.equal(other.ok, false, 'other bytes under the key');
+  if (!other.ok) assert.equal(other.code, 'fingerprint_conflict');
+  assert.equal(readdirSync(join(chatAttachmentsRoot(), a.missionId!)).length, 1, 'the refused try left nothing');
+  children.at(-1)!.line(SUCCESS);
+  await waitUntil(() => state(a.turnId) === 'answered', 'answered');
+});
+
+test('files: an empty one is skipped and reported; more than 20 or not a list is input_invalid, nothing stored', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const a = await fileSay(userId, 'two files', [{ name: 'ok.txt', data: b64('x') }, { name: 'empty.txt', data: '' }]);
+  assert.ok(a.ok); if (!a.ok) return;
+  missions.push(a.missionId!);
+  assert.deepEqual(a.skipped, [{ name: 'empty.txt', reason: 'empty' }]);
+  assert.equal(generalStore.getTurn(a.turnId)!.inputAttachments.length, 1);
+  const many = await fileSay(userId, 'many', Array.from({ length: 21 }, (_, i) => ({ name: `f${i}`, data: b64('x') })));
+  assert.equal(many.ok, false);
+  if (!many.ok) assert.equal(many.code, 'input_invalid');
+  const bad = await submit({ actor: { person: true, userId }, surface: 'desktop', text: 'x', idempotencyKey: randomUUID(), attachments: 'nope' as unknown as unknown[] });
+  assert.equal(bad.ok, false);
+  assert.equal(generalStore.listInbox(generalId).filter((t) => t.inputText !== 'two files').length, 0);
+  children.at(-1)!.line(SUCCESS);
+  await waitUntil(() => state(a.turnId) === 'answered', 'answered');
+});
+
+test('files on a backend that cannot open them: attachments_unsupported, no receipt, nothing on disk (wrong: the files are dropped silently)', async (t) => {
+  mode('on');
+  const { registerDialect, registerProfile } = await import('./backends/registry.js');
+  const { memoryDialect } = await import('../tests/helpers/example-dialects.js') as { memoryDialect: import('./backends/types.js').RemoteDialect };
+  const disposers = [
+    registerDialect('s22b-files', 's22b-remote', memoryDialect),
+    registerProfile('s22b-files', { id: 's22b-no-files', dialect: 's22b-remote', label: 'no files', defaultModel: null, models: [], env: {}, capabilities: { attachments: false } }),
+  ];
+  t.after(() => { for (const d of disposers) d(); });
+  const agent = `s22b-nofiles-${randomUUID().slice(0, 6)}`;
+  upsertAgent({ name: agent, system_prompt: 'x', config: { cwd: tmpdir(), backend: 's22b-no-files', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+  const userId = `u-${randomUUID().slice(0, 8)}`;
+  const generalId = `g-${randomUUID().slice(0, 8)}`;
+  generalStore.ensureInstance({ id: generalId, ownerUserId: userId, agentName: agent, now: Date.now() });
+  const r = await fileSay(userId, 'read this', [{ name: 'plan.txt', data: b64('the plan') }]);
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.equal(r.code, 'attachments_unsupported');
+  assert.equal(generalStore.listInbox(generalId).length, 0, 'no receipt');
+  assert.equal(generalStore.getInstance(generalId)!.conversationMissionId, null, 'no folder reserved');
 });

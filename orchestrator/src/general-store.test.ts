@@ -262,12 +262,14 @@ test('step checks: one check task per step and attempt; a rolled-back create fre
 
 // ── turn inbox (§2.2) ────────────────────────────────────────────────────────
 
+const ATT = { name: 'plan.pdf', path: '/attachments/m-g/t/plan.pdf', size: 3, mime: 'application/pdf' };
+
 test('turn inbox: the input is stored with the receipt; a retry with the same key is the same turn; a restart reads it back', () => {
   // Catches: a receipt without its input (restart would need the client), or a second turn on a lost-answer retry.
   generalStore.ensureInstance({ id: 'g-turns', ownerUserId: 'u-turns', agentName: 'general-turns', now });
   const base = {
     generalId: 'g-turns', ownerUserId: 'u-turns', kind: 'person' as const, fingerprint: 'fp-1', surface: 'voice' as const,
-    mode: 'shadow' as const, inputText: 'change step two', inputAttachments: ['att-1'], now,
+    mode: 'steer' as const, inputText: 'change step two', inputAttachments: [ATT], now,
   };
   const first = generalStore.reserveTurn({ ...base, id: 'turn-1', idemKey: 'utt-1' });
   assert.equal(first.kind, 'reserved');
@@ -281,7 +283,7 @@ test('turn inbox: the input is stored with the receipt; a retry with the same ke
   const restarted = createGeneralStore(new Database(db.name));
   const inbox = restarted.listInbox('g-turns');
   assert.deepEqual(inbox.map((t) => [t.id, t.inputText, t.inputAttachments]), [
-    ['turn-1', 'change step two', ['att-1']],
+    ['turn-1', 'change step two', [ATT]],
     ['turn-2', 'second', []],
   ]);
 

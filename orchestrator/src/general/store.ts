@@ -99,6 +99,14 @@ export interface GeneralInstance {
   readonly createdAt: number;
 }
 
+/** A file stored with a turn before its receipt (§2.2): the agent reads it from this path. */
+export interface GeneralAttachment {
+  readonly name: string;
+  readonly path: string;
+  readonly size: number;
+  readonly mime: string;
+}
+
 export interface TurnReceiptRow {
   readonly id: string;
   readonly generalId: string;
@@ -109,7 +117,7 @@ export interface TurnReceiptRow {
   readonly surface: Surface | null;
   readonly mode: TurnMode | null;
   readonly inputText: string;
-  readonly inputAttachments: readonly string[];
+  readonly inputAttachments: readonly GeneralAttachment[];
   readonly replyTo: string | null;
   readonly inputOrigin: string | null;
   readonly state: TurnState;
@@ -135,8 +143,8 @@ export interface TurnInput {
   readonly surface: Surface | null;
   readonly mode: TurnMode | null;
   readonly inputText: string;
-  /** Attachment ids only; the files are stored before reserving (§2.2). */
-  readonly inputAttachments?: readonly string[];
+  /** The stored files only (never their bytes); they are written before reserving (§2.2). */
+  readonly inputAttachments?: readonly GeneralAttachment[];
   readonly replyTo?: string | null;
   /** JSON of the sender a system receipt came with (worker request ids), kept for its delivery. */
   readonly inputOrigin?: string | null;
@@ -388,7 +396,7 @@ function toTurn(r: TurnRow): TurnReceiptRow {
     surface: r.surface,
     mode: r.mode,
     inputText: r.input_text,
-    inputAttachments: parseJson<string[]>(r.input_attachments, []),
+    inputAttachments: parseJson<GeneralAttachment[]>(r.input_attachments, []),
     replyTo: r.reply_to,
     inputOrigin: r.input_origin ?? null,
     state: r.state,
@@ -512,6 +520,9 @@ export function createGeneralStore(db: GeneralDb) {
     instanceIds: db.prepare(`SELECT id FROM general_instances ORDER BY created_at ASC`),
     setConversation: db.prepare(`UPDATE general_instances SET conversation_mission_id = ? WHERE id = ?`),
     setInflight: db.prepare(`UPDATE general_instances SET inflight_turn_id = ? WHERE id = ?`),
+    reserveConversation: db.prepare(
+      `UPDATE general_instances SET conversation_mission_id = ? WHERE id = ? AND conversation_mission_id IS NULL`,
+    ),
     insertGeneralMission: db.prepare(
       `INSERT OR IGNORE INTO general_missions (mission_id, general_id, created_at) VALUES (?, ?, ?)`,
     ),
@@ -914,6 +925,14 @@ export function createGeneralStore(db: GeneralDb) {
     generalOfMission(missionId: string): string | null {
       const row = q.generalOfMission.get(missionId) as { general_id: string } | undefined;
       return row?.general_id ?? null;
+    },
+    /**
+     * The conversation's mission id, fixed before the mission exists when needed (a turn's files go
+     * to that mission's folder, the only one its agent may read). Keeps an id already set.
+     */
+    reserveConversation(generalId: string, missionId: string): string | null {
+      q.reserveConversation.run(missionId, generalId);
+      return (q.instanceById.get(generalId) as { conversation_mission_id: string | null } | undefined)?.conversation_mission_id ?? null;
     },
     setInflightTurn(generalId: string, turnId: string | null): void {
       q.setInflight.run(turnId, generalId);

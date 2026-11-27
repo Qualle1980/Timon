@@ -11,20 +11,24 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi, generalStore } from './db.js';
-import { respawnWithResume, sendToAgent, spawnAgent, steerMission, turnRetryPending } from './agent.js';
+import { loadConfig, respawnWithResume, sendToAgent, spawnAgent, steerMission, turnRetryPending } from './agent.js';
+import { defaultBackendName } from './backends/index.js';
+import { attachmentsRefusal } from './backends/capabilities.js';
 import { durableTurnEnd, onSystemReceiptQueued, receiptOf, type GeneralTurnKey } from './general-turn.js';
-import { composeChatTurn } from './chat-attachments.js';
+import { composeChatTurn, discardChatAttachments, persistChatAttachments, type SkippedAttachment } from './chat-attachments.js';
 import { resolveReplyTo } from './reply-to.js';
 import { mainAgentName } from './main-agent.js';
 import { settingStr } from './settings.js';
 import type { UserEventOrigin } from './user-origin.js';
-import type { TurnReceiptRow } from './general/store.js';
+import type { GeneralAttachment, GeneralInstance, TurnReceiptRow } from './general/store.js';
 import { reduceTurn } from './general/turn-state.js';
 import type { GeneralMode, Surface, TurnMode, TurnState } from './general/types.js';
 
 export const GENERAL_SETTING = 'TIMON_GENERAL';
 const MAX_TEXT = 20_000;
 const MAX_KEY = 200;
+/** Files in one turn, as in the chat composer. */
+const MAX_FILES = 20;
 const TERMINAL: ReadonlySet<TurnState> = new Set<TurnState>(['answered', 'cancelled', 'failed', 'merged', 'uncertain']);
 
 /** `TIMON_GENERAL`: anything but `shadow`/`on` reads `off` (design 7, default off). */
@@ -47,16 +51,23 @@ export interface SubmitInput {
   readonly replyTo?: number | null;
   /** `steer`: redirect the turn in work (Kap. 2 step 5); without one it waits like a message. */
   readonly mode?: TurnMode;
+  /** Files as the chat sends them (`{name, data: base64, mime}`): stored before the receipt, never in it. */
+  readonly attachments?: readonly unknown[];
 }
 
 export type SubmitResult =
-  | { ok: true; generalId: string; missionId: string | null; turnId: string; state: TurnState; duplicate: boolean }
-  | { ok: false; code: 'general_off' | 'not_person' | 'input_invalid' | 'no_main_seat' | 'fingerprint_conflict' | 'busy'; message: string };
+  | { ok: true; generalId: string; missionId: string | null; turnId: string; state: TurnState; duplicate: boolean; skipped?: SkippedAttachment[] }
+  | { ok: false; code: 'general_off' | 'not_person' | 'input_invalid' | 'no_main_seat' | 'fingerprint_conflict' | 'busy' | 'attachments_unsupported'; message: string };
 
 function fingerprintOf(input: SubmitInput): string {
-  // `mode` only when it is a steer: a message keeps the fingerprint it had before S2-2b.
+  // `mode` and files only when present: a plain message keeps the fingerprint it had before S2-2b.
+  const files = (input.attachments ?? []).map((a) => {
+    const f = (a ?? {}) as { name?: unknown; mime?: unknown; data?: unknown };
+    return createHash('sha256').update(JSON.stringify([f.name ?? null, f.mime ?? null, f.data ?? null])).digest('hex');
+  });
   const stable = JSON.stringify({
     text: input.text, replyTo: input.replyTo ?? null, surface: input.surface, ...(input.mode === 'steer' ? { mode: 'steer' } : {}),
+    ...(files.length > 0 ? { files } : {}),
   });
   return createHash('sha256').update(stable).digest('hex');
 }
@@ -76,6 +87,9 @@ export async function submit(input: SubmitInput): Promise<SubmitResult> {
   if (input.mode !== undefined && input.mode !== 'message' && input.mode !== 'steer') {
     return fail('input_invalid', 'mode must be message or steer');
   }
+  if (input.attachments !== undefined && (!Array.isArray(input.attachments) || input.attachments.length > MAX_FILES)) {
+    return fail('input_invalid', `attachments must be a list of at most ${MAX_FILES} files`);
+  }
   const owner = input.actor.userId;
   let instance = generalStore.getInstanceByOwner(owner);
   if (!instance) {
@@ -89,11 +103,24 @@ export async function submit(input: SubmitInput): Promise<SubmitResult> {
     const reply = conv ? resolveReplyTo(conv, { event_id: input.replyTo }) : null;
     if (!reply || !reply.ok) return fail('input_invalid', 'the message replied to is not part of this conversation');
   }
+  const skipped: SkippedAttachment[] = [];
+  let files: GeneralAttachment[] = [];
+  if (input.attachments && input.attachments.length > 0) {
+    const refusal = attachmentsRefusal(backendOf(instance), input.attachments);
+    if (refusal) return fail('attachments_unsupported', refusal);
+    // The files go to the conversation's own folder (the only one its agent may read): its id is
+    // fixed now when the mission does not exist yet; the first delivery spawns with that id.
+    const missionId = generalStore.reserveConversation(instance.id, randomUUID());
+    if (!missionId) return fail('busy', 'the conversation could not be prepared, try again');
+    files = persistChatAttachments(missionId, input.attachments, skipped);
+  }
   const r = generalStore.reserveTurn({
     id: randomUUID(), generalId: instance.id, ownerUserId: owner, kind: 'person', idemKey: input.idempotencyKey,
     fingerprint: fingerprintOf(input), surface: input.surface, mode: input.mode === 'steer' ? 'steer' : null, inputText: input.text,
-    replyTo: input.replyTo == null ? null : String(input.replyTo), now: Date.now(),
+    inputAttachments: files, replyTo: input.replyTo == null ? null : String(input.replyTo), now: Date.now(),
   });
+  // A retry (or a refused write) owns no files: the stored receipt keeps the ones of its first try.
+  if (r.kind !== 'reserved') discardChatAttachments(files);
   if (r.kind === 'conflict') return fail('busy', 'the receipt could not be stored, try again');
   if (r.kind === 'duplicate') {
     if (!r.sameFingerprint) return fail('fingerprint_conflict', 'this idempotencyKey was used for a different input');
@@ -101,7 +128,19 @@ export async function submit(input: SubmitInput): Promise<SubmitResult> {
   }
   await (input.mode === 'steer' ? steerTurn(instance.id, r.turn.id) : pump(instance.id));
   const now = generalStore.getTurn(r.turn.id)!;
-  return { ok: true, generalId: instance.id, missionId: now.missionId, turnId: now.id, state: now.state, duplicate: false };
+  return {
+    ok: true, generalId: instance.id, missionId: now.missionId, turnId: now.id, state: now.state, duplicate: false,
+    ...(skipped.length > 0 ? { skipped } : {}),
+  };
+}
+
+/** The backend the conversation runs on (its override, else the General agent's), as the send route reads it. */
+function backendOf(instance: GeneralInstance): string {
+  const mission = instance.conversationMissionId ? dbApi.getMission(instance.conversationMissionId) : undefined;
+  const agent = instance.agentName ?? mainAgentName();
+  return mission?.backend_override
+    ?? (() => { try { return agent ? loadConfig(agent).backend : undefined; } catch { return undefined; } })()
+    ?? defaultBackendName();
 }
 
 /** The receipt of one of the person's turns (a client asking after a lost answer); foreign = null. */
@@ -220,8 +259,11 @@ async function deliver(generalId: string, turn: TurnReceiptRow): Promise<void> {
       const agentName = instance.agentName ?? mainAgentName();
       if (!agentName) throw new Error('no main agent');
       // The mission acts for the person who owns the General, never with system identity.
-      await spawnAgent(agentName, turn.inputText, { channel: 'general' }, {
+      // The first text is composed like every later one: its files (and a quote) reach the agent.
+      const first = turnText(missionId, turn);
+      await spawnAgent(agentName, first.text, { channel: 'general' }, {
         missionId, general: keyOf(turn), origin: originOf(turn) ?? undefined, ownerUserId: instance.ownerUserId,
+        presentation: first.presentation,
       });
       return;
     }
@@ -249,12 +291,17 @@ async function deliver(generalId: string, turn: TurnReceiptRow): Promise<void> {
   }
 }
 
-/** The stored input as the agent reads it: with the quoted message it replies to. */
+/** The stored input as the agent reads it: with its files and the quoted message it replies to. */
 function turnText(missionId: string, t: TurnReceiptRow): { text: string; presentation?: ReturnType<typeof composeChatTurn>['presentation'] } {
-  if (t.replyTo === null) return { text: t.inputText };
-  const reply = resolveReplyTo(missionId, { event_id: Number(t.replyTo) });
-  if (!reply.ok || !reply.target) throw new Error('the message replied to is gone');
-  return composeChatTurn({ expanded: t.inputText }, [], undefined, undefined, reply.target);
+  const files = [...t.inputAttachments];
+  if (t.replyTo === null && files.length === 0) return { text: t.inputText };
+  let target = null;
+  if (t.replyTo !== null) {
+    const reply = resolveReplyTo(missionId, { event_id: Number(t.replyTo) });
+    if (!reply.ok || !reply.target) throw new Error('the message replied to is gone');
+    target = reply.target;
+  }
+  return composeChatTurn({ expanded: t.inputText }, files, undefined, undefined, target);
 }
 
 function settle(turn: TurnReceiptRow, expected: TurnState, patch: Parameters<typeof generalStore.updateTurn>[2]): void {

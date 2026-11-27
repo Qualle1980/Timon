@@ -7,6 +7,7 @@
  */
 import type { Request, Response, Router } from 'express';
 import { apiError } from '../../api-error.js';
+import { skippedAttachmentsField } from '../../chat-attachments.js';
 import { generalStore } from '../../db.js';
 import { generalMode, submit, turnOf, type SubmitResult } from '../../general-port.js';
 import { turnView } from '../../general/store.js';
@@ -37,6 +38,7 @@ function sendFailure(res: Response, r: Extract<SubmitResult, { ok: false }>): vo
     case 'no_main_seat': res.status(409).json(apiError('general_no_main_seat', r.message)); return;
     case 'fingerprint_conflict': res.status(409).json(apiError('general_fingerprint_conflict', r.message)); return;
     case 'busy': res.status(503).json(apiError('general_busy', r.message)); return;
+    case 'attachments_unsupported': res.status(400).json(apiError('attachments_unsupported', r.message)); return;
   }
 }
 
@@ -49,17 +51,20 @@ export function registerGeneralRoutes(app: Router): void {
     // Only a plain integer: no coercion of objects, booleans or arrays (p13s22codex1).
     const replyTo = body.replyTo == null ? null : typeof body.replyTo === 'number' ? body.replyTo : NaN;
     const mode = body.mode == null ? undefined : body.mode === 'message' || body.mode === 'steer' ? body.mode : null;
-    if (!surface || typeof body.text !== 'string' || typeof body.idempotencyKey !== 'string' || mode === null
+    const attachments = body.attachments == null ? undefined : Array.isArray(body.attachments) ? body.attachments as unknown[] : null;
+    if (!surface || typeof body.text !== 'string' || typeof body.idempotencyKey !== 'string' || mode === null || attachments === null
       || (replyTo !== null && !(Number.isSafeInteger(replyTo) && replyTo > 0))) {
       res.status(400).json(apiError('general_input_invalid', 'text, idempotencyKey and a known surface are required'));
       return;
     }
     const r = await submit({
-      actor: { person: true, userId }, surface, text: body.text, idempotencyKey: body.idempotencyKey, replyTo, mode,
+      actor: { person: true, userId }, surface, text: body.text, idempotencyKey: body.idempotencyKey, replyTo, mode, attachments,
     });
     if (!r.ok) { sendFailure(res, r); return; }
     const turn = generalStore.getTurn(r.turnId)!;
-    res.status(r.duplicate ? 200 : 202).json({ generalId: r.generalId, duplicate: r.duplicate, turn: turnView(turn) });
+    res.status(r.duplicate ? 200 : 202).json({
+      generalId: r.generalId, duplicate: r.duplicate, turn: turnView(turn), ...skippedAttachmentsField(r.skipped ?? []),
+    });
   });
 
   app.get('/api/general/turns/:id', (req, res) => {
