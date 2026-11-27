@@ -240,6 +240,20 @@ test('neutralGitCall fixes hooks, fsmonitor, pager, and diff drivers', () => {
   assert.ok(!('refused' in status) && !status.args.includes('--no-ext-diff'));
 });
 
+test('a path after -- never stands in for a neutralizing option', () => {
+  // Wrong variant: the whole argv is scanned, so a path named `--no-textconv`
+  // (or `--quiet`, `-m`) suppresses the real option before `--`.
+  const call = neutralGitCall(['diff', '--', '--no-textconv', '--no-ext-diff', 'a.txt'], null, {});
+  assert.ok(!('refused' in call));
+  if ('refused' in call) return;
+  const dd = call.args.indexOf('--');
+  const before = call.args.slice(0, dd);
+  assert.ok(before.includes('--no-textconv') && before.includes('--no-ext-diff'), call.args.join(' '));
+  const quiet = neutralGitCall(['checkout', 'main', '--', '--quiet'], [], {});
+  assert.ok(!('refused' in quiet) && quiet.args.slice(0, quiet.args.indexOf('--')).includes('--quiet'));
+  assert.ok('refused' in neutralGitCall(['commit', '--', '-mfake'], [], {}));
+});
+
 test('the PATH git gets loses every folder a mission can write', () => {
   const sep = process.platform === 'win32' ? ';' : delimiter;
   const kept = join(HOME, 'plugins', 'x', 'bin');
