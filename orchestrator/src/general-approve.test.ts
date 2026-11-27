@@ -165,3 +165,28 @@ test('a repo no agent works in is refused as repo_agent_mismatch', async () => {
   assert.equal(r.body.code, 'general_repo_agent_mismatch');
   assert.equal(orphan.dir.length > 0, true);
 });
+
+test('S7-0: the owner reads the plan list and a plan with labelled evidence; another person sees none', async () => {
+  const card = await researchedPlan();
+  const get = async (path: string, person: 'dev' | 'other') => {
+    const r = await fetch(base + path, { headers: { 'x-test-person': person } });
+    return { status: r.status, body: await r.json() as Record<string, any> };
+  };
+  const list = await get('/api/general/plans', 'dev');
+  assert.equal(list.status, 200);
+  const row = (list.body.plans as Record<string, any>[]).find((p) => p.id === card.planId)!;
+  assert.equal(row.state, 'researched');
+  assert.equal(row.percent, 25);
+  const one = await get(`/api/general/plans/${card.planId}`, 'dev');
+  assert.equal(one.status, 200);
+  const origins = new Map((one.body.evidence as Record<string, any>[]).map((e) => [e.kind, e.origin]));
+  assert.equal(origins.get('memory'), 'daemon_search');
+  assert.equal(origins.get('inventory'), 'daemon_search');
+  assert.equal(origins.get('upstream'), 'model', '{none, reason} is the model\'s statement');
+  assert.equal(origins.get('license'), 'model');
+  assert.ok((one.body.transitions as unknown[]).length >= 2);
+  assert.deepEqual((await get('/api/general/plans', 'other')).body.plans, []);
+  assert.equal((await get(`/api/general/plans/${card.planId}`, 'other')).status, 404);
+  const asGeneral = await fetch(base + `/api/general/plans/${card.planId}`, { headers: { authorization: `Bearer ${generalToken}` } });
+  assert.equal(asGeneral.status, 403, 'the General reads its plans through its tools, not the person\'s view');
+});

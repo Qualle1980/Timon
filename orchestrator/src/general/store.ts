@@ -452,6 +452,7 @@ export function createGeneralStore(db: GeneralDb) {
 
   const q = {
     planById: db.prepare(`SELECT * FROM general_plans WHERE id = ?`),
+    plansOfGeneral: db.prepare(`SELECT id FROM general_plans WHERE general_id = ? ORDER BY updated_at DESC, id ASC LIMIT ?`),
     stepsOf: db.prepare(`SELECT * FROM general_plan_steps WHERE plan_id = ? ORDER BY ord ASC`),
     stepExists: db.prepare(`SELECT 1 FROM general_plan_steps WHERE plan_id = ? AND id = ?`),
     insertPlan: db.prepare(
@@ -684,6 +685,12 @@ export function createGeneralStore(db: GeneralDb) {
         const seq = appendTransition(plan.id, plan.version, null, plan.state, actor, 'submit', now);
         return { kind: 'ok' as const, seq };
       }, () => ({ kind: 'conflict' as const }));
+    },
+
+    /** The General's plans, most recently changed first (the person's plan list). */
+    listPlans(generalId: string, limit: number): Plan[] {
+      return (q.plansOfGeneral.all(generalId, limit) as { id: string }[])
+        .map((r) => readPlan(r.id)).filter((p): p is NonNullable<typeof p> => p !== null).map(stripPrev);
     },
 
     getPlan(id: string): Plan | null {
