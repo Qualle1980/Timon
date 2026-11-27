@@ -2754,8 +2754,10 @@ async function spawnTurn(args: {
       // The cause observed on the stream (`exhausted` on a 402), never a
       // hardcoded `rate_limit`: it is what the Kanban will show.
       dbApi.setMissionInterrupted(missionId, agent.interruptedBy ?? 'rate_limit');
-      publishTurnComplete({ kind: 'turn_complete', missionId, outcome: 'failed' });
+      // The open General turn got no `result`: closed as process_ended BEFORE the generic end,
+      // which would otherwise take its receipt id without a reason (p13s2acodex2 Nr. 2).
       endOpenGeneralTurns(missionId, 'failed');
+      publishTurnComplete({ kind: 'turn_complete', missionId, outcome: 'failed' });
       return;
     }
     // Fresh-fallback: the backend exited because the session to resume
@@ -2781,13 +2783,20 @@ async function spawnTurn(args: {
           `[${backend.name}:${missionId.slice(0, 8)}] fresh-fallback failed: ${(err as Error).message}\n`,
         );
         // A person's stop during the replay already closed the mission, and said so.
-        if (stoppedByPerson(missionId)) return;
+        if (stoppedByPerson(missionId)) {
+          endOpenGeneralTurns(missionId, 'cancelled');
+          return;
+        }
         // Nobody may replay it any more: between two turns, as after any one-shot exit.
         if (err instanceof BackgroundCallWithdrawnError) {
           logTurnNotSent(missionId, err.message);
           publishTurnComplete({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
+          endOpenGeneralTurns(missionId, 'failed');
           return;
         }
+        // The turn kept open for the replay never ran: closed before the mission ends, or the
+        // next resume's end would be given to it (p13s2acodex2 Nr. 1).
+        endOpenGeneralTurns(missionId, 'failed');
         const reason = dbApi.finishMission(missionId, 'failed', exitCode ?? 1, 'crash');
         bus.publish({ kind: 'mission_complete', missionId, status: 'failed', exitCode: exitCode ?? 1, reason });
         appendAgentLog(agentName, {
@@ -2891,8 +2900,10 @@ async function spawnTurn(args: {
       // One-shot backend, clean exit: the mission stays 'running' in the DB
       // so a follow-up user message can re-spawn into the same chat. We
       // just emit a turn_complete event for UI breadcrumbs.
-      publishTurnComplete({ kind: 'turn_complete', missionId, outcome: agent.lastTurnFailed ? 'failed' : 'completed' });
+      // A General turn still open here had no `result`: process_ended first, so the generic
+      // end cannot hand it `completed` (p13s2acodex2 Nr. 2).
       endOpenGeneralTurns(missionId, 'failed');
+      publishTurnComplete({ kind: 'turn_complete', missionId, outcome: agent.lastTurnFailed ? 'failed' : 'completed' });
     }
   });
   // A person stopped it while the launch was being prepared, when there was no

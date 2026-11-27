@@ -27,7 +27,7 @@ const { turnEndOf, durableTurnEnd, receiptOf } = await import('./general-turn.js
 const { reduceTurn } = await import('./general/turn-state.js');
 type BusEvent = import('./bus.js').BusEvent;
 
-type Fake = { written: string[]; line: (event: unknown) => void; exit: (code: number) => void };
+type Fake = { written: string[]; line: (event: unknown) => void; exit: (code: number) => void; err: (text: string) => void };
 const children: Fake[] = [];
 let onSpawn: (() => void) | null = null;
 const host = getHost();
@@ -42,7 +42,7 @@ host.spawn = (() => {
   child.stdin.resume();
   const exit = (code: number) => { child.exitCode = code; child.emit('exit', code); child.emit('close', code); };
   child.kill = (() => { setImmediate(() => exit(143)); return true; }) as typeof child.kill;
-  children.push({ written, exit, line: (event) => { child.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`)); } });
+  children.push({ written, exit, err: (text) => { child.stderr.emit('data', Buffer.from(text)); }, line: (event) => { child.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`)); } });
   return child;
 }) as typeof host.spawn;
 
@@ -89,12 +89,12 @@ const userEvents = (missionId: string) => dbApi.listEvents(missionId)
 const systemTurns = () => generalStore.listInbox(GENERAL_ID).filter((t) => t.kind === 'system');
 
 /** A General mission spawned through the boundary with its first person turn (what S2 will do). */
-async function generalMission(first = 'first question'): Promise<{ missionId: string; first: string; fake: Fake }> {
+async function generalMission(first = 'first question', agent = AGENT): Promise<{ missionId: string; first: string; fake: Fake }> {
   const missionId = randomUUID();
   generalStore.linkGeneralMission({ generalId: GENERAL_ID, missionId, now: now() });
   const turn = reserve(first);
   link(turn, missionId);
-  await spawnAgent(AGENT, first, undefined, { missionId, general: key(turn) });
+  await spawnAgent(agent, first, undefined, { missionId, general: key(turn) });
   missions.push(missionId);
   const fake = children.at(-1)!;
   fake.line({ type: 'system', subtype: 'init', session_id: `sess-${missionId.slice(0, 6)}` });
@@ -435,4 +435,94 @@ test('spawnAgent with opts.parentMissionId of a General mission is refused like 
   const count = (db.prepare('SELECT COUNT(*) AS n FROM missions').get() as { n: number }).n;
   await assert.rejects(spawnAgent(AGENT, 'child work', undefined, { parentMissionId: missionId }), GeneralNoDirectWorkError);
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM missions').get() as { n: number }).n, count, 'no mission row');
+});
+
+// --- S2a-fix2 (Codex p13s2acodex2): every exit path closes the open General turn as process_ended ---
+
+const { registerDialect, registerProfile } = await import('./backends/registry.js');
+type Dialect = import('./backends/types.js').Dialect;
+type NormalizedEvent = import('./backends/types.js').NormalizedEvent;
+const ONE_SHOT = 's2a-one-shot';
+const { witnessCli } = await import('../tests/helpers/witness-cli.js');
+const WITNESS_CLI = witnessCli(tmpdir(), 's2a-witness');
+const oneShot: Dialect = {
+  defaultCmd: WITNESS_CLI, persistentProcess: false, finishMissionOnExit: false,
+  sessionResumable: true, sessionStore: 'global', permissionModel: 'none', rateLimitReporting: 'none', hostedConnectors: false,
+  async buildSpawn(opts) { return { cmd: WITNESS_CLI, args: [], cwd: opts.cfg.cwd, initialStdin: null }; },
+  writeUserInput() {},
+  parseLine(line) {
+    const raw = JSON.parse(line) as { type: string };
+    return [{ type: raw.type, payload: raw } as NormalizedEvent];
+  },
+  extractSessionId(event) { return (event.payload as { session_id?: string }).session_id ?? null; },
+  isSessionNotFoundError(stderr) { return stderr.includes('No conversation found'); },
+};
+registerDialect(`${ONE_SHOT}-test`, ONE_SHOT, oneShot);
+registerProfile(`${ONE_SHOT}-test`, {
+  id: ONE_SHOT, dialect: ONE_SHOT, label: 'One shot', vendor: 'Test', custom: true,
+  defaultModel: 'witness', models: [{ slug: 'witness', label: 'Witness' }],
+});
+upsertAgent({
+  name: `${AGENT}-one-shot`, system_prompt: 'witness — does nothing.',
+  config: { cwd: tmpdir(), backend: ONE_SHOT, skills: [], mcp_servers: [], memory_scope: 'NONE' },
+});
+
+test('fix2 Nr. 2: a one-shot exit 0 without a result closes A as failed (process_ended), not as completed', async () => {
+  // Wrong variant: the generic clean-exit turn_complete takes the id of A and reports it completed.
+  const ends = turnCompletes();
+  try {
+    const { missionId, first, fake } = await generalMission('work A', `${AGENT}-one-shot`);
+    await waitUntil(() => generalStore.getTurn(first)!.state === 'delivered', 'A delivered');
+    fake.exit(0);
+    await waitUntil(() => ends.ids(missionId).includes(first), 'A closed');
+    const endA = ends.all(missionId).filter((ev) => ev.generalTurnId === first);
+    assert.equal(endA.length, 1, 'A closed once');
+    assert.equal(endA[0]!.outcome, 'failed');
+    assert.equal(endA[0]!.reason, 'process_ended');
+  } finally { ends.stop(); }
+});
+
+test('fix2 Nr. 1: a fresh fallback that fails closes B before the mission ends', async () => {
+  // Wrong variant: the catch publishes only mission_complete and B stays open (a later turn would take its end).
+  const ends = turnCompletes();
+  try {
+    const { missionId, first, fake } = await generalMission('work A', `${AGENT}-one-shot`);
+    fake.line(SUCCESS);
+    await waitUntil(() => ends.ids(missionId).includes(first), 'A answered');
+    fake.exit(0);
+    await waitUntil(() => !isRunning(missionId), 'the first process to leave');
+    const b = reserve('B on a lost session');
+    link(b, missionId);
+    let spawns = 0;
+    onSpawn = () => { spawns++; if (spawns === 2) throw new Error('fresh launch refused'); };
+    try {
+      assert.equal(await respawnWithResume(missionId, 'B on a lost session', undefined, null, undefined, undefined, { general: key(b) }), true);
+      await waitUntil(() => spawns === 1, 'the resume process');
+      await waitUntil(() => generalStore.getTurn(b)!.state === 'delivered', 'B delivered');
+      const resumed = children.at(-1)!;
+      resumed.err('No conversation found with session ID sess-x');
+      resumed.exit(1);
+      await waitUntil(() => ends.ids(missionId).includes(b), 'B closed after the failed fallback');
+    } finally { onSpawn = null; }
+    const endB = ends.all(missionId).filter((ev) => ev.generalTurnId === b);
+    assert.equal(endB.length, 1, 'B closed once');
+    assert.equal(endB[0]!.outcome, 'failed');
+  } finally { ends.stop(); }
+});
+
+// Last in the file: a rate limit sidelines the backend for the rest of the process.
+test('fix2 Nr. 2: a rate-limited exit closes A with reason process_ended', async () => {
+  // Wrong variant: the generic rate-limit turn_complete takes the id of A without reason.
+  const ends = turnCompletes();
+  try {
+    const { missionId, first, fake } = await generalMission('work A');
+    await waitUntil(() => generalStore.getTurn(first)!.state === 'delivered', 'A delivered');
+    fake.line({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 3600 } });
+    fake.exit(1);
+    await waitUntil(() => ends.ids(missionId).includes(first), 'A closed');
+    const endA = ends.all(missionId).filter((ev) => ev.generalTurnId === first);
+    assert.equal(endA.length, 1, 'A closed once');
+    assert.equal(endA[0]!.outcome, 'failed');
+    assert.equal(endA[0]!.reason, 'process_ended');
+  } finally { ends.stop(); }
 });
