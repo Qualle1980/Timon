@@ -22,7 +22,10 @@ import {
   asBackendName, assertBackendEnabled, defaultBackendName, isBackendName, backendCapabilities, backendForModel, catalogClaimsModel,
   type BackendName,
 } from './backends/index.js';
-import { whenProvidersLoaded } from './backends/registry.js';
+import { installedProfiles, whenProvidersLoaded } from './backends/registry.js';
+import { baseBackendId } from './backends/instance-id.js';
+import { familyOfBrand, familyOfModel, independentReviewRoute, type LlmRun, type ReviewRoute } from './review-independence.js';
+import { settingBool } from './settings.js';
 import {
   createWorktree, isGitRepo, currentBranch, refreshWorktreeBase, prepareWorktreeDependencies,
   refreshMergeMessage, integrateMergeMessage, branchExists,
@@ -54,7 +57,7 @@ import { chainLanding } from './chain-landing.js';
 import { spawnWideningRefusal } from './users/privileged-overrides.js';
 import { isMirrorTask } from './task-mirror.js';
 import {
-  backendResumeRoute, cooldownReason, fallbackFor, interruptionForCooldown, noteBackendRateLimit, redirectTaskSpawn, switchSeriesToFallback,
+  backendResumeRoute, cooldownReason, fallbackFor, interruptionForCooldown, isBackendCoolingDown, noteBackendRateLimit, redirectTaskSpawn, switchSeriesToFallback,
 } from './backend-fallback.js';
 import { seriesLlmChoice } from './series-service.js';
 import { autoCloseEvidence } from './task-close-evidence.js';
@@ -893,6 +896,62 @@ export function blockIfBackendCannot(task: TaskRow, backend: BackendName, attach
   return true;
 }
 
+/** Vendor family of a backend running a model (P15): the model's declared vendor, else the provider's own. */
+function providerFamily(backend: string, model: string | null): string | null {
+  const base = baseBackendId(backend);
+  // Raw profiles, not the overlay: a logo the user picked is no proof of who runs the model.
+  const brand = installedProfiles().find((profile) => profile.id === base)?.brand;
+  return familyOfModel(model) ?? familyOfBrand(brand);
+}
+
+/** Backend and model of every mission that wrote code in the chain `review` judges (all iterations). */
+function chainBuilders(review: TaskRow): LlmRun[] {
+  const deps = (() => { try { return JSON.parse(review.deps) as string[]; } catch { return []; } })();
+  const codes = new Map<string, TaskRow>();
+  const rootId = review.verification_root_id
+    ?? deps.map((id) => dbApi.getTask(id)).find((t) => t?.type === 'code')?.verification_root_id
+    ?? null;
+  if (rootId) {
+    for (const t of dbApi.listTasksByVerificationRoot(rootId)) if (t.type === 'code') codes.set(t.id, t);
+    const root = dbApi.getTask(rootId);
+    if (root?.type === 'code') codes.set(root.id, root);
+  }
+  for (const id of deps) {
+    const t = dbApi.getTask(id);
+    if (t?.type === 'code') codes.set(t.id, t);
+  }
+  return [...codes.values()].flatMap((code) => dbApi.listMissionsByTask(code.id).map((mission) => {
+    const cfg = (() => { try { return loadConfig(mission.agent_name); } catch { return null; } })();
+    return {
+      backend: mission.backend_override ?? cfg?.backend ?? defaultBackendName(),
+      model: mission.model_override ?? cfg?.model ?? null,
+    };
+  }));
+}
+
+/**
+ * The route of a review on its final backend (P15): kept when another vendor than every builder
+ * runs it, moved to another vendor when one is usable, otherwise null after BLOCKING the review
+ * with the reason. Other task types keep their route.
+ */
+export function routeReviewIndependently(task: TaskRow, backend: string, model: string | null): ReviewRoute | null {
+  if (task.type !== 'review') return { ok: true, backend, model, switched: false };
+  const route = independentReviewRoute(backend, model, {
+    enabled: () => settingBool('TIMON_REVIEW_INDEPENDENT_PROVIDER'),
+    builders: () => chainBuilders(task),
+    family: providerFamily,
+    candidates: () => installedProfiles().map((profile) => profile.id),
+    usable: (candidate) => {
+      if (!isBackendName(candidate) || isBackendCoolingDown(candidate)) return false;
+      try { assertBackendEnabled(candidate); } catch { return false; }
+      return capabilityRefusal(task, candidate) === null;
+    },
+  });
+  if (route.ok) return route;
+  blockTask(task, route.reason, daemonMessage('review_not_independent', { cause: route.cause, builders: route.builders }));
+  return null;
+}
+
 /** BLOCKED with the reason when this host has no git for a code/review/merge task (TODO #275). */
 export function blockIfGitMissing(task: TaskRow, capabilities?: readonly string[]): boolean {
   const cwd = (() => { try { return loadConfig(task.agent_name).cwd ?? null; } catch { return null; } })();
@@ -1328,13 +1387,26 @@ async function dispatch(): Promise<void> {
         // fallbackFor).
         { backend: task.fallback_backend_override, model: task.fallback_model_override },
       );
-      const backend = redirect?.backend ?? spec.backend;
-      const model = redirect ? redirect.model : spec.model;
+      let backend = redirect?.backend ?? spec.backend;
+      let model = redirect ? redirect.model : spec.model;
       if (redirect) {
         console.warn(
           `[dispatcher] task ${taskId} redirected to ${redirect.backend} ` +
           `(planned backend ${cooldownReason(spec.backend ?? loadConfig(effectiveAgentName).backend)})`,
         );
+      }
+      // A review runs on another vendor than the code it judges (P15), decided on the final
+      // backend: a quota redirect may land on the builder's own vendor.
+      if (task.type === 'review') {
+        const agentCfg = loadConfig(effectiveAgentName);
+        const planned = backend ?? agentCfg.backend ?? defaultBackendName();
+        const route = routeReviewIndependently(task, planned, model ?? (backend ? null : agentCfg.model ?? null));
+        if (!route?.ok) continue;
+        if (route.switched) {
+          console.warn(`[dispatcher] review ${taskId} moved from ${planned} to ${route.backend}: same vendor as the code it judges (P15)`);
+          backend = route.backend as BackendName;
+          model = null;
+        }
       }
       // Checked on the FINAL backend (a quota fallback may land on one that
       // cannot) and BEFORE `resolveWorktree`, which creates the worktree and
