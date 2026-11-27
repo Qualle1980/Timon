@@ -375,6 +375,10 @@ export const SETTINGS: SettingDef[] = [
     label: 'Max memory search results', advanced: true,
     description: "Number of results returned by a memory search." },
 
+  { key: 'TIMON_VAULT_PATH', type: 'string', default: '', group: 'Memory — injection', owner: '@timon/memory', input: 'directory',
+    label: 'Obsidian vault folder', advanced: true,
+    description: "Folder of an Obsidian vault. Empty: the vault tools are off. Agents search it; a change is only a proposal with a diff that a person approves, a snapshot is kept before each write, and notes are never removed." },
+
   // ── Memory: fact capture ──────────────────────────────────────────────
   { key: 'TIMON_FACT_CAPTURE_ENABLED', type: 'bool', default: false, group: 'Memory — capture',
     label: 'Capture facts at the end of a mission',
