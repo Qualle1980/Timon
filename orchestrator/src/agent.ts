@@ -4377,8 +4377,11 @@ export async function steerMission(
     // instruction behind the stopped turn, so the next `result` is still its.
     live.steerCancelled = true;
     await session.cancel();
-    await turnEnded(live, STEER_CANCEL_WAIT_MS);
+    await turnEnded(live, steerCancelWaitMs());
     if (running.get(missionId) !== live) return { outcome: 'unsupported' };
+    // P13 S2-2b fix: a General steer is never sent while the stopped turn is still open (two turns
+    // delivered at once): its receipt stays linked and the queue delivers it after A's end.
+    if (general && live.turnActive) return { outcome: 'unsupported', general: 'queued' };
     const sent = await sendToAgent(missionId, cleaned, images, origin, presentation, undefined, turn);
     return sent === 'delivered' ? { outcome: 'steered', method: 'restart', ...queued } : { outcome: 'unsupported' };
   }
@@ -4389,6 +4392,10 @@ export async function steerMission(
 
 /** How long a steered protocol turn may take to acknowledge its cancel. */
 const STEER_CANCEL_WAIT_MS = 5_000;
+function steerCancelWaitMs(): number {
+  const n = Number(process.env.TIMON_STEER_CANCEL_WAIT_MS);
+  return Number.isFinite(n) && n > 0 ? n : STEER_CANCEL_WAIT_MS;
+}
 
 /** Resolves once the turn is over (or the process gone), at most after `maxMs`. */
 async function turnEnded(live: RunningAgent, maxMs: number): Promise<void> {

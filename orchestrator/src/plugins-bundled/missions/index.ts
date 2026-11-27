@@ -17,7 +17,7 @@ import { startPermissionExpiry } from '../../permissions.js';
 import { startMissionTitles } from '../../mission-titles.js';
 import { purgeChatAttachments } from '../../chat-attachments.js';
 import { purgeProviderScratch, trimProviderCaches } from '../../backends/provider-scratch.js';
-import { dbApi } from '../../db.js';
+import { dbApi, generalStore } from '../../db.js';
 import { purgeMissionTmpDirs, purgeOrphanAgentPackageCaches } from '../../mission-fence-target.js';
 import { agentDir, TIMON_HOME } from '../../paths.js';
 import { settingNum } from '../../settings.js';
@@ -48,9 +48,10 @@ const PURGE_EVERY_MS = 3_600_000;
  * its age. That is the whole point of naming the directories: a blind cleanup
  * could always delete a file an agent still needs.
  */
-function missionLifetime(missionId: string): { live: boolean; endedAt: number | null } | null {
+export function missionLifetime(missionId: string): { live: boolean; endedAt: number | null } | null {
   const mission = dbApi.getMission(missionId);
-  if (!mission) return null; // orphan: the caller falls back on the directory date
+  // P13: a General conversation's files wait for its first spawn (no row yet): never an orphan.
+  if (!mission) return generalStore.isConversation(missionId) ? { live: true, endedAt: null } : null; // else orphan: folder date
   return { live: mission.status === 'running' || mission.ended_at == null, endedAt: mission.ended_at };
 }
 

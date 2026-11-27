@@ -91,7 +91,9 @@ export function persistChatAttachments(
   // the name announced to the agent stays the one the human attached.
   const dir = join(chatAttachmentsRoot(), safeAttachmentName(missionId), randomUUID());
   const saved: PersistedAttachment[] = [];
+  const used = new Set<string>();
   let total = 0;
+  try {
   for (const raw of inputs as ChatAttachmentInput[]) {
     if (!raw || typeof raw !== 'object' || typeof raw.data !== 'string') continue;
     const name = safeAttachmentName(raw.name);
@@ -112,19 +114,38 @@ export function persistChatAttachments(
       continue;
     }
     if (saved.length === 0) mkdirSync(dir, { recursive: true, mode: 0o700 });
-    // The name stays readable for the agent; the folder's uuid is enough to avoid
-    // any collision between two turns.
-    const full = join(dir, name);
+    // The name stays readable for the agent; the folder's uuid avoids a collision between two
+    // turns, a numbered name one between two files of the same turn (two `report.txt`).
+    const unique = uniqueName(name, used);
+    used.add(unique.toLowerCase());
+    const full = join(dir, unique);
     writeFileSync(full, bytes);
     total += bytes.length;
     saved.push({
-      name,
+      name: unique,
       path: full,
       size: bytes.length,
       mime: typeof raw.mime === 'string' && raw.mime ? raw.mime : 'application/octet-stream',
     });
   }
+  } catch (err) {
+    // A write failed midway (disk full): the files already written belong to no turn.
+    discardChatAttachments(saved);
+    throw err;
+  }
   return saved;
+}
+
+/** `report.txt`, then `report (2).txt`… — case-insensitive, as on Windows and macOS disks. */
+function uniqueName(name: string, used: ReadonlySet<string>): string {
+  if (!used.has(name.toLowerCase())) return name;
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '';
+  for (let n = 2; ; n++) {
+    const candidate = `${stem} (${n})${ext}`;
+    if (!used.has(candidate.toLowerCase())) return candidate;
+  }
 }
 
 /**

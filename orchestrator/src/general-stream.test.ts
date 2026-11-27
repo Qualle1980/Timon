@@ -218,8 +218,18 @@ test('pruning keeps the newest events and raises the floor', () => {
   const me = person();
   for (let i = 0; i < GENERAL_EVENTS_KEEP + 120; i++) reserve(me, `n${i}`);
   const kept = db.prepare(`SELECT COUNT(*) AS n FROM general_events WHERE owner_user_id = ?`).get(me.userId) as { n: number };
-  assert.ok(kept.n <= GENERAL_EVENTS_KEEP + 100 && kept.n >= GENERAL_EVENTS_KEEP, `kept ${kept.n}`);
+  assert.equal(kept.n, GENERAL_EVENTS_KEEP);
   const floor = db.prepare(`SELECT pruned_through AS t FROM general_event_floor WHERE owner_user_id = ?`).get(me.userId) as { t: number };
   assert.ok(floor.t > 0);
   assert.equal(generalStore.eventsAfter(me.userId, floor.t - 1, 10).gap, true);
+});
+
+test('fix1 Nr. 6: two people writing in turn are both pruned (wrong: pruning on every 100th global id skips the owner on odd ids)', () => {
+  const a = person();
+  const b = person();
+  for (let i = 0; i < GENERAL_EVENTS_KEEP + 60; i++) { reserve(a, `a${i}`); reserve(b, `b${i}`); }
+  for (const p of [a, b]) {
+    const n = (db.prepare(`SELECT COUNT(*) AS n FROM general_events WHERE owner_user_id = ?`).get(p.userId) as { n: number }).n;
+    assert.equal(n, GENERAL_EVENTS_KEEP, p.userId);
+  }
 });

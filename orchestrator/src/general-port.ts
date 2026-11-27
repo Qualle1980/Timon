@@ -112,7 +112,11 @@ export async function submit(input: SubmitInput): Promise<SubmitResult> {
     // fixed now when the mission does not exist yet; the first delivery spawns with that id.
     const missionId = generalStore.reserveConversation(instance.id, randomUUID());
     if (!missionId) return fail('busy', 'the conversation could not be prepared, try again');
-    files = persistChatAttachments(missionId, input.attachments, skipped);
+    try {
+      files = persistChatAttachments(missionId, input.attachments, skipped);
+    } catch (err) {
+      return fail('busy', `the files could not be stored: ${(err as Error).message}`);
+    }
   }
   const r = generalStore.reserveTurn({
     id: randomUUID(), generalId: instance.id, ownerUserId: owner, kind: 'person', idemKey: input.idempotencyKey,
@@ -193,11 +197,13 @@ async function steerOnce(generalId: string, turnId: string): Promise<void> {
     const { text, presentation } = turnText(a.missionId, b);
     const r = await steerMission(a.missionId, text, originOf(b), undefined, presentation, keyOf(b));
     const now = generalStore.getTurn(turnId)!;
+    const aNow = generalStore.getTurn(a.id)!;
     if (r.general === 'uncertain' && now.state === 'reserved') {
       settle(now, 'reserved', { state: 'uncertain', error: 'the steer was sent, its acknowledgement was lost' });
-    } else if (now.state === 'linked' || now.state === 'delivered') {
+    } else if (now.state === 'delivered' || (now.state === 'linked' && TERMINAL.has(aNow.state))) {
       generalStore.setInflightTurn(generalId, now.id);
     }
+    // Linked while A still runs (its cancel was not acknowledged in time): B waits for A's end.
   } catch (err) {
     const cur = generalStore.getTurn(turnId);
     if (cur && !TERMINAL.has(cur.state)) {
@@ -223,7 +229,8 @@ async function pumpOnce(generalId: string): Promise<void> {
     generalStore.setInflightTurn(generalId, null);
   }
   // A waiting steer goes first: it was meant for the turn that just ended, not after the others.
-  const waiting = generalStore.listInbox(generalId).filter((t) => t.state === 'reserved');
+  // `linked` too: a steer whose stopped turn had not ended yet waits linked for its delivery.
+  const waiting = generalStore.listInbox(generalId).filter((t) => t.state === 'reserved' || t.state === 'linked');
   const next = waiting.find((t) => t.mode === 'steer') ?? waiting[0];
   if (!next) return;
   generalStore.setInflightTurn(generalId, next.id);
@@ -246,6 +253,13 @@ function originOf(t: TurnReceiptRow): UserEventOrigin | null {
 
 /** Steps 6-7: link before the start, spawn in process with the same id, or deliver to the live mission. */
 async function deliver(generalId: string, turn: TurnReceiptRow): Promise<void> {
+  if (turn.state === 'reserved' && turn.steerMethod === 'native') {
+    // A native steer send began (a crash before its ack): it may hold in the backend, never resend.
+    settle(turn, 'reserved', { state: 'uncertain', error: 'a native steer send began before a restart' });
+    generalStore.setInflightTurn(generalId, null);
+    queueMicrotask(() => { void pump(generalId); });
+    return;
+  }
   const instance = generalStore.getInstance(generalId)!;
   const now = Date.now();
   try {
@@ -343,7 +357,8 @@ export function recoverGeneral(generalId: string): void {
   const instance = generalStore.getInstance(generalId);
   if (!instance) return;
   for (const t of generalStore.listInbox(generalId)) {
-    if (t.state === 'reserved') continue;
+    // A reserved receipt waits, unless a native steer send began: it may have arrived (never resent).
+    if (t.state === 'reserved' && t.steerMethod !== 'native') continue;
     if (t.state === 'delivered' && t.missionId && t.userEventId !== null) {
       const end = durableTurnEnd(t.missionId, t.userEventId);
       if (end) {

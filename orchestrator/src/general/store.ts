@@ -183,7 +183,6 @@ export interface GeneralEventRow {
 
 /** Events kept per person; older ones are pruned and a reader behind them gets a reset. */
 export const GENERAL_EVENTS_KEEP = 1000;
-const PRUNE_EVERY = 100;
 
 export interface TransitionInput {
   readonly planId: string;
@@ -527,6 +526,7 @@ export function createGeneralStore(db: GeneralDb) {
       `INSERT OR IGNORE INTO general_missions (mission_id, general_id, created_at) VALUES (?, ?, ?)`,
     ),
     isGeneralMission: db.prepare(`SELECT 1 FROM general_missions WHERE mission_id = ?`),
+    conversationOf: db.prepare(`SELECT 1 FROM general_instances WHERE conversation_mission_id = ?`),
     generalOfMission: db.prepare(`SELECT general_id FROM general_missions WHERE mission_id = ?`),
     turnById: db.prepare(`SELECT * FROM general_turns WHERE id = ?`),
     turnByKey: db.prepare(`SELECT * FROM general_turns WHERE owner_user_id = ? AND idem_key = ?`),
@@ -585,13 +585,13 @@ export function createGeneralStore(db: GeneralDb) {
     const row = q.turnById.get(turnId) as TurnRow | undefined;
     if (!row) return;
     const id = Number(q.insertEvent.run(row.general_id, row.owner_user_id, 'general_turn', JSON.stringify(turnView(toTurn(row))), now).lastInsertRowid);
-    if (id % PRUNE_EVERY === 0) {
-      const cut = q.pruneCutoff.get(row.owner_user_id, GENERAL_EVENTS_KEEP) as { id: number } | undefined;
-      if (cut) {
-        q.pruneEvents.run(row.owner_user_id, cut.id);
-        q.setFloor.run(row.owner_user_id, cut.id);
-      }
+    // Per owner, on each of its inserts (one indexed lookup): a shared id counter decides nothing.
+    const cut = q.pruneCutoff.get(row.owner_user_id, GENERAL_EVENTS_KEEP) as { id: number } | undefined;
+    if (cut) {
+      q.pruneEvents.run(row.owner_user_id, cut.id);
+      q.setFloor.run(row.owner_user_id, cut.id);
     }
+
     notify(row.owner_user_id);
   }
 
@@ -917,6 +917,10 @@ export function createGeneralStore(db: GeneralDb) {
         q.insertGeneralMission.run(input.missionId, input.generalId, input.now);
         q.setConversation.run(input.missionId, input.generalId);
       });
+    },
+    /** A General's conversation id (also before its mission row exists: files already wait there). */
+    isConversation(missionId: string): boolean {
+      return q.conversationOf.get(missionId) !== undefined;
     },
     isGeneralMission(missionId: string): boolean {
       return q.isGeneralMission.get(missionId) !== undefined;

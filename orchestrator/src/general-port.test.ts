@@ -12,7 +12,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { waitUntil } from '../tests/helpers/wait-until.js';
@@ -24,6 +24,7 @@ const { dbApi, generalStore } = await import('./db.js');
 const { setSetting, invalidateSettingsCache } = await import('./settings.js');
 const { submit, turnOf, startGeneralQueue, recoverGeneral } = await import('./general-port.js');
 const { chatAttachmentsRoot } = await import('./chat-attachments.js');
+const { missionLifetime } = await import('./plugins-bundled/missions/index.js');
 
 type Fake = { written: string[]; line: (event: unknown) => void; exit: (code: number) => void };
 const children: Fake[] = [];
@@ -535,4 +536,112 @@ test('files on a backend that cannot open them: attachments_unsupported, no rece
   if (!r.ok) assert.equal(r.code, 'attachments_unsupported');
   assert.equal(generalStore.listInbox(generalId).length, 0, 'no receipt');
   assert.equal(generalStore.getInstance(generalId)!.conversationMissionId, null, 'no folder reserved');
+});
+
+// --- S2-2b fix1 (Codex p13s22bcodex1) ---
+
+test('fix1 Nr. 1: a native steer marker left by a crash is uncertain on restart and never delivered (wrong: the queue sends B as a prompt)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const r = generalStore.reserveTurn({
+    id: randomUUID(), generalId, ownerUserId: userId, kind: 'person', idemKey: randomUUID(), fingerprint: 'f',
+    surface: 'desktop', mode: 'steer', inputText: 'steer that may have arrived', now: Date.now(),
+  });
+  assert.equal(r.kind, 'reserved'); if (r.kind !== 'reserved') return;
+  assert.equal(generalStore.updateTurn(r.turn.id, 'reserved', { steerMethod: 'native' }, Date.now()), 'ok');
+  const spawned = children.length;
+  recoverGeneral(generalId);
+  assert.equal(state(r.turn.id), 'uncertain');
+  // Second line: a native marker reaching deliver() (no restart in between) is settled, not sent.
+  const r2 = generalStore.reserveTurn({
+    id: randomUUID(), generalId, ownerUserId: userId, kind: 'person', idemKey: randomUUID(), fingerprint: 'f',
+    surface: 'desktop', mode: 'steer', inputText: 'second marker', now: Date.now(),
+  });
+  if (r2.kind !== 'reserved') return;
+  generalStore.updateTurn(r2.turn.id, 'reserved', { steerMethod: 'native' }, Date.now());
+  const { pump } = await import('./general-port.js');
+  await pump(generalId);
+  assert.equal(state(r2.turn.id), 'uncertain');
+  assert.equal(children.length, spawned, 'nothing launched');
+});
+
+test('fix1 Nr. 2: an ACP cancel not acknowledged in time leaves B linked behind A, delivered only after A ends (wrong: two turns delivered)', async (t) => {
+  mode('on');
+  process.env.TIMON_STEER_CANCEL_WAIT_MS = '150';
+  t.after(() => { delete process.env.TIMON_STEER_CANCEL_WAIT_MS; });
+  const { getBackend } = await import('./backends/index.js');
+  const backend = getBackend('claude');
+  const openSession = backend.openSession;
+  t.after(() => { backend.openSession = openSession; });
+  const prompts: string[] = [];
+  let end: (subtype: 'success' | 'cancelled') => void = () => {};
+  backend.openSession = ({ host: sessionHost }) => {
+    const info = { sessionId: `slow-${randomUUID().slice(0, 6)}`, resumed: false, capabilities: { loadSession: false, resume: false, mcp: false, image: false } };
+    return {
+      info,
+      start: async () => info,
+      prompt: (text: string) => new Promise((resolve) => {
+        prompts.push(text);
+        end = (subtype) => {
+          sessionHost.emit({ type: 'result', payload: subtype === 'success' ? SUCCESS : { ...SUCCESS, subtype: 'cancelled', result: '' } });
+          resolve({ stopReason: subtype === 'success' ? 'end_turn' : 'cancelled' });
+        };
+      }),
+      cancel: async () => {}, // acknowledged only later, by the test
+      close: () => {},
+    };
+  };
+  const { userId, generalId } = person();
+  const a = await say(userId, 'long work');
+  assert.ok(a.ok); if (!a.ok) return;
+  missions.push(a.missionId!);
+  await waitUntil(() => state(a.turnId) === 'delivered', 'A delivered');
+  const b = await steerSay(userId, 'change course');
+  assert.ok(b.ok); if (!b.ok) return;
+  assert.equal(state(b.turnId), 'linked', 'B waits linked');
+  assert.equal(state(a.turnId), 'delivered');
+  assert.equal(generalStore.getInstance(generalId)!.inflightTurnId, a.turnId, 'A stays in work');
+  assert.ok(!prompts.some((p) => p.includes('change course')), 'B not sent yet');
+  end('cancelled');
+  await waitUntil(() => state(a.turnId) === 'cancelled', 'A cancelled');
+  await waitUntil(() => state(b.turnId) === 'delivered', 'B delivered after A');
+  assert.equal(generalStore.getInstance(generalId)!.inflightTurnId, b.turnId);
+  end('success');
+  await waitUntil(() => state(b.turnId) === 'answered', 'B answered');
+});
+
+test('fix1 Nr. 3: two files with one name keep both contents (wrong: the second overwrites the first)', async () => {
+  mode('on');
+  const { userId } = person();
+  const a = await fileSay(userId, 'two reports', [{ name: 'report.txt', data: b64('first') }, { name: 'REPORT.txt', data: b64('second') }]);
+  assert.ok(a.ok); if (!a.ok) return;
+  missions.push(a.missionId!);
+  const files = generalStore.getTurn(a.turnId)!.inputAttachments;
+  assert.equal(new Set(files.map((f) => f.path.toLowerCase())).size, 2, 'two paths');
+  assert.deepEqual(files.map((f) => readFileSync(f.path, 'utf8')), ['first', 'second']);
+  await waitUntil(() => state(a.turnId) === 'delivered', 'delivered');
+  children.at(-1)!.line(SUCCESS);
+  await waitUntil(() => state(a.turnId) === 'answered', 'answered');
+});
+
+test('fix1 Nr. 4: the sweeper keeps a conversation folder whose mission row does not exist yet (wrong: an orphan, deleted)', () => {
+  const { generalId } = person();
+  const id = generalStore.reserveConversation(generalId, randomUUID())!;
+  assert.equal(dbApi.getMission(id), undefined);
+  assert.deepEqual(missionLifetime(id), { live: true, endedAt: null });
+  assert.equal(missionLifetime(randomUUID()), null, 'a real orphan stays an orphan');
+});
+
+test('fix1 Nr. 5: a write that fails midway leaves no file and answers busy (wrong: files without a receipt)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const boom = { data: b64('x'), get name(): string { throw new Error('disk full'); } };
+  const r = await fileSay(userId, 'two files', [{ name: 'ok.txt', data: b64('written') }, boom]);
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.equal(r.code, 'busy');
+  const conv = generalStore.getInstance(generalId)!.conversationMissionId!;
+  const dir = join(chatAttachmentsRoot(), conv);
+  const left = existsSync(dir) ? readdirSync(dir) : [];
+  assert.deepEqual(left, [], 'no turn folder left');
+  assert.equal(generalStore.listInbox(generalId).length, 0, 'no receipt');
 });
