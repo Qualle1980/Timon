@@ -102,6 +102,28 @@ test('a question a queued message kept from being sent is neither spent nor coun
   assert.equal(await askUnclosedTaskMission(missionId, async () => 'delivered'), true);
 });
 
+for (const [name, unsent] of [
+  ['the live process disappeared', async () => 'no_live_process'],
+  ['the send failed before launch', async () => { throw new Error('preflight failed'); }],
+] as const) {
+  test(`a closure question stays available when ${name}`, async () => {
+    const { missionId } = taskMission();
+    const calls = () => {
+      const row = listBackgroundModelCallCounts(backgroundCallDay()).find((r) => r.reason === 'closure_question');
+      return { made: row?.made ?? 0, unknown: row?.unknown ?? 0 };
+    };
+    const before = calls();
+    for (let i = 0; i < 3; i += 1) assert.equal(await askUnclosedTaskMission(missionId, unsent), false);
+    assert.deepEqual(calls(), before);
+    assert.equal(await askUnclosedTaskMission(missionId, async (_id, text, beforeLaunch) => {
+      assert.equal(text, CLOSURE_QUESTION);
+      beforeLaunch();
+      return 'delivered';
+    }), true);
+    assert.deepEqual(calls(), { ...before, made: before.made + 1 });
+  });
+}
+
 test('a mission without task is not asked', async () => {
   const id = randomUUID();
   dbApi.createMission(id, 'p.coder', 'chat');

@@ -26,6 +26,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { waitUntil } from '../tests/helpers/wait-until.js';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 
@@ -127,6 +128,86 @@ test('claude: a steer is written on stdin mid-turn, in the same process', async 
   ends.stop();
   assert.deepEqual(await steerMission(missionId, 'too late'), { outcome: 'no_turn' }, 'between turns, a normal message does it');
   await killAgent(missionId, { source: 'test' });
+});
+
+test('a protocol steer transfers the closure turn only when the driver accepts it', async (t) => {
+  const { getBackend } = await import('./backends/index.js');
+  const { turnRetryPending } = await import('./agent.js');
+  const { invalidateSettingsCache } = await import('./settings.js');
+  const { askUnclosedTaskMission, CLOSURE_QUESTION } = await import('./wake.js');
+  const backend = getBackend('claude');
+  const openSession = backend.openSession;
+  const overrides = { TIMON_TURN_RETRIES: '1', TIMON_TURN_RETRY_BASE_MS: '20', TIMON_BACKGROUND_MODEL_CALLS: '' };
+  const previous = Object.keys(overrides).map((key) => [key, process.env[key]] as const);
+  Object.assign(process.env, overrides);
+  t.after(() => {
+    backend.openSession = openSession;
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    invalidateSettingsCache();
+  });
+
+  const success = { type: 'result', subtype: 'success', is_error: false, result: 'Done.' };
+  const dropped = { ...success, is_error: true, result: 'API Error: Connection error.', duration_ms: 60_000, num_turns: 1 };
+  agent('parity-protocol-steer', 'claude');
+  for (const steer of ['accepted', 'refused', 'accepted after failure'] as const) {
+    process.env.TIMON_BACKGROUND_MODEL_CALLS = 'closure_question';
+    invalidateSettingsCache();
+    const accepted = steer !== 'refused';
+    const prompts: string[] = [];
+    let finish!: (result: typeof success) => void;
+    backend.openSession = ({ host }) => {
+      const info = { sessionId: 'steer-retry', resumed: false, capabilities: { loadSession: false, resume: false, mcp: false, image: false } };
+      return {
+        info,
+        start: async () => info,
+        prompt: (text) => new Promise((resolve) => {
+          prompts.push(text);
+          finish = (result) => {
+            host.emit({ type: 'result', payload: result });
+            resolve({ stopReason: 'end_turn' });
+          };
+        }),
+        steer: async () => {
+          if (steer === 'accepted after failure') finish(dropped);
+          return accepted;
+        },
+        cancel: async () => {},
+        close: () => {},
+      };
+    };
+    const id = await spawnAgent('parity-protocol-steer', 'Do the work.', { channel: 'dispatcher' });
+    try {
+      dbApi.createTask(id, 'An open task', 'parity-protocol-steer', { type: 'chore' });
+      dbApi.setMissionLineage(id, { taskId: id });
+      dbApi.assignTaskMission(id, id);
+      await waitUntil(() => prompts.length === 1, 'the work prompt');
+      finish(success);
+      assert.equal(await askUnclosedTaskMission(id), true);
+      await waitUntil(() => prompts.length === 2, 'the closure question');
+      assert.equal(prompts[1], CLOSURE_QUESTION);
+
+      const instruction = 'Check the final report.';
+      assert.deepEqual(await steerMission(id, instruction), accepted
+        ? { outcome: 'steered', method: 'live' } : { outcome: 'no_turn' }, steer);
+      assert.equal(dbApi.listEvents(id).some((e) => e.type === 'user' && e.payload.includes(instruction)), accepted, steer);
+      if (steer !== 'accepted after failure') finish(dropped);
+      assert.equal(turnRetryPending(id), true, steer);
+      process.env.TIMON_BACKGROUND_MODEL_CALLS = '';
+      invalidateSettingsCache();
+
+      const abandoned = () => types(id).includes('turn_retry_abandoned');
+      await waitUntil(() => prompts.length === 3 || abandoned(), 'the retry or its refusal');
+      assert.equal(abandoned(), !accepted, steer);
+      assert.equal(dbApi.getMission(id)?.closure_ignored, accepted ? 0 : 3, steer);
+      if (accepted) {
+        assert.match(prompts[2]!, /automatic retry 1\/1/);
+        finish(success);
+      }
+    } finally { killAgent(id, { source: 'test' }); }
+  }
 });
 
 test('claude: STOP on a chat kills the process', async () => {

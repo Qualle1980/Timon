@@ -4169,7 +4169,12 @@ export async function steerMission(
   const session = live.session;
 
   if (session?.speaksProtocol && session.canSteer && !images?.length) {
+    const beforeLaunch = live.beforeLaunch;
     if (!(await session.steer(cleaned))) return { outcome: 'no_turn' };
+    // The accepted instruction owns the turn, even if it failed while the steer was acknowledged.
+    if (live.beforeLaunch === beforeLaunch) live.beforeLaunch = undefined;
+    const retry = turnRetries.get(missionId);
+    if (retry?.beforeLaunch && retry.beforeLaunch === beforeLaunch) retry.beforeLaunch = undefined;
     // The instruction is part of the conversation: it shows in the thread, and a
     // resumed session finds it in the transcript.
     logUserInput(live, cleaned, undefined, origin ?? null, presentation ?? null);
@@ -4716,11 +4721,12 @@ export async function reattachRemoteMissions(): Promise<Set<string>> {
       continue;
     }
     try {
+      // Loaded here, not at module load: `wake.ts` imports this file.
+      const { beforeLaunch, continuingFallback } = (await import('./wake.js')).reattachedTurnState(m.id);
       await spawnTurn({
         missionId: m.id, agentName: m.agent_name, message: '', resumeSession: m.session_id ?? null, logUser: false,
-        // Loaded here, not at module load: `wake.ts` imports this file.
-        beforeLaunch: (await import('./wake.js')).reattachedTurnGuard(m.id),
-        reattach: { state, turnActive: !dbApi.missionTurnEnded(m.id) },
+        beforeLaunch,
+        reattach: { state, turnActive: continuingFallback || !dbApi.missionTurnEnded(m.id) },
       });
       reattached.add(m.id);
       // Its replay was waiting out its backoff when the daemon stopped: the
