@@ -27,16 +27,21 @@ const { bus } = await import('../bus.js');
 const { agentDir } = await import('../paths.js');
 const { createTestAccount } = await import('../../tests/helpers/accounts.js');
 const { issueMissionApiToken } = await import('../users/api-tokens.js');
-const { resetObserveModeCache, hookRefusal, observe, runFieldsOf } = await import('./hooks.js');
+const { resetObserveModeCache, hookRefusal, hookOutcome, observe, runFieldsOf } = await import('./hooks.js');
 const { resetEvidenceModeCache } = await import('./evidence.js');
 const { recordWakeEvidence } = await import('../wake.js');
 const { forbidden } = await import('../users/identity.js');
-const { watchMissionComplete } = await import('../dispatcher.js');
+const { watchMissionComplete, reconcileOrphanedTasks } = await import('../dispatcher.js');
 const { sweepZombieMissions, forgetRunningMissionsForTest } = await import('../agent.js');
 const { createDelegationHandler } = await import('../mission-delegation.js');
 const { createDaemonAuthMiddleware } = await import('../plugins-bundled/http/auth.js');
 const { registerRoutes: missions } = await import('../plugins-bundled/missions/routes.js');
 const { registerRoutes: kanban } = await import('../plugins-bundled/kanban/routes.js');
+const { evaluateStep } = await import('./evaluator.js');
+const { createSupervisionDetector } = await import('./detectors.js');
+const { S3_FAILURE_THRESHOLD } = await import('./constants.js');
+const { cancelRun, completeWorkflowNode, failWorkflowMission } = await import('../workflows/engine.js');
+const { completeRequestReplies, recordRequestDelivery } = await import('../agent-request-replies.js');
 
 function clearInbox(): void {
   db.exec(`DELETE FROM supervision_inbox`);
@@ -624,5 +629,462 @@ test('A5: a turn end without usage evidence (any publisher) gets exactly one unk
   dbApi.createMission(m2, 'hooks.main', 'after stop', undefined, owner.id);
   bus.publish({ kind: 'turn_complete', missionId: m2 });
   assert.equal(inbox('usage').filter((r) => JSON.parse(r.data).missionId === m2).length, 0);
+});
+
+// ——— C1: reconcile autoCloseTask reports outcomes to S3 ————————————————
+// Wrong variant: only watchMissionComplete / reportInterruptionOutcome hook,
+// while reconcileOrphanedTasks autoClose branches stay silent (review F2).
+
+function drainSupervision(now?: number): void {
+  for (;;) {
+    let tickNow = now;
+    if (tickNow === undefined) {
+      const tip = (db.prepare(`SELECT MAX(event_at) AS n FROM supervision_inbox`).get() as { n: number | null }).n;
+      if (tip != null) tickNow = tip;
+    }
+    const r = evaluateStep({
+      maxRows: 500, budgetMs: 60_000, detector: createSupervisionDetector(), now: tickNow,
+    });
+    if (!r.more || r.processed === 0) break;
+  }
+}
+
+function openS3(agent: string): Array<Record<string, unknown>> {
+  return db.prepare(
+    `SELECT * FROM supervision_incidents WHERE signal = 'S3' AND state IN ('active','quiet') AND group_key = ?`,
+  ).all(agent) as Array<Record<string, unknown>>;
+}
+
+/** Successful result so autoClose does not refuse on an error turn. */
+function seedCleanResult(missionId: string): void {
+  dbApi.insertEvent(missionId, 'result', {
+    type: 'result', subtype: 'success', is_error: false, result: 'Over.',
+  });
+}
+
+/** Artefact so a chore autoClose may land DONE. */
+function seedChoreArtefact(missionId: string): void {
+  dbApi.insertUiDocument({
+    id: randomUUID(),
+    mission_id: missionId,
+    owner_user_id: owner.id,
+    origin_kind: 'agent',
+    origin_id: 'hooks.worker',
+    title: 'Done',
+    html: '<p>report</p>',
+    bridge: 'timon',
+    height: null,
+    expects_reply: 0,
+    ref_provider: null,
+    ref: null,
+    project: null,
+    mission_title: 'reconcile chore',
+    task_id: null,
+  });
+}
+
+test('C1: reconcile DONE recovers an open S3 incident through the evaluator', async () => {
+  clearInbox();
+  db.exec(`DELETE FROM supervision_incidents`);
+  db.exec(`DELETE FROM supervision_cursor`);
+  db.exec(`DELETE FROM supervision_detector_state`);
+  db.exec(`DELETE FROM supervision_coverage`);
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+
+  const agent = `hooks.s3rec.${randomUUID().slice(0, 6)}`;
+  ensureAgent(agent);
+  const t0 = Date.now();
+  for (let i = 0; i < S3_FAILURE_THRESHOLD; i++) {
+    hookOutcome({
+      workKey: `seed-fail-${i}`,
+      ownerUserId: owner.id,
+      agent,
+      outcome: 'failed_terminal',
+      eventAt: t0 + i,
+    });
+  }
+  drainSupervision(t0 + S3_FAILURE_THRESHOLD);
+  assert.equal(openS3(agent).length, 1, 'S3 must be open before reconcile');
+
+  const missionId = randomUUID();
+  const taskId = randomUUID();
+  dbApi.createMission(missionId, agent, 'reconcile done', undefined, owner.id);
+  dbApi.createTask(taskId, 'reconcile done chore', agent, { ownerUserId: owner.id, type: 'chore' });
+  linkTaskToMission(taskId, missionId, { agentName: agent, type: 'chore' });
+  seedCleanResult(missionId);
+  seedChoreArtefact(missionId);
+  dbApi.finishMission(missionId, 'completed', 0);
+
+  clearInbox();
+  await reconcileOrphanedTasks(0);
+
+  assert.equal(dbApi.getTask(taskId)?.status, 'DONE');
+  const outcomes = inbox('outcome');
+  assert.equal(outcomes.length, 1, 'reconcile autoClose must write one outcome row');
+  const data = JSON.parse(outcomes[0]!.data) as { outcome: string; workKey: string; progressForCause: boolean };
+  assert.equal(data.outcome, 'completed');
+  assert.equal(data.workKey, `task:${taskId}`);
+  assert.equal(data.progressForCause, true);
+
+  drainSupervision();
+  assert.equal(openS3(agent).length, 0, 'completed reconcile outcome must recover S3');
+  const resolved = db.prepare(
+    `SELECT resolved_reason FROM supervision_incidents WHERE signal = 'S3' AND group_key = ? AND state = 'resolved'`,
+  ).all(agent) as Array<{ resolved_reason: string }>;
+  assert.ok(resolved.some((r) => r.resolved_reason === 'recovered'));
+});
+
+test('C1: reconcile autoClose BLOCKED records restart_interrupted, never failed_terminal', async () => {
+  // Wrong variant: copying the live autoClose sites' failed_terminal for boot orphans.
+  clearInbox();
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+
+  const missionId = randomUUID();
+  const taskId = randomUUID();
+  dbApi.createMission(missionId, 'hooks.worker', 'orphan blocked', undefined, owner.id);
+  dbApi.createTask(taskId, 'orphan blocked chore', 'hooks.worker', { ownerUserId: owner.id, type: 'chore' });
+  linkTaskToMission(taskId, missionId, { type: 'chore' });
+  seedCleanResult(missionId);
+  // No artefact → autoClose refuses with no_evidence → BLOCKED.
+  dbApi.finishMission(missionId, 'completed', 0);
+
+  await reconcileOrphanedTasks(0);
+
+  assert.equal(dbApi.getTask(taskId)?.status, 'BLOCKED');
+  const outcomes = inbox('outcome').filter((r) => JSON.parse(r.data).workKey === `task:${taskId}`);
+  assert.equal(outcomes.length, 1);
+  const data = JSON.parse(outcomes[0]!.data) as { outcome: string; progressForCause?: boolean };
+  assert.equal(data.outcome, 'restart_interrupted');
+  // hookOutcome only encodes progressForCause when true.
+  assert.equal(data.progressForCause, undefined);
+});
+
+test('C1: reconcile closure-ignored autoClose also records restart_interrupted', async () => {
+  // Wrong variant: only the completed-mission autoClose branch hooks; the idle-reap branch stays silent.
+  clearInbox();
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+
+  const missionId = randomUUID();
+  const taskId = randomUUID();
+  dbApi.createMission(missionId, 'hooks.worker', 'closure ignored', undefined, owner.id);
+  dbApi.createTask(taskId, 'closure ignored chore', 'hooks.worker', { ownerUserId: owner.id, type: 'chore' });
+  linkTaskToMission(taskId, missionId, { type: 'chore' });
+  seedCleanResult(missionId);
+  // Mark 4 = closure question refused and reaper confirmed (endedAfterIgnoredClosure).
+  db.prepare(`UPDATE missions SET closure_ignored = 4 WHERE id = ?`).run(missionId);
+  dbApi.finishMission(missionId, 'terminated', 0, 'killed');
+
+  await reconcileOrphanedTasks(0);
+
+  assert.equal(dbApi.getTask(taskId)?.status, 'BLOCKED');
+  const outcomes = inbox('outcome').filter((r) => JSON.parse(r.data).workKey === `task:${taskId}`);
+  assert.equal(outcomes.length, 1);
+  assert.equal(JSON.parse(outcomes[0]!.data).outcome, 'restart_interrupted');
+});
+
+test('C1: supervision off leaves reconcile result unchanged and writes no evidence', async () => {
+  clearInbox();
+  process.env.TIMON_SUPERVISION = 'off';
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+
+  const missionId = randomUUID();
+  const taskId = randomUUID();
+  dbApi.createMission(missionId, 'hooks.worker', 'off reconcile', undefined, owner.id);
+  dbApi.createTask(taskId, 'off reconcile chore', 'hooks.worker', { ownerUserId: owner.id, type: 'chore' });
+  linkTaskToMission(taskId, missionId, { type: 'chore' });
+  seedCleanResult(missionId);
+  seedChoreArtefact(missionId);
+  dbApi.finishMission(missionId, 'completed', 0);
+
+  await reconcileOrphanedTasks(0);
+
+  assert.equal(dbApi.getTask(taskId)?.status, 'DONE');
+  assert.equal(inbox('outcome').length, 0);
+  assert.equal(inbox('wake').length, 0);
+
+  delete process.env.TIMON_SUPERVISION;
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+});
+
+// ——— C2: workflow-node + request settlement outcomes reach S3 ——————————
+// Wrong variant: only task/dispatcher paths hook outcomes, while finishAgentNode
+// terminal decisions and completeRequestReplies settlements stay silent (review F2).
+
+/** One running agent node ready for failWorkflowMission / completeWorkflowNode. */
+function workflowNodeFixture(agent: string, opts: { retries?: number; nodeId?: string } = {}): {
+  runId: string; missionId: string; nodeId: string;
+} {
+  const nodeId = opts.nodeId ?? 'work';
+  const retries = opts.retries ?? 0;
+  const workflowId = randomUUID();
+  const runId = randomUUID();
+  const missionId = randomUUID();
+  const now = Date.now();
+  const definition = {
+    schemaVersion: 1 as const,
+    nodes: [
+      { id: 'start', type: 'trigger.manual' as const, config: {} },
+      { id: nodeId, type: 'agent' as const, config: { ref: agent, completion: 'turn', retries } },
+    ],
+    edges: [] as Array<{ id: string; from: string; fromPort: string; to: string; toPort: string }>,
+    variables: [] as unknown[],
+    settings: { maxParallel: 1, onError: 'fail' as const },
+  };
+  dbApi.insertWorkflow({
+    id: workflowId, slug: `wf-${workflowId.slice(0, 8)}`, name: 'C2 node', description: null,
+    project: null, owner_user_id: owner.id, draft: JSON.stringify(definition),
+    published_version: 1, enabled: 1, created_at: now, updated_at: now, agent_name: null,
+  });
+  dbApi.insertWorkflowVersion({
+    workflow_id: workflowId, version: 1, definition: JSON.stringify(definition),
+    published_at: now, published_by: null,
+  });
+  dbApi.insertWorkflowRun({
+    id: runId, workflow_id: workflowId, version: 1, status: 'running',
+    trigger: '{}', input: '{}',
+    context: JSON.stringify({ input: {}, vars: {}, trigger: {}, nodes: {}, run: { id: runId, started_at: now } }),
+    error: null, started_at: now, ended_at: null, owner_user_id: owner.id,
+    tokens_in: null, tokens_out: null, cost_usd: null,
+  });
+  for (const node of definition.nodes) {
+    const active = node.id === nodeId;
+    dbApi.insertWorkflowRunNode({
+      run_id: runId, node_id: node.id, attempt: 1,
+      status: active ? 'running' : 'ok',
+      mission_id: active ? missionId : null,
+      input: null, output: null, error: null, taken_port: active ? null : 'out',
+      started_at: now, ended_at: active ? null : now,
+      tokens_in: null, tokens_out: null,
+    });
+  }
+  dbApi.createMission(
+    missionId, agent, 'workflow node', { channel: 'workflow' }, owner.id, runId,
+    { runId, nodeId },
+  );
+  return { runId, missionId, nodeId };
+}
+
+test('C2: three terminal workflow-node failures open S3 through the evaluator', () => {
+  // Wrong variant: recording retry_recovered / unknown for exhausted node errors,
+  // or skipping the hook so three terminal failures never open S3.
+  clearInbox();
+  db.exec(`DELETE FROM supervision_incidents`);
+  db.exec(`DELETE FROM supervision_cursor`);
+  db.exec(`DELETE FROM supervision_detector_state`);
+  db.exec(`DELETE FROM supervision_coverage`);
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+
+  const agent = `hooks.s3node.${randomUUID().slice(0, 6)}`;
+  ensureAgent(agent);
+
+  for (let i = 0; i < S3_FAILURE_THRESHOLD; i++) {
+    const { missionId, runId } = workflowNodeFixture(agent, { nodeId: `n${i}` });
+    failWorkflowMission(missionId, `terminal fail ${i}`);
+    cancelRun(runId);
+  }
+
+  const outcomes = inbox('outcome').filter((r) => {
+    const d = JSON.parse(r.data) as { agent: string; outcome: string };
+    return d.agent === agent && d.outcome === 'failed_terminal';
+  });
+  assert.equal(outcomes.length, S3_FAILURE_THRESHOLD, 'each exhausted node failure must write failed_terminal');
+
+  drainSupervision();
+  assert.equal(openS3(agent).length, 1, 'three distinct terminal node failures must open S3');
+});
+
+test('C2: a queued node retry records no outcome', () => {
+  // Wrong variant: treating the retry-queued branch as failed_terminal (counts toward S3).
+  clearInbox();
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+
+  const agent = `hooks.retry.${randomUUID().slice(0, 6)}`;
+  ensureAgent(agent);
+  const { missionId, runId, nodeId } = workflowNodeFixture(agent, { retries: 1 });
+  failWorkflowMission(missionId, 'flaky once');
+
+  const attempts = dbApi.listWorkflowRunNodes(runId).filter((n) => n.node_id === nodeId);
+  assert.ok(attempts.some((n) => n.attempt === 2 && n.status === 'pending'), 'retry must be queued');
+  assert.equal(
+    inbox('outcome').filter((r) => JSON.parse(r.data).workKey?.includes(nodeId)).length,
+    0,
+    'queued retry must not record an outcome',
+  );
+  cancelRun(runId);
+});
+
+test('C2: a successful node after terminal failures recovers S3', () => {
+  // Wrong variant: only recording failures, so completed never resets the streak / recovers.
+  clearInbox();
+  db.exec(`DELETE FROM supervision_incidents`);
+  db.exec(`DELETE FROM supervision_cursor`);
+  db.exec(`DELETE FROM supervision_detector_state`);
+  db.exec(`DELETE FROM supervision_coverage`);
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+
+  const agent = `hooks.s3ok.${randomUUID().slice(0, 6)}`;
+  ensureAgent(agent);
+
+  for (let i = 0; i < S3_FAILURE_THRESHOLD; i++) {
+    const { missionId, runId } = workflowNodeFixture(agent, { nodeId: `fail${i}` });
+    failWorkflowMission(missionId, `fail ${i}`);
+    cancelRun(runId);
+  }
+  drainSupervision();
+  assert.equal(openS3(agent).length, 1, 'S3 must be open before success');
+
+  clearInbox();
+  const ok = workflowNodeFixture(agent, { nodeId: 'recover' });
+  assert.equal(completeWorkflowNode(ok.runId, ok.nodeId, { text: 'recovered' }), true);
+  cancelRun(ok.runId);
+
+  const completed = inbox('outcome').filter((r) => {
+    const d = JSON.parse(r.data) as { agent: string; outcome: string };
+    return d.agent === agent && d.outcome === 'completed';
+  });
+  assert.equal(completed.length, 1, 'successful terminal node must record completed');
+
+  drainSupervision();
+  assert.equal(openS3(agent).length, 0, 'completed node outcome must recover S3');
+  const resolved = db.prepare(
+    `SELECT resolved_reason FROM supervision_incidents WHERE signal = 'S3' AND group_key = ? AND state = 'resolved'`,
+  ).all(agent) as Array<{ resolved_reason: string }>;
+  assert.ok(resolved.some((r) => r.resolved_reason === 'recovered'));
+});
+
+test('C2: a request settled with a terminal failure records one outcome', () => {
+  // Wrong variant: only hooking the reply enqueue, never the durable settlement itself.
+  clearInbox();
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+
+  const agent = `hooks.req.${randomUUID().slice(0, 6)}`;
+  ensureAgent(agent);
+  ensureAgent('hooks.asker');
+  const sender = randomUUID();
+  const recipient = randomUUID();
+  dbApi.createMission(sender, 'hooks.asker', 'question', undefined, owner.id);
+  dbApi.createMission(recipient, agent, 'answer', undefined, owner.id);
+  const request = dbApi.enqueueMessage({
+    id: randomUUID(), fromMission: sender, fromAgent: 'hooks.asker',
+    toAgent: agent, kind: 'request', payload: 'Need a status?',
+    ownerUserId: owner.id,
+  });
+  const event = dbApi.insertEvent(recipient, 'user', {
+    message: { content: request.payload },
+  });
+  recordRequestDelivery(recipient, event.id, [request.id]);
+
+  completeRequestReplies(recipient, 'failed');
+
+  const outcomes = inbox('outcome').filter((r) => {
+    const d = JSON.parse(r.data) as { workKey: string; outcome: string; agent: string };
+    return d.workKey === `request:${request.id}`;
+  });
+  assert.equal(outcomes.length, 1);
+  const data = JSON.parse(outcomes[0]!.data) as { outcome: string; agent: string };
+  assert.equal(data.outcome, 'failed_terminal');
+  assert.equal(data.agent, agent);
+});
+
+test('C2: a request cut by a new input or a stopped mission never counts as failed_terminal', () => {
+  // Wrong variant: every non-completed settlement maps to failed_terminal — a
+  // human's new input or a stop/reap of the recipient would feed S3 as if the
+  // recipient's work had failed.
+  clearInbox();
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+  const agent = `hooks.reqcut.${randomUUID().slice(0, 6)}`;
+  ensureAgent(agent);
+  ensureAgent('hooks.asker');
+  const settle = (terminal: string, interrupt: boolean): string => {
+    const sender = randomUUID();
+    const recipient = randomUUID();
+    dbApi.createMission(sender, 'hooks.asker', 'question', undefined, owner.id);
+    dbApi.createMission(recipient, agent, 'answer', undefined, owner.id);
+    const request = dbApi.enqueueMessage({
+      id: randomUUID(), fromMission: sender, fromAgent: 'hooks.asker',
+      toAgent: agent, kind: 'request', payload: 'Need a status?', ownerUserId: owner.id,
+    });
+    const event = dbApi.insertEvent(recipient, 'user', { message: { content: request.payload } });
+    recordRequestDelivery(recipient, event.id, [request.id]);
+    if (interrupt) dbApi.insertEvent(recipient, 'user', { message: { content: 'never mind, do this instead' } });
+    completeRequestReplies(recipient, terminal);
+    const rows = inbox('outcome').filter((r) => JSON.parse(r.data).workKey === `request:${request.id}`);
+    assert.equal(rows.length, 1);
+    return (JSON.parse(rows[0]!.data) as { outcome: string }).outcome;
+  };
+  assert.equal(settle('completed', true), 'planned_stop', 'a new input cut the turn');
+  assert.equal(settle('terminated', false), 'unknown', 'a stopped or reaped mission says nothing about the work');
+});
+
+test('C2: a workflow node reconciled after a restart records restart_interrupted', async () => {
+  // Wrong variant: the reconcile branch shares the failure kind of a real node
+  // error, so every daemon restart counts toward S3 for each stranded node.
+  clearInbox();
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+  const { reconcile } = await import('../workflows/engine.js');
+  const agent = `hooks.wfrestart.${randomUUID().slice(0, 6)}`;
+  ensureAgent(agent);
+  const { missionId, runId, nodeId } = workflowNodeFixture(agent, { nodeId: 'stranded' });
+  // The node's mission died with the daemon: reconcile finds it no longer running.
+  db.prepare(`UPDATE missions SET status = 'terminated' WHERE id = ?`).run(missionId);
+  await reconcile();
+  const rows = inbox('outcome').filter((r) => JSON.parse(r.data).workKey?.startsWith(`node:${runId}:${nodeId}:`));
+  assert.equal(rows.length, 1);
+  assert.equal((JSON.parse(rows[0]!.data) as { outcome: string }).outcome, 'restart_interrupted');
+  cancelRun(runId);
+});
+
+test('C2: supervision off writes no workflow-node or request evidence', () => {
+  // Wrong variant: reading missions / writing evidence even when TIMON_SUPERVISION=off.
+  clearInbox();
+  process.env.TIMON_SUPERVISION = 'off';
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+
+  const agent = `hooks.offnode.${randomUUID().slice(0, 6)}`;
+  ensureAgent(agent);
+  const { missionId, runId } = workflowNodeFixture(agent);
+  failWorkflowMission(missionId, 'off');
+  cancelRun(runId);
+
+  ensureAgent('hooks.asker');
+  const sender = randomUUID();
+  const recipient = randomUUID();
+  dbApi.createMission(sender, 'hooks.asker', 'q', undefined, owner.id);
+  dbApi.createMission(recipient, agent, 'a', undefined, owner.id);
+  const request = dbApi.enqueueMessage({
+    id: randomUUID(), fromMission: sender, fromAgent: 'hooks.asker',
+    toAgent: agent, kind: 'request', payload: '?', ownerUserId: owner.id,
+  });
+  const event = dbApi.insertEvent(recipient, 'user', { message: { content: '?' } });
+  recordRequestDelivery(recipient, event.id, [request.id]);
+  completeRequestReplies(recipient, 'failed');
+
+  assert.equal(inbox('outcome').length, 0);
+  assert.equal(inbox('wake').length, 0);
+
+  delete process.env.TIMON_SUPERVISION;
+  resetObserveModeCache();
+  resetEvidenceModeCache();
 });
 

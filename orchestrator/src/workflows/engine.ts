@@ -24,6 +24,8 @@ import { redactDeep } from '../secrets/redact.js';
 import { scriptNodeApproval, scriptNodeDenied } from './nodes/script.js';
 import { runHttpNode } from './nodes/http.js';
 import { prepareWorkflowCoordinator, reportToWorkflowCoordinator } from './coordinator.js';
+import { hookOutcome, observe, runFieldsOf } from '../supervision/hooks.js';
+import type { OutcomeKind } from '../supervision/constants.js';
 
 /** Per loop edge: how many times it was followed, whether its budget ran out,
  * and which attempt of its source was last weighed (so one outcome counts once). */
@@ -587,14 +589,14 @@ export async function reconcile() {
         finishAgentNode(row.id, node.node_id, 'timeout', 'node timeout');
       } else if (node.mission_id && dbApi.getMission(node.mission_id)?.status === 'running') continue;
       else {
-        finishAgentNode(row.id, node.node_id, 'error', 'reconciled after restart');
+        finishAgentNode(row.id, node.node_id, 'error', 'reconciled after restart', {}, 'failed', 'restart_interrupted');
       }
     }
     await advance(row.id);
   }
 }
 
-function finishAgentNode(runId: string, nodeId: string, status: 'ok' | 'error' | 'timeout', error: string | null, output: unknown = {}, port = 'failed') {
+function finishAgentNode(runId: string, nodeId: string, status: 'ok' | 'error' | 'timeout', error: string | null, output: unknown = {}, port = 'failed', failureKind: OutcomeKind = 'failed_terminal') {
   const run = dbApi.getWorkflowRun(runId); if (!run || !['running', 'waiting'].includes(run.status)) return;
   const { definition, context } = load(runId); const row = latestNodes(dbApi.listWorkflowRunNodes(runId)).find((item) => item.node_id === nodeId);
   if (!row || !['running', 'waiting'].includes(row.status)) return;
@@ -612,6 +614,19 @@ function finishAgentNode(runId: string, nodeId: string, status: 'ok' | 'error' |
     closeNodeSpan(runId, nodeId, status === 'ok' ? 'ok' : 'error', error);
     publish(runId, nodeId, actualStatus);
     reportToWorkflowCoordinator(runId, `node:${nodeId}:${row.attempt}`, { node_id: nodeId, status, output, error, route: port }, row.mission_id ?? undefined);
+    // Terminal engine decision only (queued retries stay silent). status is the
+    // work result: a failed port may store node status ok while still failing.
+    const missionId = row.mission_id;
+    observe('workflow.node_outcome', () => {
+      const mission = missionId ? dbApi.getMission(missionId) : null;
+      hookOutcome({
+        workKey: `node:${runId}:${nodeId}:${row.attempt}`,
+        ownerUserId: mission?.owner_user_id ?? run.owner_user_id,
+        agent: mission?.agent_name ?? 'workflow',
+        outcome: status === 'ok' ? 'completed' : failureKind,
+        ...runFieldsOf(missionId),
+      });
+    });
   }
   void advance(runId);
 }
