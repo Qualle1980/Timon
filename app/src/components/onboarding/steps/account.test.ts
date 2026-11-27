@@ -25,9 +25,10 @@ test('the shared checks: matching passwords at the daemon\'s length, no complexi
   assert.equal(accountName('', 'ada.l@example.com'), 'ada.l', 'the daemon wants a name: the address before the @');
 });
 
-async function mount(ctx: TestContext, replies: Record<string, Reply[]>, me: Record<string, unknown> = { user: null, needsSetup: true }) {
+async function mount(ctx: TestContext, replies: Record<string, Reply[]>, me: Record<string, unknown> = { user: null, needsSetup: true }, desktop?: Record<string, unknown>) {
   const { JSDOM } = await import('jsdom');
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/onboarding?step=account', pretendToBeVisual: true });
+  if (desktop) Object.defineProperty(dom.window, 'timonDesktop', { value: desktop, configurable: true });
   const saved = new Map<string, PropertyDescriptor | undefined>();
   const install = (key: string, value: unknown) => {
     if (!saved.has(key)) saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -255,6 +256,23 @@ test('an exposed install asks for the setup token, and sends it with the code re
   await w.fill(fields[4]!, ' tok ');
   await w.press(w.submit());
   assert.equal(w.calls[0]?.body.setupToken, 'tok');
+});
+
+test('in the desktop app the setup token comes from the own daemon and the field stays hidden', async (t) => {
+  let asked = 0;
+  const w = await mount(t, { '/api/ui/auth/setup/email-code': [{ status: 202, body: { challengeId: 'c1', resendAt: Date.now() + 60_000 } }] },
+    { user: null, needsSetup: true, setupRequiresToken: true },
+    { setupToken: async () => { asked += 1; return 'from-desktop'; } });
+  assert.equal(asked, 1);
+  assert.equal(w.inputs().length, 4, 'no token field to type into');
+  await w.fillForm({ email: 'ada@example.com', password: 'aaaaaaaa' });
+  await w.press(w.submit());
+  assert.equal(w.calls[0]?.body.setupToken, 'from-desktop');
+});
+
+test('when the desktop app cannot read the token the field stays for pasting', async (t) => {
+  const w = await mount(t, {}, { user: null, needsSetup: true, setupRequiresToken: true }, { setupToken: async () => null });
+  assert.equal(w.inputs().length, 5);
 });
 
 /** The licence key left the first-account screen (TODO #865): it is entered from

@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('timonDesktop', {
   // End of a first setup: the service takes over, then the window opens `route`, a path of the interface.
   handOverToService: (route: string): Promise<string> => ipcRenderer.invoke('timon:setup-handover', route),
   appInfo: (): Promise<{ version: string }> => ipcRenderer.invoke('timon:app-info'),
+  /** P16a: the one-time setup token of this machine's daemon, or null once an account exists. */
+  setupToken: (): Promise<string | null> => ipcRenderer.invoke('timon:setup-token'),
   openLogsFolder: (): Promise<string> => ipcRenderer.invoke('timon:open-logs'),
   // About Timon and the speech-model licences (TODO #582).
   openAbout: (): Promise<void> => ipcRenderer.invoke('timon:open-about'),

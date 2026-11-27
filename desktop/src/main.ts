@@ -90,6 +90,7 @@ import { startRendererDiagnostic } from './renderer-diagnostic.js';
 import { NativeBrowserMedia } from './native-browser-media.js';
 import { startNativeBrowserServer } from './native-browser-server.js';
 import { APP_INFO_CHANNEL, canReadAppInfo } from './app-info.js';
+import { SETUP_TOKEN_CHANNEL, readSetupToken } from './setup-token.js';
 import { machineForDetachedWindow, OPEN_WINDOW_CHANNEL, parseOpenWindowRequest } from './window-open.js';
 import { createDesktopSpeech, type DesktopSpeech } from './speech-desktop.js';
 import { fetchPluginPack, registerMicrophoneIpc, registerSpeechIpc, SPEECH_CHANNELS } from './speech-ipc.js';
@@ -2135,6 +2136,13 @@ if (!app.requestSingleInstanceLock({ build: ownBuild } satisfies LaunchData)) {
   ipcMain.handle(APP_INFO_CHANNEL, (event) => {
     if (!canReadAppInfo(senderOf(event), senderOrigin(event))) throw new Error('App information is only available in the Timon window.');
     return { version: app.getVersion() };
+  });
+  // P16a §4.3: the onboarding of a Windows install needs the one-time setup
+  // token; the app reads it from its own daemon and hands it over.
+  ipcMain.handle(SETUP_TOKEN_CHANNEL, async (event) => {
+    if (!canReadAppInfo(senderOf(event), senderOrigin(event))) throw new Error('The setup token is only available in the Timon window.');
+    const cfg = loadDesktopConfig(desktopHome, { packaged: app.isPackaged });
+    return readSetupToken(originOf(cfg.daemon.listen), cfg.home);
   });
   // Settings › System: the same folder as the error boxes (TODO #343).
   ipcMain.handle(OPEN_LOGS_CHANNEL, async (event) => {

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { APP_INFO_CHANNEL } from './app-info.js';
+import { SETUP_TOKEN_CHANNEL } from './setup-token.js';
 import { ABOUT_CHANNEL } from './about.js';
 import { OPEN_LOGS_CHANNEL } from './diagnostic-dialog.js';
 import {
@@ -113,6 +114,7 @@ test('the sandbox preload exposes narrow restart, directory and browser presenta
     selectExecutable: (...args: unknown[]) => Promise<string | null>;
     revealPath: (...args: unknown[]) => Promise<void>;
     appInfo: (...args: unknown[]) => Promise<{ version: string }>;
+    setupToken: (...args: unknown[]) => Promise<string | null>;
     openLogsFolder: (...args: unknown[]) => Promise<string>;
     openAbout: (...args: unknown[]) => Promise<void>;
     browser: { attach: (...args: unknown[]) => Promise<void>; detach: (...args: unknown[]) => Promise<void> };
@@ -161,7 +163,7 @@ test('the sandbox preload exposes narrow restart, directory and browser presenta
       };
     },
   });
-  assert.deepEqual(Object.keys(bridge), ['selectDirectory', 'selectPluginSource', 'selectExecutable', 'revealPath', 'setupRestartPending', 'restartAfterSetup', 'handOverToService', 'appInfo', 'openLogsFolder', 'openAbout', 'uninstall', 'speech', 'windowMachine', 'windowScheme', 'dockIcon', 'openWindow', 'browser', 'updates', 'tailscale']);
+  assert.deepEqual(Object.keys(bridge), ['selectDirectory', 'selectPluginSource', 'selectExecutable', 'revealPath', 'setupRestartPending', 'restartAfterSetup', 'handOverToService', 'appInfo', 'setupToken', 'openLogsFolder', 'openAbout', 'uninstall', 'speech', 'windowMachine', 'windowScheme', 'dockIcon', 'openWindow', 'browser', 'updates', 'tailscale']);
   assert.deepEqual(Object.keys(bridge.browser), ['attach', 'detach']);
   // Multi-window V3: an id crosses, nothing else; the main process checks it is one.
   assert.deepEqual(Object.keys(bridge.windowMachine), ['set']);
@@ -205,6 +207,8 @@ test('the sandbox preload exposes narrow restart, directory and browser presenta
   assert.deepEqual(calls.at(-1), [SETUP_HANDOVER_CHANNEL, '/setup/agent']);
   await bridge.appInfo('untrusted extra option');
   assert.deepEqual(calls.at(-1), [APP_INFO_CHANNEL]);
+  await bridge.setupToken('untrusted home');
+  assert.deepEqual(calls.at(-1), [SETUP_TOKEN_CHANNEL], 'the page cannot choose which home or daemon is read');
   await bridge.openLogsFolder('/etc');
   assert.deepEqual(calls.at(-1), [OPEN_LOGS_CHANNEL], 'no path crosses the bridge');
   await bridge.openAbout('file:///etc/passwd');
