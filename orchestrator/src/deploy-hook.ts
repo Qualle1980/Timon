@@ -12,12 +12,14 @@
  *  - A fixed service profile maps rebuildable services to context directories.
  *    `app-dev` is never rebuilt. Unmapped changed folders only get a restart
  *    notice.
- *  - After approval: `docker buildx build` from a tar on stdin (iid only — never
- *    retag the stack's default image), then `docker compose -f - -f <override>
- *    up -d --no-build --pull never --no-deps` with the exact approved
- *    `compose config` bytes on stdin and a temp override that sets
- *    `image: <iid>` for that service. No live build fallback. Failures say the
- *    manual path is not P24-verified.
+ *  - After approval: `docker buildx build` from a tar on stdin (iidfile; up still
+ *    pins that iid via a temp override — never the shared stack tag), then
+ *    `docker compose -f - -f <override> up -d --no-build --pull never --no-deps`
+ *    with the exact approved `compose config` bytes on stdin. After every
+ *    replica verifies, `docker image tag <iid> <compose image ref>` so a later
+ *    plain `up -d --no-build` (e.g. TTS plugin restart) keeps the verified
+ *    build. No live build fallback. Failures say the manual path is not
+ *    P24-verified.
  *  - `orchestrator/` (and other unmapped dirs) → NEVER automatic. The user is
  *    NOTIFIED with the exact restart command.
  *
@@ -525,6 +527,23 @@ export function composeDefaultImage(project: string, service: string): string {
   return `${project}-${service}`;
 }
 
+/**
+ * Image reference Compose uses for the service: explicit `image` from the
+ * approved runtime model when present, otherwise `<project>-<service>`.
+ */
+export function composeImageRef(project: string, service: string, runtimeModel: Buffer): string {
+  try {
+    const parsed = JSON.parse(runtimeModel.toString('utf8')) as {
+      services?: Record<string, { image?: unknown }>;
+    };
+    const image = parsed.services?.[service]?.image;
+    if (typeof image === 'string' && image.trim()) return image.trim();
+  } catch {
+    /* fall through to the Compose default name */
+  }
+  return composeDefaultImage(project, service);
+}
+
 /** Pinned tag written by buildx before retagging to the compose default name. */
 export function p24ImageTag(service: string, sha: string): string {
   return `timon-p24/${service}:${sha}`;
@@ -705,14 +724,16 @@ async function readIidFile(path: string): Promise<string | null> {
 
 /**
  * Image ids of every running container for the service (`ps -q` may list several).
- * Returns null when none are readable — the caller reports `not_verified`.
+ * Returns null when the container list itself is unreadable. A confirmed image on
+ * one replica is kept even when another inspect fails — the caller treats mismatch
+ * first, then unreadable.
  */
 async function containerImageIds(
   project: string,
   composePath: string,
   service: string,
   repoDir: string,
-): Promise<string[] | null> {
+): Promise<{ images: string[]; anyUnreadable: boolean } | null> {
   try {
     // `docker compose ps` has no `--no-deps`; that flag exits before any id.
     const id = await getHost().execAsync(
@@ -723,6 +744,7 @@ async function containerImageIds(
     const cids = id.stdout.trim().split(/\s+/).filter(Boolean);
     if (id.code !== 0 || cids.length === 0) return null;
     const images: string[] = [];
+    let anyUnreadable = false;
     for (const cid of cids) {
       const insp = await getHost().execAsync(
         DOCKER_BIN,
@@ -730,19 +752,23 @@ async function containerImageIds(
         { timeout: 60_000, env: deployChildEnv() },
       );
       const img = insp.code === 0 ? insp.stdout.trim() : '';
-      if (!img) return null;
+      if (!img) {
+        anyUnreadable = true;
+        continue;
+      }
       images.push(img);
     }
-    return images;
+    return { images, anyUnreadable };
   } catch {
     return null;
   }
 }
 
 /**
- * Build one service from a git-object tar (keep only the iid — never retag the
- * stack default image), bring it up with --no-build via an iid override file,
- * and verify every running replica's image id. Never falls back to a live build.
+ * Build one service from a git-object tar, bring it up with --no-build via an iid
+ * override file, verify every running replica, then retag the compose image ref to
+ * that verified iid (so a later plain compose up keeps the build). Never falls
+ * back to a live build. Stale builds still must not retag before up.
  */
 export async function deployServiceFromGit(
   repoDir: string,
@@ -782,8 +808,8 @@ export async function deployServiceFromGit(
     }
     const iid = await readIidFile(iidFile);
     if (!iid) return fail(`build of ${service} wrote no image id`);
-    // No `docker tag` to composeDefaultImage: a stale or parallel build must not
-    // reach a container through a shared stack tag. Pin the iid via override.
+    // Do not retag the compose default here: a stale or parallel build must not
+    // reach a container through a shared stack tag. Pin the iid via override for up.
     if (currentMergeGeneration(repoDir) !== plan.generation) {
       return fail(`a newer merge landed for ${repoDir}; this approved deploy was aborted before up`);
     }
@@ -797,7 +823,7 @@ export async function deployServiceFromGit(
     if (!(await checkoutIsAt(repoDir, plan.sha))) {
       return fail(`the checkout is no longer merge ${plan.sha.slice(0, 8)}`);
     }
-    // Last generation read: after runtime + checkout awaits, immediately before up.
+    // Last generation read before up: after runtime + checkout awaits.
     if (currentMergeGeneration(repoDir) !== plan.generation) {
       return fail(`a newer merge landed for ${repoDir}; this approved deploy was aborted before up`);
     }
@@ -833,8 +859,33 @@ export async function deployServiceFromGit(
         message: `image of ${service} was not verified (container id unreadable)`,
       };
     }
-    if (running.some((img) => img !== iid)) {
+    // A confirmed mismatch on any readable replica wins over an unreadable one.
+    if (running.images.some((img) => img !== iid)) {
       return fail(`container image of ${service} does not match the built image id`);
+    }
+    if (running.anyUnreadable) {
+      return {
+        kind: 'not_verified',
+        message: `image of ${service} was not verified (container id unreadable)`,
+      };
+    }
+    // Retag only after every replica verified, while this generation is still current
+    // and while the caller still holds the per-Compose-project lock.
+    if (currentMergeGeneration(repoDir) !== plan.generation) {
+      return fail(`a newer merge landed for ${repoDir}; this approved deploy was aborted`);
+    }
+    const imageRef = composeImageRef(plan.project, service, plan.runtimeModel);
+    const retag = await runBinary(
+      dockerBin,
+      ['image', 'tag', iid, imageRef],
+      { cwd: repoDir, timeoutMs: 60_000, env: deployChildEnv() },
+    );
+    if (retag.code !== 0) {
+      const detail = clean(retag.stderr.toString('utf8')).slice(-800) || `code ${retag.code}`;
+      return {
+        kind: 'not_verified',
+        message: `verified image of ${service} could not be tagged as ${imageRef}: ${detail}`,
+      };
     }
     return { kind: 'ok', message: '' };
   } finally {
