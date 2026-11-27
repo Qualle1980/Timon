@@ -2701,7 +2701,9 @@ async function spawnTurn(args: {
   });
 
   handle.onExit((exitCode) => {
-    running.delete(missionId);
+    // Only its own entry: a replacement already registered (restart steer past its grace)
+    // stays reachable for interrupts and follow-ups (p13s2acodex5 Nr. 2).
+    if (running.get(missionId) === agent) running.delete(missionId);
     // Lets go of the pipes and rejects what the driver still waits for.
     agent.session?.close();
     // This session is over here: nothing left for a later boot to reattach.
@@ -2761,7 +2763,8 @@ async function spawnTurn(args: {
     // here either — the rollout file is what makes resume possible.
     // A person's stop is the end of the mission whatever its CLI was waiting for.
     // An interrupt is ours on purpose: the generic end below closes it as cut (p13s2acodex4 Nr. 2).
-    const interrupted = agent.terminationIntent === 'interrupted';
+    // General missions only: a task keeps today's quota handling (p13s2acodex5 Nr. 4).
+    const interrupted = agent.terminationIntent === 'interrupted' && generalStore.isGeneralMission(missionId);
     if (failed && agent.rateLimited && !personStop && !interrupted) {
       // We persist the cause BEFORE handing back control: the mission
       // stays `running` with no process, so it's the reaper (several
@@ -3823,6 +3826,9 @@ async function spawnRecoveredTurn(
       ...turn, message: kickoff, resumeSession: null, agentCommand: false, reattach: undefined,
       logMessage: turn.logMessage ?? turn.message,
     });
+    // Interrupted while spawnTurn prepared (quota check, spawn preparation): the process is
+    // registered now, the ordinary interrupt cuts it and closes the turn (p13s2acodex5 Nr. 1).
+    if (interruptedRecoveries.has(turn.missionId) && running.has(turn.missionId)) interruptAgent(turn.missionId);
   } finally {
     backendSwitches.delete(turn.missionId);
     recoveringTurns.delete(turn.missionId);
@@ -4467,7 +4473,8 @@ export function interruptAgent(missionId: string): InterruptOutcome {
   if (!live) {
     // The fresh fallback replays the context with no process registered: the interrupt is
     // remembered and the replay launches nothing (p13s2acodex4 Nr. 2).
-    if (recoveringTurns.has(missionId)) {
+    // General missions only; a task keeps today's not_running answer (p13s2acodex5 Nr. 3).
+    if (recoveringTurns.has(missionId) && generalStore.isGeneralMission(missionId)) {
       interruptedRecoveries.add(missionId);
       logTurnInterrupted(missionId, { resumable, backend: backendName, turn_active: true });
       return { status: 'interrupted', resumable, backend: backendName, turnActive: true };
@@ -7315,9 +7322,11 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     if (steered) {
       if (!agent.switching) agent.steerCancelled = false;
       publishTurnComplete({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' }, agent);
-    } else if (!replaying && !echo && !failed && (stored as Record<string, unknown>).subtype === 'cancelled') {
+    } else if (!replaying && !echo && !failed && (stored as Record<string, unknown>).subtype === 'cancelled'
+      && generalStore.isGeneralMission(agent.missionId)) {
       // A protocol session acknowledged `session/cancel` (an interrupt that kept the process):
-      // the turn was cut, not answered (p13s2acodex4 Nr. 1).
+      // the turn was cut, not answered (p13s2acodex4 Nr. 1). General missions only: other
+      // listeners (wake inbox) read a clean end here and must keep it (p13s2acodex5 Nr. 5).
       publishTurnComplete({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' }, agent);
     } else if (!replaying && !echo) {
       // No outcome reads as completed; a failure says so (P03.1). The process may

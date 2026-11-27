@@ -590,6 +590,64 @@ test('fix3: a stop during the fresh fallback closes B (cancelled) before mission
   } finally { bus.off('event', on); }
 });
 
+test('fix5 Nr. 1: an interrupt while the fresh launch is prepared cuts the new process and cancels B', async () => {
+  // Wrong variant: the flag is only read before spawnTurn, the replay runs on unstopped.
+  const ends = turnCompletes();
+  try {
+    const { missionId, first, fake } = await generalMission('work A', `${AGENT}-one-shot`);
+    fake.line(SUCCESS);
+    await waitUntil(() => ends.ids(missionId).includes(first), 'A answered');
+    fake.exit(0);
+    await waitUntil(() => !isRunning(missionId), 'the first process to leave');
+    const b = reserve('B on a lost session');
+    link(b, missionId);
+    let spawns = 0;
+    let answer: string | null = null;
+    // The second spawn is the fresh launch: the person interrupts in that very moment.
+    onSpawn = () => { spawns++; if (spawns === 2) answer = interruptAgent(missionId).status; };
+    try {
+      assert.equal(await respawnWithResume(missionId, 'B on a lost session', undefined, null, undefined, undefined, { general: key(b) }), true);
+      await waitUntil(() => spawns === 1, 'the resume process');
+      await waitUntil(() => generalStore.getTurn(b)!.state === 'delivered', 'B delivered');
+      const resumed = children.at(-1)!;
+      resumed.err('No conversation found with session ID sess-x');
+      resumed.exit(1);
+      await waitUntil(() => spawns === 2, 'the fresh launch');
+      await waitUntil(() => ends.ids(missionId).includes(b), 'B closed');
+    } finally { onSpawn = null; }
+    assert.equal(answer, 'interrupted');
+    assert.equal(ends.all(missionId).find((ev) => ev.generalTurnId === b)!.outcome, 'cancelled');
+    await waitUntil(() => !isRunning(missionId), 'the fresh process cut');
+  } finally { ends.stop(); }
+});
+
+test('fix5 Nr. 3/5: a mission NOT in general_missions keeps a clean end on a cancel ack and not_running during a replay', async () => {
+  // Wrong variant: the General rules leak into wake/task missions (inbox stalls, task left running).
+  const seen: BusEvent[] = [];
+  const on = (ev: BusEvent): void => { seen.push(ev); };
+  bus.on('event', on);
+  try {
+    const missionId = randomUUID();
+    await spawnAgent(`${AGENT}-one-shot`, 'plain work', undefined, { missionId });
+    missions.push(missionId);
+    const fake = children.at(-1)!;
+    fake.line({ type: 'system', subtype: 'init', session_id: `sess-${missionId.slice(0, 6)}` });
+    fake.line({ type: 'result', subtype: 'cancelled', is_error: false, usage: { input_tokens: 1, output_tokens: 1 } });
+    await waitUntil(() => seen.some((ev) => ev.kind === 'turn_complete' && ev.missionId === missionId), 'the turn end');
+    const end = seen.find((ev) => ev.kind === 'turn_complete' && ev.missionId === missionId) as TurnComplete;
+    assert.equal(end.outcome, undefined, 'clean end as before');
+    fake.exit(0);
+    await waitUntil(() => !isRunning(missionId), 'the process to leave');
+    const spawned = children.length;
+    assert.equal(await respawnWithResume(missionId, 'next'), true);
+    await waitUntil(() => children.length > spawned, 'the resume process');
+    const resumed = children.at(-1)!;
+    resumed.err('No conversation found with session ID sess-x');
+    resumed.exit(1);
+    assert.equal(interruptAgent(missionId).status, 'not_running');
+  } finally { bus.off('event', on); }
+});
+
 // Last in the file: a rate limit sidelines the backend for the rest of the process.
 test('fix4 Nr. 2: an interrupt beats a rate limit seen before the exit: A cancelled, mission ended', async () => {
   // Wrong variant: the rate-limit branch closes A as failed and leaves the mission running.
