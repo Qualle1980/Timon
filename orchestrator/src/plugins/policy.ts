@@ -571,7 +571,7 @@ export function assertSpawnAllowed(pluginId: string, now: number = Date.now(), v
 export function assertProviderExecAllowed(pluginId: string, bin: string, options: { trusted: boolean }): string {
   if (!options.trusted) return assertExecAllowed(pluginId, bin);
   const key = binKey(bin);
-  const subscriptionCli = key === 'claude' || key === 'codex';
+  const subscriptionCli = SUBSCRIPTION_CLIS.includes(key);
   const denied = execDeniedReason(bin);
   if (denied && !subscriptionCli) throw new PluginPolicyError(pluginId, 'host:exec', denied);
   return bin;
