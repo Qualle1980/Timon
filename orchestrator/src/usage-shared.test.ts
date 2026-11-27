@@ -247,3 +247,59 @@ test('a codex denied for work still feeds the shared gauge, and stays unstartabl
     resetForcedUsageProbes();
   }
 });
+
+// ── Codex review p12qcodex2 ──────────────────────────────────────────────────
+const { deniedUsageProbe, inactiveProfiles } = await import('./backends/index.js');
+
+test('a denied backend whose usage probe starts its CLI is never probed (wrong: a quota refresh starts a denied process)', () => {
+  const previous = process.env.TIMON_DENIED_BACKENDS;
+  process.env.TIMON_DENIED_BACKENDS = 'copilot,codex';
+  invalidateSettingsCache();
+  try {
+    assert.ok(inactiveProfiles().some((entry) => entry.id === 'copilot' && /denied/.test(entry.reason)), 'copilot is installed and denied here');
+    assert.equal(deniedUsageProbe('copilot'), null, 'the Copilot probe is a process start');
+    assert.notEqual(deniedUsageProbe('codex'), null, 'the Codex probe reads a file and calls HTTPS only');
+  } finally {
+    if (previous === undefined) delete process.env.TIMON_DENIED_BACKENDS;
+    else process.env.TIMON_DENIED_BACKENDS = previous;
+    invalidateSettingsCache();
+  }
+});
+
+test('a shared entry on an account instance that is not in the catalogue names no source (wrong: the private instance id leaks as sharedWith)', async (t) => {
+  const fetched = stubUsageFetch(t);
+  const release = sharedWitness('codex@0123456789');
+  try {
+    const entry = await collectBackendUsage('shared-witness', null);
+    assert.equal(entry?.available, false);
+    assert.equal(entry?.sharedWith, undefined);
+    assert.equal(entry?.reason, undefined);
+    assert.equal(fetched.calls, 0);
+  } finally {
+    release();
+  }
+});
+
+test('a viewer who may not see the source does not use up its refresh floor (wrong: the owner gets cached figures right after)', async (t) => {
+  const fetched = stubUsageFetch(t, 33);
+  const owner = createTestAccount(dbApi, { email: 'p12q-owner2@example.com', name: 'owner2', passwordHash: 'x', isSuperadmin: false });
+  const other = createTestAccount(dbApi, { email: 'p12q-other2@example.com', name: 'other2', passwordHash: 'x', isSuperadmin: false });
+  const row = accounts.createBackendAccount({ backend: 'codex', name: 'Private2', ownerUserId: owner.id });
+  writeFileSync(join(accounts.accountConfigDir(row.id), 'auth.json'), JSON.stringify({
+    tokens: { access_token: jwt(Math.floor(Date.now() / 1000) + 3600), account_id: 'acct-private2' },
+  }));
+  const release = sharedWitness(accounts.accountInstance(row));
+  const ownerViewer = { id: owner.id, isSuperadmin: false, permissions: [] };
+  resetForcedUsageProbes();
+  try {
+    await collectBackendUsage('shared-witness', ownerViewer, { force: true });
+    assert.equal(fetched.calls, 1, 'the owner read once, the probe now holds a cached figure');
+    resetForcedUsageProbes();
+    await collectBackendUsage('shared-witness', { id: other.id, isSuperadmin: false, permissions: [] }, { force: true });
+    await collectBackendUsage('shared-witness', ownerViewer, { force: true });
+    assert.equal(fetched.calls, 2, "the owner's refresh still reaches the provider");
+  } finally {
+    release();
+    resetForcedUsageProbes();
+  }
+});

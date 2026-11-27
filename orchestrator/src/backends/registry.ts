@@ -1182,6 +1182,14 @@ export function installedProfiles(): readonly BackendProfile[] {
 }
 
 /**
+ * Backends whose usage probe starts no process: it reads the sign-in file and
+ * calls the provider over HTTPS. Only these are probed while denied. A probe
+ * that starts the provider's CLI (Copilot) would run the very process the deny
+ * list forbids, so a backend is added here only after its probe was read.
+ */
+const PROCESS_FREE_USAGE_PROBES: ReadonlySet<string> = new Set(['codex']);
+
+/**
  * Read-only usage probe of a profile that is installed but denied for work
  * (`TIMON_DENIED_BACKENDS`), or null. A denied backend stays out of the
  * registry, so no mission, task or spawn can reach it; another entry that
@@ -1192,7 +1200,7 @@ export function installedProfiles(): readonly BackendProfile[] {
  * gets null as well.
  */
 export function deniedUsageProbe(id: string): ((options?: UsageProbeOptions) => Promise<AccountUsage | null>) | null {
-  if (isAccountInstanceId(id)) return null;
+  if (isAccountInstanceId(id) || !PROCESS_FREE_USAGE_PROBES.has(id)) return null;
   if (inactiveProfiles().find((entry) => entry.id === id)?.reason !== DENIED_BACKEND_REASON) return null;
   const profile = profiles.find((candidate) => candidate.id === id);
   if (!profile || profile.custom) return null;

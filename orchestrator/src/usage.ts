@@ -35,6 +35,7 @@ import {
 } from './backends/index.js';
 import { isUsageNotSignedInError, type UsageNotSignedInCode } from './backends/usage-error.js';
 import { listBackendAccountsFor } from './backends/accounts.js';
+import { isAccountInstanceId } from './backends/instance-id.js';
 import type { DbViewer } from './users/owned.js';
 import type { UsageEntry, UsageCollector } from './plugins/contract/usage.js';
 export type { UsageEntry, UsageCollector } from './plugins/contract/usage.js';
@@ -174,7 +175,11 @@ function usageSource(source: string): UsageSource | null {
  *  not use does not exist for them, through a shared entry neither. */
 function sourceVisible(source: string, visible: ReadonlySet<string>): boolean {
   const entry = backendCatalog().find((candidate) => candidate.id === source);
-  return !entry?.account || visible.has(entry.account.id);
+  // An account instance that is not in the catalogue right now (its backend
+  // off or denied) has no owner to check against: treated as not visible, so
+  // its id never leaks.
+  if (!entry) return !isAccountInstanceId(source);
+  return !entry.account || visible.has(entry.account.id);
 }
 
 /**
@@ -184,15 +189,7 @@ function sourceVisible(source: string, visible: ReadonlySet<string>): boolean {
  * 60 s per sign-in) serves both and the pool is read once. The figures keep
  * this entry's identity, with `sharedWith` naming whose they are.
  */
-async function sharedUsageFor(
-  item: CatalogBackend,
-  source: string,
-  force: boolean,
-  visible: ReadonlySet<string>,
-): Promise<UsageEntry> {
-  // A source the viewer may not see: no figures and no name of it, the same
-  // answer as an entry without any probe.
-  if (!sourceVisible(source, visible)) return { ...entryOf(item), available: false, usage: null };
+async function sharedUsageFor(item: CatalogBackend, source: string, force: boolean): Promise<UsageEntry> {
   const base = { ...entryOf(item), sharedWith: source };
   const backend = usageSource(source);
   // No `connected: false`: no sign-in would bring this source back, and a
@@ -229,11 +226,15 @@ export async function collectUsageFor(
   visible: ReadonlySet<string> = new Set(),
 ): Promise<UsageEntry> {
   const base = entryOf(item);
+  // A source the viewer may not see: no figures and no name of it, the same
+  // answer as an entry without any probe. Checked BEFORE the floor, so such a
+  // viewer cannot use up the refresh of someone who may see it.
+  if (item.usageFrom && !sourceVisible(item.usageFrom, visible)) return { ...base, available: false, usage: null };
   // Decided once: the dialect probe and the collector below are two ways of
   // measuring the same entry, not two refreshes. The floor belongs to what is
   // probed: a shared entry and its source hit one endpoint, so they share it.
   const force = forceGranted(item.usageFrom ?? item.id, options);
-  if (item.usageFrom) return sharedUsageFor(item, item.usageFrom, force, visible);
+  if (item.usageFrom) return sharedUsageFor(item, item.usageFrom, force);
   try {
     if (item.accountUsage) {
       const report = await probeBackend(getBackend(item.id as BackendName), force);
