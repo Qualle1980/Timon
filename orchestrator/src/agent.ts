@@ -6375,6 +6375,8 @@ function openMissionSession(
     : null;
   const host: RemoteSessionHost = {
     ...(hostTools ? { tools: hostTools.tools, callTool: hostTools.callTool } : {}),
+    // P12 S7: same predicate as the host tools; a missing row counts as unattended.
+    unattended: hostToolMissionUnattended(missionId),
     emit,
     requestPermission: permissionHost(missionId, agentName, sessionPermissionGate, (command) => {
       // Loaded here, not at module load: `command-requests.ts` imports this file.

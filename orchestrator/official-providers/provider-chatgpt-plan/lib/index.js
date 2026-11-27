@@ -4,7 +4,7 @@
  *
  * `enabled` (default false): when off, registers nothing — no dialect, no
  * product profile, no auth routes. When on, wires the OAuth session, plain-turn
- * dialect, profile, and sign-in routes.
+ * dialect (tool loop when the host lends tools), profile, and sign-in routes.
  */
 import { OAUTH_SESSION_SPEC } from './contract.js';
 import { createChatgptPlanDialect } from './dialect.js';
@@ -35,8 +35,8 @@ export function apply(ctx) {
     fetch: typeof ctx.fetch === 'function' ? ctx.fetch : undefined,
     session,
     backgroundConsent,
-    // No autonomy/channel signal reaches RemoteSessionOpenArgs yet — every turn
-    // counts as background (needs backgroundConsent) until the core exposes one.
+    // Autonomy comes from the host (`host.unattended`): only an explicit
+    // `false` (a person's chat) runs without backgroundConsent.
     kv: ctx.storage?.kv,
   }));
   ctx.provider.registerProductProfile(CHATGPT_PLAN_PROFILE);

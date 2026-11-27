@@ -112,3 +112,16 @@ test('an ASK tool in an autonomous mission is unattended_denied and opens no car
   const cards = dbApi.listEvents(missionId).filter((e) => e.type === 'permission_request' && e.payload.includes('host_tool:'));
   assert.deepEqual(cards, []);
 });
+
+test('P12 S7: the driver\'s host says whether the mission is unattended, whatever the tools switch (chat false, routine true)', async () => {
+  // Wrong variants: agent.ts not setting `unattended`, setting it only with the
+  // host tools switch on, or backends/index.ts dropping it in the rebuild.
+  setSwitch(false);
+  const chat = await hostOf();
+  assert.equal(chat.host.unattended, false);
+  const routine = await hostOf({ channel: 'routine' });
+  assert.equal(routine.host.unattended, true);
+  setSwitch(true);
+  const chatOn = await hostOf();
+  assert.equal(chatOn.host.unattended, false);
+});

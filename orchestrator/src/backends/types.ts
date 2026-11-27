@@ -841,6 +841,13 @@ export type RemoteSessionHost = SessionHost & {
    * Present exactly when `tools` is.
    */
   callTool?(request: HostToolCallRequest, signal?: AbortSignal): Promise<HostToolResult>;
+  /**
+   * True when nobody watches this mission (a routine, a dispatched task, an
+   * agent's sub-mission): no person started this turn and none can answer a
+   * card. False for a chat a person follows. Absent = unknown: treat the turn
+   * as unattended. Set whatever the host tools switch says.
+   */
+  readonly unattended?: boolean;
   /** Once; later calls are ignored, as is a call after the runner stopped the
    *  session itself. */
   end(outcome: SessionEnd): void;

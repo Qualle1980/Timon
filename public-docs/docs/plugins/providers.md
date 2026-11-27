@@ -1346,6 +1346,7 @@ session's own mission, and a request with any other field is refused.
 - `main`, `master` and the task's base branch are never committed to, `.git`
   and credential files are never touched, and a path that leaves the mission's
   folder is refused (`path_escape`).
+- `host.unattended` (any switch state) is `true` when nobody watches the mission (a routine, a task, a sub-mission) and `false` for a chat a person follows; absent means unknown, so treat the turn as unattended.
 
 
 ## Pitfalls

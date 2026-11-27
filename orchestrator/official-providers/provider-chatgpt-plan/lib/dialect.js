@@ -1,20 +1,34 @@
 // @ts-check
 /**
- * Remote dialect for the ChatGPT Plan provider — plain turn only (no tool loop; S7).
+ * Remote dialect for the ChatGPT Plan provider: plain turns and, when the host
+ * lends tools, the tool loop (S7).
  *
- * Access tokens come from `getAccessToken` on every turn (never cached, never put
- * in env). There is no OPENAI_API_KEY fallback.
+ * Access tokens come from `getAccessToken` before EVERY request, each round of
+ * the tool loop included (never cached, never put in env). There is no
+ * OPENAI_API_KEY fallback.
  *
- * Autonomy: `RemoteSessionOpenArgs` / `BuildSpawnOpts` / `BackendLaunchContext`
- * carry no source_channel or autonomy flag today. Until the core exposes one,
- * every turn counts as BACKGROUND (safe side of the SIWC consent rule): without
- * backgroundConsent no turn runs. Tests inject `isBackgroundTurn`.
+ * Autonomy: the host says whether nobody watches the mission
+ * (`host.unattended`). `false` = a person's chat, which runs without the
+ * background opt-in; `true` or absent = background (safe side of the SIWC
+ * consent rule): without backgroundConsent no turn runs. Tests may inject
+ * `isBackgroundTurn`.
+ *
+ * Tool loop: the full history is resent every round (no previous_response_id;
+ * store:false). The model's function_call items stay in it, each followed by
+ * its function_call_output under the same call_id. Calls run one at a time.
  */
 import { randomUUID } from 'node:crypto';
 import { classify, errorFromClassify, extractUsage, ResponsesWireError } from './errors.js';
 import { buildResponsesBody, postResponses } from './request.js';
 import { parseSse } from './sse.js';
 import { CHATGPT_PLAN_MODELS } from './profile.js';
+import { isHostToolPort, toHostToolCall } from './contract.js';
+import { schemaViolation, toResponsesTools, TOOL_NAMESPACE } from './tools.js';
+
+export { TOOL_NAMESPACE };
+
+/** Requests per turn at most; a model still calling tools after that ends the turn with an error. */
+export const MAX_TOOL_ROUNDS = 16;
 
 const RESPONSES_URL = 'https://api.openai.com/v1/responses';
 const USAGE_SETTINGS_URL = 'https://chatgpt.com/settings/usage';
@@ -35,6 +49,7 @@ const CAPABILITIES = Object.freeze({ loadSession: false, resume: false, mcp: fal
  *   isBackgroundTurn?: (args: {
  *     spawn: import('@timon-ai/sdk/provider').BuildSpawnOpts;
  *     launch?: import('@timon-ai/sdk/provider').BackendLaunchContext;
+ *     host?: import('@timon-ai/sdk/provider').RemoteSessionHost;
  *   }) => boolean;
  *   kv?: ConsentKv;
  * }} ChatgptPlanDialectOptions
@@ -62,12 +77,18 @@ async function rememberConsent(kv) {
 }
 
 /**
- * Read assistant text deltas from a completed stream. Returns null when the
- * stream never reached `response.completed`.
+ * @typedef {{ call_id: string; name: string; namespace?: string; arguments: string }} WireCall
+ */
+
+/**
+ * Read a stream that must end in `response.completed`: assistant text deltas,
+ * plus the function calls, each taken only from its `output_item.done` (the
+ * arguments are complete there). A call that was announced but never done, or
+ * one without call_id/name/arguments, makes the outcome unclear: error.
  *
  * @param {Response} response
  * @param {AbortSignal} [signal]
- * @returns {Promise<{ text: string; usageEvent: unknown } | { error: import('./errors.js').ClassifiedError }>}
+ * @returns {Promise<{ text: string; usageEvent: unknown; calls: WireCall[] } | { error: import('./errors.js').ClassifiedError }>}
  */
 async function consumeResponsesStream(response, signal) {
   if (!response.ok) {
@@ -87,6 +108,11 @@ async function consumeResponsesStream(response, signal) {
   let text = '';
   /** @type {unknown} */
   let completedEvent = null;
+  /** @type {WireCall[]} */
+  const calls = [];
+  /** @type {Set<unknown>} */
+  const openCalls = new Set();
+  const unclear = () => ({ error: classify(response.status, null, { type: 'eof' }) });
 
   try {
     for await (const ev of parseSse(response.body)) {
@@ -102,6 +128,27 @@ async function consumeResponsesStream(response, signal) {
         text += data.delta;
         continue;
       }
+      if ((type === 'response.output_item.added' || type === 'response.output_item.done')
+        && isObject(data) && isObject(data.item) && data.item.type === 'function_call') {
+        const item = data.item;
+        const key = typeof data.output_index === 'number' ? data.output_index : item.id;
+        if (type === 'response.output_item.added') {
+          openCalls.add(key);
+          continue;
+        }
+        openCalls.delete(key);
+        if (typeof item.call_id !== 'string' || item.call_id.length === 0
+          || typeof item.name !== 'string' || typeof item.arguments !== 'string') {
+          return unclear();
+        }
+        calls.push({
+          call_id: item.call_id,
+          name: item.name,
+          ...(typeof item.namespace === 'string' ? { namespace: item.namespace } : {}),
+          arguments: item.arguments,
+        });
+        continue;
+      }
       if (type === 'response.completed') {
         completedEvent = data;
         continue;
@@ -115,10 +162,28 @@ async function consumeResponsesStream(response, signal) {
     return { error: classify(response.status, null, { type: 'eof' }) };
   }
 
-  if (!completedEvent) {
-    return { error: classify(response.status, null, { type: 'eof' }) };
-  }
-  return { text, usageEvent: completedEvent };
+  if (!completedEvent || openCalls.size > 0) return unclear();
+  return { text, usageEvent: completedEvent, calls };
+}
+
+/**
+ * Sum usage over the rounds of a turn. A counter missing in any round makes
+ * the sum unknown (null): a partial sum would under-report the plan's use.
+ *
+ * @param {import('./errors.js').UsageFigures | null} sum
+ * @param {import('./errors.js').UsageFigures} round
+ * @returns {import('./errors.js').UsageFigures}
+ */
+function addUsage(sum, round) {
+  if (!sum) return round;
+  /** @param {number | null} a @param {number | null} b */
+  const add = (a, b) => (a === null || b === null ? null : a + b);
+  return {
+    input_tokens: add(sum.input_tokens, round.input_tokens),
+    output_tokens: add(sum.output_tokens, round.output_tokens),
+    cached_input_tokens: add(sum.cached_input_tokens, round.cached_input_tokens),
+    reasoning_tokens: add(sum.reasoning_tokens, round.reasoning_tokens),
+  };
 }
 
 /**
@@ -131,8 +196,8 @@ export function createChatgptPlanDialect(runtime, options) {
   const fetchImpl = options.fetch;
   const session = options.session;
   const backgroundConsent = options.backgroundConsent === true;
-  // Unknown autonomy = background: never run on the plan without consent.
-  const isBackgroundTurn = options.isBackgroundTurn ?? (() => true);
+  // Unknown autonomy = background: only an explicit `unattended: false` is a person's turn.
+  const isBackgroundTurn = options.isBackgroundTurn ?? (({ host }) => host?.unattended !== false);
   const kv = options.kv;
 
   /**
@@ -140,8 +205,11 @@ export function createChatgptPlanDialect(runtime, options) {
    */
   function openSession({ spawn, host, env: _env, launch }) {
     const model = spawn.cfg?.model;
-    /** @type {{ role: string; content: string }[]} */
+    /** @type {import('./request.js').InputMessage[]} */
     const messages = [];
+    // Tools only when the host can run them: no callTool, no tools offered.
+    const port = isHostToolPort(host) ? host : null;
+    const offered = port ? toResponsesTools(port.tools) : null;
     /** @type {import('@timon-ai/sdk/provider').SessionInfo | null} */
     let info = null;
     let closed = false;
@@ -165,6 +233,54 @@ export function createChatgptPlanDialect(runtime, options) {
         ...(extra.apiErrorStatus !== undefined ? { apiErrorStatus: extra.apiErrorStatus } : {}),
       }));
       return { stopReason: /** @type {const} */ ('error') };
+    }
+
+    /**
+     * @param {string} code
+     * @param {string} message
+     * @returns {{ forModel: Record<string, unknown>; isError: boolean }}
+     */
+    const refusal = (code, message) => ({ forModel: { ok: false, error: { code, message } }, isError: true });
+
+    /**
+     * Run one function call. Never throws: every outcome, a refusal included,
+     * becomes the output the model reads. Unreadable or invalid arguments never
+     * reach the host.
+     *
+     * @param {WireCall} call
+     * @param {AbortSignal} signal
+     * @returns {Promise<{ forModel: Record<string, unknown>; isError: boolean }>}
+     */
+    async function runToolCall(call, signal) {
+      /** @type {unknown} */
+      let input;
+      let readable = true;
+      try {
+        input = JSON.parse(call.arguments);
+      } catch {
+        readable = false;
+      }
+      host.emit(events.toolUseEvent({ id: call.call_id, name: call.name, input: readable ? input : call.arguments }));
+      const descriptor = port && offered && (call.namespace === undefined || call.namespace === TOOL_NAMESPACE)
+        ? offered.byName.get(call.name)
+        : undefined;
+      if (!port || !descriptor) {
+        return refusal('unknown_tool', `There is no tool ${call.namespace ? `${call.namespace}.` : ''}${call.name}.`);
+      }
+      if (!readable) return refusal('invalid_arguments', 'The arguments are not valid JSON; send one JSON object.');
+      const violation = schemaViolation(descriptor.inputSchema, input);
+      if (violation) return refusal('invalid_input', `The input does not fit the tool's schema: ${violation}.`);
+      try {
+        const result = await port.callTool(toHostToolCall({ callId: call.call_id, tool: descriptor, input }), signal);
+        if (result.ok) return { forModel: { ok: true, output: result.output }, isError: false };
+        return {
+          forModel: { ok: false, state: result.state, error: { code: result.error.code, message: result.error.message } },
+          isError: true,
+        };
+      } catch {
+        // callTool never rejects by contract; a broken host still answers the model.
+        return refusal('outcome_unknown', 'The tool call did not report how it ended.');
+      }
     }
 
     return {
@@ -194,7 +310,7 @@ export function createChatgptPlanDialect(runtime, options) {
         }
 
         // Background consent gate (SIWC: obtain express consent before background use).
-        if (isBackgroundTurn({ spawn, launch })) {
+        if (isBackgroundTurn({ spawn, launch, host })) {
           if (!backgroundConsent) {
             return failTurn(
               'background_consent_required',
@@ -204,94 +320,131 @@ export function createChatgptPlanDialect(runtime, options) {
           await rememberConsent(kv);
         }
 
-        // Fresh token every turn — never cache, never read OPENAI_API_KEY.
-        const access = await session.getAccessToken(running?.signal);
-        if (!access.ok) {
-          if (access.reason === 'refresh_not_ready') {
-            return failTurn(
-              'refresh_not_ready',
-              `Access token refresh is not ready yet; retry at ${access.retryAt}`,
-            );
-          }
-          if (access.reason === 'revoked') {
-            return failTurn('revoked', 'The ChatGPT plan session was revoked; sign in again.');
-          }
-          if (access.reason === 'needs_login') {
-            return failTurn('needs_login', 'Sign in with ChatGPT before running a turn.');
-          }
-          return failTurn(access.reason, access.code ?? access.reason);
-        }
-
+        const turnStart = messages.length;
+        // A failed or cancelled turn leaves no trace in the history.
+        const rollback = () => { messages.length = turnStart; };
+        const cancelled = () => {
+          rollback();
+          host.emit(cancelledResult());
+          return { stopReason: /** @type {const} */ ('cancelled') };
+        };
         messages.push({ role: 'user', content: text });
         const ctrl = new AbortController();
         running = ctrl;
+        /** @type {import('./errors.js').UsageFigures | null} */
+        let usage = null;
         try {
-          const body = buildResponsesBody({
-            model,
-            developer,
-            messages,
-          });
-          // SIWC guidance: serialize tool calls locally; send false (S5 plain turn has no tools).
-          body.parallel_tool_calls = false;
+          for (let round = 0; ; round += 1) {
+            if (ctrl.signal.aborted) return cancelled();
 
-          const response = await postResponses(fetchImpl, RESPONSES_URL, body, access.accessToken, ctrl.signal);
-          if (closed) throw new Error('the session was closed');
-          if (ctrl.signal.aborted) {
-            messages.pop();
-            host.emit(cancelledResult());
-            return { stopReason: 'cancelled' };
-          }
+            // Fresh token before every request — never cache, never read OPENAI_API_KEY.
+            const access = await session.getAccessToken(ctrl.signal);
+            if (!access.ok) {
+              rollback();
+              if (access.reason === 'refresh_not_ready') {
+                return failTurn(
+                  'refresh_not_ready',
+                  `Access token refresh is not ready yet; retry at ${access.retryAt}`,
+                );
+              }
+              if (access.reason === 'revoked') {
+                return failTurn('revoked', 'The ChatGPT plan session was revoked; sign in again.');
+              }
+              if (access.reason === 'needs_login') {
+                return failTurn('needs_login', 'Sign in with ChatGPT before running a turn.');
+              }
+              return failTurn(access.reason, access.code ?? access.reason);
+            }
+            if (ctrl.signal.aborted) return cancelled();
 
-          const outcome = await consumeResponsesStream(response, ctrl.signal);
-          if (closed) throw new Error('the session was closed');
-          if (ctrl.signal.aborted) {
-            messages.pop();
-            host.emit(cancelledResult());
-            return { stopReason: 'cancelled' };
-          }
+            const body = buildResponsesBody({
+              model,
+              developer,
+              messages,
+              ...(offered ? { tools: offered.tools } : {}),
+            });
+            // SIWC guidance: serialize tool calls locally and say so.
+            body.parallel_tool_calls = false;
 
-          if ('error' in outcome) {
-            messages.pop();
-            const classified = outcome.error;
-            // not_eligible must never start a login loop.
-            if (classified.kind === 'not_eligible') {
+            const response = await postResponses(fetchImpl, RESPONSES_URL, body, access.accessToken, ctrl.signal);
+            if (closed) throw new Error('the session was closed');
+            if (ctrl.signal.aborted) return cancelled();
+
+            const outcome = await consumeResponsesStream(response, ctrl.signal);
+            if (closed) throw new Error('the session was closed');
+            if (ctrl.signal.aborted) return cancelled();
+
+            if ('error' in outcome) {
+              rollback();
+              const classified = outcome.error;
+              // not_eligible must never start a login loop.
+              if (classified.kind === 'not_eligible') {
+                const err = errorFromClassify(classified);
+                return failTurn(
+                  classified.code ?? 'not_eligible',
+                  err.message,
+                  { apiErrorStatus: classified.apiErrorStatus },
+                );
+              }
+              if (classified.kind === 'rate_limit') {
+                return failTurn(
+                  classified.code ?? 'subscription_sharing_usage_limit_exceeded',
+                  `ChatGPT plan usage limit exceeded. See ${USAGE_SETTINGS_URL}`,
+                  { apiErrorStatus: 429 },
+                );
+              }
               const err = errorFromClassify(classified);
               return failTurn(
-                classified.code ?? 'not_eligible',
+                classified.code ?? classified.kind,
                 err.message,
-                { apiErrorStatus: classified.apiErrorStatus },
+                classified.apiErrorStatus !== undefined ? { apiErrorStatus: classified.apiErrorStatus } : {},
               );
             }
-            if (classified.kind === 'rate_limit') {
-              return failTurn(
-                classified.code ?? 'subscription_sharing_usage_limit_exceeded',
-                `ChatGPT plan usage limit exceeded. See ${USAGE_SETTINGS_URL}`,
-                { apiErrorStatus: 429 },
-              );
-            }
-            const err = errorFromClassify(classified);
-            return failTurn(
-              classified.code ?? classified.kind,
-              err.message,
-              classified.apiErrorStatus !== undefined ? { apiErrorStatus: classified.apiErrorStatus } : {},
-            );
-          }
 
-          messages.push({ role: 'assistant', content: outcome.text });
-          host.emit(events.assistantTextEvent(outcome.text));
-          const figures = extractUsage(outcome.usageEvent);
-          host.emit(events.resultSuccessEvent({
-            usage: {
-              inputTokens: figures.input_tokens,
-              outputTokens: figures.output_tokens,
-              cacheReadInputTokens: figures.cached_input_tokens,
-              reasoningTokens: figures.reasoning_tokens,
-            },
-            counters: { tokens: 'turn' },
-          }));
-          return { stopReason: 'end_turn' };
+            usage = addUsage(usage, extractUsage(outcome.usageEvent));
+
+            if (outcome.calls.length === 0) {
+              messages.push({ role: 'assistant', content: outcome.text });
+              host.emit(events.assistantTextEvent(outcome.text));
+              host.emit(events.resultSuccessEvent({
+                usage: {
+                  inputTokens: usage.input_tokens,
+                  outputTokens: usage.output_tokens,
+                  cacheReadInputTokens: usage.cached_input_tokens,
+                  reasoningTokens: usage.reasoning_tokens,
+                },
+                counters: { tokens: 'turn' },
+              }));
+              return { stopReason: 'end_turn' };
+            }
+
+            // The last allowed request still asks for tools: stop before running
+            // calls whose results no request would ever carry.
+            if (round + 1 >= MAX_TOOL_ROUNDS) {
+              rollback();
+              return failTurn(
+                'tool_round_limit',
+                `The model still called tools after ${MAX_TOOL_ROUNDS} requests; the turn was stopped.`,
+              );
+            }
+
+            if (outcome.text) {
+              messages.push({ role: 'assistant', content: outcome.text });
+              host.emit(events.assistantTextEvent(outcome.text));
+            }
+            for (const call of outcome.calls) {
+              if (ctrl.signal.aborted) return cancelled();
+              // The original item stays in the history (without the item id:
+              // store:false keeps nothing on the server to refer to).
+              messages.push({ type: 'function_call', ...call });
+              const answer = await runToolCall(call, ctrl.signal);
+              const output = JSON.stringify(answer.forModel);
+              messages.push({ type: 'function_call_output', call_id: call.call_id, output });
+              host.emit(events.toolResultEvent({ toolUseId: call.call_id, content: output, isError: answer.isError }));
+            }
+          }
         } catch (err) {
-          messages.pop();
+          rollback();
           if (closed) throw new Error('the session was closed');
           if (ctrl.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
             host.emit(cancelledResult());

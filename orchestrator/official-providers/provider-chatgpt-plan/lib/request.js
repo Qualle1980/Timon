@@ -21,7 +21,10 @@ export const FORBIDDEN_RESPONSES_FIELDS = Object.freeze([
 ]);
 
 /**
- * @typedef {{ role: string; content: string }} InputMessage
+ * A role message, or a typed history item of the tool loop
+ * (`function_call` / `function_call_output`), sent as is.
+ *
+ * @typedef {{ role: string; content: string } | { type: 'function_call'; call_id: string; name: string; namespace?: string; arguments: string } | { type: 'function_call_output'; call_id: string; output: string }} InputMessage
  */
 
 /**
@@ -51,7 +54,7 @@ export function buildResponsesBody(options) {
     if (!message || typeof message !== 'object') {
       throw new ResponsesWireError('invalid_request', 'Responses message is unreadable');
     }
-    if (message.role === 'system') {
+    if ('role' in message && message.role === 'system') {
       throw new ResponsesWireError(
         'invalid_request',
         'Responses input rejects the system role; use the developer message',
@@ -62,6 +65,14 @@ export function buildResponsesBody(options) {
   /** @type {Array<Record<string, unknown>>} */
   const input = [{ role: 'developer', content: options.developer }];
   for (const message of options.messages) {
+    if ('type' in message && typeof message.type === 'string') {
+      // Tool-loop items keep their exact fields: the model pairs them by call_id.
+      input.push({ ...message });
+      continue;
+    }
+    if (!('role' in message)) {
+      throw new ResponsesWireError('invalid_request', 'Responses message is unreadable');
+    }
     input.push({ role: message.role, content: message.content });
   }
 
