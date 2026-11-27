@@ -14,7 +14,7 @@ import { loadGlobalInstructions } from './global-instructions.js';
 import { configuredVaultMcpServer, configuredVaultRoot } from './vault-root.js';
 import { externalConnectorsToCut } from './mcp-least-privilege.js';
 import { join, sep } from 'node:path';
-import { loadavg, cpus, homedir } from 'node:os';
+import { loadavg, cpus, freemem, homedir } from 'node:os';
 import { agentTrashEnabled, restoreAgentDir, setTrashedAgentRefs, trashAgentDir, type AgentTrashRefs, type AgentTrashRestore } from './agent-trash.js';
 import {
   AGENTS_DIR, GLOBAL_MEMORY_DIR, TIMON_HOME,
@@ -101,6 +101,8 @@ import { resolvedPermissionModeFor } from './backends/catalog.js';
 import { reportInertShellPreallow } from './auto-mode-preallow.js';
 import { nestedSandboxOf } from './backends/capabilities.js';
 import { settingBool, settingNum } from './settings.js';
+import { config } from './config/load.js';
+import { isAutonomousMission } from './mission-autonomy.js';
 import { missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { getHost, type Host } from './host/index.js';
 import {
@@ -241,10 +243,11 @@ export function missionIdentityEnv(
     ...(workflow?.workflow_run_id ? { TIMON_WORKFLOW_RUN_ID: workflow.workflow_run_id } : {}),
     ...(workflow?.workflow_node_id ? { TIMON_WORKFLOW_NODE_ID: workflow.workflow_node_id } : {}),
     TIMON_AGENT: opts.agentName,
-    // The bundled CLI reads TIMON_API (not TIMON_ORCH_URL). Pin it to the
-    // address of THIS daemon so a packaged install on :3010 never falls back
+    // The bundled CLI reads TIMON_API; the MCP catalog reads TIMON_ORCH_URL.
+    // Pin both to THIS daemon so a packaged install on :3010 never falls back
     // to the CLI's historical :3000 default.
     TIMON_API: apiBaseUrl(),
+    TIMON_ORCH_URL: apiBaseUrl(),
     // Project slug, so the `timon` CLI (browser, etc.) can resolve it without
     // guessing: a `code` task's cwd is a worktree, so no slug can be inferred.
     // Same precedence as `taskProjectSlug`: declared > cwd.
@@ -612,9 +615,19 @@ export function liveMissionBackends(): ReadonlySet<string> {
   return new Set([...running.values()].map((a) => baseBackendId(a.backend.name)));
 }
 
+/** Optional injection for tests: never monkeypatch os.freemem / process.platform. */
+export type SpawnAdmissionDeps = {
+  platform?: NodeJS.Platform;
+  freemem?: () => number;
+  /** Overrides config host.resources.minFreeRamMb; null = no check. */
+  minFreeRamMb?: number | null;
+  loadavg?: () => number[];
+};
+
 /** Machine load state: one-minute loadavg versus normalized per-core threshold. */
-export function loadStatus(): { high: boolean; load1: number; threshold: number } {
-  const load1 = loadavg()[0] ?? 0;
+export function loadStatus(deps: SpawnAdmissionDeps = {}): { high: boolean; load1: number; threshold: number } {
+  const avg = deps.loadavg ?? loadavg;
+  const load1 = avg()[0] ?? 0;
   const threshold = LOAD_THRESHOLD_PER_CPU() * CPU_COUNT;
   return { high: load1 > threshold, load1, threshold };
 }
@@ -622,8 +635,9 @@ export function loadStatus(): { high: boolean; load1: number; threshold: number 
 /** Admission decision for a NEW mission spawn. Called upstream by the
  *  autonomous spawners (dispatcher, wake) so they DEFER rather than launch
  *  when we are at the global cap or overheating. Returns ok=false + a
- *  human-readable reason. */
-export function canSpawnMission(): { ok: boolean; reason?: string } {
+ *  human-readable reason. On Windows, loadavg is always 0, so a physical
+ *  free-RAM floor (`host.resources.minFreeRamMb`) applies instead when set. */
+export function canSpawnMission(deps: SpawnAdmissionDeps = {}): { ok: boolean; reason?: string; code?: string } {
   const live = running.size;
   if (live >= GLOBAL_MAX_LIVE()) {
     // The slots are often held by processes that have nothing left to do: a
@@ -638,9 +652,26 @@ export function canSpawnMission(): { ok: boolean; reason?: string } {
         (freed ? ` — idle mission ${freed.slice(0, 8)} released, retrying shortly` : ''),
     };
   }
-  const ld = loadStatus();
+  const ld = loadStatus(deps);
   if (ld.high) {
     return { ok: false, reason: `high load (load1=${ld.load1.toFixed(2)} > threshold ${ld.threshold.toFixed(2)})` };
+  }
+  const platform = deps.platform ?? process.platform;
+  if (platform === 'win32') {
+    const minMb = deps.minFreeRamMb !== undefined
+      ? deps.minFreeRamMb
+      : (config().host.resources?.minFreeRamMb ?? null);
+    if (minMb != null) {
+      const free = (deps.freemem ?? freemem)();
+      const freeMb = free / (1024 * 1024);
+      if (freeMb < minMb) {
+        return {
+          ok: false,
+          code: 'low_memory',
+          reason: `low memory (free RAM ${freeMb.toFixed(0)} MB < ${minMb} MB)`,
+        };
+      }
+    }
   }
   return { ok: true };
 }
@@ -4595,25 +4626,7 @@ function backgroundProcesses(live: RunningAgent, table: readonly ProcessEntry[] 
   return backgroundDescendants(table, live.cliPid, live.cliBaselinePids);
 }
 
-/** Channels of missions spawned autonomously (no human behind them).
- *  They are idle-reapable; everything else (chat) is not. */
-const AUTONOMOUS_CHANNELS = new Set([
-  'dispatcher', 'wake', 'recovery', 'verification', 'verification-loop',
-  'pipeline', 'librarian', 'doc', 'routine',
-  // `agent` = sub-mission spawned by an agent via `timon spawn`. No one
-  // behind it either: without this a sub-mission stayed alive
-  // indefinitely after its turn ended (incident 2026-07-27: a
-  // coder held a process for 12h after delivering). The idle
-  // reap only frees the SLOT: the return went out at the end of the turn
-  // (`wake.ts handleMissionTurnComplete`), so the `terminated` it produces
-  // notifies nothing — `missions.return_notified` has already been posted.
-  'agent',
-]);
-
-export function isAutonomousMission(m: { source_channel: string | null; task_id: string | null }): boolean {
-  if (m.task_id) return true; // any dispatched task mission
-  return !!m.source_channel && AUTONOMOUS_CHANNELS.has(m.source_channel);
-}
+export { isAutonomousMission };
 
 /**
  * P11: whether nobody can answer a host tool card on this mission. A missing

@@ -69,6 +69,8 @@ test('missionEnv sets TIMON_API_TOKEN (first-run: mission token), not the parent
     assert.equal(env.TIMON_MISSION_ID, 'mission-temoin');
     assert.equal(env.TIMON_AGENT, 'env-temoin');
     assert.equal(env.TIMON_API, 'http://localhost:3000');
+    // Catches: setting only TIMON_API and leaving the MCP catalog on :3000.
+    assert.equal(env.TIMON_ORCH_URL, env.TIMON_API);
     assert.equal(env.FOO, 'bar');
     assertMissionToken(env.TIMON_API_TOKEN, 'mission-temoin');
     assert.notEqual(env.TIMON_API_TOKEN, 'token-du-parent');
@@ -228,6 +230,7 @@ test('missionEnv: secrets.inheritEnv = true restores exactly the old behaviour',
         TIMON_MISSION_ID: 'm',
         TIMON_AGENT: 'a',
         TIMON_API: env.TIMON_API,
+        TIMON_ORCH_URL: env.TIMON_ORCH_URL,
         TIMON_PROJECT: '',
         TIMON_API_TOKEN: env.TIMON_API_TOKEN,
       };

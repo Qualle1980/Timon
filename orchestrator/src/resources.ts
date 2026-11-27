@@ -83,6 +83,9 @@ import type { TimonConfig } from './config/schema.js';
 import { apiError } from './api-error.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { CwdUnusableError } from './cwd-check.js';
+import { dbApi } from './db.js';
+import { LaunchRefusedError } from './launch-boundary.js';
+import { isAutonomousMission } from './mission-autonomy.js';
 import { getHost } from './host/index.js';
 import { nodeRuntime } from './host/node-runtime.js';
 import { daemonRuntimePaths } from './mission-fence-target.js';
@@ -604,7 +607,27 @@ export type FenceMissionOptions = {
   nestedSandbox?: NestedSandboxDeclaration | undefined;
   /** Where the decision and the dropped grants are reported. */
   warn?: (line: string) => void;
+  /**
+   * When true, a wrap failure after a ready probe refuses instead of running
+   * unfenced. When omitted, derived from the mission row (task / autonomous
+   * channel). // P16a-2: per-turn provenance
+   */
+  unattended?: boolean;
 };
+
+/**
+ * Whether this launch is unattended. // P16a-2: per-turn provenance
+ * Today: options.unattended, else the mission row via the isAutonomousMission rule.
+ */
+function launchIsUnattended(options: FenceMissionOptions, target: FenceTarget): boolean {
+  if (options.unattended !== undefined) return options.unattended;
+  const missionId = target.missionId;
+  if (!missionId) return false;
+  const m = dbApi.getMission(missionId);
+  // No row yet (tests, or wrap before insert): keep today's attended unfenced path.
+  if (!m) return false;
+  return isAutonomousMission(m);
+}
 
 /**
  * Whether the next launch of a mission of `target` will run inside a fence that
@@ -697,7 +720,19 @@ export function fenceMissionCommand(
     reportFenceReady(fence.mechanism, status.abi);
     return { ...wrapped, fence: { state: 'fenced', mechanism: fence.mechanism, policyFile, tmpDir, workspace, packageCacheDir, credentialStoreWritable } };
   } catch (err) {
-    return unfenced({ state: 'unsupported', reason: `the fence policy cannot be applied (${(err as Error).message})`, abi: status.abi });
+    const detail = (err as Error).message;
+    // P16a-2: per-turn provenance
+    if (launchIsUnattended(options, target)) {
+      const reason = `The fence reported ready but wrapping the command failed (${detail}).`;
+      const nextStep = 'Fix the fence policy or launcher, then retry; unattended work never falls back to unfenced.';
+      throw new LaunchRefusedError('fence_wrap_failed', reason, nextStep);
+    }
+    // Attended: keep today's unfenced path with a visible UNGESCHÜTZT warning.
+    return unfenced({
+      state: 'unsupported',
+      reason: `UNGESCHÜTZT: the fence policy cannot be applied (${detail})`,
+      abi: status.abi,
+    });
   }
 }
 
