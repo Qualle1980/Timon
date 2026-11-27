@@ -51,8 +51,20 @@ export function apiAuthRequired(cfg: {
 export function setupTokenRequired(
   cfg: Parameters<typeof setupListenerExposed>[0],
   platform: NodeJS.Platform = process.platform,
+  local: boolean = localSetupTokenOn(),
 ): boolean {
-  return platform === 'win32' || setupListenerExposed(cfg);
+  return (platform === 'win32' && local) || setupListenerExposed(cfg);
+}
+
+/**
+ * `TIMON_SETUP_TOKEN_LOCAL` (default on): the Windows rule above. Read from the
+ * environment of the daemon, which no other account on the PC can set. The
+ * test runner turns it off (`scripts/run-tests.mjs`): its HTTP
+ * suites create the first account on the loopback; the rule has its own tests.
+ */
+function localSetupTokenOn(): boolean {
+  const raw = process.env.TIMON_SETUP_TOKEN_LOCAL?.trim().toLowerCase();
+  return !(raw === '0' || raw === 'false' || raw === 'off');
 }
 
 function tokenPath(): string {
