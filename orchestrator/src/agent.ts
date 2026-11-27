@@ -106,6 +106,7 @@ import { config } from './config/load.js';
 import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './mission-autonomy.js';
 import { hostFenceStatus, missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { decideLaunchHere, gateTurn, refuseLaunch } from './launch-gate.js';
+import type { LaunchDecision } from './launch-boundary.js';
 import type { FenceStatus } from './host/fence.js';
 import { getHost, type Host } from './host/index.js';
 import {
@@ -2954,9 +2955,8 @@ export async function sendToAgent(
       // P16a-2 turn lock (§3.2): an unfenced process takes only a turn somebody
       // watches. Asked before anything is queued or sent, so a refused turn
       // never reaches that process (a queued turn is written to the CLI now).
-      const turnRow = dbApi.getMission(missionId);
-      if (turnRow) {
-        const gate = gateTurn(missionId, launchProvenance(turnRow), live.proc ? (missionFenced(missionId) ? 'fenced' : 'unfenced') : 'remote');
+      const gate = liveTurnGate(missionId, live);
+      if (gate) {
         if (!gate.ok) {
           if (gate.code !== 'unfenced_live_process') throw refuseLaunch(gate, { kind: 'turn', id: missionId });
           // Mid-turn the process cannot be ended without losing that turn: the caller retries.
@@ -4241,6 +4241,20 @@ export async function steerMission(
   const cleaned = input.replace(/\n+$/, '');
   const session = live.session;
 
+  // P16a-2 turn lock (§3.2): a protocol session takes the instruction into its
+  // live process (its own steer, or the next prompt after a cancel), so the
+  // same gate as `sendToAgent` answers first. Refused, nothing reaches the
+  // unfenced process and nothing is cancelled: the turn is running, so it
+  // cannot be relaunched inside the fence now either.
+  if (session?.speaksProtocol) {
+    const gate = liveTurnGate(missionId, live);
+    if (gate && !gate.ok) {
+      if (gate.code !== 'unfenced_live_process') throw refuseLaunch(gate, { kind: 'turn', id: missionId });
+      console.warn(`[agent] mission ${missionId.slice(0, 8)}: steer refused. ${gate.reason}`);
+      return { outcome: 'unsupported' };
+    }
+  }
+
   if (session?.speaksProtocol && session.canSteer && !images?.length) {
     const beforeLaunch = live.beforeLaunch;
     if (!(await session.steer(cleaned))) return { outcome: 'no_turn' };
@@ -4276,6 +4290,14 @@ export async function steerMission(
   }
 
   return restartTurnWith(live, cleaned, images, origin, presentation);
+}
+
+/** §3.2: may the live process of this mission take a turn now? Null without a
+ *  mission row (tests, a wrap before the insert: the old attended path, D5). */
+function liveTurnGate(missionId: string, live: RunningAgent): LaunchDecision | null {
+  const row = dbApi.getMission(missionId);
+  if (!row) return null;
+  return gateTurn(missionId, launchProvenance(row), live.proc ? (missionFenced(missionId) ? 'fenced' : 'unfenced') : 'remote');
 }
 
 /** How long a steered protocol turn may take to acknowledge its cancel. */

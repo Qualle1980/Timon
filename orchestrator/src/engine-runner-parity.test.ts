@@ -210,6 +210,47 @@ test('a protocol steer transfers the closure turn only when the driver accepts i
   }
 });
 
+test('a token steer into the unfenced live process of an unattended protocol mission is refused under block (wrong: session.steer ran without gateTurn)', {
+  skip: process.platform !== 'win32' ? 'reads the Windows transition setting of this host' : false,
+}, async (t) => {
+  const { getBackend } = await import('./backends/index.js');
+  const { setSetting } = await import('./settings.js');
+  const backend = getBackend('claude');
+  const openSession = backend.openSession;
+  t.after(() => { backend.openSession = openSession; setSetting('TIMON_WINDOWS_UNATTENDED', null); });
+  const steered: string[] = [];
+  let cancels = 0;
+  let prompts = 0;
+  backend.openSession = () => {
+    const info = { sessionId: 'steer-gate', resumed: false, capabilities: { loadSession: false, resume: false, mcp: false, image: false } };
+    return {
+      info,
+      start: async () => info,
+      // The turn stays open: the steer arrives mid-turn.
+      prompt: () => { prompts += 1; return new Promise(() => {}); },
+      steer: async (text: string) => { steered.push(text); return true; },
+      cancel: async () => { cancels += 1; },
+      close: () => {},
+    };
+  };
+  agent('parity-steer-gate', 'claude');
+  // Started by the dispatcher (unattended), unfenced, labelled under `warn`.
+  const id = await spawnAgent('parity-steer-gate', 'Do the work.', { channel: 'dispatcher' });
+  try {
+    await waitUntil(() => prompts === 1, 'the work prompt');
+    assert.deepEqual(setSetting('TIMON_WINDOWS_UNATTENDED', 'block'), { ok: true });
+    // A token steer (no person's request around it) is unattended.
+    assert.deepEqual(await steerMission(id, 'Inject this.'), { outcome: 'unsupported' });
+    assert.deepEqual(steered, [], 'nothing reached the unfenced process');
+    assert.equal(cancels, 0, 'the running turn is not cancelled either');
+    assert.equal(dbApi.listEvents(id).some((e) => e.type === 'user' && e.payload.includes('Inject this.')), false);
+    // Under `warn` the same steer goes through, labelled.
+    assert.deepEqual(setSetting('TIMON_WINDOWS_UNATTENDED', 'warn'), { ok: true });
+    assert.deepEqual(await steerMission(id, 'Now allowed.'), { outcome: 'steered', method: 'live' });
+    assert.deepEqual(steered, ['Now allowed.']);
+  } finally { killAgent(id, { source: 'test' }); }
+});
+
 test('claude: STOP on a chat kills the process', async () => {
   agent('parity-claude-stop', 'claude');
   const missionId = await spawnAgent('parity-claude-stop', 'long work');
