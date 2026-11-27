@@ -85,7 +85,7 @@ import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { CwdUnusableError } from './cwd-check.js';
 import { dbApi } from './db.js';
 import { LaunchRefusedError } from './launch-boundary.js';
-import { isAutonomousMission } from './mission-autonomy.js';
+import { isUnattendedLaunch } from './mission-autonomy.js';
 import { getHost } from './host/index.js';
 import { nodeRuntime } from './host/node-runtime.js';
 import { daemonRuntimePaths } from './mission-fence-target.js';
@@ -617,7 +617,7 @@ export type FenceMissionOptions = {
 
 /**
  * Whether this launch is unattended. // P16a-2: per-turn provenance
- * Today: options.unattended, else the mission row via the isAutonomousMission rule.
+ * Today: options.unattended, else the mission row via isUnattendedLaunch.
  */
 function launchIsUnattended(options: FenceMissionOptions, target: FenceTarget): boolean {
   if (options.unattended !== undefined) return options.unattended;
@@ -626,7 +626,7 @@ function launchIsUnattended(options: FenceMissionOptions, target: FenceTarget): 
   const m = dbApi.getMission(missionId);
   // No row yet (tests, or wrap before insert): keep today's attended unfenced path.
   if (!m) return false;
-  return isAutonomousMission(m);
+  return isUnattendedLaunch(m);
 }
 
 /**

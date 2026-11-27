@@ -24,3 +24,16 @@ export function isAutonomousMission(m: { source_channel: string | null; task_id:
   if (m.task_id) return true; // any dispatched task mission
   return !!m.source_channel && AUTONOMOUS_CHANNELS.has(m.source_channel);
 }
+
+/** Non-human origins that are not idle-reaped but still have nobody to
+ *  answer: a workflow node and daemon notices. Launch rule only. */
+const UNATTENDED_LAUNCH_EXTRA = new Set(['workflow', 'system']);
+
+/**
+ * Whether a launch of this mission has nobody watching, so it must never fall
+ * back to an unfenced launch. Wider than isAutonomousMission, which decides
+ * idle reaping and stays unchanged. // P16a-2: per-turn provenance
+ */
+export function isUnattendedLaunch(m: { source_channel: string | null; task_id: string | null }): boolean {
+  return isAutonomousMission(m) || (!!m.source_channel && UNATTENDED_LAUNCH_EXTRA.has(m.source_channel));
+}

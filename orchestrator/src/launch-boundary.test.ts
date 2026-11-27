@@ -219,6 +219,18 @@ test('row4 attended: fence_wrap_failed → UNGESCHÜTZT', () => {
   assert.deepEqual(d, { ok: true, fenced: false, label: 'UNGESCHÜTZT' });
 });
 
+test('row4 attended + enforce: fence_wrap_failed refuses like the wrapper does', () => {
+  // Catches: the table allowing an unfenced attended launch that
+  // fenceMissionCommand refuses under filesystem=enforce (Codex p16a1 M).
+  const d = base({
+    provenance: attended,
+    filesystem: 'enforce',
+    admission: { ok: false, code: 'fence_wrap_failed' },
+  });
+  assert.equal(d.ok, false);
+  assert.equal(!d.ok && d.code, 'fence_wrap_failed');
+});
+
 // ── Row 5: protected path ───────────────────────────────────────────────
 
 test('row5 both: main_checkout_exposed refuses', () => {

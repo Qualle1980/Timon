@@ -12,6 +12,7 @@ test('win32: freemem below minFreeRamMb → low_memory', () => {
   // (loadavg is always 0 there, so the CPU check never fires).
   const adm = canSpawnMission({
     platform: 'win32',
+    loadavg: () => [0, 0, 0], // the real runner load must not decide
     minFreeRamMb: 4096,
     freemem: () => 512 * 1024 * 1024, // 512 MiB free
   });
@@ -24,6 +25,7 @@ test('win32: null minFreeRamMb → allowed (no RAM check)', () => {
   // Catches: treating null as 0 and refusing every Windows spawn.
   const adm = canSpawnMission({
     platform: 'win32',
+    loadavg: () => [0, 0, 0], // the real runner load must not decide
     minFreeRamMb: null,
     freemem: () => 1, // tiny; must not matter
   });
@@ -34,6 +36,7 @@ test('win32: freemem above threshold → allowed', () => {
   // Catches: comparing bytes to MiB without converting (false low_memory).
   const adm = canSpawnMission({
     platform: 'win32',
+    loadavg: () => [0, 0, 0], // the real runner load must not decide
     minFreeRamMb: 1024,
     freemem: () => 8 * 1024 * 1024 * 1024,
   });

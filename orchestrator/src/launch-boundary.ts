@@ -171,7 +171,8 @@ export function decideLaunch(input: {
 
     // Row 4: wrapper failed after a ready probe.
     if (!input.admission.ok && input.admission.code === 'fence_wrap_failed') {
-      if (attended) return ungeschuetzt();
+      // enforce never runs unfenced, attended or not (same as fenceMissionCommand).
+      if (attended && input.filesystem !== 'enforce') return ungeschuetzt();
       return refuse(
         'fence_wrap_failed',
         input.admission.reason
