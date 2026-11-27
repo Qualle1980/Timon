@@ -1,5 +1,14 @@
 {
   "apiErrors": {
+    "general_off": "The General is switched off. Turn it on in the settings (TIMON_GENERAL) to use it.",
+    "general_not_person": "Only the signed-in person can write to the General.",
+    "general_input_invalid": "The message could not be sent to the General: it needs a text, a key and a known surface.",
+    "general_no_main_seat": "The General needs a main agent first. Set one up, then try again.",
+    "general_fingerprint_conflict": "This message key was already used for a different message. Send it again as a new message.",
+    "general_busy": "The General could not store the message just now. Try again in a moment.",
+    "general_turn_not_found": "This message of the General was not found.",
+    "general_use_submit": "This conversation is the General. Write to it from the General view.",
+    "source_channel_reserved": "This source is reserved for Timon itself.",
     "mission_fence_refused": "Timon refused to start this mission: the mission isolation is set to required, and this machine cannot fence it. Change the mode in the Security settings, or fix what the diagnostic reports.",
     "cwd_unusable": "Timon could not start this mission: its working directory {path} is missing or cannot be opened. Restore the folder, or change the folder of the agent or of its project.",
     "unknown": "Something went wrong.",

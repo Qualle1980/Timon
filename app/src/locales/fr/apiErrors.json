@@ -1,5 +1,14 @@
 {
   "apiErrors": {
+    "general_off": "Le Général est désactivé. Activez-le dans les réglages (TIMON_GENERAL) pour l'utiliser.",
+    "general_not_person": "Seule la personne connectée peut écrire au Général.",
+    "general_input_invalid": "Le message n'a pas pu être envoyé au Général : il faut un texte, une clé et une surface connue.",
+    "general_no_main_seat": "Le Général a d'abord besoin d'un agent principal. Configurez-en un, puis réessayez.",
+    "general_fingerprint_conflict": "Cette clé de message a déjà servi pour un autre message. Envoyez-le comme nouveau message.",
+    "general_busy": "Le Général n'a pas pu enregistrer le message pour l'instant. Réessayez dans un moment.",
+    "general_turn_not_found": "Ce message du Général est introuvable.",
+    "general_use_submit": "Cette conversation est le Général. Écrivez-lui depuis la vue du Général.",
+    "source_channel_reserved": "Cette source est réservée à Timon lui-même.",
     "mission_fence_refused": "Timon a refusé de lancer cette mission : l'isolation des missions est réglée sur obligatoire, et cette machine ne peut pas la clôturer. Changez le mode dans les réglages de sécurité, ou corrigez ce que signale le diagnostic.",
     "cwd_unusable": "Timon n'a pas pu lancer cette mission : son dossier de travail {path} est introuvable ou ne peut pas être ouvert. Restaurez le dossier, ou changez celui de l'agent ou de son projet.",
     "unknown": "Une erreur est survenue.",
