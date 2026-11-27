@@ -1,0 +1,183 @@
+/**
+ * P16a F1 (§4.2, test 16): an approved trigger script runs fenced unless a
+ * person marked it as an operator script. An operator run needs a one-time
+ * approval (password typed again), uses it up, and an edited action voids it.
+ * Tokens can neither read, set nor fire one; a run by hand never uses it; an
+ * operator script without an approval left waits, it never runs fenced.
+ */
+import { createTestAccount } from '../../tests/helpers/accounts.js';
+import '../test-home.js';
+import '../../tests/helpers/paid-license.js';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import type { RequestAuth } from '../users/identity.js';
+
+const { db, dbApi } = await import('../db.js');
+const { hashPasswordSync } = await import('../users/password.js');
+const { registerRoutes } = await import('../plugins-bundled/triggers/routes.js');
+const { createBodyParser } = await import('../kernel/body-parser.js');
+const { getTrigger } = await import('./store.js');
+const { runActions } = await import('./actions.js');
+
+const PASSWORD = 'operator-secret';
+const admin = createTestAccount(dbApi, { email: 'operator-admin@example.com', name: 'Admin', passwordHash: hashPasswordSync(PASSWORD), isSuperadmin: true });
+const mission = randomUUID();
+dbApi.createMission(mission, 'helper', 'test', undefined, admin.id);
+
+const IDENTITIES: Record<string, RequestAuth> = {
+  admin: { kind: 'session', user: admin, isSuperadmin: true },
+  device: { kind: 'device', user: admin, isSuperadmin: true } as RequestAuth,
+  'api-super': { kind: 'api-token', user: admin, isSuperadmin: true },
+  agent: { kind: 'api-token', user: admin, isSuperadmin: true, missionId: mission },
+};
+
+const app = express();
+app.use((req, res, next) => {
+  const as = req.header('x-test-as');
+  if (as && IDENTITIES[as]) { req.auth = IDENTITIES[as]; next(); return; }
+  res.status(401).json({ error: 'unauthorized' });
+});
+app.use(createBodyParser());
+registerRoutes(app, { listensOnLoopback: () => true });
+const server = app.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+test.after(() => { server.closeAllConnections(); server.close(); });
+
+type Json = Record<string, unknown>;
+async function api(method: string, path: string, body?: unknown, as = 'admin') {
+  const res = await fetch(`${base}${path}`, {
+    method, headers: { 'content-type': 'application/json', 'x-test-as': as },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json() as Json };
+}
+
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'timon-operator-script-')));
+const projectDir = join(root, 'ops');
+mkdirSync(projectDir, { recursive: true });
+dbApi.upsertProject('ops', { cwd: projectDir });
+
+const node = (code: string) => ({ type: 'script', command: process.execPath, args: ['-e', code], cwd: projectDir });
+
+async function create(actions: unknown[]): Promise<string> {
+  const created = await api('POST', '/api/triggers', { source: 'schedule', name: `op ${randomUUID().slice(0, 8)}`, config: { cron: '*/5 7-22 * * *' }, actions });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  return String((created.body.trigger as Json).id);
+}
+
+type Delivery = { status: string; reason: string | null; result: string | null };
+const journal = (triggerId: string) => db.prepare(
+  `SELECT status, reason, result FROM trigger_deliveries WHERE trigger_id = ? AND delivery_key LIKE 'script:%' ORDER BY id`,
+).all(triggerId) as Delivery[];
+
+async function waitFor<T>(read: () => T | null | undefined, ms = 15_000): Promise<T> {
+  const until = Date.now() + ms;
+  for (;;) {
+    const value = read();
+    if (value) return value;
+    if (Date.now() > until) throw new Error('timed out waiting');
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+/** The daemon's own tick: `runActions` outside a run by hand. */
+async function tick(id: string): Promise<Delivery> {
+  const before = journal(id).length;
+  runActions(getTrigger(id)!, { body: {}, headers: {} });
+  return waitFor(() => journal(id)[before]);
+}
+
+const allow = (id: string, password = PASSWORD, as = 'admin') => api('POST', `/api/triggers/${id}/operator-scripts/0`, { password }, as);
+const stateOf = async (id: string) => ((await api('GET', `/api/triggers/${id}/operator-scripts`)).body.scripts as Json[])[0]?.state;
+
+test('a script without the mark runs fenced, with no operator label', async () => {
+  const id = await create([node('console.log("plain")')]);
+  const row = await tick(id);
+  assert.equal(row.status, 'received');
+  assert.match(String(row.reason), /^script: exit code 0/);
+  assert.equal((JSON.parse(row.result!) as Json).run_as, undefined);
+  assert.deepEqual(((await api('GET', `/api/triggers/${id}`)).body.trigger as Json).operator_script_actions, []);
+});
+
+test('tokens can neither read, set nor clear an operator script', async () => {
+  const id = await create([node('1')]);
+  for (const as of ['api-super', 'agent']) {
+    assert.equal((await api('GET', `/api/triggers/${id}/operator-scripts`, undefined, as)).status, 403, as);
+    assert.equal((await allow(id, PASSWORD, as)).status, 403, as);
+    assert.equal((await api('DELETE', `/api/triggers/${id}/operator-scripts/0`, undefined, as)).status, 403, as);
+  }
+  assert.deepEqual(((await api('GET', `/api/triggers/${id}`)).body.trigger as Json).operator_script_actions, []);
+});
+
+test('allowing an operator run asks for the password again', async () => {
+  const id = await create([node('1')]);
+  assert.equal((await api('POST', `/api/triggers/${id}/operator-scripts/0`, {})).status, 400);
+  assert.equal((await allow(id, 'wrong-password')).status, 401);
+  assert.deepEqual(((await api('GET', `/api/triggers/${id}`)).body.trigger as Json).operator_script_actions, []);
+  assert.equal((await api('POST', `/api/triggers/${id}/operator-scripts/5`, { password: PASSWORD })).status, 400, 'no action there');
+});
+
+test('once is used up: one operator run, then the script waits and is said once', async () => {
+  const id = await create([node('console.log("as operator")')]);
+  const granted = await allow(id, PASSWORD, 'device');
+  assert.equal(granted.status, 200, JSON.stringify(granted.body));
+  assert.equal(granted.body.state, 'ready');
+  assert.deepEqual((granted.body.trigger as Json).operator_script_actions, [0], 'the badge');
+  const first = await tick(id);
+  assert.equal(first.status, 'received');
+  assert.match(String(first.reason), /^operator script: exit code 0/);
+  assert.equal((JSON.parse(first.result!) as Json).run_as, 'operator');
+  assert.equal(await stateOf(id), 'used');
+  const second = await tick(id);
+  assert.equal(second.status, 'ignored', 'waiting does not count toward the switch-off');
+  assert.match(String(second.reason), /one-time approval .* is used up\. Next step:/);
+  await tick(id);
+  const said = db.prepare(`SELECT COUNT(*) AS n FROM notifications WHERE source = ? AND title LIKE 'Script waiting:%'`).get(`trigger:${id}`) as { n: number };
+  assert.equal(said.n, 1);
+  assert.equal(getTrigger(id)!.enabled, true);
+});
+
+test('an edited action voids the approval: the operator run waits, it never runs fenced instead', async () => {
+  const id = await create([node('console.log(1)')]);
+  assert.equal((await allow(id)).status, 200);
+  assert.equal((await api('PATCH', `/api/triggers/${id}`, { actions: [node('console.log(2)')] })).status, 200);
+  assert.equal(await stateOf(id), 'changed');
+  const row = await tick(id);
+  assert.equal(row.status, 'ignored');
+  assert.match(String(row.reason), /changed since you allowed it/);
+  assert.equal((await allow(id)).status, 200);
+  assert.equal((await tick(id)).status, 'received');
+});
+
+test('a run by hand never uses the approval', async () => {
+  const id = await create([node('1')]);
+  assert.equal((await allow(id)).status, 200);
+  const run = await api('POST', `/api/triggers/${id}/test`, { execute: true });
+  assert.equal(run.status, 200);
+  const row = await waitFor(() => journal(id)[0]);
+  assert.equal(row.status, 'ignored');
+  assert.match(String(row.reason), /not run by hand/);
+  assert.equal(await stateOf(id), 'ready');
+});
+
+test('cleared, the script is fenced again; a deleted trigger takes its marks along', async () => {
+  const id = await create([node('1')]);
+  assert.equal((await allow(id)).status, 200);
+  const cleared = await api('DELETE', `/api/triggers/${id}/operator-scripts/0`);
+  assert.equal(cleared.status, 200);
+  assert.deepEqual((cleared.body.trigger as Json).operator_script_actions, []);
+  const row = await tick(id);
+  assert.match(String(row.reason), /^script: exit code 0/);
+  assert.equal((await allow(id)).status, 200);
+  assert.equal((await api('DELETE', `/api/triggers/${id}`)).status, 200);
+  const left = db.prepare('SELECT COUNT(*) AS n FROM trigger_operator_scripts WHERE trigger_id = ?').get(id) as { n: number };
+  assert.equal(left.n, 0);
+});

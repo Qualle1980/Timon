@@ -478,10 +478,11 @@ export function launchErrorStatus(err: unknown, otherwise: number): number {
   return otherwise;
 }
 
-export function missionLaunchErrorBody(err: unknown): { error: string; code?: string } {
+export function missionLaunchErrorBody(err: unknown): { error: string; code?: string; refusal?: string } {
   if (err instanceof MissionFenceRefusedError) return { ...apiError('mission_fence_refused', err.message) };
   if (err instanceof LaunchRefusedError) {
-    return { ...apiError('launch_deferred', `${err.reason} Next step: ${err.nextStep}`, { refusal: err.code, reason: err.reason, next_step: err.nextStep }) };
+    // The refusal code rides beside the message params: the sentence does not read it.
+    return { ...apiError('launch_deferred', `${err.reason} Next step: ${err.nextStep}`, { reason: err.reason, next_step: err.nextStep }), refusal: err.code };
   }
   if (err instanceof CwdUnusableError) return { ...apiError('cwd_unusable', err.message, { path: err.path }) };
   return { error: err instanceof Error ? err.message : String(err) };

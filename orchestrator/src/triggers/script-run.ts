@@ -42,6 +42,7 @@ import { scriptPreviews } from '../script-preview.js';
 import { projectFromRegisteredCwd } from '../task-project.js';
 import { SCRIPT_DEFAULT_TIMEOUT_S, type TriggerAction } from './schema.js';
 import { disableTriggerRow, getScriptPins, recordDelivery, type ScriptPin, type Trigger } from './store.js';
+import { consumeOperatorRun, operatorMatches, operatorScriptFor } from './operator-scripts.js';
 
 export type ScriptAction = Extract<TriggerAction, { type: 'script' }>;
 
@@ -60,6 +61,23 @@ type Running = { child: ChildProcess; triggerId: string };
 const running = new Map<string, Running>();
 /** `trigger id#action index` of the runs in progress, for `overlap: skip`. */
 const busy = new Set<string>();
+
+// P16a F1 (§4.2): why an operator script did not run. One sentence, a next step.
+const OPERATOR_USED = 'Operator script waiting: its one-time approval to run on your account is used up. Next step: allow one more run on the Triggers page.';
+const OPERATOR_CHANGED = 'Operator script waiting: it changed since you allowed it to run on your account. Next step: allow it again on the Triggers page.';
+const OPERATOR_MANUAL = 'Operator script not run by hand: it runs on your account only from its own schedule or event. Next step: wait for its next run, or make it a fenced script.';
+
+/** Depth of the runs fired by hand (`/test` with `execute`); `runActions` is synchronous. */
+let manualRuns = 0;
+
+/**
+ * Runs `fn` as a run fired by hand: an operator script in it is held back, so
+ * only the daemon's own tick ever uses a one-time approval (§4.2).
+ */
+export function asManualRun<T>(fn: () => T): T {
+  manualRuns += 1;
+  try { return fn(); } finally { manualRuns -= 1; }
+}
 
 export type ScriptPlace = { cwd: string; project: string; root: string };
 
@@ -274,6 +292,8 @@ export type ScriptResult = {
   duration_ms: number;
   stdout_tail: string;
   stderr_tail: string;
+  /** P16a F1: ran on the operator's account with a one-time approval; absent for a fenced run. */
+  run_as?: 'operator';
 };
 
 /** True when the last `SCRIPT_DISABLE_AFTER` finished runs of the trigger all failed. */
@@ -307,7 +327,8 @@ function lastScriptReason(triggerId: string): string | null {
  * are off — only they can approve — but once, not at every tick.
  */
 function finish(trigger: Trigger, action: ScriptAction, result: ScriptResult, error: string | null, unapproved = false): void {
-  const reason = error ? (unapproved ? error : `script: ${error}`) : `script: exit code 0 in ${result.duration_ms} ms`;
+  const label = result.run_as === 'operator' ? 'operator script' : 'script';
+  const reason = error ? (unapproved ? error : `${label}: ${error}`) : `${label}: exit code 0 in ${result.duration_ms} ms`;
   const repeated = unapproved && lastScriptReason(trigger.id) === reason;
   recordDelivery({
     triggerId: trigger.id, status: error ? 'error' : 'received', deliveryKey: `script:${result.run_id}`,
@@ -368,11 +389,23 @@ export function startScript(trigger: Trigger, action: ScriptAction, index: numbe
 
   // F1 (P16a-2): the approved script runs inside the fence, its folder
   // writable, or waits with the reason; it never falls back to Ahmad's account.
+  // An operator script (§4.2) runs on his account, only with the one-time
+  // approval a person gave, used up here; without one it waits, never fenced.
   let launch: MissionLaunch;
+  const operator = operatorScriptFor(trigger.id, index);
   try {
-    launch = fenceScriptCommand(executable(action.command, place.cwd), [...(action.args ?? [])], {
-      cwd: place.cwd, subjectId: key, cause: 'trigger',
-    });
+    if (operator) {
+      if (manualRuns > 0) { deferred(OPERATOR_MANUAL); return runId; }
+      if (!consumeOperatorRun(trigger.id, index, action, runId)) {
+        deferred(operatorMatches(operator, action) ? OPERATOR_USED : OPERATOR_CHANGED);
+        return runId;
+      }
+      launch = { cmd: executable(action.command, place.cwd), args: [...(action.args ?? [])], fence: null };
+    } else {
+      launch = fenceScriptCommand(executable(action.command, place.cwd), [...(action.args ?? [])], {
+        cwd: place.cwd, subjectId: key, cause: 'trigger',
+      });
+    }
   } catch (err) {
     if (err instanceof LaunchRefusedError) { deferred(`Script held back: ${err.reason} Next step: ${err.nextStep}`); return runId; }
     empty(`could not start: ${(err as Error).message}`);
@@ -431,6 +464,7 @@ export function startScript(trigger: Trigger, action: ScriptAction, index: numbe
       // Scrubbed on the whole buffer, then cut: a value is never split by the cut.
       stdout_tail: tail(scrubOutput(stdout, secrets)),
       stderr_tail: tail(scrubOutput(stderr, secrets)),
+      ...(operator ? { run_as: 'operator' as const } : {}),
     };
     const error = startError
       ?? (timedOut ? `timed out after ${action.timeout_s ?? SCRIPT_DEFAULT_TIMEOUT_S} s`
