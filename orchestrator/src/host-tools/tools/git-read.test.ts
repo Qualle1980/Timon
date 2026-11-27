@@ -311,10 +311,65 @@ test('a real task worktree (git worktree add) still runs git_log when taskWorktr
   const log = await gitLogEffect(
     targetFor(wt),
     { maxCount: 5 },
-    { env: main.env, taskWorktree: true, timonHome },
+    { env: main.env, taskWorktree: true, timonHome, taskSourceRepo: main.root },
   );
   assert.ok(log.ok, log.ok ? '' : log.error);
   assert.ok((log.ok ? log.entries : []).some((e) => e.subject === 'base'));
+});
+
+test('task worktree whose .git points at another repo is refused (wrong: anywhere outside TIMON_HOME)', {
+  skip: !hasGit,
+}, async () => {
+  // Wrong variant caught: taskWorktree accepted any git metadata outside
+  // TIMON_HOME, so a reused worktree folder whose `.git` file redirected at a
+  // foreign checkout still returned that checkout's private commit subjects.
+  const source = fixtureRepo(false);
+  const foreign = fixtureRepo(false);
+  const subject = `FOREIGN_TASK_WT_SUBJECT_${n}`;
+  const runForeign = (...args: string[]) => {
+    const r = spawnSync('git', ['-C', foreign.root, ...args], { env: foreign.env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  fs.writeFileSync(path.join(foreign.root, 'secret.txt'), 'private\n');
+  runForeign('add', 'secret.txt');
+  runForeign('commit', '-qm', subject);
+
+  const timonHome = path.join(base, `timon-home-foreign-${n++}`);
+  fs.mkdirSync(timonHome, { recursive: true });
+  const wt = path.join(timonHome, 'worktrees', `t-foreign-${n}`);
+  fs.mkdirSync(path.dirname(wt), { recursive: true });
+  // Attach the "task worktree" folder to the FOREIGN repo, not the task source.
+  const add = spawnSync(
+    'git',
+    ['-C', foreign.root, 'worktree', 'add', '-b', `timon/task/foreign-${n}`, wt],
+    { env: foreign.env, encoding: 'utf8' },
+  );
+  assert.equal(add.status, 0, add.stderr);
+  const plain = spawnSync(
+    'git',
+    ['-C', wt, 'log', '--max-count=5', '--format=%s'],
+    { env: foreign.env, encoding: 'utf8' },
+  );
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout, new RegExp(subject));
+
+  const log = await gitLogEffect(
+    targetFor(wt),
+    { maxCount: 5 },
+    { env: foreign.env, taskWorktree: true, timonHome, taskSourceRepo: source.root },
+  );
+  assert.equal(log.ok, false, 'git_log must refuse metadata that is not the task source repo');
+  assert.match(log.ok ? '' : log.error, /git_dir_outside_root/);
+  assert.doesNotMatch(JSON.stringify(log), new RegExp(subject));
+
+  // Unknown source repo also refuses (no silent fallback to "outside TIMON_HOME").
+  const noSource = await gitLogEffect(
+    targetFor(wt),
+    { maxCount: 5 },
+    { env: foreign.env, taskWorktree: true, timonHome },
+  );
+  assert.equal(noSource.ok, false);
+  assert.match(noSource.ok ? '' : noSource.error, /git_dir_outside_root/);
 });
 
 test('git read tools register as SAFE git_read version 1', () => {

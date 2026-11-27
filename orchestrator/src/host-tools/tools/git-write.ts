@@ -77,8 +77,8 @@ export const gitCommitTool: ToolDefinition<typeof gitCommitInput> = {
 export interface GitWriteOptions extends GitRunContext {
   /** The mission's protected branches on top of main/master (the classify context's list). */
   readonly protectedBranches?: (missionId: string) => readonly string[];
-  /** Per-mission git discovery flags (task worktree / TIMON_HOME). */
-  readonly forMission?: (missionId: string) => Pick<GitRunContext, 'taskWorktree' | 'timonHome'>;
+  /** Per-mission git discovery flags (task worktree / source repo / TIMON_HOME). */
+  readonly forMission?: (missionId: string) => Pick<GitRunContext, 'taskWorktree' | 'timonHome' | 'taskSourceRepo'>;
 }
 
 const win = process.platform === 'win32';
@@ -95,6 +95,7 @@ function runCtx(ctx: EffectContext, opts: GitWriteOptions): GitRunContext {
     ...(opts.exec ? { exec: opts.exec } : {}),
     ...(opts.taskWorktree ? { taskWorktree: true as const } : {}),
     ...(opts.timonHome ? { timonHome: opts.timonHome } : {}),
+    ...(opts.taskSourceRepo ? { taskSourceRepo: opts.taskSourceRepo } : {}),
     ...extra,
   };
 }

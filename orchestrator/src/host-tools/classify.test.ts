@@ -138,21 +138,42 @@ test('Timon\'s own data folder is a credential for read and write; a worktree be
   // Wrong variant caught: credential rules keyed on file names only — the daemon
   // token (`daemon-token`) and the rest of TIMON_HOME match none of them.
   const home = '/home/u/.timon';
+  const workspace = `${home}/workspace`;
   const rd = reg('file_read', 'read', 'SAFE');
   const w = reg('file_write', 'write', 'SAFE');
-  const above = ctx({ root: '/home/u', timonData: { home, realRoot: '/home/u' } });
-  for (const p of ['.timon/daemon-token', '.timon/secret-key', '.timon/timon.db', '.timon/workspace/notes.md', '.timon']) {
+  const above = ctx({ root: '/home/u', timonData: { home, realRoot: '/home/u', workspaceDir: workspace } });
+  for (const p of ['.timon/daemon-token', '.timon/secret-key', '.timon/timon.db', '.timon/browser-profiles/x', '.timon']) {
     assert.equal(show(classify(rd, req(rd, 'file_read', { path: p }), above)), 'BLOCK:block.credential_file', p);
     assert.equal(show(classify(w, req(w, 'file_write', { path: p }), above)), 'BLOCK:block.credential_file', p);
   }
+  // WORKSPACE_DIR is an agent working folder, not a credential store.
+  assert.equal(show(classify(rd, req(rd, 'file_read', { path: '.timon/workspace/home/a.txt' }), above)), 'SAFE:registered');
   assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'project/a.ts' }), above)), 'SAFE:registered');
-  // The home itself as the root protects everything in it.
-  const atHome = ctx({ root: home, timonData: { home, realRoot: home } });
+  // The home itself as the root protects everything in it except workspace/.
+  const atHome = ctx({ root: home, timonData: { home, realRoot: home, workspaceDir: workspace } });
   assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'daemon-token' }), atHome)), 'BLOCK:block.credential_file');
   // A task worktree under the home reads its own files, never the home's.
   const wt = `${home}/worktrees/t1`;
-  const below = ctx({ root: wt, timonData: { home, realRoot: wt, taskWorktree: true } });
+  const below = ctx({ root: wt, timonData: { home, realRoot: wt, workspaceDir: workspace, taskWorktree: true } });
   assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'src/a.ts' }), below)), 'SAFE:registered');
+});
+
+test('default chat workspace under TIMON_HOME/workspace is allowed (wrong: blocking the whole home)', () => {
+  // Wrong variant caught: every path under TIMON_HOME was a credential, so the
+  // default agent cwd (~/.timon/workspace/home) could not list or read project files.
+  const home = '/home/u/.timon';
+  const workspace = `${home}/workspace`;
+  const chatRoot = `${workspace}/home`;
+  const rd = reg('file_read', 'read', 'SAFE');
+  const ls = reg('file_list', 'read', 'SAFE');
+  const chat = ctx({ root: chatRoot, timonData: { home, realRoot: chatRoot, workspaceDir: workspace } });
+  assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'project/a.ts' }), chat)), 'SAFE:registered');
+  assert.equal(show(classify(ls, req(ls, 'file_list', { path: '.' }), chat)), 'SAFE:registered');
+  // Operator home still blocks secrets and browser profiles; workspace stays open.
+  const operator = ctx({ root: '/home/u', timonData: { home, realRoot: '/home/u', workspaceDir: workspace } });
+  assert.equal(show(classify(rd, req(rd, 'file_read', { path: '.timon/daemon-token' }), operator)), 'BLOCK:block.credential_file');
+  assert.equal(show(classify(rd, req(rd, 'file_read', { path: '.timon/browser-profiles/x' }), operator)), 'BLOCK:block.credential_file');
+  assert.equal(show(classify(rd, req(rd, 'file_read', { path: '.timon/workspace/home/a.txt' }), operator)), 'SAFE:registered');
 });
 
 test('a chat root under TIMON_HOME (browser-profiles) cannot read its own files (wrong: any-root exemption)', () => {
@@ -160,16 +181,17 @@ test('a chat root under TIMON_HOME (browser-profiles) cannot read its own files 
   // worktree exemption, so a chat rooted at browser-profiles could read a
   // Chromium history database and return visited URLs to the remote driver.
   const home = '/home/u/.timon';
+  const workspace = `${home}/workspace`;
   const profiles = `${home}/browser-profiles`;
   const rd = reg('file_read', 'read', 'SAFE');
-  const chat = ctx({ root: profiles, timonData: { home, realRoot: profiles } });
+  const chat = ctx({ root: profiles, timonData: { home, realRoot: profiles, workspaceDir: workspace } });
   assert.equal(
     show(classify(rd, req(rd, 'file_read', { path: 'Default/History' }), chat)),
     'BLOCK:block.credential_file',
   );
   // The same path under a flagged task worktree is still its own file.
   const wt = `${home}/worktrees/t1`;
-  const task = ctx({ root: wt, timonData: { home, realRoot: wt, taskWorktree: true } });
+  const task = ctx({ root: wt, timonData: { home, realRoot: wt, workspaceDir: workspace, taskWorktree: true } });
   assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'src/a.ts' }), task)), 'SAFE:registered');
 });
 

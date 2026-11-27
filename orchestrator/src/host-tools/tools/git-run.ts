@@ -16,11 +16,11 @@
  *
  * After the toplevel check, `--absolute-git-dir` and `--git-common-dir` are
  * probed too. Both must resolve inside the mission root, except for a Timon
- * task worktree (`taskWorktree`): then each may fall outside the root, but
- * must either stay inside the root or resolve strictly outside TIMON_HOME
- * (tasks have no stored repo_path; the source `.git` lives in the agent's
- * project repo outside the data folder). A redirect into TIMON_HOME's other
- * data is `git_dir_outside_root`.
+ * task worktree (`taskWorktree`): then each may fall outside the root only when
+ * it belongs to the task's source repository — `realpath(--git-common-dir)`
+ * (and the absolute git dir) must equal or lie under
+ * `realpath(<taskSourceRepo>/.git)` (case-insensitive on win32). An unknown
+ * source repo, or a redirect at another checkout, is `git_dir_outside_root`.
  */
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -52,8 +52,14 @@ export interface GitRunContext {
    * Linked worktree metadata then lives in the source repository outside the root.
    */
   readonly taskWorktree?: boolean;
-  /** Real TIMON_HOME; required with `taskWorktree` so common/git dirs cannot redirect into it. */
+  /** Real TIMON_HOME; kept for callers; binding is via `taskSourceRepo`, not a home-outside check. */
   readonly timonHome?: string;
+  /**
+   * Absolute path of the task's source repository (agent `cfg.cwd` /
+   * `createWorktree`'s `repoCwd`). Required with `taskWorktree`: git metadata
+   * must belong to this repo's `.git`.
+   */
+  readonly taskSourceRepo?: string;
 }
 
 export const defaultGitExec: GitExec = async (args, opts) => {
@@ -126,20 +132,22 @@ function resolveReported(raw: string, realRoot: string): string | null {
 /**
  * Whether a git metadata path is allowed for this mission.
  * Chat / ordinary root: must lie inside the mission root.
- * Task worktree: inside the root, or strictly outside TIMON_HOME (no stored
- * repo_path on the task; the source repo's `.git` is expected outside the data
- * folder). A path under TIMON_HOME but outside this worktree is refused.
+ * Task worktree: inside the root, or equal to / under
+ * `realpath(<taskSourceRepo>/.git)` (common-dir equals that path; absolute-git-dir
+ * for a linked worktree lives under `.git/worktrees/<name>`). Unknown source → refuse.
  */
 function gitMetaAllowed(
   meta: string,
   realRoot: string,
-  ctx: { taskWorktree?: boolean; timonHome?: string },
+  ctx: { taskWorktree?: boolean; taskSourceRepo?: string },
 ): boolean {
   if (isInside(meta, realRoot)) return true;
   if (!ctx.taskWorktree) return false;
-  const home = ctx.timonHome ? realOrNull(ctx.timonHome) : null;
-  if (home === null) return false;
-  return !isInside(meta, home);
+  const source = ctx.taskSourceRepo ? realOrNull(ctx.taskSourceRepo) : null;
+  if (source === null) return false;
+  const sourceGit = realOrNull(nodePath.join(source, '.git'));
+  if (sourceGit === null) return false;
+  return samePath(meta, sourceGit) || isInside(meta, sourceGit);
 }
 
 /** The base environment with repository discovery pinned to `root`. */

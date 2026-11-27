@@ -287,8 +287,8 @@ export interface ClassifyContext {
   /**
    * Timon's own data folder (TIMON_HOME, real path) and the mission root's real
    * path. Every path inside the home is a credential (daemon token, vault key,
-   * database), except inside a task worktree root (`taskWorktree`) that itself
-   * lies below the home.
+   * database), except (a) inside WORKSPACE_DIR (`workspaceDir`) and (b) inside
+   * a task worktree root (`taskWorktree`) that itself lies below the home.
    */
   readonly timonData?: TimonDataContext;
 }
@@ -296,6 +296,11 @@ export interface ClassifyContext {
 export interface TimonDataContext {
   readonly home: string;
   readonly realRoot: string | null;
+  /**
+   * Real path of WORKSPACE_DIR (`TIMON_HOME/workspace`). Agent working folders
+   * live here (e.g. `workspace/home`); they are not Timon credentials.
+   */
+  readonly workspaceDir?: string;
   /**
    * True only when the mission root is the task's `worktree_path`. A chat
    * rooted under TIMON_HOME (e.g. browser-profiles) must not get this flag.

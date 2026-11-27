@@ -176,6 +176,26 @@ test('a chat rooted at TIMON_HOME/browser-profiles cannot file_read inside it (w
   assert.doesNotMatch(JSON.stringify(r), /visited-urls-must-not-leak/);
 });
 
+test('default chat workspace TIMON_HOME/workspace/home can file_list and file_read (wrong: blocking the whole home)', async () => {
+  // Wrong variant caught: the TIMON_HOME credential rule covered WORKSPACE_DIR too,
+  // so the default agent cwd (~/.timon/workspace/home) could not read project files.
+  const { WORKSPACE_DIR } = await import('../paths.js');
+  const homeRaw = path.join(WORKSPACE_DIR, 'home');
+  fs.mkdirSync(homeRaw, { recursive: true });
+  const chatRoot = fs.realpathSync.native(homeRaw);
+  temps.push(chatRoot);
+  fs.writeFileSync(path.join(chatRoot, 'project.txt'), 'workspace-ok\n');
+  const id = randomUUID();
+  dbApi.createMission(id, 'p11-wiring-witness', 'host tools');
+  dbApi.setMissionCwdOverride(id, chatRoot);
+  const tools = toolsFor(id);
+  const listed = await tools.callTool(req(tools.tools, 'file_list', 'ws-list', { path: '.' }));
+  assert.equal(listed.ok, true, JSON.stringify(listed));
+  const read = await tools.callTool(req(tools.tools, 'file_read', 'ws-read', { path: 'project.txt' }));
+  assert.equal(read.ok, true, JSON.stringify(read));
+  assert.equal((read as { output: { content: string } }).output.content, 'workspace-ok\n');
+});
+
 test('a task worktree under TIMON_HOME/worktrees still reads its own files', async () => {
   // Wrong variant caught: tightening the TIMON_HOME block so far that a real
   // task worktree under worktrees/ can no longer read its own sources.

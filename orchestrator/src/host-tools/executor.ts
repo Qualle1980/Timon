@@ -111,6 +111,11 @@ export interface MissionContext {
    * applies only with this flag.
    */
   readonly taskWorktree?: boolean;
+  /**
+   * Absolute path of the task's source repository (agent cwd / createWorktree
+   * `repoCwd`). Passed to git-run so metadata must belong to that repo.
+   */
+  readonly taskSourceRepo?: string;
 }
 
 export interface ExecutorDeps {

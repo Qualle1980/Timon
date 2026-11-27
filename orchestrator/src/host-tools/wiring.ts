@@ -19,7 +19,8 @@
  * already open and the calls waiting in its queue.
  *
  * Timon's own data folder (TIMON_HOME: daemon token, vault key, database) is
- * handed to classify, which blocks it like any credential file.
+ * handed to classify, which blocks it like any credential file. WORKSPACE_DIR
+ * under that home is an agent working folder and is not blocked.
  */
 import { existsSync, realpathSync } from 'node:fs';
 import { z } from 'zod';
@@ -28,7 +29,7 @@ import type { HostToolCallRequest, HostToolDescriptor, HostToolResult } from '..
 import { loadConfig } from '../agent-config.js';
 import { bus } from '../bus.js';
 import { dbApi } from '../db.js';
-import { TIMON_HOME } from '../paths.js';
+import { TIMON_HOME, WORKSPACE_DIR } from '../paths.js';
 import { systemEnv } from '../secrets/env.js';
 import { redactText } from '../secrets/redact.js';
 import { settingBool } from '../settings.js';
@@ -159,13 +160,17 @@ export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTool
     const mission = dbApi.getMission(id);
     const conversionMission = conversionMissionById(id) !== null;
     if (!mission) return { root: null, conversionMission };
+    const task = dbApi.getTaskByMission(id);
     const taskWt = worktreeOf(id);
     const root = taskWt ?? mission.cwd_override ?? agentCwd(mission.agent_name ?? agentName);
     const taskWorktree = taskWt !== null;
-    const base = dbApi.getTaskByMission(id)?.base_branch ?? null;
+    // Same source as createWorktree / resolveWorktree: the task agent's cfg.cwd.
+    const taskSourceRepo = taskWorktree ? agentCwd(task?.agent_name ?? mission.agent_name ?? agentName) : null;
+    const base = task?.base_branch ?? null;
     const timonData = {
       home: realOrSelf(TIMON_HOME),
       realRoot: root ? realOrNull(root) : null,
+      workspaceDir: realOrSelf(WORKSPACE_DIR),
       ...(taskWorktree ? { taskWorktree: true as const } : {}),
     };
     // The branch a task started from is the one it merges into: never commit there directly.
@@ -174,6 +179,7 @@ export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTool
       conversionMission,
       timonData,
       ...(taskWorktree ? { taskWorktree: true as const } : {}),
+      ...(taskSourceRepo ? { taskSourceRepo } : {}),
       ...(base ? { protectedBranches: [base] } : {}),
     };
   };
@@ -193,7 +199,11 @@ export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTool
     const m = missionContext(missionId);
     return {
       env,
-      ...(m.taskWorktree ? { taskWorktree: true as const, timonHome: realOrSelf(TIMON_HOME) } : {}),
+      ...(m.taskWorktree ? {
+        taskWorktree: true as const,
+        timonHome: realOrSelf(TIMON_HOME),
+        ...(m.taskSourceRepo ? { taskSourceRepo: m.taskSourceRepo } : {}),
+      } : {}),
     };
   };
 
@@ -211,7 +221,12 @@ export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTool
     protectedBranches: (id) => missionContext(id).protectedBranches ?? [],
     forMission: (id) => {
       const m = missionContext(id);
-      return m.taskWorktree ? { taskWorktree: true, timonHome: realOrSelf(TIMON_HOME) } : {};
+      if (!m.taskWorktree) return {};
+      return {
+        taskWorktree: true,
+        timonHome: realOrSelf(TIMON_HOME),
+        ...(m.taskSourceRepo ? { taskSourceRepo: m.taskSourceRepo } : {}),
+      };
     },
   });
   const effects = (t: RegisteredTool): ToolEffectFn | undefined =>
