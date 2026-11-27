@@ -502,6 +502,19 @@ function publishTurnComplete(ev: TurnCompleteEvent): void {
   bus.publish(turnId ? { ...ev, generalTurnId: turnId } : ev);
 }
 
+type MissionCompleteEvent = Extract<Parameters<typeof bus.publish>[0], { kind: 'mission_complete' }>;
+
+/**
+ * Every `mission_complete` of agent.ts goes out here. A General turn still open when the mission
+ * ends (a stop while no process is registered: the fresh-fallback replay, a ghost row) is closed
+ * first, `cancelled` on a terminated mission and `failed` otherwise — a later resume would take
+ * its receipt id (p13s2acodex3). Paths that already closed their turns leave the queue empty.
+ */
+function publishMissionComplete(ev: MissionCompleteEvent): void {
+  endOpenGeneralTurns(ev.missionId, ev.status === 'terminated' ? 'cancelled' : 'failed');
+  bus.publish(ev);
+}
+
 /** A General turn whose process was stopped without a `result` (restart steer, backend switch) ends cancelled. */
 function cancelOpenGeneralTurns(missionId: string): void {
   while (generalOpenTurns.has(missionId)) publishTurnComplete({ kind: 'turn_complete', missionId, outcome: 'cancelled' });
@@ -2665,7 +2678,7 @@ async function spawnTurn(args: {
     if (stoppedByPerson(missionId)) {
       if (dbApi.getMission(missionId)?.status === 'running') {
         const cause = dbApi.finishMission(missionId, 'terminated', 0, 'user_stop');
-        bus.publish({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason: cause });
+        publishMissionComplete({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason: cause });
         notifyParentOnComplete(missionId, 'terminated');
       }
       disposeEphemeralAgentIfDone(agentName);
@@ -2674,7 +2687,7 @@ async function spawnTurn(args: {
     // Spawn failure (missing binary, EACCES…): the process never lived →
     // `crash`, the closest "system death" family.
     const reason = dbApi.finishMission(missionId, 'failed', 1, 'crash');
-    bus.publish({ kind: 'mission_complete', missionId, status: 'failed', exitCode: 1, reason });
+    publishMissionComplete({ kind: 'mission_complete', missionId, status: 'failed', exitCode: 1, reason });
     appendAgentLog(agentName, {
       kind: 'mission_complete', missionId, status: 'failed',
       exitCode: 1, ts: Date.now(),
@@ -2798,7 +2811,7 @@ async function spawnTurn(args: {
         // next resume's end would be given to it (p13s2acodex2 Nr. 1).
         endOpenGeneralTurns(missionId, 'failed');
         const reason = dbApi.finishMission(missionId, 'failed', exitCode ?? 1, 'crash');
-        bus.publish({ kind: 'mission_complete', missionId, status: 'failed', exitCode: exitCode ?? 1, reason });
+        publishMissionComplete({ kind: 'mission_complete', missionId, status: 'failed', exitCode: exitCode ?? 1, reason });
         appendAgentLog(agentName, {
           kind: 'mission_complete', missionId, status: 'failed',
           exitCode: exitCode ?? 1, ts: Date.now(),
@@ -2876,7 +2889,7 @@ async function spawnTurn(args: {
               : intent === 'idle' || intent === 'stopped' ? 'killed'
                 : 'crash';
       const effectiveReason = dbApi.finishMission(missionId, status, exitCode ?? 1, reason);
-      bus.publish({ kind: 'mission_complete', missionId, status, exitCode: exitCode ?? 1, reason: effectiveReason });
+      publishMissionComplete({ kind: 'mission_complete', missionId, status, exitCode: exitCode ?? 1, reason: effectiveReason });
       appendAgentLog(agentName, {
         kind: 'mission_complete', missionId, status,
         exitCode: exitCode ?? 1, ts: Date.now(),
@@ -4085,7 +4098,7 @@ export async function switchMissionBackend(
     // `terminated` is what a conversation resumes from between two turns.
     if (stopped ? status === 'running' : live && status === 'running') {
       const cause = dbApi.finishMission(missionId, 'terminated', 0, stopped ? 'user_stop' : 'killed');
-      bus.publish({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason: cause });
+      publishMissionComplete({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason: cause });
       notifyParentOnComplete(missionId, 'terminated');
     }
     if (stoppedMeanwhile) throw new MissionStoppedError(missionId);
@@ -4170,7 +4183,7 @@ export function killAgent(missionId: string, origin: KillOrigin): 'killed' | 'cl
     // mid-stop does not restart a person's stop as a system death.
     if (origin.reason) dbApi.setMissionInterrupted(missionId, origin.reason);
     const reason = dbApi.finishMission(missionId, 'terminated', 0, origin.reason ?? 'killed');
-    bus.publish({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason });
+    publishMissionComplete({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason });
     notifyParentOnComplete(missionId, 'terminated');
     console.warn(`[kill] mission ${missionId.slice(0, 8)} (${m.agent_name}) had no process — row closed, ${describeKillOrigin(origin)}`);
     return 'closed';
@@ -4929,7 +4942,7 @@ export function sweepZombieMissions(keep: ReadonlySet<string> = new Set()): stri
     });
   }
   for (const { id, reason } of swept) {
-    bus.publish({ kind: 'mission_complete', missionId: id, status: 'failed', exitCode: -1, reason, fromSweep: true });
+    publishMissionComplete({ kind: 'mission_complete', missionId: id, status: 'failed', exitCode: -1, reason, fromSweep: true });
   }
   return swept.map((s) => s.id);
 }
@@ -4987,7 +5000,7 @@ export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = 
         if (now - lastActivity < REAP_IDLE_MS()) continue;
         dbApi.confirmClosureIgnoredReap(m.id);
         const reason = dbApi.finishMission(m.id, 'terminated', 0, 'killed');
-        bus.publish({ kind: 'mission_complete', missionId: m.id, status: 'terminated', exitCode: 0, reason });
+        publishMissionComplete({ kind: 'mission_complete', missionId: m.id, status: 'terminated', exitCode: 0, reason });
         notifyParentOnComplete(m.id, 'terminated');
         console.log(
           `[reaper] autonomous one-shot mission ${m.id.slice(0, 8)} (${m.agent_name}, ${backendName}) ` +
@@ -5006,7 +5019,7 @@ export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = 
       // keeps a previously recorded cause — typically the `rate_limit` set
       // at exit, which is THE case that left tasks BLOCKED with no reason.
       const reason = dbApi.finishMission(m.id, 'terminated', 0, 'crash');
-      bus.publish({ kind: 'mission_complete', missionId: m.id, status: 'terminated', exitCode: 0, reason });
+      publishMissionComplete({ kind: 'mission_complete', missionId: m.id, status: 'terminated', exitCode: 0, reason });
       console.warn(`[reaper] orphan mission ${m.id.slice(0, 8)} (${m.agent_name}, process absent, DB running) → terminated (${reason ?? 'unknown cause'})`);
       orphaned++;
       continue;

@@ -510,6 +510,38 @@ test('fix2 Nr. 1: a fresh fallback that fails closes B before the mission ends',
   } finally { ends.stop(); }
 });
 
+test('fix3: a stop during the fresh fallback closes B (cancelled) before mission_complete', async () => {
+  // Wrong variant: killAgent takes the no-process branch, publishes only mission_complete, B stays queued.
+  const seen: BusEvent[] = [];
+  const on = (ev: BusEvent): void => { seen.push(ev); };
+  bus.on('event', on);
+  try {
+    const { missionId, first, fake } = await generalMission('work A', `${AGENT}-one-shot`);
+    fake.line(SUCCESS);
+    await waitUntil(() => seen.some((ev) => ev.kind === 'turn_complete' && ev.generalTurnId === first), 'A answered');
+    fake.exit(0);
+    await waitUntil(() => !isRunning(missionId), 'the first process to leave');
+    const b = reserve('B on a lost session');
+    link(b, missionId);
+    const spawned = children.length;
+    assert.equal(await respawnWithResume(missionId, 'B on a lost session', undefined, null, undefined, undefined, { general: key(b) }), true);
+    await waitUntil(() => children.length > spawned, 'the resume process');
+    await waitUntil(() => generalStore.getTurn(b)!.state === 'delivered', 'B delivered');
+    const resumed = children.at(-1)!;
+    resumed.err('No conversation found with session ID sess-x');
+    resumed.exit(1);
+    // The fallback now replays the context with no process registered: the person stops here.
+    assert.notEqual(killAgent(missionId, { source: 'test: person stop', reason: 'user_stop' }), 'not_found');
+    await waitUntil(() => seen.some((ev) => ev.kind === 'mission_complete' && ev.missionId === missionId), 'mission ended');
+    const mine = seen.filter((ev) => ev.missionId === missionId);
+    const endB = mine.findIndex((ev) => ev.kind === 'turn_complete' && ev.generalTurnId === b);
+    const done = mine.findIndex((ev) => ev.kind === 'mission_complete');
+    assert.ok(endB >= 0, 'B closed');
+    assert.ok(endB < done, 'B closed before mission_complete');
+    assert.equal((mine[endB] as TurnComplete).outcome, 'cancelled');
+  } finally { bus.off('event', on); }
+});
+
 // Last in the file: a rate limit sidelines the backend for the rest of the process.
 test('fix2 Nr. 2: a rate-limited exit closes A with reason process_ended', async () => {
   // Wrong variant: the generic rate-limit turn_complete takes the id of A without reason.
