@@ -109,6 +109,11 @@ function turnReply(events: EventRow[], terminal?: string, endKind?: OutcomeKind)
           kind: transient || rateLimited ? 'quota' : 'failed_terminal',
         };
       }
+      // A usage limit the provider reported as a plain result (zero tokens,
+      // `is_error: false`): the runner failed the turn, and so does the reply.
+      if (rateLimited) {
+        return { text: 'The recipient could not complete this request (usage limit reached).', kind: 'quota' };
+      }
       return {
         text: textContent(p.result) || lastText || 'The recipient finished the turn without a text response.',
         kind: 'completed',
@@ -189,7 +194,9 @@ export function completeRequestReplies(
   }
 }
 
-export function reconcileRequestReplies(): void {
+/** `atBoot`: the pass right after a restart — a mission that ended unsettled
+ *  ended under it. The recurring pass only catches missed live events. */
+export function reconcileRequestReplies(atBoot = false): void {
   const rows = db.prepare('SELECT DISTINCT mission_id FROM agent_request_deliveries WHERE settled_at IS NULL')
     .all() as { mission_id: string }[];
   for (const { mission_id: id } of rows) {
@@ -197,6 +204,6 @@ export function reconcileRequestReplies(): void {
     // At boot: a mission that ended without settling its request ended under
     // the restart (or before it), with the reason it persisted.
     completeRequestReplies(id, mission && mission.status !== 'running' ? mission.status : undefined,
-      { reason: mission?.interrupted_reason ?? null, fromSweep: true });
+      { reason: mission?.interrupted_reason ?? null, fromSweep: atBoot });
   }
 }

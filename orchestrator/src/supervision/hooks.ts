@@ -464,8 +464,12 @@ export function outcomeKindOfMissionEnd(
   fromSweep?: boolean,
 ): OutcomeKind {
   if (status === 'completed' && !reason) return 'completed';
+  // A limit or a stop keeps its own kind, even when the sweep reports it.
+  const byReason = reason ? outcomeKindFromInterruption(reason, 'blocked') : null;
+  if (byReason && byReason !== 'failed_terminal') return byReason;
   if (fromSweep) return 'restart_interrupted';
-  if (reason) return outcomeKindFromInterruption(reason, 'blocked') ?? 'unknown';
+  // Only a mission that failed says its work failed; `terminated` (the reaper's
+  // `killed`, a system stop) never counts toward S3.
   return status === 'failed' ? 'failed_terminal' : 'unknown';
 }
 

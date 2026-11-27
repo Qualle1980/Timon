@@ -1124,8 +1124,74 @@ test('C3: a request settled on a 429 or by the boot sweep never counts as failed
   // The boot sweep ended the mission `failed`; the request settles at boot.
   const b = open();
   dbApi.finishMission(b.recipient, 'failed', null);
-  reconcileRequestReplies();
+  reconcileRequestReplies(true);
   assert.equal(kindOf(b.requestId), 'restart_interrupted');
+});
+
+test('C4: limits, stops and passes keep their kind (ga1bcodex7)', async () => {
+  // Wrong variants: (1) a workflow node whose turn hit a rate_limit_event and
+  // then failed records failed_terminal; (2) a zero-token "Usage limit reached"
+  // result with is_error false answers the request as completed; (3) the
+  // reaper's terminated/killed reads as failed_terminal; (4) the recurring
+  // reconcile pass marks every unsettled end restart_interrupted, and the
+  // sweep flag hides a persisted user_stop.
+  clearInbox();
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+  const { workflowBusEvent } = await import('../plugins-bundled/workflows/index.js');
+  const { reconcileRequestReplies } = await import('../agent-request-replies.js');
+  const { outcomeKindOfMissionEnd } = await import('./hooks.js');
+  const agent = `hooks.c4.${randomUUID().slice(0, 6)}`;
+  ensureAgent(agent);
+  ensureAgent('hooks.asker');
+
+  // (1) Production bus path: the provider's rate_limit_event, then the failed result.
+  const node = workflowNodeFixture(agent, { nodeId: 'limited' });
+  const limitEvent = { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour' } };
+  dbApi.insertEvent(node.missionId, 'rate_limit_event', limitEvent);
+  const failed = { type: 'result', subtype: 'success', is_error: true, result: 'API Error: 429' };
+  dbApi.insertEvent(node.missionId, 'result', failed);
+  workflowBusEvent({ kind: 'event', missionId: node.missionId, type: 'result', payload: failed, timestamp: Date.now() } as BusEvent);
+  const nodeRows = inbox('outcome').filter((r) => JSON.parse(r.data).workKey?.startsWith(`node:${node.runId}:limited:`));
+  assert.equal(nodeRows.length, 1);
+  assert.equal((JSON.parse(nodeRows[0]!.data) as { outcome: string }).outcome, 'quota');
+  cancelRun(node.runId);
+
+  const open = (): { recipient: string; requestId: string } => {
+    const sender = randomUUID();
+    const recipient = randomUUID();
+    dbApi.createMission(sender, 'hooks.asker', 'question', undefined, owner.id);
+    dbApi.createMission(recipient, agent, 'answer', undefined, owner.id);
+    const request = dbApi.enqueueMessage({
+      id: randomUUID(), fromMission: sender, fromAgent: 'hooks.asker',
+      toAgent: agent, kind: 'request', payload: 'Need a status?', ownerUserId: owner.id,
+    });
+    const event = dbApi.insertEvent(recipient, 'user', { message: { content: request.payload } });
+    recordRequestDelivery(recipient, event.id, [request.id]);
+    return { recipient, requestId: request.id };
+  };
+  const kindOf = (requestId: string): string => {
+    const rows = inbox('outcome').filter((r) => JSON.parse(r.data).workKey === `request:${requestId}`);
+    assert.equal(rows.length, 1);
+    return (JSON.parse(rows[0]!.data) as { outcome: string }).outcome;
+  };
+  // (2) Zero-token usage limit reported as a plain result.
+  const z = open();
+  dbApi.insertEvent(z.recipient, 'result', {
+    type: 'result', subtype: 'success', is_error: false, error: 'Usage limit reached',
+    usage: { input_tokens: 0, output_tokens: 0 },
+  });
+  completeRequestReplies(z.recipient, 'completed');
+  assert.equal(kindOf(z.requestId), 'quota');
+  // (3) The reaper's stop.
+  assert.equal(outcomeKindOfMissionEnd('terminated', 'killed'), 'unknown');
+  // (4) Recurring pass: a plain failure stays failed; a persisted user_stop at boot stays planned.
+  const live = open();
+  dbApi.finishMission(live.recipient, 'failed', null);
+  reconcileRequestReplies(false);
+  assert.equal(kindOf(live.requestId), 'failed_terminal');
+  assert.equal(outcomeKindOfMissionEnd('terminated', 'user_stop', true), 'planned_stop');
 });
 
 test('C2: supervision off writes no workflow-node or request evidence', () => {

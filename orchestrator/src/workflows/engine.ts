@@ -26,6 +26,11 @@ import { runHttpNode } from './nodes/http.js';
 import { prepareWorkflowCoordinator, reportToWorkflowCoordinator } from './coordinator.js';
 import { hookOutcome, observe, runFieldsOf } from '../supervision/hooks.js';
 import type { OutcomeKind } from '../supervision/constants.js';
+import { bestRateLimit } from '../rate-limit.js';
+
+function parsePayload(raw: string): unknown {
+  try { return JSON.parse(raw); } catch { return null; }
+}
 
 /** Per loop edge: how many times it was followed, whether its budget ran out,
  * and which attempt of its source was last weighed (so one outcome counts once). */
@@ -641,7 +646,13 @@ export function completeWorkflowTurn(missionId: string, payload: unknown): void 
   const { definition } = load(mission.workflow_run_id);
   const node = definition.nodes.find((item) => item.id === nodeId);
   if (!node || node.config.completion === 'explicit') return;
-  if (resultFailed(payload)) finishAgentNode(mission.workflow_run_id, nodeId, 'error', resultFailureMessage(payload));
+  if (resultFailed(payload)) {
+    // A provider limit in this node's turn (any of its forms, shared
+    // recognizer) is not a failure of the agent's work.
+    const limited = bestRateLimit(dbApi.listEvents(missionId).map((e) => ({ type: e.type, payload: parsePayload(e.payload) })));
+    finishAgentNode(mission.workflow_run_id, nodeId, 'error', resultFailureMessage(payload), {}, 'failed',
+      limited ? 'quota' : 'failed_terminal');
+  }
   else {
     const result = parseAgentOutput(payload);
     finishAgentNode(mission.workflow_run_id, nodeId, 'ok', null, result.output, result.port);

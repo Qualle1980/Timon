@@ -1839,7 +1839,7 @@ export function startWake(): () => void {
     }
   };
   bus.on('event', onBusEvent);
-  try { reconcileRequestReplies(); }
+  try { reconcileRequestReplies(true); }
   catch (err) { console.error(`[wake] request reconciliation failed: ${(err as Error).message}`); }
 
   // Boot sweep: inboxes accumulated during downtime do not re-emit
