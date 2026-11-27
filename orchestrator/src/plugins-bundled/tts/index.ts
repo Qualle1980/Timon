@@ -140,6 +140,12 @@ export function composeArgs(repoRoot: string): string[] {
  * through `host.spawn`, like the other three phase-3 modules, and read the
  * result in the exit listener.
  */
+/** Manual build command for a missing image: same file and project as the start. */
+export function buildHint(cfg: TimonConfig): string {
+  const root = repoRootOf(cfg);
+  return `docker compose -f ${composeFileOf(root)} -p ${composeProjectOf(root)} --profile docker build tts`;
+}
+
 export function startContainer(host: Host, cfg: TimonConfig): () => void {
   const args = composeArgs(repoRootOf(cfg));
   const child = host.spawn('docker', args, { stdio: 'inherit' });
@@ -150,7 +156,7 @@ export function startContainer(host: Host, cfg: TimonConfig): () => void {
   });
   child.on('exit', (code) => {
     if (code === 0) console.log(`[tts] container started — the app points at ${LOCAL_TTS_URL}`);
-    else console.error(`[tts] container startup failed (code ${code ?? 'null'}) — missing image? \`docker compose --profile docker build tts\``);
+    else console.error(`[tts] container startup failed (code ${code ?? 'null'}) — missing image? \`${buildHint(cfg)}\``);
   });
   return () => { if (child.pid !== undefined) child.kill(); };
 }

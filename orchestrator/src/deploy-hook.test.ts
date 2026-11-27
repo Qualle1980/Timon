@@ -2588,6 +2588,86 @@ test('replica mismatch wins over an unreadable replica; remaining services not s
   );
 });
 
+test('a replica that exited right after up is not live: no retag, rollout stops (p24codex13 #1)', async (t) => {
+  // Catches: `ps -a` returns the crashed container with the right image, the hook
+  // checks only the image id, retags and announces "live" while the app is down.
+  const { repo, sha } = appRepo();
+  const configJson = '{"name":"proj","services":{"app":{"image":"proj-app"},"telegram-poll":{"image":"proj-poll"}}}\n';
+  const runtimeModel = Buffer.from(configJson, 'utf8');
+  const runtimeDigest = createHash('sha256').update(runtimeModel).digest('hex');
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  const generation = bumpMergeGeneration(repo);
+  const plan: DeployPlan = {
+    sha,
+    project: 'proj',
+    services: ['app', 'telegram-poll'],
+    contextDigests: { app: built.digest, 'telegram-poll': built.digest },
+    runtimeDigest,
+    runtimeModel,
+    generation,
+    composePath: composeFile(repo)!,
+  };
+
+  const realExec = getHost().execAsync.bind(getHost());
+  t.mock.method(getHost(), 'execAsync', async (file: string, args: string[], opts?: object) => {
+    if (args.includes('config') && args.includes('--format')) {
+      return { code: 0, stdout: configJson, stderr: '' };
+    }
+    if (args.includes('ps') && args.includes('-q')) {
+      // All containers: cid-1. Running ones: none (it crashed after up).
+      return { code: 0, stdout: args.includes('running') ? '' : 'cid-1\n', stderr: '' };
+    }
+    if (args[0] === 'inspect' || args.includes('inspect')) {
+      return { code: 0, stdout: 'sha256:built-iid\n', stderr: '' };
+    }
+    return realExec(file, args, opts as never);
+  });
+
+  const spawnCalls: string[][] = [];
+  const upServices: string[] = [];
+  const realSpawn = deployProcess.spawn.bind(deployProcess);
+  t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+    if (!isDockerCliArgs(args)) return realSpawn(file, [...args], opts);
+    const child = fakeChild({ code: 0 });
+    const origEnd = child.stdin!.end.bind(child.stdin);
+    child.stdin!.end = ((...endArgs: unknown[]) => {
+      spawnCalls.push([...args]);
+      if (args.includes('up')) upServices.push(args[args.length - 1]!);
+      const iidIdx = args.indexOf('--iidfile');
+      if (iidIdx >= 0 && args[iidIdx + 1]) writeFileSync(args[iidIdx + 1]!, 'sha256:built-iid\n');
+      return (origEnd as (...a: unknown[]) => void)(...endArgs);
+    }) as typeof child.stdin.end;
+    return child;
+  });
+
+  const task = {
+    id: randomUUID(),
+    title: 'merge app',
+    agent_name: AGENT,
+    type: 'merge',
+    status: 'DONE',
+  } as ReturnType<typeof dbApi.getTaskByMission> & object;
+
+  const logged: string[] = [];
+  const log = console.log;
+  const errLog = console.error;
+  console.log = (...a: unknown[]) => { logged.push(a.join(' ')); };
+  console.error = (...a: unknown[]) => { logged.push(a.join(' ')); };
+  try {
+    await new Promise<void>((done) => {
+      rebuildServices(repo, task as never, plan, done);
+    });
+  } finally {
+    console.log = log;
+    console.error = errLog;
+  }
+
+  assert.deepEqual(upServices, ['app'], 'a dead replica must stop the rollout before telegram-poll');
+  assert.ok(logged.some((l) => /not running after up/i.test(l)), `expected not-running failure: ${logged.join('\n')}`);
+  assert.equal(spawnCalls.some((a) => isImageTagArgs(a)), false, 'a dead replica must not retag');
+});
+
 test('not_verified and mismatch paths never retag the compose image', async (t) => {
   // Catches: tagging the compose ref when verification failed or mismatched, so a restart
   // would advertise an unverified or wrong image as the stack default.

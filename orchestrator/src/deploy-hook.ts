@@ -733,7 +733,7 @@ async function containerImageIds(
   composePath: string,
   service: string,
   repoDir: string,
-): Promise<{ images: string[]; anyUnreadable: boolean } | null> {
+): Promise<{ images: string[]; anyUnreadable: boolean; anyStopped: boolean } | null> {
   try {
     // `docker compose ps` has no `--no-deps`; that flag exits before any id.
     const id = await getHost().execAsync(
@@ -744,6 +744,15 @@ async function containerImageIds(
     );
     const cids = id.stdout.trim().split(/\s+/).filter(Boolean);
     if (id.code !== 0 || cids.length === 0) return null;
+    // `-a` lists exited replicas too: one that crashed right after `up` is not live.
+    const live = await getHost().execAsync(
+      DOCKER_BIN,
+      composeArgs(composePath, project, 'ps', '-q', '--status', 'running', service),
+      { cwd: repoDir, timeout: 60_000, env: deployChildEnv() },
+    );
+    if (live.code !== 0) return null;
+    const liveIds = new Set(live.stdout.trim().split(/\s+/).filter(Boolean));
+    const anyStopped = cids.some((cid) => !liveIds.has(cid));
     const images: string[] = [];
     let anyUnreadable = false;
     for (const cid of cids) {
@@ -759,7 +768,7 @@ async function containerImageIds(
       }
       images.push(img);
     }
-    return { images, anyUnreadable };
+    return { images, anyUnreadable, anyStopped };
   } catch {
     return null;
   }
@@ -863,6 +872,9 @@ export async function deployServiceFromGit(
     // A confirmed mismatch on any readable replica wins over an unreadable one.
     if (running.images.some((img) => img !== iid)) {
       return fail(`container image of ${service} does not match the built image id`);
+    }
+    if (running.anyStopped) {
+      return fail(`a container of ${service} is not running after up`);
     }
     if (running.anyUnreadable) {
       return {

@@ -155,6 +155,21 @@ test('the compose project follows TIMON_COMPOSE_PROJECT, the one the deploy hook
   assert.equal(tts.composeProjectOf('/srv/timon'), 'timon');
 });
 
+test('the missing-image hint builds under the same file and project as the start (p24codex13 #2)', () => {
+  // Catches: a hint without `-p` that builds `<folder>-tts` while the start needs
+  // `<TIMON_COMPOSE_PROJECT>-tts`, so voice stays unavailable after following it.
+  const { root, cfg } = configFor();
+  setSetting('TIMON_COMPOSE_PROJECT', 'timon-prod');
+  try {
+    const hint = tts.buildHint(cfg);
+    assert.ok(hint.includes(`-f ${resolve(root, 'docker-compose.yml')}`), hint);
+    assert.ok(hint.includes('-p timon-prod'), hint);
+    assert.ok(hint.endsWith('--profile docker build tts'), hint);
+  } finally {
+    setSetting('TIMON_COMPOSE_PROJECT', null);
+  }
+});
+
 test('the compose project name is DERIVED from the folder, as compose does', () => {
   // Inventing it would create a second stack next to the one already running.
   assert.equal(tts.composeProjectOf('/home/user/webdev/projects/TIMONv2'), 'timonv2');
