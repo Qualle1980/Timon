@@ -7,10 +7,11 @@ import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { setImmediate as setImm } from 'node:timers';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { db, dbApi } from './db.js';
@@ -30,18 +31,24 @@ import {
   resolvePermission,
 } from './permissions.js';
 import { rememberApproval } from './approval-rules.js';
+import { getHost } from './host/index.js';
 import {
+  bumpMergeGeneration,
   checkoutIsAt,
   composeArgs,
   composeFile,
   composeProjectName,
   contextTarFromGit,
   deployChildEnv,
+  deployProcess,
+  deployServiceFromGit,
   handleMergeDeploy,
   parseContextTree,
   prepareDeployPlan,
   rebuildAfterApproval,
+  rebuildServices,
   resetDeployHookStateForTests,
+  runBinary,
   servicesForChanges,
   unsafeWindowsName,
   writeTar,
@@ -90,6 +97,7 @@ function fakePlan(over: Partial<DeployPlan> = {}): DeployPlan {
     services: ['app'],
     contextDigests: { app: 'ctx-a' },
     runtimeDigest: 'runtime-a',
+    runtimeModel: Buffer.from('{"services":{}}', 'utf8'),
     generation: 1,
     composePath: '/repo/docker-compose.yml',
     ...over,
@@ -832,4 +840,243 @@ test('approved with matching digests: deploy runs from the plan', async () => {
   assert.deepEqual(p.rebuilds, ['app', 'telegram-poll', 'reply-worker']);
   assert.equal(p.deployCalls.length, 1);
   assert.equal(p.deployCalls[0]!.runtimeDigest, 'runtime-a');
+});
+
+/** Fake child for spawn mocks: optional stdin error code, records writes. */
+function fakeChild(opts: {
+  code?: number;
+  onWrite?: (buf: Buffer) => void;
+  stdinError?: string;
+} = {}): ChildProcess {
+  const child = new EventEmitter() as EventEmitter & {
+    stdout: EventEmitter;
+    stderr: EventEmitter;
+    stdin: EventEmitter & {
+      write: (buf: Buffer, cb?: (err?: Error | null) => void) => boolean;
+      end: () => void;
+    };
+    kill: () => void;
+  };
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  const stdin = new EventEmitter() as typeof child.stdin;
+  stdin.write = (buf: Buffer, cb?: (err?: Error | null) => void) => {
+    opts.onWrite?.(buf);
+    if (opts.stdinError) {
+      const err = Object.assign(new Error(`write ${opts.stdinError}`), { code: opts.stdinError });
+      setImm(() => {
+        stdin.emit('error', err);
+        cb?.(err);
+        child.emit('close', opts.code ?? 1);
+      });
+      return true;
+    }
+    cb?.(null);
+    return true;
+  };
+  stdin.end = () => {
+    if (!opts.stdinError) {
+      setImm(() => child.emit('close', opts.code ?? 0));
+    }
+  };
+  child.stdin = stdin;
+  child.kill = () => { child.emit('close', 124); };
+  return child as unknown as ChildProcess;
+}
+
+test('runBinary: stdin EPIPE is a normal failure result', async (t) => {
+  // Catches: no stdin error listener → uncaught EPIPE/ERR_STREAM_DESTROYED when buildx dies early
+  t.mock.method(deployProcess, 'spawn', () => fakeChild({ stdinError: 'EPIPE', code: 1 }));
+  const r = await runBinary('docker', ['buildx', 'build', '--load', '-'], {
+    input: Buffer.alloc(64 * 1024, 0x61),
+    timeoutMs: 5_000,
+  });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr.toString('utf8'), /EPIPE/);
+});
+
+test('runBinary: stdin ERR_STREAM_DESTROYED is a normal failure result', async (t) => {
+  // Catches: only EPIPE handled, ERR_STREAM_DESTROYED still uncaught
+  t.mock.method(deployProcess, 'spawn', () => fakeChild({ stdinError: 'ERR_STREAM_DESTROYED', code: 1 }));
+  const r = await runBinary('docker', ['buildx', 'build', '-'], {
+    input: Buffer.from('partial-tar'),
+    timeoutMs: 5_000,
+  });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr.toString('utf8'), /ERR_STREAM_DESTROYED/);
+});
+
+test('deployServiceFromGit: up feeds hashed config bytes on stdin (-f -); config and ps argv are exact', async (t) => {
+  // Catches: up that re-reads live compose files after hashing; a later .env change would reach deploy
+  // Catches: docker compose ps -q --no-deps (flag does not exist → false image mismatch)
+  const { repo, sha } = appRepo();
+  const configJson = '{"name":"proj","services":{"app":{"image":"proj-app"}}}\n';
+  const runtimeModel = Buffer.from(configJson, 'utf8');
+  const runtimeDigest = createHash('sha256').update(runtimeModel).digest('hex');
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  const generation = bumpMergeGeneration(repo);
+  const composePath = composeFile(repo)!;
+  const project = composeProjectName(repo);
+  const plan: DeployPlan = {
+    sha,
+    project,
+    services: ['app'],
+    contextDigests: { app: built.digest },
+    runtimeDigest,
+    runtimeModel,
+    generation,
+    composePath,
+  };
+
+  const execCalls: string[][] = [];
+  const realExec = getHost().execAsync.bind(getHost());
+  t.mock.method(getHost(), 'execAsync', async (file: string, args: string[], opts?: object) => {
+    if (args.includes('config') && args.includes('--format')) {
+      execCalls.push(['config', ...args]);
+      return { code: 0, stdout: configJson, stderr: '' };
+    }
+    if (args.includes('ps') && args.includes('-q')) {
+      execCalls.push(['ps', ...args]);
+      return { code: 0, stdout: 'container-id-app\n', stderr: '' };
+    }
+    if (args[0] === 'inspect' || args.includes('inspect')) {
+      execCalls.push(['inspect', ...args]);
+      return { code: 0, stdout: 'sha256:built-iid\n', stderr: '' };
+    }
+    return realExec(file, args, opts as never);
+  });
+
+  const spawnCalls: { args: string[]; stdin: Buffer }[] = [];
+  const realSpawn = deployProcess.spawn.bind(deployProcess);
+  t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+    const dockerish = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
+    if (!dockerish) return realSpawn(file, [...args], opts);
+    let stdinBuf = Buffer.alloc(0);
+    const child = fakeChild({
+      code: 0,
+      onWrite: (buf) => { stdinBuf = Buffer.concat([stdinBuf, buf]); },
+    });
+    const origEnd = child.stdin!.end.bind(child.stdin);
+    child.stdin!.end = ((...endArgs: unknown[]) => {
+      spawnCalls.push({ args: [...args], stdin: stdinBuf });
+      const iidIdx = args.indexOf('--iidfile');
+      if (iidIdx >= 0 && args[iidIdx + 1]) {
+        writeFileSync(args[iidIdx + 1]!, 'sha256:built-iid\n');
+      }
+      return (origEnd as (...a: unknown[]) => void)(...endArgs);
+    }) as typeof child.stdin.end;
+    return child;
+  });
+
+  const err = await deployServiceFromGit(repo, 'app', plan);
+  assert.equal(err, null, String(err));
+
+  const configCall = execCalls.find((c) => c[0] === 'config');
+  assert.ok(configCall, 'compose config was called');
+  assert.ok(configCall!.includes('--format') && configCall!.includes('json'));
+
+  const up = spawnCalls.find((c) => c.args.includes('up'));
+  assert.ok(up, `up spawn missing; spawns=${spawnCalls.map((c) => c.args.join(' ')).join(' | ')}`);
+  assert.ok(up!.args.includes('-f'), up!.args.join(' '));
+  assert.equal(up!.args[up!.args.indexOf('-f') + 1], '-', 'up must read the model from stdin');
+  assert.ok(up!.args.includes('--project-directory'), up!.args.join(' '));
+  assert.equal(up!.args[up!.args.indexOf('--project-directory') + 1], repo);
+  assert.ok(up!.args.includes('--no-build') && up!.args.includes('--pull') && up!.args.includes('never'));
+  assert.ok(up!.args.includes('--no-deps'));
+  assert.ok(up!.stdin.equals(runtimeModel), 'up stdin must be the exact hashed config bytes');
+
+  const ps = execCalls.find((c) => c[0] === 'ps');
+  assert.ok(ps, 'compose ps was called');
+  assert.equal(ps!.includes('--no-deps'), false, 'ps has no --no-deps (flag does not exist)');
+  assert.ok(ps!.includes('-q'));
+  assert.ok(ps!.includes('app'));
+});
+
+test('unread container id is not verified; remaining services still deploy', async (t) => {
+  // Catches: unread id reported as mismatch; service loop stops and leaves later services on old images
+  const { repo, sha } = appRepo();
+  const configJson = '{"services":{"app":{},"telegram-poll":{}}}\n';
+  const runtimeModel = Buffer.from(configJson, 'utf8');
+  const runtimeDigest = createHash('sha256').update(runtimeModel).digest('hex');
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  const generation = bumpMergeGeneration(repo);
+  const plan: DeployPlan = {
+    sha,
+    project: composeProjectName(repo),
+    services: ['app', 'telegram-poll'],
+    contextDigests: { app: built.digest, 'telegram-poll': built.digest },
+    runtimeDigest,
+    runtimeModel,
+    generation,
+    composePath: composeFile(repo)!,
+  };
+
+  let psCount = 0;
+  const realExec = getHost().execAsync.bind(getHost());
+  t.mock.method(getHost(), 'execAsync', async (file: string, args: string[], opts?: object) => {
+    if (args.includes('config') && args.includes('--format')) {
+      return { code: 0, stdout: configJson, stderr: '' };
+    }
+    if (args.includes('ps') && args.includes('-q')) {
+      psCount += 1;
+      if (psCount === 1) return { code: 1, stdout: '', stderr: 'cannot list' };
+      return { code: 0, stdout: 'cid-poll\n', stderr: '' };
+    }
+    if (args[0] === 'inspect' || args.includes('inspect')) {
+      return { code: 0, stdout: 'sha256:built-iid\n', stderr: '' };
+    }
+    return realExec(file, args, opts as never);
+  });
+
+  const upServices: string[] = [];
+  const realSpawn = deployProcess.spawn.bind(deployProcess);
+  t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+    const dockerish = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
+    if (!dockerish) return realSpawn(file, [...args], opts);
+    const child = fakeChild({ code: 0 });
+    const origEnd = child.stdin!.end.bind(child.stdin);
+    child.stdin!.end = ((...endArgs: unknown[]) => {
+      if (args.includes('up')) {
+        upServices.push(args[args.length - 1]!);
+      }
+      const iidIdx = args.indexOf('--iidfile');
+      if (iidIdx >= 0 && args[iidIdx + 1]) writeFileSync(args[iidIdx + 1]!, 'sha256:built-iid\n');
+      return (origEnd as (...a: unknown[]) => void)(...endArgs);
+    }) as typeof child.stdin.end;
+    return child;
+  });
+
+  const task = {
+    id: randomUUID(),
+    title: 'merge app',
+    agent_name: AGENT,
+    type: 'merge',
+    status: 'DONE',
+  } as ReturnType<typeof dbApi.getTaskByMission> & object;
+
+  const logged: string[] = [];
+  const log = console.log;
+  const errLog = console.error;
+  console.log = (...a: unknown[]) => { logged.push(a.join(' ')); };
+  console.error = (...a: unknown[]) => { logged.push(a.join(' ')); };
+  try {
+    await new Promise<void>((done) => {
+      rebuildServices(repo, task as never, plan, done);
+    });
+  } finally {
+    console.log = log;
+    console.error = errLog;
+  }
+
+  assert.deepEqual(upServices, ['app', 'telegram-poll'], 'both services reached up');
+  assert.ok(
+    logged.some((l) => /not verified/i.test(l) && l.includes('app')),
+    `expected not verified for app: ${logged.join('\n')}`,
+  );
+  assert.ok(
+    logged.some((l) => l.includes('telegram-poll') && /rebuilt|restarted/i.test(l)),
+    `expected telegram-poll success: ${logged.join('\n')}`,
+  );
 });

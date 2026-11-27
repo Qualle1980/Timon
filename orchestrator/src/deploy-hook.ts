@@ -13,8 +13,9 @@
  *    `app-dev` is never rebuilt. Unmapped changed folders only get a restart
  *    notice.
  *  - After approval: `docker buildx build` from a tar on stdin, tag the image,
- *    then `docker compose up -d --no-build --pull never --no-deps`. No live
- *    build fallback. Failures say the manual path is not P24-verified.
+ *    then `docker compose -f - up -d --no-build --pull never --no-deps` with the
+ *    exact approved `compose config` bytes on stdin. No live build fallback.
+ *    Failures say the manual path is not P24-verified.
  *  - `orchestrator/` (and other unmapped dirs) → NEVER automatic. The user is
  *    NOTIFIED with the exact restart command.
  *
@@ -336,6 +337,12 @@ export function writeTar(files: ReadonlyArray<{ path: string; mode: number; body
 type RunBinaryResult = { code: number; stdout: Buffer; stderr: Buffer };
 
 /**
+ * Process spawn used by `runBinary`. Tests mock this object (node:child_process
+ * `spawn` is not redefinable under the test runner).
+ */
+export const deployProcess = { spawn };
+
+/**
  * Spawn with shell:false and binary streams. Used for `git cat-file --batch`
  * and `docker buildx build` with a tar on stdin.
  */
@@ -350,7 +357,7 @@ export function runBinary(
   } = {},
 ): Promise<RunBinaryResult> {
   return new Promise((resolve) => {
-    const child = spawn(file, [...args], {
+    const child = deployProcess.spawn(file, [...args], {
       shell: false,
       windowsHide: true,
       env: opts.env ?? deployChildEnv(),
@@ -382,10 +389,28 @@ export function runBinary(
       if (timer) clearTimeout(timer);
       finish(code ?? 1);
     });
-    if (opts.input && opts.input.length) {
-      child.stdin?.write(opts.input);
+    const stdin = child.stdin;
+    if (stdin) {
+      // EPIPE / ERR_STREAM_DESTROYED when the child exits before consuming stdin
+      // (large tar) must be a normal failure result, never an uncaught exception.
+      stdin.on('error', (e: NodeJS.ErrnoException) => {
+        err.push(Buffer.from(e.message || e.code || 'stdin error'));
+        if (timer) clearTimeout(timer);
+        finish(1);
+      });
+      if (opts.input && opts.input.length) {
+        stdin.write(opts.input, (writeErr) => {
+          if (writeErr) {
+            err.push(Buffer.from(writeErr.message));
+            if (timer) clearTimeout(timer);
+            finish(1);
+          }
+          try { stdin.end(); } catch { /* already destroyed */ }
+        });
+      } else {
+        stdin.end();
+      }
     }
-    child.stdin?.end();
   });
 }
 
@@ -479,7 +504,9 @@ export function p24ImageTag(service: string, sha: string): string {
 
 /**
  * What an approval covers: full SHA, services, per-service context digests,
- * runtime digest (live compose config with env resolution), and merge generation.
+ * runtime digest + the exact resolved model bytes that were hashed (fed to
+ * `up -f -` on stdin so a later .env change cannot reach this deploy), and
+ * merge generation.
  */
 export type DeployPlan = {
   sha: string;
@@ -487,9 +514,38 @@ export type DeployPlan = {
   services: readonly string[];
   contextDigests: Readonly<Record<string, string>>;
   runtimeDigest: string;
+  /** Exact `docker compose config --format json` bytes that produced runtimeDigest. Never written to disk. */
+  runtimeModel: Buffer;
   generation: number;
   composePath: string;
 };
+
+/** Resolved Compose model bytes + digest (env resolution on). */
+export type RuntimeModel = { model: Buffer; digest: string };
+
+/**
+ * `docker compose config --format json` on the live checkout WITH env resolution.
+ * Returns the exact stdout bytes and their digest — those bytes are what `up` must apply.
+ */
+export async function resolveRuntimeModel(
+  repoDir: string,
+  project: string,
+  composePath: string,
+  services: readonly string[],
+): Promise<RuntimeModel | null> {
+  try {
+    const r = await getHost().execAsync(
+      DOCKER_BIN,
+      composeArgs(composePath, project, 'config', '--format', 'json', ...services),
+      { cwd: repoDir, timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: deployChildEnv() },
+    );
+    if (r.code !== 0 || !r.stdout.trim()) return null;
+    const model = Buffer.from(r.stdout, 'utf8');
+    return { model, digest: sha256(model) };
+  } catch {
+    return null;
+  }
+}
 
 /** Digest of `docker compose config --format json` on the live checkout WITH env resolution. */
 export async function runtimeDigestOf(
@@ -498,17 +554,8 @@ export async function runtimeDigestOf(
   composePath: string,
   services: readonly string[],
 ): Promise<string | null> {
-  try {
-    const r = await getHost().execAsync(
-      DOCKER_BIN,
-      composeArgs(composePath, project, 'config', '--format', 'json', ...services),
-      { cwd: repoDir, timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: deployChildEnv() },
-    );
-    if (r.code !== 0 || !r.stdout.trim()) return null;
-    return sha256(r.stdout);
-  } catch {
-    return null;
-  }
+  const resolved = await resolveRuntimeModel(repoDir, project, composePath, services);
+  return resolved?.digest ?? null;
 }
 
 /** Per-service context digests from git objects, or null when any service fails. */
@@ -563,14 +610,15 @@ export async function prepareDeployPlan(
     if (typeof built === 'string') return built;
     digests[service] = built.digest;
   }
-  const runtime = await runtimeDigestOf(repoDir, project, composePath, services);
+  const runtime = await resolveRuntimeModel(repoDir, project, composePath, services);
   if (!runtime) return 'Compose could not resolve the live runtime model';
   return {
     sha,
     project,
     services,
     contextDigests: digests,
-    runtimeDigest: runtime,
+    runtimeDigest: runtime.digest,
+    runtimeModel: runtime.model,
     generation,
     composePath,
   };
@@ -609,9 +657,10 @@ async function containerImageId(
   repoDir: string,
 ): Promise<string | null> {
   try {
+    // `docker compose ps` has no `--no-deps`; that flag exits before any id.
     const id = await getHost().execAsync(
       DOCKER_BIN,
-      composeArgs(composePath, project, 'ps', '-q', '--no-deps', service),
+      composeArgs(composePath, project, 'ps', '-q', service),
       { cwd: repoDir, timeout: 60_000, env: deployChildEnv() },
     );
     const cid = id.stdout.trim().split(/\s+/)[0];
@@ -678,22 +727,31 @@ export async function deployServiceFromGit(
     if (runtime !== plan.runtimeDigest) {
       return 'the live Compose runtime model no longer matches the approval';
     }
+    if (sha256(plan.runtimeModel) !== plan.runtimeDigest) {
+      return 'the approved Compose runtime model no longer matches its digest';
+    }
     if (!(await checkoutIsAt(repoDir, plan.sha))) {
       return `the checkout is no longer merge ${plan.sha.slice(0, 8)}`;
     }
+    // Apply the exact approved model bytes (never re-read live compose / .env).
     const up = await runBinary(
       dockerBin,
-      composeArgs(
-        plan.composePath, plan.project,
+      [
+        'compose', '-p', plan.project,
+        '--project-directory', repoDir,
+        '-f', '-',
         'up', '-d', '--no-build', '--pull', 'never', '--no-deps', service,
-      ),
-      { cwd: repoDir, timeoutMs: 15 * 60_000 },
+      ],
+      { input: plan.runtimeModel, cwd: repoDir, timeoutMs: 15 * 60_000 },
     );
     if (up.code !== 0) {
       return `up of ${service} failed: ${clean(up.stderr.toString('utf8').slice(-1500) || `code ${up.code}`)}`;
     }
     const running = await containerImageId(plan.project, plan.composePath, service, repoDir);
-    if (!running || running !== iid) {
+    if (!running) {
+      return `image of ${service} was not verified (container id unreadable)`;
+    }
+    if (running !== iid) {
       return `container image of ${service} does not match the built image id`;
     }
     return null;
@@ -702,7 +760,16 @@ export async function deployServiceFromGit(
   }
 }
 
-function rebuildServices(
+/** True when deploy failed only because the running image could not be read. */
+function isNotVerified(err: string): boolean {
+  return /not verified/i.test(err);
+}
+
+/**
+ * Build + up each approved service. A "not verified" image check continues with
+ * the remaining services; a hard failure stops and names the services skipped.
+ */
+export function rebuildServices(
   repoDir: string,
   task: TaskRow,
   plan: DeployPlan,
@@ -711,15 +778,41 @@ function rebuildServices(
   // The per-repo lock is taken by handleMergeDeploy around this call.
   console.log(`[deploy] deploy of ${plan.services.join(', ')} after person approval (merge ${plan.sha.slice(0, 8)}, git objects of ${repoDir})`);
   void (async () => {
-    for (const service of plan.services) {
+    for (let i = 0; i < plan.services.length; i++) {
+      const service = plan.services[i]!;
       const err = await deployServiceFromGit(repoDir, service, plan);
       if (err) {
         const why = clean(err);
+        const remaining = plan.services.slice(i + 1);
         console.error(`[deploy] deploy of ${service} failed: ${why}`);
+        if (isNotVerified(err)) {
+          const skipNote = remaining.length
+            ? ` Continuing with: ${remaining.join(', ')}.`
+            : '';
+          notifyUser(
+            `Deploy not verified: ${service}`,
+            `The Docker deploy of service \`${service}\` after merge ${plan.sha.slice(0, 8)} ` +
+              `("${task.title}") completed up but the running image was not verified.\n\n${why}.${skipNote}\n\n` +
+              manualHint(repoDir, plan.services),
+            {
+              taskId: task.id,
+              message: daemonMessage('deploy_rebuild_failed', {
+                service, sha: plan.sha.slice(0, 8), title: task.title, output: why, dir: repoDir,
+              }),
+            },
+          );
+          continue;
+        }
+        const skipped = remaining.length
+          ? `\n\nSkipped (not attempted): ${remaining.join(', ')}.`
+          : '';
+        if (remaining.length) {
+          console.error(`[deploy] skipped after failure of ${service}: ${remaining.join(', ')}`);
+        }
         notifyUser(
           `Deploy failed: ${service}`,
           `The Docker deploy of service \`${service}\` after merge ${plan.sha.slice(0, 8)} ` +
-            `("${task.title}") failed.\n\n${why}\n\n${manualHint(repoDir, plan.services)}`,
+            `("${task.title}") failed.\n\n${why}${skipped}\n\n${manualHint(repoDir, plan.services)}`,
           {
             taskId: task.id,
             message: daemonMessage('deploy_rebuild_failed', {
