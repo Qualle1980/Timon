@@ -35,6 +35,7 @@ import type { ModuleManifest } from '../../kernel/registry.js';
 import type { TimonConfig } from '../../config/schema.js';
 import { config } from '../../config/load.js';
 import { settingStr } from '../../settings.js';
+import { trustedComposeProject } from '../../deploy-hook.js';
 
 export const manifest: ModuleManifest = {
   name: '@timon/tts',
@@ -101,6 +102,10 @@ export function composeStackAvailable(cfg: TimonConfig): boolean {
  * creating a SECOND stack alongside the one already running.
  */
 export function composeProjectOf(repoRoot: string): string {
+  // The deploy hook builds and tags under the trusted project; a restart under a
+  // folder-derived name would start another stack's image (p24codex12 #2).
+  const trusted = trustedComposeProject();
+  if (trusted) return trusted;
   return basename(repoRoot).toLowerCase().replace(/[^a-z0-9_-]/g, '');
 }
 
@@ -121,7 +126,8 @@ export function composeArgs(repoRoot: string): string[] {
     '-f', composeFileOf(repoRoot),
     '-p', composeProjectOf(repoRoot),
     '--profile', 'docker',
-    'up', '-d', '--no-build', 'tts',
+    // `--pull never`: a restart never replaces the verified local image.
+    'up', '-d', '--no-build', '--pull', 'never', 'tts',
   ];
 }
 

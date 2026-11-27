@@ -738,7 +738,8 @@ async function containerImageIds(
     // `docker compose ps` has no `--no-deps`; that flag exits before any id.
     const id = await getHost().execAsync(
       DOCKER_BIN,
-      composeArgs(composePath, project, 'ps', '-q', service),
+      // `-a`: a replica that exited before verification is still one to check.
+      composeArgs(composePath, project, 'ps', '-a', '-q', service),
       { cwd: repoDir, timeout: 60_000, env: deployChildEnv() },
     );
     const cids = id.stdout.trim().split(/\s+/).filter(Boolean);

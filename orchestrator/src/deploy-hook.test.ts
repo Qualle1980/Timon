@@ -1449,6 +1449,8 @@ test('deployServiceFromGit: up feeds hashed config bytes on stdin (-f -); COMPOS
   assert.ok(ps, 'compose ps was called');
   assert.equal(ps!.includes('--no-deps'), false, 'ps has no --no-deps (flag does not exist)');
   assert.ok(ps!.includes('-q'));
+  // Catches: `ps -q` without `-a` skips a replica that exited before verification (p24codex12 #1).
+  assert.ok(ps!.includes('-a'));
   assert.ok(ps!.includes('app'));
 });
 
