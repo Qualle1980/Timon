@@ -143,7 +143,10 @@ export function composeArgs(repoRoot: string): string[] {
 /** Manual build command for a missing image: same file and project as the start. */
 export function buildHint(cfg: TimonConfig): string {
   const root = repoRootOf(cfg);
-  return `docker compose -f ${composeFileOf(root)} -p ${composeProjectOf(root)} --profile docker build tts`;
+  // Quoted: a checkout path with spaces must survive copy-paste into a shell.
+  // `"` cannot appear in a Windows path; on POSIX it is escaped.
+  const file = `"${composeFileOf(root).replace(/(["\\$`])/g, process.platform === 'win32' ? '$1' : '\\$1')}"`;
+  return `docker compose -f ${file} -p ${composeProjectOf(root)} --profile docker build tts`;
 }
 
 export function startContainer(host: Host, cfg: TimonConfig): () => void {

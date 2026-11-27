@@ -162,7 +162,8 @@ test('the missing-image hint builds under the same file and project as the start
   setSetting('TIMON_COMPOSE_PROJECT', 'timon-prod');
   try {
     const hint = tts.buildHint(cfg);
-    assert.ok(hint.includes(`-f ${resolve(root, 'docker-compose.yml')}`), hint);
+    // Quoted path (p24codex14 #2): a checkout under "D:\Work Projects" must not split.
+    assert.ok(hint.includes(`-f "${resolve(root, 'docker-compose.yml')}"`), hint);
     assert.ok(hint.includes('-p timon-prod'), hint);
     assert.ok(hint.endsWith('--profile docker build tts'), hint);
   } finally {
