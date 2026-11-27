@@ -67,7 +67,7 @@ import type { PromptPresentation } from '../../prompt-presentation.js';
 import { servedIconUrl } from '../../uploads.js';
 import { TitleModelBodySchema, effectiveTitleModel, instanceTitleModel, parseTitleModelChoice, serializeTitleModelChoice, titleBackends, titleChoiceRefusal } from '../../mission-title-model.js';
 import { apiError } from '../../api-error.js';
-import { reviewIndependenceRefusal } from '../../dispatcher.js';
+import { reviewIndependenceRefusal } from '../../review-independence-chain.js';
 import { launchErrorStatus, missionLaunchErrorBody } from '../../resources.js';
 import { findReplyTarget, resolveReplyTo } from '../../reply-to.js';
 import {

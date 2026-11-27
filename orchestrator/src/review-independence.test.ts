@@ -23,6 +23,7 @@ function deps(over: Partial<Deps> = {}): Deps {
     builders: () => [{ backend: 'claude', model: null }],
     family: (backend) => FAMILY[backend.split(':')[0]!] ?? null,
     candidates: () => ['claude', 'codex', 'grok', 'copilot'],
+    candidateModel: (backend) => `${backend}-default`,
     usable: () => true,
     ...over,
   };
@@ -39,9 +40,9 @@ test('grok builds, claude reviews: the other direction stays as planned', () => 
 
 test('same family: the review moves to another family, Claude and Grok first (wrong: review its own work)', () => {
   const route = independentReviewRoute('claude', 'sonnet', deps());
-  assert.deepEqual(route, { ok: true, backend: 'grok', model: null, switched: true });
+  assert.deepEqual(route, { ok: true, backend: 'grok', model: 'grok-default', switched: true });
   const back = independentReviewRoute('grok', null, deps({ builders: () => [{ backend: 'grok', model: null }] }));
-  assert.deepEqual(back, { ok: true, backend: 'claude', model: null, switched: true });
+  assert.deepEqual(back, { ok: true, backend: 'claude', model: 'claude-default', switched: true });
 });
 
 test('an account instance of the builder is the same family (wrong: another account counts as another reviewer)', () => {
@@ -92,4 +93,19 @@ test('brands and model names map onto vendor families', () => {
   assert.equal(familyOfModel('claude-sonnet-4-5'), 'anthropic');
   assert.equal(familyOfModel('grok-4'), 'xai');
   assert.equal(familyOfModel('something-else'), null);
+});
+
+test('a replacement is judged on the model it would run: a gateway serving the builder vendor is skipped', () => {
+  // codex here serves a claude model by default: it may not review claude's code.
+  const route = independentReviewRoute('claude', null, deps({
+    candidates: () => ['codex', 'grok'],
+    candidateModel: (backend) => (backend === 'codex' ? 'claude-sonnet' : 'grok-4'),
+    family: (backend, model) => (model?.startsWith('claude') ? 'anthropic' : FAMILY[backend.split(':')[0]!] ?? null),
+  }));
+  assert.deepEqual(route, { ok: true, backend: 'grok', model: 'grok-4', switched: true });
+});
+
+test('a replacement with no default model is skipped (wrong: the agent model follows it to another provider)', () => {
+  const route = independentReviewRoute('claude', null, deps({ candidateModel: () => null }));
+  assert.equal(route.ok, false);
 });

@@ -23,10 +23,10 @@ import {
   type BackendName,
 } from './backends/index.js';
 import { installedProfiles, whenProvidersLoaded } from './backends/registry.js';
-import { baseBackendId } from './backends/instance-id.js';
 import { resolveLaunchBackend } from './backends/account-launch.js';
 import { catalogBackend } from './backends/catalog.js';
-import { familyOfBrand, familyOfModel, independentReviewRoute, type LlmRun, type ReviewRoute } from './review-independence.js';
+import { independentReviewRoute, type ReviewRoute } from './review-independence.js';
+import { chainBuilders, providerFamily } from './review-independence-chain.js';
 import { settingBool } from './settings.js';
 import {
   createWorktree, isGitRepo, currentBranch, refreshWorktreeBase, prepareWorktreeDependencies,
@@ -898,68 +898,6 @@ export function blockIfBackendCannot(task: TaskRow, backend: BackendName, attach
   return true;
 }
 
-/** Vendor family of a backend running a model (P15): the model's declared vendor, else the provider's own. */
-function providerFamily(backend: string, model: string | null): string | null {
-  const base = baseBackendId(backend);
-  // Raw profiles, not the overlay: a logo the user picked is no proof of who runs the model.
-  const brand = installedProfiles().find((profile) => profile.id === base)?.brand;
-  return familyOfModel(model) ?? familyOfBrand(brand);
-}
-
-/** Backend and model of every mission that wrote code in the chain `review` judges (all iterations). */
-function chainBuilders(review: TaskRow): LlmRun[] {
-  const deps = (() => { try { return JSON.parse(review.deps) as string[]; } catch { return []; } })();
-  const codes = new Map<string, TaskRow>();
-  const rootId = review.verification_root_id
-    ?? deps.map((id) => dbApi.getTask(id)).find((t) => t?.type === 'code')?.verification_root_id
-    ?? null;
-  if (rootId) {
-    for (const t of dbApi.listTasksByVerificationRoot(rootId)) if (t.type === 'code') codes.set(t.id, t);
-    const root = dbApi.getTask(rootId);
-    if (root?.type === 'code') codes.set(root.id, root);
-  }
-  for (const id of deps) {
-    const t = dbApi.getTask(id);
-    if (t?.type === 'code') codes.set(t.id, t);
-  }
-  return [...codes.values()].flatMap((code) => dbApi.listMissionsByTask(code.id).flatMap((mission): LlmRun[] => {
-    // What the mission actually ran on, as its finished turns recorded it: the agent's
-    // config may have been repointed since, so it is no evidence of who wrote the code.
-    const turns = dbApi.listTurnUsage(mission.id).filter((row) => row.backend);
-    if (turns.length > 0) {
-      return turns.map((row) => ({ backend: row.backend as string, model: row.used_model ?? row.requested_model ?? null }));
-    }
-    if (mission.backend_override) return [{ backend: mission.backend_override, model: mission.model_override ?? null }];
-    // No recorded turn and no frozen backend: the vendor cannot be told (fail closed).
-    return [{ backend: `${mission.agent_name} (no recorded turn)`, model: null }];
-  }));
-}
-
-/** Families of the builders of `review`'s chain, or null when one of them cannot be told. */
-function builderFamilies(review: TaskRow): Set<string> | null {
-  const families = new Set<string>();
-  for (const run of chainBuilders(review)) {
-    const family = providerFamily(run.backend, run.model);
-    if (family === null) return null;
-    families.add(family);
-  }
-  return families;
-}
-
-/**
- * Why `review` may not continue on `backend` (P15), or null when it may. For the paths that
- * move a live review mission to another backend without the dispatcher (a quota fallback on a
- * follow-up): they may only keep or move it within the rule, never onto a builder's vendor.
- */
-export function reviewIndependenceRefusal(review: TaskRow, backend: string, model: string | null): string | null {
-  if (review.type !== 'review' || !settingBool('TIMON_REVIEW_INDEPENDENT_PROVIDER')) return null;
-  if (chainBuilders(review).length === 0) return null;
-  const families = builderFamilies(review);
-  const target = providerFamily(backend, model);
-  if (families !== null && target !== null && !families.has(target)) return null;
-  return `This mission is the review of code written by ${families ? [...families].join(', ') : 'a provider whose vendor cannot be told'}: `
-    + `moving it to ${backend} would not keep the review independent. Send again once the review's own provider is back.`;
-}
 
 /** Whether the review can start on `candidate` for its owner: account resolved, not sidelined, able to run it. */
 function reviewCandidateUsable(task: TaskRow, candidate: string): boolean {
@@ -987,6 +925,7 @@ export function routeReviewIndependently(task: TaskRow, backend: string, model: 
     builders: () => chainBuilders(task),
     family: providerFamily,
     candidates: () => installedProfiles().map((profile) => profile.id),
+    candidateModel: (candidate) => catalogBackend(candidate)?.defaultModel ?? null,
     usable: (candidate) => reviewCandidateUsable(task, candidate),
   });
   if (route.ok) return route;
@@ -1447,9 +1386,9 @@ async function dispatch(): Promise<void> {
         if (route.switched) {
           console.warn(`[dispatcher] review ${taskId} moved from ${planned} to ${route.backend}: same vendor as the code it judges (P15)`);
           backend = route.backend as BackendName;
-          // Named explicitly: a null override lets the launch fall back on the agent's own
-          // model, which belongs to the provider the review just left.
-          model = catalogBackend(route.backend)?.defaultModel ?? null;
+          // Named explicitly (never null for a replacement): a null override lets the launch fall
+          // back on the agent's own model, which belongs to the provider the review just left.
+          model = route.model;
         }
       }
       // Checked on the FINAL backend (a quota fallback may land on one that

@@ -57,6 +57,9 @@ export interface ReviewRouteDeps {
   family(backend: string, model: string | null): string | null;
   /** Backends that could take the review instead, in the product's order. */
   candidates(): readonly string[];
+  /** The model a replacement would run (its default): the vendor is judged on it, and it is
+   *  named on the launch so the agent's own model never follows the review to another provider. */
+  candidateModel(backend: string): string | null;
   /** Installed, enabled, not sidelined, and able to run a review. */
   usable(backend: string): boolean;
 }
@@ -86,8 +89,13 @@ export function independentReviewRoute(backend: string, model: string | null, de
   const own = deps.family(backend, model);
   if (own !== null && !taken.has(own)) return planned;
 
+  // A replacement is judged on the model it would run: a gateway may serve the builder's vendor by default.
+  const familyOf = (candidate: string): string | null => {
+    const candidateModel = deps.candidateModel(candidate);
+    return candidateModel === null ? null : deps.family(candidate, candidateModel);
+  };
   const ranked = (candidate: string): number => {
-    const index = PREFERRED_FAMILIES.indexOf(deps.family(candidate, null) ?? '');
+    const index = PREFERRED_FAMILIES.indexOf(familyOf(candidate) ?? '');
     return index === -1 ? PREFERRED_FAMILIES.length : index;
   };
   const replacement = deps.candidates()
@@ -95,10 +103,10 @@ export function independentReviewRoute(backend: string, model: string | null, de
     .sort((a, b) => ranked(a.candidate) - ranked(b.candidate) || a.order - b.order)
     .map(({ candidate }) => candidate)
     .find((candidate) => {
-      const family = deps.family(candidate, null);
+      const family = familyOf(candidate);
       return family !== null && !taken.has(family) && deps.usable(candidate);
     });
-  if (replacement) return { ok: true, backend: replacement, model: null, switched: true };
+  if (replacement) return { ok: true, backend: replacement, model: deps.candidateModel(replacement), switched: true };
   const names = [...taken].join(', ');
   return {
     ok: false,

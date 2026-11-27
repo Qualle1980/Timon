@@ -18,7 +18,8 @@ const { mountOfficialProviders, stubCliBinaries } = await import('../tests/helpe
 await stubCliBinaries('claude', 'grok');
 await mountOfficialProviders();
 const { db, dbApi } = await import('./db.js');
-const { routeReviewIndependently, reviewIndependenceRefusal } = await import('./dispatcher.js');
+const { routeReviewIndependently } = await import('./dispatcher.js');
+const { reviewIndependenceRefusal } = await import('./review-independence-chain.js');
 const { clearBackendCooldown, noteBackendRateLimit } = await import('./backend-fallback.js');
 const { installedProfiles } = await import('./backends/registry.js');
 
@@ -48,7 +49,7 @@ function chain(backend: string | null, model: string | null = null, turnOn: stri
 
 test('code written on claude, review planned on claude: it moves to grok', () => {
   const route = routeReviewIndependently(chain('claude'), 'claude', 'sonnet');
-  assert.deepEqual(route, { ok: true, backend: 'grok', model: null, switched: true });
+  assert.ok(route?.ok && route.switched && route.backend === 'grok' && route.model !== null, "moved to grok with grok's own model named");
 });
 
 test('the recorded turn names the builder, not the agent config of today (wrong: a repointed agent hides who wrote it)', () => {
@@ -108,4 +109,13 @@ test('a code task is not a review: its route is never touched', () => {
   const review = chain('claude');
   const code = dbApi.getTask(JSON.parse(review.deps)[0])!;
   assert.deepEqual(routeReviewIndependently(code, 'claude', null), { ok: true, backend: 'claude', model: null, switched: false });
+});
+
+test('switchMissionBackend refuses to move a review mission onto the builder vendor (wake, picker, fallback)', async () => {
+  const { switchMissionBackend } = await import('./agent.js');
+  const review = chain('claude');
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, 'reviewer', 'review it');
+  db.prepare('UPDATE missions SET task_id = ?, backend_override = ? WHERE id = ?').run(review.id, 'grok', missionId);
+  await assert.rejects(() => switchMissionBackend(missionId, { backend: 'claude', cause: 'fallback' } as never), /would not keep the review independent/);
 });
