@@ -127,6 +127,7 @@ function openTurn(options: {
   kv?: ReturnType<typeof memoryKv>;
   env?: Record<string, string>;
   model?: string;
+  effort?: string;
 }) {
   const emitted: Emitted[] = [];
   const dialect = createChatgptPlanDialect(
@@ -152,7 +153,7 @@ function openTurn(options: {
       systemPrompt: 'Be brief.',
       message: '',
       resumeSession: null,
-      cfg: { model: options.model ?? CHATGPT_PLAN_MODELS[0]! },
+      cfg: { model: options.model ?? CHATGPT_PLAN_MODELS[0]!, ...(options.effort ? { reasoningEffort: options.effort } : {}) },
       missionId: 'mission-chatgpt-plan-1',
     },
     host: {
@@ -583,4 +584,26 @@ test('the wire copy of a host tool schema drops look-around/back-reference patte
   assert.equal(fn.parameters.properties.files.items.pattern, undefined);
   assert.equal(fn.parameters.properties.sha.pattern, '^[0-9a-f]{64}$');
   assert.ok(!JSON.stringify(fn.parameters).includes('(?!'));
+});
+
+test('the agent reasoning level goes out as reasoning.effort; none set = no reasoning field (wrong: level ignored)', async () => {
+  for (const [effort, expected] of [['high', { effort: 'high' }], [undefined, undefined], ['BAD LEVEL', undefined]] as const) {
+    const session = fakeSession();
+    const { calls, fetchImpl } = scriptedFetch(() => sseResponse(completedSse('ok')));
+    const { driver } = openTurn({ session, fetchImpl, effort });
+    await driver.start();
+    assert.equal((await driver.prompt('Hi')).stopReason, 'end_turn');
+    assert.deepEqual(parsedBody(calls[0]!).reasoning, expected);
+    driver.close();
+  }
+});
+
+test('discoverModels carries the per-model reasoning levels from supported_reasoning_levels (wrong: no levels to pick)', async () => {
+  const fetchImpl = (async () => jsonResponse({ models: [
+    { slug: 'gpt-6.2-sol', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'high' }] },
+    { slug: 'gpt-6.1-mini', visibility: 'list' },
+  ] })) as typeof fetch;
+  const dialect = createChatgptPlanDialect(createProviderContext({ oauthSession: fakeSession() }).provider.runtime, { session: fakeSession(), fetch: fetchImpl });
+  const models = await dialect.discoverModels!({ id: 'chatgpt-plan', cmd: '', env: {} });
+  assert.deepEqual(models, [{ slug: 'gpt-6.2-sol', supportedReasoningLevels: ['low', 'medium', 'high'] }, { slug: 'gpt-6.1-mini' }]);
 });
