@@ -43,6 +43,9 @@ test('the chip and the window', async (suite) => {
   const triggers: Record<string, unknown>[] = [
     { ...base, id: 'tr-fenced', name: 'Watcher', actions: [script], operator_script_actions: [] },
     { ...base, id: 'tr-op', name: 'Backup', actions: [script], operator_script_actions: [0] },
+    // One program whose path has a space, and the same words as program + argument: they must not look alike.
+    { ...base, id: 'tr-spaced', name: 'Nightly', actions: [{ type: 'script', command: '/opt/tools/backup daily', args: [], cwd: '/srv' }], operator_script_actions: [] },
+    { ...base, id: 'tr-split', name: 'Daily', actions: [{ type: 'script', command: '/opt/tools/backup', args: ['daily'], cwd: '/srv' }], operator_script_actions: [] },
   ];
   const sent: Array<{ method: string; url: string; body: unknown }> = [];
   let refuse = false;
@@ -103,8 +106,11 @@ test('the chip and the window', async (suite) => {
       assert.equal(button('Allow one run on my account')?.disabled, false);
     });
 
-    await suite.test('the window shows the script it allows', () => {
-      assert.equal(document.querySelector('[data-testid="operator-script-command"]')?.textContent, '/usr/bin/node watch.js\n/projects/growth');
+    await suite.test('the window shows the script it allows: program, each argument and folder apart, quoted', () => {
+      const text = (id: string) => Array.from(document.querySelectorAll(`[data-testid="${id}"]`)).map((el) => el.textContent);
+      assert.deepEqual(text('operator-script-program'), ['"/usr/bin/node"']);
+      assert.deepEqual(text('operator-script-arg'), ['"watch.js"']);
+      assert.deepEqual(text('operator-script-cwd'), ['"/projects/growth"']);
     });
 
     await suite.test('a wrong password is said and nothing changes; the request names the script shown (wrong: only the password and index were sent, so a replacement saved meanwhile got the approval)', async () => {
@@ -124,6 +130,22 @@ test('the chip and the window', async (suite) => {
       await click(button('Allow one run on my account'));
       assert.deepEqual(sent.at(-1), { method: 'POST', url: '/api/ui/triggers/tr-fenced/operator-scripts/0', body: { password: 'secret', expect: seen } });
       assert.equal(chip('Watcher')?.textContent, 'Operator script');
+    });
+
+    await suite.test('a program with a space and a program with one argument never look alike (wrong: both read "/opt/tools/backup daily")', async () => {
+      const shown = async (name: string) => {
+        await click(chip(name));
+        const block = document.querySelector('[data-testid="operator-script-command"]')?.textContent ?? '';
+        const args = document.querySelectorAll('[data-testid="operator-script-arg"]').length;
+        await click(button('Close'));
+        return { block, args };
+      };
+      const spaced = await shown('Nightly');
+      const split = await shown('Daily');
+      assert.notEqual(spaced.block, split.block);
+      assert.equal(spaced.args, 0);
+      assert.match(spaced.block, /Arguments\s*none/);
+      assert.equal(split.args, 1);
     });
 
     await suite.test('Run it fenced again clears the mark', async () => {

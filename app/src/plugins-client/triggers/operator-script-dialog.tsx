@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -16,6 +16,11 @@ type OperatorScripts = { scripts: Array<{ index: number; state: OperatorScriptSt
 /** What an approval binds to: the program, argv and folder the person saw. */
 export function operatorScriptExpect(script: ScriptAction): { command: string; args: string[]; cwd: string } {
   return { command: script.command, args: [...(script.args ?? [])], cwd: script.cwd };
+}
+
+/** One value as JSON quotes it: spaces, quotes and line breaks stay visible. */
+function quoted(value: string): string {
+  return JSON.stringify(value);
 }
 
 /**
@@ -85,10 +90,29 @@ export function OperatorScriptDialog({ trigger, index, onClose, onChanged }: {
         <p className="mt-2 text-[12.5px]" data-testid="operator-script-state">{t(`triggersPage.operatorScript.${state}`)}</p>
       )}
       {script && (
-        // code-font: the exact program, arguments and folder being approved
-        <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded bg-muted px-2 py-1.5 font-mono text-[11.5px]" data-testid="operator-script-command">
-          {[script.command, ...(script.args ?? [])].join(' ')}{'\n'}{script.cwd}
-        </pre>
+        // Program, each argument and folder on a line of their own, quoted:
+        // "/opt/tools/backup daily" must never read like "/opt/tools/backup" + "daily".
+        <dl
+          /* code-font: the exact program, arguments and folder being approved */
+          className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 overflow-x-auto rounded bg-muted px-2 py-1.5 font-mono text-[11.5px]"
+          data-testid="operator-script-command"
+        >
+          <dt className="text-muted-foreground">{t('triggersPage.operatorScript.program')}</dt>
+          <dd className="break-all" data-testid="operator-script-program">{quoted(script.command)}</dd>
+          {(script.args ?? []).length === 0 ? (
+            <>
+              <dt className="text-muted-foreground">{t('triggersPage.operatorScript.arguments')}</dt>
+              <dd className="text-muted-foreground">{t('triggersPage.operatorScript.noArguments')}</dd>
+            </>
+          ) : (script.args ?? []).map((arg, i) => (
+            <Fragment key={i}>
+              <dt className="text-muted-foreground">{t('triggersPage.operatorScript.argument', { n: i + 1 })}</dt>
+              <dd className="break-all" data-testid="operator-script-arg">{quoted(arg)}</dd>
+            </Fragment>
+          ))}
+          <dt className="text-muted-foreground">{t('triggersPage.operatorScript.folder')}</dt>
+          <dd className="break-all" data-testid="operator-script-cwd">{quoted(script.cwd)}</dd>
+        </dl>
       )}
       <form onSubmit={allow} className="mt-4 flex flex-col gap-2">
         <label htmlFor={`${ids}-password`} className="text-[12px] font-medium">{t('triggersPage.operatorScript.password')}</label>
