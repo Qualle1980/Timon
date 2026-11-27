@@ -64,6 +64,16 @@ mkdirSync(projectMemoryDir('demo'), { recursive: true });
 writeFileSync(join(projectMemoryDir('demo'), 'shared.md'), 'project shared memory');
 const humanRule = dbApi.insertRule({ scope: 'agent', agent: 'Human.Agent', kind: 'pitfall', text: 'a rule of the human zebra', source: 'manual' });
 
+test('a request a mission makes has no memory through a plugin, whoever owns the mission', async () => {
+  const { plugin, dispose } = await pluginWith(['memory:read', 'memory:write']);
+  const asMission: Identity = { ...admin, missionId: 'm-1' };
+  await assert.rejects(as(asMission, () => plugin.memory.search('zebra')), PluginCallerError);
+  await assert.rejects(as(asMission, () => plugin.memory.show('agent', 'Human.Agent')), PluginCallerError);
+  await assert.rejects(as(asMission, () => plugin.memory.rules.add(rule('from a mission'))), PluginCallerError);
+  await as(admin, () => plugin.memory.search('zebra'));
+  await dispose();
+});
+
 test('without `memory:*` in the manifest the facade refuses', async () => {
   const { plugin, dispose } = await pluginWith(['storage']);
   await assert.rejects(as(admin, () => plugin.memory.rules.list()), PluginPermissionError);
@@ -110,6 +120,11 @@ test('an account without the right is refused even when the plugin holds the per
   // `agents:read` reads, it does not write.
   await assert.rejects(as(reader, () => plugin.memory.rules.add(rule('sneaky'))), PluginCallerError);
   await assert.rejects(as(reader, () => plugin.memory.rules.rm(humanRule)), PluginCallerError);
+  // A denied `memory:write` is not given back by `agents:manage`, which still reads.
+  const denied = caller('dora', ['agents:manage', '-memory:write']);
+  await assert.rejects(as(denied, () => plugin.memory.rules.add(rule('sneaky'))), PluginCallerError);
+  await assert.rejects(as(denied, () => plugin.memory.rules.rm(humanRule)), PluginCallerError);
+  assert.ok(await as(denied, () => plugin.memory.search('zebra')));
   assert.ok(await as(reader, () => plugin.memory.search('zebra')));
   assert.equal(dbApi.listRules({ source: 'plugin:acme-memory' }).length, 0);
   await dispose();
@@ -146,14 +161,12 @@ test('the input is strict: no `source`, no unknown field, a known scope, kind, a
   await dispose();
 });
 
-test('a global or core rule is a superadmin decision', async () => {
+test('a global or core rule is refused on the plugin path (person routes only)', async () => {
   const { plugin, dispose } = await pluginWith(['memory:read', 'memory:write']);
   await assert.rejects(as(manager, () => plugin.memory.rules.add({ text: 'for everyone', scope: 'global' })), code('forbidden'));
   await assert.rejects(as(manager, () => plugin.memory.rules.add(rule('always injected', { tier: 'core' }))), code('forbidden'));
-  const made = await as(admin, () => plugin.memory.rules.add({ text: 'for everyone', scope: 'global' }));
-  assert.equal(made.scope, 'global');
-  const core = await as(admin, () => plugin.memory.rules.add(rule('always injected', { tier: 'core' })));
-  assert.equal(core.tier, 'core');
+  await assert.rejects(as(admin, () => plugin.memory.rules.add({ text: 'for everyone', scope: 'global' })), code('forbidden'));
+  await assert.rejects(as(admin, () => plugin.memory.rules.add(rule('always injected', { tier: 'core' }))), code('forbidden'));
   await dispose();
 });
 
@@ -190,6 +203,18 @@ test('rm removes only what this plugin wrote, unless the caller is a superadmin'
   const foreign = dbApi.insertRule({ scope: 'agent', agent: 'Human.Agent', kind: 'pitfall', text: 'removed by a superadmin', source: 'manual' });
   assert.equal((await as(admin, () => plugin.memory.rules.rm(foreign))).id, foreign);
   assert.equal(dbApi.getRule(foreign), undefined);
+  await dispose();
+});
+
+test('a rule a person made core or global is not removed on the plugin path', async () => {
+  const { plugin, dispose } = await pluginWith(['memory:read', 'memory:write'], 'acme-core');
+  for (const patch of [{ tier: 'core' }, { scope: 'global', agent: null }]) {
+    const id = (await as(manager, () => plugin.memory.rules.add(rule(`protected ${JSON.stringify(patch)}`)))).id;
+    dbApi.updateRule(id, patch);
+    await assert.rejects(plugin.memory.rules.rm(id), code('forbidden'));
+    await assert.rejects(as(admin, () => plugin.memory.rules.rm(id)), code('forbidden'));
+    assert.ok(dbApi.getRule(id));
+  }
   await dispose();
 });
 

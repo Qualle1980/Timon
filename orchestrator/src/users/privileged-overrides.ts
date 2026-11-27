@@ -19,21 +19,21 @@
 import type { Request, Response } from 'express';
 import { existsSync, realpathSync } from 'node:fs';
 import { sep } from 'node:path';
-import { dbApi } from '../db.js';
+import { dbApi, type MissionRow } from '../db.js';
 import { auditRequest } from './audit-actor.js';
-import { requestHasPermission, forbidden } from './identity.js';
+import { requestHasPermission, forbidden, isMissionAuth } from './identity.js';
 import { isDeveloperAccount } from './agent-permissions.js';
 import { userAllows } from './permissions.js';
 import { catalogBackend, catalogClaimsModel, resolvedPermissionModeFor } from '../backends/catalog.js';
 import { implicitBackendName, defaultBackendName } from '../backends/index.js';
 import { accountInstanceRefusal } from '../backends/account-launch.js';
 import { loadConfig, type AgentConfig } from '../agent-config.js';
-import { delegationRefusal } from '../delegation-guard.js';
+import { delegationRefusal, effectiveOrchestration, tokenMission } from '../delegation-guard.js';
 import { getMcp } from '../mcp.js';
 import { isInjectedMcpServer } from '../injected-mcp.js';
 import { readSkillsAllowedTools } from '../skills.js';
 import { isSkillId, resolveAgentSkills } from '../skill-attachments.js';
-import { projectFromCwd } from '../task-project.js';
+import { missionMemoryProject, projectFromCwd } from '../task-project.js';
 import { skillFile } from '../paths.js';
 
 /**
@@ -820,6 +820,44 @@ export function promptRewriteRefusal(req: Request, target: string): string | nul
     }
   }
   return delegationRefusal(req, target);
+}
+
+/** An orchestrator may read the memory of every agent: only a mission that already may creates one. */
+export function newOrchestratorRefusal(req: Request): string | null {
+  return isMissionAuth(req.auth) ? orchestratorRefusal(tokenMission(req)) : null;
+}
+
+function orchestratorRefusal(mission: MissionRow | null): string | null {
+  const self = mission?.agent_name ?? '';
+  return effectiveOrchestration([self]).get(self)?.orchestrates === '*' ? null
+    : 'a mission that does not orchestrate every agent does not create an orchestrator';
+}
+
+/**
+ * Project and role decide whose memory an agent reads and proposes to, so a
+ * mission does not set them: not on an agent that exists (its own included),
+ * and not on a new one outside the project it started in. A mission without a project
+ * still starts agents in one. A new orchestrator (the role of an agent created
+ * without one) reads the memory of everyone, so only a mission that already
+ * orchestrates everyone creates it.
+ */
+export function memoryHomeRefusal(req: Request, current: AgentConfig | null, next: AgentConfig): string | null {
+  return isMissionAuth(req.auth) ? missionHomeRefusal(tokenMission(req), current, next) : null;
+}
+
+/** The same for a mission that comes through a plugin's facade. */
+export function missionHomeRefusal(mission: MissionRow | null, current: AgentConfig | null, next: AgentConfig): string | null {
+  const projectOf = (c: AgentConfig): string | null => c.project ?? projectFromCwd(c.cwd) ?? null;
+  const wanted = projectOf(next);
+  if (current) {
+    if (wanted !== projectOf(current)) return 'a mission does not move an agent to another project';
+    return (next.role ?? null) === (current.role ?? null) ? null : 'a mission does not change the role of an agent';
+  }
+  const refusal = (next.role || 'orchestrator') === 'orchestrator' ? orchestratorRefusal(mission) : null;
+  if (refusal) return refusal;
+  const config = (() => { try { return loadConfig(mission?.agent_name ?? ''); } catch { return {}; } })();
+  const own = missionMemoryProject(mission, config);
+  return own === null || wanted === null || wanted === own ? null : `project "${wanted}" is not the project of this mission`;
 }
 
 /* ── Kanban task (POST /api/tasks, PATCH /api/tasks/:id) ─────────────────── */

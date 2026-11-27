@@ -322,6 +322,7 @@
     "proposal_action_invalid": "Acceptez ou rejetez la proposition.",
     "proposal_id_invalid": "Identifiant de proposition invalide.",
     "proposal_refused": "La décision sur cette proposition a été refusée : {detail}",
+    "unauthorized": "Connectez-vous pour utiliser la mémoire.",
     "memory_rule_refused": "Cette requête sur une règle de mémoire a été refusée : {detail}",
     "rule_id_invalid": "Identifiant de règle invalide.",
     "memory_backfill_failed": "Le nettoyage des règles de mémoire a échoué : {detail}",

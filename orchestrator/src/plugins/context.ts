@@ -76,6 +76,8 @@ import {
   currentPluginViewer,
   identityFromRequest,
   pluginCallerAllows,
+  pluginCallByMission,
+  pluginCallMission,
   runPluginRequest,
   type PluginUser,
 } from './als.js';
@@ -875,7 +877,7 @@ export function createPluginContext(
       if (!rights.some((r) => pluginCallerAllows(viewer, r))) throw new PluginCallerError(id, wanted);
     }
     if (!host.agents) throw new Error('Agent host unavailable');
-    return host.agents.open({ pluginId: id, job, superadmin: !job && viewer?.isSuperadmin === true, viewer: job ? null : viewer });
+    return host.agents.open({ pluginId: id, job, superadmin: !job && viewer?.isSuperadmin === true, viewer: job ? null : viewer, missionId: pluginCallMission() });
   };
 
   // `agents:manage` covers reading too (an account that manages may read).
@@ -883,12 +885,14 @@ export function createPluginContext(
     composition();
     const wanted: PluginPermission = write ? 'memory:write' : 'memory:read';
     assert(wanted);
+    // A mission reads and proposes over the daemon's own routes, bounded to its agent and project.
+    if (pluginCallByMission()) throw new PluginCallerError(id, wanted);
     const owner = currentPluginOwnerUserId(id);
     if (!owner) throw new PluginCallerError(id, wanted);
     const job = owner === `plugin:${id}`;
     const viewer = currentPluginViewer(id);
     if (!job) {
-      const rights = write ? ['agents:manage'] : ['agents:read', 'agents:manage'];
+      const rights = write ? ['memory:write'] : ['agents:read', 'agents:manage'];
       if (!rights.some((r) => pluginCallerAllows(viewer, r))) throw new PluginCallerError(id, wanted);
     }
     if (!host.memory) throw new Error('Memory host unavailable');

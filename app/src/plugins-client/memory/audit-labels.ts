@@ -16,11 +16,28 @@ export const ACTION_CLASS: Record<string, string> = {
   manual_delete: 'text-muted-foreground border-border',
 };
 
-/** A known action's label, the raw action for one a newer daemon adds. */
-export function actionLabel(action: string): string {
+/** A known action's label, the raw action for one a newer daemon adds. A proposal is applied once accepted. */
+export function actionLabel(action: string, row?: { proposal_status?: string | null }): string {
+  if (row?.proposal_status === 'pending') return t('memoryPage.actionProposed', { action: actionLabel(action) });
+  if (row?.proposal_status === 'rejected') return t('memoryPage.actionRejected', { action: actionLabel(action) });
   const key = `memoryPage.action.${action}`;
   const label = t(key);
   return label === key ? action : label;
+}
+
+/** What a run did, per action and fate of its proposals: what waits is not applied. It counts
+ *  decisions: two accepted cards of the same wording are one rule. */
+export function runLabels(rows: ReadonlyArray<{ action: string; proposal_status?: string | null }>): Array<{ key: string; action: string; text: string }> {
+  return (['new', 'merge', 'supersede', 'reject', 'archive', 'rescope', 'retier'] as const).flatMap((action) =>
+    (['pending', 'rejected', 'applied'] as const).flatMap((fate) => {
+      const count = rows.filter((r) => r.action === action
+        && (r.proposal_status === 'pending' || r.proposal_status === 'rejected' ? r.proposal_status : 'applied') === fate).length;
+      if (!count) return [];
+      const word = actionLabel(action).replace(/^\S+\s/, '');
+      const text = fate === 'pending' ? t('memoryPage.actionProposed', { action: word })
+        : fate === 'rejected' ? t('memoryPage.actionRejected', { action: word }) : word;
+      return [{ key: `${action}-${fate}`, action, text: `${count} ${text}` }];
+    }));
 }
 
 /**

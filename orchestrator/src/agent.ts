@@ -27,7 +27,7 @@ import { db, dbApi, type RenamedAgentTrigger, type Source, type MemoryRuleRow } 
 import { originFromSpawnSource, type UserEventOrigin } from './user-origin.js';
 import type { PromptPresentation } from './prompt-presentation.js';
 import { recordRequestDelivery } from './agent-request-replies.js';
-import { projectFromCwd } from './task-project.js';
+import { missionMemoryProject, projectFromCwd } from './task-project.js';
 import {
   dropAgentBrowserProfiles, holdAgentBrowserProfiles, resolveBrowserProfile, resolveMissionBrowserProfile,
   restoreAgentBrowserProfiles, revokeAgentBrowserGrants,
@@ -991,12 +991,9 @@ function preambleMemory(): string {
 
 Use Timon's memory, not the memory files of the CLI that runs you (they belong to an outer
 session). To note a pitfall, decision or preference: \`timon memory rule add "<one actionable
-sentence>"\` (or the \`memory_rule_add\` tool) — live at once, no rebuild. It targets you by default
-(\`--scope agent --kind pitfall\`); widen with \`--scope project [--project SLUG]\`, \`--scope role --role
-coder\` or \`--scope global\`; \`--tier core\` injects it every time on its scope. Read or remove:
-\`timon memory rule list\` / \`rm <id>\`. Raw facts go to
-\`${timonPath('agents', '<your-name>', 'memory', 'learnings.jsonl')}\` (one JSON line
-\`{"kind":"decision|pitfall|preference","text":"…"}\`). **Memory \`.md\` files inject NOTHING** (\`pieges.md\`
+sentence>"\` (or the \`memory_rule_add\` tool). It is a proposal: the rule counts once a person accepts it, so never
+report it as active. It targets you by default; \`--scope project\` reaches everyone in your project. Wider scopes,
+\`--tier core\` and changing or removing a rule are a person's. Read: \`timon memory rule list\`. **Memory \`.md\` files inject NOTHING** (\`pieges.md\`
 is dead; a project's \`memory/instructions.md\` / \`decisions.md\` are references to \`Read\`): a rule that
 must reach an agent has to exist in the database. Your agent name is in the header of this preamble;
 otherwise list \`${timonPath('agents')}\`.
@@ -1079,16 +1076,14 @@ function timonPreamble(memoryOn: boolean, ctx: PreambleContext): string {
  *  system prompt → survives compaction. RECALL is a real retrieval (FTS5 on
  *  `missionText` = the task description), bounded to the rules visible to
  *  the agent (current project + its role + global), not a truncated dump.
- *  Recent raw project pitfalls are added too (problem-awareness before the
- *  overnight synthesis). Disable with TIMON_MEMORY_INJECTION_ENABLED=0.
+ *  Only rules: a raw fact reaches an agent once a person accepted the rule made
+ *  of it. Disable with TIMON_MEMORY_INJECTION_ENABLED=0.
  *  Everything is best-effort: no read must fail a spawn. */
 export type MemoryInjection = {
   /** Cross-project digest, already formatted (empty when off). */
   globalDigest: string;
   /** Curated rules in the order the prompt prints them (project, role, agent, global). */
   rules: MemoryRuleRow[];
-  /** Recent raw project pitfalls, in print order. */
-  pitfalls: string[];
   slug: string | null;
   role: string | null;
 };
@@ -1096,15 +1091,17 @@ export type MemoryInjection = {
 /** What the memory module puts in the prompt, before it is formatted. Shared
  *  by the spawn (`buildMemoryBlock`) and the read-only view of the injections,
  *  so the view can never drift from what the agent actually receives. */
-export function collectMemoryInjection(agentName: string, cfg: AgentConfig, missionText = ''): MemoryInjection {
-  const empty: MemoryInjection = { globalDigest: '', rules: [], pitfalls: [], slug: null, role: null };
+export function collectMemoryInjection(
+  agentName: string, cfg: AgentConfig, missionText = '',
+  slug: string | null = cfg.project ?? projectFromCwd(cfg.cwd),
+): MemoryInjection {
+  const empty: MemoryInjection = { globalDigest: '', rules: [], slug: null, role: null };
   // The module first, the setting second. This code reads `dbApi` directly: the
   // `memory_*` tables belong to `@timon/db` and stay readable while the
   // module is off, so without this guard the recall would keep injecting
   // rules for a module the user switched off.
   if (!moduleActive(MEMORY_MODULE_ID)) return empty;
   if (!settingBool('TIMON_MEMORY_INJECTION_ENABLED')) return empty;
-  const slug = cfg.project ?? projectFromCwd(cfg.cwd);
   const role = cfg.role ?? null; // agent's trade → cross-cutting role rules
   // Cross-project digest: gated on the FLAG (not on project==null) → works
   // for _main AND every project-less specialist agent. Placed first
@@ -1114,30 +1111,21 @@ export function collectMemoryInjection(agentName: string, cfg: AgentConfig, miss
     try { globalDigest = buildGlobalDigest(); } catch { /* best-effort */ }
   }
   const rules: MemoryRuleRow[] = [];
-  const pitfalls: string[] = [];
   try {
     // Recall: relevant curated rules (FTS5 MATCH ranked by score, recency
     // fallback). Scope = current project + the agent's role + cross-cutting.
     // Adaptive recall (replaces the old fixed `limit: 12`):
-    //   - `core` rules (foundational) ALWAYS injected, hard ceiling CORE_CAP;
+    //   - `core` rules first (project core, then FTS core), hard ceiling CORE_CAP;
     //   - `normal` rules ranked by FTS relevance, up to
-    //     N = clamp(round(2·√(active project rules)), 6, 30) → volume
-    //     scales with project maturity (bigger project = more pitfalls =
-    //     wider recall), sub-linear and bounded;
-    //   - final guard: a character budget (≈ tokens) that applies ONLY
-    //     to `normal` (`core` always go through).
+    //     N = clamp(round(2·√(active project rules)), 6, 30);
+    //   - character budget applies to the block as printed, core included (P07.5).
+    //     Order is deterministic; omitted entries are logged by count only.
     const CORE_CAP = settingNum('TIMON_MEMORY_CORE_CAP');
     const CHAR_BUDGET = settingNum('TIMON_MEMORY_RECALL_MAX_CHARS');
     const activeCount = slug ? dbApi.countActiveRules({ project: slug }) : 0;
     const normalN = Math.min(30, Math.max(6, Math.round(2 * Math.sqrt(activeCount || 1))));
-    // Current project's `core` rules: injected UNCONDITIONALLY, before any
-    // FTS ranking. The comment above says "core ALWAYS injected", but that
-    // was only true within the top-CORE_CAP kept by MATCH: with 36 candidate
-    // core rules for a globex agent and CORE_CAP=10, a project rule could
-    // be skipped because the mission didn't contain its keywords. That is
-    // exactly when it is needed — a "run the targeted tests" rule must
-    // reach a mission that does not mention tests. Volume is bounded
-    // (≤5 per project today).
+    // Current project's `core` rules first (unconditional, before FTS), then
+    // other core hits, then normal.
     const projectCore = slug ? dbApi.coreRulesForProject(slug) : [];
     const core = dbApi.searchRules(missionText, {
       project: slug, agent: agentName, role, includeGlobal: true, tier: 'core', limit: CORE_CAP,
@@ -1146,33 +1134,56 @@ export function collectMemoryInjection(agentName: string, cfg: AgentConfig, miss
       project: slug, agent: agentName, role, includeGlobal: true, tier: 'normal', limit: normalN,
     });
     const seen = new Set<number>();
-    const picked: MemoryRuleRow[] = [];
-    let chars = 0;
+    const candidates: MemoryRuleRow[] = [];
     for (const r of [...projectCore, ...core, ...normal]) {
       if (seen.has(r.id)) continue;
-      if (r.tier !== 'core' && chars + r.text.length > CHAR_BUDGET) continue;
       seen.add(r.id);
+      if (r.tier === 'core' && candidates.length >= CORE_CAP) continue;
+      candidates.push(r);
+    }
+    const picked: MemoryRuleRow[] = [];
+    let chars = 0;
+    let omitted = 0;
+    for (const r of candidates) {
+      const size = formatMemoryInjection({ globalDigest, rules: [...picked, r], slug, role }).memBlock.length;
+      if (size > CHAR_BUDGET) {
+        omitted++;
+        continue;
+      }
       picked.push(r);
-      chars += r.text.length;
+      chars = size;
+    }
+    if (omitted > 0) {
+      console.log(`[memory] budget cut: omitted ${omitted} rule(s) (chars=${chars}/${CHAR_BUDGET})`);
     }
     for (const scope of ['project', 'role', 'agent', 'global']) {
       rules.push(...picked.filter((r) => r.scope === scope));
     }
-    // Recent raw project pitfalls: not yet consolidated into a rule, but
-    // not to be repeated right now.
-    if (slug) pitfalls.push(...dbApi.recentPitfalls(slug, 5).map((p) => p.text));
   } catch (err) {
     console.warn(`[memory] injection read failed for ${agentName}: ${(err as Error).message}`);
   }
-  return { globalDigest, rules, pitfalls, slug, role };
+  return { globalDigest, rules, slug, role };
+}
+
+/** Honest trust label for an injected or listed rule (P07.6). Never "validated". */
+function memoryTrustLabel(trust: string | null | undefined): string {
+  switch (trust) {
+    case 'person': return 'trust: person';
+    case 'proposal_accepted': return 'trust: proposal_accepted (accepted by a person)';
+    case 'synthesis': return 'trust: synthesis';
+    case 'import': return 'trust: import';
+    case 'unknown':
+    default: return 'trust: unknown';
+  }
 }
 
 /** Prompt text of the memory injection: the digest, then the memory block. */
 export function formatMemoryInjection(inj: MemoryInjection): { globalDigest: string; memBlock: string } {
-  const { rules, pitfalls, slug, role } = inj;
+  const { rules, slug, role } = inj;
   const sections: string[] = [];
   if (rules.length) {
-    const byScope = (s: string) => rules.filter((r) => r.scope === s).map((r) => `- ${r.text}`);
+    const line = (r: MemoryRuleRow) => `- [${memoryTrustLabel(r.trust)}] ${r.text.replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ')}`;
+    const byScope = (s: string) => rules.filter((r) => r.scope === s).map(line);
     const proj = byScope('project');
     const roleRules = byScope('role');
     const ag = byScope('agent');
@@ -1182,10 +1193,7 @@ export function formatMemoryInjection(inj: MemoryInjection): { globalDigest: str
     if (roleRules.length) parts.push(`### Your role${role ? ` (${role})` : ''}\n${roleRules.join('\n')}`);
     if (ag.length) parts.push(`### You specifically\n${ag.join('\n')}`);
     if (glob.length) parts.push(`### Cross-cutting\n${glob.join('\n')}`);
-    sections.push(`## Relevant rules (learned & validated)\n${parts.join('\n\n')}`);
-  }
-  if (pitfalls.length) {
-    sections.push(`## Recent pitfalls (not yet consolidated — do not repeat them)\n${pitfalls.map((p) => `- ${p}`).join('\n')}`);
+    sections.push(`## Relevant rules (curated memory)\n${parts.join('\n\n')}`);
   }
   const memBlock = sections.length
     ? `\n\n---\n# 🧠 Memory (learned from past missions)\n\n${sections.join('\n\n')}\n`
@@ -1405,7 +1413,6 @@ export type PromptSegment = {
   body: string;
   /** Finer grain inside a segment, when its parts are separate sources. */
   rules?: MemoryRuleRow[];
-  pitfalls?: string[];
   /** `content` is the body pasted (`import`) or the catalogue line (`include`).
    *  `promoted`: attached to the catalogue, pasted because this backend cannot read it on demand.
    *  `masked`: a vault value was removed from `content`, which no longer shows it.
@@ -1418,7 +1425,7 @@ export type PromptSegment = {
 };
 
 /** What the agent editor holds unsaved and the prompt reads from storage otherwise. */
-export type PromptDraft = { skills?: AgentSkillsDraft; systemPrompt?: string };
+export type PromptDraft = { skills?: AgentSkillsDraft; systemPrompt?: string; memoryProject?: string | null };
 
 /**
  * The system prompt as an ordered list of segments. `buildEffectivePrompt` is
@@ -1453,7 +1460,7 @@ export function buildPromptSegments(
   // notes the user wrote, of the same nature.
   const docs = loadIdentityDocs(agentName);
   const memoryOn = moduleActive(MEMORY_MODULE_ID);
-  const inj = collectMemoryInjection(agentName, cfg, missionText);
+  const inj = collectMemoryInjection(agentName, cfg, missionText, draft.memoryProject);
   const memory = formatMemoryInjection(inj);
 
   const segments: PromptSegment[] = [];
@@ -1501,7 +1508,7 @@ export function buildPromptSegments(
   push('system-prompt', base);
   if (skillsBlock) push('skills', skillsBlock, { skills });
   if (memory.globalDigest) push('global-digest', memory.globalDigest);
-  if (memory.memBlock) push('memory', memory.memBlock, { rules: inj.rules, pitfalls: inj.pitfalls });
+  if (memory.memBlock) push('memory', memory.memBlock, { rules: inj.rules });
   return segments;
 }
 
@@ -1511,8 +1518,9 @@ export function buildEffectivePrompt(
   backend: Backend,
   missionText = '',
   forcedSkills: string[] = [],
+  memoryProject?: string | null,
 ): string {
-  const prompt = buildPromptSegments(agentName, cfg, backend, missionText, forcedSkills).map((s) => s.text).join('');
+  const prompt = buildPromptSegments(agentName, cfg, backend, missionText, forcedSkills, { memoryProject }).map((s) => s.text).join('');
   if (settingBool('TIMON_LOG_SYSTEM_PROMPT')) {
     // 30k characters per spawn buried the daemon log's useful lines (TODO #343).
     // Masked here only: the file outlives the mission, the prompt itself goes out as written.
@@ -1782,6 +1790,7 @@ export async function spawnAgent(
     opts.workflow ?? null,
   );
   dbApi.setMissionBrowserProfile(missionId, browserProfile?.id ?? null);
+  dbApi.setMissionMemoryProject(missionId, browserCfg.project ?? projectFromCwd(browserCfg.cwd));
   if (typeof opts.title === 'string' && opts.title.trim()) {
     dbApi.setMissionPresetTitle(missionId, opts.title.replace(/\s+/g, ' ').trim().slice(0, 200));
   }
@@ -2350,7 +2359,8 @@ async function spawnTurn(args: {
     agent: agentName, missionId, mode: cfg.permission_mode, permissionModel: backend.permissionModel,
     allowed: cfg.allowed_tools, modeSource: missionRow?.permission_mode_override ? 'mission' : 'agent',
   });
-  const systemPrompt = buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills);
+  // Where the agent lives, not the folder one mission runs in (`cwd_override`).
+  const systemPrompt = buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, missionMemoryProject(missionRow, loadConfig(agentName)));
 
   // Resolve memory dir based on scope. Create it if needed.
   const scope = cfg.memory_scope ?? 'NONE';

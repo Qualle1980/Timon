@@ -126,6 +126,10 @@ export const PERMISSION_ACTIONS: readonly PermissionAction[] = [
   action('projects:manage', 'Create, update and delete projects'),
   action('agents:read', 'Read agent configuration, files and memory'),
   action('agents:manage', 'Create, update and delete agents'),
+  // Account right to write curated memory rules (P07). Distinct from the
+  // plugin-manifest `memory:write`. Roles that already held `agents:manage`
+  // keep the ability through `allowsMemoryWrite` until they gain this grant.
+  action('memory:write', 'Create, edit, delete and accept memory rules', '@timon/memory'),
   action('agents:privileged-config', "Choose the backend, permission level, tools and MCP servers of agents, missions and tasks, up to the caller's own level"),
   action('files:external', "Open and edit files outside an agent's folder, from a link in the chat"),
   action('mcp:manage', 'Create, update and delete MCP servers'),

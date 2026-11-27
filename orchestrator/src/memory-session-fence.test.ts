@@ -23,7 +23,7 @@ const { upsertAgent, resolveSpawnResume } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
 const { registerDialect, registerProfile } = await import('./backends/registry.js');
 const { invalidateSettingsCache } = await import('./settings.js');
-const { agentsReachedByRule } = await import('./memory-session-fence.js');
+const { acceptMemoryProposal, agentsReachedByRule } = await import('./memory-session-fence.js');
 const { removeMemoryRule } = await import('./memory-queries.js');
 const { applyCuration } = await import('./memory-synthesize.js');
 const { applyBackfillDecisions } = await import('./memory-backfill.js');
@@ -205,45 +205,54 @@ function storedRule(r: { scope: string; project?: string | null; agent?: string 
 
 type CurationDecisions = Parameters<typeof applyCuration>[0];
 
-test('synthesis: a merge that rewords a rule fences the agent it reached', () => {
+test('synthesis: a merge that rewords a rule becomes a proposal and fences nobody', () => {
   const reached = agentWithSession();
   const bystander = agentWithSession();
   const id = storedRule({ scope: 'agent', agent: reached.agent, text: 'curated wording' });
   const decisions: CurationDecisions = [{ action: 'merge', targetId: id, text: 'curated wording, refined' }];
   applyCuration(decisions, 'agent', null, reached.agent, [dbApi.getRule(id)!], randomUUID());
-  assert.equal(dbApi.getRule(id)!.text, 'curated wording, refined');
-  assert.equal(resolveSpawnResume(reached.agent, randomUUID(), undefined), null);
+  // P07.7: active rule untouched; fence waits until a person accepts.
+  assert.equal(dbApi.getRule(id)!.text, 'curated wording');
+  assert.equal(dbApi.getRule(id)!.status, 'active');
+  assert.ok(dbApi.listPendingProposals().some((p) => p.text === 'curated wording, refined'));
+  assert.equal(resolveSpawnResume(reached.agent, randomUUID(), undefined), reached.session);
   assert.equal(resolveSpawnResume(bystander.agent, randomUUID(), undefined), bystander.session);
 });
 
-test('synthesis: a merge that keeps the wording fences nobody', () => {
+test('synthesis: a merge that keeps the wording still only proposes and fences nobody', () => {
   const kept = agentWithSession();
   const id = storedRule({ scope: 'agent', agent: kept.agent, text: 'stable wording' });
   const decisions: CurationDecisions = [{ action: 'merge', targetId: id, text: 'stable wording' }];
   applyCuration(decisions, 'agent', null, kept.agent, [dbApi.getRule(id)!], randomUUID());
+  assert.equal(dbApi.getRule(id)!.status, 'active');
   assert.equal(resolveSpawnResume(kept.agent, randomUUID(), undefined), kept.session);
 });
 
-test('synthesis: a superseded rule fences the agent it reached', () => {
+test('synthesis: a supersede becomes a proposal and leaves the active rule', () => {
   const reached = agentWithSession();
   const bystander = agentWithSession();
   const id = storedRule({ scope: 'agent', agent: reached.agent, text: 'to be replaced' });
   const decisions: CurationDecisions = [{ action: 'supersede', targetId: id, text: 'the replacement', ruleScope: 'agent' }];
   applyCuration(decisions, 'agent', null, reached.agent, [dbApi.getRule(id)!], randomUUID());
-  assert.equal(dbApi.getRule(id)!.status, 'superseded');
-  assert.equal(resolveSpawnResume(reached.agent, randomUUID(), undefined), null);
+  assert.equal(dbApi.getRule(id)!.status, 'active');
+  assert.ok(dbApi.listPendingProposals().some((p) => p.text === 'the replacement'));
+  assert.equal(resolveSpawnResume(reached.agent, randomUUID(), undefined), reached.session);
   assert.equal(resolveSpawnResume(bystander.agent, randomUUID(), undefined), bystander.session);
 });
 
-test('backfill: archive, merge and re-scope fence the project agents, a re-tier does not', () => {
+test('backfill: accepting an archive, a merge or a re-scope fences the project agents, a re-tier does not', () => {
   type Decisions = Parameters<typeof applyBackfillDecisions>[0];
   const run = (project: string, decisions: (ids: number[]) => Decisions) => {
+    // A card for a rule of a project that does not exist can only be rejected.
+    dbApi.upsertProject(project, { name: project });
     const reached = agentWithSession({ project });
     const bystander = agentWithSession({ project: `${project}-other` });
     const ids = [storedRule({ scope: 'project', project, text: `${project} rule A` }),
       storedRule({ scope: 'project', project, text: `${project} rule B` })];
     const rules = ids.map((id) => dbApi.getRule(id)!);
     applyBackfillDecisions(decisions(ids), rules, 'project', project, new Set([project]), randomUUID());
+    assert.equal(resolveSpawnResume(reached.agent, randomUUID(), undefined), reached.session, 'a proposal fences nobody');
+    for (const p of dbApi.listPendingProposals(project)) acceptMemoryProposal(p, 'accepted', null);
     return { reached, bystander, ids };
   };
   const slug = () => `bf-${randomUUID().slice(0, 6)}`;

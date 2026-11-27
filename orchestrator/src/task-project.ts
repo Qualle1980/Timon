@@ -30,6 +30,12 @@ export function projectFromCwd(cwd: string | undefined | null): string | null {
   return flat ? flat[1]! : null;
 }
 
+/** The project whose memory a mission has: the one it started in, not the one its agent was moved to meanwhile. */
+export function missionMemoryProject(mission: { memory_project?: string | null } | null | undefined, cfg: { project?: string | null; cwd?: string | null }): string | null {
+  const started = mission?.memory_project ?? null;
+  return started === null ? cfg.project ?? projectFromCwd(cfg.cwd) : started || null;
+}
+
 /** A project as the registry knows it: its slug and the root it was registered with. */
 export type RegisteredProject = { slug: string; cwd: string | null };
 

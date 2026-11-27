@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import type { BusEvent } from './bus.js';
 import { bus } from './bus.js';
 import { dbApi } from './db.js';
+import { missionMemoryProject } from './task-project.js';
 import {
   loadConfig, projectFromCwd, type AgentConfig,
 } from './agent.js';
@@ -115,7 +116,7 @@ async function captureMission(missionId: string): Promise<void> {
   const facts = parseFacts(out);
   if (facts.length === 0) return;
 
-  const project = cfg.project ?? projectFromCwd(cfg.cwd);
+  const project = missionMemoryProject(mission, cfg);
   const role = cfg.role ?? null;
   const ts = Date.now();
   const batchSeen = new Set<string>();
@@ -126,8 +127,7 @@ async function captureMission(missionId: string): Promise<void> {
     if (batchSeen.has(hash)) continue; // same fact repeated within one extraction
     batchSeen.add(hash);
     // Raw facts → learnings table (status raw). The nightly synthesiser
-    // generalises them into candidate rules; the recent raw pitfalls are also
-    // surfaced at recall (recentPitfalls) while waiting for the synthesis.
+    // generalises them into candidate rules.
     dbApi.insertLearning({ missionId, agent, project, role, kind: f.kind, text: f.text, hash, ts });
     n++;
   }

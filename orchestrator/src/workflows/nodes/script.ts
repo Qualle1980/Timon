@@ -67,7 +67,7 @@ export function assertScriptNodesAllowed(nodes: ReadonlyArray<NodeLike>, ownerUs
 }
 
 /** Key order aside: a stored config and the same one sent back by the builder. */
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
   return JSON.stringify(value, (_key, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v)
     ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)))
     : v));
@@ -80,8 +80,24 @@ function canonical(value: unknown): string {
  * armed with a script.
  */
 export function changedScriptNodes(next: ReadonlyArray<NodeLike>, previous: ReadonlyArray<NodeLike> | null | undefined): string[] {
-  const before = new Map((previous ?? []).filter((node) => node.type === 'script').map((node) => [node.id, canonical(node.config)]));
-  return next.filter((node) => node.type === 'script' && before.get(node.id) !== canonical(node.config)).map((node) => node.id);
+  return changedNodes(['script'], next, previous);
+}
+
+/** The memory nodes of `next` that `previous` did not hold as they are. */
+export function changedMemoryNodes(next: ReadonlyArray<NodeLike>, previous: ReadonlyArray<NodeLike> | null | undefined): string[] {
+  return changedNodes(['memory.read', 'memory.write'], next, previous);
+}
+
+/** The nodes of `next` that run an agent `previous` did not run that way. */
+export function changedAgentNodes<T extends NodeLike>(next: readonly T[], previous: ReadonlyArray<NodeLike> | null | undefined): T[] {
+  const changed = new Set(changedNodes(['agent', 'skill'], next, previous));
+  return next.filter((node) => changed.has(node.id));
+}
+
+function changedNodes(types: readonly string[], next: ReadonlyArray<NodeLike>, previous: ReadonlyArray<NodeLike> | null | undefined): string[] {
+  const state = (node: NodeLike): string => `${node.type} ${canonical(node.config)}`;
+  const before = new Map((previous ?? []).filter((node) => types.includes(node.type)).map((node) => [node.id, state(node)]));
+  return next.filter((node) => types.includes(node.type) && before.get(node.id) !== state(node)).map((node) => node.id);
 }
 
 /**

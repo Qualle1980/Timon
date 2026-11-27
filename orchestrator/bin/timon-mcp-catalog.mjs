@@ -915,12 +915,12 @@ const TOOLS = [
     name: 'memory_rule_add',
     title: 'Add a memory rule',
     description:
-      'DURABLY memorizes a rule: inserts it directly into `memory_rules`, '
-      + 'the table the recall injects when missions spawn. This is THE way to '
-      + '"note that down" / "remember this pitfall". Writing to `pieges.md`, `instructions.md` '
-      + 'or `decisions.md` no longer injects anything: those files are only imported at '
-      + 'the very first bootstrap of the database. By default the rule targets the calling agent '
-      + '(scope=agent, kind=pitfall). An exact duplicate on the same scope is refused.',
+      'Notes a rule for memory. Inside a mission the call PROPOSES only '
+      + '(`proposed, waiting for a person`): it is never injected and never returned '
+      + 'as knowledge until a person accepts it on the Memory page. A signed-in person '
+      + '(or the operator daemon token) may create an active rule. Global and core '
+      + 'rules need a signed-in person. By default the rule targets the calling agent '
+      + '(scope=agent, kind=pitfall). The same words on the same scope, case and spacing aside, are refused.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -928,16 +928,16 @@ const TOOLS = [
         scope: {
           type: 'string',
           enum: ['agent', 'project', 'role', 'global'],
-          description: 'Scope. Default `agent` (the calling agent).',
+          description: 'Scope. Default `agent` (the calling agent). Mission tokens ignore a body project and use the mission\'s.',
         },
         agent: { type: 'string', description: 'Targeted agent if scope=agent. Default: the calling agent.' },
-        project: { type: 'string', description: 'Project slug if scope=project. Default: the agent\'s project.' },
+        project: { type: 'string', description: 'Project slug if scope=project (person only; missions use their own project).' },
         role: { type: 'string', description: 'Business role if scope=role (coder, reviewer, merger, orchestrator…).' },
         kind: { type: 'string', enum: ['pitfall', 'decision', 'preference'], description: 'Default `pitfall`.' },
         tier: {
           type: 'string',
           enum: ['normal', 'core'],
-          description: '`core` = always injected for this scope, independent of the FTS match. Default `normal`.',
+          description: '`core` = preferred in recall for this scope. Default `normal`. Missions cannot create core rules as active.',
         },
       },
       required: ['text'],
@@ -1610,7 +1610,8 @@ async function runTool(rawName, args, ctx) {
       if (args.role !== undefined) body.role = args.role;
       if (args.tier !== undefined) body.tier = args.tier;
       const r = await call('POST', '/api/memory/rules', body);
-      return r.rule;
+      // A mission only proposes: there is no rule yet.
+      return r.rule ?? r;
     }
     case 'memory_rule_list': {
       const qs = new URLSearchParams();

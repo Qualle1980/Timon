@@ -43,7 +43,7 @@ import { declaresAllowedTools } from '../users/skills-mcp-guard.js';
 import { agentAvatarSchema, applyAgentAvatar } from '../agent-avatar.js';
 import { catalogKeeping, mascotPartCatalog, parseAgentAvatar, parseAgentLook, type AgentAvatarMode, type AgentLook } from '../agent-look.js';
 import { mainSeatRemovalRefusal, renameAgentKeepingSeat } from '../main-agent.js';
-import { agentConfigRefusal, RESTRICTED } from '../users/privileged-overrides.js';
+import { agentConfigRefusal, missionHomeRefusal, RESTRICTED } from '../users/privileged-overrides.js';
 import { withWriteOrigin } from '../write-origin.js';
 import { pluginAgentOrigin } from './agent-origin.js';
 
@@ -71,6 +71,8 @@ export type AgentCallerScope = {
   superadmin: boolean;
   /** The account of the request, which bounds the teams it sees; absent for a job. */
   viewer?: DbViewer | null;
+  /** The mission whose token made the call, whoever owns it. */
+  missionId?: string;
 };
 
 export type ScopedAgents = {
@@ -231,6 +233,10 @@ export function agentsFor(scope: AgentCallerScope): ScopedAgents {
     if (fields.memoryScope !== undefined) cfg.memory_scope = fields.memoryScope;
     if (!scope.superadmin) {
       const refusal = agentConfigRefusal(cfg, current, RESTRICTED);
+      if (refusal) throw new PluginAgentError('forbidden', refusal);
+    }
+    if (scope.missionId !== undefined) {
+      const refusal = missionHomeRefusal(dbApi.getMission(scope.missionId) ?? null, current, { ...current, ...cfg } as AgentConfig);
       if (refusal) throw new PluginAgentError('forbidden', refusal);
     }
     // Checked after secu-4, which refuses any `mcp_servers` it was not granted:

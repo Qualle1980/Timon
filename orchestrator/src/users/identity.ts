@@ -4,7 +4,7 @@
  */
 import type { Request, Response } from 'express';
 import { dbApi, type DbViewer, type UserRow } from '../db.js';
-import { grantsAllow, MISSION_TOKEN_PERMISSIONS, userAllows } from './permissions.js';
+import { allowsMemoryWrite, grantsAllow, MISSION_TOKEN_PERMISSIONS, userAllows } from './permissions.js';
 import { SYSTEM_ACTOR_ID } from './api-tokens.js';
 import { auditRequest } from './audit-actor.js';
 
@@ -373,10 +373,41 @@ export function requestHasPermission(req: Request, permission: string): boolean 
     return grantsAllow(auth.permissions, permission);
   }
   if (auth.user) {
-    return userAllows(auth.user, dbApi.listPermissionsForUser(auth.user.id), permission);
+    const grants = dbApi.listPermissionsForUser(auth.user.id);
+    if (permission === 'memory:write') return allowsMemoryWrite(auth.user, grants);
+    return userAllows(auth.user, grants, permission);
   }
   if (auth.kind === 'api-token') {
     return grantsAllow(auth.permissions ?? [], permission);
   }
   return false;
+}
+
+/** True when this request is a mission-bound API token. */
+export function isMissionAuth(auth: RequestAuth | undefined | null): boolean {
+  return auth?.kind === 'api-token' && auth.missionId != null;
+}
+
+/**
+ * Who may activate a memory write (create/edit/delete/accept). A mission
+ * token never may: it only proposes. The daemon-token (operator) and a
+ * person with `memory:write` (or legacy `agents:manage`) may.
+ */
+export function requestAllowsMemoryWrite(req: Request): boolean {
+  const auth = req.auth;
+  if (!auth) return false;
+  if (isMissionAuth(auth)) return false;
+  return requestHasPermission(req, 'memory:write');
+}
+
+/**
+ * Global and core rules: only a signed-in person (session/device) or the
+ * operator daemon-token. Never a mission token, agent token or plugin job.
+ */
+export function requestMayWriteGlobalOrCore(req: Request): boolean {
+  const auth = req.auth;
+  if (!auth) return false;
+  if (isMissionAuth(auth)) return false;
+  if (auth.kind === 'daemon-token') return true;
+  return isPersonAuth(auth) && requestAllowsMemoryWrite(req);
 }

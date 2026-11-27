@@ -16,7 +16,7 @@
  * shared: CLI (`timon memory rule add`), MCP tool (`memory_rule_add`) and
  * the UI all go through the same route, which goes through this function.
  */
-import { dbApi, type MemoryRuleRow } from './db.js';
+import { dbApi, type MemoryRuleRow, type MemoryRuleTrust } from './db.js';
 import { emitMemoryRuleEvent, type PluginMemoryActor } from './memory-rule-events.js';
 import { isPluginRuleSource, PLUGIN_RULE_SOURCE_PREFIX } from './memory-rule-origin.js';
 
@@ -53,16 +53,16 @@ export type AddRuleOptions = {
    */
   pluginSource?: string;
   actor?: PluginMemoryActor;
+  /** Provenance set by the server from authentication (P07). Never from the body. */
+  trust?: MemoryRuleTrust;
+  missionId?: string | null;
+  commitSha?: string | null;
 };
 
-/**
- * Validates, deduplicates and inserts. Returns the created rule.
- * Throws `MemoryRuleError` (400 validation, 409 duplicate).
- */
-export function addMemoryRule(input: AddRuleInput, opts: AddRuleOptions = {}): MemoryRuleRow {
-  if (typeof input.source === 'string' && isPluginRuleSource(input.source)) {
-    throw new MemoryRuleError(`source: the \`${PLUGIN_RULE_SOURCE_PREFIX}\` prefix is reserved for plugins`, 400);
-  }
+/** A rule as it would be stored. Throws `MemoryRuleError` (400 validation, 409 duplicate). */
+export function checkMemoryRule(input: AddRuleInput): {
+  scope: string; project: string | null; agent: string | null; role: string | null; kind: string; text: string; tier: string;
+} {
   const scope = (input.scope || 'agent').trim();
   if (!(RULE_SCOPES as readonly string[]).includes(scope)) {
     throw new MemoryRuleError(`invalid scope '${scope}' — expected: ${RULE_SCOPES.join('|')}`, 400);
@@ -99,16 +99,32 @@ export function addMemoryRule(input: AddRuleInput, opts: AddRuleOptions = {}): M
       dup,
     );
   }
+  return { scope, project, agent, role, kind, text, tier };
+}
 
+/**
+ * Validates, deduplicates and inserts. Returns the created rule.
+ * Throws `MemoryRuleError` (400 validation, 409 duplicate).
+ */
+export function addMemoryRule(input: AddRuleInput, opts: AddRuleOptions = {}): MemoryRuleRow {
+  if (typeof input.source === 'string' && isPluginRuleSource(input.source)) {
+    throw new MemoryRuleError(`source: the \`${PLUGIN_RULE_SOURCE_PREFIX}\` prefix is reserved for plugins`, 400);
+  }
+  const { scope, project, agent, role, kind, text, tier } = checkMemoryRule(input);
+  const actor = opts.actor ?? { kind: 'manual', id: null };
   const id = dbApi.insertRule({
     scope, project, agent, role, kind, text, tier,
     source: opts.pluginSource ?? (input.source || 'manual'),
+    trust: opts.trust ?? 'unknown',
+    actor: actor.id,
+    missionId: opts.missionId ?? null,
+    commitSha: opts.commitSha ?? null,
   });
   dbApi.logMemoryAudit({
     scope, project, agent, action: 'manual_add', ruleId: id, candidateText: text,
-    rationale: `ajout direct (source=${input.source || 'manual'})`,
+    rationale: `direct add (source=${input.source || 'manual'})`,
   });
   const rule = dbApi.getRule(id) as MemoryRuleRow;
-  emitMemoryRuleEvent('memory_rule_added', rule, opts.actor ?? { kind: 'manual', id: null });
+  emitMemoryRuleEvent('memory_rule_added', rule, actor);
   return rule;
 }

@@ -353,13 +353,13 @@ Backend sign-in (write-only: the stored token is never printed):
   timon auth claude-token status   configured or not, never the value
   timon auth claude-token clear
 
-Memory (rules injected into agents — DIRECT write to the database):
+Memory (rules injected into agents; a mission call proposes only until a person accepts):
   timon memory rule add <text…> [--scope agent|project|role|global] [--agent NAME]
                                [--project SLUG] [--role ROLE]
                                [--kind pitfall|decision|preference] [--tier normal|core]
                                [--text-file PATH] [--json]
       defaults: --scope agent, --kind pitfall, agent = $TIMON_AGENT, project = $TIMON_PROJECT.
-      An exact duplicate on the same scope is refused (exit 3).
+      The same words on the same scope, case and spacing aside, are refused (exit 3).
   timon memory rule list [--scope …] [--agent NAME] [--project SLUG] [--json]
   timon memory rule rm <id>
   timon memory search <query…>                 cross-cutting search (rules + facts)

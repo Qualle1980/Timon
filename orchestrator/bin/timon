@@ -1081,14 +1081,16 @@ Backend sign-in (write-only: the stored token is never printed):
   timon auth claude-token status   configured or not, never the value
   timon auth claude-token clear
 
-Memory (rules injected into agents — DIRECT write to the database):
+Memory (rules injected into agents — a mission proposes, a person accepts):
   timon memory rule add <text…> [--scope agent|project|role|global] [--agent NAME]
                                [--project SLUG] [--role ROLE]
                                [--kind pitfall|decision|preference] [--tier normal|core]
                                [--text-file PATH] [--json]
       defaults: --scope agent, --kind pitfall, agent = $TIMON_AGENT, project = $TIMON_PROJECT.
       This is THE way to memorize: writing to pieges.md no longer injects anything.
-      An exact duplicate on the same scope is refused (exit 3).
+      From a mission it is a proposal at level normal: --scope role|global becomes its
+      project (agent without one), --tier is ignored; --json shows what was proposed.
+      The same words on the same scope, case and spacing aside, are refused (exit 3).
   timon memory rule list [--scope …] [--agent NAME] [--project SLUG] [--json]
   timon memory rule rm <id>
   timon memory search <query…>                 cross-cutting search (rules + facts)
@@ -3352,7 +3354,7 @@ function ruleLine(r) {
   const cible = r.scope === 'agent' ? r.agent : r.scope === 'project' ? r.project : r.scope === 'role' ? r.role : '—';
   const tier = r.tier && r.tier !== 'normal' ? ` [${r.tier}]` : '';
   const st = r.status && r.status !== 'active' ? ` (${r.status})` : '';
-  return `[${r.id}] ${r.scope}:${cible} ${r.kind}${tier}${st}\n  ${r.text}\n`;
+  return `[${r.id}] ${r.scope}:${cible} ${r.kind}${tier}${st}${r.trust ? ` trust: ${r.trust}` : ''}\n  ${r.text}\n`;
 }
 
 async function cmdMemoryRule(argv) {
@@ -3385,7 +3387,8 @@ async function cmdMemoryRule(argv) {
       process.stderr.write("timon memory rule add: scope=agent and TIMON_AGENT missing — specify --agent NAME\n");
       process.exit(64);
     }
-    if (scope === 'project' && !project) {
+    // A mission's project is the one the daemon recorded for it.
+    if (scope === 'project' && !project && !process.env.TIMON_MISSION_ID) {
       process.stderr.write("timon memory rule add: scope=project and TIMON_PROJECT missing — specify --project SLUG\n");
       process.exit(64);
     }
@@ -3401,6 +3404,11 @@ async function cmdMemoryRule(argv) {
       const msg = (r.body && r.body.error) || JSON.stringify(r.body);
       process.stderr.write(`timon memory rule add: ${msg}\n`);
       process.exit(r.status === 409 ? 3 : 2);
+    }
+    // A mission only proposes: there is no rule yet.
+    if (r.body.proposed) {
+      process.stdout.write(json ? JSON.stringify(r.body) + '\n' : `${r.body.message}\n  ${text}\n`);
+      return;
     }
     const rule = r.body.rule;
     if (json) process.stdout.write(JSON.stringify(rule) + '\n');
@@ -3458,7 +3466,7 @@ async function cmdMemory(argv) {
     for (const h of j.hits || []) {
       const k = h.kind ? ` (${h.kind})` : '';
       const u = h.uses ? ` ×${h.uses} usages` : '';
-      process.stdout.write(`[${h.scope}:${h.id}] ${h.file}${k}${u}\n  ${h.text}\n`);
+      process.stdout.write(`[${h.scope}:${h.id}] ${h.file}${k}${u}${h.trust ? ` trust: ${h.trust}` : ''}\n  ${h.text}\n`);
     }
     process.stdout.write(`\n${j.count || 0} hit(s) ranked by relevance${j.truncated ? ' (truncated)' : ''} for "${q}"\n`);
   } else if (sub === 'overview') {

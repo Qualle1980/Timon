@@ -17,14 +17,12 @@ import { mdToSafeHtml } from '@/lib/markdown';
 import { t } from '@/lib/i18n';
 import { formatDateTime, formatRelativeTime } from '@/lib/intl';
 import { apiErrorMessage, responseErrorMessage } from '@/lib/api-error';
-import { ACTION_CLASS, actionLabel, missingTextKey } from './audit-labels';
+import { ACTION_CLASS, actionLabel, missingTextKey, runLabels } from './audit-labels';
+import { acceptedLine, decisionUrl, proposalAudience, proposalChange, targetLine, type MemoryProposal } from './proposal-view';
 
 /* ───────── types ───────── */
 type Kind = 'decision' | 'pitfall' | 'preference';
-type Proposal = {
-  hash: string; kind: Kind; count: number; agent: string; ts: string;
-  text: string; target: string; status: string; slug?: string;
-};
+type Proposal = MemoryProposal & { kind: Kind; count: number; ts: string };
 type Overview = {
   counts: { facts: number; pitfalls: number; pending: number; projects: number };
   proposals: Proposal[];
@@ -52,6 +50,7 @@ type AuditRow = {
   rule_id: number | null;
   target_rule_id: number | null;
   candidate_text: string | null;
+  proposal_status?: string | null;
   rationale: string | null;
   reverted: number;
   /** 1 when the rule this row speaks of was deleted, its text with it. */
@@ -114,7 +113,7 @@ function CurationRunDialog({ runId, onClose }: { runId: string; onClose: () => v
                 >
                   <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                     <span className={cn('rounded border px-1.5 py-0.5 text-[10px]', actionClass)}>
-                      {actionLabel(r.action)}
+                      {actionLabel(r.action, r)}
                     </span>
                     <span className="text-[10px] text-muted-foreground/70">
                       {t('memoryPage.scopeOf', { scope: r.scope })}
@@ -211,15 +210,17 @@ function Dashboard({ onBrowse, onOpenRun }: { onBrowse: () => void; onOpenRun: (
   useEffect(() => { fetchOverview(); }, [fetchOverview]);
 
   const act = useCallback(async (p: Proposal, action: 'accept' | 'reject') => {
-    if (!p.slug) return;
     try {
-      const r = await fetch(`/api/ui/memory/projects/${encodeURIComponent(p.slug)}/proposals/${encodeURIComponent(p.hash)}`, {
+      const r = await fetch(decisionUrl(p), {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }),
       });
       if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(apiErrorMessage(j, { status: r.status })); }
-      toast.success(action === 'accept' ? t('memoryPage.promoted', { target: p.target || t('memoryPage.projectFile') }) : t('memoryPage.rejected'));
-      fetchOverview();
+      const done = await r.json() as { changed?: boolean };
+      if (done.changed === false) toast.info(t('memoryPage.alreadyDecided'));
+      else toast.success(action === 'accept' ? acceptedLine(p) : t('memoryPage.rejected'));
     } catch (e) { toast.error((e as Error).message); }
+    // A refused card may be out of date: show what is there now.
+    fetchOverview();
   }, [fetchOverview]);
 
   const c = ov?.counts;
@@ -246,12 +247,12 @@ function Dashboard({ onBrowse, onOpenRun }: { onBrowse: () => void; onOpenRun: (
       ) : (
         <ul className="mt-3 flex flex-col gap-2">
           {ov.proposals.map((p) => (
-            <ProposalRow key={p.slug + p.hash} p={p} onAccept={() => act(p, 'accept')} onReject={() => act(p, 'reject')} />
+            <ProposalRow key={p.id} p={p} onAccept={() => act(p, 'accept')} onReject={() => act(p, 'reject')} />
           ))}
         </ul>
       )}
 
-      <CurationRuns onOpenRun={onOpenRun} />
+      <CurationRuns onOpenRun={onOpenRun} refresh={ov} />
 
       <button onClick={onBrowse} className="mt-6 text-[12px] text-muted-foreground hover:text-primary">
         {t('memoryPage.browseByProject')} →
@@ -264,20 +265,18 @@ type RunSummary = {
   runId: string;
   ts: number;
   project: string | null;
-  counts: Record<string, number>;
-  total: number;
+  rows: AuditRow[];
 };
 
 /**
  * The nightly curator's latest passes, clickable.
  *
- * Why here: since the curator writes straight to the database (no more
- * approval queue), "To review — promotions" is structurally empty, so the
- * dashboard no longer showed anything of what the memory actually does. It is
- * also the way in for notifications sent before 2026-07-28, whose anchor is
- * `/memory` with no run id.
+ * What the memory did, next to what waits for a person. It is also the way in
+ * for notifications sent before 2026-07-28, whose anchor is `/memory` with no
+ * run id. `refresh`: read again whenever it changes, for a decision changes
+ * what a run did.
  */
-function CurationRuns({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
+function CurationRuns({ onOpenRun, refresh }: { onOpenRun: (runId: string) => void; refresh: unknown }) {
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
 
   useEffect(() => {
@@ -292,18 +291,17 @@ function CurationRuns({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
         for (const row of j.audit ?? []) {
           let s = byRun.get(row.run_id);
           if (!s) {
-            s = { runId: row.run_id, ts: row.ts, project: row.project, counts: {}, total: 0 };
+            s = { runId: row.run_id, ts: row.ts, project: row.project, rows: [] };
             byRun.set(row.run_id, s);
           }
           s.ts = Math.max(s.ts, row.ts);
-          s.counts[row.action] = (s.counts[row.action] ?? 0) + 1;
-          s.total += 1;
+          s.rows.push(row);
         }
         setRuns([...byRun.values()].sort((a, b) => b.ts - a.ts).slice(0, 12));
       })
       .catch(() => { if (!cancelled) setRuns([]); });
     return () => { cancelled = true; };
-  }, []);
+  }, [refresh]);
 
   return (
     <>
@@ -336,16 +334,11 @@ function CurationRuns({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
                   {r.project ?? 'transverse'}
                 </span>
                 <span className="ml-auto flex shrink-0 items-center gap-1.5 tabular-nums text-[10.5px]">
-                  {(['new', 'merge', 'supersede', 'reject'] as const).map((a) =>
-                    r.counts[a] ? (
-                      <span
-                        key={a}
-                        className={cn('rounded border px-1.5 py-0.5', ACTION_CLASS[a])}
-                      >
-                        {r.counts[a]} {actionLabel(a).replace(/^\S+\s/, '')}
-                      </span>
-                    ) : null,
-                  )}
+                  {runLabels(r.rows).map((l) => (
+                    <span key={l.key} className={cn('rounded border px-1.5 py-0.5', ACTION_CLASS[l.action])}>
+                      {l.text}
+                    </span>
+                  ))}
                 </span>
               </button>
             </li>
@@ -371,20 +364,30 @@ function ProposalRow({ p, onAccept, onReject }: { p: Proposal; onAccept: () => v
   const k = KIND[p.kind];
   const [busy, setBusy] = useState(false);
   const wrap = (fn: () => void) => async () => { setBusy(true); try { await fn(); } finally { setBusy(false); } };
+  const change = proposalChange(p);
+  const target = targetLine(p);
   return (
     <li className="rounded-lg border border-border bg-card/30 px-3.5 py-2.5">
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
         <Badge variant={k.variant} className="h-5 px-1.5 text-[10px]">{k.icon} {t(`memoryPage.kind.${p.kind}`)}</Badge>
         <span className="tabular-nums text-muted-foreground">×{p.count}</span>
-        {p.slug && <span className="text-muted-foreground/70">{p.slug}</span>}
-        {p.agent && <span className="text-muted-foreground/50">{p.agent}</span>}
+        <span className="text-muted-foreground/70">{proposalAudience(p)}</span>
+        {p.tier === 'core' && <Badge variant="outline" className="h-5 px-1.5 text-[10px]">{t('memoryPage.core')}</Badge>}
         <span className="ml-auto flex items-center gap-1.5">
-          <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" disabled={busy} onClick={wrap(onAccept)}>✓ {t('memoryPage.promote')}</Button>
+          <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" disabled={busy || p.stale} onClick={wrap(onAccept)}>✓ {t('memoryPage.promote')}</Button>
           <Button size="sm" variant="ghost" className="h-6 px-2 text-[10px] text-muted-foreground" disabled={busy} onClick={wrap(onReject)}>✗ {t('memoryPage.reject')}</Button>
         </span>
       </div>
-      <p className="mt-1.5 text-[13px] leading-snug text-foreground/90">{p.text}</p>
-      {p.target && <p className="mt-0.5 text-[10.5px] text-muted-foreground/60">→ {t('memoryPage.target')}: <code>{p.target}</code></p>}
+      <p className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-snug text-foreground/90">{p.text}</p>
+      <p className="mt-1 text-[11px] font-medium text-foreground/80">→ {change}</p>
+      {target !== null && (
+        <p className="mt-0.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-[11.5px] text-muted-foreground">{target}</p>
+      )}
+      {p.change?.intoText && (
+        <p className="mt-0.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-[11.5px] text-muted-foreground">{p.change.intoText}</p>
+      )}
+      {p.rationale && <p className="mt-0.5 text-[10.5px] text-muted-foreground/60">{p.rationale}</p>}
+      {p.stale && <p className="mt-0.5 text-[10.5px] text-destructive">{t('memoryPage.proposalStale')}</p>}
     </li>
   );
 }

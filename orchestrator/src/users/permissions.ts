@@ -84,6 +84,21 @@ export function userAllows(
 }
 
 /**
+ * Who may write curated memory rules (P07). `memory:write` is the grant;
+ * `agents:manage` still counts so roles that managed memory through that
+ * right before the split keep it. Mission tokens never receive either
+ * through `MISSION_TOKEN_PERMISSIONS`.
+ */
+export function allowsMemoryWrite(
+  user: { is_superadmin: boolean },
+  permissions: readonly string[],
+): boolean {
+  // Through the grants, so that an explicit `-memory:write` still wins.
+  const grants = grantsAllow(permissions, 'agents:manage') ? [...permissions, 'memory:write'] : permissions;
+  return userAllows(user, grants, 'memory:write');
+}
+
+/**
  * Stored in `api_tokens.scope` for a mission's egress proxy credential
  * (TODO #590): it opens the proxy and nothing else — `getLiveApiToken` never
  * resolves it and the REST auth refuses it outright. Here, not in

@@ -276,9 +276,9 @@
       "title": "Changement d’adresse confirmé",
       "body": "{name} a déplacé son identifiant de {previous} vers {newEmail}."
     },
-    "memory_curated": {
-      "title": "Mémoire triée — {label}",
-      "body": "+{added, plural, one {# règle} other {# règles}}, {merged, plural, one {# fusion} other {# fusions}}, {superseded} remplacée(s), {rejected} rejetée(s). Vous pouvez y opposer votre veto dans /memory."
+    "memory_proposals_waiting": {
+      "title": "Propositions de mémoire — {label}",
+      "body": "{proposed, plural, one {# proposition attend} other {# propositions attendent}} une personne ({rejected} rejetée(s) par le curateur). Examinez-les dans /memory."
     },
     "egress_new_hosts": {
       "title": "{count, plural, one {Nouvel hôte sortant} other {# nouveaux hôtes sortants}} pour {scopeKind, select, project {le projet} other {l’agent}} {scopeName}",
