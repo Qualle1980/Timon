@@ -69,3 +69,23 @@ test('a process spawned for the person runs its events outside the request (wron
   });
   assert.deepEqual(seen, { onExit: true, timer: true });
 });
+
+test('a continuation that outlives the request of the person stays unattended (wrong: an ACP result arms a wake that launches the same mission attended, p16a1codex6)', async () => {
+  const m = { id: 'm1', source_channel: 'workflow', task_id: null };
+  let later: Promise<boolean> | null = null;
+  const during = await runAttendedByPerson('m1', async () => {
+    // Registered inside the request, runs after the request has answered.
+    later = new Promise<boolean>((resolve) => setTimeout(() => resolve(isUnattendedLaunch(m)), 20));
+    await new Promise((r) => setImmediate(r));
+    return isUnattendedLaunch(m);
+  });
+  assert.equal(during, false, 'attended while the request runs');
+  assert.equal(await later!, true, 'unattended once the request settled');
+  // A throwing request closes as well.
+  let leaked: Promise<boolean> | null = null;
+  assert.throws(() => runAttendedByPerson('m1', () => {
+    leaked = new Promise<boolean>((resolve) => setTimeout(() => resolve(isUnattendedLaunch(m)), 5));
+    throw new Error('boom');
+  }));
+  assert.equal(await leaked!, true);
+});

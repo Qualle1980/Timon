@@ -47,7 +47,8 @@ const UNATTENDED_LAUNCH_EXTRA = new Set(['workflow', 'system']);
 export function isUnattendedLaunch(m: { id: string; source_channel: string | null; task_id: string | null }): boolean {
   if (isAutonomousMission(m)) return true;
   if (!m.source_channel || !UNATTENDED_LAUNCH_EXTRA.has(m.source_channel)) return false;
-  return personAttending.getStore() !== m.id;
+  const a = personAttending.getStore();
+  return !(a && a.open && a.missionId === m.id);
 }
 
 /**
@@ -55,12 +56,27 @@ export function isUnattendedLaunch(m: { id: string; source_channel: string | nul
  * handling it (and the awaits under it) are attended. Work scheduled from
  * elsewhere — a timer the coordinator owns, a wake — never carries it.
  */
-const personAttending = new AsyncLocalStorage<string>();
+const personAttending = new AsyncLocalStorage<{ missionId: string; open: boolean }>();
 
-/** Runs `fn` as the handling of a person's own message to mission `missionId`
- *  (see `isUnattendedLaunch`). */
+/**
+ * Runs `fn` as the handling of a person's own message to mission `missionId`
+ * (see `isUnattendedLaunch`). The attendance closes when `fn` settles: a
+ * continuation that outlives the request (an ACP result, the wake timer its
+ * turn_complete arms, p16a1codex6) still carries the context but reads closed.
+ */
 export function runAttendedByPerson<T>(missionId: string, fn: () => T): T {
-  return personAttending.run(missionId, fn);
+  const attendance = { missionId, open: true };
+  const close = (): void => { attendance.open = false; };
+  let out: T;
+  try {
+    out = personAttending.run(attendance, fn);
+  } catch (err) {
+    close();
+    throw err;
+  }
+  if (out instanceof Promise) return out.finally(close) as T;
+  close();
+  return out;
 }
 
 /**
