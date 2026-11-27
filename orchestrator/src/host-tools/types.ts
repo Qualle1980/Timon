@@ -70,7 +70,7 @@ export type ToolEffect = (typeof TOOL_EFFECTS)[number];
 export interface RequestedTarget {
   /** Files or directories, relative to the mission root or absolute. */
   readonly paths?: readonly string[];
-  /** Git refs or refspecs the call writes to or reads from (branch names, `HEAD:main`, `+topic`). */
+  /** Git refs or refspecs the call writes to (branch names, refspecs like `HEAD:<b>`, `+<b>`). A protected one is BLOCK. */
   readonly refs?: readonly string[];
   /** Arguments git reads as pathspecs (git_add): wildcards, `.`, `:(magic)` and options are BLOCK. */
   readonly pathspecs?: readonly string[];
