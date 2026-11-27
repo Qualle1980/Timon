@@ -150,9 +150,27 @@ export function createCodexUsage(runtime) {
     /** Drop every cached probe, so a test or a later sign-in starts fresh. */
     function resetCodexUsageCache() {
         hostSlot.cache = null;
+        hostSlot.inflight = null;
         accountSlots.clear();
     }
-    async function cachedProbe(slot, force, load) {
+    /**
+     * One request per slot at a time: callers arriving while it is in flight
+     * (the codex entry and an entry sharing its pool, polled together) join it.
+     * A forced caller joins too — the reading in flight is already a fresh one.
+     */
+    function cachedProbe(slot, force, load) {
+        if (slot.inflight)
+            return slot.inflight;
+        const run = readSlot(slot, force, load);
+        slot.inflight = run;
+        const settle = () => {
+            if (slot.inflight === run)
+                slot.inflight = null;
+        };
+        run.then(settle, settle);
+        return run;
+    }
+    async function readSlot(slot, force, load) {
         const now = Date.now();
         const cache = slot.cache;
         if (!force && cache && now - cache.at < CACHE_TTL_MS) {
@@ -161,7 +179,9 @@ export function createCodexUsage(runtime) {
             return cache.data;
         }
         try {
-            const data = await load();
+            // `read_at`: when this reading was made, so a cached answer still says
+            // how old it is (a shared entry shows it as "last read").
+            const data = { ...(await load()), read_at: new Date().toISOString() };
             slot.cache = { at: now, data };
             return data;
         }

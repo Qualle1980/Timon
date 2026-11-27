@@ -3310,7 +3310,8 @@
       "signature": "AccountUsage",
       "members": {
         "windows": "Record<string, UsageWindow | null>",
-        "extra": "{ is_enabled: boolean; utilization: number; used_credits: number; monthly_limit: number; currency?: string; disabled_reason?: string | null; } | null"
+        "extra": "{ is_enabled: boolean; utilization: number; used_credits: number; monthly_limit: number; currency?: string; disabled_reason?: string | null; } | null",
+        "read_at?": "string | undefined"
       }
     },
     "UsageWindow": {

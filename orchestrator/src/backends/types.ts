@@ -252,6 +252,9 @@ export type AccountUsage = {
     currency?: string;
     disabled_reason?: string | null;
   } | null;
+  /** ISO time the provider was actually asked, when the probe keeps a cache:
+   *  a cached answer then still tells how old its figures are. */
+  read_at?: string;
 };
 
 /**

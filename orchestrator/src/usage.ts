@@ -176,7 +176,10 @@ async function sharedUsageFor(item: CatalogBackend, source: string, force: boole
     const report = await probeBackend(backend, force);
     if (!report.supported) return { ...base, available: false, usage: null };
     if (!report.connected) return { ...base, available: false, usage: null, connected: false, reason: report.reason };
-    return { ...base, available: true, usage: report.usage, connected: true, readAt: new Date().toISOString() };
+    // The time of the underlying reading (a cached one included); a probe that
+    // keeps no record of it was read just now.
+    const readAt = report.usage.read_at ?? new Date().toISOString();
+    return { ...base, available: true, usage: report.usage, connected: true, readAt };
   } catch (error) {
     return { ...base, available: false, usage: null, error: (error as Error).message };
   }

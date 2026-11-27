@@ -143,3 +143,26 @@ test('a source backend that does not exist is "source unavailable", never anothe
     release();
   }
 });
+
+test('codex and the shared entry probed together cost one request, and share its read time (wrong: two fetches for one pool)', async (t) => {
+  codexSignIn(true);
+  const fetched = stubUsageFetch(t, 64);
+  const release = sharedWitness('codex');
+  resetForcedUsageProbes();
+  try {
+    // Both forced, as a ↻ on the panel does: each entry is past its floor and skips the cache.
+    const [codex, shared] = await Promise.all([
+      collectUsageFor(catalogBackend('codex')!, { force: true }),
+      collectUsageFor(catalogBackend('shared-witness')!, { force: true }),
+    ]);
+    assert.equal(fetched.calls, 1);
+    assert.equal(codex.usage?.windows.five_hour?.utilization, 64);
+    assert.equal(shared.usage?.windows.five_hour?.utilization, 64);
+    const readAt = (codex.usage as { read_at?: string } | null)?.read_at;
+    assert.ok(readAt, 'the codex reading carries its time');
+    assert.equal(shared.readAt, readAt, 'readAt is the time of the underlying reading, not of this call');
+  } finally {
+    release();
+    resetForcedUsageProbes();
+  }
+});
