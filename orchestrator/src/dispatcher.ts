@@ -2143,6 +2143,18 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
       && endedAfterIgnoredClosure(t.mission_id, toInterruptionReason(m.interrupted_reason))) {
       // Same reading as the live path, for a reap whose event died with the daemon.
       const closed = autoCloseTask(t, t.mission_id);
+      // Boot orphan: never failed_terminal — the daemon restart interrupted the work.
+      observe('dispatcher.reconcile_auto_close', () => {
+        hookOutcome({
+          workKey: `task:${t.id}`,
+          ownerUserId: t.owner_user_id,
+          agent: t.agent_name,
+          outcome: closed === 'DONE' ? 'completed' : 'restart_interrupted',
+          causeKey: t.id,
+          progressForCause: closed === 'DONE',
+          ...runFieldsOf(t.mission_id),
+        });
+      });
       console.log(`[dispatcher] reconcile: task ${t.id} IN_PROGRESS→${closed} (mission ${t.mission_id.slice(0, 8)} reaped idle with its closure question unanswered)`);
       fixed++;
     } else if (m.status === 'failed' || m.status === 'terminated' || diedCompleted) {
@@ -2190,6 +2202,18 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
       // Same qualified sentence as the live path: without it the pilot got a
       // mute `task_closed` for every orphan caught at boot (TODO #522).
       const closed = autoCloseTask(t, t.mission_id);
+      // Boot orphan: never failed_terminal — the daemon restart interrupted the work.
+      observe('dispatcher.reconcile_auto_close', () => {
+        hookOutcome({
+          workKey: `task:${t.id}`,
+          ownerUserId: t.owner_user_id,
+          agent: t.agent_name,
+          outcome: closed === 'DONE' ? 'completed' : 'restart_interrupted',
+          causeKey: t.id,
+          progressForCause: closed === 'DONE',
+          ...runFieldsOf(t.mission_id),
+        });
+      });
       console.log(`[dispatcher] reconcile: task ${t.id} IN_PROGRESS→${closed} (mission ${t.mission_id.slice(0, 8)} completed)`);
       fixed++;
     }
