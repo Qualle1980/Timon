@@ -346,6 +346,10 @@ export const SETTINGS: SettingDef[] = [
     label: 'Grace before retiring an abandoned card', advanced: true,
     description: "When the agent stops waiting for a card (call cancelled, MCP bridge gone), the card is retired after this delay, unless the bridge reconnects to it first. Longer than the bridge's own reconnect backoff, so a dropped socket is not mistaken for a cancellation." },
 
+  { key: 'TIMON_HOST_TOOLS_ENABLED', type: 'bool', default: false, group: 'Permissions',
+    label: 'Host tools for remote agents',
+    description: "Offers remote agents tools that run on this machine, inside the mission's folder: read and list files, git status, log and diff, and, with a person's approval for each call, write or delete a file, git add and git commit. Writes need a task worktree and a person watching the mission; main and master are never written. Off by default. Only a signed-in person may change this setting." },
+
   // ── Wake ──────────────────────────────────────────────────────────────
   { key: 'TIMON_WAKE_SWEEP_MS', type: 'int', default: 30_000, group: 'Wake', unit: 'ms',
     label: 'Inbox sweep frequency',

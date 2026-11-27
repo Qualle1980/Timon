@@ -2400,6 +2400,8 @@
         "emit": "(ev: NormalizedEvent) => void",
         "requestPermission": "(req: PermissionRequest, wait?: PermissionWait) => Promise<PermissionDecision>",
         "ask?": "((req: SessionAskRequest, wait?: PermissionWait) => Promise<SessionAskOutcome>) | undefined",
+        "tools?": "readonly HostToolDescriptor[] | undefined",
+        "callTool?": "((request: HostToolCallRequest, signal?: AbortSignal) => Promise<HostToolResult>) | undefined",
         "end": "(outcome: SessionEnd) => void",
         "saveResume": "(state: RemoteResumeState | null) => void"
       }

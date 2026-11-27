@@ -250,6 +250,9 @@ function remoteBackendFromProfile(
           emit: (ev) => args.host.emit(stampBackend([ev], profile.id)[0]!),
           requestPermission: (req, wait) => args.host.requestPermission(req, wait),
           ...(args.host.ask ? { ask: args.host.ask.bind(args.host) } : {}),
+          // P11 host tools: present only when the mission's host offers them (switch on).
+          ...(args.host.tools ? { tools: args.host.tools } : {}),
+          ...(args.host.callTool ? { callTool: args.host.callTool.bind(args.host) } : {}),
           end: (outcome) => args.host.end(outcome),
           // The credential check needs the env, which only this layer sees.
           saveResume: (state) => {

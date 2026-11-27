@@ -41,6 +41,7 @@ import { moduleActive } from './kernel/module-state.js';
 import { apiBaseUrl } from './api-url.js';
 import { bus, type AgentEventSnapshot } from './bus.js';
 import { redactDeep, redactText } from './secrets/redact.js';
+import { hostToolsEnabled, missionHostTools } from './host-tools/wiring.js';
 import { readSkillsContent, readSkillsAllowedTools } from './skills.js';
 import { describeSkill } from './skill-registry.js';
 import { listSkillFiles, remoteSkillFiles, REMOTE_SKILL_FILES_BUDGET, REMOTE_SKILL_FILES_PROMPT_BUDGET, skillFilesOnDisk } from './skill-files.js';
@@ -6351,7 +6352,21 @@ function openMissionSession(
     if (!agent.terminationIntent) agent.terminationIntent = 'bounced';
     try { handle.stop(); } catch { /* already dead: the exit handler does the rest */ }
   };
+  // P11: host tools only when a person turned them on; bound to this mission.
+  const hostTools = hostToolsEnabled()
+    ? missionHostTools({
+      missionId,
+      agentName,
+      // Loaded here, not at module load: `permissions.ts` imports this file.
+      requestPermission: async (input) => (await import('./permissions.js')).requestPermission(input),
+      isUnattended: (id) => {
+        const mission = dbApi.getMission(id);
+        return !mission || isAutonomousMission(mission);
+      },
+    })
+    : null;
   const host: RemoteSessionHost = {
+    ...(hostTools ? { tools: hostTools.tools, callTool: hostTools.callTool } : {}),
     emit,
     requestPermission: permissionHost(missionId, agentName, sessionPermissionGate, (command) => {
       // Loaded here, not at module load: `command-requests.ts` imports this file.

@@ -793,9 +793,54 @@ export type SessionEnd =
   | { readonly reason: 'failed'; readonly message: string }
   | { readonly reason: 'cancelled' };
 
+/** A tool that runs on the daemon's machine, inside the mission's folder,
+ *  offered to a remote agent (`RemoteSessionHost.tools`). */
+export type HostToolDescriptor = {
+  readonly name: string;
+  readonly version: number;
+  readonly description: string;
+  /** JSON Schema of the input. Strict: an unknown field is refused, never dropped. */
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  /** Sent back with every call: a schema that changed since it was listed is refused. */
+  readonly schemaHash: string;
+};
+
+/** One call of a host tool. The mission is the session's own: a request names none. */
+export type HostToolCallRequest = {
+  /** Chosen by the driver, unique in the mission. The same id with the same input
+   *  returns the stored result and never runs twice; with another input it is refused. */
+  readonly callId: string;
+  readonly tool: string;
+  readonly version: number;
+  readonly schemaHash: string;
+  readonly input: unknown;
+};
+
+/** How a host tool call ended. A refusal is a value, never a rejection. */
+export type HostToolResult =
+  | { readonly ok: true; readonly callId: string; readonly state: 'succeeded'; readonly output: unknown }
+  | {
+    readonly ok: false;
+    readonly callId: string;
+    readonly state: string;
+    readonly error: { readonly code: string; readonly message: string; readonly ruleId?: string };
+  };
+
 /** What the runner lends a REMOTE driver: the same host, plus the way to say
  *  the session is over when no `prompt` is there to reject. */
 export type RemoteSessionHost = SessionHost & {
+  /**
+   * Host tools this mission may call, when the operator turned them on
+   * (`TIMON_HOST_TOOLS_ENABLED`). Absent = none: never assume them.
+   */
+  readonly tools?: readonly HostToolDescriptor[];
+  /**
+   * Runs one host tool for this mission. Reads run at once; a write asks a
+   * person each time (refused at once when nobody watches the mission or it
+   * has no worktree). Never rejects: a refusal is `ok: false` with a `code`.
+   * Present exactly when `tools` is.
+   */
+  callTool?(request: HostToolCallRequest, signal?: AbortSignal): Promise<HostToolResult>;
   /** Once; later calls are ignored, as is a call after the runner stopped the
    *  session itself. */
   end(outcome: SessionEnd): void;
