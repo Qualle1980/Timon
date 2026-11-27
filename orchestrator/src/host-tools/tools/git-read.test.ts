@@ -372,6 +372,38 @@ test('task worktree whose .git points at another repo is refused (wrong: anywher
   assert.match(noSource.ok ? '' : noSource.error, /git_dir_outside_root/);
 });
 
+test('task worktree made from a linked-checkout subdirectory cwd still works (wrong: assuming <cwd>/.git is the gitdir)', {
+  skip: !hasGit,
+}, async () => {
+  const main = fixtureRepo(false);
+  const run = (cwd: string, ...args: string[]) => {
+    const r = spawnSync('git', ['-C', cwd, ...args], { env: main.env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  fs.mkdirSync(path.join(main.root, 'pkg'), { recursive: true });
+  fs.writeFileSync(path.join(main.root, 'pkg', 'a.txt'), 'a\n');
+  run(main.root, 'add', 'pkg/a.txt');
+  run(main.root, 'commit', '-qm', `LINKED_SOURCE_SUBJECT_${n}`);
+  // The agent's configured cwd: a subdirectory of a LINKED checkout (its .git is a file).
+  const linked = path.join(base, `linked-${n++}`);
+  run(main.root, 'worktree', 'add', '-b', `linked-${n}`, linked);
+  const agentCwd = path.join(linked, 'pkg');
+  // The dispatcher creates the task worktree from that cwd.
+  const timonHome = path.join(base, `timon-home-linked-${n++}`);
+  const wt = path.join(timonHome, 'worktrees', `t-linked-${n}`);
+  fs.mkdirSync(path.dirname(wt), { recursive: true });
+  run(agentCwd, 'worktree', 'add', '-b', `timon/task/linked-${n}`, wt);
+
+  const log = await gitLogEffect(
+    targetFor(wt),
+    { maxCount: 5 },
+    { env: main.env, taskWorktree: true, timonHome, taskSourceRepo: agentCwd },
+  );
+  assert.equal(log.ok, true, log.ok ? '' : log.error);
+  assert.match(JSON.stringify(log), /LINKED_SOURCE_SUBJECT_/);
+});
+
 test('git read tools register as SAFE git_read version 1', () => {
   // Wrong variant caught: wrong class/effect or a free-form argv field on the schema.
   const r = new ToolRegistry();

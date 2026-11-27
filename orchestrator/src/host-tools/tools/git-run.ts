@@ -139,15 +139,34 @@ function resolveReported(raw: string, realRoot: string): string | null {
 function gitMetaAllowed(
   meta: string,
   realRoot: string,
-  ctx: { taskWorktree?: boolean; taskSourceRepo?: string },
+  ctx: { taskWorktree?: boolean },
+  sourceGit: string | null,
 ): boolean {
   if (isInside(meta, realRoot)) return true;
-  if (!ctx.taskWorktree) return false;
-  const source = ctx.taskSourceRepo ? realOrNull(ctx.taskSourceRepo) : null;
-  if (source === null) return false;
-  const sourceGit = realOrNull(nodePath.join(source, '.git'));
-  if (sourceGit === null) return false;
+  if (!ctx.taskWorktree || sourceGit === null) return false;
   return samePath(meta, sourceGit) || isInside(meta, sourceGit);
+}
+
+/**
+ * The common git dir of the task's source checkout, asked from git itself: the
+ * configured cwd may be a linked checkout (`.git` is a file) or a subdirectory of
+ * the project, so `<cwd>/.git` is not reliable. Null when unknown.
+ */
+async function sourceCommonDir(
+  ctx: { taskWorktree?: boolean; taskSourceRepo?: string; env?: NodeJS.ProcessEnv },
+  exec: GitExec,
+): Promise<string | null> {
+  if (!ctx.taskWorktree || !ctx.taskSourceRepo) return null;
+  const source = realOrNull(ctx.taskSourceRepo);
+  if (source === null) return null;
+  const env: NodeJS.ProcessEnv = { ...(ctx.env ?? process.env) };
+  for (const key of Object.keys(env)) {
+    const k = process.platform === 'win32' ? key.toUpperCase() : key;
+    if (DISCOVERY_VARIABLES.includes(k)) delete env[key];
+  }
+  const r = await runOnce(['rev-parse', '--git-common-dir'], source, env, exec, {});
+  if (!r.ok) return null;
+  return resolveReported(r.stdout, source);
 }
 
 /** The base environment with repository discovery pinned to `root`. */
@@ -218,8 +237,9 @@ export async function runNeutralGit(
   if (!absGit.ok) {
     return { ok: false, error: `git refused: git_dir_outside_root (absolute-git-dir unreadable: ${absGit.error})` };
   }
+  const sourceGit = await sourceCommonDir(ctx, exec);
   const gitDir = resolveReported(absGit.stdout, realRoot);
-  if (gitDir === null || !gitMetaAllowed(gitDir, realRoot, ctx)) {
+  if (gitDir === null || !gitMetaAllowed(gitDir, realRoot, ctx, sourceGit)) {
     return { ok: false, error: 'git refused: git_dir_outside_root (absolute-git-dir resolves outside the mission root)' };
   }
   const common = await runOnce(['rev-parse', '--git-common-dir'], realRoot, env, exec, {});
@@ -227,7 +247,7 @@ export async function runNeutralGit(
     return { ok: false, error: `git refused: git_dir_outside_root (git-common-dir unreadable: ${common.error})` };
   }
   const commonDir = resolveReported(common.stdout, realRoot);
-  if (commonDir === null || !gitMetaAllowed(commonDir, realRoot, ctx)) {
+  if (commonDir === null || !gitMetaAllowed(commonDir, realRoot, ctx, sourceGit)) {
     return { ok: false, error: 'git refused: git_dir_outside_root (git-common-dir resolves outside the mission root)' };
   }
   return runOnce(argv, realRoot, env, exec, options);
