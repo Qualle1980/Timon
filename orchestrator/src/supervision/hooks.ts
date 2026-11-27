@@ -135,10 +135,12 @@ export function priorRuleExposure(
 /**
  * Once the provider session id is known, remember it for a later exposure write
  * (ACP emits it during start(), before the handoff row exists) and bind any
- * fresh exposure rows that still used the mission id as a placeholder sessionId.
+ * fresh exposure rows that still used the mission id as a placeholder sessionId,
+ * or that still hold a superseded id from the same launch.
  */
 export function bindExposureProviderSession(missionId: string, providerSessionId: string): void {
   if (!missionId || !providerSessionId || providerSessionId === missionId) return;
+  const previous = pendingProviderSessions.get(missionId);
   pendingProviderSessions.set(missionId, providerSessionId);
   try {
     bindProviderSessionStmt ??= db.prepare(
@@ -148,10 +150,24 @@ export function bindExposureProviderSession(missionId: string, providerSessionId
           AND json_extract(data, '$.missionId') = ?
           AND json_extract(data, '$.sessionId') = ?`,
     );
+    // Placeholder from a flush that ran before the provider id arrived.
     bindProviderSessionStmt.run(providerSessionId, missionId, missionId);
+    // Same launch wrote a superseded id; rewrite those rows to the new id.
+    if (previous && previous !== providerSessionId) {
+      bindProviderSessionStmt.run(providerSessionId, missionId, previous);
+    }
   } catch {
     /* best effort — inheritance can still fall back to mission id */
   }
+}
+
+/**
+ * Drop a cached provider session id for this mission. A fresh backend launch
+ * or a backend switch must call this so a later flush never inherits a stale id.
+ */
+export function clearPendingProviderSession(missionId: string): void {
+  if (!missionId) return;
+  pendingProviderSessions.delete(missionId);
 }
 
 /**

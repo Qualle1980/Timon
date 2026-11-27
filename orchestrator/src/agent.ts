@@ -79,7 +79,7 @@ import { turnUsageOf } from './turn-usage.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
 import {
   observe, recordRuleExposures, knownProviderSessionOf, noteExposureSession,
-  hookUsage, noteOpenTurn, runFieldsOf,
+  clearPendingProviderSession, hookUsage, noteOpenTurn, runFieldsOf,
 } from './supervision/hooks.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
@@ -2560,7 +2560,10 @@ async function spawnTurn(args: {
     }
   } else {
     // Exposure is flushed from onPromptHandedOff after driver.prompt succeeds.
-    // A guard refusal or failed prompt writes nothing.
+    // A guard refusal or failed prompt writes nothing. A fresh launch (no
+    // resume) must not inherit a provider session id cached from a prior
+    // backend on this mission.
+    if (!resumeSession) clearPendingProviderSession(missionId);
     agent.pendingRuleExposure = {
       resumeSession,
       ownerUserId: missionRow?.owner_user_id ?? null,
@@ -3912,8 +3915,11 @@ export async function switchMissionBackend(
     restoreLaunch = replaceMissionLaunch(missionId, backend, m.owner_user_id);
     dbApi.setMissionLlmOverrides(missionId, backend, model);
     // The session belonged to the old CLI: keeping it would attempt an
-    // impossible resume on the next turn (cf. `sendToAgent`).
+    // impossible resume on the next turn (cf. `sendToAgent`). Drop the
+    // cached provider id too — a flush before the new backend emits its id
+    // must not write the previous CLI's session into the exposure row.
     dbApi.clearMissionSession(missionId);
+    clearPendingProviderSession(missionId);
     if (dbApi.getMission(missionId)?.status !== 'running') dbApi.reopenMission(missionId);
     // The replayed history must not be persisted twice. An inbox input still
     // needs its own event and delivery receipt, without the replay wrapper.
@@ -6431,6 +6437,7 @@ function openMissionSession(
     },
   };
   const driver = open(host);
+  const exposureLife = productionExposureLifecycle(agent);
   return session = new MissionSession(driver, {
     emit,
     requestPermission: host.requestPermission,
@@ -6446,13 +6453,11 @@ function openMissionSession(
       agent.turnOpenedByTimon = true;
       // Logical turn opened: mission_complete-only exits still need a usage gap.
       noteOpenTurn(missionId, beginLogicalUsageTurn(agent));
+      exposureLife.onTurnStart();
     },
-    onPromptHandedOff: () => {
-      // Exposure only after driver.prompt() succeeded — a failed handoff leaves none.
-      flushPendingRuleExposure(agent);
-    },
+    onPromptHandedOff: exposureLife.onPromptHandedOff,
     onTurnRefused: (reason, guard) => {
-      agent.pendingRuleExposure = undefined;
+      exposureLife.onTurnRefused(reason, guard);
       endRefusedTurn(agent, reason, guard.replay);
     },
     onFailed: (message, cause) => {
@@ -6613,6 +6618,31 @@ export function flushPendingRuleExposure(agent: RunningAgent): void {
       rules: pending.rules,
     });
   });
+}
+
+/**
+ * Production MissionSession exposure callbacks used by openMissionSession.
+ * Tests must wire these (not a copy): moving flush into onTurnStart goes red
+ * on the F4 rejected-prompt / stopReason-error fixtures.
+ */
+export function productionExposureLifecycle(agent: RunningAgent): {
+  /** Turn is active — must NOT flush exposure (prompt may still fail). */
+  onTurnStart: () => void;
+  onPromptHandedOff: () => void;
+  onTurnRefused: (reason: string, guard: TurnGuard) => void;
+} {
+  return {
+    onTurnStart: () => {
+      // Intentionally empty for exposure: flush belongs on onPromptHandedOff.
+    },
+    onPromptHandedOff: () => {
+      // Exposure only after driver.prompt() succeeded — a failed handoff leaves none.
+      flushPendingRuleExposure(agent);
+    },
+    onTurnRefused: (_reason, _guard) => {
+      agent.pendingRuleExposure = undefined;
+    },
+  };
 }
 
 /**

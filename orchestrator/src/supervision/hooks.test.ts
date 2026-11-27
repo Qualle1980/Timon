@@ -31,6 +31,7 @@ const {
   priorRuleExposure,
   knownProviderSessionOf,
   noteExposureSession,
+  clearPendingProviderSession,
   resetPendingProviderSessions,
   noteOpenTurn,
   noteTurnEnd,
@@ -260,9 +261,10 @@ const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 30));
 
 /**
  * Production agent.ts MissionSession wiring: ACP-like start() emits the session
- * id through onProviderSessionId (the processEvent call site); onPromptHandedOff
- * calls flushPendingRuleExposure. A test-supplied flush/bind copy is forbidden —
- * removing onProviderSessionId's noteExposureSession must make inheritance red.
+ * id through processEventForTest (the real processEvent → onProviderSessionId
+ * path); onPromptHandedOff comes from productionExposureLifecycle. A
+ * test-supplied flush/bind copy is forbidden — moving flush to onTurnStart or
+ * removing noteExposureSession from processEvent must go red.
  */
 async function productionExposureAgent(
   missionId: string,
@@ -270,28 +272,51 @@ async function productionExposureAgent(
     rules: Array<{ id: number; text: string }>;
     providerSessionId: string;
     failPrompt?: boolean;
+    /** ACP-style: prompt resolves with stopReason 'error' (not a throw). */
+    rejectPrompt?: boolean;
     skipBind?: boolean;
     log?: string[];
   },
 ): Promise<{ session: MissionSession; agent: import('../agent.js').RunningAgent }> {
-  const {
-    flushPendingRuleExposure, onProviderSessionId,
-  } = await import('../agent.js');
+  const { productionExposureLifecycle, processEventForTest } = await import('../agent.js');
+  const { systemInitEvent, extractInitSessionId } = await import('../backends/codecs/events.js');
   const log = opts.log ?? [];
+  // processEvent inserts into events (FK → missions); create the row first.
+  try { dbApi.createMission(missionId, 'hooks.main', 'f4 exposure', undefined, 'u1'); } catch { /* reuse */ }
+  const backend = {
+    name: 'hooks-test',
+    extractSessionId: extractInitSessionId,
+  } as import('../backends/types.js').Backend;
   const agent = {
     missionId,
+    agentName: 'hooks.main',
+    backend,
+    spans: { missionId, traceId: missionId, turn: null, tools: new Map(), maxBytes: 256 },
+    turnActive: false,
+    turnSince: Date.now(),
+    budgetSince: Date.now(),
+    turnOpenedByTimon: false,
+    rateLimited: false,
+    interruptedBy: null,
+    authFailed: false,
+    sessionNotFound: false,
+    handle: { closing: () => false },
     pendingRuleExposure: {
       resumeSession: undefined as string | null | undefined,
       ownerUserId: 'u1',
       rules: opts.rules,
     },
   } as import('../agent.js').RunningAgent;
+  const life = productionExposureLifecycle(agent);
   const driver = {
     info: null,
     async start() {
       log.push('start');
-      // ACP timing: session id during start(), before the exposure row exists.
-      if (!opts.skipBind) onProviderSessionId(missionId, opts.providerSessionId);
+      // ACP timing: session id arrives through production processEvent during
+      // start(), before the exposure row exists — not a direct helper call.
+      if (!opts.skipBind) {
+        processEventForTest(agent, systemInitEvent({ sessionId: opts.providerSessionId }));
+      }
       return {
         sessionId: opts.providerSessionId,
         capabilities: { loadSession: false, resume: false, mcp: true, image: false },
@@ -301,6 +326,7 @@ async function productionExposureAgent(
     async prompt(text: string) {
       log.push(`prompt:${text}`);
       if (opts.failPrompt || text === 'fail-me') throw new Error('prompt failed');
+      if (opts.rejectPrompt || text === 'reject-me') return { stopReason: 'error' };
       return { stopReason: 'end_turn' };
     },
     async cancel() {},
@@ -308,11 +334,11 @@ async function productionExposureAgent(
   };
   const session = new MissionSession(driver as never, {
     emit: () => undefined,
-    onTurnStart: () => undefined,
-    onPromptHandedOff: () => {
-      flushPendingRuleExposure(agent);
-    },
-    onTurnRefused: () => { agent.pendingRuleExposure = undefined; },
+    // Production lifecycle: flush lives on onPromptHandedOff only. Wiring
+    // life.onTurnStart means moving flush there makes fail/reject tests red.
+    onTurnStart: () => { life.onTurnStart(); },
+    onPromptHandedOff: life.onPromptHandedOff,
+    onTurnRefused: life.onTurnRefused,
     onFailed: () => { agent.pendingRuleExposure = undefined; },
     requestPermission: async () => ({ allow: true }),
   });
@@ -363,9 +389,105 @@ test('F4: begin() guard refusal writes no exposure; success flushes after handof
   assert.equal(row.sessionId, 'prov-ok', 'row must take the start()-known provider id, not a placeholder');
 });
 
+test('F4a: ACP stopReason error writes no exposure (production lifecycle)', async () => {
+  // Wrong variant: MissionSession treats any resolved prompt() as handoff —
+  // ACP's { stopReason: 'error' } would leave an exposure row.
+  clearInbox();
+  resetPendingProviderSessions();
+  delete process.env.TIMON_SUPERVISION;
+  resetObserveModeCache();
+  const rejected = await productionExposureAgent('m-f4a', {
+    rules: [{ id: 1, text: 'be kind' }],
+    providerSessionId: 'prov-err',
+    rejectPrompt: true,
+  });
+  rejected.session.begin('reject-me');
+  await settle();
+  assert.equal(inboxRows('exposure').length, 0, 'stopReason error must leave no exposure');
+  assert.ok(rejected.agent.pendingRuleExposure, 'pending stays for a later accepted prompt');
+});
+
+test('F4b: fresh launch clears stale provider id; bind rewrites placeholder', async () => {
+  // Wrong variant: cached provider id survives a fresh launch / backend switch —
+  // flush writes the old id and bind only updates mission-id placeholders.
+  clearInbox();
+  resetPendingProviderSessions();
+  delete process.env.TIMON_SUPERVISION;
+  resetObserveModeCache();
+  const {
+    flushPendingRuleExposure, processEventForTest, productionExposureLifecycle,
+  } = await import('../agent.js');
+  const { systemInitEvent, extractInitSessionId } = await import('../backends/codecs/events.js');
+  const missionId = 'm-f4b';
+  dbApi.createMission(missionId, 'hooks.main', 'stale id', undefined, 'u1');
+  // Prior launch cached an id for this mission.
+  noteExposureSession(missionId, 'prov-old');
+  assert.equal(knownProviderSessionOf(missionId), 'prov-old');
+  // Fresh launch (production spawnTurn / backend-switch call site).
+  clearPendingProviderSession(missionId);
+  assert.equal(knownProviderSessionOf(missionId), undefined, 'fresh launch must drop the cache');
+
+  const backend = {
+    name: 'hooks-test',
+    extractSessionId: extractInitSessionId,
+  } as import('../backends/types.js').Backend;
+  const agent = {
+    missionId,
+    agentName: 'hooks.main',
+    backend,
+    spans: { missionId, traceId: missionId, turn: null, tools: new Map(), maxBytes: 256 },
+    turnActive: false,
+    turnSince: Date.now(),
+    budgetSince: Date.now(),
+    turnOpenedByTimon: false,
+    rateLimited: false,
+    interruptedBy: null,
+    authFailed: false,
+    sessionNotFound: false,
+    handle: { closing: () => false },
+    pendingRuleExposure: {
+      resumeSession: undefined as string | null | undefined,
+      ownerUserId: 'u1',
+      rules: [{ id: 2, text: 'use node 22' }],
+    },
+  } as import('../agent.js').RunningAgent;
+  // Handoff before the new backend emits its id: must not write prov-old.
+  productionExposureLifecycle(agent).onPromptHandedOff();
+  assert.equal(inboxRows('exposure').length, 1);
+  assert.equal(
+    JSON.parse(inboxRows('exposure')[0]!.data).sessionId, missionId,
+    'flush without a known id uses the mission placeholder, never the stale cache',
+  );
+  // Later processEvent bind (production path) replaces the placeholder.
+  processEventForTest(agent, systemInitEvent({ sessionId: 'prov-new' }));
+  assert.equal(knownProviderSessionOf(missionId), 'prov-new');
+  assert.equal(
+    JSON.parse(inboxRows('exposure')[0]!.data).sessionId, 'prov-new',
+    'bind must rewrite the placeholder to the new provider id',
+  );
+
+  // Same-launch superseded id: flush wrote prov-a, then bind brings prov-b.
+  clearInbox();
+  resetPendingProviderSessions();
+  noteExposureSession(missionId, 'prov-a');
+  agent.pendingRuleExposure = {
+    resumeSession: undefined,
+    ownerUserId: 'u1',
+    rules: [{ id: 3, text: 'stay brief' }],
+  };
+  flushPendingRuleExposure(agent);
+  assert.equal(JSON.parse(inboxRows('exposure')[0]!.data).sessionId, 'prov-a');
+  processEventForTest(agent, systemInitEvent({ sessionId: 'prov-b' }));
+  assert.equal(
+    JSON.parse(inboxRows('exposure')[0]!.data).sessionId, 'prov-b',
+    'bind must replace a superseded id from the same launch',
+  );
+});
+
 test('F4: resume inheritance matches provider session id across missions', async () => {
-  // Wrong variant: skip onProviderSessionId (production bind) — exposure keeps a
-  // mission-id placeholder and inheritance across missions misses.
+  // Wrong variant: skip processEvent bind — exposure keeps a mission-id
+  // placeholder and inheritance across missions misses. Removing
+  // noteExposureSession from processEvent leaves this red.
   clearInbox();
   resetPendingProviderSessions();
   delete process.env.TIMON_SUPERVISION;
@@ -397,7 +519,7 @@ test('F4: resume inheritance matches provider session id across missions', async
   assert.equal(JSON.parse(inboxRows('exposure')[1]!.data).mode, 'inherited');
   assert.equal(JSON.parse(inboxRows('exposure')[1]!.data).sessionId, 'prov-shared');
 
-  // Without the production bind, a fresh mission would write a placeholder.
+  // Without the production processEvent bind, a fresh mission writes a placeholder.
   clearInbox();
   resetPendingProviderSessions();
   const skipped = await productionExposureAgent('m-skip', {
@@ -410,7 +532,7 @@ test('F4: resume inheritance matches provider session id across missions', async
   assert.equal(inboxRows('exposure').length, 1);
   assert.equal(
     JSON.parse(inboxRows('exposure')[0]!.data).sessionId, 'm-skip',
-    'without onProviderSessionId the row keeps the mission-id placeholder',
+    'without processEvent bind the row keeps the mission-id placeholder',
   );
 });
 

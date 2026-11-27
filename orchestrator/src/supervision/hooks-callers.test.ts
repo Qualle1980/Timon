@@ -206,36 +206,56 @@ test('A1: forbidden still returns the same 403 when owner lookup throws', () => 
 });
 
 test('A1: usage owner lookup throw does not stop usage processing', async () => {
-  // Wrong variant: copy the agent callback / force lookup failure before observe /
-  // assert only via a separate completion — moving the lookup out of observe
-  // would stay green. Drive production observeAgentUsage; assert on its result.
+  // Wrong variant: a throwing getMission added in processEvent before
+  // observeAgentUsage escapes to the caller; asserting only via
+  // observeAgentUsage directly would stay green. Drive production
+  // processEventForTest with a usage-bearing result.
   clearInbox();
   resetObserveModeCache();
   delete process.env.TIMON_SUPERVISION;
   const { resetUsageTurnMemory } = await import('./hooks.js');
-  const { observeAgentUsage } = await import('../agent.js');
+  const {
+    observeAgentUsage, processEventForTest, beginTurnForTest, resetUsageTurnKeysForTest,
+  } = await import('../agent.js');
+  const { resultSuccessEvent } = await import('../backends/codecs/events.js');
   resetUsageTurnMemory();
+  resetUsageTurnKeysForTest();
   const missionId = randomUUID();
   dbApi.createMission(missionId, 'hooks.main', 'usage isolation', undefined, owner.id);
+  const backend = {
+    name: 'hooks-test',
+    extractSessionId: () => null,
+  } as import('../backends/types.js').Backend;
+  const agent = {
+    missionId,
+    agentName: 'hooks.main',
+    backend,
+    spans: { missionId, traceId: missionId, turn: null, tools: new Map(), maxBytes: 256 },
+    turnActive: false,
+    turnSince: 1_000,
+    budgetSince: 1_000,
+    turnOpenedByTimon: false,
+    rateLimited: false,
+    interruptedBy: null,
+    authFailed: false,
+    sessionNotFound: false,
+    handle: { closing: () => false },
+  } as import('../agent.js').RunningAgent;
+  beginTurnForTest(agent);
   const orig = dbApi.getMission;
   dbApi.getMission = ((id: string) => {
     throw new Error('usage owner boom');
   }) as typeof dbApi.getMission;
   try {
     assert.doesNotThrow(() => {
-      observeAgentUsage({
-        missionId,
-        turnKey: 't1',
-        attemptKey: `${missionId}:t1:event:1`,
-        agentName: 'hooks.main',
-        tokensIn: 1,
-        tokensOut: 2,
-        turnEndAt: 1_000,
-        eventAt: 1_000,
-      });
-    });
+      processEventForTest(agent, resultSuccessEvent({
+        usage: { inputTokens: 1, outputTokens: 2 },
+        totalCostUsd: 0.01,
+        counters: { cost: 'turn', tokens: 'turn' },
+      }));
+    }, 'processEvent must not throw when usage owner lookup fails inside observe');
     const rows = inbox('usage').filter((r) => JSON.parse(r.data).missionId === missionId);
-    assert.equal(rows.length, 0, 'failed observeAgentUsage must not write usage');
+    assert.equal(rows.length, 0, 'failed usage observe must not write usage');
     // Caller continues: production callback with a working lookup still records.
     dbApi.getMission = orig;
     observeAgentUsage({
@@ -254,6 +274,7 @@ test('A1: usage owner lookup throw does not stop usage processing', async () => 
   } finally {
     dbApi.getMission = orig;
     resetUsageTurnMemory();
+    resetUsageTurnKeysForTest();
   }
 });
 

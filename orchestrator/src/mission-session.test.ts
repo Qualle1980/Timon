@@ -93,6 +93,30 @@ test('a turn that throws (process gone, session stuck) ends the session: nothing
   assert.deepEqual(driver.log, ['start', 'prompt:boom']);
 });
 
+test('F4a: stopReason error is not a handoff (ACP rejected the prompt while alive)', async () => {
+  // Wrong variant: any resolved prompt() counts as handoff — exposure would fire
+  // after ACP catches session/prompt rejection and resolves { stopReason: 'error' }.
+  const handed: string[] = [];
+  const driver = fakeDriver({
+    prompt: async () => ({ stopReason: 'error' }),
+  });
+  const session = new MissionSession(driver, {
+    emit: () => undefined,
+    onTurnStart: () => undefined,
+    onPromptHandedOff: () => { handed.push('handed'); },
+    onFailed: () => undefined,
+    requestPermission: async () => ({ allow: true }),
+  });
+  session.begin('rejected');
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:rejected']);
+  assert.deepEqual(handed, [], 'stopReason error must not call onPromptHandedOff');
+  session.send('again');
+  await settle();
+  assert.deepEqual(handed, [], 'a later error turn still is not a handoff');
+  assert.equal(session.hasQueuedTurn, false);
+});
+
 test('close() lets go of the driver and silences what is still queued', async () => {
   const driver = fakeDriver({ prompt: () => new Promise<TurnOutcome>(() => undefined) });
   const h = deps();
