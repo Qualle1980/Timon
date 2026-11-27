@@ -30,6 +30,10 @@ export type MissionIsolationStatus = {
   gaps: string[];
   unixSockets: UnixSockets;
   exceptions: { agents: string[]; projects: string[] };
+  /** P16a: the Windows transition setting in one English sentence; null when nothing is said, absent from an older daemon. */
+  unattended?: string | null;
+  /** P16a: what the launch boundary holds back now, one English sentence each; absent from an older daemon. */
+  deferrals?: string[];
 };
 
 export type IsolationSettingsState = {
@@ -159,4 +163,13 @@ export function draftsProblem(drafts: readonly ExceptionDraft[]): string | null 
  */
 export function isFenceRefusal(body: unknown): boolean {
   return parseApiError(body)?.code === 'mission_fence_refused';
+}
+
+/**
+ * P16a (F2): the sentences of the "Unattended work" row, the transition first,
+ * then what waits. English from the daemon, like `timon doctor`; empty when
+ * there is nothing to say, so the row stays away.
+ */
+export function unattendedLines(status: Pick<MissionIsolationStatus, 'unattended' | 'deferrals'>): string[] {
+  return [status.unattended, ...(status.deferrals ?? [])].filter((line): line is string => typeof line === 'string' && line.length > 0);
 }

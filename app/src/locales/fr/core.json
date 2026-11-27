@@ -1759,6 +1759,7 @@
     "showOlderMessages": "Afficher les messages plus anciens ({count, plural, one {# masqué} other {# masqués}})",
     "loadOlderMessages": "Afficher les messages plus anciens",
     "loadingOlderMessages": "Chargement des messages plus anciens…",
+    "launchUnprotected": "Non protégé (UNGESCHUETZT) : cette exécution sans surveillance a démarré sans isolation.",
     "turnInterrupted": "tour interrompu",
     "turnCutByRestart": "tour interrompu : Timon a redémarré",
     "conversationResumable": "la conversation reste reprenable — le prochain message repart avec le contexte",
@@ -4340,6 +4341,9 @@
     }
   },
   "missionIsolation": {
+    "unattended": {
+      "title": "Travail sans surveillance"
+    },
     "section": "Isolation des missions",
     "forbidden": "Seul le superadmin, connecté à l'application, peut voir et modifier l'isolation des missions.",
     "loadError": "L'isolation des missions n'a pas pu être chargée. Vérifiez que Timon tourne, puis rechargez la page.",

@@ -1759,6 +1759,7 @@
     "showOlderMessages": "Show older messages ({count} hidden)",
     "loadOlderMessages": "Show older messages",
     "loadingOlderMessages": "Loading older messages…",
+    "launchUnprotected": "Unprotected (UNGESCHUETZT): this unattended run started without a fence.",
     "turnInterrupted": "turn interrupted",
     "turnCutByRestart": "turn interrupted: Timon restarted",
     "conversationResumable": "the conversation stays resumable — the next message resumes with the context",
@@ -4340,6 +4341,9 @@
     }
   },
   "missionIsolation": {
+    "unattended": {
+      "title": "Unattended work"
+    },
     "section": "Mission isolation",
     "forbidden": "Only the superadmin, signed in to the app, can see and change the mission isolation.",
     "loadError": "The mission isolation could not be loaded. Check that Timon is running, then reload the page.",
