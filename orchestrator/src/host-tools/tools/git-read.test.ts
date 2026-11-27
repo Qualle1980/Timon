@@ -222,12 +222,20 @@ test('runNeutralGit pins discovery: ceiling at the root\'s parent, no GIT_DIR, t
   const root = path.join(base, `pin${n++}`);
   fs.mkdirSync(root, { recursive: true });
   const real = fs.realpathSync.native(root);
+  const gitDir = path.join(real, '.git');
+  fs.mkdirSync(gitDir, { recursive: true });
   const seen: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
-  const fake = (top: string) => async (args: readonly string[], opts: { env: NodeJS.ProcessEnv }) => {
-    seen.push({ args, env: opts.env });
-    if (args.includes('rev-parse')) return { code: 0, stdout: `${top}\n`, stderr: '' };
-    return { code: 0, stdout: '', stderr: '' };
-  };
+  const fake = (top: string, dirs: { gitDir: string; commonDir: string } = { gitDir, commonDir: gitDir }) =>
+    async (args: readonly string[], opts: { env: NodeJS.ProcessEnv }) => {
+      seen.push({ args, env: opts.env });
+      if (args.includes('rev-parse')) {
+        if (args.includes('--show-toplevel')) return { code: 0, stdout: `${top}\n`, stderr: '' };
+        if (args.includes('--absolute-git-dir')) return { code: 0, stdout: `${dirs.gitDir}\n`, stderr: '' };
+        if (args.includes('--git-common-dir')) return { code: 0, stdout: `${dirs.commonDir}\n`, stderr: '' };
+        return { code: 0, stdout: `${top}\n`, stderr: '' };
+      }
+      return { code: 0, stdout: '', stderr: '' };
+    };
   const env = { ...gitEnv(), GIT_DIR: path.join(base, 'elsewhere', '.git'), GIT_WORK_TREE: base };
   const ok = await runNeutralGit(['log', '--max-count=1'], root, { env, exec: fake(real) });
   assert.ok(ok.ok, ok.ok ? '' : ok.error);
@@ -242,6 +250,71 @@ test('runNeutralGit pins discovery: ceiling at the root\'s parent, no GIT_DIR, t
   const refused = await runNeutralGit(['log', '--max-count=1'], root, { env, exec: fake(base) });
   assert.equal(refused.ok, false, 'a toplevel other than the root is refused');
   assert.ok(!seen.some((c) => c.args.includes('log')), 'the command itself never runs');
+});
+
+test('git_log refuses a chat root whose .git file points at another repo (wrong: toplevel-only probe)', {
+  skip: !hasGit,
+}, async () => {
+  // Wrong variant caught: only `--show-toplevel` is checked, so a `.git` file
+  // that redirects at another checkout's metadata still passes when git reports
+  // the mission directory as the worktree, and git_log returns that repo's subjects.
+  const foreign = fixtureRepo(false);
+  const subject = `FOREIGN_PRIVATE_SUBJECT_${n}`;
+  const run = (...args: string[]) => {
+    const r = spawnSync('git', ['-C', foreign.root, ...args], { env: foreign.env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  fs.writeFileSync(path.join(foreign.root, 'secret.txt'), 'private\n');
+  run('add', 'secret.txt');
+  run('commit', '-qm', subject);
+
+  const chatRoot = path.join(base, `chat-gitfile-${n++}`);
+  fs.mkdirSync(chatRoot, { recursive: true });
+  const add = spawnSync(
+    'git',
+    ['-C', foreign.root, 'worktree', 'add', '--detach', chatRoot],
+    { env: foreign.env, encoding: 'utf8' },
+  );
+  assert.equal(add.status, 0, add.stderr);
+  // Prove the trap: plain git_log from the chat root sees the foreign subject.
+  const plain = spawnSync(
+    'git',
+    ['-C', chatRoot, 'log', '--max-count=5', '--format=%s'],
+    { env: foreign.env, encoding: 'utf8' },
+  );
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout, new RegExp(subject));
+
+  const log = await gitLogEffect(targetFor(chatRoot), { maxCount: 5 }, { env: foreign.env });
+  assert.equal(log.ok, false, 'git_log must refuse a redirected .git outside the chat root');
+  assert.match(log.ok ? '' : log.error, /git_dir_outside_root/);
+  assert.doesNotMatch(JSON.stringify(log), new RegExp(subject));
+});
+
+test('a real task worktree (git worktree add) still runs git_log when taskWorktree is set', {
+  skip: !hasGit,
+}, async () => {
+  // Wrong variant caught: binding absolute-git-dir / common-dir inside the
+  // mission root also refuses a legitimate Timon task worktree, whose metadata
+  // lives in the source repository outside the worktree folder.
+  const main = fixtureRepo(false);
+  const timonHome = path.join(base, `timon-home-${n++}`);
+  fs.mkdirSync(timonHome, { recursive: true });
+  const wt = path.join(timonHome, 'worktrees', `t-${n}`);
+  fs.mkdirSync(path.dirname(wt), { recursive: true });
+  const add = spawnSync(
+    'git',
+    ['-C', main.root, 'worktree', 'add', '-b', `timon/task/t-${n}`, wt],
+    { env: main.env, encoding: 'utf8' },
+  );
+  assert.equal(add.status, 0, add.stderr);
+  const log = await gitLogEffect(
+    targetFor(wt),
+    { maxCount: 5 },
+    { env: main.env, taskWorktree: true, timonHome },
+  );
+  assert.ok(log.ok, log.ok ? '' : log.error);
+  assert.ok((log.ok ? log.entries : []).some((e) => e.subject === 'base'));
 });
 
 test('git read tools register as SAFE git_read version 1', () => {

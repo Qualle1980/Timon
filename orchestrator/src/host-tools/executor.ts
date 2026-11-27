@@ -20,9 +20,10 @@
  *      compare the digest with the recorded one; any change voids the card;
  *   6. switch and (for ASK) unattended state read again -> approve (CAS with
  *      the row digest) -> redeem (one-time, committed before the effect) ->
- *      effect on the RESOLVED target -> finish with a redacted summary, the
- *      digest of the full output and the redacted output itself, which is
- *      what the agent gets back, on the first call and on a replay alike.
+ *      effect on the RESOLVED target -> finish with a redacted summary and the
+ *      digest of the full output. Write effects also store the redacted output
+ *      for replay; side-effect-free effects (status / read / git_read) leave
+ *      result_output null and a same-callId retry re-runs the read.
  * SAFE and MONITOR skip the card but take the same approve -> redeem path;
  * MONITOR also emits a visible event before the effect.
  *
@@ -37,9 +38,35 @@ import type { ToolRegistry } from './registry.js';
 import {
   approvalToolUseId, canonicalJson, envelopeDigest, isTerminalState, sha256Hex,
   type ClassifyContext, type ClassifyOutcome, type JournalState, type PathCheck, type RegisteredTool,
-  type ResolvedTarget, type TimonDataContext, type ToolCallEnvelope, type ToolCallRequest, type ToolError, type ToolErrorCode,
-  type ToolResult, TOOL_ERROR_CODES, ToolEffectError,
+  type ResolvedTarget, type TimonDataContext, type ToolCallEnvelope, type ToolCallRequest, type ToolEffect,
+  type ToolError, type ToolErrorCode, type ToolResult, TOOL_ERROR_CODES, ToolEffectError,
 } from './types.js';
+
+/** Effects that only observe the host: their payload is not stored for replay. */
+function isSideEffectFree(effect: ToolEffect): boolean {
+  return effect === 'status' || effect === 'read' || effect === 'git_read';
+}
+
+/**
+ * Audit summary for a side-effect-free call: sizes and flags only, never the
+ * payload (file content, porcelain, diff, log subjects). Those would otherwise
+ * land in result_summary even when result_output is null.
+ */
+function sideEffectFreeSummary(output: unknown): string {
+  if (output !== null && typeof output === 'object' && !Array.isArray(output)) {
+    const src = output as Record<string, unknown>;
+    const meta: Record<string, unknown> = {};
+    for (const key of ['encoding', 'truncated', 'bytesRead', 'ok'] as const) {
+      if (key in src) meta[key] = src[key];
+    }
+    if (typeof src.content === 'string') meta.contentBytes = src.content.length;
+    if (typeof src.porcelain === 'string') meta.porcelainBytes = src.porcelain.length;
+    if (typeof src.diff === 'string') meta.diffBytes = src.diff.length;
+    if (Array.isArray(src.entries)) meta.entryCount = src.entries.length;
+    return canonicalJson(meta);
+  }
+  return '{"replay":"read"}';
+}
 
 // ---------------------------------------------------------------------------
 // Contract with the wiring (S7) and the tools (S4/S6)
@@ -78,6 +105,12 @@ export interface MissionContext {
   readonly protectedBranches?: readonly string[];
   /** Timon's data folder and the root's real path: classify blocks the folder as a credential. */
   readonly timonData?: TimonDataContext;
+  /**
+   * True when `root` is the task's `worktree_path`. Git metadata may then live
+   * in the source repository outside the root; classify's TIMON_HOME exemption
+   * applies only with this flag.
+   */
+  readonly taskWorktree?: boolean;
 }
 
 export interface ExecutorDeps {
@@ -168,7 +201,11 @@ function refusalState(code: ToolErrorCode): 'blocked' | 'failed' {
   return code === 'path_escape' || code === 'no_worktree' ? 'blocked' : 'failed';
 }
 
-/** The stored outcome of a finished call: no second card, no second effect. */
+/**
+ * The stored outcome of a finished call: no second card, no second effect.
+ * Succeeded rows with null result_output are side-effect-free reads; the
+ * caller re-runs them instead of using this helper.
+ */
 function storedResult(row: HostToolCallRow): ToolResult {
   if (row.state === 'succeeded') {
     // The redacted output in its original shape: the same value the first call returned.
@@ -264,7 +301,13 @@ export function createExecutor(deps: ExecutorDeps): HostToolExecutor {
     if (!row) return err(callId, 'failed', 'execution_failed', 'journal row vanished');
     if (row.digest !== digest) return err(callId, row.state, 'call_id_conflict', `call ${callId} was recorded with another digest`);
     // A parallel twin with the same callId finished it while this one queued.
-    if (isTerminalState(row.state)) return storedResult(row);
+    if (isTerminalState(row.state)) {
+      if (row.state === 'succeeded' && row.result_output === null) {
+        const t = deps.registry.get(request.tool, request.version);
+        if (t && isSideEffectFree(t.effect)) return replaySideEffectFree(request);
+      }
+      return storedResult(row);
+    }
     if (row.state !== 'received') {
       // Another process holds it, or a daemon stopped before it ran.
       return err(callId, row.state, 'outcome_unknown', `call ${callId} is already in progress (${row.state})`);
@@ -363,7 +406,8 @@ export function createExecutor(deps: ExecutorDeps): HostToolExecutor {
     }
     let serialized: string;
     try { serialized = canonicalJson(output ?? null); } catch { serialized = 'null'; }
-    // The agent gets the redacted output, and a retry gets the very same value back.
+    // The agent gets the redacted output. Write effects store it for replay;
+    // side-effect-free tools leave result_output null so a retry re-reads.
     let returned: unknown;
     let stored: string;
     try {
@@ -373,8 +417,61 @@ export function createExecutor(deps: ExecutorDeps): HostToolExecutor {
       returned = null;
       stored = 'null';
     }
-    journal.finish(missionId, callId, 'succeeded', sha256Hex(serialized), safeRedact(stored), null, stored);
+    const free = isSideEffectFree(tool.effect);
+    const summary = free ? safeRedact(sideEffectFreeSummary(returned)) : safeRedact(stored);
+    const persistOutput = free ? null : stored;
+    journal.finish(missionId, callId, 'succeeded', sha256Hex(serialized), summary, null, persistOutput);
     return { ok: true, callId, state: 'succeeded', output: returned };
+  }
+
+  /** Fresh read for a succeeded side-effect-free call whose result_output was not stored. */
+  async function replaySideEffectFree(request: ToolCallRequest): Promise<ToolResult> {
+    const cl = classifyNow(request);
+    if (!cl.ok) {
+      return err(request.callId, refusalState(cl.error.code), cl.error.code, cl.error.message, cl.error.ruleId);
+    }
+    if (cl.class === 'BLOCK') {
+      return err(request.callId, 'blocked', 'blocked', `${cl.envelope.tool} is blocked by ${cl.ruleId}`, cl.ruleId);
+    }
+    const tool = deps.registry.get(request.tool, request.version);
+    if (!tool || !isSideEffectFree(tool.effect)) {
+      return err(request.callId, 'succeeded', 'outcome_unknown', `call ${request.callId} succeeded but its output is not stored`);
+    }
+    const effect = deps.effects(tool);
+    if (!effect) return err(request.callId, 'failed', 'unknown_tool', `${tool.name}@${tool.version} has no implementation`);
+    if (!enabled()) return err(request.callId, 'denied', 'denied', 'host tools were switched off before the call started');
+    let output: unknown;
+    try {
+      output = await effect({
+        missionId: request.missionId,
+        callId: request.callId,
+        input: cl.envelope.input,
+        target: cl.envelope.target,
+      });
+    } catch (e) {
+      const typed = e instanceof ToolEffectError && isErrorCode(e.code) ? e : null;
+      const code: ToolErrorCode = typed ? typed.code : 'execution_failed';
+      const message = safeRedact(`${tool.name} failed: ${e instanceof Error ? e.message : String(e)}`);
+      return err(request.callId, 'failed', code, message, typed?.ruleId);
+    }
+    let returned: unknown;
+    try {
+      const serialized = canonicalJson(output ?? null);
+      returned = redactOutput(JSON.parse(serialized) as unknown);
+    } catch {
+      returned = null;
+    }
+    return { ok: true, callId: request.callId, state: 'succeeded', output: returned };
+  }
+
+  function terminalReply(request: ToolCallRequest, row: HostToolCallRow): Promise<ToolResult> | ToolResult {
+    if (row.state === 'succeeded' && row.result_output === null) {
+      const tool = deps.registry.get(request.tool, request.version);
+      if (tool && isSideEffectFree(tool.effect)) {
+        return serial(request.missionId, () => replaySideEffectFree(request));
+      }
+    }
+    return storedResult(row);
   }
 
   async function callTool(request: ToolCallRequest, signal?: AbortSignal): Promise<ToolResult> {
@@ -387,7 +484,7 @@ export function createExecutor(deps: ExecutorDeps): HostToolExecutor {
       tool: first.envelope.tool, version: first.envelope.version, class: first.class, rule: first.ruleId,
     });
     if (!rec.ok) return err(request.callId, rec.row.state, 'call_id_conflict', `call ${request.callId} was recorded with another digest`);
-    if (isTerminalState(rec.row.state)) return storedResult(rec.row);
+    if (isTerminalState(rec.row.state)) return terminalReply(request, rec.row);
     return serial(request.missionId, () => underMutex(request, digest, signal));
   }
 

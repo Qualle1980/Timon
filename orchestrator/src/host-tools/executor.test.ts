@@ -6,7 +6,7 @@
  * (createHostToolJournal) on a temp db file; the tools are fakes whose effect
  * counts its runs, so "no effect" is a counter that stayed at 0.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -212,29 +212,104 @@ test('same callId twice: one card, one effect, the second call gets the stored r
   assert.equal(h.cards.length, 1, 'no second card');
 });
 
-test('a retry with the same callId gets the first output back, same shape, same redaction', async () => {
-  // Wrong variant caught: the replay returns the stored summary (a redacted,
-  // clipped JSON string) instead of the output object, so a driver that lost
-  // the first response cannot read `output.content` from the retry.
+test('a retry with the same callId re-runs a read and returns the same shape (wrong: stored base64 output)', async () => {
+  // Wrong variant caught: result_output kept the full redacted payload for a
+  // side-effect-free read, so a binary dump's base64 (and recoverable secrets)
+  // stayed in the journal; a replay then returned that stored blob instead of
+  // a fresh read of the same shape.
   const content = `token SECRET ${'x'.repeat(5000)}`;
-  const h = harness({ effect: async () => ({ content, encoding: 'utf8', truncated: false, bytesRead: content.length }) });
+  let n = 0;
+  const h = harness({
+    effect: async () => {
+      n += 1;
+      return { content: `${content}-${n}`, encoding: 'utf8', truncated: false, bytesRead: content.length + 2 };
+    },
+  });
   const first = await h.executor.callTool(h.req('file_read', { path: 'a.txt' }));
   const again = await h.executor.callTool(h.req('file_read', { path: 'a.txt' }));
   assert.equal(codeOf(first), 'ok');
   assert.equal(codeOf(again), 'ok');
-  assert.equal(h.runs.length, 1);
-  const out = (first as { output: { content: string } }).output;
-  assert.equal(typeof out, 'object');
-  assert.ok(!out.content.includes('SECRET'), 'the first output is redacted like the stored one');
-  assert.equal(out.content.length, content.length - 'SECRET'.length + '[redacted]'.length, 'not clipped');
-  assert.deepEqual((again as { output: unknown }).output, out);
-  // The parallel twin path (stored result read under the mutex) answers the same.
-  const h2 = harness({ effect: async () => ({ content, n: 1 }) });
+  assert.equal(h.runs.length, 2, 'a read replay re-runs the effect');
+  assert.equal(h.journal.get('m1', 'c1')!.result_output, null, 'read result_output stays null');
+  const out1 = (first as { output: { content: string; encoding: string } }).output;
+  const out2 = (again as { output: { content: string; encoding: string } }).output;
+  assert.equal(typeof out1, 'object');
+  assert.equal(out1.encoding, out2.encoding);
+  assert.ok('content' in out2 && 'bytesRead' in out2);
+  assert.ok(!out1.content.includes('SECRET'));
+  assert.ok(!out2.content.includes('SECRET'));
+  // Parallel twins: each finished read may re-run; shapes stay equal.
+  const h2 = harness({ effect: async () => ({ content: 'same', n: 1 }) });
   const [a, b] = await Promise.all([
     h2.executor.callTool(h2.req('file_read', { path: 'a.txt' })),
     h2.executor.callTool(h2.req('file_read', { path: 'a.txt' })),
   ]);
-  assert.deepEqual((b as { output: unknown }).output, (a as { output: unknown }).output);
+  assert.deepEqual(
+    Object.keys((a as { output: object }).output).sort(),
+    Object.keys((b as { output: object }).output).sort(),
+  );
+});
+
+test('a write replay returns the stored result without a second effect', async () => {
+  // Wrong variant caught: clearing result_output for every tool, so a write
+  // replay re-ran the effect (second delete / second create).
+  const h = harness({ effect: async () => ({ deleted: true, path: 'a.txt' }) });
+  const first = await h.executor.callTool(h.req('file_delete', { path: 'a.txt' }));
+  const again = await h.executor.callTool(h.req('file_delete', { path: 'a.txt' }));
+  assert.equal(codeOf(first), 'ok');
+  assert.equal(codeOf(again), 'ok');
+  assert.equal(h.runs.length, 1);
+  assert.ok(h.journal.get('m1', 'c1')!.result_output !== null);
+  assert.deepEqual((again as { output: unknown }).output, (first as { output: unknown }).output);
+});
+
+test('binary file_read with a registered secret leaves result_output null and no secret in the db file', async () => {
+  // Wrong variant caught: storing the base64 output after literal redaction —
+  // the secret's bytes survive as base64 in result_output and in timon.db backups.
+  const { setRedactionSource } = await import('../secrets/redact.js');
+  const secret = 'vault-token-ABCDEF-9999';
+  const prev = setRedactionSource(() => [secret]);
+  try {
+    const dir = mkdtempSync(join(tmpdir(), 'timon-host-exec-secret-'));
+    temps.push(dir);
+    const dbPath = join(dir, 'journal.db');
+    const journal = createHostToolJournal(new Database(dbPath));
+    journal.ensureSchema();
+    const payload = Buffer.from(`hdr\0${secret}\0tail`, 'utf8');
+    const b64 = payload.toString('base64');
+    assert.ok(b64.length > 0);
+    const registry = new ToolRegistry();
+    tool(registry, 'file_read', 'read', 'SAFE');
+    const runs: EffectContext[] = [];
+    const executor = createExecutor({
+      registry,
+      effects: () => async (ctx) => {
+        runs.push(ctx);
+        return { content: b64, encoding: 'base64', truncated: false, bytesRead: payload.length };
+      },
+      missionContext: () => ({ root: ROOT, conversionMission: false }),
+      pathCheck: fakePathCheck({ escape: false, redirect: false, calls: 0 }),
+      journal,
+      requestApproval: async () => ({ kind: 'allow' }),
+      isUnattended: () => false,
+      hasWorktree: () => true,
+      emitEvent: () => {},
+      redact: (text) => text.replaceAll(secret, '***'),
+    });
+    const req: ToolCallRequest = {
+      missionId: 'm1', ownerUserId: 'u1', callId: 'secret-read', tool: 'file_read', version: 1,
+      schemaHash: registry.get('file_read', 1)!.schemaHash, input: { path: 'dump.bin' },
+    };
+    const r = await executor.callTool(req);
+    assert.equal(codeOf(r), 'ok');
+    assert.equal(journal.get('m1', 'secret-read')!.result_output, null);
+    const dbText = readFileSync(dbPath);
+    assert.ok(!dbText.includes(secret), 'literal secret must not appear in the db file');
+    assert.ok(!dbText.includes(b64), 'base64 of the secret-bearing payload must not appear in the db file');
+    assert.equal(runs.length, 1);
+  } finally {
+    setRedactionSource(prev);
+  }
 });
 
 test('switch turned off while a call waits in the queue: denied, effect not run', async () => {
@@ -276,13 +351,15 @@ test('mission becomes unattended while an ASK call waits for its card: denied be
   assert.equal(h.runs.length, 0);
 });
 
-test('same callId twice in parallel: still one effect', async () => {
+test('same callId twice in parallel: still one write effect', async () => {
   // Wrong variant caught: the replay check runs only before the mutex, so two
   // concurrent calls with the same callId both see `received` and both run.
-  const h = harness();
+  // Uses a write tool: reads intentionally re-run on replay when result_output
+  // is null, so they are not the race this test pins down.
+  const h = harness({ effect: async () => ({ deleted: true }) });
   const [a, b] = await Promise.all([
-    h.executor.callTool(h.req('file_read', { path: 'a.txt' })),
-    h.executor.callTool(h.req('file_read', { path: 'a.txt' })),
+    h.executor.callTool(h.req('file_delete', { path: 'a.txt' })),
+    h.executor.callTool(h.req('file_delete', { path: 'a.txt' })),
   ]);
   assert.equal(codeOf(a), 'ok');
   assert.equal(codeOf(b), 'ok');

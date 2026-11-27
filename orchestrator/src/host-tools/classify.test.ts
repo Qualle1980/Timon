@@ -151,8 +151,26 @@ test('Timon\'s own data folder is a credential for read and write; a worktree be
   assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'daemon-token' }), atHome)), 'BLOCK:block.credential_file');
   // A task worktree under the home reads its own files, never the home's.
   const wt = `${home}/worktrees/t1`;
-  const below = ctx({ root: wt, timonData: { home, realRoot: wt } });
+  const below = ctx({ root: wt, timonData: { home, realRoot: wt, taskWorktree: true } });
   assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'src/a.ts' }), below)), 'SAFE:registered');
+});
+
+test('a chat root under TIMON_HOME (browser-profiles) cannot read its own files (wrong: any-root exemption)', () => {
+  // Wrong variant caught: every root strictly below TIMON_HOME got the task-
+  // worktree exemption, so a chat rooted at browser-profiles could read a
+  // Chromium history database and return visited URLs to the remote driver.
+  const home = '/home/u/.timon';
+  const profiles = `${home}/browser-profiles`;
+  const rd = reg('file_read', 'read', 'SAFE');
+  const chat = ctx({ root: profiles, timonData: { home, realRoot: profiles } });
+  assert.equal(
+    show(classify(rd, req(rd, 'file_read', { path: 'Default/History' }), chat)),
+    'BLOCK:block.credential_file',
+  );
+  // The same path under a flagged task worktree is still its own file.
+  const wt = `${home}/worktrees/t1`;
+  const task = ctx({ root: wt, timonData: { home, realRoot: wt, taskWorktree: true } });
+  assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'src/a.ts' }), task)), 'SAFE:registered');
 });
 
 test('envelope carries parsed input, resolved target and rule version', () => {

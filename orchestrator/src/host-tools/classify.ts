@@ -24,7 +24,7 @@ import {
 import type { ToolRegistry } from './registry.js';
 
 /** Bump whenever a rule below changes: it is part of every envelope digest, so old approvals lapse. */
-export const CLASSIFY_RULE_VERSION = 'p11-classify-2';
+export const CLASSIFY_RULE_VERSION = 'p11-classify-3';
 
 /** Never written by a tool, whatever the mission's configuration adds. */
 const ALWAYS_PROTECTED = ['main', 'master'] as const;
@@ -67,14 +67,18 @@ function isInside(child: string, parent: string): boolean {
 
 /**
  * A resolved path inside Timon's own data folder: the daemon token, the vault
- * key, the database. A root strictly below the home (a task worktree) keeps
- * its own files; the home itself as a root keeps nothing.
+ * key, the database. Only a flagged task worktree root below the home may
+ * read its own files; a chat root under TIMON_HOME (browser-profiles, …) keeps
+ * nothing, and the home itself as a root keeps nothing.
  */
 function isTimonDataPath(path: string, data: ClassifyContext['timonData']): boolean {
   if (!data || !isInside(path, data.home)) return false;
   const root = data.realRoot;
-  const rootBelowHome = root !== null && isInside(root, data.home) && foldPath(root) !== foldPath(data.home);
-  return !(rootBelowHome && isInside(path, root));
+  const taskRootBelowHome = data.taskWorktree === true
+    && root !== null
+    && isInside(root, data.home)
+    && foldPath(root) !== foldPath(data.home);
+  return !(taskRootBelowHome && isInside(path, root));
 }
 
 function isCredentialPath(path: string): boolean {

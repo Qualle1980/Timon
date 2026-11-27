@@ -77,6 +77,8 @@ export const gitCommitTool: ToolDefinition<typeof gitCommitInput> = {
 export interface GitWriteOptions extends GitRunContext {
   /** The mission's protected branches on top of main/master (the classify context's list). */
   readonly protectedBranches?: (missionId: string) => readonly string[];
+  /** Per-mission git discovery flags (task worktree / TIMON_HOME). */
+  readonly forMission?: (missionId: string) => Pick<GitRunContext, 'taskWorktree' | 'timonHome'>;
 }
 
 const win = process.platform === 'win32';
@@ -84,6 +86,17 @@ const win = process.platform === 'win32';
 function requireRoot(ctx: EffectContext, tool: string): string {
   if (!ctx.target.root) throw new Error(`${tool}: mission root is required`);
   return ctx.target.root;
+}
+
+function runCtx(ctx: EffectContext, opts: GitWriteOptions): GitRunContext {
+  const extra = opts.forMission?.(ctx.missionId) ?? {};
+  return {
+    ...(opts.env ? { env: opts.env } : {}),
+    ...(opts.exec ? { exec: opts.exec } : {}),
+    ...(opts.taskWorktree ? { taskWorktree: true as const } : {}),
+    ...(opts.timonHome ? { timonHome: opts.timonHome } : {}),
+    ...extra,
+  };
 }
 
 async function gitAdd(ctx: EffectContext, opts: GitWriteOptions): Promise<{ staged: string[] }> {
@@ -102,7 +115,7 @@ async function gitAdd(ctx: EffectContext, opts: GitWriteOptions): Promise<{ stag
     rels.push(rel.split(nodePath.sep).join('/'));
   }
   if (rels.length === 0) throw new Error('git_add: no files');
-  const r = await runNeutralGit(['add', '--', ...rels], realRoot, opts, { extraEnv: { GIT_LITERAL_PATHSPECS: '1' } });
+  const r = await runNeutralGit(['add', '--', ...rels], realRoot, runCtx(ctx, opts), { extraEnv: { GIT_LITERAL_PATHSPECS: '1' } });
   if (!r.ok) throw new Error(`git_add: ${r.error}`);
   return { staged: rels };
 }
@@ -110,7 +123,8 @@ async function gitAdd(ctx: EffectContext, opts: GitWriteOptions): Promise<{ stag
 async function gitCommit(ctx: EffectContext, opts: GitWriteOptions): Promise<{ commit: string; branch: string }> {
   const root = requireRoot(ctx, 'git_commit');
   const input = ctx.input as GitCommitInput;
-  const head = await runNeutralGit(['symbolic-ref', '--quiet', 'HEAD'], root, opts);
+  const git = runCtx(ctx, opts);
+  const head = await runNeutralGit(['symbolic-ref', '--quiet', 'HEAD'], root, git);
   if (!head.ok) throw new Error('git_commit: HEAD is detached or unreadable; commit only on a mission branch');
   const ref = head.stdout.trim();
   if (!ref.startsWith('refs/heads/')) throw new Error('git_commit: HEAD is not a local branch');
@@ -119,9 +133,9 @@ async function gitCommit(ctx: EffectContext, opts: GitWriteOptions): Promise<{ c
     throw new ToolEffectError('blocked', `git_commit: ${ref.slice('refs/heads/'.length)} is a protected branch`, 'block.protected_branch');
   }
   // `-m <message>` as two arguments: git takes the next one as the message even if it starts with `-`.
-  const r = await runNeutralGit(['commit', '--quiet', '-m', input.message], root, opts);
+  const r = await runNeutralGit(['commit', '--quiet', '-m', input.message], root, git);
   if (!r.ok) throw new Error(`git_commit: ${r.error}`);
-  const sha = await runNeutralGit(['rev-parse', '--verify', 'HEAD'], root, opts);
+  const sha = await runNeutralGit(['rev-parse', '--verify', 'HEAD'], root, git);
   if (!sha.ok) throw new Error(`git_commit: committed, but HEAD could not be read: ${sha.error}`);
   return { commit: sha.stdout.trim(), branch: ref.slice('refs/heads/'.length) };
 }

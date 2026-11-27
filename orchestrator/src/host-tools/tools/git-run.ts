@@ -13,6 +13,14 @@
  * (GIT_CEILING_DIRECTORIES), and `rev-parse --show-toplevel` must name the
  * root itself. A root that is a subfolder of a larger checkout would
  * otherwise read the enclosing repository's history and changes.
+ *
+ * After the toplevel check, `--absolute-git-dir` and `--git-common-dir` are
+ * probed too. Both must resolve inside the mission root, except for a Timon
+ * task worktree (`taskWorktree`): then each may fall outside the root, but
+ * must either stay inside the root or resolve strictly outside TIMON_HOME
+ * (tasks have no stored repo_path; the source `.git` lives in the agent's
+ * project repo outside the data folder). A redirect into TIMON_HOME's other
+ * data is `git_dir_outside_root`.
  */
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -39,6 +47,13 @@ export type GitExec = (
 export interface GitRunContext {
   readonly env?: NodeJS.ProcessEnv;
   readonly exec?: GitExec;
+  /**
+   * True when the mission root is a Timon task worktree (`tasks.worktree_path`).
+   * Linked worktree metadata then lives in the source repository outside the root.
+   */
+  readonly taskWorktree?: boolean;
+  /** Real TIMON_HOME; required with `taskWorktree` so common/git dirs cannot redirect into it. */
+  readonly timonHome?: string;
 }
 
 export const defaultGitExec: GitExec = async (args, opts) => {
@@ -84,6 +99,47 @@ function samePath(a: string, b: string): boolean {
   const na = nodePath.resolve(a);
   const nb = nodePath.resolve(b);
   return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
+function foldPath(path: string): string {
+  const p = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? p.toLowerCase() : p;
+}
+
+function isInside(child: string, parent: string): boolean {
+  const c = foldPath(child);
+  const p = foldPath(parent);
+  return c === p || c.startsWith(`${p}/`);
+}
+
+/**
+ * Resolve a path git printed (absolute or relative to the mission root) to a
+ * real path, or null when it does not exist.
+ */
+function resolveReported(raw: string, realRoot: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const abs = nodePath.isAbsolute(trimmed) ? trimmed : nodePath.resolve(realRoot, trimmed);
+  return realOrNull(abs);
+}
+
+/**
+ * Whether a git metadata path is allowed for this mission.
+ * Chat / ordinary root: must lie inside the mission root.
+ * Task worktree: inside the root, or strictly outside TIMON_HOME (no stored
+ * repo_path on the task; the source repo's `.git` is expected outside the data
+ * folder). A path under TIMON_HOME but outside this worktree is refused.
+ */
+function gitMetaAllowed(
+  meta: string,
+  realRoot: string,
+  ctx: { taskWorktree?: boolean; timonHome?: string },
+): boolean {
+  if (isInside(meta, realRoot)) return true;
+  if (!ctx.taskWorktree) return false;
+  const home = ctx.timonHome ? realOrNull(ctx.timonHome) : null;
+  if (home === null) return false;
+  return !isInside(meta, home);
 }
 
 /** The base environment with repository discovery pinned to `root`. */
@@ -147,6 +203,24 @@ export async function runNeutralGit(
   const reported = realOrNull(top.stdout.trim());
   if (reported === null || !samePath(reported, realRoot)) {
     return { ok: false, error: 'git refused: the mission root is not the top of its git checkout' };
+  }
+  // Bind repository metadata: a `.git` file can name another checkout's gitdir
+  // while still reporting this directory as the toplevel.
+  const absGit = await runOnce(['rev-parse', '--absolute-git-dir'], realRoot, env, exec, {});
+  if (!absGit.ok) {
+    return { ok: false, error: `git refused: git_dir_outside_root (absolute-git-dir unreadable: ${absGit.error})` };
+  }
+  const gitDir = resolveReported(absGit.stdout, realRoot);
+  if (gitDir === null || !gitMetaAllowed(gitDir, realRoot, ctx)) {
+    return { ok: false, error: 'git refused: git_dir_outside_root (absolute-git-dir resolves outside the mission root)' };
+  }
+  const common = await runOnce(['rev-parse', '--git-common-dir'], realRoot, env, exec, {});
+  if (!common.ok) {
+    return { ok: false, error: `git refused: git_dir_outside_root (git-common-dir unreadable: ${common.error})` };
+  }
+  const commonDir = resolveReported(common.stdout, realRoot);
+  if (commonDir === null || !gitMetaAllowed(commonDir, realRoot, ctx)) {
+    return { ok: false, error: 'git refused: git_dir_outside_root (git-common-dir resolves outside the mission root)' };
   }
   return runOnce(argv, realRoot, env, exec, options);
 }

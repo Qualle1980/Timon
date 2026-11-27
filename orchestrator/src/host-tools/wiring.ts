@@ -159,11 +159,23 @@ export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTool
     const mission = dbApi.getMission(id);
     const conversionMission = conversionMissionById(id) !== null;
     if (!mission) return { root: null, conversionMission };
-    const root = worktreeOf(id) ?? mission.cwd_override ?? agentCwd(mission.agent_name ?? agentName);
+    const taskWt = worktreeOf(id);
+    const root = taskWt ?? mission.cwd_override ?? agentCwd(mission.agent_name ?? agentName);
+    const taskWorktree = taskWt !== null;
     const base = dbApi.getTaskByMission(id)?.base_branch ?? null;
-    const timonData = { home: realOrSelf(TIMON_HOME), realRoot: root ? realOrNull(root) : null };
+    const timonData = {
+      home: realOrSelf(TIMON_HOME),
+      realRoot: root ? realOrNull(root) : null,
+      ...(taskWorktree ? { taskWorktree: true as const } : {}),
+    };
     // The branch a task started from is the one it merges into: never commit there directly.
-    return { root, conversionMission, timonData, ...(base ? { protectedBranches: [base] } : {}) };
+    return {
+      root,
+      conversionMission,
+      timonData,
+      ...(taskWorktree ? { taskWorktree: true as const } : {}),
+      ...(base ? { protectedBranches: [base] } : {}),
+    };
   };
 
   const statusFacts = (id: string) => {
@@ -177,18 +189,30 @@ export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTool
     };
   };
 
+  const gitCtx = (missionId: string) => {
+    const m = missionContext(missionId);
+    return {
+      env,
+      ...(m.taskWorktree ? { taskWorktree: true as const, timonHome: realOrSelf(TIMON_HOME) } : {}),
+    };
+  };
+
   const readEffects: Record<string, ToolEffectFn> = {
     status: async (c) => statusEffect(c.target, c.input as StatusInput, { facts: statusFacts(c.missionId) }),
     file_read: async (c) => fileReadEffect(c.target, c.input as FileReadInput),
     file_list: async (c) => fileListEffect(c.target, c.input as FileListInput),
-    git_status: (c) => gitValue(gitStatusEffect(c.target, c.input as GitStatusInput, { env })),
-    git_log: (c) => gitValue(gitLogEffect(c.target, c.input as GitLogInput, { env })),
-    git_diff: (c) => gitValue(gitDiffEffect(c.target, c.input as GitDiffInput, { env })),
+    git_status: (c) => gitValue(gitStatusEffect(c.target, c.input as GitStatusInput, gitCtx(c.missionId))),
+    git_log: (c) => gitValue(gitLogEffect(c.target, c.input as GitLogInput, gitCtx(c.missionId))),
+    git_diff: (c) => gitValue(gitDiffEffect(c.target, c.input as GitDiffInput, gitCtx(c.missionId))),
   };
   const writeEffects: Record<string, ToolEffectFn> = createWriteEffects({ pathCheck });
   const gitWriteEffects: Record<string, ToolEffectFn> = createGitWriteEffects({
     env,
     protectedBranches: (id) => missionContext(id).protectedBranches ?? [],
+    forMission: (id) => {
+      const m = missionContext(id);
+      return m.taskWorktree ? { taskWorktree: true, timonHome: realOrSelf(TIMON_HOME) } : {};
+    },
   });
   const effects = (t: RegisteredTool): ToolEffectFn | undefined =>
     t.version === 1 ? writeEffects[t.name] ?? gitWriteEffects[t.name] ?? readEffects[t.name] : undefined;

@@ -156,6 +156,48 @@ test('the daemon token is blocked for file_read and file_write under a root that
   assert.equal(fs.readFileSync(DAEMON_TOKEN_FILE, 'utf8'), 'p11-daemon-token-must-not-leak');
 });
 
+test('a chat rooted at TIMON_HOME/browser-profiles cannot file_read inside it (wrong: any TIMON_HOME root exemption)', async () => {
+  // Wrong variant caught: classify exempted every root strictly below TIMON_HOME,
+  // so a chat at browser-profiles could read Chromium profile files.
+  const { TIMON_HOME } = await import('../paths.js');
+  const profilesRaw = path.join(TIMON_HOME, 'browser-profiles');
+  fs.mkdirSync(path.join(profilesRaw, 'Default'), { recursive: true });
+  const profiles = fs.realpathSync.native(profilesRaw);
+  temps.push(profiles);
+  fs.writeFileSync(path.join(profiles, 'Default', 'History'), 'visited-urls-must-not-leak');
+  const id = randomUUID();
+  dbApi.createMission(id, 'p11-wiring-witness', 'host tools');
+  dbApi.setMissionCwdOverride(id, profiles);
+  const tools = toolsFor(id);
+  const r = await tools.callTool(req(tools.tools, 'file_read', 'bp-1', { path: 'Default/History' }));
+  assert.equal(r.ok, false);
+  assert.equal((r as { error: { code: string } }).error.code, 'blocked');
+  assert.equal((r as { error: { ruleId?: string } }).error.ruleId, 'block.credential_file');
+  assert.doesNotMatch(JSON.stringify(r), /visited-urls-must-not-leak/);
+});
+
+test('a task worktree under TIMON_HOME/worktrees still reads its own files', async () => {
+  // Wrong variant caught: tightening the TIMON_HOME block so far that a real
+  // task worktree under worktrees/ can no longer read its own sources.
+  const { TIMON_HOME } = await import('../paths.js');
+  const { db } = await import('../db.js');
+  const wtRaw = path.join(TIMON_HOME, 'worktrees', randomUUID());
+  fs.mkdirSync(wtRaw, { recursive: true });
+  const wt = fs.realpathSync.native(wtRaw);
+  temps.push(wt);
+  fs.writeFileSync(path.join(wt, 'src.ts'), 'export const ok = 1;\n');
+  const id = randomUUID();
+  const taskId = randomUUID();
+  dbApi.createMission(id, 'p11-wiring-witness', 'host tools');
+  dbApi.createTask(taskId, 'p11 wt read', 'p11-wiring-witness', { type: 'code' });
+  db.prepare('UPDATE tasks SET mission_id = ?, worktree_path = ? WHERE id = ?').run(id, wt, taskId);
+  db.prepare('UPDATE missions SET task_id = ? WHERE id = ?').run(taskId, id);
+  const tools = toolsFor(id);
+  const r = await tools.callTool(req(tools.tools, 'file_read', 'wt-1', { path: 'src.ts' }));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal((r as { output: { content: string } }).output.content, 'export const ok = 1;\n');
+});
+
 test('a dispatched task mission with its worktree is unattended: writes are refused without a card (design question)', async () => {
   // Documents the production combination, not a wish: `isAutonomousMission`
   // treats every mission with a task_id as unattended, and the write tools need
