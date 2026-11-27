@@ -68,6 +68,35 @@ test('7: two concurrent transitions on the same (version, state) — one wins, t
   assert.equal(count(`SELECT COUNT(*) n FROM general_progress WHERE plan_id = 'p-race'`), 1);
 });
 
+test('7: a transition overlapping another open write transaction returns conflict; a fresh retry wins', () => {
+  // Catches: deferred write transactions (B reads, then fails the lock upgrade with SQLITE_BUSY /
+  // SQLITE_BUSY_SNAPSHOT) or a busy error thrown to the caller instead of the `conflict` result.
+  seedPlan('p-overlap', 'draft');
+  const holder = new Database(db.name);
+  const otherDb = new Database(db.name);
+  otherDb.pragma('busy_timeout = 50'); // do not wait the default 5 s in the test
+  const other = createGeneralStore(otherDb);
+  try {
+    const b = other.getPlan('p-overlap')!;
+    holder.exec('BEGIN IMMEDIATE');
+    holder.prepare(`UPDATE general_plans SET updated_at = updated_at + 1 WHERE id = 'p-overlap'`).run();
+    const blocked = other.transition({
+      planId: b.id, expectedVersion: b.version, expectedState: b.state, to: 'blocked', actor: general, reason: 'quota', now,
+    });
+    assert.equal(blocked.kind, 'conflict');
+    holder.exec('COMMIT');
+    const fresh = other.getPlan('p-overlap')!;
+    const retried = other.transition({
+      planId: fresh.id, expectedVersion: fresh.version, expectedState: fresh.state, to: 'blocked', actor: general, reason: 'quota', now,
+    });
+    assert.equal(retried.kind, 'ok');
+  } finally {
+    if (holder.inTransaction) holder.exec('ROLLBACK');
+    holder.close();
+    otherDb.close();
+  }
+});
+
 test('7: two revisions on the same base version — the first bumps the version, the second gets conflict', () => {
   // Catches: revise without a version check (a voice edit silently overwritten by a concurrent edit).
   seedPlan('p-rev', 'researched');
@@ -176,8 +205,30 @@ test('shadow decisions are logged separately and take no general_decisions slot'
   assert.equal(generalStore.getDecision('p-shadow', 1), null);
   assert.equal(generalStore.getPlan('p-shadow')!.state, 'researched');
   assert.equal(generalStore.listShadowDecisions('p-shadow').length, 1);
-  const real = generalStore.decide(approveInput('p-shadow', 'k-real', () => []));
+  const real = generalStore.decide(approveInput('p-shadow', 'k-real', (plan) => createStepTasks(plan, null)));
   assert.equal(real.kind === 'recorded' && real.outcome.kind, 'approve');
+});
+
+test('an executable approve that creates no task for a stored step rolls back and frees the slot', () => {
+  // Catches: an approval committing with nothing to dispatch (empty onApprove result, a step left out,
+  // or onApprove missing), which occupies the decision slot so a correct retry only replays.
+  seedPlan('p-empty', 'researched', ['s1', 's2']);
+  const transitionsBefore = generalStore.listTransitions('p-empty').length;
+  const empty = generalStore.decide(approveInput('p-empty', 'k-empty', () => []));
+  assert.deepEqual(empty, { kind: 'no_tasks_for_steps', stepIds: ['s1', 's2'] });
+  // Only s1 gets a task: s2 is reported, s1's task is rolled back with the rest.
+  const partial = generalStore.decide(approveInput('p-empty', 'k-partial', (plan) => createStepTasks({ ...plan, steps: plan.steps.slice(0, 1) }, null)));
+  assert.deepEqual(partial, { kind: 'no_tasks_for_steps', stepIds: ['s2'] });
+  assert.equal(dbApi.getTask('p-empty-task-s1'), undefined);
+  const { onApprove: _drop, ...withoutCallback } = approveInput('p-empty', 'k-none', () => []);
+  assert.deepEqual(generalStore.decide(withoutCallback), { kind: 'no_tasks_for_steps', stepIds: ['s1', 's2'] });
+  assert.equal(generalStore.getDecision('p-empty', 1), null);
+  assert.equal(generalStore.getPlan('p-empty')!.state, 'researched');
+  assert.equal(generalStore.listTransitions('p-empty').length, transitionsBefore);
+  assert.equal(count(`SELECT COUNT(*) n FROM general_task_links WHERE plan_id = 'p-empty'`), 0);
+  const ok = generalStore.decide(approveInput('p-empty', 'k-good', (plan) => createStepTasks(plan, null)));
+  assert.equal(ok.kind === 'recorded' && ok.outcome.kind, 'approve');
+  assert.equal(generalStore.getPlan('p-empty')!.state, 'approved');
 });
 
 test('reject is researched → draft with the decision stored for that version', () => {

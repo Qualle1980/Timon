@@ -966,8 +966,13 @@ export function registerRoutes(app: Router): void {
     // (`ctx.pipelines.run` does the same with `runOwner()`): without it the run
     // row stayed NULL and its tasks took an inherited owner.
     const owner = pipelineAccountOf(req);
+    // P13 §2.1: a mission token's own mission goes along, so runPipeline refuses a General mission.
+    const callerMission = req.auth?.kind === 'api-token' && req.auth.missionId ? req.auth.missionId : null;
     try {
-      const result = runPipeline(target.id, parsed.value.input ?? {}, owner !== undefined ? { ownerUserId: owner } : {});
+      const result = runPipeline(target.id, parsed.value.input ?? {}, {
+        ...(owner !== undefined ? { ownerUserId: owner } : {}),
+        ...(callerMission ? { creatorMissionId: callerMission } : {}),
+      });
       const pipeline = getPipeline(target.id);
       if (pipeline) {
         emitAutomationEvent({

@@ -41,7 +41,15 @@ export interface SqlStatement {
 }
 export interface GeneralDb {
   prepare(sql: string): SqlStatement;
-  transaction<T>(fn: () => T): () => T;
+  /** better-sqlite3 shape: `.immediate()` starts the transaction with BEGIN IMMEDIATE. */
+  transaction<T>(fn: () => T): { (): T; immediate(): T };
+  readonly inTransaction: boolean;
+}
+
+/** SQLITE_BUSY / SQLITE_BUSY_SNAPSHOT (and the other BUSY variants): a competing writer holds the lock. */
+function isBusy(e: unknown): boolean {
+  const code = e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : '';
+  return code === 'SQLITE_BUSY' || code.startsWith('SQLITE_BUSY_');
 }
 
 // --- errors (second lock line, §2.1) ---
@@ -189,6 +197,8 @@ export interface DecideInput<R> {
   /**
    * Runs INSIDE the decide transaction after researched → approved, e.g. task creation with
    * `deferPublish`. Throwing rolls back the decision, the transition and every task.
+   * Required for an executable approve: without it (or without a linked task per stored step)
+   * decide rolls back and returns `no_tasks_for_steps`.
    */
   readonly onApprove?: (plan: Plan) => R;
 }
@@ -197,7 +207,18 @@ export type DecideResult<R> =
   | { kind: 'not_found' }
   | { kind: 'replay'; outcome: DecisionOutcome; result: unknown }
   | { kind: 'recorded'; outcome: DecisionOutcome; plan: Plan; result: R | null; shadowId?: string }
-  | { kind: 'refused'; outcome: DecisionOutcome };
+  | { kind: 'refused'; outcome: DecisionOutcome }
+  /** Executable approve rolled back: these stored steps got no linked task (or onApprove was missing). */
+  | { kind: 'no_tasks_for_steps'; stepIds: string[] }
+  /** A competing writer held the write lock: nothing was written, retry. */
+  | { kind: 'conflict' };
+
+/** Thrown inside the decide transaction to roll it back; decide() turns it into `no_tasks_for_steps`. */
+class NoTasksForStepsError extends Error {
+  constructor(readonly stepIds: string[]) {
+    super(`no_tasks_for_steps: ${stepIds.join(', ')}`);
+  }
+}
 
 export interface StoredDecision {
   readonly planId: string;
@@ -372,7 +393,27 @@ function toDecision(r: DecisionRow): StoredDecision {
 export type GeneralStore = ReturnType<typeof createGeneralStore>;
 
 export function createGeneralStore(db: GeneralDb) {
-  const tx = <T>(fn: () => T): T => db.transaction(fn)();
+  /**
+   * Every write transaction of the store takes the write lock up front (BEGIN IMMEDIATE): a deferred
+   * one could read a plan, then fail to upgrade its WAL snapshot with SQLITE_BUSY_SNAPSHOT after a
+   * competing commit. A busy lock at the top level is handed to `onBusy` (the caller's `conflict`
+   * result), never thrown; inside an outer transaction it is the outer caller's to handle.
+   */
+  const tx = <T, C = never>(fn: () => T, onBusy?: () => C): T | C => {
+    try {
+      return db.transaction(fn).immediate();
+    } catch (e) {
+      if (onBusy && isBusy(e) && !db.inTransaction) return onBusy();
+      throw e;
+    }
+  };
+  /** The plan's current (version, state) as a `conflict` result, for a busy write lock. */
+  const busyConflict = (planId: string) => () => {
+    const cur = q.planById.get(planId) as { version: number; state: PlanState } | undefined;
+    return cur
+      ? { kind: 'conflict' as const, currentVersion: cur.version, currentState: cur.state }
+      : { kind: 'not_found' as const };
+  };
 
   const q = {
     planById: db.prepare(`SELECT * FROM general_plans WHERE id = ?`),
@@ -426,6 +467,7 @@ export function createGeneralStore(db: GeneralDb) {
     insertLink: db.prepare(
       `INSERT INTO general_task_links (task_id, plan_id, step_id, role, created_at) VALUES (?, ?, ?, ?, ?)`,
     ),
+    linksOfPlan: db.prepare(`SELECT task_id AS taskId, step_id AS stepId FROM general_task_links WHERE plan_id = ?`),
     linkOf: db.prepare(`SELECT task_id AS taskId, plan_id AS planId, step_id AS stepId, role FROM general_task_links WHERE task_id = ?`),
     claimCheck: db.prepare(
       `INSERT OR IGNORE INTO general_step_checks (plan_id, step_id, attempt, check_task_id, created_at) VALUES (?, ?, ?, ?, ?)`,
@@ -536,7 +578,7 @@ export function createGeneralStore(db: GeneralDb) {
   return {
     // ── plans ────────────────────────────────────────────────────────────
     /** Stores a new plan with its steps and its first transition row (from NULL). */
-    insertPlan(plan: Plan, actor: Actor, now: number): { kind: 'ok'; seq: number } | { kind: 'exists' } {
+    insertPlan(plan: Plan, actor: Actor, now: number): { kind: 'ok'; seq: number } | { kind: 'exists' } | { kind: 'conflict' } {
       return tx(() => {
         if (q.planById.get(plan.id)) return { kind: 'exists' as const };
         q.insertPlan.run(
@@ -546,7 +588,7 @@ export function createGeneralStore(db: GeneralDb) {
         writeSteps(plan.id, plan.steps);
         const seq = appendTransition(plan.id, plan.version, null, plan.state, actor, 'submit', now);
         return { kind: 'ok' as const, seq };
-      });
+      }, () => ({ kind: 'conflict' as const }));
     },
 
     getPlan(id: string): Plan | null {
@@ -556,7 +598,7 @@ export function createGeneralStore(db: GeneralDb) {
 
     /** One transaction: check (version, state), write, append transition, progress if any (§3.2). */
     transition(input: TransitionInput): TransitionResult {
-      return tx(() => transitionIn(input));
+      return tx(() => transitionIn(input), busyConflict(input.planId));
     },
 
     /** Edit in draft/researched: version+1, state draft, evidence cleared (S0 `revise`). */
@@ -579,7 +621,7 @@ export function createGeneralStore(db: GeneralDb) {
         writeSteps(next.id, next.steps);
         const seq = appendTransition(next.id, next.version, cur.state, 'draft', input.actor, 'revise', input.now);
         return { kind: 'ok' as const, plan: stripPrev(readPlan(next.id)!), seq };
-      });
+      }, busyConflict(input.planId));
     },
 
     setStepTask(planId: string, stepId: string, taskId: string): void {
@@ -644,57 +686,77 @@ export function createGeneralStore(db: GeneralDb) {
     /**
      * The decide transaction (Kap. 3.3 steps 1-3 via S0 `decidePlan`). An approve writes the decision,
      * researched → approved and progress `approved`, then runs `onApprove` in the same transaction.
-     * Nothing is published here.
+     * Nothing is published here. An executable approve must create at least one linked task for every
+     * stored step; otherwise it rolls back (no decision row, no transition) and returns
+     * `no_tasks_for_steps`, so the slot stays free for a correct retry.
      */
     decide<R>(input: DecideInput<R>): DecideResult<R> {
-      return tx((): DecideResult<R> => {
-        const cur = readPlan(input.planId);
-        if (!cur) return { kind: 'not_found' };
-        const plan = stripPrev(cur);
-        const asExisting = (r: DecisionRow | undefined) =>
-          r ? { planVersion: r.plan_version, evidenceSetId: r.evidence_set_id, decision: r.decision, idemKey: r.idem_key } : null;
-        const base = { mode: input.mode, executable: input.executable, plan, request: input.request };
-        // A lost answer for an older version replays from that version's row; otherwise the current one counts.
-        const byRequest = q.decisionAt.get(plan.id, input.request.version) as DecisionRow | undefined;
-        let outcome = decidePlan({ ...base, existing: asExisting(byRequest) });
-        let stored = byRequest;
-        if (outcome.kind !== 'replay') {
-          stored = q.decisionAt.get(plan.id, plan.version) as DecisionRow | undefined;
-          outcome = decidePlan({ ...base, existing: asExisting(stored) });
-        }
-        if (outcome.kind === 'replay') {
-          return { kind: 'replay', outcome, result: parseJson<unknown>(stored?.result ?? null, null) };
-        }
-        if (outcome.kind === 'shadow_record') {
-          const shadowId = randomUUID();
-          q.insertShadow.run(
-            shadowId, plan.id, plan.version, input.request.evidenceSetId, input.request.decision, input.decidedBy,
-            input.wouldCreate === undefined ? null : JSON.stringify(input.wouldCreate), input.now,
-          );
-          return { kind: 'recorded', outcome, plan, result: null, shadowId };
-        }
-        if (outcome.kind !== 'approve' && outcome.kind !== 'reject') return { kind: 'refused', outcome };
+      try {
+        return tx((): DecideResult<R> => {
+          const cur = readPlan(input.planId);
+          if (!cur) return { kind: 'not_found' };
+          const plan = stripPrev(cur);
+          const asExisting = (r: DecisionRow | undefined) =>
+            r ? { planVersion: r.plan_version, evidenceSetId: r.evidence_set_id, decision: r.decision, idemKey: r.idem_key } : null;
+          const base = { mode: input.mode, executable: input.executable, plan, request: input.request };
+          // A lost answer for an older version replays from that version's row; otherwise the current one counts.
+          const byRequest = q.decisionAt.get(plan.id, input.request.version) as DecisionRow | undefined;
+          let outcome = decidePlan({ ...base, existing: asExisting(byRequest) });
+          let stored = byRequest;
+          if (outcome.kind !== 'replay') {
+            stored = q.decisionAt.get(plan.id, plan.version) as DecisionRow | undefined;
+            outcome = decidePlan({ ...base, existing: asExisting(stored) });
+          }
+          if (outcome.kind === 'replay') {
+            return { kind: 'replay', outcome, result: parseJson<unknown>(stored?.result ?? null, null) };
+          }
+          if (outcome.kind === 'shadow_record') {
+            const shadowId = randomUUID();
+            q.insertShadow.run(
+              shadowId, plan.id, plan.version, input.request.evidenceSetId, input.request.decision, input.decidedBy,
+              input.wouldCreate === undefined ? null : JSON.stringify(input.wouldCreate), input.now,
+            );
+            return { kind: 'recorded', outcome, plan, result: null, shadowId };
+          }
+          if (outcome.kind !== 'approve' && outcome.kind !== 'reject') return { kind: 'refused', outcome };
 
-        q.insertDecision.run(
-          plan.id, plan.version, input.request.evidenceSetId, input.request.decision, input.decidedBy,
-          input.request.idemKey, null, input.now,
-        );
-        const actor: Actor = { kind: 'person', id: input.decidedBy };
-        const moved = transitionIn({
-          planId: plan.id,
-          expectedVersion: plan.version,
-          expectedState: 'researched',
-          to: outcome.kind === 'approve' ? 'approved' : 'draft',
-          actor,
-          reason: outcome.kind,
-          now: input.now,
-          progress: outcome.kind === 'approve' ? { phase: 'approved' } : undefined,
-        });
-        if (moved.kind !== 'ok') throw new Error(`decide: unexpected transition result ${moved.kind}`);
-        const result = outcome.kind === 'approve' && input.onApprove ? input.onApprove(moved.plan) : null;
-        q.setDecisionResult.run(JSON.stringify({ decision: outcome.kind, result }), plan.id, plan.version);
-        return { kind: 'recorded', outcome, plan: stripPrev(readPlan(plan.id)!), result };
-      });
+          q.insertDecision.run(
+            plan.id, plan.version, input.request.evidenceSetId, input.request.decision, input.decidedBy,
+            input.request.idemKey, null, input.now,
+          );
+          const actor: Actor = { kind: 'person', id: input.decidedBy };
+          const moved = transitionIn({
+            planId: plan.id,
+            expectedVersion: plan.version,
+            expectedState: 'researched',
+            to: outcome.kind === 'approve' ? 'approved' : 'draft',
+            actor,
+            reason: outcome.kind,
+            now: input.now,
+            progress: outcome.kind === 'approve' ? { phase: 'approved' } : undefined,
+          });
+          if (moved.kind !== 'ok') throw new Error(`decide: unexpected transition result ${moved.kind}`);
+          let result: R | null = null;
+          if (outcome.kind === 'approve') {
+            // An executable approval with nothing to dispatch must not take the slot: every stored step
+            // needs a task linked in THIS transaction (links from before do not count).
+            const linkedBefore = new Set((q.linksOfPlan.all(plan.id) as { taskId: string }[]).map((l) => l.taskId));
+            result = input.onApprove ? input.onApprove(moved.plan) : null;
+            const fresh = new Set(
+              (q.linksOfPlan.all(plan.id) as { taskId: string; stepId: string }[])
+                .filter((l) => !linkedBefore.has(l.taskId)).map((l) => l.stepId),
+            );
+            const missing = (q.stepsOf.all(plan.id) as StepRow[]).map((s) => s.id).filter((id) => !fresh.has(id));
+            if (missing.length > 0) throw new NoTasksForStepsError(missing);
+          }
+          q.setDecisionResult.run(JSON.stringify({ decision: outcome.kind, result }), plan.id, plan.version);
+          return { kind: 'recorded', outcome, plan: stripPrev(readPlan(plan.id)!), result };
+        }, (): DecideResult<R> => ({ kind: 'conflict' }));
+      } catch (e) {
+        // Thrown inside the transaction: the decision, the transition and every task are rolled back.
+        if (e instanceof NoTasksForStepsError) return { kind: 'no_tasks_for_steps', stepIds: e.stepIds };
+        throw e;
+      }
     },
 
     // ── task links / step checks ────────────────────────────────────────
@@ -768,7 +830,8 @@ export function createGeneralStore(db: GeneralDb) {
     /** Stores the input with the receipt; the same key returns the stored receipt, never a second turn. */
     reserveTurn(input: TurnInput):
       | { kind: 'reserved'; turn: TurnReceiptRow }
-      | { kind: 'duplicate'; turn: TurnReceiptRow; sameFingerprint: boolean } {
+      | { kind: 'duplicate'; turn: TurnReceiptRow; sameFingerprint: boolean }
+      | { kind: 'conflict' } {
       return tx(() => {
         if (input.idemKey !== null) {
           const prior = q.turnByKey.get(input.ownerUserId, input.idemKey) as TurnRow | undefined;
@@ -782,7 +845,7 @@ export function createGeneralStore(db: GeneralDb) {
           input.now, input.now,
         );
         return { kind: 'reserved' as const, turn: toTurn(q.turnById.get(input.id) as TurnRow) };
-      });
+      }, () => ({ kind: 'conflict' as const }));
     },
     getTurn(id: string): TurnReceiptRow | null {
       const r = q.turnById.get(id) as TurnRow | undefined;
@@ -803,7 +866,7 @@ export function createGeneralStore(db: GeneralDb) {
         const values = keys.map((k) => patch[k] as unknown);
         db.prepare(`UPDATE general_turns SET ${[...sets, 'updated_at = ?'].join(', ')} WHERE id = ?`).run(...values, now, id);
         return 'ok' as const;
-      });
+      }, () => 'conflict' as const);
     },
   };
 }

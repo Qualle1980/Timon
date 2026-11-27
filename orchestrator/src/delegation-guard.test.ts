@@ -175,6 +175,26 @@ test('a legitimate orchestrator runs a pipeline: subtree, the main agent, an ope
   assert.equal(taskCount(), before + 3 + 2 + 1 + 1);
 });
 
+// P13 §2.1 second lock line through the pipeline route (review p13s1codex1 finding 1).
+// Catches: the route dropping the mission identity of a mission token, so a General mission's
+// pipeline tasks reach createTask without a creator mission and slip past the lock.
+test('a General mission cannot start a pipeline; a normal mission still can', async () => {
+  const { generalStore } = await import('./db.js');
+  const general = caller('_main');
+  const { instance } = generalStore.ensureInstance({ id: `g-${general.id}`, ownerUserId: owner.id, agentName: '_main', now: Date.now() });
+  generalStore.linkGeneralMission({ generalId: instance.id, missionId: general.id, now: Date.now() });
+  const before = taskCount();
+  const p = pipelineOn('outsider', 'lead');
+  const refused = await runPipelineAs(general, p.id);
+  assert.notEqual(refused.status, 201);
+  assert.match(((await refused.json()) as { error: string }).error, /General mission/);
+  assert.equal(taskCount(), before, 'no task row');
+  assert.equal(dbApi.listPipelineRuns(p.id).length, 0, 'no run record');
+  const normal = await runPipelineAs(caller('_main'), p.id);
+  assert.equal(normal.status, 201);
+  assert.equal(taskCount(), before + 2);
+});
+
 test('re-assigning a task to an agent outside the list is refused too', async () => {
   const created = await createTask(null, 'lead.sub');
   const id = ((await created.json()) as { task: { id: string } }).task.id;
