@@ -1317,23 +1317,40 @@ test('C6: stops in flight and person interrupts settle as planned_stop (ga1bcode
   completeRequestReplies(c.recipient, 'completed');
   assert.deepEqual(outcomesOf(c.requestId), ['planned_stop']);
 
-  // (3) Workflow node: error result flushed while stopping, then the stop.
-  const node = workflowNodeFixture(agent, { nodeId: 'stopping' });
-  const nodeOutcomes = (): string[] => inbox('outcome')
-    .filter((r) => JSON.parse(r.data).workKey?.startsWith(`node:${node.runId}:stopping:`))
-    .map((r) => (JSON.parse(r.data) as { outcome: string }).outcome);
-  const failed = { type: 'result', subtype: 'error', is_error: true, result: 'terminated' };
-  dbApi.insertEvent(node.missionId, 'result', failed);
-  setStoppingForTest(node.missionId, true);
-  try {
-    workflowBusEvent({ kind: 'event', missionId: node.missionId, type: 'result', payload: failed, timestamp: Date.now() } as BusEvent);
-    assert.deepEqual(nodeOutcomes(), [], 'not closed by the result of a stopping mission');
-  } finally {
-    setStoppingForTest(node.missionId, false);
-  }
-  workflowBusEvent({ kind: 'mission_complete', missionId: node.missionId, status: 'terminated', exitCode: null, reason: 'user_stop' } as BusEvent);
-  assert.deepEqual(nodeOutcomes(), ['planned_stop']);
-  cancelRun(node.runId);
+  // (3) Workflow nodes of a stopping mission: the result is classified now,
+  // never ignored (ga1bcodex10 #1 #2: a quota pause may send no mission_complete;
+  // a valid output flushed in the grace period still counts).
+  const nodeRun = (id: string, payload: Record<string, unknown>) => {
+    const node = workflowNodeFixture(agent, { nodeId: id });
+    dbApi.insertEvent(node.missionId, 'result', payload);
+    setStoppingForTest(node.missionId, true);
+    try {
+      workflowBusEvent({ kind: 'event', missionId: node.missionId, type: 'result', payload, timestamp: Date.now() } as BusEvent);
+    } finally {
+      setStoppingForTest(node.missionId, false);
+    }
+    const outcomes = inbox('outcome')
+      .filter((r) => JSON.parse(r.data).workKey?.startsWith(`node:${node.runId}:${id}:`))
+      .map((r) => (JSON.parse(r.data) as { outcome: string }).outcome);
+    const port = dbApi.listWorkflowRunNodes(node.runId).find((n) => n.node_id === id)?.taken_port ?? null;
+    workflowBusEvent({ kind: 'mission_complete', missionId: node.missionId, status: 'terminated', exitCode: null, reason: 'user_stop' } as BusEvent);
+    cancelRun(node.runId);
+    return { outcomes, port };
+  };
+  const stopped = nodeRun('stop-error', { type: 'result', subtype: 'error', is_error: true, result: 'terminated' });
+  assert.deepEqual(stopped.outcomes, ['planned_stop'], 'an error flushed while stopping is the stop');
+  const limited = nodeRun('stop-429', { type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: 'rate limited' });
+  assert.deepEqual(limited.outcomes, ['quota'], 'a 429 in the result closes the node as quota at once');
+  const valid = nodeRun('stop-ok', { type: 'result', subtype: 'success', is_error: false, result: 'done', usage: { input_tokens: 5, output_tokens: 7 } });
+  assert.ok(valid.port && valid.port !== 'error', `a valid output in the grace period keeps its route (port ${valid.port})`);
+  assert.ok(!valid.outcomes.some((o) => o !== 'completed'), `no failure kind for a valid output: ${valid.outcomes.join(',')}`);
+
+  // (4) The turn finished before the cancel took effect: its answer stands (ga1bcodex10 #3).
+  const raced = open();
+  dbApi.insertEvent(raced.recipient, 'turn_interrupted', { type: 'turn_interrupted', resumable: true, backend: 'acp', turn_active: true });
+  dbApi.insertEvent(raced.recipient, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'All green.' });
+  completeRequestReplies(raced.recipient, 'completed');
+  assert.deepEqual(outcomesOf(raced.requestId), ['completed']);
 });
 
 test('C2: supervision off writes no workflow-node or request evidence', () => {

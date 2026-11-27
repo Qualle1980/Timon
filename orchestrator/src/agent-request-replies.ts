@@ -108,7 +108,10 @@ function turnReply(events: EventRow[], terminal?: string, endKind?: OutcomeKind)
       // the usage limit that attempt hit.
       if (p.timon_steered === true || p.timon_not_sent === true) { rateLimited = false; continue; }
       if (isQuotaAnswer(p)) rateLimited = true;
-      if (interrupted && !rateLimited && !transientFailure(p)) {
+      // A turn that finished before the cancel took effect still answers.
+      const cut = p.subtype === 'cancelled' || p.is_error === true
+        || (typeof p.subtype === 'string' && p.subtype.startsWith('error'));
+      if (interrupted && cut && !rateLimited && !transientFailure(p)) {
         return { text: 'The request was interrupted before a response was completed.', kind: 'planned_stop' };
       }
       if (p.is_error === true || (typeof p.subtype === 'string' && p.subtype.startsWith('error'))) {

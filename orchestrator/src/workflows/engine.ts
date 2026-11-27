@@ -646,9 +646,6 @@ export function completeWorkflowTurn(missionId: string, payload: unknown): void 
   const { definition } = load(mission.workflow_run_id);
   const node = definition.nodes.find((item) => item.id === nodeId);
   if (!node || node.config.completion === 'explicit') return;
-  // A mission being stopped: its `mission_complete` closes the node with the
-  // stop's reason, not the error result its CLI flushed on the way out.
-  if (isStopping(missionId)) return;
   // A zero-token "usage limit" answer is a failed turn for the runner
   // (turnResultOutcome), so it never takes the node's success route.
   const quotaAnswer = isQuotaAnswer(payload);
@@ -657,7 +654,9 @@ export function completeWorkflowTurn(missionId: string, payload: unknown): void 
     // recognizer) is not a failure of the agent's work.
     const limited = quotaAnswer || bestRateLimit(dbApi.listEvents(missionId).map((e) => ({ type: e.type, payload: parsePayload(e.payload) })));
     finishAgentNode(mission.workflow_run_id, nodeId, 'error', resultFailureMessage(payload), {}, 'failed',
-      limited ? 'quota' : 'failed_terminal');
+      // A failure flushed while Timon stops the mission is the stop's, not the work's;
+      // the node still closes now (a quota pause may never send mission_complete).
+      limited ? 'quota' : isStopping(missionId) ? 'planned_stop' : 'failed_terminal');
   }
   else {
     const result = parseAgentOutput(payload);
