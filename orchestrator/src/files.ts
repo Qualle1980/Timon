@@ -16,13 +16,13 @@ import {
   closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync,
   unlinkSync, writeFileSync,
 } from 'node:fs';
-import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { MAX_LOCAL_MEDIA_BYTES, MediaError, mediaHeaders, sniffMedia } from './chat-media.js';
 import { safeAttachmentName } from './chat-attachments.js';
 import type { OpenedFile } from './media-send.js';
 import { chooseRevealLane, getHost, type RevealVia } from './host/index.js';
 import { toPosixRelative } from './host/portable-names.js';
-import { agentDir } from './paths.js';
+import { agentDir, TIMON_HOME, WORKSPACE_DIR } from './paths.js';
 import { existsSync } from 'node:fs';
 import { cwdProblem } from './cwd-check.js';
 import { readFileSync as readFile } from 'node:fs';
@@ -59,7 +59,7 @@ export type FileBody = {
 
 export type ReadResult = DirListing | FileBody;
 
-function loadAgentCwd(agentName: string): string {
+function loadAgentCwd(agentName: string, native = false): string {
   const cfgPath = join(agentDir(agentName), 'config.json');
   if (!existsSync(cfgPath)) {
     throw new Error(`agent not found: ${agentName}`);
@@ -72,7 +72,7 @@ function loadAgentCwd(agentName: string): string {
   if (problem === 'cwd not found') throw new Error(`agent cwd does not exist on disk: ${cfg.cwd}`);
   if (problem) throw new Error(`agent ${problem}: ${cfg.cwd}`);
   // Resolve the real path once so symlinked roots are anchored.
-  return realpathSync(cfg.cwd);
+  return native ? realpathSync.native(cfg.cwd) : realpathSync(cfg.cwd);
 }
 
 /** Verify the requested relative path stays inside the sandboxed root.
@@ -133,6 +133,137 @@ function isHidden(name: string): boolean {
   return HIDDEN_PREFIXES.includes(name) || name.startsWith('.DS_Store');
 }
 
+type MissionFilePolicy = Readonly<{ home: string; workspace: string }>;
+
+type AgentFileScope = {
+  root: string;
+  resolvePath: (rel: string, allowMissing?: boolean) => string;
+  entry: (rel: string) => string;
+  destination?: (path: string) => void;
+  visible?: (path: string) => boolean;
+};
+
+export const missionFilePolicy: MissionFilePolicy = { home: TIMON_HOME, workspace: WORKSPACE_DIR };
+
+function refuseMissionPath(): never {
+  throw new MediaError(403, 'path refused by mission file policy', 'path_refused');
+}
+
+function checkMissionSpelling(rel: string): void {
+  assertLocalRelative(rel);
+  // Win32 streams and DOS trimming can change which entry an operation opens.
+  if (process.platform === 'win32' && (rel.includes(':') || rel.split(/[\\/]/).some(
+    (part) => part !== '.' && part !== '..' && /[. ]$/.test(part),
+  ))) refuseMissionPath();
+}
+
+function pathParts(path: string): string[] {
+  return path.slice(parse(path).root.length).split(sep).filter(Boolean);
+}
+
+function containsNative(parent: string, child: string): boolean {
+  if (child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep)) return true;
+  // Some volumes accept alternate case or Unicode spellings of a directory.
+  const depth = pathParts(parent).length;
+  const parts = pathParts(child);
+  if (parts.length < depth) return false;
+  const prefix = join(parse(child).root, ...parts.slice(0, depth));
+  const a = statSync(parent, { bigint: true, throwIfNoEntry: false });
+  const b = statSync(prefix, { bigint: true, throwIfNoEntry: false });
+  if (!a || !b || a.dev !== b.dev) return false;
+  if (a.ino === 0n || b.ino === 0n) refuseMissionPath();
+  return a.ino === b.ino;
+}
+
+function agentFileScope(agentName: string, policy?: MissionFilePolicy): AgentFileScope {
+  const root = loadAgentCwd(agentName, policy !== undefined);
+  if (!policy) return {
+    root,
+    resolvePath: (rel: string) => safeResolve(root, rel),
+    entry: (rel: string) => resolveEntry(root, rel),
+  };
+
+  let home: string;
+  let homeParent: string;
+  let workspace: string | undefined;
+  try {
+    home = realpathSync.native(policy.home);
+    homeParent = realpathSync.native(dirname(resolve(policy.home)));
+    // As in the host fence, only the configured workspace qualifies, including
+    // the legacy shared cwd. A redirect cannot make another private zone a workspace.
+    const entry = lstatSync(policy.workspace, { throwIfNoEntry: false });
+    if (entry?.isDirectory() && !entry.isSymbolicLink()) {
+      const real = realpathSync.native(policy.workspace);
+      const parent = dirname(real);
+      if (containsNative(home, parent) && containsNative(parent, home)
+        && basename(real).toLowerCase() === basename(policy.workspace).toLowerCase()
+        && containsNative(real, root)) workspace = root;
+    }
+  } catch {
+    refuseMissionPath();
+  }
+
+  const check = (path: string, destructive = false): void => {
+    if (containsNative(home, path) && !(workspace && containsNative(workspace, path))) refuseMissionPath();
+    if (destructive && (containsNative(path, home) || containsNative(path, homeParent))) refuseMissionPath();
+  };
+  check(root);
+
+  const inspect = (path: string, allowMissing: boolean, destructive = false): string => {
+    checkMissionSpelling(basename(path));
+    let real: string;
+    try {
+      const entry = lstatSync(path, { throwIfNoEntry: false });
+      // A broken link has an entry but cannot be resolved, even for creation.
+      real = entry ? realpathSync.native(path) : path;
+      if (!entry && !allowMissing) refuseMissionPath();
+    } catch {
+      refuseMissionPath();
+    }
+    check(real, destructive);
+    return real;
+  };
+  const prefix = root.endsWith(sep) ? root : root + sep;
+  const resolveLexical = (rel: string): string => {
+    checkMissionSpelling(rel);
+    const lexical = lexicalResolve(root, rel);
+    if (lexical !== root && !lexical.startsWith(prefix)) throw new Error('path escapes agent cwd');
+    return lexical;
+  };
+  const resolvePath = (rel: string, allowMissing = false): string => {
+    const lexical = resolveLexical(rel);
+    if (lexical === root) return root;
+    let target = root;
+    // Resolve each existing parent before a missing suffix can be used.
+    for (const part of lexical.slice(prefix.length).split(sep)) {
+      target = inspect(join(target, part), allowMissing);
+      if (!containsNative(root, target)) throw new Error('path escapes agent cwd');
+    }
+    return target;
+  };
+  return {
+    root,
+    resolvePath,
+    entry: (rel: string) => {
+      const lexical = resolveLexical(rel);
+      if (lexical === root) throw new Error('path escapes agent cwd');
+      const parent = resolvePath(dirname(lexical).slice(prefix.length));
+      const path = join(parent, basename(lexical));
+      inspect(path, false, true);
+      return path;
+    },
+    destination: (path: string) => { inspect(path, true); },
+    visible: (path: string) => {
+      try {
+        inspect(path, false);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
 export function sniffBinary(buf: Buffer): boolean {
   // First 8 KB sample — NUL byte is a strong signal.
   const sample = buf.subarray(0, Math.min(buf.length, 8192));
@@ -142,9 +273,9 @@ export function sniffBinary(buf: Buffer): boolean {
   return false;
 }
 
-export function browseAgentFiles(agentName: string, relPath: string): ReadResult {
-  const root = loadAgentCwd(agentName);
-  const target = safeResolve(root, relPath);
+export function browseAgentFiles(agentName: string, relPath: string, policy?: MissionFilePolicy): ReadResult {
+  const { root, resolvePath, visible } = agentFileScope(agentName, policy);
+  const target = resolvePath(relPath);
   const st = statSync(target);
   const relFromRoot = relFrom(root, target);
 
@@ -152,6 +283,7 @@ export function browseAgentFiles(agentName: string, relPath: string): ReadResult
     const raw = readdirSync(target, { withFileTypes: true });
     const entries: DirEntry[] = raw
       .filter((d) => !isHidden(d.name))
+      .filter((d) => !visible || visible(join(target, d.name)))
       .map((d) => {
         const childAbs = join(target, d.name);
         let size = 0, modified = 0;
@@ -236,6 +368,7 @@ export function writeAgentFile(
   agentName: string,
   relPath: string,
   content: string,
+  policy?: MissionFilePolicy,
 ): WriteResult {
   if (typeof relPath !== 'string' || relPath.length === 0) {
     throw new Error('path required');
@@ -246,8 +379,8 @@ export function writeAgentFile(
   if (writeDenied(relPath)) {
     throw new Error(`writes refused under this path: ${relPath}`);
   }
-  const root = loadAgentCwd(agentName);
-  const target = safeResolve(root, relPath);
+  const { root, resolvePath } = agentFileScope(agentName, policy);
+  const target = resolvePath(relPath, true);
   if (writeDeniedAt(root, relPath, target)) {
     throw new Error(`writes refused under this path: ${relPath}`);
   }
@@ -259,7 +392,7 @@ export function writeAgentFile(
       throw new Error(`refusing to overwrite non-file: ${relPath}`);
     }
   } else {
-    // The components safeResolve re-attached do not exist yet, so the
+    // The components resolution re-attached do not exist yet, so the
     // folders made here are real ones under an ancestor proven inside root.
     mkdirSync(dirname(target), { recursive: true });
   }
@@ -277,12 +410,13 @@ export function writeAgentFile(
 export function deleteAgentPath(
   agentName: string,
   relPath: string,
+  policy?: MissionFilePolicy,
 ): { kind: 'deleted'; path: string } {
   if (!relPath) throw new Error('path required');
   if (writeDenied(relPath)) throw new Error(`deletes refused under this path: ${relPath}`);
-  const root = loadAgentCwd(agentName);
+  const { root, entry } = agentFileScope(agentName, policy);
   if (lexicalResolve(root, relPath) === root) throw new Error('cannot delete the agent root');
-  const target = resolveEntry(root, relPath);
+  const target = entry(relPath);
   if (writeDeniedAt(root, relPath, target)) throw new Error(`deletes refused under this path: ${relPath}`);
   const st = lstatSync(target, { throwIfNoEntry: false });
   if (!st) throw new Error(`not found: ${relPath}`);
@@ -298,11 +432,12 @@ export function deleteAgentPath(
 export function mkdirAgentPath(
   agentName: string,
   relPath: string,
+  policy?: MissionFilePolicy,
 ): { kind: 'dir'; path: string } {
   if (!relPath) throw new Error('path required');
   if (writeDenied(relPath)) throw new Error(`mkdir refused under this path: ${relPath}`);
-  const root = loadAgentCwd(agentName);
-  const target = safeResolve(root, relPath);
+  const { root, resolvePath } = agentFileScope(agentName, policy);
+  const target = resolvePath(relPath, true);
   if (writeDeniedAt(root, relPath, target)) throw new Error(`mkdir refused under this path: ${relPath}`);
   if (existsSync(target)) {
     const st = statSync(target);
@@ -323,17 +458,19 @@ export function moveAgentPath(
   agentName: string,
   fromRel: string,
   toDirRel: string,
+  policy?: MissionFilePolicy,
 ): { kind: 'moved'; from: string; path: string } {
   const from = (fromRel || '').replace(/^\/+/, '').replace(/\/+$/, '');
   if (!from) throw new Error('path required');
-  const root = loadAgentCwd(agentName);
-  const src = resolveEntry(root, from);
+  const { root, resolvePath, entry, destination } = agentFileScope(agentName, policy);
+  const src = entry(from);
   if (!lstatSync(src, { throwIfNoEntry: false })) throw new Error(`not found: ${from}`);
-  const destDir = safeResolve(root, toDirRel || '');
+  const destDir = resolvePath(toDirRel || '');
   if (!existsSync(destDir) || !statSync(destDir).isDirectory()) {
     throw new Error(`not a folder: ${toDirRel || '/'}`);
   }
   const dest = join(destDir, basename(src));
+  destination?.(dest);
   const destRel = relFrom(root, dest);
   if (writeDeniedAt(root, from, src) || writeDenied(destRel)) {
     throw new Error(`moves refused under this path: ${from}`);
@@ -354,18 +491,21 @@ export function renameAgentPath(
   agentName: string,
   relPath: string,
   newName: string,
+  policy?: MissionFilePolicy,
 ): { kind: 'renamed'; from: string; path: string } {
   const name = (newName || '').trim();
   if (!name || name === '.' || name === '..' || /[\\/]/.test(name) || name.includes('\0')) {
     throw new Error('invalid name');
   }
+  if (policy) checkMissionSpelling(newName);
   const from = (relPath || '').replace(/^\/+/, '').replace(/\/+$/, '');
   if (!from) throw new Error('path required');
-  const root = loadAgentCwd(agentName);
-  const src = resolveEntry(root, from);
+  const { root, entry, destination } = agentFileScope(agentName, policy);
+  const src = entry(from);
   const srcStat = lstatSync(src, { throwIfNoEntry: false });
   if (!srcStat) throw new Error(`not found: ${from}`);
   const dest = join(dirname(src), name);
+  destination?.(dest);
   const destRel = relFrom(root, dest);
   if (writeDeniedAt(root, from, src) || writeDenied(destRel)) {
     throw new Error(`renames refused under this path: ${from}`);
@@ -573,12 +713,13 @@ function assertLocalRelative(rel: string): void {
  * over the size bound, 415 for anything the viewer will not put in front of a
  * browser. The descriptor the caller streams from is the one checked here.
  */
-export function openAgentFileRaw(agentName: string, relPath: string): OpenedFile {
+export function openAgentFileRaw(agentName: string, relPath: string, policy?: MissionFilePolicy): OpenedFile {
   assertLocalRelative(relPath);
   let target: string;
   try {
-    target = safeResolve(loadAgentCwd(agentName), relPath);
+    target = agentFileScope(agentName, policy).resolvePath(relPath);
   } catch (err) {
+    if (policy && err instanceof MediaError) throw err;
     const message = (err as Error).message;
     if (message === 'path escapes agent cwd') throw new MediaError(403, message, 'outside_cwd');
     if (message.startsWith('agent not found')) throw new MediaError(404, message);

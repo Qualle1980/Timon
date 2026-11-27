@@ -3,9 +3,11 @@
  * require the matching permission. Ephemeral no longer trusts
  * `X-TIMON-Agent`. Isolated TIMON_HOME, witness on 127.0.0.1:0.
  */
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync, unlinkSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, symlinkSync, writeFileSync, unlinkSync, utimesSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
@@ -13,7 +15,23 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import { grantTestPermissions, postTestAccount } from '../../../tests/helpers/accounts.js';
 
-process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-agents-secu1-'));
+const filesRoot = mkdtempSync(join(tmpdir(), 'timon-agents-secu1-'));
+const stateParent = join(filesRoot, 'state-parent');
+const privateHome = join(stateParent, 'Timon Private State');
+mkdirSync(privateHome, { recursive: true });
+const linkedHome = join(filesRoot, 'linked-home');
+const directoryLink = process.platform === 'win32' ? 'junction' : 'dir';
+function tryDirectoryLink(target: string, link: string): string | undefined {
+  try {
+    symlinkSync(target, link, directoryLink);
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    if (code !== 'EPERM' && code !== 'EACCES' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP') throw err;
+    return `directory links are unavailable on the test volume (${code})`;
+  }
+}
+const linkedHomeSkip = tryDirectoryLink(privateHome, linkedHome);
+process.env.TIMON_HOME = linkedHomeSkip ? privateHome : linkedHome;
 await import('../../../tests/helpers/paid-license.js');
 await import('../../../tests/helpers/claude-provider.js');
 
@@ -438,6 +456,121 @@ test('a file outside the agent folder opens only with files:external, as an abso
   assert.equal(readdirSync(outside).length, 1, 'a write never creates a file');
 });
 
+test('workspace files are scoped to the mission agent and external files require a non-mission caller', async (t) => {
+  const { listAgents, upsertAgent, setAgentOrchestrates } = await import('../../agent.js');
+  const { mayDelegate } = await import('../../agent-orchestration.js');
+  const { licenseState, setLicenseState } = await import('../../license/runtime.js');
+  const { hashApiToken, issueMissionApiToken } = await import('../../users/api-tokens.js');
+  const previousLicense = licenseState();
+  t.after(() => setLicenseState(previousLicense));
+  setLicenseState({ ...previousLicense, planId: 'internal', expiresAt: new Date(Date.now() + 60_000).toISOString() });
+
+  const root = mkdtempSync(join(tmpdir(), 'timon-files-scope-'));
+  const own = 'Scope.Caf\u00e9';
+  const foreign = 'scope.stranger';
+  const subordinate = 'scope.subordinate';
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  for (const name of [own, foreign, subordinate]) {
+    const cwd = join(root, name);
+    mkdirSync(cwd);
+    writeFileSync(join(cwd, 'note.txt'), 'original');
+    writeFileSync(join(cwd, 'pic.png'), png);
+    upsertAgent({ name, system_prompt: 'Files fixture', config: { cwd, role: 'coder' } });
+  }
+  setAgentOrchestrates(own, [subordinate]);
+  assert.equal(mayDelegate(own, subordinate, listAgents(), null), true);
+  assert.equal(mayDelegate(own, foreign, listAgents(), null), false);
+
+  const ownerId = (setup.json as { user: { id: string } }).user.id;
+  const issueToken = (agent: string): string => {
+    const missionId = randomUUID();
+    dbApi.createMission(missionId, agent, 'Files fixture', undefined, ownerId);
+    const token = issueMissionApiToken(missionId);
+    assert.deepEqual(dbApi.getLiveApiToken(hashApiToken(token))?.permissions, ['*']);
+    return token;
+  };
+  const mission = { authorization: `Bearer ${issueToken(own)}` };
+  const session = { cookie: `${SESSION_COOKIE}=${encodeURIComponent(adminCookie)}` };
+  const request = (method: string, route: string, path: string, auth: Record<string, string>, query = '') => fetch(
+    `${base}${route}?path=${encodeURIComponent(path)}${query}`,
+    { method, headers: { 'content-type': 'text/plain', ...auth }, body: method === 'PUT' ? 'edited' : undefined },
+  );
+  const expectOutOfScope = async (res: Response, label: string) => {
+    assert.equal(res.status, 403, label);
+    assert.equal(((await res.json()) as { code: string }).code, 'out_of_scope', label);
+  };
+  const files = (name: string) => `/api/agents/${encodeURIComponent(name)}/files`;
+  const workspaceRequests = [
+    { method: 'GET', suffix: '', path: 'note.txt' },
+    { method: 'GET', suffix: '/raw', path: 'pic.png' },
+    { method: 'POST', suffix: '', path: 'created.txt' },
+    { method: 'PUT', suffix: '', path: 'note.txt' },
+    { method: 'DELETE', suffix: '', path: 'created.txt' },
+  ];
+
+  for (const name of [foreign, subordinate]) {
+    const cwd = join(root, name);
+    const destination = join(cwd, 'destination');
+    mkdirSync(destination);
+    for (const { method, suffix, path } of workspaceRequests) {
+      const target = method === 'DELETE' ? 'note.txt' : path;
+      await expectOutOfScope(await request(method, files(name) + suffix, target, mission), `${method} ${name}${suffix}`);
+    }
+    for (const [path, query] of [
+      ['new-folder', '&action=mkdir'],
+      ['note.txt', '&action=rename&name=renamed.txt'],
+      ['note.txt', '&action=move&to=destination'],
+    ]) {
+      await expectOutOfScope(await request('POST', files(name), path, mission, query), `${name} ${query}`);
+    }
+    assert.deepEqual(readdirSync(cwd).sort(), ['destination', 'note.txt', 'pic.png']);
+    assert.deepEqual(readdirSync(destination), []);
+    assert.equal(readFileSync(join(cwd, 'note.txt'), 'utf8'), 'original');
+    assert.deepEqual(readFileSync(join(cwd, 'pic.png')), png);
+  }
+
+  const missing = 'scope.missing';
+  await expectOutOfScope(await request('GET', files(missing), 'note.txt', {
+    authorization: `Bearer ${issueToken(missing)}`,
+  }), 'mission without an agent folder');
+
+  for (const [name, auth, cwd] of [
+    [own.toLowerCase().normalize('NFD'), mission, join(root, own)],
+    [foreign, session, join(root, foreign)],
+  ] as const) {
+    for (const { method, suffix, path } of workspaceRequests) {
+      const res = await request(method, files(name) + suffix, path, auth);
+      assert.equal(res.status, 200, `${method} ${name}${suffix}`);
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (suffix === '/raw') assert.deepEqual(bytes, png);
+      if (method === 'POST') assert.equal(readFileSync(join(cwd, path), 'utf8'), '');
+    }
+    assert.deepEqual(readdirSync(cwd).sort(), name === foreign
+      ? ['destination', 'note.txt', 'pic.png']
+      : ['note.txt', 'pic.png']);
+    assert.equal(readFileSync(join(cwd, 'note.txt'), 'utf8'), 'edited');
+  }
+
+  const outsideNote = join(root, 'outside.txt');
+  const outsideImage = join(root, 'outside.png');
+  writeFileSync(outsideNote, 'external');
+  writeFileSync(outsideImage, png);
+  for (const { method, suffix, path } of [
+    { method: 'GET', suffix: '/external', path: outsideNote },
+    { method: 'GET', suffix: '/external/raw', path: outsideImage },
+    { method: 'PUT', suffix: '/external', path: outsideNote },
+  ]) {
+    const label = `${method} ${suffix}`;
+    await expectOutOfScope(await request(method, files(own) + suffix, path, mission), label);
+    assert.equal(readFileSync(outsideNote, 'utf8'), 'external');
+    const res = await request(method, files(own) + suffix, path, session);
+    assert.equal(res.status, 200, label);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (suffix.endsWith('/raw')) assert.deepEqual(bytes, png);
+  }
+  assert.equal(readFileSync(outsideNote, 'utf8'), 'edited');
+});
+
 test('skill creation persists markdown and rejects anonymous callers', async () => {
   const body = { id: 'contract-skill', content: '# Contract\n\nInstructions é\r\n' }; // french-ok: a non-ASCII byte the skill round-trips
   assert.equal((await call('POST', '/api/skills', { body })).status, 401);
@@ -445,6 +578,166 @@ test('skill creation persists markdown and rejects anonymous callers', async () 
   assert.equal(created.status, 200);
   const { skillFile } = await import('../../paths.js');
   assert.equal(readFileSync(skillFile(body.id), 'utf8'), body.content);
+});
+
+test('mission file routes protect Timon state inside the agent cwd', async (t) => {
+  const { upsertAgent } = await import('../../agent.js');
+  const { ONBOARDING_WORKSPACE_DIR, WORKSPACE_DIR } = await import('../../paths.js');
+  const { issueMissionApiToken } = await import('../../users/api-tokens.js');
+  const ownerId = (setup.json as { user: { id: string } }).user.id;
+  const agentCaller = (name: string, cwd: string) => {
+    upsertAgent({ name, system_prompt: 'Files fixture', config: { cwd, role: 'coder' } });
+    const missionId = randomUUID();
+    dbApi.createMission(missionId, name, 'Files fixture', undefined, ownerId);
+    return { bearer: issueMissionApiToken(missionId) };
+  };
+  const mission = agentCaller('private.files', filesRoot);
+  const files = '/api/agents/private.files/files';
+  const home = relative(filesRoot, privateHome);
+  const parent = relative(filesRoot, stateParent);
+  const privateDir = join(privateHome, 'private-files-fixture');
+  const note = join(home, 'private-files-fixture', 'note.txt');
+  const pic = join(home, 'private-files-fixture', 'pic.png');
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  mkdirSync(privateDir);
+  writeFileSync(join(filesRoot, note), 'private');
+  writeFileSync(join(filesRoot, pic), png);
+  mkdirSync(join(filesRoot, 'public'));
+  writeFileSync(join(filesRoot, 'public.txt'), 'public');
+  const request = (method: string, path: string, query = '', suffix = '', agent = files, auth = mission) =>
+    fetch(`${base}${agent}${suffix}?path=${encodeURIComponent(path)}${query}`, {
+      method,
+      headers: { authorization: `Bearer ${auth.bearer}`, 'content-type': 'text/plain' },
+      body: method === 'PUT' ? 'edited' : undefined,
+    });
+  const refuse = async (method: string, path: string, query = '', suffix = '') => {
+    const response = await request(method, path, query, suffix);
+    assert.equal(response.status, suffix === '/raw' ? 403 : 400, `${method} ${path}${query}${suffix}`);
+    await response.text();
+  };
+  const names = async (path: string) => {
+    const result = await call('GET', `${files}?path=${encodeURIComponent(path)}`, mission);
+    assert.equal(result.status, 200);
+    return (result.json as { entries: Array<{ name: string }> }).entries.map((entry) => entry.name);
+  };
+
+  assert.deepEqual(await names(parent), []);
+  await refuse('GET', home);
+  await refuse('GET', note);
+  await refuse('GET', pic, '', '/raw');
+  await refuse('PUT', note);
+  await refuse('PUT', join(home, 'new-parent', 'new.txt'));
+  await refuse('POST', join(home, 'new.txt'));
+  await refuse('POST', join(home, 'new-dir'), '&action=mkdir');
+  await refuse('DELETE', note);
+  await refuse('POST', note, '&action=rename&name=renamed.txt');
+  await refuse('POST', note, '&action=move&to=public');
+  await refuse('POST', 'public.txt', `&action=move&to=${encodeURIComponent(home)}`);
+  await refuse('GET', `public/../${note}`);
+  for (const path of [home, parent]) {
+    await refuse('DELETE', path);
+    await refuse('POST', path, '&action=rename&name=renamed');
+    await refuse('POST', path, '&action=move&to=public');
+  }
+  assert.deepEqual(readdirSync(privateDir).sort(), ['note.txt', 'pic.png']);
+  assert.equal(readFileSync(join(filesRoot, note), 'utf8'), 'private');
+  assert.deepEqual(readFileSync(join(filesRoot, pic)), png);
+  for (const name of ['new-parent', 'new.txt', 'new-dir', 'public.txt']) {
+    assert.equal(existsSync(join(privateHome, name)), false);
+  }
+  assert.deepEqual(readdirSync(join(filesRoot, 'public')), []);
+  assert.equal(readFileSync(join(filesRoot, 'public.txt'), 'utf8'), 'public');
+  assert.equal((await request('GET', 'public.txt')).status, 200);
+  const privateCwd = agentCaller('private.cwd', privateDir);
+  assert.equal((await request('GET', '', '', '', '/api/agents/private.cwd/files', privateCwd)).status, 400);
+
+  await t.test(process.platform === 'win32' ? 'configured home is a junction' : 'configured home is a symlink', { skip: linkedHomeSkip }, async () => {
+    const alias = basename(linkedHome);
+    assert.equal((await names('')).includes(alias), false);
+    await refuse('GET', join(alias, 'private-files-fixture', 'note.txt'));
+    await refuse('PUT', join(alias, 'missing', 'new.txt'));
+    await refuse('DELETE', alias);
+  });
+  const ancestorSkip = tryDirectoryLink(stateParent, join(filesRoot, 'state-alias'));
+  await t.test('linked ancestor of the home', { skip: ancestorSkip }, async () => {
+    const alias = join('state-alias', basename(privateHome));
+    assert.deepEqual(await names('state-alias'), []);
+    await refuse('GET', join(alias, 'private-files-fixture', 'note.txt'));
+    await refuse('POST', join(alias, 'missing'), '&action=mkdir');
+    await refuse('DELETE', 'state-alias');
+  });
+  const absent = join(privateHome, 'absent');
+  mkdirSync(absent);
+  const brokenSkip = tryDirectoryLink(absent, join(filesRoot, 'broken'));
+  rmdirSync(absent);
+  await t.test('broken link', { skip: brokenSkip }, async () => {
+    assert.equal((await names('')).includes('broken'), false);
+    await refuse('PUT', join('broken', 'new.txt'));
+    await refuse('DELETE', 'broken');
+    assert.equal(existsSync(absent), false);
+  });
+  const caseAlias = join(parent, basename(privateHome).toUpperCase());
+  await t.test('case alias', {
+    skip: existsSync(join(filesRoot, caseAlias)) ? false : 'the test volume is case-sensitive',
+  }, async () => {
+    await refuse('GET', join(caseAlias, 'private-files-fixture', 'note.txt'));
+    await refuse('PUT', join(caseAlias, 'missing', 'new.txt'));
+  });
+  await t.test('Windows short name', { skip: process.platform === 'win32' ? false : '8.3 aliases require Windows' }, async (st) => {
+    const shortPath = execFileSync(process.env.ComSpec ?? 'cmd.exe', [
+      '/d', '/v:off', '/c', 'for %I in ("%TIMON_TEST_LONG_PATH%") do @echo %~sI',
+    ], {
+      encoding: 'utf8', windowsVerbatimArguments: true,
+      env: { ...process.env, TIMON_TEST_LONG_PATH: privateHome },
+    }).trim();
+    const shortName = basename(shortPath);
+    assert.ok(shortName);
+    if (shortName.toLowerCase() === basename(privateHome).toLowerCase()) {
+      st.skip('the test volume did not assign an 8.3 alias');
+      return;
+    }
+    const alias = join(parent, shortName);
+    assert.ok(existsSync(join(filesRoot, alias)));
+    await refuse('GET', join(alias, 'private-files-fixture', 'note.txt'));
+    await refuse('PUT', join(alias, 'missing', 'new.txt'));
+  });
+  await t.test('Windows trailing dots, spaces and streams', {
+    skip: process.platform === 'win32' ? false : 'these aliases use Windows path syntax',
+  }, async () => {
+    for (const suffix of ['.', ' ']) {
+      await refuse('GET', `${home}${suffix}/private-files-fixture/note.txt`);
+      await refuse('PUT', `${home}${suffix}/new.txt`);
+    }
+    await refuse('GET', `${note}::$DATA`);
+    await refuse('PUT', `${note}:new-stream`);
+  });
+
+  mkdirSync(ONBOARDING_WORKSPACE_DIR, { recursive: true });
+  for (const [name, cwd] of [['default.files', ONBOARDING_WORKSPACE_DIR], ['legacy.files', WORKSPACE_DIR]]) {
+    const auth = agentCaller(name, cwd);
+    const route = `/api/agents/${name}/files`;
+    for (const [method, path, query] of [
+      ['GET', '', ''],
+      ['POST', 'mission-folder', '&action=mkdir'],
+      ['PUT', 'mission-note.txt', ''],
+      ['POST', 'mission-note.txt', '&action=rename&name=renamed.txt'],
+      ['POST', 'renamed.txt', '&action=move&to=mission-folder'],
+      ['DELETE', 'mission-folder', ''],
+    ]) {
+      assert.equal((await request(method, path, query, '', route, auth)).status, 200, `${name} ${method} ${path}`);
+    }
+    assert.equal(existsSync(join(cwd, 'mission-folder')), false);
+  }
+  const session = { cookie: adminCookie };
+  const sessionFile = `${files}?path=${encodeURIComponent(note)}`;
+  assert.equal((await call('GET', sessionFile, session)).status, 200);
+  const saved = await fetch(`${base}${sessionFile}`, {
+    method: 'PUT',
+    headers: { cookie: `${SESSION_COOKIE}=${encodeURIComponent(adminCookie)}`, 'content-type': 'text/plain' },
+    body: 'session edit',
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(readFileSync(join(filesRoot, note), 'utf8'), 'session edit');
 });
 
 test('skill writes reject empty content and invalid payloads before writing', async () => {
