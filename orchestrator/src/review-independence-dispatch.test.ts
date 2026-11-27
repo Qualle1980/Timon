@@ -15,7 +15,7 @@ process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 await import('../tests/helpers/paid-license.js');
 
 const { mountOfficialProviders, stubCliBinaries } = await import('../tests/helpers/official-providers.js');
-await stubCliBinaries('claude', 'grok');
+await stubCliBinaries('claude', 'grok', 'copilot');
 await mountOfficialProviders();
 const { db, dbApi } = await import('./db.js');
 const { routeReviewIndependently } = await import('./dispatcher.js');
@@ -118,4 +118,13 @@ test('switchMissionBackend refuses to move a review mission onto the builder ven
   dbApi.createMission(missionId, 'reviewer', 'review it');
   db.prepare('UPDATE missions SET task_id = ?, backend_override = ? WHERE id = ?').run(review.id, 'grok', missionId);
   await assert.rejects(() => switchMissionBackend(missionId, { backend: 'claude', cause: 'fallback' } as never), /would not keep the review independent/);
+});
+
+test('setMissionModel refuses a model of the builder vendor on a review mission (gateway picker)', async () => {
+  const { setMissionModel } = await import('./agent.js');
+  const review = chain('claude');
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, 'reviewer', 'review it');
+  db.prepare('UPDATE missions SET task_id = ?, backend_override = ? WHERE id = ?').run(review.id, 'copilot', missionId);
+  await assert.rejects(() => setMissionModel(missionId, 'claude-sonnet-4.6'), /would not keep the review independent/);
 });

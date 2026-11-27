@@ -3355,6 +3355,10 @@ export async function setMissionModel(
       `(claimed by ${backendForModel(model)})`,
     );
   }
+  // P15: on a gateway the model names the vendor; a review may not move onto a builder's one.
+  const reviewTask = m.task_id ? dbApi.getTask(m.task_id) : null;
+  const independence = reviewTask ? reviewIndependenceRefusal(reviewTask, backendName, model) : null;
+  if (independence) throw new Error(independence);
 
   const previousModel = m.model_override ?? cfg.model ?? null;
   // `setMissionLlmOverrides` writes BOTH columns: re-read the backend and

@@ -98,11 +98,12 @@ test('brands and model names map onto vendor families', () => {
 test('a replacement is judged on the model it would run: a gateway serving the builder vendor is skipped', () => {
   // codex here serves a claude model by default: it may not review claude's code.
   const route = independentReviewRoute('claude', null, deps({
-    candidates: () => ['codex', 'grok'],
-    candidateModel: (backend) => (backend === 'codex' ? 'claude-sonnet' : 'grok-4'),
+    // Same rank for both (neither is a preferred family), codex first: only its model rules it out.
+    candidates: () => ['codex', 'kimi'],
+    candidateModel: (backend) => (backend === 'codex' ? 'claude-sonnet' : 'kimi-k2'),
     family: (backend, model) => (model?.startsWith('claude') ? 'anthropic' : FAMILY[backend.split(':')[0]!] ?? null),
   }));
-  assert.deepEqual(route, { ok: true, backend: 'grok', model: 'grok-4', switched: true });
+  assert.deepEqual(route, { ok: true, backend: 'kimi', model: 'kimi-k2', switched: true });
 });
 
 test('a replacement with no default model is skipped (wrong: the agent model follows it to another provider)', () => {
