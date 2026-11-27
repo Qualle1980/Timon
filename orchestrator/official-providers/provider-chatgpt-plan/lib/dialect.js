@@ -33,6 +33,8 @@ export const MAX_TOOL_ROUNDS = 16;
 
 const RESPONSES_URL = 'https://api.openai.com/v1/responses';
 const MODELS_URL = 'https://api.openai.com/v1/models';
+/** A reasoning level name as the model list and the agent config carry it. */
+const LEVEL_NAME = /^[a-z][a-z0-9_-]{0,39}$/;
 const USAGE_SETTINGS_URL = 'https://chatgpt.com/settings/usage';
 const CONSENT_KV_KEY = 'backgroundConsent';
 
@@ -286,6 +288,9 @@ export function createChatgptPlanDialect(runtime, options) {
    */
   function openSession({ spawn, host, env: _env, launch }) {
     const model = spawn.cfg?.model;
+    // The agent's chosen level (agent editor offers the levels discoverModels reported).
+    const effort = typeof spawn.cfg?.reasoningEffort === 'string' && LEVEL_NAME.test(spawn.cfg.reasoningEffort)
+      ? spawn.cfg.reasoningEffort : null;
     /** @type {import('./request.js').InputMessage[]} */
     const messages = [];
     // Tools only when the host can run them: no callTool, no tools offered.
@@ -498,6 +503,7 @@ export function createChatgptPlanDialect(runtime, options) {
             });
             // SIWC guidance: serialize tool calls locally and say so.
             body.parallel_tool_calls = false;
+            if (effort) body.reasoning = { effort };
             pending = null;
             if (budget) {
               // Never cut silently: what this turn itself adds and cannot fit is not sent at all.
@@ -688,7 +694,14 @@ export function createChatgptPlanDialect(runtime, options) {
         const list = Array.isArray(body?.models) ? body.models : [];
         const models = list
           .filter((m) => m && m.visibility === 'list' && typeof m.slug === 'string' && m.slug)
-          .map((m) => ({ slug: m.slug }));
+          .map((m) => {
+            const levels = Array.isArray(m.supported_reasoning_levels)
+              ? m.supported_reasoning_levels
+                .map((l) => (l && typeof l === 'object' ? l.effort : l))
+                .filter((e) => typeof e === 'string' && LEVEL_NAME.test(e))
+              : [];
+            return levels.length > 0 ? { slug: m.slug, supportedReasoningLevels: levels } : { slug: m.slug };
+          });
         if (models.length === 0) throw new Error('chatgpt_models_empty');
         return models;
       } finally {
