@@ -24,6 +24,7 @@ const { dbApi } = await import('./db.js');
 const { createDaemonAuthMiddleware, ensureDaemonToken } = await import('./plugins-bundled/http/auth.js');
 const { createBodyParser } = await import('./kernel/body-parser.js');
 const { registerRoutes: memory } = await import('./plugins-bundled/memory/routes.js');
+const { registerRoutes: agentRoutes } = await import('./plugins-bundled/agents/routes.js');
 const { issueMissionApiToken } = await import('./users/api-tokens.js');
 const { SESSION_COOKIE, hashSessionToken, issueSessionToken } = await import('./users/session.js');
 const { invalidateSettingsCache, setSetting } = await import('./settings.js');
@@ -42,7 +43,9 @@ const CORPUS: Record<string, string> = {
   'Daily/2026-11-27.md': '# Friday\nWorked on the Obsidian adapter package P17.\n',
   '.obsidian/workspace.md': 'internal obsidian state about timon\n',
 };
-const VAULT = mkdtempSync(join(tmpdir(), 'timon-p17-vault-'));
+const WS = mkdtempSync(join(tmpdir(), 'timon-p17-ws-'));
+const VAULT = join(WS, 'vault');
+mkdirSync(VAULT);
 for (const [rel, text] of Object.entries(CORPUS)) {
   mkdirSync(join(VAULT, rel, '..'), { recursive: true });
   writeFileSync(join(VAULT, rel), text);
@@ -61,6 +64,8 @@ const person = createTestAccount(dbApi, { email: 'p17-person@example.test', name
 grantTestPermissions(dbApi, person.id, ['memory:write', 'agents:read', 'missions:read']);
 const noWrite = createTestAccount(dbApi, { email: 'p17-nowrite@example.test', name: 'P17 NoWrite', passwordHash: 'x' });
 grantTestPermissions(dbApi, noWrite.id, ['agents:read', 'missions:read']);
+const manager = createTestAccount(dbApi, { email: 'p17-manager@example.test', name: 'P17 Manager', passwordHash: 'x' });
+grantTestPermissions(dbApi, manager.id, ['agents:manage', 'agents:read', 'missions:read']);
 function sessionFor(userId: string): string {
   const token = issueSessionToken();
   dbApi.createSession({ tokenHash: hashSessionToken(token), userId, expiresAt: Date.now() + 3_600_000, userAgent: null, createdAt: Date.now() });
@@ -68,6 +73,13 @@ function sessionFor(userId: string): string {
 }
 const personSession = sessionFor(person.id);
 const noWriteSession = sessionFor(noWrite.id);
+const managerSession = sessionFor(manager.id);
+mkdirSync(agentDir('p17.ws'), { recursive: true });
+writeFileSync(join(agentDir('p17.ws'), 'system-prompt.md'), 'test');
+writeFileSync(join(agentDir('p17.ws'), 'config.json'), JSON.stringify({ cwd: WS, role: 'coder', backend: 'claude' }));
+const wsMission = 'b7f7c0de-0000-4000-8000-000000000018';
+dbApi.createMission(wsMission, 'p17.ws', 'p17 ws', undefined, manager.id);
+const wsMissionToken = issueMissionApiToken(wsMission);
 const missionId = 'b7f7c0de-0000-4000-8000-000000000017';
 dbApi.createMission(missionId, 'p17.coder', 'p17', undefined, person.id);
 const missionToken = issueMissionApiToken(missionId);
@@ -76,6 +88,7 @@ const app = express();
 app.use(createDaemonAuthMiddleware({ token: OPERATOR, required: true }));
 app.use(createBodyParser());
 memory(app);
+agentRoutes(app);
 const server = app.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -281,4 +294,85 @@ test('MCP: the tools exist with titles and a CLI worker finds the note through t
   const prop = await cat.runTool('vault_propose', { path: 'Ideas/mcp.md', content: 'via mcp\n', rationale: 'r' }, ctx) as any;
   assert.equal(prop.proposal.status, 'pending');
   assert.equal(existsSync(join(VAULT, 'Ideas/mcp.md')), false);
+});
+
+/* -- review round 1 -------------------------------------------------------- */
+test('R1 a mission cannot write, remove, move or mkdir inside the vault through the workspace file API; reads and siblings stay', async () => {
+  const asWs: Auth = { kind: 'bearer', token: wsMissionToken };
+  const before = snapshot();
+  const q = (p: string, extra = '') => `/api/agents/p17.ws/files?path=${encodeURIComponent(p)}${extra}`;
+  const put = (p: string) => fetch(`${base}${q(p)}`, { method: 'PUT', headers: { authorization: `Bearer ${wsMissionToken}`, 'content-type': 'text/plain' }, body: 'overwritten' });
+  writeFileSync(join(WS, 'sibling.txt'), 'a');
+  { const r0 = await put('sibling.txt'); assert.equal(r0.status, 200, 'control: a sibling file is writable ' + await r0.text()); }
+  assert.equal((await call('GET', q('vault/Ops/git-workflow.md'), asWs)).status, 200, 'reads stay allowed');
+  assert.notEqual((await put('vault/Ops/git-workflow.md')).status, 200, 'PUT into the vault');
+  assert.notEqual((await call('POST', q('vault/Ops/new.md'), asWs)).status, 200, 'POST create');
+  assert.notEqual((await call('POST', q('vault/Ops/newdir', '&action=mkdir'), asWs)).status, 200, 'mkdir');
+  assert.notEqual((await call('POST', q('vault/Ops/git-workflow.md', '&action=rename&name=x.md'), asWs)).status, 200, 'rename');
+  assert.notEqual((await call('POST', q('vault/Ops/git-workflow.md', '&action=move&to=.'), asWs)).status, 200, 'move out');
+  assert.notEqual((await call('DELETE', q('vault/Ops/git-workflow.md'), asWs)).status, 200, 'DELETE note');
+  assert.notEqual((await call('DELETE', q('vault'), asWs)).status, 200, 'DELETE the vault folder');
+  assert.equal(snapshot(), before);
+  assert.ok(existsSync(join(VAULT, 'Ops')));
+  assert.equal(existsSync(join(VAULT, 'Ops', 'newdir')), false);
+});
+
+test('R2 agents:manage alone does not approve a vault proposal', async () => {
+  const pr = await call('POST', '/api/vault/proposals', asMission, { path: 'Ideas/r2.md', content: 'r2\n', rationale: 'r' });
+  const id = pr.json.proposal.id as string;
+  assert.equal((await call('POST', `/api/vault/proposals/${id}/approve`, { kind: 'cookie', token: managerSession })).status, 403);
+  assert.equal(existsSync(join(VAULT, 'Ideas/r2.md')), false);
+  assert.equal((await call('POST', `/api/vault/proposals/${id}/reject`, { kind: 'cookie', token: managerSession })).status, 403);
+});
+
+test('R3 a proposal is bound to the vault it was made for', async () => {
+  const p = vault.proposeVaultChange(realVault, { path: 'Ideas/r3.md', content: 'r3\n', rationale: 'r' }, null);
+  const other = mkdtempSync(join(tmpdir(), 'timon-p17-other-'));
+  assert.throws(() => vault.approveVaultProposal(realpathSync(other), p.id, null), (e: any) => e.code === 'vault_changed');
+  setSetting('TIMON_VAULT_PATH', other);
+  invalidateSettingsCache();
+  try {
+    assert.equal((await call('POST', `/api/vault/proposals/${p.id}/approve`, asPerson)).status, 409);
+  } finally {
+    setSetting('TIMON_VAULT_PATH', VAULT);
+    invalidateSettingsCache();
+  }
+  assert.equal(existsSync(join(other, 'Ideas', 'r3.md')), false);
+  assert.equal(existsSync(join(VAULT, 'Ideas', 'r3.md')), false);
+});
+
+test('R5 a secret in the note path is rejected at proposal and at approval', () => {
+  assert.throws(() => vault.proposeVaultChange(realVault, { path: 'Ideas/ghp_abcdefghijklmnopqrstuvwxyz0123456789.md', content: 'x\n', rationale: 'r' }, null), (e: any) => e.code === 'secret_detected');
+  assert.throws(() => vault.proposeVaultChange(realVault, { path: 'Ideas/password=hunter2hunter2.md', content: 'x\n', rationale: 'r' }, null), (e: any) => e.code === 'secret_detected');
+  const p = vault.proposeVaultChange(realVault, { path: 'Ideas/r5.md', content: 'x\n', rationale: 'r' }, null);
+  const file = join(process.env.TIMON_HOME!, 'vault', 'proposals', `${p.id}.json`);
+  const j = JSON.parse(readFileSync(file, 'utf8'));
+  j.path = 'Ideas/AKIAABCDEFGHIJKLMNOP.md';
+  writeFileSync(file, JSON.stringify(j));
+  assert.throws(() => vault.approveVaultProposal(realVault, p.id, null), (e: any) => e.code === 'secret_detected');
+});
+
+test('R6 a vault that contains or sits inside TIMON_HOME is refused (adapter stays off)', () => {
+  const inside = join(process.env.TIMON_HOME!, 'inside');
+  mkdirSync(inside, { recursive: true });
+  try {
+    for (const bad of [tmpdir(), process.env.TIMON_HOME!, inside]) {
+      setSetting('TIMON_VAULT_PATH', bad);
+      invalidateSettingsCache();
+      assert.equal(vault.configuredVaultRoot(), null, bad);
+    }
+  } finally {
+    setSetting('TIMON_VAULT_PATH', VAULT);
+    invalidateSettingsCache();
+  }
+  assert.equal(vault.configuredVaultRoot(), realVault);
+});
+
+test('R4 the base hash is re-checked right before the rename', () => {
+  const target = join(VAULT, 'Ideas', 'guard.md');
+  mkdirSync(join(VAULT, 'Ideas'), { recursive: true });
+  writeFileSync(target, 'original\n');
+  assert.throws(() => vault.atomicWrite(target, 'new\n', () => { throw new vault.VaultError('proposal_stale', 'changed'); }), /changed/);
+  assert.equal(readFileSync(target, 'utf8'), 'original\n');
+  assert.deepEqual(readdirSync(join(VAULT, 'Ideas')).filter((n) => n.endsWith('.tmp')), []);
 });

@@ -18,7 +18,7 @@ import {
   realpathSync, renameSync, statSync, unlinkSync, writeSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { VAULT_DIR } from './paths.js';
+import { TIMON_HOME, VAULT_DIR } from './paths.js';
 import { settingStr } from './settings.js';
 
 export class VaultError extends Error {
@@ -48,6 +48,8 @@ export type VaultProposal = {
   diff: string;
   rationale: string;
   proposer: string | null;
+  /** Resolved vault root the proposal was made for. */
+  root: string;
   status: VaultProposalStatus;
   createdAt: number;
   decidedAt?: number;
@@ -61,10 +63,24 @@ export function configuredVaultRoot(): string | null {
   try { raw = String(settingStr('TIMON_VAULT_PATH') ?? '').trim(); } catch { return null; }
   if (!raw) return null;
   try {
-    return statSync(raw).isDirectory() ? realpathSync(raw) : null;
+    if (!statSync(raw).isDirectory()) return null;
+    const root = realpathSync(raw);
+    // Proposals, snapshots and the ledger live under TIMON_HOME: a vault that
+    // contains it (or sits in it) would put them in the vault tree.
+    let home = TIMON_HOME;
+    try { home = realpathSync(TIMON_HOME); } catch { /* not created yet */ }
+    if (samePathOrInside(root, home) || samePathOrInside(home, root)) return null;
+    return root;
   } catch {
     return null;
   }
+}
+
+function samePathOrInside(parent: string, child: string): boolean {
+  const a = process.platform === 'win32' ? parent.toLowerCase() : parent;
+  const b = process.platform === 'win32' ? child.toLowerCase() : child;
+  const rel = relative(a, b);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
 export function requireVaultRoot(): string {
@@ -131,7 +147,7 @@ function readLedger(): Record<string, string> {
 }
 
 /** Atomic write: temp file in the same folder, flushed, then renamed over the target. */
-export function atomicWrite(abs: string, data: string): void {
+export function atomicWrite(abs: string, data: string, beforeRename?: () => void): void {
   mkdirSync(dirname(abs), { recursive: true });
   const tmp = `${abs}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   const fd = openSync(tmp, 'w');
@@ -145,6 +161,7 @@ export function atomicWrite(abs: string, data: string): void {
   }
   closeSync(fd);
   try {
+    beforeRename?.();
     renameSync(tmp, abs);
   } catch (err) {
     try { unlinkSync(tmp); } catch { /* best effort */ }
@@ -267,6 +284,8 @@ export function proposeVaultChange(root: string, input: ProposeInput, proposer: 
   const op = input.operation === undefined ? 'write' : String(input.operation);
   if (op !== 'write') throw new VaultError('delete_blocked', `operation "${op}" is blocked: the vault adapter only creates or updates notes, it never removes or moves them`);
   const { abs, rel } = resolveVaultNote(root, input.path);
+  const pathSecrets = scanForSecrets(rel);
+  if (pathSecrets.length) throw new VaultError('secret_detected', `the note path contains what looks like a secret (${pathSecrets.join(', ')})`);
   if (typeof input.content !== 'string') throw new VaultError('content_invalid', 'content (the full new text of the note) is required');
   if (Buffer.byteLength(input.content) > VAULT_NOTE_MAX_BYTES) throw new VaultError('content_too_large', `a note may not exceed ${VAULT_NOTE_MAX_BYTES} bytes`);
   const rationale = typeof input.rationale === 'string' ? input.rationale.trim().slice(0, 1000) : '';
@@ -278,7 +297,7 @@ export function proposeVaultChange(root: string, input: ProposeInput, proposer: 
   const p: VaultProposal = {
     id: randomUUID(), path: rel, baseSha: before === null ? null : sha(before),
     content: input.content, diff: lineDiff(before ?? '', input.content), rationale,
-    proposer, status: 'pending', createdAt: Date.now(),
+    proposer, root, status: 'pending', createdAt: Date.now(),
   };
   saveProposal(p);
   return p;
@@ -289,8 +308,9 @@ export function approveVaultProposal(root: string, id: string, approver: string 
   const p = getVaultProposal(id);
   if (!p) throw new VaultError('proposal_not_found', 'no such proposal');
   if (p.status !== 'pending') throw new VaultError('proposal_decided', `the proposal is already ${p.status}`);
+  if (p.root !== root) throw new VaultError('vault_changed', 'the configured vault is not the one this proposal was made for');
   const { abs, rel } = resolveVaultNote(root, p.path);
-  const secrets = scanForSecrets(p.content);
+  const secrets = [...scanForSecrets(p.content), ...scanForSecrets(rel)];
   if (secrets.length) throw new VaultError('secret_detected', `the proposal contains what looks like a secret (${secrets.join(', ')})`);
   const exists = existsSync(abs);
   const current = exists ? readFileSync(abs, 'utf8') : null;
@@ -304,7 +324,10 @@ export function approveVaultProposal(root: string, id: string, approver: string 
     copyFileSync(abs, dest);
     backup = dest;
   }
-  atomicWrite(abs, p.content);
+  atomicWrite(abs, p.content, () => {
+    const now = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
+    if ((now === null ? null : sha(now)) !== p.baseSha) throw new VaultError('proposal_stale', 'the note changed while it was being written; ask for a fresh proposal');
+  });
   const ledger = readLedger();
   ledger[rel] = sha(p.content);
   atomicWrite(ledgerFile(), JSON.stringify(ledger, null, 2));
