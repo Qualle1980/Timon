@@ -14,6 +14,8 @@ import { createChatgptPlanDialect } from '../../official-providers/provider-chat
 import { registerAuthRoutes } from '../../official-providers/provider-chatgpt-plan/lib/auth-routes.js';
 import { CHATGPT_PLAN_PROFILE, CHATGPT_PLAN_MODELS } from '../../official-providers/provider-chatgpt-plan/lib/profile.js';
 import { DISPLAY_NAME, OAUTH_SESSION_SPEC } from '../../official-providers/provider-chatgpt-plan/lib/contract.js';
+import { toResponsesTools } from '../../official-providers/provider-chatgpt-plan/lib/tools.js';
+import { z } from 'zod';
 
 const TOKEN = 'chatgpt-plan-test-access-token';
 const RESPONSES_URL = 'https://api.openai.com/v1/responses';
@@ -569,4 +571,16 @@ test('refresh_not_ready is transient with retryAt; revoked maps cleanly (wrong: 
   assert.equal((await b.driver.prompt('Hi')).stopReason, 'error');
   assert.match(String(b.emitted.at(-1)?.payload.error), /revoked/);
   b.driver.close();
+});
+
+test('the wire copy of a host tool schema drops look-around/back-reference patterns the API refuses, keeps plain ones (wrong: invalid_json_schema from git_stage)', () => {
+  // Same pattern as host-tools/tools/git-write.ts NAMED_FILE: look-aheads.
+  const NAMED_FILE = /^(?![-:])(?!(?:.*[\/])?\.{1,2}(?:[\/]|$))[^*?[\] -]*[^*?[\] -\/]$/;
+  const input = z.object({ files: z.array(z.string().regex(NAMED_FILE)).min(1), sha: z.string().regex(/^[0-9a-f]{64}$/) }).strict();
+  const built = toResponsesTools([{ name: 'git_stage', description: 'stage', inputSchema: z.toJSONSchema(input) as Record<string, unknown> }]);
+  assert.ok(built);
+  const fn = (built.tools[0] as { tools: Array<{ parameters: any }> }).tools[0];
+  assert.equal(fn.parameters.properties.files.items.pattern, undefined);
+  assert.equal(fn.parameters.properties.sha.pattern, '^[0-9a-f]{64}$');
+  assert.ok(!JSON.stringify(fn.parameters).includes('(?!'));
 });
