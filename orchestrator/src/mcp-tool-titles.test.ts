@@ -25,6 +25,9 @@ const TITLED = [
   'agent_set_scope', 'agent_doc_list', 'agent_doc_get', 'agent_doc_put', 'agent_doc_rm', 'backends_list',
   'skill_list', 'skill_get', 'skill_attachment_list', 'skill_attach', 'skill_detach', 'skill_resolve', 'skill_reads',
   'skill_put', 'skill_rm', 'mcp_server_list', 'mcp_server_get', 'mcp_server_put', 'mcp_server_rm',
+  // mcp-tools-general.mjs (P13 S3b)
+  'general_plan_submit', 'general_memory_check', 'general_inventory_check', 'general_upstream_search',
+  'general_upstream_check', 'general_upstream_record', 'general_license_record',
   // mcp-tools-missions.mjs
   'mission_send', 'mission_steer', 'mission_status', 'mission_wait', 'mission_kill', 'stop_scope',
   'mission_permission_mode_get', 'mission_permission_mode_set', 'mission_summarize', 'mission_fork', 'mission_egress',

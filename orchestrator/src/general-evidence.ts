@@ -25,8 +25,8 @@ import type { Evidence, EvidenceKind, GateResult, Plan, PlanStep } from './gener
 export type EvidenceFailure = {
   ok: false;
   status: number;
-  code: 'general_only' | 'plan_not_found' | 'plan_not_editable' | 'plan_changed' | 'evidence_invalid' | 'plan_invalid'
-    | 'repo_not_in_scope' | 'repo_unavailable' | 'branch_unknown';
+  code: 'general_only' | 'general_plan_not_found' | 'general_plan_not_editable' | 'general_plan_changed' | 'general_evidence_invalid' | 'general_plan_invalid'
+    | 'general_repo_not_in_scope' | 'general_repo_unavailable' | 'general_branch_unknown';
   message: string;
 };
 export type EvidenceOk = { ok: true; evidence: readonly { id: string; kind: EvidenceKind; subject: string }[]; summary: unknown };
@@ -52,10 +52,10 @@ function actorOf(ctx: Ctx): Actor {
 
 /** A plan of this General that takes evidence now (draft, current version). */
 function draftPlan(ctx: Ctx, planId: unknown): Plan | EvidenceFailure {
-  if (typeof planId !== 'string' || !planId) return fail(400, 'evidence_invalid', 'planId is required');
+  if (typeof planId !== 'string' || !planId) return fail(400, 'general_evidence_invalid', 'planId is required');
   const plan = generalStore.getPlan(planId);
-  if (!plan || plan.generalId !== ctx.generalId) return fail(404, 'plan_not_found', 'no such plan of this General');
-  if (plan.state !== 'draft') return fail(409, 'plan_not_editable', `the plan is ${plan.state}; evidence is recorded for a draft`);
+  if (!plan || plan.generalId !== ctx.generalId) return fail(404, 'general_plan_not_found', 'no such plan of this General');
+  if (plan.state !== 'draft') return fail(409, 'general_plan_not_editable', `the plan is ${plan.state}; evidence is recorded for a draft`);
   return plan;
 }
 
@@ -76,7 +76,7 @@ const queriesSchema = z.array(z.string().trim().min(3).max(200)).min(1).max(5);
 
 function badInput(err: z.ZodError): EvidenceFailure {
   const issue = err.issues[0];
-  return fail(400, 'evidence_invalid', issue ? `${issue.path.join('.') || 'body'}: ${issue.message}` : 'invalid body');
+  return fail(400, 'general_evidence_invalid', issue ? `${issue.path.join('.') || 'body'}: ${issue.message}` : 'invalid body');
 }
 
 // ── memory ────────────────────────────────────────────────────────────────
@@ -141,16 +141,16 @@ export async function recordInventoryEvidence(ctx: Ctx, body: Record<string, unk
   if (!parsed.success) return badInput(parsed.error);
   const repo = typeof body.repo === 'string' ? body.repo : '';
   const entries = plan.scope.repos.filter((r) => r.repo === repo);
-  if (entries.length === 0) return fail(400, 'repo_not_in_scope', `repo ${repo || '(none)'} is not in the plan's scope`);
+  if (entries.length === 0) return fail(400, 'general_repo_not_in_scope', `repo ${repo || '(none)'} is not in the plan's scope`);
   const repoPath = projectPath(repo);
-  if (!repoPath) return fail(409, 'repo_unavailable', `the working directory of project ${repo} is not reachable`);
+  if (!repoPath) return fail(409, 'general_repo_unavailable', `the working directory of project ${repo} is not reachable`);
   const tasks = dbApi.listTasks(undefined, { id: ctx.ownerUserId, isSuperadmin: false });
   const out: { id: string; kind: EvidenceKind; subject: string }[] = [];
   const summary: unknown[] = [];
   for (const entry of entries) {
-    if (!entry.paths.every(safePathspec)) return fail(400, 'evidence_invalid', 'paths must be relative patterns inside the repo');
+    if (!entry.paths.every(safePathspec)) return fail(400, 'general_evidence_invalid', 'paths must be relative patterns inside the repo');
     const head = await branchHead(repoPath, entry.targetBranch);
-    if (!head) return fail(409, 'branch_unknown', `branch ${entry.targetBranch} has no commit in ${repo}`);
+    if (!head) return fail(409, 'general_branch_unknown', `branch ${entry.targetBranch} has no commit in ${repo}`);
     const searches = [];
     for (const q of parsed.data) {
       const args = ['grep', '-n', '-I', '-i', '-F', '--max-count=3', '-e', q, head, '--', ...entry.paths];
@@ -277,7 +277,7 @@ function toSteps(input: z.infer<typeof stepSchema>[]): PlanStep[] | EvidenceFail
   for (const s of input) {
     const repo = s.repo ?? null;
     const repoPath = repo ? projectPath(repo) : null;
-    if (repo && !repoPath) return fail(400, 'repo_unavailable', `project ${repo} is unknown or its working directory is not reachable`);
+    if (repo && !repoPath) return fail(400, 'general_repo_unavailable', `project ${repo} is unknown or its working directory is not reachable`);
     steps.push({
       id: s.id, title: s.title, kind: s.kind, repo, repoPath, targetBranch: s.targetBranch ?? null, baseSha: null,
       paths: s.paths ?? [], agentName: null, acceptance: s.acceptance, dependsOn: s.dependsOn ?? [], userOverride: null, taskId: null,
@@ -286,7 +286,7 @@ function toSteps(input: z.infer<typeof stepSchema>[]): PlanStep[] | EvidenceFail
   try {
     validateSteps(steps);
   } catch (err) {
-    if (err instanceof PlanGraphError) return fail(400, 'plan_invalid', err.message);
+    if (err instanceof PlanGraphError) return fail(400, 'general_plan_invalid', err.message);
     throw err;
   }
   return steps;
@@ -324,7 +324,7 @@ export async function submitPlan(ctx: Ctx, body: Record<string, unknown>): Promi
   let plan: Plan;
   if (planId === undefined || planId === null) {
     const parsed = contentSchema.safeParse(content);
-    if (!parsed.success) return { ...badInput(parsed.error), code: 'plan_invalid' };
+    if (!parsed.success) return { ...badInput(parsed.error), code: 'general_plan_invalid' };
     const steps = toSteps(parsed.data.steps);
     if ('ok' in steps) return steps;
     const dependencies = parsed.data.dependencies ?? [];
@@ -334,17 +334,17 @@ export async function submitPlan(ctx: Ctx, body: Record<string, unknown>): Promi
       evidenceSetId: null, scope, scopeDigest: scopeDigest(scope), steps, blockedReason: null, followsPlanId: null,
     };
     const r = generalStore.insertPlan(plan, actorOf(ctx), Date.now());
-    if (r.kind !== 'ok') return fail(409, 'plan_changed', 'the plan could not be stored; submit again');
+    if (r.kind !== 'ok') return fail(409, 'general_plan_changed', 'the plan could not be stored; submit again');
   } else {
-    if (typeof planId !== 'string') return fail(400, 'plan_invalid', 'planId must be a string');
+    if (typeof planId !== 'string') return fail(400, 'general_plan_invalid', 'planId must be a string');
     const cur = generalStore.getPlan(planId);
-    if (!cur || cur.generalId !== ctx.generalId) return fail(404, 'plan_not_found', 'no such plan of this General');
+    if (!cur || cur.generalId !== ctx.generalId) return fail(404, 'general_plan_not_found', 'no such plan of this General');
     if (typeof baseVersion !== 'number' || baseVersion !== cur.version) {
-      return fail(409, 'plan_changed', `the plan is at version ${cur.version}; read it and submit against that version`);
+      return fail(409, 'general_plan_changed', `the plan is at version ${cur.version}; read it and submit against that version`);
     }
     if (hasContent) {
       const parsed = contentSchema.safeParse(content);
-      if (!parsed.success) return { ...badInput(parsed.error), code: 'plan_invalid' };
+      if (!parsed.success) return { ...badInput(parsed.error), code: 'general_plan_invalid' };
       const steps = toSteps(parsed.data.steps);
       if ('ok' in steps) return steps;
       const r = generalStore.revisePlan({
@@ -352,9 +352,9 @@ export async function submitPlan(ctx: Ctx, body: Record<string, unknown>): Promi
         edit: { goal: parsed.data.goal, steps, dependencies: parsed.data.dependencies ?? [] },
         actor: actorOf(ctx), now: Date.now(),
       });
-      if (r.kind === 'conflict') return fail(409, 'plan_changed', `the plan is at version ${r.currentVersion}`);
-      if (r.kind === 'not_editable') return fail(409, 'plan_not_editable', `the plan is ${r.state}; a follow-up plan is needed`);
-      if (r.kind === 'not_found') return fail(404, 'plan_not_found', 'no such plan of this General');
+      if (r.kind === 'conflict') return fail(409, 'general_plan_changed', `the plan is at version ${r.currentVersion}`);
+      if (r.kind === 'not_editable') return fail(409, 'general_plan_not_editable', `the plan is ${r.state}; a follow-up plan is needed`);
+      if (r.kind === 'not_found') return fail(404, 'general_plan_not_found', 'no such plan of this General');
       plan = r.plan;
     } else {
       if (cur.state !== 'draft') return { ok: true, plan: view(cur), gate: await runGate(cur) };
@@ -369,7 +369,7 @@ export async function submitPlan(ctx: Ctx, body: Record<string, unknown>): Promi
   });
   if (t.kind !== 'ok') {
     const now = generalStore.getPlan(plan.id);
-    return fail(409, 'plan_changed', `the plan changed while the gate ran (${now ? `version ${now.version}, ${now.state}` : 'gone'})`);
+    return fail(409, 'general_plan_changed', `the plan changed while the gate ran (${now ? `version ${now.version}, ${now.state}` : 'gone'})`);
   }
   return { ok: true, plan: view(t.plan), gate };
 }

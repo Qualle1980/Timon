@@ -84,6 +84,17 @@
     "setup_team_unavailable": "Die Teameinrichtung ist in dieser Installation nicht verfügbar.",
     "setup_team_preset_locked": "Die Teamerstellung hat bereits begonnen. Setze das gewählte Team fort.",
     "setup_team_instance_not_empty": "Timon enthält bereits eigene Agenten oder Arbeit. Wähle Bei null anfangen, um alles zu behalten, wie es ist, und die Einrichtung abzuschließen.",
-    "setup_team_failed": "Dein Team konnte nicht vollständig erstellt werden. Versuche es erneut, um dort weiterzumachen, wo es stehen blieb."
+    "setup_team_failed": "Dein Team konnte nicht vollständig erstellt werden. Versuche es erneut, um dort weiterzumachen, wo es stehen blieb.",
+    "general_only": "Nur die Unterhaltung des Generals selbst kann Recherche festhalten und Pläne einreichen.",
+    "general_no_direct_work": "Der General startet selbst keine Arbeit. Er reicht einen Plan ein, und du gibst ihn frei.",
+    "general_plan_not_found": "Dieser Plan des Generals wurde nicht gefunden.",
+    "general_plan_not_editable": "Dieser Plan lässt sich nicht mehr ändern. Es braucht einen Folgeplan.",
+    "general_plan_changed": "Der Plan hat sich inzwischen geändert. Öffne die aktuelle Fassung.",
+    "general_evidence_invalid": "Der Recherche-Eintrag ist unvollständig oder fehlerhaft.",
+    "general_plan_invalid": "Der Plan ist unvollständig: Jeder Schritt braucht eine prüfbare Abnahme, und Schritte dürfen sich nicht im Kreis bedingen.",
+    "general_repo_not_in_scope": "Dieses Projekt gehört nicht zum Plan.",
+    "general_repo_unavailable": "Das Projekt ist unbekannt oder sein Ordner ist nicht erreichbar.",
+    "general_branch_unknown": "Der Branch des Plans hat in diesem Projekt keinen Commit.",
+    "general_stream_full": "Zu viele Live-Ansichten des Generals sind offen. Schließe eine und versuche es erneut."
   }
 }

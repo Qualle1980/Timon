@@ -612,6 +612,17 @@
     "setup_team_invalid_preset": "Choisissez l'une des équipes proposées.",
     "setup_restart_steps_pending": "Terminez les étapes précédentes avant de redémarrer.",
     "setup_restart_unavailable": "Timon ne peut pas se redémarrer lui-même sur cette machine. Redémarrez-le avec la commande affichée.",
-    "setup_restart_required": "Cette machine fait tourner Timon comme un service : redémarrez-le pour terminer la configuration."
+    "setup_restart_required": "Cette machine fait tourner Timon comme un service : redémarrez-le pour terminer la configuration.",
+    "general_only": "Seule la conversation du Général peut enregistrer des recherches et soumettre des plans.",
+    "general_no_direct_work": "Le Général ne lance aucun travail lui-même. Il soumet un plan, et vous l'approuvez.",
+    "general_plan_not_found": "Ce plan du Général est introuvable.",
+    "general_plan_not_editable": "Ce plan ne peut plus être modifié. Un plan de suite est nécessaire.",
+    "general_plan_changed": "Le plan a changé entre-temps. Ouvrez sa version actuelle.",
+    "general_evidence_invalid": "L'entrée de recherche est incomplète ou mal formée.",
+    "general_plan_invalid": "Le plan est incomplet : chaque étape demande un critère d'acceptation vérifiable, et les étapes ne peuvent pas dépendre les unes des autres en boucle.",
+    "general_repo_not_in_scope": "Ce projet ne fait pas partie du plan.",
+    "general_repo_unavailable": "Le projet est inconnu ou son dossier est inaccessible.",
+    "general_branch_unknown": "La branche du plan n'a aucun commit dans ce projet.",
+    "general_stream_full": "Trop de vues en direct du Général sont ouvertes. Fermez-en une et réessayez."
   }
 }

@@ -124,7 +124,7 @@ test('a plan without research is refused with the list; with three of four the m
   // A researched plan takes no new evidence.
   const late = await post('/api/general/evidence/memory', { planId, queries: ['late'] });
   assert.equal(late.status, 409);
-  assert.equal(late.body.code, 'plan_not_editable');
+  assert.equal(late.body.code, 'general_plan_not_editable');
 });
 
 test('scope change: a revision adding a dependency leaves it uncovered; a stale baseVersion is plan_changed', async () => {
@@ -137,7 +137,7 @@ test('scope change: a revision adding a dependency leaves it uncovered; a stale 
 
   const stale = await post('/api/general/plans/submit', { planId, baseVersion: 99 });
   assert.equal(stale.status, 409);
-  assert.equal(stale.body.code, 'plan_changed');
+  assert.equal(stale.body.code, 'general_plan_changed');
 
   const revised = await post('/api/general/plans/submit', { planId, baseVersion: 1, ...PLAN, dependencies: ['p-retry'] });
   assert.equal(revised.status, 200, JSON.stringify(revised.body));
@@ -149,7 +149,7 @@ test('scope change: a revision adding a dependency leaves it uncovered; a stale 
 test('inputs are checked: unknown repo, repo outside the scope, option-like paths, short queries, foreign plan', async () => {
   const badRepo = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], repo: 'nope' }] });
   assert.equal(badRepo.status, 400);
-  assert.equal(badRepo.body.code, 'repo_unavailable');
+  assert.equal(badRepo.body.code, 'general_repo_unavailable');
   const optionPath = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], paths: ['--output=x'] }] });
   assert.equal(optionPath.status, 400);
   const parent = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], paths: ['../etc'] }] });
@@ -160,7 +160,7 @@ test('inputs are checked: unknown repo, repo outside the scope, option-like path
   assert.equal(short.status, 400);
   const outside = await post('/api/general/evidence/inventory', { planId, repo: 'other', queries: ['backoffRetry'] });
   assert.equal(outside.status, 400);
-  assert.equal(outside.body.code, 'repo_not_in_scope');
+  assert.equal(outside.body.code, 'general_repo_not_in_scope');
   const foreign = await post('/api/general/evidence/memory', { planId: 'gp_not-mine', queries: ['backoff'] });
   assert.equal(foreign.status, 404);
 });

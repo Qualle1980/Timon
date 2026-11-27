@@ -8,6 +8,7 @@
  */
 import type { Request, Response } from 'express';
 import { generalStore } from './db.js';
+import { apiError } from './api-error.js';
 import { auditRequest } from './users/audit-actor.js';
 import { GENERAL_NO_DIRECT_WORK, GENERAL_NO_DIRECT_WORK_HINT, generalFormRefusal, generalRouteAllowed } from './general/guard.js';
 
@@ -21,7 +22,7 @@ export function generalMissionOfRequest(req: Request): string | null {
 /** 403 `general_no_direct_work`. Returns true so a caller can `return refuseGeneralWork(...)`. */
 export function refuseGeneralWork(req: Request, res: Response, reason: string): true {
   auditRequest(req, 'authz.denied', GENERAL_NO_DIRECT_WORK);
-  res.status(403).json({ error: reason, code: GENERAL_NO_DIRECT_WORK, hint: GENERAL_NO_DIRECT_WORK_HINT });
+  res.status(403).json({ ...apiError('general_no_direct_work', reason), hint: GENERAL_NO_DIRECT_WORK_HINT });
   return true;
 }
 

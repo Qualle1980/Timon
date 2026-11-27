@@ -614,6 +614,17 @@
     "setup_team_invalid_preset": "Choose one of the offered teams.",
     "setup_restart_steps_pending": "Finish the previous setup steps before restarting.",
     "setup_restart_unavailable": "Timon cannot restart itself on this machine. Restart it with the command shown.",
-    "setup_restart_required": "This machine runs Timon as a service: restart it to finish the setup."
+    "setup_restart_required": "This machine runs Timon as a service: restart it to finish the setup.",
+    "general_only": "Only the General's own conversation can record research and submit plans.",
+    "general_no_direct_work": "The General starts no work itself. It submits a plan, and you approve it.",
+    "general_plan_not_found": "This plan of the General was not found.",
+    "general_plan_not_editable": "This plan can no longer be changed. A follow-up plan is needed.",
+    "general_plan_changed": "The plan changed in the meantime. Open its current version.",
+    "general_evidence_invalid": "The research entry is incomplete or malformed.",
+    "general_plan_invalid": "The plan is incomplete: each step needs a testable acceptance, and steps may not depend on each other in a circle.",
+    "general_repo_not_in_scope": "This project is not part of the plan.",
+    "general_repo_unavailable": "The project is unknown or its folder cannot be reached.",
+    "general_branch_unknown": "The branch of the plan has no commit in this project.",
+    "general_stream_full": "Too many live views of the General are open. Close one and try again."
   }
 }

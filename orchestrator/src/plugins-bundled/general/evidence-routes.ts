@@ -34,8 +34,19 @@ export function generalOf(req: Request, res: Response): Ctx | null {
   return ctx;
 }
 
+/** Each code a literal, so the app's message catalog check sees it. */
 export function sendEvidenceFailure(res: Response, r: EvidenceFailure): void {
-  res.status(r.status).json(apiError(r.code, r.message));
+  switch (r.code) {
+    case 'general_only': res.status(r.status).json(apiError('general_only', r.message)); return;
+    case 'general_plan_not_found': res.status(r.status).json(apiError('general_plan_not_found', r.message)); return;
+    case 'general_plan_not_editable': res.status(r.status).json(apiError('general_plan_not_editable', r.message)); return;
+    case 'general_plan_changed': res.status(r.status).json(apiError('general_plan_changed', r.message)); return;
+    case 'general_evidence_invalid': res.status(r.status).json(apiError('general_evidence_invalid', r.message)); return;
+    case 'general_plan_invalid': res.status(r.status).json(apiError('general_plan_invalid', r.message)); return;
+    case 'general_repo_not_in_scope': res.status(r.status).json(apiError('general_repo_not_in_scope', r.message)); return;
+    case 'general_repo_unavailable': res.status(r.status).json(apiError('general_repo_unavailable', r.message)); return;
+    case 'general_branch_unknown': res.status(r.status).json(apiError('general_branch_unknown', r.message)); return;
+  }
 }
 
 function bodyOf(req: Request): Record<string, unknown> {
@@ -70,7 +81,7 @@ export function registerGeneralEvidenceRoutes(app: Router): void {
     if (refused) { sendEvidenceFailure(res, refused); return; }
     let queries: string[];
     try { queries = validateUpstreamQueries(body.queries); } catch (err) {
-      res.status(400).json(apiError('evidence_invalid', (err as Error).message));
+      res.status(400).json(apiError('general_evidence_invalid', (err as Error).message));
       return;
     }
     const entries = await upstreamSearch(queries, upstreamRouteDeps.current);
@@ -88,7 +99,7 @@ export function registerGeneralEvidenceRoutes(app: Router): void {
     const refused = upstreamTarget(ctx, body.planId);
     if (refused) { sendEvidenceFailure(res, refused); return; }
     if (typeof body.url !== 'string' || body.url.length > 2000) {
-      res.status(400).json(apiError('evidence_invalid', 'url is required'));
+      res.status(400).json(apiError('general_evidence_invalid', 'url is required'));
       return;
     }
     const result = await upstreamCheck(body.url, upstreamRouteDeps.current);
