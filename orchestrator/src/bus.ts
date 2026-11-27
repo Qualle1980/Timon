@@ -112,7 +112,7 @@ export type BusEvent =
   // `cancelled`: a steer stopped the turn and its instruction opens the next
   // one (`steerMission`). The turn is over on screen, not in the conversation:
   // whatever waits for the agent's answer waits for the next turn (TODO #568).
-  | { kind: 'turn_complete'; missionId: string; outcome?: 'completed' | 'failed' | 'cancelled'; /** A failed turn that is over: its pilot is told now. */ ended?: boolean; /** The agent of that failed turn can still answer. */ recoverable?: boolean; /** Refused before it reached the agent: no request was answered. */ notSent?: boolean; /** The mission is being stopped: its `mission_complete` says how the turn ended. */ stopping?: boolean }
+  | { kind: 'turn_complete'; missionId: string; outcome?: 'completed' | 'failed' | 'cancelled'; /** A failed turn that is over: its pilot is told now. */ ended?: boolean; /** The agent of that failed turn can still answer. */ recoverable?: boolean; /** Refused before it reached the agent: no request was answered. */ notSent?: boolean; /** The mission is being stopped: its `mission_complete` says how the turn ended. */ stopping?: boolean; /** P13 S2a: receipt id of the General turn this ends (`general_turns.id`): matched by id, not order. */ generalTurnId?: string }
   // A turn opened on a live process: the first one at launch, a follow-up
   // message, or a turn the CLI opened by itself. Several paths may announce
   // the same turn (a protocol driver confirms the launch turn): a listener

@@ -1,0 +1,326 @@
+/**
+ * P13 S2a — the shared turn boundary in agent.ts (design §2 steps 8-10, §2.2; decisions S0-3 Nr. 12,
+ * S0-fix1 Nr. 2, S1 Nr. 5). No real provider CLI runs: `host.spawn` is a fake child (as in
+ * `engine-runner-parity.test.ts`) and a protocol session is a fake `openSession`.
+ * Each test names the wrong variant it catches.
+ */
+import '../tests/helpers/all-backends.js';
+import './test-home.js';
+import '../tests/helpers/paid-license.js';
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { waitUntil } from '../tests/helpers/wait-until.js';
+
+process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+
+const { getHost } = await import('./host/index.js');
+const { spawnAgent, upsertAgent, sendToAgent, steerMission, respawnWithResume, killAgent, isRunning } = await import('./agent.js');
+const { db, dbApi, generalStore } = await import('./db.js');
+const { bus } = await import('./bus.js');
+const { GeneralNoDirectWorkError } = await import('./general/store.js');
+const { turnEndOf, durableTurnEnd } = await import('./general-turn.js');
+type BusEvent = import('./bus.js').BusEvent;
+
+type Fake = { written: string[]; line: (event: unknown) => void };
+const children: Fake[] = [];
+let onSpawn: (() => void) | null = null;
+const host = getHost();
+host.spawn = (() => {
+  onSpawn?.();
+  const child = new EventEmitter() as ChildProcessWithoutNullStreams;
+  child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+  child.pid = 5000 + children.length; child.exitCode = null; child.signalCode = null;
+  const written: string[] = [];
+  const write = child.stdin.write.bind(child.stdin) as (chunk: unknown, ...rest: unknown[]) => boolean;
+  child.stdin.write = ((chunk: unknown, ...rest: unknown[]) => { written.push(String(chunk)); return write(chunk, ...rest); }) as typeof child.stdin.write;
+  child.stdin.resume();
+  const exit = (code: number) => { child.exitCode = code; child.emit('exit', code); child.emit('close', code); };
+  child.kill = (() => { setImmediate(() => exit(143)); return true; }) as typeof child.kill;
+  children.push({ written, line: (event) => { child.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`)); } });
+  return child;
+}) as typeof host.spawn;
+
+{
+  const { mountOfficialProviders, stubCodexSignIn } = await import('../tests/helpers/official-providers.js');
+  await mountOfficialProviders();
+  await stubCodexSignIn();
+}
+
+const AGENT = 's2a-general';
+upsertAgent({
+  name: AGENT, system_prompt: 'witness — does nothing.',
+  config: { cwd: tmpdir(), backend: 'claude', skills: [], mcp_servers: [], memory_scope: 'NONE' },
+});
+
+const now = (): number => Date.now();
+const OWNER = 'u-s2a';
+const GENERAL_ID = 'g-s2a';
+generalStore.ensureInstance({ id: GENERAL_ID, ownerUserId: OWNER, agentName: AGENT, now: now() });
+
+const missions: string[] = [];
+after(() => { for (const id of missions) killAgent(id, { source: 'test' }); });
+
+const SUCCESS = { type: 'result', subtype: 'success', is_error: false, usage: { input_tokens: 1, output_tokens: 1 } };
+
+function reserve(text: string): string {
+  const id = randomUUID();
+  const r = generalStore.reserveTurn({
+    id, generalId: GENERAL_ID, ownerUserId: OWNER, kind: 'person', idemKey: randomUUID(), fingerprint: `fp-${id}`,
+    surface: 'desktop', mode: null, inputText: text, now: now(),
+  });
+  assert.equal(r.kind, 'reserved');
+  return id;
+}
+function link(turnId: string, missionId: string): void {
+  assert.equal(generalStore.updateTurn(turnId, 'reserved', { state: 'linked', missionId }, now()), 'ok');
+}
+const key = (turnId: string) => ({ turnId, surface: 'desktop' as const, kind: 'person' as const });
+
+type UserPayload = { message: { content: unknown }; origin?: unknown; general?: { turnId: string; surface: string | null; kind: string } };
+const userEvents = (missionId: string) => dbApi.listEvents(missionId)
+  .filter((e) => e.type === 'user')
+  .map((e) => ({ id: e.id, payload: JSON.parse(e.payload) as UserPayload }));
+const systemTurns = () => generalStore.listInbox(GENERAL_ID).filter((t) => t.kind === 'system');
+
+/** A General mission spawned through the boundary with its first person turn (what S2 will do). */
+async function generalMission(first = 'first question'): Promise<{ missionId: string; first: string; fake: Fake }> {
+  const missionId = randomUUID();
+  generalStore.linkGeneralMission({ generalId: GENERAL_ID, missionId, now: now() });
+  const turn = reserve(first);
+  link(turn, missionId);
+  await spawnAgent(AGENT, first, undefined, { missionId, general: key(turn) });
+  missions.push(missionId);
+  const fake = children.at(-1)!;
+  fake.line({ type: 'system', subtype: 'init', session_id: `sess-${missionId.slice(0, 6)}` });
+  return { missionId, first: turn, fake };
+}
+
+function turnCompletes(): { ids: (missionId: string) => (string | undefined)[]; stop: () => void } {
+  const seen: BusEvent[] = [];
+  const on = (ev: BusEvent): void => { seen.push(ev); };
+  bus.on('event', on);
+  return {
+    ids: (id) => seen.flatMap((ev) => (ev.kind === 'turn_complete' && ev.missionId === id ? [ev.generalTurnId] : [])),
+    stop: () => { bus.off('event', on); },
+  };
+}
+
+// --- step 8: the user event carries `general` in the same transaction ---
+
+test('spawn: the first text writes general {turnId, surface, kind} on its user event and delivers the receipt', async () => {
+  // Wrong variant: the field is missing at spawn, or the receipt is not moved to delivered with the event id.
+  const { missionId, first } = await generalMission('hello general');
+  const [ev] = userEvents(missionId);
+  assert.deepEqual(ev!.payload.general, { turnId: first, surface: 'desktop', kind: 'person' });
+  assert.equal(ev!.payload.origin, undefined, 'origin unchanged: the bubble stays the person\'s');
+  const receipt = generalStore.getTurn(first)!;
+  assert.equal(receipt.state, 'delivered');
+  assert.equal(receipt.userEventId, ev!.id);
+});
+
+test('send: rollback of the user-event transaction leaves neither the event nor the receipt change', async () => {
+  // Wrong variant: the receipt is written in its own transaction after the event (the event survives).
+  const { missionId, first, fake } = await generalMission();
+  fake.line(SUCCESS);
+  await waitUntil(() => generalStore.getTurn(first)!.state === 'delivered', 'first turn delivered');
+  const next = reserve('second');
+  link(next, missionId);
+  const before = userEvents(missionId).length;
+  const written = fake.written.length;
+  const original = generalStore.updateTurn;
+  generalStore.updateTurn = (() => { throw new Error('injected receipt write failure'); }) as typeof original;
+  try {
+    await assert.rejects(sendToAgent(missionId, 'second', undefined, null, null, undefined, { general: key(next) }), /injected/);
+  } finally {
+    generalStore.updateTurn = original;
+  }
+  assert.equal(userEvents(missionId).length, before, 'no user event');
+  assert.equal(generalStore.getTurn(next)!.state, 'linked');
+  assert.equal(generalStore.getTurn(next)!.userEventId, null);
+  assert.equal(fake.written.length, written, 'nothing reached the backend');
+});
+
+test('send: a receipt that cannot take a user event (already answered) is refused, nothing written', async () => {
+  // Wrong variant: any turn key is accepted and its event written, whatever the receipt says.
+  const { missionId, fake } = await generalMission();
+  fake.line(SUCCESS);
+  const done = reserve('done already');
+  link(done, missionId);
+  assert.equal(generalStore.updateTurn(done, 'linked', { state: 'answered' }, now()), 'ok');
+  const before = userEvents(missionId).length;
+  await assert.rejects(sendToAgent(missionId, 'again', undefined, null, null, undefined, { general: key(done) }));
+  assert.equal(userEvents(missionId).length, before);
+});
+
+// --- step 10: other callers on a General mission are queued as system receipts ---
+
+test('a late question answer / wake without a turn key on a General mission is queued as a system receipt, not delivered', async () => {
+  // Wrong variant: the old send path still delivers into the General mission (a second turn in flight).
+  const { missionId, fake } = await generalMission();
+  fake.line(SUCCESS);
+  const before = userEvents(missionId).length;
+  const written = fake.written.length;
+  const queuedBefore = systemTurns().length;
+  // permissions.ts late answer and wake.ts both go through sendToAgent (then respawnWithResume).
+  assert.equal(await sendToAgent(missionId, 'late answer: yes', undefined, { kind: 'system', from: 'orchestrator' }), 'delivered');
+  assert.equal(userEvents(missionId).length, before, 'no user event');
+  assert.equal(fake.written.length, written, 'nothing written to the process');
+  const queued = systemTurns().slice(queuedBefore);
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0]!.inputText, 'late answer: yes');
+  assert.equal(queued[0]!.state, 'reserved');
+  assert.equal(queued[0]!.ownerUserId, OWNER);
+});
+
+test('respawnWithResume (wake) without a turn key on a General mission queues too, and launches nothing', async () => {
+  // Wrong variant: a dead General mission is resumed by the wake loop outside the queue.
+  const { missionId, fake } = await generalMission();
+  fake.line(SUCCESS);
+  await killAgent(missionId, { source: 'test' });
+  await waitUntil(() => !isRunning(missionId), 'the process to leave');
+  const spawned = children.length;
+  const queuedBefore = systemTurns().length;
+  assert.equal(await respawnWithResume(missionId, 'wake: your child finished'), true);
+  assert.equal(children.length, spawned, 'no process launched');
+  assert.equal(systemTurns().length, queuedBefore + 1);
+});
+
+test('steer without a turn key on a General mission is queued as a system receipt', async () => {
+  // Wrong variant: the steer route redirects the General's running turn directly.
+  const { missionId, fake } = await generalMission();
+  const written = fake.written.length;
+  const queuedBefore = systemTurns().length;
+  const res = await steerMission(missionId, 'go left');
+  assert.deepEqual(res, { outcome: 'steered', general: 'queued' });
+  assert.equal(fake.written.length, written);
+  assert.equal(systemTurns().length, queuedBefore + 1);
+});
+
+test('a mission NOT in general_missions keeps the old send (no receipt, no general field)', async () => {
+  // Wrong variant: the boundary queues or tags every mission.
+  const missionId = await spawnAgent(AGENT, 'plain mission');
+  missions.push(missionId);
+  const fake = children.at(-1)!;
+  fake.line({ type: 'system', subtype: 'init', session_id: 'plain' });
+  fake.line(SUCCESS);
+  const queuedBefore = systemTurns().length;
+  assert.equal(await sendToAgent(missionId, 'plain follow-up', undefined, { kind: 'system', from: 'orchestrator' }), 'delivered');
+  const evs = userEvents(missionId);
+  assert.equal(evs.length, 2);
+  assert.equal(evs[1]!.payload.general, undefined);
+  assert.equal(systemTurns().length, queuedBefore);
+});
+
+// --- step 9: end of a turn ---
+
+test('turnEndOf: a retry pending is not the end; no outcome = answered; cancelled / failed map through', () => {
+  // Wrong variant: a transient failure with timon_retry pending is taken for the answer; or no outcome reads as failed.
+  assert.equal(turnEndOf({ outcome: 'failed', ended: true }, true), null);
+  assert.equal(turnEndOf({}, true), null);
+  assert.deepEqual(turnEndOf({}, false), { state: 'answered', outcome: 'completed' });
+  assert.deepEqual(turnEndOf({ outcome: 'completed' }, false), { state: 'answered', outcome: 'completed' });
+  assert.deepEqual(turnEndOf({ outcome: 'cancelled' }, false), { state: 'cancelled', outcome: 'cancelled' });
+  assert.deepEqual(turnEndOf({ outcome: 'failed', ended: true }, false), { state: 'failed', outcome: 'failed' });
+});
+
+test('durableTurnEnd: first result without timon_retry after the turn\'s user event, readable after a restart', () => {
+  // Wrong variant: the retried failure (timon_retry) or a result before the user event is read as the answer.
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, AGENT, 'durable read');
+  dbApi.insertEvent(missionId, 'result', { type: 'result', subtype: 'success', is_error: false });
+  const user = dbApi.insertEvent(missionId, 'user', { type: 'user', message: { role: 'user', content: 'q' } });
+  assert.equal(durableTurnEnd(missionId, user.id), null, 'no result yet');
+  dbApi.insertEvent(missionId, 'result', { type: 'result', subtype: 'error', is_error: true, timon_retry: { attempt: 1, max: 2, delay_ms: 10 } });
+  assert.equal(durableTurnEnd(missionId, user.id), null, 'a retried failure is not the end');
+  const answer = dbApi.insertEvent(missionId, 'result', { type: 'result', subtype: 'success', is_error: false });
+  dbApi.insertEvent(missionId, 'result', { type: 'result', subtype: 'success', is_error: false });
+  assert.deepEqual(durableTurnEnd(missionId, user.id), { eventId: answer.id, state: 'answered', outcome: 'completed' });
+});
+
+// --- step 10: turn_complete is matched by the receipt id ---
+
+test('turn_complete carries the receipt id of its own turn when two turns are close (queued steer on stdin)', async () => {
+  // Wrong variant: one slot per mission overwritten by the second turn, so the first end is given to B.
+  const ends = turnCompletes();
+  try {
+    const { missionId, first, fake } = await generalMission('work A');
+    const b = reserve('then B');
+    const res = await steerMission(missionId, 'then B', null, undefined, null, key(b));
+    assert.deepEqual(res, { outcome: 'steered', method: 'live', general: 'queued' });
+    assert.equal(generalStore.getTurn(b)!.state, 'delivered');
+    assert.equal(generalStore.getTurn(b)!.steerMethod, 'queued');
+    fake.line(SUCCESS);
+    await waitUntil(() => ends.ids(missionId).length === 1, 'end of A');
+    fake.line(SUCCESS);
+    await waitUntil(() => ends.ids(missionId).length === 2, 'end of B');
+    assert.deepEqual(ends.ids(missionId), [first, b]);
+  } finally { ends.stop(); }
+});
+
+// --- step 5 / 2.2: launch_started before the launch, steer marker before a native steer ---
+
+test('launch_started is recorded on the receipt BEFORE launchMissionProcess', async () => {
+  // Wrong variant: recorded after the process started (a crash in between reads as "text reached no backend").
+  const missionId = randomUUID();
+  generalStore.linkGeneralMission({ generalId: GENERAL_ID, missionId, now: now() });
+  const turn = reserve('launch me');
+  link(turn, missionId);
+  let atSpawn: number | null | undefined;
+  onSpawn = () => { atSpawn = generalStore.getTurn(turn)?.launchStartedAt; };
+  try {
+    await spawnAgent(AGENT, 'launch me', undefined, { missionId, general: key(turn) });
+  } finally { onSpawn = null; }
+  missions.push(missionId);
+  assert.equal(typeof atSpawn, 'number', 'launch_started_at set when the process is spawned');
+});
+
+test('native steer: steer_send_started is written before the send, the steer says native and merges the receipt', async (t) => {
+  // Wrong variant: the marker is written after the send (a crash in between would resend), or the method is not returned.
+  const { getBackend } = await import('./backends/index.js');
+  const backend = getBackend('claude');
+  const openSession = backend.openSession;
+  t.after(() => { backend.openSession = openSession; });
+  let markerAtSend: string | null | undefined = 'unset';
+  let steerTurn = '';
+  backend.openSession = () => {
+    const info = { sessionId: 'native-steer', resumed: false, capabilities: { loadSession: false, resume: false, mcp: false, image: false } };
+    return {
+      info,
+      start: async () => info,
+      prompt: () => new Promise(() => {}),
+      steer: async () => { markerAtSend = generalStore.getTurn(steerTurn)?.steerMethod; return true; },
+      cancel: async () => {},
+      close: () => {},
+    };
+  };
+  const missionId = randomUUID();
+  generalStore.linkGeneralMission({ generalId: GENERAL_ID, missionId, now: now() });
+  const a = reserve('long work');
+  link(a, missionId);
+  await spawnAgent(AGENT, 'long work', undefined, { missionId, general: key(a) });
+  missions.push(missionId);
+  await waitUntil(() => generalStore.getTurn(a)!.state === 'delivered', 'A delivered');
+  steerTurn = reserve('change course');
+  const res = await steerMission(missionId, 'change course', null, undefined, null, key(steerTurn));
+  assert.deepEqual(res, { outcome: 'steered', method: 'live', general: 'native' });
+  assert.equal(markerAtSend, 'native', 'the marker stood before the send');
+  const b = generalStore.getTurn(steerTurn)!;
+  assert.equal(b.state, 'merged');
+  assert.equal(b.mergedInto, a);
+  assert.ok(b.userEventId, 'the steer text is logged with its turn id');
+});
+
+// --- S1 Nr. 5: spawn with parentMissionId of a General mission ---
+
+test('spawnAgent with opts.parentMissionId of a General mission is refused like createMission', async () => {
+  // Wrong variant: a workflow-node spawn with only parentMissionId bypasses the General creator lock.
+  const { missionId } = await generalMission();
+  const count = (db.prepare('SELECT COUNT(*) AS n FROM missions').get() as { n: number }).n;
+  await assert.rejects(spawnAgent(AGENT, 'child work', undefined, { parentMissionId: missionId }), GeneralNoDirectWorkError);
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM missions').get() as { n: number }).n, count, 'no mission row');
+});

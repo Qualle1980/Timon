@@ -487,6 +487,7 @@ export function createGeneralStore(db: GeneralDb) {
       `INSERT OR IGNORE INTO general_missions (mission_id, general_id, created_at) VALUES (?, ?, ?)`,
     ),
     isGeneralMission: db.prepare(`SELECT 1 FROM general_missions WHERE mission_id = ?`),
+    generalOfMission: db.prepare(`SELECT general_id FROM general_missions WHERE mission_id = ?`),
     turnById: db.prepare(`SELECT * FROM general_turns WHERE id = ?`),
     turnByKey: db.prepare(`SELECT * FROM general_turns WHERE owner_user_id = ? AND idem_key = ?`),
     insertTurn: db.prepare(
@@ -821,6 +822,11 @@ export function createGeneralStore(db: GeneralDb) {
     },
     isGeneralMission(missionId: string): boolean {
       return q.isGeneralMission.get(missionId) !== undefined;
+    },
+    /** The General a mission belongs to (S2a: a system receipt is queued on its instance). */
+    generalOfMission(missionId: string): string | null {
+      const row = q.generalOfMission.get(missionId) as { general_id: string } | undefined;
+      return row?.general_id ?? null;
     },
     setInflightTurn(generalId: string, turnId: string | null): void {
       q.setInflight.run(turnId, generalId);
