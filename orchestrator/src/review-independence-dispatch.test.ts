@@ -18,18 +18,28 @@ const { mountOfficialProviders, stubCliBinaries } = await import('../tests/helpe
 await stubCliBinaries('claude', 'grok');
 await mountOfficialProviders();
 const { db, dbApi } = await import('./db.js');
-const { routeReviewIndependently } = await import('./dispatcher.js');
+const { routeReviewIndependently, reviewIndependenceRefusal } = await import('./dispatcher.js');
 const { clearBackendCooldown, noteBackendRateLimit } = await import('./backend-fallback.js');
 const { installedProfiles } = await import('./backends/registry.js');
 
-/** A code task one mission wrote on `backend`, and the review that judges it. */
-function chain(backend: string, model: string | null = null) {
+/** A code task one mission wrote on `backend` (frozen override, or only its recorded turn), and the review that judges it. */
+function chain(backend: string | null, model: string | null = null, turnOn: string | null = null) {
   const codeId = randomUUID();
   dbApi.createTask(codeId, 'code', 'coder', { type: 'code' });
   dbApi.setTaskVerificationMeta(codeId, 1, codeId);
   const missionId = randomUUID();
   dbApi.createMission(missionId, 'coder', 'write it');
   db.prepare('UPDATE missions SET task_id = ?, backend_override = ?, model_override = ? WHERE id = ?').run(codeId, backend, model, missionId);
+  if (turnOn) {
+    const row = dbApi.insertEvent(missionId, 'result', {});
+    dbApi.recordTurnUsage({
+      missionId, turnKey: `event:${row.id}`, eventId: row.id, ts: row.timestamp, backend: turnOn, requestedModel: null,
+      usage: {
+        input_tokens: 1, cached_read_tokens: null, cache_write_tokens: null, output_tokens: 1, reasoning_tokens: null,
+        cost_usd: null, reported_cost_usd: null, reported_input_tokens: null, reported_output_tokens: null, used_model: null, status: 'reported',
+      } as never,
+    });
+  }
   const reviewId = randomUUID();
   dbApi.createTask(reviewId, 'review', 'reviewer', { type: 'review', deps: [codeId] });
   dbApi.setTaskVerificationMeta(reviewId, 1, codeId);
@@ -39,6 +49,24 @@ function chain(backend: string, model: string | null = null) {
 test('code written on claude, review planned on claude: it moves to grok', () => {
   const route = routeReviewIndependently(chain('claude'), 'claude', 'sonnet');
   assert.deepEqual(route, { ok: true, backend: 'grok', model: null, switched: true });
+});
+
+test('the recorded turn names the builder, not the agent config of today (wrong: a repointed agent hides who wrote it)', () => {
+  // No frozen override: the agent "coder" may point anywhere now; the turn says claude ran it.
+  const route = routeReviewIndependently(chain(null, null, 'claude'), 'claude', null);
+  assert.equal(route?.ok && route.backend, 'grok');
+});
+
+test('a builder mission with no recorded turn and no frozen backend: BLOCKED, vendor unknown', () => {
+  const review = chain(null);
+  assert.equal(routeReviewIndependently(review, 'grok', null), null);
+  assert.match(dbApi.getTask(review.id)!.blocked_reason ?? '', /cannot be told/);
+});
+
+test('a live review mission may not fall back onto the builder vendor (follow-up quota fallback)', () => {
+  const review = chain('claude');
+  assert.match(reviewIndependenceRefusal(review, 'claude', null) ?? '', /would not keep the review independent/);
+  assert.equal(reviewIndependenceRefusal(review, 'grok', null), null);
 });
 
 test('code written on grok, review planned on claude: it stays', () => {

@@ -24,6 +24,8 @@ import {
 } from './backends/index.js';
 import { installedProfiles, whenProvidersLoaded } from './backends/registry.js';
 import { baseBackendId } from './backends/instance-id.js';
+import { resolveLaunchBackend } from './backends/account-launch.js';
+import { catalogBackend } from './backends/catalog.js';
 import { familyOfBrand, familyOfModel, independentReviewRoute, type LlmRun, type ReviewRoute } from './review-independence.js';
 import { settingBool } from './settings.js';
 import {
@@ -920,13 +922,57 @@ function chainBuilders(review: TaskRow): LlmRun[] {
     const t = dbApi.getTask(id);
     if (t?.type === 'code') codes.set(t.id, t);
   }
-  return [...codes.values()].flatMap((code) => dbApi.listMissionsByTask(code.id).map((mission) => {
-    const cfg = (() => { try { return loadConfig(mission.agent_name); } catch { return null; } })();
-    return {
-      backend: mission.backend_override ?? cfg?.backend ?? defaultBackendName(),
-      model: mission.model_override ?? cfg?.model ?? null,
-    };
+  return [...codes.values()].flatMap((code) => dbApi.listMissionsByTask(code.id).flatMap((mission): LlmRun[] => {
+    // What the mission actually ran on, as its finished turns recorded it: the agent's
+    // config may have been repointed since, so it is no evidence of who wrote the code.
+    const turns = dbApi.listTurnUsage(mission.id).filter((row) => row.backend);
+    if (turns.length > 0) {
+      return turns.map((row) => ({ backend: row.backend as string, model: row.used_model ?? row.requested_model ?? null }));
+    }
+    if (mission.backend_override) return [{ backend: mission.backend_override, model: mission.model_override ?? null }];
+    // No recorded turn and no frozen backend: the vendor cannot be told (fail closed).
+    return [{ backend: `${mission.agent_name} (no recorded turn)`, model: null }];
   }));
+}
+
+/** Families of the builders of `review`'s chain, or null when one of them cannot be told. */
+function builderFamilies(review: TaskRow): Set<string> | null {
+  const families = new Set<string>();
+  for (const run of chainBuilders(review)) {
+    const family = providerFamily(run.backend, run.model);
+    if (family === null) return null;
+    families.add(family);
+  }
+  return families;
+}
+
+/**
+ * Why `review` may not continue on `backend` (P15), or null when it may. For the paths that
+ * move a live review mission to another backend without the dispatcher (a quota fallback on a
+ * follow-up): they may only keep or move it within the rule, never onto a builder's vendor.
+ */
+export function reviewIndependenceRefusal(review: TaskRow, backend: string, model: string | null): string | null {
+  if (review.type !== 'review' || !settingBool('TIMON_REVIEW_INDEPENDENT_PROVIDER')) return null;
+  if (chainBuilders(review).length === 0) return null;
+  const families = builderFamilies(review);
+  const target = providerFamily(backend, model);
+  if (families !== null && target !== null && !families.has(target)) return null;
+  return `This mission is the review of code written by ${families ? [...families].join(', ') : 'a provider whose vendor cannot be told'}: `
+    + `moving it to ${backend} would not keep the review independent. Send again once the review's own provider is back.`;
+}
+
+/** Whether the review can start on `candidate` for its owner: account resolved, not sidelined, able to run it. */
+function reviewCandidateUsable(task: TaskRow, candidate: string): boolean {
+  if (!isBackendName(candidate)) return false;
+  try {
+    assertBackendEnabled(candidate);
+    // The launch resolves a bare provider to the owner's account: that account's quota is what counts.
+    const launch = resolveLaunchBackend(candidate, task.owner_user_id ?? null);
+    if (isBackendCoolingDown(launch.backend) || isBackendCoolingDown(candidate)) return false;
+  } catch {
+    return false;
+  }
+  return capabilityRefusal(task, candidate) === null;
 }
 
 /**
@@ -941,11 +987,7 @@ export function routeReviewIndependently(task: TaskRow, backend: string, model: 
     builders: () => chainBuilders(task),
     family: providerFamily,
     candidates: () => installedProfiles().map((profile) => profile.id),
-    usable: (candidate) => {
-      if (!isBackendName(candidate) || isBackendCoolingDown(candidate)) return false;
-      try { assertBackendEnabled(candidate); } catch { return false; }
-      return capabilityRefusal(task, candidate) === null;
-    },
+    usable: (candidate) => reviewCandidateUsable(task, candidate),
   });
   if (route.ok) return route;
   blockTask(task, route.reason, daemonMessage('review_not_independent', { cause: route.cause, builders: route.builders }));
@@ -1405,7 +1447,9 @@ async function dispatch(): Promise<void> {
         if (route.switched) {
           console.warn(`[dispatcher] review ${taskId} moved from ${planned} to ${route.backend}: same vendor as the code it judges (P15)`);
           backend = route.backend as BackendName;
-          model = null;
+          // Named explicitly: a null override lets the launch fall back on the agent's own
+          // model, which belongs to the provider the review just left.
+          model = catalogBackend(route.backend)?.defaultModel ?? null;
         }
       }
       // Checked on the FINAL backend (a quota fallback may land on one that
