@@ -738,6 +738,7 @@ only Timon holds:
 | `ctx.provider.account.osCredential(profile, service, missionId)` | API 18. The macOS keychain entry your CLI keeps for the account a launch runs on (undefined without an account), for the launch of `missionId` your `buildSpawn` is building: `read()` it, then `remove(value)` it once you copied it into `account.of(profile).configDir`. Ask `held()` first: it answers null when the entry may move, or why it must stay where it is. `signing-in`: a sign-in flow runs on the account. `unfenced`: this launch runs outside the mission fence, so your CLI updates the keychain itself and nothing needs to move. `in-use`: another process Timon launched runs on the account outside the fence and may rewrite the entry at any moment. Leave the entry alone in all three cases. `remove` checks the same holds again, then deletes the entry only while it still holds `value`: it answers `removed`, `changed` (the CLI wrote a newer one meanwhile: copy that one and try again), one of the holds, or `refused` (a locked keychain). A fenced mission can read the keychain but not update it, so a CLI that renews its sign-in there needs it in its folder. `service` is an entry your manifest lists in `provider.osCredentials`, followed by `-` and the first 8 hex characters of the SHA-256 of `configDir` (NFC), as Claude Code names it: Timon computes that suffix from the account's own folder and refuses any other name, so you never reach the computer's own sign-in or another account's entry. Off macOS, `read` answers null and `remove` `removed` once nothing holds the entry. |
 | `ctx.provider.osCredentials.read(service, account?)` | One entry of the macOS keychain, read-only, **only** if your manifest lists it in `provider.osCredentials` (the install sheet says so). |
 | `ctx.provider.osCredentials.invalidate(service, account?)` | Forget a cached miss after a login or explicit usage refresh, for an entry the manifest declared. No credential is changed. |
+| `ctx.provider.oauthSession(spec)` | API 18. The OAuth sign-in of your provider, kept by Timon: see [Sign the person in with OAuth](#sign-the-person-in-with-oauth). Needs `provider.oauthSession: true` in the manifest and `http:outbound`. |
 | `ctx.provider.modelReasoning(profile, model)` | The controls of a custom profile’s model, resolved by Timon’s catalogue. The profile must belong to this provider. |
 | `ctx.provider.redact` | Timon's own redaction, `text` and `deep`. |
 
@@ -1275,6 +1276,46 @@ refused). Give it three profiles of your dialect: a normal one, a slow one and a
 failing one. The [remote backend template](examples.md#remote-backend) is such
 an agent, with its test.
 
+### Sign the person in with OAuth
+
+A provider whose service signs people in with OAuth (authorization code with
+PKCE, rotating refresh tokens) does not keep tokens itself. Declare it in the
+manifest and ask Timon for the session:
+
+```json
+{ "timon": { "kind": "provider", "permissions": ["backends:register", "http:outbound"],
+  "provider": { "oauthSession": true },
+  "http": { "hosts": [{ "host": "auth.example.com" }] } } }
+```
+
+```js
+const session = ctx.provider.oauthSession(spec);
+const { authorizeUrl, done } = await session.startLogin();   // open authorizeUrl in the browser
+const token = await session.getAccessToken(signal);           // { ok: true, accessToken } or why not
+```
+
+| Member | Contract |
+| --- | --- |
+| `startLogin()` | Opens a loopback callback on `127.0.0.1` and returns the URL to open. `done` resolves with the status once the callback was handled. |
+| `completeCallback(url)` | The fallback when the browser cannot reach the loopback: the person pastes the callback URL, checked the same way. |
+| `getAccessToken(signal?)` | A valid access token, renewed when due. `{ ok: false, reason }` otherwise: `needs_login`, `revoked`, `unavailable` (try the turn later), `aborted`, or `refresh_not_ready` with `retryAt`. Never put the token in a message or a log. |
+| `logout()` | Revokes the refresh token at the issuer, then deletes the session. |
+| `status()` | `state`, `sub`, `expiresAt`, `scope`, `lastErrorCode`; never a token. |
+
+- `spec` is data only: the issuer, the discovery URL, the four endpoints, the
+  client registration (`static` or `dynamic`), the scopes, the resource, the
+  redirect path, `allowedJwksHost` and `allowedAlgorithms`
+  (`ProviderOAuthSessionSpec`). Every URL is `https`, the JWKS endpoint must be
+  on `allowedJwksHost`, and `none` or an `HS*` algorithm is refused. A refused
+  spec throws before anything is opened.
+- The session is your plugin's alone: Timon stores it sealed under your
+  plugin's id, and nothing you pass names another plugin's session.
+- Every request goes through your plugin's network allowlist (the hosts the
+  operator opened to it), and a redirect is refused: list the issuer's hosts
+  in `http.hosts`.
+- One session per plugin: calling again with the same spec returns the same
+  object; another spec is refused.
+
 ### Let the agent use host tools
 
 A remote agent cannot touch the files of the machine Timon runs on. When the
@@ -1305,6 +1346,7 @@ session's own mission, and a request with any other field is refused.
 - `main`, `master` and the task's base branch are never committed to, `.git`
   and credential files are never touched, and a path that leaves the mission's
   folder is refused (`path_escape`).
+- `host.unattended` (any switch state) is `true` when nobody watches the mission (a routine, a task, a sub-mission) and `false` for a chat a person follows; absent means unknown, so treat the turn as unattended.
 
 
 ## Pitfalls

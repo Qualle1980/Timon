@@ -11,8 +11,8 @@
 import type { NativeProviderDefinition } from './engine/definition.js';
 import type { BuildSpawnOpts } from './types.js';
 import type {
-  ProviderCredentialStore, ProviderAccount, ProviderBinary, ProviderEnvPlan, ProviderGit, ProviderMcpOptions, ProviderMcpPlan, ProviderMedia, ProviderOsCredentials, ProviderRedact,
-  ProviderScratch,
+  ProviderCredentialStore, ProviderAccount, ProviderBinary, ProviderEnvPlan, ProviderGit, ProviderMcpOptions, ProviderMcpPlan, ProviderMedia, ProviderOAuthSession,
+  ProviderOAuthSessionSpec, ProviderOsCredentials, ProviderRedact, ProviderScratch,
 } from './provider-services.js';
 import type { ProviderRuntime } from './provider-runtime.js';
 import type { BackendProfile, Dialect, RegisteredProfile, RemoteDialect } from './types.js';
@@ -72,6 +72,15 @@ export type ProviderServices = {
   readonly osCredentials: ProviderOsCredentials;
   /** S5 — the daemon's redaction, applied to what your provider emits. */
   readonly redact: ProviderRedact;
+  /**
+   * API 18 (P12) — the OAuth session this plugin signs its person in with: login (PKCE on a
+   * loopback redirect), a valid access token on demand, logout. The daemon keeps the session
+   * sealed under THIS plugin's id; no argument names another plugin's. Needs `provider.oauthSession:
+   * true` in the manifest and `http:outbound`: every request goes through the plugin's own host
+   * allowlist, redirects refused. The spec is checked first (https only, no `none`/`HS*`, the JWKS
+   * endpoint on `allowedJwksHost`). One session per plugin: the same spec returns the same service.
+   */
+  oauthSession(spec: ProviderOAuthSessionSpec): ProviderOAuthSession;
   /**
    * Registers a provider written against the SDK: a `ProviderDefinition` (transport ×
    * codec × strategies, plus what it declares to the core) instead of a `Dialect`.

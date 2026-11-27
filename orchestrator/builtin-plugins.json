@@ -41,6 +41,10 @@
       "source": "official-providers/provider-llmtr"
     },
     {
+      "pkg": "@timon-ai/provider-chatgpt-plan",
+      "source": "official-providers/provider-chatgpt-plan"
+    },
+    {
       "pkg": "@timon-ai/plugin-hermes-gateway",
       "source": "../plugins/hermes-gateway",
       "enabledByDefault": false

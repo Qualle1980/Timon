@@ -1099,6 +1099,11 @@
       "arity": 2,
       "since": 12
     },
+    "provider.oauthSession": {
+      "type": "function",
+      "arity": 1,
+      "since": 18
+    },
     "provider.osCredentials": {
       "type": "object",
       "since": 12
@@ -2402,6 +2407,7 @@
         "ask?": "((req: SessionAskRequest, wait?: PermissionWait) => Promise<SessionAskOutcome>) | undefined",
         "tools?": "readonly HostToolDescriptor[] | undefined",
         "callTool?": "((request: HostToolCallRequest, signal?: AbortSignal) => Promise<HostToolResult>) | undefined",
+        "unattended?": "boolean | undefined",
         "end": "(outcome: SessionEnd) => void",
         "saveResume": "(state: RemoteResumeState | null) => void"
       }
@@ -3511,6 +3517,7 @@
         "userMcpServers?": "readonly ProviderMcpServer[] | undefined",
         "binaries?": "Readonly<Record<string, { readonly path?: string; readonly version?: string; readonly probe?: (args: readonly string[]) => Partial<ProviderProbeResult>; readonly converse?: (args: readonly string[]) => ProviderConversation; }>> | undefined",
         "osCredentials?": "Readonly<Record<string, string>> | undefined",
+        "oauthSession?": "OAuthSessionService | undefined",
         "lockedOsCredentials?": "readonly string[] | undefined",
         "signingInAccounts?": "readonly string[] | undefined",
         "unfencedMissions?": "readonly string[] | undefined",
@@ -3990,6 +3997,33 @@
       "members": {
         "level?": "{ readonly flag: string; readonly off: string; readonly readOnly?: readonly string[]; } | undefined",
         "offArgs?": "readonly string[] | undefined"
+      }
+    },
+    "ProviderOAuthSession": {
+      "since": 18,
+      "signature": "OAuthSessionService",
+      "members": {
+        "startLogin": "(options?: { readonly signal?: AbortSignal; }) => Promise<StartLoginResult>",
+        "completeCallback": "(callbackUrl: string, options?: { readonly signal?: AbortSignal; }) => Promise<OAuthSessionStatus>",
+        "getAccessToken": "(signal?: AbortSignal) => Promise<AccessTokenResult>",
+        "logout": "(options?: { readonly signal?: AbortSignal; }) => Promise<{ readonly remoteConfirmed: boolean; }>",
+        "status": "() => Promise<OAuthSessionStatus>"
+      }
+    },
+    "ProviderOAuthSessionSpec": {
+      "since": 18,
+      "signature": "OAuthSessionSpecShape",
+      "members": {
+        "issuer": "string",
+        "discoveryUrl": "string",
+        "endpoints": "{ authorization: string; token: string; revocation: string; jwks: string; }",
+        "clientRegistration": "{ mode: \"static\"; clientId: string; } | { mode: \"dynamic\"; bootstrapClientId: string; issuedClientIdParam: string; firstAuthorizeParams: Record<string, string>; hostIdParam: string | null; }",
+        "scopes": "string[]",
+        "requiredGrantedScopes": "string[]",
+        "resource": "string | null",
+        "redirectPath": "string",
+        "allowedJwksHost": "string",
+        "allowedAlgorithms": "string[]"
       }
     }
   },

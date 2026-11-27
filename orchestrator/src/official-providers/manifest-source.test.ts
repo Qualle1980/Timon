@@ -39,8 +39,10 @@ test('every official provider declares exactly its manifest entry, product-only 
   assert.ok(packages.length >= 8, 'the official providers are all found');
   for (const { json } of packages) {
     for (const entry of json.timon.provider.backends!) {
+      // ChatGPT Plan registers nothing until switched on (`enabled` defaults to false); chatgpt-plan.test.ts covers it.
+      if (entry.id === 'chatgpt-plan') continue;
       const profile = installedProfiles().find((p) => p.id === entry.id);
-      assert.ok(profile, `${entry.id}: a profile is registered`);
+      assert.ok(profile,`${entry.id}: a profile is registered`);
       const declares = dialectDeclarations(profile.dialect);
       if (profile.credentialDirs) {
         // A profile on another provider's dialect (kimi on claude, ollama-cloud on codex) names its own folder.

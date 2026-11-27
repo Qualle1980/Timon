@@ -113,6 +113,8 @@ const ALLOWED = new Set([
   'orchestrator/src/backends/stream-json-spans.ts',
   'orchestrator/src/backends/types.ts',
   'orchestrator/src/backends/usage-error.ts',
+  // P12 S4: the OAuth session types a provider writes against; no import at all.
+  'orchestrator/src/oauth-session/contract.ts',
 ]);
 
 test('the SDK entry points reach only the allowed leaf modules', () => {

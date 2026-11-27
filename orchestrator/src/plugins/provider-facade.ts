@@ -42,7 +42,8 @@ import { redactDeep, redactText } from '../secrets/redact.js';
 import { baseBackendId, isAccountInstanceId } from '../backends/instance-id.js';
 import { assertProviderExecAllowed, PluginPolicyError } from './policy.js';
 import { createProviderBinary } from '../backends/provider-binary.js';
-import type { ProviderAccountOsCredentialHold, ProviderBinary, ProviderGeneratedMedia } from '../backends/provider-services.js';
+import { createOAuthSessionBinding } from '../backends/provider-oauth-session.js';
+import type { ProviderAccountOsCredentialHold, ProviderBinary, ProviderGeneratedMedia, ProviderOAuthSession } from '../backends/provider-services.js';
 import type { NativeProviderDefinition } from '../backends/engine/definition.js';
 
 /** The contract version `ctx.provider` appeared in. */
@@ -53,6 +54,9 @@ export const PROVIDER_PROFILE_SCRATCH_API_VERSION = 18;
 
 /** The contract version `ctx.provider.account.osCredential` appeared in. */
 export const PROVIDER_ACCOUNT_OS_CREDENTIAL_API_VERSION = 18;
+
+/** The contract version `ctx.provider.oauthSession` appeared in. */
+export const PROVIDER_OAUTH_SESSION_API_VERSION = 18;
 
 /**
  * The suffix a CLI that keys its keychain entry on its config folder puts after the service name
@@ -87,6 +91,15 @@ export type ProviderFacadeScope = {
   readonly osCredentials: ReadonlyArray<{ readonly service: string; readonly account?: string }>;
   /** Ties a registration to the plugin's lifetime (`ctx.effect`). */
   effect(register: () => () => void): () => void;
+  /** `ctx.provider.oauthSession`: what the manifest declared, and the plugin's own network. */
+  readonly oauthSession: {
+    /** `provider.oauthSession: true` in the manifest. */
+    readonly declared: boolean;
+    /** Throws `PluginPermissionError` when `http:outbound` is not granted. */
+    assertOutbound(): void;
+    /** The plugin's allowlist (`pluginPolicy.http`), redirects refused; a refusal rejects. */
+    readonly fetch: typeof fetch;
+  };
 };
 
 /** Whether `pluginId` registered the backend `backend` (its profile, or the dialect the profile runs on). */
@@ -142,10 +155,21 @@ export function providerServicesFor(scope: ProviderFacadeScope): ProviderService
     }
     return binary;
   };
+  // Bound to the trusted id of this plugin: the store name never comes from the plugin. Built at the first call.
+  let oauthBinding: ((spec: unknown) => ProviderOAuthSession) | null = null;
   return {
     get runtime(): ProviderRuntime {
       gate('runtime');
       return providerRuntime;
+    },
+    oauthSession(spec) {
+      gate('oauthSession', PROVIDER_OAUTH_SESSION_API_VERSION);
+      if (!scope.oauthSession?.declared) {
+        throw new PluginPolicyError(scope.pluginId, 'provider-oauth-session', 'the manifest does not declare `provider.oauthSession: true`');
+      }
+      scope.oauthSession.assertOutbound();
+      oauthBinding ??= createOAuthSessionBinding({ pluginId: scope.pluginId, fetchImpl: scope.oauthSession.fetch });
+      return oauthBinding(spec);
     },
     credentialStore(spec) {
       gate('credentialStore');

@@ -42,6 +42,9 @@ import './data-restore-boot.js';
 import express from 'express';
 import { join } from 'node:path';
 import { DB_PATH, TIMON_HOME } from './paths.js';
+import { setOAuthSessionServiceFactory } from './backends/provider-oauth-session.js';
+import { createOAuthSessionService } from './oauth-session/service.js';
+import * as oauthSessionStore from './oauth-session/store.js';
 import { recordHomeLockPort } from './home-lock.js';
 import { createDataUpdate, ensureUpdateToken, mountDataUpdateRoutes } from './data-update.js';
 import { packagedDaemon, timonVersion } from './data-version.js';
@@ -123,6 +126,9 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   // adapter, and the modules that check their credentials in `apply()`
   // (`web-push` looks for its VAPID private key there).
   loadSecretsAtBoot();
+  // Provider plugins reach their OAuth session through ctx.provider.oauthSession;
+  // the daemon's sealed store backs it (built lazily on the plugin's first call).
+  setOAuthSessionServiceFactory((options) => createOAuthSessionService({ ...options, store: oauthSessionStore }));
   const cfg = config();
   // The log module read env and config only; the settings table is open now.
   setLogLimits(() => ({

@@ -13,7 +13,7 @@
 
 import type {
   AnyDialect, BackendProfile, BuildSpawnOpts, Dialect, NativeProviderDefinition, ProviderGeneratedMedia, ProviderMcpOptions, ProviderMcpPlan,
-  ProviderConversation, ProviderMcpServer, ProviderPluginContext, ProviderProbeResult, ProviderSettingValue, RegisteredProfile, RemoteDialect,
+  ProviderConversation, ProviderMcpServer, ProviderOAuthSession, ProviderPluginContext, ProviderProbeResult, ProviderSettingValue, RegisteredProfile, RemoteDialect,
 } from '../provider.js';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -55,6 +55,11 @@ export type ProviderContextOptions = {
    * deletes one while it still holds `expected`. `setOsCredential` changes them during a test.
    */
   readonly osCredentials?: Readonly<Record<string, string>>;
+  /**
+   * What `ctx.provider.oauthSession(spec)` returns: a fake session the test drives. Without it the call throws,
+   * as the daemon does for a plugin that did not declare `provider.oauthSession`.
+   */
+  readonly oauthSession?: ProviderOAuthSession;
   /** Services whose `account.osCredential(...).remove()` the store refuses, as a locked keychain does. */
   readonly lockedOsCredentials?: readonly string[];
   /** Accounts (by id) a sign-in flow runs on: `account.osCredential(...).held()` and `remove` answer `signing-in`. */
@@ -191,6 +196,10 @@ export function createProviderContext(options: ProviderContextOptions = {}): Tes
     settings: { get: (key) => settings[key] },
     log: { info: log('info'), warn: log('warn'), error: log('error') },
     provider: {
+      oauthSession() {
+        if (!options.oauthSession) throw new Error('ctx.provider.oauthSession: pass `oauthSession` in the options of this test context');
+        return options.oauthSession;
+      },
       credentialStore() {
         let token: string | null = null;
         return {

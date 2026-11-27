@@ -253,6 +253,8 @@ function remoteBackendFromProfile(
           // P11 host tools: present only when the mission's host offers them (switch on).
           ...(args.host.tools ? { tools: args.host.tools } : {}),
           ...(args.host.callTool ? { callTool: args.host.callTool.bind(args.host) } : {}),
+          // Whether nobody watches the mission: a driver may gate background use on it.
+          ...(typeof args.host.unattended === 'boolean' ? { unattended: args.host.unattended } : {}),
           end: (outcome) => args.host.end(outcome),
           // The credential check needs the env, which only this layer sees.
           saveResume: (state) => {
