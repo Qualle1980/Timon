@@ -40,6 +40,7 @@ import { enqueueMissionReturn } from './mission-return.js';
 import { moduleActive } from './kernel/module-state.js';
 import { apiBaseUrl } from './api-url.js';
 import { bus, type AgentEventSnapshot } from './bus.js';
+import { noteUnprotectedLaunch } from './launch-unprotected.js';
 import { redactDeep, redactText } from './secrets/redact.js';
 import { hostToolsEnabled, missionHostTools } from './host-tools/wiring.js';
 import { readSkillsContent, readSkillsAllowedTools } from './skills.js';
@@ -2223,6 +2224,8 @@ async function spawnMissionProcess(
     account: splitBackendInstance(backend.name).accountId,
     credentialStoreWritable: launch.fence?.state === 'fenced' && launch.fence.credentialStoreWritable,
   });
+  // P16a: an unattended run without a fence (Windows `warn`) says UNGESCHUETZT in its thread.
+  noteUnprotectedLaunch(missionId, launch.fence);
   proc.once('close', () => forgetMissionFence(missionId, proc));
   journalInjectedSecrets({ missionId, agent: agentName, injected: vault?.injected ?? [] });
   requested?.consume();

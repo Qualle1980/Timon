@@ -18,6 +18,9 @@ export type LaunchRefusal =
   | 'low_memory' | 'low_commit' | 'main_checkout_exposed' | 'api_setup_open'
   | 'host_tool_refused' | 'unfenced_live_process' | 'out_of_job_detected';
 
+/** The label of an unattended run without a fence under the Windows transition (ASCII: the English guard). */
+export const WINDOWS_UNPROTECTED_LABEL = 'UNGESCHUETZT' as const;
+
 export type LaunchDecision =
   | { ok: true; fenced: true; mechanism: 'landlock' | 'seatbelt' | 'windows-account' | 'remote' }
   | { ok: true; fenced: false; label: 'UNGESCHUETZT' }
