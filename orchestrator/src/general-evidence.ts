@@ -1,0 +1,375 @@
+/**
+ * P13 S3b — the General's evidence tools and plan submission (design Kap. 4, 3).
+ *
+ * The daemon writes the evidence, not the model: memory and inventory searches run here and
+ * their query and result are stored. The model only contributes license verdicts and its own
+ * judgement of upstream sources (stored as `attestation`, which never counts as a search).
+ * Evidence binds to the plan's current version and scope digest; only a plan in `draft` takes
+ * new evidence. `submitPlan` creates or revises a plan and runs the PlanGate; a pass moves the
+ * plan to `researched` with its `evidenceSetId`.
+ */
+import { createHash, randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { z } from 'zod';
+import { dbApi, generalStore } from './db.js';
+import { getHost } from './host/index.js';
+import { searchMemoryHits } from './memory-queries.js';
+import { resolveProjectCwd } from './project-cwd.js';
+import { loadConfig } from './agent-config.js';
+import { planGate } from './general/plan-gate.js';
+import { deriveScope, scopeDigest } from './general/scope.js';
+import { validateSteps, PlanGraphError } from './general/plan-graph.js';
+import type { Actor } from './general/store.js';
+import type { Evidence, EvidenceKind, GateResult, Plan, PlanStep } from './general/types.js';
+
+export type EvidenceFailure = {
+  ok: false;
+  status: number;
+  code: 'general_only' | 'plan_not_found' | 'plan_not_editable' | 'plan_changed' | 'evidence_invalid' | 'plan_invalid'
+    | 'repo_not_in_scope' | 'repo_unavailable' | 'branch_unknown';
+  message: string;
+};
+export type EvidenceOk = { ok: true; evidence: readonly { id: string; kind: EvidenceKind; subject: string }[]; summary: unknown };
+export type EvidenceResult = EvidenceOk | EvidenceFailure;
+
+function fail(status: number, code: EvidenceFailure['code'], message: string): EvidenceFailure {
+  return { ok: false, status, code, message };
+}
+
+/** The General behind a mission: its instance id and owner, or null when the mission is no General mission. */
+export function generalContext(missionId: string): { generalId: string; ownerUserId: string; missionId: string } | null {
+  const generalId = generalStore.generalOfMission(missionId);
+  if (!generalId) return null;
+  const instance = generalStore.getInstance(generalId);
+  return instance ? { generalId, ownerUserId: instance.ownerUserId, missionId } : null;
+}
+
+type Ctx = NonNullable<ReturnType<typeof generalContext>>;
+
+function actorOf(ctx: Ctx): Actor {
+  return { kind: 'general', id: ctx.generalId };
+}
+
+/** A plan of this General that takes evidence now (draft, current version). */
+function draftPlan(ctx: Ctx, planId: unknown): Plan | EvidenceFailure {
+  if (typeof planId !== 'string' || !planId) return fail(400, 'evidence_invalid', 'planId is required');
+  const plan = generalStore.getPlan(planId);
+  if (!plan || plan.generalId !== ctx.generalId) return fail(404, 'plan_not_found', 'no such plan of this General');
+  if (plan.state !== 'draft') return fail(409, 'plan_not_editable', `the plan is ${plan.state}; evidence is recorded for a draft`);
+  return plan;
+}
+
+function digestOf(payload: unknown): string {
+  return createHash('sha256').update(JSON.stringify(payload ?? null)).digest('hex');
+}
+
+function record(plan: Plan, kind: EvidenceKind, subject: string, payload: unknown, recordedBy: 'daemon' | 'model', headSha: string | null = null): Evidence {
+  const e: Evidence = {
+    id: `ev_${randomUUID()}`, planId: plan.id, planVersion: plan.version, kind, subject,
+    scopeDigest: plan.scopeDigest, headSha, payload, digest: digestOf(payload), recordedBy, createdAt: Date.now(),
+  };
+  generalStore.addEvidence(e);
+  return e;
+}
+
+const queriesSchema = z.array(z.string().trim().min(3).max(200)).min(1).max(5);
+
+function badInput(err: z.ZodError): EvidenceFailure {
+  const issue = err.issues[0];
+  return fail(400, 'evidence_invalid', issue ? `${issue.path.join('.') || 'body'}: ${issue.message}` : 'invalid body');
+}
+
+// ── memory ────────────────────────────────────────────────────────────────
+
+/** `general_memory_check`: the daemon searches memory as the General's agent reads it; 0 hits is a recorded empty finding. */
+export function recordMemoryEvidence(ctx: Ctx, body: Record<string, unknown>): EvidenceResult {
+  const plan = draftPlan(ctx, body.planId);
+  if ('ok' in plan) return plan;
+  const parsed = queriesSchema.safeParse(body.queries);
+  if (!parsed.success) return badInput(parsed.error);
+  const mission = dbApi.getMission(ctx.missionId);
+  const agent = mission?.agent_name ?? '';
+  let role: string | null = null;
+  try { role = loadConfig(agent).role ?? null; } catch { role = null; }
+  const searches = parsed.data.map((q) => {
+    const r = searchMemoryHits(q, undefined, { includeGlobal: true, reader: { agent, role } });
+    return { query: q, count: r.count, hits: r.hits.map((h) => ({ id: h.id, scope: h.scope, file: h.file ?? null })) };
+  });
+  const payload = { searches, at: Date.now() };
+  const e = record(plan, 'memory', '', payload, 'daemon');
+  return { ok: true, evidence: [{ id: e.id, kind: e.kind, subject: e.subject }], summary: searches.map((s) => ({ query: s.query, count: s.count })) };
+}
+
+// ── inventory ("already solved?") ─────────────────────────────────────────
+
+const BRANCH_RE = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/;
+
+async function git(cwd: string, args: string[]): Promise<{ code: number; stdout: string }> {
+  const r = await getHost().execAsync('git', ['-C', cwd, ...args], { timeout: 15_000, maxBuffer: 4 * 1024 * 1024 });
+  return { code: r.code ?? 1, stdout: r.stdout ?? '' };
+}
+
+/** HEAD of a local branch of a project, or null (unknown branch, no repo). */
+export async function branchHead(repoPath: string, branch: string): Promise<string | null> {
+  if (!BRANCH_RE.test(branch)) return null;
+  const r = await git(repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]).catch(() => null);
+  const sha = r && r.code === 0 ? r.stdout.trim() : '';
+  return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
+}
+
+/** The project's working directory as a canonical path, or null. */
+export function projectPath(slug: string): string | null {
+  try {
+    const cwd = resolveProjectCwd(slug).cwd;
+    return cwd ? realpathSync.native(cwd) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A path pattern the General may name: relative, no option, no parent step. */
+function safePathspec(p: string): boolean {
+  return p.length > 0 && p.length <= 200 && !p.startsWith('-') && !p.startsWith('/') && !/^[A-Za-z]:/.test(p)
+    && !p.split(/[\\/]/).includes('..') && !p.includes(':');
+}
+
+/** `general_inventory_check`: per repo in scope, `git grep` at the branch HEAD over its paths, plus the person's own tasks. */
+export async function recordInventoryEvidence(ctx: Ctx, body: Record<string, unknown>): Promise<EvidenceResult> {
+  const plan = draftPlan(ctx, body.planId);
+  if ('ok' in plan) return plan;
+  const parsed = queriesSchema.safeParse(body.queries);
+  if (!parsed.success) return badInput(parsed.error);
+  const repo = typeof body.repo === 'string' ? body.repo : '';
+  const entries = plan.scope.repos.filter((r) => r.repo === repo);
+  if (entries.length === 0) return fail(400, 'repo_not_in_scope', `repo ${repo || '(none)'} is not in the plan's scope`);
+  const repoPath = projectPath(repo);
+  if (!repoPath) return fail(409, 'repo_unavailable', `the working directory of project ${repo} is not reachable`);
+  const tasks = dbApi.listTasks(undefined, { id: ctx.ownerUserId, isSuperadmin: false });
+  const out: { id: string; kind: EvidenceKind; subject: string }[] = [];
+  const summary: unknown[] = [];
+  for (const entry of entries) {
+    if (!entry.paths.every(safePathspec)) return fail(400, 'evidence_invalid', 'paths must be relative patterns inside the repo');
+    const head = await branchHead(repoPath, entry.targetBranch);
+    if (!head) return fail(409, 'branch_unknown', `branch ${entry.targetBranch} has no commit in ${repo}`);
+    const searches = [];
+    for (const q of parsed.data) {
+      const args = ['grep', '-n', '-I', '-i', '-F', '--max-count=3', '-e', q, head, '--', ...entry.paths];
+      const r = await git(repoPath, args).catch(() => ({ code: 2, stdout: '' }));
+      const lines = r.code === 0 ? r.stdout.split('\n').filter(Boolean) : [];
+      const needle = q.toLowerCase();
+      const taskHits = tasks
+        .filter((t) => t.title.toLowerCase().includes(needle) || (t.description ?? '').toLowerCase().includes(needle))
+        .slice(0, 10).map((t) => ({ id: t.id, title: t.title, status: t.status }));
+      searches.push({
+        query: q, codeHits: lines.length, code: lines.slice(0, 20).map((l) => l.slice(head.length + 1, head.length + 1 + 300)),
+        grepError: r.code > 1, tasks: taskHits,
+      });
+    }
+    const payload = { targetBranch: entry.targetBranch, paths: entry.paths, headSha: head, searches, at: Date.now() };
+    const e = record(plan, 'inventory', repo, payload, 'daemon', head);
+    out.push({ id: e.id, kind: e.kind, subject: e.subject });
+    summary.push({ repo, targetBranch: entry.targetBranch, headSha: head, searches: searches.map((s) => ({ query: s.query, codeHits: s.codeHits, tasks: s.tasks.length })) });
+  }
+  return { ok: true, evidence: out, summary };
+}
+
+// ── upstream: the model's verdict (search and fetch are the daemon's, `general-upstream.ts`) ──
+
+const upstreamRecordSchema = z.union([
+  z.object({
+    none: z.literal(true),
+    reason: z.string().trim().min(10).max(1000),
+  }).strict(),
+  z.object({
+    sources: z.array(z.object({
+      url: z.string().url().max(500),
+      verdict: z.enum(['adopt', 'idea', 'reject']),
+      note: z.string().max(1000).optional(),
+    }).strict()).min(1).max(20),
+  }).strict(),
+]);
+
+/** `general_upstream_record`: the model's judgement — `attestation` — or `{none, reason}` (decision 2). */
+export function recordUpstreamVerdict(ctx: Ctx, body: Record<string, unknown>): EvidenceResult {
+  const plan = draftPlan(ctx, body.planId);
+  if ('ok' in plan) return plan;
+  const { planId: _p, ...rest } = body;
+  const parsed = upstreamRecordSchema.safeParse(rest);
+  if (!parsed.success) return badInput(parsed.error);
+  const payload = 'none' in parsed.data
+    ? { none: true as const, reason: parsed.data.reason }
+    : { mode: 'attestation' as const, sources: parsed.data.sources };
+  const e = record(plan, 'upstream', '', payload, 'model');
+  return { ok: true, evidence: [{ id: e.id, kind: e.kind, subject: e.subject }], summary: payload };
+}
+
+/** A daemon-run upstream search or fetch, stored as `search` (counts), `search_failed` or `check` (both do not). */
+export function recordUpstreamRun(ctx: Ctx, planId: unknown, mode: 'search' | 'search_failed' | 'check', result: unknown): EvidenceResult {
+  const plan = draftPlan(ctx, planId);
+  if ('ok' in plan) return plan;
+  const e = record(plan, 'upstream', '', { mode, result, at: Date.now() }, 'daemon');
+  return { ok: true, evidence: [{ id: e.id, kind: e.kind, subject: e.subject }], summary: result };
+}
+
+/** The plan a daemon upstream run will bind to, checked before the network is used. */
+export function upstreamTarget(ctx: Ctx, planId: unknown): EvidenceFailure | null {
+  const plan = draftPlan(ctx, planId);
+  return 'ok' in plan ? plan : null;
+}
+
+// ── license ───────────────────────────────────────────────────────────────
+
+const licenseSchema = z.union([
+  z.object({ noForeignCode: z.literal(true) }).strict(),
+  z.object({
+    entries: z.array(z.object({
+      dependency: z.string().trim().min(1).max(200),
+      spdx: z.string().trim().min(1).max(100),
+      compatible: z.boolean(),
+      provenanceRequired: z.boolean(),
+    }).strict()).min(1).max(50),
+  }).strict(),
+]);
+
+/** `general_license_record`: one record per dependency, or `{noForeignCode}` (valid only without dependencies, the gate checks). */
+export function recordLicenseEvidence(ctx: Ctx, body: Record<string, unknown>): EvidenceResult {
+  const plan = draftPlan(ctx, body.planId);
+  if ('ok' in plan) return plan;
+  const { planId: _p, ...rest } = body;
+  const parsed = licenseSchema.safeParse(rest);
+  if (!parsed.success) return badInput(parsed.error);
+  if ('noForeignCode' in parsed.data) {
+    const e = record(plan, 'license', '', { noForeignCode: true }, 'model');
+    return { ok: true, evidence: [{ id: e.id, kind: e.kind, subject: e.subject }], summary: { noForeignCode: true } };
+  }
+  const out = parsed.data.entries.map((entry) => {
+    const e = record(plan, 'license', entry.dependency, { spdx: entry.spdx, compatible: entry.compatible, provenanceRequired: entry.provenanceRequired }, 'model');
+    return { id: e.id, kind: e.kind, subject: e.subject };
+  });
+  return { ok: true, evidence: out, summary: parsed.data.entries };
+}
+
+// ── plan submission + gate ────────────────────────────────────────────────
+
+const stepSchema = z.object({
+  id: z.string().trim().min(1).max(60).regex(/^[A-Za-z0-9._-]+$/),
+  title: z.string().trim().min(1).max(200),
+  kind: z.enum(['code', 'research', 'doc', 'chore']),
+  repo: z.string().trim().min(1).max(100).nullable().optional(),
+  targetBranch: z.string().regex(BRANCH_RE).nullable().optional(),
+  paths: z.array(z.string().refine(safePathspec, 'a relative pattern inside the repo')).max(30).optional(),
+  acceptance: z.string().trim().min(10).max(2000),
+  dependsOn: z.array(z.string().max(60)).max(30).optional(),
+}).strict();
+
+const contentSchema = z.object({
+  goal: z.string().trim().min(3).max(2000),
+  steps: z.array(stepSchema).min(1).max(30),
+  dependencies: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+}).strict();
+
+export type SubmitPlanResult =
+  | { ok: true; plan: { id: string; version: number; state: Plan['state']; scopeDigest: string; evidenceSetId: string | null }; gate: GateResult }
+  | EvidenceFailure;
+
+function toSteps(input: z.infer<typeof stepSchema>[]): PlanStep[] | EvidenceFailure {
+  const steps: PlanStep[] = [];
+  for (const s of input) {
+    const repo = s.repo ?? null;
+    const repoPath = repo ? projectPath(repo) : null;
+    if (repo && !repoPath) return fail(400, 'repo_unavailable', `project ${repo} is unknown or its working directory is not reachable`);
+    steps.push({
+      id: s.id, title: s.title, kind: s.kind, repo, repoPath, targetBranch: s.targetBranch ?? null, baseSha: null,
+      paths: s.paths ?? [], agentName: null, acceptance: s.acceptance, dependsOn: s.dependsOn ?? [], userOverride: null, taskId: null,
+    });
+  }
+  try {
+    validateSteps(steps);
+  } catch (err) {
+    if (err instanceof PlanGraphError) return fail(400, 'plan_invalid', err.message);
+    throw err;
+  }
+  return steps;
+}
+
+/** All evidence of the plan up to its current version (the gate carries same-binding records over). */
+function evidenceOf(plan: Plan): Evidence[] {
+  const all: Evidence[] = [];
+  for (let v = 1; v <= plan.version; v++) all.push(...generalStore.listEvidence(plan.id, v));
+  return all;
+}
+
+async function runGate(plan: Plan): Promise<GateResult> {
+  const heads = new Map<string, string | null>();
+  for (const entry of plan.scope.repos) {
+    const path = projectPath(entry.repo);
+    heads.set(`${entry.repo}\0${entry.targetBranch}`, path ? await branchHead(path, entry.targetBranch) : null);
+  }
+  return planGate(plan, evidenceOf(plan), Date.now(), (repo, branch) => heads.get(`${repo}\0${branch}`) ?? null);
+}
+
+function view(plan: Plan): Extract<SubmitPlanResult, { ok: true }>['plan'] {
+  return { id: plan.id, version: plan.version, state: plan.state, scopeDigest: plan.scopeDigest, evidenceSetId: plan.evidenceSetId };
+}
+
+/**
+ * `general_plan_submit`. Without `planId`: a new plan in `draft`. With `planId` + `baseVersion`
+ * and content: a revision (version+1, `draft`, evidence must cover the new scope). With `planId`
+ * + `baseVersion` and no content: the gate only, after evidence was recorded. A gate pass moves a
+ * draft to `researched`; a refusal lists what is missing and the plan stays a draft.
+ */
+export async function submitPlan(ctx: Ctx, body: Record<string, unknown>): Promise<SubmitPlanResult> {
+  const { planId, baseVersion, ...content } = body;
+  const hasContent = Object.keys(content).length > 0;
+  let plan: Plan;
+  if (planId === undefined || planId === null) {
+    const parsed = contentSchema.safeParse(content);
+    if (!parsed.success) return { ...badInput(parsed.error), code: 'plan_invalid' };
+    const steps = toSteps(parsed.data.steps);
+    if ('ok' in steps) return steps;
+    const dependencies = parsed.data.dependencies ?? [];
+    const scope = deriveScope({ goal: parsed.data.goal, steps, dependencies });
+    plan = {
+      id: `gp_${randomUUID()}`, generalId: ctx.generalId, goal: parsed.data.goal, state: 'draft', version: 1,
+      evidenceSetId: null, scope, scopeDigest: scopeDigest(scope), steps, blockedReason: null, followsPlanId: null,
+    };
+    const r = generalStore.insertPlan(plan, actorOf(ctx), Date.now());
+    if (r.kind !== 'ok') return fail(409, 'plan_changed', 'the plan could not be stored; submit again');
+  } else {
+    if (typeof planId !== 'string') return fail(400, 'plan_invalid', 'planId must be a string');
+    const cur = generalStore.getPlan(planId);
+    if (!cur || cur.generalId !== ctx.generalId) return fail(404, 'plan_not_found', 'no such plan of this General');
+    if (typeof baseVersion !== 'number' || baseVersion !== cur.version) {
+      return fail(409, 'plan_changed', `the plan is at version ${cur.version}; read it and submit against that version`);
+    }
+    if (hasContent) {
+      const parsed = contentSchema.safeParse(content);
+      if (!parsed.success) return { ...badInput(parsed.error), code: 'plan_invalid' };
+      const steps = toSteps(parsed.data.steps);
+      if ('ok' in steps) return steps;
+      const r = generalStore.revisePlan({
+        planId, expectedVersion: baseVersion,
+        edit: { goal: parsed.data.goal, steps, dependencies: parsed.data.dependencies ?? [] },
+        actor: actorOf(ctx), now: Date.now(),
+      });
+      if (r.kind === 'conflict') return fail(409, 'plan_changed', `the plan is at version ${r.currentVersion}`);
+      if (r.kind === 'not_editable') return fail(409, 'plan_not_editable', `the plan is ${r.state}; a follow-up plan is needed`);
+      if (r.kind === 'not_found') return fail(404, 'plan_not_found', 'no such plan of this General');
+      plan = r.plan;
+    } else {
+      if (cur.state !== 'draft') return { ok: true, plan: view(cur), gate: await runGate(cur) };
+      plan = cur;
+    }
+  }
+  const gate = await runGate(plan);
+  if (!gate.ok) return { ok: true, plan: view(plan), gate };
+  const t = generalStore.transition({
+    planId: plan.id, expectedVersion: plan.version, expectedState: 'draft', to: 'researched', actor: actorOf(ctx),
+    now: Date.now(), evidenceSetId: gate.evidenceSetId, progress: { phase: 'researched' },
+  });
+  if (t.kind !== 'ok') {
+    const now = generalStore.getPlan(plan.id);
+    return fail(409, 'plan_changed', `the plan changed while the gate ran (${now ? `version ${now.version}, ${now.state}` : 'gone'})`);
+  }
+  return { ok: true, plan: view(t.plan), gate };
+}
