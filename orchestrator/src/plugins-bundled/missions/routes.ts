@@ -16,7 +16,7 @@ import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
 import { messageDateTime } from '../../message-dates.js';
 import { asBackendName, defaultBackendName } from '../../backends/index.js';
 import { config } from '../../config/load.js';
-import { db, dbApi, SPAN_CURSOR_PATTERN, type EventRow, type MissionRow } from '../../db.js';
+import { db, dbApi, generalStore, SPAN_CURSOR_PATTERN, type EventRow, type MissionRow } from '../../db.js';
 import { handleSpawn } from '../../http-helpers.js';
 import { agentCommunicationAllowed, developerAutoAllows } from '../../users/agent-permissions.js';
 import { createDelegationHandler } from '../../mission-delegation.js';
@@ -469,6 +469,19 @@ export function registerRoutes(
   delegate = createDelegationHandler(),
   compactDeps: CompactDeps = defaultCompactDeps(),
 ): void {
+  /**
+   * P13 2.1: inputs INTO a General mission go through its turn queue only (`/api/general/submit`).
+   * Registered first, so it runs before every handler below. `interrupt` stays open: a person
+   * may always cut the running turn.
+   */
+  app.post([
+    '/api/agents/:id/send', '/api/missions/:id/steer', '/api/missions/:id/compact', '/api/missions/:id/backend',
+    '/api/missions/:id/model', '/api/missions/:id/reasoning-effort', '/api/missions/:id/permission-mode',
+    '/api/missions/:id/fork', '/api/missions/:id/summarize',
+  ], (req, res, next) => {
+    if (!generalStore.isGeneralMission(String(req.params.id))) { next(); return; }
+    res.status(409).json(apiError('general_use_submit', 'this conversation is the General: write to it with /api/general/submit'));
+  });
   /**
    * Technical stop of one agent or one project (`scope-stop.ts`). Explicit
    * authentication: an anonymous caller is refused even on the first-run open

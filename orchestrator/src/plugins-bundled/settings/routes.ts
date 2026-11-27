@@ -213,6 +213,12 @@ export function registerRoutes(app: Router): void {
       forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
       return;
     }
+    // And for TIMON_GENERAL (P13 2.3): the General plans and starts work for its owner; a
+    // mission (the General itself included) must never switch it on or off.
+    if (req.params.key === 'TIMON_GENERAL' && !isPersonAuth(req.auth)) {
+      forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
+      return;
+    }
     const raw = req.body?.value;
     const value = raw === null || raw === undefined ? null : String(raw);
     if (value !== null && isFeedUrlSetting(req.params.key)) {
