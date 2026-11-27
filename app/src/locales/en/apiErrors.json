@@ -364,6 +364,8 @@
     "trigger_script_approve_by_agent": "An agent cannot approve a script: the user does it.",
     "trigger_unreadable": "This trigger as stored can no longer be read.",
     "trigger_runs_no_script": "This trigger runs no script.",
+    "trigger_operator_person_required": "Only a signed-in superadmin can make a script an operator script or allow it to run on this account.",
+    "trigger_operator_not_script": "This action is not a script.",
     "trigger_test_invalid": "This test is not valid: {detail}",
     "routine_not_permitted": "A routine opens tasks, which needs the permission {permission}.",
     "backup_enable_failed": "The backup could not be turned on: {detail}",
