@@ -10,6 +10,7 @@
  */
 import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
+import { runAttendedByPerson } from '../../mission-autonomy.js';
 import { BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, respawnWithResume, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
 import { sendAgentMessage, CrossTeamError, UnknownAgentError, UnknownMissionError, InvalidReplyError } from '../../agent-messages.js';
 import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
@@ -1141,11 +1142,11 @@ export function registerRoutes(
       return;
     }
     const origin = agentCallerOrigin(req);
-    // Marked BEFORE the turn: a relaunch this follow-up causes reads the flag to
-    // decide whether someone is watching (`isUnattendedLaunch`). A person who
-    // wrote took part, whether or not the delivery then succeeds.
-    if (personWrote(req, origin)) dbApi.markMissionUserEngaged(m.id);
-    const outcome = await sendMissionTurn(m, body, origin);
+    const person = personWrote(req, origin);
+    // A relaunch this person's follow-up causes is attended (`isUnattendedLaunch`),
+    // decided for this call only — not for later automated turns of the mission.
+    const outcome = await (person ? runAttendedByPerson(() => sendMissionTurn(m, body, origin)) : sendMissionTurn(m, body, origin));
+    if (outcome.status < 300 && person) dbApi.markMissionUserEngaged(m.id);
     res.status(outcome.status).json(outcome.body);
   });
 

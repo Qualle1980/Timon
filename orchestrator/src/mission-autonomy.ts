@@ -4,6 +4,7 @@
  * import it without an import cycle; two copies of the channel list would
  * drift and let an autonomous launch run unfenced.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 /** Channels of missions spawned autonomously (no human behind them).
  *  They are idle-reapable; everything else (chat) is not. */
@@ -34,15 +35,26 @@ const UNATTENDED_LAUNCH_EXTRA = new Set(['workflow', 'system']);
  * back to an unfenced launch. Wider than isAutonomousMission, which decides
  * idle reaping and stays unchanged. // P16a-2: per-turn provenance
  *
- * A workflow or system conversation a person wrote in (`user_engaged`) has
- * someone watching: their follow-up launches attended. Task and autonomous
- * missions stay unattended whoever wrote in once — the next dispatch of the
- * same mission has nobody at the screen.
+ * A workflow or system launch caused by a person's message, inside that very
+ * request (`runAttendedByPerson`), has someone watching. Decided per LAUNCH,
+ * never from a flag on the mission row: a later automated turn of the same
+ * mission (a workflow report timer) runs outside that call and stays
+ * unattended. Task and autonomous missions stay unattended either way.
  */
-export function isUnattendedLaunch(
-  m: { source_channel: string | null; task_id: string | null; user_engaged?: number | null },
-): boolean {
+export function isUnattendedLaunch(m: { source_channel: string | null; task_id: string | null }): boolean {
   if (isAutonomousMission(m)) return true;
   if (!m.source_channel || !UNATTENDED_LAUNCH_EXTRA.has(m.source_channel)) return false;
-  return !m.user_engaged;
+  return personAttending.getStore() !== true;
+}
+
+/**
+ * Async context of a request where a person just wrote: launches made while
+ * handling it (and the awaits under it) are attended. Work scheduled from
+ * elsewhere — a timer the coordinator owns, a wake — never carries it.
+ */
+const personAttending = new AsyncLocalStorage<boolean>();
+
+/** Runs `fn` as the handling of a person's own message (see `isUnattendedLaunch`). */
+export function runAttendedByPerson<T>(fn: () => T): T {
+  return personAttending.run(true, fn);
 }

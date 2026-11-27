@@ -16,16 +16,29 @@ test('chat stays attended; idle-reap rule unchanged for workflow (wrong: reap sc
   assert.equal(isAutonomousMission({ source_channel: 'workflow', task_id: null }), false);
 });
 
-test('a workflow or system conversation a person wrote in launches attended (wrong: their follow-up refused as unattended, p16a1codex2)', () => {
+import { runAttendedByPerson } from './mission-autonomy.js';
+
+test('a workflow or system launch inside the request of a person is attended (wrong: their follow-up refused as unattended, p16a1codex2)', async () => {
   for (const ch of ['workflow', 'system']) {
-    assert.equal(isUnattendedLaunch({ source_channel: ch, task_id: null, user_engaged: 1 }), false, ch);
-    assert.equal(isUnattendedLaunch({ source_channel: ch, task_id: null, user_engaged: 0 }), true, ch);
+    const m = { source_channel: ch, task_id: null };
+    assert.equal(runAttendedByPerson(() => isUnattendedLaunch(m)), false, ch);
+    // Across awaits of the same request too: the relaunch happens after async work.
+    assert.equal(await runAttendedByPerson(async () => { await new Promise((r) => setImmediate(r)); return isUnattendedLaunch(m); }), false, ch);
   }
 });
 
-test('a task or autonomous mission stays unattended even after a person wrote in (wrong: one message unfences every later dispatch)', () => {
-  assert.equal(isUnattendedLaunch({ source_channel: null, task_id: 't1', user_engaged: 1 }), true);
+test('a later automated turn of the same mission stays unattended (wrong: a flag on the mission unfences the workflow report, p16a1codex3)', async () => {
+  // A person wrote in before (the row carries user_engaged): that must not unfence the next automated launch.
+  const m = { source_channel: 'workflow', task_id: null, user_engaged: 1 };
+  runAttendedByPerson(() => isUnattendedLaunch(m));
+  // The coordinator's report timer runs outside the person's request.
+  assert.equal(isUnattendedLaunch(m), true);
+  assert.equal(await new Promise<boolean>((resolve) => setTimeout(() => resolve(isUnattendedLaunch(m)), 0)), true);
+});
+
+test('a task or autonomous mission stays unattended even inside the request of a person (wrong: one message unfences a dispatch)', () => {
+  assert.equal(runAttendedByPerson(() => isUnattendedLaunch({ source_channel: null, task_id: 't1' })), true);
   for (const ch of ['dispatcher', 'agent']) {
-    assert.equal(isUnattendedLaunch({ source_channel: ch, task_id: null, user_engaged: 1 }), true, ch);
+    assert.equal(runAttendedByPerson(() => isUnattendedLaunch({ source_channel: ch, task_id: null })), true, ch);
   }
 });
