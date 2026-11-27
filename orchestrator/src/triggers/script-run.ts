@@ -350,6 +350,20 @@ function finish(trigger: Trigger, action: ScriptAction, result: ScriptResult, er
   }
 }
 
+/** Runs `startScript` held back (fence refused, operator approval missing), read once by `takeScriptDeferral`. */
+const heldBack = new Map<string, string>();
+
+/**
+ * Whether the run `startScript` just returned was held back, and why. Read once,
+ * right after the start: the trigger engine then neither acknowledges the
+ * delivery nor keeps its claim, so the sender's retry runs it later.
+ */
+export function takeScriptDeferral(runId: string): string | null {
+  const reason = heldBack.get(runId) ?? null;
+  heldBack.delete(runId);
+  return reason;
+}
+
 /**
  * Starts one run and returns its id, or `null` when it is skipped (previous run
  * still going, or the concurrency ceiling reached). Never throws for a run that
@@ -370,6 +384,8 @@ export function startScript(trigger: Trigger, action: ScriptAction, index: numbe
   // Held back by the launch boundary: journaled as ignored, so a machine without
   // a fence never switches the trigger off; said once, like an unapproved run.
   const deferred = (reason: string): void => {
+    // Known now, in the same tick: the caller must not take this run for done.
+    heldBack.set(runId, reason);
     setImmediate(() => {
       const repeated = lastScriptReason(trigger.id) === reason;
       recordDelivery({ triggerId: trigger.id, status: 'ignored', deliveryKey: `script:${runId}`, reason });

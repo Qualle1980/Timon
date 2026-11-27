@@ -184,6 +184,25 @@ test('an edited action voids the approval: the operator run waits, it never runs
   assert.equal((await tick(id)).status, 'received');
 });
 
+test('a delivery whose script only waits is not acknowledged: the sender\'s retry runs it once allowed (wrong: 200 and a kept claim, the retry was a duplicate and the script never ran)', async () => {
+  const { fireTrigger } = await import('./engine.js');
+  const id = await create([node('console.log("delivered")')]);
+  assert.equal((await allow(id)).status, 200);
+  assert.equal((await tick(id)).status, 'received', 'the approval is used up');
+  const deliver = () => fireTrigger(getTrigger(id)!, { body: {}, headers: {} }, { deliveryKey: 'delivery-held-1' });
+  const before = journal(id).length;
+  const first = deliver();
+  assert.equal(first.status, 'error', 'not acknowledged: the sender retries');
+  assert.equal((await waitFor(() => journal(id)[before])).status, 'ignored', 'the script itself says it waits');
+  // Allowed again, the same delivery is retried and runs (not a duplicate).
+  assert.equal((await allow(id)).status, 200);
+  const retried = deliver();
+  assert.equal(retried.status, 'received');
+  const ran = await waitFor(() => journal(id).slice(before + 1).find((row) => row.status === 'received'));
+  assert.match(String(ran.reason), /^operator script: exit code 0/);
+  assert.equal(deliver().status, 'duplicate', 'a delivery that ran is claimed');
+});
+
 test('a run by hand never uses the approval', async () => {
   const id = await create([node('1')]);
   assert.equal((await allow(id)).status, 200);

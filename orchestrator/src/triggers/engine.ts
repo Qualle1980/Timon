@@ -45,13 +45,23 @@ function execute(trigger: Trigger, input: TriggerInput, opts: FireOptions, reaso
   if (trigger.source !== 'schedule') markTriggered(trigger.id, Date.now());
   const outcomes = runActions(trigger, input);
   const failed = outcomes.filter((o): o is Extract<ActionOutcome, { ok: false }> => !o.ok);
+  // P16a-2: a script held back (no fence, no operator approval left) did not run.
+  const held = outcomes.flatMap((o) => (o.ok && typeof o.preview?.deferred === 'string' ? [`${o.type}: ${o.preview.deferred}`] : []));
+  const keys = guardKeys(opts);
   // Nothing happened: the sender's retry must not be taken for a duplicate.
   // A partial failure keeps the claim — a retry would repeat what succeeded.
-  if (failed.length === outcomes.length && guardKeys(opts).length) releaseDelivery(trigger.id, guardKeys(opts));
-  const status = failed.length ? 'error' : 'received';
+  const nothingRan = failed.length + held.length === outcomes.length;
+  if (nothingRan && keys.length) releaseDelivery(trigger.id, keys);
+  // A delivery whose script only waits is not acknowledged: the sender retries
+  // it (502) and it runs once the fence is repaired. A schedule has nobody to
+  // retry; its waiting script is journaled and said by the script runner.
+  const unacknowledged = held.length > 0 && nothingRan && keys.length > 0;
+  const status = failed.length || unacknowledged ? 'error' : 'received';
   recordDelivery({
     triggerId: trigger.id, status, deliveryKey: journalKey(opts), excerpt: opts.excerpt,
-    reason: failed.length ? failed.map((f) => `${f.type}: ${f.error}`).join('; ') : reason,
+    reason: failed.length || unacknowledged
+      ? [...failed.map((f) => `${f.type}: ${f.error}`), ...(unacknowledged ? held : [])].join('; ')
+      : reason,
     result: outcomes,
   });
   return { status, outcomes };
