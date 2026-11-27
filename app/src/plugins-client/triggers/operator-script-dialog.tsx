@@ -85,6 +85,7 @@ export function OperatorScriptDialog({ trigger, index, onClose, onChanged }: {
         <p className="mt-2 text-[12.5px]" data-testid="operator-script-state">{t(`triggersPage.operatorScript.${state}`)}</p>
       )}
       {script && (
+        // code-font: the exact program, arguments and folder being approved
         <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded bg-muted px-2 py-1.5 font-mono text-[11.5px]" data-testid="operator-script-command">
           {[script.command, ...(script.args ?? [])].join(' ')}{'\n'}{script.cwd}
         </pre>
