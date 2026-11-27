@@ -27,8 +27,8 @@
  *  - A leading `//` escapes (a single literal `/` kept).
  */
 import { exec } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import { composePrompt, type PromptPresentation } from './prompt-presentation.js';
 import { listAllSkills, readEntryContent, resolveSkill, type SkillEntry } from './skill-registry.js';
@@ -62,6 +62,19 @@ export type SlashOptions = {
   /** The mission's cwd — resolves the project's skills/commands and serves as
    *  execution cwd for the `` !`cmd` `` blocks. */
   cwd?: string;
+  /**
+   * P16a-2: a person wrote this message in their own session, in this request
+   * (`launchProvenance`). Only then do `` !`cmd` `` blocks run: they run as
+   * the daemon's account, outside any fence. Default false: a message from a
+   * token, a timer or an agent never runs them.
+   */
+  attended?: boolean;
+  /**
+   * Folders an `@file` of an unattended message may be read from (the readable
+   * roots of the mission's fence: its working folder). Outside them the
+   * reference stays as text. An attended message reads any `@file`, as before.
+   */
+  roots?: readonly string[];
 };
 
 /** Does the `allowed-tools` frontmatter allow running Bash? */
@@ -79,10 +92,15 @@ function substituteArgs(text: string, rest: string): string {
 
 /** Runs the `` !`cmd` `` blocks and replaces each with its output. Gated by
  *  `allowed-tools`; otherwise replaced by a note (no execution). */
-async function runBashBlocks(text: string, entry: SkillEntry, cwd?: string): Promise<string> {
+async function runBashBlocks(text: string, entry: SkillEntry, cwd?: string, attended = false): Promise<string> {
   const RE = /!`([^`]+)`/g;
   if (!RE.test(text)) return text;
   RE.lastIndex = 0;
+
+  if (!attended) {
+    console.warn(`[slash] /${entry.id} contains !\`cmd\` blocks; not run: nobody is watching this message`);
+    return text.replace(RE, (_m, cmd) => `[not run — only a message a person writes runs commands: \`${cmd}\`]`);
+  }
 
   if (!bashAllowed(entry)) {
     console.warn(`[slash] /${entry.id} contains !\`cmd\` blocks but allowed-tools does not allow Bash — not run`);
@@ -117,17 +135,31 @@ async function runBashBlocks(text: string, entry: SkillEntry, cwd?: string): Pro
 
 /** Injects the content of the `@file` references (relative to the cwd). Paths
  *  not found are left as they are. */
-function injectFileRefs(text: string, cwd?: string): string {
+function injectFileRefs(text: string, cwd?: string, roots?: readonly string[]): string {
   return text.replace(/(^|\s)@([^\s`]+)/g, (full, pre, ref) => {
     const base = cwd && isAbsolute(cwd) ? cwd : process.cwd();
     const abs = isAbsolute(ref) ? ref : join(base, ref);
     if (!existsSync(abs)) return full;
+    if (roots && !insideRoots(abs, roots)) return full;
     try {
       const body = readFileSync(abs, 'utf8');
       return `${pre}\n\n<file path="${ref}">\n${body}\n</file>\n`;
     } catch {
       return full;
     }
+  });
+}
+
+/** Whether `path`, links resolved, lies inside one of `roots` (also resolved). */
+function insideRoots(path: string, roots: readonly string[]): boolean {
+  let real: string;
+  try { real = realpathSync(path); } catch { return false; }
+  const norm = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  return roots.some((root) => {
+    let r: string;
+    try { r = realpathSync(root); } catch { return false; }
+    const rel = relative(norm(r), norm(real));
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
   });
 }
 
@@ -172,8 +204,8 @@ export async function expandSlashCommand(
   if (entry.format === 'claude-cmd') {
     // Claude command semantics: args → !bash → @files.
     let processed = substituteArgs(body, rest);
-    processed = await runBashBlocks(processed, entry, opts.cwd);
-    processed = injectFileRefs(processed, opts.cwd);
+    processed = await runBashBlocks(processed, entry, opts.cwd, opts.attended === true);
+    processed = injectFileRefs(processed, opts.cwd, opts.attended === true ? undefined : (opts.roots ?? (opts.cwd ? [opts.cwd] : [])));
     composed = composePrompt([{
       kind: 'instruction',
       label: 'commandInvoked',

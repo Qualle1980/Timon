@@ -28,6 +28,33 @@ export function setupListenerExposed(cfg: {
     || cfg.daemon.behindTlsProxy;
 }
 
+/**
+ * Whether the API requires an identity (`authIsRequired` in the HTTP plugin
+ * delegates here): set to `required`, or as soon as anything but this machine
+ * may reach the daemon. Lives here so the launch boundary reads it without
+ * importing the HTTP plugin.
+ */
+export function apiAuthRequired(cfg: {
+  daemon: { auth: 'auto' | 'required' | 'off'; listen: { host: string }; behindTlsProxy: boolean };
+  app: { listen: { host: string } };
+}): boolean {
+  if (cfg.daemon.auth === 'required') return true;
+  return cfg.daemon.listen.host !== '127.0.0.1' || setupListenerExposed(cfg);
+}
+
+/**
+ * Whether the first account needs the one-time setup token (P16a §4.3). On
+ * Windows always: a worker slot account on the same PC reaches the loopback
+ * too, and only Ahmad's own account reads the Timon home where the token
+ * lies. The desktop app reads it and hands it over, so nobody types it.
+ */
+export function setupTokenRequired(
+  cfg: Parameters<typeof setupListenerExposed>[0],
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === 'win32' || setupListenerExposed(cfg);
+}
+
 function tokenPath(): string {
   return join(TIMON_HOME, 'setup-token');
 }

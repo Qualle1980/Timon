@@ -24,6 +24,8 @@
  *    no overlap by default, a global ceiling on concurrent runs, and the
  *    trigger switched off after consecutive failures.
  */
+import { LaunchRefusedError } from '../launch-boundary.js';
+import { fenceScriptCommand, type MissionLaunch } from '../resources.js';
 import { daemonMessage, type DaemonMessage } from '../daemon-message.js';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
@@ -344,6 +346,15 @@ export function startScript(trigger: Trigger, action: ScriptAction, index: numbe
       run_id: runId, code: null, signal: null, timed_out: false, duration_ms: 0, stdout_tail: '', stderr_tail: '',
     }, error, unapproved));
   };
+  // Held back by the launch boundary: journaled as ignored, so a machine without
+  // a fence never switches the trigger off; said once, like an unapproved run.
+  const deferred = (reason: string): void => {
+    setImmediate(() => {
+      const repeated = lastScriptReason(trigger.id) === reason;
+      recordDelivery({ triggerId: trigger.id, status: 'ignored', deliveryKey: `script:${runId}`, reason });
+      if (!repeated) alert(trigger, `Script waiting: ${trigger.name}`, reason, daemonMessage('trigger_script_not_run', { name: trigger.name, error: reason }));
+    });
+  };
   const place = scriptCwd(action.cwd);
   if ('error' in place) { empty(place.error); return runId; }
   // Checked right before the spawn, in the same tick: what runs is what was read.
@@ -355,9 +366,23 @@ export function startScript(trigger: Trigger, action: ScriptAction, index: numbe
   const secrets = Object.fromEntries((action.env ?? []).map((name) => [name, granted[name]!]));
   const env: NodeJS.ProcessEnv = { ...systemEnv(), TIMON_HOME, ...secrets };
 
+  // F1 (P16a-2): the approved script runs inside the fence, its folder
+  // writable, or waits with the reason; it never falls back to Ahmad's account.
+  let launch: MissionLaunch;
+  try {
+    launch = fenceScriptCommand(executable(action.command, place.cwd), [...(action.args ?? [])], {
+      cwd: place.cwd, subjectId: key, cause: 'trigger',
+    });
+  } catch (err) {
+    if (err instanceof LaunchRefusedError) { deferred(`Script held back: ${err.reason} Next step: ${err.nextStep}`); return runId; }
+    empty(`could not start: ${(err as Error).message}`);
+    return runId;
+  }
+  if (launch.fence?.state === 'fenced' && launch.fence.tmpDir) env.TMPDIR = launch.fence.tmpDir;
+
   let child: ChildProcess;
   try {
-    child = getHost().spawn(executable(action.command, place.cwd), action.args ?? [], {
+    child = getHost().spawn(launch.cmd, launch.args, {
       cwd: place.cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
       // Its own process group off Windows, so the time limit reaches what it started.
       detached: process.platform !== 'win32',

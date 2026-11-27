@@ -20,7 +20,7 @@ export type LaunchRefusal =
 
 export type LaunchDecision =
   | { ok: true; fenced: true; mechanism: 'landlock' | 'seatbelt' | 'windows-account' | 'remote' }
-  | { ok: true; fenced: false; label: 'UNGESCHÜTZT' }
+  | { ok: true; fenced: false; label: 'UNGESCHUETZT' }
   | { ok: false; code: LaunchRefusal; reason: string; nextStep: string; retryable: boolean };
 
 /** Minimal Windows fence shape until P16d owns the full type. */
@@ -64,7 +64,7 @@ function refuse(
 }
 
 function ungeschuetzt(): LaunchDecision {
-  return { ok: true, fenced: false, label: 'UNGESCHÜTZT' };
+  return { ok: true, fenced: false, label: 'UNGESCHUETZT' };
 }
 
 function fenceReady(fence: FenceStatus | WindowsFenceStatus): boolean {
@@ -132,7 +132,8 @@ export function decideLaunch(input: {
         return ungeschuetzt();
       }
       // Unattended: defer, unless the Windows transition setting says otherwise.
-      if (onWindows && windowsUnattended === 'warn') return ungeschuetzt();
+      // `enforce` is the person's own "never unfenced": the transition never overrides it.
+      if (onWindows && windowsUnattended === 'warn' && input.filesystem !== 'enforce') return ungeschuetzt();
       if (onWindows && windowsUnattended === 'block') {
         return refuse(
           'fence_unavailable',

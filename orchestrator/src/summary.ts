@@ -26,7 +26,7 @@ import { dbApi, type EventRow } from './db.js';
 import { asBackendName, backendNames, catalogBackend, defaultBackendName, getBackend, type Backend } from './backends/index.js';
 import { loadConfig, spawnAgent, stderrExcerpt, type AgentConfig } from './agent.js';
 import { getHost } from './host/index.js';
-import { agentDir } from './paths.js';
+import { agentDir, TIMON_HOME } from './paths.js';
 import { settingNum } from './settings.js';
 import { BackgroundCallWithdrawnError, processNeverStarted, recordOneShotProviderMove, type BeforeLaunch } from './background-model-calls.js';
 import { systemEnv } from './secrets/env.js';
@@ -38,6 +38,9 @@ import { backendRunsReadOnlyTools, backendTrust } from './backends/registry.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
 import { runSessionOneShot } from './session-one-shot.js';
 import { recordOneShotProcess } from './mission-fence-state.js';
+import type { LaunchProvenance } from './launch-boundary.js';
+import { insidePersonRequest } from './mission-autonomy.js';
+import { fenceMissionCommand, launchPrecheck } from './resources.js';
 import type { BuildSpawnOpts, SpawnResult } from './backends/types.js';
 
 const SUMMARY_SYSTEM_PROMPT = `You compress a conversation transcript so \
@@ -339,6 +342,15 @@ async function runOneShot(
     ...(extraAllowedTools && extraAllowedTools.length ? { allowed_tools: extraAllowedTools } : {}),
   };
   const missionId = 'summary-' + randomUUID().slice(0, 8);
+  // P16a-2: a one-shot reads transcripts an agent wrote. The launch boundary
+  // answers before anything is built: unattended (a timer, a memory job) it
+  // runs fenced or waits with the reason; attended (a person's own request,
+  // a fork) it runs as before.
+  const provenance: LaunchProvenance = insidePersonRequest()
+    ? { attended: true, userId: 'local', via: 'ui-session', requestId: missionId }
+    : { attended: false, cause: 'memory-job' };
+  const deferral = { kind: 'one-shot' as const, id: `${agentName}:${backend.name}` };
+  launchPrecheck(provenance, deferral);
   const spawnOpts: BuildSpawnOpts = {
     agentName,
     systemPrompt,
@@ -375,11 +387,28 @@ async function runOneShot(
     release();
     throw err;
   }
+  // Unattended: wrapped by the fence (read-only workspace: a summary writes nothing), or refused.
+  let launch: { cmd: string; args: string[] };
+  try {
+    launch = provenance.attended
+      ? { cmd: spec.cmd, args: spec.args }
+      : fenceMissionCommand(spec.cmd, spec.args, `timon-oneshot-${missionId.slice(8)}`, {
+        timonHome: TIMON_HOME,
+        cwd: spec.cwd ?? minimalCfg.cwd ?? undefined,
+        workspace: 'ro',
+        backend: backend.name,
+        agent: agentName,
+        missionId,
+      }, { provenance, deferral });
+  } catch (err) {
+    release();
+    throw err;
+  }
   // A session-driven agent (ACP) answers nothing until a client writes the handshake: read as lines, it
   // waited for one until the timeout (TIM-0129). Its own driver runs the one-shot instead.
   if (backend.openSession) {
     return runSessionOneShot({
-      backend, spawnOpts, spec, release, timeoutMs, beforeLaunch,
+      backend, spawnOpts, spec, launch, release, timeoutMs, beforeLaunch,
       env: { ...systemEnv(), ...(spec.env ?? {}) },
       openTimeoutMs: settingNum('TIMON_SESSION_ONE_SHOT_OPEN_MS'),
     });
@@ -393,7 +422,7 @@ async function runOneShot(
     try {
       assertSpawnPinned(spec);
       beforeLaunch?.();
-      proc = getHost().spawn(spec.cmd, spec.args, {
+      proc = getHost().spawn(launch.cmd, launch.args, {
         cwd: spec.cwd ?? minimalCfg.cwd ?? process.cwd(),
         // Same reason as for `missionEnv` (SECRETS-VAULT.md §6.1): the summariser is
         // an agent like any other, and `...process.env` handed it back every

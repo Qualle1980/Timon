@@ -10,10 +10,15 @@ test('workflow and system missions are unattended launches (wrong: workflow ran 
   assert.equal(isUnattendedLaunch({ id: 'm1', source_channel: null, task_id: 't1' }), true);
 });
 
-test('chat stays attended; idle-reap rule unchanged for workflow (wrong: reap scope widened)', () => {
-  assert.equal(isUnattendedLaunch({ id: 'm1', source_channel: 'web', task_id: null }), false);
-  assert.equal(isUnattendedLaunch({ id: 'm1', source_channel: null, task_id: null }), false);
+test('idle-reap rule unchanged for workflow (wrong: reap scope widened)', () => {
   assert.equal(isAutonomousMission({ source_channel: 'workflow', task_id: null }), false);
+  assert.equal(isAutonomousMission({ source_channel: 'web', task_id: null }), false);
+});
+
+test('a chat launch outside the request of a person is unattended (wrong: the channel chat made a timer retry attended)', () => {
+  // P16a-2: the channel is a label. A wake, a retry or a timer relaunching a chat has nobody watching.
+  assert.equal(isUnattendedLaunch({ id: 'm1', source_channel: 'web', task_id: null }), true);
+  assert.equal(isUnattendedLaunch({ id: 'm1', source_channel: null, task_id: null }), true);
 });
 
 import { runAttendedByPerson } from './mission-autonomy.js';
@@ -88,4 +93,20 @@ test('a continuation that outlives the request of the person stays unattended (w
     throw new Error('boom');
   }));
   assert.equal(await leaked!, true);
+});
+
+import { launchProvenance } from './mission-autonomy.js';
+
+test('a chat launch inside the request of a person is attended with the user and request id (wrong: no per turn provenance)', async () => {
+  const m = { id: 'm1', source_channel: 'web', task_id: null };
+  const p = await runAttendedByPerson('m1', async () => launchProvenance(m), { userId: 'u1', requestId: 'r1' });
+  assert.deepEqual(p, { attended: true, userId: 'u1', via: 'ui-session', requestId: 'r1' });
+  assert.deepEqual(launchProvenance(m, 'wake'), { attended: false, cause: 'wake' });
+});
+
+test('a spawn request of a person claims only the first mission it launches (wrong: a new chat refused as unattended)', () => {
+  const first = { id: 'new1', source_channel: 'web', task_id: null };
+  const other = { id: 'new2', source_channel: 'web', task_id: null };
+  const seen = runAttendedByPerson(null, () => [isUnattendedLaunch(first), isUnattendedLaunch(other), isUnattendedLaunch(first)]);
+  assert.deepEqual(seen, [false, true, false]);
 });

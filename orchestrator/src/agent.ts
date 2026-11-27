@@ -102,8 +102,10 @@ import { reportInertShellPreallow } from './auto-mode-preallow.js';
 import { nestedSandboxOf } from './backends/capabilities.js';
 import { settingBool, settingNum } from './settings.js';
 import { config } from './config/load.js';
-import { isAutonomousMission, outsidePersonRequest } from './mission-autonomy.js';
-import { missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
+import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './mission-autonomy.js';
+import { hostFenceStatus, missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
+import { decideLaunchHere, gateTurn, refuseLaunch } from './launch-gate.js';
+import type { FenceStatus } from './host/fence.js';
 import { getHost, type Host } from './host/index.js';
 import {
   backgroundDescendants, cliBaseline, cliProcessPid, readProcessTable, type ProcessEntry,
@@ -622,6 +624,10 @@ export type SpawnAdmissionDeps = {
   /** Overrides config host.resources.minFreeRamMb; null = no check. */
   minFreeRamMb?: number | null;
   loadavg?: () => number[];
+  /** Overrides `TIMON_WINDOWS_UNATTENDED` (P16a transition). */
+  windowsUnattended?: 'warn' | 'block';
+  /** Overrides the host's fence status. */
+  fence?: FenceStatus;
 };
 
 /** Machine load state: one-minute loadavg versus normalized per-core threshold. */
@@ -637,7 +643,7 @@ export function loadStatus(deps: SpawnAdmissionDeps = {}): { high: boolean; load
  *  when we are at the global cap or overheating. Returns ok=false + a
  *  human-readable reason. On Windows, loadavg is always 0, so a physical
  *  free-RAM floor (`host.resources.minFreeRamMb`) applies instead when set. */
-export function canSpawnMission(deps: SpawnAdmissionDeps = {}): { ok: boolean; reason?: string; code?: string } {
+export function canSpawnMission(deps: SpawnAdmissionDeps = {}): { ok: boolean; reason?: string; code?: string; label?: 'UNGESCHUETZT' } {
   const live = running.size;
   if (live >= GLOBAL_MAX_LIVE()) {
     // The slots are often held by processes that have nothing left to do: a
@@ -673,6 +679,20 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): { ok: boolean; r
       }
     }
   }
+  // P16a-2: the callers (dispatcher, wake) start unattended work. The launch
+  // boundary would refuse it anyway; asked here, the spawner defers instead of
+  // creating a mission that cannot start.
+  const mode = config().host.isolation.filesystem;
+  const fence = deps.fence ?? (mode === 'off' ? { state: 'unsupported' as const, reason: 'off', abi: 0 } : hostFenceStatus(getHost().fence));
+  const decision = decideLaunchHere({ attended: false, cause: 'dispatcher' }, {
+    fence,
+    filesystem: mode,
+    // `platform` above simulates the memory rule; the fence is this host's unless a test hands one.
+    platform: deps.fence ? platform : getHost().platform,
+    ...(deps.windowsUnattended ? { windowsUnattended: deps.windowsUnattended } : {}),
+  });
+  if (!decision.ok) return { ok: false, code: decision.code, reason: `${decision.reason} ${decision.nextStep}` };
+  if (!decision.fenced) return { ok: true, label: decision.label };
   return { ok: true };
 }
 
@@ -2928,6 +2948,22 @@ export async function sendToAgent(
       // The re-test may have awaited a usage probe: the process can have
       // exited meanwhile, and a message written to a dead session is lost.
       if (running.get(missionId) !== live) return 'no_live_process';
+      // P16a-2 turn lock (§3.2): an unfenced process takes only a turn somebody
+      // watches. Asked before anything is queued or sent, so a refused turn
+      // never reaches that process (a queued turn is written to the CLI now).
+      const turnRow = dbApi.getMission(missionId);
+      if (turnRow) {
+        const gate = gateTurn(missionId, launchProvenance(turnRow), live.proc ? (missionFenced(missionId) ? 'fenced' : 'unfenced') : 'remote');
+        if (!gate.ok) {
+          if (gate.code !== 'unfenced_live_process') throw refuseLaunch(gate, { kind: 'turn', id: missionId });
+          // Mid-turn the process cannot be ended without losing that turn: the caller retries.
+          if (live.turnActive) return 'turn_in_flight';
+          console.warn(`[agent] mission ${missionId.slice(0, 8)}: ${gate.reason} ${gate.nextStep}`);
+          // Ends the process and starts the mission again through the launch boundary,
+          // which fences it or holds it back with the reason.
+          return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage, turn.beforeLaunch);
+        }
+      }
       // Queued, it would be sent later on an allowance read now. The end of the
       // turn it would wait for asks again.
       if (turn.beforeLaunch && live.session?.hasQueuedTurn) return 'turn_in_flight';

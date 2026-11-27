@@ -1,0 +1,147 @@
+/**
+ * P16a-2: the impure side of the launch boundary. `launch-boundary.ts` decides
+ * (pure); this module gathers what the decision reads on this machine (the API
+ * auth state, the Windows transition setting), records what it holds back in
+ * `launch_deferrals`, and gates every turn sent to a live process (§3.2).
+ *
+ * Every agent process starts through `fenceMissionCommand` (missions) or
+ * `admitOneShot` (one-shot CLIs, scripts): both ask `decideLaunchHere` first
+ * and throw `LaunchRefusedError` before any effect. `launch-inventory.test.ts`
+ * holds the list of every place the daemon runs a program.
+ */
+import { config } from './config/load.js';
+import { dbApi } from './db.js';
+import type { FenceStatus } from './host/fence.js';
+import {
+  decideLaunch,
+  LaunchRefusedError,
+  type AdmissionResult,
+  type LaunchDecision,
+  type LaunchProvenance,
+} from './launch-boundary.js';
+import { accountsFellBackToNone, clearLaunchDeferral, recordLaunchDeferral, type DeferralSubject } from './launch-deferrals.js';
+import { settingStr } from './settings.js';
+import { apiAuthRequired } from './users/setup-token.js';
+
+export type WindowsUnattended = 'warn' | 'block';
+
+/** `TIMON_WINDOWS_UNATTENDED`; anything but `block` reads as the default `warn`. */
+export function windowsUnattendedMode(): WindowsUnattended {
+  try {
+    return settingStr('TIMON_WINDOWS_UNATTENDED')?.trim().toLowerCase() === 'block' ? 'block' : 'warn';
+  } catch {
+    return 'warn';
+  }
+}
+
+/**
+ * Row 1 of the precedence table reads it: an open API with no account. Only
+ * the fall back to zero accounts counts (`accountsFellBackToNone`): before the
+ * very first account nothing unattended exists to hold back.
+ */
+export function apiAuthState(): { required: boolean; users: number } {
+  let required = true;
+  try { required = apiAuthRequired(config()); } catch { /* unreadable config: treat as required */ }
+  let users = 1;
+  try { users = dbApi.countUsers(); } catch { /* no database yet: not the setup case */ }
+  if (users === 0 && !accountsFellBackToNone(0)) return { required, users: 1 };
+  if (users > 0) accountsFellBackToNone(users);
+  return { required, users };
+}
+
+export type LaunchHere = {
+  fence: FenceStatus;
+  filesystem: 'auto' | 'enforce' | 'off';
+  admission?: AdmissionResult;
+  remote?: boolean;
+  platform?: NodeJS.Platform;
+  windowsUnattended?: WindowsUnattended;
+  apiAuth?: { required: boolean; users: number };
+};
+
+/** `decideLaunch` with this machine's API auth state and Windows setting filled in. */
+export function decideLaunchHere(provenance: LaunchProvenance, here: LaunchHere): LaunchDecision {
+  return decideLaunch({
+    provenance,
+    fence: here.fence,
+    filesystem: here.filesystem,
+    admission: here.admission ?? { ok: true },
+    apiAuth: here.apiAuth ?? apiAuthState(),
+    remote: here.remote ?? false,
+    platform: here.platform ?? process.platform,
+    windowsUnattended: here.windowsUnattended ?? windowsUnattendedMode(),
+  });
+}
+
+/**
+ * Turns a refusal into the error the callers handle, after recording it as a
+ * deferral of `subject` (F2: the app says why and what to do next).
+ */
+export function refuseLaunch(
+  decision: Extract<LaunchDecision, { ok: false }>,
+  subject: { kind: DeferralSubject; id: string } | null,
+): LaunchRefusedError {
+  if (subject) {
+    recordLaunchDeferral({
+      subjectKind: subject.kind,
+      subjectId: subject.id,
+      code: decision.code,
+      reason: decision.reason,
+      nextStep: decision.nextStep,
+    });
+  }
+  return new LaunchRefusedError(decision.code, decision.reason, decision.nextStep);
+}
+
+/** The subject launched: a deferral it had is over. */
+export function launchAdmitted(subject: { kind: DeferralSubject; id: string } | null): void {
+  if (subject) clearLaunchDeferral(subject.kind, subject.id);
+}
+
+/** The label line an unfenced launch carries (UI, run history, log). */
+export function unprotectedLabel(provenance: LaunchProvenance, platform: NodeJS.Platform = process.platform): string {
+  if (!provenance.attended && platform === 'win32') {
+    return 'UNGESCHUETZT: this unattended run has no fence, because the Windows worker fence is not set up yet (TIMON_WINDOWS_UNATTENDED=warn).';
+  }
+  return 'UNGESCHUETZT: this run has no fence on this machine.';
+}
+
+/**
+ * §3.2: may a turn go to the LIVE process of a mission? `live` is how that
+ * process was started. An unfenced process only takes a turn somebody watches
+ * (or, on Windows under the `warn` transition, any turn, labelled). Refused:
+ * the caller keeps the message, ends the process and relaunches, which the
+ * launch boundary then fences or defers.
+ */
+export function gateTurn(
+  missionId: string,
+  provenance: LaunchProvenance,
+  live: 'fenced' | 'unfenced' | 'remote',
+  deps: { platform?: NodeJS.Platform; windowsUnattended?: WindowsUnattended; apiAuth?: { required: boolean; users: number } } = {},
+): LaunchDecision {
+  const platform = deps.platform ?? process.platform;
+  const apiAuth = deps.apiAuth ?? apiAuthState();
+  if (!provenance.attended && apiAuth.required === false && apiAuth.users === 0) {
+    return {
+      ok: false,
+      code: 'api_setup_open',
+      reason: 'The API is still in first-run setup with no user accounts.',
+      nextStep: 'Finish setup in the UI (create the first account) before starting unattended work.',
+      retryable: true,
+    };
+  }
+  if (live === 'fenced') {
+    return { ok: true, fenced: true, mechanism: platform === 'darwin' ? 'seatbelt' : platform === 'win32' ? 'windows-account' : 'landlock' };
+  }
+  if (live === 'remote') return { ok: true, fenced: true, mechanism: 'remote' };
+  if (provenance.attended) return { ok: true, fenced: false, label: 'UNGESCHUETZT' };
+  const windowsUnattended = deps.windowsUnattended ?? windowsUnattendedMode();
+  if (platform === 'win32' && windowsUnattended === 'warn') return { ok: true, fenced: false, label: 'UNGESCHUETZT' };
+  return {
+    ok: false,
+    code: 'unfenced_live_process',
+    reason: `The process of mission ${missionId.slice(0, 8)} runs without a fence, and nobody is watching this turn.`,
+    nextStep: 'Timon ends that process and starts the mission again inside the fence; if no fence is ready, the message waits until one is.',
+    retryable: true,
+  };
+}

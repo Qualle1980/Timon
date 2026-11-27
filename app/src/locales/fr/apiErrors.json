@@ -1,5 +1,6 @@
 {
   "apiErrors": {
+    "launch_deferred": "Timon met cela en attente : {reason} Étape suivante : {next_step}",
     "mission_fence_refused": "Timon a refusé de lancer cette mission : l'isolation des missions est réglée sur obligatoire, et cette machine ne peut pas la clôturer. Changez le mode dans les réglages de sécurité, ou corrigez ce que signale le diagnostic.",
     "cwd_unusable": "Timon n'a pas pu lancer cette mission : son dossier de travail {path} est introuvable ou ne peut pas être ouvert. Restaurez le dossier, ou changez celui de l'agent ou de son projet.",
     "unknown": "Une erreur est survenue.",

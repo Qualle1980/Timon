@@ -1,4 +1,5 @@
 import { sumKnown } from '../turn-usage.js';
+import { fenceScriptCommand } from '../resources.js';
 import { daemonMessage } from '../daemon-message.js';
 import { randomUUID } from 'node:crypto';
 import { db, dbApi, type WorkflowRow, type WorkflowRunNodeRow } from '../db.js';
@@ -513,7 +514,11 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         // The system whitelist, never the daemon's own environment: the secrets
         // `loadSecretsAtBoot` puts there would reach any program a workflow names
         // (same rule as a trigger's script, `triggers/script-run.ts`).
-        const result = await getHost().execAsync(cfg.bin, cfg.args ?? [], { cwd, env: { ...systemEnv(), TIMON_HOME, ...env }, timeout: cfg.timeoutMs ?? 30_000, maxBuffer: 1_048_576 });
+        // F1 (P16a-2): inside the fence, or held back with the reason (thrown,
+        // the node fails with it); never on Ahmad's account.
+        const launch = fenceScriptCommand(cfg.bin, [...(cfg.args ?? [])], { cwd: cwd ?? process.cwd(), subjectId: `${runId}:${nodeId}`, cause: 'workflow' });
+        const tmp = launch.fence?.state === 'fenced' && launch.fence.tmpDir ? { TMPDIR: launch.fence.tmpDir } : {};
+        const result = await getHost().execAsync(launch.cmd, launch.args, { cwd, env: { ...systemEnv(), TIMON_HOME, ...env, ...tmp }, timeout: cfg.timeoutMs ?? 30_000, maxBuffer: 1_048_576 });
         if (result.code !== 0) throw new Error(String(redactDeep(`script failed (code ${result.code}): ${result.stderr}`)));
         try { output = JSON.parse(result.stdout); } catch { output = { text: result.stdout }; }
         output = redactDeep(output);

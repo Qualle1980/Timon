@@ -16,18 +16,19 @@ const { canSpawnMission } = await import('./agent.js');
 const { getHost } = await import('./host/index.js');
 const { hostFenceStatus } = await import('./resources.js');
 
-test('P16 gap: Windows has no mission fence at all', onWindows, () => {
-  // host/index.ts L33-41: win32 falls through to createGenericHost, no fence.
-  assert.equal(hostFenceStatus(getHost().fence).state, 'unsupported');
-  // Desired (P16): a 'windows-job' fence exists; it may still be unsupported
-  // on a PC that was never provisioned, but the host must declare one.
-  assert.ok(getHost().fence, 'the Windows host declares no fence');
+// Expected red until P16d: the Windows host declares no `windows-account` fence yet.
+test('P16 gap: Windows has no windows-account mission fence', { ...onWindows, todo: process.platform === 'win32' ? 'P16d: windows-account fence' : false }, () => {
+  // host/index.ts: win32 falls through to createGenericHost, no fence.
+  assert.equal(getHost().fence?.mechanism, 'windows-account', 'the Windows host declares no windows-account fence');
+  assert.notEqual(hostFenceStatus(getHost().fence).state, 'unsupported');
 });
 
-test('P16 gap: with no fence, an unattended spawn is still admitted', onWindows, () => {
-  // agent.ts canSpawnMission: global cap and load average only. The default
-  // mode `auto` then launches the mission unfenced with a warning.
-  const adm = canSpawnMission();
-  assert.equal(adm.ok, false, 'an unattended mission starts unfenced on Windows');
-  assert.match(adm.reason ?? '', /fence/i);
+test('P16 gap closed: with no fence, an unattended spawn is labelled UNGESCHUETZT under warn and refused under block', onWindows, () => {
+  // P16a transition (TIMON_WINDOWS_UNATTENDED): never a silent unfenced start.
+  const warn = canSpawnMission({ windowsUnattended: 'warn', minFreeRamMb: null });
+  assert.equal(warn.ok, true);
+  assert.equal(warn.label, 'UNGESCHUETZT', 'an unattended Windows spawn under warn carries the label');
+  const block = canSpawnMission({ windowsUnattended: 'block', minFreeRamMb: null });
+  assert.equal(block.ok, false, 'an unattended mission starts unfenced on Windows under block');
+  assert.match(block.reason ?? '', /fence/i);
 });

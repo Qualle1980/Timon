@@ -10,7 +10,7 @@
  */
 import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
-import { runAttendedByPerson } from '../../mission-autonomy.js';
+import { launchProvenance, runAttendedByPerson } from '../../mission-autonomy.js';
 import { BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, respawnWithResume, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
 import { sendAgentMessage, CrossTeamError, UnknownAgentError, UnknownMissionError, InvalidReplyError } from '../../agent-messages.js';
 import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
@@ -68,7 +68,7 @@ import type { PromptPresentation } from '../../prompt-presentation.js';
 import { servedIconUrl } from '../../uploads.js';
 import { TitleModelBodySchema, effectiveTitleModel, instanceTitleModel, parseTitleModelChoice, serializeTitleModelChoice, titleBackends, titleChoiceRefusal } from '../../mission-title-model.js';
 import { apiError } from '../../api-error.js';
-import { launchErrorStatus, missionLaunchErrorBody } from '../../resources.js';
+import { launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from '../../resources.js';
 import { findReplyTarget, resolveReplyTo } from '../../reply-to.js';
 import {
   IDEMPOTENCY_RESOLVE_PATH,
@@ -333,7 +333,19 @@ async function deliverMissionTurn(
   const sendCwd = m.cwd_override
     ?? (() => { try { return loadConfig(m.agent_name).cwd; } catch { return undefined; } })()
     ?? undefined;
-  const slash = shown ? null : await expandSlashCommand(body.input, { cwd: sendCwd });
+  // P16a-2: the launch boundary answers before the command is expanded or a
+  // file saved. Attended only inside a person's own request for this mission.
+  const askedBy = launchProvenance(m);
+  try {
+    launchPrecheck(askedBy, { kind: 'turn', id: m.id });
+  } catch (err) {
+    return { status: launchErrorStatus(err, 500), body: { ...missionLaunchErrorBody(err) } };
+  }
+  const slash = shown ? null : await expandSlashCommand(body.input, {
+    cwd: sendCwd,
+    attended: askedBy.attended,
+    ...(sendCwd ? { roots: [sendCwd] } : {}),
+  });
   if (slash?.skill) console.log(`[slash] send mission ${m.id.slice(0, 8)} with skill /${slash.skill}`);
   const skipped: SkippedAttachment[] = [];
   const persisted = shown ? [] : persistChatAttachments(m.id, body.attachments, skipped);
@@ -1145,7 +1157,9 @@ export function registerRoutes(
     const person = personWrote(req, origin);
     // A relaunch this person's follow-up causes is attended (`isUnattendedLaunch`),
     // decided for this call only — not for later automated turns of the mission.
-    const outcome = await (person ? runAttendedByPerson(m.id, () => sendMissionTurn(m, body, origin)) : sendMissionTurn(m, body, origin));
+    const outcome = await (person
+      ? runAttendedByPerson(m.id, () => sendMissionTurn(m, body, origin), { userId: req.auth?.user?.id ?? null })
+      : sendMissionTurn(m, body, origin));
     if (outcome.status < 300 && person) dbApi.markMissionUserEngaged(m.id);
     res.status(outcome.status).json(outcome.body);
   });
@@ -1179,7 +1193,11 @@ export function registerRoutes(
       : { text: parsed.data.input, presentation: undefined };
     try {
       const origin = agentCallerOrigin(req);
-      const { outcome, method } = await steerMission(owned.id, turn.text, origin, parsed.data.images, turn.presentation);
+      const steer = () => steerMission(owned.id, turn.text, origin, parsed.data.images, turn.presentation);
+      // A person's own instruction is attended for this mission (P16a-2); a token's is not.
+      const { outcome, method } = await (personWrote(req, origin)
+        ? runAttendedByPerson(owned.id, steer, { userId: req.auth?.user?.id ?? null })
+        : steer());
       if (outcome === 'steered') {
         if (personWrote(req, origin)) dbApi.markMissionUserEngaged(owned.id);
         res.json({ ok: true, method });
@@ -1267,14 +1285,18 @@ export function registerRoutes(
     const owned = ownedMissionOr404(req, res);
     if (!owned) return;
     try {
-      const out = await forkMission({
+      const fork = () => forkMission({
         sourceMissionId: owned.id,
-        targetAgent: body.agent,
+        targetAgent: body.agent!,
         continuation: body.message,
         backendOverride: body.backend ?? null,
         modelOverride: body.model ?? null,
         reasoningEffort: body.reasoning_effort ?? null,
       });
+      // A person's fork: the new mission it launches is attended (P16a-2).
+      const out = await (personWrote(req, agentCallerOrigin(req))
+        ? runAttendedByPerson(null, fork, { userId: req.auth?.user?.id ?? null })
+        : fork());
       res.json(out);
     } catch (err) {
       res.status(400).json(apiError('fork_failed', (err as Error).message, { detail: (err as Error).message }));

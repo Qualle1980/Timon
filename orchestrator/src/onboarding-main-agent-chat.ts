@@ -13,6 +13,7 @@
  * work for ONE mission — the main agent's, started by the account that runs the
  * setup — and only while the step is pending. After `setup_finish` they refuse.
  */
+import { runAttendedByPerson } from './mission-autonomy.js';
 import { randomUUID } from 'node:crypto';
 import { MissionStoppedError, availableSeededLlmDefaults, isRunning, killAgent, loadConfig, patchAgentConfig, spawnAgent, type KillOrigin } from './agent.js';
 import { isAuthFailureEvent } from './backend-breaker.js';
@@ -181,12 +182,13 @@ async function spawnSetupChat(
     const missionId = randomUUID();
     const first = watchFirstTurn(missionId, opts.firstTurnMs ?? FIRST_TURN_MS);
     try {
-      await spawnAgent(agent, turn.text, { channel: SETUP_CHANNEL }, {
+      // The person filling in the onboarding starts this conversation (P16a-2: attended).
+      await runAttendedByPerson(missionId, () => spawnAgent(agent, turn.text, { channel: SETUP_CHANNEL }, {
         missionId,
         presentation: turn.presentation,
         // Owner BEFORE the child starts: its API token is issued from this row.
         ownerUserId: input.ownerUserId,
-      });
+      }), { userId: input.ownerUserId });
     } catch (error) {
       first.cancel();
       // Stopped by a person: no other backend is tried.

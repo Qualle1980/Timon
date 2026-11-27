@@ -63,3 +63,29 @@ test('mid-sentence, no source is expanded: the popup only types the id', async (
   assert.equal(skill, null);
   assert.equal(expanded, 'please run /geo-audit');
 });
+
+// ── P16a-2: slash after the launch boundary ─────────────────────────────
+const outsideDir = mkdtempSync(join(process.env.TIMON_HOME as string, 'outside-'));
+const rootDir = mkdtempSync(join(process.env.TIMON_HOME as string, 'root-'));
+writeFileSync(join(outsideDir, 'secret.txt'), 'OUTSIDE-SECRET');
+writeFileSync(join(rootDir, 'notes.txt'), 'INSIDE-NOTES');
+writeFileSync(join(claudeHome, 'commands', 'probe.md'),
+  `---\nallowed-tools: Bash(echo:*)\n---\nRun !\`echo RAN-AS-DAEMON\` then read @${join(outsideDir, 'secret.txt')} and @notes.txt\n`);
+
+test('a bash block of an unattended message is not run (wrong: a mission token ran a shell as the daemon)', async () => {
+  const { expanded, skill } = await expandSlashCommand('/probe', { cwd: rootDir, attended: false, roots: [rootDir] });
+  assert.equal(skill, 'probe');
+  assert.doesNotMatch(expanded, /RAN-AS-DAEMON\n/);
+  assert.match(expanded, /not run — only a message a person writes runs commands/);
+});
+
+test('an unattended message reads an at-file only inside the fence roots (wrong: it read a file outside the fence)', async () => {
+  const { expanded } = await expandSlashCommand('/probe', { cwd: rootDir, attended: false, roots: [rootDir] });
+  assert.doesNotMatch(expanded, /OUTSIDE-SECRET/);
+  assert.match(expanded, /INSIDE-NOTES/);
+});
+
+test('an attended message keeps reading any at-file', async () => {
+  const { expanded } = await expandSlashCommand('/probe', { cwd: rootDir, attended: true });
+  assert.match(expanded, /OUTSIDE-SECRET/);
+});
