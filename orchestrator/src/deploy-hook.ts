@@ -454,7 +454,9 @@ export async function catFileBatch(
     input,
     timeoutMs: 120_000,
   });
-  if (r.code !== 0) return `git cat-file failed: ${clean(r.stderr.toString('utf8').slice(0, 200))}`;
+  // Redact the whole stderr first, then cut — a secret that straddles the old
+  // cut point must not leave an unmasked suffix in the refusal.
+  if (r.code !== 0) return `git cat-file failed: ${clean(r.stderr.toString('utf8')).slice(0, 200)}`;
   const map = new Map<string, Buffer>();
   let offset = 0;
   const buf = r.stdout;
@@ -750,14 +752,15 @@ export async function deployServiceFromGit(
       { input: built.tar, cwd: repoDir, timeoutMs: 15 * 60_000 },
     );
     if (build.code !== 0) {
-      return `build of ${service} failed: ${clean(build.stderr.toString('utf8').slice(-1500) || `code ${build.code}`)}`;
+      const detail = clean(build.stderr.toString('utf8')).slice(-1500) || `code ${build.code}`;
+      return `build of ${service} failed: ${detail}`;
     }
     const iid = await readIidFile(iidFile);
     if (!iid) return `build of ${service} wrote no image id`;
     const defaultImage = composeDefaultImage(plan.project, service);
     const tagged = await runBinary(dockerBin, ['tag', iid, defaultImage], { timeoutMs: 60_000 });
     if (tagged.code !== 0) {
-      return `tag of ${service} failed: ${clean(tagged.stderr.toString('utf8').slice(-500))}`;
+      return `tag of ${service} failed: ${clean(tagged.stderr.toString('utf8')).slice(-500)}`;
     }
     if (currentMergeGeneration(repoDir) !== plan.generation) {
       return `a newer merge landed for ${repoDir}; this approved deploy was aborted before up`;
@@ -788,7 +791,8 @@ export async function deployServiceFromGit(
       { input: plan.runtimeModel, cwd: repoDir, timeoutMs: 15 * 60_000 },
     );
     if (up.code !== 0) {
-      return `up of ${service} failed: ${clean(up.stderr.toString('utf8').slice(-1500) || `code ${up.code}`)}`;
+      const detail = clean(up.stderr.toString('utf8')).slice(-1500) || `code ${up.code}`;
+      return `up of ${service} failed: ${detail}`;
     }
     const running = await containerImageId(plan.project, plan.composePath, service, repoDir);
     if (!running) {

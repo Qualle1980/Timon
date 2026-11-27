@@ -57,6 +57,7 @@ import {
   type DeployHookPorts,
   type DeployPlan,
 } from './deploy-hook.js';
+import { setRedactionSource } from './secrets/redact.js';
 
 const AGENT = 'deploy.witness';
 const SHA = '0123456789abcdef0123456789abcdef01234567';
@@ -425,18 +426,38 @@ test('handleMergeDeploy with real requestPermission: person allow rebuilds once'
   assert.deepEqual(p.rebuilds, ['app', 'telegram-poll', 'reply-worker']);
 });
 
-test('approved, but the checkout moved on since the merge: no build', async () => {
+test('approved, but the checkout moved on since the merge: no build', async (t) => {
+  // Catches: skipping the post-click checkoutIsAt check (or only failing the pre-card
+  // check), so an approved deploy still starts after HEAD moved.
   const repo = join(TIMON_HOME, 'repos', `moved-${randomUUID().slice(0, 8)}`);
   const { missionId } = freshMerge(repo);
-  const order: string[] = [];
+  let checks = 0;
+  let asked = false;
+  const dockerish: string[][] = [];
+  const realSpawn = deployProcess.spawn.bind(deployProcess);
+  t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+    const isDocker = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
+    if (isDocker) {
+      dockerish.push([...args]);
+      return fakeChild({ code: 0 });
+    }
+    return realSpawn(file, [...args], opts);
+  });
   const p = ports({
     isEnabled: () => true,
-    askPerson: async () => { order.push('ask'); return true; },
-    checkoutIsAt: async (_dir, sha) => { order.push(`check ${sha.slice(0, 4)}`); return false; },
+    askPerson: async () => { asked = true; return true; },
+    checkoutIsAt: async () => {
+      checks += 1;
+      // Pre-card: still at merge; post-click: moved.
+      return checks === 1;
+    },
+    // Production deploy runner — only docker/git ports are faked above.
+    deployServices: rebuildServices,
   });
   await handleMergeDeploy(missionId, p);
-  assert.deepEqual(p.rebuilds, []);
-  assert.ok(order.includes('ask') || order.includes('check 0123'));
+  assert.equal(asked, true, 'person must see the card before the post-click check');
+  assert.ok(checks >= 2, `post-click checkout must run (checks=${checks})`);
+  assert.equal(dockerish.length, 0, `no docker deploy after moved checkout: ${dockerish.map((a) => a.join(' ')).join(' | ')}`);
 });
 
 test('checkoutIsAt: true only for the merged commit with no tracked change', async () => {
@@ -684,53 +705,257 @@ test('a newer merge aborts an older approved deploy', async () => {
   assert.deepEqual(p.rebuilds, []);
 });
 
-test('container image id mismatch is reported as failure (no live build)', async () => {
-  const repo = join(TIMON_HOME, 'repos', `mismatch-${randomUUID().slice(0, 8)}`);
-  const { missionId } = freshMerge(repo);
-  const messages: string[] = [];
-  const p = ports({
-    isEnabled: () => true,
-    askPerson: async () => true,
-    deployServices: (_repo, _task, plan, done) => {
-      messages.push(`fail ${plan.services.join(',')} image mismatch; not P24-verified`);
-      done();
-    },
+test('container image id mismatch is reported as failure (no live build)', async (t) => {
+  // Catches: an invalid verify command (or skipping the running≠built check) so a
+  // mismatch is never reported, and a live `up -d --build` retry after verify fails.
+  const { repo, sha } = appRepo();
+  const configJson = '{"name":"proj","services":{"app":{"image":"proj-app"}}}\n';
+  const runtimeModel = Buffer.from(configJson, 'utf8');
+  const runtimeDigest = createHash('sha256').update(runtimeModel).digest('hex');
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  const generation = bumpMergeGeneration(repo);
+  const plan: DeployPlan = {
+    sha,
+    project: composeProjectName(repo),
+    services: ['app'],
+    contextDigests: { app: built.digest },
+    runtimeDigest,
+    runtimeModel,
+    generation,
+    composePath: composeFile(repo)!,
+  };
+
+  const realExec = getHost().execAsync.bind(getHost());
+  t.mock.method(getHost(), 'execAsync', async (file: string, args: string[], opts?: object) => {
+    if (args.includes('config') && args.includes('--format')) {
+      return { code: 0, stdout: configJson, stderr: '' };
+    }
+    if (args.includes('ps') && args.includes('-q')) {
+      return { code: 0, stdout: 'cid-mismatch\n', stderr: '' };
+    }
+    if (args[0] === 'inspect' || args.includes('inspect')) {
+      return { code: 0, stdout: 'sha256:other-running-iid\n', stderr: '' };
+    }
+    return realExec(file, args, opts as never);
   });
-  await handleMergeDeploy(missionId, p);
-  assert.ok(messages.some((m) => m.includes('image mismatch')));
-  assert.ok(messages.some((m) => m.includes('not P24-verified')));
+
+  const spawnArgs: string[][] = [];
+  const realSpawn = deployProcess.spawn.bind(deployProcess);
+  t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+    const dockerish = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
+    if (!dockerish) return realSpawn(file, [...args], opts);
+    spawnArgs.push([...args]);
+    const child = fakeChild({ code: 0 });
+    const origEnd = child.stdin!.end.bind(child.stdin);
+    child.stdin!.end = ((...endArgs: unknown[]) => {
+      const iidIdx = args.indexOf('--iidfile');
+      if (iidIdx >= 0 && args[iidIdx + 1]) writeFileSync(args[iidIdx + 1]!, 'sha256:built-iid\n');
+      return (origEnd as (...a: unknown[]) => void)(...endArgs);
+    }) as typeof child.stdin.end;
+    return child;
+  });
+
+  const taskId = randomUUID();
+  const task = {
+    id: taskId,
+    title: 'merge app',
+    agent_name: AGENT,
+    type: 'merge',
+    status: 'DONE',
+  } as ReturnType<typeof dbApi.getTaskByMission> & object;
+
+  const logged: string[] = [];
+  const log = console.log;
+  const errLog = console.error;
+  console.log = (...a: unknown[]) => { logged.push(a.join(' ')); };
+  console.error = (...a: unknown[]) => { logged.push(a.join(' ')); };
+  try {
+    await new Promise<void>((done) => {
+      rebuildServices(repo, task as never, plan, done);
+    });
+  } finally {
+    console.log = log;
+    console.error = errLog;
+  }
+
+  const notes = (db.prepare(
+    `SELECT payload FROM agent_messages WHERE kind = 'notification' ORDER BY created_at DESC LIMIT 20`,
+  ).all() as { payload: string }[])
+    .map((r) => {
+      try { return JSON.parse(r.payload) as { body?: string; task_id?: string }; }
+      catch { return {}; }
+    })
+    .filter((p) => p.task_id === taskId)
+    .map((p) => p.body ?? '');
+
+  assert.ok(
+    logged.some((l) => /does not match the built image id/i.test(l)),
+    `expected mismatch from production runner: ${logged.join('\n')}`,
+  );
+  assert.ok(
+    notes.some((b) => /not P24-verified/i.test(b)),
+    `expected not P24-verified hint in notification: ${notes.join('\n')}`,
+  );
+  assert.equal(
+    spawnArgs.some((a) => a.includes('up') && a.includes('--build')),
+    false,
+    'must not fall back to a live compose build',
+  );
 });
 
-test('build failure never falls back to a live build; hint is not P24-verified', async () => {
-  const repo = join(TIMON_HOME, 'repos', `buildfail-${randomUUID().slice(0, 8)}`);
-  const { missionId } = freshMerge(repo);
-  const notes: string[] = [];
-  const p = ports({
-    isEnabled: () => true,
-    askPerson: async () => true,
-    deployServices: (repoDir, _task, plan, done) => {
-      notes.push(`build failed for ${plan.services[0]}; Manual rebuild (not P24-verified) in ${repoDir}`);
-      done();
-    },
+test('build failure never falls back to a live build; hint is not P24-verified', async (t) => {
+  // Catches: retrying a failed buildx with a live `compose up -d --build`, or omitting
+  // the not-P24-verified manual hint from the production failure path.
+  const { repo, sha } = appRepo();
+  const configJson = '{"name":"proj","services":{"app":{"image":"proj-app"}}}\n';
+  const runtimeModel = Buffer.from(configJson, 'utf8');
+  const runtimeDigest = createHash('sha256').update(runtimeModel).digest('hex');
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  const generation = bumpMergeGeneration(repo);
+  const plan: DeployPlan = {
+    sha,
+    project: composeProjectName(repo),
+    services: ['app'],
+    contextDigests: { app: built.digest },
+    runtimeDigest,
+    runtimeModel,
+    generation,
+    composePath: composeFile(repo)!,
+  };
+
+  const spawnArgs: string[][] = [];
+  const realSpawn = deployProcess.spawn.bind(deployProcess);
+  t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+    const dockerish = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
+    if (!dockerish) return realSpawn(file, [...args], opts);
+    spawnArgs.push([...args]);
+    if (args[0] === 'buildx') {
+      return fakeChild({ code: 1, stderr: 'buildx: no space left on device\n' });
+    }
+    return fakeChild({ code: 0 });
   });
-  await handleMergeDeploy(missionId, p);
-  assert.ok(notes.some((n) => n.includes('not P24-verified')));
-  assert.equal(notes.some((n) => /up -d --build/.test(n) && !/not P24-verified/.test(n)), false);
+
+  const taskId = randomUUID();
+  const task = {
+    id: taskId,
+    title: 'merge app',
+    agent_name: AGENT,
+    type: 'merge',
+    status: 'DONE',
+  } as ReturnType<typeof dbApi.getTaskByMission> & object;
+
+  const logged: string[] = [];
+  const log = console.log;
+  const errLog = console.error;
+  console.log = (...a: unknown[]) => { logged.push(a.join(' ')); };
+  console.error = (...a: unknown[]) => { logged.push(a.join(' ')); };
+  try {
+    await new Promise<void>((done) => {
+      rebuildServices(repo, task as never, plan, done);
+    });
+  } finally {
+    console.log = log;
+    console.error = errLog;
+  }
+
+  const notes = (db.prepare(
+    `SELECT payload FROM agent_messages WHERE kind = 'notification' ORDER BY created_at DESC LIMIT 20`,
+  ).all() as { payload: string }[])
+    .map((r) => {
+      try { return JSON.parse(r.payload) as { body?: string; task_id?: string }; }
+      catch { return {}; }
+    })
+    .filter((p) => p.task_id === taskId)
+    .map((p) => p.body ?? '');
+
+  assert.ok(
+    logged.some((l) => /build of app failed/i.test(l)),
+    `expected production build failure: ${logged.join('\n')}`,
+  );
+  assert.ok(
+    notes.some((b) => /not P24-verified/i.test(b)),
+    `expected not P24-verified hint in notification: ${notes.join('\n')}`,
+  );
+  assert.equal(
+    spawnArgs.some((a) => a.includes('up') && a.includes('--build')),
+    false,
+    'must not retry with a live compose build',
+  );
+  assert.equal(
+    spawnArgs.filter((a) => a.includes('up')).length,
+    0,
+    'up must not run after buildx failure',
+  );
 });
 
-test('no secret in refusal messages from a remote-looking path', async () => {
-  const why = parseContextTree(
-    '100644 blob ffffffffffffffffffffffffffffffffffffffff\tapp/Dockerfile\0',
-    'app',
+test('build stderr is redacted before the tail cut; presigned query values stay masked', async (t) => {
+  // Catches: slicing stderr before redaction (secret straddling the cut stays visible)
+  // and leaving signed query parameter values intact in the failure message.
+  const secret = 'KNOWN_DEPLOY_SECRET_VALUE';
+  assert.ok(secret.length >= 12);
+  const overlap = 5; // chars of the secret that sit before slice(-1500)
+  const urlPart = ' fetch https://cdn.example.com/artifact?X-Amz-Signature=presignSIG999&token=leakTok failed';
+  const afterInWindow = secret.length - overlap;
+  const afterLen = 1500 - afterInWindow;
+  const after = `${'A'.repeat(Math.max(0, afterLen - urlPart.length))}${urlPart}`;
+  const pad = 'P'.repeat(80);
+  const stderr = `${pad}${secret}${after}`;
+  const cutStart = stderr.length - 1500;
+  assert.equal(cutStart, pad.length + overlap, 'control: cut falls inside the secret');
+  const leakedSuffix = secret.slice(overlap);
+  assert.ok(
+    stderr.slice(-1500).includes(leakedSuffix),
+    'control: a cut-then-redact path would still see a secret suffix',
   );
-  // Control: a valid tree with only Dockerfile is accepted (array).
-  assert.equal(Array.isArray(why), true);
-  const refused = parseContextTree(
-    '120000 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tapp/x\0',
-    'app',
-  );
-  assert.match(String(refused), /symbolic link/);
-  assert.equal(String(refused).includes('s3cr3t'), false);
+  assert.equal(stderr.slice(-1500).includes(secret), false, 'control: full secret is not in the cut window');
+
+  const previous = setRedactionSource(() => [secret]);
+  try {
+    const { repo, sha } = appRepo();
+    const configJson = '{"name":"proj","services":{"app":{"image":"proj-app"}}}\n';
+    const runtimeModel = Buffer.from(configJson, 'utf8');
+    const runtimeDigest = createHash('sha256').update(runtimeModel).digest('hex');
+    const built = await contextTarFromGit(repo, sha, 'app');
+    assert.ok(typeof built === 'object', String(built));
+    const generation = bumpMergeGeneration(repo);
+    const plan: DeployPlan = {
+      sha,
+      project: composeProjectName(repo),
+      services: ['app'],
+      contextDigests: { app: built.digest },
+      runtimeDigest,
+      runtimeModel,
+      generation,
+      composePath: composeFile(repo)!,
+    };
+
+    const realSpawn = deployProcess.spawn.bind(deployProcess);
+    t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+      const dockerish = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
+      if (!dockerish) return realSpawn(file, [...args], opts);
+      if (args[0] === 'buildx') return fakeChild({ code: 1, stderr });
+      return fakeChild({ code: 0 });
+    });
+
+    const err = await deployServiceFromGit(repo, 'app', plan);
+    assert.ok(err, 'build must fail');
+    assert.match(String(err), /build of app failed/);
+    assert.equal(String(err).includes(secret), false, `secret leaked in: ${err}`);
+    for (let i = 1; i < secret.length; i++) {
+      assert.equal(
+        String(err).includes(secret.slice(i)),
+        false,
+        `secret suffix from cut point leaked (${i}): ${err}`,
+      );
+    }
+    assert.equal(String(err).includes('presignSIG999'), false, `signature leaked in: ${err}`);
+    assert.equal(String(err).includes('leakTok'), false, `token leaked in: ${err}`);
+    assert.match(String(err), /X-Amz-Signature=\*\*\*/);
+  } finally {
+    setRedactionSource(previous);
+  }
 });
 
 test('lock is per repo: a second deploy while one is in flight is queued', async () => {
@@ -853,6 +1078,8 @@ test('approved with matching digests: deploy runs from the plan', async () => {
 /** Fake child for spawn mocks: optional stdin error code, records writes. */
 function fakeChild(opts: {
   code?: number;
+  stderr?: string;
+  stdout?: string;
   onWrite?: (buf: Buffer) => void;
   stdinError?: string;
 } = {}): ChildProcess {
@@ -884,7 +1111,11 @@ function fakeChild(opts: {
   };
   stdin.end = () => {
     if (!opts.stdinError) {
-      setImm(() => child.emit('close', opts.code ?? 0));
+      setImm(() => {
+        if (opts.stdout) child.stdout.emit('data', Buffer.from(opts.stdout));
+        if (opts.stderr) child.stderr.emit('data', Buffer.from(opts.stderr));
+        child.emit('close', opts.code ?? 0);
+      });
     }
   };
   child.stdin = stdin;

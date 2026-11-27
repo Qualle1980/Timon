@@ -107,17 +107,24 @@ export function checkRemoteUrl(raw: string): RemoteUrlCheck {
 }
 
 /**
- * Masks the credentials of every URL in a text — a stored remote URL or the
- * stderr of a git command, which quotes the URL it failed on. Everything else
- * is kept as is: git's own words are what tells a missing SSH key from an
- * unknown host.
+ * Masks credentials and signed query values in every URL in a text — a stored
+ * remote URL or the stderr of a git / download command, which quotes the URL it
+ * failed on. Userinfo becomes `***@`; each query parameter keeps its key and
+ * replaces its value with `***` (presigned signatures, tokens). Everything else
+ * is kept as is: git's own words still tell a missing SSH key from an unknown
+ * host.
  */
 export function redactUrlCredentials(text: string): string {
-  return text.replace(
+  const withoutUserinfo = text.replace(
     /\b([A-Za-z][A-Za-z0-9+.-]*):\/\/([^\s/@'"`]+)@/g,
     (match, scheme: string, userinfo: string) => {
       const web = /^https?$/i.test(scheme);
       return web || userinfo.includes(':') ? `${scheme}://***@` : match;
     },
+  );
+  return withoutUserinfo.replace(
+    /\b([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>?]+)(\?[^\s'"<>]*)/g,
+    (_m, base: string, query: string) =>
+      base + query.replace(/([?&])([^=&#\s]+)=([^&#\s]*)/g, (_p, sep: string, key: string) => `${sep}${key}=***`),
   );
 }

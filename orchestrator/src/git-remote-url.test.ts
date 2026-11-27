@@ -91,3 +91,21 @@ test('redaction masks credentials and keeps the rest of the text', () => {
     'git@github.com: Permission denied (publickey).',
   );
 });
+
+test('redaction masks query parameter values and keeps the keys', () => {
+  // Catches: signed/presigned query params left intact so a failed download leaks signatures/tokens.
+  assert.equal(
+    redactUrlCredentials(
+      'GET https://bucket.s3.amazonaws.com/obj?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeefsignature&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20240101%2Fus-east-1%2Fs3%2Faws4_request',
+    ),
+    'GET https://bucket.s3.amazonaws.com/obj?X-Amz-Algorithm=***&X-Amz-Signature=***&X-Amz-Credential=***',
+  );
+  assert.equal(
+    redactUrlCredentials("failed to fetch 'https://example.com/a?token=abc123&ok=1': 403"),
+    "failed to fetch 'https://example.com/a?token=***&ok=***': 403",
+  );
+  assert.equal(
+    redactUrlCredentials('https://user:secret@example.com/r.git?access_token=tok_value'),
+    'https://***@example.com/r.git?access_token=***',
+  );
+});

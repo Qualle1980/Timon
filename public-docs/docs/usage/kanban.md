@@ -364,12 +364,20 @@ Interruptions caused by a usage limit, an account without credit or a backend th
 
 A finished merge never rebuilds Docker services on its own. The setting
 **Rebuild Docker services after a merge** (`TIMON_DEPLOY_HOOK_ENABLED`) is off
-by default. When you switch it on in Settings → Infra, a merge that touched
-`app/`, `channels/` or `remote/` (and whose project has a Compose file) asks
-you with a permission card before rebuilding. Only a signed-in person can turn
-the setting on or approve the rebuild; an agent token cannot. If you do not
-answer, or the card expires, nothing is rebuilt. A change under `orchestrator/`
-still only notifies you with the restart command for this machine.
+by default. When you switch it on in Settings → Infra, a merge that touched a
+directory in the fixed rebuild profile (and whose project has a Compose file)
+asks you with a permission card before rebuilding. The fixed profile is:
+
+- `app/` → `app`, `telegram-poll`, `reply-worker`
+- `public-docs/` → `docs`
+- `tools/piper-tts/` → `tts`
+- `app-dev/` never rebuilds
+
+Only committed files reach the image; a symlink in the build context blocks the
+rebuild. Only a signed-in person can turn the setting on or approve the
+rebuild; an agent token cannot. If you do not answer, or the card expires,
+nothing is rebuilt. A change under `orchestrator/` still only notifies you with
+the restart command for this machine.
 
 An operator can also enable the hook through the process environment or
 `timon.config.json` before the daemon starts; those paths are not writable by
