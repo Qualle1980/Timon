@@ -22,6 +22,8 @@ import {
   noteQuietOpportunity,
   noteRecovered,
   noteViolation,
+  takeQuietAgeBatch,
+  type OpenIncident,
 } from './incidents.js';
 
 export type DetectorOptions = {
@@ -763,19 +765,18 @@ function s4HourComplete(st: S4State): boolean {
 }
 
 /**
- * Idle quiet tick: prune time windows with `now`, then offer quiet/resolve for
- * open S2/S4/S5 incidents. Pages per signal so S1/S3 recovery waits cannot
- * starve the quietable signals.
+ * Age one open S2/S4/S5 incident: prune its window with `now`, then offer quiet.
  */
-function tickQuietOpen(
+function ageOneQuietable(
   tx: DetectorTx,
+  inc: OpenIncident,
   now: number,
   o: Required<DetectorOptions>,
+  inboxCursor: number,
 ): void {
-  const cursor = inboxCursorSeq(tx);
-  for (const inc of listOpenIncidentsBySignalPaged(tx, 'S2')) {
-    const owner = inc.owner_user_id;
-    const group = inc.group_key;
+  const owner = inc.owner_user_id;
+  const group = inc.group_key;
+  if (inc.signal === 'S2') {
     const st = loadState<S2State>(tx, 'S2', owner, group, { wakes: [] });
     st.wakes = sanitizeS2Wakes(st.wakes);
     // Age with `now` for the threshold check, but do not advance newestAt past
@@ -786,13 +787,12 @@ function tickQuietOpen(
     if (st.wakes.length < o.s2Threshold) {
       noteQuietOpportunity(tx, {
         signal: 'S2', owner, group, windowMs: o.s2WindowMs,
-        eventAt: now, observationComplete: true, currentSeq: cursor,
+        eventAt: now, observationComplete: true, currentSeq: inboxCursor,
       });
     }
+    return;
   }
-  for (const inc of listOpenIncidentsBySignalPaged(tx, 'S5')) {
-    const owner = inc.owner_user_id;
-    const group = inc.group_key;
+  if (inc.signal === 'S5') {
     const st = loadState<S5State>(tx, 'S5', owner, group, { keys: [], countingRuns: [] });
     st.keys = sanitizeS5Keys(st.keys);
     const evidenceTip = st.newestAt ?? st.keys.reduce((m, k) => Math.max(m, k.at), 0);
@@ -802,13 +802,12 @@ function tickQuietOpen(
     if (st.keys.length < o.s5Threshold) {
       noteQuietOpportunity(tx, {
         signal: 'S5', owner, group, windowMs: o.s5WindowMs,
-        eventAt: now, observationComplete: true, currentSeq: cursor,
+        eventAt: now, observationComplete: true, currentSeq: inboxCursor,
       });
     }
+    return;
   }
-  for (const inc of listOpenIncidentsBySignalPaged(tx, 'S4')) {
-    const owner = inc.owner_user_id;
-    const group = inc.group_key;
+  if (inc.signal === 'S4') {
     const st = loadState<S4State>(tx, 'S4', owner, group, { hours: {} });
     st.hours = sanitizeS4Hours(st.hours);
     const windowMs = 3_600_000;
@@ -822,9 +821,27 @@ function tickQuietOpen(
     if (!over) {
       noteQuietOpportunity(tx, {
         signal: 'S4', owner, group, windowMs,
-        eventAt: now, observationComplete: s4HourComplete(st), currentSeq: cursor,
+        eventAt: now, observationComplete: s4HourComplete(st), currentSeq: inboxCursor,
       });
     }
+  }
+}
+
+/**
+ * Idle quiet tick: prune time windows with `now`, then offer quiet/resolve for
+ * open S2/S4/S5 incidents. At most QUIET_TICK_LIMIT across those signals per
+ * tick, continuing from a persisted round-robin cursor so a large backlog
+ * neither starves later incidents nor rewrites every open row in one IMMEDIATE
+ * transaction. S1/S3 recovery waits never enter this batch.
+ */
+function tickQuietOpen(
+  tx: DetectorTx,
+  now: number,
+  o: Required<DetectorOptions>,
+): void {
+  const inboxCursor = inboxCursorSeq(tx);
+  for (const inc of takeQuietAgeBatch(tx)) {
+    ageOneQuietable(tx, inc, now, o, inboxCursor);
   }
 }
 

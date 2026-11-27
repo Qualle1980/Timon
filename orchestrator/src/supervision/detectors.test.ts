@@ -1330,7 +1330,8 @@ test('F6: S1 recovery matches work key literally and case-sensitively', () => {
 });
 
 test('F6: 64 sustained S5 + idle 65th still ages', () => {
-  // Wrong variant: only the oldest 64 of a signal are examined; the 65th never quiets.
+  // Wrong variant: only the oldest 64 of a signal are examined; the 65th never quiets
+  // even across repeated ticks (no persisted round-robin cursor past the cap).
   clearAll();
   markSupervisionStarted(0);
   const owner = 'u-f6page';
@@ -1352,18 +1353,103 @@ test('F6: 64 sustained S5 + idle 65th still ages', () => {
     `SELECT id FROM supervision_incidents WHERE signal = 'S5' AND group_key = ?`,
   ).get(lastGroup) as { id: string }).id;
   // With short window and tick far ahead, every group's keys prune below threshold.
-  // Paging must reach the 65th (oldest-64-only would leave it active).
+  // Cap is 64/tick; a second tick must continue the cursor to reach the 65th.
   const tickAt = t0 + SHORT_S5_MS + 10_000;
+  tickQuiet(tickAt, opts);
   tickQuiet(tickAt, opts);
   const lastState = (db.prepare(
     `SELECT state FROM supervision_incidents WHERE id = ?`,
   ).get(lastId) as { state: string }).state;
-  assert.notEqual(lastState, 'active', 'paging must age the 65th S5 incident too');
+  assert.notEqual(lastState, 'active', 'round-robin must age the 65th S5 incident too');
   const stillActive = (db.prepare(
     `SELECT COUNT(*) AS n FROM supervision_incidents
       WHERE signal = 'S5' AND state = 'active' AND owner_user_id = ?`,
   ).get(owner) as { n: number }).n;
-  assert.equal(stillActive, 0, 'all 65 S5 incidents must leave active via paged idle aging');
+  assert.equal(stillActive, 0, 'all 65 S5 incidents must leave active via capped idle aging');
+});
+
+test('F6: 2000 open S5 — one idle tick touches at most QUIET_TICK_LIMIT (writes)', async () => {
+  // Wrong variant: listOpenIncidentsBySignalPaged materializes every open S2/S4/S5
+  // and saveState/noteQuiet rewrites all of them inside one IMMEDIATE transaction.
+  const { QUIET_TICK_LIMIT } = await import('./incidents.js');
+  clearAll();
+  markSupervisionStarted(0);
+  const owner = 'u-f6cap';
+  const opts = { s5Threshold: 1, s5WindowMs: SHORT_S5_MS };
+  const t0 = 60_000_000;
+  const N = 2000;
+  for (let g = 0; g < N; g++) {
+    refusal({
+      key: `f6cap-${g}`, owner, agent: `a-cap-${g}`, code: `c${g}`, at: t0 + g, requestKey: `r-cap-${g}`,
+    });
+  }
+  runAll(opts);
+  assert.equal(openIncidents('S5').length, N);
+
+  const totalChanges = (): number =>
+    (db.prepare(`SELECT total_changes() AS n`).get() as { n: number }).n;
+  const tickAt = t0 + SHORT_S5_MS + 10_000;
+  const before = totalChanges();
+  tickQuiet(tickAt, opts);
+  const writes = totalChanges() - before;
+  // Each aged incident: saveState + setQuiet + meta (≥1 write each). Cursor ≤ a few more.
+  // Unbounded paging of 2000 would land well above QUIET_TICK_LIMIT * 8.
+  assert.ok(
+    writes <= QUIET_TICK_LIMIT * 8 + 16,
+    `one tick must not rewrite all open incidents (writes=${writes})`,
+  );
+  const quieted = (db.prepare(
+    `SELECT COUNT(*) AS n FROM supervision_incidents
+      WHERE signal = 'S5' AND state = 'quiet' AND owner_user_id = ?`,
+  ).get(owner) as { n: number }).n;
+  assert.ok(quieted <= QUIET_TICK_LIMIT, `quieted=${quieted} must be ≤ cap ${QUIET_TICK_LIMIT}`);
+  assert.ok(quieted > 0, 'at least one incident must age');
+  const stillActive = (db.prepare(
+    `SELECT COUNT(*) AS n FROM supervision_incidents
+      WHERE signal = 'S5' AND state = 'active' AND owner_user_id = ?`,
+  ).get(owner) as { n: number }).n;
+  assert.equal(stillActive, N - quieted, 'untouched incidents stay active');
+});
+
+test('F6: repeated capped idle ticks reach every open S5 (round-robin cursor)', async () => {
+  // Wrong variant: each tick restarts from the oldest 64 only; incidents past the
+  // cap never age no matter how many idle ticks run.
+  const { QUIET_TICK_LIMIT } = await import('./incidents.js');
+  clearAll();
+  markSupervisionStarted(0);
+  const owner = 'u-f6rr';
+  const opts = { s5Threshold: 1, s5WindowMs: SHORT_S5_MS };
+  const t0 = 61_000_000;
+  const N = 2000;
+  for (let g = 0; g < N; g++) {
+    refusal({
+      key: `f6rr-${g}`, owner, agent: `a-rr-${g}`, code: `c${g}`, at: t0 + g, requestKey: `r-rr-${g}`,
+    });
+  }
+  runAll(opts);
+  assert.equal(openIncidents('S5').length, N);
+  const tickAt = t0 + SHORT_S5_MS + 10_000;
+  // First tick must leave a remainder (unbounded full scan would quiet all N).
+  tickQuiet(tickAt, opts);
+  const afterOne = (db.prepare(
+    `SELECT COUNT(*) AS n FROM supervision_incidents
+      WHERE signal = 'S5' AND state = 'active' AND owner_user_id = ?`,
+  ).get(owner) as { n: number }).n;
+  assert.equal(afterOne, N - QUIET_TICK_LIMIT, 'first tick ages exactly the cap, not the whole backlog');
+  const roundsLeft = Math.ceil(afterOne / QUIET_TICK_LIMIT);
+  for (let i = 0; i < roundsLeft; i++) {
+    tickQuiet(tickAt, opts);
+  }
+  const stillActive = (db.prepare(
+    `SELECT COUNT(*) AS n FROM supervision_incidents
+      WHERE signal = 'S5' AND state = 'active' AND owner_user_id = ?`,
+  ).get(owner) as { n: number }).n;
+  assert.equal(stillActive, 0, 'further capped ticks with a persisted cursor must age every open S5');
+  const lastGroup = `a-rr-${N - 1}|c${N - 1}`;
+  const lastState = (db.prepare(
+    `SELECT state FROM supervision_incidents WHERE signal = 'S5' AND group_key = ?`,
+  ).get(lastGroup) as { state: string }).state;
+  assert.notEqual(lastState, 'active', 'newest (past first-cap) incident must age via cursor wrap');
 });
 
 // ——— F7: S6 for S1, S4, S5 ——————————————————————————————————————————

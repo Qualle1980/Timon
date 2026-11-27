@@ -45,6 +45,8 @@ type IncidentStmts = {
   listOpen: DetectorStatement;
   listOpenBySignal: DetectorStatement;
   listOpenBySignalAfter: DetectorStatement;
+  listOpenQuietable: DetectorStatement;
+  listOpenQuietableAfter: DetectorStatement;
   listOpenS1ForWork: DetectorStatement;
   insert: DetectorStatement;
   setActive: DetectorStatement;
@@ -57,6 +59,13 @@ type IncidentStmts = {
   getMeta: DetectorStatement;
   upsertMeta: DetectorStatement;
 };
+
+/** Persisted round-robin position for idle S2/S4/S5 aging (started_at, id). */
+export type QuietAgeCursor = { started_at: number; id: string };
+
+const QUIET_RR_SIGNAL = '__quiet_rr__';
+const QUIET_RR_OWNER = '_';
+const QUIET_RR_GROUP = 'cursor';
 
 const stmtsByTx = new WeakMap<object, IncidentStmts>();
 
@@ -104,6 +113,24 @@ function stmts(tx: DetectorTx): IncidentStmts {
       `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
          FROM supervision_incidents
         WHERE signal = ? AND state IN ('active', 'quiet')
+          AND (started_at > ? OR (started_at = ? AND id > ?))
+        ORDER BY started_at, id
+        LIMIT ?`,
+    ),
+    // Idle aging only: S2/S4/S5 share one capped round-robin (S1/S3 wait on recovery).
+    listOpenQuietable: tx.prepare(
+      `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
+         FROM supervision_incidents
+        WHERE state IN ('active', 'quiet')
+          AND signal IN ('S2', 'S4', 'S5')
+        ORDER BY started_at, id
+        LIMIT ?`,
+    ),
+    listOpenQuietableAfter: tx.prepare(
+      `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
+         FROM supervision_incidents
+        WHERE state IN ('active', 'quiet')
+          AND signal IN ('S2', 'S4', 'S5')
           AND (started_at > ? OR (started_at = ? AND id > ?))
         ORDER BY started_at, id
         LIMIT ?`,
@@ -225,6 +252,8 @@ export function listOpenIncidentsBySignal(
 /**
  * Page all open incidents for one signal (cursor by started_at, id) so a
  * sustained batch of 64+ incidents cannot starve a later idle one forever.
+ * Used by S2 cause recovery (must see every open group). Idle quiet aging
+ * uses {@link takeQuietAgeBatch} instead — a full page here would unbound a tick.
  */
 export function listOpenIncidentsBySignalPaged(
   tx: DetectorTx,
@@ -247,6 +276,79 @@ export function listOpenIncidentsBySignalPaged(
     afterStarted = last.started_at;
     afterId = last.id;
     if (batch.length < pageSize) break;
+  }
+  return out;
+}
+
+function readQuietAgeCursor(tx: DetectorTx): QuietAgeCursor | null {
+  const row = stmts(tx).getMeta.get(QUIET_RR_SIGNAL, QUIET_RR_OWNER, QUIET_RR_GROUP) as
+    | { state: string }
+    | undefined;
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.state) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const o = parsed as { started_at?: unknown; id?: unknown };
+    if (typeof o.started_at !== 'number' || !Number.isFinite(o.started_at)) return null;
+    if (typeof o.id !== 'string' || o.id === '') return null;
+    return { started_at: o.started_at, id: o.id };
+  } catch {
+    return null;
+  }
+}
+
+function writeQuietAgeCursor(tx: DetectorTx, cursor: QuietAgeCursor | null): void {
+  const s = stmts(tx);
+  if (!cursor) {
+    s.upsertMeta.run(QUIET_RR_SIGNAL, QUIET_RR_OWNER, QUIET_RR_GROUP, '{}');
+    return;
+  }
+  s.upsertMeta.run(
+    QUIET_RR_SIGNAL,
+    QUIET_RR_OWNER,
+    QUIET_RR_GROUP,
+    JSON.stringify({ started_at: cursor.started_at, id: cursor.id }),
+  );
+}
+
+/**
+ * At most `limit` open S2/S4/S5 incidents for one idle quiet tick, continuing
+ * from a persisted round-robin cursor and wrapping to the oldest when the
+ * tail is short. Never materializes the full open set. Advances the cursor
+ * past the last returned row (or clears it when none are open).
+ */
+export function takeQuietAgeBatch(
+  tx: DetectorTx,
+  limit = QUIET_TICK_LIMIT,
+): OpenIncident[] {
+  const s = stmts(tx);
+  const cursor = readQuietAgeCursor(tx);
+  const out: OpenIncident[] = [];
+  if (cursor) {
+    const tail = s.listOpenQuietableAfter.all(
+      cursor.started_at, cursor.started_at, cursor.id, limit,
+    ) as OpenIncident[];
+    out.push(...tail);
+  } else {
+    out.push(...(s.listOpenQuietable.all(limit) as OpenIncident[]));
+  }
+  if (out.length < limit) {
+    const need = limit - out.length;
+    const head = s.listOpenQuietable.all(need) as OpenIncident[];
+    // Skip rows already taken from the tail (tiny open set that wrapped).
+    const seen = new Set(out.map((r) => r.id));
+    for (const row of head) {
+      if (seen.has(row.id)) continue;
+      out.push(row);
+      if (out.length >= limit) break;
+    }
+  }
+  const last = out[out.length - 1];
+  if (last) {
+    writeQuietAgeCursor(tx, { started_at: last.started_at, id: last.id });
+  } else if (cursor) {
+    // No quietable open left: drop a stale cursor without writing on S1-only idles.
+    writeQuietAgeCursor(tx, null);
   }
   return out;
 }
