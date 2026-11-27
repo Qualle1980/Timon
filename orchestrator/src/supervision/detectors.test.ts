@@ -29,6 +29,7 @@ const {
   S5_REFUSAL_THRESHOLD,
   S5_WINDOW_MS,
   SUPERVISION_ALLOWED_LATENESS_MS,
+  QUIET_WINDOWS_REQUIRED,
 } = await import('./constants.js');
 
 const S4_LIMIT = 1_000;
@@ -1037,6 +1038,68 @@ test('F1: corrupt S3 streak is capped to threshold; migrate does not pad huge ar
   assert.ok(parsed.countingRuns.length <= S3_FAILURE_THRESHOLD + 1, 'countingRuns must not explode');
 });
 
+test('F1: a valid streak past the threshold keeps its mixed-run evidence', () => {
+  // Wrong variant: migration truncates countingRuns to the first `threshold`
+  // entries on every load — after A x threshold, B, A the B failure is gone
+  // and S6 attributes the still-open streak to run A alone.
+  clearAll();
+  const owner = 'u-f1mix';
+  const agent = 'a-f1mix';
+  const t = 11_000_000;
+  for (let i = 0; i < S3_FAILURE_THRESHOLD; i++) {
+    outcome({
+      key: `f1m-a-${i}`, owner, agent, at: t + i, outcome: 'failed_terminal',
+      workKey: `f1m-wa-${i}`, runId: 'run-a', runVersion: 1,
+    });
+  }
+  outcome({
+    key: 'f1m-b', owner, agent, at: t + 100, outcome: 'failed_terminal',
+    workKey: 'f1m-wb', runId: 'run-b', runVersion: 1,
+  });
+  runAll();
+  const id = openIncidents('S3')[0]!.id as string;
+  assert.equal(s6RunAttachment(db as never, owner, id), null, 'A then B is mixed');
+  outcome({
+    key: 'f1m-a-last', owner, agent, at: t + 200, outcome: 'failed_terminal',
+    workKey: 'f1m-wa-last', runId: 'run-a', runVersion: 1,
+  });
+  runAll();
+  assert.equal(s6RunAttachment(db as never, owner, id), null, 'a later A failure must not erase B');
+  const st = JSON.parse((db.prepare(
+    `SELECT state FROM supervision_detector_state WHERE signal = 'S3' AND owner_user_id = ? AND group_key = ?`,
+  ).get(owner, agent) as { state: string }).state) as { streak: number; countingRuns: unknown[] };
+  assert.equal(st.streak, S3_FAILURE_THRESHOLD + 2);
+  assert.equal(st.countingRuns.length, S3_FAILURE_THRESHOLD + 2);
+});
+
+test('F1: a quiet incident whose meta is JSON null starts a new quiet window and resolves', () => {
+  // Wrong variant: quiet + missing quiet_since returns forever — the incident
+  // never resolves although every later tick observes it quiet.
+  clearAll();
+  markSupervisionStarted(0);
+  const owner = 'u-f1nq';
+  const agent = 'a-f1nq';
+  const code = 'authz.denied:null-quiet';
+  const t0 = 56_000_000;
+  const opts = { s5WindowMs: SHORT_S5_MS };
+  for (let i = 0; i < S5_REFUSAL_THRESHOLD; i++) {
+    refusal({ key: `f1nq-${i}`, owner, agent, code, at: t0 + i, requestKey: `r-${i}` });
+  }
+  runAll(opts);
+  ageS5To('quiet', t0, SHORT_S5_MS, opts);
+  const id = openIncidents('S5')[0]!.id as string;
+  db.prepare(
+    `UPDATE supervision_detector_state SET state = 'null'
+      WHERE signal = '__incmeta__:S5' AND owner_user_id = ? AND group_key = ?`,
+  ).run(owner, `${agent}|${code}`);
+  const t1 = t0 + 3 * SHORT_S5_MS;
+  tickQuiet(t1, opts);
+  const state = () => (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(id) as { state: string }).state;
+  assert.equal(state(), 'quiet', 'the first tick only starts the window, it proves nothing yet');
+  tickQuiet(t1 + QUIET_WINDOWS_REQUIRED * SHORT_S5_MS + 100, opts);
+  assert.equal(state(), 'resolved', 'a full observed window after the restart resolves');
+});
+
 // ——— F2: S4 idle prunes stale over-limit buckets ——————————————————————
 
 test('F2: S4 over-limit at 10:00; idle next day → quiet → resolved', () => {
@@ -1230,6 +1293,58 @@ test('F3: backlog-draining tick ages quiet by wall time so a post-row gap stays 
     (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(id) as { state: string }).state,
     'quiet',
     'wall-time cutoff must see the 10:06 gap; row event_at cutoff would resolve',
+  );
+});
+
+test('F3: a final same-group row before a known gap does not resolve across that gap', () => {
+  // Wrong variant: the row-driven quiet check scans gaps only through the
+  // row's event_at (10:05:30). A single refusal of the same S5 group stays
+  // below threshold, calls noteQuietOpportunity with the row time, the gap at
+  // 10:06 is invisible and the incident resolves before the wall-time tick.
+  clearAll();
+  markSupervisionStarted(0);
+  const owner = 'u-f3same';
+  const agent = 'a-f3same';
+  const code = 'authz.denied:same-group-cutoff';
+  const opts = { s5WindowMs: SHORT_S5_MS };
+  const wallAt = Date.now();
+  const quietAt = wallAt - SHORT_S5_MS - 2_000; // ~10:00
+  const t0 = quietAt - SHORT_S5_MS - 100;
+  for (let i = 0; i < S5_REFUSAL_THRESHOLD; i++) {
+    refusal({ key: `f3s-${i}`, owner, agent, code, at: t0 + i, requestKey: `rs-${i}` });
+  }
+  runAll(opts, t0 + S5_REFUSAL_THRESHOLD);
+  const id = openIncidents('S5')[0]!.id as string;
+  tickQuiet(quietAt, opts);
+  assert.equal(
+    (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(id) as { state: string }).state,
+    'quiet',
+  );
+  // Inbox-write failure (~10:06) through production observe -> recordObservationGap(Date.now()).
+  observe('f3.same_group_gap', () => {
+    db.exec(`ALTER TABLE supervision_inbox RENAME TO supervision_inbox_f3same`);
+    try {
+      hookUsage({
+        missionId: 'm-f3s', turnKey: 't-f3s', attemptKey: `f3s-gap-${wallAt}`, ownerUserId: owner,
+        agent: 'gap-agent', tokensIn: 1, tokensOut: 1, turnEndAt: wallAt, eventAt: wallAt,
+      });
+    } finally {
+      db.exec(`ALTER TABLE supervision_inbox_f3same RENAME TO supervision_inbox`);
+    }
+  });
+  const afterGap = Date.now();
+  // One refusal of the same group stamped ~10:05:30: after the quiet end, before the gap.
+  const drainedAt = quietAt + SHORT_S5_MS + 500;
+  assert.ok(drainedAt < afterGap, 'drained row must sit before the write-fail gap');
+  refusal({ key: 'f3s-last', owner, agent, code, at: drainedAt, requestKey: 'rs-last' });
+  const r = evaluateStep({
+    maxRows: 500, budgetMs: 60_000, detector: detector(opts), now: afterGap + 1_000,
+  });
+  assert.ok(r.processed >= 1, 'tick must drain the same-group row');
+  assert.equal(
+    (db.prepare(`SELECT state FROM supervision_incidents WHERE id = ?`).get(id) as { state: string }).state,
+    'quiet',
+    'a gap recorded before the evaluation blocks the row-time resolve',
   );
 });
 

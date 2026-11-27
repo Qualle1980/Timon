@@ -512,8 +512,12 @@ export function noteQuietOpportunity(tx: DetectorTx, check: QuietCheck): void {
   }
   if (open.state !== 'quiet') return;
   const meta = readMeta(tx, check.signal, check.owner, check.group);
-  // Restart with unknown coverage: keep state, invent no quiet proof.
-  if (meta.quiet_since === undefined) return;
+  // Quiet with no quiet_since (lost or JSON-null meta): invent no quiet proof,
+  // start a fresh window at this observation so the incident can still resolve.
+  if (typeof meta.quiet_since !== 'number' || !Number.isFinite(meta.quiet_since)) {
+    writeMeta(tx, check.signal, check.owner, check.group, { ...meta, quiet_since: check.eventAt });
+    return;
+  }
   const needMs = check.windowMs * QUIET_WINDOWS_REQUIRED;
   const quietEnd = meta.quiet_since + needMs;
   // Wall/event clock must pass the quiet end (empty-inbox ticks age with now).
@@ -524,7 +528,10 @@ export function noteQuietOpportunity(tx: DetectorTx, check: QuietCheck): void {
   // would freeze every idle quiet forever.
   // Any gap from quiet_since through the resolution tick blocks that resolve
   // (not only gaps inside quiet_since + windowMs).
-  const restartAt = quietRestartAt(tx, meta.quiet_since, check.eventAt);
+  // Through every mark already recorded, not only through `check.eventAt`: a
+  // row-driven check passes the row's time, and a gap recorded after that row
+  // (10:05:30 row, 10:06 gap, 10:07 evaluation) happened before this resolve.
+  const restartAt = quietRestartAt(tx, meta.quiet_since, Number.POSITIVE_INFINITY);
   if (restartAt !== null) {
     // Gap/start before resolution: begin a fresh quiet window after the mark.
     // quiet_since becomes the first re-observed quiet tick (never before the gap).
