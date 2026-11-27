@@ -2032,6 +2032,15 @@ CREATE TABLE IF NOT EXISTS supervision_incidents (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_supervision_incidents_open
   ON supervision_incidents(signal, owner_user_id, group_key)
   WHERE state IN ('active', 'quiet');
+-- Ordered batches of open episodes (quiet aging, per-signal passes): the
+-- next LIMIT rows after the cursor come from the index, not from a scan and
+-- sort of every open episode inside the immediate transaction.
+CREATE INDEX IF NOT EXISTS idx_supervision_incidents_open_order
+  ON supervision_incidents(started_at, id)
+  WHERE state IN ('active', 'quiet');
+CREATE INDEX IF NOT EXISTS idx_supervision_incidents_open_signal_order
+  ON supervision_incidents(signal, started_at, id)
+  WHERE state IN ('active', 'quiet');
 
 -- Detector sliding-window / streak state (same txn as cursor + incident).
 CREATE TABLE IF NOT EXISTS supervision_detector_state (

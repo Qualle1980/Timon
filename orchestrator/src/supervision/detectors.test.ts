@@ -1526,6 +1526,24 @@ test('F6: 2000 open S5 — one idle tick touches at most QUIET_TICK_LIMIT (write
   assert.equal(stillActive, N - quieted, 'untouched incidents stay active');
 });
 
+test('F6: every ordered open-episode batch reads from an index, never a scan and temp sort', async () => {
+  // Wrong variant: only the (signal, owner, group) open index exists — each
+  // tick scans and sorts every open episode to find the next 64 by
+  // (started_at, id) inside the immediate transaction.
+  const { OPEN_BATCH_SQL } = await import('./incidents.js');
+  const params: Record<string, unknown[]> = {
+    listOpen: [64],
+    listOpenBySignal: ['S3', 64],
+    listOpenBySignalAfter: ['S3', 1, 1, 'x', 64],
+  };
+  for (const [name, sql] of Object.entries(OPEN_BATCH_SQL)) {
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params[name]!) as Array<{ detail: string }>)
+      .map((r) => r.detail).join(' | ');
+    assert.match(plan, /USING INDEX idx_supervision_incidents_open_(signal_)?order/, `${name}: ${plan}`);
+    assert.doesNotMatch(plan, /TEMP B-TREE/, `${name} must not sort: ${plan}`);
+  }
+});
+
 test('F6: repeated capped idle ticks reach every open S5 (round-robin cursor)', async () => {
   // Wrong variant: each tick restarts from the oldest 64 only; incidents past the
   // cap never age no matter how many idle ticks run.

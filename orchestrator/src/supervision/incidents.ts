@@ -45,8 +45,6 @@ type IncidentStmts = {
   listOpen: DetectorStatement;
   listOpenBySignal: DetectorStatement;
   listOpenBySignalAfter: DetectorStatement;
-  listOpenQuietable: DetectorStatement;
-  listOpenQuietableAfter: DetectorStatement;
   listOpenS1ForWork: DetectorStatement;
   insert: DetectorStatement;
   setActive: DetectorStatement;
@@ -66,6 +64,33 @@ export type QuietAgeCursor = { started_at: number; id: string };
 const QUIET_RR_SIGNAL = '__quiet_rr__';
 const QUIET_RR_OWNER = '_';
 const QUIET_RR_GROUP = 'cursor';
+
+/**
+ * Ordered batches of open episodes. Each must be served by the partial
+ * open-order indexes (db.ts) without a temp sort: exported so the F6 plan test
+ * explains these exact statements.
+ */
+export const OPEN_BATCH_SQL = {
+  listOpen:
+    `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
+           FROM supervision_incidents
+          WHERE state IN ('active', 'quiet')
+          ORDER BY started_at, id
+          LIMIT ?`,
+  listOpenBySignal:
+    `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
+           FROM supervision_incidents
+          WHERE signal = ? AND state IN ('active', 'quiet')
+          ORDER BY started_at, id
+          LIMIT ?`,
+  listOpenBySignalAfter:
+    `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
+           FROM supervision_incidents
+          WHERE signal = ? AND state IN ('active', 'quiet')
+            AND (started_at > ? OR (started_at = ? AND id > ?))
+          ORDER BY started_at, id
+          LIMIT ?`,
+} as const;
 
 const stmtsByTx = new WeakMap<object, IncidentStmts>();
 
@@ -95,46 +120,9 @@ function stmts(tx: DetectorTx): IncidentStmts {
         ORDER BY updated_at DESC
         LIMIT 1`,
     ),
-    listOpen: tx.prepare(
-      `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
-         FROM supervision_incidents
-        WHERE state IN ('active', 'quiet')
-        ORDER BY started_at, id
-        LIMIT ?`,
-    ),
-    listOpenBySignal: tx.prepare(
-      `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
-         FROM supervision_incidents
-        WHERE signal = ? AND state IN ('active', 'quiet')
-        ORDER BY started_at, id
-        LIMIT ?`,
-    ),
-    listOpenBySignalAfter: tx.prepare(
-      `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
-         FROM supervision_incidents
-        WHERE signal = ? AND state IN ('active', 'quiet')
-          AND (started_at > ? OR (started_at = ? AND id > ?))
-        ORDER BY started_at, id
-        LIMIT ?`,
-    ),
-    // Idle aging only: S2/S4/S5 share one capped round-robin (S1/S3 wait on recovery).
-    listOpenQuietable: tx.prepare(
-      `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
-         FROM supervision_incidents
-        WHERE state IN ('active', 'quiet')
-          AND signal IN ('S2', 'S4', 'S5')
-        ORDER BY started_at, id
-        LIMIT ?`,
-    ),
-    listOpenQuietableAfter: tx.prepare(
-      `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
-         FROM supervision_incidents
-        WHERE state IN ('active', 'quiet')
-          AND signal IN ('S2', 'S4', 'S5')
-          AND (started_at > ? OR (started_at = ? AND id > ?))
-        ORDER BY started_at, id
-        LIMIT ?`,
-    ),
+    listOpen: tx.prepare(OPEN_BATCH_SQL.listOpen),
+    listOpenBySignal: tx.prepare(OPEN_BATCH_SQL.listOpenBySignal),
+    listOpenBySignalAfter: tx.prepare(OPEN_BATCH_SQL.listOpenBySignalAfter),
     listOpenS1ForWork: tx.prepare(
       // Literal, case-sensitive match on work key or workKey|brake.
       // Avoid unescaped LIKE: `task:ABC` must not resolve `task:abc|verification_cap`.
@@ -311,6 +299,32 @@ function writeQuietAgeCursor(tx: DetectorTx, cursor: QuietAgeCursor | null): voi
   );
 }
 
+/** Idle aging only: S2/S4/S5 share one capped round-robin (S1/S3 wait on recovery). */
+const QUIETABLE_SIGNALS = ['S2', 'S4', 'S5'] as const;
+
+/**
+ * The next `limit` open S2/S4/S5 episodes by (started_at, id), after `after`
+ * when given. One indexed, already-ordered read per signal (at most `limit`
+ * rows each), merged here: a single IN query over the three signals had to
+ * sort every open episode of them in the immediate transaction.
+ */
+function listQuietable(
+  tx: DetectorTx,
+  after: { started_at: number; id: string } | null,
+  limit: number,
+): OpenIncident[] {
+  if (limit <= 0) return [];
+  const s = stmts(tx);
+  const rows: OpenIncident[] = [];
+  for (const signal of QUIETABLE_SIGNALS) {
+    rows.push(...(after
+      ? s.listOpenBySignalAfter.all(signal, after.started_at, after.started_at, after.id, limit)
+      : s.listOpenBySignal.all(signal, limit)) as OpenIncident[]);
+  }
+  rows.sort((a, b) => (a.started_at - b.started_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return rows.slice(0, limit);
+}
+
 /**
  * At most `limit` open S2/S4/S5 incidents for one idle quiet tick, continuing
  * from a persisted round-robin cursor and wrapping to the oldest when the
@@ -321,20 +335,12 @@ export function takeQuietAgeBatch(
   tx: DetectorTx,
   limit = QUIET_TICK_LIMIT,
 ): OpenIncident[] {
-  const s = stmts(tx);
   const cursor = readQuietAgeCursor(tx);
   const out: OpenIncident[] = [];
-  if (cursor) {
-    const tail = s.listOpenQuietableAfter.all(
-      cursor.started_at, cursor.started_at, cursor.id, limit,
-    ) as OpenIncident[];
-    out.push(...tail);
-  } else {
-    out.push(...(s.listOpenQuietable.all(limit) as OpenIncident[]));
-  }
+  out.push(...listQuietable(tx, cursor, limit));
   if (out.length < limit) {
     const need = limit - out.length;
-    const head = s.listOpenQuietable.all(need) as OpenIncident[];
+    const head = listQuietable(tx, null, need);
     // Skip rows already taken from the tail (tiny open set that wrapped).
     const seen = new Set(out.map((r) => r.id));
     for (const row of head) {
