@@ -42,12 +42,14 @@ function record(over: Partial<OAuthSessionRecord> = {}): OAuthSessionRecord {
 
 // --- transitions -----------------------------------------------------------
 
-test('exchanging -> active without pending is rejected (wrong variant: a refresh result used before it is sealed)', () => {
+test('exchanging -> active is rollback-only; a new result still goes through pending (wrong variant: seal skipped for a new set)', () => {
+  // Transient refresh failure may restore the pre-exchange set (S3).
   assert.equal(canTransition('exchanging', 'active'), false);
-  assert.equal(canTransition('exchanging', 'active', { verified: true }), false);
-  assert.ok(!OAUTH_SESSION_TRANSITIONS.exchanging.includes('active'));
-  // The only road to active from an exchange goes through pending.
+  assert.equal(canTransition('exchanging', 'active', { rollback: true }), true);
+  assert.ok(OAUTH_SESSION_TRANSITIONS.exchanging.includes('active'));
+  // A newly issued set is sealed as pending before it becomes active.
   assert.equal(canTransition('exchanging', 'pending'), true);
+  assert.equal(canTransition('pending', 'active', { verified: true }), true);
 });
 
 test('pending -> active only after verification (wrong variant: unverified ID token promoted)', () => {
@@ -65,9 +67,9 @@ test('exchanging without pending ends in needs_login, never a second exchange (w
   assert.equal(canTransition('pending', 'exchanging'), false);
 });
 
-test('no state reaches active except through pending (wrong variant: a shortcut row in the table)', () => {
+test('no state reaches active except through pending or exchanging rollback (wrong variant: a shortcut row in the table)', () => {
   for (const from of OAUTH_SESSION_STATES) {
-    if (from === 'pending') continue;
+    if (from === 'pending' || from === 'exchanging') continue;
     assert.equal(canTransition(from, 'active', { verified: true }), false, `${from} -> active`);
   }
 });

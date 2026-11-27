@@ -34,12 +34,26 @@ const ISSUER = 'https://auth.openai.com';
  * (store raw, do not interpret, do not rely on the claim) until a source says more.
  */
 export const TODO_RESEARCH = Object.freeze({
-  /** Token response field earliest_refresh_at: unit/format undocumented (not seconds, ms or ISO by assumption). */
-  earliestRefreshAtFormat: 'TODO_RESEARCH: earliest_refresh_at unit and format undocumented; store raw only',
-  /** Refresh-grant ID token: nonce and azp presence undocumented. */
-  refreshIdTokenClaims: 'TODO_RESEARCH: nonce/azp in the refresh-grant ID token undocumented; only iss/aud/sub/exp are relied on',
-  /** Behaviour when refreshing before earliest_refresh_at: undocumented. */
-  earlyRefreshBehaviour: 'TODO_RESEARCH: answer to a refresh before earliest_refresh_at undocumented',
+  /**
+   * Resolved 2026-11-27 from the official SIWC SDK (credentialsForRequest): number =
+   * Unix seconds (×1000), string = Date.parse; anything else -> diagnostic
+   * earliest_refresh_at_unparsable (store raw, treat as no hint, never guess ms).
+   */
+  earliestRefreshAtFormat:
+    'number = Unix seconds (×1000); string = Date.parse; else earliest_refresh_at_unparsable (store raw, no ms guess)',
+  /**
+   * Resolved 2026-11-27: nonce/azp are not required on a refresh-grant ID token;
+   * sub must equal the stored subject (account change -> reject).
+   */
+  refreshIdTokenClaims:
+    'refresh ID token: nonce/azp not required; sub must equal stored sub (reject on change)',
+  /**
+   * Resolved 2026-11-27: refresh inside the last 60 s before access expiry, but never
+   * before earliest_refresh_at; if access is already expired and earliest is still
+   * ahead -> refresh_not_ready (retryAt).
+   */
+  earlyRefreshBehaviour:
+    'refresh within 60s of expiry, never before earliest_refresh_at; expired+blocked -> refresh_not_ready',
   /** parallel_tool_calls accepted values on the preview route: undocumented. */
   parallelToolCalls: 'TODO_RESEARCH: parallel_tool_calls not guaranteed; serialize locally',
 });

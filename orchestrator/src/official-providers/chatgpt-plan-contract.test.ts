@@ -62,13 +62,14 @@ test('redirect is a loopback path, never a fixed host or port (wrong variant: lo
   assert.equal(oauthSessionSpecSchema.safeParse({ ...OAUTH_SESSION_SPEC, redirectPath: 'http://localhost:1455/cb' }).success, false);
 });
 
-test('unconfirmed values are marked, not guessed (wrong variant: a silent default for earliest_refresh_at)', () => {
+test('S3-resolved research values are recorded; remaining unknowns stay marked (wrong variant: a silent default for earliest_refresh_at)', () => {
   assert.equal(typeof TODO_RESEARCH, 'object');
   assert.ok(Object.isFrozen(TODO_RESEARCH));
-  for (const [key, value] of Object.entries(TODO_RESEARCH)) {
-    assert.match(String(value), /^TODO_RESEARCH:/, key);
-  }
   assert.ok('earliestRefreshAtFormat' in TODO_RESEARCH);
+  assert.match(TODO_RESEARCH.earliestRefreshAtFormat, /Unix seconds|Date\.parse|earliest_refresh_at_unparsable/);
+  assert.match(TODO_RESEARCH.refreshIdTokenClaims, /nonce\/azp not required/);
+  assert.match(TODO_RESEARCH.earlyRefreshBehaviour, /refresh_not_ready/);
+  assert.match(TODO_RESEARCH.parallelToolCalls, /^TODO_RESEARCH:/);
 });
 
 test('host tool port mirrors P11: tools list + callTool; a port without callTool means no tools (wrong variant: tools without an executor)', async () => {

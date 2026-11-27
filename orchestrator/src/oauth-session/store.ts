@@ -156,6 +156,14 @@ export function createOAuthSessionStore(
 
       const current = openRecord(existing.sealed_record, identity);
       if (!canTransition(current.state, parsed.data.state, context)) return false;
+      // A rollback may only restore the very set the exchange started from, never a new one.
+      if (
+        current.state === 'exchanging'
+        && parsed.data.state === 'active'
+        && JSON.stringify(current.active) !== JSON.stringify(parsed.data.active)
+      ) {
+        return false;
+      }
 
       const sealed = sealRecord(parsed.data, identity);
       const result = updateRow.run(nextGeneration, sealed, Date.now(), store, key, expectedGeneration);

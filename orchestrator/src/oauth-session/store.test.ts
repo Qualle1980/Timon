@@ -200,6 +200,22 @@ test('exchanging -> active without pending is rejected (wrong variant: refresh r
     false,
   );
   assert.equal(sessions.read(store, key)!.record.state, 'exchanging');
+  // Even flagged as rollback, a set other than the pre-exchange one is refused.
+  const other = { ...mid.record.active!, access: 'access-other' };
+  assert.equal(
+    sessions.write(
+      store,
+      key,
+      { ...mid.record, state: 'active', pending: null, active: other },
+      mid.generation,
+      { rollback: true },
+    ),
+    false,
+  );
+  assert.equal(
+    sessions.write(store, key, { ...mid.record, state: 'active', pending: null }, mid.generation, { rollback: true }),
+    true,
+  );
   db.close();
 });
 

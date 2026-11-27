@@ -33,14 +33,15 @@ export type OAuthSessionState = (typeof OAUTH_SESSION_STATES)[number];
  *  - refresh: active -> exchanging -> pending -> active
  *  - exchanging without a sealed pending set (crash, expired lease, terminal error)
  *    -> needs_login; never a second exchange
+ *  - exchanging -> active is only a rollback of the pre-exchange set after a transient
+ *    failure (network / 5xx); a new token set still must go exchanging -> pending.
  *  - pending that fails verification for good (other subject, terminal error) -> needs_login
  *  - logout: any state with tokens -> revoked
- * `exchanging -> active` is deliberately absent: a result is only used once sealed.
  */
 export const OAUTH_SESSION_TRANSITIONS: Readonly<Record<OAuthSessionState, readonly OAuthSessionState[]>> = Object.freeze({
   active: Object.freeze(['exchanging', 'pending', 'needs_login', 'revoked'] as const),
   pending: Object.freeze(['active', 'needs_login', 'revoked'] as const),
-  exchanging: Object.freeze(['pending', 'needs_login', 'revoked'] as const),
+  exchanging: Object.freeze(['pending', 'needs_login', 'revoked', 'active'] as const),
   needs_login: Object.freeze(['pending', 'revoked'] as const),
   revoked: Object.freeze(['pending'] as const),
 });
@@ -48,6 +49,8 @@ export const OAUTH_SESSION_TRANSITIONS: Readonly<Record<OAuthSessionState, reado
 export interface TransitionContext {
   /** True only once the pending set passed every check (signature, iss, aud, sub, scope, ...). */
   readonly verified?: boolean;
+  /** True only for the exchanging -> active rollback to the pre-exchange set after a transient failure. */
+  readonly rollback?: boolean;
 }
 
 /** Whether `from -> to` is allowed. `pending -> active` additionally needs `verified: true`. */
@@ -55,6 +58,7 @@ export function canTransition(from: OAuthSessionState, to: OAuthSessionState, co
   const allowed = Object.hasOwn(OAUTH_SESSION_TRANSITIONS, from) ? OAUTH_SESSION_TRANSITIONS[from] : undefined;
   if (!allowed || !allowed.includes(to)) return false;
   if (from === 'pending' && to === 'active') return context.verified === true;
+  if (from === 'exchanging' && to === 'active') return context.rollback === true;
   return true;
 }
 
@@ -242,6 +246,16 @@ export type AccessTokenResult =
       /** needs_login: sign in again; unavailable: transient (JWKS/network), try the turn later. */
       readonly reason: 'needs_login' | 'revoked' | 'unavailable' | 'aborted';
       readonly code: string | null;
+    }
+  | {
+      readonly ok: false;
+      /**
+       * Access token is expired (or unusable) but earliest_refresh_at is still in the
+       * future. The turn should fail transiently and retry at `retryAt`.
+       */
+      readonly reason: 'refresh_not_ready';
+      readonly code: 'refresh_not_ready';
+      readonly retryAt: number;
     };
 
 export interface OAuthSessionService {
