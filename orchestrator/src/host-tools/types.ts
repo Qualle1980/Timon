@@ -233,6 +233,19 @@ export interface ToolError {
   readonly ruleId?: string;
 }
 
+/**
+ * What an effect throws to end a call with a specific code instead of
+ * `execution_failed` (a target that changed after approval is
+ * `digest_changed`, a protected branch found at the effect is `blocked`).
+ * The message is shown and journaled: never put file contents in it.
+ */
+export class ToolEffectError extends Error {
+  constructor(readonly code: ToolErrorCode, message: string, readonly ruleId?: RuleId) {
+    super(message);
+    this.name = 'ToolEffectError';
+  }
+}
+
 export type ToolResult =
   | { readonly ok: true; readonly callId: string; readonly state: 'succeeded'; readonly output: unknown }
   | { readonly ok: false; readonly callId: string; readonly state: JournalState; readonly error: ToolError };

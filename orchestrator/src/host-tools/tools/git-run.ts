@@ -1,0 +1,96 @@
+/**
+ * P11: the one way host tools run git.
+ *
+ * Mirrors the daemon's own git path (host/generic.ts): first the repository
+ * configuration is scanned (`git config --list`, scoped, then plain), then
+ * `neutralGitCall` gets those entries, so a command-running value a mission
+ * planted in its own config (filter.<x>.clean, gpg.program, ...) is
+ * overridden — the fixed `-c` pairs alone do not cover those. A scan that
+ * fails stops the call. The mission root is the working directory; argv is
+ * built by the tool from typed input, never taken from the agent.
+ */
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import {
+  gitScanArgs, gitToplevelArgs, neutralGitCall, neutralGitEnv, parseGitConfigList, type GitConfigEntry,
+} from '../../host/git-neutral.js';
+
+const execFileAsync = promisify(execFile);
+
+export interface GitExecResult {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/** Runs `git` with already-neutralized args/env. Injectable in tests. */
+export type GitExec = (
+  args: readonly string[],
+  opts: { cwd: string; env: NodeJS.ProcessEnv; maxBuffer?: number },
+) => Promise<GitExecResult>;
+
+export interface GitRunContext {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly exec?: GitExec;
+}
+
+export const defaultGitExec: GitExec = async (args, opts) => {
+  try {
+    const r = await execFileAsync('git', [...args], {
+      cwd: opts.cwd,
+      env: opts.env,
+      encoding: 'utf8',
+      maxBuffer: opts.maxBuffer ?? 2 * 1024 * 1024,
+      windowsHide: true,
+    });
+    return { code: 0, stdout: r.stdout, stderr: r.stderr };
+  } catch (e) {
+    const err = e as NodeJS.ErrnoException & { stdout?: string; stderr?: string; code?: number | string };
+    return {
+      code: typeof err.code === 'number' ? err.code : 1,
+      stdout: err.stdout ?? '',
+      stderr: err.stderr ?? (err.message ?? String(e)),
+    };
+  }
+};
+
+export interface RunGitOptions {
+  readonly maxBuffer?: number;
+  /** git diff exits 1 when the worktree differs. */
+  readonly allowExitOne?: boolean;
+  /** Extra variables set after neutralization (e.g. GIT_LITERAL_PATHSPECS). */
+  readonly extraEnv?: Readonly<Record<string, string>>;
+}
+
+export async function runNeutralGit(
+  argv: readonly string[],
+  root: string,
+  ctx: GitRunContext,
+  options: RunGitOptions = {},
+): Promise<{ ok: true; stdout: string } | { ok: false; error: string }> {
+  const env = ctx.env ?? process.env;
+  const exec = ctx.exec ?? defaultGitExec;
+  // Submodule naming (merge, rebase, ...) is not needed by any host tool: refuse rather than half-neutralize.
+  if (gitToplevelArgs(argv) !== null) return { ok: false, error: 'git refused: command not supported by host tools' };
+  let entries: GitConfigEntry[] | null = null;
+  const scan = gitScanArgs(argv);
+  if (scan) {
+    const scanEnv = neutralGitEnv(env);
+    let scoped = true;
+    let r = await exec(scan.scoped, { cwd: root, env: scanEnv, maxBuffer: 8 * 1024 * 1024 });
+    if (r.code !== 0) {
+      scoped = false;
+      r = await exec(scan.plain, { cwd: root, env: scanEnv, maxBuffer: 8 * 1024 * 1024 });
+    }
+    if (r.code !== 0) return { ok: false, error: `git configuration scan failed: ${r.stderr.trim() || `exit ${r.code}`}` };
+    entries = parseGitConfigList(r.stdout, scoped);
+  }
+  const call = neutralGitCall(argv, entries, env, { cwd: root });
+  if ('refused' in call) return { ok: false, error: call.refused };
+  const callEnv = options.extraEnv ? { ...call.env, ...options.extraEnv } : call.env;
+  const r = await exec(call.args, { cwd: root, env: callEnv, ...(options.maxBuffer ? { maxBuffer: options.maxBuffer } : {}) });
+  if (r.code !== 0 && !(options.allowExitOne && r.code === 1)) {
+    return { ok: false, error: r.stderr.trim() || `git exited ${r.code}` };
+  }
+  return { ok: true, stdout: r.stdout };
+}

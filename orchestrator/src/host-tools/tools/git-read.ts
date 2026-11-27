@@ -1,73 +1,21 @@
 /**
  * P11 S4: read-only git host tools — git_status, git_log, git_diff.
  *
- * Every git invocation goes through `neutralGitCall` (fixed argv from typed
- * options only; mission root as cwd). No user-supplied raw git args.
+ * Every git invocation goes through `runNeutralGit` (git-run.ts: config scan,
+ * then `neutralGitCall`; fixed argv from typed options only; mission root as
+ * cwd). No user-supplied raw git args.
  */
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { z } from 'zod';
-import { neutralGitCall } from '../../host/git-neutral.js';
 import type { ResolvedTarget, ToolDefinition } from '../types.js';
+import { runNeutralGit, type GitExec, type GitExecResult, type GitRunContext } from './git-run.js';
 
-const execFileAsync = promisify(execFile);
+export type { GitExec, GitExecResult };
 
 const MAX_LOG_ENTRIES = 200;
 const MAX_DIFF_BYTES = 512 * 1024;
 
-export interface GitExecResult {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-/** Runs `git` with already-neutralized args/env. Injectable in tests. */
-export type GitExec = (
-  args: readonly string[],
-  opts: { cwd: string; env: NodeJS.ProcessEnv; maxBuffer?: number },
-) => Promise<GitExecResult>;
-
-export interface GitReadContext {
-  readonly env?: NodeJS.ProcessEnv;
-  readonly exec?: GitExec;
-}
-
-const defaultExec: GitExec = async (args, opts) => {
-  try {
-    const r = await execFileAsync('git', [...args], {
-      cwd: opts.cwd,
-      env: opts.env,
-      encoding: 'utf8',
-      maxBuffer: opts.maxBuffer ?? 2 * 1024 * 1024,
-      windowsHide: true,
-    });
-    return { code: 0, stdout: r.stdout, stderr: r.stderr };
-  } catch (e) {
-    const err = e as NodeJS.ErrnoException & { stdout?: string; stderr?: string; code?: number | string };
-    return {
-      code: typeof err.code === 'number' ? err.code : 1,
-      stdout: err.stdout ?? '',
-      stderr: err.stderr ?? (err.message ?? String(e)),
-    };
-  }
-};
-
-async function runNeutralGit(
-  argv: readonly string[],
-  root: string,
-  ctx: GitReadContext,
-  options: { maxBuffer?: number; /** git diff exits 1 when the worktree differs. */ allowExitOne?: boolean } = {},
-): Promise<{ ok: true; stdout: string } | { ok: false; error: string }> {
-  const env = ctx.env ?? process.env;
-  const call = neutralGitCall(argv, null, env, { cwd: root });
-  if ('refused' in call) return { ok: false, error: call.refused };
-  const exec = ctx.exec ?? defaultExec;
-  const r = await exec(call.args, { cwd: root, env: call.env, maxBuffer: options.maxBuffer });
-  if (r.code !== 0 && !(options.allowExitOne && r.code === 1)) {
-    return { ok: false, error: r.stderr.trim() || `git exited ${r.code}` };
-  }
-  return { ok: true, stdout: r.stdout };
-}
+/** Kept as the S4 name; the runner (config scan + neutralGitCall) lives in git-run.ts. */
+export type GitReadContext = GitRunContext;
 
 function requireRoot(target: ResolvedTarget): string {
   if (!target.root) throw new Error('git tool: mission root is required');

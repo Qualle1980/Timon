@@ -36,7 +36,7 @@ import {
   approvalToolUseId, canonicalJson, envelopeDigest, isTerminalState, sha256Hex,
   type ClassifyContext, type ClassifyOutcome, type JournalState, type PathCheck, type RegisteredTool,
   type ResolvedTarget, type ToolCallEnvelope, type ToolCallRequest, type ToolError, type ToolErrorCode,
-  type ToolResult, TOOL_ERROR_CODES,
+  type ToolResult, TOOL_ERROR_CODES, ToolEffectError,
 } from './types.js';
 
 // ---------------------------------------------------------------------------
@@ -317,9 +317,12 @@ export function createExecutor(deps: ExecutorDeps): HostToolExecutor {
     try {
       output = await effect({ missionId, callId, input: cl.envelope.input, target: cl.envelope.target });
     } catch (e) {
+      // A tool may name the code (digest_changed, blocked); anything else is execution_failed.
+      const typed = e instanceof ToolEffectError && isErrorCode(e.code) ? e : null;
+      const code: ToolErrorCode = typed ? typed.code : 'execution_failed';
       const message = safeRedact(`${tool.name} failed: ${e instanceof Error ? e.message : String(e)}`);
-      journal.finish(missionId, callId, 'failed', null, message, 'execution_failed');
-      return err(callId, 'failed', 'execution_failed', message);
+      journal.finish(missionId, callId, 'failed', null, message, code);
+      return err(callId, 'failed', code, message, typed?.ruleId);
     }
     let serialized: string;
     try { serialized = canonicalJson(output ?? null); } catch { serialized = 'null'; }

@@ -71,6 +71,16 @@ function destinationBranch(ref: string): string {
   return r.toLowerCase();
 }
 
+/**
+ * True when a ref or refspec writes to main, master or a configured protected
+ * branch (case-folded, `+`, `HEAD:` and `refs/heads/` stripped). Shared with
+ * the effects that find their branch only at run time (git_commit reads HEAD).
+ */
+export function isProtectedBranch(ref: string, extra: readonly string[] = []): boolean {
+  const target = destinationBranch(ref);
+  return ALWAYS_PROTECTED.some((b) => b === target) || extra.some((b) => destinationBranch(b) === target);
+}
+
 /** A pathspec that can add more than the named file: options, `.`, wildcards, magic, empty. */
 function isAddAllSpec(spec: string): boolean {
   const s = spec.trim().replace(/\\/g, '/');
@@ -84,8 +94,7 @@ function blockRule(effect: ToolEffect, raw: RequestedTarget, resolved: ResolvedT
   // Same scope as conversionToolCardRefusal (users/conversion-mission.ts): no
   // shell, no file read or write, no git. Only Timon's own state may be read.
   if (ctx.conversionMission && effect !== 'status') return 'block.conversion_mission';
-  const protectedSet = new Set([...ALWAYS_PROTECTED, ...(ctx.protectedBranches ?? []).map((b) => destinationBranch(b))]);
-  if (resolved.refs.some((r) => protectedSet.has(destinationBranch(r)))) return 'block.protected_branch';
+  if (resolved.refs.some((r) => isProtectedBranch(r, ctx.protectedBranches))) return 'block.protected_branch';
   if (resolved.pathspecs.some(isAddAllSpec)) return 'block.add_all';
   // Raw and resolved: a resolution may reveal (or hide) a `.git` segment.
   const allPaths = [...(raw.paths ?? []), ...resolved.paths, ...resolved.pathspecs];
