@@ -102,9 +102,9 @@ const repoInFlight = new Set<string>();
 const pendingByRepo = new Map<string, { task: TaskRow; plan: DeployPlan; repoDir: string }>();
 
 /**
- * Merge generation per repo: each merge that prepares a card bumps it. An older
- * approved deploy whose generation no longer matches is aborted before build
- * and before up.
+ * Merge generation per repo: each merge whose checkout is still at that commit
+ * bumps it before opening a card. An older approved deploy whose generation no
+ * longer matches is aborted before build and before up.
  */
 const mergeGenerationByRepo = new Map<string, number>();
 
@@ -864,6 +864,7 @@ export function rebuildServices(
         const remaining = plan.services.slice(i + 1);
         console.error(`[deploy] deploy of ${service} failed: ${why}`);
         if (result.kind === 'not_verified') {
+          const continuing = remaining.length ? remaining.join(', ') : 'none';
           const skipNote = remaining.length
             ? ` Continuing with: ${remaining.join(', ')}.`
             : '';
@@ -874,13 +875,15 @@ export function rebuildServices(
               manualHint(repoDir, plan.services, plan.project),
             {
               taskId: task.id,
-              message: daemonMessage('deploy_rebuild_failed', {
+              message: daemonMessage('deploy_rebuild_not_verified', {
                 service, sha: plan.sha.slice(0, 8), title: task.title, output: why, dir: repoDir,
+                project: plan.project, continuing,
               }),
             },
           );
           continue;
         }
+        const skippedList = remaining.length ? remaining.join(', ') : 'none';
         const skipped = remaining.length
           ? `\n\nSkipped (not attempted): ${remaining.join(', ')}.`
           : '';
@@ -895,6 +898,7 @@ export function rebuildServices(
             taskId: task.id,
             message: daemonMessage('deploy_rebuild_failed', {
               service, sha: plan.sha.slice(0, 8), title: task.title, output: why, dir: repoDir,
+              project: plan.project, skipped: skippedList,
             }),
           },
         );
@@ -1023,12 +1027,7 @@ export async function handleMergeDeploy(
     return;
   }
 
-  // Claim generation before any await so a slow older handler can never bump
-  // past a newer merge that arrived while it was waiting on git.
-  const generation = bumpMergeGeneration(repoDir);
-
   const changed = await ports.changedFiles(repoDir, sha);
-  if (currentMergeGeneration(repoDir) !== generation) return;
   if (changed.length === 0) return;
   const { services, notifyDirs } = servicesForChanges(changed);
   const hasCompose = composeFile(repoDir) !== null;
@@ -1039,6 +1038,17 @@ export async function handleMergeDeploy(
     const notice = restartRequiredNotice(sha, task.title, notifyDirs);
     notifyUser(notice.title, notice.body, { taskId: task.id, message: notice.message });
   }
+
+  // Claim a generation only for the merge the checkout is still at. A late older
+  // mission (checkout already at a newer merge) returns without bumping and
+  // without a card — so it cannot invalidate the newer approval (C10-2). A slow
+  // older handler that resumes after a newer card opened also sees the newer
+  // HEAD and returns without bumping (keeps the C9-2 guarantee).
+  if (!(await ports.checkoutIsAt(repoDir, sha))) {
+    console.warn(`[deploy] ${repoDir} is not at merge ${sha.slice(0, 8)} — no generation bump, no card`);
+    return;
+  }
+  const generation = bumpMergeGeneration(repoDir);
 
   let plan: DeployPlan | null = null;
   await rebuildAfterApproval({

@@ -107,6 +107,56 @@ test('parseDaemonMessage accepts the column and the object, refuses a bad code',
   assert.equal(parseDaemonMessage(null), null);
 });
 
+test('deploy_rebuild_not_verified localizes as not verified with -p project and continuing services', () => {
+  // Catches: not_verified sharing deploy_rebuild_failed so the UI says "failed", omits -p,
+  // and drops the continuing services after translation replaces the stored body.
+  const stored = {
+    code: 'deploy_rebuild_not_verified',
+    params: {
+      service: 'app',
+      sha: '01234567',
+      title: 'merge app',
+      output: 'image of app was not verified (container id unreadable)',
+      dir: '/repo',
+      project: 'timon-alice',
+      continuing: 'telegram-poll',
+    },
+  };
+  const english = { title: 'Deploy not verified: app', body: 'stored English body' };
+  const en = inLocale('en', () => daemonNotificationText(stored, english));
+  assert.match(en.title, /not verified/i);
+  assert.doesNotMatch(en.title, /failed/i);
+  assert.match(en.body ?? '', /-p timon-alice/);
+  assert.match(en.body ?? '', /telegram-poll/);
+  const fr = inLocale('fr', () => daemonNotificationText(stored, english));
+  assert.match(fr.title, /non v[eé]rifi/i);
+  assert.match(fr.body ?? '', /-p timon-alice/);
+  assert.match(fr.body ?? '', /telegram-poll/);
+});
+
+test('deploy_rebuild_failed localizes with -p project and skipped services', () => {
+  // Catches: failed translation omitting -p <project> and the skipped service list.
+  const stored = {
+    code: 'deploy_rebuild_failed',
+    params: {
+      service: 'app',
+      sha: '01234567',
+      title: 'merge app',
+      output: 'build of app failed: no space',
+      dir: '/repo',
+      project: 'timon-bob',
+      skipped: 'telegram-poll, reply-worker',
+    },
+  };
+  const english = { title: 'Deploy failed: app', body: 'stored English body' };
+  const en = inLocale('en', () => daemonNotificationText(stored, english));
+  assert.match(en.body ?? '', /-p timon-bob/);
+  assert.match(en.body ?? '', /telegram-poll, reply-worker/);
+  const fr = inLocale('fr', () => daemonNotificationText(stored, english));
+  assert.match(fr.body ?? '', /-p timon-bob/);
+  assert.match(fr.body ?? '', /telegram-poll, reply-worker/);
+});
+
 test('a blocked-task card reads its title and the coded reason that is its body', () => {
   const stored = JSON.stringify({
     code: 'task_blocked', params: { title: 'Export', taskId: 'abcd1234' },

@@ -546,8 +546,8 @@ test('approved, but the checkout moved on since the merge: no build', async (t) 
     askPerson: async () => { asked = true; return true; },
     checkoutIsAt: async () => {
       checks += 1;
-      // Pre-card: still at merge; post-click: moved.
-      return checks === 1;
+      // Before the card (entry gate and pre-card check): still at merge; post-click: moved.
+      return !asked;
     },
     // Production deploy runner — only docker/git ports are faked above.
     deployServices: rebuildServices,
@@ -1825,8 +1825,8 @@ test('approval while deploy in flight: newest queued runs after lock', async () 
 });
 
 test('slow older merge cannot bump past newer: B deploys, A does nothing', async () => {
-  // Catches: bumpMergeGeneration after await changedFiles, so a slow A resumes late,
-  // bumps past B's queued approval, and B aborts as stale when the lock drains.
+  // Catches: bumping after await changedFiles without a checkout gate, so a slow A
+  // resumes late, bumps past B's queued approval, and B aborts as stale when the lock drains.
   const repo = join(TIMON_HOME, 'repos', `slow-gen-${randomUUID().slice(0, 8)}`);
   const holdSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
   const shaA = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -1910,6 +1910,89 @@ test('slow older merge cannot bump past newer: B deploys, A does nothing', async
   assert.deepEqual(started, [holdSha, shaB], 'B deploys after the lock; A must do nothing');
   assert.equal(started.includes(shaA), false, 'slow A must not deploy');
   assert.equal(currentAtStart[shaB], true, 'the slow A must not have made B stale before B ran');
+});
+
+test('late older merge after B opened a card: A bumps nothing, B still deploys', async () => {
+  // Catches: bumpMergeGeneration on handler entry so A completing after B already opened
+  // its card advances generation past B and B's valid approval is rejected as stale.
+  const repo = join(TIMON_HOME, 'repos', `late-a-${randomUUID().slice(0, 8)}`);
+  const shaA = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const shaB = 'cccccccccccccccccccccccccccccccccccccccc';
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
+  seedAgent(repo);
+
+  function mergeAt(sha: string, title: string): string {
+    const taskId = randomUUID();
+    const missionId = randomUUID();
+    dbApi.createTask(taskId, title, AGENT, { type: 'merge' });
+    dbApi.setTaskMergedSha(taskId, sha);
+    dbApi.updateTaskStatus(taskId, 'DONE');
+    dbApi.createMission(missionId, AGENT, 'merge', undefined, null);
+    dbApi.finishMission(missionId, 'completed', 0);
+    linkTaskMission(taskId, missionId);
+    return missionId;
+  }
+  const missionA = mergeAt(shaA, 'merge A late');
+  const missionB = mergeAt(shaB, 'merge B first');
+
+  const started: string[] = [];
+  const cards: string[] = [];
+  let finishB: () => void = () => {};
+  const bDone = new Promise<void>((resolve) => { finishB = resolve; });
+  // B's card stays open (approval pending) while the late A runs.
+  let cardOpen: () => void = () => {};
+  const bCardOpen = new Promise<void>((resolve) => { cardOpen = resolve; });
+  let approveB: () => void = () => {};
+  const bApproved = new Promise<void>((resolve) => { approveB = resolve; });
+
+  const shared: DeployHookPorts = ports({
+    isEnabled: () => true,
+    askPerson: async (ctx) => {
+      cards.push(ctx.sha);
+      if (ctx.sha === shaB) {
+        cardOpen();
+        await bApproved;
+      }
+      return true;
+    },
+    // Checkout already at B when the late A runs.
+    checkoutIsAt: async (_repo, sha) => sha === shaB,
+    changedFiles: async () => ['app/a.ts'],
+    mergeGeneration: currentMergeGeneration,
+    preparePlan: async (_r, sha, services, generation) => fakePlan({
+      sha,
+      services,
+      generation,
+      contextDigests: Object.fromEntries(services.map((s) => [s, `ctx-${s}`])),
+    }),
+    deployServices: (_repo, _task, plan, done) => {
+      started.push(plan.sha);
+      done();
+      if (plan.sha === shaB) finishB();
+    },
+  });
+
+  const handlerB = handleMergeDeploy(missionB, shared);
+  await bCardOpen;
+  const genAfterB = currentMergeGeneration(repo);
+  assert.equal(cards.includes(shaB), true, 'B must open its approval card');
+  assert.deepEqual(started, [], 'B waits for its approval');
+  assert.ok(genAfterB >= 1, 'B must have claimed a generation');
+
+  await handleMergeDeploy(missionA, shared);
+
+  assert.equal(currentMergeGeneration(repo), genAfterB, 'late A must not bump past B');
+  assert.equal(cards.includes(shaA), false, 'late A must open no card');
+
+  approveB();
+  await handlerB;
+  await Promise.race([
+    bDone,
+    new Promise((_, rej) => setTimeout(() => rej(new Error('B did not deploy after A')), 2000)),
+  ]);
+  assert.equal(started.includes(shaA), false, 'late A must not deploy');
+  assert.deepEqual(started, [shaB], 'B remains the only deploy');
 });
 
 test('deployServiceFromGit: build keeps iid only (no docker tag); up uses -f - plus override that pins image to iid', async (t) => {
@@ -2214,4 +2297,151 @@ test('containerImageId: two replicas with a mismatched second image fails verifi
   const err = await deployServiceFromGit(repo, 'app', plan);
   assert.equal(err.kind, 'failed', 'mismatched replica must fail the deploy');
   assert.match(err.message, /does not match the built image id|replica|image/i);
+});
+
+test('not_verified emits deploy_rebuild_not_verified with project and continuing services', async (t) => {
+  // Catches: not_verified reusing deploy_rebuild_failed so the UI shows a failed rebuild,
+  // drops -p <project>, and loses the continuing services after localization.
+  const { repo, sha } = appRepo();
+  const configJson = '{"services":{"app":{},"telegram-poll":{}}}\n';
+  const runtimeModel = Buffer.from(configJson, 'utf8');
+  const runtimeDigest = createHash('sha256').update(runtimeModel).digest('hex');
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  const generation = bumpMergeGeneration(repo);
+  const project = 'timon-person-proj';
+  const plan: DeployPlan = {
+    sha,
+    project,
+    services: ['app', 'telegram-poll'],
+    contextDigests: { app: built.digest, 'telegram-poll': built.digest },
+    runtimeDigest,
+    runtimeModel,
+    generation,
+    composePath: composeFile(repo)!,
+  };
+
+  const realExec = getHost().execAsync.bind(getHost());
+  t.mock.method(getHost(), 'execAsync', async (file: string, args: string[], opts?: object) => {
+    if (args.includes('config') && args.includes('--format')) {
+      return { code: 0, stdout: configJson, stderr: '' };
+    }
+    if (args.includes('ps') && args.includes('-q')) {
+      // Unreadable container id → production not_verified path.
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    return realExec(file, args, opts as never);
+  });
+
+  const realSpawn = deployProcess.spawn.bind(deployProcess);
+  t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+    const dockerish = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
+    if (!dockerish) return realSpawn(file, [...args], opts);
+    const child = fakeChild({ code: 0 });
+    const origEnd = child.stdin!.end.bind(child.stdin);
+    child.stdin!.end = ((...endArgs: unknown[]) => {
+      const iidIdx = args.indexOf('--iidfile');
+      if (iidIdx >= 0 && args[iidIdx + 1]) writeFileSync(args[iidIdx + 1]!, 'sha256:built-iid\n');
+      return (origEnd as (...a: unknown[]) => void)(...endArgs);
+    }) as typeof child.stdin.end;
+    return child;
+  });
+
+  const taskId = randomUUID();
+  const task = {
+    id: taskId,
+    title: 'merge app',
+    agent_name: AGENT,
+    type: 'merge',
+    status: 'DONE',
+  } as ReturnType<typeof dbApi.getTaskByMission> & object;
+
+  await new Promise<void>((done) => {
+    rebuildServices(repo, task as never, plan, done);
+  });
+
+  const notes = (db.prepare(
+    `SELECT payload FROM agent_messages WHERE kind = 'notification' ORDER BY created_at DESC LIMIT 20`,
+  ).all() as { payload: string }[])
+    .map((r) => {
+      try {
+        return JSON.parse(r.payload) as {
+          title?: string; body?: string; task_id?: string; code?: string; params?: Record<string, string | number>;
+        };
+      } catch { return {}; }
+    })
+    .filter((p) => p.task_id === taskId);
+
+  const softs = notes.filter((n) => n.code === 'deploy_rebuild_not_verified');
+  assert.ok(softs.length >= 1, `expected deploy_rebuild_not_verified producer; got ${JSON.stringify(notes.map((n) => n.code))}`);
+  const soft = softs.find((n) => n.params?.service === 'app');
+  assert.ok(soft, `expected not_verified for app; got ${JSON.stringify(softs.map((n) => n.params))}`);
+  assert.equal(soft!.params?.project, project, 'project must be a param for -p in the UI');
+  assert.equal(soft!.params?.continuing, 'telegram-poll', 'continuing services must be a param');
+  assert.match(soft!.title ?? '', /not verified/i);
+  assert.equal(
+    notes.some((n) => n.code === 'deploy_rebuild_failed'),
+    false,
+    'not_verified must not reuse deploy_rebuild_failed',
+  );
+});
+
+test('deploy_rebuild_failed carries project and skipped services', async (t) => {
+  // Catches: failed path omitting project/skipped params so localization drops -p and skipped names.
+  const { repo, sha } = appRepo();
+  const configJson = '{"services":{"app":{},"telegram-poll":{}}}\n';
+  const runtimeModel = Buffer.from(configJson, 'utf8');
+  const runtimeDigest = createHash('sha256').update(runtimeModel).digest('hex');
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  const generation = bumpMergeGeneration(repo);
+  const project = 'timon-person-fail';
+  const plan: DeployPlan = {
+    sha,
+    project,
+    services: ['app', 'telegram-poll'],
+    contextDigests: { app: built.digest, 'telegram-poll': built.digest },
+    runtimeDigest,
+    runtimeModel,
+    generation,
+    composePath: composeFile(repo)!,
+  };
+
+  const realSpawn = deployProcess.spawn.bind(deployProcess);
+  t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+    const dockerish = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
+    if (!dockerish) return realSpawn(file, [...args], opts);
+    if (args[0] === 'buildx') return fakeChild({ code: 1, stderr: 'buildx: no space left on device\n' });
+    return fakeChild({ code: 0 });
+  });
+
+  const taskId = randomUUID();
+  const task = {
+    id: taskId,
+    title: 'merge app',
+    agent_name: AGENT,
+    type: 'merge',
+    status: 'DONE',
+  } as ReturnType<typeof dbApi.getTaskByMission> & object;
+
+  await new Promise<void>((done) => {
+    rebuildServices(repo, task as never, plan, done);
+  });
+
+  const notes = (db.prepare(
+    `SELECT payload FROM agent_messages WHERE kind = 'notification' ORDER BY created_at DESC LIMIT 20`,
+  ).all() as { payload: string }[])
+    .map((r) => {
+      try {
+        return JSON.parse(r.payload) as {
+          task_id?: string; code?: string; params?: Record<string, string | number>;
+        };
+      } catch { return {}; }
+    })
+    .filter((p) => p.task_id === taskId);
+
+  const failed = notes.find((n) => n.code === 'deploy_rebuild_failed');
+  assert.ok(failed, `expected deploy_rebuild_failed; got ${JSON.stringify(notes.map((n) => n.code))}`);
+  assert.equal(failed!.params?.project, project);
+  assert.equal(failed!.params?.skipped, 'telegram-poll');
 });

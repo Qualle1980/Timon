@@ -127,6 +127,7 @@ export function redactUrlCredentials(text: string): string {
   return withoutUserinfo.replace(
     /\b([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>?]+)(\?[^\s'"<>]*)/g,
     (_m, base: string, query: string) =>
-      base + query.replace(/([?&])([^=&#\s]+)=([^&#\s]*)/g, (_p, sep: string, key: string) => `${sep}${key}=***`),
+      // Key may be empty (`?=value`, `&=value`); still mask the value.
+      base + query.replace(/([?&])([^=&#\s]*)=([^&#\s]*)/g, (_p, sep: string, key: string) => `${sep}${key}=***`),
   );
 }

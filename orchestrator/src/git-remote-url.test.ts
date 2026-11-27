@@ -125,3 +125,16 @@ test('redaction userinfo must not cross ?, #, or / before @', () => {
   assert.equal(userAndQuery.includes('@y'), false, `token suffix leaked in: ${userAndQuery}`);
   assert.match(userAndQuery, /^https:\/\/\*\*\*@host\/p\?token=\*\*\*$/);
 });
+
+test('redaction masks query values whose key is empty', () => {
+  // Catches: query redactor requiring a nonempty key so ?=secret and &=secret2
+  // pass through to logs and notifications.
+  const a = redactUrlCredentials('https://h/p?=secret');
+  assert.equal(a.includes('secret'), false, `empty-key value leaked in: ${a}`);
+  assert.match(a, /\?=\*\*\*/);
+
+  const b = redactUrlCredentials('https://h/p?a=1&=secret2');
+  assert.equal(b.includes('secret2'), false, `empty-key value after & leaked in: ${b}`);
+  assert.equal(b.includes('secret'), false, `secret substring leaked in: ${b}`);
+  assert.match(b, /\?a=\*\*\*&=\*\*\*/);
+});
