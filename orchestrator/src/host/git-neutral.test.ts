@@ -249,6 +249,29 @@ test('the PATH git gets loses every folder a mission can write', () => {
   assert.deepEqual(env.PATH?.split(sep), [kept, join(tmpdir(), 'elsewhere')]);
 });
 
+test('neutralGitEnv drops inherited GIT location overrides case-insensitively', () => {
+  // Catches: helper only filtering PATH so an inherited GIT_INDEX_FILE / GIT_DIR /
+  // GIT_WORK_TREE / GIT_OBJECT_DIRECTORY redirects what git reads.
+  const env = neutralGitEnv({
+    PATH: '/usr/bin',
+    GIT_INDEX_FILE: '/tmp/evil-index',
+    GIT_DIR: '/tmp/evil.git',
+    GIT_WORK_TREE: '/tmp/evil-tree',
+    GIT_OBJECT_DIRECTORY: '/tmp/evil-objects',
+    Git_Index_File: '/tmp/mixed-index',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_NO_REPLACE_OBJECTS: '1',
+  });
+  assert.equal(env.GIT_INDEX_FILE, undefined);
+  assert.equal(env.GIT_DIR, undefined);
+  assert.equal(env.GIT_WORK_TREE, undefined);
+  assert.equal(env.GIT_OBJECT_DIRECTORY, undefined);
+  assert.equal(env.Git_Index_File, undefined);
+  assert.equal(env.GIT_TERMINAL_PROMPT, '0');
+  assert.equal(env.GIT_NO_REPLACE_OBJECTS, '1');
+  assert.equal(env.PATH, '/usr/bin');
+});
+
 /** Every witness `trappedRepo` plants. */
 const WITNESSES = [
   'alternate-refs', 'filter', 'fsmonitor', 'gpg', 'hook-post-checkout', 'hook-pre-commit',

@@ -419,9 +419,23 @@ export function scannedGitConfig(entries: readonly GitConfigEntry[]): ScannedGit
   return out;
 }
 
+/** Inherited GIT_* keys that redirect where git reads the repository. Dropped
+ *  case-insensitively so an agent-set `GIT_INDEX_FILE` / `Git_Dir` cannot change
+ *  what a checkout or object read sees. Policy vars such as
+ *  `GIT_NO_REPLACE_OBJECTS` and `GIT_TERMINAL_PROMPT` stay. */
+const GIT_LOCATION_OVERRIDES = new Set([
+  'GIT_INDEX_FILE',
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+]);
+
 /** The environment's PATH minus every entry a mission can write, a relative
  *  entry first of all: git resolves `ssh` or `git-lfs` in the worktree it runs
- *  in when PATH holds `.` or an empty entry. */
+ *  in when PATH holds `.` or an empty entry. Also drops inherited GIT location
+ *  overrides (GIT_INDEX_FILE, GIT_DIR, GIT_WORK_TREE, GIT_OBJECT_DIRECTORY, …). */
 export function neutralGitEnv(
   base: NodeJS.ProcessEnv,
   options: { platform?: NodeJS.Platform; timonHome?: string } = {},
@@ -430,7 +444,12 @@ export function neutralGitEnv(
   const separator = platform === 'win32' ? ';' : platform === process.platform ? delimiter : ':';
   const env: NodeJS.ProcessEnv = { ...base };
   for (const key of Object.keys(env)) {
-    if (!(platform === 'win32' ? key.toUpperCase() === 'PATH' : key === 'PATH')) continue;
+    const upper = key.toUpperCase();
+    if (GIT_LOCATION_OVERRIDES.has(upper)) {
+      delete env[key];
+      continue;
+    }
+    if (!(platform === 'win32' ? upper === 'PATH' : key === 'PATH')) continue;
     const entries = (env[key] ?? '').split(separator);
     env[key] = entries.filter((dir) => !missionWritableProblem(
       platform === 'win32' ? win32.normalize(dir || '.') : dir,

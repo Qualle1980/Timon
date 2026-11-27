@@ -6,7 +6,7 @@
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -42,6 +42,7 @@ import {
   deployChildEnv,
   deployProcess,
   deployServiceFromGit,
+  gitChangedFiles,
   handleMergeDeploy,
   parseContextTree,
   prepareDeployPlan,
@@ -1079,4 +1080,144 @@ test('unread container id is not verified; remaining services still deploy', asy
     logged.some((l) => l.includes('telegram-poll') && /rebuilt|restarted/i.test(l)),
     `expected telegram-poll success: ${logged.join('\n')}`,
   );
+});
+
+test('contextTarFromGit ignores git replace refs: tar has original blob bytes', async () => {
+  // Catches: type check / ls-tree / cat-file --batch honoring replacement refs so digests
+  // match the recorded SHA while the tar carries substituted content.
+  const { repo, sha, git } = appRepo();
+  const origBlob = execFileSync('git', ['-C', repo, 'rev-parse', `${sha}:app/a.txt`], { encoding: 'utf8' }).trim();
+  const origBytes = execFileSync('git', ['-C', repo, '--no-replace-objects', 'cat-file', 'blob', origBlob]);
+  const repBlob = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], {
+    input: 'REPLACED-BY-git-replace\n',
+    encoding: 'utf8',
+  }).trim();
+  git('replace', origBlob, repBlob);
+  assert.equal(
+    execFileSync('git', ['-C', repo, 'cat-file', 'blob', origBlob], { encoding: 'utf8' }),
+    'REPLACED-BY-git-replace\n',
+    'control: without scrubbing, replace is active',
+  );
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  const name = Buffer.from('a.txt\0');
+  let found: Buffer | null = null;
+  for (let off = 0; off + 512 <= built.tar.length; off += 512) {
+    if (built.tar.subarray(off, off + name.length).equals(name)) {
+      const sizeOct = built.tar.subarray(off + 124, off + 135).toString('utf8').replace(/\0.*$/, '').trim();
+      const size = parseInt(sizeOct, 8);
+      found = built.tar.subarray(off + 512, off + 512 + size);
+      break;
+    }
+  }
+  assert.ok(found, 'a.txt present in tar');
+  assert.deepEqual(found, origBytes, 'tar payload is the original blob, not the replacement');
+});
+
+test('parseContextTree refuses directory-prefix case collisions and literal backslashes', () => {
+  // Catches: comparing only full lowercase paths (Foo/a + foo/b accepted) and converting
+  // backslashes before validation (a literal \ in a git path becomes a tar separator).
+  const dirCollision =
+    '100644 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tapp/Dockerfile\0' +
+    '100644 blob bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\tapp/Foo/a\0' +
+    '100644 blob cccccccccccccccccccccccccccccccccccccccc\tapp/foo/b\0';
+  assert.match(String(parseContextTree(dirCollision, 'app')), /case collision/);
+  const withBackslash =
+    '100644 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tapp/Dockerfile\0' +
+    '100644 blob bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\tapp/dir\\file.txt\0';
+  const slashWhy = String(parseContextTree(withBackslash, 'app'));
+  assert.match(slashWhy, /unsafe|backslash|\\\\/i);
+  assert.ok(slashWhy.includes('dir\\file.txt') || /backslash/i.test(slashWhy), slashWhy);
+});
+test('deployChildEnv drops mixed-case Docker_Config and sets GIT_NO_REPLACE_OBJECTS', () => {
+  // Catches: scrubber matching only uppercase keys so Docker_Config survives on Windows;
+  // and forgetting to pin replacement refs off after scrubbing GIT_*.
+  const env = deployChildEnv({
+    PATH: '/usr/bin',
+    Docker_Config: '/tmp/mixed-docker-config',
+    docker_config: '/tmp/lower-docker-config',
+    Git_Index_File: '/tmp/evil-index',
+    COMPOSE_PROJECT_NAME: 'evil',
+  });
+  assert.equal(env.Docker_Config, undefined);
+  assert.equal(env.docker_config, undefined);
+  assert.equal(env.Git_Index_File, undefined);
+  assert.equal(env.COMPOSE_PROJECT_NAME, undefined);
+  assert.equal(env.GIT_NO_REPLACE_OBJECTS, '1');
+  assert.equal(env.PATH, '/usr/bin');
+});
+
+test('checkoutIsAt ignores inherited GIT_INDEX_FILE', async () => {
+  // Catches: checkout guard omitting deployChildEnv so an inherited GIT_INDEX_FILE makes
+  // a dirty alternate index look like the live checkout.
+  const repo = join(TIMON_HOME, 'repos', `idx-${randomUUID().slice(0, 8)}`);
+  mkdirSync(repo, { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'core.autocrlf', 'false');
+  writeFileSync(join(repo, 'tracked.txt'), 'clean\n');
+  git('add', 'tracked.txt');
+  git('commit', '-qm', 'clean');
+  const sha = git('rev-parse', 'HEAD');
+  assert.equal(await checkoutIsAt(repo, sha), true);
+
+  // Alternate index lives outside the worktree so it cannot appear as `??` noise.
+  const altIndex = join(TIMON_HOME, 'repos', `idx-alt-${randomUUID().slice(0, 8)}.index`);
+  copyFileSync(join(repo, '.git', 'index'), altIndex);
+  writeFileSync(join(repo, 'tracked.txt'), 'staged-in-alt\n');
+  execFileSync('git', ['-C', repo, 'add', 'tracked.txt'], {
+    encoding: 'utf8',
+    env: { ...process.env, GIT_INDEX_FILE: altIndex },
+  });
+  writeFileSync(join(repo, 'tracked.txt'), 'clean\n');
+  const dirtyUnderAlt = execFileSync('git', ['-C', repo, 'status', '--porcelain'], {
+    encoding: 'utf8',
+    env: { ...process.env, GIT_INDEX_FILE: altIndex },
+  }).trim();
+  assert.notEqual(dirtyUnderAlt, '', 'control: alternate index is dirty');
+  assert.equal(git('status', '--porcelain'), '', 'control: real index + worktree are clean');
+
+  const prev = process.env.GIT_INDEX_FILE;
+  process.env.GIT_INDEX_FILE = altIndex;
+  try {
+    assert.equal(await checkoutIsAt(repo, sha), true, 'production checkout guard must scrub GIT_INDEX_FILE');
+  } finally {
+    if (prev === undefined) delete process.env.GIT_INDEX_FILE;
+    else process.env.GIT_INDEX_FILE = prev;
+  }
+});
+
+test('gitChangedFiles ignores inherited GIT_DIR', async () => {
+  // Catches: changed-file discovery omitting deployChildEnv so an inherited GIT_DIR
+  // redirects diff/show away from the merge checkout.
+  const repo = join(TIMON_HOME, 'repos', `chg-${randomUUID().slice(0, 8)}`);
+  const decoy = join(TIMON_HOME, 'repos', `decoy-${randomUUID().slice(0, 8)}`);
+  mkdirSync(join(repo, 'app'), { recursive: true });
+  mkdirSync(decoy, { recursive: true });
+  const gitRepo = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { encoding: 'utf8' }).trim();
+  const gitDecoy = (...args: string[]) => execFileSync('git', ['-C', decoy, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { encoding: 'utf8' }).trim();
+  gitRepo('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'app', 'a.txt'), 'one\n');
+  gitRepo('add', '.');
+  gitRepo('commit', '-qm', 'one');
+  writeFileSync(join(repo, 'app', 'a.txt'), 'two\n');
+  writeFileSync(join(repo, 'app', 'b.txt'), 'new\n');
+  gitRepo('add', '.');
+  gitRepo('commit', '-qm', 'two');
+  const sha = gitRepo('rev-parse', 'HEAD');
+  gitDecoy('init', '-q', '-b', 'main');
+  writeFileSync(join(decoy, 'only-decoy.txt'), 'decoy\n');
+  gitDecoy('add', '.');
+  gitDecoy('commit', '-qm', 'decoy');
+
+  const prev = process.env.GIT_DIR;
+  process.env.GIT_DIR = join(decoy, '.git');
+  try {
+    const files = await gitChangedFiles(repo, sha);
+    assert.ok(files.some((f) => f.includes('app/')), `expected app changes, got ${JSON.stringify(files)}`);
+    assert.equal(files.some((f) => f.includes('only-decoy')), false);
+  } finally {
+    if (prev === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = prev;
+  }
 });

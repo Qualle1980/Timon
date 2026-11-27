@@ -104,10 +104,10 @@ const mergeGenerationByRepo = new Map<string, number>();
 const handled = new Set<string>();
 
 /** Files modified by a commit (merge or normal). */
-function gitChangedFiles(dir: string, sha: string): Promise<string[]> {
+export function gitChangedFiles(dir: string, sha: string): Promise<string[]> {
   const parse = (out: string) => out.split('\n').map((s) => s.trim()).filter(Boolean);
   const host = getHost();
-  const opts = { maxBuffer: 8 * 1024 * 1024 };
+  const opts = { maxBuffer: 8 * 1024 * 1024, env: deployChildEnv() };
   return host.execAsync('git', ['-C', dir, 'diff', '--name-only', `${sha}^`, sha], opts)
     .then((r) => (r.code === 0
       ? parse(r.stdout)
@@ -126,13 +126,14 @@ export async function checkoutIsAt(repoDir: string, sha: string): Promise<boolea
   if (!existsSync(repoDir)) return false;
   const host = getHost();
   const want = sha.trim().toLowerCase();
+  const gitOpts = { env: deployChildEnv() };
   const headIsWanted = async (): Promise<boolean> => {
-    const head = await host.execAsync('git', ['-C', repoDir, 'rev-parse', '--verify', 'HEAD^{commit}'], {});
+    const head = await host.execAsync('git', ['-C', repoDir, 'rev-parse', '--verify', 'HEAD^{commit}'], gitOpts);
     return head.code === 0 && head.stdout.trim().toLowerCase() === want;
   };
   try {
     if (!(await headIsWanted())) return false;
-    const status = await host.execAsync('git', ['-C', repoDir, 'status', '--porcelain', '--untracked-files=normal'], {});
+    const status = await host.execAsync('git', ['-C', repoDir, 'status', '--porcelain', '--untracked-files=normal'], gitOpts);
     if (status.code !== 0 || status.stdout.trim() !== '') return false;
     return await headIsWanted();
   } catch {
@@ -163,21 +164,25 @@ export function composeArgs(composePath: string, project: string, ...rest: strin
 
 /**
  * Child env for deploy docker/git helpers: daemon env minus agent overrides
- * (COMPOSE_*, GIT_*, BUILDX_*, DOCKER_CONFIG). PATH / home / temp / DOCKER_HOST
- * of the daemon stay.
+ * (COMPOSE_*, GIT_*, BUILDX_*, DOCKER_CONFIG), compared case-insensitively so a
+ * mixed-case `Docker_Config` cannot survive on Windows. PATH / home / temp /
+ * DOCKER_HOST of the daemon stay. After scrubbing, replacement refs are pinned
+ * off so every deploy git call (including cat-file --batch) sees original objects.
  */
 export function deployChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
   for (const key of Object.keys(env)) {
+    const upper = key.toUpperCase();
     if (
-      key === 'DOCKER_CONFIG'
-      || key.startsWith('COMPOSE_')
-      || key.startsWith('GIT_')
-      || key.startsWith('BUILDX_')
+      upper === 'DOCKER_CONFIG'
+      || upper.startsWith('COMPOSE_')
+      || upper.startsWith('GIT_')
+      || upper.startsWith('BUILDX_')
     ) {
       delete env[key];
     }
   }
+  env.GIT_NO_REPLACE_OBJECTS = '1';
   return env;
 }
 
@@ -244,13 +249,19 @@ export type TreeEntry = {
 export function parseContextTree(stdout: string, contextDir: string): TreeEntry[] | string {
   const prefix = contextDir.replace(/\\/g, '/').replace(/\/+$/, '');
   const entries: TreeEntry[] = [];
-  const lower = new Map<string, string>();
+  /** Lowercase directory/file prefix → first-seen spelling (every component). */
+  const lowerPrefixes = new Map<string, string>();
   for (const raw of stdout.split('\0')) {
     if (!raw) continue;
     const tab = raw.indexOf('\t');
     if (tab < 0) continue;
     const meta = raw.slice(0, tab);
-    const fullPath = raw.slice(tab + 1).replace(/\\/g, '/');
+    // Refuse before any conversion: a literal backslash in a git path must not
+    // become a tar path separator on Windows.
+    const fullPath = raw.slice(tab + 1);
+    if (fullPath.includes('\\')) {
+      return `unsafe Windows path (${fullPath}): contains backslash`;
+    }
     const [mode, type, sha] = meta.split(' ');
     if (!mode || !type || !sha) continue;
     if (!(fullPath === prefix || fullPath.startsWith(`${prefix}/`))) continue; // portability: git ls-tree path
@@ -267,12 +278,19 @@ export function parseContextTree(stdout: string, contextDir: string): TreeEntry[
     }
     const bad = unsafeWindowsName(rel);
     if (bad) return bad;
-    const key = rel.toLowerCase();
-    const prior = lower.get(key);
-    if (prior !== undefined && prior !== rel) {
-      return `unsafe Windows path: case collision between ${prior} and ${rel}`;
+    // Case-insensitive collision on every directory prefix (Foo/a + foo/b), not
+    // only on the full relative path.
+    const parts = rel.split('/');
+    let acc = '';
+    for (let i = 0; i < parts.length; i++) {
+      acc = i === 0 ? parts[0]! : `${acc}/${parts[i]}`;
+      const key = acc.toLowerCase();
+      const prior = lowerPrefixes.get(key);
+      if (prior !== undefined && prior !== acc) {
+        return `unsafe Windows path: case collision between ${prior} and ${acc}`;
+      }
+      lowerPrefixes.set(key, acc);
     }
-    lower.set(key, rel);
     entries.push({ mode, type, sha, path: rel });
   }
   if (!entries.some((e) => e.path === 'Dockerfile')) {
