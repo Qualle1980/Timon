@@ -12,10 +12,12 @@
  *  - A fixed service profile maps rebuildable services to context directories.
  *    `app-dev` is never rebuilt. Unmapped changed folders only get a restart
  *    notice.
- *  - After approval: `docker buildx build` from a tar on stdin, tag the image,
- *    then `docker compose -f - up -d --no-build --pull never --no-deps` with the
- *    exact approved `compose config` bytes on stdin. No live build fallback.
- *    Failures say the manual path is not P24-verified.
+ *  - After approval: `docker buildx build` from a tar on stdin (iid only — never
+ *    retag the stack's default image), then `docker compose -f - -f <override>
+ *    up -d --no-build --pull never --no-deps` with the exact approved
+ *    `compose config` bytes on stdin and a temp override that sets
+ *    `image: <iid>` for that service. No live build fallback. Failures say the
+ *    manual path is not P24-verified.
  *  - `orchestrator/` (and other unmapped dirs) → NEVER automatic. The user is
  *    NOTIFIED with the exact restart command.
  *
@@ -90,14 +92,14 @@ function restartLine(): string {
   return restartStatus().command ?? 'quit and reopen Timon';
 }
 
-/** One deploy at a time per repository (not per service). */
+/** One deploy at a time per Compose project (not per checkout path or service). */
 const repoInFlight = new Set<string>();
 
 /**
- * While a deploy holds the repo lock, keep only the newest approved plan for
- * that repo and run it after the lock is released.
+ * While a deploy holds the project lock, keep only the newest approved plan for
+ * that project and run it after the lock is released (with its own checkout).
  */
-const pendingByRepo = new Map<string, { task: TaskRow; plan: DeployPlan }>();
+const pendingByRepo = new Map<string, { task: TaskRow; plan: DeployPlan; repoDir: string }>();
 
 /**
  * Merge generation per repo: each merge that prepares a card bumps it. An older
@@ -701,12 +703,16 @@ async function readIidFile(path: string): Promise<string | null> {
   }
 }
 
-async function containerImageId(
+/**
+ * Image ids of every running container for the service (`ps -q` may list several).
+ * Returns null when none are readable — the caller reports `not_verified`.
+ */
+async function containerImageIds(
   project: string,
   composePath: string,
   service: string,
   repoDir: string,
-): Promise<string | null> {
+): Promise<string[] | null> {
   try {
     // `docker compose ps` has no `--no-deps`; that flag exits before any id.
     const id = await getHost().execAsync(
@@ -714,23 +720,29 @@ async function containerImageId(
       composeArgs(composePath, project, 'ps', '-q', service),
       { cwd: repoDir, timeout: 60_000, env: deployChildEnv() },
     );
-    const cid = id.stdout.trim().split(/\s+/)[0];
-    if (id.code !== 0 || !cid) return null;
-    const insp = await getHost().execAsync(
-      DOCKER_BIN,
-      ['inspect', '-f', '{{.Image}}', cid],
-      { timeout: 60_000, env: deployChildEnv() },
-    );
-    return insp.code === 0 ? insp.stdout.trim() || null : null;
+    const cids = id.stdout.trim().split(/\s+/).filter(Boolean);
+    if (id.code !== 0 || cids.length === 0) return null;
+    const images: string[] = [];
+    for (const cid of cids) {
+      const insp = await getHost().execAsync(
+        DOCKER_BIN,
+        ['inspect', '-f', '{{.Image}}', cid],
+        { timeout: 60_000, env: deployChildEnv() },
+      );
+      const img = insp.code === 0 ? insp.stdout.trim() : '';
+      if (!img) return null;
+      images.push(img);
+    }
+    return images;
   } catch {
     return null;
   }
 }
 
 /**
- * Build one service from a git-object tar, tag it as the compose default image,
- * bring it up with --no-build, and verify the running container's image id.
- * Never falls back to a live build.
+ * Build one service from a git-object tar (keep only the iid — never retag the
+ * stack default image), bring it up with --no-build via an iid override file,
+ * and verify every running replica's image id. Never falls back to a live build.
  */
 export async function deployServiceFromGit(
   repoDir: string,
@@ -753,6 +765,8 @@ export async function deployServiceFromGit(
   }
   const iidDir = mkdtempSync(join(tmpdir(), 'timon-iid-'));
   const iidFile = join(iidDir, 'iid');
+  const overrideDir = mkdtempSync(join(tmpdir(), 'timon-up-'));
+  const overrideFile = join(overrideDir, 'image-override.yml');
   try {
     let dockerBin = DOCKER_BIN;
     try { dockerBin = getHost().bin('docker'); } catch { /* keep fallback */ }
@@ -768,11 +782,8 @@ export async function deployServiceFromGit(
     }
     const iid = await readIidFile(iidFile);
     if (!iid) return fail(`build of ${service} wrote no image id`);
-    const defaultImage = composeDefaultImage(plan.project, service);
-    const tagged = await runBinary(dockerBin, ['tag', iid, defaultImage], { timeoutMs: 60_000 });
-    if (tagged.code !== 0) {
-      return fail(`tag of ${service} failed: ${clean(tagged.stderr.toString('utf8')).slice(-500)}`);
-    }
+    // No `docker tag` to composeDefaultImage: a stale or parallel build must not
+    // reach a container through a shared stack tag. Pin the iid via override.
     if (currentMergeGeneration(repoDir) !== plan.generation) {
       return fail(`a newer merge landed for ${repoDir}; this approved deploy was aborted before up`);
     }
@@ -790,9 +801,14 @@ export async function deployServiceFromGit(
     if (currentMergeGeneration(repoDir) !== plan.generation) {
       return fail(`a newer merge landed for ${repoDir}; this approved deploy was aborted before up`);
     }
-    // Apply the exact approved model bytes (never re-read live compose / .env).
+    // Apply the exact approved model bytes (never re-read live compose / .env),
+    // plus a generated override that sets image to this build's iid only.
     // COMPOSE_DISABLE_ENV_FILE after scrub: hashed model already has resolved
     // values; Compose v2 must not load the project .env on this up.
+    writeFileSync(
+      overrideFile,
+      `services:\n  ${service}:\n    image: ${JSON.stringify(iid)}\n`,
+    );
     const upEnv = deployChildEnv();
     upEnv.COMPOSE_DISABLE_ENV_FILE = '1';
     const up = await runBinary(
@@ -801,6 +817,7 @@ export async function deployServiceFromGit(
         'compose', '-p', plan.project,
         '--project-directory', repoDir,
         '-f', '-',
+        '-f', overrideFile,
         'up', '-d', '--no-build', '--pull', 'never', '--no-deps', service,
       ],
       { input: plan.runtimeModel, cwd: repoDir, env: upEnv, timeoutMs: 15 * 60_000 },
@@ -809,19 +826,20 @@ export async function deployServiceFromGit(
       const detail = clean(up.stderr.toString('utf8')).slice(-1500) || `code ${up.code}`;
       return fail(`up of ${service} failed: ${detail}`);
     }
-    const running = await containerImageId(plan.project, plan.composePath, service, repoDir);
+    const running = await containerImageIds(plan.project, plan.composePath, service, repoDir);
     if (!running) {
       return {
         kind: 'not_verified',
         message: `image of ${service} was not verified (container id unreadable)`,
       };
     }
-    if (running !== iid) {
+    if (running.some((img) => img !== iid)) {
       return fail(`container image of ${service} does not match the built image id`);
     }
     return { kind: 'ok', message: '' };
   } finally {
     rmSync(iidDir, { recursive: true, force: true });
+    rmSync(overrideDir, { recursive: true, force: true });
   }
 }
 
@@ -835,7 +853,7 @@ export function rebuildServices(
   plan: DeployPlan,
   done: () => void,
 ): void {
-  // The per-repo lock is taken by handleMergeDeploy around this call.
+  // The per-project lock is taken by handleMergeDeploy around this call.
   console.log(`[deploy] deploy of ${plan.services.join(', ')} after person approval (merge ${plan.sha.slice(0, 8)}, git objects of ${repoDir})`);
   void (async () => {
     for (let i = 0; i < plan.services.length; i++) {
@@ -1101,25 +1119,27 @@ export async function handleMergeDeploy(
     },
     rebuild: () => {
       if (!plan) return;
-      if (repoInFlight.has(repoDir)) {
+      // Lock by Compose project so two checkouts of the same stack serialize.
+      const lockKey = plan.project;
+      if (repoInFlight.has(lockKey)) {
         // Keep only the newest approval; it runs after the lock is released.
-        pendingByRepo.set(repoDir, { task, plan });
-        console.log(`[deploy] a deploy for ${repoDir} is already running — queued newest approval`);
+        pendingByRepo.set(lockKey, { task, plan, repoDir });
+        console.log(`[deploy] a deploy for project ${lockKey} is already running — queued newest approval`);
         return;
       }
-      repoInFlight.add(repoDir);
-      const run = (nextTask: TaskRow, nextPlan: DeployPlan): void => {
-        ports.deployServices(repoDir, nextTask, nextPlan, () => {
-          const queued = pendingByRepo.get(repoDir);
-          pendingByRepo.delete(repoDir);
+      repoInFlight.add(lockKey);
+      const run = (nextTask: TaskRow, nextPlan: DeployPlan, nextRepo: string): void => {
+        ports.deployServices(nextRepo, nextTask, nextPlan, () => {
+          const queued = pendingByRepo.get(lockKey);
+          pendingByRepo.delete(lockKey);
           if (queued) {
-            run(queued.task, queued.plan);
+            run(queued.task, queued.plan, queued.repoDir);
             return;
           }
-          repoInFlight.delete(repoDir);
+          repoInFlight.delete(lockKey);
         });
       };
-      run(task, plan);
+      run(task, plan, repoDir);
     },
   });
 }

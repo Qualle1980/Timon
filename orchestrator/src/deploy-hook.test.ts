@@ -1911,3 +1911,307 @@ test('slow older merge cannot bump past newer: B deploys, A does nothing', async
   assert.equal(started.includes(shaA), false, 'slow A must not deploy');
   assert.equal(currentAtStart[shaB], true, 'the slow A must not have made B stale before B ran');
 });
+
+test('deployServiceFromGit: build keeps iid only (no docker tag); up uses -f - plus override that pins image to iid', async (t) => {
+  // Catches: retagging composeDefaultImage so a parallel/stale build can reach a container
+  // through the shared stack tag while the approved runtime model digest stays unchanged.
+  const { repo, sha } = appRepo();
+  const configJson = '{"name":"proj","services":{"app":{"image":"proj-app"}}}\n';
+  const runtimeModel = Buffer.from(configJson, 'utf8');
+  const runtimeDigest = createHash('sha256').update(runtimeModel).digest('hex');
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  const generation = bumpMergeGeneration(repo);
+  const project = 'proj';
+  const plan: DeployPlan = {
+    sha,
+    project,
+    services: ['app'],
+    contextDigests: { app: built.digest },
+    runtimeDigest,
+    runtimeModel,
+    generation,
+    composePath: composeFile(repo)!,
+  };
+
+  const realExec = getHost().execAsync.bind(getHost());
+  t.mock.method(getHost(), 'execAsync', async (file: string, args: string[], opts?: object) => {
+    if (args.includes('config') && args.includes('--format')) {
+      return { code: 0, stdout: configJson, stderr: '' };
+    }
+    if (args.includes('ps') && args.includes('-q')) {
+      return { code: 0, stdout: 'cid-app\n', stderr: '' };
+    }
+    if (args[0] === 'inspect' || args.includes('inspect')) {
+      return { code: 0, stdout: 'sha256:built-iid\n', stderr: '' };
+    }
+    return realExec(file, args, opts as never);
+  });
+
+  const spawnCalls: { args: string[]; stdin: Buffer }[] = [];
+  let overrideContent = '';
+  let overridePathSeen = '';
+  let overrideExistedAtUp = false;
+  const realSpawn = deployProcess.spawn.bind(deployProcess);
+  t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+    const dockerish = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
+    if (!dockerish) return realSpawn(file, [...args], opts);
+    let stdinBuf = Buffer.alloc(0);
+    const child = fakeChild({
+      code: 0,
+      onWrite: (buf) => { stdinBuf = Buffer.concat([stdinBuf, buf]); },
+    });
+    const origEnd = child.stdin!.end.bind(child.stdin);
+    child.stdin!.end = ((...endArgs: unknown[]) => {
+      spawnCalls.push({ args: [...args], stdin: stdinBuf });
+      const iidIdx = args.indexOf('--iidfile');
+      if (iidIdx >= 0 && args[iidIdx + 1]) writeFileSync(args[iidIdx + 1]!, 'sha256:built-iid\n');
+      if (args.includes('up')) {
+        const fIdxs: number[] = [];
+        for (let i = 0; i < args.length; i++) if (args[i] === '-f') fIdxs.push(i);
+        if (fIdxs.length >= 2) {
+          overridePathSeen = args[fIdxs[1]! + 1] ?? '';
+          if (overridePathSeen && overridePathSeen !== '-') {
+            overrideExistedAtUp = existsSync(overridePathSeen);
+            if (overrideExistedAtUp) overrideContent = readFileSync(overridePathSeen, 'utf8');
+          }
+        }
+      }
+      return (origEnd as (...a: unknown[]) => void)(...endArgs);
+    }) as typeof child.stdin.end;
+    return child;
+  });
+
+  const result = await deployServiceFromGit(repo, 'app', plan);
+  assert.equal(result.kind, 'ok', result.message);
+
+  assert.equal(
+    spawnCalls.some((c) => c.args[0] === 'tag'),
+    false,
+    'must never call docker tag (no shared composeDefaultImage retag)',
+  );
+  const build = spawnCalls.find((c) => c.args[0] === 'buildx');
+  assert.ok(build, 'buildx must run');
+  assert.ok(build!.args.includes('--iidfile'), build!.args.join(' '));
+
+  const up = spawnCalls.find((c) => c.args.includes('up'));
+  assert.ok(up, 'up must run');
+  const fPositions = up!.args.map((a, i) => (a === '-f' ? i : -1)).filter((i) => i >= 0);
+  assert.equal(fPositions.length, 2, up!.args.join(' '));
+  assert.equal(up!.args[fPositions[0]! + 1], '-', 'first -f must be stdin model');
+  assert.notEqual(overridePathSeen, '-', 'second -f must be the generated override file');
+  assert.notEqual(overridePathSeen, '', 'second -f path must be present');
+  assert.equal(overrideExistedAtUp, true, `override must exist for up: ${overridePathSeen}`);
+  assert.ok(up!.stdin.equals(runtimeModel), 'up stdin must stay the approved hashed model');
+  assert.match(overrideContent, /image:\s*["']?sha256:built-iid["']?/);
+  assert.match(overrideContent, /\bapp\b/);
+});
+
+test('lock is per Compose project: two checkouts with the same project serialize', async () => {
+  // Catches: lock keyed by checkout path so two checkouts sharing TIMON_COMPOSE_PROJECT
+  // can race and one can start the other's image under the approved model of the first.
+  const project = 'shared-stack';
+  const repoA = join(TIMON_HOME, 'repos', `lock-a-${randomUUID().slice(0, 8)}`);
+  const repoB = join(TIMON_HOME, 'repos', `lock-b-${randomUUID().slice(0, 8)}`);
+  const agentA = 'deploy.lock.a';
+  const agentB = 'deploy.lock.b';
+
+  function seedNamed(name: string, cwd: string): void {
+    const dir = join(TIMON_HOME, 'agents', name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      name, cwd, backend: 'claude', model: 'sonnet',
+    }));
+  }
+  function mergeOn(agent: string, repo: string, sha: string, title: string): string {
+    seedNamed(agent, repo);
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
+    const taskId = randomUUID();
+    const missionId = randomUUID();
+    dbApi.createTask(taskId, title, agent, { type: 'merge' });
+    dbApi.setTaskMergedSha(taskId, sha);
+    dbApi.updateTaskStatus(taskId, 'DONE');
+    dbApi.createMission(missionId, agent, 'merge', undefined, null);
+    dbApi.finishMission(missionId, 'completed', 0);
+    linkTaskMission(taskId, missionId);
+    return missionId;
+  }
+
+  const missionA = mergeOn(agentA, repoA, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'merge A');
+  const missionB = mergeOn(agentB, repoB, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'merge B');
+
+  let releaseFirst: () => void = () => {};
+  const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let finishSecond: () => void = () => {};
+  const secondDone = new Promise<void>((resolve) => { finishSecond = resolve; });
+  const started: string[] = [];
+  const logged: string[] = [];
+  const log = console.log;
+  console.log = (...args: unknown[]) => { logged.push(args.join(' ')); };
+
+  const shared: DeployHookPorts = ports({
+    isEnabled: () => true,
+    askPerson: async () => true,
+    changedFiles: async () => ['app/a.ts'],
+    mergeGeneration: () => 1,
+    preparePlan: async (_r, sha, services) => fakePlan({
+      sha,
+      project,
+      services,
+      generation: 1,
+      contextDigests: Object.fromEntries(services.map((s) => [s, `ctx-${s}`])),
+    }),
+    deployServices: (repoDir, _task, plan, done) => {
+      started.push(`${plan.sha}@${repoDir}`);
+      if (started.length === 1) {
+        void firstHeld.then(() => done());
+        return;
+      }
+      done();
+      finishSecond();
+    },
+  });
+
+  try {
+    const run1 = handleMergeDeploy(missionA, shared);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(started.length, 1, 'first checkout holds the project lock');
+
+    await handleMergeDeploy(missionB, shared);
+    assert.equal(started.length, 1, 'second checkout must wait on the same project lock');
+    assert.ok(logged.some((l) => l.includes('queued newest')), logged.join('\n'));
+
+    releaseFirst();
+    await run1;
+    await Promise.race([
+      secondDone,
+      new Promise((_, rej) => setTimeout(() => rej(new Error('second checkout never ran')), 2000)),
+    ]);
+  } finally {
+    console.log = log;
+  }
+
+  assert.equal(started.length, 2, 'queued checkout runs after the project lock releases');
+  assert.ok(started[0]!.endsWith(repoA), started.join(' | '));
+  assert.ok(started[1]!.endsWith(repoB), started.join(' | '));
+});
+
+test('newer merge during build: production path reaches no docker tag and no up', async (t) => {
+  // Catches: retagging composeDefaultImage after buildx even when generation already moved,
+  // so a stale build overwrites the stack tag before the abort before up.
+  const { repo, sha } = appRepo();
+  const configJson = '{"name":"proj","services":{"app":{"image":"proj-app"}}}\n';
+  const runtimeModel = Buffer.from(configJson, 'utf8');
+  const runtimeDigest = createHash('sha256').update(runtimeModel).digest('hex');
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  const generation = bumpMergeGeneration(repo);
+  const plan: DeployPlan = {
+    sha,
+    project: 'proj',
+    services: ['app'],
+    contextDigests: { app: built.digest },
+    runtimeDigest,
+    runtimeModel,
+    generation,
+    composePath: composeFile(repo)!,
+  };
+
+  const realExec = getHost().execAsync.bind(getHost());
+  t.mock.method(getHost(), 'execAsync', async (file: string, args: string[], opts?: object) => {
+    if (args.includes('config') && args.includes('--format')) {
+      return { code: 0, stdout: configJson, stderr: '' };
+    }
+    if (args.includes('ps') && args.includes('-q')) {
+      return { code: 0, stdout: 'cid\n', stderr: '' };
+    }
+    if (args[0] === 'inspect' || args.includes('inspect')) {
+      return { code: 0, stdout: 'sha256:built-iid\n', stderr: '' };
+    }
+    return realExec(file, args, opts as never);
+  });
+
+  const spawnCalls: string[][] = [];
+  const realSpawn = deployProcess.spawn.bind(deployProcess);
+  t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+    const dockerish = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
+    if (!dockerish) return realSpawn(file, [...args], opts);
+    const child = fakeChild({ code: 0 });
+    const origEnd = child.stdin!.end.bind(child.stdin);
+    child.stdin!.end = ((...endArgs: unknown[]) => {
+      spawnCalls.push([...args]);
+      const iidIdx = args.indexOf('--iidfile');
+      if (iidIdx >= 0 && args[iidIdx + 1]) {
+        writeFileSync(args[iidIdx + 1]!, 'sha256:built-iid\n');
+        // Newer merge lands while this build finishes writing its iid.
+        bumpMergeGeneration(repo);
+      }
+      return (origEnd as (...a: unknown[]) => void)(...endArgs);
+    }) as typeof child.stdin.end;
+    return child;
+  });
+
+  const err = await deployServiceFromGit(repo, 'app', plan);
+  assert.equal(err.kind, 'failed', 'must abort after stale build');
+  assert.match(err.message, /newer merge|aborted/i);
+  assert.equal(spawnCalls.some((a) => a[0] === 'tag'), false, 'must not tag composeDefaultImage after a stale build');
+  assert.equal(spawnCalls.some((a) => a.includes('up')), false, 'up must not run after a stale build');
+});
+
+test('containerImageId: two replicas with a mismatched second image fails verification', async (t) => {
+  // Catches: verifying only the first ps -q container id so a second replica on another
+  // image still reports the whole service as verified.
+  const { repo, sha } = appRepo();
+  const configJson = '{"name":"proj","services":{"app":{"image":"proj-app"}}}\n';
+  const runtimeModel = Buffer.from(configJson, 'utf8');
+  const runtimeDigest = createHash('sha256').update(runtimeModel).digest('hex');
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  const generation = bumpMergeGeneration(repo);
+  const plan: DeployPlan = {
+    sha,
+    project: 'proj',
+    services: ['app'],
+    contextDigests: { app: built.digest },
+    runtimeDigest,
+    runtimeModel,
+    generation,
+    composePath: composeFile(repo)!,
+  };
+
+  const realExec = getHost().execAsync.bind(getHost());
+  t.mock.method(getHost(), 'execAsync', async (file: string, args: string[], opts?: object) => {
+    if (args.includes('config') && args.includes('--format')) {
+      return { code: 0, stdout: configJson, stderr: '' };
+    }
+    if (args.includes('ps') && args.includes('-q')) {
+      return { code: 0, stdout: 'cid-1\ncid-2\n', stderr: '' };
+    }
+    if (args[0] === 'inspect' || args.includes('inspect')) {
+      const cid = args[args.length - 1]!;
+      if (cid === 'cid-1') return { code: 0, stdout: 'sha256:built-iid\n', stderr: '' };
+      return { code: 0, stdout: 'sha256:other-replica-iid\n', stderr: '' };
+    }
+    return realExec(file, args, opts as never);
+  });
+
+  const realSpawn = deployProcess.spawn.bind(deployProcess);
+  t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
+    const dockerish = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
+    if (!dockerish) return realSpawn(file, [...args], opts);
+    const child = fakeChild({ code: 0 });
+    const origEnd = child.stdin!.end.bind(child.stdin);
+    child.stdin!.end = ((...endArgs: unknown[]) => {
+      const iidIdx = args.indexOf('--iidfile');
+      if (iidIdx >= 0 && args[iidIdx + 1]) writeFileSync(args[iidIdx + 1]!, 'sha256:built-iid\n');
+      return (origEnd as (...a: unknown[]) => void)(...endArgs);
+    }) as typeof child.stdin.end;
+    return child;
+  });
+
+  const err = await deployServiceFromGit(repo, 'app', plan);
+  assert.equal(err.kind, 'failed', 'mismatched replica must fail the deploy');
+  assert.match(err.message, /does not match the built image id|replica|image/i);
+});
