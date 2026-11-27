@@ -45,6 +45,7 @@ export function sendEvidenceFailure(res: Response, r: EvidenceFailure): void {
     case 'general_plan_invalid': res.status(r.status).json(apiError('general_plan_invalid', r.message)); return;
     case 'general_repo_not_in_scope': res.status(r.status).json(apiError('general_repo_not_in_scope', r.message)); return;
     case 'general_repo_unavailable': res.status(r.status).json(apiError('general_repo_unavailable', r.message)); return;
+    case 'general_inventory_failed': res.status(r.status).json(apiError('general_inventory_failed', r.message)); return;
     case 'general_branch_unknown': res.status(r.status).json(apiError('general_branch_unknown', r.message)); return;
   }
 }
@@ -77,8 +78,8 @@ export function registerGeneralEvidenceRoutes(app: Router): void {
     const ctx = generalOf(req, res);
     if (!ctx) return;
     const body = bodyOf(req);
-    const refused = upstreamTarget(ctx, body.planId);
-    if (refused) { sendEvidenceFailure(res, refused); return; }
+    const plan = upstreamTarget(ctx, body.planId);
+    if ('ok' in plan) { sendEvidenceFailure(res, plan); return; }
     let queries: string[];
     try { queries = validateUpstreamQueries(body.queries); } catch (err) {
       res.status(400).json(apiError('general_evidence_invalid', (err as Error).message));
@@ -86,7 +87,7 @@ export function registerGeneralEvidenceRoutes(app: Router): void {
     }
     const entries = await upstreamSearch(queries, upstreamRouteDeps.current);
     const answered = entries.some((e) => !e.error);
-    const r = recordUpstreamRun(ctx, body.planId, answered ? 'search' : 'search_failed', entries);
+    const r = recordUpstreamRun(plan, answered ? 'search' : 'search_failed', entries);
     if (!r.ok) { sendEvidenceFailure(res, r); return; }
     res.json({ ...r, counts: answered });
   });
@@ -96,14 +97,14 @@ export function registerGeneralEvidenceRoutes(app: Router): void {
     const ctx = generalOf(req, res);
     if (!ctx) return;
     const body = bodyOf(req);
-    const refused = upstreamTarget(ctx, body.planId);
-    if (refused) { sendEvidenceFailure(res, refused); return; }
+    const plan = upstreamTarget(ctx, body.planId);
+    if ('ok' in plan) { sendEvidenceFailure(res, plan); return; }
     if (typeof body.url !== 'string' || body.url.length > 2000) {
       res.status(400).json(apiError('general_evidence_invalid', 'url is required'));
       return;
     }
     const result = await upstreamCheck(body.url, upstreamRouteDeps.current);
-    const r = recordUpstreamRun(ctx, body.planId, 'check', result);
+    const r = recordUpstreamRun(plan, 'check', result);
     if (!r.ok) { sendEvidenceFailure(res, r); return; }
     res.json(r);
   });

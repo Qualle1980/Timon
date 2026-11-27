@@ -629,6 +629,7 @@
     "general_evidence_stale": "Les recherches de ce plan sont dépassées. Le Général les vérifie à nouveau.",
     "general_decision_invalid": "La décision est illisible. Rouvrez le plan et décidez-y.",
     "general_step_invalid": "Une étape du plan créerait une tâche que vous ne pouvez pas créer. Le Général doit la modifier.",
-    "general_repo_agent_mismatch": "Aucun agent ne travaille dans le dossier de ce projet. Configurez-en d'abord un pour le projet."
+    "general_repo_agent_mismatch": "Aucun agent ne travaille dans le dossier de ce projet. Configurez-en d'abord un pour le projet.",
+    "general_inventory_failed": "La recherche dans le code n'a pas abouti. Le Général réessaie."
   }
 }

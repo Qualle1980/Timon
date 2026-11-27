@@ -2424,6 +2424,10 @@ async function spawnTurn(args: {
   // a file or send what it read — and, below, on a launch with no shell, no file read and no write.
   const readOnlyTools = isConversionSource(missionRow?.source_meta);
   if (readOnlyTools) cfg.mcp_servers = [];
+  // The General plans and starts no work (P13 2.1): an agent's server or an account connector
+  // would be a write path outside the daemon's closed list. Timon's own servers only.
+  const generalOnlyTimon = generalStore.isGeneralMission(missionId);
+  if (generalOnlyTimon) cfg.mcp_servers = [];
   // Least-privilege for EXTERNAL claude.ai connectors (Gmail, Drive, a
   // notes connector…) on TASK missions. These connectors are enabled-by-default on
   // the claude CLI side and can ONLY be cut via excluded_mcp_servers; the
@@ -2436,7 +2440,7 @@ async function spawnTurn(args: {
   // TIMON_VAULT_MCP_SERVER. Opt-in per role: to give another connector to
   // the librarian/researcher, add its id to that role's mcp_servers. Gated on task_id: only task workers are restricted; the
   // orchestrator (wake/chat) keeps its config intact.
-  if (missionRow?.task_id || readOnlyTools) {
+  if (missionRow?.task_id || readOnlyTools || generalOnlyTimon) {
     const wanted = new Set(cfg.mcp_servers ?? []);
     // No always-on connector for a conversion either (TODO #471): a notes connector can write, and a
     // `bypassPermissions` or `auto` agent would let an injection read in the recording do it.

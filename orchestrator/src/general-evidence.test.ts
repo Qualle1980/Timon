@@ -220,3 +220,95 @@ test('upstream through the daemon: a search with an answer counts, an all-failed
     upstreamRouteDeps.current = {};
   }
 });
+
+// ── Codex p13s3codex1 ──────────────────────────────────────────────────────
+
+test('p13s3codex1 H1: a General mission reaches no relayed MCP server; a normal mission still does', async () => {
+  const { missionHasServer } = await import('./mcp-relay-server.js');
+  const { upsertAgent } = await import('./agent.js');
+  upsertAgent({ name: 'relay-general', system_prompt: 'x', config: { cwd: tmpdir(), backend: 'claude', skills: [], mcp_servers: ['srv-oauth'], memory_scope: 'NONE' } });
+  const g = randomUUID();
+  dbApi.createMission(g, 'relay-general', 'general relay', undefined, dev.id);
+  generalStore.ensureInstance({ id: 'g-relay', ownerUserId: 'u-relay', agentName: 'relay-general', now: Date.now() });
+  generalStore.linkGeneralMission({ generalId: 'g-relay', missionId: g, now: Date.now() });
+  const p = randomUUID();
+  dbApi.createMission(p, 'relay-general', 'plain relay', undefined, dev.id);
+  assert.equal(missionHasServer(p, 'relay-general', 'srv-oauth'), true);
+  assert.equal(missionHasServer(g, 'relay-general', 'srv-oauth'), false);
+});
+
+test('p13s3codex1 H2: a search still running when the plan is revised does not count for the revision', async () => {
+  const { upstreamRouteDeps } = await import('./plugins-bundled/general/evidence-routes.js');
+  const { Readable } = await import('node:stream');
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  upstreamRouteDeps.current = {
+    lookup: async () => [{ address: '140.82.112.6', family: 4 as const }],
+    transport: (async () => {
+      await gate;
+      return { status: 200, headers: { 'content-type': 'application/json' }, body: Readable.from([Buffer.from(JSON.stringify({ total_count: 1, total: 1, items: [], objects: [] }))]) };
+    }) as never,
+  };
+  try {
+    const first = await post('/api/general/plans/submit', PLAN);
+    const planId = first.body.plan.id as string;
+    const pending = post('/api/general/evidence/upstream-search', { planId, queries: ['backoff retry'] });
+    await new Promise((r) => setTimeout(r, 50));
+    const revised = await post('/api/general/plans/submit', { planId, baseVersion: 1, ...PLAN, goal: 'Something else entirely, with a queue' });
+    assert.equal(revised.body.plan.version, 2);
+    release();
+    const late = await pending;
+    assert.equal(late.status, 409, JSON.stringify(late.body));
+    assert.equal(late.body.code, 'general_plan_changed');
+    assert.equal(generalStore.listEvidence(planId, 2).filter((e) => e.kind === 'upstream').length, 0);
+  } finally {
+    upstreamRouteDeps.current = {};
+  }
+});
+
+test('p13s3codex1 M3: a project whose .git points elsewhere is not read', async () => {
+  const pointer = mkdtempSync(join(tmpdir(), 'timon-general-evidence-pointer-'));
+  writeFileSync(join(pointer, '.git'), `gitdir: ${join(repoDir, '.git')}\n`);
+  createProject('evpointer', { name: 'evpointer', cwd: pointer });
+  const r = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], repo: 'evpointer' }] });
+  assert.equal(r.status, 400, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'general_repo_unavailable');
+});
+
+test('p13s3codex1 M4: a code search that did not complete is no inventory', async () => {
+  const { getHost } = await import('./host/index.js');
+  const host = getHost();
+  const original = host.execAsync.bind(host);
+  const first = await post('/api/general/plans/submit', PLAN);
+  const planId = first.body.plan.id as string;
+  host.execAsync = (async (name: string, args: string[], opts?: unknown) => {
+    if (name === 'git' && args.includes('grep')) return { code: 128, stdout: '', stderr: 'fatal: timeout' };
+    return original(name, args, opts as never);
+  }) as typeof host.execAsync;
+  try {
+    const r = await post('/api/general/evidence/inventory', { planId, repo: 'evrepo', queries: ['backoffRetry'] });
+    assert.equal(r.status, 502, JSON.stringify(r.body));
+    assert.equal(r.body.code, 'general_inventory_failed');
+    assert.equal(generalStore.listEvidence(planId, 1).filter((e) => e.kind === 'inventory').length, 0);
+  } finally {
+    host.execAsync = original;
+  }
+});
+
+test('p13s3codex1 M5: a step naming a repo needs its branch, whatever its kind', async () => {
+  const r = await post('/api/general/plans/submit', {
+    ...PLAN, steps: [{ id: 'd1', title: 'Notes', kind: 'doc', repo: 'evrepo', paths: ['retry.ts'], acceptance: 'the retry notes describe the backoff' }],
+  });
+  assert.equal(r.status, 400, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'general_plan_invalid');
+});
+
+test('p13s3codex1 M6: memory evidence reads the scope\'s projects only, not another project\'s rules', async () => {
+  dbApi.insertRule({ scope: 'project', project: 'evrepo', kind: 'pitfall', text: 'zebracrossing rule of the plan repo' });
+  dbApi.insertRule({ scope: 'project', project: 'unrelated', kind: 'pitfall', text: 'zebracrossing rule of another project' });
+  const first = await post('/api/general/plans/submit', PLAN);
+  const planId = first.body.plan.id as string;
+  const r = await post('/api/general/evidence/memory', { planId, queries: ['zebracrossing'] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body.summary, [{ query: 'zebracrossing', project: 'evrepo', count: 1 }]);
+});

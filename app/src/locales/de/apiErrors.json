@@ -101,6 +101,7 @@
     "general_evidence_stale": "Die Recherche zu diesem Plan ist veraltet. Der General prüft sie neu.",
     "general_decision_invalid": "Die Entscheidung war nicht lesbar. Öffne den Plan erneut und entscheide dort.",
     "general_step_invalid": "Ein Schritt des Plans würde einen Task anlegen, den du nicht anlegen darfst. Der General muss ihn ändern.",
-    "general_repo_agent_mismatch": "Kein Agent arbeitet im Ordner dieses Projekts. Richte zuerst einen für das Projekt ein."
+    "general_repo_agent_mismatch": "Kein Agent arbeitet im Ordner dieses Projekts. Richte zuerst einen für das Projekt ein.",
+    "general_inventory_failed": "Die Code-Suche wurde nicht fertig. Der General versucht es erneut."
   }
 }

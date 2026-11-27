@@ -631,6 +631,7 @@
     "general_evidence_stale": "The research behind this plan is out of date. The General checks it again.",
     "general_decision_invalid": "The decision could not be read. Open the plan again and decide there.",
     "general_step_invalid": "A step of the plan would create a task you cannot create. The General must change it.",
-    "general_repo_agent_mismatch": "No agent works in the folder of this project. Set one up for the project first."
+    "general_repo_agent_mismatch": "No agent works in the folder of this project. Set one up for the project first.",
+    "general_inventory_failed": "The code search did not complete. The General tries again."
   }
 }

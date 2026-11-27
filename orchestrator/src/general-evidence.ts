@@ -9,7 +9,8 @@
  * plan to `researched` with its `evidenceSetId`.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { dbApi, generalStore } from './db.js';
 import { getHost } from './host/index.js';
@@ -26,7 +27,7 @@ export type EvidenceFailure = {
   ok: false;
   status: number;
   code: 'general_only' | 'general_plan_not_found' | 'general_plan_not_editable' | 'general_plan_changed' | 'general_evidence_invalid' | 'general_plan_invalid'
-    | 'general_repo_not_in_scope' | 'general_repo_unavailable' | 'general_branch_unknown';
+    | 'general_repo_not_in_scope' | 'general_repo_unavailable' | 'general_branch_unknown' | 'general_inventory_failed';
   message: string;
 };
 export type EvidenceOk = { ok: true; evidence: readonly { id: string; kind: EvidenceKind; subject: string }[]; summary: unknown };
@@ -63,6 +64,16 @@ function digestOf(payload: unknown): string {
   return createHash('sha256').update(JSON.stringify(payload ?? null)).digest('hex');
 }
 
+/**
+ * Null when `plan` is still the current draft (same version and scope): evidence binds to the
+ * plan the request started from, never to a revision made while a search was running.
+ */
+function movedSince(plan: Plan): EvidenceFailure | null {
+  const cur = generalStore.getPlan(plan.id);
+  if (cur && cur.state === 'draft' && cur.version === plan.version && cur.scopeDigest === plan.scopeDigest) return null;
+  return fail(409, 'general_plan_changed', 'the plan changed while the search ran; search again for its current version');
+}
+
 function record(plan: Plan, kind: EvidenceKind, subject: string, payload: unknown, recordedBy: 'daemon' | 'model', headSha: string | null = null): Evidence {
   const e: Evidence = {
     id: `ev_${randomUUID()}`, planId: plan.id, planVersion: plan.version, kind, subject,
@@ -91,21 +102,28 @@ export function recordMemoryEvidence(ctx: Ctx, body: Record<string, unknown>): E
   const agent = mission?.agent_name ?? '';
   let role: string | null = null;
   try { role = loadConfig(agent).role ?? null; } catch { role = null; }
-  const searches = parsed.data.map((q) => {
-    const r = searchMemoryHits(q, undefined, { includeGlobal: true, reader: { agent, role } });
-    return { query: q, count: r.count, hits: r.hits.map((h) => ({ id: h.id, scope: h.scope, file: h.file ?? null })) };
-  });
+  // Each project of the scope, as a mission of that project reads it; none = global, agent and
+  // role rules only. A project filter is always set: without one the reader filter is not applied.
+  const projects: (string | null)[] = plan.scope.repos.length ? [...new Set(plan.scope.repos.map((r) => r.repo))].sort() : [null];
+  const searches = parsed.data.flatMap((q) => projects.map((project) => {
+    const r = searchMemoryHits(q, undefined, { project, includeGlobal: true, reader: { agent, role } });
+    return { query: q, project, count: r.count, hits: r.hits.map((h) => ({ id: h.id, scope: h.scope, file: h.file ?? null })) };
+  }));
   const payload = { searches, at: Date.now() };
   const e = record(plan, 'memory', '', payload, 'daemon');
-  return { ok: true, evidence: [{ id: e.id, kind: e.kind, subject: e.subject }], summary: searches.map((s) => ({ query: s.query, count: s.count })) };
+  return { ok: true, evidence: [{ id: e.id, kind: e.kind, subject: e.subject }], summary: searches.map((s) => ({ query: s.query, project: s.project, count: s.count })) };
 }
 
 // ── inventory ("already solved?") ─────────────────────────────────────────
 
 const BRANCH_RE = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/;
 
-async function git(cwd: string, args: string[]): Promise<{ code: number; stdout: string }> {
-  const r = await getHost().execAsync('git', ['-C', cwd, ...args], { timeout: 15_000, maxBuffer: 4 * 1024 * 1024 });
+/**
+ * Git on exactly the project's own repository: `--git-dir` is fixed, so neither a parent folder
+ * nor a `.git` file pointing elsewhere is consulted (`projectPath` requires a real `.git` folder).
+ */
+async function git(repoPath: string, args: string[]): Promise<{ code: number; stdout: string }> {
+  const r = await getHost().execAsync('git', ['--git-dir', join(repoPath, '.git'), '--work-tree', repoPath, ...args], { timeout: 15_000, maxBuffer: 4 * 1024 * 1024 });
   return { code: r.code ?? 1, stdout: r.stdout ?? '' };
 }
 
@@ -117,11 +135,17 @@ export async function branchHead(repoPath: string, branch: string): Promise<stri
   return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
 }
 
-/** The project's working directory as a canonical path, or null. */
+/**
+ * The project's working directory as a canonical path, or null. Only a checkout with its own
+ * `.git` folder: a `.git` file (linked worktree, or a pointer to another checkout) or a link is
+ * refused, so the evidence is read from the project's repository and no other.
+ */
 export function projectPath(slug: string): string | null {
   try {
     const cwd = resolveProjectCwd(slug).cwd;
-    return cwd ? realpathSync.native(cwd) : null;
+    if (!cwd) return null;
+    const path = realpathSync.native(cwd);
+    return lstatSync(join(path, '.git')).isDirectory() ? path : null;
   } catch {
     return null;
   }
@@ -155,6 +179,8 @@ export async function recordInventoryEvidence(ctx: Ctx, body: Record<string, unk
     for (const q of parsed.data) {
       const args = ['grep', '-n', '-I', '-i', '-F', '--max-count=3', '-e', q, head, '--', ...entry.paths];
       const r = await git(repoPath, args).catch(() => ({ code: 2, stdout: '' }));
+      // 0 = hits, 1 = none; anything else (timeout, output cap, git error) is no search.
+      if (r.code !== 0 && r.code !== 1) return fail(502, 'general_inventory_failed', `the code search for "${q}" in ${repo} did not complete; try again`);
       const lines = r.code === 0 ? r.stdout.split('\n').filter(Boolean) : [];
       const needle = q.toLowerCase();
       const taskHits = tasks
@@ -162,10 +188,12 @@ export async function recordInventoryEvidence(ctx: Ctx, body: Record<string, unk
         .slice(0, 10).map((t) => ({ id: t.id, title: t.title, status: t.status }));
       searches.push({
         query: q, codeHits: lines.length, code: lines.slice(0, 20).map((l) => l.slice(head.length + 1, head.length + 1 + 300)),
-        grepError: r.code > 1, tasks: taskHits,
+        tasks: taskHits,
       });
     }
     const payload = { targetBranch: entry.targetBranch, paths: entry.paths, headSha: head, searches, at: Date.now() };
+    const moved = movedSince(plan);
+    if (moved) return moved;
     const e = record(plan, 'inventory', repo, payload, 'daemon', head);
     out.push({ id: e.id, kind: e.kind, subject: e.subject });
     summary.push({ repo, targetBranch: entry.targetBranch, headSha: head, searches: searches.map((s) => ({ query: s.query, codeHits: s.codeHits, tasks: s.tasks.length })) });
@@ -204,17 +232,16 @@ export function recordUpstreamVerdict(ctx: Ctx, body: Record<string, unknown>): 
 }
 
 /** A daemon-run upstream search or fetch, stored as `search` (counts), `search_failed` or `check` (both do not). */
-export function recordUpstreamRun(ctx: Ctx, planId: unknown, mode: 'search' | 'search_failed' | 'check', result: unknown): EvidenceResult {
-  const plan = draftPlan(ctx, planId);
-  if ('ok' in plan) return plan;
+export function recordUpstreamRun(plan: Plan, mode: 'search' | 'search_failed' | 'check', result: unknown): EvidenceResult {
+  const moved = movedSince(plan);
+  if (moved) return moved;
   const e = record(plan, 'upstream', '', { mode, result, at: Date.now() }, 'daemon');
   return { ok: true, evidence: [{ id: e.id, kind: e.kind, subject: e.subject }], summary: result };
 }
 
-/** The plan a daemon upstream run will bind to, checked before the network is used. */
-export function upstreamTarget(ctx: Ctx, planId: unknown): EvidenceFailure | null {
-  const plan = draftPlan(ctx, planId);
-  return 'ok' in plan ? plan : null;
+/** The plan a daemon upstream run will bind to, read before the network is used. */
+export function upstreamTarget(ctx: Ctx, planId: unknown): Plan | EvidenceFailure {
+  return draftPlan(ctx, planId);
 }
 
 // ── license ───────────────────────────────────────────────────────────────
@@ -276,6 +303,10 @@ function toSteps(input: z.infer<typeof stepSchema>[]): PlanStep[] | EvidenceFail
   const steps: PlanStep[] = [];
   for (const s of input) {
     const repo = s.repo ?? null;
+    // A repo without its branch would fall out of the scope and skip the inventory (any kind of step).
+    if ((repo === null) !== ((s.targetBranch ?? null) === null)) {
+      return fail(400, 'general_plan_invalid', `step ${s.id}: repo and targetBranch go together`);
+    }
     const repoPath = repo ? projectPath(repo) : null;
     if (repo && !repoPath) return fail(400, 'general_repo_unavailable', `project ${repo} is unknown or its working directory is not reachable`);
     steps.push({
