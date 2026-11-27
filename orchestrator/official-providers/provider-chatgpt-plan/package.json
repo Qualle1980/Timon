@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js"
+  },
   "timon": {
     "id": "provider-chatgpt-plan",
     "apiVersion": 18,
@@ -53,6 +57,11 @@
         "default": false
       }
     ],
+    "client": {
+      "slots": ["settings.provider.section"],
+      "external": ["react", "@timon/ui"],
+      "mode": "esm"
+    },
     "license": {
       "required": false
     }

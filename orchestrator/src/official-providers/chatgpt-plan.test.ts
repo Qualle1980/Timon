@@ -167,6 +167,7 @@ function openTurn(options: {
 
 test('manifest: ChatGPT Plan, oauthSession, hosts, settings defaults off (wrong: API-key provider shape)', () => {
   const json = JSON.parse(readFileSync(new URL('../../official-providers/provider-chatgpt-plan/package.json', import.meta.url), 'utf8')) as {
+    exports?: Record<string, string>;
     timon: {
       id: string;
       apiVersion: number;
@@ -176,6 +177,7 @@ test('manifest: ChatGPT Plan, oauthSession, hosts, settings defaults off (wrong:
       provider: { oauthSession: boolean; backends: Array<{ id: string }> };
       http: { hosts: Array<{ host: string; why: string }> };
       settings: Array<{ key: string; type: string; default?: unknown; label: string }>;
+      client?: { slots: string[]; external: string[]; mode: string };
     };
   };
   assert.equal(json.timon.id, 'provider-chatgpt-plan');
@@ -196,6 +198,10 @@ test('manifest: ChatGPT Plan, oauthSession, hosts, settings defaults off (wrong:
   assert.equal(consent?.default, false);
   assert.match(consent?.label ?? '', /ChatGPT plan|autonomous|revoke/i);
   assert.equal(new URL(OAUTH_SESSION_SPEC.endpoints.jwks).hostname, OAUTH_SESSION_SPEC.allowedJwksHost);
+  assert.equal(json.exports?.['./client'], './lib/client.js');
+  assert.deepEqual(json.timon.client?.slots, ['settings.provider.section']);
+  assert.deepEqual(json.timon.client?.external, ['react', '@timon/ui']);
+  assert.equal(json.timon.client?.mode, 'esm');
 });
 
 test('switch off -> no dialect, no profile, no auth routes (wrong: register anyway)', () => {
