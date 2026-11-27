@@ -151,6 +151,14 @@ export interface ProducerRun {
   readonly model: string | null;
 }
 
+/**
+ * Result of P15 `independentReviewRoute` (review-independence.ts:67, c1b26d4b), mirrored here
+ * because S0 may not import P15; P15 hands it in through a function parameter.
+ */
+export type ReviewRoute =
+  | { ok: true; backend: string; model: string | null; switched: boolean }
+  | { ok: false; reason: string; builders: string; cause: 'unknown' | 'none' };
+
 export interface WorkerChoice {
   backend: string;
   model: string | null;
@@ -193,7 +201,8 @@ export type TurnEvent =
   | { type: 'user_event' }
   | { type: 'turn_complete'; outcome?: string | null }
   | { type: 'retry_scheduled' }
-  | { type: 'steer_native' }
+  /** `into`: the turn id this one is merged into (`general_turns.merged_into`). */
+  | { type: 'steer_native'; into?: string }
   | { type: 'steer_queued' }
   | { type: 'restart' };
 
