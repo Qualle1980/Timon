@@ -76,6 +76,10 @@ interface HarnessOptions {
   conversion?: boolean;
   root?: string | null;
   effect?: (ctx: EffectContext) => Promise<unknown>;
+  /** The host tools switch, read at each check; absent = no switch wired. */
+  enabled?: { on: boolean };
+  /** Overrides `unattended` with a live answer. */
+  unattendedNow?: () => boolean;
 }
 
 function tool(registry: ToolRegistry, name: string, effect: ToolEffect, cls: ToolClass): void {
@@ -109,10 +113,11 @@ function harness(opts: HarnessOptions = {}): Harness {
       cards.push(r);
       return opts.answer ? opts.answer(r) : { kind: 'allow' };
     }),
-    isUnattended: () => opts.unattended ?? false,
+    isUnattended: () => (opts.unattendedNow ? opts.unattendedNow() : opts.unattended ?? false),
     hasWorktree: () => opts.worktree ?? true,
     emitEvent: (missionId, type, payload) => { events.push({ missionId, type, payload }); },
     redact: (text) => text.replaceAll('SECRET', '[redacted]'),
+    ...(opts.enabled ? { isEnabled: () => opts.enabled!.on } : {}),
   };
   const executor = createExecutor(deps);
   const req = (name: string, input: unknown, over: Partial<ToolCallRequest> = {}): ToolCallRequest => ({
@@ -205,6 +210,70 @@ test('same callId twice: one card, one effect, the second call gets the stored r
   assert.equal(codeOf(second), 'ok');
   assert.equal(h.runs.length, 1, 'effect counter stays 1');
   assert.equal(h.cards.length, 1, 'no second card');
+});
+
+test('a retry with the same callId gets the first output back, same shape, same redaction', async () => {
+  // Wrong variant caught: the replay returns the stored summary (a redacted,
+  // clipped JSON string) instead of the output object, so a driver that lost
+  // the first response cannot read `output.content` from the retry.
+  const content = `token SECRET ${'x'.repeat(5000)}`;
+  const h = harness({ effect: async () => ({ content, encoding: 'utf8', truncated: false, bytesRead: content.length }) });
+  const first = await h.executor.callTool(h.req('file_read', { path: 'a.txt' }));
+  const again = await h.executor.callTool(h.req('file_read', { path: 'a.txt' }));
+  assert.equal(codeOf(first), 'ok');
+  assert.equal(codeOf(again), 'ok');
+  assert.equal(h.runs.length, 1);
+  const out = (first as { output: { content: string } }).output;
+  assert.equal(typeof out, 'object');
+  assert.ok(!out.content.includes('SECRET'), 'the first output is redacted like the stored one');
+  assert.equal(out.content.length, content.length - 'SECRET'.length + '[redacted]'.length, 'not clipped');
+  assert.deepEqual((again as { output: unknown }).output, out);
+  // The parallel twin path (stored result read under the mutex) answers the same.
+  const h2 = harness({ effect: async () => ({ content, n: 1 }) });
+  const [a, b] = await Promise.all([
+    h2.executor.callTool(h2.req('file_read', { path: 'a.txt' })),
+    h2.executor.callTool(h2.req('file_read', { path: 'a.txt' })),
+  ]);
+  assert.deepEqual((b as { output: unknown }).output, (a as { output: unknown }).output);
+});
+
+test('switch turned off while a call waits in the queue: denied, effect not run', async () => {
+  // Wrong variant caught: the switch is read only before the call joins the
+  // mission queue, so a read queued behind a slow git call still runs after
+  // the operator turned host tools off.
+  const sw = { on: true };
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const h = harness({
+    enabled: sw,
+    effect: async (ctx) => {
+      if ((ctx.input as { path: string }).path === 'slow.txt') await gate;
+      return { done: true };
+    },
+  });
+  const slow = h.executor.callTool(h.req('file_read', { path: 'slow.txt' }, { callId: 'c-slow' }));
+  const queued = h.executor.callTool(h.req('file_read', { path: 'a.txt' }, { callId: 'c-queued' }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.runs.length, 1, 'the slow call is running, the other one waits');
+  sw.on = false;
+  release();
+  assert.equal(codeOf(await slow), 'ok');
+  assert.equal(codeOf(await queued), 'denied');
+  assert.equal(h.runs.length, 1, 'the queued effect never started');
+  assert.equal(h.journal.get('m1', 'c-queued')!.state, 'denied');
+});
+
+test('mission becomes unattended while an ASK call waits for its card: denied before the effect', async () => {
+  // Wrong variant caught: unattended state read once before the card, so an
+  // approval that arrives after the person left still runs the write.
+  let unattended = false;
+  const h = harness({
+    unattendedNow: () => unattended,
+    answer: () => { unattended = true; return { kind: 'allow' }; },
+  });
+  const r = await h.executor.callTool(h.req('file_write', { path: 'a.txt', text: 'x' }));
+  assert.equal(codeOf(r), 'unattended_denied');
+  assert.equal(h.runs.length, 0);
 });
 
 test('same callId twice in parallel: still one effect', async () => {

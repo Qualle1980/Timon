@@ -284,6 +284,18 @@ export interface ClassifyContext {
   /** Branches no tool may write to, on top of main/master. */
   readonly protectedBranches?: readonly string[];
   readonly checkPaths: PathCheck;
+  /**
+   * Timon's own data folder (TIMON_HOME, real path) and the mission root's real
+   * path. Every path inside the home is a credential (daemon token, vault key,
+   * database), except inside a root that itself lies below the home (a task
+   * worktree under `worktrees/`).
+   */
+  readonly timonData?: TimonDataContext;
+}
+
+export interface TimonDataContext {
+  readonly home: string;
+  readonly realRoot: string | null;
 }
 
 export type ClassifyOutcome =

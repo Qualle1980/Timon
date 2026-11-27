@@ -8,7 +8,7 @@
  *   3. path check: every target path resolves inside the mission root
  *      (injected hook; S2 builds the real guard). A throwing hook refuses;
  *   4. BLOCK rules: conversion mission, protected branch, add-all pathspecs,
- *      .git paths, credential files;
+ *      .git paths, credential files, Timon's own data folder (TIMON_HOME);
  *   5. delete is at least ASK;
  *   6. the registered class.
  * The effective class is the strictest of steps 4-6: no rule lowers a
@@ -24,7 +24,7 @@ import {
 import type { ToolRegistry } from './registry.js';
 
 /** Bump whenever a rule below changes: it is part of every envelope digest, so old approvals lapse. */
-export const CLASSIFY_RULE_VERSION = 'p11-classify-1';
+export const CLASSIFY_RULE_VERSION = 'p11-classify-2';
 
 /** Never written by a tool, whatever the mission's configuration adds. */
 const ALWAYS_PROTECTED = ['main', 'master'] as const;
@@ -51,6 +51,30 @@ function segments(path: string): string[] {
 function isGitDirPath(path: string): boolean {
   // `.git` itself, `.git.` / `.git ` (Win32 strips them), and the 8.3 alias `GIT~1`.
   return segments(path).some((s) => s === '.git' || /^git~\d+$/.test(s));
+}
+
+/** Separator- and (on Windows) case-folded form for prefix comparison. */
+function foldPath(path: string): string {
+  const p = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? p.toLowerCase() : p;
+}
+
+function isInside(child: string, parent: string): boolean {
+  const c = foldPath(child);
+  const p = foldPath(parent);
+  return c === p || c.startsWith(`${p}/`);
+}
+
+/**
+ * A resolved path inside Timon's own data folder: the daemon token, the vault
+ * key, the database. A root strictly below the home (a task worktree) keeps
+ * its own files; the home itself as a root keeps nothing.
+ */
+function isTimonDataPath(path: string, data: ClassifyContext['timonData']): boolean {
+  if (!data || !isInside(path, data.home)) return false;
+  const root = data.realRoot;
+  const rootBelowHome = root !== null && isInside(root, data.home) && foldPath(root) !== foldPath(data.home);
+  return !(rootBelowHome && isInside(path, root));
 }
 
 function isCredentialPath(path: string): boolean {
@@ -100,6 +124,8 @@ function blockRule(effect: ToolEffect, raw: RequestedTarget, resolved: ResolvedT
   const allPaths = [...(raw.paths ?? []), ...resolved.paths, ...resolved.pathspecs];
   if (allPaths.some(isGitDirPath)) return 'block.git_dir';
   if (allPaths.some(isCredentialPath)) return 'block.credential_file';
+  // Resolved paths only: they are real and absolute, the raw ones are relative to the root.
+  if (resolved.paths.some((p) => isTimonDataPath(p, ctx.timonData))) return 'block.credential_file';
   return null;
 }
 

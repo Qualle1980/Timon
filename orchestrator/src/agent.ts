@@ -4536,6 +4536,17 @@ export function isAutonomousMission(m: { source_channel: string | null; task_id:
   return !!m.source_channel && AUTONOMOUS_CHANNELS.has(m.source_channel);
 }
 
+/**
+ * P11: whether nobody can answer a host tool card on this mission. A missing
+ * row counts as unattended. Every dispatched task mission is autonomous here,
+ * so the write tools, which need a task worktree, are refused on it without a
+ * card (open design question, see host-tools/wiring.test.ts).
+ */
+export function hostToolMissionUnattended(missionId: string): boolean {
+  const mission = dbApi.getMission(missionId);
+  return !mission || isAutonomousMission(mission);
+}
+
 /** Missions with ≥1 pending HUMAN permission card. The reaper does NOT
  *  kill a "hung" turn whose only block is this wait: the user may be
  *  slow to click. Autonomous missions, on the other hand, are
@@ -6359,10 +6370,7 @@ function openMissionSession(
       agentName,
       // Loaded here, not at module load: `permissions.ts` imports this file.
       requestPermission: async (input) => (await import('./permissions.js')).requestPermission(input),
-      isUnattended: (id) => {
-        const mission = dbApi.getMission(id);
-        return !mission || isAutonomousMission(mission);
-      },
+      isUnattended: hostToolMissionUnattended,
     })
     : null;
   const host: RemoteSessionHost = {

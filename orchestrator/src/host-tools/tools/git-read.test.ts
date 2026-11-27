@@ -169,6 +169,81 @@ test('git_diff supports staged|worktree, optional paths, and truncates at 512 Ki
   assert.ok(pathDiff.ok, pathDiff.ok ? '' : pathDiff.error);
 });
 
+test('git_diff with a path spelled "--no-textconv" still disables the textconv driver', {
+  skip: !hasGit,
+}, async () => {
+  // Wrong variant caught: the neutralizer scans the whole argv, takes the path
+  // after `--` for the option, omits the real `--no-textconv`, and the
+  // repository's textconv driver runs as Timon.
+  const { root, marker, env } = fixtureRepo(false);
+  const script = path.join(root, '..', `textconv-${n}.sh`);
+  fs.writeFileSync(script, `#!/bin/sh\necho fired > "${marker.replace(/\\/g, '/')}"\ncat "$1"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(root, '.gitattributes'), '*.txt diff=conv\n');
+  const set = spawnSync('git', ['-C', root, 'config', 'diff.conv.textconv', script.replace(/\\/g, '/')], { env, encoding: 'utf8' });
+  assert.equal(set.status, 0, set.stderr);
+  // The trap is live under a plain git.
+  spawnSync('git', ['-C', root, 'diff', '--', 'a.txt'], { env, encoding: 'utf8', timeout: 30_000 });
+  assert.ok(fs.existsSync(marker), 'plain git diff must run the textconv driver');
+  fs.rmSync(marker, { force: true });
+
+  const out = await gitDiffEffect(targetFor(root), { scope: 'worktree', paths: ['--no-textconv', 'a.txt'] }, { env });
+  assert.ok(out.ok, out.ok ? '' : out.error);
+  assert.match(out.ok ? out.diff : '', /world/);
+  assert.ok(!fs.existsSync(marker), 'the textconv driver must not run');
+});
+
+test('git tools refuse a root that is a subfolder of a checkout', {
+  skip: !hasGit,
+}, async () => {
+  // Wrong variant caught: git discovers the enclosing repository from the
+  // subfolder and git_log / git_diff return history and changes outside the root.
+  const { root, env } = fixtureRepo(false);
+  const sub = path.join(root, 'sub');
+  fs.mkdirSync(sub);
+  fs.writeFileSync(path.join(sub, 'b.txt'), 'b\n');
+  const log = await gitLogEffect(targetFor(sub), {}, { env });
+  assert.equal(log.ok, false, 'git_log from a subfolder must be refused');
+  const diff = await gitDiffEffect(targetFor(sub), { scope: 'worktree' }, { env });
+  assert.equal(diff.ok, false, 'git_diff from a subfolder must be refused');
+  assert.doesNotMatch(diff.ok ? diff.diff : '', /world/);
+  const status = await gitStatusEffect(targetFor(sub), {}, { env });
+  assert.equal(status.ok, false, 'git_status from a subfolder must be refused');
+  // The checkout's own root still works.
+  const own = await gitLogEffect(targetFor(root), {}, { env });
+  assert.ok(own.ok, own.ok ? '' : own.error);
+});
+
+test('runNeutralGit pins discovery: ceiling at the root\'s parent, no GIT_DIR, toplevel must be the root', async () => {
+  // Wrong variants caught, each on its own: (a) no GIT_CEILING_DIRECTORIES (or
+  // a caller's GIT_DIR / GIT_WORK_TREE kept), so git may find an enclosing
+  // repository; (b) git's reported toplevel never compared with the root, so a
+  // checkout found elsewhere is used.
+  const { runNeutralGit } = await import('./git-run.js');
+  const root = path.join(base, `pin${n++}`);
+  fs.mkdirSync(root, { recursive: true });
+  const real = fs.realpathSync.native(root);
+  const seen: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
+  const fake = (top: string) => async (args: readonly string[], opts: { env: NodeJS.ProcessEnv }) => {
+    seen.push({ args, env: opts.env });
+    if (args.includes('rev-parse')) return { code: 0, stdout: `${top}\n`, stderr: '' };
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const env = { ...gitEnv(), GIT_DIR: path.join(base, 'elsewhere', '.git'), GIT_WORK_TREE: base };
+  const ok = await runNeutralGit(['log', '--max-count=1'], root, { env, exec: fake(real) });
+  assert.ok(ok.ok, ok.ok ? '' : ok.error);
+  for (const call of seen) {
+    const keys = Object.keys(call.env).map((k) => k.toUpperCase());
+    assert.ok(!keys.includes('GIT_DIR') && !keys.includes('GIT_WORK_TREE'), 'a caller GIT_DIR must not reach git');
+    assert.equal(call.env.GIT_CEILING_DIRECTORIES, path.dirname(real));
+  }
+  assert.ok(seen.some((c) => c.args.includes('log')));
+
+  seen.length = 0;
+  const refused = await runNeutralGit(['log', '--max-count=1'], root, { env, exec: fake(base) });
+  assert.equal(refused.ok, false, 'a toplevel other than the root is refused');
+  assert.ok(!seen.some((c) => c.args.includes('log')), 'the command itself never runs');
+});
+
 test('git read tools register as SAFE git_read version 1', () => {
   // Wrong variant caught: wrong class/effect or a free-form argv field on the schema.
   const r = new ToolRegistry();

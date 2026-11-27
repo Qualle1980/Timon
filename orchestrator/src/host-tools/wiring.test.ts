@@ -135,6 +135,48 @@ test('turning the switch off stops a session that is already open', async () => 
   }
 });
 
+test('the daemon token is blocked for file_read and file_write under a root that contains TIMON_HOME', async () => {
+  // Wrong variant caught: credential rules keyed on file names only — a chat
+  // rooted at the operator's home reads `.timon/daemon-token` (superadmin bearer).
+  const { TIMON_HOME, DAEMON_TOKEN_FILE } = await import('../paths.js');
+  fs.writeFileSync(DAEMON_TOKEN_FILE, 'p11-daemon-token-must-not-leak');
+  const root = fs.realpathSync.native(path.dirname(TIMON_HOME));
+  const id = randomUUID();
+  dbApi.createMission(id, 'p11-wiring-witness', 'host tools');
+  dbApi.setMissionCwdOverride(id, root);
+  const tools = toolsFor(id);
+  const rel = path.join(path.basename(TIMON_HOME), 'daemon-token');
+  const r = await tools.callTool(req(tools.tools, 'file_read', 'tok-1', { path: rel }));
+  assert.equal(r.ok, false);
+  assert.equal((r as { error: { code: string } }).error.code, 'blocked');
+  assert.equal((r as { error: { ruleId?: string } }).error.ruleId, 'block.credential_file');
+  assert.doesNotMatch(JSON.stringify(r), /p11-daemon-token-must-not-leak/);
+  const w = await tools.callTool(req(tools.tools, 'file_write', 'tok-2', { path: rel, content: 'x', expected: { kind: 'absent' } }));
+  assert.equal((w as { error: { code: string } }).error.code, 'blocked');
+  assert.equal(fs.readFileSync(DAEMON_TOKEN_FILE, 'utf8'), 'p11-daemon-token-must-not-leak');
+});
+
+test('a dispatched task mission with its worktree is unattended: writes are refused without a card (design question)', async () => {
+  // Documents the production combination, not a wish: `isAutonomousMission`
+  // treats every mission with a task_id as unattended, and the write tools need
+  // a task worktree, so a dispatched coding mission never reaches a write card.
+  // Wrong variant caught: a test-only predicate that hides this combination.
+  const { hostToolMissionUnattended } = await import('../agent.js');
+  const { db } = await import('../db.js');
+  const m = mission('x', { channel: 'dispatcher' });
+  const taskId = randomUUID();
+  dbApi.createTask(taskId, 'p11 task', 'p11-wiring-witness', { type: 'code' });
+  db.prepare('UPDATE tasks SET mission_id = ?, worktree_path = ? WHERE id = ?').run(m.id, m.root, taskId);
+  db.prepare('UPDATE missions SET task_id = ? WHERE id = ?').run(taskId, m.id);
+  assert.equal(hostToolMissionUnattended(m.id), true);
+  const tools = missionHostTools({ missionId: m.id, agentName: 'p11-wiring-witness', requestPermission, isUnattended: hostToolMissionUnattended });
+  const before = cards.length;
+  const r = await tools.callTool(req(tools.tools, 'file_write', 'disp-1', { path: 'new.txt', content: 'y', expected: { kind: 'absent' } }));
+  assert.equal((r as { error: { code: string } }).error.code, 'unattended_denied');
+  assert.equal(cards.length, before);
+  assert.equal(fs.existsSync(path.join(m.root, 'new.txt')), false);
+});
+
 test('git runs with the system allowlist, never the daemon\'s secrets', () => {
   // Wrong variant: the daemon's process.env handed to git.
   process.env.TIMON_VAPID_PRIVATE_KEY = 'p11-secret-must-not-pass';

@@ -8,8 +8,15 @@
  * overridden — the fixed `-c` pairs alone do not cover those. A scan that
  * fails stops the call. The mission root is the working directory; argv is
  * built by the tool from typed input, never taken from the agent.
+ *
+ * The root must be the top of its own checkout: git never searches above it
+ * (GIT_CEILING_DIRECTORIES), and `rev-parse --show-toplevel` must name the
+ * root itself. A root that is a subfolder of a larger checkout would
+ * otherwise read the enclosing repository's history and changes.
  */
 import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import * as nodePath from 'node:path';
 import { promisify } from 'node:util';
 import {
   gitScanArgs, gitToplevelArgs, neutralGitCall, neutralGitEnv, parseGitConfigList, type GitConfigEntry,
@@ -62,14 +69,43 @@ export interface RunGitOptions {
   readonly extraEnv?: Readonly<Record<string, string>>;
 }
 
-export async function runNeutralGit(
+type GitOutcome = { ok: true; stdout: string } | { ok: false; error: string };
+
+/** Variables that would point git at another repository than the root's, or move the search ceiling. */
+const DISCOVERY_VARIABLES: readonly string[] = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+];
+
+function realOrNull(path: string): string | null {
+  try { return realpathSync.native(path); } catch { return null; }
+}
+
+function samePath(a: string, b: string): boolean {
+  const na = nodePath.resolve(a);
+  const nb = nodePath.resolve(b);
+  return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
+/** The base environment with repository discovery pinned to `root`. */
+function discoveryEnv(base: NodeJS.ProcessEnv, root: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base };
+  for (const key of Object.keys(env)) {
+    const k = process.platform === 'win32' ? key.toUpperCase() : key;
+    if (DISCOVERY_VARIABLES.includes(k)) delete env[key];
+  }
+  const parent = nodePath.dirname(root);
+  // git stops before it enters the parent: a `.git` above the root is never found.
+  if (parent !== root) env.GIT_CEILING_DIRECTORIES = parent;
+  return env;
+}
+
+async function runOnce(
   argv: readonly string[],
   root: string,
-  ctx: GitRunContext,
-  options: RunGitOptions = {},
-): Promise<{ ok: true; stdout: string } | { ok: false; error: string }> {
-  const env = ctx.env ?? process.env;
-  const exec = ctx.exec ?? defaultGitExec;
+  env: NodeJS.ProcessEnv,
+  exec: GitExec,
+  options: RunGitOptions,
+): Promise<GitOutcome> {
   // Submodule naming (merge, rebase, ...) is not needed by any host tool: refuse rather than half-neutralize.
   if (gitToplevelArgs(argv) !== null) return { ok: false, error: 'git refused: command not supported by host tools' };
   let entries: GitConfigEntry[] | null = null;
@@ -93,4 +129,24 @@ export async function runNeutralGit(
     return { ok: false, error: r.stderr.trim() || `git exited ${r.code}` };
   }
   return { ok: true, stdout: r.stdout };
+}
+
+export async function runNeutralGit(
+  argv: readonly string[],
+  root: string,
+  ctx: GitRunContext,
+  options: RunGitOptions = {},
+): Promise<GitOutcome> {
+  const exec = ctx.exec ?? defaultGitExec;
+  const realRoot = realOrNull(root);
+  if (realRoot === null) return { ok: false, error: 'git refused: the mission root does not exist' };
+  const env = discoveryEnv(ctx.env ?? process.env, realRoot);
+  // The checkout git finds must be the root itself, not one that encloses it.
+  const top = await runOnce(['rev-parse', '--show-toplevel'], realRoot, env, exec, {});
+  if (!top.ok) return { ok: false, error: `git refused: the mission root is not the top of a git checkout (${top.error})` };
+  const reported = realOrNull(top.stdout.trim());
+  if (reported === null || !samePath(reported, realRoot)) {
+    return { ok: false, error: 'git refused: the mission root is not the top of its git checkout' };
+  }
+  return runOnce(argv, realRoot, env, exec, options);
 }

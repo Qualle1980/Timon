@@ -640,6 +640,16 @@ export function localRemoteProblem(
 }
 
 /**
+ * The command's arguments up to its first `--`. An option value that is itself
+ * `--` cuts the list short, which only adds flags or refuses: the safe side.
+ */
+function optionsBeforeDoubleDash(args: readonly string[], commandIndex: number): readonly string[] {
+  const rest = args.slice(commandIndex + 1);
+  const end = rest.indexOf('--');
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+/**
  * The arguments and environment of a daemon git call. `entries` is the result
  * of the scan `gitScanArgs` asked for, null when none was needed: a scan that
  * failed stops the call instead (`generic.ts`). `refused`: the call must not
@@ -692,11 +702,14 @@ export function neutralGitCall(
   const { commandIndex } = parseCall(args);
   const command = commandIndex >= 0 ? args[commandIndex]! : '';
   const flags: string[] = [];
-  if (DIFF_COMMANDS.has(command)) flags.push(...['--no-ext-diff', '--no-textconv'].filter((flag) => !args.includes(flag)));
+  // Only the options before `--` count: after it every argument is a path, and a
+  // path spelled `--no-textconv` must not stand in for the option it names.
+  const commandOptions = optionsBeforeDoubleDash(args, commandIndex);
+  if (DIFF_COMMANDS.has(command)) flags.push(...['--no-ext-diff', '--no-textconv'].filter((flag) => !commandOptions.includes(flag)));
   if (SUBMODULE_STATUS_COMMANDS.has(command)) flags.push('--ignore-submodules=dirty');
-  if (QUIET_COMMANDS.has(command) && !args.includes('--quiet') && !args.includes('-q')) flags.push('--quiet');
+  if (QUIET_COMMANDS.has(command) && !commandOptions.includes('--quiet') && !commandOptions.includes('-q')) flags.push('--quiet');
   if (NO_RECURSE_COMMANDS.has(command)) flags.push('--no-recurse-submodules');
-  if (command === 'commit' && !args.slice(commandIndex + 1).some((a) => COMMIT_MESSAGE.test(a))) {
+  if (command === 'commit' && !commandOptions.some((a) => COMMIT_MESSAGE.test(a))) {
     return { refused: 'git refused: a commit by Timon carries its message on the command line' };
   }
   if (scanned.plantedUploadPack && UPLOAD_PACK_COMMANDS.has(command)) flags.push('--upload-pack=git-upload-pack');

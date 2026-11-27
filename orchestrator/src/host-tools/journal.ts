@@ -34,6 +34,8 @@ export interface HostToolCallRow {
   updated_at: number;
   result_digest: string | null;
   result_summary: string | null;
+  /** The redacted output of a succeeded call, canonical JSON: what a retry with the same callId gets back. */
+  result_output: string | null;
   error_code: string | null;
 }
 
@@ -78,6 +80,7 @@ export interface HostToolJournal {
     resultDigest: string | null,
     summary: string | null,
     errorCode?: ToolErrorCode | string | null,
+    output?: string | null,
   ): boolean;
   sweepRunning(): number;
   get(missionId: string, callId: string): HostToolCallRow | undefined;
@@ -88,7 +91,7 @@ type SqliteDb = Database.Database;
 
 const SELECT_ROW = `SELECT mission_id, call_id, digest, tool, version, class, rule, state,
   approval_digest, approved_by, consumed_at, created_at, updated_at,
-  result_digest, result_summary, error_code
+  result_digest, result_summary, result_output, error_code
   FROM host_tool_calls WHERE mission_id = ? AND call_id = ?`;
 
 function clipSummary(summary: string | null | undefined): string | null {
@@ -122,12 +125,16 @@ CREATE TABLE IF NOT EXISTS host_tool_calls (
   updated_at INTEGER NOT NULL,
   result_digest TEXT,
   result_summary TEXT,
+  result_output TEXT,
   error_code TEXT,
   PRIMARY KEY (mission_id, call_id)
 );
 CREATE INDEX IF NOT EXISTS idx_host_tool_calls_mission ON host_tool_calls(mission_id);
 CREATE INDEX IF NOT EXISTS idx_host_tool_calls_state ON host_tool_calls(state);
 `);
+    // A table made before result_output existed gets the column (additive).
+    const columns = database.prepare(`PRAGMA table_info(host_tool_calls)`).all() as Array<{ name: string }>;
+    if (!columns.some((c) => c.name === 'result_output')) database.exec(`ALTER TABLE host_tool_calls ADD COLUMN result_output TEXT`);
     schemaReady = true;
   };
 
@@ -243,6 +250,7 @@ WHERE mission_id = ? AND call_id = ?
     resultDigest: string | null,
     summary: string | null,
     errorCode?: ToolErrorCode | string | null,
+    output?: string | null,
   ): boolean => {
     ensureSchema();
     if (!isTerminalState(state)) return false;
@@ -256,6 +264,7 @@ UPDATE host_tool_calls SET
   updated_at = ?,
   result_digest = ?,
   result_summary = ?,
+  result_output = ?,
   error_code = COALESCE(?, error_code)
 WHERE mission_id = ? AND call_id = ? AND state IN (${placeholders})
 `).run(
@@ -263,6 +272,7 @@ WHERE mission_id = ? AND call_id = ? AND state IN (${placeholders})
       now,
       resultDigest,
       clipSummary(summary),
+      output ?? null,
       errorCode ?? null,
       missionId,
       callId,
@@ -289,7 +299,7 @@ WHERE state = 'running'
     return database.prepare(`
 SELECT mission_id, call_id, digest, tool, version, class, rule, state,
   approval_digest, approved_by, consumed_at, created_at, updated_at,
-  result_digest, result_summary, error_code
+  result_digest, result_summary, result_output, error_code
 FROM host_tool_calls
 WHERE mission_id = ?
 ORDER BY created_at ASC, call_id ASC

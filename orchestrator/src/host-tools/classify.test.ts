@@ -134,6 +134,27 @@ test('BLOCK rules: protected branches, add-all forms, .git paths, credential fil
   assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'docs/env.md' }), ctx())), 'SAFE:registered');
 });
 
+test('Timon\'s own data folder is a credential for read and write; a worktree below it keeps its files', () => {
+  // Wrong variant caught: credential rules keyed on file names only — the daemon
+  // token (`daemon-token`) and the rest of TIMON_HOME match none of them.
+  const home = '/home/u/.timon';
+  const rd = reg('file_read', 'read', 'SAFE');
+  const w = reg('file_write', 'write', 'SAFE');
+  const above = ctx({ root: '/home/u', timonData: { home, realRoot: '/home/u' } });
+  for (const p of ['.timon/daemon-token', '.timon/secret-key', '.timon/timon.db', '.timon/workspace/notes.md', '.timon']) {
+    assert.equal(show(classify(rd, req(rd, 'file_read', { path: p }), above)), 'BLOCK:block.credential_file', p);
+    assert.equal(show(classify(w, req(w, 'file_write', { path: p }), above)), 'BLOCK:block.credential_file', p);
+  }
+  assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'project/a.ts' }), above)), 'SAFE:registered');
+  // The home itself as the root protects everything in it.
+  const atHome = ctx({ root: home, timonData: { home, realRoot: home } });
+  assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'daemon-token' }), atHome)), 'BLOCK:block.credential_file');
+  // A task worktree under the home reads its own files, never the home's.
+  const wt = `${home}/worktrees/t1`;
+  const below = ctx({ root: wt, timonData: { home, realRoot: wt } });
+  assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'src/a.ts' }), below)), 'SAFE:registered');
+});
+
 test('envelope carries parsed input, resolved target and rule version', () => {
   // Wrong variant caught: envelope built from the raw request (unresolved
   // path) — the digest would not bind the file actually touched.

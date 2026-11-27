@@ -18,9 +18,11 @@
  *      digest_changed: updatedInput is never applied;
  *   5. right before the effect: classify again (path guard included) and
  *      compare the digest with the recorded one; any change voids the card;
- *   6. approve (CAS with the row digest) -> redeem (one-time, committed
- *      before the effect) -> effect on the RESOLVED target -> finish with a
- *      redacted summary and the digest of the full output.
+ *   6. switch and (for ASK) unattended state read again -> approve (CAS with
+ *      the row digest) -> redeem (one-time, committed before the effect) ->
+ *      effect on the RESOLVED target -> finish with a redacted summary, the
+ *      digest of the full output and the redacted output itself, which is
+ *      what the agent gets back, on the first call and on a replay alike.
  * SAFE and MONITOR skip the card but take the same approve -> redeem path;
  * MONITOR also emits a visible event before the effect.
  *
@@ -35,7 +37,7 @@ import type { ToolRegistry } from './registry.js';
 import {
   approvalToolUseId, canonicalJson, envelopeDigest, isTerminalState, sha256Hex,
   type ClassifyContext, type ClassifyOutcome, type JournalState, type PathCheck, type RegisteredTool,
-  type ResolvedTarget, type ToolCallEnvelope, type ToolCallRequest, type ToolError, type ToolErrorCode,
+  type ResolvedTarget, type TimonDataContext, type ToolCallEnvelope, type ToolCallRequest, type ToolError, type ToolErrorCode,
   type ToolResult, TOOL_ERROR_CODES, ToolEffectError,
 } from './types.js';
 
@@ -74,6 +76,8 @@ export interface MissionContext {
   readonly root: string | null;
   readonly conversionMission: boolean;
   readonly protectedBranches?: readonly string[];
+  /** Timon's data folder and the root's real path: classify blocks the folder as a credential. */
+  readonly timonData?: TimonDataContext;
 }
 
 export interface ExecutorDeps {
@@ -94,6 +98,12 @@ export interface ExecutorDeps {
   readonly emitEvent: (missionId: string, type: string, payload: unknown) => void;
   /** Removes secrets from text before it is stored or returned as an error. */
   readonly redact: (text: string) => string;
+  /**
+   * The host tools switch, read again right before each effect: a call that
+   * waited in the mission queue while it was turned off never starts.
+   * Absent = always on (tests without a switch).
+   */
+  readonly isEnabled?: () => boolean;
 }
 
 export interface HostToolExecutor {
@@ -161,8 +171,13 @@ function refusalState(code: ToolErrorCode): 'blocked' | 'failed' {
 /** The stored outcome of a finished call: no second card, no second effect. */
 function storedResult(row: HostToolCallRow): ToolResult {
   if (row.state === 'succeeded') {
-    // The redacted summary, not the original output: the journal never holds that.
-    return { ok: true, callId: row.call_id, state: 'succeeded', output: row.result_summary };
+    // The redacted output in its original shape: the same value the first call returned.
+    if (row.result_output !== null) {
+      try {
+        return { ok: true, callId: row.call_id, state: 'succeeded', output: JSON.parse(row.result_output) as unknown };
+      } catch { /* a damaged row: say so rather than hand back another shape */ }
+    }
+    return err(row.call_id, 'succeeded', 'outcome_unknown', `call ${row.call_id} succeeded but its output is not stored`);
   }
   const code = isErrorCode(row.error_code) ? row.error_code : row.state === 'unknown' ? 'outcome_unknown' : 'execution_failed';
   return err(row.call_id, row.state, code, `call ${row.call_id} already ended: ${row.state}`);
@@ -208,6 +223,7 @@ export function createExecutor(deps: ExecutorDeps): HostToolExecutor {
       root: m.root,
       conversionMission: m.conversionMission,
       ...(m.protectedBranches ? { protectedBranches: m.protectedBranches } : {}),
+      ...(m.timonData ? { timonData: m.timonData } : {}),
       checkPaths: deps.pathCheck,
     };
     return classify(deps.registry, request, ctx);
@@ -217,6 +233,20 @@ export function createExecutor(deps: ExecutorDeps): HostToolExecutor {
     let out: string;
     try { out = deps.redact(text); } catch { return '[redaction failed]'; }
     return out.length <= SUMMARY_MAX ? out : out.slice(0, SUMMARY_MAX);
+  };
+
+  /** Every string in the output redacted, the shape kept: what the agent gets, first call and replay alike. */
+  const redactOutput = (value: unknown): unknown => {
+    if (typeof value === 'string') return deps.redact(value);
+    if (Array.isArray(value)) return value.map(redactOutput);
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, redactOutput(v)]));
+    }
+    return value;
+  };
+
+  const enabled = (): boolean => {
+    try { return deps.isEnabled ? deps.isEnabled() : true; } catch { return false; }
   };
 
   /** Ends a refused call in the journal and returns the refusal. */
@@ -294,6 +324,13 @@ export function createExecutor(deps: ExecutorDeps): HostToolExecutor {
       approvedBy = `class:${cl.class}`;
     }
 
+    // Right before the effect: a call that waited in the queue (or on its card)
+    // must not start once host tools are off or nobody watches any more.
+    if (!enabled()) return refuse(request, 'denied', 'denied', 'host tools were switched off before the call started');
+    if (cl.class === 'ASK' && deps.isUnattended(missionId)) {
+      return refuse(request, 'denied', 'unattended_denied', `${tool.name} needs a person's approval and nobody watches this mission any more`, cl.ruleId);
+    }
+
     if (!journal.transition(missionId, callId, from, 'approved', { approval_digest: digest, approved_by: approvedBy })) {
       return err(callId, from, 'outcome_unknown', `call ${callId} changed state before approval`);
     }
@@ -326,8 +363,18 @@ export function createExecutor(deps: ExecutorDeps): HostToolExecutor {
     }
     let serialized: string;
     try { serialized = canonicalJson(output ?? null); } catch { serialized = 'null'; }
-    journal.finish(missionId, callId, 'succeeded', sha256Hex(serialized), safeRedact(serialized), null);
-    return { ok: true, callId, state: 'succeeded', output };
+    // The agent gets the redacted output, and a retry gets the very same value back.
+    let returned: unknown;
+    let stored: string;
+    try {
+      returned = redactOutput(JSON.parse(serialized) as unknown);
+      stored = canonicalJson(returned);
+    } catch {
+      returned = null;
+      stored = 'null';
+    }
+    journal.finish(missionId, callId, 'succeeded', sha256Hex(serialized), safeRedact(stored), null, stored);
+    return { ok: true, callId, state: 'succeeded', output: returned };
   }
 
   async function callTool(request: ToolCallRequest, signal?: AbortSignal): Promise<ToolResult> {

@@ -76,10 +76,25 @@ export interface FileReadOutput {
   readonly bytesRead: number;
 }
 
+/** The descriptor calls file_read makes; injectable so a test can count the bytes asked for. */
+export interface FileReadFs {
+  openSync(path: string): number;
+  fstatSync(fd: number): { size: number };
+  readSync(fd: number, buffer: Buffer, offset: number, length: number, position: number): number;
+  closeSync(fd: number): void;
+}
+
 export interface FileReadContext {
   /** Defaults to the real file system. */
-  readonly readFileSync?: (path: string) => Buffer;
+  readonly fs?: FileReadFs;
 }
+
+const realReadFs: FileReadFs = {
+  openSync: (p) => fs.openSync(p, 'r'),
+  fstatSync: (fd) => fs.fstatSync(fd),
+  readSync: (fd, buffer, offset, length, position) => fs.readSync(fd, buffer, offset, length, position),
+  closeSync: (fd) => fs.closeSync(fd),
+};
 
 export const fileReadTool: ToolDefinition<typeof fileReadInput> = {
   name: 'file_read',
@@ -104,18 +119,34 @@ export function fileReadEffect(
   if (!resolved) {
     throw new Error('file_read: missing resolved path');
   }
-  // Read the guard-approved path only — never join(root, input.path).
-  const readFileSync = ctx.readFileSync ?? ((p: string) => fs.readFileSync(p));
-  const whole = readFileSync(resolved);
+  // Read the guard-approved path only — never join(root, input.path). Only the
+  // requested range is read, through the descriptor: a slice of a huge file
+  // never loads the file.
+  const io = ctx.fs ?? realReadFs;
   const offset = input.offset ?? 0;
-  if (offset > whole.length) {
-    return { content: '', encoding: 'utf8', truncated: false, bytesRead: 0 };
-  }
-  const available = whole.length - offset;
   const maxReturn = Math.min(input.length ?? MAX_FILE_READ_BYTES, MAX_FILE_READ_BYTES);
-  const bytesRead = Math.min(available, maxReturn);
-  const slice = whole.subarray(offset, offset + bytesRead);
-  const truncated = bytesRead < available;
+  const fd = io.openSync(resolved);
+  let slice: Buffer;
+  let available: number;
+  try {
+    const size = io.fstatSync(fd).size;
+    if (offset > size) {
+      return { content: '', encoding: 'utf8', truncated: false, bytesRead: 0 };
+    }
+    available = size - offset;
+    const want = Math.min(available, maxReturn);
+    const buf = Buffer.alloc(want);
+    let got = 0;
+    while (got < want) {
+      const r = io.readSync(fd, buf, got, want - got, offset + got);
+      if (r <= 0) break; // the file shrank while it was read
+      got += r;
+    }
+    slice = buf.subarray(0, got);
+  } finally {
+    io.closeSync(fd);
+  }
+  const truncated = slice.length < available;
 
   if (isBinary(slice)) {
     return {

@@ -3,6 +3,7 @@
  * Each test names the wrong variant it catches and drives the production effect.
  */
 import { strict as assert } from 'node:assert';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -132,6 +133,62 @@ test('file_read truncates an oversized file and sets the truncated flag', () => 
   );
   assert.equal(out.truncated, true);
   assert.equal(Buffer.byteLength(out.content, out.encoding === 'base64' ? 'base64' : 'utf8'), 256 * 1024);
+});
+
+/** A sparse file of `size` bytes (no disk space used), or null when the platform cannot make one. */
+function sparseFile(file: string, size: number): string | null {
+  try {
+    fs.writeFileSync(file, '');
+    if (WIN) {
+      const r = spawnSync('fsutil', ['sparse', 'setflag', file], { encoding: 'utf8', windowsHide: true });
+      if (r.status !== 0) return null;
+    }
+    fs.truncateSync(file, size);
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+test('file_read of a small slice reads only that slice, never the whole file', () => {
+  // Wrong variant caught: the whole file loaded (readFileSync) before the cap is
+  // applied — a multi-gigabyte artifact blocks the daemon or exhausts its memory.
+  const { root } = sandbox();
+  const file = path.join(root, 'big.bin');
+  fs.writeFileSync(file, Buffer.alloc(8 * 1024 * 1024, 0x62));
+  const fd = fs.openSync(file, 'r+');
+  fs.writeSync(fd, 'tail-marker', 0, 'utf8');
+  fs.closeSync(fd);
+  const check = createPathCheck();
+  const approved = check(['big.bin'], root);
+  assert.ok(approved.ok);
+  const reads: number[] = [];
+  const spy = {
+    openSync: (p: string) => fs.openSync(p, 'r'),
+    fstatSync: (fd: number) => fs.fstatSync(fd),
+    readSync: (fd: number, buf: Buffer, off: number, len: number, pos: number) => { reads.push(len); return fs.readSync(fd, buf, off, len, pos); },
+    closeSync: (fd: number) => fs.closeSync(fd),
+  };
+  const out = fileReadEffect({ root, paths: approved.resolved, refs: [], pathspecs: [] }, { path: 'big.bin', offset: 4, length: 7 }, { fs: spy });
+  assert.equal(out.content, '-marker');
+  assert.equal(out.truncated, true);
+  assert.ok(reads.length > 0, 'the bytes come through the descriptor');
+  assert.ok(reads.reduce((a, b) => a + b, 0) <= 7, `asked for ${reads.join('+')} bytes, at most the slice`);
+});
+
+test('file_read of a sparse file above 2 GiB returns the slice', (t) => {
+  // Wrong variant caught: readFileSync of the whole file (throws ERR_FS_FILE_TOO_LARGE above 2 GiB, or loads gigabytes).
+  const { root } = sandbox();
+  const file = sparseFile(path.join(root, 'huge.bin'), 3 * 1024 * 1024 * 1024);
+  if (!file) { t.skip('no sparse file on this platform'); return; }
+  const check = createPathCheck();
+  const approved = check(['huge.bin'], root);
+  assert.ok(approved.ok);
+  const before = process.memoryUsage().rss;
+  const out = fileReadEffect({ root, paths: approved.resolved, refs: [], pathspecs: [] }, { path: 'huge.bin', offset: 1024, length: 16 });
+  assert.equal(out.bytesRead, 16);
+  assert.equal(out.truncated, true);
+  assert.ok(process.memoryUsage().rss - before < 256 * 1024 * 1024, 'no gigabyte buffer');
 });
 
 test('file_read marks binary content as base64', () => {

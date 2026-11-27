@@ -14,16 +14,21 @@
  *   - an ASK tool needs a real task worktree: a chat's working folder is a
  *     root for SAFE reads, never for writes.
  * The switch `TIMON_HOST_TOOLS_ENABLED` is read when the session opens
- * (agent.ts attaches nothing when it is off) and again at every call, so
- * turning it off stops a session that is already open.
+ * (agent.ts attaches nothing when it is off), again at every call, and once
+ * more right before each effect, so turning it off stops a session that is
+ * already open and the calls waiting in its queue.
+ *
+ * Timon's own data folder (TIMON_HOME: daemon token, vault key, database) is
+ * handed to classify, which blocks it like any credential file.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { z } from 'zod';
 import type { PermissionDecision, RequestInput } from '../permissions.js';
 import type { HostToolCallRequest, HostToolDescriptor, HostToolResult } from '../backends/types.js';
 import { loadConfig } from '../agent-config.js';
 import { bus } from '../bus.js';
 import { dbApi } from '../db.js';
+import { TIMON_HOME } from '../paths.js';
 import { systemEnv } from '../secrets/env.js';
 import { redactText } from '../secrets/redact.js';
 import { settingBool } from '../settings.js';
@@ -123,6 +128,14 @@ function worktreeOf(missionId: string): string | null {
   return path && existsSync(path) ? path : null;
 }
 
+function realOrSelf(path: string): string {
+  try { return realpathSync.native(path); } catch { return path; }
+}
+
+function realOrNull(path: string): string | null {
+  try { return realpathSync.native(path); } catch { return null; }
+}
+
 function agentCwd(agentName: string): string | null {
   try { return loadConfig(agentName).cwd ?? null; } catch { return null; }
 }
@@ -148,8 +161,9 @@ export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTool
     if (!mission) return { root: null, conversionMission };
     const root = worktreeOf(id) ?? mission.cwd_override ?? agentCwd(mission.agent_name ?? agentName);
     const base = dbApi.getTaskByMission(id)?.base_branch ?? null;
+    const timonData = { home: realOrSelf(TIMON_HOME), realRoot: root ? realOrNull(root) : null };
     // The branch a task started from is the one it merges into: never commit there directly.
-    return { root, conversionMission, ...(base ? { protectedBranches: [base] } : {}) };
+    return { root, conversionMission, timonData, ...(base ? { protectedBranches: [base] } : {}) };
   };
 
   const statusFacts = (id: string) => {
@@ -193,6 +207,7 @@ export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTool
       bus.publish({ kind: 'event', missionId: id, type, timestamp: row.timestamp, payload, id: row.id });
     },
     redact: redactText,
+    isEnabled: hostToolsEnabled,
   });
 
   async function callTool(request: HostToolCallRequest, signal?: AbortSignal): Promise<HostToolResult> {
