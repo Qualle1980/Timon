@@ -26,7 +26,7 @@ import { runHttpNode } from './nodes/http.js';
 import { prepareWorkflowCoordinator, reportToWorkflowCoordinator } from './coordinator.js';
 import { hookOutcome, observe, runFieldsOf } from '../supervision/hooks.js';
 import type { OutcomeKind } from '../supervision/constants.js';
-import { bestRateLimit } from '../rate-limit.js';
+import { bestRateLimit, isQuotaAnswer } from '../rate-limit.js';
 
 function parsePayload(raw: string): unknown {
   try { return JSON.parse(raw); } catch { return null; }
@@ -646,10 +646,13 @@ export function completeWorkflowTurn(missionId: string, payload: unknown): void 
   const { definition } = load(mission.workflow_run_id);
   const node = definition.nodes.find((item) => item.id === nodeId);
   if (!node || node.config.completion === 'explicit') return;
-  if (resultFailed(payload)) {
+  // A zero-token "usage limit" answer is a failed turn for the runner
+  // (turnResultOutcome), so it never takes the node's success route.
+  const quotaAnswer = isQuotaAnswer(payload);
+  if (resultFailed(payload) || quotaAnswer) {
     // A provider limit in this node's turn (any of its forms, shared
     // recognizer) is not a failure of the agent's work.
-    const limited = bestRateLimit(dbApi.listEvents(missionId).map((e) => ({ type: e.type, payload: parsePayload(e.payload) })));
+    const limited = quotaAnswer || bestRateLimit(dbApi.listEvents(missionId).map((e) => ({ type: e.type, payload: parsePayload(e.payload) })));
     finishAgentNode(mission.workflow_run_id, nodeId, 'error', resultFailureMessage(payload), {}, 'failed',
       limited ? 'quota' : 'failed_terminal');
   }

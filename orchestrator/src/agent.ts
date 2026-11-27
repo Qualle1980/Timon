@@ -7066,7 +7066,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       // stay up for long: the pilot hears of the failure now (`ended`). The open task
       // is only asked about when the provider can answer, not after a bounce or a limit.
       const recoverable = !agent.rateLimited && !sterile && !tripped && !agent.sessionFailing;
-      bus.publish({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const, ended: true, recoverable } : {}) });
+      bus.publish({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const, ended: true, recoverable, ...(agent.terminationIntent ? { stopping: true } : {}) } : {}) });
     }
     if (((sterile && !replaying) || tripped) && !echo && !steered) finalizeBouncedTask(agent);
     // A model switch requested during the turn: the process is idle now, so

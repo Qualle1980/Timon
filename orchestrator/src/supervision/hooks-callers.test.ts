@@ -1194,6 +1194,76 @@ test('C4: limits, stops and passes keep their kind (ga1bcodex7)', async () => {
   assert.equal(outcomeKindOfMissionEnd('terminated', 'user_stop', true), 'planned_stop');
 });
 
+test('C5: quota answers, skipped attempts and stops in flight (ga1bcodex8)', async () => {
+  // Wrong variants: (1) a zero-token "usage limit" answer (is_error false) takes
+  // the node's success route; (2) the usage limit of a steered attempt replaces
+  // the valid answer of the turn that followed; (3) a failed turn of a mission
+  // being stopped settles its request as failed_terminal before mission_complete.
+  clearInbox();
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+  const { workflowBusEvent } = await import('../plugins-bundled/workflows/index.js');
+  const { startWake } = await import('../wake.js');
+  const agent = `hooks.c5.${randomUUID().slice(0, 6)}`;
+  ensureAgent(agent);
+  ensureAgent('hooks.asker');
+
+  // (1) Zero-token quota answer through the production bus handler.
+  const node = workflowNodeFixture(agent, { nodeId: 'quota-answer' });
+  const quota = {
+    type: 'result', subtype: 'success', is_error: false, result: 'Usage limit reached',
+    usage: { input_tokens: 0, output_tokens: 0 },
+  };
+  dbApi.insertEvent(node.missionId, 'result', quota);
+  workflowBusEvent({ kind: 'event', missionId: node.missionId, type: 'result', payload: quota, timestamp: Date.now() } as BusEvent);
+  const nodeRow = dbApi.listWorkflowRunNodes(node.runId).find((n) => n.node_id === 'quota-answer');
+  assert.notEqual(nodeRow?.taken_port, 'done', 'a quota answer never takes the success route');
+  const nodeOut = inbox('outcome').filter((r) => JSON.parse(r.data).workKey?.startsWith(`node:${node.runId}:quota-answer:`));
+  assert.equal(nodeOut.length, 1);
+  assert.equal((JSON.parse(nodeOut[0]!.data) as { outcome: string }).outcome, 'quota');
+  cancelRun(node.runId);
+
+  const open = (): { recipient: string; requestId: string } => {
+    const sender = randomUUID();
+    const recipient = randomUUID();
+    dbApi.createMission(sender, 'hooks.asker', 'question', undefined, owner.id);
+    dbApi.createMission(recipient, agent, 'answer', undefined, owner.id);
+    const request = dbApi.enqueueMessage({
+      id: randomUUID(), fromMission: sender, fromAgent: 'hooks.asker',
+      toAgent: agent, kind: 'request', payload: 'Need a status?', ownerUserId: owner.id,
+    });
+    const event = dbApi.insertEvent(recipient, 'user', { message: { content: request.payload } });
+    recordRequestDelivery(recipient, event.id, [request.id]);
+    return { recipient, requestId: request.id };
+  };
+  const outcomesOf = (requestId: string): string[] => inbox('outcome')
+    .filter((r) => JSON.parse(r.data).workKey === `request:${requestId}`)
+    .map((r) => (JSON.parse(r.data) as { outcome: string }).outcome);
+
+  // (2) Steered attempt hit a 429, the steered turn then answers.
+  const s = open();
+  dbApi.insertEvent(s.recipient, 'result', {
+    type: 'result', subtype: 'success', is_error: true, api_error_status: 429, timon_steered: true,
+  });
+  dbApi.insertEvent(s.recipient, 'result', { type: 'result', subtype: 'success', is_error: false, result: 'All green.' });
+  completeRequestReplies(s.recipient, 'completed');
+  assert.deepEqual(outcomesOf(s.requestId), ['completed']);
+
+  // (3) Through wake: failed turn while stopping, then the stop's mission_complete.
+  const stopWake = startWake();
+  try {
+    const t = open();
+    dbApi.insertEvent(t.recipient, 'result', { type: 'result', subtype: 'error', is_error: true, result: 'stopped' });
+    bus.publish({ kind: 'turn_complete', missionId: t.recipient, outcome: 'failed', ended: true, stopping: true });
+    assert.deepEqual(outcomesOf(t.requestId), [], 'not settled by the failed turn of a stopping mission');
+    bus.publish({ kind: 'mission_complete', missionId: t.recipient, status: 'terminated', exitCode: null, reason: 'user_stop' });
+    assert.deepEqual(outcomesOf(t.requestId), ['planned_stop']);
+  } finally {
+    stopWake();
+  }
+});
+
 test('C2: supervision off writes no workflow-node or request evidence', () => {
   // Wrong variant: reading missions / writing evidence even when TIMON_SUPERVISION=off.
   clearInbox();

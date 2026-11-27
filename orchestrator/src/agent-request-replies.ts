@@ -1,7 +1,7 @@
 import { db, dbApi, type AgentMessageRow, type EventRow } from './db.js';
 import { transientFailureReply, type TransientFailureFields } from './turn-retry.js';
 import { hookOutcome, observe, outcomeKindOfMissionEnd, runFieldsOf } from './supervision/hooks.js';
-import { bestRateLimit } from './rate-limit.js';
+import { bestRateLimit, isQuotaAnswer } from './rate-limit.js';
 import type { OutcomeKind } from './supervision/constants.js';
 
 type Delivery = { request_id: string; mission_id: string; event_id: number };
@@ -100,10 +100,17 @@ function turnReply(events: EventRow[], terminal?: string, endKind?: OutcomeKind)
     }
     if (row.type === 'result') {
       if (p.timon_retry !== undefined && p.timon_retry !== null) { replayed = p; continue; }
-      // Not sent: another turn's end, never the answer to a request.
-      if (p.timon_steered === true || p.timon_not_sent === true) continue;
+      // Not sent: another turn's end, never the answer to a request — nor is
+      // the usage limit that attempt hit.
+      if (p.timon_steered === true || p.timon_not_sent === true) { rateLimited = false; continue; }
+      if (isQuotaAnswer(p)) rateLimited = true;
       if (p.is_error === true || (typeof p.subtype === 'string' && p.subtype.startsWith('error'))) {
         const transient = transientFailure(p);
+        // The turn failed because its mission was stopped (`turn_complete`
+        // with `stopping` left it to `mission_complete`): a stop is not failed work.
+        if (!transient && !rateLimited && endKind === 'planned_stop') {
+          return { text: `The recipient could not complete this request (mission ${terminal}).`, kind: 'planned_stop' };
+        }
         return {
           text: transient ? transientFailureReply(transient) : 'The recipient could not complete this request (turn failed).',
           kind: transient || rateLimited ? 'quota' : 'failed_terminal',

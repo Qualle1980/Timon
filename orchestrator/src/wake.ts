@@ -1784,7 +1784,9 @@ export function startWake(): () => void {
       // carries the return, the request reply and the wake (TODO #568).
       if (ev.outcome === 'cancelled') return;
       try {
-        if (!ev.notSent) completeRequestReplies(ev.missionId, ev.outcome);
+        // A failed turn of a mission being stopped is settled by its
+        // `mission_complete`, which carries the stop's reason (a stop is not failed work).
+        if (!ev.notSent && !ev.stopping) completeRequestReplies(ev.missionId, ev.outcome);
         // A turn that ends on a failure (quota exit) is not a
         // return: the process died without producing anything, and it is the
         // mission's finalisation that will tell the pilot what happened.
