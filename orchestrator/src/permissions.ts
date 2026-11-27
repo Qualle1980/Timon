@@ -31,6 +31,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi } from './db.js';
 import { getTurnState, respawnWithResume, sendToAgent, isAutonomousMission } from './agent.js';
+import { insidePersonRequest, runAttendedByPerson } from './mission-autonomy.js';
 import { notifyUser } from './notify.js';
 import { daemonMessage } from './daemon-message.js';
 import { closePushFor, createNotification } from './notifications.js';
@@ -1365,7 +1366,9 @@ export function resolvePermission(
   // - process dead (mission no longer in memory) → we cannot reinject: we
   //   escalate so the user relaunches the mission.
   if (final.behavior === 'allow' && replaysLateAnswer(p.tool_name)) {
-    nudgeIfOrphaned(p, final).catch((err) =>
+    // Read now, while the person's request is still open (`runAttendedByPerson` in the route).
+    const answeredBy = insidePersonRequest() ? { userId: resolvedBy?.id ?? null } : null;
+    nudgeIfOrphaned(p, final, answeredBy).catch((err) =>
       console.error(`[permissions] re-trigger ${p.mission_id.slice(0, 8)}: ${(err as Error).message}`),
     );
   }
@@ -1452,20 +1455,32 @@ export function replaysLateAnswer(toolName: string): boolean {
   return toolName !== 'deploy_rebuild';
 }
 
-async function nudgeIfOrphaned(p: Omit<Pending, 'resolve'>, final: PermissionDecision): Promise<void> {
+async function nudgeIfOrphaned(
+  p: Omit<Pending, 'resolve'>,
+  final: PermissionDecision,
+  /** P16a-2: the person who answered, inside their own request: the replay is theirs (attended). */
+  answeredBy: { userId: string | null } | null = null,
+): Promise<void> {
   const state = getTurnState(p.mission_id);
   if (state?.turnActive) return; // turn in progress → claude will resume on its own (long-poll resolved)
 
   const msg = buildContinuation(p, final);
-  // Process still alive between two turns → we write to its stdin.
-  const delivered = (await sendToAgent(p.mission_id, msg)) === 'delivered';
+  const asAnswered = <T>(fn: () => Promise<T>): Promise<T> =>
+    (answeredBy ? runAttendedByPerson(p.mission_id, fn, answeredBy) : fn());
+  // Process still alive between two turns → we write to its stdin. A refused
+  // relaunch (the turn lock ended an unfenced process and no fence is ready)
+  // throws: the answer is then said below instead of lost.
+  const delivered = await asAnswered(() => sendToAgent(p.mission_id, msg)).then((out) => out === 'delivered', (err) => {
+    console.error(`[permissions] replay ${p.mission_id.slice(0, 8)}: ${(err as Error).message}`);
+    return false;
+  });
   if (delivered) {
     console.log(`[permissions] re-trigger: mission ${p.mission_id.slice(0, 8)} relaunched after late answer (${p.tool_name})`);
     return;
   }
   // Process actually dead → we resurrect the conversation with --resume,
   // injecting the answer as the first input (Layer 2).
-  const resumed = await respawnWithResume(p.mission_id, msg).catch((err) => {
+  const resumed = await asAnswered(() => respawnWithResume(p.mission_id, msg)).catch((err) => {
     console.error(`[permissions] resume ${p.mission_id.slice(0, 8)}: ${(err as Error).message}`);
     return false;
   });

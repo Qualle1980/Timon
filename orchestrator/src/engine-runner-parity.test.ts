@@ -251,6 +251,50 @@ test('a token steer into the unfenced live process of an unattended protocol mis
   } finally { killAgent(id, { source: 'test' }); }
 });
 
+test('a late answer to an idle unfenced mission under block is said, not lost; a person\'s own answer is replayed (wrong: the refused relaunch threw past the notification)', {
+  skip: process.platform !== 'win32' ? 'reads the Windows transition setting of this host' : false,
+}, async (t) => {
+  const { setSetting } = await import('./settings.js');
+  const { requestPermission, resolvePermission, listPending } = await import('./permissions.js');
+  const { runAttendedByPerson } = await import('./mission-autonomy.js');
+  const { db } = await import('./db.js');
+  t.after(() => { setSetting('TIMON_WINDOWS_UNATTENDED', null); });
+  const notified = (missionId: string) => (db.prepare(
+    `SELECT COUNT(*) AS n FROM agent_messages WHERE kind = 'notification' AND payload LIKE '%Late answer could not be replayed%' AND payload LIKE ?`,
+  ).get(`%${missionId.slice(0, 8)}%`) as { n: number }).n;
+  const idleWithCard = async (name: string) => {
+    agent(name, 'claude');
+    setSetting('TIMON_WINDOWS_UNATTENDED', null);
+    // Started outside any person's request: unattended, unfenced, labelled under `warn`.
+    const missionId = await spawnAgent(name, 'work');
+    const fake = children.at(-1)!;
+    fake.line({ type: 'system', subtype: 'init', session_id: `sess-${name}` });
+    void requestPermission({ mission_id: missionId, agent: name, tool_name: 'Bash', input: { command: 'ls' }, tool_use_id: `tu-${name}` });
+    const card = listPending(missionId).find((p) => p.tool_use_id === `tu-${name}`)!;
+    assert.ok(card, 'a card is open');
+    fake.line({ type: 'result', subtype: 'success', is_error: false, usage: { input_tokens: 1, output_tokens: 1 } });
+    await settle();
+    assert.deepEqual(setSetting('TIMON_WINDOWS_UNATTENDED', 'block'), { ok: true });
+    return { missionId, fake, card };
+  };
+
+  // A token's late answer: the relaunch is refused, and the person is told.
+  const late = await idleWithCard('parity-late-token');
+  try {
+    assert.ok(resolvePermission(late.card.id, { behavior: 'allow' }, 'ui_card_allow'));
+    await waitUntil(() => notified(late.missionId) === 1, 'the late answer is said');
+  } finally { await killAgent(late.missionId, { source: 'test' }); }
+
+  // The person's own answer, inside their request: delivered to the live process.
+  const own = await idleWithCard('parity-late-person');
+  try {
+    const written = own.fake.written.length;
+    assert.ok(runAttendedByPerson(own.missionId, () => resolvePermission(own.card.id, { behavior: 'allow' }, 'ui_card_allow', { kind: 'user', id: 'u-late' }), { userId: 'u-late' }));
+    await waitUntil(() => own.fake.written.slice(written).some((line) => line.includes('Permission granted (late)')), 'the replay reaches the process');
+    assert.equal(notified(own.missionId), 0);
+  } finally { await killAgent(own.missionId, { source: 'test' }); }
+});
+
 test('claude: STOP on a chat kills the process', async () => {
   agent('parity-claude-stop', 'claude');
   const missionId = await spawnAgent('parity-claude-stop', 'long work');

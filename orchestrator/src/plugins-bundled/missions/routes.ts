@@ -1879,10 +1879,15 @@ export function registerRoutes(
       }
     }
     const answeredBy = viewerFromRequest(req)?.id;
-    const ok = resolvePermission(
+    const resolve = () => resolvePermission(
       req.params.id, decision, parseDecisionOrigin(body.origin),
       answeredBy ? { kind: 'user', id: answeredBy } : undefined,
     );
+    // A person's own answer: replaying it into an idle mission is their turn
+    // (P16a-2, attended). A token's answer is not.
+    const ok = personWrote(req, null)
+      ? runAttendedByPerson(pending.mission_id, resolve, { userId: answeredBy ?? null })
+      : resolve();
     if (!ok) {
       res.status(404).json(apiError('permission_request_gone', 'permission request not found (already resolved or expired)'));
       return;
