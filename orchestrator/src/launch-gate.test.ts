@@ -188,6 +188,23 @@ test('queued tasks the dispatcher holds back for a missing fence are reported, a
   dbApi.updateTaskStatus(taskId, 'DONE');
 });
 
+test('tasks waiting for their prerequisites never fill the report: the routine that could launch is the one named (wrong: the first 20 pending tasks took every slot before the dependency gate)', async () => {
+  const { noteHeldBackTasks } = await import('./dispatcher.js');
+  const none = { state: 'unsupported' as const, reason: 'no landlock', abi: 0 };
+  // Scheduled for tomorrow: not ready itself, so the 25 tasks below wait for it.
+  const prerequisite = randomUUID();
+  dbApi.createTask(prerequisite, 'A prerequisite not done yet', 'gate-agent', { type: 'chore', scheduledAt: Date.now() + 86_400_000 });
+  const waiting = Array.from({ length: 25 }, () => randomUUID());
+  for (const id of waiting) dbApi.createTask(id, 'Waits for its prerequisite', 'gate-agent', { type: 'chore', priority: 9, deps: [prerequisite] });
+  const routine = randomUUID();
+  dbApi.createTask(routine, 'A low-priority routine', 'gate-agent', { type: 'chore', priority: 0 });
+  noteHeldBackTasks(canSpawnMission({ platform: 'linux', fence: none }));
+  assert.ok(launchDeferralOf('task', routine), 'the routine that would launch is reported');
+  assert.equal(waiting.filter((id) => launchDeferralOf('task', id)).length, 0, 'a task waiting for its prerequisite is not held by the fence');
+  noteHeldBackTasks({ ok: true });
+  for (const id of [prerequisite, ...waiting, routine]) dbApi.updateTaskStatus(id, 'DONE');
+});
+
 test('launchPrecheck throws before a turn of an unattended caller on linux without a fence', () => {
   assert.throws(() => launchPrecheck(unattended, { kind: 'turn', id: 'pre-1' }, { mode: 'auto', fence: countingFence(false), platform: 'linux' }), LaunchRefusedError);
   assert.doesNotThrow(() => launchPrecheck(attended, { kind: 'turn', id: 'pre-2' }, { mode: 'auto', fence: countingFence(false), platform: 'linux' }));

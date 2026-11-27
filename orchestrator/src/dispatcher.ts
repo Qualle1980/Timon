@@ -1216,12 +1216,21 @@ const HELD_TASKS_REPORTED = 20;
  * queued tasks it would have started get a deferral row each: `timon doctor`
  * and the Security card then say what waits and why. Admitted again, the hold
  * is over and the rows go. A cap or load refusal is not a launch deferral.
+ * Only a task whose prerequisites are met is held by the boundary: one that
+ * waits for its deps would not start anyway, and must not take a report slot
+ * from a lower-priority task that would (the gate is read only, no BLOCKED
+ * move here — the dispatch loop does that once admitted).
  */
 export function noteHeldBackTasks(adm: ReturnType<typeof canSpawnMission>): void {
   try {
     if (adm.ok) { clearLaunchDeferralsExcept('task', []); return; }
     if (!adm.refusal) return;
-    const held = dbApi.listPendingReady().filter((task) => !isMirrorTask(task)).slice(0, HELD_TASKS_REPORTED);
+    const held: TaskRow[] = [];
+    for (const task of dbApi.listPendingReady()) {
+      if (held.length >= HELD_TASKS_REPORTED) break;
+      if (isMirrorTask(task) || !depsGate(task).ok) continue;
+      held.push(task);
+    }
     for (const task of held) {
       recordLaunchDeferral({
         subjectKind: 'task', subjectId: task.id, code: adm.refusal.code,
