@@ -4441,6 +4441,17 @@ export function isRunning(missionId: string): boolean {
   return running.has(missionId);
 }
 
+/** A live mission Timon is ending (stop, interrupt, reaper): a failed result
+ *  it emits now is settled by its `mission_complete`, which carries why. */
+export function isStopping(missionId: string): boolean {
+  return !!running.get(missionId)?.terminationIntent || stoppingForTest.has(missionId);
+}
+const stoppingForTest = new Set<string>();
+/** Tests: a mission that reads as being stopped, without a live process. */
+export function setStoppingForTest(missionId: string, on: boolean): void {
+  if (on) stoppingForTest.add(missionId); else stoppingForTest.delete(missionId);
+}
+
 /** How the backend serving a live mission arbitrates tool uses; null when no
  *  process serves it right now. */
 export function missionPermissionModel(missionId: string): PermissionModel | null {

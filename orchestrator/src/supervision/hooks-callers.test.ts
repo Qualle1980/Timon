@@ -1264,6 +1264,78 @@ test('C5: quota answers, skipped attempts and stops in flight (ga1bcodex8)', asy
   }
 });
 
+test('C6: stops in flight and person interrupts settle as planned_stop (ga1bcodex9)', async () => {
+  // Wrong variants: (1) the recurring sweep settles a stopping mission's failed
+  // turn as failed_terminal before mission_complete; (2) an ACP cancel with
+  // `is_error: false` answers the request as completed; (3) a workflow node's
+  // error result flushed while stopping finalizes it as failed_terminal.
+  clearInbox();
+  resetObserveModeCache();
+  resetEvidenceModeCache();
+  delete process.env.TIMON_SUPERVISION;
+  const { workflowBusEvent } = await import('../plugins-bundled/workflows/index.js');
+  const { isStopping, setStoppingForTest } = await import('../agent.js');
+  const { reconcileRequestReplies } = await import('../agent-request-replies.js');
+  const agent = `hooks.c6.${randomUUID().slice(0, 6)}`;
+  ensureAgent(agent);
+  ensureAgent('hooks.asker');
+  const open = (): { recipient: string; requestId: string } => {
+    const sender = randomUUID();
+    const recipient = randomUUID();
+    dbApi.createMission(sender, 'hooks.asker', 'question', undefined, owner.id);
+    dbApi.createMission(recipient, agent, 'answer', undefined, owner.id);
+    const request = dbApi.enqueueMessage({
+      id: randomUUID(), fromMission: sender, fromAgent: 'hooks.asker',
+      toAgent: agent, kind: 'request', payload: 'Need a status?', ownerUserId: owner.id,
+    });
+    const event = dbApi.insertEvent(recipient, 'user', { message: { content: request.payload } });
+    recordRequestDelivery(recipient, event.id, [request.id]);
+    return { recipient, requestId: request.id };
+  };
+  const outcomesOf = (requestId: string): string[] => inbox('outcome')
+    .filter((r) => JSON.parse(r.data).workKey === `request:${requestId}`)
+    .map((r) => (JSON.parse(r.data) as { outcome: string }).outcome);
+
+  // (1) Recurring sweep while the mission is being stopped.
+  const s = open();
+  assert.equal(dbApi.getMission(s.recipient)?.status, 'running');
+  dbApi.insertEvent(s.recipient, 'result', { type: 'result', subtype: 'error', is_error: true, result: 'stopped' });
+  setStoppingForTest(s.recipient, true);
+  try {
+    reconcileRequestReplies(false, isStopping);
+    assert.deepEqual(outcomesOf(s.requestId), [], 'the sweep leaves a stopping mission to its mission_complete');
+  } finally {
+    setStoppingForTest(s.recipient, false);
+  }
+  completeRequestReplies(s.recipient, 'terminated', { reason: 'user_stop' });
+  assert.deepEqual(outcomesOf(s.requestId), ['planned_stop']);
+
+  // (2) A person's interrupt on a protocol session: cancelled, not an error.
+  const c = open();
+  dbApi.insertEvent(c.recipient, 'turn_interrupted', { type: 'turn_interrupted', resumable: true, backend: 'acp', turn_active: true });
+  dbApi.insertEvent(c.recipient, 'result', { type: 'result', subtype: 'cancelled', is_error: false, result: 'Half an ans' });
+  completeRequestReplies(c.recipient, 'completed');
+  assert.deepEqual(outcomesOf(c.requestId), ['planned_stop']);
+
+  // (3) Workflow node: error result flushed while stopping, then the stop.
+  const node = workflowNodeFixture(agent, { nodeId: 'stopping' });
+  const nodeOutcomes = (): string[] => inbox('outcome')
+    .filter((r) => JSON.parse(r.data).workKey?.startsWith(`node:${node.runId}:stopping:`))
+    .map((r) => (JSON.parse(r.data) as { outcome: string }).outcome);
+  const failed = { type: 'result', subtype: 'error', is_error: true, result: 'terminated' };
+  dbApi.insertEvent(node.missionId, 'result', failed);
+  setStoppingForTest(node.missionId, true);
+  try {
+    workflowBusEvent({ kind: 'event', missionId: node.missionId, type: 'result', payload: failed, timestamp: Date.now() } as BusEvent);
+    assert.deepEqual(nodeOutcomes(), [], 'not closed by the result of a stopping mission');
+  } finally {
+    setStoppingForTest(node.missionId, false);
+  }
+  workflowBusEvent({ kind: 'mission_complete', missionId: node.missionId, status: 'terminated', exitCode: null, reason: 'user_stop' } as BusEvent);
+  assert.deepEqual(nodeOutcomes(), ['planned_stop']);
+  cancelRun(node.runId);
+});
+
 test('C2: supervision off writes no workflow-node or request evidence', () => {
   // Wrong variant: reading missions / writing evidence even when TIMON_SUPERVISION=off.
   clearInbox();

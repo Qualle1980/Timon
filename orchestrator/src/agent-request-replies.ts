@@ -84,11 +84,15 @@ function turnReply(events: EventRow[], terminal?: string, endKind?: OutcomeKind)
   // A usage limit seen in this turn (dedicated event, 429 result or text: the
   // shared recognizer): a failure it ends on is the provider's, not the work's.
   let rateLimited = false;
+  let interrupted = false;
   for (const row of events) {
     const p = payload(row);
     if (p.parent_tool_use_id) continue;
     if (!rateLimited && bestRateLimit([{ type: row.type, payload: p }])) rateLimited = true;
     if (row.type === 'turn_interrupted' && p.reason === 'steered') { steerInput = true; continue; }
+    // A person interrupted the turn (an ACP cancel keeps the process): the
+    // result it ends on, even `is_error: false`, is not an answer.
+    if (row.type === 'turn_interrupted') { interrupted = true; continue; }
     // The replay never ran: the turn ended on the failure it was replaying.
     if (row.type === 'turn_retry_abandoned') {
       return { text: transientFailureReply(replayed && transientFailure(replayed)), kind: 'quota' };
@@ -104,6 +108,9 @@ function turnReply(events: EventRow[], terminal?: string, endKind?: OutcomeKind)
       // the usage limit that attempt hit.
       if (p.timon_steered === true || p.timon_not_sent === true) { rateLimited = false; continue; }
       if (isQuotaAnswer(p)) rateLimited = true;
+      if (interrupted && !rateLimited && !transientFailure(p)) {
+        return { text: 'The request was interrupted before a response was completed.', kind: 'planned_stop' };
+      }
       if (p.is_error === true || (typeof p.subtype === 'string' && p.subtype.startsWith('error'))) {
         const transient = transientFailure(p);
         // The turn failed because its mission was stopped (`turn_complete`
@@ -203,11 +210,13 @@ export function completeRequestReplies(
 
 /** `atBoot`: the pass right after a restart — a mission that ended unsettled
  *  ended under it. The recurring pass only catches missed live events. */
-export function reconcileRequestReplies(atBoot = false): void {
+/** `stopping`: a live mission being ended is left to its `mission_complete`. */
+export function reconcileRequestReplies(atBoot = false, stopping: (missionId: string) => boolean = () => false): void {
   const rows = db.prepare('SELECT DISTINCT mission_id FROM agent_request_deliveries WHERE settled_at IS NULL')
     .all() as { mission_id: string }[];
   for (const { mission_id: id } of rows) {
     const mission = dbApi.getMission(id);
+    if (mission?.status === 'running' && stopping(id)) continue;
     // At boot: a mission that ended without settling its request ended under
     // the restart (or before it), with the reason it persisted.
     completeRequestReplies(id, mission && mission.status !== 'running' ? mission.status : undefined,

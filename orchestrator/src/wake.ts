@@ -92,6 +92,7 @@ import {
   sendToAgent,
   spawnAgent,
   stoppedByPerson,
+  isStopping,
   switchMissionBackend,
   loadConfig,
 } from './agent.js';
@@ -1893,7 +1894,7 @@ export function startWake(): () => void {
   // invisible here. The BLOCKED-task sweep stays at boot (durable state
   // re-derived), no need to replay it on every tick.
   const sweeper = setInterval(() => {
-    try { reconcileRequestReplies(); }
+    try { reconcileRequestReplies(false, isStopping); }
     catch (err) { console.error(`[wake] request reconciliation failed: ${(err as Error).message}`); }
     sweepInboxes('recurring sweep');
   }, SWEEP_INTERVAL_MS());

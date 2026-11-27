@@ -12,7 +12,7 @@ import { abortPluginExecutors, executePluginWorkflowNode, pluginExecutorActive }
 import { PluginIntegrationError } from '../plugins/integration-primitives.js';
 import { contextValue, interpolateTemplate } from './template.js';
 import { parseAgentOutput, spawnWorkflowAgent, workflowAgentName } from './nodes/agent.js';
-import { deleteAgent, killAgent, upsertAgent } from '../agent.js';
+import { deleteAgent, isStopping, killAgent, upsertAgent } from '../agent.js';
 import type { AgentConfig } from '../agent-config.js';
 import { MemoryRuleError, checkMemoryRule } from '../memory-rule-add.js';
 import { addMemoryProposal } from '../memory-queries.js';
@@ -646,6 +646,9 @@ export function completeWorkflowTurn(missionId: string, payload: unknown): void 
   const { definition } = load(mission.workflow_run_id);
   const node = definition.nodes.find((item) => item.id === nodeId);
   if (!node || node.config.completion === 'explicit') return;
+  // A mission being stopped: its `mission_complete` closes the node with the
+  // stop's reason, not the error result its CLI flushed on the way out.
+  if (isStopping(missionId)) return;
   // A zero-token "usage limit" answer is a failed turn for the runner
   // (turnResultOutcome), so it never takes the node's success route.
   const quotaAnswer = isQuotaAnswer(payload);
