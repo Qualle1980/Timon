@@ -16,7 +16,7 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { db, dbApi } from './db.js';
 import { TIMON_HOME } from './paths.js';
-import { invalidateSettingsCache, setSetting, settingBool, SETTINGS } from './settings.js';
+import { invalidateSettingsCache, setSetting, settingBool, settingStr, SETTINGS } from './settings.js';
 import { createTestAccount } from '../tests/helpers/accounts.js';
 import '../tests/helpers/paid-license.js';
 import { hashSessionToken, SESSION_COOKIE } from './users/session.js';
@@ -40,11 +40,13 @@ import {
   composeProjectName,
   currentMergeGeneration,
   contextTarFromGit,
+  defaultAskPerson,
   deployChildEnv,
   deployProcess,
   deployServiceFromGit,
   gitChangedFiles,
   handleMergeDeploy,
+  manualHint,
   parseContextTree,
   prepareDeployPlan,
   rebuildAfterApproval,
@@ -291,6 +293,86 @@ test('an agent token cannot switch the deploy hook on', async () => {
   }
 });
 
+test('a daemon token cannot change TIMON_COMPOSE_PROJECT; a person can', async () => {
+  // Catches: TIMON_COMPOSE_PROJECT writable by daemon/mission token (same hole as the deploy-hook enable flag)
+  dbApi.createSession({
+    userId: OWNER.id, tokenHash: hashSessionToken('compose-proj-session'), expiresAt: Date.now() + 60_000,
+  });
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, AGENT, 'try project', undefined, OWNER.id);
+  const raw = issueMissionApiToken(missionId);
+
+  const app = express();
+  app.use(createDaemonAuthMiddleware({ token: 'compose-proj-daemon', required: true }));
+  app.use(express.json());
+  registerSettingsRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const agent = await fetch(`${base}/api/settings/TIMON_COMPOSE_PROJECT`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${raw}` },
+      body: JSON.stringify({ value: 'evil-project' }),
+    });
+    assert.equal(agent.status, 403);
+    invalidateSettingsCache();
+    assert.equal(settingStr('TIMON_COMPOSE_PROJECT'), '');
+
+    const daemon = await fetch(`${base}/api/settings/TIMON_COMPOSE_PROJECT`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer compose-proj-daemon' },
+      body: JSON.stringify({ value: 'evil-project' }),
+    });
+    assert.equal(daemon.status, 403);
+    invalidateSettingsCache();
+    assert.equal(settingStr('TIMON_COMPOSE_PROJECT'), '');
+
+    const person = await fetch(`${base}/api/settings/TIMON_COMPOSE_PROJECT`, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        cookie: `${SESSION_COOKIE}=compose-proj-session`,
+      },
+      body: JSON.stringify({ value: 'trusted-stack' }),
+    });
+    assert.equal(person.status, 200);
+    invalidateSettingsCache();
+    assert.equal(settingStr('TIMON_COMPOSE_PROJECT'), 'trusted-stack');
+  } finally {
+    server.close();
+    setSetting('TIMON_COMPOSE_PROJECT', null);
+    invalidateSettingsCache();
+  }
+});
+
+test('production askPerson card shows the Compose project name', async () => {
+  // Catches: approval card that omits project, so a person cannot see which -p the deploy will use
+  const repo = join(TIMON_HOME, 'repos', `card-proj-${randomUUID().slice(0, 8)}`);
+  const { missionId, taskId } = freshMerge(repo, OWNER.id);
+  expirePendingForMission(missionId);
+  const task = dbApi.getTaskByMission(missionId)!;
+  assert.equal(task.id, taskId);
+
+  const decisionP = defaultAskPerson({
+    missionId,
+    task,
+    sha: SHA,
+    services: ['app'],
+    repoDir: repo,
+    contextDigests: { app: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+    runtimeDigest: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    project: 'trusted-stack',
+  });
+  await new Promise((r) => setImmediate(r));
+  const card = listPending(missionId).find((p) => p.tool_name === 'deploy_rebuild');
+  assert.ok(card, 'production askPerson must raise a deploy_rebuild card');
+  assert.equal((card.input as { project?: string }).project, 'trusted-stack');
+  assert.match(String((card.input as { message?: string }).message), /trusted-stack/);
+  assert.equal(resolvePermission(card.id, { behavior: 'deny', message: 'no' }, 'chat_card'), true);
+  assert.equal(await decisionP, false);
+});
+
 test('real path: after mission end the deploy_rebuild card stays answerable; only a person allow rebuilds', async () => {
   const repo = join(TIMON_HOME, 'repos', `real-${randomUUID().slice(0, 8)}`);
   const { missionId } = freshMerge(repo, OWNER.id);
@@ -424,6 +506,22 @@ test('handleMergeDeploy with real requestPermission: person allow rebuilds once'
 
   await handleMergeDeploy(missionId, p);
   assert.deepEqual(p.rebuilds, ['app', 'telegram-poll', 'reply-worker']);
+});
+
+test('handleMergeDeploy forwards prepared project into askPerson', async () => {
+  // Catches: preparePlan.project never passed to askPerson, so the production card cannot show -p
+  const repo = join(TIMON_HOME, 'repos', `fwd-proj-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo, OWNER.id);
+  let seen: string | undefined;
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async (ctx) => {
+      seen = ctx.project;
+      return false;
+    },
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.equal(seen, 'proj');
 });
 
 test('approved, but the checkout moved on since the merge: no build', async (t) => {
@@ -1145,8 +1243,9 @@ test('runBinary: stdin ERR_STREAM_DESTROYED is a normal failure result', async (
   assert.match(r.stderr.toString('utf8'), /ERR_STREAM_DESTROYED/);
 });
 
-test('deployServiceFromGit: up feeds hashed config bytes on stdin (-f -); config and ps argv are exact', async (t) => {
+test('deployServiceFromGit: up feeds hashed config bytes on stdin (-f -); COMPOSE_DISABLE_ENV_FILE=1; config and ps argv are exact', async (t) => {
   // Catches: up that re-reads live compose files after hashing; a later .env change would reach deploy
+  // Catches: up that still loads the project .env (default dotenv) even though the hashed model is on stdin
   // Catches: docker compose ps -q --no-deps (flag does not exist → false image mismatch)
   const { repo, sha } = appRepo();
   const configJson = '{"name":"proj","services":{"app":{"image":"proj-app"}}}\n';
@@ -1186,7 +1285,7 @@ test('deployServiceFromGit: up feeds hashed config bytes on stdin (-f -); config
     return realExec(file, args, opts as never);
   });
 
-  const spawnCalls: { args: string[]; stdin: Buffer }[] = [];
+  const spawnCalls: { args: string[]; stdin: Buffer; env?: NodeJS.ProcessEnv }[] = [];
   const realSpawn = deployProcess.spawn.bind(deployProcess);
   t.mock.method(deployProcess, 'spawn', (file: string, args: readonly string[], opts?: SpawnOptions) => {
     const dockerish = args[0] === 'buildx' || args[0] === 'tag' || args[0] === 'compose';
@@ -1198,7 +1297,7 @@ test('deployServiceFromGit: up feeds hashed config bytes on stdin (-f -); config
     });
     const origEnd = child.stdin!.end.bind(child.stdin);
     child.stdin!.end = ((...endArgs: unknown[]) => {
-      spawnCalls.push({ args: [...args], stdin: stdinBuf });
+      spawnCalls.push({ args: [...args], stdin: stdinBuf, env: opts?.env as NodeJS.ProcessEnv | undefined });
       const iidIdx = args.indexOf('--iidfile');
       if (iidIdx >= 0 && args[iidIdx + 1]) {
         writeFileSync(args[iidIdx + 1]!, 'sha256:built-iid\n');
@@ -1224,12 +1323,20 @@ test('deployServiceFromGit: up feeds hashed config bytes on stdin (-f -); config
   assert.ok(up!.args.includes('--no-build') && up!.args.includes('--pull') && up!.args.includes('never'));
   assert.ok(up!.args.includes('--no-deps'));
   assert.ok(up!.stdin.equals(runtimeModel), 'up stdin must be the exact hashed config bytes');
+  assert.equal(up!.env?.COMPOSE_DISABLE_ENV_FILE, '1', 'up must disable default .env after scrub');
+  assert.equal(up!.env?.COMPOSE_FILE, undefined, 'agent COMPOSE_* overrides stay scrubbed');
+  assert.equal(up!.env?.GIT_NO_REPLACE_OBJECTS, '1');
 
   const ps = execCalls.find((c) => c[0] === 'ps');
   assert.ok(ps, 'compose ps was called');
   assert.equal(ps!.includes('--no-deps'), false, 'ps has no --no-deps (flag does not exist)');
   assert.ok(ps!.includes('-q'));
   assert.ok(ps!.includes('app'));
+});
+
+test('manualHint names the Compose project with -p', () => {
+  // Catches: notification/manual command that omits -p and targets the checkout basename instead of TIMON_COMPOSE_PROJECT
+  assert.match(manualHint('/repo', ['app', 'docs'], 'trusted-stack'), /docker compose -p trusted-stack up -d --build app docs/);
 });
 
 test('unread container id is not verified; remaining services still deploy', async (t) => {

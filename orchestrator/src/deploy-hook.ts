@@ -192,9 +192,9 @@ export function deployChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Pr
   return env;
 }
 
-/** Manual rebuild hint: never presented as a P24-verified path. */
-function manualHint(repoDir: string, services: readonly string[]): string {
-  return `Manual rebuild (not P24-verified): \`docker compose up -d --build ${services.join(' ')}\` (in ${repoDir}).`;
+/** Manual rebuild hint: never presented as a P24-verified path. Always names `-p`. */
+export function manualHint(repoDir: string, services: readonly string[], project: string): string {
+  return `Manual rebuild (not P24-verified): \`docker compose -p ${project} up -d --build ${services.join(' ')}\` (in ${repoDir}).`;
 }
 
 /**
@@ -780,6 +780,10 @@ export async function deployServiceFromGit(
       return `a newer merge landed for ${repoDir}; this approved deploy was aborted before up`;
     }
     // Apply the exact approved model bytes (never re-read live compose / .env).
+    // COMPOSE_DISABLE_ENV_FILE after scrub: hashed model already has resolved
+    // values; Compose v2 must not load the project .env on this up.
+    const upEnv = deployChildEnv();
+    upEnv.COMPOSE_DISABLE_ENV_FILE = '1';
     const up = await runBinary(
       dockerBin,
       [
@@ -788,7 +792,7 @@ export async function deployServiceFromGit(
         '-f', '-',
         'up', '-d', '--no-build', '--pull', 'never', '--no-deps', service,
       ],
-      { input: plan.runtimeModel, cwd: repoDir, timeoutMs: 15 * 60_000 },
+      { input: plan.runtimeModel, cwd: repoDir, env: upEnv, timeoutMs: 15 * 60_000 },
     );
     if (up.code !== 0) {
       const detail = clean(up.stderr.toString('utf8')).slice(-1500) || `code ${up.code}`;
@@ -840,7 +844,7 @@ export function rebuildServices(
             `Deploy not verified: ${service}`,
             `The Docker deploy of service \`${service}\` after merge ${plan.sha.slice(0, 8)} ` +
               `("${task.title}") completed up but the running image was not verified.\n\n${why}.${skipNote}\n\n` +
-              manualHint(repoDir, plan.services),
+              manualHint(repoDir, plan.services, plan.project),
             {
               taskId: task.id,
               message: daemonMessage('deploy_rebuild_failed', {
@@ -859,7 +863,7 @@ export function rebuildServices(
         notifyUser(
           `Deploy failed: ${service}`,
           `The Docker deploy of service \`${service}\` after merge ${plan.sha.slice(0, 8)} ` +
-            `("${task.title}") failed.\n\n${why}${skipped}\n\n${manualHint(repoDir, plan.services)}`,
+            `("${task.title}") failed.\n\n${why}${skipped}\n\n${manualHint(repoDir, plan.services, plan.project)}`,
           {
             taskId: task.id,
             message: daemonMessage('deploy_rebuild_failed', {
@@ -913,6 +917,7 @@ export type DeployHookPorts = {
     repoDir: string;
     contextDigests: Readonly<Record<string, string>>;
     runtimeDigest: string;
+    project: string;
   }) => Promise<boolean>;
   changedFiles: (repoDir: string, sha: string) => Promise<string[]>;
   checkoutIsAt: (repoDir: string, sha: string) => Promise<boolean>;
@@ -923,7 +928,8 @@ export type DeployHookPorts = {
   deployServices: (repoDir: string, task: TaskRow, plan: DeployPlan, done: () => void) => void;
 };
 
-async function defaultAskPerson(ctx: {
+/** Production approval card. Exported so tests call this path, not a copy. */
+export async function defaultAskPerson(ctx: {
   missionId: string;
   task: TaskRow;
   sha: string;
@@ -931,6 +937,7 @@ async function defaultAskPerson(ctx: {
   repoDir: string;
   contextDigests: Readonly<Record<string, string>>;
   runtimeDigest: string;
+  project: string;
 }): Promise<boolean> {
   const decision = await requestPermission({
     mission_id: ctx.missionId,
@@ -941,11 +948,12 @@ async function defaultAskPerson(ctx: {
       sha: ctx.sha,
       title: ctx.task.title,
       repo: ctx.repoDir,
+      project: ctx.project,
       context_digests: Object.fromEntries(
         Object.entries(ctx.contextDigests).map(([k, v]) => [k, v.slice(0, 16)]),
       ),
       runtime_digest: ctx.runtimeDigest.slice(0, 16),
-      message: `Rebuild ${ctx.services.join(', ')} after merge ${ctx.sha.slice(0, 8)} ("${ctx.task.title}")?`,
+      message: `Rebuild ${ctx.services.join(', ')} in Compose project "${ctx.project}" after merge ${ctx.sha.slice(0, 8)} ("${ctx.task.title}")?`,
     },
     tool_use_id: `deploy-rebuild-${ctx.missionId}-${ctx.sha.slice(0, 12)}-${randomUUID().slice(0, 8)}`,
   });
@@ -1014,7 +1022,7 @@ export async function handleMergeDeploy(
         notifyUser(
           `Rebuild not offered: ${rebuildable.join(', ')}`,
           `Merge ${sha.slice(0, 8)} ("${task.title}") cannot be rebuilt from its commit: ${why}. ` +
-            manualHint(repoDir, rebuildable),
+            manualHint(repoDir, rebuildable, trustedComposeProject() ?? '<TIMON_COMPOSE_PROJECT>'),
           { taskId: task.id },
         );
         return false;
@@ -1024,7 +1032,7 @@ export async function handleMergeDeploy(
         notifyUser(
           `Rebuild not offered: ${rebuildable.join(', ')}`,
           `The checkout in ${repoDir} is not merge ${sha.slice(0, 8)} ("${task.title}"), so no rebuild card was shown. ` +
-            manualHint(repoDir, rebuildable),
+            manualHint(repoDir, rebuildable, prepared.project),
           { taskId: task.id },
         );
         return false;
@@ -1040,6 +1048,7 @@ export async function handleMergeDeploy(
           repoDir,
           contextDigests: prepared.contextDigests,
           runtimeDigest: prepared.runtimeDigest,
+          project: prepared.project,
         }))) return false;
 
         if (ports.mergeGeneration(repoDir) !== prepared.generation) {
@@ -1047,7 +1056,7 @@ export async function handleMergeDeploy(
           notifyUser(
             `Rebuild not started: ${rebuildable.join(', ')}`,
             `A newer merge landed for ${repoDir} before the approved rebuild of ${sha.slice(0, 8)} ("${task.title}") could start. ` +
-              manualHint(repoDir, rebuildable),
+              manualHint(repoDir, rebuildable, prepared.project),
             { taskId: task.id },
           );
           return false;
@@ -1068,7 +1077,7 @@ export async function handleMergeDeploy(
           `Rebuild not started: ${rebuildable.join(', ')}`,
           `The checkout in ${repoDir} is no longer merge ${sha.slice(0, 8)} ("${task.title}"), or the runtime / ` +
             `context digests made for the card no longer match, so the approved rebuild did not start. ` +
-            manualHint(repoDir, rebuildable),
+            manualHint(repoDir, rebuildable, prepared.project),
           { taskId: task.id },
         );
         return false;

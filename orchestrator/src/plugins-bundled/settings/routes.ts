@@ -195,11 +195,14 @@ export function registerRoutes(app: Router): void {
       forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
       return;
     }
-    // Post-merge Docker rebuilds: only a person may switch the hook on. An
-    // agent token must neither enable it nor approve the rebuild card.
+    // Post-merge Docker rebuilds: only a person may switch the hook on or set
+    // the trusted Compose project name. An agent token must neither enable the
+    // hook, retarget -p, nor approve the rebuild card.
     // Same for TIMON_BACKGROUND_MODEL_CALLS: the setting lifts a limit on
     // unattended model spend, so only a signed-in person may change it.
-    if ((req.params.key === 'TIMON_DEPLOY_HOOK_ENABLED' || req.params.key === 'TIMON_BACKGROUND_MODEL_CALLS')
+    if ((req.params.key === 'TIMON_DEPLOY_HOOK_ENABLED'
+      || req.params.key === 'TIMON_COMPOSE_PROJECT'
+      || req.params.key === 'TIMON_BACKGROUND_MODEL_CALLS')
       && !isPersonAuth(req.auth)) {
       forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
       return;

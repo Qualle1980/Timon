@@ -364,9 +364,13 @@ Interruptions caused by a usage limit, an account without credit or a backend th
 
 A finished merge never rebuilds Docker services on its own. The setting
 **Rebuild Docker services after a merge** (`TIMON_DEPLOY_HOOK_ENABLED`) is off
-by default. When you switch it on in Settings → Infra, a merge that touched a
-directory in the fixed rebuild profile (and whose project has a Compose file)
-asks you with a permission card before rebuilding. The fixed profile is:
+by default. You must also set **Docker Compose project name**
+(`TIMON_COMPOSE_PROJECT`) to the same `-p` name your stack already uses; when
+that value is empty, no rebuild card is offered. When both are set in
+Settings → Infra, a merge that touched a directory in the fixed rebuild
+profile (and whose project has a Compose file) asks you with a permission card
+before rebuilding. The card shows the Compose project name. The fixed profile
+is:
 
 - `app/` → `app`, `telegram-poll`, `reply-worker`
 - `public-docs/` → `docs`
@@ -374,10 +378,14 @@ asks you with a permission card before rebuilding. The fixed profile is:
 - `app-dev/` never rebuilds
 
 Only committed files reach the image; a symlink in the build context blocks the
-rebuild. Only a signed-in person can turn the setting on or approve the
-rebuild; an agent token cannot. If you do not answer, or the card expires,
-nothing is rebuilt. A change under `orchestrator/` still only notifies you with
-the restart command for this machine.
+rebuild. Only a signed-in person can turn the hook on, set the Compose project
+name, or approve the rebuild; an agent token cannot. If you do not answer, or
+the card expires, nothing is rebuilt. A change under `orchestrator/` still only
+notifies you with the restart command for this machine.
+
+When a notification names a manual rebuild, it uses
+`docker compose -p <project> up -d --build …` with that same project name so
+the command targets the running stack.
 
 An operator can also enable the hook through the process environment or
 `timon.config.json` before the daemon starts; those paths are not writable by
