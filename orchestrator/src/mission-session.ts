@@ -45,6 +45,9 @@ export type MissionSessionDeps = {
 /** Asked right before a prompt goes to the agent; throws when it may not. */
 export type TurnGuard = { ask(): void; refusalEnds?: boolean; beforeLaunch?: BeforeLaunch; /** The replay this turn is, when the provider dropped the turn before. */ replay?: object };
 
+/** What `MissionSession.steer` did with the instruction. */
+export type SteerSend = 'sent' | 'not_sent' | 'unknown';
+
 export class MissionSession {
   private chain: Promise<void> = Promise.resolve();
   private dead = false;
@@ -141,14 +144,18 @@ export class MissionSession {
     return typeof this.driver.steer === 'function';
   }
 
-  /** Redirects the running turn. `false` = nothing to steer (or no way to). A
-   *  driver that throws is a refusal, never an exception for the caller. */
-  async steer(text: string): Promise<boolean> {
-    if (this.dead || !this.driver.steer) return false;
+  /** Redirects the running turn, never an exception for the caller:
+   *   - `sent`    : the driver took it;
+   *   - `not_sent`: refused before anything was sent (no driver steer, a dead
+   *                 session, or the driver's `false` = nothing to steer);
+   *   - `unknown` : the driver threw once the send had started (a lost ack): the
+   *                 agent may have the instruction (P13 S2a-fix1 Nr. 4). */
+  async steer(text: string): Promise<SteerSend> {
+    if (this.dead || !this.driver.steer) return 'not_sent';
     try {
-      return await this.driver.steer(text);
+      return (await this.driver.steer(text)) ? 'sent' : 'not_sent';
     } catch {
-      return false;
+      return 'unknown';
     }
   }
 

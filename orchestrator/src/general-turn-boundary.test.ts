@@ -23,10 +23,11 @@ const { spawnAgent, upsertAgent, sendToAgent, steerMission, respawnWithResume, k
 const { db, dbApi, generalStore } = await import('./db.js');
 const { bus } = await import('./bus.js');
 const { GeneralNoDirectWorkError } = await import('./general/store.js');
-const { turnEndOf, durableTurnEnd } = await import('./general-turn.js');
+const { turnEndOf, durableTurnEnd, receiptOf } = await import('./general-turn.js');
+const { reduceTurn } = await import('./general/turn-state.js');
 type BusEvent = import('./bus.js').BusEvent;
 
-type Fake = { written: string[]; line: (event: unknown) => void };
+type Fake = { written: string[]; line: (event: unknown) => void; exit: (code: number) => void };
 const children: Fake[] = [];
 let onSpawn: (() => void) | null = null;
 const host = getHost();
@@ -41,7 +42,7 @@ host.spawn = (() => {
   child.stdin.resume();
   const exit = (code: number) => { child.exitCode = code; child.emit('exit', code); child.emit('close', code); };
   child.kill = (() => { setImmediate(() => exit(143)); return true; }) as typeof child.kill;
-  children.push({ written, line: (event) => { child.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`)); } });
+  children.push({ written, exit, line: (event) => { child.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`)); } });
   return child;
 }) as typeof host.spawn;
 
@@ -100,12 +101,15 @@ async function generalMission(first = 'first question'): Promise<{ missionId: st
   return { missionId, first: turn, fake };
 }
 
-function turnCompletes(): { ids: (missionId: string) => (string | undefined)[]; stop: () => void } {
+type TurnComplete = Extract<BusEvent, { kind: 'turn_complete' }>;
+function turnCompletes(): { ids: (missionId: string) => (string | undefined)[]; all: (missionId: string) => TurnComplete[]; stop: () => void } {
   const seen: BusEvent[] = [];
   const on = (ev: BusEvent): void => { seen.push(ev); };
   bus.on('event', on);
+  const all = (id: string): TurnComplete[] => seen.flatMap((ev) => (ev.kind === 'turn_complete' && ev.missionId === id ? [ev] : []));
   return {
-    ids: (id) => seen.flatMap((ev) => (ev.kind === 'turn_complete' && ev.missionId === id ? [ev.generalTurnId] : [])),
+    ids: (id) => all(id).map((ev) => ev.generalTurnId),
+    all,
     stop: () => { bus.off('event', on); },
   };
 }
@@ -244,21 +248,56 @@ test('durableTurnEnd: first result without timon_retry after the turn\'s user ev
 
 // --- step 10: turn_complete is matched by the receipt id ---
 
-test('turn_complete carries the receipt id of its own turn when two turns are close (queued steer on stdin)', async () => {
-  // Wrong variant: one slot per mission overwritten by the second turn, so the first end is given to B.
+test("fix1 Nr. 1: a queued steer is not written to stdin while A runs; after A ends and a restart, B is not answered with A's result", async () => {
+  // Wrong variant: B's user event and text go to stdin while A runs, so A's result is the first result
+  // after B's user event and a restart (durableTurnEnd) marks B answered with A's answer.
   const ends = turnCompletes();
   try {
     const { missionId, first, fake } = await generalMission('work A');
+    const written = fake.written.length;
+    const userBefore = userEvents(missionId).length;
     const b = reserve('then B');
     const res = await steerMission(missionId, 'then B', null, undefined, null, key(b));
-    assert.deepEqual(res, { outcome: 'steered', method: 'live', general: 'queued' });
-    assert.equal(generalStore.getTurn(b)!.state, 'delivered');
-    assert.equal(generalStore.getTurn(b)!.steerMethod, 'queued');
+    assert.deepEqual(res, { outcome: 'steered', general: 'queued' });
+    assert.equal(fake.written.length, written, 'nothing written to stdin while A runs');
+    assert.equal(userEvents(missionId).length, userBefore, 'no user event for B yet');
+    const held = generalStore.getTurn(b)!;
+    assert.equal(held.state, 'reserved', 'B waits its turn (steer_queued -> wait)');
+    assert.equal(held.steerMethod, 'queued');
+    assert.equal(held.userEventId, null);
     fake.line(SUCCESS);
     await waitUntil(() => ends.ids(missionId).length === 1, 'end of A');
-    fake.line(SUCCESS);
-    await waitUntil(() => ends.ids(missionId).length === 2, 'end of B');
-    assert.deepEqual(ends.ids(missionId), [first, b]);
+    assert.deepEqual(ends.ids(missionId), [first], "A's end carries A's id");
+    // Daemon restart before B ran: the stored receipt as the S0 reducer reads it.
+    const stored = generalStore.getTurn(b)!;
+    assert.equal(stored.userEventId, null, "no user event of B: no result can be read as B's");
+    const r = reduceTurn(receiptOf(stored), { type: 'restart' });
+    assert.equal(r.receipt.state, 'reserved');
+    assert.equal(r.action, 'deliver', 'B is still to be delivered as its own turn');
+  } finally { ends.stop(); }
+});
+
+test("fix1 Nr. 2: a process that dies mid-turn closes A as failed (process_ended); the resume's answer goes to B", async () => {
+  // Wrong variant: the exit publishes only mission_complete and A stays open, so B's result is shifted onto A.
+  const ends = turnCompletes();
+  try {
+    const { missionId, first, fake } = await generalMission('work A');
+    await waitUntil(() => generalStore.getTurn(first)!.state === 'delivered', 'A delivered');
+    fake.exit(1);
+    await waitUntil(() => !isRunning(missionId), 'the process to leave');
+    await waitUntil(() => ends.ids(missionId).includes(first), 'A closed');
+    const endA = ends.all(missionId).find((ev) => ev.generalTurnId === first)!;
+    assert.equal(endA.outcome, 'failed');
+    assert.equal(endA.reason, 'process_ended');
+    const b = reserve('B after the crash');
+    link(b, missionId);
+    const spawned = children.length;
+    assert.equal(await respawnWithResume(missionId, 'B after the crash', undefined, null, undefined, undefined, { general: key(b) }), true);
+    await waitUntil(() => children.length > spawned, 'the resumed process');
+    await waitUntil(() => generalStore.getTurn(b)!.state === 'delivered', 'B delivered');
+    children.at(-1)!.line(SUCCESS);
+    await waitUntil(() => ends.ids(missionId).includes(b), 'end of B');
+    assert.deepEqual(ends.ids(missionId).filter((id) => id !== undefined), [first, b], 'A failed once, B gets its own completion');
   } finally { ends.stop(); }
 });
 
@@ -313,6 +352,79 @@ test('native steer: steer_send_started is written before the send, the steer say
   assert.equal(b.state, 'merged');
   assert.equal(b.mergedInto, a);
   assert.ok(b.userEventId, 'the steer text is logged with its turn id');
+});
+
+/** A protocol session whose `steer` the test writes; `finish()` ends the running prompt with a result. */
+async function nativeSteerMission(
+  t: { after: (fn: () => void) => void },
+  steer: (api: { finish: () => void }) => Promise<boolean>,
+): Promise<{ missionId: string; a: string; prompts: string[]; steers: () => number }> {
+  const { getBackend } = await import('./backends/index.js');
+  const backend = getBackend('claude');
+  const openSession = backend.openSession;
+  t.after(() => { backend.openSession = openSession; });
+  const prompts: string[] = [];
+  let steers = 0;
+  let finish = (): void => {};
+  backend.openSession = ({ host: sessionHost }) => {
+    const info = { sessionId: `native-${randomUUID().slice(0, 6)}`, resumed: false, capabilities: { loadSession: false, resume: false, mcp: false, image: false } };
+    return {
+      info,
+      start: async () => info,
+      prompt: (text: string) => new Promise((resolve) => {
+        prompts.push(text);
+        finish = () => { sessionHost.emit({ type: 'result', payload: SUCCESS }); resolve({ stopReason: 'end_turn' }); };
+      }),
+      steer: async () => { steers += 1; return steer({ finish: () => finish() }); },
+      cancel: async () => {},
+      close: () => {},
+    };
+  };
+  const missionId = randomUUID();
+  generalStore.linkGeneralMission({ generalId: GENERAL_ID, missionId, now: now() });
+  const a = reserve('long work');
+  link(a, missionId);
+  await spawnAgent(AGENT, 'long work', undefined, { missionId, general: key(a) });
+  missions.push(missionId);
+  await waitUntil(() => generalStore.getTurn(a)!.state === 'delivered', 'A delivered');
+  return { missionId, a, prompts, steers: () => steers };
+}
+
+test('fix1 Nr. 3: A ends on the run stream before the steer ack -> B merged with mergedInto = A', async (t) => {
+  // Wrong variant: the parent is read from the open-turn FIFO after the ack, when A's end already removed it (mergedInto = null).
+  const ends = turnCompletes();
+  try {
+    let aId = '';
+    const { missionId, a } = await nativeSteerMission(t, async ({ finish }) => {
+      finish();
+      await waitUntil(() => ends.ids(missionId).includes(aId), 'A ended before the ack');
+      return true;
+    });
+    aId = a;
+    const b = reserve('change course');
+    const res = await steerMission(missionId, 'change course', null, undefined, null, key(b));
+    assert.deepEqual(res, { outcome: 'steered', method: 'live', general: 'native' });
+    const row = generalStore.getTurn(b)!;
+    assert.equal(row.state, 'merged');
+    assert.equal(row.mergedInto, a);
+  } finally { ends.stop(); }
+});
+
+test('fix1 Nr. 4: a native steer whose ack is lost keeps the marker; a restart reads uncertain, nothing is sent again', async (t) => {
+  // Wrong variant: MissionSession turns the throw into false, steerMission clears the marker, and a restart redelivers B.
+  const { missionId, prompts, steers } = await nativeSteerMission(t, async () => { throw new Error('connection reset after the request left'); });
+  const b = reserve('change course');
+  const res = await steerMission(missionId, 'change course', null, undefined, null, key(b));
+  assert.equal(res.general, 'uncertain');
+  assert.notEqual(res.outcome, 'no_turn', 'the caller must not send B again as a normal message');
+  const row = generalStore.getTurn(b)!;
+  assert.equal(row.state, 'reserved');
+  assert.equal(row.steerMethod, 'native', 'the send marker stays');
+  const r = reduceTurn(receiptOf(row), { type: 'restart' });
+  assert.equal(r.receipt.state, 'uncertain');
+  assert.equal(r.action, 'mark_uncertain');
+  assert.equal(steers(), 1, 'one send only');
+  assert.ok(!prompts.includes('change course'), 'never sent again as a prompt');
 });
 
 // --- S1 Nr. 5: spawn with parentMissionId of a General mission ---

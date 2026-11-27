@@ -27,7 +27,7 @@ import { db, dbApi, generalStore, type RenamedAgentTrigger, type Source, type Me
 import { GeneralNoDirectWorkError } from './general/store.js';
 import {
   clearSteerSendStarted, generalEventField, generalGate, GeneralTurnError, linkQueuedSteer, recordLaunchStarted,
-  recordSteerSendStarted, recordUserEvent, type GeneralTurnKey,
+  recordSteerQueued, recordSteerSendStarted, recordUserEvent, type GeneralTurnKey,
 } from './general-turn.js';
 import { originFromSpawnSource, type UserEventOrigin } from './user-origin.js';
 import type { PromptPresentation } from './prompt-presentation.js';
@@ -505,6 +505,20 @@ function publishTurnComplete(ev: TurnCompleteEvent): void {
 /** A General turn whose process was stopped without a `result` (restart steer, backend switch) ends cancelled. */
 function cancelOpenGeneralTurns(missionId: string): void {
   while (generalOpenTurns.has(missionId)) publishTurnComplete({ kind: 'turn_complete', missionId, outcome: 'cancelled' });
+}
+
+/**
+ * S2a-fix1 Nr. 2: the process is gone and these General turns never got their `result` (exit,
+ * crash, spawn failure, mission end). Each one is closed — `cancelled` when the stop was ours on
+ * purpose, else `failed` with `process_ended` — and the queue emptied, before any resume can
+ * open the next turn on the same mission (a stale id would take that turn's end).
+ */
+function endOpenGeneralTurns(missionId: string, outcome: 'failed' | 'cancelled'): void {
+  while (generalOpenTurns.has(missionId)) {
+    publishTurnComplete(outcome === 'cancelled'
+      ? { kind: 'turn_complete', missionId, outcome }
+      : { kind: 'turn_complete', missionId, outcome, ended: true, reason: 'process_ended' });
+  }
 }
 
 /** Awaited work leading to a turn of this mission that has no process yet. */
@@ -2638,6 +2652,7 @@ async function spawnTurn(args: {
     if (launchObserver?.failed(err)) return;
     running.delete(missionId);
     agent.session?.close();
+    endOpenGeneralTurns(missionId, stoppedByPerson(missionId) ? 'cancelled' : 'failed');
     process.stderr.write(
       `[${backend.name}:${missionId.slice(0, 8)}] spawn failed: ${err.message}\n`,
     );
@@ -2740,6 +2755,7 @@ async function spawnTurn(args: {
       // hardcoded `rate_limit`: it is what the Kanban will show.
       dbApi.setMissionInterrupted(missionId, agent.interruptedBy ?? 'rate_limit');
       publishTurnComplete({ kind: 'turn_complete', missionId, outcome: 'failed' });
+      endOpenGeneralTurns(missionId, 'failed');
       return;
     }
     // Fresh-fallback: the backend exited because the session to resume
@@ -2788,6 +2804,9 @@ async function spawnTurn(args: {
     // killed mission stayed `running`, the wake loop asked it whether its task
     // was finished, and that resume found no rollout (TIM-0111).
     if (backend.finishMissionOnExit || failed || agent.terminationIntent) {
+      // The process is over: a General turn still open got no `result` (S2a-fix1 Nr. 2).
+      const stop = agent.terminationIntent;
+      endOpenGeneralTurns(missionId, personStop || stop === 'idle' || stop === 'stopped' || stop === 'interrupted' ? 'cancelled' : 'failed');
       // Mission ALREADY terminal: someone else finalized it before us
       // (kill API, a leaked registry entry's reap, boot's zombie sweep).
       // `finishMission` isn't idempotent — it rewrites `status`/`ended_at`
@@ -2873,6 +2892,7 @@ async function spawnTurn(args: {
       // so a follow-up user message can re-spawn into the same chat. We
       // just emit a turn_complete event for UI breadcrumbs.
       publishTurnComplete({ kind: 'turn_complete', missionId, outcome: agent.lastTurnFailed ? 'failed' : 'completed' });
+      endOpenGeneralTurns(missionId, 'failed');
     }
   });
   // A person stopped it while the launch was being prepared, when there was no
@@ -4218,8 +4238,11 @@ export type SteerOutcome = 'steered' | 'no_turn' | 'unsupported' | 'not_running'
 export type SteerMethod = 'live' | 'restart';
 
 /** `general` (General missions only, P13 §2 step 5): `native` = merged into the running turn,
- *  `queued` = the running turn ends first and this one follows (or a system receipt was queued). */
-export type SteerResult = { outcome: SteerOutcome; method?: SteerMethod; general?: 'native' | 'queued' };
+ *  `queued` = the running turn ends first and this one follows (or a system receipt was queued);
+ *  without a `method`, nothing was sent yet: the receipt waits `reserved` for the S2 queue.
+ *  `uncertain` = a native send began and its ack was lost: the receipt keeps its send marker and
+ *  must NOT be delivered again (S0 rule: the person decides). */
+export type SteerResult = { outcome: SteerOutcome; method?: SteerMethod; general?: 'native' | 'queued' | 'uncertain' };
 
 /**
  * Redirects the turn that is running, whatever the backend speaks (TODO #488):
@@ -4260,8 +4283,13 @@ export async function steerMission(
   if (session?.speaksProtocol && session.canSteer && !images?.length) {
     const beforeLaunch = live.beforeLaunch;
     // S0-fix1 Nr. 2: the marker stands before the send; a restart then reads `uncertain`, never resends.
-    if (general) recordSteerSendStarted(general);
-    if (!(await session.steer(cleaned))) {
+    // S2a-fix1 Nr. 3: the parent is the open turn NOW, stored with the marker; its end may come before the ack.
+    if (general) recordSteerSendStarted(general, generalOpenTurns.get(missionId)?.[0] ?? null);
+    const send = await session.steer(cleaned);
+    if (send !== 'sent') {
+      // S2a-fix1 Nr. 4: only a refusal before anything was sent clears the marker. Once the send
+      // began (a lost ack), the agent may hold the instruction: the marker stays, nothing is resent.
+      if (general && send === 'unknown') return { outcome: 'unsupported', general: 'uncertain' };
       if (general) clearSteerSendStarted(general);
       return { outcome: 'no_turn' };
     }
@@ -4275,7 +4303,13 @@ export async function steerMission(
     return general ? { outcome: 'steered', method: 'live', general: 'native' } : { outcome: 'steered', method: 'live' };
   }
 
-  // Every other way is a queued steer (§2 step 5): the receipt becomes its own linked turn.
+  // S2a-fix1 Nr. 1: a live stdin would open B while A still runs (two General turns in work, A's
+  // result then the first after B's user event). B waits reserved for A's end; the S2 queue delivers it.
+  if (general && live.backend.persistentProcess && !session?.speaksProtocol) {
+    recordSteerQueued(general);
+    return { outcome: 'steered', general: 'queued' };
+  }
+  // Every other way stops the running turn first (§2 step 5): the receipt becomes its own linked turn.
   if (general) linkQueuedSteer(general, missionId);
   const queued = general ? { general: 'queued' as const } : {};
   const turn = general ? { general } : undefined;

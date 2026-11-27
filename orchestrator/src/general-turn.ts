@@ -130,22 +130,45 @@ export function recordLaunchStarted(key: GeneralTurnKey): void {
   write(row, { launchStartedAt: Date.now() });
 }
 
-/** S0-fix1 Nr. 2: the marker stands before the native steer is sent; only from `reserved`. */
-export function recordSteerSendStarted(key: GeneralTurnKey): void {
+/**
+ * S0-fix1 Nr. 2: the marker stands before the native steer is sent; only from `reserved`.
+ * S2a-fix1 Nr. 3: the parent (the open turn the steer joins) is read BEFORE the send and stored
+ * with the marker as `merged_into`: the parent's end may come before the steer's ack.
+ */
+export function recordSteerSendStarted(key: GeneralTurnKey, parentTurnId: string | null): void {
   const row = receipt(key.turnId);
   if (row.state !== 'reserved') throw new GeneralTurnError(`native steer needs a reserved receipt, ${row.id} is ${row.state}`);
-  write(row, { steerMethod: STEER_NATIVE });
+  write(row, { steerMethod: STEER_NATIVE, mergedInto: parentTurnId });
 }
 
-/** The driver took nothing (`steer()` = false): the text reached no backend, the marker goes. */
+/**
+ * S2a-fix1 Nr. 4: the steer was refused BEFORE anything was sent (`MissionSession.steer` =
+ * `not_sent`): the text reached no backend, the marker and its parent go. Never after a send began.
+ */
 export function clearSteerSendStarted(key: GeneralTurnKey): void {
   const row = receipt(key.turnId);
-  if (row.state === 'reserved' && row.steerMethod === STEER_NATIVE) write(row, { steerMethod: null });
+  if (row.state === 'reserved' && row.steerMethod === STEER_NATIVE) write(row, { steerMethod: null, mergedInto: null });
+}
+
+/**
+ * S2a-fix1 Nr. 1: a queued steer on a live stdin is NOT written while the running turn goes on
+ * (§2 step 5: one General turn in work). The receipt stays `reserved` (`steer_queued` -> wait)
+ * and is delivered as the next turn once the running one ended (the S2 queue consumer).
+ */
+export function recordSteerQueued(key: GeneralTurnKey): void {
+  const row = receipt(key.turnId);
+  if (row.steerMethod === STEER_NATIVE) throw new GeneralTurnError(`steer receipt ${row.id} has a native send marker`);
+  if (reduceTurn(receiptOf(row), { type: 'steer_queued' }).action !== 'wait') {
+    throw new GeneralTurnError(`steer receipt ${row.id} is ${row.state}`);
+  }
+  write(row, { steerMethod: STEER_QUEUED });
 }
 
 /** A queued steer (§2 step 5) is delivered as its own turn: the receipt is linked to the mission first. */
 export function linkQueuedSteer(key: GeneralTurnKey, missionId: string): void {
   const row = receipt(key.turnId);
+  // A native send may have reached the backend: never a second delivery (S0 rule).
+  if (row.steerMethod === STEER_NATIVE) throw new GeneralTurnError(`steer receipt ${row.id} has a native send marker`);
   if (row.state === 'reserved') write(row, { state: 'linked', missionId, steerMethod: STEER_QUEUED });
   else if (row.state === 'linked') write(row, { steerMethod: STEER_QUEUED });
   else throw new GeneralTurnError(`steer receipt ${row.id} is ${row.state}`);
