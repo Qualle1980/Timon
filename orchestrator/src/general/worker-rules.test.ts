@@ -114,16 +114,34 @@ test('R1: override dry -> redirected through the rule table, no longer a person 
   assert.match(r.reason, /R1/);
 });
 
-test('R1: review override of the builder family is not used (P15 holds for reviews)', () => {
-  // Catches: a person override letting Claude review Claude.
-  const r = choice(
+test('R1: review override of the builder family -> hold for the person, never silently switched', () => {
+  // Catches: a person override letting Claude review Claude, or silently moving the review to Grok.
+  const r = waits(
     chooseWorker(
       { kind: 'review' },
       ctx({ userOverride: { backend: 'claude', model: null }, candidates: ['claude', 'grok'], producers: [{ backend: 'claude', model: null }] }),
     ),
   );
-  assert.equal(r.backend, 'grok');
-  assert.equal(r.independent, true);
+  assert.equal(r.rule, 'R1');
+  assert.match(r.wait, /person's choice not usable/);
+});
+
+test('R1: person chose Claude, Claude signed out -> hold with R1, never Grok', () => {
+  // Catches: a non-dry unusable override silently redirected to another provider.
+  const r = chooseWorker({ kind: 'code' }, ctx({ userOverride: { backend: 'claude', model: null }, usable: (b) => b !== 'claude' }));
+  const w = waits(r);
+  assert.equal(w.rule, 'R1');
+  assert.match(w.wait, /person's choice not usable: .*claude/);
+  assert.ok(!('backend' in r));
+});
+
+test('R1: person override not allowed for the kind -> hold with R1', () => {
+  // Catches: a policy-forbidden override silently replaced by the table.
+  const w = waits(
+    chooseWorker({ kind: 'code' }, ctx({ userOverride: { backend: 'chatgpt', model: null }, allowedFor: (b) => b !== 'chatgpt' })),
+  );
+  assert.equal(w.rule, 'R1');
+  assert.match(w.wait, /person's choice not usable: .*not allowed/);
 });
 
 // --- R2 / Nr. 4 review choice ---
@@ -147,6 +165,16 @@ test('R2: review without producer evidence -> wait (fail closed)', () => {
   // Catches: a research/doc review without listTurnUsage evidence counted as independent.
   const r = waits(chooseWorker({ kind: 'review' }, ctx({ producers: null })));
   assert.equal(r.rule, 'R6');
+});
+
+test('R2: research review with empty producer evidence ([]) -> wait, never independent', () => {
+  // Catches: producers [] passing as "no builders", so Claude reviews its own research as independent.
+  const r = chooseWorker({ kind: 'review' }, ctx({ candidates: ['claude', 'grok'], producers: [] }));
+  const w = waits(r);
+  assert.equal(w.rule, 'R6');
+  assert.match(w.wait, /producer evidence/);
+  // Also with a person override: missing evidence wins, nothing runs.
+  assert.ok('wait' in chooseWorker({ kind: 'review' }, ctx({ userOverride: { backend: 'claude', model: null }, producers: [] })));
 });
 
 test('R2: only same-family candidates left -> wait, never same family', () => {
@@ -350,6 +378,14 @@ test('checkFinalRoute: review on the builder family or without evidence refuses'
   });
   assert.deepEqual(checkFinalRoute({ backend: 'grok', model: null }, finalCtx({ kind: 'review', producers })), { ok: true });
   assert.deepEqual(checkFinalRoute({ backend: 'grok', model: null }, finalCtx({ kind: 'review', producers: null })), {
+    ok: false,
+    reason: 'review_no_producer_evidence',
+  });
+});
+
+test('checkFinalRoute: review with empty producer evidence ([]) refuses', () => {
+  // Catches: [] treated as "no builders" instead of missing evidence (fail open).
+  assert.deepEqual(checkFinalRoute({ backend: 'claude', model: null }, finalCtx({ kind: 'review', producers: [] })), {
     ok: false,
     reason: 'review_no_producer_evidence',
   });

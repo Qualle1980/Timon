@@ -19,12 +19,14 @@ export interface TurnReceipt {
   readonly error: string | null;
   /** `merged_into`: the turn this one was natively steered into. */
   readonly mergedInto: string | null;
+  /** Pre-send marker: a native steer of this reserved turn may have reached the backend. */
+  readonly steerSendStarted: boolean;
 }
 
 const TERMINAL: ReadonlySet<TurnState> = new Set<TurnState>(['answered', 'cancelled', 'failed', 'merged', 'uncertain']);
 
 function fresh(): TurnReceipt {
-  return { state: 'reserved', missionRow: false, launchStarted: false, userEvent: false, outcome: null, error: null, mergedInto: null };
+  return { state: 'reserved', missionRow: false, launchStarted: false, userEvent: false, outcome: null, error: null, mergedInto: null, steerSendStarted: false };
 }
 
 export function reduceTurn(
@@ -53,9 +55,12 @@ export function reduceTurn(
         ? { receipt: { ...receipt, launchStarted: true }, action: 'wait' }
         : same;
     case 'user_event':
-      return s === 'linked'
-        ? { receipt: { ...receipt, state: 'delivered', userEvent: true }, action: 'wait' }
-        : same;
+      if (s === 'linked') return { receipt: { ...receipt, state: 'delivered', userEvent: true }, action: 'wait' };
+      // A native steer whose input was logged into the running turn: merged, one result for both.
+      if (s === 'reserved' && receipt.steerSendStarted) {
+        return { receipt: { ...receipt, state: 'merged', userEvent: true }, action: 'none' };
+      }
+      return same;
     case 'turn_complete': {
       if (s !== 'delivered') return same;
       const outcome = event.outcome ?? null;
@@ -74,11 +79,17 @@ export function reduceTurn(
       return s === 'reserved'
         ? { receipt: { ...receipt, state: 'merged', mergedInto: event.into ?? null }, action: 'none' }
         : same;
+    case 'steer_send_started':
+      return s === 'reserved' ? { receipt: { ...receipt, steerSendStarted: true }, action: 'wait' } : same;
     case 'steer_queued':
       // Queued steer: the running turn ends on its own first; this one waits its turn.
       return s === 'reserved' ? { receipt, action: 'wait' } : same;
     case 'restart': {
-      if (s === 'reserved') return { receipt, action: 'deliver' };
+      if (s === 'reserved') {
+        // Native steer send begun, no steer_native / user_event recorded: it may have arrived.
+        if (receipt.steerSendStarted) return { receipt: { ...receipt, state: 'uncertain' }, action: 'mark_uncertain' };
+        return { receipt, action: 'deliver' };
+      }
       if (s === 'linked') {
         // No mission row yet: spawn with the SAME id and the stored input.
         if (!receipt.missionRow) return { receipt, action: 'deliver' };

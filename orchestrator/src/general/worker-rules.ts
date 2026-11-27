@@ -27,7 +27,7 @@ export interface RuleRow {
 /** Kap. 5 rule table as data; the first matching row wins (R6/R7 apply across rows). */
 export const RULES: readonly RuleRow[] = Object.freeze([
   { id: 'R0', kinds: ['answer', 'lookup'], result: 'no worker, no task: the General answers in its own turn' },
-  { id: 'R1', kinds: 'all', result: 'person override; dry -> redirect through the table, then final check' },
+  { id: 'R1', kinds: 'all', result: 'person override; only dry -> redirect through the table, then final check; otherwise hold for the person' },
   { id: 'R2', kinds: ['review'], result: 'first admissible independent candidate (P15 over all builders)' },
   { id: 'R3', kinds: ['code'], result: 'first admissible builder' },
   { id: 'R4', kinds: ['research', 'doc'], result: 'first admissible (ChatGPT plan allowed)' },
@@ -111,13 +111,13 @@ export interface ChooseContext {
   readonly reviewRoute: (backend: string, model: string | null, producers: readonly ProducerRun[]) => ReviewRoute;
   /** Open GA-1 incidents of a provider (R7). */
   readonly incidents: (backend: string) => number;
-  /** Review only: producer runs of the step/chain; null = no evidence (fail closed, Kap. 5). */
+  /** Review only: producer runs of the step/chain; null or [] = no evidence (fail closed, Kap. 5). */
   readonly producers?: readonly ProducerRun[] | null;
 }
 
 export type ChooseResult =
   | WorkerChoice
-  | { wait: string; until: string | null; rule: 'R5' | 'R6' }
+  | { wait: string; until: string | null; rule: 'R1' | 'R5' | 'R6' }
   | { none: true; rule: 'R0'; reason: string };
 
 const TIER: Readonly<Record<QuotaState, number>> = { open: 0, tight: 1, unknown: 2, reserve: 3, dry: 99 };
@@ -148,7 +148,8 @@ function reviewIndependent(
   ctx: ChooseContext,
 ): { ok: true } | { ok: false; fatal: string | null } {
   const producers = ctx.producers;
-  if (producers == null) return { ok: false, fatal: 'review without producer evidence is not independent (fail closed)' };
+  // `[]` proves nothing about the builder: missing evidence, same as null.
+  if (producers == null || producers.length === 0) return { ok: false, fatal: 'review without producer evidence is not independent (fail closed)' };
   const route = ctx.reviewRoute(backend, model, producers);
   if (!route.ok) return { ok: false, fatal: route.reason };
   return route.backend === backend && !route.switched ? { ok: true } : { ok: false, fatal: null };
@@ -166,16 +167,27 @@ export function chooseWorker(step: { readonly kind: WorkKind }, ctx: ChooseConte
   }
   const policyKind: StepKind | 'review' = kind === 'merge' ? 'chore' : kind;
 
-  // R1
+  // Review without producer evidence waits before anything else, override or not (fail closed).
+  if (kind === 'review' && (ctx.producers == null || ctx.producers.length === 0)) {
+    return waitResult('R6', 'review without producer evidence is not independent (fail closed)', []);
+  }
+
+  // R1: only `dry` redirects the person's choice; any other obstacle holds for the person.
   let excluded: string | null = null;
   let r1Note = '';
   const ov = ctx.userOverride;
   if (ov !== null) {
     const q = ctx.quota(ov.backend);
     const independent = kind === 'review' ? reviewIndependent(ov.backend, ov.model, ctx) : null;
-    const admissible =
-      q.state !== 'dry' && ctx.usable(ov.backend) && ctx.allowedFor(ov.backend, policyKind) && (independent?.ok ?? true);
-    if (admissible) {
+    const hold = !ctx.usable(ov.backend)
+      ? `${ov.backend} is not usable (signed out, not installed or disabled)`
+      : !ctx.allowedFor(ov.backend, policyKind)
+        ? `${ov.backend} is not allowed for ${policyKind}`
+        : independent !== null && !independent.ok
+          ? `${ov.backend} is not independent of the builder${independent.fatal ? ` (${independent.fatal})` : ''}`
+          : null;
+    if (hold !== null) return { wait: `person's choice not usable: ${hold}; the person decides`, until: null, rule: 'R1' };
+    if (q.state !== 'dry') {
       return {
         backend: ov.backend,
         model: ov.model,
@@ -187,7 +199,7 @@ export function chooseWorker(step: { readonly kind: WorkKind }, ctx: ChooseConte
       };
     }
     excluded = ov.backend;
-    r1Note = `R1: person override ${ov.backend} ${q.state === 'dry' ? 'is dry' : 'is not admissible'}, redirected; `;
+    r1Note = `R1: person override ${ov.backend} is dry, redirected; `;
   }
 
   // R5: chore / chain merge keep their normal agent; dry -> wait.
@@ -262,7 +274,7 @@ export interface FinalRouteContext {
   /** TIMON_DENIED_BACKENDS and the person's own account. */
   readonly accountAllowed: (backend: string) => boolean;
   readonly reviewRoute: (backend: string, model: string | null, producers: readonly ProducerRun[]) => ReviewRoute;
-  /** Review only: producer runs; null = no evidence (fail closed). */
+  /** Review only: producer runs; null or [] = no evidence (fail closed). */
   readonly producers: readonly ProducerRun[] | null;
   /** Code only: realpath of the agent's cwd and the step's repoPath (caller resolves realpath). */
   readonly agentCwd: string | null;
@@ -296,7 +308,7 @@ export function checkFinalRoute(
   if (q.state === 'dry') return no('no_quota');
   if (q.state === 'reserve' && ctx.priority !== 1 && ctx.source !== 'user') return no('reserve_priority_only');
   if (ctx.kind === 'review') {
-    if (ctx.producers === null) return no('review_no_producer_evidence');
+    if (ctx.producers === null || ctx.producers.length === 0) return no('review_no_producer_evidence');
     const route = ctx.reviewRoute(b, final.model, ctx.producers);
     if (!route.ok || route.switched || route.backend !== b) return no('review_not_independent');
   }

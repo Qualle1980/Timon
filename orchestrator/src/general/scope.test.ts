@@ -104,3 +104,14 @@ test('evidenceSetId differs when the set differs', () => {
   // Catches: hashing a constant or ignoring membership.
   assert.notEqual(evidenceSetId(['e1']), evidenceSetId(['e1', 'e2']));
 });
+
+test('whole-repo step (paths []) merged with a src/ step -> whole-repo scope with a new digest', () => {
+  // Catches: a whole-repo step folded into a src/-only scope, so the digest stays and old research is reused.
+  const srcOnly = planFrom([step({ id: 's1', paths: ['src/'] })]);
+  const withWhole = planFrom([step({ id: 's1', paths: ['src/'] }), step({ id: 's2', paths: [] })]);
+  assert.notEqual(withWhole.scopeDigest, srcOnly.scopeDigest);
+  assert.deepEqual(withWhole.scope.repos, [{ repo: 'app', targetBranch: 'main', paths: [] }]);
+  // Order of the steps does not matter: whole-repo still wins.
+  const reversed = planFrom([step({ id: 's2', paths: [] }), step({ id: 's1', paths: ['src/'] })]);
+  assert.equal(reversed.scopeDigest, withWhole.scopeDigest);
+});

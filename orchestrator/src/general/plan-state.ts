@@ -3,6 +3,7 @@
  * No clock, no I/O — transitions are pure.
  */
 
+import { deriveScope, scopeDigest } from './scope.js';
 import type { Plan, PlanEdit, PlanState } from './types.js';
 
 /**
@@ -51,17 +52,24 @@ export function isEditable(state: PlanState): boolean {
 
 /**
  * Apply an edit: version+1, state draft, evidenceSetId null (§0.1).
+ * Scope and scopeDigest are always derived from the revised goal, steps and dependencies;
+ * a scope or digest supplied in the edit is ignored, so old memory/upstream evidence cannot bind.
  * Caller must ensure `isEditable(plan.state)` before revising.
  */
 export function revise(plan: Plan, edit: PlanEdit): Plan {
   const nextGoal = edit.goal ?? plan.goal;
   const nextSteps = edit.steps ?? plan.steps;
-  const nextScope = edit.scope ?? plan.scope;
+  const nextScope = deriveScope({
+    goal: nextGoal,
+    steps: nextSteps,
+    dependencies: edit.dependencies ?? plan.scope.dependencies,
+  });
   return {
     ...plan,
     goal: nextGoal,
     steps: nextSteps,
     scope: nextScope,
+    scopeDigest: scopeDigest(nextScope),
     blockedReason:
       edit.blockedReason !== undefined ? edit.blockedReason : plan.blockedReason,
     followsPlanId:

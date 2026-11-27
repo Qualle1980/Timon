@@ -16,6 +16,8 @@ export type ScopeSource = {
 /**
  * Umfang = goal text, per-repo targetBranch + paths, dependencies (Kap. 4).
  * Step title/acceptance do not affect scope (test 5b).
+ * A step with `paths: []` means the WHOLE repo; on the same repo+branch whole-repo wins,
+ * so that entry's paths stay `[]` (never narrowed to the other steps' folders).
  */
 export function deriveScope(plan: Plan | ScopeSource): PlanScope {
   const deps =
@@ -25,7 +27,7 @@ export function deriveScope(plan: Plan | ScopeSource): PlanScope {
 
   const byRepo = new Map<
     string,
-    { repo: string; targetBranch: string; paths: Set<string> }
+    { repo: string; targetBranch: string; paths: Set<string>; wholeRepo: boolean }
   >();
 
   for (const step of plan.steps) {
@@ -37,9 +39,11 @@ export function deriveScope(plan: Plan | ScopeSource): PlanScope {
         repo: step.repo,
         targetBranch: step.targetBranch,
         paths: new Set(),
+        wholeRepo: false,
       };
       byRepo.set(key, entry);
     }
+    if (step.paths.length === 0) entry.wholeRepo = true;
     for (const p of step.paths) entry.paths.add(p);
   }
 
@@ -47,7 +51,7 @@ export function deriveScope(plan: Plan | ScopeSource): PlanScope {
     .map((e) => ({
       repo: e.repo,
       targetBranch: e.targetBranch,
-      paths: [...e.paths].sort(),
+      paths: e.wholeRepo ? [] : [...e.paths].sort(),
     }))
     .sort((a, b) => {
       const r = a.repo.localeCompare(b.repo);

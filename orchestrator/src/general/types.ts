@@ -93,8 +93,9 @@ export interface Plan {
 }
 
 /** Fields `revise` may apply before bumping version and clearing evidence. */
+/** Scope and digest are derived in `revise`, never supplied; dependencies are the scope input. */
 export type PlanEdit = Partial<
-  Pick<Plan, 'goal' | 'steps' | 'scope' | 'blockedReason' | 'followsPlanId'>
+  Pick<Plan, 'goal' | 'steps' | 'blockedReason' | 'followsPlanId'> & { dependencies: readonly string[] }
 >;
 
 // --- Evidence / gate (Kap. 4) ---
@@ -204,6 +205,8 @@ export type TurnEvent =
   /** `into`: the turn id this one is merged into (`general_turns.merged_into`). */
   | { type: 'steer_native'; into?: string }
   | { type: 'steer_queued' }
+  /** Written by the caller BEFORE it sends a native steer for this reserved turn. */
+  | { type: 'steer_send_started' }
   | { type: 'restart' };
 
 export type TurnAction = 'deliver' | 'wait' | 'resume' | 'mark_uncertain' | 'none';

@@ -91,7 +91,7 @@ function licenseFor(plan: Plan, dep: string, compatible: boolean, id = `lic-${de
   return ev(plan, id, 'license', { spdx: 'MIT', compatible, provenanceRequired: false }, { subject: dep });
 }
 
-const head = (_repo: string) => HEAD;
+const head = (_repo: string, _branch: string) => HEAD;
 
 function fullSet(plan: Plan): Evidence[] {
   return [memory(plan), inventory(plan), upstreamSearch(plan), noForeignCode(plan)];
@@ -278,4 +278,55 @@ test('evidence of an earlier version with the same scope is carried over', () =>
   const plan = planOf([step({ id: 's1' })]);
   const set = fullSet(plan).map((e) => ({ ...e, planVersion: plan.version - 1 }));
   assert.equal(planGate(plan, set, NOW, head).ok, true);
+});
+
+test('whole-repo step added to a src/ plan -> a src/ inventory does not cover it', () => {
+  // Catches: whole-repo scope merged into src/, so the src/ inventory passes for work anywhere in the repo.
+  const plan = planOf([step({ id: 's1', paths: ['src/'] }), step({ id: 's2', paths: [] })]);
+  const r = refusal(planGate(plan, fullSet(plan), NOW, head));
+  assert.deepEqual(r.uncovered, ['app@main']);
+});
+
+test('superseded inventory (old HEAD) next to a fresh HEAD inventory -> ok', () => {
+  // Catches: the retained old-HEAD record of a subject listed as stale although a valid one exists.
+  const plan = planOf([step({ id: 's1' })]);
+  const set = [...fullSet(plan), inventory(plan, { id: 'invA', headSha: 'sha-old' })];
+  const r = planGate(plan, set, NOW, head);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  if (r.ok) assert.ok(!r.evidenceIds.includes('invA'));
+});
+
+test('aged-out records next to fresh ones (inventory, memory, upstream, license) -> ok', () => {
+  // Catches: an expired record blocking although a fresh valid record of the same subject exists.
+  const plan = planOf([step({ id: 's1' })], ['a-lib']);
+  const old = { createdAt: NOW - 8 * DAY };
+  const set = [
+    memory(plan), memory(plan, { id: 'mem0', ...old }),
+    inventory(plan), inventory(plan, { id: 'inv0', ...old }),
+    upstreamSearch(plan), upstreamSearch(plan, { id: 'up0', ...old }),
+    licenseFor(plan, 'a-lib', true), { ...licenseFor(plan, 'a-lib', true, 'lic-old'), ...old },
+  ];
+  const r = planGate(plan, set, NOW, head);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  if (r.ok) for (const id of ['mem0', 'inv0', 'up0', 'lic-old']) assert.ok(!r.evidenceIds.includes(id), id);
+});
+
+test('noForeignCode: aged-out record next to a fresh one -> ok', () => {
+  // Catches: an expired noForeignCode record blocking a fresh one.
+  const plan = planOf([step({ id: 's1' })]);
+  const set = [...fullSet(plan), noForeignCode(plan, { id: 'lic00', createdAt: NOW - 8 * DAY })];
+  assert.equal(planGate(plan, set, NOW, head).ok, true);
+});
+
+test('headSha gets the branch: main and release/1 with different tips both valid', () => {
+  // Catches: a repo-only HEAD lookup that rejects one branch's valid inventory as stale.
+  const plan = planOf([step({ id: 's1', targetBranch: 'main' }), step({ id: 's2', targetBranch: 'release/1' })]);
+  const set = [
+    memory(plan), upstreamSearch(plan), noForeignCode(plan),
+    inventory(plan, { id: 'inv-main', headSha: 'sha-main' }),
+    inventory(plan, { id: 'inv-rel', headSha: 'sha-rel' }, { targetBranch: 'release/1', paths: ['src/'] }),
+  ];
+  const tips = (repo: string, branch: string) => (repo === 'app' ? (branch === 'main' ? 'sha-main' : branch === 'release/1' ? 'sha-rel' : null) : null);
+  const r = planGate(plan, set, NOW, tips);
+  assert.equal(r.ok, true, JSON.stringify(r));
 });

@@ -144,3 +144,37 @@ test('reduceTurn does not mutate its input receipt', () => {
   reduceTurn(a, { type: 'link' });
   assert.deepEqual(a, copy);
 });
+
+test('native steer: send marker then restart -> uncertain, never a second send', () => {
+  // Catches: a reserved steer whose native send may have reached the backend being delivered again on restart.
+  const r = run([{ type: 'reserve' }, { type: 'steer_send_started' }, { type: 'restart' }]);
+  assert.equal(r.actions[1], 'wait');
+  assert.equal(r.receipt.state, 'uncertain');
+  assert.equal(r.actions.at(-1), 'mark_uncertain');
+  assert.equal(reduceTurn(r.receipt, { type: 'restart' }).action, 'none');
+});
+
+test('native steer: restart before the send marker -> deliver; marker after the restart then merges normally', () => {
+  // Catches: a steer that never left TIMON being lost or marked uncertain.
+  const first = run([{ type: 'reserve' }, { type: 'restart' }]);
+  assert.equal(first.actions.at(-1), 'deliver');
+  const after = run([{ type: 'steer_send_started' }, { type: 'steer_native', into: 'turn-a' }, { type: 'restart' }], first.receipt);
+  assert.equal(after.receipt.state, 'merged');
+  assert.equal(after.receipt.mergedInto, 'turn-a');
+  assert.equal(after.actions.at(-1), 'none');
+});
+
+test('native steer: marker and logged user event, no steer_native -> merged, no resend', () => {
+  // Catches: a steer whose input is already logged being resent or marked uncertain.
+  const r = run([{ type: 'reserve' }, { type: 'steer_send_started' }, { type: 'user_event' }, { type: 'restart' }]);
+  assert.equal(r.receipt.state, 'merged');
+  assert.equal(r.receipt.userEvent, true);
+  assert.equal(r.actions.at(-1), 'none');
+});
+
+test('user_event on a reserved turn without the steer marker changes nothing', () => {
+  // Catches: a stray user event merging a turn that was never sent.
+  const r = run([{ type: 'reserve' }, { type: 'user_event' }]);
+  assert.equal(r.receipt.state, 'reserved');
+  assert.equal(r.receipt.userEvent, false);
+});

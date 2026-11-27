@@ -11,7 +11,9 @@ import {
   revise,
   PlanTransitionError,
 } from './plan-state.js';
-import { PLAN_STATES, type Plan, type PlanState } from './types.js';
+import { PLAN_STATES, type Evidence, type Plan, type PlanEdit, type PlanState } from './types.js';
+import { deriveScope, scopeDigest } from './scope.js';
+import { planGate } from './plan-gate.js';
 
 function basePlan(state: PlanState): Plan {
   return {
@@ -137,4 +139,35 @@ test('built is not a plan state (progress-only)', () => {
     Object.prototype.hasOwnProperty.call(TRANSITIONS, 'built'),
     false,
   );
+});
+
+test('revise recomputes scope and digest; old memory/upstream evidence no longer binds', () => {
+  // Catches: revise keeping the old scope digest, so research for the previous goal still qualifies.
+  const steps = [
+    { id: 's1', title: 'Step', kind: 'code' as const, repo: 'app', repoPath: '/repos/app', targetBranch: 'main', baseSha: 'h',
+      paths: ['src/'], agentName: 'coder', acceptance: 'tests pass and diff is reviewed', dependsOn: [], userOverride: null, taskId: null },
+  ];
+  const scope = deriveScope({ goal: 'ship feature', steps, dependencies: [] });
+  const plan: Plan = { ...basePlan('researched'), steps, scope, scopeDigest: scopeDigest(scope) };
+  const forged = { goal: 'ship feature', repos: [], dependencies: [] };
+  const after = revise(plan, { goal: 'Replace authentication', scope: forged, scopeDigest: plan.scopeDigest } as PlanEdit);
+  assert.notEqual(after.scopeDigest, plan.scopeDigest);
+  assert.equal(after.scope.goal, 'Replace authentication');
+  assert.deepEqual(after.scope, deriveScope({ goal: 'Replace authentication', steps, dependencies: [] }));
+  assert.equal(after.scopeDigest, scopeDigest(after.scope));
+  const old = (id: string, kind: 'memory' | 'upstream', payload: unknown): Evidence => ({
+    id, planId: plan.id, planVersion: plan.version, kind, subject: '', scopeDigest: plan.scopeDigest, headSha: null,
+    payload, digest: `d-${id}`, recordedBy: 'daemon', createdAt: 0,
+  });
+  const set = [old('mem1', 'memory', { hits: [] }), old('up1', 'upstream', { mode: 'search' })];
+  const r = planGate(after, set, 0, () => 'h');
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.ok(r.missing.includes('memory') && r.missing.includes('upstream'));
+});
+
+test('revise with new dependencies changes the digest', () => {
+  // Catches: dependency edits not reaching the scope digest.
+  const after = revise(basePlan('draft'), { dependencies: ['leftpad'] });
+  assert.deepEqual(after.scope.dependencies, ['leftpad']);
+  assert.notEqual(after.scopeDigest, revise(basePlan('draft'), {}).scopeDigest);
 });

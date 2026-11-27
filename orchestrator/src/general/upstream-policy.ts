@@ -96,6 +96,11 @@ function isBlockedV4(o: readonly number[]): boolean {
   if (a === 192 && b === 168) return true; // private
   if (a === 169 && b === 254) return true; // link-local incl. cloud metadata
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale 100.64/10
+  if (a === 192 && b === 0 && (o[2] === 0 || o[2] === 2)) return true; // 192.0.0/24 IETF, 192.0.2/24 TEST-NET-1
+  if (a === 192 && b === 88 && o[2] === 99) return true; // 192.88.99/24 6to4 relay anycast
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18/15 benchmarking
+  if (a === 198 && b === 51 && o[2] === 100) return true; // 198.51.100/24 TEST-NET-2
+  if (a === 203 && b === 0 && o[2] === 113) return true; // 203.0.113/24 TEST-NET-3
   if (a >= 224 && a <= 239) return true; // multicast
   if (a >= 240) return true; // reserved + broadcast (conservative addition)
   return false;
@@ -141,16 +146,18 @@ function isBlockedV6(g: readonly number[]): boolean {
   const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0, g7 = 0] = g;
   const firstFiveZero = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
   const v4 = [g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff];
-  if (firstFiveZero && g5 === 0) {
-    if (g6 === 0 && (g7 === 0 || g7 === 1)) return true; // :: unspecified, ::1 loopback
-    return isBlockedV4(v4); // deprecated IPv4-compatible ::a.b.c.d
-  }
+  // ::/96: unspecified, loopback and the deprecated IPv4-compatible form (all blocked, as chat-media-fetch).
+  if (firstFiveZero && g5 === 0) return true;
   if (firstFiveZero && g5 === 0xffff) return isBlockedV4(v4); // IPv4-mapped ::ffff:a.b.c.d
-  if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
-    return isBlockedV4(v4); // NAT64 64:ff9b::/96 embeds an IPv4 target
-  }
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return true; // NAT64 64:ff9b::/96
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 1) return true; // 64:ff9b:1::/48 local-use NAT64
+  if (g0 === 0x100 && g1 === 0 && g2 === 0 && g3 === 0) return true; // 100::/64 discard
+  if (g0 === 0x2001 && g1 === 0) return true; // 2001::/32 Teredo
+  if (g0 === 0x2001 && g1 === 0xdb8) return true; // 2001:db8::/32 documentation
+  if (g0 === 0x2002) return true; // 2002::/16 6to4
   if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
   if ((g0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((g0 & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
   if ((g0 & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   return false;
 }

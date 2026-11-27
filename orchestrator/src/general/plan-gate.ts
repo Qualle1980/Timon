@@ -4,7 +4,9 @@
  *
  * Binding rules (Kap. 4 "Bindung an Umfang und Version"):
  * - memory / upstream: scopeDigest === plan.scopeDigest.
- * - inventory: one per repo entry in scope (repo + targetBranch + paths) with HEAD === headSha(repo).
+ * - inventory: one per repo entry in scope (repo + targetBranch + paths) with HEAD === headSha(repo, targetBranch).
+ * Per subject only "is there one valid record" counts: older, aged-out or other-HEAD records of a
+ * subject that has a valid one are ignored; `stale` names ids only of subjects with no valid record.
  * - license: every dependency covered by a compatible entry; noForeignCode only when dependencies are empty.
  * Evidence of an earlier version with the same binding counts (explicit carry-over);
  * evidence of another plan or a later version never counts.
@@ -63,7 +65,7 @@ export function planGate(
   plan: Plan,
   evidence: readonly Evidence[],
   now: number,
-  headSha: (repo: string) => string | null,
+  headSha: (repo: string, targetBranch: string) => string | null,
   opts?: { maxAgeMs?: number },
 ): GateResult {
   const maxAgeMs = opts?.maxAgeMs ?? DEFAULT_EVIDENCE_MAX_AGE_MS;
@@ -76,13 +78,13 @@ export function planGate(
   const own = evidence.filter((e) => e.planId === plan.id && e.planVersion <= plan.version);
   const fresh = (e: Evidence): boolean => now - e.createdAt <= maxAgeMs;
 
-  /** Keep bound candidates that are fresh; mark the rest stale. */
-  const freshOf = (bound: readonly Evidence[]): Evidence[] => {
-    const ok: Evidence[] = [];
-    for (const e of bound) {
-      if (fresh(e)) ok.push(e);
-      else stale.add(e.id);
-    }
+  /**
+   * Valid records of ONE subject. When none is valid, every bound record of that subject is
+   * stale; when one is, the invalid ones are superseded and ignored (never block).
+   */
+  const validOf = (bound: readonly Evidence[], valid: (e: Evidence) => boolean = fresh): Evidence[] => {
+    const ok = bound.filter(valid);
+    if (ok.length === 0) for (const e of bound) stale.add(e.id);
     return ok;
   };
 
@@ -99,7 +101,7 @@ export function planGate(
       if (kind === 'upstream') details.push('upstream needs a daemon search or {none, reason}');
       continue;
     }
-    const ok = freshOf(bound);
+    const ok = validOf(bound);
     if (ok.length === 0) details.push(`${kind} evidence stale`);
     for (const e of ok) used.add(e.id);
   }
@@ -123,12 +125,8 @@ export function planGate(
       uncovered.push(label);
       continue;
     }
-    const head = headSha(entry.repo);
-    const ok = freshOf(bound).filter((e) => {
-      if (head !== null && e.headSha === head) return true;
-      stale.add(e.id);
-      return false;
-    });
+    const head = headSha(entry.repo, entry.targetBranch);
+    const ok = validOf(bound, (e) => fresh(e) && head !== null && e.headSha === head);
     if (ok.length === 0) details.push(`inventory ${label} stale (HEAD ${head ?? 'unknown'})`);
     for (const e of ok) used.add(e.id);
   }
@@ -140,7 +138,7 @@ export function planGate(
     missing.push('license');
     uncovered.push(...deps);
   } else if (deps.length === 0) {
-    const ok = freshOf(licenses.filter((e) => obj(e.payload)?.noForeignCode === true));
+    const ok = validOf(licenses.filter((e) => obj(e.payload)?.noForeignCode === true));
     if (ok.length === 0 && !licenses.some((e) => stale.has(e.id))) {
       missing.push('license');
       details.push('license: no noForeignCode record');
@@ -154,7 +152,7 @@ export function planGate(
         uncovered.push(dep);
         continue;
       }
-      const ok = freshOf(bound);
+      const ok = validOf(bound);
       if (ok.length === 0) continue;
       // The latest fresh entry is the current verdict for this dependency.
       const latest = ok.reduce((a, b) => (b.createdAt > a.createdAt ? b : a));
