@@ -15,6 +15,16 @@ import type { COMMAND_POLICY } from './command-policy.js';
 import type { McpLaunchServer } from './mcp-serialize.js';
 import type { ProviderScratchDir } from './scratch-dir.js';
 
+/**
+ * P12 — the OAuth session a provider signs its person in with (`ctx.provider.oauthSession`).
+ * The shapes live in a leaf with no import (`oauth-session/contract.ts`), published as is.
+ */
+export type {
+  AccessTokenResult as ProviderOAuthAccessToken, OAuthSessionService as ProviderOAuthSession,
+  OAuthSessionSpecShape as ProviderOAuthSessionSpec, OAuthSessionState as ProviderOAuthSessionState,
+  OAuthSessionStatus as ProviderOAuthSessionStatus, StartLoginResult as ProviderOAuthLogin,
+} from '../oauth-session/contract.js';
+
 /** Which of Timon's servers, or whose, a server of the plan is. */
 export type ProviderMcpRole = 'timon' | 'forms' | 'grepai' | 'browser' | 'user';
 

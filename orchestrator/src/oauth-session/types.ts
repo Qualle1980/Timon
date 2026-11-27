@@ -13,19 +13,17 @@
  */
 
 import { z } from 'zod';
+import { OAUTH_SESSION_STATES, type OAuthSessionSpecShape, type OAuthSessionState } from './contract.js';
 
 // ---------------------------------------------------------------------------
 // States and transitions
 
-/**
- * active       a verified token set is in use
- * pending      a token set is sealed but not verified yet (login or refresh result)
- * exchanging   a refresh exchange is in flight under a lease; the old set is kept
- * needs_login  no usable set; the person must sign in again (client/host ids kept)
- * revoked      signed out; no tokens
- */
-export const OAUTH_SESSION_STATES = ['active', 'pending', 'exchanging', 'needs_login', 'revoked'] as const;
-export type OAuthSessionState = (typeof OAUTH_SESSION_STATES)[number];
+// The states and the service types live in the zod-free leaf `contract.ts` (the SDK
+// publishes them); re-exported here so the core keeps one import path.
+export { OAUTH_SESSION_STATES };
+export type {
+  AccessTokenResult, OAuthSessionService, OAuthSessionSpecShape, OAuthSessionState, OAuthSessionStatus, StartLoginResult,
+} from './contract.js';
 
 /**
  * Allowed transitions. Reading guide:
@@ -218,54 +216,8 @@ export const oauthSessionSpecSchema = z.strictObject({
 export type OAuthSessionSpec = z.infer<typeof oauthSessionSpecSchema>;
 
 // ---------------------------------------------------------------------------
-// Service (types only; S4 builds it)
+// The published spec shape and the schema's output cannot drift.
 
-/** What `status()` reports; never a token. */
-export interface OAuthSessionStatus {
-  readonly state: OAuthSessionState;
-  readonly sub: string | null;
-  /** Access-token expiry of the active set, epoch ms, or null. */
-  readonly expiresAt: number | null;
-  readonly scope: string | null;
-  readonly lastErrorCode: string | null;
-}
-
-export interface StartLoginResult {
-  /** URL to open in the browser. */
-  readonly authorizeUrl: string;
-  /** Opaque id of this attempt; one callback, short TTL. */
-  readonly attemptId: string;
-  /** Resolves when the loopback callback was handled (or the attempt expired). */
-  readonly done: Promise<OAuthSessionStatus>;
-}
-
-export type AccessTokenResult =
-  | { readonly ok: true; readonly accessToken: string; readonly expiresAt: number }
-  | {
-      readonly ok: false;
-      /** needs_login: sign in again; unavailable: transient (JWKS/network), try the turn later. */
-      readonly reason: 'needs_login' | 'revoked' | 'unavailable' | 'aborted';
-      readonly code: string | null;
-    }
-  | {
-      readonly ok: false;
-      /**
-       * Access token is expired (or unusable) but earliest_refresh_at is still in the
-       * future. The turn should fail transiently and retry at `retryAt`.
-       */
-      readonly reason: 'refresh_not_ready';
-      readonly code: 'refresh_not_ready';
-      readonly retryAt: number;
-    };
-
-export interface OAuthSessionService {
-  /** Bind the loopback callback, build the authorize URL (state, nonce, PKCE S256). */
-  startLogin(options?: { readonly signal?: AbortSignal }): Promise<StartLoginResult>;
-  /** Fallback: the person pastes the callback URL; same checks as the loopback route. */
-  completeCallback(callbackUrl: string, options?: { readonly signal?: AbortSignal }): Promise<OAuthSessionStatus>;
-  /** A valid access token, refreshing under the lease when due. Never throws a token into a message. */
-  getAccessToken(signal?: AbortSignal): Promise<AccessTokenResult>;
-  /** Revoke the refresh token remotely (bounded retries), then delete locally. */
-  logout(options?: { readonly signal?: AbortSignal }): Promise<{ readonly remoteConfirmed: boolean }>;
-  status(): Promise<OAuthSessionStatus>;
-}
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const specShapeMatchesSchema: Same<OAuthSessionSpec, OAuthSessionSpecShape> = true;
+void specShapeMatchesSchema;

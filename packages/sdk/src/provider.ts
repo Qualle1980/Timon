@@ -63,6 +63,7 @@ export type {
   ProviderEnvPlan, ProviderMcpOptions, ProviderMcpPlan, ProviderMcpRole, ProviderMcpServer, ProviderRedact, ProviderScratch,
   ProviderAccount, ProviderAccountContext, ProviderAccountOsCredential, ProviderAccountOsCredentialHold, ProviderAccountOsCredentialRemoval, ProviderBinary, ProviderGeneratedMedia, ProviderMedia, ProviderOsCredentials, ProviderProbeOptions, ProviderProbeResult,
   ProviderCredentialStore, ProviderConversation, ProviderConverseOptions, ProviderGit, ProviderServeOptions, ProviderServer,
+  ProviderOAuthAccessToken, ProviderOAuthLogin, ProviderOAuthSession, ProviderOAuthSessionSpec, ProviderOAuthSessionState, ProviderOAuthSessionStatus,
 } from '../../../orchestrator/src/backends/provider-services.js';
 export type { CatalogModel } from '../../../orchestrator/src/backends/catalog-model.js';
 export type {
