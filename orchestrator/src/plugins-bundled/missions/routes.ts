@@ -1145,7 +1145,7 @@ export function registerRoutes(
     const person = personWrote(req, origin);
     // A relaunch this person's follow-up causes is attended (`isUnattendedLaunch`),
     // decided for this call only — not for later automated turns of the mission.
-    const outcome = await (person ? runAttendedByPerson(() => sendMissionTurn(m, body, origin)) : sendMissionTurn(m, body, origin));
+    const outcome = await (person ? runAttendedByPerson(m.id, () => sendMissionTurn(m, body, origin)) : sendMissionTurn(m, body, origin));
     if (outcome.status < 300 && person) dbApi.markMissionUserEngaged(m.id);
     res.status(outcome.status).json(outcome.body);
   });

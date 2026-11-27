@@ -39,12 +39,15 @@ const UNATTENDED_LAUNCH_EXTRA = new Set(['workflow', 'system']);
  * request (`runAttendedByPerson`), has someone watching. Decided per LAUNCH,
  * never from a flag on the mission row: a later automated turn of the same
  * mission (a workflow report timer) runs outside that call and stays
- * unattended. Task and autonomous missions stay unattended either way.
+ * unattended. Only the mission the person wrote to counts: a launch of
+ * ANOTHER mission inside that context (the relaunched child's result
+ * advancing a workflow to its next node, p16a1codex4) stays unattended.
+ * Task and autonomous missions stay unattended either way.
  */
-export function isUnattendedLaunch(m: { source_channel: string | null; task_id: string | null }): boolean {
+export function isUnattendedLaunch(m: { id: string; source_channel: string | null; task_id: string | null }): boolean {
   if (isAutonomousMission(m)) return true;
   if (!m.source_channel || !UNATTENDED_LAUNCH_EXTRA.has(m.source_channel)) return false;
-  return personAttending.getStore() !== true;
+  return personAttending.getStore() !== m.id;
 }
 
 /**
@@ -52,9 +55,10 @@ export function isUnattendedLaunch(m: { source_channel: string | null; task_id: 
  * handling it (and the awaits under it) are attended. Work scheduled from
  * elsewhere — a timer the coordinator owns, a wake — never carries it.
  */
-const personAttending = new AsyncLocalStorage<boolean>();
+const personAttending = new AsyncLocalStorage<string>();
 
-/** Runs `fn` as the handling of a person's own message (see `isUnattendedLaunch`). */
-export function runAttendedByPerson<T>(fn: () => T): T {
-  return personAttending.run(true, fn);
+/** Runs `fn` as the handling of a person's own message to mission `missionId`
+ *  (see `isUnattendedLaunch`). */
+export function runAttendedByPerson<T>(missionId: string, fn: () => T): T {
+  return personAttending.run(missionId, fn);
 }
