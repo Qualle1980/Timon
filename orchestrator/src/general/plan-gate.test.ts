@@ -1,0 +1,281 @@
+/**
+ * §9 Nr. 2 + 5c — PlanGate presence, binding, age, upstream search, license, acceptance, cycles.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { planGate, DEFAULT_EVIDENCE_MAX_AGE_MS } from './plan-gate.js';
+import { deriveScope, scopeDigest, evidenceSetId } from './scope.js';
+import type { Evidence, EvidenceKind, Plan, PlanStep } from './types.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = 1_800_000_000_000;
+const HEAD = 'sha-head-1';
+
+function step(partial: Partial<PlanStep> & Pick<PlanStep, 'id'>): PlanStep {
+  return {
+    title: partial.title ?? 'Step',
+    kind: partial.kind ?? 'code',
+    repo: partial.repo === undefined ? 'app' : partial.repo,
+    repoPath: partial.repoPath ?? '/repos/app',
+    targetBranch: partial.targetBranch === undefined ? 'main' : partial.targetBranch,
+    baseSha: partial.baseSha ?? HEAD,
+    paths: partial.paths ?? ['src/'],
+    agentName: partial.agentName ?? 'coder',
+    acceptance: partial.acceptance ?? 'tests pass and diff is reviewed',
+    dependsOn: partial.dependsOn ?? [],
+    userOverride: partial.userOverride ?? null,
+    taskId: partial.taskId ?? null,
+    id: partial.id,
+  };
+}
+
+function planOf(steps: PlanStep[], deps: readonly string[] = []): Plan {
+  const scope = deriveScope({ goal: 'build it', steps, dependencies: deps });
+  return {
+    id: 'p1',
+    generalId: 'g1',
+    goal: 'build it',
+    state: 'draft',
+    version: 2,
+    evidenceSetId: null,
+    scope,
+    scopeDigest: scopeDigest(scope),
+    steps,
+    blockedReason: null,
+    followsPlanId: null,
+  };
+}
+
+function ev(
+  plan: Plan,
+  id: string,
+  kind: EvidenceKind,
+  payload: unknown,
+  over: Partial<Evidence> = {},
+): Evidence {
+  return {
+    id,
+    planId: plan.id,
+    planVersion: plan.version,
+    kind,
+    subject: '',
+    scopeDigest: plan.scopeDigest,
+    headSha: null,
+    payload,
+    digest: `d-${id}`,
+    recordedBy: 'daemon',
+    createdAt: NOW - DAY,
+    ...over,
+  };
+}
+
+function memory(plan: Plan, over: Partial<Evidence> = {}): Evidence {
+  return ev(plan, 'mem1', 'memory', { queries: ['already solved'], hitCount: 2, hits: [] }, over);
+}
+function inventory(plan: Plan, over: Partial<Evidence> = {}, payload?: unknown): Evidence {
+  return ev(
+    plan,
+    'inv1',
+    'inventory',
+    payload ?? { targetBranch: 'main', paths: ['src/'], queries: ['foo'], hits: [] },
+    { subject: 'app', headSha: HEAD, ...over },
+  );
+}
+function upstreamSearch(plan: Plan, over: Partial<Evidence> = {}): Evidence {
+  return ev(plan, 'up1', 'upstream', { mode: 'search', query: 'foo lib', source: 'github', hitCount: 3 }, over);
+}
+function noForeignCode(plan: Plan, over: Partial<Evidence> = {}): Evidence {
+  return ev(plan, 'lic0', 'license', { noForeignCode: true }, over);
+}
+function licenseFor(plan: Plan, dep: string, compatible: boolean, id = `lic-${dep}`): Evidence {
+  return ev(plan, id, 'license', { spdx: 'MIT', compatible, provenanceRequired: false }, { subject: dep });
+}
+
+const head = (_repo: string) => HEAD;
+
+function fullSet(plan: Plan): Evidence[] {
+  return [memory(plan), inventory(plan), upstreamSearch(plan), noForeignCode(plan)];
+}
+
+function refusal(r: ReturnType<typeof planGate>) {
+  assert.equal(r.ok, false, 'expected refusal');
+  if (r.ok) throw new Error('unreachable');
+  return r;
+}
+
+test('complete evidence passes and returns evidenceIds + evidenceSetId', () => {
+  // Catches: gate refusing a fully evidenced plan, or evidenceSetId not derived from the used ids.
+  const plan = planOf([step({ id: 's1' })]);
+  const r = planGate(plan, fullSet(plan), NOW, head);
+  assert.equal(r.ok, true);
+  if (!r.ok) return;
+  assert.deepEqual([...r.evidenceIds].sort(), ['inv1', 'lic0', 'mem1', 'up1']);
+  assert.equal(r.evidenceSetId, evidenceSetId(r.evidenceIds));
+});
+
+for (const kind of ['memory', 'inventory', 'upstream', 'license'] as const) {
+  test(`missing ${kind} evidence -> refusal naming exactly ${kind}`, () => {
+    // Catches: a missing evidence kind passing or being reported under the wrong name.
+    const plan = planOf([step({ id: 's1' })]);
+    const set = fullSet(plan).filter((e) => e.kind !== kind);
+    const r = refusal(planGate(plan, set, NOW, head));
+    assert.deepEqual(r.missing, [kind]);
+  });
+}
+
+test('memory with zero hits is a valid empty finding', () => {
+  // Catches: treating an evidenced empty memory search as missing.
+  const plan = planOf([step({ id: 's1' })]);
+  const set = [memory(plan, { payload: { queries: ['nothing here'], hitCount: 0, hits: [] } }), ...fullSet(plan).slice(1)];
+  assert.equal(planGate(plan, set, NOW, head).ok, true);
+});
+
+test('memory bound to another scope digest does not count', () => {
+  // Catches: memory evidence reused after the scope changed (H4).
+  const plan = planOf([step({ id: 's1' })]);
+  const set = [memory(plan, { scopeDigest: 'other' }), ...fullSet(plan).slice(1)];
+  assert.deepEqual(refusal(planGate(plan, set, NOW, head)).missing, ['memory']);
+});
+
+test('license marked incompatible -> refusal', () => {
+  // Catches: gate accepting a dependency whose license is incompatible.
+  const plan = planOf([step({ id: 's1' })], ['leftpad']);
+  const set = [memory(plan), inventory(plan), upstreamSearch(plan), licenseFor(plan, 'leftpad', false)];
+  const r = refusal(planGate(plan, set, NOW, head));
+  assert.ok(r.missing.includes('license'));
+  assert.match(r.detail, /incompatible/);
+});
+
+test('license covering every dependency passes', () => {
+  // Catches: per-dependency license entries not being matched by subject.
+  const plan = planOf([step({ id: 's1' })], ['a-lib', 'b-lib']);
+  const set = [memory(plan), inventory(plan), upstreamSearch(plan), licenseFor(plan, 'a-lib', true), licenseFor(plan, 'b-lib', true)];
+  assert.equal(planGate(plan, set, NOW, head).ok, true);
+});
+
+test('license missing for one dependency -> that dependency is uncovered', () => {
+  // Catches: one license entry being taken as covering all dependencies.
+  const plan = planOf([step({ id: 's1' })], ['a-lib', 'b-lib']);
+  const set = [memory(plan), inventory(plan), upstreamSearch(plan), licenseFor(plan, 'a-lib', true)];
+  const r = refusal(planGate(plan, set, NOW, head));
+  assert.deepEqual(r.uncovered, ['b-lib']);
+});
+
+test('noForeignCode does not cover a non-empty dependency list', () => {
+  // Catches: noForeignCode accepted while the scope adopts dependencies.
+  const plan = planOf([step({ id: 's1' })], ['a-lib']);
+  const set = [memory(plan), inventory(plan), upstreamSearch(plan), noForeignCode(plan)];
+  const r = refusal(planGate(plan, set, NOW, head));
+  assert.deepEqual(r.uncovered, ['a-lib']);
+});
+
+test('HEAD changed since inventory -> stale', () => {
+  // Catches: inventory evidence still counting after the repo HEAD moved.
+  const plan = planOf([step({ id: 's1' })]);
+  const r = refusal(planGate(plan, fullSet(plan), NOW, () => 'sha-head-2'));
+  assert.deepEqual(r.stale, ['inv1']);
+});
+
+test('HEAD not determinable -> stale', () => {
+  // Catches: headSha() returning null being treated as a match.
+  const plan = planOf([step({ id: 's1' })]);
+  const r = refusal(planGate(plan, fullSet(plan), NOW, () => null));
+  assert.deepEqual(r.stale, ['inv1']);
+});
+
+test('evidence older than 7 days -> stale; exactly 7 days still valid', () => {
+  // Catches: missing age check, or an off-by-one at the 7-day boundary.
+  const plan = planOf([step({ id: 's1' })]);
+  const old = [memory(plan, { createdAt: NOW - 7 * DAY - 1 }), ...fullSet(plan).slice(1)];
+  assert.deepEqual(refusal(planGate(plan, old, NOW, head)).stale, ['mem1']);
+  const edge = [memory(plan, { createdAt: NOW - 7 * DAY }), ...fullSet(plan).slice(1)];
+  assert.equal(planGate(plan, edge, NOW, head).ok, true);
+  assert.equal(DEFAULT_EVIDENCE_MAX_AGE_MS, 7 * DAY);
+});
+
+test('opts.maxAgeMs overrides the default age limit', () => {
+  // Catches: maxAgeMs option ignored.
+  const plan = planOf([step({ id: 's1' })]);
+  const r = refusal(planGate(plan, fullSet(plan), NOW, head, { maxAgeMs: DAY / 2 }));
+  assert.deepEqual([...r.stale].sort(), ['inv1', 'lic0', 'mem1', 'up1']);
+});
+
+test('step without acceptance -> refusal with missing acceptance', () => {
+  // Catches: gate passing a step that has no testable acceptance.
+  const plan = planOf([step({ id: 's1', acceptance: '' })]);
+  const r = refusal(planGate(plan, fullSet(plan), NOW, head));
+  assert.deepEqual(r.missing, ['acceptance']);
+});
+
+test('cycle A<->B -> refusal', () => {
+  // Catches: gate not reusing plan-graph cycle detection.
+  const plan = planOf([step({ id: 'A', dependsOn: ['B'] }), step({ id: 'B', dependsOn: ['A'] })]);
+  const r = refusal(planGate(plan, fullSet(plan), NOW, head));
+  assert.match(r.detail, /cycle/);
+});
+
+test('upstream with only an attestation -> missing upstream', () => {
+  // Catches: a model verdict counting as a daemon search (5c).
+  const plan = planOf([step({ id: 's1' })]);
+  const set = [memory(plan), inventory(plan), noForeignCode(plan), ev(plan, 'att', 'upstream', { mode: 'attestation', sources: [] })];
+  assert.deepEqual(refusal(planGate(plan, set, NOW, head)).missing, ['upstream']);
+});
+
+test('upstream with only a check (no search) -> missing upstream', () => {
+  // Catches: a merely reachable link counting as a search (5c).
+  const plan = planOf([step({ id: 's1' })]);
+  const set = [memory(plan), inventory(plan), noForeignCode(plan), ev(plan, 'chk', 'upstream', { mode: 'check', url: 'https://github.com/x/y' })];
+  assert.deepEqual(refusal(planGate(plan, set, NOW, head)).missing, ['upstream']);
+});
+
+test('upstream {none, reason} -> ok; {none} without reason -> missing', () => {
+  // Catches: "none" accepted without a justification (decision 2), or rejected with one.
+  const plan = planOf([step({ id: 's1' })]);
+  const base = [memory(plan), inventory(plan), noForeignCode(plan)];
+  const withReason = [...base, ev(plan, 'none1', 'upstream', { none: true, reason: 'internal glue code only' })];
+  assert.equal(planGate(plan, withReason, NOW, head).ok, true);
+  const noReason = [...base, ev(plan, 'none2', 'upstream', { none: true, reason: '  ' })];
+  assert.deepEqual(refusal(planGate(plan, noReason, NOW, head)).missing, ['upstream']);
+});
+
+test('upstream search plus attestation -> ok', () => {
+  // Catches: an extra attestation invalidating an existing daemon search.
+  const plan = planOf([step({ id: 's1' })]);
+  const set = [...fullSet(plan), ev(plan, 'att', 'upstream', { mode: 'attestation', sources: [] })];
+  assert.equal(planGate(plan, set, NOW, head).ok, true);
+});
+
+test('inventory for another target branch -> uncovered', () => {
+  // Catches: inventory bound only to repo, not to targetBranch (5c).
+  const plan = planOf([step({ id: 's1' })]);
+  const set = [memory(plan), inventory(plan, {}, { targetBranch: 'develop', paths: ['src/'] }), upstreamSearch(plan), noForeignCode(plan)];
+  assert.deepEqual(refusal(planGate(plan, set, NOW, head)).uncovered, ['app@main']);
+});
+
+test('inventory for other paths -> uncovered', () => {
+  // Catches: inventory bound only to repo/branch, not to paths (5c).
+  const plan = planOf([step({ id: 's1' })]);
+  const set = [memory(plan), inventory(plan, {}, { targetBranch: 'main', paths: ['docs/'] }), upstreamSearch(plan), noForeignCode(plan)];
+  assert.deepEqual(refusal(planGate(plan, set, NOW, head)).uncovered, ['app@main']);
+});
+
+test('inventory required for every repo in scope', () => {
+  // Catches: one repo's inventory covering a second repo.
+  const plan = planOf([step({ id: 's1' }), step({ id: 's2', repo: 'lib', paths: [] })]);
+  const r = refusal(planGate(plan, fullSet(plan), NOW, head));
+  assert.deepEqual(r.uncovered, ['lib@main']);
+});
+
+test('evidence of another plan or a later version is ignored', () => {
+  // Catches: evidence leaking across plans or from a future version.
+  const plan = planOf([step({ id: 's1' })]);
+  const set = [memory(plan, { planId: 'p2' }), inventory(plan), upstreamSearch(plan, { planVersion: plan.version + 1 }), noForeignCode(plan)];
+  assert.deepEqual([...refusal(planGate(plan, set, NOW, head)).missing].sort(), ['memory', 'upstream']);
+});
+
+test('evidence of an earlier version with the same scope is carried over', () => {
+  // Catches: binding by version number instead of by scope digest (Kap. 4).
+  const plan = planOf([step({ id: 's1' })]);
+  const set = fullSet(plan).map((e) => ({ ...e, planVersion: plan.version - 1 }));
+  assert.equal(planGate(plan, set, NOW, head).ok, true);
+});
