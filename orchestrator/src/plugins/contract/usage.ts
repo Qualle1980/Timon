@@ -30,6 +30,11 @@ export type UsageEntry = {
   /** Present when a probe exists but there is no CLI session. */
   connected?: boolean;
   reason?: string;
+  /** Present when this entry's figures are another backend's (`BackendProfile.usageFrom`):
+   *  that backend's id. Both draw on one quota, read once. */
+  sharedWith?: string;
+  /** ISO time of the reading the shared figures come from (a cached one included). */
+  readAt?: string;
 };
 
 /** Probe a plugin supplies for a backend that has none (`usage.registerCollector`).

@@ -25,6 +25,7 @@
 import {
   backendCatalog,
   getBackend,
+  isBackendName,
   type AccountUsage,
   type Backend,
   type BackendName,
@@ -147,6 +148,43 @@ function entryOf(item: CatalogBackend): Omit<UsageEntry, 'available' | 'usage'> 
   };
 }
 
+/** The source of a shared entry, or null when it is not an active backend right
+ *  now (uninstalled, switched off, denied): never the default backend instead. */
+function usageSource(source: string): Backend | null {
+  if (!isBackendName(source)) return null;
+  try {
+    return getBackend(source);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Usage of an entry that draws on another backend's quota (`usageFrom`, set by
+ * the catalogue only when the entry has no probe of its own): the SOURCE's
+ * probe, through the same path as the source's own entry, so its cache (Codex:
+ * 60 s per sign-in) serves both and the pool is read once. The figures keep
+ * this entry's identity, with `sharedWith` naming whose they are.
+ */
+async function sharedUsageFor(item: CatalogBackend, source: string, force: boolean): Promise<UsageEntry> {
+  const base = { ...entryOf(item), sharedWith: source };
+  const backend = usageSource(source);
+  if (!backend) {
+    return { ...base, available: false, usage: null, connected: false, reason: USAGE_SOURCE_UNAVAILABLE };
+  }
+  try {
+    const report = await probeBackend(backend, force);
+    if (!report.supported) return { ...base, available: false, usage: null };
+    if (!report.connected) return { ...base, available: false, usage: null, connected: false, reason: report.reason };
+    return { ...base, available: true, usage: report.usage, connected: true, readAt: new Date().toISOString() };
+  } catch (error) {
+    return { ...base, available: false, usage: null, error: (error as Error).message };
+  }
+}
+
+/** `UsageEntry.reason` of a shared entry whose source backend is not active. */
+export const USAGE_SOURCE_UNAVAILABLE = 'usage_source_unavailable';
+
 /**
  * Usage of one catalogue entry. Exported for the tests, and because it states
  * the precedence in one place: the dialect probe FIRST, a plugin collector
@@ -161,6 +199,7 @@ export async function collectUsageFor(item: CatalogBackend, options?: UsageProbe
   // Decided once: the dialect probe and the collector below are two ways of
   // measuring the same entry, not two refreshes.
   const force = forceGranted(item.id, options);
+  if (item.usageFrom) return sharedUsageFor(item, item.usageFrom, force);
   try {
     if (item.accountUsage) {
       const report = await probeBackend(getBackend(item.id as BackendName), force);
