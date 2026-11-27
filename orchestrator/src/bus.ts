@@ -102,7 +102,9 @@ export type BusEvent =
   // `reason` qualifies the death when it is SUFFERED (rate_limit/killed/timeout/
   // crash) — null on a clean end. The dispatcher uses it to label the
   // task instead of blocking it without a reason (see interruption.ts).
-  | { kind: 'mission_complete'; missionId: string; status: 'completed' | 'failed' | 'terminated'; exitCode: number | null; reason?: InterruptionReason | null }
+  // `fromSweep`: set only by the boot zombie sweep so the dispatcher maps the
+  // interruption to phase `reconcile` (restart_interrupted), not live `run`.
+  | { kind: 'mission_complete'; missionId: string; status: 'completed' | 'failed' | 'terminated'; exitCode: number | null; reason?: InterruptionReason | null; fromSweep?: boolean }
   // Emitted for one-shot backends (codex) when a turn's subprocess exits
   // cleanly but the mission is still alive and waiting for the next user
   // input. UI can use this to drop the "running" spinner without marking
@@ -110,7 +112,7 @@ export type BusEvent =
   // `cancelled`: a steer stopped the turn and its instruction opens the next
   // one (`steerMission`). The turn is over on screen, not in the conversation:
   // whatever waits for the agent's answer waits for the next turn (TODO #568).
-  | { kind: 'turn_complete'; missionId: string; outcome?: 'completed' | 'failed' | 'cancelled'; /** A failed turn that is over: its pilot is told now. */ ended?: boolean; /** The agent of that failed turn can still answer. */ recoverable?: boolean; /** Refused before it reached the agent: no request was answered. */ notSent?: boolean }
+  | { kind: 'turn_complete'; missionId: string; outcome?: 'completed' | 'failed' | 'cancelled'; /** A failed turn that is over: its pilot is told now. */ ended?: boolean; /** The agent of that failed turn can still answer. */ recoverable?: boolean; /** Refused before it reached the agent: no request was answered. */ notSent?: boolean; /** The mission is being stopped: its `mission_complete` says how the turn ended. */ stopping?: boolean }
   // A turn opened on a live process: the first one at launch, a follow-up
   // message, or a turn the CLI opened by itself. Several paths may announce
   // the same turn (a protocol driver confirms the launch turn): a listener

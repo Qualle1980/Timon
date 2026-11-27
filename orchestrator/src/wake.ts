@@ -74,6 +74,7 @@ import { CRASH_LOOP_HARD_CEILING, MAX_SYSTEM_REQUEUES, dbApi, type TaskRow, type
 import { diedOfSystemCause } from './crash-loop.js';
 import { isRequeueableInterruption, requeueBackoffMs, toInterruptionReason } from './interruption.js';
 import { presentInboxDigest, isUrgentReturn, returnPayloadOf, type ReturnPayload } from './wake-digest.js';
+import { hookWake, observe, runFieldsOf } from './supervision/hooks.js';
 import { planTodoClosure } from './todo-closure.js';
 import { originOfDigest, type UserEventOrigin } from './user-origin.js';
 import { completeRequestReplies, latestRequestMission, reconcileRequestReplies, requestDeliveryBatch } from './agent-request-replies.js';
@@ -91,6 +92,7 @@ import {
   sendToAgent,
   spawnAgent,
   stoppedByPerson,
+  isStopping,
   switchMissionBackend,
   loadConfig,
 } from './agent.js';
@@ -665,6 +667,7 @@ async function routeToOwnerMissions(
       }
       for (const m of msgs) dbApi.pickMessage(m.id);
       routeDeferrals.delete(missionId);
+      recordWakeEvidence(agent, msgs, 'delivered', `direct:${missionId}:${msgs.map((m) => m.id).join(',')}`);
       console.log(
         `[wake] ${agent}: ${msgs.length} msg(s) delivered into mission ${missionId.slice(0, 8)}`,
       );
@@ -872,6 +875,12 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
   const adm = canSpawnMission();
   if (!adm.ok) {
     st.backpressureRetries += 1;
+    recordWakeEvidence(
+      agent,
+      deliverable,
+      st.backpressureRetries > 1 ? 'retry' : 'backlog',
+      `backpressure:${agent}:${deliverable.map((m) => m.id).sort().join(',')}`,
+    );
     console.log(`[wake] wake ${agent} deferred (${st.backpressureRetries}×): ${adm.reason}`);
     if (st.backpressureRetries >= MAX_BACKPRESSURE_RETRIES && !st.backpressureEscalated) {
       st.backpressureEscalated = true;
@@ -992,6 +1001,12 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
     st.lastWakeAt = spawnedAt;
     st.spawnFailures = 0;
     st.retryAfter = 0;
+    recordWakeEvidence(
+      agent,
+      deliverable,
+      'delivered',
+      `spawn:${missionId}:${deliverable.map((m) => m.id).join(',')}`,
+    );
     console.log(`[wake] wake ${agent} (mission ${missionId.slice(0, 8)}, ${deliverable.length} msg delivereds)`);
   } catch (err) {
     if (err instanceof MissionStoppedError) {
@@ -999,6 +1014,12 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
       console.log(`[wake] wake ${agent} stopped by a person while it launched: ${unrouted.length} msg(s) wait for the next one`);
       return;
     }
+    recordWakeEvidence(
+      agent,
+      deliverable,
+      'error',
+      `spawn-fail:${agent}:${deliverable.map((m) => m.id).sort().join(',')}:${st.spawnFailures + 1}`,
+    );
     recordSpawnFailure(agent, st, deliverable, err);
   }
 }
@@ -1028,6 +1049,70 @@ function deliveryOwner(batch: AgentMessageRow[]): string | null {
     if (owner) return owner;
   }
   return null;
+}
+
+/** Verified owner of one cause (message); null when unknown. */
+function causeOwner(m: AgentMessageRow): string | null {
+  if (m.owner_user_id) return m.owner_user_id;
+  // A request carries its owner itself (as in the batch owner above): never inferred from missions.
+  if (m.kind === 'request') return null;
+  const task = returnPayloadOf(m)?.task_id ? dbApi.getTask(returnPayloadOf(m)!.task_id!) : null;
+  return task?.owner_user_id
+    ?? dbApi.missionOwnerId(m.from_mission)
+    ?? (m.to_mission ? dbApi.missionOwnerId(m.to_mission) : null);
+}
+
+function causeKeyOf(m: AgentMessageRow): string {
+  return returnPayloadOf(m)?.task_id ?? (m.kind === 'request' ? `request:${m.id}` : `msg:${m.id}`);
+}
+
+/**
+ * One wake evidence row per cause. Mixed/unclear owner across the batch →
+ * a single unassigned bump (null owner) and no per-cause rows.
+ * Supervision-only: lookups and hooks run inside observe so a throw never
+ * turns a delivered wake into a spawn failure.
+ */
+export function recordWakeEvidence(
+  agent: string,
+  batch: AgentMessageRow[],
+  wakeClass: 'delivered' | 'error' | 'backlog' | 'retry',
+  deliveryId: string,
+): void {
+  observe('wake.recordWakeEvidence', () => {
+    const owners = new Set<string>();
+    let unclear = false;
+    for (const m of batch) {
+      const o = causeOwner(m);
+      if (!o) { unclear = true; break; }
+      owners.add(o);
+    }
+    if (unclear || owners.size !== 1) {
+      hookWake({
+        deliveryId,
+        ownerUserId: null,
+        agent,
+        causeKey: 'mixed',
+        class: wakeClass,
+      });
+      return;
+    }
+    const owner = [...owners][0]!;
+    const seen = new Set<string>();
+    for (const m of batch) {
+      const cause = causeKeyOf(m);
+      if (seen.has(cause)) continue;
+      seen.add(cause);
+      const task = returnPayloadOf(m)?.task_id ? dbApi.getTask(returnPayloadOf(m)!.task_id!) : null;
+      hookWake({
+        deliveryId: `${deliveryId}:${cause}`,
+        ownerUserId: owner,
+        agent,
+        causeKey: cause,
+        class: wakeClass,
+        ...runFieldsOf(task?.mission_id ?? m.to_mission ?? m.from_mission),
+      });
+    }
+  });
 }
 
 /** A wake spawn threw. Back off, and past the ceiling give the batch up: the
@@ -1700,7 +1785,9 @@ export function startWake(): () => void {
       // carries the return, the request reply and the wake (TODO #568).
       if (ev.outcome === 'cancelled') return;
       try {
-        if (!ev.notSent) completeRequestReplies(ev.missionId, ev.outcome);
+        // A failed turn of a mission being stopped is settled by its
+        // `mission_complete`, which carries the stop's reason (a stop is not failed work).
+        if (!ev.notSent && !ev.stopping) completeRequestReplies(ev.missionId, ev.outcome);
         // A turn that ends on a failure (quota exit) is not a
         // return: the process died without producing anything, and it is the
         // mission's finalisation that will tell the pilot what happened.
@@ -1735,7 +1822,7 @@ export function startWake(): () => void {
       }
     } else if (ev.kind === 'mission_complete') {
       try {
-        completeRequestReplies(ev.missionId, ev.status);
+        completeRequestReplies(ev.missionId, ev.status, { reason: ev.reason ?? null, fromSweep: ev.fromSweep === true });
         handleMissionComplete(ev.missionId, ev.status);
       } catch (err) {
         console.error(`[wake] mission_complete handler error ${ev.missionId}: ${(err as Error).message}`);
@@ -1755,7 +1842,7 @@ export function startWake(): () => void {
     }
   };
   bus.on('event', onBusEvent);
-  try { reconcileRequestReplies(); }
+  try { reconcileRequestReplies(true); }
   catch (err) { console.error(`[wake] request reconciliation failed: ${(err as Error).message}`); }
 
   // Boot sweep: inboxes accumulated during downtime do not re-emit
@@ -1807,7 +1894,7 @@ export function startWake(): () => void {
   // invisible here. The BLOCKED-task sweep stays at boot (durable state
   // re-derived), no need to replay it on every tick.
   const sweeper = setInterval(() => {
-    try { reconcileRequestReplies(); }
+    try { reconcileRequestReplies(false, isStopping); }
     catch (err) { console.error(`[wake] request reconciliation failed: ${(err as Error).message}`); }
     sweepInboxes('recurring sweep');
   }, SWEEP_INTERVAL_MS());

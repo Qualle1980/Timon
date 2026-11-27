@@ -7,6 +7,7 @@ import { dbApi, type DbViewer, type UserRow } from '../db.js';
 import { allowsMemoryWrite, grantsAllow, MISSION_TOKEN_PERMISSIONS, userAllows } from './permissions.js';
 import { SYSTEM_ACTOR_ID } from './api-tokens.js';
 import { auditRequest } from './audit-actor.js';
+import { hookRefusal, observe, runFieldsOf } from '../supervision/hooks.js';
 
 export type { DbViewer };
 
@@ -269,6 +270,29 @@ export function forbidden(req: Request, res: Response, opts: ForbiddenOptions): 
   const body = forbiddenBody(req, opts);
   if (opts.kind !== 'override') {
     auditRequest(req, 'authz.denied', typeof body.permission === 'string' ? body.permission : body.code);
+  }
+  // GA-1 observe: only mission-token refusals (humans / anonymous → nothing).
+  // Owner and mission taken at the refusal itself. Same request key = one row.
+  // Supervision-only reads stay inside observe so a throw never changes the 403.
+  if (isMissionAuth(req.auth) && opts.kind !== 'override') {
+    const missionId = req.auth!.missionId!;
+    const method = req.method;
+    const path = req.path;
+    const authUserId = req.auth!.user?.id ?? null;
+    const perm = typeof body.permission === 'string'
+      ? body.permission
+      : Array.isArray(body.permission) ? body.permission.slice().sort().join('|') : body.code;
+    observe('identity.forbidden', () => {
+      const mission = dbApi.getMission(missionId);
+      hookRefusal({
+        requestKey: `${missionId}:${method}:${path}:${perm}`,
+        ownerUserId: mission?.owner_user_id ?? authUserId,
+        agent: mission?.agent_name ?? 'unknown',
+        code: `authz.denied:${perm}`,
+        missionId,
+        ...runFieldsOf(missionId),
+      });
+    });
   }
   res.status(403).json(body);
   return true;

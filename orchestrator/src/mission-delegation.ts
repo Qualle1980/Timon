@@ -29,7 +29,71 @@ import { loadConfig } from './agent-config.js';
 import { agentCommunicationAllowed, isDeveloperAccount } from './users/agent-permissions.js';
 import { overrideAuthority, rejectOverride, spawnOverrideRefusal, spawnWideningDenied } from './users/privileged-overrides.js';
 import { apiError } from './api-error.js';
-import { randomUUID } from 'node:crypto';
+import { hookRefusal, observe, runFieldsOf } from './supervision/hooks.js';
+import { createHash, randomUUID } from 'node:crypto';
+
+/** Fallback when body serialization fails — never throws. */
+const DELEGATION_REFUSAL_KEY_FALLBACK = 'body:unserializable';
+
+/** Stable identity of one delegation request for S5 dedup. Never throws. */
+function delegationRequestIdentity(body: unknown): string {
+  if (body && typeof body === 'object' && !Array.isArray(body)) {
+    try {
+      const key = (body as Record<string, unknown>).idempotency_key;
+      if (typeof key === 'string' && key.trim()) return `idemp:${key.trim()}`;
+    } catch { /* fall through */ }
+  }
+  let raw: string;
+  try {
+    raw = JSON.stringify(body ?? null) ?? 'null';
+  } catch {
+    try {
+      raw = String(body);
+    } catch {
+      return DELEGATION_REFUSAL_KEY_FALLBACK;
+    }
+  }
+  try {
+    return `body:${createHash('sha256').update(raw).digest('hex')}`;
+  } catch {
+    return DELEGATION_REFUSAL_KEY_FALLBACK;
+  }
+}
+
+/**
+ * Refusal key for S5. Computed only inside the supervision-on path (see
+ * noteDelegationRefusal) so off mode never serializes the body.
+ */
+function delegationRefusalKey(
+  parentId: string,
+  reason: string,
+  body: unknown,
+  target?: string,
+): string {
+  const identity = delegationRequestIdentity(body);
+  return `${parentId}:delegate:${target ?? '_'}:${reason}:${identity}`;
+}
+
+/** Mission-token delegation refusal → supervision S5 evidence (owner at the gate). */
+function noteDelegationRefusal(
+  parent: { id: string; owner_user_id: string | null; agent_name: string },
+  reason: string,
+  body: unknown,
+  target?: string,
+): void {
+  // Key + evidence only inside observe: off mode skips both (no serialization).
+  observe('mission-delegation.refusal', () => {
+    const requestKey = delegationRefusalKey(parent.id, reason, body, target);
+    hookRefusal({
+      requestKey,
+      ownerUserId: parent.owner_user_id,
+      agent: parent.agent_name,
+      code: `delegation_refused:${reason}`,
+      missionId: parent.id,
+      ...runFieldsOf(parent.id),
+    });
+  });
+}
 
 const Ids = z.array(z.string().min(1).max(200)).max(50);
 const Body = z.object({
@@ -55,6 +119,9 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
     if (!parent || !owner || owner.status !== 'active' || parent.owner_user_id !== owner.id
         || parent.status !== 'running'
         || !agentCommunicationAllowed(owner, dbApi.listPermissionsForUser(owner.id), 'missions:spawn')) {
+      if (parent) {
+        noteDelegationRefusal(parent, 'not_allowed', req.body);
+      }
       res.status(403).json(apiError('delegation_not_allowed', 'delegation requires a running owned mission and no explicit communication or spawn denial'));
       return;
     }
@@ -81,6 +148,7 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
     }
     const refusal = delegationRefusal(req, target.name);
     if (refusal) {
+      noteDelegationRefusal(parent, refusal, parsed.data, target.name);
       res.status(403).json(apiError('orchestration_denied', `delegation refused: ${refusal}`, { detail: refusal }));
       return;
     }
@@ -103,6 +171,7 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
     const seen = new Set<string>();
     while (ancestor) {
       if (seen.has(ancestor.id) || (!isDeveloperAccount(owner) && ancestor.agent_name === target.name)) {
+        noteDelegationRefusal(parent, 'cycle', parsed.data, target.name);
         res.status(403).json(apiError('delegation_cycle', 'delegation cycle refused'));
         return;
       }

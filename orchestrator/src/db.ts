@@ -1982,6 +1982,91 @@ if ((db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name =
   })();
 }
 
+// GA-1 observe: shared evidence inbox + cursor + coverage + incidents (main DB so
+// GA-1-C can write an incident and its card in one transaction). Additive only.
+db.exec(`
+CREATE TABLE IF NOT EXISTS supervision_inbox (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  logical_key TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL CHECK(owner_user_id <> ''),
+  event_at INTEGER NOT NULL,
+  arrived_at INTEGER NOT NULL,
+  data TEXT NOT NULL DEFAULT '{}',
+  UNIQUE(kind, logical_key)
+);
+CREATE INDEX IF NOT EXISTS idx_supervision_inbox_arrived ON supervision_inbox(arrived_at);
+
+-- Evidence without a verified owner never enters the inbox; counted per kind/day.
+CREATE TABLE IF NOT EXISTS supervision_unassigned (
+  kind TEXT NOT NULL,
+  day INTEGER NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (kind, day)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS supervision_cursor (
+  name TEXT PRIMARY KEY,
+  last_seq INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS supervision_coverage (
+  signal TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL CHECK(owner_user_id <> ''),
+  covered_until INTEGER NOT NULL,
+  PRIMARY KEY (signal, owner_user_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS supervision_incidents (
+  id TEXT PRIMARY KEY,
+  signal TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL CHECK(owner_user_id <> ''),
+  group_key TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('active', 'quiet', 'resolved')),
+  started_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  resolved_reason TEXT,
+  card_created INTEGER NOT NULL DEFAULT 0
+);
+-- One open episode per (signal, owner, group).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_supervision_incidents_open
+  ON supervision_incidents(signal, owner_user_id, group_key)
+  WHERE state IN ('active', 'quiet');
+-- Ordered batches of open episodes (quiet aging, per-signal passes): the
+-- next LIMIT rows after the cursor come from the index, not from a scan and
+-- sort of every open episode inside the immediate transaction.
+CREATE INDEX IF NOT EXISTS idx_supervision_incidents_open_order
+  ON supervision_incidents(started_at, id)
+  WHERE state IN ('active', 'quiet');
+CREATE INDEX IF NOT EXISTS idx_supervision_incidents_open_signal_order
+  ON supervision_incidents(signal, started_at, id)
+  WHERE state IN ('active', 'quiet');
+
+-- Detector sliding-window / streak state (same txn as cursor + incident).
+CREATE TABLE IF NOT EXISTS supervision_detector_state (
+  signal TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL CHECK(owner_user_id <> ''),
+  group_key TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY (signal, owner_user_id, group_key)
+) WITHOUT ROWID;
+
+-- Evidence that arrived after its historic window was closed (never reopens).
+CREATE TABLE IF NOT EXISTS supervision_late (
+  day INTEGER NOT NULL PRIMARY KEY,
+  count INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+`);
+
+// S1 is journal-only: GA-1-C skips card creation when journal_only = 1.
+{
+  const incidentCols = (db.prepare(`PRAGMA table_info(supervision_incidents)`).all() as { name: string }[])
+    .map((c) => c.name);
+  if (!incidentCols.includes('journal_only')) {
+    db.exec(`ALTER TABLE supervision_incidents ADD COLUMN journal_only INTEGER NOT NULL DEFAULT 0`);
+  }
+}
+
 // Phase W.0 — traceability (docs/PRD-WORKFLOWS.md §3). `trace_id` is the causal
 // root shared by a mission, everything it spawns, the tasks it creates and the
 // messages it sends. A mission that nothing precedes is its own root. The two

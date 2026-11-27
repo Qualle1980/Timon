@@ -13,8 +13,9 @@ import { asBackendName } from '../../backends/index.js';
 import { codeCloseRefusal, effectiveMergeSha, evaluateCodeDone, inspectGitBranch, mergeCloseRefusal, shaInBase, taskRepo } from '../../code-gate.js';
 export { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal } from '../../code-gate.js';
 import { config } from '../../config/load.js';
-import { FALLBACK_SCOPES, TASK_TYPES, db, dbApi, isCodeOnlyPipeline, isFallbackScope, isTaskType, normalizeTaskStatusInput, rowVisible, type TaskDeleteOutcome, type TaskDeleteResult, type TaskRow, type TaskType } from '../../db.js';
-import { forbidden, forbiddenBody, isPersonAuth, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
+import { CRASH_LOOP_HARD_CEILING, FALLBACK_SCOPES, TASK_TYPES, db, dbApi, isCodeOnlyPipeline, isFallbackScope, isTaskType, normalizeTaskStatusInput, rowVisible, type TaskDeleteOutcome, type TaskDeleteResult, type TaskRow, type TaskType } from '../../db.js';
+import { hookOutcome, hookRefusal, missionActorOf, observe, runFieldsOf } from '../../supervision/hooks.js';
+import { forbidden, forbiddenBody, isMissionAuth, isPersonAuth, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { resolveTaskLlm, type SeriesLlmChoice } from '../../dispatcher.js';
 import {
@@ -381,9 +382,35 @@ export function mergedShaRefusal(task: TaskRow, sha: string): string | null {
 }
 
 /** Answers 409 when a `merge` or `full` code task may not go DONE yet; true if it did. */
-function rejectUnprovenClose(res: express.Response, task: TaskRow, sha: string | null): boolean {
+function rejectUnprovenClose(
+  req: express.Request,
+  res: express.Response,
+  task: TaskRow,
+  sha: string | null,
+): boolean {
   const mergeRefusal = mergeCloseRefusal(task, sha);
-  if (mergeRefusal) { res.status(409).json(apiError('merge_not_proven', mergeRefusal, { detail: mergeRefusal })); return true; }
+  if (mergeRefusal) {
+    // GA-1 observe: mission-token merge refusals only (humans → nothing).
+    // Normal waiting without a close attempt is not a refusal.
+    // Actor = refusing mission's agent/owner (not the task assignee/owner).
+    if (isMissionAuth(req.auth)) {
+      const missionId = req.auth!.missionId!;
+      const refusedSha = sha ?? 'none';
+      observe('kanban.merge_not_proven', () => {
+        const actor = missionActorOf(missionId);
+        hookRefusal({
+          requestKey: `${missionId}:merge_not_proven:${task.id}:${refusedSha}`,
+          ownerUserId: actor.ownerUserId,
+          agent: actor.agent,
+          code: 'merge_not_proven',
+          missionId,
+          ...runFieldsOf(missionId),
+        });
+      });
+    }
+    res.status(409).json(apiError('merge_not_proven', mergeRefusal, { detail: mergeRefusal }));
+    return true;
+  }
   const codeRefusal = codeCloseRefusal(task);
   if (codeRefusal) { res.status(409).json(apiError('branch_unreviewable', codeRefusal, { detail: codeRefusal })); return true; }
   return false;
@@ -1207,7 +1234,7 @@ export function registerRoutes(app: Router): void {
       if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha: body.merged_sha, base: task.base_branch ?? '' })); return; }
     }
     const declaredSha = typeof body.merged_sha === 'string' ? body.merged_sha : null;
-    if (rejectUnprovenClose(res, task, effectiveMergeSha(task, declaredSha, comment))) return;
+    if (rejectUnprovenClose(req, res, task, effectiveMergeSha(task, declaredSha, comment))) return;
     if (body.merged_sha !== undefined) {
       // Set BEFORE the status: the merge guard refuses DONE on a
       // type='merge' task without a sha, and the reverse order degrades the transition into BLOCKED.
@@ -1401,6 +1428,20 @@ export function registerRoutes(app: Router): void {
       const refusal = agentRequeueRefusal(task, isCorrection(task, body));
       if (refusal) {
         auditRequest(req, 'task.requeue_refused', task.id);
+        // S1 journal: hard ceiling for agent restarts (distinct from MAX_SYSTEM_REQUEUES).
+        if ((task.requeue_count ?? 0) >= CRASH_LOOP_HARD_CEILING) {
+          observe('kanban.agent_restart_ceiling', () => {
+            hookOutcome({
+              workKey: `task:${task.id}`,
+              ownerUserId: task.owner_user_id,
+              agent: task.agent_name,
+              outcome: 'failed_terminal',
+              brake: 'agent_restart_ceiling',
+              causeKey: task.id,
+              ...runFieldsOf(task.mission_id),
+            });
+          });
+        }
         res.status(409).json(apiError('crash_loop', refusal, { detail: refusal }));
         return;
       }
@@ -1420,7 +1461,7 @@ export function registerRoutes(app: Router): void {
       if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha, base: task.base_branch ?? '' })); return; }
     }
     if (normalizeTaskStatusInput(body.status) === 'DONE' && task.status !== 'DONE'
-      && rejectUnprovenClose(res, task, effectiveMergeSha(task, sha, body.done_comment))) return;
+      && rejectUnprovenClose(req, res, task, effectiveMergeSha(task, sha, body.done_comment))) return;
     // See creation: a non-numeric scheduled_at would go into the database as is.
     const sched = validateScheduledAt(body.scheduled_at);
     if (!sched.ok) {

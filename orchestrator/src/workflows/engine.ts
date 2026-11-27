@@ -12,7 +12,7 @@ import { abortPluginExecutors, executePluginWorkflowNode, pluginExecutorActive }
 import { PluginIntegrationError } from '../plugins/integration-primitives.js';
 import { contextValue, interpolateTemplate } from './template.js';
 import { parseAgentOutput, spawnWorkflowAgent, workflowAgentName } from './nodes/agent.js';
-import { deleteAgent, killAgent, upsertAgent } from '../agent.js';
+import { deleteAgent, isStopping, killAgent, upsertAgent } from '../agent.js';
 import type { AgentConfig } from '../agent-config.js';
 import { MemoryRuleError, checkMemoryRule } from '../memory-rule-add.js';
 import { addMemoryProposal } from '../memory-queries.js';
@@ -24,6 +24,13 @@ import { redactDeep } from '../secrets/redact.js';
 import { scriptNodeApproval, scriptNodeDenied } from './nodes/script.js';
 import { runHttpNode } from './nodes/http.js';
 import { prepareWorkflowCoordinator, reportToWorkflowCoordinator } from './coordinator.js';
+import { hookOutcome, observe, runFieldsOf } from '../supervision/hooks.js';
+import type { OutcomeKind } from '../supervision/constants.js';
+import { bestRateLimit, isQuotaAnswer } from '../rate-limit.js';
+
+function parsePayload(raw: string): unknown {
+  try { return JSON.parse(raw); } catch { return null; }
+}
 
 /** Per loop edge: how many times it was followed, whether its budget ran out,
  * and which attempt of its source was last weighed (so one outcome counts once). */
@@ -587,14 +594,14 @@ export async function reconcile() {
         finishAgentNode(row.id, node.node_id, 'timeout', 'node timeout');
       } else if (node.mission_id && dbApi.getMission(node.mission_id)?.status === 'running') continue;
       else {
-        finishAgentNode(row.id, node.node_id, 'error', 'reconciled after restart');
+        finishAgentNode(row.id, node.node_id, 'error', 'reconciled after restart', {}, 'failed', 'restart_interrupted');
       }
     }
     await advance(row.id);
   }
 }
 
-function finishAgentNode(runId: string, nodeId: string, status: 'ok' | 'error' | 'timeout', error: string | null, output: unknown = {}, port = 'failed') {
+function finishAgentNode(runId: string, nodeId: string, status: 'ok' | 'error' | 'timeout', error: string | null, output: unknown = {}, port = 'failed', failureKind: OutcomeKind = 'failed_terminal') {
   const run = dbApi.getWorkflowRun(runId); if (!run || !['running', 'waiting'].includes(run.status)) return;
   const { definition, context } = load(runId); const row = latestNodes(dbApi.listWorkflowRunNodes(runId)).find((item) => item.node_id === nodeId);
   if (!row || !['running', 'waiting'].includes(row.status)) return;
@@ -612,6 +619,19 @@ function finishAgentNode(runId: string, nodeId: string, status: 'ok' | 'error' |
     closeNodeSpan(runId, nodeId, status === 'ok' ? 'ok' : 'error', error);
     publish(runId, nodeId, actualStatus);
     reportToWorkflowCoordinator(runId, `node:${nodeId}:${row.attempt}`, { node_id: nodeId, status, output, error, route: port }, row.mission_id ?? undefined);
+    // Terminal engine decision only (queued retries stay silent). status is the
+    // work result: a failed port may store node status ok while still failing.
+    const missionId = row.mission_id;
+    observe('workflow.node_outcome', () => {
+      const mission = missionId ? dbApi.getMission(missionId) : null;
+      hookOutcome({
+        workKey: `node:${runId}:${nodeId}:${row.attempt}`,
+        ownerUserId: mission?.owner_user_id ?? run.owner_user_id,
+        agent: mission?.agent_name ?? 'workflow',
+        outcome: status === 'ok' ? 'completed' : failureKind,
+        ...runFieldsOf(missionId),
+      });
+    });
   }
   void advance(runId);
 }
@@ -626,7 +646,18 @@ export function completeWorkflowTurn(missionId: string, payload: unknown): void 
   const { definition } = load(mission.workflow_run_id);
   const node = definition.nodes.find((item) => item.id === nodeId);
   if (!node || node.config.completion === 'explicit') return;
-  if (resultFailed(payload)) finishAgentNode(mission.workflow_run_id, nodeId, 'error', resultFailureMessage(payload));
+  // A zero-token "usage limit" answer is a failed turn for the runner
+  // (turnResultOutcome), so it never takes the node's success route.
+  const quotaAnswer = isQuotaAnswer(payload);
+  if (resultFailed(payload) || quotaAnswer) {
+    // A provider limit in this node's turn (any of its forms, shared
+    // recognizer) is not a failure of the agent's work.
+    const limited = quotaAnswer || bestRateLimit(dbApi.listEvents(missionId).map((e) => ({ type: e.type, payload: parsePayload(e.payload) })));
+    finishAgentNode(mission.workflow_run_id, nodeId, 'error', resultFailureMessage(payload), {}, 'failed',
+      // A failure flushed while Timon stops the mission is the stop's, not the work's;
+      // the node still closes now (a quota pause may never send mission_complete).
+      limited ? 'quota' : isStopping(missionId) ? 'planned_stop' : 'failed_terminal');
+  }
   else {
     const result = parseAgentOutput(payload);
     finishAgentNode(mission.workflow_run_id, nodeId, 'ok', null, result.output, result.port);
@@ -647,10 +678,11 @@ function resultFailureMessage(payload: unknown): string {
   return 'agent result failed';
 }
 
-export function failWorkflowMission(missionId: string, error: string): void {
+/** `kind`: what this failure says about the work (cf. `outcomeKindOfMissionEnd`). */
+export function failWorkflowMission(missionId: string, error: string, kind: OutcomeKind = 'failed_terminal'): void {
   const mission = dbApi.getMission(missionId); if (!mission?.workflow_run_id) return;
   const nodeId = mission.workflow_node_id ?? missionNodeId(missionId, mission.workflow_run_id);
-  if (nodeId) finishAgentNode(mission.workflow_run_id, nodeId, 'error', error);
+  if (nodeId) finishAgentNode(mission.workflow_run_id, nodeId, 'error', error, {}, 'failed', kind);
 }
 
 export function completeWorkflowNode(runId: string, nodeId: string, output: unknown, route = 'done'): boolean {

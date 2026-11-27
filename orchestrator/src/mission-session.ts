@@ -27,6 +27,10 @@ export type MissionSessionDeps = {
   emit(ev: NormalizedEvent): void;
   /** A prompt is about to go to the agent: the turn is active from now on. */
   onTurnStart(guard?: TurnGuard): void;
+  /** The prompt was handed off successfully (`driver.prompt` resolved with a
+   *  non-error stopReason). Rule exposure is written here so a failed or
+   *  ACP-rejected prompt (`stopReason: 'error'`) leaves no exposure row. */
+  onPromptHandedOff?(guard?: TurnGuard): void;
   /** A turn was refused by its own guard right before it was sent: nothing reached
    *  the agent, and the session takes the next one. */
   onTurnRefused?(reason: string, guard: TurnGuard): void;
@@ -115,7 +119,13 @@ export class MissionSession {
   private promptNow(text: string, images?: ImageAttachment[]): void {
     if (this.dead) return;
     this.deps.onTurnStart();
-    this.driver.prompt(text, images).catch((err: unknown) => {
+    this.driver.prompt(text, images).then((outcome) => {
+      if (this.dead) return;
+      // ACP resolves with stopReason 'error' when session/prompt was rejected
+      // while the transport stayed alive — that is not a successful handoff.
+      if (outcome.stopReason === 'error') return;
+      this.deps.onPromptHandedOff?.();
+    }).catch((err: unknown) => {
       if (this.dead) return;
       this.dead = true;
       this.deps.onFailed(err instanceof Error ? err.message : 'the agent session failed');
@@ -171,7 +181,12 @@ export class MissionSession {
         return;
       }
       this.deps.onTurnStart(guard);
-      await this.driver.prompt(text, images);
+      const outcome = await this.driver.prompt(text, images);
+      if (this.dead) return;
+      // ACP resolves with stopReason 'error' when session/prompt was rejected
+      // while the transport stayed alive — that is not a successful handoff.
+      if (outcome.stopReason === 'error') return;
+      this.deps.onPromptHandedOff?.(guard);
     });
   }
 
