@@ -13,6 +13,21 @@ export const SETUP_TOKEN_CHANNEL = 'timon:setup-token';
 const DAEMON_TIMEOUT_MS = 5_000;
 
 /**
+ * Who may ask for the token: a Timon window (`canReadAppInfo`) AND the page in
+ * it shows this computer. A page of another machine, or one the shell cannot
+ * place (`page` null), would otherwise receive the LOCAL daemon's token while
+ * it waits for its first account — the update IPC holds the same line.
+ */
+export function setupTokenCallerAllowed(
+  timonWindow: boolean,
+  page: { machineId: string | null } | null,
+  localMachineId: string,
+): boolean {
+  if (!timonWindow || page === null) return false;
+  return page.machineId === null || page.machineId === localMachineId;
+}
+
+/**
  * The token, or null when the daemon has an account already (409) or cannot
  * be asked. Never sent anywhere but this machine's loopback.
  */

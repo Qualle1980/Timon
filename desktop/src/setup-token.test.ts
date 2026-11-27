@@ -1,6 +1,7 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readSetupToken } from './setup-token.js';
@@ -41,4 +42,19 @@ test('setup token: null once an account exists, without a daemon token, or on a 
   assert.equal(await readSetupToken('http://127.0.0.1:3100', homeWith('daemon-secret'), recorder(200, { token: 42 }).fetcher), null);
   const failing = (async () => { throw new Error('connection refused'); }) as typeof fetch;
   assert.equal(await readSetupToken('http://127.0.0.1:3100', homeWith('daemon-secret'), failing), null);
+});
+
+test('setup token: only a Timon window showing this computer may ask (wrong: a page of another machine received the local daemon token)', async () => {
+  const mod = await import('./setup-token.js') as { setupTokenCallerAllowed?: (w: boolean, p: { machineId: string | null } | null, l: string) => boolean };
+  assert.equal(typeof mod.setupTokenCallerAllowed, 'function');
+  const allowed = mod.setupTokenCallerAllowed!;
+  assert.equal(allowed(true, { machineId: null }, 'local'), true);
+  assert.equal(allowed(true, { machineId: 'local' }, 'local'), true);
+  assert.equal(allowed(true, { machineId: 'm-remote' }, 'local'), false, 'a page showing another machine');
+  assert.equal(allowed(true, null, 'local'), false, 'a sender the shell cannot place');
+  assert.equal(allowed(false, { machineId: null }, 'local'), false, 'not a Timon window');
+  // The IPC handler asks this guard, not the window check alone.
+  const main = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'main.ts'), 'utf8');
+  const handler = main.slice(main.indexOf('ipcMain.handle(SETUP_TOKEN_CHANNEL'), main.indexOf('readSetupToken(originOf('));
+  assert.match(handler, /setupTokenCallerAllowed\(canReadAppInfo\(senderOf\(event\), senderOrigin\(event\)\), senderPage\(event\)\?\.page \?\? null, LOCAL_MACHINE_ID\)/);
 });
