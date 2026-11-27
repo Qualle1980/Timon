@@ -34,6 +34,7 @@ test('the chip and the window', async (suite) => {
   const { TriggerList } = await import('../plugins-client/triggers/trigger-list');
 
   const script = { type: 'script', command: '/usr/bin/node', args: ['watch.js'], cwd: '/projects/growth' };
+  const seen = { command: '/usr/bin/node', args: ['watch.js'], cwd: '/projects/growth' };
   const base = {
     slug: null, source: 'schedule', enabled: true, config: { cron: '*/5 * * * *' }, filter: null,
     created_by: 'user', creator_agent: null, has_secret: false, url: null, last_run_at: null, next_run_at: null, created_at: 1, updated_at: 1,
@@ -102,10 +103,14 @@ test('the chip and the window', async (suite) => {
       assert.equal(button('Allow one run on my account')?.disabled, false);
     });
 
-    await suite.test('a wrong password is said and nothing changes', async () => {
+    await suite.test('the window shows the script it allows', () => {
+      assert.equal(document.querySelector('[data-testid="operator-script-command"]')?.textContent, '/usr/bin/node watch.js\n/projects/growth');
+    });
+
+    await suite.test('a wrong password is said and nothing changes; the request names the script shown (wrong: only the password and index were sent, so a replacement saved meanwhile got the approval)', async () => {
       refuse = true;
       await click(button('Allow one run on my account'));
-      assert.deepEqual(sent.at(-1), { method: 'POST', url: '/api/ui/triggers/tr-op/operator-scripts/0', body: { password: 'pw' } });
+      assert.deepEqual(sent.at(-1), { method: 'POST', url: '/api/ui/triggers/tr-op/operator-scripts/0', body: { password: 'pw', expect: seen } });
       assert.equal(chip('Backup')?.textContent, 'Operator script');
       refuse = false;
       await click(button('Close'));
@@ -117,7 +122,7 @@ test('the chip and the window', async (suite) => {
       assert.equal(button('Run it fenced again'), undefined);
       await typePassword('secret');
       await click(button('Allow one run on my account'));
-      assert.deepEqual(sent.at(-1), { method: 'POST', url: '/api/ui/triggers/tr-fenced/operator-scripts/0', body: { password: 'secret' } });
+      assert.deepEqual(sent.at(-1), { method: 'POST', url: '/api/ui/triggers/tr-fenced/operator-scripts/0', body: { password: 'secret', expect: seen } });
       assert.equal(chip('Watcher')?.textContent, 'Operator script');
     });
 

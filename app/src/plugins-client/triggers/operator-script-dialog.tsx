@@ -6,12 +6,17 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { t } from '@/lib/i18n';
 import { requestJson, triggerApi } from './api';
-import { isOperatorScript, type TriggerPublic } from './model';
+import { isOperatorScript, type ScriptAction, type TriggerPublic } from './model';
 import { TriggerModal, TriggerModalTitle } from './modal';
 
 export type OperatorScriptState = 'ready' | 'used' | 'changed';
 
 type OperatorScripts = { scripts: Array<{ index: number; state: OperatorScriptState }> };
+
+/** What an approval binds to: the program, argv and folder the person saw. */
+export function operatorScriptExpect(script: ScriptAction): { command: string; args: string[]; cwd: string } {
+  return { command: script.command, args: [...(script.args ?? [])], cwd: script.cwd };
+}
 
 /**
  * P16a F1 (§4.2): how one script of a trigger runs. Fenced by default; an
@@ -27,6 +32,8 @@ export function OperatorScriptDialog({ trigger, index, onClose, onChanged }: {
 }): React.ReactElement {
   const ids = useId();
   const operator = isOperatorScript(trigger, index);
+  const action = trigger.actions?.[index];
+  const script = action?.type === 'script' ? action : null;
   const [state, setState] = useState<OperatorScriptState | null>(null);
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -44,9 +51,12 @@ export function OperatorScriptDialog({ trigger, index, onClose, onChanged }: {
 
   async function allow(event: React.FormEvent) {
     event.preventDefault();
-    if (!password || busy) return;
+    if (!password || busy || !script) return;
     setBusy(true);
-    const res = await requestJson<{ state: OperatorScriptState }>('POST', triggerApi(trigger.id, `operator-scripts/${index}`), { password });
+    // The script shown here is the one allowed: the daemon refuses if it changed meanwhile.
+    const res = await requestJson<{ state: OperatorScriptState }>('POST', triggerApi(trigger.id, `operator-scripts/${index}`), {
+      password, expect: operatorScriptExpect(script),
+    });
     setBusy(false);
     setPassword('');
     if (!res.ok) { toast.error(res.error); return; }
@@ -74,6 +84,11 @@ export function OperatorScriptDialog({ trigger, index, onClose, onChanged }: {
       {operator && state && (
         <p className="mt-2 text-[12.5px]" data-testid="operator-script-state">{t(`triggersPage.operatorScript.${state}`)}</p>
       )}
+      {script && (
+        <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded bg-muted px-2 py-1.5 font-mono text-[11.5px]" data-testid="operator-script-command">
+          {[script.command, ...(script.args ?? [])].join(' ')}{'\n'}{script.cwd}
+        </pre>
+      )}
       <form onSubmit={allow} className="mt-4 flex flex-col gap-2">
         <label htmlFor={`${ids}-password`} className="text-[12px] font-medium">{t('triggersPage.operatorScript.password')}</label>
         <Input
@@ -91,7 +106,7 @@ export function OperatorScriptDialog({ trigger, index, onClose, onChanged }: {
             </Button>
           )}
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('triggersPage.operatorScript.close')}</Button>
-          <Button type="submit" size="sm" disabled={!password || busy}>{t('triggersPage.operatorScript.allow')}</Button>
+          <Button type="submit" size="sm" disabled={!password || busy || !script}>{t('triggersPage.operatorScript.allow')}</Button>
         </div>
       </form>
     </TriggerModal>

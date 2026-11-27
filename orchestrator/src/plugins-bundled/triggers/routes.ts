@@ -101,8 +101,18 @@ function visible(req: Request, row: TriggerRow): boolean {
   return me !== null && row.owner_user_id === me;
 }
 
-/** P16a F1: allowing an operator run asks for the password again. */
-const OPERATOR_BODY = z.object({ password: z.string().min(1).max(1024) });
+/** P16a F1: allowing an operator run asks for the password again. `expect` is
+ *  the script the person saw in the dialog: the approval binds to it, and an
+ *  action replaced or reordered meanwhile (another editor, during the password
+ *  check) is refused instead of approved in its place. */
+const OPERATOR_BODY = z.object({
+  password: z.string().min(1).max(1024),
+  expect: z.object({
+    command: z.string().max(4096),
+    args: z.array(z.string().max(4096)).max(256).optional(),
+    cwd: z.string().max(4096),
+  }).strict(),
+});
 
 function paramId(req: Request): string {
   const value: unknown = req.params.id;
@@ -826,7 +836,14 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
     const verdict = checkThrottle(keys);
     if (!verdict.allowed) { sendThrottled(res, verdict); return; }
     const parsed = OPERATOR_BODY.safeParse(req.body ?? {});
-    if (!parsed.success) { res.status(400).json(apiError('password_required', 'password required')); return; }
+    if (!parsed.success) {
+      if (parsed.error.issues.some((issue) => issue.path[0] === 'password')) {
+        res.status(400).json(apiError('password_required', 'password required'));
+      } else {
+        res.status(400).json(apiError('trigger_operator_expect_required', 'say which script is allowed (command, args, folder)'));
+      }
+      return;
+    }
     const user = dbApi.getUserById(session.id);
     if (!user || !(await testCredential(keys, () => verifyAccountPassword(parsed.data.password, user)))) {
       noteAuthFailure(req, keys);
@@ -835,8 +852,17 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
       return;
     }
     clearThrottle(keys);
+    // Read after the password check: the action as it is saved NOW must be
+    // the one the person saw, or the approval would go to a replacement.
     const target = scriptActionAt(req, res);
     if (!target) return;
+    const seen = parsed.data.expect;
+    if (seen.command !== target.action.command || seen.cwd !== target.action.cwd
+      || JSON.stringify(seen.args ?? []) !== JSON.stringify(target.action.args ?? [])) {
+      auditRequest(req, 'trigger.script.operator.changed', `${target.row.id}#${target.index}`);
+      res.status(409).json(apiError('trigger_operator_script_changed', 'this script changed while it was being allowed; nothing was allowed'));
+      return;
+    }
     const mark = grantOperatorRun(target.row.id, target.index, target.action, session.id);
     auditRequest(req, 'trigger.script.operator', `${target.row.id}#${target.index}`);
     res.json({ index: target.index, state: operatorState(mark, target.action), trigger: publicTrigger(getTriggerRow(target.row.id)!) });

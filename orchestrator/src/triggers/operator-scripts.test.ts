@@ -95,7 +95,13 @@ async function tick(id: string): Promise<Delivery> {
   return waitFor(() => journal(id)[before]);
 }
 
-const allow = (id: string, password = PASSWORD, as = 'admin') => api('POST', `/api/triggers/${id}/operator-scripts/0`, { password }, as);
+/** The script action 0 as it is saved now: what the dialog shows and binds the approval to. */
+async function seenScript(id: string): Promise<Json> {
+  const action = (((await api('GET', `/api/triggers/${id}`)).body.trigger as Json).actions as Json[])[0]!;
+  return { command: action.command, args: action.args ?? [], cwd: action.cwd };
+}
+const allow = async (id: string, password = PASSWORD, as = 'admin', seen?: Json) =>
+  api('POST', `/api/triggers/${id}/operator-scripts/0`, { password, expect: seen ?? await seenScript(id) }, as);
 const stateOf = async (id: string) => ((await api('GET', `/api/triggers/${id}/operator-scripts`)).body.scripts as Json[])[0]?.state;
 
 test('a script without the mark runs fenced, with no operator label', async () => {
@@ -122,7 +128,28 @@ test('allowing an operator run asks for the password again', async () => {
   assert.equal((await api('POST', `/api/triggers/${id}/operator-scripts/0`, {})).status, 400);
   assert.equal((await allow(id, 'wrong-password')).status, 401);
   assert.deepEqual(((await api('GET', `/api/triggers/${id}`)).body.trigger as Json).operator_script_actions, []);
-  assert.equal((await api('POST', `/api/triggers/${id}/operator-scripts/5`, { password: PASSWORD })).status, 400, 'no action there');
+  assert.equal((await api('POST', `/api/triggers/${id}/operator-scripts/5`, { password: PASSWORD, expect: await seenScript(id) })).status, 400, 'no action there');
+  const blind = await api('POST', `/api/triggers/${id}/operator-scripts/0`, { password: PASSWORD });
+  assert.equal(blind.status, 400, 'an approval that does not say which script it is for');
+  assert.equal(blind.body.code, 'trigger_operator_expect_required');
+});
+
+test('an approval binds to the script the person saw: a replacement saved meanwhile is refused, not approved (wrong: the password confirmed the replacement)', async () => {
+  const id = await create([node('console.log("seen")')]);
+  const seen = await seenScript(id);
+  // Another editor replaces the script while the dialog is open.
+  assert.equal((await api('PATCH', `/api/triggers/${id}`, { actions: [node('console.log("replacement")')] })).status, 200);
+  const replaced = await allow(id, PASSWORD, 'admin', seen);
+  assert.equal(replaced.status, 409, JSON.stringify(replaced.body));
+  assert.equal(replaced.body.code, 'trigger_operator_script_changed');
+  assert.deepEqual(((await api('GET', `/api/triggers/${id}`)).body.trigger as Json).operator_script_actions, [], 'nothing marked');
+  // A reorder that puts another script at the same index is refused too.
+  const other = await create([node('console.log("first")'), node('console.log("second")')]);
+  const seenFirst = await seenScript(other);
+  assert.equal((await api('PATCH', `/api/triggers/${other}`, { actions: [node('console.log("second")'), node('console.log("first")')] })).status, 200);
+  assert.equal((await allow(other, PASSWORD, 'admin', seenFirst)).status, 409);
+  // The script as it is now, seen again, is allowed.
+  assert.equal((await allow(id)).status, 200);
 });
 
 test('once is used up: one operator run, then the script waits and is said once', async () => {
