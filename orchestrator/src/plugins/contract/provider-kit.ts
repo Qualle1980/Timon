@@ -17,6 +17,7 @@
 export type {
   AccountUsage, ApprovalScope, BackendCapabilities, BackendCapability, BackendLaunchContext, BackendProfile, BuildSpawnOpts,
   Dialect, DiscoveredModel, EnvResolver, ImageAttachment, LocalEnvPolicy, NormalizedEvent, PermissionDecision,
+  HostToolCallRequest, HostToolDescriptor, HostToolResult,
   PermissionModel, PermissionRequest, PermissionWait, ProfileRuntime, ProviderConfig, RateLimitReporting, RegisteredProfile,
   RemoteDialect, RemoteResumeState, RemoteSessionHost, RemoteSessionOpenArgs, RemoteSessionResume, SecretRef,
   SessionAnswer, SessionAskOutcome, SessionAskRequest, SessionCapabilities, SessionDriver, SessionEnd, SessionHost, SessionInfo,

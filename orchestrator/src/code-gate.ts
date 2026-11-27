@@ -48,7 +48,7 @@ export function evaluateCodeDone(
     parts.push(
       `Uncommitted files in the worktree (${git.uncommittedFiles.length}):`,
       ...git.uncommittedFiles.map((f) => `  - ${f}`),
-      `To recover the work: cd ${task.worktree_path ?? '<missing worktree_path>'} && git add -A && git commit -m "<message>" then push the branch`,
+      `To recover the work: cd ${task.worktree_path ?? '<missing worktree_path>'} && git add -- <the files listed above> && git commit -m "<message>" then push the branch`,
     );
   }
   return parts.join('\n');

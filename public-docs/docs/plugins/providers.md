@@ -1316,6 +1316,37 @@ const token = await session.getAccessToken(signal);           // { ok: true, acc
 - One session per plugin: calling again with the same spec returns the same
   object; another spec is refused.
 
+### Let the agent use host tools
+
+A remote agent cannot touch the files of the machine Timon runs on. When the
+operator turns on **Host tools for remote agents** (`TIMON_HOST_TOOLS_ENABLED`,
+off by default, changeable only by a signed-in person), the host your driver
+receives carries two more members:
+
+| Member | Contract |
+| --- | --- |
+| `host.tools` | The tools this mission may call: `name`, `version`, `description`, `inputSchema` (a strict JSON Schema) and `schemaHash`. Offer them to your agent as its own tools. |
+| `host.callTool(request, signal?)` | Runs one call: `{ callId, tool, version, schemaHash, input }`. Resolves `{ ok: true, output }` or `{ ok: false, error: { code, message } }`; it never rejects. |
+
+Both are absent when the switch is off: test for `host.callTool` before you
+offer anything. The request names no mission: a call always acts for the
+session's own mission, and a request with any other field is refused.
+
+- `callId` is yours, unique in the mission. Sending the same `callId` with the
+  same input again returns the stored result and runs nothing twice; reuse it
+  with another input and the call is refused (`call_id_conflict`).
+- Send the `schemaHash` you were shown. A tool whose schema changed since is
+  refused (`schema_hash_mismatch`); read `host.tools` again.
+- Reads (`status`, `file_read`, `file_list`, `git_status`, `git_log`,
+  `git_diff`) run at once, inside the mission's folder. Writes (`file_write`,
+  `file_delete`, `git_add`, `git_commit`) ask a person each time, with a card
+  that offers "this once" only. A mission nobody watches gets
+  `unattended_denied` at once, and a mission without a task worktree gets
+  `no_worktree`: write nothing there, and tell your agent why.
+- `main`, `master` and the task's base branch are never committed to, `.git`
+  and credential files are never touched, and a path that leaves the mission's
+  folder is refused (`path_escape`).
+
 
 ## Pitfalls
 

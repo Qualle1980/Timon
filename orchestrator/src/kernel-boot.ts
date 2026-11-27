@@ -80,6 +80,7 @@ import { noticeSuspendedAccounts } from './users/suspended-accounts.js';
 import { upgradeAuth } from './users/upgrade-auth.js';
 import { liveMissionBackends, reattachRemoteMissions, startReaper, sweepZombieMissions } from './agent.js';
 import { startReconcile } from './reconcile.js';
+import { sweepHostToolCallsOnBoot } from './host-tools/wiring.js';
 import { createHttpPlugin } from './kernel/http-service.js';
 import { createHostPlugin } from './kernel/host-service.js';
 import { apply as applyBusBridge } from './kernel/bus-bridge.js';
@@ -312,6 +313,14 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   reconciler.watch();
 
   // ── After the tree: the gestures that need EVERYTHING in place ──────────────
+  // A host tool call the previous daemon left running has an unknown outcome:
+  // marked so (never run again) before any reattached driver can call again.
+  try {
+    const swept = sweepHostToolCallsOnBoot();
+    if (swept) console.log(`[timon] marked ${swept} interrupted host tool call(s) as unknown`);
+  } catch (err) {
+    console.warn('[timon] host tool call sweep failed:', (err as Error).message);
+  }
   // Missions of a remote backend that left a resume state still live on their
   // server: reattach them BEFORE the sweep (which spares them) and before the
   // reaper (which would take them for orphans). After the plugin loader, which

@@ -201,6 +201,12 @@ export function registerRoutes(app: Router): void {
       forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
       return;
     }
+    // And for TIMON_HOST_TOOLS_ENABLED: it lets remote agents act on this
+    // machine, so an agent must never switch it on for itself.
+    if (req.params.key === 'TIMON_HOST_TOOLS_ENABLED' && !isPersonAuth(req.auth)) {
+      forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
+      return;
+    }
     const raw = req.body?.value;
     const value = raw === null || raw === undefined ? null : String(raw);
     if (value !== null && isFeedUrlSetting(req.params.key)) {

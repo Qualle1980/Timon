@@ -41,6 +41,7 @@ import { moduleActive } from './kernel/module-state.js';
 import { apiBaseUrl } from './api-url.js';
 import { bus, type AgentEventSnapshot } from './bus.js';
 import { redactDeep, redactText } from './secrets/redact.js';
+import { hostToolsEnabled, missionHostTools } from './host-tools/wiring.js';
 import { readSkillsContent, readSkillsAllowedTools } from './skills.js';
 import { describeSkill } from './skill-registry.js';
 import { listSkillFiles, remoteSkillFiles, REMOTE_SKILL_FILES_BUDGET, REMOTE_SKILL_FILES_PROMPT_BUDGET, skillFilesOnDisk } from './skill-files.js';
@@ -4535,6 +4536,17 @@ export function isAutonomousMission(m: { source_channel: string | null; task_id:
   return !!m.source_channel && AUTONOMOUS_CHANNELS.has(m.source_channel);
 }
 
+/**
+ * P11: whether nobody can answer a host tool card on this mission. A missing
+ * row counts as unattended. Every dispatched task mission is autonomous here,
+ * so the write tools, which need a task worktree, are refused on it without a
+ * card (open design question, see host-tools/wiring.test.ts).
+ */
+export function hostToolMissionUnattended(missionId: string): boolean {
+  const mission = dbApi.getMission(missionId);
+  return !mission || isAutonomousMission(mission);
+}
+
 /** Missions with ≥1 pending HUMAN permission card. The reaper does NOT
  *  kill a "hung" turn whose only block is this wait: the user may be
  *  slow to click. Autonomous missions, on the other hand, are
@@ -6351,7 +6363,18 @@ function openMissionSession(
     if (!agent.terminationIntent) agent.terminationIntent = 'bounced';
     try { handle.stop(); } catch { /* already dead: the exit handler does the rest */ }
   };
+  // P11: host tools only when a person turned them on; bound to this mission.
+  const hostTools = hostToolsEnabled()
+    ? missionHostTools({
+      missionId,
+      agentName,
+      // Loaded here, not at module load: `permissions.ts` imports this file.
+      requestPermission: async (input) => (await import('./permissions.js')).requestPermission(input),
+      isUnattended: hostToolMissionUnattended,
+    })
+    : null;
   const host: RemoteSessionHost = {
+    ...(hostTools ? { tools: hostTools.tools, callTool: hostTools.callTool } : {}),
     emit,
     requestPermission: permissionHost(missionId, agentName, sessionPermissionGate, (command) => {
       // Loaded here, not at module load: `command-requests.ts` imports this file.

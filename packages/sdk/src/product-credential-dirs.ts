@@ -19,5 +19,6 @@ export const PRODUCT_BACKEND_HOME_DIRS: Readonly<Record<string, readonly string[
   "antigravity": Object.freeze([".gemini/antigravity-cli"]),
   "kimi": Object.freeze([".kimi"]),
   "ollama-cloud": Object.freeze([".ollama"]),
+  "chatgpt-plan": Object.freeze([]),
   "llmtr": Object.freeze([]),
 });
