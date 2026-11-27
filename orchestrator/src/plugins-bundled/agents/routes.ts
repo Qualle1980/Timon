@@ -1051,6 +1051,11 @@ export function registerRoutes(app: express.IRouter): void {
       res.status(400).json(apiError('ephemeral_fields_required', 'mission and system_prompt required'));
       return;
     }
+    // P13 2.1: `general` labels the General's own mission only (as on /api/agents/spawn).
+    if (body.source_channel === 'general') {
+      res.status(400).json(apiError('source_channel_reserved', 'source_channel general is reserved for the daemon'));
+      return;
+    }
     try {
       if (body.config?.cwd) validateCwd(body.config.cwd);
       const agent = createEphemeralAgent({

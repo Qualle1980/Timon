@@ -431,3 +431,18 @@ test('resolving an annotation moves its card: a persisted mission event on the l
   const persisted = dbApi.listEvents(target).filter((event) => event.type === ANNOTATION_STATUS_EVENT).map((event) => JSON.parse(event.payload));
   assert.deepEqual(persisted, expected, 'a reload shows the card\'s state');
 });
+
+test('a batch to a General mission is refused 409 general_use_submit and reaches no agent (wrong: it becomes a system receipt without its images and reads as sent, p13s22codex1)', async () => {
+  const { generalStore } = await import('../../db.js');
+  const target = await conversation();
+  const generalId = `g-${randomUUID().slice(0, 8)}`;
+  generalStore.ensureInstance({ id: generalId, ownerUserId: alice.id, agentName: AGENT, now: Date.now() });
+  generalStore.linkGeneralMission({ generalId, missionId: target, now: Date.now() });
+  const ids = queue(1);
+  const before = turns.length;
+  const posted = await post({ cookie: alice.cookie }, { ids, agent: AGENT, missionId: target, message: 'Look at this.' });
+  assert.equal(posted.status, 409, posted.text);
+  assert.equal(posted.json.code, 'general_use_submit');
+  assert.equal(turns.length, before, 'nothing reached the agent');
+  assert.equal(generalStore.listInbox(generalId).length, 0, 'no system receipt');
+});

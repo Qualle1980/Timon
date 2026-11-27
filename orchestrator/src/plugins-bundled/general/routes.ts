@@ -54,9 +54,10 @@ export function registerGeneralRoutes(app: Router): void {
     if (!userId) return;
     const body = (req.body ?? {}) as Record<string, unknown>;
     const surface = typeof body.surface === 'string' && SURFACES.has(body.surface as Surface) ? body.surface as Surface : null;
-    const replyTo = body.replyTo == null ? null : Number(body.replyTo);
+    // Only a plain integer: no coercion of objects, booleans or arrays (p13s22codex1).
+    const replyTo = body.replyTo == null ? null : typeof body.replyTo === 'number' ? body.replyTo : NaN;
     if (!surface || typeof body.text !== 'string' || typeof body.idempotencyKey !== 'string'
-      || (replyTo !== null && !(Number.isInteger(replyTo) && replyTo > 0))) {
+      || (replyTo !== null && !(Number.isSafeInteger(replyTo) && replyTo > 0))) {
       res.status(400).json(apiError('general_input_invalid', 'text, idempotencyKey and a known surface are required'));
       return;
     }

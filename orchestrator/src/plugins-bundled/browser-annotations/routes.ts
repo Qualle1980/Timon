@@ -23,7 +23,7 @@ import { BackendExhaustedError, spawnAgent } from '../../agent.js';
 import { sendMissionTurn } from '../missions/routes.js';
 import { annotationImages, composeAnnotationTurn, POST_MESSAGE_MAX, type AnnotationTurn } from './post.js';
 import { agentDir } from '../../paths.js';
-import type { MissionRow } from '../../db.js';
+import { generalStore, type MissionRow } from '../../db.js';
 import {
   annotationStateOf, deleteBrowserAnnotation, getBrowserAnnotation, listBrowserAnnotations, listMissionAnnotations,
   MAX_ANNOTATIONS_PER_BATCH, missionAnnotationProfile, missionAnnotationView, missionMayReachAnnotation, ownerAnnotationView,
@@ -392,6 +392,12 @@ export function registerBrowserAnnotationRoutes(app: Router, deps: BrowserAnnota
     let resume: string | null | undefined;
     /** The conversation the batch was meant for could not be resumed: the restart drives the annotated browser. */
     let pinProfile = false;
+    // P13 2.1: the General takes input through its turn queue only; a batch would lose its images
+    // as a system receipt and read as sent (p13s22codex1).
+    if (mission && generalStore.isGeneralMission(mission.id)) {
+      throw new PostRefusal('This conversation is the General: send annotations to another conversation.', 409,
+        { ...apiError('general_use_submit', 'this conversation is the General: write to it with /api/general/submit') });
+    }
     if (mission) {
       const target = mission;
       const delivered = await deliver(target.id, missionCwd(target), (turn) =>
