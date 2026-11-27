@@ -33,6 +33,10 @@ export type OpenIncident = {
 type IncidentMeta = {
   quiet_since?: number;
   closed_until?: number;
+  /** Count of late rows that arrived within ALLOWED_LATENESS after close. */
+  late_within?: number;
+  /** Count of late rows that arrived beyond ALLOWED_LATENESS after close. */
+  late_beyond?: number;
 };
 
 type IncidentStmts = {
@@ -40,6 +44,7 @@ type IncidentStmts = {
   getResolvedRecent: DetectorStatement;
   listOpen: DetectorStatement;
   listOpenBySignal: DetectorStatement;
+  listOpenBySignalAfter: DetectorStatement;
   listOpenS1ForWork: DetectorStatement;
   insert: DetectorStatement;
   setActive: DetectorStatement;
@@ -95,12 +100,22 @@ function stmts(tx: DetectorTx): IncidentStmts {
         ORDER BY started_at, id
         LIMIT ?`,
     ),
+    listOpenBySignalAfter: tx.prepare(
+      `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
+         FROM supervision_incidents
+        WHERE signal = ? AND state IN ('active', 'quiet')
+          AND (started_at > ? OR (started_at = ? AND id > ?))
+        ORDER BY started_at, id
+        LIMIT ?`,
+    ),
     listOpenS1ForWork: tx.prepare(
+      // Literal, case-sensitive match on work key or workKey|brake.
+      // Avoid unescaped LIKE: `task:ABC` must not resolve `task:abc|verification_cap`.
       `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
          FROM supervision_incidents
         WHERE signal = 'S1' AND owner_user_id = ?
           AND state IN ('active', 'quiet')
-          AND (group_key = ? OR group_key LIKE ?)
+          AND (group_key = ? OR substr(group_key, 1, ? ) = ?)
         ORDER BY started_at, id`,
     ),
     insert: tx.prepare(
@@ -203,13 +218,45 @@ export function listOpenIncidentsBySignal(
   return stmts(tx).listOpenBySignal.all(signal, limit) as OpenIncident[];
 }
 
+/**
+ * Page all open incidents for one signal (cursor by started_at, id) so a
+ * sustained batch of 64+ incidents cannot starve a later idle one forever.
+ */
+export function listOpenIncidentsBySignalPaged(
+  tx: DetectorTx,
+  signal: string,
+  pageSize = QUIET_TICK_LIMIT,
+): OpenIncident[] {
+  const out: OpenIncident[] = [];
+  let afterStarted = -1;
+  let afterId = '';
+  const s = stmts(tx);
+  for (;;) {
+    const batch = (
+      afterId === ''
+        ? s.listOpenBySignal.all(signal, pageSize)
+        : s.listOpenBySignalAfter.all(signal, afterStarted, afterStarted, afterId, pageSize)
+    ) as OpenIncident[];
+    if (batch.length === 0) break;
+    out.push(...batch);
+    const last = batch[batch.length - 1]!;
+    afterStarted = last.started_at;
+    afterId = last.id;
+    if (batch.length < pageSize) break;
+  }
+  return out;
+}
+
 /** Open S1 episodes for a work key (exact or `workKey|brake`), uncapped by quiet paging. */
 export function listOpenS1ForWorkKey(
   tx: DetectorTx,
   owner: string,
   workKey: string,
 ): OpenIncident[] {
-  return stmts(tx).listOpenS1ForWork.all(owner, workKey, `${workKey}|%`) as OpenIncident[];
+  // Prefix length includes the trailing `|` so `task:ABC` matches `task:ABC|…`
+  // and never a different casing or a longer stem via LIKE wildcards.
+  const prefix = `${workKey}|`;
+  return stmts(tx).listOpenS1ForWork.all(owner, workKey, prefix.length, prefix) as OpenIncident[];
 }
 
 /** True when at least one open incident exists (read-only probe for idle ticks). */
@@ -247,13 +294,22 @@ export function markLateIfClosed(
   if (closedUntil === undefined) return false;
   if (eventAt > closedUntil) return false;
   // Two distinct late branches (F10): beyond allowed lateness, then within
-  // lateness but after close. Both count late and refuse reopen.
+  // lateness but after close. Both refuse reopen; each leaves a distinct
+  // observable so a merged condition fails one of W03/W04.
   if (arrivedAt > closedUntil + SUPERVISION_ALLOWED_LATENESS_MS) {
     s.bumpLate.run(dayNumber(arrivedAt));
+    writeMeta(tx, signal, owner, group, {
+      ...meta,
+      late_beyond: (meta.late_beyond ?? 0) + 1,
+    });
     return true;
   }
   if (arrivedAt > closedUntil) {
     s.bumpLate.run(dayNumber(arrivedAt));
+    writeMeta(tx, signal, owner, group, {
+      ...meta,
+      late_within: (meta.late_within ?? 0) + 1,
+    });
     return true;
   }
   return false;
@@ -360,9 +416,11 @@ export function noteQuietOpportunity(tx: DetectorTx, check: QuietCheck): void {
   // Coverage existence (tip !== null above) is enough: unread rows are the
   // backlog check, gaps/starts are quietRestartAt. Requiring tip >= quiet_since
   // would freeze every idle quiet forever.
-  const restartAt = quietRestartAt(tx, meta.quiet_since, quietEnd);
+  // Any gap from quiet_since through the resolution tick blocks that resolve
+  // (not only gaps inside quiet_since + windowMs).
+  const restartAt = quietRestartAt(tx, meta.quiet_since, check.eventAt);
   if (restartAt !== null) {
-    // Gap/start inside the window: begin a fresh quiet window after the mark.
+    // Gap/start before resolution: begin a fresh quiet window after the mark.
     // quiet_since becomes the first re-observed quiet tick (never before the gap).
     writeMeta(tx, check.signal, check.owner, check.group, {
       quiet_since: Math.max(restartAt, check.eventAt),

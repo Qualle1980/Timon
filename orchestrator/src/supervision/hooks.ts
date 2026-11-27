@@ -90,6 +90,8 @@ export function ruleStandOf(ruleId: string | number, text: string): string {
 
 let priorExposureByMissionStmt: Database.Statement | null = null;
 let bindProviderSessionStmt: Database.Statement | null = null;
+/** Provider session ids seen during start() before the exposure row exists. */
+const pendingProviderSessions = new Map<string, string>();
 
 /**
  * True when an exposure for this rule/stand was already recorded for the
@@ -131,11 +133,13 @@ export function priorRuleExposure(
 }
 
 /**
- * Once the provider session id is known, bind any fresh exposure rows that
- * still used the mission id as a placeholder sessionId.
+ * Once the provider session id is known, remember it for a later exposure write
+ * (ACP emits it during start(), before the handoff row exists) and bind any
+ * fresh exposure rows that still used the mission id as a placeholder sessionId.
  */
 export function bindExposureProviderSession(missionId: string, providerSessionId: string): void {
   if (!missionId || !providerSessionId || providerSessionId === missionId) return;
+  pendingProviderSessions.set(missionId, providerSessionId);
   try {
     bindProviderSessionStmt ??= db.prepare(
       `UPDATE supervision_inbox
@@ -148,6 +152,26 @@ export function bindExposureProviderSession(missionId: string, providerSessionId
   } catch {
     /* best effort — inheritance can still fall back to mission id */
   }
+}
+
+/**
+ * Production call site used by agent.ts when extractSessionId yields an id
+ * (often during ACP start(), before the exposure row exists).
+ */
+export function noteExposureSession(missionId: string, providerSessionId: string): void {
+  observe('agent.exposure_session', () => {
+    bindExposureProviderSession(missionId, providerSessionId);
+  });
+}
+
+/** Provider session id remembered from start()/bind, if any. */
+export function knownProviderSessionOf(missionId: string): string | undefined {
+  return pendingProviderSessions.get(missionId);
+}
+
+/** Test helper: drop remembered provider session ids. */
+export function resetPendingProviderSessions(): void {
+  pendingProviderSessions.clear();
 }
 
 /**
@@ -486,9 +510,10 @@ export function noteTurnEnd(ev: BusEvent, now: number = Date.now()): void {
     openTurns.delete(ev.missionId);
     return;
   }
-  // Second notification for the same turn (e.g. clean exit after result).
+  // Second (and further) notifications for the same turn (e.g. clean exit
+  // after result, then another completion): keep the marker so a third
+  // completion cannot invent a false gap.
   if (turnEndConsumed.has(ev.missionId)) {
-    turnEndConsumed.delete(ev.missionId);
     return;
   }
   // Not sent: the provider never got the turn, nothing was consumed.

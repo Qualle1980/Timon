@@ -206,51 +206,53 @@ test('A1: forbidden still returns the same 403 when owner lookup throws', () => 
 });
 
 test('A1: usage owner lookup throw does not stop usage processing', async () => {
-  // Wrong variant that fails this test: a copied local callback that never
-  // reaches production hookUsage / observe('agent.usage') processing.
+  // Wrong variant: copy the agent callback / force lookup failure before observe /
+  // assert only via a separate completion — moving the lookup out of observe
+  // would stay green. Drive production observeAgentUsage; assert on its result.
   clearInbox();
   resetObserveModeCache();
   delete process.env.TIMON_SUPERVISION;
-  const { hookUsage, noteTurnEnd, resetUsageTurnMemory, watchUsageGaps } = await import('./hooks.js');
+  const { resetUsageTurnMemory } = await import('./hooks.js');
+  const { observeAgentUsage } = await import('../agent.js');
   resetUsageTurnMemory();
-  const stop = watchUsageGaps();
   const missionId = randomUUID();
   dbApi.createMission(missionId, 'hooks.main', 'usage isolation', undefined, owner.id);
   const orig = dbApi.getMission;
-  let lookups = 0;
   dbApi.getMission = ((id: string) => {
-    lookups += 1;
-    if (lookups === 1) throw new Error('usage owner boom');
-    return orig.call(dbApi, id);
+    throw new Error('usage owner boom');
   }) as typeof dbApi.getMission;
-  let continued = false;
   try {
     assert.doesNotThrow(() => {
-      // Production path: observe wraps the lookup; a throw records a gap and
-      // must not escape. Then a real turn_complete still processes usage gaps.
-      observe('agent.usage', () => {
-        const mission = dbApi.getMission(missionId);
-        hookUsage({
-          missionId,
-          turnKey: 't1',
-          attemptKey: `${missionId}:t1:event:1`,
-          ownerUserId: mission?.owner_user_id ?? null,
-          agent: 'hooks.main',
-          tokensIn: 1,
-          tokensOut: 2,
-          turnEndAt: 1_000,
-        });
+      observeAgentUsage({
+        missionId,
+        turnKey: 't1',
+        attemptKey: `${missionId}:t1:event:1`,
+        agentName: 'hooks.main',
+        tokensIn: 1,
+        tokensOut: 2,
+        turnEndAt: 1_000,
+        eventAt: 1_000,
       });
-      continued = true;
-      noteTurnEnd({ kind: 'turn_complete', missionId });
     });
-    assert.equal(continued, true);
-    // First observe failed before hookUsage; turn_complete with no usage → gap.
     const rows = inbox('usage').filter((r) => JSON.parse(r.data).missionId === missionId);
-    assert.ok(rows.length >= 1, 'production usage/gap processing must run');
+    assert.equal(rows.length, 0, 'failed observeAgentUsage must not write usage');
+    // Caller continues: production callback with a working lookup still records.
+    dbApi.getMission = orig;
+    observeAgentUsage({
+      missionId,
+      turnKey: 't2',
+      attemptKey: `${missionId}:t2:event:2`,
+      agentName: 'hooks.main',
+      tokensIn: 5,
+      tokensOut: 6,
+      turnEndAt: 2_000,
+      eventAt: 2_000,
+    });
+    const after = inbox('usage').filter((r) => JSON.parse(r.data).missionId === missionId);
+    assert.equal(after.length, 1, 'usage hook result itself must succeed after lookup recovers');
+    assert.equal(JSON.parse(after[0]!.data).tokensIn, 5);
   } finally {
     dbApi.getMission = orig;
-    stop();
     resetUsageTurnMemory();
   }
 });

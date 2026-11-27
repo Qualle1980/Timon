@@ -108,25 +108,28 @@ export function recordObservationGap(at: number = Date.now()): void {
 }
 
 /**
- * True when a quiet window [quietSince, quietEnd] must not resolve: it started
- * before the latest process start, or a recorded gap falls inside it.
+ * True when a quiet span [quietSince, throughAt] must not resolve: it started
+ * before the latest process start, or a recorded gap falls anywhere before the
+ * resolution tick (`throughAt`), not only inside quiet_since + windowMs.
  */
 export function quietBlockedByObservation(
   tx: DetectorTx,
   quietSince: number,
-  quietEnd: number,
+  throughAt: number,
 ): boolean {
-  return quietRestartAt(tx, quietSince, quietEnd) !== null;
+  return quietRestartAt(tx, quietSince, throughAt) !== null;
 }
 
 /**
  * When observation blocks resolve, the quiet window restarts just after the
  * latest blocking start marker or gap (never freezes forever). Null = clear.
+ * `throughAt` is the resolution tick time: any gap in [quietSince, throughAt]
+ * blocks that resolution (example: quiet 10:00, window 5m, gap 10:06, tick 10:07).
  */
 export function quietRestartAt(
   tx: DetectorTx,
   quietSince: number,
-  quietEnd: number,
+  throughAt: number,
 ): number | null {
   const obs = readObservation(tx);
   const started = Math.max(obs.startedAt ?? -Infinity, processStartedAt ?? -Infinity);
@@ -135,7 +138,7 @@ export function quietRestartAt(
     blockAt = Math.max(blockAt, started);
   }
   for (const g of [...obs.gaps, ...memoryGaps]) {
-    if (g >= quietSince && g <= quietEnd) {
+    if (g >= quietSince && g <= throughAt) {
       blockAt = Math.max(blockAt, g);
     }
   }

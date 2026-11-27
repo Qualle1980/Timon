@@ -78,7 +78,8 @@ import { turnResultOutcome } from './turn-outcome.js';
 import { turnUsageOf } from './turn-usage.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
 import {
-  observe, recordRuleExposures, bindExposureProviderSession, hookUsage, noteOpenTurn, runFieldsOf,
+  observe, recordRuleExposures, knownProviderSessionOf, noteExposureSession,
+  hookUsage, noteOpenTurn, runFieldsOf,
 } from './supervision/hooks.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
@@ -430,8 +431,8 @@ export type RunningAgent = {
   /** The session broke and the process is being stopped: nobody may write to it. */
   sessionFailing?: boolean;
   /**
-   * Rule exposure to write once the launch guard has passed and the prompt is
-   * handed off (`onTurnStart`). Cleared after flush or on turn refusal.
+   * Rule exposure to write once the launch guard passed and `driver.prompt`
+   * handed off (`onPromptHandedOff`). Cleared after flush or on turn refusal.
    */
   pendingRuleExposure?: {
     resumeSession: string | null | undefined;
@@ -440,6 +441,13 @@ export type RunningAgent = {
   };
   /** Latest known end time per logical turn key (attempts share this turnEndAt). */
   logicalTurnEndAt?: Map<string, number>;
+  /**
+   * Monotonic logical-turn sequence for this live agent. Usage coverage keys
+   * from this — never from a fresh span UUID — so replays of the same turn share one key.
+   */
+  usageTurnSeq?: number;
+  /** Stable usage turn key for the currently open logical turn, if any. */
+  openUsageTurnKey?: string;
   /** Open-span bookkeeping for the trace (`trace-recorder.ts`). Loaded at
    *  spawn from the mission's `running` spans, mutated by `backend.spans`. */
   spans: SpanState;
@@ -2543,10 +2551,15 @@ async function spawnTurn(args: {
   // driver writes its own handshake and carries the first message through it. A
   // line-oriented one carries it in `initialStdin`, which its driver writes (and,
   // for a one-shot CLI, closes stdin after: the CLI reads its prompt until EOF).
-  if (reattach) agent.session!.reattach(reattach.turnActive);
-  else {
-    // Exposure is flushed from onTurnStart after the launch guard passes and
-    // the prompt is handed off. A guard refusal writes nothing.
+  if (reattach) {
+    agent.session!.reattach(reattach.turnActive);
+    // An active remote turn still owes usage coverage after the daemon restart.
+    if (reattach.turnActive) {
+      noteOpenTurn(missionId, beginLogicalUsageTurn(agent));
+    }
+  } else {
+    // Exposure is flushed from onPromptHandedOff after driver.prompt succeeds.
+    // A guard refusal or failed prompt writes nothing.
     agent.pendingRuleExposure = {
       resumeSession,
       ownerUserId: missionRow?.owner_user_id ?? null,
@@ -6431,7 +6444,10 @@ function openMissionSession(
       for (const event of pendingEvents.splice(0)) emit(event);
       agent.turnOpenedByTimon = true;
       // Logical turn opened: mission_complete-only exits still need a usage gap.
-      noteOpenTurn(missionId, `open:${missionId}:${agent.turnSince}`);
+      noteOpenTurn(missionId, beginLogicalUsageTurn(agent));
+    },
+    onPromptHandedOff: () => {
+      // Exposure only after driver.prompt() succeeded — a failed handoff leaves none.
       flushPendingRuleExposure(agent);
     },
     onTurnRefused: (reason, guard) => {
@@ -6484,18 +6500,52 @@ function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false, 
 }
 
 /**
- * Write pending rule exposures after the launch guard passed and the prompt
- * was handed off. Fresh rows use the mission id as sessionId until the
- * provider session id is known (`bindExposureProviderSession`).
+ * Stable S4/usage turn key for the agent's current logical turn. Derived from
+ * mission + turn sequence — never a fresh span UUID or event id — so a replay
+ * of the same turn replaces the prior attempt instead of opening a second entry.
  */
-function flushPendingRuleExposure(agent: RunningAgent): void {
+function stableUsageTurnKey(agent: RunningAgent): string {
+  if (agent.openUsageTurnKey) return agent.openUsageTurnKey;
+  agent.usageTurnSeq = (agent.usageTurnSeq ?? 0) + 1;
+  const key = `${agent.missionId}:turn:${agent.usageTurnSeq}`;
+  agent.openUsageTurnKey = key;
+  return key;
+}
+
+/**
+ * Begin a logical usage turn: reuse the key when a Timon replay of the same
+ * turn is still in flight; otherwise allocate the next sequence number.
+ */
+function beginLogicalUsageTurn(agent: RunningAgent): string {
+  if (agent.openUsageTurnKey && turnRetryAwaited(agent.missionId)) {
+    return agent.openUsageTurnKey;
+  }
+  agent.usageTurnSeq = (agent.usageTurnSeq ?? 0) + 1;
+  agent.openUsageTurnKey = `${agent.missionId}:turn:${agent.usageTurnSeq}`;
+  return agent.openUsageTurnKey;
+}
+
+/** Close the logical usage turn once it is truly done (not pending a replay). */
+function clearOpenUsageTurnKey(agent: RunningAgent): void {
+  agent.openUsageTurnKey = undefined;
+}
+
+/**
+ * Write pending rule exposures after the launch guard passed and the prompt
+ * was handed off. Prefer a provider session id already remembered from start()
+ * (`bindExposureProviderSession`); otherwise use the resume id or mission id.
+ * Exported for F4 tests that must drive this production flush (not a copy).
+ */
+export function flushPendingRuleExposure(agent: RunningAgent): void {
   const pending = agent.pendingRuleExposure;
   if (!pending) return;
   agent.pendingRuleExposure = undefined;
   const { missionId } = agent;
   observe('agent.rule_exposure', () => {
     const resume = pending.resumeSession;
-    const sessionId = typeof resume === 'string' ? resume : missionId;
+    const known = knownProviderSessionOf(missionId);
+    const sessionId = known
+      ?? (typeof resume === 'string' ? resume : missionId);
     const startId = `${missionId}:${sessionId}`;
     const mode = typeof resume === 'string' ? 'inherited' as const : 'fresh' as const;
     recordRuleExposures({
@@ -6507,6 +6557,62 @@ function flushPendingRuleExposure(agent: RunningAgent): void {
       rules: pending.rules,
     });
   });
+}
+
+/**
+ * Production processEvent path when extractSessionId yields an id (ACP often
+ * during start(), before the exposure row exists). Exported so F4 tests bind
+ * through this call site — removing noteExposureSession here must go red.
+ */
+export function onProviderSessionId(missionId: string, sid: string): void {
+  try { dbApi.setMissionSession(missionId, sid); } catch { /* best effort */ }
+  noteExposureSession(missionId, sid);
+}
+
+/**
+ * Production agent.usage observe body. Exported so the usage-isolation test
+ * drives this callback (not a copy); moving the lookup out of observe goes red.
+ */
+export function observeAgentUsage(input: {
+  missionId: string;
+  turnKey: string;
+  attemptKey: string;
+  agentName: string;
+  tokensIn: number | null;
+  tokensOut: number | null;
+  turnEndAt: number;
+  eventAt: number;
+}): void {
+  observe('agent.usage', () => {
+    const mission = dbApi.getMission(input.missionId);
+    hookUsage({
+      missionId: input.missionId,
+      turnKey: input.turnKey,
+      attemptKey: input.attemptKey,
+      ownerUserId: mission?.owner_user_id ?? null,
+      agent: input.agentName,
+      tokensIn: input.tokensIn,
+      tokensOut: input.tokensOut,
+      turnEndAt: input.turnEndAt,
+      eventAt: input.eventAt,
+      ...runFieldsOf(input.missionId),
+    });
+  });
+}
+
+/** Production beginTurn path for F5b tests (noteOpenTurn without hand-marking). */
+export function beginTurnForTest(live: RunningAgent): void {
+  beginTurn(live);
+}
+
+/** Production reattach(turnActive) usage-coverage path for F5b tests. */
+export function noteOpenTurnOnReattachForTest(agent: RunningAgent): void {
+  noteOpenTurn(agent.missionId, beginLogicalUsageTurn(agent));
+}
+
+/** Stable usage turn key used by processEvent (never span UUID / event id). */
+export function stableUsageTurnKeyForTest(agent: RunningAgent): string {
+  return stableUsageTurnKey(agent);
 }
 
 /** The thread keeps the end of a turn that was not sent, for whoever waits on it.
@@ -6548,6 +6654,8 @@ function beginTurn(live: RunningAgent): void {
   live.rateLimited = false;
   live.rateLimitPending = undefined;
   live.interruptedBy = null;
+  // Background-job / self-opened turns need usage-gap coverage too.
+  noteOpenTurn(live.missionId, beginLogicalUsageTurn(live));
 }
 
 /**
@@ -6694,25 +6802,26 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     agent.reportedCost = usage.reported_cost_usd;
     stored = { ...(stored as Record<string, unknown>), timon_turn_usage: { ...usage, backend: baseBackendId(agent.backend.name) } };
   }
-  // Before `recordSpans`, which closes the turn.
-  const turnKey = type === 'result' ? agent.spans.turn?.id : undefined;
+  // Before `recordSpans`, which closes the turn span (UUID). Usage keys stay
+  // on the stable logical turn key so a replay replaces the prior attempt.
+  const usageTurnKey = type === 'result' ? stableUsageTurnKey(agent) : undefined;
   const row = dbApi.insertEvent(agent.missionId, type, stored);
   // Trace spans (PRD §4.2): after the event, never before it, and never able
   // to fail it — `recordSpans` swallows everything (§12.1).
   recordSpans(agent.backend, agent.spans, stored === payload ? ev : { type, payload: stored }, row.id);
   if (type === 'assistant') journalDirectSkillReads(agent.missionId, payload);
   if (type === 'result') {
-    const usageTurnKey = turnKey ?? `event:${row.id}`;
-    // Every attempt of a logical turn shares the turn's end (max of attempts).
+    // Every attempt of a logical turn shares the turn's end (max of attempts),
+    // including across the hour boundary (10:59 → 11:01 → one entry).
     agent.logicalTurnEndAt ??= new Map();
-    const prevEnd = agent.logicalTurnEndAt.get(usageTurnKey) ?? 0;
+    const prevEnd = agent.logicalTurnEndAt.get(usageTurnKey!) ?? 0;
     const turnEndAt = Math.max(prevEnd, row.timestamp);
-    agent.logicalTurnEndAt.set(usageTurnKey, turnEndAt);
+    agent.logicalTurnEndAt.set(usageTurnKey!, turnEndAt);
     if (usage) {
       try {
         dbApi.recordTurnUsage({
           missionId: agent.missionId,
-          turnKey: usageTurnKey,
+          turnKey: usageTurnKey!,
           eventId: row.id,
           ts: row.timestamp,
           backend: agent.backend.name,
@@ -6726,20 +6835,15 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       }
       // attemptKey includes event id so an upsert replacement of (mission, turn_key)
       // still leaves each attempt distinct in the supervision inbox.
-      observe('agent.usage', () => {
-        const mission = dbApi.getMission(agent.missionId);
-        hookUsage({
-          missionId: agent.missionId,
-          turnKey: usageTurnKey,
-          attemptKey: `${agent.missionId}:${usageTurnKey}:event:${row.id}`,
-          ownerUserId: mission?.owner_user_id ?? null,
-          agent: agent.agentName,
-          tokensIn: usage.input_tokens ?? null,
-          tokensOut: usage.output_tokens ?? null,
-          turnEndAt,
-          eventAt: row.timestamp,
-          ...runFieldsOf(agent.missionId),
-        });
+      observeAgentUsage({
+        missionId: agent.missionId,
+        turnKey: usageTurnKey!,
+        attemptKey: `${agent.missionId}:${usageTurnKey}:event:${row.id}`,
+        agentName: agent.agentName,
+        tokensIn: usage.input_tokens ?? null,
+        tokensOut: usage.output_tokens ?? null,
+        turnEndAt,
+        eventAt: row.timestamp,
       });
     }
     // Turn just finished. Persistent backends (claude) stay alive
@@ -6750,6 +6854,8 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     agent.turnSince = Date.now();
     if (agent.turnOpenedByTimon) agent.budgetSince = agent.turnSince;
     agent.turnOpenedByTimon = false;
+    // Keep the usage key while a Timon replay of this turn is still owed.
+    if (!replaying) clearOpenUsageTurnKey(agent);
     agent.authFailed = false;
     // A successful turn proves the quota is back, regardless of the announced
     // reopening time: observation takes precedence over prediction. A STERILE
@@ -6792,10 +6898,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   }
   const sid = agent.backend.extractSessionId(ev);
   if (sid) {
-    try { dbApi.setMissionSession(agent.missionId, sid); } catch {}
-    observe('agent.exposure_session', () => {
-      bindExposureProviderSession(agent.missionId, sid);
-    });
+    onProviderSessionId(agent.missionId, sid);
   }
   bus.publish({
     kind: 'event',

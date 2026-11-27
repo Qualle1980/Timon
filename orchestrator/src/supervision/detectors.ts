@@ -15,7 +15,7 @@ import {
 import type { Detector, DetectorStatement, DetectorTx, InboxRow } from './evaluator.js';
 import {
   inboxCursorSeq,
-  listOpenIncidentsBySignal,
+  listOpenIncidentsBySignalPaged,
   listOpenS1ForWorkKey,
   markLateIfClosed,
   noteCoverageOnly,
@@ -66,7 +66,8 @@ function stateStmts(tx: DetectorTx): StateStmts {
 /**
  * Read detector state, filling any field the fallback names that the stored
  * JSON lacks (upgrade path for older shapes). Malformed JSON or a non-object
- * resets that key to the fallback; never throws.
+ * resets that key to the fallback; never throws. Nested array/object fields
+ * are normalized element-by-element by the caller after load.
  */
 function loadState<T extends Record<string, unknown>>(
   tx: DetectorTx,
@@ -96,6 +97,100 @@ function loadState<T extends Record<string, unknown>>(
   } catch {
     return { ...fallback };
   }
+}
+
+/** Drop invalid wake entries; never throw on malformed nested state. */
+function sanitizeS2Wakes(raw: unknown): S2Wake[] {
+  if (!Array.isArray(raw)) return [];
+  const out: S2Wake[] = [];
+  for (const w of raw) {
+    if (!w || typeof w !== 'object' || Array.isArray(w)) continue;
+    const rec = w as Record<string, unknown>;
+    const at = num(rec.at);
+    const id = str(rec.id);
+    if (at === null || !id) continue;
+    const rk = rec.runKey;
+    out.push({ id, at, runKey: typeof rk === 'string' && rk.length > 0 ? rk : null });
+  }
+  return out;
+}
+
+/** Drop invalid S5 key entries. */
+function sanitizeS5Keys(raw: unknown): Array<{ key: string; at: number; runKey?: string | null }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ key: string; at: number; runKey?: string | null }> = [];
+  for (const k of raw) {
+    if (!k || typeof k !== 'object' || Array.isArray(k)) continue;
+    const rec = k as Record<string, unknown>;
+    const at = num(rec.at);
+    const key = str(rec.key);
+    if (at === null || !key) continue;
+    const rk = rec.runKey;
+    out.push({
+      key, at,
+      runKey: typeof rk === 'string' && rk.length > 0 ? rk : null,
+    });
+  }
+  return out;
+}
+
+/** Keep only string|null run keys; drop anything else. */
+function sanitizeRunKeys(raw: unknown): Array<string | null> {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((r) => (typeof r === 'string' && r.length > 0 ? r : null));
+}
+
+/**
+ * Old S3 shape had streak without countingRuns. Pad unknown entries so a later
+ * known failure cannot invent attribution for the pre-migration failures.
+ * (Chosen over resetting the streak: keeps the incident threshold honest.)
+ */
+function migrateS3CountingRuns(st: S3State): void {
+  if (!Array.isArray(st.countingRuns)) st.countingRuns = [];
+  st.countingRuns = sanitizeRunKeys(st.countingRuns);
+  const streak = typeof st.streak === 'number' && Number.isFinite(st.streak) ? Math.max(0, Math.floor(st.streak)) : 0;
+  st.streak = streak;
+  if (st.lastWorkKey !== null && typeof st.lastWorkKey !== 'string') st.lastWorkKey = null;
+  while (st.countingRuns.length < streak) st.countingRuns.push(null);
+  if (st.countingRuns.length > streak) st.countingRuns = st.countingRuns.slice(0, streak);
+}
+
+/** Sanitize S4 hour map; drop invalid buckets/turns. */
+function sanitizeS4Hours(raw: unknown): Record<string, S4Hour> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, S4Hour> = {};
+  for (const [bucket, hour] of Object.entries(raw as Record<string, unknown>)) {
+    if (!hour || typeof hour !== 'object' || Array.isArray(hour)) continue;
+    const h = hour as Record<string, unknown>;
+    const byTurnRaw = h.byTurn;
+    const byTurn: Record<string, S4Turn> = {};
+    if (byTurnRaw && typeof byTurnRaw === 'object' && !Array.isArray(byTurnRaw)) {
+      for (const [tk, turn] of Object.entries(byTurnRaw as Record<string, unknown>)) {
+        if (!turn || typeof turn !== 'object' || Array.isArray(turn)) continue;
+        const t = turn as Record<string, unknown>;
+        const tokens = num(t.tokens) ?? 0;
+        const known = t.known === true;
+        const attemptKey = str(t.attemptKey) ?? tk;
+        const rk = t.runKey;
+        byTurn[tk] = {
+          tokens: known ? tokens : 0,
+          known,
+          attemptKey,
+          runKey: typeof rk === 'string' && rk.length > 0 ? rk : null,
+        };
+      }
+    }
+    let tokens = 0;
+    let known = 0;
+    let unknown = 0;
+    for (const t of Object.values(byTurn)) {
+      tokens += t.tokens;
+      if (t.known) known += 1;
+      else unknown += 1;
+    }
+    out[bucket] = { tokens, known, unknown, byTurn };
+  }
+  return out;
 }
 
 function saveState(tx: DetectorTx, signal: string, owner: string, group: string, state: unknown): void {
@@ -199,6 +294,7 @@ function resetS2CauseForOwner(
   for (const { g } of groups) {
     if (s2CauseOf(g) !== cause) continue;
     const st = loadState<S2State>(tx, 'S2', owner, g, { wakes: [] });
+    st.wakes = sanitizeS2Wakes(st.wakes);
     const kept = st.wakes.filter((w) => w.at > eventAt);
     const prevNewest = st.newestAt ?? st.wakes.reduce((m, w) => Math.max(m, w.at), 0);
     saveState(tx, 'S2', owner, g, {
@@ -210,10 +306,11 @@ function resetS2CauseForOwner(
     }
   }
   // Recover open incidents for this cause when no newer-than-progress wakes remain.
-  for (const inc of listOpenIncidentsBySignal(tx, 'S2')) {
+  for (const inc of listOpenIncidentsBySignalPaged(tx, 'S2')) {
     if (inc.owner_user_id !== owner) continue;
     if (s2CauseOf(inc.group_key) !== cause) continue;
     const st = loadState<S2State>(tx, 'S2', owner, inc.group_key, { wakes: [] });
+    st.wakes = sanitizeS2Wakes(st.wakes);
     if (st.wakes.length === 0) {
       noteRecovered(tx, 'S2', owner, inc.group_key, eventAt);
     }
@@ -264,6 +361,8 @@ function applyS2(
 
   const deliveryId = str(data.deliveryId) ?? row.logical_key;
   const st = loadState<S2State>(tx, 'S2', owner, group, { wakes: [] });
+  st.wakes = sanitizeS2Wakes(st.wakes);
+  if (st.newestAt !== undefined && num(st.newestAt) === null) delete st.newestAt;
   const newest = st.newestAt ?? st.wakes.reduce((m, w) => Math.max(m, w.at), 0);
 
   // A late row older than the window relative to newest state is ignored: it
@@ -328,6 +427,7 @@ function applyS3(
   const st = loadState<S3State>(tx, 'S3', owner, group, {
     streak: 0, lastWorkKey: null, countingRuns: [],
   });
+  migrateS3CountingRuns(st);
 
   if (outcome === 'completed') {
     st.streak = 0;
@@ -444,6 +544,7 @@ function applyS4(
   const bucket = str(data.hourBucket) ?? hourBucket(turnEndAt);
 
   const st = loadState<S4State>(tx, 'S4', owner, group, { hours: {} });
+  st.hours = sanitizeS4Hours(st.hours);
   // Replacement is by logical turn across hour buckets: a later attempt with a
   // different turnEndAt must remove the prior attempt from its old hour.
   for (const [bKey, h] of Object.entries(st.hours)) {
@@ -475,11 +576,12 @@ function applyS4(
       startSeq: row.seq,
       arrivedAt: row.arrived_at,
     });
-    // S6 from counting turns currently in the over-limit hour.
+    // S6 from counting (known) turns only; unknown usage contributes 0 tokens
+    // and must not clear or change run attribution.
     if (id) {
       publishS6FromRuns(
         tx, owner, id,
-        Object.values(hour.byTurn).map((t) => t.runKey ?? null),
+        Object.values(hour.byTurn).filter((t) => t.known).map((t) => t.runKey ?? null),
       );
     }
   } else {
@@ -527,7 +629,9 @@ function applyS5(
     return;
   }
   const st = loadState<S5State>(tx, 'S5', owner, group, { keys: [], countingRuns: [] });
-  if (!Array.isArray(st.countingRuns)) st.countingRuns = [];
+  st.keys = sanitizeS5Keys(st.keys);
+  st.countingRuns = sanitizeRunKeys(st.countingRuns);
+  if (st.newestAt !== undefined && num(st.newestAt) === null) delete st.newestAt;
   const newest = st.newestAt ?? st.keys.reduce((m, k) => Math.max(m, k.at), 0);
   if (newest > 0 && row.event_at < newest - opts.s5WindowMs) {
     noteCoverageOnly(tx, 'S5', owner, row.event_at);
@@ -607,7 +711,10 @@ function applyS1(
   // Group key includes the brake so separate ceilings are separate episodes.
   const group = `${workKey}|${brake}`;
   const st = loadState<S1State>(tx, 'S1', owner, group, { seen: [], countingRuns: [] });
-  if (!Array.isArray(st.countingRuns)) st.countingRuns = [];
+  st.seen = Array.isArray(st.seen)
+    ? st.seen.filter((s): s is string => typeof s === 'string' && s.length > 0)
+    : [];
+  st.countingRuns = sanitizeRunKeys(st.countingRuns);
   const seenKey = brake + ':' + workKey;
   if (st.seen.includes(seenKey)) {
     noteCoverageOnly(tx, 'S1', owner, row.event_at);
@@ -662,10 +769,11 @@ function tickQuietOpen(
   o: Required<DetectorOptions>,
 ): void {
   const cursor = inboxCursorSeq(tx);
-  for (const inc of listOpenIncidentsBySignal(tx, 'S2')) {
+  for (const inc of listOpenIncidentsBySignalPaged(tx, 'S2')) {
     const owner = inc.owner_user_id;
     const group = inc.group_key;
     const st = loadState<S2State>(tx, 'S2', owner, group, { wakes: [] });
+    st.wakes = sanitizeS2Wakes(st.wakes);
     // Age with `now` for the threshold check, but do not advance newestAt past
     // real evidence — a synthetic tick clock must not make later events look late.
     const evidenceTip = st.newestAt ?? st.wakes.reduce((m, w) => Math.max(m, w.at), 0);
@@ -678,10 +786,11 @@ function tickQuietOpen(
       });
     }
   }
-  for (const inc of listOpenIncidentsBySignal(tx, 'S5')) {
+  for (const inc of listOpenIncidentsBySignalPaged(tx, 'S5')) {
     const owner = inc.owner_user_id;
     const group = inc.group_key;
     const st = loadState<S5State>(tx, 'S5', owner, group, { keys: [], countingRuns: [] });
+    st.keys = sanitizeS5Keys(st.keys);
     const evidenceTip = st.newestAt ?? st.keys.reduce((m, k) => Math.max(m, k.at), 0);
     st.keys = pruneToTip(st.keys, Math.max(evidenceTip, now), o.s5WindowMs);
     st.countingRuns = st.keys.map((k) => k.runKey ?? null);
@@ -693,10 +802,11 @@ function tickQuietOpen(
       });
     }
   }
-  for (const inc of listOpenIncidentsBySignal(tx, 'S4')) {
+  for (const inc of listOpenIncidentsBySignalPaged(tx, 'S4')) {
     const owner = inc.owner_user_id;
     const group = inc.group_key;
     const st = loadState<S4State>(tx, 'S4', owner, group, { hours: {} });
+    st.hours = sanitizeS4Hours(st.hours);
     const windowMs = 3_600_000;
     pruneS4Hours(st, now, windowMs);
     saveState(tx, 'S4', owner, group, st);
