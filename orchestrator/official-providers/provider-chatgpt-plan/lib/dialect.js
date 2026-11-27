@@ -32,6 +32,7 @@ export { TOOL_NAMESPACE };
 export const MAX_TOOL_ROUNDS = 16;
 
 const RESPONSES_URL = 'https://api.openai.com/v1/responses';
+const MODELS_URL = 'https://api.openai.com/v1/models';
 const USAGE_SETTINGS_URL = 'https://chatgpt.com/settings/usage';
 const CONSENT_KV_KEY = 'backgroundConsent';
 
@@ -654,8 +655,32 @@ export function createChatgptPlanDialect(runtime, options) {
     localEnv: { names: [], prefixes: [] },
     extractSessionId: events.extractInitSessionId,
     openSession,
+    // The signed-in account's own catalog (SIWC "Models and inference"): GET /v1/models
+    // with the same OAuth token, keep `visibility: "list"`, server order, pass `slug`.
+    // Rejects when it cannot tell; the catalogue then keeps the profile's fallback list.
     async discoverModels() {
-      return CHATGPT_PLAN_MODELS.map((slug) => ({ slug }));
+      if (typeof fetchImpl !== 'function' || !session) throw new Error('chatgpt_models_unavailable');
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 10_000);
+      try {
+        const access = await session.getAccessToken(ctrl.signal);
+        if (!access.ok) throw new Error(`chatgpt_models_${access.reason ?? 'signed_out'}`);
+        const response = await fetchImpl(MODELS_URL, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${access.accessToken}`, Accept: 'application/json' },
+          signal: ctrl.signal,
+        });
+        if (!response.ok) throw new Error(`chatgpt_models_http_${response.status}`);
+        const body = await response.json();
+        const list = Array.isArray(body?.models) ? body.models : [];
+        const models = list
+          .filter((m) => m && m.visibility === 'list' && typeof m.slug === 'string' && m.slug)
+          .map((m) => ({ slug: m.slug }));
+        if (models.length === 0) throw new Error('chatgpt_models_empty');
+        return models;
+      } finally {
+        clearTimeout(timer);
+      }
     },
   };
 }

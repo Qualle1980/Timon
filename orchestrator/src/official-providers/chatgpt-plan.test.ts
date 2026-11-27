@@ -519,24 +519,34 @@ test('dialect declarations: no localEnv names, worktree true, session not resuma
   assert.deepEqual(CHATGPT_PLAN_PROFILE.models.map((m) => m.slug), [...CHATGPT_PLAN_MODELS]);
 });
 
-test('discoverModels is static and never calls the network', async () => {
-  let network = 0;
-  const real = globalThis.fetch;
-  globalThis.fetch = async () => {
-    network += 1;
-    return jsonResponse({});
-  };
-  try {
-    const dialect = createChatgptPlanDialect(createProviderContext({ oauthSession: fakeSession() }).provider.runtime, {
-      session: fakeSession(),
-    });
-    assert.ok(dialect.discoverModels);
-    const models = await dialect.discoverModels!({ id: 'chatgpt-plan', cmd: '', env: {} });
-    assert.ok(models.length > 0);
-    assert.equal(network, 0);
-  } finally {
-    globalThis.fetch = real;
-  }
+test('discoverModels reads the account catalog from GET /v1/models, keeps visibility "list" in server order (wrong: a hardcoded list)', async () => {
+  const calls: Array<{ url: string; auth: string | null }> = [];
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), auth: new Headers(init?.headers).get('authorization') });
+    return jsonResponse({ models: [
+      { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list' },
+      { slug: 'internal-x', display_name: 'X', visibility: 'hide' },
+      { slug: 'gpt-6.1-sol', display_name: 'GPT-6.1 Sol', visibility: 'list' },
+    ] });
+  }) as typeof fetch;
+  const dialect = createChatgptPlanDialect(createProviderContext({ oauthSession: fakeSession() }).provider.runtime, {
+    session: fakeSession(), fetch: fetchImpl,
+  });
+  const models = await dialect.discoverModels!({ id: 'chatgpt-plan', cmd: '', env: {} });
+  assert.deepEqual(models, [{ slug: 'gpt-6.2-sol' }, { slug: 'gpt-6.1-sol' }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.openai.com/v1/models');
+  assert.match(calls[0].auth ?? '', /^Bearer /);
+});
+
+test('discoverModels rejects (catalogue keeps its fallback) on HTTP error, empty list or no fetch (wrong: silently answer stale ids)', async () => {
+  const mk = (fetchImpl?: typeof fetch) => createChatgptPlanDialect(createProviderContext({ oauthSession: fakeSession() }).provider.runtime, {
+    session: fakeSession(), fetch: fetchImpl,
+  });
+  const profile = { id: 'chatgpt-plan', cmd: '', env: {} };
+  await assert.rejects(mk(async () => new Response('no', { status: 401 })).discoverModels!(profile), /chatgpt_models_http_401/);
+  await assert.rejects(mk(async () => jsonResponse({ models: [] })).discoverModels!(profile), /chatgpt_models_empty/);
+  await assert.rejects(mk(undefined).discoverModels!(profile), /chatgpt_models_unavailable/);
 });
 
 test('refresh_not_ready is transient with retryAt; revoked maps cleanly (wrong: treat as needs_login always)', async () => {
