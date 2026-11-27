@@ -11,6 +11,9 @@ export type GeneralMode = 'off' | 'shadow' | 'on';
 
 export type TurnKind = 'person' | 'system';
 
+/** How a person's turn reaches the General: a new message, or a redirect of the running turn (Kap. 2 step 5). */
+export type TurnMode = 'message' | 'steer';
+
 /** §2.2 v5: `merged` and `uncertain` added to the Kap. 2 list. */
 export type TurnState =
   | 'reserved'

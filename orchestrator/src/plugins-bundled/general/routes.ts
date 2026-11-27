@@ -48,13 +48,14 @@ export function registerGeneralRoutes(app: Router): void {
     const surface = typeof body.surface === 'string' && SURFACES.has(body.surface as Surface) ? body.surface as Surface : null;
     // Only a plain integer: no coercion of objects, booleans or arrays (p13s22codex1).
     const replyTo = body.replyTo == null ? null : typeof body.replyTo === 'number' ? body.replyTo : NaN;
-    if (!surface || typeof body.text !== 'string' || typeof body.idempotencyKey !== 'string'
+    const mode = body.mode == null ? undefined : body.mode === 'message' || body.mode === 'steer' ? body.mode : null;
+    if (!surface || typeof body.text !== 'string' || typeof body.idempotencyKey !== 'string' || mode === null
       || (replyTo !== null && !(Number.isSafeInteger(replyTo) && replyTo > 0))) {
       res.status(400).json(apiError('general_input_invalid', 'text, idempotencyKey and a known surface are required'));
       return;
     }
     const r = await submit({
-      actor: { person: true, userId }, surface, text: body.text, idempotencyKey: body.idempotencyKey, replyTo,
+      actor: { person: true, userId }, surface, text: body.text, idempotencyKey: body.idempotencyKey, replyTo, mode,
     });
     if (!r.ok) { sendFailure(res, r); return; }
     const turn = generalStore.getTurn(r.turnId)!;

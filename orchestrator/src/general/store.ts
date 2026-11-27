@@ -25,6 +25,7 @@ import type {
   ProgressPhase,
   Surface,
   TurnKind,
+  TurnMode,
   TurnState,
 } from './types.js';
 
@@ -106,7 +107,7 @@ export interface TurnReceiptRow {
   readonly idemKey: string | null;
   readonly fingerprint: string | null;
   readonly surface: Surface | null;
-  readonly mode: GeneralMode | null;
+  readonly mode: TurnMode | null;
   readonly inputText: string;
   readonly inputAttachments: readonly string[];
   readonly replyTo: string | null;
@@ -132,7 +133,7 @@ export interface TurnInput {
   readonly idemKey: string | null;
   readonly fingerprint: string | null;
   readonly surface: Surface | null;
-  readonly mode: GeneralMode | null;
+  readonly mode: TurnMode | null;
   readonly inputText: string;
   /** Attachment ids only; the files are stored before reserving (§2.2). */
   readonly inputAttachments?: readonly string[];
@@ -159,7 +160,7 @@ export function turnView(t: TurnReceiptRow): Record<string, unknown> {
   return {
     id: t.id, kind: t.kind, state: t.state, surface: t.surface, missionId: t.missionId,
     userEventId: t.userEventId, answerEventId: t.answerEventId, outcome: t.outcome, error: t.error,
-    mergedInto: t.mergedInto, createdAt: t.createdAt, updatedAt: t.updatedAt,
+    mode: t.mode ?? 'message', steerMethod: t.steerMethod, mergedInto: t.mergedInto, createdAt: t.createdAt, updatedAt: t.updatedAt,
   };
 }
 
@@ -306,7 +307,7 @@ type TurnRow = {
   idem_key: string | null;
   fingerprint: string | null;
   surface: Surface | null;
-  mode: GeneralMode | null;
+  mode: TurnMode | null;
   input_text: string;
   input_attachments: string | null;
   reply_to: string | null;

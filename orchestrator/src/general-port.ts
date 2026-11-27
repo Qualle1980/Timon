@@ -11,7 +11,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi, generalStore } from './db.js';
-import { respawnWithResume, sendToAgent, spawnAgent, turnRetryPending } from './agent.js';
+import { respawnWithResume, sendToAgent, spawnAgent, steerMission, turnRetryPending } from './agent.js';
 import { durableTurnEnd, onSystemReceiptQueued, receiptOf, type GeneralTurnKey } from './general-turn.js';
 import { composeChatTurn } from './chat-attachments.js';
 import { resolveReplyTo } from './reply-to.js';
@@ -20,7 +20,7 @@ import { settingStr } from './settings.js';
 import type { UserEventOrigin } from './user-origin.js';
 import type { TurnReceiptRow } from './general/store.js';
 import { reduceTurn } from './general/turn-state.js';
-import type { GeneralMode, Surface, TurnState } from './general/types.js';
+import type { GeneralMode, Surface, TurnMode, TurnState } from './general/types.js';
 
 export const GENERAL_SETTING = 'TIMON_GENERAL';
 const MAX_TEXT = 20_000;
@@ -45,6 +45,8 @@ export interface SubmitInput {
   readonly text: string;
   readonly idempotencyKey: string;
   readonly replyTo?: number | null;
+  /** `steer`: redirect the turn in work (Kap. 2 step 5); without one it waits like a message. */
+  readonly mode?: TurnMode;
 }
 
 export type SubmitResult =
@@ -52,7 +54,10 @@ export type SubmitResult =
   | { ok: false; code: 'general_off' | 'not_person' | 'input_invalid' | 'no_main_seat' | 'fingerprint_conflict' | 'busy'; message: string };
 
 function fingerprintOf(input: SubmitInput): string {
-  const stable = JSON.stringify({ text: input.text, replyTo: input.replyTo ?? null, surface: input.surface });
+  // `mode` only when it is a steer: a message keeps the fingerprint it had before S2-2b.
+  const stable = JSON.stringify({
+    text: input.text, replyTo: input.replyTo ?? null, surface: input.surface, ...(input.mode === 'steer' ? { mode: 'steer' } : {}),
+  });
   return createHash('sha256').update(stable).digest('hex');
 }
 
@@ -67,6 +72,9 @@ export async function submit(input: SubmitInput): Promise<SubmitResult> {
   }
   if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0 || input.idempotencyKey.length > MAX_KEY) {
     return fail('input_invalid', 'idempotencyKey required');
+  }
+  if (input.mode !== undefined && input.mode !== 'message' && input.mode !== 'steer') {
+    return fail('input_invalid', 'mode must be message or steer');
   }
   const owner = input.actor.userId;
   let instance = generalStore.getInstanceByOwner(owner);
@@ -83,7 +91,7 @@ export async function submit(input: SubmitInput): Promise<SubmitResult> {
   }
   const r = generalStore.reserveTurn({
     id: randomUUID(), generalId: instance.id, ownerUserId: owner, kind: 'person', idemKey: input.idempotencyKey,
-    fingerprint: fingerprintOf(input), surface: input.surface, mode: null, inputText: input.text,
+    fingerprint: fingerprintOf(input), surface: input.surface, mode: input.mode === 'steer' ? 'steer' : null, inputText: input.text,
     replyTo: input.replyTo == null ? null : String(input.replyTo), now: Date.now(),
   });
   if (r.kind === 'conflict') return fail('busy', 'the receipt could not be stored, try again');
@@ -91,7 +99,7 @@ export async function submit(input: SubmitInput): Promise<SubmitResult> {
     if (!r.sameFingerprint) return fail('fingerprint_conflict', 'this idempotencyKey was used for a different input');
     return { ok: true, generalId: instance.id, missionId: r.turn.missionId, turnId: r.turn.id, state: r.turn.state, duplicate: true };
   }
-  await pump(instance.id);
+  await (input.mode === 'steer' ? steerTurn(instance.id, r.turn.id) : pump(instance.id));
   const now = generalStore.getTurn(r.turn.id)!;
   return { ok: true, generalId: instance.id, missionId: now.missionId, turnId: now.id, state: now.state, duplicate: false };
 }
@@ -104,17 +112,62 @@ export function turnOf(ownerUserId: string, turnId: string): TurnReceiptRow | nu
 
 // --- the queue: one turn in work per General ---
 
-/** Pumps run one after another per General: two submits never deliver two turns. */
+/**
+ * Pumps and steers run one after another per General: two submits never deliver two turns, and
+ * the end of a turn a steer stops is handled only after the steer recorded its own receipt.
+ */
 const pumps = new Map<string, Promise<void>>();
 
-export function pump(generalId: string): Promise<void> {
+function serial(generalId: string, work: () => Promise<void>): Promise<void> {
   const prev = pumps.get(generalId) ?? Promise.resolve();
-  const next = prev.then(() => pumpOnce(generalId)).catch((err: unknown) => {
+  const next = prev.then(work).catch((err: unknown) => {
     console.warn(`[general] queue of ${generalId.slice(0, 8)}: ${(err as Error).message}`);
   });
   pumps.set(generalId, next);
   void next.finally(() => { if (pumps.get(generalId) === next) pumps.delete(generalId); });
   return next;
+}
+
+export function pump(generalId: string): Promise<void> {
+  return serial(generalId, () => pumpOnce(generalId));
+}
+
+/** A person's steer (Kap. 2 step 5): redirects the turn in work, in the queue's order. */
+export function steerTurn(generalId: string, turnId: string): Promise<void> {
+  return serial(generalId, () => steerOnce(generalId, turnId));
+}
+
+/**
+ * `steerMission` with the steer's own key. Native: the receipt is `merged` into the running turn
+ * (one answer for both). Stopped and restarted (ACP cancel, one-shot restart): the steer is the turn
+ * in work now. Queued behind a live stdin: it waits, first in line. A lost acknowledgement of a
+ * native send is `uncertain` and never sent again. No turn to redirect: it waits like a message.
+ */
+async function steerOnce(generalId: string, turnId: string): Promise<void> {
+  const instance = generalStore.getInstance(generalId);
+  const b = generalStore.getTurn(turnId);
+  if (!instance || !b || b.state !== 'reserved') return pumpOnce(generalId);
+  const a = instance.inflightTurnId ? generalStore.getTurn(instance.inflightTurnId) : null;
+  // Only a turn that reached its agent can be redirected.
+  if (!a || a.state !== 'delivered' || !a.missionId) return pumpOnce(generalId);
+  try {
+    const { text, presentation } = turnText(a.missionId, b);
+    const r = await steerMission(a.missionId, text, originOf(b), undefined, presentation, keyOf(b));
+    const now = generalStore.getTurn(turnId)!;
+    if (r.general === 'uncertain' && now.state === 'reserved') {
+      settle(now, 'reserved', { state: 'uncertain', error: 'the steer was sent, its acknowledgement was lost' });
+    } else if (now.state === 'linked' || now.state === 'delivered') {
+      generalStore.setInflightTurn(generalId, now.id);
+    }
+  } catch (err) {
+    const cur = generalStore.getTurn(turnId);
+    if (cur && !TERMINAL.has(cur.state)) {
+      const sent = cur.steerMethod === 'native' || cur.launchStartedAt !== null || cur.userEventId !== null;
+      settle(cur, cur.state, { state: sent ? 'uncertain' : 'failed', error: `steer failed: ${(err as Error).message}` });
+    }
+    if (generalStore.getInstance(generalId)?.inflightTurnId === turnId) generalStore.setInflightTurn(generalId, null);
+  }
+  await pumpOnce(generalId);
 }
 
 async function pumpOnce(generalId: string): Promise<void> {
@@ -130,7 +183,9 @@ async function pumpOnce(generalId: string): Promise<void> {
     }
     generalStore.setInflightTurn(generalId, null);
   }
-  const next = generalStore.listInbox(generalId).find((t) => t.state === 'reserved');
+  // A waiting steer goes first: it was meant for the turn that just ended, not after the others.
+  const waiting = generalStore.listInbox(generalId).filter((t) => t.state === 'reserved');
+  const next = waiting.find((t) => t.mode === 'steer') ?? waiting[0];
   if (!next) return;
   generalStore.setInflightTurn(generalId, next.id);
   await deliver(generalId, next);

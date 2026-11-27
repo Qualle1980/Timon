@@ -309,3 +309,151 @@ test('fix2: a queued worker report keeps its sender and message ids up to the us
   assert.equal(payload.origin?.from, 'p.coder');
   assert.deepEqual(payload.origin?.message_ids, ['msg-1']);
 });
+
+// --- S2-2b: mode steer (Kap. 2 step 5) ---
+
+const steerSay = (userId: string, text: string, key = randomUUID()) => submit({
+  actor: { person: true, userId }, surface: 'desktop', text, idempotencyKey: key, mode: 'steer',
+});
+
+/** A protocol session the test drives: `finish()` ends the running prompt; `steer` optional (no steer = ACP cancel). */
+async function protocolSession(
+  t: { after: (fn: () => void) => void },
+  steer?: () => Promise<boolean>,
+): Promise<{ prompts: string[]; finish: () => void; steers: () => number }> {
+  const { getBackend } = await import('./backends/index.js');
+  const backend = getBackend('claude');
+  const openSession = backend.openSession;
+  t.after(() => { backend.openSession = openSession; });
+  const prompts: string[] = [];
+  let steers = 0;
+  let end: (subtype: 'success' | 'cancelled') => void = () => {};
+  backend.openSession = ({ host: sessionHost }) => {
+    const info = { sessionId: `proto-${randomUUID().slice(0, 6)}`, resumed: false, capabilities: { loadSession: false, resume: false, mcp: false, image: false } };
+    return {
+      info,
+      start: async () => info,
+      prompt: (text: string) => new Promise((resolve) => {
+        prompts.push(text);
+        end = (subtype) => {
+          sessionHost.emit({ type: 'result', payload: subtype === 'success' ? SUCCESS : { ...SUCCESS, subtype: 'cancelled', result: '' } });
+          resolve({ stopReason: subtype === 'success' ? 'end_turn' : 'cancelled' });
+        };
+      }),
+      ...(steer ? { steer: async () => { steers += 1; return steer(); } } : {}),
+      cancel: async () => { setImmediate(() => end('cancelled')); },
+      close: () => {},
+    };
+  };
+  return { prompts, finish: () => end('success'), steers: () => steers };
+}
+
+test('steer, native: B is merged into A, one answer for both; the next message goes through after (wrong: B waits as its own turn)', async (t) => {
+  mode('on');
+  const s = await protocolSession(t, async () => true);
+  const { userId, generalId } = person();
+  const a = await say(userId, 'long work');
+  assert.ok(a.ok); if (!a.ok) return;
+  missions.push(a.missionId!);
+  await waitUntil(() => state(a.turnId) === 'delivered', 'A delivered');
+  const b = await steerSay(userId, 'change course');
+  assert.ok(b.ok); if (!b.ok) return;
+  assert.equal(b.state, 'merged');
+  const row = generalStore.getTurn(b.turnId)!;
+  assert.equal(row.mergedInto, a.turnId);
+  assert.equal(row.steerMethod, 'native');
+  assert.equal(s.steers(), 1);
+  assert.equal(generalStore.getInstance(generalId)!.inflightTurnId, a.turnId, 'A stays in work');
+  s.finish();
+  await waitUntil(() => state(a.turnId) === 'answered', 'A answered');
+  assert.equal(state(b.turnId), 'merged');
+  await waitUntil(() => generalStore.getInstance(generalId)!.inflightTurnId === null, 'nothing in work');
+});
+
+test('steer, lost ack: B is uncertain and never sent again; the queue goes on (wrong: B is delivered as a message later)', async (t) => {
+  mode('on');
+  const s = await protocolSession(t, async () => { throw new Error('connection reset after the request left'); });
+  const { userId, generalId } = person();
+  const a = await say(userId, 'long work');
+  assert.ok(a.ok); if (!a.ok) return;
+  missions.push(a.missionId!);
+  await waitUntil(() => state(a.turnId) === 'delivered', 'A delivered');
+  const b = await steerSay(userId, 'change course');
+  assert.ok(b.ok); if (!b.ok) return;
+  assert.equal(b.state, 'uncertain');
+  const c = await say(userId, 'next question');
+  assert.ok(c.ok); if (!c.ok) return;
+  s.finish();
+  await waitUntil(() => state(a.turnId) === 'answered', 'A answered');
+  await waitUntil(() => state(c.turnId) === 'delivered', 'C delivered');
+  assert.equal(generalStore.getInstance(generalId)!.inflightTurnId, c.turnId);
+  assert.equal(s.prompts.filter((p) => p.includes('change course')).length, 0, 'B never sent as a prompt');
+  assert.equal(s.steers(), 1);
+});
+
+test('steer, ACP without steer: A is cancelled, B is the turn in work and gets its own answer (wrong: B stays outside the queue)', async (t) => {
+  mode('on');
+  const s = await protocolSession(t);
+  const { userId, generalId } = person();
+  const a = await say(userId, 'long work');
+  assert.ok(a.ok); if (!a.ok) return;
+  missions.push(a.missionId!);
+  await waitUntil(() => state(a.turnId) === 'delivered', 'A delivered');
+  const c = await say(userId, 'waiting message');
+  assert.ok(c.ok); if (!c.ok) return;
+  const b = await steerSay(userId, 'change course');
+  assert.ok(b.ok); if (!b.ok) return;
+  await waitUntil(() => state(a.turnId) === 'cancelled', 'A cancelled');
+  await waitUntil(() => state(b.turnId) === 'delivered', 'B delivered');
+  assert.equal(generalStore.getInstance(generalId)!.inflightTurnId, b.turnId, 'B in work, not C');
+  assert.equal(state(c.turnId), 'reserved', 'C still waits');
+  assert.ok(s.prompts.some((p) => p.includes('change course')));
+  s.finish();
+  await waitUntil(() => state(b.turnId) === 'answered', 'B answered');
+  await waitUntil(() => state(c.turnId) === 'delivered', 'C after B');
+  s.finish();
+  await waitUntil(() => state(c.turnId) === 'answered', 'C answered');
+});
+
+test('steer on a live stdin: B waits and goes before an older waiting message when A ends (wrong: written mid-turn, or after the others)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const a = await say(userId, 'work A');
+  assert.ok(a.ok); if (!a.ok) return;
+  missions.push(a.missionId!);
+  await waitUntil(() => state(a.turnId) === 'delivered', 'A delivered');
+  const fake = children.at(-1)!;
+  fake.line({ type: 'system', subtype: 'init', session_id: `sess-${a.missionId!.slice(0, 6)}` });
+  const c = await say(userId, 'older message');
+  assert.ok(c.ok); if (!c.ok) return;
+  const written = fake.written.length;
+  const b = await steerSay(userId, 'change course');
+  assert.ok(b.ok); if (!b.ok) return;
+  assert.equal(b.state, 'reserved');
+  assert.equal(generalStore.getTurn(b.turnId)!.steerMethod, 'queued');
+  assert.equal(fake.written.length, written, 'nothing written while A runs');
+  fake.line(SUCCESS);
+  await waitUntil(() => state(a.turnId) === 'answered', 'A answered');
+  await waitUntil(() => state(b.turnId) === 'delivered', 'B delivered first');
+  assert.equal(state(c.turnId), 'reserved');
+  assert.equal(generalStore.getInstance(generalId)!.inflightTurnId, b.turnId);
+  fake.line(SUCCESS);
+  await waitUntil(() => state(c.turnId) === 'delivered', 'then C');
+  fake.line(SUCCESS);
+  await waitUntil(() => state(c.turnId) === 'answered', 'C answered');
+});
+
+test('steer with no turn in work waits like a message; a steer and a message under one key conflict', async () => {
+  mode('on');
+  const { userId } = person();
+  const key = randomUUID();
+  const b = await steerSay(userId, 'just this', key);
+  assert.ok(b.ok); if (!b.ok) return;
+  missions.push(b.missionId!);
+  await waitUntil(() => state(b.turnId) === 'delivered', 'delivered as a turn of its own');
+  const again = await say(userId, 'just this', key);
+  assert.equal(again.ok, false);
+  if (!again.ok) assert.equal(again.code, 'fingerprint_conflict');
+  children.at(-1)!.line(SUCCESS);
+  await waitUntil(() => state(b.turnId) === 'answered', 'answered');
+});

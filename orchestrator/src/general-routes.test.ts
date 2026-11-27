@@ -126,11 +126,11 @@ test('submit, then read the turn and the state as the owner; another person sees
   assert.equal((await call({ kind: 'session', userId: other.userId }, 'GET', `/api/general/turns/${turn.id}`)).status, 404);
 });
 
-test('submit validates the body: unknown surface, missing key, bad replyTo are 400', async () => {
+test('submit validates the body: unknown surface, missing key, bad replyTo, unknown mode are 400', async () => {
   mode('on');
   const { userId } = person();
   const me: Who = { kind: 'session', userId };
-  for (const body of [{ text: 'x', idempotencyKey: 'k', surface: 'fax' }, { text: 'x', surface: 'desktop' }, { ...msg('x'), replyTo: -1 }, { ...msg('x'), replyTo: { valueOf: null, toString: null } }, { ...msg('x'), replyTo: true }, { ...msg('x'), replyTo: [5] }]) {
+  for (const body of [{ text: 'x', idempotencyKey: 'k', surface: 'fax' }, { text: 'x', surface: 'desktop' }, { ...msg('x'), replyTo: -1 }, { ...msg('x'), replyTo: { valueOf: null, toString: null } }, { ...msg('x'), replyTo: true }, { ...msg('x'), replyTo: [5] }, { ...msg('x'), mode: 'redirect' }, { ...msg('x'), mode: 1 }]) {
     const r = await call(me, 'POST', '/api/general/submit', body);
     assert.equal(r.status, 400, JSON.stringify(body));
     assert.equal(r.body.code, 'general_input_invalid');
