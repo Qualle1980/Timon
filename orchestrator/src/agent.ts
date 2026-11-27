@@ -508,6 +508,10 @@ type TurnRetryState = {
   delivering?: boolean;
   /** Cf. `RunningAgent.beforeLaunch`. */
   beforeLaunch?: BeforeLaunch;
+  /** The usage key of the turn this replay repeats, taken when the replay was
+   *  scheduled. The replay's own start claims it, whenever that start comes: a
+   *  respawn returns before its handshake, so `delivering` is over by then. */
+  turnKey?: string;
 };
 const turnRetries = new Map<string, TurnRetryState>();
 
@@ -6507,18 +6511,26 @@ function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false, 
 
 /**
  * Mission-scoped logical-turn sequence and open key. Survives a RunningAgent
- * respawn (one-shot follow-up or retry relaunch). Seeded from turn_usage so a
- * daemon restart mid-mission continues after the last recorded turn.
+ * respawn (one-shot follow-up or retry relaunch). Seeded once per mission and
+ * process from the highest sequence in turn_usage (a high-water mark, not a
+ * row count: keys may skip numbers), so a daemon restart mid-mission continues
+ * after the last recorded turn and never reuses a recorded key.
  */
 const usageTurnSeqByMission = new Map<string, number>();
 const openUsageTurnByMission = new Map<string, string>();
 
-let countTurnUsageStmt: ReturnType<typeof db.prepare> | null = null;
+let maxTurnSeqStmt: ReturnType<typeof db.prepare> | null = null;
 
-function recordedUsageTurnCount(missionId: string): number {
+/** Highest `<mission>:turn:<n>` recorded for the mission; 0 when none. */
+function recordedUsageTurnHighWater(missionId: string): number {
   try {
-    countTurnUsageStmt ??= db.prepare(`SELECT COUNT(*) AS n FROM turn_usage WHERE mission_id = ?`);
-    return (countTurnUsageStmt.get(missionId) as { n: number } | undefined)?.n ?? 0;
+    const prefix = `${missionId}:turn:`;
+    maxTurnSeqStmt ??= db.prepare(
+      `SELECT MAX(CAST(substr(turn_key, length(@prefix) + 1) AS INTEGER)) AS n
+         FROM turn_usage WHERE mission_id = @mission AND substr(turn_key, 1, length(@prefix)) = @prefix`,
+    );
+    const n = (maxTurnSeqStmt.get({ mission: missionId, prefix }) as { n: number | null } | undefined)?.n;
+    return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0;
   } catch {
     return 0;
   }
@@ -6532,9 +6544,9 @@ function lastRecordedUsageTurnKey(missionId: string): string | null {
 
 /** Next sequence for a new logical turn of this mission (not a retry). */
 function nextUsageTurnSeq(missionId: string): number {
-  const recorded = recordedUsageTurnCount(missionId);
-  const remembered = usageTurnSeqByMission.get(missionId) ?? 0;
-  const seq = Math.max(recorded, remembered) + 1;
+  // Read once per mission: afterwards this process allocated every newer key.
+  const remembered = usageTurnSeqByMission.get(missionId) ?? recordedUsageTurnHighWater(missionId);
+  const seq = remembered + 1;
   usageTurnSeqByMission.set(missionId, seq);
   return seq;
 }
@@ -6562,6 +6574,15 @@ function stableUsageTurnKey(agent: RunningAgent): string {
  */
 function beginLogicalUsageTurn(agent: RunningAgent): string {
   const missionId = agent.missionId;
+  // The start of a scheduled replay, early or late: it repeats that turn.
+  const retry = turnRetries.get(missionId);
+  if (retry && !retry.closed && retry.turnKey) {
+    const key = retry.turnKey;
+    retry.turnKey = undefined;
+    agent.openUsageTurnKey = key;
+    openUsageTurnByMission.set(missionId, key);
+    return key;
+  }
   if (turnRetryAwaited(missionId)) {
     const open = agent.openUsageTurnKey
       ?? openUsageTurnByMission.get(missionId)
@@ -6731,6 +6752,20 @@ export function armTurnRetryAwaitedForTest(missionId: string): void {
     delivering: true,
     beforeLaunch: prior?.beforeLaunch,
   });
+}
+
+/** Production replay decision for F5 tests: a transient failed `result` of an
+ *  unattended mission schedules the replay. The timer is cleared at once and
+ *  the state left as `runTurnRetry` leaves it once delivery returned (no
+ *  timer, not delivering): a respawn that still awaits its handshake. */
+export function scheduleTurnRetryThenDeliveredForTest(agent: RunningAgent, payload: unknown): boolean {
+  const { echo } = judgeTransientTurn(agent, payload, true);
+  const state = turnRetries.get(agent.missionId);
+  if (echo || !state?.timer) return false;
+  clearTimeout(state.timer);
+  state.timer = null;
+  state.delivering = false;
+  return true;
 }
 
 /** Drop an armed test retry (and clear any real timer). */
@@ -7114,7 +7149,10 @@ function judgeTransientTurn(
   };
   const timer = setTimeout(() => { void runTurnRetry(missionId, attempt, max, failure.cause); }, delayMs);
   timer.unref?.();
-  turnRetries.set(missionId, { spent: attempt, timer, fields, closed: false, beforeLaunch: agent.beforeLaunch });
+  turnRetries.set(missionId, {
+    spent: attempt, timer, fields, closed: false, beforeLaunch: agent.beforeLaunch,
+    turnKey: agent.openUsageTurnKey ?? openUsageTurnByMission.get(missionId),
+  });
   console.warn(
     `[turn-retry] ${missionId.slice(0, 8)} (${agent.agentName}, ${agent.backend.name}) transient failure after `
     + `${failure.provider_retries} provider retries → Timon retry ${attempt}/${max} in ${Math.round(delayMs / 1000)} s`,

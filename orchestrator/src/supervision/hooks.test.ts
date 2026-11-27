@@ -908,6 +908,80 @@ test('F5: respawned retry after turn 2 keeps turn 2 key (replaces, does not allo
   resetUsageTurnKeysForTest();
 });
 
+function recordUsageRow(missionId: string, turnKey: string, tokens: number): void {
+  const ev = dbApi.insertEvent(missionId, 'result', { type: 'result' });
+  dbApi.recordTurnUsage({
+    missionId, turnKey, eventId: ev.id, ts: ev.timestamp, backend: 't',
+    requestedModel: null,
+    usage: {
+      input_tokens: tokens, cached_read_tokens: null, cache_write_tokens: null,
+      output_tokens: 0, reasoning_tokens: null, cost_usd: null,
+      reported_cost_usd: null, reported_input_tokens: tokens, reported_output_tokens: 0,
+      used_model: null, status: 'partial',
+    },
+  });
+}
+
+test('F5: after a restart the next key follows the highest recorded turn, not the row count', async () => {
+  // Wrong variant: seeding from COUNT(*) — keys turn:1 and turn:3 (a line
+  // backend opens a follow-up twice) count 2, the next prompt gets turn:3 and
+  // overwrites the usage of the second prompt.
+  const { beginTurnForTest, stableUsageTurnKeyForTest, resetUsageTurnKeysForTest } = await import('../agent.js');
+  resetUsageTurnKeysForTest();
+  resetUsageTurnMemory();
+  const m = 'm-f5-high-water';
+  dbApi.createMission(m, 'hooks.main', 'skipped key survives restart', undefined, 'u-f5');
+  recordUsageRow(m, `${m}:turn:1`, 10);
+  recordUsageRow(m, `${m}:turn:3`, 30);
+  // Daemon restart: every in-memory sequence is gone.
+  resetUsageTurnKeysForTest();
+  const a = { missionId: m, turnActive: false } as import('../agent.js').RunningAgent;
+  beginTurnForTest(a);
+  const key = stableUsageTurnKeyForTest(a);
+  assert.equal(key, `${m}:turn:4`, 'next key continues after the high-water mark');
+  recordUsageRow(m, key, 40);
+  const rows = dbApi.listTurnUsage(m);
+  assert.equal(rows.length, 3, 'no recorded turn overwritten');
+  assert.equal(rows.find((r) => r.turn_key === `${m}:turn:3`)?.input_tokens, 30);
+  resetUsageTurnKeysForTest();
+});
+
+test('F5: a respawned retry whose handshake ends after delivery returned keeps the failed turn key', async () => {
+  // Wrong variant: only `delivering` marks the replay — runTurnRetry clears it
+  // once the respawn queued its prompt, the handshake ends later, onTurnStart
+  // allocates a new key and the failed attempt and its replay count as two turns.
+  const {
+    beginTurnForTest, stableUsageTurnKeyForTest, scheduleTurnRetryThenDeliveredForTest,
+    clearTurnRetryForTest, resetUsageTurnKeysForTest,
+  } = await import('../agent.js');
+  resetUsageTurnKeysForTest();
+  resetUsageTurnMemory();
+  const m = 'm-f5-retry-late-start';
+  dbApi.createMission(m, 'hooks.main', 'late handshake retry', undefined, 'u-f5');
+  db.prepare(`UPDATE missions SET status = 'running' WHERE id = ?`).run(m);
+  const a1 = {
+    missionId: m, agentName: 'hooks.main', turnActive: false, backend: { name: 't' },
+    providerRetries: { count: 10, max: 10, lastCause: 'Connection error.' },
+  } as unknown as import('../agent.js').RunningAgent;
+  beginTurnForTest(a1);
+  const failedKey = stableUsageTurnKeyForTest(a1);
+  recordUsageRow(m, failedKey, 25);
+  const dropped = { type: 'result', subtype: 'success', is_error: true, result: 'API Error: Connection error.' };
+  assert.equal(scheduleTurnRetryThenDeliveredForTest(a1, dropped), true, 'production decision schedules a replay');
+  // The respawned process finishes its handshake now: its turn start opens the replay.
+  const a2 = { missionId: m, turnActive: false } as import('../agent.js').RunningAgent;
+  beginTurnForTest(a2);
+  assert.equal(stableUsageTurnKeyForTest(a2), failedKey, 'replay keeps the failed turn key');
+  recordUsageRow(m, failedKey, 60);
+  assert.equal(dbApi.listTurnUsage(m).length, 1, 'failed attempt and replay are one turn');
+  // The next real turn is a new one.
+  a2.openUsageTurnKey = undefined;
+  clearTurnRetryForTest(m);
+  beginTurnForTest(a2);
+  assert.notEqual(stableUsageTurnKeyForTest(a2), failedKey);
+  resetUsageTurnKeysForTest();
+});
+
 // ——— A1: observe never throws / off skips callback ——————————————————————
 
 test('A1: observe swallows throws and logs at most once per site', () => {
