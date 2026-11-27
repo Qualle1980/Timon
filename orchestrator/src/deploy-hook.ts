@@ -2,32 +2,33 @@
  * Post-merge deploy hook: when a `merge` task goes DONE, optionally deploy what
  * the merge touched, to close the "code merged on main ≠ code deployed" gap.
  *
- * Safety policy (P24.3):
+ * Safety policy (P24 redesign):
  *  - Off by default (`TIMON_DEPLOY_HOOK_ENABLED`). A merge DONE never starts a
  *    Docker rebuild on its own.
- *  - When switched on, a person must approve the rebuild through the existing
- *    permission card (`requestPermission`). An agent token can neither enable
- *    the setting nor approve the card.
- *  - `orchestrator/` → NEVER automatic. A restart of the orchestrator kills
- *    every living mission. The user is NOTIFIED with the exact command.
+ *  - When switched on, a person must approve through `requestPermission`. An
+ *    agent token can neither enable the setting nor approve the card.
+ *  - Build context comes from git objects at a full commit SHA (never the live
+ *    checkout folder). Symlinks and gitlinks in the context refuse the card.
+ *  - A fixed service profile maps rebuildable services to context directories.
+ *    `app-dev` is never rebuilt. Unmapped changed folders only get a restart
+ *    notice.
+ *  - After approval: `docker buildx build` from a tar on stdin, tag the image,
+ *    then `docker compose up -d --no-build --pull never --no-deps`. No live
+ *    build fallback. Failures say the manual path is not P24-verified.
+ *  - `orchestrator/` (and other unmapped dirs) → NEVER automatic. The user is
+ *    NOTIFIED with the exact restart command.
  *
- * Trigger: bus `mission_complete` (completed), same hook point as
- * doc-task. To register AFTER the dispatcher (which sets status=DONE).
+ * Trigger: bus `mission_complete` (completed), same hook point as doc-task.
  */
 import {
-  closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync,
-  rmSync, statSync, unlinkSync, writeFileSync, type BigIntStats, type Stats,
+  existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type Stats,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { redactUrlCredentials } from './git-remote-url.js';
 import { redactText } from './secrets/redact.js';
-import { createHash, randomUUID } from 'node:crypto';
-
-/** docker binary resolved as an absolute path (systemd --user services have a
- *  restricted PATH; we do not depend on PATH resolution). Fallback 'docker'. */
-const DOCKER_BIN =
-  ['/usr/bin/docker', '/usr/local/bin/docker', '/snap/bin/docker'].find((p) => existsSync(p)) ?? 'docker';
 import type { BusEvent } from './bus.js';
 import { bus } from './bus.js';
 import { dbApi, type TaskRow } from './db.js';
@@ -39,14 +40,45 @@ import { restartStatus } from './onboarding-restart.js';
 import { settingBool } from './settings.js';
 import { requestPermission } from './permissions.js';
 
-/** top-level folder of the repo → docker compose service to rebuild (gated). */
-const DOCKER_DIRS: Record<string, string> = {
+/** docker binary resolved as an absolute path (systemd --user services have a
+ *  restricted PATH; we do not depend on PATH resolution). Fallback 'docker'. */
+const DOCKER_BIN =
+  ['/usr/bin/docker', '/usr/local/bin/docker', '/snap/bin/docker'].find((p) => existsSync(p)) ?? 'docker';
+
+/**
+ * Fixed rebuild profile: service → build context directory inside the commit.
+ * Only these services can get a rebuild card. `app-dev` is intentionally absent.
+ */
+export const REBUILD_PROFILE: Readonly<Record<string, string>> = {
   app: 'app',
-  channels: 'channels',
-  remote: 'remote',
+  'telegram-poll': 'app',
+  'reply-worker': 'app',
+  docs: 'public-docs',
+  tts: 'tools/piper-tts',
 };
-/** Top-level folders whose change needs a daemon restart, REPORTED (never automatic). */
-const NOTIFY_ONLY_DIRS = new Set(['orchestrator']);
+
+/** Context directory → services that rebuild from it (derived from the profile). */
+const CONTEXT_SERVICES: Readonly<Record<string, readonly string[]>> = (() => {
+  const map: Record<string, string[]> = {};
+  for (const [service, ctx] of Object.entries(REBUILD_PROFILE)) {
+    (map[ctx] ??= []).push(service);
+  }
+  return map;
+})();
+
+/** Context dirs longest-first so `tools/piper-tts` wins over a shorter prefix. */
+const CONTEXT_DIRS = Object.keys(CONTEXT_SERVICES).sort((a, b) => b.length - a.length);
+
+/** Full canonical commit id only. */
+const SHA_RE = /^[0-9a-f]{40}$/i;
+
+/** Windows reserved device names (a path component, with or without a suffix). */
+const WIN_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+
+/** A refusal goes to the log and to a notification: no credentials in it. */
+const clean = (text: string): string => redactText(redactUrlCredentials(text));
+
+const sha256 = (data: string | Buffer): string => createHash('sha256').update(data).digest('hex');
 
 /**
  * The restart line of THIS machine's daemon: the unit, label or task it really
@@ -57,19 +89,20 @@ function restartLine(): string {
   return restartStatus().command ?? 'quit and reopen Timon';
 }
 
-/** Builds in progress, key `${repoDir}::${service}` — avoids two concurrent `docker compose
- *  up --build` of the same service (a build already includes the HEAD on disk,
- *  so the build in progress covers the merges that arrived in the meantime). */
-const inFlight = new Set<string>();
+/** One deploy at a time per repository (not per service). */
+const repoInFlight = new Set<string>();
 
-/** Merge missions already handled — `mission_complete` can be re-emitted for
- *  the same missionId (several finishMission paths, reaper). We deploy
- *  only once per mission. */
+/**
+ * Merge generation per repo: each merge that prepares a card bumps it. An older
+ * approved deploy whose generation no longer matches is aborted before build
+ * and before up.
+ */
+const mergeGenerationByRepo = new Map<string, number>();
+
+/** Merge missions already handled — `mission_complete` can be re-emitted. */
 const handled = new Set<string>();
 
-/** Files modified by a commit (merge or normal). `<sha>^..<sha>` gives the
- *  first-parent diff (= what the merge brought); fallback `git show` if the
- *  commit has no usable parent. */
+/** Files modified by a commit (merge or normal). */
 function gitChangedFiles(dir: string, sha: string): Promise<string[]> {
   const parse = (out: string) => out.split('\n').map((s) => s.trim()).filter(Boolean);
   const host = getHost();
@@ -85,16 +118,13 @@ function gitChangedFiles(dir: string, sha: string): Promise<string[]> {
 /**
  * Whether the live checkout is still the approved merge: HEAD is that commit,
  * no tracked file differs and no untracked file lies beside it. The build
- * itself comes from the snapshot (`snapshotFiles`), not from this checkout:
- * this check only keeps an approval from deploying a merge the checkout has
- * since moved past (a newer merge, local edits). Anything unreadable is no match.
+ * itself comes from git objects, not from this checkout: this check only keeps
+ * an approval from deploying a merge the checkout has since moved past.
  */
 export async function checkoutIsAt(repoDir: string, sha: string): Promise<boolean> {
   if (!existsSync(repoDir)) return false;
   const host = getHost();
   const want = sha.trim().toLowerCase();
-  // One after the other, HEAD read again last: a merge landing between two
-  // reads cannot pair the approved commit with a newer, clean tree.
   const headIsWanted = async (): Promise<boolean> => {
     const head = await host.execAsync('git', ['-C', repoDir, 'rev-parse', '--verify', 'HEAD^{commit}'], {});
     return head.code === 0 && head.stdout.trim().toLowerCase() === want;
@@ -112,413 +142,604 @@ export async function checkoutIsAt(repoDir: string, sha: string): Promise<boolea
 /** The names Compose looks for, in its own order of preference. */
 const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
 
-/** The compose file Compose itself would pick in `dir`, or null (a link counts as present, so it is judged, not skipped). */
+function lstatOrNull(p: string): Stats | null {
+  try { return lstatSync(p); } catch { return null; }
+}
+
+/** The compose file Compose itself would pick in `dir`, or null. */
 export function composeFile(dir: string): string | null {
   return COMPOSE_FILES.map((f) => join(dir, f)).find((f) => lstatOrNull(f) !== null) ?? null;
 }
 
 /**
- * `docker compose` on a snapshot: its compose file named (the one Compose
- * would pick, so no `docker-compose.override.yml` joins in unasked), the live
- * project's name (the rebuild replaces the running containers instead of
- * starting a second project) and the snapshot as project folder.
+ * `docker compose` against the live checkout: named compose file and project
+ * so the rebuild replaces the running containers instead of starting a second
+ * project. No `--project-directory` override from a snapshot folder.
  */
-export function composeArgs(dir: string, project: string, ...rest: string[]): string[] {
-  return ['compose', '-f', composeFile(dir) ?? join(dir, 'docker-compose.yml'), '-p', project, '--project-directory', dir, ...rest];
+export function composeArgs(composePath: string, project: string, ...rest: string[]): string[] {
+  return ['compose', '-p', project, '-f', composePath, ...rest];
 }
 
 /**
- * What an approved rebuild builds from (P24.3): the merge commit's files in a
- * folder of their own, and the digest of the Compose model resolved there.
+ * Child env for deploy docker/git helpers: daemon env minus agent overrides
+ * (COMPOSE_*, GIT_*, BUILDX_*, DOCKER_CONFIG). PATH / home / temp / DOCKER_HOST
+ * of the daemon stay.
  */
-export type DeploySnapshot = {
-  /** The commit's files plus the live `.env` of the moment the card was made. */
-  dir: string;
-  /** Compose project name of the live checkout. */
-  project: string;
-  /** Digest of `docker compose config` on `dir` for the services rebuilt. */
-  inputs: string;
-  /** Removes the snapshot folder. */
-  dispose: () => void;
-  /** The services the model was resolved for. */
-  services?: readonly string[];
-};
+export function deployChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base };
+  for (const key of Object.keys(env)) {
+    if (
+      key === 'DOCKER_CONFIG'
+      || key.startsWith('COMPOSE_')
+      || key.startsWith('GIT_')
+      || key.startsWith('BUILDX_')
+    ) {
+      delete env[key];
+    }
+  }
+  return env;
+}
 
-const SHA_RE = /^[0-9a-f]{7,64}$/i;
-
-function lstatOrNull(p: string): Stats | null {
-  try { return lstatSync(p); } catch { return null; }
+/** Manual rebuild hint: never presented as a P24-verified path. */
+function manualHint(repoDir: string, services: readonly string[]): string {
+  return `Manual rebuild (not P24-verified): \`docker compose up -d --build ${services.join(' ')}\` (in ${repoDir}).`;
 }
 
 /**
- * The content of `p` if it is a regular file, read through one handle opened
- * once: the handle must be the very file lstat saw (same device and inode),
- * so a swap for a link between the check and the open reads nothing.
- * Undefined when there is no file, null when it is refused.
+ * Map changed paths to rebuildable services and to folders that only get a
+ * restart notice (anything outside the fixed context directories).
  */
-export function readRegularFile(p: string, hooks: { afterLstat?: () => void } = {}): Buffer | null | undefined {
-  let seen: BigIntStats;
-  try { seen = lstatSync(p, { bigint: true }); } catch { return undefined; }
-  if (!seen.isFile()) return null;
-  hooks.afterLstat?.();
-  let fd: number;
-  // O_NONBLOCK: a FIFO swapped in after the lstat opens at once instead of
-  // blocking the daemon until a writer appears; fstat then refuses it.
-  // O_NOFOLLOW: a link swapped in is not followed. Windows defines neither
-  // and has no FIFOs; the fstat identity check covers the link swap there.
-  try { fd = openSync(p, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); } catch { return null; }
-  try {
-    const opened = fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || opened.dev !== seen.dev || opened.ino !== seen.ino) return null;
-    return readFileSync(fd);
-  } catch {
-    return null;
-  } finally {
-    closeSync(fd);
+export function servicesForChanges(files: readonly string[]): {
+  services: string[];
+  notifyDirs: string[];
+} {
+  const services = new Set<string>();
+  const notify = new Set<string>();
+  for (const raw of files) {
+    const file = raw.replace(/\\/g, '/');
+    const ctx = CONTEXT_DIRS.find((d) => file === d || file.startsWith(`${d}/`)); // portability: git path uses /
+    if (ctx) {
+      for (const s of CONTEXT_SERVICES[ctx] ?? []) services.add(s);
+      continue;
+    }
+    const top = file.split('/')[0];
+    if (top) notify.add(top);
   }
+  return { services: [...services], notifyDirs: [...notify] };
 }
 
-/**
- * The approved commit's files in a new folder (`base/tree`), read from git's
- * objects through a private index: the live checkout and its index are not
- * touched. Nothing edited, untracked or ignored in the checkout is copied, so
- * a file git ignores (e.g. `app/public/*.glb`) no longer goes into the image:
- * only what the merge committed does. The one exception is the root `.env`,
- * copied at this moment because Compose's settings are never committed.
- *
- * Symlinks in the repo block the rebuild: a merge committing any symbolic
- * link (mode 120000), wherever it points, gives no snapshot, checked before a
- * file is written. The written folder is then scanned: a link, junction or
- * other entry that is not where it lies refuses it too. A string says why
- * there is no snapshot.
- */
-export async function snapshotFiles(repoDir: string, sha: string): Promise<{ base: string; tree: string } | string> {
-  const broken = `git could not produce merge ${sha.slice(0, 8)}`;
-  if (!SHA_RE.test(sha)) return broken;
-  const host = getHost();
-  const listed = await host.execAsync('git', ['-C', repoDir, 'ls-tree', '-r', '-z', '--full-tree', `${sha}^{tree}`], {
-    maxBuffer: 64 * 1024 * 1024,
-  }).catch(() => null);
-  if (!listed || listed.code !== 0) return broken;
-  const link = listed.stdout.split('\0').find((entry) => entry.startsWith('120000 '));
-  if (link !== undefined) {
-    return `the merge commits a symbolic link (${link.slice(link.indexOf('\t') + 1)}); symlinks in the repo block the rebuild`;
-  }
-  const base = mkdtempSync(join(tmpdir(), 'timon-deploy-'));
-  const tree = join(base, 'tree');
-  const fail = (why: string = broken): string => { rmSync(base, { recursive: true, force: true }); return why; };
-  try {
-    mkdirSync(tree);
-    const env = { ...process.env, GIT_INDEX_FILE: join(base, 'index') };
-    const read = await host.execAsync('git', ['-C', repoDir, 'read-tree', `${sha}^{tree}`], { env });
-    if (read.code !== 0) return fail();
-    const out = await host.execAsync('git', ['-C', repoDir, 'checkout-index', '--all', '--force', `--prefix=${tree}/`], {
-      env, maxBuffer: 16 * 1024 * 1024,
-    });
-    if (out.code !== 0) return fail();
-    // The live `.env`, never through a link: neither the live one (it would
-    // read another file) nor one the merge committed as a link or a folder
-    // (the copy would write outside the snapshot). A fresh file, created
-    // exclusively, receives it.
-    const content = readRegularFile(join(repoDir, '.env'));
-    if (content === null) return fail('the live .env is not a regular file');
-    if (content !== undefined) {
-      const target = join(tree, '.env');
-      const committed = lstatOrNull(target);
-      if (committed && !committed.isFile()) return fail('the merge commits .env as something other than a file');
-      if (committed) unlinkSync(target);
-      writeFileSync(target, content, { flag: 'wx' });
+/** Why a relative path (posix, forward slashes) is unsafe on Windows, or null. */
+export function unsafeWindowsName(relPath: string): string | null {
+  if (relPath.includes(':')) return `unsafe Windows path (${relPath}): contains ':'`;
+  const parts = relPath.split('/').filter(Boolean);
+  const seen = new Map<string, string>();
+  for (const part of parts) {
+    if (/[.] $/.test(part) || part.endsWith('.') || part.endsWith(' ')) {
+      return `unsafe Windows path (${relPath}): trailing dot or space`;
     }
-    const special = specialEntryIn(tree);
-    if (special !== null) return fail(`the merge's files hold a link or special entry (${special}); symlinks in the repo block the rebuild`);
-    return { base, tree };
-  } catch {
-    return fail();
-  }
-}
-
-/**
- * The first entry below `tree` (relative path) that is not a plain file or
- * folder lying where it is named: a symbolic link, a junction, another
- * reparse point that redirects (its real path differs), a FIFO, socket or
- * device. Null when there is none.
- */
-export function specialEntryIn(tree: string): string | null {
-  const root = realOrNull(tree);
-  if (root === null) return '.';
-  const same = process.platform === 'win32'
-    ? (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
-    : (a: string, b: string) => a === b;
-  const walk = (dir: string, realDir: string): string | null => {
-    for (const name of readdirSync(dir)) {
-      const p = join(dir, name);
-      const st = lstatOrNull(p);
-      const real = realOrNull(p);
-      if (!st || st.isSymbolicLink() || !(st.isFile() || st.isDirectory()) || real === null || !same(real, join(realDir, name))) {
-        return relative(tree, p);
-      }
-      if (st.isDirectory()) {
-        const found = walk(p, real);
-        if (found !== null) return found;
-      }
-    }
-    return null;
-  };
-  return walk(tree, root);
-}
-
-/** `p` as the file system names it (links and short names resolved), or as given. */
-function realOr(p: string): string {
-  try { return realpathSync.native(p); } catch { return p; }
-}
-
-/** `p` with every link resolved, or null when it does not exist. */
-function realOrNull(p: string): string | null {
-  try { return realpathSync.native(p); } catch { return null; }
-}
-
-/** What kind of entry a build input must be. */
-type Kind = 'file' | 'folder';
-
-/** Whether `p` is `root` or below it (`..cache` is a name inside, not a way out). */
-function under(root: string, p: string): boolean {
-  const rel = relative(root, p);
-  return rel === '' || (!isAbsolute(rel) && rel.split(/[\\/]/)[0] !== '..');
-}
-
-/** A context or file source that is not a path: an image, another service, a URL. */
-const NOT_A_PATH = /^(?:docker-image:\/\/|service:)/i;
-const URL_LIKE = /^(?:[a-z][a-z0-9+.-]*:\/\/|git@)/i;
-
-/** A refusal goes to the log and to a notification: no credentials in it. */
-const clean = (text: string): string => redactText(redactUrlCredentials(text));
-
-/**
- * Why `services` (and what they depend on) cannot be rebuilt from the
- * snapshot `tree`, or null. Two ways out of the snapshot are refused:
- *  - a bind mount into it: the container would run on a folder removed
- *    after the build (judged on the path as given and with links resolved:
- *    either one inside refuses);
- *  - a build input outside it (context, Dockerfile, additional context, env
- *    file, secret or config file): files the card never covered, e.g. the
- *    live checkout, would enter the image while the model digest matches.
- *    An input is judged on what it really is, every link resolved: it must
- *    exist in the snapshot (optional env files too) as a regular file or a
- *    folder, as its kind asks, with its real path inside. A missing one is
- *    refused by its path. A remote context is refused by service name only.
- * The model must come from `snapshotConfigArgs` (--no-env-resolution):
- * Compose's default output resolves env files and drops their paths.
- * Credentials are removed from the answer.
- */
-export function snapshotProblem(config: unknown, tree: string, services: readonly string[]): string | null {
-  const problem = findSnapshotProblem(config, tree, services);
-  return problem === null ? null : clean(problem);
-}
-
-function findSnapshotProblem(config: unknown, tree: string, services: readonly string[]): string | null {
-  type Build = { context?: unknown; dockerfile?: unknown; additional_contexts?: unknown };
-  type Service = { volumes?: unknown; depends_on?: unknown; build?: unknown; env_file?: unknown };
-  const model = (config ?? {}) as { services?: Record<string, Service>; secrets?: unknown; configs?: unknown };
-  const all = model.services ?? {};
-  const base = resolve(tree);
-  const realBase = realOr(base);
-  const roots = [...new Set([base, realBase])];
-  // A bind mount touching the snapshot, as written or as resolved.
-  const touches = (p: string): boolean => {
-    const abs = resolve(base, p);
-    return roots.some((r) => under(r, abs) || under(r, realOr(abs)));
-  };
-  // Why a build input is not a `kind` of the snapshot, or null: it must exist
-  // (a missing one is never judged on its parent: it could appear later, or
-  // only in the live checkout), be that kind, and really lie inside.
-  const notInside = (p: string, kind: Kind): string | null => {
-    const real = realOrNull(resolve(base, p));
-    if (real === null) return 'is missing from the merge';
-    if (!under(realBase, real)) return 'is outside the merge';
-    let st: Stats;
-    try { st = statSync(real); } catch { return 'is missing from the merge'; }
-    if (kind === 'file' ? !st.isFile() : !st.isDirectory()) return `is not a ${kind} of the merge`;
-    return null;
-  };
-  const strings = (v: unknown): string[] => (typeof v === 'string' ? [v]
-    : Array.isArray(v) ? v.flatMap((x) => (typeof x === 'string' ? [x]
-      : x && typeof x === 'object' && typeof (x as { path?: unknown }).path === 'string' ? [(x as { path: string }).path] : []))
-      : []);
-  const seen = new Set<string>();
-  const queue = [...services];
-  while (queue.length) {
-    const name = queue.shift()!;
-    if (seen.has(name)) continue;
-    seen.add(name);
-    const service = all[name];
-    if (!service) continue;
-    const deps = service.depends_on;
-    for (const d of Array.isArray(deps) ? deps : deps && typeof deps === 'object' ? Object.keys(deps) : []) {
-      if (typeof d === 'string') queue[queue.length] = d;
-    }
-    for (const v of Array.isArray(service.volumes) ? service.volumes : []) {
-      const { type, source } = (v ?? {}) as { type?: unknown; source?: unknown };
-      if (type === 'bind' && typeof source === 'string' && touches(source)) return `${name}: bind mount of ${source}`;
-    }
-    const build: Build | null = typeof service.build === 'string' ? { context: service.build }
-      : service.build && typeof service.build === 'object' ? service.build as Build : null;
-    if (build) {
-      const context = typeof build.context === 'string' ? build.context : '.';
-      // Never printed: a presigned url carries its signature in the query.
-      if (URL_LIKE.test(context)) return `${name}: remote build context refused`;
-      const contextDir = resolve(base, context);
-      const bad = notInside(contextDir, 'folder');
-      if (bad) return `${name}: build context ${context} ${bad}`;
-      if (typeof build.dockerfile === 'string') {
-        const why = notInside(resolve(contextDir, build.dockerfile), 'file');
-        if (why) return `${name}: Dockerfile ${build.dockerfile} ${why}`;
-      }
-      const extra = build.additional_contexts;
-      const extras = Array.isArray(extra)
-        ? extra.filter((x): x is string => typeof x === 'string').map((x) => x.slice(x.indexOf('=') + 1))
-        : extra && typeof extra === 'object' ? Object.values(extra).filter((x): x is string => typeof x === 'string') : [];
-      for (const x of extras) {
-        if (NOT_A_PATH.test(x)) continue;
-        if (URL_LIKE.test(x)) return `${name}: remote additional build context refused`;
-        const why = notInside(x, 'folder');
-        if (why) return `${name}: additional build context ${x} ${why}`;
-      }
-    }
-    for (const f of strings(service.env_file)) {
-      const why = notInside(f, 'file');
-      if (why) return `${name}: env file ${f} ${why}`;
+    if (WIN_RESERVED.test(part)) {
+      return `unsafe Windows path (${relPath}): reserved name ${part}`;
     }
   }
-  for (const [kind, entries] of [['secret', model.secrets], ['config', model.configs]] as const) {
-    if (!entries || typeof entries !== 'object') continue;
-    for (const [key, entry] of Object.entries(entries as Record<string, unknown>)) {
-      const file = (entry as { file?: unknown } | null)?.file;
-      if (typeof file !== 'string') continue;
-      const why = notInside(file, 'file');
-      if (why) return `${kind} ${key}: file ${file} ${why}`;
-    }
-  }
+  // Case-insensitive collision among siblings is checked by the caller with the
+  // full tree; here we only flag a single path's own components.
+  void seen;
   return null;
 }
 
+/** One ls-tree entry under a context directory. */
+export type TreeEntry = {
+  mode: string;
+  type: string;
+  sha: string;
+  /** Path relative to the context root (forward slashes). */
+  path: string;
+};
+
 /**
- * `docker compose config` of the snapshot for `services`, as JSON, with env
- * files left as paths (--no-env-resolution, Docker Compose v5.6.1 has it):
- * the default output resolves them into `environment` and drops the paths,
- * which `snapshotProblem` must see.
+ * Parse `git ls-tree -r -z --full-tree` output for entries under `contextDir`.
+ * Paths are rewritten relative to the context root. A string is a refusal.
  */
-export function snapshotConfigArgs(dir: string, project: string, services: readonly string[]): string[] {
-  return composeArgs(dir, project, 'config', '--format', 'json', '--no-env-resolution', ...services);
+export function parseContextTree(stdout: string, contextDir: string): TreeEntry[] | string {
+  const prefix = contextDir.replace(/\\/g, '/').replace(/\/+$/, '');
+  const entries: TreeEntry[] = [];
+  const lower = new Map<string, string>();
+  for (const raw of stdout.split('\0')) {
+    if (!raw) continue;
+    const tab = raw.indexOf('\t');
+    if (tab < 0) continue;
+    const meta = raw.slice(0, tab);
+    const fullPath = raw.slice(tab + 1).replace(/\\/g, '/');
+    const [mode, type, sha] = meta.split(' ');
+    if (!mode || !type || !sha) continue;
+    if (!(fullPath === prefix || fullPath.startsWith(`${prefix}/`))) continue; // portability: git ls-tree path
+    const rel = fullPath === prefix ? '' : fullPath.slice(prefix.length + 1);
+    if (!rel) continue;
+    if (mode === '120000') {
+      return `the merge commits a symbolic link (${fullPath}); symlinks in the repo block the rebuild`;
+    }
+    if (mode === '160000') {
+      return `the merge commits a gitlink (${fullPath}); gitlinks in the repo block the rebuild`;
+    }
+    if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
+      return `the merge commits an unsupported tree entry (${fullPath}, mode ${mode})`;
+    }
+    const bad = unsafeWindowsName(rel);
+    if (bad) return bad;
+    const key = rel.toLowerCase();
+    const prior = lower.get(key);
+    if (prior !== undefined && prior !== rel) {
+      return `unsafe Windows path: case collision between ${prior} and ${rel}`;
+    }
+    lower.set(key, rel);
+    entries.push({ mode, type, sha, path: rel });
+  }
+  if (!entries.some((e) => e.path === 'Dockerfile')) {
+    return `the merge has no regular Dockerfile at the root of ${prefix}`;
+  }
+  return entries;
 }
 
-const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+/** ustar checksum: sum of header bytes with the checksum field as spaces. */
+function tarChecksum(header: Buffer): number {
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += header[i]!;
+  return sum;
+}
 
-async function dockerOut(args: string[], cwd: string): Promise<string | null> {
+function writeTarHeader(name: string, size: number, mode: number, type: string): Buffer {
+  const header = Buffer.alloc(512, 0);
+  Buffer.from(name, 'utf8').copy(header, 0, 0, 100);
+  header.write(mode.toString(8).padStart(7, '0') + '\0', 100, 8, 'utf8');
+  header.write('0000000\0', 108, 8, 'utf8'); // uid
+  header.write('0000000\0', 116, 8, 'utf8'); // gid
+  header.write(size.toString(8).padStart(11, '0') + '\0', 124, 12, 'utf8');
+  // Fixed mtime so the context digest is a pure function of the blob bytes.
+  header.write('00000000000\0', 136, 12, 'utf8');
+  header.write('        ', 148, 8, 'utf8'); // checksum placeholder
+  header.write(type, 156, 1, 'utf8');
+  header.write('ustar\0', 257, 6, 'utf8');
+  header.write('00', 263, 2, 'utf8');
+  const sum = tarChecksum(header);
+  header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'utf8');
+  return header;
+}
+
+/**
+ * Small in-memory ustar writer (no new dependency). Paths use forward slashes.
+ * Long names (>100 bytes) use the GNU long-link convention Docker accepts.
+ */
+export function writeTar(files: ReadonlyArray<{ path: string; mode: number; body: Buffer }>): Buffer {
+  const parts: Buffer[] = [];
+  for (const file of files) {
+    const name = file.path.replace(/\\/g, '/');
+    const nameBytes = Buffer.from(name, 'utf8');
+    if (nameBytes.length > 100) {
+      const longName = Buffer.concat([nameBytes, Buffer.alloc(1)]); // NUL-terminated
+      const paddedLong = Buffer.concat([
+        longName,
+        Buffer.alloc((512 - (longName.length % 512)) % 512),
+      ]);
+      parts.push(writeTarHeader('././@LongLink', longName.length, 0o644, 'L'));
+      parts.push(paddedLong);
+    }
+    const headerName = nameBytes.length > 100 ? name.slice(0, 100) : name;
+    parts.push(writeTarHeader(headerName, file.body.length, file.mode, '0'));
+    parts.push(file.body);
+    const pad = (512 - (file.body.length % 512)) % 512;
+    if (pad) parts.push(Buffer.alloc(pad));
+  }
+  parts.push(Buffer.alloc(1024)); // two zero blocks
+  return Buffer.concat(parts);
+}
+
+type RunBinaryResult = { code: number; stdout: Buffer; stderr: Buffer };
+
+/**
+ * Spawn with shell:false and binary streams. Used for `git cat-file --batch`
+ * and `docker buildx build` with a tar on stdin.
+ */
+export function runBinary(
+  file: string,
+  args: readonly string[],
+  opts: {
+    input?: Buffer;
+    env?: NodeJS.ProcessEnv;
+    cwd?: string;
+    timeoutMs?: number;
+  } = {},
+): Promise<RunBinaryResult> {
+  return new Promise((resolve) => {
+    const child = spawn(file, [...args], {
+      shell: false,
+      windowsHide: true,
+      env: opts.env ?? deployChildEnv(),
+      cwd: opts.cwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let settled = false;
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
+      resolve({ code, stdout: Buffer.concat(out), stderr: Buffer.concat(err) });
+    };
+    const timer = opts.timeoutMs
+      ? setTimeout(() => {
+        child.kill('SIGKILL');
+        finish(124);
+      }, opts.timeoutMs)
+      : null;
+    child.stdout?.on('data', (c: Buffer) => out.push(c));
+    child.stderr?.on('data', (c: Buffer) => err.push(c));
+    child.on('error', (e) => {
+      err.push(Buffer.from(e.message));
+      if (timer) clearTimeout(timer);
+      finish(1);
+    });
+    child.on('close', (code) => {
+      if (timer) clearTimeout(timer);
+      finish(code ?? 1);
+    });
+    if (opts.input && opts.input.length) {
+      child.stdin?.write(opts.input);
+    }
+    child.stdin?.end();
+  });
+}
+
+/**
+ * Read raw blob bytes with `git cat-file --batch` (no filters / EOL / attributes).
+ * `wants` are full 40-hex object ids. Returns a map or a refusal string.
+ */
+export async function catFileBatch(
+  repoDir: string,
+  wants: readonly string[],
+): Promise<Map<string, Buffer> | string> {
+  if (wants.length === 0) return new Map();
+  let git: string;
+  try { git = getHost().bin('git'); } catch { return 'git is not available'; }
+  const input = Buffer.from(wants.map((s) => `${s}\n`).join(''), 'utf8');
+  const r = await runBinary(git, ['-C', repoDir, 'cat-file', '--batch'], {
+    input,
+    timeoutMs: 120_000,
+  });
+  if (r.code !== 0) return `git cat-file failed: ${clean(r.stderr.toString('utf8').slice(0, 200))}`;
+  const map = new Map<string, Buffer>();
+  let offset = 0;
+  const buf = r.stdout;
+  while (offset < buf.length) {
+    const nl = buf.indexOf(0x0a, offset);
+    if (nl < 0) break;
+    const header = buf.slice(offset, nl).toString('utf8');
+    offset = nl + 1;
+    const parts = header.split(' ');
+    if (parts[1] === 'missing') return `git object missing: ${parts[0]}`;
+    if (parts.length < 3 || parts[1] !== 'blob') return `git cat-file returned a non-blob (${header})`;
+    const sha = parts[0]!;
+    const size = Number(parts[2]);
+    if (!Number.isFinite(size) || size < 0) return `git cat-file size unreadable (${header})`;
+    if (offset + size > buf.length) return 'git cat-file output truncated';
+    map.set(sha, buf.slice(offset, offset + size));
+    offset += size;
+    if (offset < buf.length && buf[offset] === 0x0a) offset += 1; // trailing LF after payload
+  }
+  for (const w of wants) {
+    if (!map.has(w)) return `git object missing: ${w}`;
+  }
+  return map;
+}
+
+/**
+ * Build a Docker context tar from git objects at `sha` for `contextDir`.
+ * Never reads the working tree. A string says why there is no tar.
+ */
+export async function contextTarFromGit(
+  repoDir: string,
+  sha: string,
+  contextDir: string,
+): Promise<{ tar: Buffer; digest: string } | string> {
+  if (!SHA_RE.test(sha)) return `git could not use merge ${sha.slice(0, 8)} (need a full 40-character commit id)`;
+  const host = getHost();
+  const kind = await host.execAsync('git', ['-C', repoDir, 'cat-file', '-t', sha], {
+    env: deployChildEnv(),
+  }).catch(() => null);
+  if (!kind || kind.code !== 0 || kind.stdout.trim() !== 'commit') {
+    return `git could not produce merge ${sha.slice(0, 8)}`;
+  }
+  const listed = await host.execAsync(
+    'git',
+    ['-C', repoDir, 'ls-tree', '-r', '-z', '--full-tree', sha, '--', contextDir],
+    { maxBuffer: 64 * 1024 * 1024, env: deployChildEnv() },
+  ).catch(() => null);
+  if (!listed || listed.code !== 0) return `git could not produce merge ${sha.slice(0, 8)}`;
+  const parsed = parseContextTree(listed.stdout, contextDir);
+  if (typeof parsed === 'string') return parsed;
+  const blobs = await catFileBatch(repoDir, parsed.map((e) => e.sha));
+  if (typeof blobs === 'string') return blobs;
+  const files = parsed.map((e) => ({
+    path: e.path,
+    mode: e.mode === '100755' ? 0o755 : 0o644,
+    body: blobs.get(e.sha)!,
+  }));
+  const tar = writeTar(files);
+  return { tar, digest: sha256(tar) };
+}
+
+/** Default Compose image name for a service when the recipe has no `image:`. */
+export function composeDefaultImage(project: string, service: string): string {
+  return `${project}-${service}`;
+}
+
+/** Pinned tag written by buildx before retagging to the compose default name. */
+export function p24ImageTag(service: string, sha: string): string {
+  return `timon-p24/${service}:${sha}`;
+}
+
+/**
+ * What an approval covers: full SHA, services, per-service context digests,
+ * runtime digest (live compose config with env resolution), and merge generation.
+ */
+export type DeployPlan = {
+  sha: string;
+  project: string;
+  services: readonly string[];
+  contextDigests: Readonly<Record<string, string>>;
+  runtimeDigest: string;
+  generation: number;
+  composePath: string;
+};
+
+/** Digest of `docker compose config --format json` on the live checkout WITH env resolution. */
+export async function runtimeDigestOf(
+  repoDir: string,
+  project: string,
+  composePath: string,
+  services: readonly string[],
+): Promise<string | null> {
   try {
-    const r = await getHost().execAsync(DOCKER_BIN, args, { cwd, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
-    return r.code === 0 && r.stdout.trim() ? r.stdout : null;
+    const r = await getHost().execAsync(
+      DOCKER_BIN,
+      composeArgs(composePath, project, 'config', '--format', 'json', ...services),
+      { cwd: repoDir, timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: deployChildEnv() },
+    );
+    if (r.code !== 0 || !r.stdout.trim()) return null;
+    return sha256(r.stdout);
   } catch {
     return null;
   }
 }
 
-/** Digest of the snapshot's resolved Compose model, null when Compose cannot resolve it. */
-async function modelOf(snap: DeploySnapshot): Promise<string | null> {
-  const out = await dockerOut(snapshotConfigArgs(snap.dir, snap.project, snap.services ?? []), snap.dir);
-  return out ? sha256(out) : null;
-}
-
-/**
- * The snapshot an approval covers, made before the card: the merge's files,
- * the live `.env`, the live project's name, and the digest of the Compose
- * model resolved on them (`.env` interpolation such as TIMON_HOST_HOME, env
- * files, includes). Nothing in the live checkout changes it afterwards. A
- * string says why there is none (no card is shown then).
- */
-export async function prepareDeploySnapshot(
+/** Per-service context digests from git objects, or null when any service fails. */
+export async function contextDigestsOf(
   repoDir: string,
   sha: string,
   services: readonly string[],
-): Promise<DeploySnapshot | string> {
-  const live = composeFile(repoDir);
-  if (!live) return 'the checkout has no compose file';
-  const liveModel = await dockerOut(['compose', '-f', live, 'config', '--format', 'json', ...services], repoDir);
-  let project = '';
-  try {
-    const name = (JSON.parse(liveModel ?? 'null') as { name?: unknown } | null)?.name;
-    if (typeof name === 'string' && /^[a-z0-9][a-z0-9_-]*$/.test(name)) project = name;
-  } catch { /* unreadable */ }
-  if (!project) return 'Compose could not resolve the checkout\'s project name';
-  const files = await snapshotFiles(repoDir, sha);
-  if (typeof files === 'string') return files;
-  const dispose = () => { rmSync(files.base, { recursive: true, force: true }); };
-  const refuse = (why: string): string => { dispose(); return why; };
-  const recipe = composeFile(files.tree);
-  if (!recipe) return refuse('the merge has no compose file');
-  // The recipe Compose reads must be the merge's own regular file.
-  const recipeReal = realOrNull(recipe);
-  if (!lstatOrNull(recipe)?.isFile() || recipeReal === null || !under(realOr(files.tree), recipeReal)) {
-    return refuse(`the merge's compose file ${basename(recipe)} is not a regular file of the merge`);
+): Promise<Record<string, string> | null> {
+  const out: Record<string, string> = {};
+  for (const service of services) {
+    const ctx = REBUILD_PROFILE[service];
+    if (!ctx) return null;
+    const built = await contextTarFromGit(repoDir, sha, ctx);
+    if (typeof built === 'string') return null;
+    out[service] = built.digest;
   }
-  const out = await dockerOut(snapshotConfigArgs(files.tree, project, services), files.tree);
-  if (!out) return refuse('Compose could not resolve the merge\'s model (an env file that is not committed?)');
-  let config: unknown = null;
-  try { config = JSON.parse(out); } catch { /* unreadable */ }
-  if (!config) return refuse('Compose answered no readable model for the merge');
-  const problem = snapshotProblem(config, files.tree, services);
-  if (problem) return refuse(`the merge cannot be built from its own files alone (${problem})`);
-  return { dir: files.tree, project, inputs: sha256(out), dispose, services };
+  return out;
 }
 
-function rebuildService(
+/**
+ * Compose project name from a trusted source: directory basename (Compose's
+ * default when the recipe has no `name:`), never from parsing agent-writable
+ * compose through a config call used only for the name.
+ */
+export function composeProjectName(repoDir: string): string {
+  const base = basename(repoDir).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  return /^[a-z0-9][a-z0-9_-]*$/.test(base) ? base : 'timon';
+}
+
+/**
+ * Plan an approval covers, made before the card. A string says why there is
+ * none (no card is shown then). Symlinks in the repo block the rebuild.
+ */
+export async function prepareDeployPlan(
+  repoDir: string,
+  sha: string,
+  services: readonly string[],
+  generation: number,
+  project: string = composeProjectName(repoDir),
+): Promise<DeployPlan | string> {
+  if (!SHA_RE.test(sha)) {
+    return `git could not use merge ${sha.slice(0, 8)} (need a full 40-character commit id)`;
+  }
+  const composePath = composeFile(repoDir);
+  if (!composePath) return 'the checkout has no compose file';
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(project)) return 'Compose project name is not usable';
+  const digests: Record<string, string> = {};
+  for (const service of services) {
+    const ctx = REBUILD_PROFILE[service];
+    if (!ctx) return `service ${service} is not in the fixed rebuild profile`;
+    const built = await contextTarFromGit(repoDir, sha, ctx);
+    if (typeof built === 'string') return built;
+    digests[service] = built.digest;
+  }
+  const runtime = await runtimeDigestOf(repoDir, project, composePath, services);
+  if (!runtime) return 'Compose could not resolve the live runtime model';
+  return {
+    sha,
+    project,
+    services,
+    contextDigests: digests,
+    runtimeDigest: runtime,
+    generation,
+    composePath,
+  };
+}
+
+export function bumpMergeGeneration(repoDir: string): number {
+  const next = (mergeGenerationByRepo.get(repoDir) ?? 0) + 1;
+  mergeGenerationByRepo.set(repoDir, next);
+  return next;
+}
+
+export function currentMergeGeneration(repoDir: string): number {
+  return mergeGenerationByRepo.get(repoDir) ?? 0;
+}
+
+/** Test helper: clear in-flight and generation state between cases. */
+export function resetDeployHookStateForTests(): void {
+  repoInFlight.clear();
+  mergeGenerationByRepo.clear();
+  handled.clear();
+}
+
+async function readIidFile(path: string): Promise<string | null> {
+  try {
+    const text = readFileSync(path, 'utf8').trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
+async function containerImageId(
+  project: string,
+  composePath: string,
+  service: string,
+  repoDir: string,
+): Promise<string | null> {
+  try {
+    const id = await getHost().execAsync(
+      DOCKER_BIN,
+      composeArgs(composePath, project, 'ps', '-q', '--no-deps', service),
+      { cwd: repoDir, timeout: 60_000, env: deployChildEnv() },
+    );
+    const cid = id.stdout.trim().split(/\s+/)[0];
+    if (id.code !== 0 || !cid) return null;
+    const insp = await getHost().execAsync(
+      DOCKER_BIN,
+      ['inspect', '-f', '{{.Image}}', cid],
+      { timeout: 60_000, env: deployChildEnv() },
+    );
+    return insp.code === 0 ? insp.stdout.trim() || null : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Build one service from a git-object tar, tag it as the compose default image,
+ * bring it up with --no-build, and verify the running container's image id.
+ * Never falls back to a live build.
+ */
+export async function deployServiceFromGit(
   repoDir: string,
   service: string,
+  plan: DeployPlan,
+): Promise<string | null> {
+  const ctx = REBUILD_PROFILE[service];
+  if (!ctx) return `service ${service} is not in the fixed rebuild profile`;
+  if (currentMergeGeneration(repoDir) !== plan.generation) {
+    return `a newer merge landed for ${repoDir}; this approved deploy was aborted`;
+  }
+  const built = await contextTarFromGit(repoDir, plan.sha, ctx);
+  if (typeof built === 'string') return built;
+  if (built.digest !== plan.contextDigests[service]) {
+    return `the build context of ${service} no longer matches the approved digest`;
+  }
+  if (currentMergeGeneration(repoDir) !== plan.generation) {
+    return `a newer merge landed for ${repoDir}; this approved deploy was aborted`;
+  }
+  const iidDir = mkdtempSync(join(tmpdir(), 'timon-iid-'));
+  const iidFile = join(iidDir, 'iid');
+  try {
+    let dockerBin = DOCKER_BIN;
+    try { dockerBin = getHost().bin('docker'); } catch { /* keep fallback */ }
+    const tag = p24ImageTag(service, plan.sha);
+    const build = await runBinary(
+      dockerBin,
+      ['buildx', 'build', '--load', '--network', 'host', '--iidfile', iidFile, '-t', tag, '-'],
+      { input: built.tar, cwd: repoDir, timeoutMs: 15 * 60_000 },
+    );
+    if (build.code !== 0) {
+      return `build of ${service} failed: ${clean(build.stderr.toString('utf8').slice(-1500) || `code ${build.code}`)}`;
+    }
+    const iid = await readIidFile(iidFile);
+    if (!iid) return `build of ${service} wrote no image id`;
+    const defaultImage = composeDefaultImage(plan.project, service);
+    const tagged = await runBinary(dockerBin, ['tag', iid, defaultImage], { timeoutMs: 60_000 });
+    if (tagged.code !== 0) {
+      return `tag of ${service} failed: ${clean(tagged.stderr.toString('utf8').slice(-500))}`;
+    }
+    if (currentMergeGeneration(repoDir) !== plan.generation) {
+      return `a newer merge landed for ${repoDir}; this approved deploy was aborted before up`;
+    }
+    const runtime = await runtimeDigestOf(repoDir, plan.project, plan.composePath, plan.services);
+    if (runtime !== plan.runtimeDigest) {
+      return 'the live Compose runtime model no longer matches the approval';
+    }
+    if (!(await checkoutIsAt(repoDir, plan.sha))) {
+      return `the checkout is no longer merge ${plan.sha.slice(0, 8)}`;
+    }
+    const up = await runBinary(
+      dockerBin,
+      composeArgs(
+        plan.composePath, plan.project,
+        'up', '-d', '--no-build', '--pull', 'never', '--no-deps', service,
+      ),
+      { cwd: repoDir, timeoutMs: 15 * 60_000 },
+    );
+    if (up.code !== 0) {
+      return `up of ${service} failed: ${clean(up.stderr.toString('utf8').slice(-1500) || `code ${up.code}`)}`;
+    }
+    const running = await containerImageId(plan.project, plan.composePath, service, repoDir);
+    if (!running || running !== iid) {
+      return `container image of ${service} does not match the built image id`;
+    }
+    return null;
+  } finally {
+    rmSync(iidDir, { recursive: true, force: true });
+  }
+}
+
+function rebuildServices(
+  repoDir: string,
   task: TaskRow,
-  sha: string,
-  snap: DeploySnapshot,
+  plan: DeployPlan,
   done: () => void,
 ): void {
-  const key = `${repoDir}::${service}`;
-  if (inFlight.has(key)) {
-    console.log(`[deploy] rebuild of ${service} already running — skip (approve the next merge once it finished)`);
-    done();
-    return;
-  }
-  inFlight.add(key);
-  console.log(`[deploy] rebuild of service \`${service}\` after person approval (merge ${sha.slice(0, 8)}, snapshot of ${repoDir})`);
-  void getHost().execAsync(
-    DOCKER_BIN,
-    composeArgs(snap.dir, snap.project, 'up', '-d', '--build', service),
-    { cwd: snap.dir, timeout: 15 * 60_000, maxBuffer: 16 * 1024 * 1024 },
-  ).then((r) => {
-    if (r.code !== 0) {
-      const stderr = r.stderr || r.stdout;
-      console.error(`[deploy] rebuild of ${service} failed: ${stderr.trim() || `code ${r.code}`}`);
+  // The per-repo lock is taken by handleMergeDeploy around this call.
+  console.log(`[deploy] deploy of ${plan.services.join(', ')} after person approval (merge ${plan.sha.slice(0, 8)}, git objects of ${repoDir})`);
+  void (async () => {
+    for (const service of plan.services) {
+      const err = await deployServiceFromGit(repoDir, service, plan);
+      if (err) {
+        const why = clean(err);
+        console.error(`[deploy] deploy of ${service} failed: ${why}`);
+        notifyUser(
+          `Deploy failed: ${service}`,
+          `The Docker deploy of service \`${service}\` after merge ${plan.sha.slice(0, 8)} ` +
+            `("${task.title}") failed.\n\n${why}\n\n${manualHint(repoDir, plan.services)}`,
+          {
+            taskId: task.id,
+            message: daemonMessage('deploy_rebuild_failed', {
+              service, sha: plan.sha.slice(0, 8), title: task.title, output: why, dir: repoDir,
+            }),
+          },
+        );
+        return;
+      }
+      console.log(`[deploy] service \`${service}\` built from git objects + restarted (merge ${plan.sha.slice(0, 8)})`);
       notifyUser(
-        `Rebuild failed: ${service}`,
-        `The Docker rebuild of service \`${service}\` after merge ${sha.slice(0, 8)} ` +
-          `("${task.title}") failed.\n\n${stderr.slice(-1500)}\n\n` +
-          `Manual rebuild: \`docker compose up -d --build ${service}\` (in ${repoDir}).`,
-        {
-          taskId: task.id,
-          message: daemonMessage('deploy_rebuild_failed', {
-            service, sha: sha.slice(0, 8), title: task.title, output: stderr.slice(-1500), dir: repoDir,
-          }),
-        },
+        `Deploy: \`${service}\` rebuilt ✅`,
+        `Merge ${plan.sha.slice(0, 8)} ("${task.title}") changed \`${service}\` → image ` +
+          `built from committed context files and restarted after your approval. The change is live.`,
+        { taskId: task.id, message: daemonMessage('deploy_rebuilt', { service, sha: plan.sha.slice(0, 8), title: task.title }) },
       );
-      return;
     }
-    console.log(`[deploy] service \`${service}\` rebuilt + restarted (merge ${sha.slice(0, 8)})`);
-    notifyUser(
-      `Deploy: \`${service}\` rebuilt ✅`,
-      `Merge ${sha.slice(0, 8)} ("${task.title}") changed \`${service}/\` → container ` +
-        `rebuilt and restarted after your approval. The change is live.`,
-      { taskId: task.id, message: daemonMessage('deploy_rebuilt', { service, sha: sha.slice(0, 8), title: task.title }) },
-    );
-  }).catch((err: unknown) => {
-    console.error(`[deploy] rebuild of ${service} could not run: ${(err as Error).message}`);
+  })().catch((err: unknown) => {
+    console.error(`[deploy] deploy could not run: ${clean((err as Error).message)}`);
   }).finally(() => {
-    inFlight.delete(key);
     done();
   });
 }
@@ -550,18 +771,16 @@ export type DeployHookPorts = {
     sha: string;
     services: string[];
     repoDir: string;
-    /** Digest of the snapshot's Compose model this card covers. */
-    inputs: string;
+    contextDigests: Readonly<Record<string, string>>;
+    runtimeDigest: string;
   }) => Promise<boolean>;
   changedFiles: (repoDir: string, sha: string) => Promise<string[]>;
-  /** Builds `service` from the snapshot; calls `done` once it finished or was skipped. */
-  rebuildService: (repoDir: string, service: string, task: TaskRow, sha: string, snap: DeploySnapshot, done: () => void) => void;
-  /** The live checkout is still the approved merge (`checkoutIsAt`). */
   checkoutIsAt: (repoDir: string, sha: string) => Promise<boolean>;
-  /** The snapshot an approval covers, or why there is none (`prepareDeploySnapshot`). */
-  snapshot: (repoDir: string, sha: string, services: readonly string[]) => Promise<DeploySnapshot | string>;
-  /** Digest of the snapshot's model now, null when unreadable. */
-  modelOf: (snap: DeploySnapshot) => Promise<string | null>;
+  preparePlan: (repoDir: string, sha: string, services: readonly string[], generation: number) => Promise<DeployPlan | string>;
+  runtimeDigestOf: (repoDir: string, project: string, composePath: string, services: readonly string[]) => Promise<string | null>;
+  contextDigestsOf: (repoDir: string, sha: string, services: readonly string[]) => Promise<Record<string, string> | null>;
+  mergeGeneration: (repoDir: string) => number;
+  deployServices: (repoDir: string, task: TaskRow, plan: DeployPlan, done: () => void) => void;
 };
 
 async function defaultAskPerson(ctx: {
@@ -570,7 +789,8 @@ async function defaultAskPerson(ctx: {
   sha: string;
   services: string[];
   repoDir: string;
-  inputs: string;
+  contextDigests: Readonly<Record<string, string>>;
+  runtimeDigest: string;
 }): Promise<boolean> {
   const decision = await requestPermission({
     mission_id: ctx.missionId,
@@ -581,7 +801,10 @@ async function defaultAskPerson(ctx: {
       sha: ctx.sha,
       title: ctx.task.title,
       repo: ctx.repoDir,
-      compose_config: ctx.inputs.slice(0, 16),
+      context_digests: Object.fromEntries(
+        Object.entries(ctx.contextDigests).map(([k, v]) => [k, v.slice(0, 16)]),
+      ),
+      runtime_digest: ctx.runtimeDigest.slice(0, 16),
       message: `Rebuild ${ctx.services.join(', ')} after merge ${ctx.sha.slice(0, 8)} ("${ctx.task.title}")?`,
     },
     tool_use_id: `deploy-rebuild-${ctx.missionId}-${ctx.sha.slice(0, 12)}-${randomUUID().slice(0, 8)}`,
@@ -593,10 +816,12 @@ const defaultPorts: DeployHookPorts = {
   isEnabled: () => settingBool('TIMON_DEPLOY_HOOK_ENABLED'),
   askPerson: defaultAskPerson,
   changedFiles: gitChangedFiles,
-  rebuildService,
   checkoutIsAt,
-  snapshot: prepareDeploySnapshot,
-  modelOf,
+  preparePlan: prepareDeployPlan,
+  runtimeDigestOf,
+  contextDigestsOf,
+  mergeGeneration: currentMergeGeneration,
+  deployServices: rebuildServices,
 };
 
 /**
@@ -611,9 +836,7 @@ export async function handleMergeDeploy(
   const task = dbApi.getTaskByMission(missionId);
   if (!task || task.type !== 'merge' || task.status !== 'DONE') return;
   const sha = task.merged_commit_sha;
-  if (!sha) return; // merge guard → no DONE without a sha, but stay defensive
-  // Anti-replay: only act on a FRESHLY finished merge. Avoids re-deploying
-  // an old merge if a late/replayed mission_complete comes up (e.g. at boot).
+  if (!sha) return;
   if (Date.now() - (task.updated_at ?? 0) > 10 * 60_000) return;
   handled.add(missionId);
 
@@ -625,80 +848,107 @@ export async function handleMergeDeploy(
 
   const changed = await ports.changedFiles(repoDir, sha);
   if (changed.length === 0) return;
-  const topDirs = new Set<string>(changed.map((f) => f.split('/')[0] ?? '').filter(Boolean));
-
-  // Docker containers → rebuild only after person approval. Gated on the
-  // presence of a docker-compose.yml at the root of the repo (projects without
-  // compose are ignored silently).
+  const { services, notifyDirs } = servicesForChanges(changed);
   const hasCompose = composeFile(repoDir) !== null;
-  const services = hasCompose
-    ? [...new Set([...topDirs].filter((d) => DOCKER_DIRS[d]).map((d) => DOCKER_DIRS[d]!))]
-    : [];
+  const rebuildable = hasCompose ? services : [];
 
-  // orchestrator/ → notification only (never a build: restart = death of the missions).
-  const notifyDirs = [...topDirs].filter((d) => NOTIFY_ONLY_DIRS.has(d));
   if (notifyDirs.length) {
-    console.log(`[deploy] merge ${sha.slice(0, 8)} touched ${notifyDirs.join(', ')}/ → orchestrator restart notice`);
+    console.log(`[deploy] merge ${sha.slice(0, 8)} touched ${notifyDirs.join(', ')}/ → restart notice`);
     const notice = restartRequiredNotice(sha, task.title, notifyDirs);
     notifyUser(notice.title, notice.body, { taskId: task.id, message: notice.message });
   }
 
-  // Last: it waits for a person, and the notice above must not.
-  let snap: DeploySnapshot | null = null;
-  let left = services.length;
+  let plan: DeployPlan | null = null;
   await rebuildAfterApproval({
     enabled: ports.isEnabled(),
-    services,
-    // The card names one merge, so the build is that merge: a snapshot of its
-    // commit (and of the .env of that moment) made before the card, which
-    // nothing in the live checkout changes afterwards. After the click, the
-    // checkout must still be at the merge (no newer one rolled back) and the
-    // snapshot must still resolve to the model the card covered.
+    // One logical rebuild for the whole plan; deployServices walks every service.
+    services: rebuildable.length ? [rebuildable[0]!] : [],
     askPerson: async () => {
-      const prepared = await ports.snapshot(repoDir, sha, services);
+      const generation = bumpMergeGeneration(repoDir);
+      const prepared = await ports.preparePlan(repoDir, sha, rebuildable, generation);
       if (typeof prepared === 'string') {
         const why = clean(prepared);
-        console.warn(`[deploy] no snapshot of merge ${sha.slice(0, 8)}: ${why} — no card, no build`);
+        console.warn(`[deploy] no plan for merge ${sha.slice(0, 8)}: ${why} — no card, no build`);
         notifyUser(
-          `Rebuild not offered: ${services.join(', ')}`,
+          `Rebuild not offered: ${rebuildable.join(', ')}`,
           `Merge ${sha.slice(0, 8)} ("${task.title}") cannot be rebuilt from its commit: ${why}. ` +
-            `Manual rebuild: \`docker compose up -d --build ${services.join(' ')}\` (in ${repoDir}).`,
+            manualHint(repoDir, rebuildable),
           { taskId: task.id },
         );
         return false;
       }
-      snap = prepared;
+      if (!(await ports.checkoutIsAt(repoDir, sha))) {
+        console.warn(`[deploy] ${repoDir} is not at merge ${sha.slice(0, 8)} before the card — no card`);
+        notifyUser(
+          `Rebuild not offered: ${rebuildable.join(', ')}`,
+          `The checkout in ${repoDir} is not merge ${sha.slice(0, 8)} ("${task.title}"), so no rebuild card was shown. ` +
+            manualHint(repoDir, rebuildable),
+          { taskId: task.id },
+        );
+        return false;
+      }
+      plan = prepared;
       let go = false;
       try {
-        if (!(await ports.askPerson({ missionId, task, sha, services, repoDir, inputs: prepared.inputs }))) return false;
-        // The checkout last, after every other await: the build starts right
-        // after it, so a merge landing meanwhile is not rolled back.
-        go = (await ports.modelOf(prepared)) === prepared.inputs && await ports.checkoutIsAt(repoDir, sha);
+        if (!(await ports.askPerson({
+          missionId,
+          task,
+          sha,
+          services: rebuildable,
+          repoDir,
+          contextDigests: prepared.contextDigests,
+          runtimeDigest: prepared.runtimeDigest,
+        }))) return false;
+
+        if (ports.mergeGeneration(repoDir) !== prepared.generation) {
+          console.warn(`[deploy] a newer merge landed for ${repoDir} — approved deploy aborted`);
+          notifyUser(
+            `Rebuild not started: ${rebuildable.join(', ')}`,
+            `A newer merge landed for ${repoDir} before the approved rebuild of ${sha.slice(0, 8)} ("${task.title}") could start. ` +
+              manualHint(repoDir, rebuildable),
+            { taskId: task.id },
+          );
+          return false;
+        }
+
+        const runtimeNow = await ports.runtimeDigestOf(
+          repoDir, prepared.project, prepared.composePath, prepared.services,
+        );
+        const contextsNow = await ports.contextDigestsOf(repoDir, sha, prepared.services);
+        const sameRuntime = runtimeNow === prepared.runtimeDigest;
+        const sameContexts = !!contextsNow
+          && prepared.services.every((s) => contextsNow[s] === prepared.contextDigests[s]);
+        go = sameRuntime && sameContexts && await ports.checkoutIsAt(repoDir, sha)
+          && ports.mergeGeneration(repoDir) === prepared.generation;
         if (go) return true;
-        console.warn(`[deploy] ${repoDir} is no longer at merge ${sha.slice(0, 8)} or its snapshot changed — no build started`);
+        console.warn(`[deploy] ${repoDir} is no longer at merge ${sha.slice(0, 8)} or its digests changed — no build started`);
         notifyUser(
-          `Rebuild not started: ${services.join(', ')}`,
-          `The checkout in ${repoDir} is no longer merge ${sha.slice(0, 8)} ("${task.title}"), or the snapshot ` +
-            `made for the card no longer resolves to the same Compose model, so the approved rebuild did not ` +
-            `start. Manual rebuild: \`docker compose up -d --build ${services.join(' ')}\` (in ${repoDir}).`,
+          `Rebuild not started: ${rebuildable.join(', ')}`,
+          `The checkout in ${repoDir} is no longer merge ${sha.slice(0, 8)} ("${task.title}"), or the runtime / ` +
+            `context digests made for the card no longer match, so the approved rebuild did not start. ` +
+            manualHint(repoDir, rebuildable),
           { taskId: task.id },
         );
         return false;
       } finally {
-        if (!go) prepared.dispose();
+        if (!go) plan = null;
       }
     },
-    rebuild: (service) => {
-      const current = snap!;
-      ports.rebuildService(repoDir, service, task, sha, current, () => {
-        left -= 1;
-        if (left === 0) current.dispose();
+    rebuild: () => {
+      if (!plan) return;
+      if (repoInFlight.has(repoDir)) {
+        console.log(`[deploy] a deploy for ${repoDir} is already running — skip`);
+        return;
+      }
+      repoInFlight.add(repoDir);
+      ports.deployServices(repoDir, task, plan, () => {
+        repoInFlight.delete(repoDir);
       });
     },
   });
 }
 
-/** The notice a merge that touched the daemon's own folders posts, with this machine's restart line. */
+/** The notice a merge that touched unmapped folders posts, with this machine's restart line. */
 export function restartRequiredNotice(sha: string, title: string, dirs: readonly string[]): {
   title: string; body: string; message: ReturnType<typeof daemonMessage>;
 } {
@@ -717,14 +967,8 @@ export function restartRequiredNotice(sha: string, title: string, dirs: readonly
 export function startDeployHook(): () => void {
   const onBusEvent = (ev: BusEvent) => {
     if (ev.kind !== 'mission_complete' || ev.status !== 'completed') return;
-    // No guard on `ev.reason` here: a merge mission killed by the quota
-    // exits as `completed` (exit 0) but the dispatcher, registered BEFORE this
-    // handler, will already have set its task to BLOCKED — `handleMergeDeploy`
-    // filters it on `status === 'DONE'` + sha present. An `ev.reason` guard
-    // would even be wrong: if the agent wrote `timon task done --merged-sha`
-    // THEN got killed, the merge is real and must still ask before rebuild.
     handleMergeDeploy(ev.missionId).catch((err) =>
-      console.error(`[deploy] handler error for ${ev.missionId}: ${(err as Error).message}`),
+      console.error(`[deploy] handler error for ${ev.missionId}: ${clean((err as Error).message)}`),
     );
   };
   bus.on('event', onBusEvent);

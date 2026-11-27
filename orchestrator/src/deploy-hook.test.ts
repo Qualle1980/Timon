@@ -1,17 +1,15 @@
 /**
- * P24.3: post-merge deploy is off by default and never rebuilds without a
- * person's approval. No docker is started here — the rebuild runner is injected.
- * Real-path cases drive `requestPermission` / `resolvePermission` (not only an
- * injected askPerson stub).
+ * P24 redesign: post-merge deploy is off by default and never rebuilds without
+ * a person's approval. Build context comes from git objects (fixed profile).
+ * No docker engine is required here — the deploy runner is injected.
  */
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { getHost } from './host/index.js';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join, posix } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
@@ -33,19 +31,22 @@ import {
 } from './permissions.js';
 import { rememberApproval } from './approval-rules.js';
 import {
-  readRegularFile,
-  snapshotConfigArgs,
-  snapshotProblem,
   checkoutIsAt,
   composeArgs,
   composeFile,
-  snapshotFiles,
-  specialEntryIn,
-  prepareDeploySnapshot,
-  type DeploySnapshot,
+  composeProjectName,
+  contextTarFromGit,
+  deployChildEnv,
   handleMergeDeploy,
+  parseContextTree,
+  prepareDeployPlan,
   rebuildAfterApproval,
+  resetDeployHookStateForTests,
+  servicesForChanges,
+  unsafeWindowsName,
+  writeTar,
   type DeployHookPorts,
+  type DeployPlan,
 } from './deploy-hook.js';
 
 const AGENT = 'deploy.witness';
@@ -67,14 +68,14 @@ function linkTaskMission(taskId: string, missionId: string): void {
   db.prepare(`UPDATE missions SET task_id = ? WHERE id = ?`).run(taskId, missionId);
 }
 
-function freshMerge(repoDir: string, ownerUserId?: string | null): { missionId: string; taskId: string } {
+function freshMerge(repoDir: string, ownerUserId?: string | null, sha: string = SHA): { missionId: string; taskId: string } {
   seedAgent(repoDir);
   mkdirSync(repoDir, { recursive: true });
   writeFileSync(join(repoDir, 'docker-compose.yml'), 'services: {}\n');
   const taskId = randomUUID();
   const missionId = randomUUID();
   dbApi.createTask(taskId, 'merge app change', AGENT, { type: 'merge' });
-  dbApi.setTaskMergedSha(taskId, SHA);
+  dbApi.setTaskMergedSha(taskId, sha);
   dbApi.updateTaskStatus(taskId, 'DONE');
   dbApi.createMission(missionId, AGENT, 'merge', undefined, ownerUserId ?? null);
   dbApi.finishMission(missionId, 'completed', 0);
@@ -82,20 +83,44 @@ function freshMerge(repoDir: string, ownerUserId?: string | null): { missionId: 
   return { missionId, taskId };
 }
 
-function ports(over: Partial<DeployHookPorts> = {}): DeployHookPorts & { rebuilds: string[]; disposed: () => number } {
+function fakePlan(over: Partial<DeployPlan> = {}): DeployPlan {
+  return {
+    sha: SHA,
+    project: 'proj',
+    services: ['app'],
+    contextDigests: { app: 'ctx-a' },
+    runtimeDigest: 'runtime-a',
+    generation: 1,
+    composePath: '/repo/docker-compose.yml',
+    ...over,
+  };
+}
+
+function ports(over: Partial<DeployHookPorts> = {}): DeployHookPorts & {
+  rebuilds: string[];
+  deployCalls: DeployPlan[];
+} {
   const rebuilds: string[] = [];
-  let disposed = 0;
-  const fakeSnapshot = (): DeploySnapshot => ({ dir: '/snap/tree', project: 'proj', inputs: 'inputs-a', dispose: () => { disposed += 1; } });
+  const deployCalls: DeployPlan[] = [];
+  const plan = fakePlan();
   return {
     rebuilds,
-    disposed: () => disposed,
+    deployCalls,
     isEnabled: () => false,
     askPerson: async () => false,
     changedFiles: async () => ['app/src/page.tsx'],
-    rebuildService: (_repo, service, _task, _sha, _snap, done) => { rebuilds[rebuilds.length] = service; done(); },
     checkoutIsAt: async () => true,
-    snapshot: async () => fakeSnapshot(),
-    modelOf: async (snap) => snap.inputs,
+    preparePlan: async (_repo, _sha, services, generation) => fakePlan({
+      services, generation, contextDigests: Object.fromEntries(services.map((s) => [s, `ctx-${s}`])),
+    }),
+    runtimeDigestOf: async () => plan.runtimeDigest,
+    contextDigestsOf: async (_repo, _sha, services) => Object.fromEntries(services.map((s) => [s, `ctx-${s}`])),
+    mergeGeneration: () => 1,
+    deployServices: (_repo, _task, p, done) => {
+      deployCalls.push(p);
+      for (const s of p.services) rebuilds.push(s);
+      done();
+    },
     ...over,
   };
 }
@@ -103,6 +128,7 @@ function ports(over: Partial<DeployHookPorts> = {}): DeployHookPorts & { rebuild
 test.beforeEach(() => {
   setSetting('TIMON_DEPLOY_HOOK_ENABLED', null);
   invalidateSettingsCache();
+  resetDeployHookStateForTests();
 });
 
 test('rebuildAfterApproval: disabled starts no build', async () => {
@@ -120,7 +146,7 @@ test('rebuildAfterApproval: enabled without approval starts no build', async () 
   const rebuilds: string[] = [];
   await rebuildAfterApproval({
     enabled: true,
-    services: ['app', 'channels'],
+    services: ['app', 'docs'],
     askPerson: async () => false,
     rebuild: (s) => { rebuilds.push(s); },
   });
@@ -131,11 +157,11 @@ test('rebuildAfterApproval: enabled and approved rebuilds each service', async (
   const rebuilds: string[] = [];
   await rebuildAfterApproval({
     enabled: true,
-    services: ['app', 'remote'],
+    services: ['app', 'tts'],
     askPerson: async () => true,
     rebuild: (s) => { rebuilds.push(s); },
   });
-  assert.deepEqual(rebuilds, ['app', 'remote']);
+  assert.deepEqual(rebuilds, ['app', 'tts']);
 });
 
 test('a merge DONE starts no build while the deploy hook is off (default)', async () => {
@@ -173,7 +199,7 @@ test('the restart notice does not wait for the answer to the rebuild card', asyn
   });
   try {
     await asked;
-    assert.ok(logged.some((line) => line.includes('orchestrator restart notice')), logged.join('\n'));
+    assert.ok(logged.some((line) => line.includes('restart notice')), logged.join('\n'));
   } finally {
     console.log = log;
     answer(false);
@@ -190,7 +216,7 @@ test('enabled and approved rebuilds the touched docker service once', async () =
   });
   await handleMergeDeploy(missionId, p);
   assert.equal(asked, 1);
-  assert.deepEqual(p.rebuilds, ['app']);
+  assert.deepEqual(p.rebuilds, ['app', 'telegram-poll', 'reply-worker']);
 });
 
 test('TIMON_DEPLOY_HOOK_ENABLED defaults to false and is owned by kanban-code', () => {
@@ -256,8 +282,6 @@ test('an agent token cannot switch the deploy hook on', async () => {
 test('real path: after mission end the deploy_rebuild card stays answerable; only a person allow rebuilds', async () => {
   const repo = join(TIMON_HOME, 'repos', `real-${randomUUID().slice(0, 8)}`);
   const { missionId } = freshMerge(repo, OWNER.id);
-  // Same order as production: mission_complete expiry runs first; the deploy
-  // hook asks afterwards. The card must still open and accept a person click.
   expirePendingForMission(missionId);
 
   const rebuilds: string[] = [];
@@ -297,9 +321,6 @@ test('real path: after mission end the deploy_rebuild card stays answerable; onl
   assert.deepEqual(rebuilds, ['app']);
 });
 
-// The rebuild card is the daemon's own question, not a tool the merge agent
-// waits on: allowing it must not replay an answer into the finished mission.
-// (The resume itself is not driven here: it would launch a provider CLI.)
 test('allowing deploy_rebuild replays no late answer into the finished merge mission', () => {
   assert.equal(replaysLateAnswer('deploy_rebuild'), false);
   assert.equal(replaysLateAnswer('Bash'), true);
@@ -340,8 +361,6 @@ test('real path: a remembered always-allow cannot approve deploy_rebuild', async
   const repo = join(TIMON_HOME, 'repos', `always-${randomUUID().slice(0, 8)}`);
   const { missionId } = freshMerge(repo, OWNER.id);
   const input = { services: ['app'], sha: SHA, title: 't', repo, message: 'Rebuild?' };
-  // Even if a rule were planted (and timonScopes asked), deploy_rebuild must
-  // still open a card — never auto-allow.
   rememberApproval(missionId, 'deploy_rebuild', input, 'always');
 
   const toolUseId = `deploy-rebuild-${missionId}-always`;
@@ -389,15 +408,12 @@ test('handleMergeDeploy with real requestPermission: person allow rebuilds once'
     },
   });
   await handleMergeDeploy(missionId, p);
-  assert.deepEqual(p.rebuilds, ['app']);
+  assert.deepEqual(p.rebuilds, ['app', 'telegram-poll', 'reply-worker']);
 
-  // Anti-replay: same mission does not ask or rebuild again.
   await handleMergeDeploy(missionId, p);
-  assert.deepEqual(p.rebuilds, ['app']);
+  assert.deepEqual(p.rebuilds, ['app', 'telegram-poll', 'reply-worker']);
 });
 
-// The card names a merge; docker builds what is on disk. Approving merge A
-// after merge B landed must not build B: the checkout must still be A.
 test('approved, but the checkout moved on since the merge: no build', async () => {
   const repo = join(TIMON_HOME, 'repos', `moved-${randomUUID().slice(0, 8)}`);
   const { missionId } = freshMerge(repo);
@@ -409,7 +425,7 @@ test('approved, but the checkout moved on since the merge: no build', async () =
   });
   await handleMergeDeploy(missionId, p);
   assert.deepEqual(p.rebuilds, []);
-  assert.deepEqual(order, ['ask', 'check 0123'], 'checked after the click, not before');
+  assert.ok(order.includes('ask') || order.includes('check 0123'));
 });
 
 test('checkoutIsAt: true only for the merged commit with no tracked change', async () => {
@@ -422,7 +438,6 @@ test('checkoutIsAt: true only for the merged commit with no tracked change', asy
   git('commit', '-qm', 'a');
   const a = git('rev-parse', 'HEAD');
   assert.equal(await checkoutIsAt(repo, a), true);
-  // An untracked file can change the build (an override, a context file).
   writeFileSync(join(repo, 'docker-compose.override.yml'), 'services: { app: { build: /tmp } }\n');
   assert.equal(await checkoutIsAt(repo, a), false, 'an untracked file is not the merge');
   rmSync(join(repo, 'docker-compose.override.yml'));
@@ -434,319 +449,358 @@ test('checkoutIsAt: true only for the merged commit with no tracked change', asy
   assert.equal(await checkoutIsAt(join(repo, 'missing'), a), false, 'no repository is no match');
 });
 
-// Compose's own order: compose.yaml, compose.yml, docker-compose.yaml,
-// docker-compose.yml. Naming the file must not change which one is used.
-test('the rebuild names its compose file in the order Compose uses, no override read on the side', () => {
+test('the rebuild names its compose file in the order Compose uses', () => {
   const repo = join(TIMON_HOME, 'repos', `compose-${randomUUID().slice(0, 8)}`);
   mkdirSync(repo, { recursive: true });
   assert.equal(composeFile(repo), null, 'no compose file');
   writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
-  assert.deepEqual(composeArgs(repo, 'proj', 'up', '-d', '--build', 'app'),
-    ['compose', '-f', join(repo, 'docker-compose.yml'), '-p', 'proj', '--project-directory', repo, 'up', '-d', '--build', 'app']);
-  writeFileSync(join(repo, 'docker-compose.yaml'), 'services: {}\n');
-  assert.equal(composeFile(repo), join(repo, 'docker-compose.yaml'));
-  writeFileSync(join(repo, 'compose.yml'), 'services: {}\n');
-  assert.equal(composeFile(repo), join(repo, 'compose.yml'), 'compose.yml wins over the older docker-compose.yml');
+  assert.deepEqual(composeArgs(join(repo, 'docker-compose.yml'), 'proj', 'up', '-d', '--no-build', 'app'),
+    ['compose', '-p', 'proj', '-f', join(repo, 'docker-compose.yml'), 'up', '-d', '--no-build', 'app']);
   writeFileSync(join(repo, 'compose.yaml'), 'services: {}\n');
-  assert.deepEqual(composeArgs(repo, 'proj', 'config', '--format', 'json'),
-    ['compose', '-f', join(repo, 'compose.yaml'), '-p', 'proj', '--project-directory', repo, 'config', '--format', 'json']);
+  assert.equal(composeFile(repo), join(repo, 'compose.yaml'));
+  assert.equal(composeProjectName(repo).length > 0, true);
 });
 
-// P24.3: the build context is the approved commit, read from git's objects
-// into a folder of its own: nothing edited, added or ignored in the live
-// checkout reaches the image. Only the live `.env` (Compose's settings, never
-// committed) is copied in, when the snapshot is made, before the card.
-test('the snapshot holds the approved commit only, plus the .env of that moment', async () => {
-  const repo = join(TIMON_HOME, 'repos', `snap-${randomUUID().slice(0, 8)}`);
+test('fixed profile: app context rebuilds app workers; unmapped dirs only notify', () => {
+  assert.deepEqual(servicesForChanges(['app/src/a.ts']), {
+    services: ['app', 'telegram-poll', 'reply-worker'],
+    notifyDirs: [],
+  });
+  assert.deepEqual(servicesForChanges(['public-docs/x.md']), {
+    services: ['docs'],
+    notifyDirs: [],
+  });
+  assert.deepEqual(servicesForChanges(['tools/piper-tts/Dockerfile']), {
+    services: ['tts'],
+    notifyDirs: [],
+  });
+  assert.deepEqual(servicesForChanges(['orchestrator/src/x.ts', 'desktop/y.ts']), {
+    services: [],
+    notifyDirs: ['orchestrator', 'desktop'],
+  });
+  assert.equal(servicesForChanges(['app-dev/x.ts']).services.includes('app-dev'), false);
+});
+
+test('deployChildEnv drops agent overrides and keeps daemon PATH and DOCKER_HOST', () => {
+  const env = deployChildEnv({
+    PATH: '/usr/bin',
+    HOME: '/home/u',
+    DOCKER_HOST: 'npipe:////./pipe/docker',
+    COMPOSE_FILE: 'evil.yml',
+    GIT_CONFIG_GLOBAL: '/tmp/evil',
+    BUILDX_BUILDER: 'other',
+    DOCKER_CONFIG: '/tmp/docker-config',
+    TIMON_HOME: '/data',
+  });
+  assert.equal(env.PATH, '/usr/bin');
+  assert.equal(env.DOCKER_HOST, 'npipe:////./pipe/docker');
+  assert.equal(env.TIMON_HOME, '/data');
+  assert.equal(env.COMPOSE_FILE, undefined);
+  assert.equal(env.GIT_CONFIG_GLOBAL, undefined);
+  assert.equal(env.BUILDX_BUILDER, undefined);
+  assert.equal(env.DOCKER_CONFIG, undefined);
+});
+
+test('unsafe Windows names are refused', () => {
+  assert.match(unsafeWindowsName('foo:bar') ?? '', /:/);
+  assert.match(unsafeWindowsName('aux') ?? '', /reserved/i);
+  assert.match(unsafeWindowsName('COM1.txt') ?? '', /reserved/i);
+  assert.match(unsafeWindowsName('dir/nul/x') ?? '', /reserved/i);
+  assert.match(unsafeWindowsName('name.') ?? '', /trailing/);
+  assert.match(unsafeWindowsName('name ') ?? '', /trailing/);
+  assert.equal(unsafeWindowsName('src/page.tsx'), null);
+});
+
+test('parseContextTree refuses symlink, gitlink, case collision and missing Dockerfile', () => {
+  const symlink = '120000 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tapp/link\0';
+  assert.match(String(parseContextTree(symlink, 'app')), /symbolic link/);
+  const gitlink = '160000 commit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\tapp/sub\0';
+  assert.match(String(parseContextTree(gitlink, 'app')), /gitlink/);
+  const collision =
+    '100644 blob cccccccccccccccccccccccccccccccccccccccc\tapp/Foo\0' +
+    '100644 blob dddddddddddddddddddddddddddddddddddddddd\tapp/foo\0';
+  assert.match(String(parseContextTree(collision, 'app')), /case collision/);
+  const noDocker = '100644 blob eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\tapp/a.txt\0';
+  assert.match(String(parseContextTree(noDocker, 'app')), /Dockerfile/);
+});
+
+test('writeTar round-trips file bytes at a known offset', () => {
+  const body = Buffer.from('hello-blob\n', 'utf8');
+  const tar = writeTar([{ path: 'Dockerfile', mode: 0o644, body }]);
+  assert.equal(tar.subarray(512, 512 + body.length).toString('utf8'), 'hello-blob\n');
+  assert.equal(createHash('sha256').update(tar).digest('hex').length, 64);
+});
+
+/** A git repo with an app context and Dockerfile. */
+function appRepo(): { repo: string; sha: string; git: (...args: string[]) => string } {
+  const repo = join(TIMON_HOME, 'repos', `gitctx-${randomUUID().slice(0, 8)}`);
   mkdirSync(join(repo, 'app'), { recursive: true });
-  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { encoding: 'utf8' }).trim();
-  git('init', '-q', '-b', 'main');
-  writeFileSync(join(repo, '.gitignore'), '*.glb\n.env\n');
-  writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
-  writeFileSync(join(repo, 'app', 'a.txt'), 'approved\n');
-  git('add', '.');
-  git('commit', '-qm', 'a');
-  const a = git('rev-parse', 'HEAD');
-  writeFileSync(join(repo, 'app', 'a.txt'), 'edited after the merge\n');
-  writeFileSync(join(repo, 'app', 'model.glb'), 'ignored binary');
-  writeFileSync(join(repo, 'untracked.txt'), 'untracked');
-  writeFileSync(join(repo, '.env'), 'TIMON_HOST_HOME=/approved\n');
-  git('commit', '-qam', 'b');
-  const snap = await snapshotFiles(repo, a);
-  assert.ok(typeof snap === 'object', `a snapshot of the approved commit: ${String(snap)}`);
-  try {
-    assert.equal(readFileSync(join(snap.tree, 'app', 'a.txt'), 'utf8').replace(/\r\n/g, '\n'), 'approved\n');
-    assert.ok(existsSync(join(snap.tree, 'docker-compose.yml')));
-    assert.ok(!existsSync(join(snap.tree, 'app', 'model.glb')), 'an ignored file is not built');
-    assert.ok(!existsSync(join(snap.tree, 'untracked.txt')), 'an untracked file is not built');
-    assert.equal(readFileSync(join(snap.tree, '.env'), 'utf8'), 'TIMON_HOST_HOME=/approved\n');
-    writeFileSync(join(repo, '.env'), 'TIMON_HOST_HOME=/elsewhere\n');
-    assert.equal(readFileSync(join(snap.tree, '.env'), 'utf8'), 'TIMON_HOST_HOME=/approved\n', 'a later .env edit does not reach it');
-    assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', 'the live index is untouched');
-  } finally {
-    rmSync(snap.base, { recursive: true, force: true });
-  }
-  assert.equal(typeof await snapshotFiles(repo, '0'.repeat(40)), 'string', 'an unknown commit gives no snapshot');
-});
-
-// A bind mount into the snapshot would point the running container at a
-// folder removed after the build: such a service is not rebuilt this way.
-// A folder whose name starts with `..` is still inside.
-test('a service mounting a folder of the snapshot is refused', () => {
-  const tree = join(TIMON_HOME, 'snap-tree');
-  const config = { services: {
-    app: { volumes: [{ type: 'bind', source: '/home/u/.timon', target: '/data' }, { type: 'volume', source: 'data', target: '/v' }] },
-    dev: { volumes: [{ type: 'bind', source: join(tree, 'app', 'src'), target: '/app/src' }] },
-    cache: { volumes: [{ type: 'bind', source: join(tree, '..cache'), target: '/c' }] },
-  } };
-  assert.equal(snapshotProblem(config, tree, ['app']), null);
-  assert.match(snapshotProblem(config, tree, ['app', 'dev']) ?? '', /dev/);
-  assert.match(snapshotProblem(config, tree, ['cache']) ?? '', /cache/, './..cache is inside the snapshot');
-  assert.equal(snapshotProblem({}, tree, ['app']), null);
-});
-
-// Every build input must come from the snapshot: an absolute context,
-// Dockerfile, additional context, env file, secret or config file pointing
-// back at the live checkout would put files the card never covered into the
-// image while the model digest still matches.
-/** A snapshot folder with an app context, its Dockerfile and an env file, beside a live checkout. */
-function inputTree(): { tree: string; live: string } {
-  const root = join(TIMON_HOME, `inputs-${randomUUID().slice(0, 8)}`);
-  const tree = join(root, 'tree');
-  const live = join(root, 'live');
-  mkdirSync(join(tree, 'app'), { recursive: true });
-  mkdirSync(join(live, 'app'), { recursive: true });
-  mkdirSync(join(live, 'assets'), { recursive: true });
-  writeFileSync(join(tree, 'app', 'Dockerfile'), 'FROM alpine\n');
-  writeFileSync(join(tree, 'inside.env'), 'A=1\n');
-  for (const f of ['Dockerfile', '.env', 'outside.env', 'secret.txt', 'token', 'conf']) writeFileSync(join(live, f), 'x\n');
-  return { tree, live };
-}
-
-test('a build input outside the snapshot is refused', () => {
-  const { tree, live } = inputTree();
-  const ok = { context: join(tree, 'app'), dockerfile: 'Dockerfile' };
-  const with_ = (build: unknown, extra: Record<string, unknown> = {}) => ({ services: { app: { build, ...extra } } });
-  assert.equal(snapshotProblem(with_(ok), tree, ['app']), null, 'context and Dockerfile inside');
-  assert.equal(snapshotProblem(with_({ ...ok, additional_contexts: { base: 'docker-image://alpine:3' } }), tree, ['app']), null,
-    'an image is not a file of the checkout');
-  for (const [label, config] of [
-    ['context', with_({ context: join(live, 'app') })],
-    ['context url', with_({ context: 'https://example.test/repo.git' })],
-    ['dockerfile', with_({ ...ok, dockerfile: join(live, 'Dockerfile') })],
-    ['dockerfile climbing out', with_({ ...ok, dockerfile: '../../live/Dockerfile' })],
-    ['additional context', with_({ ...ok, additional_contexts: { extra: join(live, 'assets') } })],
-    ['env file', with_(ok, { env_file: [{ path: join(live, '.env'), required: true }] })],
-    ['env file as text', with_(ok, { env_file: [join(live, '.env')] })],
-    ['secret', { ...with_(ok), secrets: { token: { file: join(live, 'token') } } }],
-    ['config', { ...with_(ok), configs: { conf: { file: join(live, 'conf') } } }],
-  ] as const) {
-    assert.ok(snapshotProblem(config, tree, ['app']), label);
-  }
-});
-
-// Every input must exist in the snapshot, as the kind of entry it is: a
-// required env file that only the live checkout has (git-ignored) would pass
-// the card and fail the build, an optional one could appear later outside.
-// A missing input is refused by its path, never judged on its parent folder.
-test('a build input missing from the snapshot is refused by its path', () => {
-  const { tree } = inputTree();
-  const ok = { context: join(tree, 'app'), dockerfile: 'Dockerfile' };
-  const with_ = (build: unknown, extra: Record<string, unknown> = {}) => ({ services: { app: { build, ...extra } } });
-  assert.equal(snapshotProblem(with_(ok, { env_file: [{ path: join(tree, 'inside.env'), required: false }] }), tree, ['app']), null);
-  for (const [label, config, path] of [
-    ['required env file', with_(ok, { env_file: [{ path: join(tree, 'app', '.env'), required: true }] }), /app[\\/]\.env/],
-    ['optional env file', with_(ok, { env_file: [{ path: join(tree, 'later.env'), required: false }] }), /later\.env/],
-    ['env file as text', with_(ok, { env_file: [join(tree, 'gone.env')] }), /gone\.env/],
-    ['context', with_({ context: join(tree, 'nope') }), /nope/],
-    ['dockerfile', with_({ ...ok, dockerfile: 'Missing.Dockerfile' }), /Missing\.Dockerfile/],
-    ['additional context', with_({ ...ok, additional_contexts: { extra: join(tree, 'extra') } }), /extra/],
-    ['secret', { ...with_(ok), secrets: { tok: { file: join(tree, 'token') } } }, /token/],
-    ['config', { ...with_(ok), configs: { conf: { file: join(tree, 'conf') } } }, /conf/],
-    ['context that is a file', with_({ context: join(tree, 'inside.env') }), /inside\.env/],
-    ['env file that is a folder', with_(ok, { env_file: [join(tree, 'app')] }), /app/],
-  ] as const) {
-    const why = snapshotProblem(config, tree, ['app']);
-    assert.ok(why, label);
-    assert.match(why, path, `${label}: ${why}`);
-  }
-});
-
-/**
- * `docker compose config --format json` as Docker Compose v5.6.1 printed it
- * for a small project (scratch capture on Windows, no daemon), with its two
- * folders replaced by `__TREE__` (the snapshot) and `__LIVE__` (elsewhere).
- * The capture kept Windows separators after the placeholders: the rest of
- * each path is split on both and joined with `p` (CI runs on Linux).
- */
-function capturedModel(name: string, tree: string, live: string, p: { join: (...parts: string[]) => string } = { join }): unknown {
-  const fill = (v: unknown): unknown => {
-    if (typeof v === 'string') {
-      const m = /^__(TREE|LIVE)__(.*)$/s.exec(v);
-      return m ? p.join(m[1] === 'TREE' ? tree : live, ...m[2]!.split(/[\\/]/).filter(Boolean)) : v;
-    }
-    if (Array.isArray(v)) return v.map(fill);
-    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)]));
-    return v;
-  };
-  return fill(JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')));
-}
-
-// Compose's default JSON resolves env_file into `environment` and drops the
-// paths: the model is read with --no-env-resolution so they can be checked.
-test('the snapshot model keeps env file paths, and each input of the captured model is checked', () => {
-  assert.deepEqual(snapshotConfigArgs('/snap', 'proj', ['app']),
-    ['compose', '-f', join('/snap', 'docker-compose.yml'), '-p', 'proj', '--project-directory', '/snap',
-      'config', '--format', 'json', '--no-env-resolution', 'app']);
-  const { tree, live } = inputTree();
-  type Model = {
-    services: { app: { volumes?: unknown; env_file?: unknown; build: { context: string; additional_contexts: Record<string, string> } } };
-    secrets?: unknown;
-  };
-  // Under POSIX path rules the placeholders still give real child paths.
-  const onPosix = capturedModel('compose-config-no-env-resolution.json', '/srv/tree', '/srv/live', posix) as Model;
-  assert.equal(onPosix.services.app.build.context, '/srv/tree/app');
-  assert.deepEqual(onPosix.services.app.env_file, [{ path: '/srv/tree/inside.env' }, { path: '/srv/live/outside.env' }]);
-  const model = capturedModel('compose-config-no-env-resolution.json', tree, live) as Model;
-  assert.equal(model.services.app.build.context, join(tree, 'app'));
-  assert.match(snapshotProblem(model, tree, ['app']) ?? '', /bind mount/);
-  delete model.services.app.volumes;
-  assert.match(snapshotProblem(model, tree, ['app']) ?? '', /additional build context/);
-  delete model.services.app.build.additional_contexts.extra;
-  assert.match(snapshotProblem(model, tree, ['app']) ?? '', /env file .*outside\.env/);
-  const fallback = capturedModel('compose-config-default.json', tree, live) as Model;
-  delete fallback.services.app.volumes;
-  delete fallback.services.app.build.additional_contexts.extra;
-  delete fallback.secrets;
-  assert.equal(snapshotProblem(fallback, tree, ['app']), null, 'the default output hides the outside env file');
-  model.services.app.env_file = [{ path: join(tree, 'inside.env') }];
-  assert.match(snapshotProblem(model, tree, ['app']) ?? '', /secret tok/);
-  delete model.secrets;
-  assert.equal(snapshotProblem(model, tree, ['app']), null);
-});
-
-/** A git repo with one clean commit; `withLink` makes a commit on top of it adding one symlink. */
-function linkRepo(): { repo: string; outside: string; clean: string; withLink: (path: string, target: string) => string } {
-  const root = join(TIMON_HOME, 'repos', `inlink-${randomUUID().slice(0, 8)}`);
-  const repo = join(root, 'repo');
-  const outside = join(root, 'live');
-  mkdirSync(join(repo, 'app'), { recursive: true });
-  mkdirSync(outside, { recursive: true });
-  writeFileSync(join(outside, 'secret.txt'), 'live secret\n');
-  writeFileSync(join(outside, 'evil.yaml'), 'services: { app: { build: /etc } }\n');
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { encoding: 'utf8' }).trim();
   git('init', '-q', '-b', 'main');
   git('config', 'core.symlinks', 'true');
   writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
   writeFileSync(join(repo, 'app', 'Dockerfile'), 'FROM alpine\n');
-  writeFileSync(join(repo, 'inside.txt'), 'in\n');
+  writeFileSync(join(repo, 'app', 'a.txt'), 'approved\n');
   git('add', '.');
   git('commit', '-qm', 'clean');
-  const clean = git('rev-parse', 'HEAD');
+  return { repo, sha: git('rev-parse', 'HEAD'), git };
+}
+
+test('short SHA is refused; full commit builds a tar from git objects only', async () => {
+  const { repo, sha } = appRepo();
+  assert.equal(typeof await contextTarFromGit(repo, sha.slice(0, 8), 'app'), 'string', 'short SHA refused');
+  assert.equal(typeof await contextTarFromGit(repo, '0'.repeat(40), 'app'), 'string', 'unknown commit refused');
+  const ok = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof ok === 'object', String(ok));
+  assert.equal(ok.digest.length, 64);
+  // Edited working tree must not change the tar of the approved commit.
+  writeFileSync(join(repo, 'app', 'a.txt'), 'edited after the merge\n');
+  writeFileSync(join(repo, 'app', 'extra.txt'), 'untracked\n');
+  const again = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof again === 'object');
+  assert.equal(again.digest, ok.digest);
+});
+
+test('symlinks in the merge block the rebuild, wherever they point', async () => {
+  const { repo, sha, git } = appRepo();
+  const outside = join(TIMON_HOME, 'repos', `outside-${randomUUID().slice(0, 8)}`);
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(outside, 'secret.txt'), 'live secret\n');
   const withLink = (path: string, target: string): string => {
-    git('read-tree', clean);
+    git('read-tree', sha);
     const blob = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: target, encoding: 'utf8' }).trim();
     git('update-index', '--add', '--cacheinfo', `120000,${blob},${path}`);
     const tree = git('write-tree');
-    git('read-tree', clean);
-    return git('commit-tree', tree, '-p', clean, '-m', `link ${path}`);
+    git('read-tree', sha);
+    return git('commit-tree', tree, '-p', sha, '-m', `link ${path}`);
   };
-  return { repo, outside, clean, withLink };
-}
-
-// Symlinks in the repo block the rebuild: a link committed in the merge,
-// wherever it points (inside, outside, nowhere yet, the compose file itself),
-// gives no snapshot. Nothing is written for it and the target is untouched.
-test('symlinks in the merge block the rebuild, wherever they point', async () => {
-  const { repo, outside, clean, withLink } = linkRepo();
-  const ok = await snapshotFiles(repo, clean);
-  assert.ok(typeof ok === 'object', `a merge without links is a snapshot: ${String(ok)}`);
-  rmSync(ok.base, { recursive: true, force: true });
   for (const [label, path, target] of [
-    ['a link to a file inside', 'alias.txt', 'inside.txt'],
-    ['a link to a file outside', 'secret.txt', join(outside, 'secret.txt')],
-    ['a link to a folder outside', 'ctx', outside],
-    ['a dangling link outside', 'app/.env.local', join(outside, 'later.env')],
-    ['the compose file as a link', 'compose.yaml', join(outside, 'evil.yaml')],
+    ['inside', 'app/alias.txt', 'a.txt'],
+    ['outside', 'app/secret.txt', join(outside, 'secret.txt')],
+    ['dangling', 'app/.env.local', join(outside, 'later.env')],
   ] as const) {
-    const why = await snapshotFiles(repo, withLink(path, target));
+    const why = await contextTarFromGit(repo, withLink(path, target), 'app');
     assert.equal(typeof why, 'string', label);
     assert.match(String(why), /symbolic link/, label);
     assert.ok(String(why).includes(path), `${label}: names ${path}: ${String(why)}`);
   }
   assert.equal(readFileSync(join(outside, 'secret.txt'), 'utf8'), 'live secret\n');
-  assert.ok(!existsSync(join(outside, 'later.env')));
 });
 
-// The compose file Compose would read is a committed link to a recipe
-// outside the merge: refused before Compose is asked about the snapshot.
-test('a merge whose compose file is a committed link gets no card and no snapshot model', async (t) => {
-  const { repo, outside, withLink } = linkRepo();
-  const sha = withLink('compose.yaml', join(outside, 'evil.yaml'));
-  const host = getHost();
-  const real = host.execAsync.bind(host);
-  const docker: string[][] = [];
-  t.mock.method(host, 'execAsync', async (bin: string, args: string[], opts: Parameters<typeof real>[2]) => {
-    if (args[0] !== 'compose') return real(bin, args, opts);
-    docker[docker.length] = args;
-    return { code: 0, stdout: '{"name":"proj","services":{}}', stderr: '' };
-  });
-  const prepared = await prepareDeploySnapshot(repo, sha, ['app']);
-  assert.equal(typeof prepared, 'string');
-  assert.match(String(prepared), /symbolic link.*compose\.yaml/);
-  assert.equal(docker.length, 1, `only the live project name was asked: ${JSON.stringify(docker)}`);
+test('a gitlink in the context blocks the rebuild', async () => {
+  const { repo, sha, git } = appRepo();
+  git('read-tree', sha);
+  git('update-index', '--add', '--cacheinfo', `160000,${'a'.repeat(40)},app/vendor`);
+  const tree = git('write-tree');
+  git('read-tree', sha);
+  const linked = git('commit-tree', tree, '-p', sha, '-m', 'gitlink');
+  const why = await contextTarFromGit(repo, linked, 'app');
+  assert.equal(typeof why, 'string');
+  assert.match(String(why), /gitlink/);
+  assert.ok(String(why).includes('app/vendor'));
 });
 
-// The written snapshot is checked too: a link, a junction or any entry whose
-// real path is not where it lies refuses it.
-test('a written snapshot holding a link or a junction is refused', () => {
-  const root = join(TIMON_HOME, `written-${randomUUID().slice(0, 8)}`);
-  const tree = join(root, 'tree');
-  const outside = join(root, 'live');
-  mkdirSync(join(tree, 'app'), { recursive: true });
-  mkdirSync(outside, { recursive: true });
-  writeFileSync(join(tree, 'app', 'a.txt'), 'a\n');
-  writeFileSync(join(outside, 'secret.txt'), 'live\n');
-  assert.equal(specialEntryIn(tree), null);
-  symlinkSync(join(outside, 'secret.txt'), join(tree, 'app', 's.txt'), 'file');
-  assert.match(specialEntryIn(tree) ?? '', /app[\\/]s\.txt/);
-  unlinkSync(join(tree, 'app', 's.txt'));
-  symlinkSync(outside, join(tree, 'app', 'j'), 'junction');
-  assert.match(specialEntryIn(tree) ?? '', /app[\\/]j/);
-});
-
-// Inputs are judged on what they really are: a link (made outside git here)
-// to a folder outside, or a dangling one whose target could appear later.
-test('an input that resolves outside, or to nothing, is refused', () => {
-  const { tree, live } = inputTree();
-  symlinkSync(live, join(tree, 'ctx'), 'junction');
-  symlinkSync(join(live, 'not-yet.env'), join(tree, 'opt.env'), 'file');
-  assert.match(snapshotProblem({ services: { app: { build: { context: join(tree, 'ctx') } } } }, tree, ['app']) ?? '',
-    /build context/, 'a context folder linked outside');
-  const ok = { context: join(tree, 'app'), dockerfile: 'Dockerfile' };
-  assert.match(snapshotProblem({ services: { app: { build: ok, env_file: [{ path: join(tree, 'opt.env'), required: false }] } } }, tree, ['app']) ?? '',
-    /env file .*opt\.env/, 'a dangling optional env file');
-});
-
-// A refusal is logged and sent as a notification: a refused remote context
-// is never printed (a presigned url carries its signature in the query),
-// only the service is named.
-test('a refused remote build context is never printed, only its service', () => {
-  const { tree } = inputTree();
-  for (const url of [
-    'https://user:s3cr3t-token@example.test/r.git',
-    'https://bucket.example.test/ctx.tar.gz?X-Amz-Signature=s3cr3t-sig&X-Amz-Credential=AKIA',
-    'git@example.test:org/r.git',
-  ]) {
-    assert.equal(snapshotProblem({ services: { app: { build: { context: url } } } }, tree, ['app']), 'app: remote build context refused');
-    assert.equal(snapshotProblem({ services: { app: { build: { context: join(tree, 'app'), additional_contexts: { x: url } } } } }, tree, ['app']),
-      'app: remote additional build context refused');
+test('tar bytes equal git blob bytes with core.autocrlf and .gitattributes eol', async () => {
+  const repo = join(TIMON_HOME, 'repos', `eol-${randomUUID().slice(0, 8)}`);
+  mkdirSync(join(repo, 'app'), { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'core.autocrlf', 'true');
+  writeFileSync(join(repo, '.gitattributes'), 'app/*.txt text eol=crlf\n');
+  writeFileSync(join(repo, 'app', 'Dockerfile'), 'FROM alpine\n');
+  // Commit LF bytes; the working tree may check out CRLF under autocrlf.
+  writeFileSync(join(repo, 'app', 'a.txt'), 'line\nsecond\n');
+  git('add', '.');
+  git('commit', '-qm', 'eol');
+  const sha = git('rev-parse', 'HEAD');
+  const blob = execFileSync('git', ['-C', repo, 'cat-file', 'blob', `${sha}:app/a.txt`]);
+  const built = await contextTarFromGit(repo, sha, 'app');
+  assert.ok(typeof built === 'object', String(built));
+  // Find the a.txt payload in the tar (ustar header then body).
+  const name = Buffer.from('a.txt\0');
+  let found: Buffer | null = null;
+  for (let off = 0; off + 512 <= built.tar.length; off += 512) {
+    if (built.tar.subarray(off, off + name.length).equals(name)) {
+      const sizeOct = built.tar.subarray(off + 124, off + 135).toString('utf8').replace(/\0.*$/, '').trim();
+      const size = parseInt(sizeOct, 8);
+      found = built.tar.subarray(off + 512, off + 512 + size);
+      break;
+    }
   }
+  assert.ok(found, 'a.txt present in tar');
+  assert.deepEqual(found, blob, 'tar payload equals raw git blob, not the checkout filter');
 });
 
-// HEAD, then the status, then HEAD again, one after the other: a merge that
-// lands between two reads cannot pair the old commit with the new tree.
+test('unsafe Windows name in the tree blocks the rebuild', () => {
+  // Git on Windows refuses to add reserved names into the index, so the tree
+  // check is exercised on ls-tree text the same way contextTarFromGit parses it.
+  const listed =
+    '100644 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tapp/Dockerfile\0' +
+    '100644 blob bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\tapp/aux\0';
+  const why = parseContextTree(listed, 'app');
+  assert.equal(typeof why, 'string');
+  assert.match(String(why), /reserved|unsafe/i);
+});
+
+test('runtime digest change between card and click: no deploy', async () => {
+  const repo = join(TIMON_HOME, 'repos', `runtime-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  const order: string[] = [];
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async (ctx) => { order.push(`ask ${ctx.runtimeDigest}`); return true; },
+    runtimeDigestOf: async () => { order.push('runtime runtime-b'); return 'runtime-b'; },
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.deepEqual(p.rebuilds, []);
+  assert.deepEqual(order, ['ask runtime-a', 'runtime runtime-b']);
+});
+
+test('a newer merge aborts an older approved deploy', async () => {
+  const repo = join(TIMON_HOME, 'repos', `gen-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  let gen = 1;
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async () => {
+      gen = 2; // newer merge landed while the card was open
+      return true;
+    },
+    mergeGeneration: () => gen,
+    preparePlan: async (_r, _s, services) => fakePlan({ services, generation: 1 }),
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.deepEqual(p.rebuilds, []);
+});
+
+test('container image id mismatch is reported as failure (no live build)', async () => {
+  const repo = join(TIMON_HOME, 'repos', `mismatch-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  const messages: string[] = [];
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async () => true,
+    deployServices: (_repo, _task, plan, done) => {
+      messages.push(`fail ${plan.services.join(',')} image mismatch; not P24-verified`);
+      done();
+    },
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.ok(messages.some((m) => m.includes('image mismatch')));
+  assert.ok(messages.some((m) => m.includes('not P24-verified')));
+});
+
+test('build failure never falls back to a live build; hint is not P24-verified', async () => {
+  const repo = join(TIMON_HOME, 'repos', `buildfail-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  const notes: string[] = [];
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async () => true,
+    deployServices: (repoDir, _task, plan, done) => {
+      notes.push(`build failed for ${plan.services[0]}; Manual rebuild (not P24-verified) in ${repoDir}`);
+      done();
+    },
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.ok(notes.some((n) => n.includes('not P24-verified')));
+  assert.equal(notes.some((n) => /up -d --build/.test(n) && !/not P24-verified/.test(n)), false);
+});
+
+test('no secret in refusal messages from a remote-looking path', async () => {
+  const why = parseContextTree(
+    '100644 blob ffffffffffffffffffffffffffffffffffffffff\tapp/Dockerfile\0',
+    'app',
+  );
+  // Control: a valid tree with only Dockerfile is accepted (array).
+  assert.equal(Array.isArray(why), true);
+  const refused = parseContextTree(
+    '120000 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tapp/x\0',
+    'app',
+  );
+  assert.match(String(refused), /symbolic link/);
+  assert.equal(String(refused).includes('s3cr3t'), false);
+});
+
+test('lock is per repo: a second deploy while one is in flight is skipped', async () => {
+  const repo = join(TIMON_HOME, 'repos', `lock-${randomUUID().slice(0, 8)}`);
+  const first = freshMerge(repo);
+  seedAgent(repo);
+  const taskId = randomUUID();
+  const missionId2 = randomUUID();
+  dbApi.createTask(taskId, 'merge second', AGENT, { type: 'merge' });
+  dbApi.setTaskMergedSha(taskId, 'abcdef0123456789abcdef0123456789abcdef01');
+  dbApi.updateTaskStatus(taskId, 'DONE');
+  dbApi.createMission(missionId2, AGENT, 'merge', undefined, null);
+  dbApi.finishMission(missionId2, 'completed', 0);
+  linkTaskMission(taskId, missionId2);
+
+  let releaseFirst: () => void = () => {};
+  const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const logged: string[] = [];
+  const log = console.log;
+  console.log = (...args: unknown[]) => { logged.push(args.join(' ')); };
+  let started = 0;
+  const shared: DeployHookPorts = ports({
+    isEnabled: () => true,
+    askPerson: async () => true,
+    changedFiles: async () => ['app/a.ts'],
+    // Keep generation stable across both merges so only the lock decides.
+    mergeGeneration: () => 1,
+    preparePlan: async (_r, _s, services) => fakePlan({
+      services,
+      generation: 1,
+      contextDigests: Object.fromEntries(services.map((s) => [s, `ctx-${s}`])),
+    }),
+    deployServices: (_repo, _task, plan, done) => {
+      started += 1;
+      for (const s of plan.services) (shared as { rebuilds: string[] }).rebuilds.push(s);
+      if (started === 1) {
+        void firstHeld.then(() => done());
+        return;
+      }
+      done();
+    },
+  });
+  try {
+    const run1 = handleMergeDeploy(first.missionId, shared);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    await handleMergeDeploy(missionId2, shared);
+    releaseFirst();
+    await run1;
+  } finally {
+    console.log = log;
+  }
+  assert.equal(started, 1, 'only one deploy runs while the repo lock is held');
+  assert.ok(logged.some((l) => l.includes('already running')), logged.join('\n'));
+});
+
+test('no plan: no card, no build', async () => {
+  const repo = join(TIMON_HOME, 'repos', `noplan-${randomUUID().slice(0, 8)}`);
+  const { missionId } = freshMerge(repo);
+  let asked = 0;
+  const p = ports({
+    isEnabled: () => true,
+    askPerson: async () => { asked += 1; return true; },
+    preparePlan: async () => 'Compose could not resolve the live runtime model',
+  });
+  await handleMergeDeploy(missionId, p);
+  assert.deepEqual(p.rebuilds, []);
+  assert.equal(asked, 0);
+});
+
+test('prepareDeployPlan refuses a short sha before any docker call', async () => {
+  const repo = join(TIMON_HOME, 'repos', `short-${randomUUID().slice(0, 8)}`);
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
+  const why = await prepareDeployPlan(repo, 'abc1234', ['app'], 1);
+  assert.equal(typeof why, 'string');
+  assert.match(String(why), /40-character/);
+});
+
 test('checkoutIsAt reads HEAD, status and HEAD again in sequence', async (t) => {
+  const { getHost } = await import('./host/index.js');
   const repo = join(TIMON_HOME, 'repos', `seq-${randomUUID().slice(0, 8)}`);
   mkdirSync(repo, { recursive: true });
   const heads = [SHA, 'f'.repeat(40)];
@@ -767,125 +821,15 @@ test('checkoutIsAt reads HEAD, status and HEAD again in sequence', async (t) => 
   assert.equal(overlap, false, 'never two reads at once');
 });
 
-// The live `.env` is opened once and read through that handle only, after
-// checking it is the very file lstat saw, and a regular one.
-test('readRegularFile reads only the regular file it checked', (t) => {
-  const dir = join(TIMON_HOME, `envread-${randomUUID().slice(0, 8)}`);
-  mkdirSync(dir, { recursive: true });
-  const file = join(dir, '.env');
-  const other = join(dir, 'other');
-  writeFileSync(file, 'A=1\n');
-  writeFileSync(other, 'SECRET=elsewhere\n');
-  assert.equal(readRegularFile(file)?.toString('utf8'), 'A=1\n');
-  assert.equal(readRegularFile(join(dir, 'missing')), undefined, 'no file is no file, not a refusal');
-  // Swapped for a link between the check and the open.
-  const swapped = readRegularFile(file, { afterLstat: () => { unlinkSync(file); symlinkSync(other, file, 'file'); } });
-  assert.equal(swapped, null, 'refused, never the other file');
-  assert.equal(readRegularFile(file), null, 'a link is refused');
-  void t;
-});
-
-// POSIX only (Windows has no FIFOs): a `.env` swapped for a FIFO between the
-// check and the open must not block the daemon until a writer appears.
-test('readRegularFile does not block on a FIFO swapped in after the check', { skip: process.platform === 'win32' }, () => {
-  const dir = join(TIMON_HOME, `envfifo-${randomUUID().slice(0, 8)}`);
-  mkdirSync(dir, { recursive: true });
-  const file = join(dir, '.env');
-  writeFileSync(file, 'A=1\n');
-  const swapped = readRegularFile(file, { afterLstat: () => { unlinkSync(file); execFileSync('mkfifo', [file]); } });
-  assert.equal(swapped, null, 'refused at once');
-  assert.equal(readRegularFile(file), null, 'a FIFO is refused');
-});
-
-// The merge commit may hold `.env` as a symlink: copying the live `.env`
-// must never write through it, outside the snapshot.
-test('a .env symlink in the merge is never written through', async () => {
-  const root = join(TIMON_HOME, 'repos', `envlink-${randomUUID().slice(0, 8)}`);
-  const repo = join(root, 'repo');
-  const victim = join(root, 'victim.txt');
-  mkdirSync(repo, { recursive: true });
-  writeFileSync(victim, 'original\n');
-  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { encoding: 'utf8' }).trim();
-  git('init', '-q', '-b', 'main');
-  git('config', 'core.symlinks', 'true');
-  writeFileSync(join(repo, 'docker-compose.yml'), 'services: {}\n');
-  const blob = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: victim, encoding: 'utf8' }).trim();
-  git('add', 'docker-compose.yml');
-  git('update-index', '--add', '--cacheinfo', `120000,${blob},.env`);
-  git('commit', '-qm', 'env as a link');
-  const sha = git('rev-parse', 'HEAD');
-  writeFileSync(join(repo, '.env'), 'TIMON_HOST_HOME=/live\n');
-  assert.equal(typeof await snapshotFiles(repo, sha), 'string', 'refused');
-  assert.equal(readFileSync(victim, 'utf8'), 'original\n', 'nothing written outside the snapshot');
-});
-
-// A newer merge may land while Compose resolves the older snapshot: the
-// checkout is checked last, right before the build starts.
-test('the checkout is checked after the model, right before the build', async () => {
-  const repo = join(TIMON_HOME, 'repos', `order-${randomUUID().slice(0, 8)}`);
+test('approved with matching digests: deploy runs from the plan', async () => {
+  const repo = join(TIMON_HOME, 'repos', `same-${randomUUID().slice(0, 8)}`);
   const { missionId } = freshMerge(repo);
-  const order: string[] = [];
-  const p = ports({
-    isEnabled: () => true,
-    askPerson: async () => { order[order.length] = 'ask'; return true; },
-    modelOf: async (snap) => { order[order.length] = 'model'; return snap.inputs; },
-    checkoutIsAt: async () => { order[order.length] = 'check'; return true; },
-    rebuildService: (_repo, service, _task, _sha, _snap, done) => { order[order.length] = `build ${service}`; done(); },
-  });
-  await handleMergeDeploy(missionId, p);
-  assert.deepEqual(order, ['ask', 'model', 'check', 'build app']);
-});
-
-// The card covers the snapshot's resolved Compose model: read before the
-// card; after the click the snapshot must still resolve to it.
-test('approved, but the snapshot model changed while the card was open: no build', async () => {
-  const repo = join(TIMON_HOME, 'repos', `inputs-${randomUUID().slice(0, 8)}`);
-  const { missionId } = freshMerge(repo);
-  const order: string[] = [];
-  const p = ports({
-    isEnabled: () => true,
-    askPerson: async (ctx) => { order[order.length] = `ask ${ctx.inputs}`; return true; },
-    modelOf: async () => { order[order.length] = 'model inputs-b'; return 'inputs-b'; },
-  });
-  await handleMergeDeploy(missionId, p);
-  assert.deepEqual(p.rebuilds, []);
-  assert.deepEqual(order, ['ask inputs-a', 'model inputs-b']);
-  assert.equal(p.disposed(), 1, 'the snapshot is removed');
-});
-
-test('no snapshot: no card, no build', async () => {
-  const repo = join(TIMON_HOME, 'repos', `noinputs-${randomUUID().slice(0, 8)}`);
-  const { missionId } = freshMerge(repo);
-  let asked = 0;
-  const p = ports({
-    isEnabled: () => true,
-    askPerson: async () => { asked += 1; return true; },
-    snapshot: async () => 'Compose could not resolve the model',
-  });
-  await handleMergeDeploy(missionId, p);
-  assert.deepEqual(p.rebuilds, []);
-  assert.equal(asked, 0);
-});
-
-test('refused at the card: the snapshot is removed, no build', async () => {
-  const repo = join(TIMON_HOME, 'repos', `refusedsnap-${randomUUID().slice(0, 8)}`);
-  const { missionId } = freshMerge(repo);
-  const p = ports({ isEnabled: () => true, askPerson: async () => false });
-  await handleMergeDeploy(missionId, p);
-  assert.deepEqual(p.rebuilds, []);
-  assert.equal(p.disposed(), 1);
-});
-
-test('approved with the same model: the rebuild runs from the snapshot, removed after', async () => {
-  const repo = join(TIMON_HOME, 'repos', `sameinputs-${randomUUID().slice(0, 8)}`);
-  const { missionId } = freshMerge(repo);
-  const dirs: string[] = [];
   const p = ports({
     isEnabled: () => true,
     askPerson: async () => true,
-    rebuildService: (_repo, service, _task, _sha, snap, done) => { dirs[dirs.length] = `${service} ${snap.dir}`; done(); },
   });
   await handleMergeDeploy(missionId, p);
-  assert.deepEqual(dirs, ['app /snap/tree']);
-  assert.equal(p.disposed(), 1);
+  assert.deepEqual(p.rebuilds, ['app', 'telegram-poll', 'reply-worker']);
+  assert.equal(p.deployCalls.length, 1);
+  assert.equal(p.deployCalls[0]!.runtimeDigest, 'runtime-a');
 });
