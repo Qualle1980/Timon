@@ -25,6 +25,10 @@ const { registerRoutes } = await import('../plugins-bundled/triggers/routes.js')
 const { createBodyParser } = await import('../kernel/body-parser.js');
 const { getTrigger } = await import('./store.js');
 const { runActions } = await import('./actions.js');
+const { registerTriggerWebhook } = await import('./webhook.js');
+// Webhook secrets are sealed: the key goes to this test home's file, never to the OS keyring.
+const { resolveMasterKey } = await import('../secrets/key.js');
+resolveMasterKey({ keyring: null });
 
 const PASSWORD = 'operator-secret';
 const admin = createTestAccount(dbApi, { email: 'operator-admin@example.com', name: 'Admin', passwordHash: hashPasswordSync(PASSWORD), isSuperadmin: true });
@@ -45,6 +49,7 @@ app.use((req, res, next) => {
   res.status(401).json({ error: 'unauthorized' });
 });
 app.use(createBodyParser());
+registerTriggerWebhook(app, { listensOnLoopback: () => true, behindTlsProxy: () => false });
 registerRoutes(app, { listensOnLoopback: () => true });
 const server = app.listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -201,6 +206,35 @@ test('a delivery whose script only waits is not acknowledged: the sender\'s retr
   const ran = await waitFor(() => journal(id).slice(before + 1).find((row) => row.status === 'received'));
   assert.match(String(ran.reason), /^operator script: exit code 0/);
   assert.equal(deliver().status, 'duplicate', 'a delivery that ran is claimed');
+});
+
+test('a webhook without a delivery id whose script only waits is not acknowledged either (wrong: 200 "received", the sender never retries)', async () => {
+  // GitLab may send neither Idempotency-Key nor X-Gitlab-Event-UUID: no claim to release, the sender must still see a failure.
+  const tag = randomUUID().slice(0, 8);
+  const created = await api('POST', '/api/triggers', {
+    source: 'webhook', name: `op hook ${tag}`, slug: `op-hook-${tag}`, config: { auth: 'gitlab' }, actions: [node('console.log("hooked")')],
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const id = String((created.body.trigger as Json).id);
+  const secret = String(created.body.secret);
+  assert.equal((await allow(id)).status, 200);
+  assert.equal((await tick(id)).status, 'received', 'the approval is used up');
+  const deliver = async () => {
+    const res = await fetch(`${base}/api/triggers/hooks/op-hook-${tag}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-as': 'admin', 'x-gitlab-token': secret }, body: '{}',
+    });
+    return { status: res.status, body: await res.json() as Json };
+  };
+  const before = journal(id).length;
+  const first = await deliver();
+  assert.equal(first.status, 502, `not acknowledged: the sender retries (${JSON.stringify(first.body)})`);
+  assert.equal((await waitFor(() => journal(id)[before])).status, 'ignored', 'the script itself says it waits');
+  // Allowed again, the sender's retry runs it.
+  assert.equal((await allow(id)).status, 200);
+  const retried = await deliver();
+  assert.equal(retried.status, 200, JSON.stringify(retried.body));
+  const ran = await waitFor(() => journal(id).slice(before + 1).find((row) => row.status === 'received'));
+  assert.match(String(ran.reason), /^operator script: exit code 0/);
 });
 
 test('a run by hand never uses the approval', async () => {
