@@ -360,6 +360,37 @@ An agent can no longer restart such a task as it is: it has to change its agent,
 
 Interruptions caused by a usage limit, an account without credit or a backend that is unavailable are not counted: those tasks move to their fallback plan, or restart on their own once the backend reopens. The exception is a task whose mission keeps stopping while its backend is out of quota, with no sign of the limit in that mission's own output: after three such stops, the next ones count as ordinary failures.
 
+## Rebuild Docker services after a merge
+
+A finished merge never rebuilds Docker services on its own. The setting
+**Rebuild Docker services after a merge** (`TIMON_DEPLOY_HOOK_ENABLED`) is off
+by default. You must also set **Docker Compose project name**
+(`TIMON_COMPOSE_PROJECT`) to the same `-p` name your stack already uses; when
+that value is empty, no rebuild card is offered. When both are set in
+Settings → Infra, a merge that touched a directory in the fixed rebuild
+profile (and whose project has a Compose file) asks you with a permission card
+before rebuilding. The card shows the Compose project name. The fixed profile
+is:
+
+- `app/` → `app`, `telegram-poll`, `reply-worker`
+- `public-docs/` → `docs`
+- `tools/piper-tts/` → `tts`
+- `app-dev/` never rebuilds
+
+Only committed files reach the image; a symlink in the build context blocks the
+rebuild. Only a signed-in person can turn the hook on, set the Compose project
+name, or approve the rebuild; an agent token cannot. If you do not answer, or
+the card expires, nothing is rebuilt. A change under `orchestrator/` still only
+notifies you with the restart command for this machine.
+
+When a notification names a manual rebuild, it uses
+`docker compose -p <project> up -d --build …` with that same project name so
+the command targets the running stack.
+
+An operator can also enable the hook through the process environment or
+`timon.config.json` before the daemon starts; those paths are not writable by
+an agent through the API.
+
 ## A branch merged outside Timon
 
 When a task's branch was merged elsewhere (a pull request merged on GitHub, a merge you made by hand), no merge task records it, so the task can stay **Blocked** and the tasks that depend on it wait. Open the blocked `code` or `merge` task from the Kanban: **Merged outside Timon?** asks for the merge commit. **Mark as merged** closes the task as done with that commit, and the tasks that depend on it start; no review is started on it.

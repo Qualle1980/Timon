@@ -23,10 +23,14 @@ import {
   CHROME_DEVTOOLS_MCP_KEY,
   chromeDevtoolsMcpEntry,
   allocatePort,
+  assertDockerSeccomp,
   browserPath,
   containerName,
   diffSessions,
   ensureBrowserNetwork,
+  browserAttachable,
+  retireUnhardenedBrowsers,
+  startBrowserSession,
   hashPages,
   isIdleExpired,
   isRestorablePage,
@@ -47,6 +51,7 @@ import {
 } from './browser-sessions.js';
 import type { BrowserSessionStatus, Run } from './browser-sessions.js';
 import { dbApi } from './db.js';
+import { listPending, resolvePermission } from './permissions.js';
 
 /* ── validation du slug ──────────────────────────────────────────────────── */
 
@@ -267,6 +272,415 @@ test('Chromium is launched with remote debugging open in the container', () => {
   // on Chrome 151, it listens on 127.0.0.1 whatever it is given). Leaving it
   // would suggest the port crosses the mapping while it does not.
   assert.ok(!cli?.includes('--remote-debugging-address'));
+});
+
+/* ── P24.4 hardening ─────────────────────────────────────────────────────── */
+
+function assertHardened(args: string[], extraCaps: readonly string[] = []): void {
+  assert.ok(!args.includes('seccomp=unconfined'), args.join(' '));
+  assert.ok(!args.includes('unconfined'), args.join(' '));
+  assert.ok(!args.includes('--no-sandbox'), args.join(' '));
+  assert.ok(!args.some((a) => a.includes('docker.sock')), args.join(' '));
+  assert.equal(args[args.indexOf('--cap-drop') + 1], 'ALL');
+  assert.ok(args.includes('no-new-privileges'), args.join(' '));
+  const pids = args[args.indexOf('--pids-limit') + 1];
+  assert.ok(pids && Number(pids) > 0, `pids-limit missing: ${args.join(' ')}`);
+  for (const cap of extraCaps) {
+    const idx = args.indexOf('--cap-add');
+    assert.ok(args.includes(cap), `missing cap ${cap}: ${args.join(' ')}`);
+    assert.ok(idx >= 0);
+  }
+}
+
+test('P24.4: browser run args drop all caps, no unconfined seccomp, no docker.sock', () => {
+  const args = runArgs('timon', 9300);
+  // linuxserver s6 + PUID/PGID: CHOWN (fix /config), SETUID/SETGID (remap abc),
+  // FOWNER (chown mounted profile files the entrypoint does not own).
+  assertHardened(args, ['CHOWN', 'SETUID', 'SETGID', 'FOWNER']);
+});
+
+test('P24.4: CDP and web relays get the same base hardening', () => {
+  assertHardened(proxyArgs('timon'));
+  // Web relay binds 80/443 on the shared loopback → NET_BIND_SERVICE only.
+  assertHardened(webProxyArgs('timon'), ['NET_BIND_SERVICE']);
+});
+
+test('P24.4: docker info without seccomp refuses before any container change', () => {
+  const calls: string[][] = [];
+  const exec = (args: string[], _timeout: number): Run => {
+    calls.push(args);
+    if (args[0] === 'info') return { ok: true, out: JSON.stringify(['name=apparmor']), err: '' };
+    return { ok: true, out: '', err: '' };
+  };
+  assert.throws(
+    () => assertDockerSeccomp(exec),
+    (err: Error) => /seccomp/i.test(err.message),
+  );
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.slice(0, 1), ['info']);
+});
+
+test('P24.4: unreadable docker info refuses to start', () => {
+  assert.throws(
+    () => assertDockerSeccomp(() => ({ ok: false, out: '', err: 'Cannot connect to the Docker daemon' })),
+    (err: Error) => /docker info|Cannot connect|seccomp/i.test(err.message),
+  );
+});
+
+test('P24.4: a daemon that runs containers unconfined is refused', () => {
+  for (const options of [['name=seccomp,profile=unconfined'], ['name=not-seccomp']]) {
+    assert.throws(() => assertDockerSeccomp(() => ({ ok: true, out: JSON.stringify(options), err: '' })), /seccomp/i);
+  }
+});
+
+test('P24.4: the limit leaves room for the threads of a browser', () => {
+  const args = runArgs('acme', 9301);
+  assert.ok(Number(args[args.indexOf('--pids-limit') + 1]) >= 1024);
+});
+
+test('P24.4: docker info with seccomp is accepted', () => {
+  assert.doesNotThrow(() => assertDockerSeccomp(() => ({
+    ok: true,
+    out: JSON.stringify(['name=seccomp,profile=default', 'name=apparmor']),
+    err: '',
+  })));
+});
+
+test('P24.4: start refuses on missing seccomp before any rm or run', async () => {
+  const calls: string[] = [];
+  const exec = (args: string[], _timeout: number): Run => {
+    calls.push(args[0] ?? '');
+    if (args[0] === 'info') return { ok: true, out: JSON.stringify([]), err: '' };
+    return { ok: true, out: '', err: '' };
+  };
+  await assert.rejects(
+    () => startBrowserSession('timon', null, { caller: { person: true }, exec }),
+    (err: Error) => /seccomp/i.test(err.message),
+  );
+  assert.ok(calls.includes('info'));
+  assert.ok(!calls.includes('rm'), `rm must not run before seccomp check: ${calls.join(',')}`);
+  assert.ok(!calls.includes('run'), `run must not run before seccomp check: ${calls.join(',')}`);
+});
+
+test('P24.4: agent without a mission is refused with a clear error', async () => {
+  await assert.rejects(
+    () => startBrowserSession('timon', null, {
+      caller: { person: false, missionId: null, agent: null },
+      exec: () => ({ ok: true, out: '[]', err: '' }),
+    }),
+    (err: Error) => /person's approval|permission card/i.test(err.message),
+  );
+});
+
+test('P24.4: omitted caller is refused (fail closed)', async () => {
+  await assert.rejects(
+    () => startBrowserSession('timon', null, {
+      exec: () => ({ ok: true, out: '[]', err: '' }),
+    }),
+    (err: Error) => /person's approval|permission card/i.test(err.message),
+  );
+});
+
+const HARDENED = { SecurityOpt: ['no-new-privileges'], CapDrop: ['ALL'], PidsLimit: 2048 };
+const SECCOMP_DAEMON = JSON.stringify(['name=seccomp,profile=default']);
+
+/**
+ * A docker that answers the lookups Start makes in production (`ps` of the
+ * running browsers, `ps -a` by name, `ps -a` of the ports) and `inspect` of
+ * the browser with `config` (either format). Every container exists unless
+ * `exists` says otherwise; a call `fail` matches times out.
+ */
+function runningDocker(slug: string, config: unknown, opts: {
+  info?: string; live?: () => boolean; running?: boolean; exists?: boolean; fail?: (call: string) => boolean;
+} = {}) {
+  const calls: string[] = [];
+  const browser = `timon-browser-${slug}`;
+  const exec = (args: string[], _timeout: number): Run => {
+    const call = args.join(' ');
+    calls[calls.length] = call;
+    if (opts.fail?.(call)) return { ok: false, out: '', err: 'timeout' };
+    if (args[0] === 'ps') {
+      if (args.includes('{{.Ports}}')) return { ok: true, out: '', err: '' };
+      const named = /^name=\^\/(.+)\$$/.exec(args[args.indexOf('--filter') + 1] ?? '')?.[1];
+      if (named) return { ok: true, out: named !== browser || (opts.exists ?? true) ? named : '', err: '' };
+      return { ok: true, out: (opts.live?.() ?? true) ? browser : '', err: '' };
+    }
+    if (args[0] === 'inspect' && args.includes('{{.Id}}')) {
+      return args.at(-1) !== browser || (opts.exists ?? true) ? { ok: true, out: 'id', err: '' } : { ok: false, out: '', err: 'no such container' };
+    }
+    if (args[0] === 'inspect' && args.includes('{{json .HostConfig}}')) {
+      return config === undefined ? { ok: false, out: '', err: 'no such container' } : { ok: true, out: JSON.stringify(config), err: '' };
+    }
+    if (args[0] === 'inspect' && args.includes('{{json .HostConfig.SecurityOpt}}')) {
+      return config === undefined ? { ok: false, out: '', err: 'no such container' }
+        : { ok: true, out: JSON.stringify((config as { SecurityOpt?: unknown } | null)?.SecurityOpt ?? null), err: '' };
+    }
+    if (args[0] === 'info') return { ok: true, out: opts.info ?? SECCOMP_DAEMON, err: '' };
+    if (args[0] === 'inspect' && args.includes('{{.State.Running}}')) {
+      return { ok: true, out: (opts.running ?? true) ? 'true' : 'false', err: '' };
+    }
+    return { ok: true, out: '', err: '' };
+  };
+  return { exec, calls };
+}
+
+function seedRunning(slug: string, cdpPort: number): void {
+  dbApi.upsertBrowserSession({
+    project: slug,
+    containerName: `timon-browser-${slug}`,
+    cdpPort,
+    novncPort: 3000,
+    status: 'running',
+    startedAt: Date.now(),
+    stoppedAt: null,
+    ownerUserId: null,
+  });
+}
+
+test('P24.4: an already running hardened session returns without approval', async () => {
+  const slug = `run-${Date.now().toString(36)}`;
+  seedRunning(slug, 9311);
+  const d = runningDocker(slug, HARDENED);
+  const session = await startBrowserSession(slug, null, { caller: { person: false }, exec: d.exec });
+  assert.equal(session.status, 'running');
+  assert.ok(d.calls.every((c) => /^(ps|inspect|info) /.test(c)), `only reads expected: ${d.calls.join(' | ')}`);
+});
+
+// A container started before P24.4 still runs with seccomp=unconfined, or
+// with docker's default capabilities: it is not handed back as it is. It goes
+// through the approval and is recreated. The same on a daemon without seccomp.
+for (const [label, config, info] of [
+  ['runs with seccomp=unconfined', { ...HARDENED, SecurityOpt: ['no-new-privileges', 'seccomp=unconfined'] }, undefined],
+  ['lacks no-new-privileges', { ...HARDENED, SecurityOpt: null }, undefined],
+  ['keeps the default capabilities', { ...HARDENED, CapDrop: null }, undefined],
+  ['has no process limit', { ...HARDENED, PidsLimit: 0 }, undefined],
+  ['runs on a daemon without seccomp', HARDENED, JSON.stringify([])],
+] as const) {
+  test(`P24.4: a running browser that ${label} is not reused without approval`, async () => {
+    const slug = `old-${Date.now().toString(36)}-${label.length}`;
+    seedRunning(slug, 9312);
+    // A daemon with seccomp unless the case is about the daemon: only the
+    // container's own settings decide here.
+    const d = runningDocker(slug, config, { info: info ?? SECCOMP_DAEMON });
+    await assert.rejects(
+      () => startBrowserSession(slug, null, { caller: { person: false }, exec: d.exec }),
+      (err: Error) => /person's approval|permission card/i.test(err.message),
+    );
+    if (info) {
+      // A person's request goes on to the seccomp check, never a reuse.
+      await assert.rejects(
+        () => startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec }),
+        (err: Error) => /seccomp/i.test(err.message),
+      );
+    }
+    assert.ok(!d.calls.some((c) => c.startsWith('rm')), `nothing removed before the checks: ${d.calls.join(' | ')}`);
+  });
+}
+
+// While the card waits, someone else starts the browser: the approval hands
+// back that browser, it never removes and recreates it under its user.
+test('P24.4: a browser started while the card waited is kept', async () => {
+  const slug = `wait-${Date.now().toString(36)}`;
+  const missionId = `m-${slug}`;
+  dbApi.createMission(missionId, 'browser.witness', 'work');
+  let started = false;
+  const d = runningDocker(slug, HARDENED, { live: () => started });
+  const pending = startBrowserSession(slug, null, {
+    caller: { person: false, missionId, agent: 'browser.witness' },
+    exec: d.exec,
+  });
+  let card: ReturnType<typeof listPending>[number] | undefined;
+  for (let i = 0; i < 100 && !card; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+    card = listPending(missionId).find((p) => p.tool_name === 'browser_start');
+  }
+  assert.ok(card, 'the browser_start card is pending');
+  seedRunning(slug, 9313);
+  started = true;
+  assert.equal(resolvePermission(card.id, { behavior: 'allow', updatedInput: card.input }, 'chat_card'), true);
+  const session = await pending;
+  assert.equal(session.status, 'running');
+  assert.ok(!d.calls.some((c) => c.startsWith('rm') || c.startsWith('run')), `kept as it is: ${d.calls.join(' | ')}`);
+});
+
+// After an upgrade a browser started before P24.4 may still run: a new
+// mission would attach to it over CDP. The status check removes it once.
+test('P24.4: a running browser without the hardening is removed and marked stopped', () => {
+  const stamp = Date.now().toString(36);
+  const good = `keep-${stamp}`;
+  const bad = `legacy-${stamp}`;
+  seedRunning(good, 9314);
+  seedRunning(bad, 9315);
+  const calls: string[] = [];
+  const exec = (args: string[], _timeout: number): Run => {
+    calls[calls.length] = args.join(' ');
+    if (args[0] === 'inspect') {
+      const legacy = args.includes(`timon-browser-${bad}`);
+      return { ok: true, out: JSON.stringify(legacy ? { ...HARDENED, SecurityOpt: ['seccomp=unconfined'] } : HARDENED), err: '' };
+    }
+    return { ok: true, out: '', err: '' };
+  };
+  const rows = dbApi.listBrowserSessions().filter((row) => row.project === good || row.project === bad);
+  const live = new Set([`timon-browser-${good}`, `timon-browser-${bad}`]);
+  assert.deepEqual(retireUnhardenedBrowsers(rows, live, exec), [bad]);
+  assert.equal(dbApi.getBrowserSession(bad)?.status, 'stopped');
+  assert.equal(dbApi.getBrowserSession(good)?.status, 'running');
+  assert.ok(!live.has(`timon-browser-${bad}`) && live.has(`timon-browser-${good}`));
+  assert.ok(calls.includes(`rm -f timon-browser-${bad}`), calls.join(' | '));
+  assert.ok(!calls.some((c) => c.startsWith('rm') && c.includes(good)), calls.join(' | '));
+  // A browser found hardened is not inspected again on every check.
+  const before = calls.length;
+  retireUnhardenedBrowsers(rows.filter((row) => row.project === good), new Set([`timon-browser-${good}`]), exec);
+  assert.equal(calls.length, before);
+});
+
+// A docker inspect that times out or answers garbage says nothing about the
+// container: it is not removed and its row is not marked stopped (a Start
+// would then remove the live container). Only missions do not attach to it
+// until a later check reads it.
+test('P24.4: an unreadable inspection removes nothing and is asked again next time', () => {
+  const slug = `flaky-${Date.now().toString(36)}`;
+  seedRunning(slug, 9316);
+  const name = `timon-browser-${slug}`;
+  const calls: string[] = [];
+  const answers: Run[] = [
+    { ok: false, out: '', err: 'timeout' },
+    { ok: true, out: 'not json', err: '' },
+    { ok: true, out: JSON.stringify(HARDENED), err: '' },
+  ];
+  const exec = (args: string[], _timeout: number): Run => {
+    calls[calls.length] = args.join(' ');
+    if (args[0] === 'inspect') return answers.shift() ?? { ok: false, out: '', err: 'none left' };
+    return { ok: true, out: '', err: '' };
+  };
+  const rows = dbApi.listBrowserSessions().filter((row) => row.project === slug);
+  for (const label of ['timeout', 'garbage']) {
+    const live = new Set([name]);
+    assert.deepEqual(retireUnhardenedBrowsers(rows, live, exec), [], label);
+    assert.ok(live.has(name), `${label}: still live, so the status check writes no stopped row`);
+    assert.equal(dbApi.getBrowserSession(slug)?.status, 'running', `${label}: the row is kept as it is`);
+    assert.equal(browserAttachable(slug), false, `${label}: no mission attaches until read`);
+  }
+  assert.ok(!calls.some((c) => c.startsWith('rm')), calls.join(' | '));
+  const live = new Set([name]);
+  assert.deepEqual(retireUnhardenedBrowsers(rows, live, exec), []);
+  assert.ok(live.has(name));
+  assert.equal(browserAttachable(slug), true, 'read as hardened: missions attach again');
+  assert.equal(calls.filter((c) => c.startsWith('inspect')).length, 3, 'asked again after each unreadable answer');
+});
+
+function seedStopped(slug: string, cdpPort: number): void {
+  dbApi.upsertBrowserSession({
+    project: slug,
+    containerName: `timon-browser-${slug}`,
+    cdpPort,
+    novncPort: 3000,
+    status: 'stopped',
+    startedAt: Date.now(),
+    stoppedAt: Date.now(),
+    ownerUserId: null,
+  });
+}
+
+// A row says stopped (a docker ps that failed once) while the browser still
+// runs: a Start hands back a hardened one instead of removing it, and never
+// removes one whose hardening docker does not report.
+test('P24.4: a Start on a stopped row hands back the live hardened browser', async () => {
+  const slug = `stalerow-${Date.now().toString(36)}`;
+  seedStopped(slug, 9318);
+  const d = runningDocker(slug, HARDENED);
+  const session = await startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec });
+  assert.equal(session.status, 'running');
+  assert.equal(dbApi.getBrowserSession(slug)?.status, 'running');
+  assert.ok(!d.calls.some((c) => c.startsWith('rm') || c.startsWith('run')), d.calls.join(' | '));
+});
+
+test('P24.4: a Start never removes a found container whose hardening is unreadable', async () => {
+  const slug = `staleunread-${Date.now().toString(36)}`;
+  seedStopped(slug, 9319);
+  // docker ps does not list it, inspect of its id answers, of its settings not.
+  const d = runningDocker(slug, undefined, { live: () => false });
+  await assert.rejects(
+    () => startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec }),
+    (err: Error) => /did not report|try again/i.test(err.message),
+  );
+  // Nothing at all: neither the browser nor its relays.
+  assert.ok(!d.calls.some((c) => c.startsWith('rm') || c.startsWith('run')), d.calls.join(' | '));
+});
+
+// docker ps failed, the row says stopped, but the container runs hardened:
+// handed back, never removed, relays included.
+test('P24.4: a Start hands back a running hardened browser docker ps did not list', async () => {
+  const slug = `unlisted-${Date.now().toString(36)}`;
+  seedStopped(slug, 9320);
+  const d = runningDocker(slug, HARDENED, { live: () => false, running: true });
+  const session = await startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec });
+  assert.equal(session.status, 'running');
+  assert.equal(dbApi.getBrowserSession(slug)?.status, 'running');
+  assert.ok(!d.calls.some((c) => c.startsWith('rm') || c.startsWith('run')), d.calls.join(' | '));
+});
+
+// Only a container read and found without the hardening, or one that does not
+// run, is removed and recreated.
+test('P24.4: a Start removes a found container only once it is confirmed unhardened or stopped', async () => {
+  for (const [label, config, running] of [
+    ['unhardened', { ...HARDENED, CapDrop: null }, true],
+    ['hardened but not running', HARDENED, false],
+  ] as const) {
+    const slug = `confirmed-${Date.now().toString(36)}-${label.length}`;
+    seedStopped(slug, 9321);
+    const d = runningDocker(slug, config, { live: () => false, running });
+    await startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec });
+    const removed = d.calls.indexOf(`rm -f timon-browser-${slug}`);
+    assert.ok(removed >= 0, `${label}: removed: ${d.calls.join(' | ')}`);
+    const inspected = d.calls.findIndex((c) => c.includes('{{json .HostConfig}}') && c.endsWith(`timon-browser-${slug}`));
+    const relay = d.calls.findIndex((c) => c.startsWith('rm -f timon-cdp-'));
+    assert.ok(inspected >= 0 && inspected < relay, `${label}: inspected before any relay is removed`);
+    // The production lookups, not a test-only shortcut.
+    assert.ok(d.calls.includes(`ps -a --filter name=^/timon-browser-${slug}$ --format {{.Names}}`), d.calls.join(' | '));
+    assert.ok(d.calls.includes('ps --filter label=timon.browser=1 --format {{.Names}}'), d.calls.join(' | '));
+  }
+});
+
+// Any lookup Start depends on fails or times out: docker said nothing, so
+// nothing is changed (no relay removed, nothing run) and the person is asked
+// to try again. Driven through the lookups production makes.
+for (const [label, failing, setup] of [
+  ['the list of running browsers', (_s: string, c: string) => c.startsWith('ps --filter label=timon.browser=1') || c === 'ps --format {{.Names}}', 'running'],
+  ['the lookup of the browser', (s: string, c: string) => c === `ps -a --filter name=^/timon-browser-${s}$ --format {{.Names}}` || c === `inspect -f {{.Id}} timon-browser-${s}`, 'unlisted'],
+  ['a relay lookup', (s: string, c: string) => c === `ps -a --filter name=^/timon-cdp-${s}$ --format {{.Names}}` || c === `inspect -f {{.Id}} timon-cdp-${s}`, 'stopped'],
+  ['the lookup of the published ports', (_s: string, c: string) => c.includes('{{.Ports}}'), 'stopped'],
+] as const) {
+  test(`P24.4: a Start whose ${label} fails or times out changes nothing`, async () => {
+    const slug = `lookup-${Date.now().toString(36)}-${label.length}`;
+    if (setup === 'running') seedRunning(slug, 9322); else seedStopped(slug, 9322);
+    const status = dbApi.getBrowserSession(slug)?.status;
+    const d = runningDocker(slug, setup === 'stopped' ? { ...HARDENED, CapDrop: null } : HARDENED, {
+      live: () => setup === 'running',
+      running: setup !== 'stopped',
+      fail: (c) => failing(slug, c),
+    });
+    await assert.rejects(
+      () => startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec }),
+      (err: Error) => /try again/i.test(err.message),
+    );
+    assert.ok(!d.calls.some((c) => c.startsWith('rm') || c.startsWith('run')), d.calls.join(' | '));
+    assert.equal(dbApi.getBrowserSession(slug)?.status, status);
+  });
+}
+
+// Start while docker does not report how the running browser was started:
+// nothing is removed or recreated, the person is asked to try again.
+test('P24.4: a Start while the running browser cannot be inspected removes nothing', async () => {
+  const slug = `flakystart-${Date.now().toString(36)}`;
+  seedRunning(slug, 9317);
+  const d = runningDocker(slug, undefined);
+  await assert.rejects(
+    () => startBrowserSession(slug, null, { caller: { person: true }, exec: d.exec }),
+    (err: Error) => /did not report|try again/i.test(err.message),
+  );
+  assert.ok(!d.calls.some((c) => c.startsWith('rm') || c.startsWith('run')), d.calls.join(' | '));
+  assert.equal(dbApi.getBrowserSession(slug)?.status, 'running');
 });
 
 /* ── nommage et labels Traefik ───────────────────────────────────────────── */

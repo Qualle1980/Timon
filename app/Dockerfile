@@ -32,5 +32,8 @@ COPY --from=build /app/src ./src
 
 ENV NODE_ENV=production
 ENV TIMON_HOME=/data/.timon
+# The image is meant to run behind a published port: listen on every interface
+# inside the container. Outside Docker, leave HOSTNAME_BIND unset for loopback.
+ENV HOSTNAME_BIND=0.0.0.0
 EXPOSE 3100
 CMD ["npx", "tsx", "src/server.ts"]

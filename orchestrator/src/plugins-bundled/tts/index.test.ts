@@ -139,8 +139,36 @@ test('the compose command carries `-f`, `-p`, the docker profile and `--no-build
     '-f', resolve(root, 'docker-compose.yml'),
     '-p', tts.composeProjectOf(root),
     '--profile', 'docker',
-    'up', '-d', '--no-build', 'tts',
+    'up', '-d', '--no-build', '--pull', 'never', 'tts',
   ]);
+});
+
+test('the compose project follows TIMON_COMPOSE_PROJECT, the one the deploy hook tags under', () => {
+  // Catches: restart under the folder name while the deploy hook built and tagged
+  // `<TIMON_COMPOSE_PROJECT>-tts` (p24codex12 #2).
+  setSetting('TIMON_COMPOSE_PROJECT', 'Timon-Prod');
+  try {
+    assert.equal(tts.composeProjectOf('/srv/timon'), 'timon-prod');
+  } finally {
+    setSetting('TIMON_COMPOSE_PROJECT', null);
+  }
+  assert.equal(tts.composeProjectOf('/srv/timon'), 'timon');
+});
+
+test('the missing-image hint builds under the same file and project as the start (p24codex13 #2)', () => {
+  // Catches: a hint without `-p` that builds `<folder>-tts` while the start needs
+  // `<TIMON_COMPOSE_PROJECT>-tts`, so voice stays unavailable after following it.
+  const { root, cfg } = configFor();
+  setSetting('TIMON_COMPOSE_PROJECT', 'timon-prod');
+  try {
+    const hint = tts.buildHint(cfg);
+    // Quoted path (p24codex14 #2): a checkout under "D:\Work Projects" must not split.
+    assert.ok(hint.includes(`-f "${resolve(root, 'docker-compose.yml')}"`), hint);
+    assert.ok(hint.includes('-p timon-prod'), hint);
+    assert.ok(hint.endsWith('--profile docker build tts'), hint);
+  } finally {
+    setSetting('TIMON_COMPOSE_PROJECT', null);
+  }
 });
 
 test('the compose project name is DERIVED from the folder, as compose does', () => {
@@ -158,7 +186,7 @@ test('with docker: `apply` launches ONE docker compose, through `spawn` and not 
   assert.equal(calls[0].name, 'docker');
   assert.deepEqual(calls[0].args.slice(0, 1), ['compose']);
   assert.ok(calls[0].args.includes('--profile') && calls[0].args.includes('docker'));
-  assert.deepEqual(calls[0].args.slice(-4), ['up', '-d', '--no-build', 'tts']);
+  assert.deepEqual(calls[0].args.slice(-6), ['up', '-d', '--no-build', '--pull', 'never', 'tts']);
 });
 
 test('with TIMON_TTS_URL: no docker call', async () => {

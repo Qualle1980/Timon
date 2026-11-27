@@ -308,6 +308,8 @@ Only now edit `~/.timon/timon.config.json`:
 
 If you set a specific address instead (for example `10.0.0.5`), the web interface answers on that address **only**: it no longer answers on `127.0.0.1`. Your SSH tunnel must then target `10.0.0.5:3100`, and integrations that call the web interface on the loopback, such as the Telegram channel, stop working. `0.0.0.0` avoids both.
 
+A Telegram channel needs a non-empty `allowed_chat_ids` list: both the chat and the sender must be listed (in a private chat they are the same id). An empty or missing list refuses every message; if you used to run without an allowlist, add one before upgrading.
+
 **Change `app.listen.host`, not `daemon.listen.host`.** The first one exposes the web interface, which has a sign-in page. The second one exposes the whole daemon API, which is for the command line, agents and the web interface itself. If you set the daemon beyond the loopback anyway, Timon requires authentication (`daemon.auth` cannot be `"off"`), refuses to create the first account without the daemon token, and forces the *Secure* flag on session cookies, which a plain-HTTP page cannot keep. A daemon bound beyond the loopback is for a private network only.
 
 ## Ports and firewall

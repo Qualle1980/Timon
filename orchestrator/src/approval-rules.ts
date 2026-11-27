@@ -118,7 +118,9 @@ function exactInput(input: unknown): string | null {
  */
 export function approvalMotif(toolName: string, input: unknown): ApprovalMotif | null {
   const tool = toolName.trim();
-  if (!tool || tool === 'ask_user') return null;
+  // Post-merge Docker rebuild: only a person's click may allow it. No motif
+  // means no remembered session/always rule can answer in their place (P24.3).
+  if (!tool || tool === 'ask_user' || tool === 'deploy_rebuild') return null;
   const field = FILE_TOOLS.get(tool);
   const command = SHELL_TOOLS.has(tool) ? shellCommand(input)
     : field ? filePath(input, field)

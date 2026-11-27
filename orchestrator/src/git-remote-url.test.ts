@@ -91,3 +91,50 @@ test('redaction masks credentials and keeps the rest of the text', () => {
     'git@github.com: Permission denied (publickey).',
   );
 });
+
+test('redaction masks query parameter values and keeps the keys', () => {
+  // Catches: signed/presigned query params left intact so a failed download leaks signatures/tokens.
+  assert.equal(
+    redactUrlCredentials(
+      'GET https://bucket.s3.amazonaws.com/obj?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeefsignature&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20240101%2Fus-east-1%2Fs3%2Faws4_request',
+    ),
+    'GET https://bucket.s3.amazonaws.com/obj?X-Amz-Algorithm=***&X-Amz-Signature=***&X-Amz-Credential=***',
+  );
+  assert.equal(
+    redactUrlCredentials("failed to fetch 'https://example.com/a?token=abc123&ok=1': 403"),
+    "failed to fetch 'https://example.com/a?token=***&ok=***': 403",
+  );
+  assert.equal(
+    redactUrlCredentials('https://user:secret@example.com/r.git?access_token=tok_value'),
+    'https://***@example.com/r.git?access_token=***',
+  );
+});
+
+test('redaction userinfo must not cross ?, #, or / before @', () => {
+  // Catches: userinfo regex allowing ?/# so host?sig=abc@def treats "host?sig=abc" as
+  // userinfo, strips the query delimiter, and leaves the suffix after @ in the clear.
+  const queryAt = redactUrlCredentials('https://host?sig=abc@def');
+  assert.equal(queryAt.includes('abc'), false, `sig value leaked in: ${queryAt}`);
+  assert.equal(queryAt.includes('def'), false, `sig suffix after @ leaked in: ${queryAt}`);
+  assert.match(queryAt, /sig=\*\*\*/);
+
+  const userAndQuery = redactUrlCredentials('https://user:pw@host/p?token=x@y');
+  assert.equal(userAndQuery.includes('pw'), false, `password leaked in: ${userAndQuery}`);
+  assert.equal(userAndQuery.includes('x@y'), false, `token value leaked in: ${userAndQuery}`);
+  assert.equal(userAndQuery.includes('=x'), false, `token prefix leaked in: ${userAndQuery}`);
+  assert.equal(userAndQuery.includes('@y'), false, `token suffix leaked in: ${userAndQuery}`);
+  assert.match(userAndQuery, /^https:\/\/\*\*\*@host\/p\?token=\*\*\*$/);
+});
+
+test('redaction masks query values whose key is empty', () => {
+  // Catches: query redactor requiring a nonempty key so ?=secret and &=secret2
+  // pass through to logs and notifications.
+  const a = redactUrlCredentials('https://h/p?=secret');
+  assert.equal(a.includes('secret'), false, `empty-key value leaked in: ${a}`);
+  assert.match(a, /\?=\*\*\*/);
+
+  const b = redactUrlCredentials('https://h/p?a=1&=secret2');
+  assert.equal(b.includes('secret2'), false, `empty-key value after & leaked in: ${b}`);
+  assert.equal(b.includes('secret'), false, `secret substring leaked in: ${b}`);
+  assert.match(b, /\?a=\*\*\*&=\*\*\*/);
+});

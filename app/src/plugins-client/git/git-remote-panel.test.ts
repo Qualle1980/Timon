@@ -16,6 +16,8 @@ const remote: GitRemote = {
   compare_ref: 'origin/main', branch_published: true, ahead: 2, behind: 0, dirty: 0, has_commits: true,
   last_commit_at: null, fetched_at: null, gh_available: true, gh_account: null, default_repo_name: 'p',
   branches: [{ name: 'main', upstream: 'origin/main', compare_ref: 'origin/main', ahead: 2, behind: 0, published: true }],
+  // The address git uploads to, as the daemon's status lists it.
+  remotes: [{ name: 'origin', url: 'git@github.com:o/p.git', web: 'https://github.com/o/p', branches: [{ name: 'main', published: true, ahead: 2 }] }],
 };
 
 /** What a POST answers; the daemon refuses by default. */
@@ -167,7 +169,7 @@ test('one remote: no destination picker; several: the upstream is preselected', 
   });
 });
 
-test('a push to the upstream is confirmed with its destination, and sends no remote', async () => {
+test('a push to the upstream is confirmed with its destination, and sends the remote and address it showed', async () => {
   const { answerConfirmsForTests } = await import('@/components/confirm-dialog/confirm-dialog-context');
   const asked: Array<{ title: string; description?: string; destructive?: boolean }> = [];
   let answer = false;
@@ -178,22 +180,47 @@ test('a push to the upstream is confirmed with its destination, and sends no rem
       await render(remote, async (host, act) => {
         await act(async () => { button(host, /Push/).click(); await new Promise((r) => setTimeout(r, 10)); });
         assert.equal(asked.length, 1, 'a single remote is confirmed too');
-        assert.equal(asked[0]!.title, 'Push 2 commits of main to o/p?');
-        assert.match(asked[0]!.description ?? '', /origin \(o\/p\)/);
+        // The whole address git uploads to, host included (credentials are
+        // redacted by the daemon): `team/repo` alone could name two hosts.
+        assert.equal(asked[0]!.title, 'Push 2 commits of main to git@github.com:o/p.git?');
+        assert.match(asked[0]!.description ?? '', /origin \(git@github\.com:o\/p\.git\)/);
         assert.equal(asked[0]!.destructive, false);
         assert.ok(!calls.some((c) => c.method === 'POST'), 'a no sends nothing');
         answer = true;
         await act(async () => { button(host, /Push/).click(); await new Promise((r) => setTimeout(r, 10)); });
         const sent = calls.find((c) => c.url === '/api/ui/git-remote/p/push');
-        assert.deepEqual(JSON.parse(sent?.body ?? '{}'), { branch: 'main' });
+        assert.deepEqual(JSON.parse(sent?.body ?? '{}'), { branch: 'main', remote: 'origin', url: 'git@github.com:o/p.git' });
       });
       await render(mirrored, async (host, act) => {
         calls.length = 0;
         await act(async () => { button(host, /Push/).click(); await new Promise((r) => setTimeout(r, 10)); });
         assert.equal(asked.length, 3);
-        assert.match(asked[2]!.title, /o\/p/);
+        assert.match(asked[2]!.title, /git@github\.com:o\/p\.git/);
         const sent = calls.find((c) => c.url === '/api/ui/git-remote/p/push');
-        assert.deepEqual(JSON.parse(sent?.body ?? '{}'), { branch: 'main' });
+        assert.deepEqual(JSON.parse(sent?.body ?? '{}'), { branch: 'main', remote: 'origin', url: 'git@github.com:o/p.git' });
+      });
+    });
+  } finally {
+    answerConfirmsForTests(null);
+    postAnswer = () => [403, REFUSAL];
+  }
+});
+
+// P24.5: without the address git uploads to, the server could not compare
+// what the person saw: no confirmation is offered and nothing is sent.
+test('a destination whose address is unknown is not confirmed and nothing is sent', async () => {
+  const { answerConfirmsForTests } = await import('@/components/confirm-dialog/confirm-dialog-context');
+  let asked = 0;
+  answerConfirmsForTests(() => { asked += 1; return true; });
+  postAnswer = () => [200, { git: remote }];
+  try {
+    await withDom({ user: null, can: { 'projects:manage': true } }, async (calls) => {
+      const unknown: GitRemote = { ...remote, remotes: [{ ...remote.remotes![0]!, url: null }] };
+      await render(unknown, async (host, act) => {
+        await act(async () => { button(host, /Push/).click(); await new Promise((r) => setTimeout(r, 10)); });
+        assert.equal(asked, 0, 'no confirmation without the address');
+        assert.ok(!calls.some((c) => c.method === 'POST'), 'nothing is posted');
+        assert.match(host.textContent ?? '', /address of origin is unknown/);
       });
     });
   } finally {
@@ -233,7 +260,7 @@ test('another remote is confirmed with its name and count, and a no sends nothin
         assert.match(push.textContent ?? '', /\(5\)/);
         await act(async () => { push.click(); await new Promise((r) => setTimeout(r, 10)); });
         assert.equal(asked.length, 1);
-        assert.match(asked[0]!.title, /backup\/p/);
+        assert.match(asked[0]!.title, /\/srv\/backup\/p\.git/);
         assert.match(asked[0]!.description ?? '', /mirror is not the upstream/);
         assert.match(asked[0]!.description ?? '', /5 commit/);
         assert.match(asked[0]!.description ?? '', /backup\/p/);
@@ -242,7 +269,7 @@ test('another remote is confirmed with its name and count, and a no sends nothin
         answer = true;
         await act(async () => { button(host, /Push to mirror/).click(); await new Promise((r) => setTimeout(r, 10)); });
         const sent = calls.find((c) => c.url === '/api/ui/git-remote/p/push');
-        assert.deepEqual(JSON.parse(sent?.body ?? '{}'), { branch: 'main', remote: 'mirror' });
+        assert.deepEqual(JSON.parse(sent?.body ?? '{}'), { branch: 'main', remote: 'mirror', url: '/srv/backup/p.git' });
       } finally {
         await act(() => { root.unmount(); });
       }

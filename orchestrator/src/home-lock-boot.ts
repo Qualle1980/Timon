@@ -5,12 +5,16 @@
  *
  * One line per refused start: the supervisor relaunches it for as long as the other one lives.
  */
-import { HOME_HELD_EXIT_CODE, HomeHeldError, holdHomeLock, recordServiceHeldOut, releaseHomeLock } from './home-lock.js';
+import { HOME_HELD_EXIT_CODE, HomeHeldError, HomeLockError, holdHomeLock, recordServiceHeldOut, releaseHomeLock } from './home-lock.js';
 import { TIMON_HOME } from './paths.js';
 
 try {
   holdHomeLock(TIMON_HOME);
 } catch (error) {
+  if (error instanceof HomeLockError) {
+    console.error(`[timon] ${error.message}`);
+    process.exit(1);
+  }
   if (!(error instanceof HomeHeldError)) throw error;
   console.error(`[timon] ${error.message}`);
   recordServiceHeldOut(TIMON_HOME);

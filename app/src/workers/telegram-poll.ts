@@ -8,6 +8,7 @@ import { channelStore } from '../lib/channels/store';
 import { telegramHeaders } from '../lib/channels/inbound';
 import { listChannels, requireEnv } from '../lib/channels/config';
 import { downloadFile, getUpdates, type TelegramMessage } from '../lib/channels/telegram-api';
+import { isAllowedChat } from '../lib/channels/transports/telegram';
 import type { TelegramChannelConfig } from '../lib/channels/types';
 
 const APP_BASE = process.env.APP_URL ?? process.env.CHANNELS_URL ?? 'http://localhost:3100';
@@ -63,8 +64,14 @@ async function runOne(name: string, cfg: TelegramChannelConfig): Promise<void> {
       const updates = await getUpdates(token, offset, 30);
       for (const u of updates) {
         if (!u.message) { offset = u.update_id + 1; channelStore().setCursor(name, offset); continue; }
-        if (cfg.allowed_chat_ids?.length && !cfg.allowed_chat_ids.includes(u.message.chat.id)) {
-          console.warn(`[telegram-poll] ignored chat ${u.message.chat.id} (not in allowlist)`);
+        const fromId = u.message.from?.id;
+        if (!isAllowedChat(cfg, u.message.chat.id, fromId)) {
+          // No message text and no token: only what to configure.
+          console.warn(
+            `[telegram-poll] ignored chat ${u.message.chat.id}`
+            + (fromId === undefined ? ' (missing sender)' : ` sender ${fromId}`)
+            + '; set allowed_chat_ids on the Telegram channel to include both the chat and the sender',
+          );
           offset = u.update_id + 1; channelStore().setCursor(name, offset);
           continue;
         }

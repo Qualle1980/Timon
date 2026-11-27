@@ -41,7 +41,7 @@ import { t } from '@/lib/i18n';
 import { responseErrorText } from '@/lib/permission-refusal';
 import { cn } from '@/lib/utils';
 import { agoLabel } from './git-format';
-import { defaultPushRemote, publishTone, publishView, pushConfirmation, remotePending } from './git-publish-view';
+import { defaultPushRemote, publishTone, publishView, pushConfirmation, remotePending, uploadRequestBody } from './git-publish-view';
 import { GitRemotesDialog } from './git-remotes-dialog';
 
 /** The repository as one reads it, `owner/name`, not the whole url. */
@@ -169,21 +169,29 @@ export function GitPublish({ g, repo = null, repoName = null }: {
 
   const push = async () => {
     if (!target) return;
-    // The url of the destination, as the picker reads it; a single remote is
-    // only known through `g.remote`, the url of the branch's own.
+    // The address git uploads to, as the status reads it (`remotes[].url`,
+    // aliases resolved). Unknown: no confirmation, since the server could not
+    // compare what the person saw with where the branch goes (P24.5).
     const name = pushRemote ?? g.remote_name ?? t('gitWidget.publish.remote');
-    const url = remotes.find((r) => r.name === name)?.url ?? (elsewhere ? null : g.remote);
+    const url = remotes.find((r) => r.name === name)?.url ?? null;
+    if (!url) {
+      setErr(t('gitWidget.publish.destinationUnknown', { remote: name }));
+      return;
+    }
     const yes = await confirmAction(pushConfirmation({
       repo: repoName,
       branch: target,
       remote: name,
-      url: url ? shortRepo(url) : name,
+      // The whole address, host included: `owner/name` alone could stand for
+      // two hosts. The daemon already hides any credentials in it.
+      url,
       upstream: !elsewhere,
       published: elsewhere ? there?.published ?? true : branchPublished,
       ahead: elsewhere ? there?.ahead ?? null : ahead,
     }));
     if (!yes) return;
-    await act('push', elsewhere ? { branch: target, remote: pushRemote } : { branch: target });
+    // The remote and url the dialog showed, not whatever they are by the time it arrives.
+    await act('push', uploadRequestBody(target, pushRemote ?? g.remote_name ?? null, url));
   };
 
   return (
