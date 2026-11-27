@@ -51,7 +51,7 @@ const t = createTranslator({
     pending: 'Verifizierung ausstehend',
     signIn: 'Mit ChatGPT anmelden',
     signOut: 'Abmelden',
-    callbackPlaceholder: 'Callback-URL einfügen',
+    callbackPlaceholder: 'Callback-URL einfügen', // french-ok: German UI string of the plugin's own de locale
     callbackSubmit: 'Callback senden',
     enabledOff: 'ChatGPT Plan ist aus. Schalten Sie „Enable ChatGPT Plan provider“ unter Einstellungen › Plugins › ChatGPT Plan ein, und melden Sie sich hier an.',
     backgroundHint: 'Autonome Missionen nutzen den ChatGPT-Plan nur, wenn „Allow background use…“ an ist — diesen Schalter finden Sie unter Einstellungen › Plugins › ChatGPT Plan.',

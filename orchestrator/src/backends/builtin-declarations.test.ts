@@ -28,9 +28,13 @@ const HOME = '/home/tester';
 const inHome = (dir: string) => resolve(HOME, dir);
 const cfg = () => TimonConfigSchema.parse({});
 
+/** Providers that register nothing until switched on (`enabled` defaults to false); their own tests cover the profile. */
+const OFF_BY_DEFAULT = new Set(['chatgpt-plan']);
+
 test('every declaration of the product is one a plugin could write', () => {
   for (const [id, declared] of Object.entries(BUILTIN_DECLARATIONS)) {
     assert.deepEqual(declarationProblems(declared, id), [], id);
+    if (OFF_BY_DEFAULT.has(id)) continue;
     assert.ok(installedProfiles().some((profile) => profile.id === id), `${id} declares itself but is no profile of the product`);
   }
 });

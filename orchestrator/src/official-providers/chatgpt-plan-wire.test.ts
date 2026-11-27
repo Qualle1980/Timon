@@ -51,15 +51,15 @@ async function collectSse(chunks: AsyncIterable<Uint8Array> | Uint8Array[]) {
 }
 
 test('UTF-8 multi-byte character split across chunks (wrong: decode each chunk alone)', async () => {
-  // U+00E9 "é" is C3 A9. Splitting between those bytes must still yield one event.
-  const json = '{"type":"response.output_text.delta","delta":"café"}';
+  // U+00E9 (e acute) is C3 A9. Splitting between those bytes must still yield one event.
+  const json = '{"type":"response.output_text.delta","delta":"caf\u00e9"}';
   const encoded = new TextEncoder().encode(`event: response.output_text.delta\ndata: ${json}\n\n`);
-  const splitAt = encoded.indexOf(0xC3) + 1; // after the first byte of é
+  const splitAt = encoded.indexOf(0xC3) + 1; // after the first byte of U+00E9
   assert.ok(splitAt > 1 && splitAt < encoded.length);
   const events = await collectSse([encoded.slice(0, splitAt), encoded.slice(splitAt)]);
   assert.equal(events.length, 1);
   assert.equal(events[0]!.event, 'response.output_text.delta');
-  assert.deepEqual(events[0]!.data, { type: 'response.output_text.delta', delta: 'café' });
+  assert.deepEqual(events[0]!.data, { type: 'response.output_text.delta', delta: 'caf\u00e9' });
 });
 
 test('multi-line data: fields are joined with \\n (wrong: keep only the last data line)', async () => {
