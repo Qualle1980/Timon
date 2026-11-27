@@ -62,3 +62,13 @@ const personAttending = new AsyncLocalStorage<string>();
 export function runAttendedByPerson<T>(missionId: string, fn: () => T): T {
   return personAttending.run(missionId, fn);
 }
+
+/**
+ * Runs `fn` outside any person's request. For the spawn of a mission process:
+ * the fence decision above it sees the person, but the child's events (its
+ * exit, the wake timer that exit schedules) are later automated work and must
+ * not inherit the attendance (p16a1codex5).
+ */
+export function outsidePersonRequest<T>(fn: () => T): T {
+  return personAttending.exit(fn);
+}

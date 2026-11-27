@@ -102,7 +102,7 @@ import { reportInertShellPreallow } from './auto-mode-preallow.js';
 import { nestedSandboxOf } from './backends/capabilities.js';
 import { settingBool, settingNum } from './settings.js';
 import { config } from './config/load.js';
-import { isAutonomousMission } from './mission-autonomy.js';
+import { isAutonomousMission, outsidePersonRequest } from './mission-autonomy.js';
 import { missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { getHost, type Host } from './host/index.js';
 import {
@@ -2173,14 +2173,16 @@ async function spawnMissionProcess(
   // Nothing awaited since: a third party's program is still the file checked for this launch.
   assertSpawnPinned(spec);
   beforeLaunch?.();
-  const proc = host.spawn(launch.cmd, launch.args, {
+  // The fence decision above saw the person; the child's own events (exit, the wake it
+  // schedules) are automated work and must not inherit that attendance (p16a1codex5).
+  const proc = outsidePersonRequest(() => host.spawn(launch.cmd, launch.args, {
     cwd: cwd ?? process.cwd(),
     env: procEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
     // Hide the console window a Windows spawn would otherwise flash for every
     // mission CLI (and for the cmd.exe shim some backends start through).
     windowsHide: true,
-  }) as ChildProcessWithoutNullStreams;
+  })) as ChildProcessWithoutNullStreams;
   // A CLI that dies at launch (a shebang whose interpreter is missing: exit 127)
   // closes its stdin before the prompt is written. Unheard, the EPIPE of that
   // write — or of any later one (next message, model switch) — is an uncaught

@@ -50,3 +50,22 @@ test('a launch of another mission inside the request of a person stays unattende
   assert.equal(await runAttendedByPerson('m1', async () => { await new Promise((r) => setImmediate(r)); return isUnattendedLaunch(successor); }), true);
   assert.equal(runAttendedByPerson('m1', () => isUnattendedLaunch({ id: 'm1', source_channel: 'workflow', task_id: null })), false);
 });
+
+import { spawn } from 'node:child_process';
+import { outsidePersonRequest } from './mission-autonomy.js';
+
+test('a process spawned for the person runs its events outside the request (wrong: a wake timer of its exit launched the same mission attended, p16a1codex5)', async () => {
+  const m = { id: 'm1', source_channel: 'workflow', task_id: null };
+  const seen = await runAttendedByPerson('m1', () => {
+    // The fence decision itself still sees the person.
+    assert.equal(isUnattendedLaunch(m), false);
+    return new Promise<{ onExit: boolean; timer: boolean }>((resolve) => {
+      const child = outsidePersonRequest(() => spawn(process.execPath, ['-e', '']));
+      child.on('exit', () => {
+        const onExit = isUnattendedLaunch(m);
+        setTimeout(() => resolve({ onExit, timer: isUnattendedLaunch(m) }), 0);
+      });
+    });
+  });
+  assert.deepEqual(seen, { onExit: true, timer: true });
+});
