@@ -87,7 +87,7 @@ export const OPEN_BATCH_SQL = {
     `SELECT id, signal, owner_user_id, group_key, state, started_at, updated_at, journal_only
            FROM supervision_incidents
           WHERE signal = ? AND state IN ('active', 'quiet')
-            AND (started_at > ? OR (started_at = ? AND id > ?))
+            AND (started_at, id) > (?, ?)
           ORDER BY started_at, id
           LIMIT ?`,
 } as const;
@@ -256,7 +256,7 @@ export function listOpenIncidentsBySignalPaged(
     const batch = (
       afterId === ''
         ? s.listOpenBySignal.all(signal, pageSize)
-        : s.listOpenBySignalAfter.all(signal, afterStarted, afterStarted, afterId, pageSize)
+        : s.listOpenBySignalAfter.all(signal, afterStarted, afterId, pageSize)
     ) as OpenIncident[];
     if (batch.length === 0) break;
     out.push(...batch);
@@ -318,7 +318,7 @@ function listQuietable(
   const rows: OpenIncident[] = [];
   for (const signal of QUIETABLE_SIGNALS) {
     rows.push(...(after
-      ? s.listOpenBySignalAfter.all(signal, after.started_at, after.started_at, after.id, limit)
+      ? s.listOpenBySignalAfter.all(signal, after.started_at, after.id, limit)
       : s.listOpenBySignal.all(signal, limit)) as OpenIncident[]);
   }
   rows.sort((a, b) => (a.started_at - b.started_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

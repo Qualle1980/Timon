@@ -1534,7 +1534,7 @@ test('F6: every ordered open-episode batch reads from an index, never a scan and
   const params: Record<string, unknown[]> = {
     listOpen: [64],
     listOpenBySignal: ['S3', 64],
-    listOpenBySignalAfter: ['S3', 1, 1, 'x', 64],
+    listOpenBySignalAfter: ['S3', 1, 'x', 64],
   };
   for (const [name, sql] of Object.entries(OPEN_BATCH_SQL)) {
     const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params[name]!) as Array<{ detail: string }>)
@@ -1542,6 +1542,12 @@ test('F6: every ordered open-episode batch reads from an index, never a scan and
     assert.match(plan, /USING INDEX idx_supervision_incidents_open_(signal_)?order/, `${name}: ${plan}`);
     assert.doesNotMatch(plan, /TEMP B-TREE/, `${name} must not sort: ${plan}`);
   }
+  // ga1bcodex6 F6. Wrong variant: `started_at > ? OR (started_at = ? AND id > ?)`
+  // — the index serves `signal = ?` only and SQLite walks the whole prefix
+  // before the cursor. The cursor must be a range seek inside the index.
+  const after = (db.prepare(`EXPLAIN QUERY PLAN ${OPEN_BATCH_SQL.listOpenBySignalAfter}`)
+    .all(...params.listOpenBySignalAfter!) as Array<{ detail: string }>).map((r) => r.detail).join(' | ');
+  assert.match(after, /signal=\? AND \(started_at,id\)>\(\?,\?\)/, `cursor must seek: ${after}`);
 });
 
 test('F6: repeated capped idle ticks reach every open S5 (round-robin cursor)', async () => {

@@ -2912,7 +2912,10 @@ export async function sendToAgent(
       logUserInput(live, logMessage ?? cleaned, images, origin, presentation);
       live.session?.send(cleaned, images, turnGuard(turn.beforeLaunch, false, origin?.turn_retry !== undefined ? turnRetries.get(missionId) : undefined));
       // New turn starts now — claude will work until it emits `result`.
-      beginTurn(live);
+      // A protocol session queues the prompt and announces the turn itself
+      // (`onTurnStart`): opening the usage turn here would spend a replay's
+      // saved key before the prompt runs, and its real start would take a new one.
+      beginTurn(live, { usageTurn: !live.session?.speaksProtocol });
       live.budgetSince = live.turnSince;
       return 'delivered';
     }
@@ -6646,7 +6649,9 @@ export function flushPendingRuleExposure(agent: RunningAgent): void {
     const known = knownProviderSessionOf(missionId);
     const sessionId = known
       ?? (typeof resume === 'string' ? resume : missionId);
-    const startId = `${missionId}:${sessionId}`;
+    // The launch is the start: a placeholder session id repeats across fresh
+    // launches, and the evidence key built on it would swallow the second one.
+    const startId = pending.launchId ?? `${missionId}:${sessionId}`;
     const mode = typeof resume === 'string' ? 'inherited' as const : 'fresh' as const;
     recordRuleExposures({
       missionId,
@@ -6826,7 +6831,7 @@ function endRefusedTurn(agent: RunningAgent, reason: string, replay: object | un
 }
 
 /** A turn begins on a live persistent process, whoever opened it. */
-function beginTurn(live: RunningAgent): void {
+function beginTurn(live: RunningAgent, opts: { usageTurn?: boolean } = {}): void {
   // Same rearming as at spawn: this turn owes its own return.
   try { dbApi.markMissionReturnNotified(live.missionId, false); } catch {}
   live.lastTurnFailed = false;
@@ -6840,7 +6845,7 @@ function beginTurn(live: RunningAgent): void {
   live.rateLimitPending = undefined;
   live.interruptedBy = null;
   // Background-job / self-opened turns need usage-gap coverage too.
-  noteOpenTurn(live.missionId, beginLogicalUsageTurn(live));
+  if (opts.usageTurn !== false) noteOpenTurn(live.missionId, beginLogicalUsageTurn(live));
 }
 
 /**

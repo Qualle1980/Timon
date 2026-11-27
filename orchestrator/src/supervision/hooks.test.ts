@@ -514,6 +514,37 @@ test('F4: a resume that opens session B never relabels what session A saw', asyn
   assert.equal(after.some((r) => r.sessionId === 'prov-B'), false);
 });
 
+test('F4: a second fresh launch that hands off before its id arrives keeps its own exposure', async () => {
+  // Wrong variant: the evidence key is mission + placeholder session id — the
+  // second fresh launch repeats it, INSERT OR IGNORE drops the row, and the
+  // second session has no record of the rule it was shown.
+  clearInbox();
+  resetPendingProviderSessions();
+  delete process.env.TIMON_SUPERVISION;
+  resetObserveModeCache();
+  const { flushPendingRuleExposure, processEventForTest, prepareLaunchExposure } = await import('../agent.js');
+  const { systemInitEvent, extractInitSessionId } = await import('../backends/codecs/events.js');
+  const missionId = 'm-f4-two-fresh';
+  dbApi.createMission(missionId, 'hooks.main', 'two fresh launches', undefined, 'u1');
+  const agent = {
+    missionId,
+    agentName: 'hooks.main',
+    backend: { name: 'hooks-test', extractSessionId: extractInitSessionId } as import('../backends/types.js').Backend,
+    spans: { missionId, traceId: missionId, turn: null, tools: new Map(), maxBytes: 256 },
+    turnActive: false, turnSince: Date.now(), budgetSince: Date.now(), turnOpenedByTimon: false,
+    rateLimited: false, interruptedBy: null, authFailed: false, sessionNotFound: false,
+    handle: { closing: () => false },
+  } as import('../agent.js').RunningAgent;
+  const rule = [{ id: 9, text: 'same rule both times' }];
+  for (const sid of ['prov-one', 'prov-two']) {
+    prepareLaunchExposure(agent, undefined, 'u1', rule);
+    flushPendingRuleExposure(agent); // handoff before the provider id
+    processEventForTest(agent, systemInitEvent({ sessionId: sid }));
+  }
+  const sessions = inboxRows('exposure').map((r) => (JSON.parse(r.data) as { sessionId: string }).sessionId).sort();
+  assert.deepEqual(sessions, ['prov-one', 'prov-two'], 'each fresh launch keeps its own exposure row');
+});
+
 test('F4: resume inheritance matches provider session id across missions', async () => {
   // Wrong variant: skip processEvent bind — exposure keeps a mission-id
   // placeholder and inheritance across missions misses. Removing

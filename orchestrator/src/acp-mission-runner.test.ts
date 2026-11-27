@@ -233,6 +233,20 @@ test('follow-up turns go through driver.prompt on the same process, in order', a
   killAgent(missionId, { source: 'test' });
 });
 
+test('a protocol session opens one usage turn per prompt, when the prompt starts (ga1bcodex6 F5)', async () => {
+  // Wrong variant: sendToAgent opens the usage turn at once and the session's
+  // onTurnStart opens another when the queued prompt runs — keys skip, and a
+  // replay's saved key is spent before its prompt starts.
+  const missionId = await spawnChat('hello');
+  await until(() => results(missionId).length === 1, 'the first result');
+  assert.equal(await sendToAgent(missionId, 'echo'), 'delivered');
+  assert.equal(await sendToAgent(missionId, 'hello'), 'delivered');
+  await until(() => results(missionId).length === 3, 'the two follow-up results');
+  const keys = dbApi.listTurnUsage(missionId).map((r) => r.turn_key).sort();
+  assert.deepEqual(keys, [1, 2, 3].map((n) => `${missionId}:turn:${n}`));
+  killAgent(missionId, { source: 'test' });
+});
+
 test('the mission token reaches the MCP servers through the session request only — on the release\'s own opencode', async () => {
   // The product's profile: official by registration, so the process gets its own token (not a reference),
   // and the servers the session declares carry that same value, swapped by the daemon on the pipe.
