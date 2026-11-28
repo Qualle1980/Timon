@@ -28,7 +28,7 @@ import type { PermissionDecision, RequestInput } from '../permissions.js';
 import type { HostToolCallRequest, HostToolDescriptor, HostToolResult } from '../backends/types.js';
 import { loadConfig } from '../agent-config.js';
 import { bus } from '../bus.js';
-import { contextMode } from '../context/mode.js';
+import { contextResultsEnabled } from '../context/mode.js';
 import { createContextResultStore, createResultSnapshotQueue, type ContextResultStore, type ResultSnapshotQueue } from '../context/result-store.js';
 import { db, dbApi } from '../db.js';
 import { TIMON_HOME, WORKSPACE_DIR } from '../paths.js';
@@ -106,15 +106,16 @@ export function contextResultStore(): ContextResultStore {
 }
 
 /**
- * P14 S1, shadow only: queue an immutable snapshot of the string the model gets
- * as `function_call_output` for this successful call. The plan dialect sends
+ * P14 S1, only with TIMON_CONTEXT_RESULTS on (never under the content-free
+ * shadow mode): queue an immutable snapshot of the string the model gets as
+ * `function_call_output` for this successful call. The plan dialect sends
  * `JSON.stringify({ ok: true, output })` (dialect.js runToolCall); the snapshot
- * mirrors it. Errors, `tool_result_get` pages and `private_read` stay out. Never
- * throws and never waits: the write happens on a later tick.
+ * mirrors it. Errors, `tool_result_get` pages and `private_read` stay out (the
+ * store refuses them too). Never throws and never waits: the write happens on a later tick.
  */
 function snapshotForModel(missionId: string, ownerUserId: string | null, result: HostToolResult): void {
   try {
-    if (contextMode() !== 'shadow' || !result.ok) return;
+    if (!contextResultsEnabled() || !result.ok) return;
     const row = journal.get(missionId, result.callId);
     if (!row || row.state !== 'succeeded' || row.tool === toolResultGetTool.name) return;
     snapshotQueue ??= createResultSnapshotQueue(contextResultStore(), { database: db });

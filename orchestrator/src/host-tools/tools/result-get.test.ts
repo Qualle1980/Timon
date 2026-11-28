@@ -15,6 +15,7 @@ import '../../test-home.js';
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 process.env.TIMON_HOST_TOOLS_ENABLED = '1';
 delete process.env.TIMON_CONTEXT_MODE;
+delete process.env.TIMON_CONTEXT_RESULTS;
 
 const { dbApi } = await import('../../db.js');
 const { invalidateSettingsCache } = await import('../../settings.js');
@@ -30,12 +31,19 @@ after(() => {
   for (const dir of temps) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } }
   delete process.env.TIMON_HOST_TOOLS_ENABLED;
   delete process.env.TIMON_CONTEXT_MODE;
+  delete process.env.TIMON_CONTEXT_RESULTS;
   invalidateSettingsCache();
 });
 
 function setMode(mode: string | undefined): void {
   if (mode === undefined) delete process.env.TIMON_CONTEXT_MODE;
   else process.env.TIMON_CONTEXT_MODE = mode;
+  invalidateSettingsCache();
+}
+
+function setResults(value: string | undefined): void {
+  if (value === undefined) delete process.env.TIMON_CONTEXT_RESULTS;
+  else process.env.TIMON_CONTEXT_RESULTS = value;
   invalidateSettingsCache();
 }
 
@@ -89,16 +97,25 @@ test('the default registry is unchanged; tool_result_get is offered only when as
   assert.equal(toolsFor('none').tools.some((t) => t.name === 'tool_result_get'), false);
 });
 
-test('shadow: a successful call is snapshotted as the exact function_call_output string; errors and off mode store nothing', async () => {
+test('results on: a successful call is snapshotted as the exact function_call_output string; errors, off and shadow alone store nothing', async () => {
   const m = mission('owner-a');
   const tools = toolsFor(m.id);
   setMode('off');
+  setResults(undefined);
   const offResult = await tools.callTool(req(tools.tools, 'file_read', 'off-1', { path: 'hello.txt' }));
   assert.equal(offResult.ok, true);
   await tick();
   assert.equal(contextResultStore().list(m.id).length, 0, 'off stores nothing');
 
+  // Shadow is content-free measurement only: it never stores a text.
   setMode('shadow');
+  const shadowResult = await tools.callTool(req(tools.tools, 'file_read', 'shadow-1', { path: 'hello.txt' }));
+  assert.equal(shadowResult.ok, true);
+  await tick();
+  assert.equal(contextResultStore().list(m.id).length, 0, 'shadow alone stores nothing');
+  setMode(undefined);
+
+  setResults('1');
   const result = await tools.callTool(req(tools.tools, 'file_read', 'sh-1', { path: 'hello.txt' }));
   assert.equal(result.ok, true);
   const failed = await tools.callTool(req(tools.tools, 'file_read', 'sh-2', { path: 'missing.txt' }));
@@ -110,11 +127,36 @@ test('shadow: a successful call is snapshotted as the exact function_call_output
   assert.equal(rows[0]!.owner_user_id, 'owner-a');
   // What the plan dialect sends as function_call_output for a successful host call.
   assert.equal(rows[0]!.text, JSON.stringify({ ok: true, output: (result as { output: unknown }).output }));
-  setMode(undefined);
+  setResults(undefined);
+});
+
+test('through the registry, an empty ref and a bad range reach the effect and come back as values (wrong: invalid_input from the schema)', async () => {
+  setResults('1');
+  const a = mission('owner-a');
+  const tools = toolsFor(a.id, true);
+  assert.equal((await tools.callTool(req(tools.tools, 'file_read', 'r-1', { path: 'hello.txt' }))).ok, true);
+  await tick();
+  const r = contextResultStore().list(a.id)[0]!.ref;
+  const cases: Array<[unknown, string]> = [
+    [{ ref: '' }, 'not_found'],
+    [{ ref: r, offset: -1 }, 'invalid_range'],
+    [{ ref: r, offset: 1.5 }, 'invalid_range'],
+    [{ ref: r, length: 0 }, 'invalid_range'],
+    [{ ref: r, length: -3 }, 'invalid_range'],
+  ];
+  let n = 0;
+  for (const [input, code] of cases) {
+    const res = await tools.callTool(req(tools.tools, 'tool_result_get', `r-bad-${n++}`, input));
+    assert.equal(res.ok, true, JSON.stringify(input));
+    const out = (res as { output: { ok: boolean; error?: { code: string } } }).output;
+    assert.equal(out.ok, false);
+    assert.equal(out.error?.code, code, JSON.stringify(input));
+  }
+  setResults(undefined);
 });
 
 test('through the wiring, tool_result_get checks mission and owner and never throws (wrong: ref alone is enough)', async () => {
-  setMode('shadow');
+  setResults('1');
   const a = mission('owner-a');
   const tools = toolsFor(a.id, true);
   const read = await tools.callTool(req(tools.tools, 'file_read', 'a-1', { path: 'hello.txt' }));
@@ -144,5 +186,5 @@ test('through the wiring, tool_result_get checks mission and owner and never thr
   assert.deepEqual((moved as { output: unknown }).output, {
     ok: false, error: { code: 'not_found', message: 'no stored result under this ref' },
   });
-  setMode(undefined);
+  setResults(undefined);
 });

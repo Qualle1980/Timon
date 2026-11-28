@@ -8,18 +8,20 @@
  * Every refusal is a value (`ok: false`), never a throw.
  */
 import { z } from 'zod';
-import type { ContextResultStore, ResultPage } from '../../context/result-store.js';
+import { RESULT_GET_TOOL, type ContextResultStore, type ResultPage } from '../../context/result-store.js';
 import type { ToolDefinition } from '../types.js';
 
+// Loose on purpose: an empty or odd ref and any numeric range reach the effect,
+// which answers not_found / invalid_range as a value (never invalid_input).
 const toolResultGetInput = z.strictObject({
-  ref: z.string().min(1).max(64),
-  offset: z.number().int().nonnegative().optional(),
-  length: z.number().int().positive().optional(),
+  ref: z.string().max(256),
+  offset: z.number().optional(),
+  length: z.number().optional(),
 });
 export type ToolResultGetInput = z.output<typeof toolResultGetInput>;
 
 export const toolResultGetTool: ToolDefinition<typeof toolResultGetInput> = {
-  name: 'tool_result_get',
+  name: RESULT_GET_TOOL,
   version: 1,
   description: 'Read a page of an earlier tool result stored under a ref (offset/length in characters, at most 16000 per page). '
     + 'An unknown, foreign or expired ref returns ok:false.',

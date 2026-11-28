@@ -8,9 +8,12 @@
  *
  *   - Immutable: a second snapshot of the same call keeps the first (same text →
  *     same ref, other text → `conflict`); the table refuses UPDATE by trigger.
- *   - Never stored: a `private_read` result (P14 B1) and an error output; both
- *     stay inline. A snapshot over RESULT_SNAPSHOT_MAX_BYTES is refused, never
- *     cut: a cut string would not be the one the model saw.
+ *   - Never stored: a `private_read` result (P14 B1), an error output and a
+ *     `tool_result_get` page; all stay inline. A snapshot over
+ *     RESULT_SNAPSHOT_MAX_BYTES is refused, never cut: a cut string would not be
+ *     the one the model saw.
+ *   - Expired rows are deleted on store open and at most once per
+ *     RESULT_PRUNE_INTERVAL_MS on snapshot (and by `pruneExpired`).
  *   - Read back only by the same mission AND the same owner (null matches null
  *     only), before `expires_at`. A foreign or unknown ref reads `not_found`, the
  *     same answer either way (no existence oracle). Pages are capped.
@@ -27,6 +30,10 @@ export const RESULT_PAGE_MAX = 16_000;
 export const RESULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** The class a private vault read will carry (P14 B1/S4): never stored. */
 export const PRIVATE_READ_CLASS = 'private_read';
+/** The retrieval tool itself: its pages are never snapshotted. */
+export const RESULT_GET_TOOL = 'tool_result_get';
+/** Expired rows are deleted on store open and at most this often on snapshot. */
+export const RESULT_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
 export type ResultSnapshotInput = {
   readonly missionId: string;
@@ -43,7 +50,7 @@ export type ResultSnapshotInput = {
 
 export type SnapshotOutcome =
   | { readonly ok: true; readonly ref: string; readonly created: boolean }
-  | { readonly ok: false; readonly reason: 'private_read' | 'error_output' | 'too_large' | 'invalid' | 'conflict' };
+  | { readonly ok: false; readonly reason: 'private_read' | 'error_output' | 'retrieval_page' | 'too_large' | 'invalid' | 'conflict' };
 
 export type ResultPageQuery = {
   readonly missionId: string;
@@ -121,15 +128,35 @@ const invalidRange = (message: string): ResultPage => ({ ok: false, error: { cod
 
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length >= 1 && v.length <= max;
 const ownerOk = (v: unknown): v is string | null => v === null || text(v, 200);
+const isHigh = (c: number): boolean => c >= 0xd800 && c <= 0xdbff;
+const isLow = (c: number): boolean => c >= 0xdc00 && c <= 0xdfff;
 const timeOf = (v: unknown): number => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : Date.now());
 
-export function createContextResultStore(database: Database, opts: { ttlMs?: number } = {}): ContextResultStore {
+const prune = (database: Database, now: number): number =>
+  database.prepare(`DELETE FROM context_results WHERE expires_at <= ?`).run(now).changes;
+
+export function createContextResultStore(
+  database: Database,
+  opts: { ttlMs?: number; pruneIntervalMs?: number } = {},
+): ContextResultStore {
   const ttlMs = opts.ttlMs ?? RESULT_TTL_MS;
+  const pruneIntervalMs = opts.pruneIntervalMs ?? RESULT_PRUNE_INTERVAL_MS;
   let ready = false;
+  /** Time of the last prune a snapshot ran; null until the first snapshot. */
+  let lastPrune: number | null = null;
   const ensure = (): void => {
     if (ready) return;
     database.exec(TABLE_SQL);
+    // Lazy delete on open: rows expired while the daemon was down go now.
+    try { prune(database, Date.now()); } catch { /* a busy db prunes next time */ }
     ready = true;
+  };
+  /** At most once per interval, on snapshot: expired rows are deleted, not only unreadable. */
+  const maybePrune = (now: number): void => {
+    if (lastPrune === null) { lastPrune = now; return; }
+    if (now - lastPrune < pruneIntervalMs) return;
+    lastPrune = now;
+    try { prune(database, now); } catch { /* next interval */ }
   };
 
   const byCall = (missionId: string, callId: string) => database.prepare(
@@ -141,6 +168,8 @@ export function createContextResultStore(database: Database, opts: { ttlMs?: num
       if (!input || typeof input !== 'object') return { ok: false, reason: 'invalid' };
       if (input.toolClass === PRIVATE_READ_CLASS) return { ok: false, reason: 'private_read' };
       if (input.isError !== false) return { ok: false, reason: 'error_output' };
+      // A page of a stored result is never stored again (no recursion, no copies).
+      if (input.tool === RESULT_GET_TOOL) return { ok: false, reason: 'retrieval_page' };
       const { missionId, ownerUserId, callId, tool, output } = input;
       if (!text(missionId, 200) || !text(callId, 200) || !text(tool, 64) || !ownerOk(ownerUserId)
         || typeof output !== 'string') return { ok: false, reason: 'invalid' };
@@ -149,6 +178,7 @@ export function createContextResultStore(database: Database, opts: { ttlMs?: num
       const sha256 = createHash('sha256').update(output, 'utf8').digest('hex');
       const now = timeOf(input.now);
       ensure();
+      maybePrune(now);
       const ref = `cr_${randomBytes(16).toString('hex')}`;
       // Insert-or-keep: the first snapshot of a call wins, never replaced.
       const inserted = database.prepare(`
@@ -175,16 +205,17 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (mission_id, call_id) DO NOTHI
         return { ok: false, error: { code: 'expired', message: 'the stored result has expired' } };
       }
       const total = row.text.length;
-      const offset = query.offset ?? 0;
+      let offset = query.offset ?? 0;
       const asked = query.length ?? RESULT_PAGE_MAX;
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > total) return invalidRange(`offset must be an integer from 0 to ${total}`);
       if (!Number.isSafeInteger(asked) || asked < 1) return invalidRange('length must be a positive integer');
+      // Never split a surrogate pair: a start on its second half moves back to the first,
+      const splits = (at: number): boolean => at > 0 && at < total
+        && isHigh(row.text.charCodeAt(at - 1)) && isLow(row.text.charCodeAt(at));
+      if (splits(offset)) offset -= 1;
       let end = Math.min(total, offset + Math.min(asked, RESULT_PAGE_MAX));
-      // Never end a page between the two halves of a surrogate pair.
-      if (end < total && end - offset > 1) {
-        const c = row.text.charCodeAt(end - 1);
-        if (c >= 0xd800 && c <= 0xdbff) end -= 1;
-      }
+      // and an end inside one shrinks the page, or (a one-unit page) takes the whole pair.
+      if (splits(end)) end = end - offset > 1 ? end - 1 : end + 1;
       return {
         ok: true,
         ref: row.ref,
@@ -200,7 +231,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (mission_id, call_id) DO NOTHI
 
     pruneExpired(now) {
       ensure();
-      return database.prepare(`DELETE FROM context_results WHERE expires_at <= ?`).run(timeOf(now)).changes;
+      return prune(database, timeOf(now));
     },
 
     list(missionId) {
@@ -216,9 +247,10 @@ export type ResultSnapshotQueue = {
 };
 
 /**
- * Off the turn's path: `push` only queues; the write runs on a later tick, never
- * waits for another writer (busy timeout 0 for the write) and a failure is a
- * content-free warning. Bounded by count and by queued bytes.
+ * Off the turn's path: `push` only queues; the writes run on later ticks, ONE
+ * snapshot per tick (so one tick hashes and writes at most RESULT_SNAPSHOT_MAX_BYTES),
+ * never wait for another writer (busy timeout 0 for the write), and a failure is a
+ * content-free warning. Bounded by count and by queued utf-8 bytes.
  */
 export function createResultSnapshotQueue(
   store: Pick<ContextResultStore, 'snapshot'>,
@@ -227,7 +259,7 @@ export function createResultSnapshotQueue(
   const maxQueued = opts.maxQueued ?? 64;
   const maxQueuedBytes = opts.maxQueuedBytes ?? 8 * RESULT_SNAPSHOT_MAX_BYTES;
   const warn = opts.warn ?? ((message: string) => console.warn(message));
-  const queue: ResultSnapshotInput[] = [];
+  const queue: Array<{ input: ResultSnapshotInput; bytes: number }> = [];
   let queuedBytes = 0;
   let scheduled = false;
 
@@ -239,25 +271,24 @@ export function createResultSnapshotQueue(
     try { store.snapshot(input); } finally { db.pragma(`busy_timeout = ${Number(timeout) || 0}`); }
   };
 
-  const flush = (): void => {
-    scheduled = false;
-    const items = queue.splice(0, queue.length);
-    queuedBytes = 0;
-    let failed = 0;
-    for (const item of items) {
-      try { writeOne(item); } catch { failed += 1; }
+  const step = (): void => {
+    const item = queue.shift();
+    if (item) {
+      queuedBytes -= item.bytes;
+      try { writeOne(item.input); } catch { warn('[context] a result snapshot was not stored'); }
     }
-    if (failed > 0) warn(`[context] ${failed} result snapshot(s) not stored`);
+    if (queue.length > 0) setImmediate(step);
+    else scheduled = false;
   };
 
   return {
     push(input) {
       try {
-        const size = typeof input?.output === 'string' ? input.output.length : 0;
+        const size = typeof input?.output === 'string' ? Buffer.byteLength(input.output, 'utf8') : 0;
         if (queue.length >= maxQueued || queuedBytes + size > maxQueuedBytes) return false;
-        queue.push(input);
+        queue.push({ input, bytes: size });
         queuedBytes += size;
-        if (!scheduled) { scheduled = true; setImmediate(flush); }
+        if (!scheduled) { scheduled = true; setImmediate(step); }
         return true;
       } catch {
         return false;

@@ -154,6 +154,41 @@ test('a page never splits a surrogate pair at its end (wrong: half an emoji per 
   assert.equal(p.ok && p.next_offset, 2);
 });
 
+test('a one-unit page and a start inside a pair never split it either (wrong: a lone high or low surrogate)', () => {
+  const store = createContextResultStore(freshDb());
+  const r = ref(store.snapshot(snap({ output: 'ab😀cd' })));
+  const q = { missionId: 'm1', ownerUserId: 'u1', ref: r, now: 2_000 };
+  const one = store.page({ ...q, offset: 2, length: 1 });
+  assert.equal(one.ok && one.text, '😀');
+  assert.equal(one.ok && one.next_offset, 4);
+  const inside = store.page({ ...q, offset: 3, length: 1 });
+  assert.equal(inside.ok && inside.text, '😀');
+  assert.equal(inside.ok && inside.offset, 2);
+  for (const p of [one, inside]) {
+    assert.ok(p.ok);
+    if (p.ok) assert.equal(p.text.isWellFormed(), true);
+  }
+});
+
+test('the store itself refuses a tool_result_get page (wrong: the exclusion only in the wiring)', () => {
+  const store = createContextResultStore(freshDb());
+  assert.deepEqual(store.snapshot(snap({ tool: 'tool_result_get' })), { ok: false, reason: 'retrieval_page' });
+  assert.equal(store.list('m1').length, 0);
+});
+
+test('expired rows are deleted lazily: on store open and at most once per interval on snapshot (wrong: rows kept forever)', () => {
+  const db = freshDb();
+  const a = createContextResultStore(db, { ttlMs: 100, pruneIntervalMs: 1_000 });
+  a.snapshot(snap({ callId: 'old', now: 1_000 }));
+  a.snapshot(snap({ callId: 'mid', now: 1_500 }));
+  assert.equal(a.list('m1').length, 2, 'inside the interval: no prune yet');
+  a.snapshot(snap({ callId: 'late', now: 2_100 }));
+  assert.deepEqual(a.list('m1').map((r) => r.call_id), ['late'], 'interval passed: expired rows deleted');
+  // A store opened later prunes on open (real clock: the 'late' row expired long ago).
+  const b = createContextResultStore(db, { ttlMs: 100 });
+  assert.equal(b.list('m1').length, 0);
+});
+
 test('deleting the mission deletes its snapshots (wrong: no FK, orphaned outputs)', () => {
   const db = freshDb();
   const store = createContextResultStore(db);
@@ -181,4 +216,23 @@ test('the queue writes off the turn path and swallows a failing store (wrong: a 
   // Bounded by bytes: a flood is dropped, not buffered.
   const tiny = createResultSnapshotQueue(store, { maxQueuedBytes: 10 });
   assert.equal(tiny.push(snap({ callId: 'c10', output: 'x'.repeat(11) })), false);
+});
+
+test('the queue budget counts utf-8 bytes, not UTF-16 units (wrong: CJK output twice over budget)', () => {
+  const store = createContextResultStore(freshDb());
+  const q = createResultSnapshotQueue(store, { maxQueuedBytes: 10 });
+  // 4 code units, 12 utf-8 bytes.
+  assert.equal(q.push(snap({ callId: 'cjk', output: '漢字漢字' })), false);
+  assert.equal(q.push(snap({ callId: 'ascii', output: 'abcd' })), true);
+});
+
+test('the queue drains one snapshot per tick (wrong: one tick hashes and writes the whole batch)', async () => {
+  const store = createContextResultStore(freshDb());
+  const q = createResultSnapshotQueue(store);
+  for (const id of ['q1', 'q2', 'q3']) assert.equal(q.push(snap({ callId: id, output: `漢 ${id}` })), true);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(store.list('m1').length, 1);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(store.list('m1').map((r) => r.call_id), ['q1', 'q2', 'q3']);
 });
