@@ -145,7 +145,7 @@ export type BuildSpawnOpts = {
    *  configuration as well. */
   onlyMissionMcp?: boolean;
   /** A General mission's lean launch (`TIMON_GENERAL_LEAN_LAUNCH`): the dialect starts its CLI with
-   *  the mission's own system prompt in place of the CLI's, no built-in tool, and none of the
+   *  the mission's own system prompt in place of the CLI's, only read-only file tools, and none of the
    *  person's settings, skills, CLAUDE.md or memory. Absent = the CLI's full launch. */
   leanLaunch?: boolean;
   /** The mission is handed no browser server, not even the project's (a General mission,

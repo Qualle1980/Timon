@@ -18,7 +18,8 @@ export const NO_TOOLS_ARGS = Object.freeze(['--tools=', '--strict-mcp-config']);
 const STRICT_MCP_ARG = '--strict-mcp-config';
 /**
  * `BuildSpawnOpts.leanLaunch` (a General): the mission's prompt replaces Claude Code's
- * (`--system-prompt-file`), no built-in tool (`--tools=`), no user/project/local settings
+ * (`--system-prompt-file`), only the read-only file tools (`--tools=Read,Glob,Grep`: the General
+ * reads the project, never writes, runs or fetches itself), no user/project/local settings
  * (`--setting-sources=`: hooks, plugins, permissions), no skills or commands
  * (`--disable-slash-commands`); the environment keeps every CLAUDE.md and the auto memory out.
  * `--system-prompt-snapshot off`: a resumed session otherwise keeps the system prompt recorded on
@@ -27,7 +28,8 @@ const STRICT_MCP_ARG = '--strict-mcp-config';
  * cache still hits). Flags and variables as documented for Claude Code 2.1.332 (`claude --help`,
  * cli-reference, env-vars).
  */
-export const LEAN_ARGS = Object.freeze(['--tools=', '--setting-sources=', '--disable-slash-commands', '--system-prompt-snapshot', 'off']);
+export const LEAN_TOOLS_ARG = '--tools=Read,Glob,Grep';
+export const LEAN_ARGS = Object.freeze([LEAN_TOOLS_ARG, '--setting-sources=', '--disable-slash-commands', '--system-prompt-snapshot', 'off']);
 export const LEAN_ENV = Object.freeze({ CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
 
 /** What the core reads about this provider (C1, C2); why its values are what they are: `profile.js`. */
@@ -106,7 +108,8 @@ async function buildArgs(opts, thinkingArgs) {
  // Only the servers of `--mcp-config` (a General mission): the user's, the project's and the
  // account's own stay out, which an exclusion list of the servers Timon knows cannot promise.
  else if (opts.onlyMissionMcp) args.push(STRICT_MCP_ARG);
- if (opts.leanLaunch) args.push(...LEAN_ARGS.filter((arg) => !(opts.readOnlyTools && NO_TOOLS_ARGS.includes(arg))));
+ // A `readOnlyTools` launch keeps its empty built-in set: the lean read tools are not added to it.
+ if (opts.leanLaunch) args.push(...LEAN_ARGS.filter((arg) => !(opts.readOnlyTools && (arg === LEAN_TOOLS_ARG || NO_TOOLS_ARGS.includes(arg)))));
  args.push('--disallowedTools', [...disallowed].join(','));
  return args;
 }

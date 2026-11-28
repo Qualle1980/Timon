@@ -127,7 +127,7 @@ function valueOf(args: string[], flag: string): string | undefined {
   return at >= 0 ? args[at + 1] : undefined;
 }
 
-test('a General mission on claude starts lean: its own system prompt, no built-in tool, no user CLAUDE.md, settings or skills', async () => {
+test('a General mission on claude starts lean: its own system prompt, only the read-only file tools, no user CLAUDE.md, settings or skills', async () => {
   const run = await launch('claude.general', true);
   assert.equal(run.error, undefined);
   assert.ok(run.spawned);
@@ -136,8 +136,11 @@ test('a General mission on claude starts lean: its own system prompt, no built-i
   assert.ok(file, '--system-prompt-file is passed');
   assert.match(readFileSync(file!, 'utf8'), /general — does nothing\./);
   assert.equal(run.args.includes('--append-system-prompt-file'), false);
-  // No built-in tool: the General works through Timon's MCP tools only (like the chatgpt-plan General).
-  assert.equal(run.args.filter((arg) => arg === '--tools=').length, 1);
+  // Only the read-only file tools: the General reads the project (Read, Glob, Grep) and writes
+  // nothing itself; no shell, no edit, no fetch. Everything else is Timon's MCP tools.
+  const tools = run.args.filter((arg) => arg.startsWith('--tools'));
+  assert.deepEqual(tools, ['--tools=Read,Glob,Grep']);
+  for (const tool of ['Write', 'Edit', 'Bash', 'PowerShell', 'WebFetch', 'NotebookEdit']) assert.equal(tools[0]!.includes(tool), false, tool);
   // No user/project/local settings (hooks, plugins, permissions), no skills or slash commands.
   assert.equal(run.args.filter((arg) => arg === '--setting-sources=').length, 1);
   assert.ok(run.args.includes('--disable-slash-commands'));
