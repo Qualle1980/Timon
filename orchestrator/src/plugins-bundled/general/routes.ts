@@ -30,6 +30,25 @@ export function personOf(req: Request, res: Response): string | null {
   return req.auth.user.id;
 }
 
+/**
+ * The person the page believes it is talking for (p13s7codex3 H2). A tab still showing the previous
+ * account names that account; after a sign-in elsewhere its cookie is the new person's, so a write or
+ * a stream it starts would run under the wrong person. Absent: no check (CLI, older clients).
+ * Returns false when an answer was sent (400 malformed, 409 another person).
+ */
+export function expectedPersonOk(raw: unknown, userId: string, res: Response): boolean {
+  if (raw === undefined || raw === null) return true;
+  if (typeof raw !== 'string' || !raw) {
+    res.status(400).json(apiError('general_input_invalid', 'expectedPersonId must be a non-empty string'));
+    return false;
+  }
+  if (raw !== userId) {
+    res.status(409).json(apiError('general_person_changed', 'another person is signed in now'));
+    return false;
+  }
+  return true;
+}
+
 function sendFailure(res: Response, r: Extract<SubmitResult, { ok: false }>): void {
   switch (r.code) {
     case 'general_off': res.status(404).json(apiError('general_off', r.message)); return;
@@ -47,6 +66,7 @@ export function registerGeneralRoutes(app: Router): void {
     const userId = personOf(req, res);
     if (!userId) return;
     const body = (req.body ?? {}) as Record<string, unknown>;
+    if (!expectedPersonOk(body.expectedPersonId, userId, res)) return;
     const surface = typeof body.surface === 'string' && SURFACES.has(body.surface as Surface) ? body.surface as Surface : null;
     // Only a plain integer: no coercion of objects, booleans or arrays (p13s22codex1).
     const replyTo = body.replyTo == null ? null : typeof body.replyTo === 'number' ? body.replyTo : NaN;
@@ -63,7 +83,7 @@ export function registerGeneralRoutes(app: Router): void {
     if (!r.ok) { sendFailure(res, r); return; }
     const turn = generalStore.getTurn(r.turnId)!;
     res.status(r.duplicate ? 200 : 202).json({
-      generalId: r.generalId, duplicate: r.duplicate, turn: turnView(turn), ...skippedAttachmentsField(r.skipped ?? []),
+      generalId: r.generalId, personId: userId, duplicate: r.duplicate, turn: turnView(turn), ...skippedAttachmentsField(r.skipped ?? []),
     });
   });
 
@@ -98,6 +118,8 @@ export function registerGeneralRoutes(app: Router): void {
   app.get('/api/general/stream', (req, res) => {
     const userId = personOf(req, res);
     if (!userId) return;
+    const expected = typeof req.query?.person === 'string' ? req.query.person : undefined;
+    if (!expectedPersonOk(expected, userId, res)) return;
     generalStreamHandler(req, res, userId);
   });
 }

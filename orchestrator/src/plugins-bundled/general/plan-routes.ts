@@ -8,7 +8,7 @@ import { decideAsPerson, type DecideFailure } from '../../general-approve.js';
 import { generalStore } from '../../db.js';
 import { percentFor } from '../../general/progress.js';
 import type { Evidence, Plan } from '../../general/types.js';
-import { personOf } from './routes.js';
+import { expectedPersonOk, personOf } from './routes.js';
 
 /** Each code a literal, so the app's message catalog check sees it. */
 function sendDecideFailure(res: import('express').Response, r: DecideFailure): void {
@@ -83,7 +83,10 @@ export function registerGeneralPlanRoutes(app: Router): void {
   app.post('/api/general/plans/:id/decide', async (req, res) => {
     const userId = personOf(req, res);
     if (!userId) return;
-    const r = await decideAsPerson(req, userId, String(req.params.id), req.body);
+    // The page names the person its card was loaded for (p13s7codex3 H2); the decision itself does not carry it.
+    const { expectedPersonId, ...decision } = (req.body ?? {}) as Record<string, unknown>;
+    if (!expectedPersonOk(expectedPersonId, userId, res)) return;
+    const r = await decideAsPerson(req, userId, String(req.params.id), decision);
     if (!r.ok) { sendDecideFailure(res, r); return; }
     res.json(r);
   });

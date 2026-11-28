@@ -6,6 +6,7 @@
     "general_no_main_seat": "Der General braucht zuerst einen Hauptagenten. Richte einen ein und versuche es dann erneut.",
     "general_fingerprint_conflict": "Dieser Nachrichtenschlüssel wurde schon für eine andere Nachricht benutzt. Sende sie als neue Nachricht.",
     "general_busy": "Der General konnte die Nachricht gerade nicht speichern. Versuche es gleich noch einmal.",
+    "general_person_changed": "Inzwischen ist ein anderes Konto angemeldet. Die Seite zeigt jetzt dieses Konto; sende deine Nachricht von dort erneut.",
     "general_turn_not_found": "Diese Nachricht des Generals wurde nicht gefunden.",
     "general_use_submit": "Diese Unterhaltung ist der General. Schreibe ihm in der General-Ansicht.",
     "source_channel_reserved": "Diese Quelle ist für Timon selbst reserviert.",

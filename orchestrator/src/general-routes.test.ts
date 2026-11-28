@@ -187,3 +187,21 @@ test('settings guard: only a person changes TIMON_GENERAL (wrong: the General sw
   invalidateSettingsCache();
   assert.equal(settingStr('TIMON_GENERAL'), 'off');
 });
+
+test('p13s7codex3 H2: submit names the person; a submit for another expected person is 409 general_person_changed, nothing stored', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const me: Who = { kind: 'session', userId };
+  const refused = await call(me, 'POST', '/api/general/submit', { ...msg('written by the previous account'), expectedPersonId: 'u-previous' });
+  assert.equal(refused.status, 409, 'wrong: a tab of the previous account sends under the new session');
+  assert.equal(refused.body.code, 'general_person_changed');
+  assert.equal(generalStore.listInbox(generalId).length, 0, 'nothing stored');
+  for (const bad of [5, { id: userId }, '']) {
+    const r = await call(me, 'POST', '/api/general/submit', { ...msg('x'), expectedPersonId: bad });
+    assert.equal(r.status, 400, JSON.stringify(bad));
+  }
+  const ok = await call(me, 'POST', '/api/general/submit', { ...msg('mine'), expectedPersonId: userId });
+  assert.equal(ok.status, 202);
+  assert.equal(ok.body.personId, userId, 'the receipt names the verified person');
+  missions.push((ok.body.turn as { missionId: string }).missionId);
+});

@@ -6,6 +6,7 @@
     "general_no_main_seat": "The General needs a main agent first. Set one up, then try again.",
     "general_fingerprint_conflict": "This message key was already used for a different message. Send it again as a new message.",
     "general_busy": "The General could not store the message just now. Try again in a moment.",
+    "general_person_changed": "Another account is signed in now. The page shows that account; send your message again from there.",
     "general_turn_not_found": "This message of the General was not found.",
     "general_use_submit": "This conversation is the General. Write to it from the General view.",
     "source_channel_reserved": "This source is reserved for Timon itself.",

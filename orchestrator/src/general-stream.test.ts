@@ -274,3 +274,17 @@ test('p13s7codex2 H3: creating and revising a plan sends general_brief with the 
   assert.match(p2.spoken, /2\) Write the decision/);
   s.close();
 });
+
+test('p13s7codex3 H2: a stream opened for another expected person is 409 general_person_changed', async () => {
+  mode('on');
+  const me = person();
+  const base = await serve({ kind: 'session', userId: me.userId });
+  const before = generalStreamClients();
+  const res = await fetch(`${base}/api/general/stream?person=u-previous`);
+  assert.equal(res.status, 409, 'wrong: the tab of the previous account keeps a stream under the new session');
+  assert.equal(((await res.json()) as { code: string }).code, 'general_person_changed');
+  assert.ok(generalStreamClients() <= before, 'no stream slot taken');
+  const s = await openStream(base, `?person=${encodeURIComponent(me.userId)}`);
+  assert.equal(s.status, 200, 'the own person opens the stream');
+  s.close();
+});

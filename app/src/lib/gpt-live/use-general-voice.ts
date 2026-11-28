@@ -20,30 +20,34 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getLocale, t } from '@/lib/i18n';
 import { newIdemKey } from '@/lib/general-view';
 import {
-  GENERAL_VOICE_INSTRUCTIONS, GeneralVoiceCore, VerbatimReader,
+  GENERAL_VOICE_INSTRUCTIONS, GeneralVoiceCore, LEGACY_VOICE_STORAGE_KEY, VerbatimReader, voiceStorageKey,
   type DeliverResult, type DeviceVoice, type GeneralBrief, type ReadItem, type VoiceStore, type VoiceUtterance,
 } from './general-voice';
 import { LiveTransport } from './transport';
 import type { GptLiveState } from './use-gpt-live';
 
-const STORE_KEY = 'timon.general.voice.v1';
 const TICK_MS = 300;
 /** `session.close` lets the session settle; not forever. */
 const CLOSE_TIMEOUT_MS = 5000;
 
-const sessionStore: VoiceStore = {
-  read() {
-    try { return window.sessionStorage.getItem(STORE_KEY); } catch { return null; }
-  },
-  write(value) {
-    try {
-      if (value === null) window.sessionStorage.removeItem(STORE_KEY);
-      else window.sessionStorage.setItem(STORE_KEY, value);
-    } catch {
-      // Storage blocked: delivery still works for this visit.
-    }
-  },
-};
+/** The tab's outbox of one person (p13s7codex3 H1); none before the daemon named the person. */
+function sessionStore(personId: string | null): VoiceStore | undefined {
+  const key = voiceStorageKey(personId);
+  if (!key) return undefined;
+  return {
+    read() {
+      try { return window.sessionStorage.getItem(key); } catch { return null; }
+    },
+    write(value) {
+      try {
+        if (value === null) window.sessionStorage.removeItem(key);
+        else window.sessionStorage.setItem(key, value);
+      } catch {
+        // Storage blocked: delivery still works for this visit.
+      }
+    },
+  };
+}
 
 const speechApi = (): SpeechSynthesis | null =>
   typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'
@@ -80,8 +84,8 @@ function browserVoice(onFailed: () => void): DeviceVoice {
 }
 
 export function useGeneralVoice(opts: {
-  /** The page's `submit` with this key and surface `voice`. */
-  deliver: (utterance: VoiceUtterance) => Promise<DeliverResult>;
+  /** The page's `submit` with this key and surface `voice`, for `personId` (the person who spoke it). */
+  deliver: (utterance: VoiceUtterance, personId: string) => Promise<DeliverResult>;
   /** A new (or restored) utterance to show in the chat. */
   onUtterance: (utterance: VoiceUtterance) => void;
   /**
@@ -89,6 +93,12 @@ export function useGeneralVoice(opts: {
    * a running session ends at once and none starts (p13s7codex2 H1). Default true.
    */
   enabled?: boolean;
+  /**
+   * The person the daemon's state named (p13s7codex3 H1/H2). Null until then: nothing is restored,
+   * sent or started. Another person: the session ends, the outbox and reader start anew for them,
+   * and what the previous person said stays in their own outbox, never sent under this session.
+   */
+  personId: string | null;
 }): {
   state: GptLiveState;
   error: string;
@@ -120,17 +130,23 @@ export function useGeneralVoice(opts: {
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const active = useRef(false);
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
+  const personId = opts.personId;
+  const personRef = useRef(personId);
+  personRef.current = personId;
 
   const parts = useMemo(() => {
+    // A core belongs to one person: once the page names another, it neither sends nor shows anything
+    // (its pending words stay in that person's outbox for their next visit).
+    const mine = (): boolean => personId !== null && personRef.current === personId;
     const core = new GeneralVoiceCore({
-      deliver: (u) => callbacks.current.deliver(u),
-      onUtterance: (u) => callbacks.current.onUtterance(u),
+      deliver: (u) => (mine() ? callbacks.current.deliver(u, personId!) : Promise.resolve<DeliverResult>('retry')),
+      onUtterance: (u) => { if (mine()) callbacks.current.onUtterance(u); },
       onChange: () => {
         // The person talking holds back any reading; it starts once they pause.
         reader.setHeld(core.hearing !== '');
         refresh();
       },
-      store: sessionStore,
+      store: sessionStore(personId),
       newKey: () => newIdemKey('voice'),
     });
     const reader: VerbatimReader = new VerbatimReader({
@@ -146,15 +162,18 @@ export function useGeneralVoice(opts: {
       },
     });
     return { core, reader };
-  }, [refresh]);
+  }, [refresh, personId]);
   const { core, reader } = parts;
 
   // Unconfirmed utterances of an earlier visit go out again, with their keys; retries need the clock even without a session.
+  // Only once the daemon named the person, and only that person's (p13s7codex3 H1).
   useEffect(() => {
+    if (!personId) return;
+    try { window.sessionStorage.removeItem(LEGACY_VOICE_STORAGE_KEY); } catch { /* storage blocked */ }
     core.restore();
     const timer = setInterval(() => core.tick(), TICK_MS);
     return () => clearInterval(timer);
-  }, [core]);
+  }, [core, personId]);
 
   const cleanup = useCallback(() => {
     if (closeTimer.current) clearTimeout(closeTimer.current);
@@ -168,7 +187,7 @@ export function useGeneralVoice(opts: {
     setState('idle');
   }, [core, reader]);
 
-  const enabled = opts.enabled ?? true;
+  const enabled = (opts.enabled ?? true) && personId !== null;
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
 

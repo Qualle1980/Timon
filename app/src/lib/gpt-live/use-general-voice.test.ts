@@ -26,7 +26,7 @@ class FakeChannel {
   }
 }
 
-type Options = { synth?: boolean };
+type Options = { synth?: boolean; personId?: string | null; session?: Record<string, string> };
 
 async function mount(ctx: TestContext, opts: Options = {}) {
   const { JSDOM } = await import('jsdom');
@@ -67,6 +67,7 @@ async function mount(ctx: TestContext, opts: Options = {}) {
       value: { speak: (u: Utterance) => spoken.push(u), cancel: () => undefined }, configurable: true,
     });
   }
+  for (const [key, value] of Object.entries(opts.session ?? {})) dom.window.sessionStorage.setItem(key, value);
   const React = await import('react');
   install('React', React);
   const { createRoot } = await import('react-dom/client');
@@ -75,13 +76,15 @@ async function mount(ctx: TestContext, opts: Options = {}) {
   const { useGeneralVoice } = await import('./use-general-voice');
 
   const delivered: VoiceUtterance[] = [];
+  const deliveredFor: (string | null)[] = [];
   const shown: VoiceUtterance[] = [];
   let voice: ReturnType<typeof useGeneralVoice> | null = null;
-  function Probe({ enabled }: { enabled: boolean }) {
+  function Probe({ enabled, personId }: { enabled: boolean; personId: string | null }) {
     voice = useGeneralVoice({
-      deliver: async (u): Promise<DeliverResult> => { delivered.push(u); return 'ack'; },
+      deliver: async (u, person): Promise<DeliverResult> => { delivered.push(u); deliveredFor.push(person); return 'ack'; },
       onUtterance: (u) => shown.push(u),
       enabled,
+      personId,
     });
     return null;
   }
@@ -94,10 +97,15 @@ async function mount(ctx: TestContext, opts: Options = {}) {
     for (const [key, d] of saved) { if (d) Object.defineProperty(globalThis, key, d); else Reflect.deleteProperty(globalThis, key); }
   });
   const flush = () => act(async () => { for (let i = 0; i < 8; i += 1) await new Promise((r) => setTimeout(r, 0)); });
-  const render = async (enabled = true) => { await act(() => { root.render(React.createElement(Probe, { enabled })); }); await flush(); };
+  let person: string | null = opts.personId === undefined ? 'p1' : opts.personId;
+  const render = async (enabled = true, personId: string | null = person) => {
+    person = personId;
+    await act(() => { root.render(React.createElement(Probe, { enabled, personId })); });
+    await flush();
+  };
   await render();
   return {
-    track, delivered, shown, spoken, flush, render,
+    track, delivered, deliveredFor, shown, spoken, flush, render, storage: dom.window.sessionStorage,
     get voice() { return voice!; },
     get channel() { return channel!; },
     /** One data channel event, inside React's act. */
@@ -171,4 +179,40 @@ test('p13s7codex2 M6: without speech synthesis the text fallback is shown from t
 test('p13s7codex2 M6: with speech synthesis canRead stays true', async (t) => {
   const w = await mount(t, { synth: true });
   assert.equal(w.voice.canRead, true);
+});
+
+const pendingOf = (key: string, text: string) => JSON.stringify({ v: 1, open: null, outbox: [{ key, text, at: 1 }] });
+
+test('p13s7codex3 H1: the outbox is kept per person and sent only after the state named that person', async (t) => {
+  const { voiceStorageKey } = await import('./general-voice');
+  const alice = voiceStorageKey('alice')!;
+  const w = await mount(t, {
+    personId: null,
+    session: { [alice]: pendingOf('voice-a1', 'Alice asks for the budget.'), 'timon.general.voice.v1': pendingOf('voice-x', 'whose?') },
+  });
+  assert.equal(w.delivered.length, 0, 'nothing goes out before /api/general/state named the person (wrong: restored on mount)');
+  assert.equal(w.shown.length, 0);
+  await w.render(true, 'bob');
+  assert.deepEqual(w.delivered.map((u) => u.text), [], "wrong: Alice's words go out under Bob's session");
+  assert.deepEqual(w.shown, [], "Alice's words are not shown to Bob");
+  assert.equal(w.storage.getItem('timon.general.voice.v1'), null, 'the old shared outbox has no known owner: dropped, never sent');
+  assert.notEqual(w.storage.getItem(alice), null, "Alice's outbox stays for Alice");
+  await w.render(true, 'alice');
+  assert.deepEqual(w.delivered.map((u) => u.text), ['Alice asks for the budget.'], 'Alice gets her own words back');
+  assert.deepEqual(w.deliveredFor, ['alice'], 'delivered for the person it was spoken by');
+  assert.equal(w.storage.getItem(alice), null, 'acknowledged: gone from her outbox');
+});
+
+test('p13s7codex3 H2: a person switch ends the session; what the old person said stays theirs', async (t) => {
+  const { voiceStorageKey } = await import('./general-voice');
+  const w = await mount(t, { personId: 'alice' });
+  await w.start();
+  await w.emit(heard('Alice is talking'));
+  await w.render(true, 'bob');
+  assert.equal(w.voice.state, 'idle', 'the session of the previous person ends');
+  assert.equal(w.track.stopped, true);
+  assert.deepEqual(w.delivered, [], "wrong: Alice's open utterance is sent under Bob's session");
+  assert.deepEqual(w.shown, [], "and not shown in Bob's chat");
+  assert.match(w.storage.getItem(voiceStorageKey('alice')!) ?? '', /Alice is talking/, 'kept in her own outbox');
+  assert.equal(w.voice.pending, 0, "Bob's outbox view starts empty");
 });

@@ -65,6 +65,17 @@ interface Saved {
   outbox: VoiceUtterance[];
 }
 
+/**
+ * The outbox of one verified person in this tab (p13s7codex3 H1): another account signing in here
+ * never restores, shows or sends it. The old shared key has no known owner and is only dropped.
+ */
+export const LEGACY_VOICE_STORAGE_KEY = 'timon.general.voice.v1';
+const VOICE_STORAGE_PREFIX = 'timon.general.voice.v2:';
+
+export function voiceStorageKey(personId: unknown): string | null {
+  return typeof personId === 'string' && personId.trim() ? `${VOICE_STORAGE_PREFIX}${encodeURIComponent(personId)}` : null;
+}
+
 /** What a data channel event meant for the session itself. */
 export type LiveSignal = 'started' | 'closed' | 'error' | null;
 

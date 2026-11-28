@@ -250,3 +250,64 @@ test('p13s7codex2 M4: a 202 whose body was lost is no receipt; the voice outbox 
   assert.equal(submitOutcome({ ok: false, status: 503 }, null, false).kind, 'refused');
   assert.equal(submitOutcome({ ok: false, status: 400 }, { code: 'x' }, true).kind, 'refused');
 });
+
+test('p13s7codex3 M3: overlapping snapshots run once; a later state never jumps over the replayed frames', async () => {
+  const sync = new GeneralStreamSync();
+  const ev = (id: number) => ({ kind: 'general_brief', id, payload: { planId: 'p', version: id, spoken: `v${id}` } });
+  sync.resync(true);
+  await loadSnapshot(sync, async () => 10, () => undefined);
+  sync.push(ev(11));
+  // The stream drops after 11 and reconnects; `onopen` and the Retry button both ask for a snapshot.
+  assert.equal(sync.resync(true), 11);
+  const applied: number[] = [];
+  let loads = 0;
+  const waiting: ((cursor: number) => void)[] = [];
+  const load = () => { loads += 1; return new Promise<number>((resolve) => waiting.push(resolve)); };
+  const first = loadSnapshot(sync, load, (e) => applied.push(e.id));
+  const second = loadSnapshot(sync, load, (e) => applied.push(e.id));
+  assert.equal(loads, 1, 'only one state read while one is running (wrong: the Retry starts a second snapshot)');
+  waiting[0]!(11);
+  assert.equal(await first, true);
+  assert.equal(await second, true, 'the second request shares the running snapshot');
+  // A Retry after the snapshot reads a newer state (cursor 13) before frames 12 and 13 came.
+  const late = loadSnapshot(sync, async () => 13, (e) => applied.push(e.id));
+  assert.equal(await late, true);
+  assert.deepEqual(sync.push(ev(12)).map((e) => e.id), [12], 'wrong: the later cursor skips the replayed brief');
+  assert.deepEqual(sync.push(ev(13)).map((e) => e.id), [13]);
+  assert.deepEqual(applied, []);
+  assert.equal(sync.cursor, 13);
+});
+
+test('p13s7codex3 M3: a snapshot of an older connection does not release the buffer of a newer one', async () => {
+  const sync = new GeneralStreamSync();
+  const ev = (id: number) => ({ kind: 'general_turn', id, payload: { id: `t${id}` } });
+  sync.resync(true);
+  let release: (cursor: number) => void = () => undefined;
+  const old = loadSnapshot(sync, () => new Promise<number>((r) => { release = r; }), () => undefined);
+  // The connection drops while its state is read; a new one starts buffering.
+  sync.resync(true);
+  sync.push(ev(5));
+  release(9);
+  assert.equal(await old, false, 'the old snapshot is stale');
+  assert.equal(sync.isBuffering, true, 'the new connection still waits for its own state');
+  const applied: number[] = [];
+  assert.equal(await loadSnapshot(sync, async () => 4, (e) => applied.push(e.id)), true);
+  assert.deepEqual(applied, [5]);
+});
+
+test('p13s7codex3 H2: a submit for the previous person is neither a receipt nor dropped; the stream names its person', async () => {
+  const { submitOutcome, generalStreamUrl, isPersonChanged } = await import('./general-view');
+  const changed = { code: 'general_person_changed' };
+  assert.equal(isPersonChanged(409, changed), true);
+  assert.equal(isPersonChanged(409, { code: 'general_busy' }), false);
+  assert.equal(submitOutcome({ ok: false, status: 409 }, changed, true).kind, 'person_changed',
+    "wrong: refused, and the voice outbox drops the previous person's words");
+  assert.equal(submitOutcome({ ok: false, status: 409 }, changed, false).kind, 'person_changed');
+  const turn = { id: 't1', state: 'reserved' };
+  assert.equal(submitOutcome({ ok: true, status: 202 }, { turn, personId: 'bob' }, true, 'alice').kind, 'person_changed',
+    'a receipt naming another person is a switch, not an ack');
+  assert.equal(submitOutcome({ ok: true, status: 202 }, { turn, personId: 'alice' }, true, 'alice').kind, 'ack');
+  assert.equal(submitOutcome({ ok: true, status: 202 }, { turn }, true, 'alice').kind, 'ack', 'an older daemon without personId');
+  assert.equal(generalStreamUrl(null, 'u 1'), '/api/ui/general/stream?person=u%201');
+  assert.equal(generalStreamUrl(11, 'alice'), '/api/ui/general/stream?after=11&person=alice');
+});

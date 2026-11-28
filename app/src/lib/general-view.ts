@@ -275,6 +275,10 @@ export class GeneralStreamSync {
   private loaded = false;
   /** The id a resumed stream replays after; events above it apply even below the new state's cursor. */
   private floor: number | null = null;
+  /** One per connection: a state read for an older one must not release a newer one's buffer (p13s7codex3 M3). */
+  private gen = 0;
+  /** The snapshot running for this connection: a second request shares it instead of reading again. */
+  private running: { gen: number; done: Promise<boolean> } | null = null;
 
   /**
    * A new connection: buffer until the state that goes with it is read. With `resume`, and once a
@@ -286,7 +290,24 @@ export class GeneralStreamSync {
     this.buffering = true;
     this.buffer = [];
     this.floor = resume && this.loaded ? this.applied : null;
+    this.gen += 1;
     return this.floor;
+  }
+
+  /** The current connection; `stateLoaded` for another one changes nothing. */
+  get generation(): number {
+    return this.gen;
+  }
+
+  /** The snapshot already running for the current connection, if any (`loadSnapshot` only). */
+  snapshotRunning(): Promise<boolean> | null {
+    return this.running?.gen === this.gen ? this.running.done : null;
+  }
+
+  /** Registers (or, with null, clears) the snapshot of connection `gen` (`loadSnapshot` only). */
+  setSnapshotRunning(gen: number, done: Promise<boolean> | null): void {
+    if (done) this.running = { gen, done };
+    else if (this.running?.gen === gen) this.running = null;
   }
 
   /** The events to apply now for one frame (none while buffering or when already applied). */
@@ -300,8 +321,14 @@ export class GeneralStreamSync {
     return [event];
   }
 
-  /** The state of `cursor` is on screen: the buffered events after it, in order, once each. */
-  stateLoaded(cursor: number): GeneralStreamEvent[] {
+  /**
+   * The state of `cursor` is on screen: the buffered events after it, in order, once each.
+   * Only the first state of a connection moves the cursor: a later one (Retry, a second read)
+   * may be newer than frames still on their way, and jumping to it would drop them (p13s7codex3 M3).
+   * `gen`: the connection the state was read for; a stale one changes nothing.
+   */
+  stateLoaded(cursor: number, gen: number = this.gen): GeneralStreamEvent[] {
+    if (gen !== this.gen || !this.buffering) return [];
     this.buffering = false;
     this.loaded = true;
     this.applied = this.floor ?? Math.max(0, cursor);
@@ -328,18 +355,33 @@ export class GeneralStreamSync {
 /**
  * Reads the state and, only when it came, applies the buffered events (p13s7codex1 M3): the one
  * path for the first read, every reconnect and the retry button, so the stream never stays buffered
- * behind a state that was read some other way. False when nothing was applied.
+ * behind a state that was read some other way. One read per connection at a time: a request while
+ * one runs shares it (p13s7codex3 M3). False when the state did not come, the page went away or a
+ * newer connection started meanwhile.
  */
-export async function loadSnapshot(
+export function loadSnapshot(
   sync: GeneralStreamSync,
   load: () => Promise<number | null>,
   apply: (event: GeneralStreamEvent) => void,
   stopped: () => boolean = () => false,
 ): Promise<boolean> {
-  const cursor = await load();
-  if (stopped() || cursor === null) return false;
-  for (const event of sync.stateLoaded(cursor)) apply(event);
-  return true;
+  const running = sync.snapshotRunning();
+  if (running) return running;
+  const gen = sync.generation;
+  let settled = false;
+  const done = (async (): Promise<boolean> => {
+    try {
+      const cursor = await load();
+      if (stopped() || cursor === null || gen !== sync.generation) return false;
+      for (const event of sync.stateLoaded(cursor, gen)) apply(event);
+      return true;
+    } finally {
+      settled = true;
+      sync.setSnapshotRunning(gen, null);
+    }
+  })();
+  if (!settled) sync.setSnapshotRunning(gen, done);
+  return done;
 }
 
 /** A stream frame's data, or null when it is not one. */
@@ -536,11 +578,28 @@ export type SubmitOutcome =
   | { kind: 'ack'; turn: GeneralTurn }
   | { kind: 'retry' }
   | { kind: 'unconfirmed' }
-  | { kind: 'refused' };
+  | { kind: 'refused' }
+  /** Another account is signed in now (p13s7codex3 H2): the page reloads its person; nothing is dropped. */
+  | { kind: 'person_changed' };
 
-export function submitOutcome(res: { ok: boolean; status: number }, body: unknown, auto: boolean): SubmitOutcome {
+/** The daemon's answer to a write or stream for a person who is no longer the signed-in one. */
+export function isPersonChanged(status: number, body: unknown): boolean {
+  return status === 409 && asRecord(body)?.code === 'general_person_changed';
+}
+
+/** `expected`: the person the page sent for; a receipt naming another one is a switch, not an ack. */
+export function submitOutcome(res: { ok: boolean; status: number }, body: unknown, auto: boolean, expected?: string | null): SubmitOutcome {
+  if (isPersonChanged(res.status, body)) return { kind: 'person_changed' };
   if (!res.ok) return auto && isRetryableStatus(res.status) ? { kind: 'retry' } : { kind: 'refused' };
+  const named = asRecord(body)?.personId;
+  if (expected && typeof named === 'string' && named !== expected) return { kind: 'person_changed' };
   const turn = parseTurn(asRecord(body)?.turn);
   if (turn) return { kind: 'ack', turn };
   return auto ? { kind: 'retry' } : { kind: 'unconfirmed' };
+}
+
+/** The stream of one person: the daemon refuses it once another one is signed in (p13s7codex3 H2). */
+export function generalStreamUrl(after: number | null, personId: string): string {
+  const query = [...(after === null ? [] : [`after=${after}`]), `person=${encodeURIComponent(personId)}`];
+  return `/api/ui/general/stream?${query.join('&')}`;
 }

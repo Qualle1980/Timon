@@ -21,8 +21,8 @@ import { settingsPath } from '@/lib/settings-path';
 import {
   GENERAL_RESET_KIND, GENERAL_STREAM_KINDS, GeneralStreamSync, LEGACY_CHAT_STORAGE_KEY, answerFromEvents, canDecide,
   chatStorageKey, decideAvailability, decideView, entrySurface, evidenceOriginKey, evidenceSummary, generalGate,
-  isTerminalTurn, loadSnapshot, newIdemKey, parseStreamFrame, parseTurn, personOfState, planStateKey, progressText,
-  restoreChatEntries, shadowDecisionViews, submitOutcome, surfaceFor,
+  generalStreamUrl, isPersonChanged, isTerminalTurn, loadSnapshot, newIdemKey, parseStreamFrame, parseTurn, personOfState,
+  planStateKey, progressText, restoreChatEntries, shadowDecisionViews, submitOutcome, surfaceFor,
   type DecideView, type GeneralGate, type GeneralState, type GeneralStreamEvent, type GeneralSurface,
   type GeneralTurn, type PlanDetail, type PlanSummary, type StoredChatEntry, type TurnState,
 } from '@/lib/general-view';
@@ -116,17 +116,30 @@ export function GeneralPage() {
   const readBriefRef = useRef<(brief: GeneralBrief) => void>(() => undefined);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
+  const plansTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Stored after each change, under the key of the person it belongs to.
   useEffect(() => { if (owner) writeEntries(owner, entries); }, [owner, entries]);
 
-  /** A verified state names its person: another person's history is never shown (sign-out, account switch). */
+  /**
+   * A verified state names its person: another person's history is never shown (sign-out, account
+   * switch). On a switch nothing of the previous person stays (p13s7codex3 H2): chat, plans, the open
+   * plan and foreign turns start anew; the stream and the voice follow `owner` and restart with it.
+   */
   const adoptPerson = useCallback((personId: string | null) => {
     if (ownerRef.current === personId) return;
     ownerRef.current = personId;
     answerAsked.current.clear();
     setOwner(personId);
     setEntries(personId ? readEntries(personId) : []);
+    if (plansTimer.current) { clearTimeout(plansTimer.current); plansTimer.current = null; }
+    setPlans(null);
+    setPlansError(null);
+    selectedRef.current = null;
+    setSelected(null);
+    setDetail(null);
+    setDetailError(null);
+    setOpenTurns([]);
   }, []);
 
   const patchEntry = useCallback((key: string, patch: Partial<ChatEntry>) => {
@@ -151,9 +164,12 @@ export function GeneralPage() {
   }, []);
 
   const loadPlans = useCallback(async () => {
+    // An answer that arrives after a person switch belongs to the previous person: dropped.
+    const who = ownerRef.current;
     try {
       const res = await fetch('/api/ui/general/plans', { cache: 'no-store' });
       const body = await readJson(res);
+      if (ownerRef.current !== who) return;
       if (!res.ok) {
         const g = generalGate(res.status, body);
         if (g) setGate(g);
@@ -163,15 +179,16 @@ export function GeneralPage() {
       setPlans(Array.isArray((body as { plans?: unknown })?.plans) ? (body as { plans: PlanSummary[] }).plans : []);
       setPlansError(null);
     } catch {
-      setPlansError(t('generalPage.unreachable'));
+      if (ownerRef.current === who) setPlansError(t('generalPage.unreachable'));
     }
   }, []);
 
   const loadPlan = useCallback(async (id: string) => {
+    const who = ownerRef.current;
     try {
       const res = await fetch(`/api/ui/general/plans/${encodeURIComponent(id)}`, { cache: 'no-store' });
       const body = await readJson(res);
-      if (selectedRef.current !== id) return;
+      if (selectedRef.current !== id || ownerRef.current !== who) return;
       if (!res.ok) {
         const g = generalGate(res.status, body);
         if (g) setGate(g);
@@ -181,15 +198,21 @@ export function GeneralPage() {
       setDetail(body as PlanDetail);
       setDetailError(null);
     } catch {
-      if (selectedRef.current === id) setDetailError(t('generalPage.unreachable'));
+      if (selectedRef.current === id && ownerRef.current === who) setDetailError(t('generalPage.unreachable'));
     }
   }, []);
 
-  /** The full state; its cursor, or null when it could not be read. */
+  const stateSeq = useRef(0);
+  /**
+   * The full state; its cursor, or null when it could not be read. Only the newest read counts:
+   * an older answer may name the person signed in before (p13s7codex3 H2).
+   */
   const loadState = useCallback(async (): Promise<number | null> => {
+    const seq = ++stateSeq.current;
     try {
       const res = await fetch('/api/ui/general/state', { cache: 'no-store' });
       const body = await readJson(res);
+      if (seq !== stateSeq.current) return null;
       if (!res.ok) {
         const g = generalGate(res.status, body);
         setGate(g);
@@ -215,12 +238,11 @@ export function GeneralPage() {
       if (selectedRef.current) void loadPlan(selectedRef.current);
       return typeof next.cursor === 'number' ? next.cursor : 0;
     } catch {
-      setLoadError(t('generalPage.unreachable'));
+      if (seq === stateSeq.current) setLoadError(t('generalPage.unreachable'));
       return null;
     }
   }, [adoptPerson, applyTurn, loadPlan, loadPlans]);
 
-  const plansTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshPlansSoon = useCallback(() => {
     if (plansTimer.current) clearTimeout(plansTimer.current);
     plansTimer.current = setTimeout(() => {
@@ -244,7 +266,20 @@ export function GeneralPage() {
     refreshPlansSoon();
   }, [applyTurn, refreshPlansSoon]);
 
-  const retryState = useGeneralStream(gate === null, loadState, onEvent, setLive);
+  // The stream is opened for the person the state named, and again for each new one (p13s7codex3 H2).
+  const retryState = useGeneralStream(gate === null, owner, loadState, onEvent, setLive);
+
+  // No person yet (first visit, signed out): the state is read without a stream until one is named.
+  useEffect(() => {
+    if (gate === null && !owner) void loadState();
+  }, [gate, owner, loadState]);
+
+  // Back to this tab: another account may have signed in elsewhere meanwhile.
+  useEffect(() => {
+    const onVisible = (): void => { if (document.visibilityState === 'visible') void loadState(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [loadState]);
 
   // Waiting for an answer: the stream normally brings it, a slow poll covers a missed frame.
   const pending = entries.filter((e) => e.turn && !isTerminalTurn(e.turn.state)).map((e) => e.turn!.id).join(',');
@@ -281,7 +316,12 @@ export function GeneralPage() {
    * The one `submit` path, typed or spoken: the entry's key is the idempotency key of every try.
    * `auto` (the voice outbox): an unknown outcome stays "sending" and is repeated by the caller.
    */
-  const submit = useCallback(async (entry: Pick<ChatEntry, 'key' | 'text' | 'voice' | 'surface'>, auto = false): Promise<DeliverResult> => {
+  const submit = useCallback(async (
+    entry: Pick<ChatEntry, 'key' | 'text' | 'voice' | 'surface'>, auto = false, person: string | null = ownerRef.current,
+  ): Promise<DeliverResult> => {
+    // Sent for the person the entry belongs to; the daemon refuses it once another one is signed in
+    // (p13s7codex3 H2), so a tab of the previous account never writes under the new session.
+    if (!person) return auto ? 'retry' : 'refused';
     // The first try's surface goes out again with every retry: the daemon fingerprints it (p13s7codex1 M6).
     const surface = entrySurface(entry, currentSurface());
     patchEntry(entry.key, { sending: true, sendError: null, unconfirmed: false, surface });
@@ -289,10 +329,17 @@ export function GeneralPage() {
       const res = await fetch('/api/ui/general/submit', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ surface, text: entry.text, idempotencyKey: entry.key }),
+        body: JSON.stringify({ surface, text: entry.text, idempotencyKey: entry.key, expectedPersonId: person }),
       });
       const body = await readJson(res);
-      const outcome = submitOutcome(res, body, auto);
+      const outcome = submitOutcome(res, body, auto, person);
+      if (outcome.kind === 'person_changed') {
+        // The state names the person signed in now; the page switches to them. A spoken entry stays in its outbox.
+        void loadState();
+        if (auto) { patchEntry(entry.key, { sending: true, retrying: true }); return 'retry'; }
+        patchEntry(entry.key, { sending: false, retrying: false, sendError: t('apiErrors.general_person_changed') });
+        return 'refused';
+      }
       if (outcome.kind === 'retry') {
         patchEntry(entry.key, { sending: true, retrying: true });
         return 'retry';
@@ -320,7 +367,7 @@ export function GeneralPage() {
       patchEntry(entry.key, { sending: false, sendError: t('generalPage.unreachable') });
       return 'refused';
     }
-  }, [patchEntry]);
+  }, [patchEntry, loadState]);
 
   const send = useCallback((text: string) => {
     const entry: ChatEntry = {
@@ -345,9 +392,10 @@ export function GeneralPage() {
   // The chat (and its Stop button) is hidden on a narrow screen showing the plans: the voice ends with it.
   const wide = useWideLayout();
   const voice = useGeneralVoice({
-    deliver: (u) => submit({ key: u.key, text: u.text, voice: true }, true),
+    deliver: (u, person) => submit({ key: u.key, text: u.text, voice: true }, true, person),
     onUtterance: addUtterance,
     enabled: gate === null && (tab === 'chat' || wide),
+    personId: owner,
   });
   readBriefRef.current = voice.readBrief;
   const voiceActive = voice.state !== 'idle';
@@ -449,6 +497,8 @@ export function GeneralPage() {
               mode={state?.mode ?? null}
               onBack={() => openPlan(null)}
               onReload={() => { void loadPlan(selected); void loadPlans(); }}
+              personId={owner}
+              onPersonChanged={() => void loadState()}
             />
           ) : (
             <PlanList plans={plans} error={plansError} onOpen={openPlan} onRefresh={() => void loadPlans()} />
@@ -462,10 +512,13 @@ export function GeneralPage() {
 /**
  * The person's General stream: on every (re)connect it buffers, reads the state, then applies
  * the buffered events above the state's cursor. A lost connection reconnects with a growing
- * pause, and at once when the page becomes visible or the device comes back online.
+ * pause, and at once when the page becomes visible or the device comes back online. It is opened
+ * for `person` only: another person starts a new stream, and the daemon refuses an old one once
+ * someone else is signed in (p13s7codex3 H2).
  */
 function useGeneralStream(
   enabled: boolean,
+  person: string | null,
   loadState: () => Promise<number | null>,
   onEvent: (event: GeneralStreamEvent) => void,
   setLive: (live: boolean) => void,
@@ -476,7 +529,7 @@ function useGeneralStream(
   const retryRef = useRef<() => void>(fallback);
 
   useEffect(() => {
-    if (!enabled || typeof window === 'undefined') return;
+    if (!enabled || !person || typeof window === 'undefined') return;
     const sync = new GeneralStreamSync();
     let source: EventSource | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -503,7 +556,7 @@ function useGeneralStream(
       // After the first state, a reconnect asks for what was written meanwhile (p13s7codex1 M4).
       const after = sync.resync(true);
       if (typeof EventSource === 'undefined') { void resync(); return; }
-      const es = new EventSource(after === null ? '/api/ui/general/stream' : `/api/ui/general/stream?after=${after}`);
+      const es = new EventSource(generalStreamUrl(after, person));
       source = es;
       const onFrame = (message: MessageEvent<string>): void => {
         const event = parseStreamFrame(message.data);
@@ -552,7 +605,7 @@ function useGeneralStream(
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('online', wake);
     };
-  }, [enabled, fallback]);
+  }, [enabled, person, fallback]);
 
   return useCallback(() => retryRef.current(), []);
 }
@@ -833,8 +886,10 @@ function PlanStateBadge({ state }: { state: string }) {
   return <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-medium', tone)}>{t(planStateKey(state))}</span>;
 }
 
-function PlanView({ detail, error, mode, onBack, onReload }: {
+function PlanView({ detail, error, mode, onBack, onReload, personId, onPersonChanged }: {
   detail: PlanDetail | null;
+  personId: string | null;
+  onPersonChanged: () => void;
   error: string | null;
   mode: GeneralState['mode'] | null;
   onBack: () => void;
@@ -875,7 +930,10 @@ function PlanView({ detail, error, mode, onBack, onReload }: {
               <p className="rounded-md bg-destructive/10 px-3 py-2 text-[13px] text-destructive" role="alert">{refusal}</p>
             )}
             {canDecide(detail) && (
-              <DecideCard key={`${plan.id}:${plan.version}`} detail={detail} mode={mode} onReload={onReload} onRefused={setRefusal} />
+              <DecideCard
+                key={`${plan.id}:${plan.version}`} detail={detail} mode={mode} onReload={onReload} onRefused={setRefusal}
+                personId={personId} onPersonChanged={onPersonChanged}
+              />
             )}
             {detail.decision && detail.decision.planVersion === plan.version && (
               <p className="rounded-md bg-muted/50 px-3 py-2 text-[13px]">
@@ -1014,8 +1072,11 @@ function WouldCreateList({ items }: { items: { stepId: string; agentName: string
 }
 
 /** The approval card of one researched version: the keys are made once per decision and kept for every retry. */
-function DecideCard({ detail, mode, onReload, onRefused }: {
+function DecideCard({ detail, mode, onReload, onRefused, personId, onPersonChanged }: {
   detail: PlanDetail;
+  /** The person this card was loaded for: the daemon refuses the decision once another one is signed in. */
+  personId: string | null;
+  onPersonChanged: () => void;
   mode: GeneralState['mode'] | null;
   onReload: () => void;
   onRefused: (message: string | null) => void;
@@ -1029,7 +1090,7 @@ function DecideCard({ detail, mode, onReload, onRefused }: {
   const canAct = availability === 'shadow' || availability === 'executable';
 
   const decide = async (decision: 'approve' | 'reject'): Promise<void> => {
-    if (!plan.evidenceSetId) return;
+    if (!plan.evidenceSetId || !personId) return;
     keys.current[decision] ??= newIdemKey(`decide-${decision}`);
     setBusy(decision);
     onRefused(null);
@@ -1037,9 +1098,17 @@ function DecideCard({ detail, mode, onReload, onRefused }: {
       const res = await fetch(`/api/ui/general/plans/${encodeURIComponent(plan.id)}/decide`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ decision, version: plan.version, evidenceSetId: plan.evidenceSetId, idemKey: keys.current[decision] }),
+        body: JSON.stringify({
+          decision, version: plan.version, evidenceSetId: plan.evidenceSetId, idemKey: keys.current[decision], expectedPersonId: personId,
+        }),
       });
       const body = await readJson(res);
+      if (isPersonChanged(res.status, body)) {
+        // Another account is signed in now: the page switches to it, this card goes with the old person.
+        onRefused(t('apiErrors.general_person_changed'));
+        onPersonChanged();
+        return;
+      }
       const view = decideView(res.status, body, decision);
       setResult(view);
       if (view.kind === 'refused') {

@@ -306,3 +306,17 @@ test('p13s4codex1 M9: a retried shadow decision with the same idemKey replays; t
   assert.equal(otherBody.body.code, 'general_already_decided');
   assert.equal(generalStore.listShadowDecisions(card.planId).length, 1);
 });
+
+test('p13s7codex3 H2: a decision for another expected person is 409 general_person_changed', async () => {
+  const card = await researchedPlan();
+  const r = await post(`/api/general/plans/${card.planId}/decide`, {
+    decision: 'approve', version: card.version, evidenceSetId: card.evidenceSetId, idemKey: randomUUID(), expectedPersonId: other.id,
+  }, { person: 'dev' });
+  assert.equal(r.status, 409, 'wrong: a card of the previous account decides under the new session');
+  assert.equal(r.body.code, 'general_person_changed');
+  assert.equal(generalStore.getDecision(card.planId, card.version), null, 'nothing recorded');
+  const own = await post(`/api/general/plans/${card.planId}/decide`, {
+    decision: 'approve', version: card.version, evidenceSetId: card.evidenceSetId, idemKey: randomUUID(), expectedPersonId: dev.id,
+  }, { person: 'dev' });
+  assert.equal(own.status, 200, `the own person decides: ${JSON.stringify(own.body)}`);
+});
