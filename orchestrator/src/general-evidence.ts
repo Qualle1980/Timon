@@ -168,6 +168,17 @@ export function projectPath(slug: string): string | null {
   }
 }
 
+/**
+ * What the model does after `general_repo_unavailable`: the project state does not change between
+ * two calls, so a retry is a lost round (genmodels-s2: the same submit four times in one turn). A
+ * code step needs a registered checkout (`validateSteps`), the other kinds may go without a repo;
+ * the General registers no project itself.
+ */
+function repoUnavailableWayOut(repo: string): string {
+  return `Sending the same repo again fails the same way. A code step needs a registered project: ask the person to register project ${repo} `
+    + '(or name a registered one from project_list); you cannot create it. Research, doc and chore steps may leave repo and targetBranch out.';
+}
+
 /** A path pattern the General may name: relative, no option, no parent step. */
 function safePathspec(p: string): boolean {
   return p.length > 0 && p.length <= 200 && !p.startsWith('-') && !p.startsWith('/') && !/^[A-Za-z]:/.test(p)
@@ -184,7 +195,7 @@ export async function recordInventoryEvidence(ctx: Ctx, body: Record<string, unk
   const entries = plan.scope.repos.filter((r) => r.repo === repo);
   if (entries.length === 0) return fail(400, 'general_repo_not_in_scope', `repo ${repo || '(none)'} is not in the plan's scope`);
   const repoPath = planRepoPath(plan, repo);
-  if (!repoPath) return fail(409, 'general_repo_unavailable', `the working directory of project ${repo} is not reachable or is not the checkout the plan was made for; revise the plan`);
+  if (!repoPath) return fail(409, 'general_repo_unavailable', `the working directory of project ${repo} is not reachable or is not the checkout the plan was made for. ${repoUnavailableWayOut(repo)}`);
   const tasks = dbApi.listTasks(undefined, { id: ctx.ownerUserId, isSuperadmin: false });
   const out: { id: string; kind: EvidenceKind; subject: string }[] = [];
   const summary: unknown[] = [];
@@ -328,7 +339,7 @@ function toSteps(input: z.infer<typeof stepSchema>[]): PlanStep[] | EvidenceFail
       return fail(400, 'general_plan_invalid', `step ${s.id}: repo and targetBranch go together`);
     }
     const repoPath = repo ? projectPath(repo) : null;
-    if (repo && !repoPath) return fail(400, 'general_repo_unavailable', `project ${repo} is unknown or its working directory is not reachable`);
+    if (repo && !repoPath) return fail(400, 'general_repo_unavailable', `project ${repo} is unknown or its working directory is not reachable. ${repoUnavailableWayOut(repo)}`);
     steps.push({
       id: s.id, title: s.title, kind: s.kind, repo, repoPath, targetBranch: s.targetBranch ?? null, baseSha: null,
       paths: s.paths ?? [], agentName: null, acceptance: s.acceptance, dependsOn: s.dependsOn ?? [], userOverride: null, taskId: null,

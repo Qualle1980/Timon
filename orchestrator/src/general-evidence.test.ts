@@ -151,6 +151,17 @@ test('inputs are checked: unknown repo, repo outside the scope, option-like path
   const badRepo = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], repo: 'nope' }] });
   assert.equal(badRepo.status, 400);
   assert.equal(badRepo.body.code, 'general_repo_unavailable');
+  // genmodels-s2: a model sent the same plan four times. The answer says a retry changes nothing
+  // and where to go instead: the person registers the project, or the step goes without a repo.
+  const said = String(badRepo.body.error);
+  assert.match(said, /again fails the same way/, said);
+  assert.match(said, /ask the person to register project nope/, said);
+  assert.match(said, /Research, doc and chore steps may leave repo and targetBranch out/, said);
+  // That way is open: a doc step without a repo is a valid plan.
+  const noRepo = await post('/api/general/plans/submit', {
+    ...PLAN, steps: [{ id: 'd1', title: 'Notes', kind: 'doc', acceptance: 'the notes name the three retry delays' }],
+  });
+  assert.equal(noRepo.status, 200, JSON.stringify(noRepo.body));
   const optionPath = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], paths: ['--output=x'] }] });
   assert.equal(optionPath.status, 400);
   const parent = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], paths: ['../etc'] }] });
