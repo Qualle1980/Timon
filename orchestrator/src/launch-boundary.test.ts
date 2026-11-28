@@ -63,10 +63,10 @@ test('row1 unattended: api setup open defers with api_setup_open', () => {
   assert.ok(d.nextStep.length > 0);
 });
 
-test('row1 attended: api setup open allows UNGESCHÜTZT', () => {
+test('row1 attended: api setup open allows UNFENCED', () => {
   // Catches: refusing the operator during setup, or returning fenced:true.
   const d = base({ apiAuth: { required: false, users: 0 }, provenance: attended });
-  assert.deepEqual(d, { ok: true, fenced: false, label: 'UNGESCHÜTZT' });
+  assert.deepEqual(d, { ok: true, fenced: false, label: 'UNFENCED' });
 });
 
 // ── Row 2: fence not ready ──────────────────────────────────────────────
@@ -93,14 +93,14 @@ test('row2 unattended darwin: fence unavailable defers', () => {
   assert.equal(d.code, 'fence_unavailable');
 });
 
-test('row2 attended auto: fence unavailable → UNGESCHÜTZT', () => {
+test('row2 attended auto: fence unavailable → UNFENCED', () => {
   // Catches: refusing attended auto when the fence is merely missing.
   const d = base({ fence: fenceUnsupported, provenance: attended, filesystem: 'auto' });
-  assert.deepEqual(d, { ok: true, fenced: false, label: 'UNGESCHÜTZT' });
+  assert.deepEqual(d, { ok: true, fenced: false, label: 'UNFENCED' });
 });
 
 test('row2 attended enforce: fence unavailable → refuse', () => {
-  // Catches: attended enforce falling through to UNGESCHÜTZT.
+  // Catches: attended enforce falling through to UNFENCED.
   const d = base({ fence: fenceUnsupported, provenance: attended, filesystem: 'enforce' });
   assert.equal(d.ok, false);
   if (d.ok) return;
@@ -108,7 +108,7 @@ test('row2 attended enforce: fence unavailable → refuse', () => {
   assert.equal(d.retryable, false);
 });
 
-test('row2 unattended win32 warn: fence unavailable → UNGESCHÜTZT', () => {
+test('row2 unattended win32 warn: fence unavailable → UNFENCED', () => {
   // Catches: blocking unattended Windows under the default warn transition.
   const d = base({
     fence: fenceUnsupported,
@@ -116,7 +116,7 @@ test('row2 unattended win32 warn: fence unavailable → UNGESCHÜTZT', () => {
     platform: 'win32',
     windowsUnattended: 'warn',
   });
-  assert.deepEqual(d, { ok: true, fenced: false, label: 'UNGESCHÜTZT' });
+  assert.deepEqual(d, { ok: true, fenced: false, label: 'UNFENCED' });
 });
 
 test('row2 unattended win32 block: fence unavailable → refuse retryable', () => {
@@ -163,13 +163,13 @@ test('row3 unattended linux: filesystem off defers', () => {
   assert.equal(d.retryable, true);
 });
 
-test('row3 attended: filesystem off → UNGESCHÜTZT', () => {
+test('row3 attended: filesystem off → UNFENCED', () => {
   // Catches: refusing attended when the operator turned the fence off.
   const d = base({ fence: fenceReadyLinux, filesystem: 'off', provenance: attended });
-  assert.deepEqual(d, { ok: true, fenced: false, label: 'UNGESCHÜTZT' });
+  assert.deepEqual(d, { ok: true, fenced: false, label: 'UNFENCED' });
 });
 
-test('row3 unattended win32 warn: filesystem off → UNGESCHÜTZT', () => {
+test('row3 unattended win32 warn: filesystem off → UNFENCED', () => {
   // Catches: still deferring on Windows warn when filesystem is off.
   const d = base({
     fence: fenceReadyWin,
@@ -178,7 +178,7 @@ test('row3 unattended win32 warn: filesystem off → UNGESCHÜTZT', () => {
     platform: 'win32',
     windowsUnattended: 'warn',
   });
-  assert.deepEqual(d, { ok: true, fenced: false, label: 'UNGESCHÜTZT' });
+  assert.deepEqual(d, { ok: true, fenced: false, label: 'UNFENCED' });
 });
 
 test('row3 unattended win32 block: filesystem off → refuse', () => {
@@ -198,7 +198,7 @@ test('row3 unattended win32 block: filesystem off → refuse', () => {
 
 // ── Row 4: wrap failed after ready ──────────────────────────────────────
 
-test('row4 unattended: fence_wrap_failed refuses (not UNGESCHÜTZT)', () => {
+test('row4 unattended: fence_wrap_failed refuses (not UNFENCED)', () => {
   // Catches: unattended wrap failure falling back to unfenced.
   const d = base({
     provenance: unattended,
@@ -210,13 +210,13 @@ test('row4 unattended: fence_wrap_failed refuses (not UNGESCHÜTZT)', () => {
   assert.equal(d.retryable, false);
 });
 
-test('row4 attended: fence_wrap_failed → UNGESCHÜTZT', () => {
+test('row4 attended: fence_wrap_failed → UNFENCED', () => {
   // Catches: attended wrap failure refusing the operator.
   const d = base({
     provenance: attended,
     admission: { ok: false, code: 'fence_wrap_failed' },
   });
-  assert.deepEqual(d, { ok: true, fenced: false, label: 'UNGESCHÜTZT' });
+  assert.deepEqual(d, { ok: true, fenced: false, label: 'UNFENCED' });
 });
 
 test('row4 attended + enforce: fence_wrap_failed refuses like the wrapper does', () => {
@@ -275,7 +275,7 @@ test('row6 slot_busy defers retryable', () => {
 // ── Row 7: otherwise fenced ─────────────────────────────────────────────
 
 test('row7 linux: ready fence → landlock', () => {
-  // Catches: labelling a healthy Linux launch as UNGESCHÜTZT.
+  // Catches: labelling a healthy Linux launch as UNFENCED.
   const d = base({ platform: 'linux', fence: fenceReadyLinux });
   assert.deepEqual(d, { ok: true, fenced: true, mechanism: 'landlock' });
 });

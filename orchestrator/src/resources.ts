@@ -727,10 +727,10 @@ export function fenceMissionCommand(
       const nextStep = 'Fix the fence policy or launcher, then retry; unattended work never falls back to unfenced.';
       throw new LaunchRefusedError('fence_wrap_failed', reason, nextStep);
     }
-    // Attended: keep today's unfenced path with a visible UNGESCHÜTZT warning.
+    // Attended: keep today's unfenced path with a visible UNFENCED warning.
     return unfenced({
       state: 'unsupported',
-      reason: `UNGESCHÜTZT: the fence policy cannot be applied (${detail})`,
+      reason: `UNFENCED: the fence policy cannot be applied (${detail})`,
       abi: status.abi,
     });
   }
