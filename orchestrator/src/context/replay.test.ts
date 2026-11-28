@@ -84,3 +84,18 @@ test('a fixture that does not fit is refused (wrong: replay garbage)', async () 
   await assert.rejects(replayFixture({ ...FIXTURE, turns: [{ inputBytes: 10, rounds: [{ calls: [{ argsBytes: 10, outputBytes: 10 }] }] }] }), /fixture/);
   await assert.rejects(replayFixture({ ...FIXTURE, instructionsBytes: -1 }), /fixture/);
 });
+
+const EARLY_TEXT: ReplayFixture = { ...FIXTURE, turns: [
+  { inputBytes: 100, rounds: [{ textBytes: 10 }, { textBytes: 20 }] },
+  { inputBytes: 100, rounds: [{ textBytes: 30 }] },
+] };
+
+test('a text-only round followed by another round in the same turn is refused (wrong: the next turn eats the leftover round)', async () => {
+  await assert.rejects(replayFixture(EARLY_TEXT), /fixture/);
+});
+
+test('replay checks each turn used its own rounds and the fixture is used up (wrong: misattributed rounds still report wireEqual)', async () => {
+  await assert.rejects(replayFixture(EARLY_TEXT, { trustShape: true }), /turn 1 used 1 of 2 rounds/);
+  const tail: ReplayFixture = { ...FIXTURE, turns: [{ inputBytes: 100, rounds: [{ textBytes: 10 }, { textBytes: 20 }] }] };
+  await assert.rejects(replayFixture(tail, { trustShape: true }), /turn 1 used 1 of 2 rounds/);
+});

@@ -107,7 +107,7 @@ import { reportInertShellPreallow } from './auto-mode-preallow.js';
 import { nestedSandboxOf } from './backends/capabilities.js';
 import { settingBool, settingNum } from './settings.js';
 import { contextMode } from './context/mode.js';
-import { createContextMeasureStore, type ContextMeasureStore } from './context/measure-store.js';
+import { createContextMeasureQueue, createContextMeasureStore, type ContextMeasureQueue } from './context/measure-store.js';
 import { missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { getHost, type Host } from './host/index.js';
 import {
@@ -6808,13 +6808,18 @@ function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false, 
   return beforeLaunch && { ask: () => beforeLaunch({ checkOnly: true }), refusalEnds, beforeLaunch, replay };
 }
 
-let contextMeasureStore: ContextMeasureStore | null = null;
+let contextMeasureQueue: ContextMeasureQueue | null = null;
 
-/** P14 S0: one shadow measurement of a remote request, under the mission's logical turn. Never throws. */
+/**
+ * P14 S0: one shadow measurement of a remote request, under the mission's logical turn
+ * (read now, while that turn is open). Never throws and never writes inside the turn:
+ * the row is queued and stored on a later tick, dropped when the queue is full or the
+ * database busy.
+ */
 function recordContextMeasure(agent: RunningAgent, m: RemoteRequestMeasure): void {
   try {
-    contextMeasureStore ??= createContextMeasureStore(db);
-    contextMeasureStore.record({
+    contextMeasureQueue ??= createContextMeasureQueue(createContextMeasureStore(db));
+    contextMeasureQueue.push({
       ...m,
       missionId: agent.missionId,
       backend: baseBackendId(agent.backend.name),

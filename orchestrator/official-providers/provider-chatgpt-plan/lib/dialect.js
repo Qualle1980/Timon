@@ -53,6 +53,7 @@ const CAPABILITIES = Object.freeze({ loadSession: false, resume: false, mcp: fal
  *     host?: import('@timon-ai/sdk/provider').RemoteSessionHost;
  *   }) => boolean;
  *   kv?: ConsentKv;
+ *   createRequestMeter?: () => { snapshot(body: Record<string, unknown>, where: { turnStart: number; source?: readonly unknown[] }): import('./measure.js').RequestSnapshot };
  * }} ChatgptPlanDialectOptions
  */
 
@@ -89,7 +90,10 @@ async function rememberConsent(kv) {
  *
  * @param {Response} response
  * @param {AbortSignal} [signal]
- * @returns {Promise<{ text: string; usageEvent: unknown; calls: WireCall[] } | { error: import('./errors.js').ClassifiedError }>}
+ * An incomplete response keeps the usage it reported (`usageEvent`), for the
+ * per-request measurement only.
+ *
+ * @returns {Promise<{ text: string; usageEvent: unknown; calls: WireCall[] } | { error: import('./errors.js').ClassifiedError; usageEvent?: unknown }>}
  */
 async function consumeResponsesStream(response, signal) {
   if (!response.ok) {
@@ -153,6 +157,9 @@ async function consumeResponsesStream(response, signal) {
       if (type === 'response.completed') {
         completedEvent = data;
         continue;
+      }
+      if (type === 'response.incomplete' && isObject(data) && isObject(data.response) && isObject(data.response.usage)) {
+        return { error: classify(response.status, null, data), usageEvent: data };
       }
       if (type === 'error' || type === 'response.failed' || type === 'response.incomplete') {
         return { error: classify(response.status, null, data) };
@@ -220,7 +227,7 @@ export function createChatgptPlanDialect(runtime, options) {
     // P14 S0: measure each request only when the host asks for it (shadow mode).
     // The meter reads the body and never changes it.
     const measureHook = typeof host.measureRequest === 'function' ? host.measureRequest.bind(host) : null;
-    const meter = measureHook ? createRequestMeter() : null;
+    const meter = measureHook ? (options.createRequestMeter ?? createRequestMeter)() : null;
     let turnSeq = 0;
 
     const cancelledResult = () => {
@@ -334,6 +341,8 @@ export function createChatgptPlanDialect(runtime, options) {
         /**
          * Hand the measurement of the request in flight to the host, once.
          * Content-free; a failing host never fails the turn.
+         * The hook runs here, while the turn is still open (its logical turn key
+         * is read now); a host must only queue in it and store later.
          * @param {'ok' | 'error' | 'cancelled'} outcome
          * @param {import('./errors.js').UsageFigures | null} figures
          */
@@ -409,7 +418,15 @@ export function createChatgptPlanDialect(runtime, options) {
             });
             // SIWC guidance: serialize tool calls locally and say so.
             body.parallel_tool_calls = false;
-            if (meter) pending = { round, snap: meter.snapshot(body, { turnStart }) };
+            pending = null;
+            if (meter) {
+              // A measurement that cannot be taken is dropped; the request is sent regardless.
+              try {
+                pending = { round, snap: meter.snapshot(body, { turnStart, source: messages }) };
+              } catch {
+                pending = null;
+              }
+            }
 
             const response = await postResponses(fetchImpl, RESPONSES_URL, body, access.accessToken, ctrl.signal);
             if (closed) throw new Error('the session was closed');
@@ -420,7 +437,7 @@ export function createChatgptPlanDialect(runtime, options) {
             if (ctrl.signal.aborted) return cancelled();
 
             if ('error' in outcome) {
-              settle('error', null);
+              settle('error', 'usageEvent' in outcome && outcome.usageEvent ? extractUsage(outcome.usageEvent) : null);
               rollback();
               const classified = outcome.error;
               // not_eligible must never start a login loop.

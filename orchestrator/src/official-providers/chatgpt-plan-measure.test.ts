@@ -14,6 +14,7 @@ import type {
 import { createChatgptPlanDialect, TOOL_NAMESPACE } from '../../official-providers/provider-chatgpt-plan/lib/dialect.js';
 import { createRequestMeter } from '../../official-providers/provider-chatgpt-plan/lib/measure.js';
 import { CHATGPT_PLAN_MODELS } from '../../official-providers/provider-chatgpt-plan/lib/profile.js';
+import { createContextMeasureQueue, type ContextMeasureStore } from '../context/measure-store.js';
 
 type Seen = { url: string; init: RequestInit };
 const USAGE = { input_tokens: 100, output_tokens: 7, input_tokens_details: { cached_tokens: 64 }, output_tokens_details: { reasoning_tokens: 2 } };
@@ -71,10 +72,10 @@ const readTools = {
   },
 };
 
-function open(fetchImpl: typeof fetch, host: Partial<RemoteSessionHost>) {
+function open(fetchImpl: typeof fetch, host: Partial<RemoteSessionHost>, extra: Record<string, unknown> = {}) {
   const session = fakeSession();
   const dialect = createChatgptPlanDialect(createProviderContext({ oauthSession: session }).provider.runtime, {
-    fetch: fetchImpl, session, backgroundConsent: false, isBackgroundTurn: () => false,
+    fetch: fetchImpl, session, backgroundConsent: false, isBackgroundTurn: () => false, ...extra,
   });
   return dialect.openSession({
     spawn: {
@@ -161,7 +162,8 @@ test('shared prefix: null first, then tools + every unchanged leading item (wron
   const b = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
   // Request 1 repeats developer + user of request 0, then appends.
   assert.equal(measured[1]!.sharedPrefixItems, 2);
-  assert.equal(measured[1]!.sharedPrefixBytes, measured[1]!.toolsBytes + b(items(0)[0]) + b(items(0)[1]));
+  const model = (i: number) => (JSON.parse(String(calls[i]!.init.body)) as { model: string }).model;
+  assert.equal(measured[1]!.sharedPrefixBytes, b(model(0)) + measured[1]!.toolsBytes + b(items(0)[0]) + b(items(0)[1]));
   // Request 2 repeats all 4 items of request 1 (developer, user, call, output); the assistant text and new user message follow.
   assert.equal(measured[2]!.sharedPrefixItems, items(1).length);
 });
@@ -236,4 +238,99 @@ test('meter: changed tools or model reset the shared prefix to 0 (wrong: compare
   const d = meter.snapshot(body('m2', [{ n: 2 }]), { turnStart: 0 });
   assert.equal(d.sharedPrefixItems, 2);
   assert.notEqual(a.prefixHash, b.prefixHash);
+});
+
+test('meter: shared prefix bytes run into the first changed item up to its first changed byte (wrong: whole items only)', () => {
+  const meter = createRequestMeter();
+  const tools = [{ n: 1 }];
+  const body = (text: string) => ({ model: 'm1', input: [{ role: 'developer', content: 'dev' }, { role: 'user', content: text }], tools });
+  meter.snapshot(body('Summarize chapter 1'), { turnStart: 0 });
+  const s = meter.snapshot(body('Summarize chapter 2'), { turnStart: 0 });
+  const b = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
+  const head = b('m1') + b(tools) + b({ role: 'developer', content: 'dev' });
+  assert.equal(s.sharedPrefixItems, 1, 'the changed user item is not a shared item');
+  assert.equal(s.sharedPrefixBytes, head + Buffer.byteLength('{"role":"user","content":"Summarize chapter '));
+  // Multi-byte text: counted in UTF-8 bytes up to the first differing byte.
+  const m2 = createRequestMeter();
+  m2.snapshot(body('Größe ä'), { turnStart: 0 });
+  const t = m2.snapshot(body('Größe ö'), { turnStart: 0 });
+  // ä = c3 a4, ö = c3 b6: the lead byte is shared.
+  assert.equal(t.sharedPrefixBytes, head + Buffer.byteLength('{"role":"user","content":"Größe ') + 1);
+});
+
+test('meter: request bytes and item sizes stay exact when earlier items come from the cache (wrong: stale or re-serialized history)', () => {
+  const meter = createRequestMeter();
+  const messages: Array<Record<string, unknown>> = [{ role: 'user', content: 'one' }];
+  const body = () => ({
+    model: 'm', store: false, input: [{ role: 'developer', content: 'd' }, ...messages.map((m) => ({ ...m }))],
+    tools: [{ a: 1 }], parallel_tool_calls: false,
+  });
+  for (let i = 0; i < 4; i += 1) {
+    const bd = body();
+    const s = meter.snapshot(bd, { turnStart: messages.length - 1, source: messages });
+    assert.equal(s.requestBytes, Buffer.byteLength(JSON.stringify(bd)));
+    assert.equal(s.inputBytes, Buffer.byteLength(JSON.stringify(bd.input.at(-1))));
+    assert.equal(s.historyBytes, bd.input.slice(1, -1).reduce((n, it) => n + Buffer.byteLength(JSON.stringify(it)), 0));
+    messages.push({ role: 'assistant', content: `answer ${i}` }, { role: 'user', content: `q${i} ü` });
+  }
+});
+
+test('a snapshot that throws drops the measurement, the request is still sent (wrong: measuring fails the turn before the POST)', async () => {
+  const measured: RemoteRequestMeasure[] = [];
+  const { calls, fetchImpl } = scriptedFetch([() => textRound('hi')]);
+  const driver = open(fetchImpl, { measureRequest: (m) => { measured.push(m); } }, {
+    createRequestMeter: () => ({ snapshot: () => { throw new Error('meter broke'); } }),
+  });
+  await driver.start();
+  assert.equal((await driver.prompt('x')).stopReason, 'end_turn');
+  assert.equal(calls.length, 1);
+  assert.equal(measured.length, 0);
+  driver.close();
+});
+
+test('response.incomplete with usage: the measurement keeps that usage (wrong: usage null on an output limit)', async () => {
+  const measured: RemoteRequestMeasure[] = [];
+  const { fetchImpl } = scriptedFetch([() => sse([
+    { type: 'response.created' },
+    { type: 'response.output_text.delta', delta: 'part' },
+    { type: 'response.incomplete', response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, usage: USAGE } },
+  ])]);
+  const driver = open(fetchImpl, { measureRequest: (m) => { measured.push(m); } });
+  await driver.start();
+  await driver.prompt('x');
+  assert.equal(measured.length, 1);
+  assert.equal(measured[0]!.outcome, 'error');
+  assert.deepEqual(measured[0]!.usage, { inputTokens: 100, cachedInputTokens: 64, outputTokens: 7, reasoningTokens: 2 });
+  driver.close();
+});
+
+test('a slow or throwing store delays neither the tool dispatch nor the turn result (wrong: the write runs inside the turn)', async () => {
+  for (const mode of ['slow', 'throws'] as const) {
+    const order: string[] = [];
+    const store: ContextMeasureStore = {
+      record: () => true,
+      recordBatch: (items) => {
+        order.push('write');
+        if (mode === 'throws') throw new Error('database is locked');
+        const until = Date.now() + 300;
+        while (Date.now() < until) { /* a stalled writer */ }
+        return items.length;
+      },
+      list: () => [],
+    };
+    const queue = createContextMeasureQueue(store, { warn: () => {} });
+    const { fetchImpl } = scriptedFetch(script());
+    const driver = open(fetchImpl, {
+      tools: readTools.tools,
+      callTool: async (req) => { order.push('tool'); return readTools.callTool(req); },
+      emit: (ev: unknown) => { if ((ev as { type?: string }).type === 'result') order.push('result'); },
+      measureRequest: (m) => { queue.push({ ...m, missionId: 'm1', backend: 'chatgpt-plan', turnKey: null, ts: Date.now() }); },
+    });
+    await driver.start();
+    assert.equal((await driver.prompt('x')).stopReason, 'end_turn');
+    driver.close();
+    await new Promise<void>((r) => setImmediate(r));
+    assert.ok(order.includes('write') && order.indexOf('tool') < order.indexOf('write'), `${mode}: ${order.join(',')}`);
+    assert.ok(order.indexOf('result') < order.lastIndexOf('write'), `${mode}: ${order.join(',')}`);
+  }
 });

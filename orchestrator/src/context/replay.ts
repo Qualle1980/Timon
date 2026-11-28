@@ -92,6 +92,8 @@ function checkFixture(f: ReplayFixture): void {
       if (calls.some((c) => !count(c.argsBytes) || !count(c.outputBytes))) refuse('call sizes');
       if (calls.length > 0 && f.toolCount === 0) refuse('calls without tools');
       if (i === t.rounds.length - 1 && calls.length > 0) refuse('the last round of a turn must end without calls');
+      // A round without calls ends the turn in the dialect: a later round would be eaten by the next turn.
+      if (i < t.rounds.length - 1 && calls.length === 0) refuse('only the last round of a turn may end without calls');
     });
   }
 }
@@ -144,7 +146,8 @@ async function run(f: ReplayFixture, measure: boolean): Promise<{ bodies: string
   let n = 0;
   const fetchImpl: typeof fetch = async (_input, init) => {
     bodies.push(String(init?.body ?? ''));
-    const r = rounds[n]!;
+    const r = rounds[n];
+    if (!r) throw new Error(`replay: request ${n + 1} has no fixture round (the fixture has ${rounds.length})`);
     const at = n;
     n += 1;
     const events: Array<Record<string, unknown>> = [{ type: 'response.created' }];
@@ -199,11 +202,18 @@ async function run(f: ReplayFixture, measure: boolean): Promise<{ bodies: string
     profileId: 'chatgpt-plan',
   });
   await driver.start();
-  for (const t of f.turns) {
-    const outcome = await driver.prompt(fill('u', t.inputBytes - INPUT_OVERHEAD));
-    if (outcome.stopReason !== 'end_turn') throw new Error(`replay: a turn ended with ${outcome.stopReason}`);
+  try {
+    for (const [i, t] of f.turns.entries()) {
+      const before = n;
+      const outcome = await driver.prompt(fill('u', t.inputBytes - INPUT_OVERHEAD));
+      if (outcome.stopReason !== 'end_turn') throw new Error(`replay: a turn ended with ${outcome.stopReason}`);
+      // Each turn must use exactly its own rounds, or the rows would be misattributed.
+      if (n - before !== t.rounds.length) throw new Error(`replay: turn ${i + 1} used ${n - before} of ${t.rounds.length} rounds`);
+    }
+    if (n !== rounds.length) throw new Error(`replay: ${rounds.length - n} fixture round(s) left unused`);
+  } finally {
+    driver.close();
   }
-  driver.close();
   return { bodies, rows };
 }
 
@@ -238,8 +248,12 @@ function summarize(rows: RemoteRequestMeasure[]): ReplaySummary {
   };
 }
 
-export async function replayFixture(fixture: ReplayFixture): Promise<ReplayResult> {
-  checkFixture(fixture);
+/**
+ * `trustShape` (tests only) skips the shape check, to prove the run-time
+ * checks catch a fixture the dialect does not consume as written.
+ */
+export async function replayFixture(fixture: ReplayFixture, opts: { trustShape?: boolean } = {}): Promise<ReplayResult> {
+  if (!opts.trustShape) checkFixture(fixture);
   const shadow = await run(fixture, true);
   const off = await run(fixture, false);
   const wireEqual = shadow.bodies.length === off.bodies.length && shadow.bodies.every((b, i) => b === off.bodies[i]);

@@ -54,6 +54,12 @@ export type ContextMeasureRow = {
 export type ContextMeasureStore = {
   /** False (nothing stored) when a value does not fit the content-free shape. */
   record(input: ContextMeasureInput): boolean;
+  /**
+   * The fitting inputs in one transaction; returns how many were stored. Never
+   * waits for another writer: a busy database throws at once (busy timeout 0
+   * for this write only) and the caller drops the batch.
+   */
+  recordBatch(inputs: readonly ContextMeasureInput[]): number;
   list(missionId: string): ContextMeasureRow[];
 };
 
@@ -87,7 +93,7 @@ CREATE TABLE IF NOT EXISTS context_request_measures (
   output_tokens INTEGER,
   reasoning_tokens INTEGER,
   FOREIGN KEY (mission_id) REFERENCES missions(id) ON DELETE CASCADE
-);
+) STRICT;
 CREATE INDEX IF NOT EXISTS idx_context_request_measures_mission ON context_request_measures(mission_id, id);
 `;
 
@@ -97,18 +103,21 @@ const OUTCOMES = new Set(['ok', 'error', 'cancelled']);
 
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const countOrNull = (v: unknown): v is number | null => v === null || count(v);
+// Type first: RegExp.test coerces its input, so a Buffer or array would pass as its string form.
+const id = (v: unknown): v is string => typeof v === 'string' && ID.test(v);
 
 function valid(m: ContextMeasureInput): boolean {
-  if (!ID.test(m.missionId) || !ID.test(m.backend) || !ID.test(m.sessionId)) return false;
-  if (m.turnKey !== null && !ID.test(m.turnKey)) return false;
-  if (!HASH.test(m.prefixHash) || !OUTCOMES.has(m.outcome)) return false;
+  if (!id(m.missionId) || !id(m.backend) || !id(m.sessionId)) return false;
+  if (m.turnKey !== null && !id(m.turnKey)) return false;
+  if (typeof m.prefixHash !== 'string' || !HASH.test(m.prefixHash)) return false;
+  if (typeof m.outcome !== 'string' || !OUTCOMES.has(m.outcome)) return false;
   const counts = [m.ts, m.turn, m.round, m.requestBytes, m.instructionsBytes, m.toolsBytes, m.toolCount,
     m.historyBytes, m.historyItems, m.inputBytes, m.turnItemsBytes, m.turnItems];
   if (!counts.every(count)) return false;
   if (!countOrNull(m.sharedPrefixBytes) || !countOrNull(m.sharedPrefixItems)) return false;
   if (m.usage !== null) {
     const u = m.usage;
-    if (typeof u !== 'object' || ![u.inputTokens, u.cachedInputTokens, u.outputTokens, u.reasoningTokens].every(countOrNull)) return false;
+    if (typeof u !== 'object' || Array.isArray(u) || ![u.inputTokens, u.cachedInputTokens, u.outputTokens, u.reasoningTokens].every(countOrNull)) return false;
   }
   return true;
 }
@@ -141,30 +150,90 @@ export function createContextMeasureStore(database: Database): ContextMeasureSto
     return (max.n ?? 0) + 1;
   };
 
-  return {
-    record(m) {
-      if (!m || typeof m !== 'object' || !valid(m)) return false;
-      ensure();
-      const u = m.usage;
-      database.transaction(() => {
-        database.prepare(`
+  const insert = (m: ContextMeasureInput): void => {
+    const u = m.usage;
+    database.prepare(`
 INSERT INTO context_request_measures (
   mission_id, backend, session_id, turn_key, attempt, turn, round, ts, outcome,
   request_bytes, instructions_bytes, tools_bytes, tool_count, history_bytes, history_items,
   input_bytes, turn_items_bytes, turn_items, prefix_hash, shared_prefix_bytes, shared_prefix_items,
   usage_status, input_tokens, cached_input_tokens, output_tokens, reasoning_tokens
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-          m.missionId, m.backend, m.sessionId, m.turnKey, attemptOf(m), m.turn, m.round, m.ts, m.outcome,
-          m.requestBytes, m.instructionsBytes, m.toolsBytes, m.toolCount, m.historyBytes, m.historyItems,
-          m.inputBytes, m.turnItemsBytes, m.turnItems, m.prefixHash, m.sharedPrefixBytes, m.sharedPrefixItems,
-          usageStatus(u), u?.inputTokens ?? null, u?.cachedInputTokens ?? null, u?.outputTokens ?? null, u?.reasoningTokens ?? null,
-        );
-      })();
+      m.missionId, m.backend, m.sessionId, m.turnKey, attemptOf(m), m.turn, m.round, m.ts, m.outcome,
+      m.requestBytes, m.instructionsBytes, m.toolsBytes, m.toolCount, m.historyBytes, m.historyItems,
+      m.inputBytes, m.turnItemsBytes, m.turnItems, m.prefixHash, m.sharedPrefixBytes, m.sharedPrefixItems,
+      usageStatus(u), u?.inputTokens ?? null, u?.cachedInputTokens ?? null, u?.outputTokens ?? null, u?.reasoningTokens ?? null,
+    );
+  };
+  const fits = (m: unknown): m is ContextMeasureInput => !!m && typeof m === 'object' && !Array.isArray(m) && valid(m as ContextMeasureInput);
+
+  return {
+    record(m) {
+      if (!fits(m)) return false;
+      ensure();
+      database.transaction(() => insert(m))();
       return true;
+    },
+    recordBatch(inputs) {
+      const ok = inputs.filter(fits);
+      if (ok.length === 0) return 0;
+      const timeout = database.pragma('busy_timeout', { simple: true }) as number;
+      database.pragma('busy_timeout = 0');
+      try {
+        ensure();
+        database.transaction(() => { for (const m of ok) insert(m); })();
+      } finally {
+        database.pragma(`busy_timeout = ${Number(timeout) || 0}`);
+      }
+      return ok.length;
     },
     list(missionId) {
       ensure();
       return database.prepare(`SELECT * FROM context_request_measures WHERE mission_id = ? ORDER BY id`).all(missionId) as ContextMeasureRow[];
     },
+  };
+}
+
+export type ContextMeasureQueue = {
+  /** O(1): false when the queue is full (the measurement is dropped). Never throws. */
+  push(input: ContextMeasureInput): boolean;
+  pending(): number;
+};
+
+/**
+ * Off the turn's path: `push` only queues; the write runs on a later tick
+ * (setImmediate), in one short batch, after the dialect has emitted its events
+ * and dispatched its tools. Bounded; a busy or failing store drops the batch
+ * (a shadow measurement is never worth a stalled event loop).
+ */
+export function createContextMeasureQueue(
+  store: ContextMeasureStore,
+  opts: { maxQueued?: number; batch?: number; warn?: (message: string) => void } = {},
+): ContextMeasureQueue {
+  const maxQueued = opts.maxQueued ?? 256;
+  const batch = opts.batch ?? 64;
+  const warn = opts.warn ?? ((message: string) => console.warn(message));
+  const queue: ContextMeasureInput[] = [];
+  let scheduled = false;
+
+  const flush = (): void => {
+    scheduled = false;
+    const items = queue.splice(0, batch);
+    if (queue.length > 0) { scheduled = true; setImmediate(flush); }
+    try {
+      store.recordBatch(items);
+    } catch (e) {
+      warn(`[context] ${items.length} measurement(s) not recorded: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  return {
+    push(input) {
+      if (queue.length >= maxQueued) return false;
+      queue.push(input);
+      if (!scheduled) { scheduled = true; setImmediate(flush); }
+      return true;
+    },
+    pending: () => queue.length,
   };
 }
