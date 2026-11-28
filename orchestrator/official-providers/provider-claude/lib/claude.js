@@ -16,6 +16,19 @@ import { manifestBackend } from './manifest.js';
 export const NO_TOOLS_ARGS = Object.freeze(['--tools=', '--strict-mcp-config']);
 /** `BuildSpawnOpts.onlyMissionMcp`: no server but those of `--mcp-config` (Codex p13s4codex2 Nr. 1). */
 const STRICT_MCP_ARG = '--strict-mcp-config';
+/**
+ * `BuildSpawnOpts.leanLaunch` (a General): the mission's prompt replaces Claude Code's
+ * (`--system-prompt-file`), no built-in tool (`--tools=`), no user/project/local settings
+ * (`--setting-sources=`: hooks, plugins, permissions), no skills or commands
+ * (`--disable-slash-commands`); the environment keeps every CLAUDE.md and the auto memory out.
+ * `--system-prompt-snapshot off`: a resumed session otherwise keeps the system prompt recorded on
+ * its first request (Claude Code's full one, for a session begun before the lean launch) until it
+ * is compacted; off, the file of THIS launch is sent (the same bytes on every request: the prompt
+ * cache still hits). Flags and variables as documented for Claude Code 2.1.332 (`claude --help`,
+ * cli-reference, env-vars).
+ */
+export const LEAN_ARGS = Object.freeze(['--tools=', '--setting-sources=', '--disable-slash-commands', '--system-prompt-snapshot', 'off']);
+export const LEAN_ENV = Object.freeze({ CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
 
 /** What the core reads about this provider (C1, C2); why its values are what they are: `profile.js`. */
 const CLAUDE = manifestBackend('claude');
@@ -47,7 +60,8 @@ async function buildArgs(opts, thinkingArgs) {
  const scratch = await services.scratch.mission(opts);
  scratch.writeFile('system-prompt.md', opts.systemPrompt);
  const args = ['--input-format', 'stream-json', '--output-format', 'stream-json',
-   '--append-system-prompt-file', scratch.resolve('system-prompt.md'), '--verbose', '--include-partial-messages'];
+   opts.leanLaunch ? '--system-prompt-file' : '--append-system-prompt-file', scratch.resolve('system-prompt.md'),
+   '--verbose', '--include-partial-messages'];
  if (cfg.model) args.push('--model', cfg.model);
  args.push(...thinkingArgs);
  if (cfg.permission_mode) args.push('--permission-mode', cfg.permission_mode);
@@ -92,6 +106,7 @@ async function buildArgs(opts, thinkingArgs) {
  // Only the servers of `--mcp-config` (a General mission): the user's, the project's and the
  // account's own stay out, which an exclusion list of the servers Timon knows cannot promise.
  else if (opts.onlyMissionMcp) args.push(STRICT_MCP_ARG);
+ if (opts.leanLaunch) args.push(...LEAN_ARGS.filter((arg) => !(opts.readOnlyTools && NO_TOOLS_ARGS.includes(arg))));
  args.push('--disallowedTools', [...disallowed].join(','));
  return args;
 }
@@ -168,7 +183,7 @@ const legacy = {
             cmd: profile.cmd,
             args,
             cwd: opts.cfg.cwd,
-            env: withThinkingEnv(env, thinking.env),
+            env: withThinkingEnv(opts.leanLaunch ? { ...(env ?? {}), ...LEAN_ENV } : env, thinking.env),
             initialStdin: streamJsonUser(opts.message, opts.images),
         };
     },

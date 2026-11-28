@@ -144,6 +144,10 @@ export type BuildSpawnOpts = {
    *  declares able to honour it (`ProductBackendDeclaration.onlyMissionMcp`); absent = the CLI's own
    *  configuration as well. */
   onlyMissionMcp?: boolean;
+  /** A General mission's lean launch (`TIMON_GENERAL_LEAN_LAUNCH`): the dialect starts its CLI with
+   *  the mission's own system prompt in place of the CLI's, no built-in tool, and none of the
+   *  person's settings, skills, CLAUDE.md or memory. Absent = the CLI's full launch. */
+  leanLaunch?: boolean;
   /** The mission is handed no browser server, not even the project's (a General mission,
    *  P13 2.1: a page is a write path outside the daemon's closed list). Absent = the browser
    *  the agent's configuration and the project give it. */

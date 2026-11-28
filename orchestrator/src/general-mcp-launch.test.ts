@@ -19,6 +19,9 @@ import { randomUUID } from 'node:crypto';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+// More launches than the day profile's live-mission ceiling (8 between 08:00 and 20:00): pinned, so
+// the result does not depend on the time of day.
+process.env.TIMON_HARD_MAX_LIVE_MISSIONS ??= '50';
 // The profiles exist only when their CLI is found: stand-in files, nothing here executes them.
 const BIN = mkdtempSync(join(tmpdir(), 'timon-general-mcp-bin-'));
 for (const name of ['claude', 'copilot', 'opencode', 'codex', 'grok']) writeFileSync(join(BIN, process.platform === 'win32' ? `${name}.cmd` : name), '', { mode: 0o755 });
@@ -38,6 +41,7 @@ const { getBackend } = await import('./backends/index.js');
 const { spawnAgent, upsertAgent, killAgent } = await import('./agent.js');
 const { generalStore } = await import('./db.js');
 const { BUILTIN_DECLARATIONS } = await import('./backends/builtin-declarations.js');
+const { invalidateSettingsCache } = await import('./settings.js');
 await mountOfficialProviders();
 
 for (const backend of ['claude', 'copilot', 'opencode', 'kimi', 'codex', 'grok', 'llmtr']) {
@@ -115,14 +119,65 @@ test('a General mission on claude starts with --strict-mcp-config: the CLI\'s ow
   assert.ok(run.spawned);
   assert.ok(run.args.includes('--mcp-config'));
   assert.equal(run.args.filter((arg) => arg === '--strict-mcp-config').length, 1);
-  // Not a read-only-tools launch: the General keeps its built-in set.
-  assert.equal(run.args.includes('--tools='), false);
+});
+
+/** The value right after `flag` in `args`, or undefined. */
+function valueOf(args: string[], flag: string): string | undefined {
+  const at = args.indexOf(flag);
+  return at >= 0 ? args[at + 1] : undefined;
+}
+
+test('a General mission on claude starts lean: its own system prompt, no built-in tool, no user CLAUDE.md, settings or skills', async () => {
+  const run = await launch('claude.general', true);
+  assert.equal(run.error, undefined);
+  assert.ok(run.spawned);
+  // The General's prompt REPLACES the Claude Code prompt (it is not appended to it).
+  const file = valueOf(run.args, '--system-prompt-file');
+  assert.ok(file, '--system-prompt-file is passed');
+  assert.match(readFileSync(file!, 'utf8'), /general — does nothing\./);
+  assert.equal(run.args.includes('--append-system-prompt-file'), false);
+  // No built-in tool: the General works through Timon's MCP tools only (like the chatgpt-plan General).
+  assert.equal(run.args.filter((arg) => arg === '--tools=').length, 1);
+  // No user/project/local settings (hooks, plugins, permissions), no skills or slash commands.
+  assert.equal(run.args.filter((arg) => arg === '--setting-sources=').length, 1);
+  assert.ok(run.args.includes('--disable-slash-commands'));
+  // A resumed session sends THIS launch's prompt, not the one recorded when it began.
+  assert.equal(valueOf(run.args, '--system-prompt-snapshot'), 'off');
+  // No CLAUDE.md (the person's global one is private) and no auto memory.
+  assert.equal(run.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS, '1');
+  assert.equal(run.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1');
+  // Timon's servers stay, and only them.
+  assert.ok(run.args.includes('--mcp-config'));
+  assert.ok(run.args.includes('--strict-mcp-config'));
+});
+
+test('TIMON_GENERAL_LEAN_LAUNCH=0 restores the full Claude Code launch for the General (servers stay confined)', async () => {
+  process.env.TIMON_GENERAL_LEAN_LAUNCH = '0';
+  invalidateSettingsCache();
+  try {
+    const run = await launch('claude.general', true);
+    assert.equal(run.error, undefined);
+    assert.ok(run.args.includes('--append-system-prompt-file'));
+    assert.equal(run.args.includes('--system-prompt-file'), false);
+    assert.equal(run.args.includes('--tools='), false);
+    assert.equal(run.args.includes('--setting-sources='), false);
+    assert.equal(run.args.includes('--system-prompt-snapshot'), false);
+    assert.equal(run.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS, undefined);
+    assert.equal(run.args.filter((arg) => arg === '--strict-mcp-config').length, 1);
+  } finally {
+    delete process.env.TIMON_GENERAL_LEAN_LAUNCH;
+    invalidateSettingsCache();
+  }
 });
 
 test('an ordinary mission of the same claude agent keeps the CLI\'s other MCP servers', async () => {
   const run = await launch('claude.general', false);
   assert.equal(run.error, undefined);
   assert.equal(run.args.includes('--strict-mcp-config'), false);
+  // The lean launch is the General's only: a worker keeps Claude Code's prompt, tools and settings.
+  assert.ok(run.args.includes('--append-system-prompt-file'));
+  for (const flag of ['--system-prompt-file', '--tools=', '--setting-sources=', '--disable-slash-commands']) assert.equal(run.args.includes(flag), false, flag);
+  assert.equal(run.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS, undefined);
 });
 
 test('a General mission on copilot allows no tool beyond its own servers, even in a mode that allows all', async () => {

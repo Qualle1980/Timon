@@ -2568,6 +2568,9 @@ async function spawnTurn(args: {
     ...(readOnlyTools ? { readOnlyTools: true } : {}),
     ...(mcpConfinement.projectBrowser ? {} : { noBrowser: true }),
     ...(generalOnlyTimon ? { onlyMissionMcp: true } : {}),
+    // The General needs none of the CLI's own prompt, tools or the person's configuration: its tools
+    // are Timon's MCP servers (Ahmad's global CLAUDE.md is private and stays out too).
+    ...(generalOnlyTimon && settingBool('TIMON_GENERAL_LEAN_LAUNCH') ? { leanLaunch: true } : {}),
     ...(args.agentCommand ? { agentCommand: true } : {}),
   };
   // A remote backend spawns nothing: its session is opened below, and its
