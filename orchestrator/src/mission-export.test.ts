@@ -177,7 +177,19 @@ test('exported incidents mark mission vs agent scope; other owners stay out', ()
   insert.run(`inc-agent-${id}`, owner, 'export.agent', t, t + 2);
   insert.run(`inc-other-${id}`, otherOwner, id, t, t + 3);
 
-  const rows = parse(buildMissionExport(id)!.lines).filter((row) => row.kind === 'incident');
+  // S1 as the dispatcher really keys it: `task:<task id>|<brake>` (dispatcher.ts workKey).
+  const taskId = `task-${id}`;
+  dbApi.createTask(taskId, 'export task', 'export.agent', { type: 'code' });
+  dbApi.setMissionLineage(id, { taskId });
+  insert.run(`inc-task-${id}`, owner, `task:${taskId}|crash_loop_ceiling`, t, t + 4);
+  insert.run(`inc-othertask-${id}`, owner, `task:other-${id}|crash_loop_ceiling`, t, t + 5);
+
+  const all = parse(buildMissionExport(id)!.lines).filter((row) => row.kind === 'incident');
+  const taskRow = all.find((row) => row.incident.id === `inc-task-${id}`);
+  assert.ok(taskRow, 'the task crash-loop incident is exported');
+  assert.equal(taskRow.incident.scope, 'task');
+  assert.ok(!all.some((row) => row.incident.id === `inc-othertask-${id}`));
+  const rows = all.filter((row) => row.incident.scope !== 'task');
   assert.equal(rows.length, 2);
   const byKey = Object.fromEntries(rows.map((row) => [row.incident.group_key, row.incident]));
   assert.equal(byKey[id].scope, 'mission');

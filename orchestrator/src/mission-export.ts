@@ -6,7 +6,8 @@
  * `task`, `event` (by id), `span` (by seq), `turn_usage` (by event id),
  * `tool_call` (host tool journal, by creation), `incident` (GA-1 episodes of
  * the mission's agent and owner overlapping its lifetime — marked `scope:
- * 'mission'` when `group_key` is this mission id, else `scope: 'agent'` for
+ * 'mission'` when `group_key` is this mission id, `scope: 'task'` for the
+ * mission's task (`task:<id>|…`, S1 crash loops), else `scope: 'agent'` for
  * agent-wide episodes that may concern a parallel mission; never attributed
  * as belonging to this mission alone), `audit` (audit_log rows targeting the
  * mission), then `end` with the counts. A reader knows the file is whole only
@@ -236,18 +237,28 @@ export function buildMissionExport(missionId: string, opts: MissionExportOptions
   const owner = mission.owner_user_id as string | null;
   if (owner && tableExists('supervision_incidents')) {
     const agent = String(mission.agent_name ?? '');
-    const like = `${agent.replace(/[\\%_]/g, (c) => `\\${c}`)}|%`;
+    const esc = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
+    const like = `${esc(agent)}|%`;
+    // S1 crash loops are keyed by the task (dispatcher workKey `task:<id>`), not by mission or agent.
+    const taskKey = mission.task_id ? `task:${String(mission.task_id)}` : null;
     const until = (mission.ended_at as number | null) ?? now;
     for (const incident of db.prepare(
       `SELECT id, signal, group_key, state, started_at, updated_at, resolved_reason FROM supervision_incidents
-        WHERE owner_user_id = ? AND (group_key = ? OR group_key = ? OR group_key LIKE ? ESCAPE '\\')
+        WHERE owner_user_id = ? AND (group_key = ? OR group_key = ? OR group_key LIKE ? ESCAPE '\\'
+              OR (? IS NOT NULL AND (group_key = ? OR group_key LIKE ? ESCAPE '\\')))
           AND started_at <= ? AND updated_at >= ?
         ORDER BY started_at, id`,
-    ).iterate(owner, missionId, agent, like, until, mission.started_at as number) as Iterable<Row>) {
-      emitRow('incident', 'incident', {
-        ...incident,
-        scope: incident.group_key === missionId ? 'mission' : 'agent',
-      });
+    ).iterate(
+      owner, missionId, agent, like,
+      taskKey, taskKey, taskKey ? `${esc(taskKey)}|%` : null,
+      until, mission.started_at as number,
+    ) as Iterable<Row>) {
+      const key = String(incident.group_key);
+      // An agent named like this mission's id stays agent-wide: the key alone cannot tell them apart.
+      const scope = key === missionId && key !== agent ? 'mission'
+        : taskKey && (key === taskKey || key.startsWith(`${taskKey}|`)) ? 'task'
+        : 'agent';
+      emitRow('incident', 'incident', { ...incident, scope });
     }
   }
 
