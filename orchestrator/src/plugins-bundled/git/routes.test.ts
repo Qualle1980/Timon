@@ -949,7 +949,9 @@ test('push to a second remote publishes there and leaves the upstream alone', as
   assert.equal(git(twoWork, 'rev-parse', '--abbrev-ref', 'topic@{upstream}'), 'origin/topic');
   assert.equal(s.upstream, 'origin/topic');
   assert.equal(s.ahead, 1, 'still one commit to push to the upstream');
-  assert.deepEqual(s.remotes.map((t) => [t.name, t.branches[0]]), [
+  // By name, not position: branches are listed newest commit first, and main and topic
+  // can share one committer second (then git orders them by name, main first).
+  assert.deepEqual(s.remotes.map((t) => [t.name, t.branches.find((b) => b.name === 'topic')]), [
     ['mirror', { name: 'topic', published: true, ahead: 0 }],
     ['origin', { name: 'topic', published: true, ahead: 1 }],
   ]);
