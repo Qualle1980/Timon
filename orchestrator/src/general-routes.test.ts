@@ -122,6 +122,7 @@ test('submit, then read the turn and the state as the owner; another person sees
   assert.ok(!('fingerprint' in (read.body.turn as object)), 'no fingerprint in the view');
   const st = await call({ kind: 'device', userId }, 'GET', '/api/general/state');
   assert.equal((st.body.instance as { id: string }).id, generalId);
+  assert.equal(st.body.personId, userId, 'the app keys this browser chat history by the verified person (p13s7codex1 H1)');
   const other = person();
   assert.equal((await call({ kind: 'session', userId: other.userId }, 'GET', `/api/general/turns/${turn.id}`)).status, 404);
 });

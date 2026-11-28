@@ -5,6 +5,7 @@ import {
   GeneralStreamSync, answerFromEvents, canDecide, decideView, evidenceOriginKey, evidenceSummary, generalGate,
   isTerminalTurn, newIdemKey, parseStreamFrame, parseTurn, planStateKey, progressText, shadowDecisionViews,
   surfaceFor, wouldCreateItems,
+  LEGACY_CHAT_STORAGE_KEY, chatStorageKey, decideAvailability, entrySurface, loadSnapshot, personOfState, restoreChatEntries,
 } from './general-view';
 import { lookup, readLocaleDictionary, DEFAULT_PATHS } from '../../scripts/build-locales.mjs';
 import { join } from 'node:path';
@@ -151,4 +152,89 @@ test('an evidence line is short and from a known field', () => {
   assert.equal(evidenceSummary({ other: 1 }), null);
   assert.equal(evidenceSummary('plain'), 'plain');
   assert.equal(evidenceSummary({ text: 'x'.repeat(300) }, 10), `${'x'.repeat(9)}…`);
+});
+
+test('the chat history is kept per account and only for a verified person (p13s7codex1 H1)', () => {
+  assert.equal(chatStorageKey(null), null, 'no verified person: nothing is read or written');
+  assert.equal(chatStorageKey(''), null);
+  assert.equal(chatStorageKey(undefined), null);
+  const alice = chatStorageKey('user-alice');
+  const bob = chatStorageKey('user-bob');
+  assert.ok(alice && bob);
+  assert.notEqual(alice, bob);
+  assert.notEqual(alice, LEGACY_CHAT_STORAGE_KEY, 'the old origin-wide key is never read again');
+  assert.equal(personOfState({ mode: 'shadow', cursor: 0, instance: null, openTurns: [], personId: 'user-alice' }), 'user-alice');
+  assert.equal(personOfState({ mode: 'shadow', cursor: 0, instance: null, openTurns: [] }), null);
+  assert.equal(personOfState(null), null);
+});
+
+test('a restored entry without a receipt can be sent again with its first surface (p13s7codex1 M6)', () => {
+  const stored = JSON.stringify([
+    { key: 'general-a', text: 'no receipt', at: 1, turn: null, answer: null, answerMissing: false, sending: true, sendError: null, surface: 'desktop' },
+    { key: 'general-b', text: 'has receipt', at: 2, turn: { id: 't1', state: 'delivered' }, answer: null, answerMissing: false, sending: false, sendError: null },
+    { key: 'general-c', text: 'failed', at: 3, turn: null, answer: null, answerMissing: false, sending: false, sendError: 'boom' },
+    { nope: true },
+  ]);
+  const list = restoreChatEntries(stored);
+  assert.equal(list.length, 3, 'a broken row is dropped');
+  assert.equal(list[0]!.sending, false);
+  assert.equal(list[0]!.unconfirmed, true, 'no receipt and no error: offered a retry, never "sending" forever');
+  assert.equal(list[1]!.unconfirmed, false);
+  assert.equal(list[2]!.unconfirmed, false, 'an error already offers its retry');
+  assert.deepEqual(restoreChatEntries(null), []);
+  assert.deepEqual(restoreChatEntries('{bad'), []);
+  // The surface of the first try is the surface of every retry: the daemon fingerprints it.
+  assert.equal(entrySurface({ surface: 'desktop' }, 'mobile'), 'desktop');
+  assert.equal(entrySurface({ voice: true }, 'mobile'), 'voice');
+  assert.equal(entrySurface({}, 'mobile'), 'mobile');
+  assert.equal(entrySurface({ surface: 'fax' as never }, 'desktop'), 'desktop', 'an unknown stored surface is not sent');
+});
+
+test('a failed snapshot keeps the stream buffering until a retry goes through the sync (p13s7codex1 M3)', async () => {
+  const sync = new GeneralStreamSync();
+  const ev = (id: number) => ({ kind: 'general_turn', id, payload: { id: `t${id}` } });
+  sync.resync();
+  sync.push(ev(4));
+  const applied: number[] = [];
+  const failed = await loadSnapshot(sync, async () => null, (e) => applied.push(e.id));
+  assert.equal(failed, false);
+  assert.equal(sync.isBuffering, true);
+  sync.push(ev(6));
+  const ok = await loadSnapshot(sync, async () => 3, (e) => applied.push(e.id));
+  assert.equal(ok, true);
+  assert.equal(sync.isBuffering, false, 'the retry released the buffer');
+  assert.deepEqual(applied, [4, 6]);
+  assert.deepEqual(sync.push(ev(7)).map((e) => e.id), [7], 'live frames flow again');
+  // A page that went away meanwhile applies nothing.
+  sync.resync();
+  sync.push(ev(8));
+  assert.equal(await loadSnapshot(sync, async () => 7, (e) => applied.push(e.id), () => true), false);
+  assert.deepEqual(applied, [4, 6]);
+});
+
+test('a reconnect resumes after the last cursor and applies what came during the outage (p13s7codex1 M4)', () => {
+  const sync = new GeneralStreamSync();
+  const ev = (id: number) => ({ kind: 'general_turn', id, payload: { id: `t${id}` } });
+  assert.equal(sync.resync(true), null, 'the first connect has no cursor yet: live only');
+  sync.stateLoaded(10);
+  sync.push(ev(11));
+  // The connection drops; events 12 and 13 are written meanwhile.
+  assert.equal(sync.resync(true), 11, 'the stream is asked for everything after the last applied id');
+  sync.push(ev(12));
+  // The new state's cursor (13) is past the replay: the replayed events still apply, once each.
+  assert.deepEqual(sync.stateLoaded(13).map((e) => e.id), [12]);
+  assert.deepEqual(sync.push(ev(13)).map((e) => e.id), [13]);
+  assert.deepEqual(sync.push(ev(13)), []);
+  assert.equal(sync.cursor, 13);
+  // A reset from the daemon (pruned events) starts again from the state.
+  assert.equal(sync.resync(false), null);
+  assert.deepEqual(sync.stateLoaded(20), []);
+  assert.deepEqual(sync.push(ev(19)), []);
+});
+
+test('the approval card says when the daemon cannot execute an approval (p13s7codex1 M7)', () => {
+  assert.equal(decideAvailability('shadow'), 'shadow');
+  assert.equal(decideAvailability('on'), 'not_executable', 'executable approval comes with S6');
+  assert.equal(decideAvailability(null), 'unknown');
+  assert.equal(decideAvailability('off'), 'unknown');
 });

@@ -29,6 +29,8 @@ export interface GeneralTurn {
 export interface GeneralState {
   mode: GeneralMode;
   cursor: number;
+  /** The person the daemon verified for this request: the owner of everything below. */
+  personId?: string;
   instance: { id: string; conversationMissionId: string | null; inflightTurnId: string | null; createdAt: number } | null;
   openTurns: GeneralTurn[];
 }
@@ -268,11 +270,21 @@ export class GeneralStreamSync {
   private buffering = true;
   private buffer: GeneralStreamEvent[] = [];
   private applied = 0;
+  private loaded = false;
+  /** The id a resumed stream replays after; events above it apply even below the new state's cursor. */
+  private floor: number | null = null;
 
-  /** A new connection: buffer until the state that goes with it is read. */
-  resync(): void {
+  /**
+   * A new connection: buffer until the state that goes with it is read. With `resume`, and once a
+   * state was applied, the stream is to be opened with `after` = the returned id, so events written
+   * while the connection was down come back (the state holds open turns only). A `general_reset`
+   * (pruned events) resyncs without it: the new state is the starting point.
+   */
+  resync(resume = false): number | null {
     this.buffering = true;
     this.buffer = [];
+    this.floor = resume && this.loaded ? this.applied : null;
+    return this.floor;
   }
 
   /** The events to apply now for one frame (none while buffering or when already applied). */
@@ -289,7 +301,9 @@ export class GeneralStreamSync {
   /** The state of `cursor` is on screen: the buffered events after it, in order, once each. */
   stateLoaded(cursor: number): GeneralStreamEvent[] {
     this.buffering = false;
-    this.applied = Math.max(0, cursor);
+    this.loaded = true;
+    this.applied = this.floor ?? Math.max(0, cursor);
+    this.floor = null;
     const out: GeneralStreamEvent[] = [];
     for (const event of [...this.buffer].sort((a, b) => a.id - b.id)) {
       if (event.id <= this.applied) continue;
@@ -307,6 +321,23 @@ export class GeneralStreamSync {
   get isBuffering(): boolean {
     return this.buffering;
   }
+}
+
+/**
+ * Reads the state and, only when it came, applies the buffered events (p13s7codex1 M3): the one
+ * path for the first read, every reconnect and the retry button, so the stream never stays buffered
+ * behind a state that was read some other way. False when nothing was applied.
+ */
+export async function loadSnapshot(
+  sync: GeneralStreamSync,
+  load: () => Promise<number | null>,
+  apply: (event: GeneralStreamEvent) => void,
+  stopped: () => boolean = () => false,
+): Promise<boolean> {
+  const cursor = await load();
+  if (stopped() || cursor === null) return false;
+  for (const event of sync.stateLoaded(cursor)) apply(event);
+  return true;
 }
 
 /** A stream frame's data, or null when it is not one. */
@@ -400,4 +431,96 @@ export function evidenceSummary(payload: unknown, max = 240): string | null {
 
 function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/**
+ * The chat history of this browser, one key per verified person (p13s7codex1 H1): another account
+ * signing in on the same profile never sees it. The person comes from the daemon's state answer;
+ * before it came, nothing is read or written.
+ */
+export const LEGACY_CHAT_STORAGE_KEY = 'timon.general.chat.v1';
+const CHAT_STORAGE_PREFIX = 'timon.general.chat.v2:';
+
+export function chatStorageKey(personId: unknown): string | null {
+  return typeof personId === 'string' && personId.trim() ? `${CHAT_STORAGE_PREFIX}${encodeURIComponent(personId)}` : null;
+}
+
+export function personOfState(state: GeneralState | { personId?: unknown } | null | undefined): string | null {
+  return typeof state?.personId === 'string' && state.personId.trim() ? state.personId : null;
+}
+
+/** The surfaces a chat entry is sent with; `voice` for spoken ones. */
+export type ChatSurface = GeneralSurface | 'voice';
+const CHAT_SURFACES: ReadonlySet<string> = new Set(['desktop', 'mobile', 'voice']);
+
+/** One message of this device and what became of it, as stored. */
+export interface StoredChatEntry {
+  key: string;
+  text: string;
+  at: number;
+  turn: GeneralTurn | null;
+  answer: string | null;
+  /** The answer could not be read here: the full conversation has it. */
+  answerMissing: boolean;
+  sending: boolean;
+  sendError: string | null;
+  /** Spoken, not typed: sent with surface `voice`, its answer is read aloud. */
+  voice?: boolean;
+  /** No receipt yet; the same key goes out again by itself. */
+  retrying?: boolean;
+  /** The surface of the first try, reused by every retry: the daemon's fingerprint holds it. */
+  surface?: ChatSurface;
+  /** Restored without a receipt or an error: whether it arrived is unknown, a retry is offered. */
+  unconfirmed?: boolean;
+}
+
+/** The surface to send an entry with: the stored one, else voice or the current screen's. */
+export function entrySurface(entry: Pick<StoredChatEntry, 'surface' | 'voice'>, current: GeneralSurface): ChatSurface {
+  if (typeof entry.surface === 'string' && CHAT_SURFACES.has(entry.surface)) return entry.surface;
+  return entry.voice ? 'voice' : current;
+}
+
+/**
+ * The stored entries of one key. Nothing is in flight after a reload: an entry without a receipt
+ * and without an error is `unconfirmed` (p13s7codex1 M6) and offers a retry with its own key.
+ */
+export function restoreChatEntries(raw: string | null): StoredChatEntry[] {
+  if (!raw) return [];
+  let list: unknown;
+  try { list = JSON.parse(raw); } catch { return []; }
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((row) => {
+    const e = asRecord(row);
+    if (!e || typeof e.key !== 'string' || typeof e.text !== 'string') return [];
+    const turn = e.turn == null ? null : parseTurn(e.turn);
+    const sendError = typeof e.sendError === 'string' && e.sendError ? e.sendError : null;
+    const surface = typeof e.surface === 'string' && CHAT_SURFACES.has(e.surface) ? e.surface as ChatSurface : undefined;
+    return [{
+      key: e.key,
+      text: e.text,
+      at: typeof e.at === 'number' ? e.at : 0,
+      turn,
+      answer: typeof e.answer === 'string' ? e.answer : null,
+      answerMissing: e.answerMissing === true,
+      sending: false,
+      sendError,
+      ...(e.voice === true ? { voice: true } : {}),
+      retrying: false,
+      ...(surface ? { surface } : {}),
+      unconfirmed: turn === null && sendError === null,
+    }];
+  });
+}
+
+/**
+ * Mirror of the daemon's `EXECUTABLE_APPROVAL` (orchestrator/src/general-approve.ts): until S6
+ * switches it on, a decision in `on` is refused with `general_not_executable` (p13s7codex1 M7).
+ */
+export const EXECUTABLE_APPROVAL_AVAILABLE = false;
+
+/** What the approval card can do in a mode: record a shadow decision, nothing yet, or unknown. */
+export function decideAvailability(mode: GeneralMode | null | undefined): 'shadow' | 'executable' | 'not_executable' | 'unknown' {
+  if (mode === 'shadow') return 'shadow';
+  if (mode === 'on') return EXECUTABLE_APPROVAL_AVAILABLE ? 'executable' : 'not_executable';
+  return 'unknown';
 }

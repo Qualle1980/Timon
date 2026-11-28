@@ -24,7 +24,7 @@
       "title": "The General is switched off",
       "body": "Open {path} and set “General” to one of these values:",
       "shadow": "try it out: the General talks and plans and shows what it would start, but creates nothing.",
-      "on": "full effect: an approved plan becomes tasks.",
+      "on": "full effect, later: approving a plan will start tasks once that comes with an update. Until then decisions are refused here; use shadow to try plans.",
       "check": "Check again"
     },
     "chat": {
@@ -35,7 +35,8 @@
       "placeholder": "Message to the General",
       "send": "Send",
       "resend": "Send again as a new message",
-      "answerInConversation": "The answer is in the full conversation."
+      "answerInConversation": "The answer is in the full conversation.",
+      "unconfirmed": "Not confirmed: it is unknown whether this message arrived."
     },
     "turn": {
       "sending": "Sending…",
@@ -106,7 +107,8 @@
       "shadowDone": "Shadow mode: nothing was created.",
       "shadowNothing": "Approval would create no task.",
       "recorded": "Your decision is recorded.",
-      "reloaded": "The current version is shown again."
+      "reloaded": "The current version is shown again.",
+      "notExecutable": "The General has researched this plan. In On mode an approval cannot start work yet: this comes with a later update. Switch the General to shadow to try the plan."
     },
     "voice": {
       "start": "Talk to the General",

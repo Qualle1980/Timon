@@ -24,7 +24,7 @@
       "title": "Der General ist ausgeschaltet",
       "body": "Öffne {path} und stelle „General“ auf einen dieser Werte:",
       "shadow": "ausprobieren: Der General redet und plant und zeigt, was er starten würde, legt aber nichts an.",
-      "on": "volle Wirkung: Ein freigegebener Plan wird zu Tasks.",
+      "on": "volle Wirkung, später: Eine Freigabe startet Tasks, sobald ein Update das bringt. Bis dahin werden Entscheidungen hier abgelehnt; zum Ausprobieren „shadow“ wählen.",
       "check": "Erneut prüfen"
     },
     "chat": {
@@ -35,7 +35,8 @@
       "placeholder": "Nachricht an den General",
       "send": "Senden",
       "resend": "Als neue Nachricht erneut senden",
-      "answerInConversation": "Die Antwort steht in der ganzen Unterhaltung."
+      "answerInConversation": "Die Antwort steht in der ganzen Unterhaltung.",
+      "unconfirmed": "Nicht bestätigt: Ob diese Nachricht angekommen ist, ist unbekannt."
     },
     "turn": {
       "sending": "Wird gesendet…",
@@ -106,7 +107,8 @@
       "shadowDone": "Schattenmodus: Es wurde nichts angelegt.",
       "shadowNothing": "Eine Freigabe würde keinen Task anlegen.",
       "recorded": "Deine Entscheidung ist festgehalten.",
-      "reloaded": "Die aktuelle Fassung wird wieder angezeigt."
+      "reloaded": "Die aktuelle Fassung wird wieder angezeigt.",
+      "notExecutable": "Der General hat diesen Plan recherchiert. Im Modus „on“ kann eine Freigabe noch keine Arbeit starten: Das kommt mit einem späteren Update. Stelle den General auf „shadow“, um den Plan auszuprobieren."
     },
     "voice": {
       "start": "Mit dem General sprechen",

@@ -24,7 +24,7 @@
       "title": "Le Général est désactivé",
       "body": "Ouvre {path} et règle « General » sur l’une de ces valeurs :",
       "shadow": "pour essayer : le Général discute, planifie et montre ce qu’il lancerait, mais ne crée rien.",
-      "on": "plein effet : un plan approuvé devient des tâches.",
+      "on": "plein effet, plus tard : approuver un plan lancera des tâches quand une mise à jour l’apportera. D’ici là, les décisions sont refusées ici ; choisis « shadow » pour essayer.",
       "check": "Vérifier à nouveau"
     },
     "chat": {
@@ -35,7 +35,8 @@
       "placeholder": "Message au Général",
       "send": "Envoyer",
       "resend": "Renvoyer comme nouveau message",
-      "answerInConversation": "La réponse est dans la conversation complète."
+      "answerInConversation": "La réponse est dans la conversation complète.",
+      "unconfirmed": "Non confirmé : on ne sait pas si ce message est arrivé."
     },
     "turn": {
       "sending": "Envoi…",
@@ -106,7 +107,8 @@
       "shadowDone": "Mode fantôme : rien n’a été créé.",
       "shadowNothing": "Une approbation ne créerait aucune tâche.",
       "recorded": "Ta décision est enregistrée.",
-      "reloaded": "La version actuelle est de nouveau affichée."
+      "reloaded": "La version actuelle est de nouveau affichée.",
+      "notExecutable": "Le Général a étudié ce plan. En mode « on », une approbation ne peut pas encore lancer le travail : cela viendra avec une mise à jour. Passe le Général en « shadow » pour essayer le plan."
     },
     "voice": {
       "start": "Parler au Général",

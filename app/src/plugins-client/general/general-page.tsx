@@ -19,35 +19,21 @@ import { formatRelativeTime } from '@/lib/intl';
 import { apiErrorMessage } from '@/lib/api-error';
 import { settingsPath } from '@/lib/settings-path';
 import {
-  GENERAL_RESET_KIND, GENERAL_STREAM_KINDS, GeneralStreamSync, answerFromEvents, canDecide, decideView,
-  evidenceOriginKey, evidenceSummary, generalGate, isTerminalTurn, newIdemKey, parseStreamFrame, parseTurn,
-  planStateKey, progressText, shadowDecisionViews, surfaceFor,
+  GENERAL_RESET_KIND, GENERAL_STREAM_KINDS, GeneralStreamSync, LEGACY_CHAT_STORAGE_KEY, answerFromEvents, canDecide,
+  chatStorageKey, decideAvailability, decideView, entrySurface, evidenceOriginKey, evidenceSummary, generalGate,
+  isTerminalTurn, loadSnapshot, newIdemKey, parseStreamFrame, parseTurn, personOfState, planStateKey, progressText,
+  restoreChatEntries, shadowDecisionViews, surfaceFor,
   type DecideView, type GeneralGate, type GeneralState, type GeneralStreamEvent, type GeneralSurface,
-  type GeneralTurn, type PlanDetail, type PlanSummary, type TurnState,
+  type GeneralTurn, type PlanDetail, type PlanSummary, type StoredChatEntry, type TurnState,
 } from '@/lib/general-view';
 import { isRetryableStatus, parseBrief, type DeliverResult, type GeneralBrief, type VoiceUtterance } from '@/lib/gpt-live/general-voice';
 import { useGeneralVoice } from '@/lib/gpt-live/use-general-voice';
 
-const STORAGE_KEY = 'timon.general.chat.v1';
 const KEEP_ENTRIES = 40;
 const TURN_POLL_MS = 4000;
 
 /** One message of this device and what became of it. */
-interface ChatEntry {
-  key: string;
-  text: string;
-  at: number;
-  turn: GeneralTurn | null;
-  answer: string | null;
-  /** The answer could not be read here: the full conversation has it. */
-  answerMissing: boolean;
-  sending: boolean;
-  sendError: string | null;
-  /** Spoken, not typed: sent with surface `voice`, its answer is read aloud. */
-  voice?: boolean;
-  /** No receipt yet; the same key goes out again by itself. */
-  retrying?: boolean;
-}
+type ChatEntry = StoredChatEntry;
 
 const TURN_STATE_KEY: Readonly<Record<TurnState, string>> = {
   reserved: 'generalPage.turn.reserved',
@@ -60,19 +46,22 @@ const TURN_STATE_KEY: Readonly<Record<TurnState, string>> = {
   uncertain: 'generalPage.turn.uncertain',
 };
 
-function readEntries(): ChatEntry[] {
+/** The history of one verified person on this browser (p13s7codex1 H1); the old shared key is dropped. */
+function readEntries(personId: string): ChatEntry[] {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    const list = raw ? (JSON.parse(raw) as ChatEntry[]) : [];
-    return Array.isArray(list) ? list.map((e) => ({ ...e, sending: false })) : [];
+    window.localStorage.removeItem(LEGACY_CHAT_STORAGE_KEY);
+    const key = chatStorageKey(personId);
+    return key ? restoreChatEntries(window.localStorage.getItem(key)) : [];
   } catch {
     return [];
   }
 }
 
-function writeEntries(entries: ChatEntry[]): void {
+function writeEntries(personId: string, entries: ChatEntry[]): void {
+  const key = chatStorageKey(personId);
+  if (!key) return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.slice(-KEEP_ENTRIES)));
+    window.localStorage.setItem(key, JSON.stringify(entries.slice(-KEEP_ENTRIES)));
   } catch {
     // Storage blocked or full: the chat still works for this visit.
   }
@@ -97,6 +86,9 @@ export function GeneralPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [live, setLive] = useState(false);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
+  // Whose history `entries` is: set together with it, only from a state answer the daemon verified.
+  const [owner, setOwner] = useState<string | null>(null);
+  const ownerRef = useRef<string | null>(null);
   const [plans, setPlans] = useState<PlanSummary[] | null>(null);
   const [plansError, setPlansError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -109,14 +101,20 @@ export function GeneralPage() {
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
 
-  useEffect(() => { setEntries(readEntries()); }, []);
+  // Stored after each change, under the key of the person it belongs to.
+  useEffect(() => { if (owner) writeEntries(owner, entries); }, [owner, entries]);
+
+  /** A verified state names its person: another person's history is never shown (sign-out, account switch). */
+  const adoptPerson = useCallback((personId: string | null) => {
+    if (ownerRef.current === personId) return;
+    ownerRef.current = personId;
+    answerAsked.current.clear();
+    setOwner(personId);
+    setEntries(personId ? readEntries(personId) : []);
+  }, []);
 
   const patchEntry = useCallback((key: string, patch: Partial<ChatEntry>) => {
-    setEntries((list) => {
-      const next = list.map((e) => (e.key === key ? { ...e, ...patch } : e));
-      writeEntries(next);
-      return next;
-    });
+    setEntries((list) => list.map((e) => (e.key === key ? { ...e, ...patch } : e)));
   }, []);
 
   /** A turn's newer view, from the stream, a poll or the state. */
@@ -128,7 +126,6 @@ export function GeneralPage() {
         changed = true;
         return { ...e, turn };
       });
-      if (changed) writeEntries(next);
       return changed ? next : list;
     });
     setOpenTurns((list) => {
@@ -178,14 +175,23 @@ export function GeneralPage() {
       const res = await fetch('/api/ui/general/state', { cache: 'no-store' });
       const body = await readJson(res);
       if (!res.ok) {
-        setGate(generalGate(res.status, body));
+        const g = generalGate(res.status, body);
+        setGate(g);
         setLoadError(apiErrorMessage(body, { status: res.status }));
+        // Signed out or not a person: nothing of the last person stays on screen.
+        if (res.status === 401 || g === 'not_person') {
+          setState(null);
+          adoptPerson(null);
+        }
         return null;
       }
       const next = body as GeneralState;
+      const personId = personOfState(next);
       setGate(null);
       setLoadError(null);
-      setState(next);
+      adoptPerson(personId);
+      setState(personId ? next : null);
+      if (!personId) return null;
       const open = (Array.isArray(next.openTurns) ? next.openTurns : []).map(parseTurn).filter((x): x is GeneralTurn => x !== null);
       setOpenTurns(open);
       for (const turn of open) applyTurn(turn);
@@ -196,7 +202,7 @@ export function GeneralPage() {
       setLoadError(t('generalPage.unreachable'));
       return null;
     }
-  }, [applyTurn, loadPlan, loadPlans]);
+  }, [adoptPerson, applyTurn, loadPlan, loadPlans]);
 
   const plansTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshPlansSoon = useCallback(() => {
@@ -222,7 +228,7 @@ export function GeneralPage() {
     refreshPlansSoon();
   }, [applyTurn, refreshPlansSoon]);
 
-  useGeneralStream(gate === null, loadState, onEvent, setLive);
+  const retryState = useGeneralStream(gate === null, loadState, onEvent, setLive);
 
   // Waiting for an answer: the stream normally brings it, a slow poll covers a missed frame.
   const pending = entries.filter((e) => e.turn && !isTerminalTurn(e.turn.state)).map((e) => e.turn!.id).join(',');
@@ -259,13 +265,15 @@ export function GeneralPage() {
    * The one `submit` path, typed or spoken: the entry's key is the idempotency key of every try.
    * `auto` (the voice outbox): an unknown outcome stays "sending" and is repeated by the caller.
    */
-  const submit = useCallback(async (entry: Pick<ChatEntry, 'key' | 'text' | 'voice'>, auto = false): Promise<DeliverResult> => {
-    patchEntry(entry.key, { sending: true, sendError: null });
+  const submit = useCallback(async (entry: Pick<ChatEntry, 'key' | 'text' | 'voice' | 'surface'>, auto = false): Promise<DeliverResult> => {
+    // The first try's surface goes out again with every retry: the daemon fingerprints it (p13s7codex1 M6).
+    const surface = entrySurface(entry, currentSurface());
+    patchEntry(entry.key, { sending: true, sendError: null, unconfirmed: false, surface });
     try {
       const res = await fetch('/api/ui/general/submit', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ surface: entry.voice ? 'voice' : currentSurface(), text: entry.text, idempotencyKey: entry.key }),
+        body: JSON.stringify({ surface, text: entry.text, idempotencyKey: entry.key }),
       });
       const body = await readJson(res);
       if (!res.ok) {
@@ -295,12 +303,9 @@ export function GeneralPage() {
   const send = useCallback((text: string) => {
     const entry: ChatEntry = {
       key: newIdemKey('general'), text, at: Date.now(), turn: null, answer: null, answerMissing: false, sending: true, sendError: null,
+      surface: currentSurface(),
     };
-    setEntries((list) => {
-      const next = [...list, entry];
-      writeEntries(next);
-      return next;
-    });
+    setEntries((list) => [...list, entry]);
     void submit(entry);
   }, [submit]);
 
@@ -308,11 +313,10 @@ export function GeneralPage() {
   const addUtterance = useCallback((u: VoiceUtterance) => {
     setEntries((list) => {
       if (list.some((e) => e.key === u.key)) return list;
-      const next = [...list, {
+      return [...list, {
         key: u.key, text: u.text, at: u.at, turn: null, answer: null, answerMissing: false, sending: true, sendError: null, voice: true,
+        surface: 'voice' as const,
       }];
-      writeEntries(next);
-      return next;
     });
   }, []);
 
@@ -356,7 +360,7 @@ export function GeneralPage() {
   const sendingHere = entries.some((e) => e.sending);
   const foreignOpen = sendingHere ? 0 : openTurns.filter((x) => !entries.some((e) => e.turn?.id === x.id)).length;
 
-  if (gate === 'off') return <OffNotice onRetry={() => { setGate(null); void loadState(); }} />;
+  if (gate === 'off') return <OffNotice onRetry={() => setGate(null)} />;
   if (gate === 'not_person') return <Notice title={t('generalPage.notPerson.title')} body={t('generalPage.notPerson.body')} />;
 
   return (
@@ -391,10 +395,10 @@ export function GeneralPage() {
         </div>
       </div>
 
-      {loadError && !state && (
+      {loadError && (
         <div className="mx-4 mb-2 flex flex-wrap items-center gap-2 rounded-md bg-destructive/10 px-3 py-2 text-[13px] text-destructive">
           <span>{loadError}</span>
-          <Button size="sm" variant="outline" onClick={() => void loadState()}>{t('generalPage.retry')}</Button>
+          <Button size="sm" variant="outline" onClick={retryState}>{t('generalPage.retry')}</Button>
         </div>
       )}
 
@@ -440,30 +444,41 @@ function useGeneralStream(
   loadState: () => Promise<number | null>,
   onEvent: (event: GeneralStreamEvent) => void,
   setLive: (live: boolean) => void,
-): void {
+): () => void {
   const handlers = useRef({ loadState, onEvent, setLive });
   handlers.current = { loadState, onEvent, setLive };
+  const fallback = useCallback(() => { void handlers.current.loadState(); }, []);
+  const retryRef = useRef<() => void>(fallback);
 
   useEffect(() => {
     if (!enabled || typeof window === 'undefined') return;
     const sync = new GeneralStreamSync();
     let source: EventSource | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
     let pause = 3000;
+    let snapshotPause = 3000;
     let stopped = false;
 
+    /** The state, then the buffered events: also what the retry button runs (p13s7codex1 M3). */
     const resync = async (): Promise<void> => {
-      const cursor = await handlers.current.loadState();
-      if (stopped || cursor === null) return;
-      for (const event of sync.stateLoaded(cursor)) handlers.current.onEvent(event);
+      if (snapshotTimer) { clearTimeout(snapshotTimer); snapshotTimer = null; }
+      const ok = await loadSnapshot(sync, () => handlers.current.loadState(), (e) => handlers.current.onEvent(e), () => stopped);
+      if (ok) { snapshotPause = 3000; return; }
+      // The stream is open but its state did not come: the buffer waits for the next try.
+      if (!stopped && source && sync.isBuffering) {
+        snapshotTimer = setTimeout(() => void resync(), snapshotPause);
+        snapshotPause = Math.min(snapshotPause * 2, 30_000);
+      }
     };
 
     const connect = (): void => {
       if (stopped || source) return;
       if (timer) { clearTimeout(timer); timer = null; }
-      sync.resync();
+      // After the first state, a reconnect asks for what was written meanwhile (p13s7codex1 M4).
+      const after = sync.resync(true);
       if (typeof EventSource === 'undefined') { void resync(); return; }
-      const es = new EventSource('/api/ui/general/stream');
+      const es = new EventSource(after === null ? '/api/ui/general/stream' : `/api/ui/general/stream?after=${after}`);
       source = es;
       const onFrame = (message: MessageEvent<string>): void => {
         const event = parseStreamFrame(message.data);
@@ -471,7 +486,7 @@ function useGeneralStream(
         for (const ready of sync.push(event)) handlers.current.onEvent(ready);
       };
       for (const kind of GENERAL_STREAM_KINDS) es.addEventListener(kind, onFrame as EventListener);
-      es.addEventListener(GENERAL_RESET_KIND, () => { sync.resync(); void resync(); });
+      es.addEventListener(GENERAL_RESET_KIND, () => { sync.resync(false); void resync(); });
       es.onopen = () => {
         pause = 3000;
         handlers.current.setLive(true);
@@ -480,6 +495,7 @@ function useGeneralStream(
       es.onerror = () => {
         es.close();
         if (source === es) source = null;
+        if (snapshotTimer) { clearTimeout(snapshotTimer); snapshotTimer = null; }
         handlers.current.setLive(false);
         if (stopped) return;
         // The state tells why (switched off, signed out) or simply refreshes the view.
@@ -492,19 +508,28 @@ function useGeneralStream(
     const wake = (): void => {
       if (document.visibilityState === 'visible' && !source) connect();
     };
+    retryRef.current = () => {
+      if (stopped) return;
+      if (source || typeof EventSource === 'undefined') void resync();
+      else connect();
+    };
     connect();
     document.addEventListener('visibilitychange', wake);
     window.addEventListener('online', wake);
     return () => {
       stopped = true;
+      retryRef.current = fallback;
       if (timer) clearTimeout(timer);
+      if (snapshotTimer) clearTimeout(snapshotTimer);
       source?.close();
       source = null;
       handlers.current.setLive(false);
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('online', wake);
     };
-  }, [enabled]);
+  }, [enabled, fallback]);
+
+  return useCallback(() => retryRef.current(), []);
 }
 
 function Notice({ title, body, children }: { title: string; body: string; children?: React.ReactNode }) {
@@ -686,15 +711,21 @@ function ChatItem({ entry, conversationId, onRetry, onResend }: {
         <span aria-live="polite">
           {entry.sending && entry.retrying ? t('generalPage.voice.retrying')
             : entry.sending ? t('generalPage.turn.sending')
-            : entry.sendError ? null
+            : entry.sendError || entry.unconfirmed ? null
               : turn ? t(TURN_STATE_KEY[turn.state] ?? 'generalPage.turn.reserved')
                 : t('generalPage.turn.sending')}
         </span>
         {turn && !isTerminalTurn(turn.state) && <span className="size-1.5 animate-pulse rounded-full bg-primary" aria-hidden />}
       </div>
-      {entry.sendError && (
+      {entry.sendError && !entry.sending && (
         <div className="ml-auto flex max-w-[85%] flex-wrap items-center justify-end gap-2 text-[12px] text-destructive">
           <span>{entry.sendError}</span>
+          <Button size="sm" variant="outline" onClick={() => onRetry(entry)}>{t('generalPage.retry')}</Button>
+        </div>
+      )}
+      {entry.unconfirmed && !entry.sending && !entry.sendError && (
+        <div className="ml-auto flex max-w-[85%] flex-wrap items-center justify-end gap-2 text-[12px] text-muted-foreground">
+          <span>{t('generalPage.chat.unconfirmed')}</span>
           <Button size="sm" variant="outline" onClick={() => onRetry(entry)}>{t('generalPage.retry')}</Button>
         </div>
       )}
@@ -968,6 +999,9 @@ function DecideCard({ detail, mode, onReload, onRefused }: {
   const [result, setResult] = useState<DecideView | null>(null);
   const keys = useRef<Record<'approve' | 'reject', string | null>>({ approve: null, reject: null });
   const { plan } = detail;
+  // In `on` the daemon refuses every decision until S6 (p13s7codex1 M7): the card says so, nothing to press.
+  const availability = decideAvailability(mode);
+  const canAct = availability === 'shadow' || availability === 'executable';
 
   const decide = async (decision: 'approve' | 'reject'): Promise<void> => {
     if (!plan.evidenceSetId) return;
@@ -1000,13 +1034,15 @@ function DecideCard({ detail, mode, onReload, onRefused }: {
     <div className="rounded-lg bg-amber-500/10 p-3">
       <h3 className="text-[14px] font-semibold">{t('generalPage.decide.title')}</h3>
       <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-        {mode === 'shadow' ? t('generalPage.decide.shadowIntro') : t('generalPage.decide.intro')}
+        {availability === 'shadow' ? t('generalPage.decide.shadowIntro')
+          : availability === 'not_executable' ? t('generalPage.decide.notExecutable')
+            : t('generalPage.decide.intro')}
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button size="sm" disabled={busy !== null} onClick={() => void decide('approve')}>
+        <Button size="sm" disabled={busy !== null || !canAct} onClick={() => void decide('approve')}>
           {busy === 'approve' ? t('generalPage.decide.sending') : t('generalPage.decide.approve')}
         </Button>
-        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void decide('reject')}>
+        <Button size="sm" variant="outline" disabled={busy !== null || !canAct} onClick={() => void decide('reject')}>
           {busy === 'reject' ? t('generalPage.decide.sending') : t('generalPage.decide.reject')}
         </Button>
       </div>

@@ -81,10 +81,12 @@ export function registerGeneralRoutes(app: Router): void {
     // Read the cursor first: an event written while the rest is read is replayed, never lost (2.3).
     const cursor = generalStore.eventCursor(userId);
     const instance = generalStore.getInstanceByOwner(userId);
-    if (!instance) { res.json({ mode: generalMode(), cursor, instance: null, openTurns: [] }); return; }
+    // `personId`: the app keys this browser's chat history by the verified person (p13s7codex1 H1).
+    if (!instance) { res.json({ mode: generalMode(), cursor, personId: userId, instance: null, openTurns: [] }); return; }
     res.json({
       mode: generalMode(),
       cursor,
+      personId: userId,
       instance: {
         id: instance.id, conversationMissionId: instance.conversationMissionId,
         inflightTurnId: instance.inflightTurnId, createdAt: instance.createdAt,

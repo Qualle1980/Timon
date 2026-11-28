@@ -34,3 +34,24 @@ export function foreignMutationRefusal(): Response {
     headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
   });
 }
+
+function refusal(status: number, code: string, error: string): Response {
+  return new Response(JSON.stringify({ error, code }), {
+    status,
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+  });
+}
+
+/**
+ * The guard of a JSON write the app relays with the session cookie (the General's `submit` and
+ * `decide`, p13s7codex1 H2). The daemon's own cookie check lets `same-site` through, so a sibling
+ * origin of the same site could otherwise act for the owner: here only the app's own origin
+ * (`foreignMutation`) and only a JSON body, never a form or plain text a page can send without a
+ * preflight. Null when the request may go on.
+ */
+export function foreignJsonWriteRefusal(req: Request): Response | null {
+  if (foreignMutation(req.headers)) return refusal(403, 'cross_site_refused', 'cross-site request refused');
+  const type = req.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+  if (type !== 'application/json') return refusal(415, 'invalid_body', 'send the request as application/json');
+  return null;
+}
