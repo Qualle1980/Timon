@@ -154,7 +154,9 @@ test('a General mission on claude starts lean: its own system prompt, only the r
   for (const tool of ['Write', 'Edit', 'Bash', 'PowerShell', 'WebFetch', 'NotebookEdit']) assert.equal(tools[0]!.includes(tool), false, tool);
   // The read tools never read credential files (the same names the host tools block, classify.ts).
   const denied = (valueOf(run.args, '--disallowedTools') ?? '').split(',');
-  for (const rule of ['Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/.ssh/**)', 'Read(**/id_rsa)', 'Read(**/.git-credentials)']) {
+  for (const rule of ['Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/.ssh/**)', 'Read(**/id_rsa)', 'Read(**/.git-credentials)',
+    // Claude's and Codex' own sign-ins (account-keychain.js: <configDir>/.credentials.json).
+    'Read(**/.credentials.json)', 'Read(**/auth.json)', 'Read(**/.claude/**)', 'Read(**/.codex/**)']) {
     assert.ok(denied.includes(rule), rule);
   }
   // No user/project/local settings (hooks, plugins, permissions), no skills or slash commands.

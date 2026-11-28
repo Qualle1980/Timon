@@ -37,8 +37,10 @@ export const LEAN_ARGS = Object.freeze([LEAN_TOOLS_ARG, '--setting-sources=', '-
  */
 const CREDENTIAL_FILE_NAMES = ['.env', '.env.*', '.npmrc', '.netrc', '_netrc', '.git-credentials', '.pypirc', '.pgpass', '.htpasswd',
  'credentials', 'credentials.json', 'secrets.json', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519',
- '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore'];
-const CREDENTIAL_DIR_NAMES = ['.ssh', '.aws', '.gnupg', '.azure', '.kube', '.docker'];
+ '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore',
+ // Agent CLIs' own sign-ins: Claude's <configDir>/.credentials.json (account-keychain.js), Codex' auth.json.
+ '.credentials.json', 'auth.json'];
+const CREDENTIAL_DIR_NAMES = ['.ssh', '.aws', '.gnupg', '.azure', '.kube', '.docker', '.claude', '.codex'];
 export const LEAN_DENIED_READS = Object.freeze([
  ...CREDENTIAL_FILE_NAMES.map((name) => `Read(**/${name})`),
  ...CREDENTIAL_DIR_NAMES.map((dir) => `Read(**/${dir}/**)`),
