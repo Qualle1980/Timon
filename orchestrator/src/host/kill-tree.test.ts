@@ -13,7 +13,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-kill-tree-'));
-const { execTree, killProcessTree, softStopProcessTree, stopProcessGroup, stopProcessTreeWithGrace } = await import('./kill-tree.js');
+const {
+  execTree, forceEndProcessTree, killProcessTree, softStopProcessTree, stopProcessGroup, stopProcessTreeWithGrace,
+} = await import('./kill-tree.js');
 const { getHost } = await import('./index.js');
 type ExecResult = import('./types.js').ExecResult;
 
@@ -251,6 +253,20 @@ test('POSIX: the group can still be stopped after its root exits', (t) => {
     stopProcessGroup(root, 'SIGKILL', platform);
   }
   assert.deepEqual(kill.mock.calls.map((c) => c.arguments), [[-4242, 'SIGKILL'], [-4242, 'SIGKILL']]);
+});
+
+test('forceEndProcessTree still SIGKILLs the POSIX group after the root has exited (wrong: early return skips grandchildren)', (t) => {
+  const kill = t.mock.method(process, 'kill', () => true);
+  for (const platform of ['linux', 'darwin'] as const) {
+    const root = child(() => { /* root may already be gone */ }, 5150);
+    root.exitCode = 0;
+    forceEndProcessTree(root, platform);
+  }
+  assert.deepEqual(
+    kill.mock.calls.map((c) => c.arguments),
+    [[-5150, 'SIGKILL'], [-5150, 'SIGKILL']],
+    'group SIGKILL must run even when the launcher already exited',
+  );
 });
 
 test('Windows: taskkill starts before the call returns, and the root is ended once it has answered', async (t) => {

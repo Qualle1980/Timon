@@ -17,6 +17,7 @@ import {
   codexProbeHome,
 } from '../../official-providers/provider-codex/lib/usage.js';
 import { providerRuntime } from '../backends/provider-runtime.js';
+import { isUsageNotSignedInError } from '../backends/usage-error.js';
 import { homedir } from 'node:os';
 
 const FIVE_HOUR = 1_786_636_800;
@@ -65,6 +66,46 @@ test('ignores a missing or invalid window instead of making up a zero', () => {
   assert.deepEqual(usage, { windows: { five_hour: null }, extra: null });
 });
 
+test('300 minutes maps to five_hour (wrong: dropped or labelled seven_day)', () => {
+  const usage = normalizeCodexUsage({
+    rateLimits: {
+      primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: FIVE_HOUR },
+      secondary: { usedPercent: 2, windowDurationMins: 10_080, resetsAt: WEEKLY },
+    },
+  });
+  assert.equal(usage.windows.five_hour?.utilization, 10);
+  assert.equal(usage.windows.seven_day?.utilization, 2);
+});
+
+test('360 minutes maps to five_hour even beside a weekly window (wrong: becomes seven_day or is dropped)', () => {
+  const alone = normalizeCodexUsage({
+    rateLimits: {
+      primary: { usedPercent: 33, windowDurationMins: 360, resetsAt: FIVE_HOUR },
+    },
+  });
+  assert.equal(alone.windows.five_hour?.utilization, 33, '360 alone is five_hour');
+  assert.equal(alone.windows.seven_day, undefined, '360 alone must not become seven_day');
+
+  const withWeekly = normalizeCodexUsage({
+    rateLimits: {
+      primary: { usedPercent: 33, windowDurationMins: 360, resetsAt: FIVE_HOUR },
+      secondary: { usedPercent: 7, windowDurationMins: 10_080, resetsAt: WEEKLY },
+    },
+  });
+  assert.equal(withWeekly.windows.five_hour?.utilization, 33, '360 stays five_hour beside weekly');
+  assert.equal(withWeekly.windows.seven_day?.utilization, 7);
+});
+
+test('10080 minutes maps to seven_day (wrong: five_hour)', () => {
+  const usage = normalizeCodexUsage({
+    rateLimits: {
+      primary: { usedPercent: 8, windowDurationMins: 10_080, resetsAt: WEEKLY },
+    },
+  });
+  assert.equal(usage.windows.seven_day?.utilization, 8);
+  assert.equal(usage.windows.five_hour, undefined);
+});
+
 /** Minimal services: production uses `binary.converse`; these tests pass `codexCommand`. */
 function services() {
   return {
@@ -106,21 +147,27 @@ if (mode === 'hang') {
     catch { return {}; }
   };
   const rl = readline.createInterface({ input: process.stdin });
-  let initializeOk = false;
+  let initializeReplySent = false;
   let initializedNotify = false;
   rl.on('line', (line) => {
     let m;
     try { m = JSON.parse(line); } catch { return; }
     if (m.method === 'initialize' && m.id != null) {
-      process.stdout.write(JSON.stringify({ id: m.id, result: { ok: true } }) + '\\n');
-      initializeOk = true;
+      process.stdout.write(JSON.stringify({ id: m.id, result: { ok: true } }) + '\\n', () => {
+        initializeReplySent = true;
+      });
     } else if (m.method === 'initialized') {
-      if (initializeOk) initializedNotify = true;
+      if (initializeReplySent) initializedNotify = true;
     } else if (m.method === 'account/rateLimits/read' && m.id != null) {
-      if (!initializeOk || !initializedNotify) {
+      if (!initializeReplySent || !initializedNotify) {
         process.stdout.write(JSON.stringify({ id: m.id, error: { code: -32002, message: 'not initialized' } }) + '\\n');
       } else if (mode === 'error') {
         process.stdout.write(JSON.stringify({ id: m.id, error: { code: -32000, message: 'boom' } }) + '\\n');
+      } else if (mode === 'not_signed_in') {
+        process.stdout.write(JSON.stringify({
+          id: m.id,
+          error: { code: -32600, message: 'codex account authentication required to read rate limits' },
+        }) + '\\n');
       } else {
         process.stdout.write(JSON.stringify({ id: m.id, result: answer() }) + '\\n');
       }
@@ -343,54 +390,67 @@ test('an outage is cached briefly, and force asks again', async () => {
   assert.equal(usage.windows.five_hour?.utilization, 42);
 });
 
-test('timeout ends the grandchild too (wrong: only the launcher dies)', {
+test('production converse SIGKILLs a SIGTERM-ignoring grandchild after grace (wrong: cancel SIGKILL when launcher exits)', {
   skip: process.platform === 'win32'
-    ? 'POSIX process-group kill; Windows already ends the tree with taskkill /T'
+    ? 'POSIX process-group SIGKILL after grace; Windows taskkill /T unchanged'
     : false,
 }, async () => {
-  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
-  resetCodexUsageCache();
-  const dir = mkdtempSync(join(tmpdir(), 'timon-codex-grandchild-'));
+  if (!process.env.TIMON_HOME) {
+    process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-codex-kill-home-'));
+  }
+  const { createProviderBinary } = await import('../backends/provider-binary.js');
+  const { delimiter } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'timon-codex-grandchild-prod-'));
   const grandchildPidFile = join(dir, 'grandchild.pid');
-  const launcher = join(dir, 'launcher.mjs');
+  const launcher = join(dir, 'codex');
   writeFileSync(launcher, `#!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+if (!process.argv.includes('app-server')) process.exit(2);
 const grandchildPidFile = process.env.GRANDCHILD_PID_FILE;
-const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], {
   stdio: 'ignore',
+  detached: false,
   env: process.env,
 });
 writeFileSync(grandchildPidFile, String(child.pid));
 setInterval(() => {}, 60_000);
 `);
-  try {
-    chmodSync(launcher, 0o755);
-  } catch { /* Windows */ }
+  try { chmodSync(launcher, 0o755); } catch { /* Windows */ }
 
+  const previousPath = process.env.PATH;
+  process.env.PATH = `${dir}${delimiter}${previousPath ?? ''}`;
   const previousGrandchild = process.env.GRANDCHILD_PID_FILE;
   process.env.GRANDCHILD_PID_FILE = grandchildPidFile;
+  const { api, stopAll } = createProviderBinary({
+    pluginId: 'provider-codex-usage-kill-test',
+    trusted: true,
+    authorizedBinaries: ['codex'],
+  });
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage({
+    runtime: providerRuntime,
+    binary: api,
+  });
+  resetCodexUsageCache();
   try {
     await assert.rejects(
-      getCodexUsage({
-        force: true,
-        timeoutMs: 400,
-        codexCommand: [NODE, launcher] as [string, ...string[]],
-      }),
+      getCodexUsage({ force: true, timeoutMs: 400 }),
       (error: Error) => error.message === 'Codex usage unavailable',
     );
   } finally {
+    await stopAll();
+    process.env.PATH = previousPath;
     if (previousGrandchild === undefined) delete process.env.GRANDCHILD_PID_FILE;
     else process.env.GRANDCHILD_PID_FILE = previousGrandchild;
   }
 
   const grandchildPid = Number(readFileSync(grandchildPidFile, 'utf8'));
   assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0, `grandchild pid: ${grandchildPid}`);
-  const deadline = Date.now() + 3_000;
+  const deadline = Date.now() + 5_000;
   while (alive(grandchildPid) && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 50));
   }
-  assert.equal(alive(grandchildPid), false, `grandchild pid ${grandchildPid} must be gone after timeout`);
+  assert.equal(alive(grandchildPid), false, `grandchild pid ${grandchildPid} must be gone after production stop`);
 });
 
 test('host probe uses CODEX_AUTH_DIR or ~/.codex (wrong: falls back to CODEX_HOME)', async () => {
@@ -451,6 +511,7 @@ test('successful cache lasts 60s (wrong: 5 min lifetime)', async () => {
 async function expectFakeRefusesRateLimits(
   script: string,
   sequence: Array<Record<string, unknown>>,
+  opts: { pipeline?: boolean } = {},
 ): Promise<void> {
   const { spawnAppServerConversation } = await import('../../official-providers/provider-codex/lib/usage.js');
   const conversation = spawnAppServerConversation(NODE, [script, 'app-server'], {
@@ -479,7 +540,11 @@ async function expectFakeRefusesRateLimits(
           }
         }
       });
-      for (const message of sequence) conversation.write(`${JSON.stringify(message)}\n`);
+      if (opts.pipeline) {
+        conversation.write(sequence.map((message) => `${JSON.stringify(message)}\n`).join(''));
+      } else {
+        for (const message of sequence) conversation.write(`${JSON.stringify(message)}\n`);
+      }
       void conversation.exited.then(() => reject(new Error('Codex usage unavailable')));
       setTimeout(() => reject(new Error('Codex usage unavailable')), 1_500).unref();
     });
@@ -562,4 +627,68 @@ test('production reader waits for initialize before initialized+read (wrong: pip
   const result = await readRateLimitsFromConversation(conversation);
   assert.ok(result);
   assert.deepEqual(order, ['initialize', 'initialized', 'account/rateLimits/read']);
+});
+
+test('rate-limit RPC without a session is not_signed_in (wrong: generic unavailable / stale figures)', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  await assert.rejects(
+    withFakeEnv({ FAKE_MODE: 'not_signed_in' }, () => getCodexUsage(probeOpts())),
+    (error: unknown) => {
+      assert.equal(isUsageNotSignedInError(error), true, 'must be typed not_signed_in');
+      return true;
+    },
+  );
+});
+
+test('cache time is the probe completion, not its start (wrong: TTL and read_at dated from start)', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const countFile = join(FIXTURES, `clock-${Date.now()}`);
+  writeFileSync(countFile, '');
+  let ticks = 0;
+  const clock = () => {
+    ticks += 1;
+    // First call = cache miss check / start; second = completion after load.
+    return ticks === 1 ? 1_700_000_000_000 : 1_700_000_025_000;
+  };
+  await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(19, 3), FAKE_COUNT_FILE: countFile }, async () => {
+    const first = await getCodexUsage({
+      codexCommand: [NODE, FAKE_SCRIPT] as [string, ...string[]],
+      now: clock,
+    }) as { read_at?: string };
+    assert.equal(first.read_at, new Date(1_700_000_025_000).toISOString(), 'read_at is completion time');
+    // 59 s after completion still reuses; 59 s after start would have expired if start were used.
+    const reused = await getCodexUsage({
+      codexCommand: [NODE, FAKE_SCRIPT] as [string, ...string[]],
+      now: 1_700_000_025_000 + 59_000,
+    }) as { read_at?: string };
+    assert.equal(reused.read_at, first.read_at, 'still cached 59 s after completion');
+    assert.equal(readFileSync(countFile, 'utf8').length, 1);
+  });
+});
+
+const PIPELINE_HANDSHAKE = [
+  {
+    method: 'initialize',
+    id: 1,
+    params: { clientInfo: { name: 'timon', title: 'TIMON', version: '0' } },
+  },
+  { method: 'initialized' },
+  {
+    method: 'account/rateLimits/read',
+    id: 2,
+    params: { excludeResetCreditDetails: true },
+  },
+];
+
+test('inline fake refuses a pipelined handshake before the initialize reply is flushed (wrong: accepts same-write lines)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'timon-codex-pipeline-inline-'));
+  await expectFakeRefusesRateLimits(writeFakeAppServer(dir), PIPELINE_HANDSHAKE, { pipeline: true });
+});
+
+test('helper fake refuses a pipelined handshake before the initialize reply is flushed (wrong: accepts same-write lines)', async () => {
+  const { writeFakeCodexAppServer } = await import('../../tests/helpers/fake-codex-app-server.js');
+  const dir = mkdtempSync(join(tmpdir(), 'timon-codex-pipeline-helper-'));
+  await expectFakeRefusesRateLimits(writeFakeCodexAppServer(dir), PIPELINE_HANDSHAKE, { pipeline: true });
 });

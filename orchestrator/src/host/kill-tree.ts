@@ -105,12 +105,21 @@ export function stopProcessGroup(child: ChildProcess, signal: NodeJS.Signals, pl
   killProcessTree(child, platform);
 }
 
-/** Ends a held child for good: its tree on Windows, its group and itself on POSIX. */
+/**
+ * Ends a held child for good: its tree on Windows, its group and itself on POSIX.
+ * On POSIX the group is SIGKILLed even after the launcher has exited (grandchildren
+ * that ignored SIGTERM); ESRCH from an empty group is ignored. Windows still needs
+ * a live root for `taskkill /T`, so an exited root is a no-op there.
+ */
 export function forceEndProcessTree(child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
-  if (alreadyExited(child)) return;
+  if (platform === 'win32') {
+    if (alreadyExited(child)) return;
+    stopProcessGroup(child, 'SIGKILL', platform);
+    return;
+  }
+  // POSIX: always signal the group — members outlive an exited leader.
   stopProcessGroup(child, 'SIGKILL', platform);
-  // A mission is not detached: without a group the call above only asked (SIGTERM).
-  if (platform !== 'win32') { try { child.kill('SIGKILL'); } catch { /* already gone */ } }
+  try { child.kill('SIGKILL'); } catch { /* already gone */ }
 }
 
 /**

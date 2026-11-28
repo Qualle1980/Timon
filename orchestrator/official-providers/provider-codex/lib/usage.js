@@ -19,7 +19,9 @@ const PACKAGE_VERSION = String(require('../package.json').version || '0.1.0');
 const CACHE_TTL_MS = 60_000;
 /** Past this, the probe kills the process and reports unknown. */
 const PROBE_TIMEOUT_MS = 30_000;
-/** 5 h and weekly windows, keyed by `windowDurationMins` from the app-server. */
+/** Short windows (≤ 6 h) map to `five_hour`; the weekly one is `seven_day`. */
+const FIVE_HOUR_MAX_MINS = 360;
+/** Canonical short window the app-server usually reports. */
 const FIVE_HOUR_MINS = 300;
 const WEEKLY_MINS = 10080;
 
@@ -101,7 +103,7 @@ export function normalizeCodexUsage(result) {
     /** @type {Record<string, { utilization: number; resets_at: string } | null>} */
     const windows = {};
     for (const [mins, raw] of found) {
-        const key = mins <= FIVE_HOUR_MINS ? 'five_hour' : 'seven_day';
+        const key = mins <= FIVE_HOUR_MAX_MINS ? 'five_hour' : 'seven_day';
         // Prefer the canonical durations when both a short and a long window exist.
         if (mins === FIVE_HOUR_MINS || mins === WEEKLY_MINS || windows[key] === undefined)
             windows[key] = normalizeWindow(raw);
@@ -116,6 +118,11 @@ function lineMessage(raw) {
     catch {
         return null;
     }
+}
+
+/** App-server refused rate limits because there is no ChatGPT session. */
+function isRateLimitsAuthError(message) {
+    return /auth|sign.?in|session|login|unauthenticated|not.?logged/i.test(message);
 }
 
 /**
@@ -174,6 +181,17 @@ export async function readRateLimitsFromConversation(conversation) {
                     continue;
                 }
                 if (phase === 'read' && msg.id === 2) {
+                    if (msg.error) {
+                        const errObj = asRecord(msg.error);
+                        const message = typeof errObj?.message === 'string' ? errObj.message : '';
+                        if (isRateLimitsAuthError(message)) {
+                            const err = new Error(message || 'No Codex ChatGPT sign-in; run `codex login` and retry');
+                            err.code = 'not_signed_in';
+                            err.name = 'UsageNotSignedInError';
+                            return finish(err);
+                        }
+                        return finish(new Error('Codex usage unavailable'));
+                    }
                     const result = msg.result;
                     if (asRecord(result))
                         return finish(null, result);
@@ -269,13 +287,14 @@ export function spawnAppServerConversation(command, args, env, timeoutMs) {
             }
             catch { /* already closed */ }
             endTree('SIGTERM');
-            // Hard kill if the soft one is ignored (hanging stand-in / grandchild).
-            const hard = setTimeout(() => {
-                endTree('SIGKILL');
-            }, 1_000);
-            hard.unref();
+            // Always wait the grace, then SIGKILL the group — even if the launcher
+            // already exited (a grandchild may ignore SIGTERM).
+            await new Promise((resolve) => {
+                const hard = setTimeout(resolve, 1_000);
+                hard.unref();
+            });
+            endTree('SIGKILL');
             await exitedPromise;
-            clearTimeout(hard);
         },
     };
     return conversation;
@@ -336,6 +355,8 @@ export function createCodexUsage(services) {
                 await conversation.stop();
             }
             catch { /* best effort */ }
+            if (isUsageNotSignedInError(error))
+                throw error;
             throw unavailable(error);
         }
     }
@@ -382,24 +403,35 @@ export function createCodexUsage(services) {
         return run;
     }
 
+    function clock(nowMs) {
+        if (typeof nowMs === 'function')
+            return nowMs();
+        if (Number.isFinite(nowMs))
+            return nowMs;
+        return Date.now();
+    }
+
     async function readSlot(slot, force, loadFn, nowMs) {
-        const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+        const startedAt = clock(nowMs);
         const cache = slot.cache;
-        if (!force && cache && now - cache.at < CACHE_TTL_MS) {
+        if (!force && cache && startedAt - cache.at < CACHE_TTL_MS) {
             if ('err' in cache)
                 throw new Error(cache.err);
             return cache.data;
         }
         try {
-            const data = { ...(await loadFn()), read_at: new Date(now).toISOString() };
-            slot.cache = { at: now, data };
+            const loaded = await loadFn();
+            const completedAt = clock(nowMs);
+            const data = { ...loaded, read_at: new Date(completedAt).toISOString() };
+            slot.cache = { at: completedAt, data };
             return data;
         }
         catch (error) {
             if (isUsageNotSignedInError(error))
                 throw error;
+            const completedAt = clock(nowMs);
             const message = error instanceof Error ? error.message : String(error);
-            slot.cache = { at: now - (CACHE_TTL_MS - 10_000), err: message };
+            slot.cache = { at: completedAt - (CACHE_TTL_MS - 10_000), err: message };
             throw error instanceof Error ? error : new Error(message);
         }
     }

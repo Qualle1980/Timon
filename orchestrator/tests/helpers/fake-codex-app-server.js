@@ -57,21 +57,27 @@ if (mode === 'hang') {
   setInterval(() => {}, 60_000);
 } else {
   const rl = readline.createInterface({ input: process.stdin });
-  let initializeOk = false;
+  let initializeReplySent = false;
   let initializedNotify = false;
   rl.on('line', (line) => {
     let m;
     try { m = JSON.parse(line); } catch { return; }
     if (m.method === 'initialize' && m.id != null) {
-      process.stdout.write(JSON.stringify({ id: m.id, result: { ok: true } }) + '\\n');
-      initializeOk = true;
+      process.stdout.write(JSON.stringify({ id: m.id, result: { ok: true } }) + '\\n', () => {
+        initializeReplySent = true;
+      });
     } else if (m.method === 'initialized') {
-      if (initializeOk) initializedNotify = true;
+      if (initializeReplySent) initializedNotify = true;
     } else if (m.method === 'account/rateLimits/read' && m.id != null) {
-      if (!initializeOk || !initializedNotify) {
+      if (!initializeReplySent || !initializedNotify) {
         process.stdout.write(JSON.stringify({ id: m.id, error: { code: -32002, message: 'not initialized' } }) + '\\n');
       } else if (mode === 'error') {
         process.stdout.write(JSON.stringify({ id: m.id, error: { code: -32000, message: 'boom' } }) + '\\n');
+      } else if (mode === 'not_signed_in') {
+        process.stdout.write(JSON.stringify({
+          id: m.id,
+          error: { code: -32600, message: 'codex account authentication required to read rate limits' },
+        }) + '\\n');
       } else {
         const result = answer('FAKE_RATE_LIMITS', {});
         process.stdout.write(JSON.stringify({ id: m.id, result }) + '\\n');

@@ -173,11 +173,15 @@ export function createProviderBinary(scope: ProviderBinaryScope): { api: Provide
         if (exited) return;
         try { child.stdin?.end(); } catch { /* already closed */ }
         if (grouped) {
+          // SIGTERM the group, wait the full grace, then SIGKILL the group even if
+          // the launcher already exited (a grandchild may ignore SIGTERM).
           stopProcessGroup(child, 'SIGTERM');
-          const timer = setTimeout(() => { forceEndProcessTree(child); }, STOP_GRACE_MS);
-          timer.unref();
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, STOP_GRACE_MS);
+            timer.unref();
+          });
+          forceEndProcessTree(child);
           await exitedPromise;
-          clearTimeout(timer);
           return;
         }
         // A `.cmd` shim on Windows: `kill()` alone would leave the CLI running.
