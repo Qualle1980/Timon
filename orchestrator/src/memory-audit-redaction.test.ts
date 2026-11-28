@@ -48,13 +48,14 @@ test('rewriting a rule by hand drops its old wording from the audit, not the new
   dbApi.logMemoryAudit({ action: 'new', ruleId: id, candidateText: before });
 
   const after = uniq('new wording');
-  assert.ok(editMemoryRule(id, { text: after }));
+  assert.ok(editMemoryRule(id, { text: after }, { trust: 'person', actor: 'editor' }));
   dbApi.logMemoryAudit({ action: 'merge', targetRuleId: id, candidateText: after });
 
+  assert.deepEqual([dbApi.getRule(id)?.trust, dbApi.getRule(id)?.actor], ['person', 'editor']);
   assert.deepEqual(auditOf(id).map((r) => r.candidate_text), [null, after]);
 });
 
-test('a curation merge that rewords a rule drops the old wording too', () => {
+test('a curation merge that rewords a rule becomes a proposal and leaves the active rule', () => {
   const before = uniq('curated old wording');
   const id = newRule(before);
   dbApi.logMemoryAudit({ action: 'new', ruleId: id, candidateText: before });
@@ -64,15 +65,18 @@ test('a curation merge that rewords a rule drops the old wording too', () => {
   const after = uniq('curated new wording');
   applyCuration([{ action: 'merge', targetId: id, text: after }], 'global', null, null, [rule], randomUUID());
 
-  assert.equal(dbApi.getRule(id)?.text, after);
-  assert.deepEqual(auditOf(id).map((r) => r.candidate_text), [null, after]);
+  // P07.7: synthesis never rewrites an active rule; it stores a proposal.
+  assert.equal(dbApi.getRule(id)?.text, before);
+  assert.equal(dbApi.getRule(id)?.status, 'active');
+  assert.ok(dbApi.listPendingProposals().some((p) => p.text === after));
+  assert.deepEqual(auditOf(id).map((r) => r.candidate_text), [before, after]);
 });
 
 test('an edit that keeps the text leaves the audit untouched', () => {
   const text = uniq('stable wording');
   const id = newRule(text);
   dbApi.logMemoryAudit({ action: 'new', ruleId: id, candidateText: text });
-  assert.ok(editMemoryRule(id, { tier: 'core' }));
+  assert.ok(editMemoryRule(id, { tier: 'core' }, { trust: 'person', actor: 'editor' }));
   assert.equal(auditOf(id)[0]?.candidate_text, text);
 });
 

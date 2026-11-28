@@ -106,6 +106,6 @@ await ctx.plugins.setEnabled('@timon/telegram', false);
 
 - `ctx.system.health()` — liveness, live missions, resource and memory figures. `doctor()` — the machine report (binaries, capabilities); a superadmin's request, or a job. `logs({ kind: 'daemon' | 'desktop', lines })` — the last lines, newest first, vault values masked, never the prompts log; a superadmin's request only, never a job.
 - `ctx.backup.status()` and `enable()` (idempotent; there is no `disable`). Both are a superadmin's request, or a job: the status names where the archives of every account lie.
-- `ctx.browser.list / status / start / stop(project)` — a request sees its account's sessions, a job the ones it started; another's session answers like a missing one. The debugging endpoint of the browser is never returned.
+- `ctx.browser.list / status / start / stop(project)` — a request sees its account's sessions, a job the ones it started; another's session answers like a missing one. A start from a signed-in person is the approval; a job without a person is refused (it cannot open the permission card). The debugging endpoint of the browser is never returned.
 - `ctx.docs.search(query)` and `ctx.docs.read(route, heading?)` — this version's documentation, offline.
 - `ctx.license.edition()` — `'lite'` or `'expert'`, and nothing else. Activating, installing or removing a licence is not available to plugins.

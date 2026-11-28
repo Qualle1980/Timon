@@ -27,7 +27,7 @@ import { db, dbApi, type RenamedAgentTrigger, type Source, type MemoryRuleRow } 
 import { originFromSpawnSource, type UserEventOrigin } from './user-origin.js';
 import type { PromptPresentation } from './prompt-presentation.js';
 import { recordRequestDelivery } from './agent-request-replies.js';
-import { projectFromCwd } from './task-project.js';
+import { missionMemoryProject, projectFromCwd } from './task-project.js';
 import {
   dropAgentBrowserProfiles, holdAgentBrowserProfiles, resolveBrowserProfile, resolveMissionBrowserProfile,
   restoreAgentBrowserProfiles, revokeAgentBrowserGrants,
@@ -76,8 +76,12 @@ import {
   type ProviderRetryTally, type TransientFailureFields,
 } from './turn-retry.js';
 import { turnResultOutcome } from './turn-outcome.js';
-import { turnUsageOf } from './turn-usage.js';
+import { threadTokenTotalsOf, turnUsageOf } from './turn-usage.js';
 import { loadSpanState, recordSpans } from './trace-recorder.js';
+import {
+  observe, recordRuleExposures, knownProviderSessionOf, noteExposureSession,
+  clearPendingProviderSession, beginExposureLaunch, hookUsage, noteOpenTurn, runFieldsOf,
+} from './supervision/hooks.js';
 import { DEFAULT_MAX_LINE_CHARS, fromLegacy, openProcessSession, openRemoteSession } from './backends/engine/index.js';
 import {
   sterileResultSignature, sterileExitSignature, noteSterileTurn, noteProductiveTurn,
@@ -423,10 +427,33 @@ export type RunningAgent = {
   steerCancelled?: boolean;
   /** The amount this process reported with its last turn, null when that named none (`turn-usage.ts`). */
   reportedCost?: number | null;
+  /** Thread identity for this launch, independent of later mission switches. */
+  usageThread?: { id: string | null; fresh: boolean; reported?: boolean };
   /** The last `result` was a failure: a clean process exit must not say otherwise. */
   lastTurnFailed?: boolean;
   /** The session broke and the process is being stopped: nobody may write to it. */
   sessionFailing?: boolean;
+  /**
+   * Rule exposure to write once the launch guard passed and `driver.prompt`
+   * handed off (`onPromptHandedOff`). Cleared after flush or on turn refusal.
+   */
+  pendingRuleExposure?: {
+    /** Cf. `beginExposureLaunch`. */
+    launchId?: string;
+    resumeSession: string | null | undefined;
+    ownerUserId: string | null | undefined;
+    rules: ReadonlyArray<{ id: string | number; text: string }>;
+  };
+  /** Latest known end time per logical turn key (attempts share this turnEndAt). */
+  logicalTurnEndAt?: Map<string, number>;
+  /**
+   * Mirror of the mission-scoped usage turn sequence on this live agent.
+   * The durable counter lives in `usageTurnSeqByMission` / `turn_usage` so a
+   * respawn does not restart at 1.
+   */
+  usageTurnSeq?: number;
+  /** Stable usage turn key for the currently open logical turn, if any. */
+  openUsageTurnKey?: string;
   /** Open-span bookkeeping for the trace (`trace-recorder.ts`). Loaded at
    *  spawn from the mission's `running` spans, mutated by `backend.spans`. */
   spans: SpanState;
@@ -486,6 +513,10 @@ type TurnRetryState = {
   delivering?: boolean;
   /** Cf. `RunningAgent.beforeLaunch`. */
   beforeLaunch?: BeforeLaunch;
+  /** The usage key of the turn this replay repeats, taken when the replay was
+   *  scheduled. The replay's own start claims it, whenever that start comes: a
+   *  respawn returns before its handshake, so `delivering` is over by then. */
+  turnKey?: string;
 };
 const turnRetries = new Map<string, TurnRetryState>();
 
@@ -992,12 +1023,9 @@ function preambleMemory(): string {
 
 Use Timon's memory, not the memory files of the CLI that runs you (they belong to an outer
 session). To note a pitfall, decision or preference: \`timon memory rule add "<one actionable
-sentence>"\` (or the \`memory_rule_add\` tool) — live at once, no rebuild. It targets you by default
-(\`--scope agent --kind pitfall\`); widen with \`--scope project [--project SLUG]\`, \`--scope role --role
-coder\` or \`--scope global\`; \`--tier core\` injects it every time on its scope. Read or remove:
-\`timon memory rule list\` / \`rm <id>\`. Raw facts go to
-\`${timonPath('agents', '<your-name>', 'memory', 'learnings.jsonl')}\` (one JSON line
-\`{"kind":"decision|pitfall|preference","text":"…"}\`). **Memory \`.md\` files inject NOTHING** (\`pieges.md\`
+sentence>"\` (or the \`memory_rule_add\` tool). It is a proposal: the rule counts once a person accepts it, so never
+report it as active. It targets you by default; \`--scope project\` reaches everyone in your project. Wider scopes,
+\`--tier core\` and changing or removing a rule are a person's. Read: \`timon memory rule list\`. **Memory \`.md\` files inject NOTHING** (\`pieges.md\`
 is dead; a project's \`memory/instructions.md\` / \`decisions.md\` are references to \`Read\`): a rule that
 must reach an agent has to exist in the database. Your agent name is in the header of this preamble;
 otherwise list \`${timonPath('agents')}\`.
@@ -1080,16 +1108,14 @@ function timonPreamble(memoryOn: boolean, ctx: PreambleContext): string {
  *  system prompt → survives compaction. RECALL is a real retrieval (FTS5 on
  *  `missionText` = the task description), bounded to the rules visible to
  *  the agent (current project + its role + global), not a truncated dump.
- *  Recent raw project pitfalls are added too (problem-awareness before the
- *  overnight synthesis). Disable with TIMON_MEMORY_INJECTION_ENABLED=0.
+ *  Only rules: a raw fact reaches an agent once a person accepted the rule made
+ *  of it. Disable with TIMON_MEMORY_INJECTION_ENABLED=0.
  *  Everything is best-effort: no read must fail a spawn. */
 export type MemoryInjection = {
   /** Cross-project digest, already formatted (empty when off). */
   globalDigest: string;
   /** Curated rules in the order the prompt prints them (project, role, agent, global). */
   rules: MemoryRuleRow[];
-  /** Recent raw project pitfalls, in print order. */
-  pitfalls: string[];
   slug: string | null;
   role: string | null;
 };
@@ -1097,15 +1123,17 @@ export type MemoryInjection = {
 /** What the memory module puts in the prompt, before it is formatted. Shared
  *  by the spawn (`buildMemoryBlock`) and the read-only view of the injections,
  *  so the view can never drift from what the agent actually receives. */
-export function collectMemoryInjection(agentName: string, cfg: AgentConfig, missionText = ''): MemoryInjection {
-  const empty: MemoryInjection = { globalDigest: '', rules: [], pitfalls: [], slug: null, role: null };
+export function collectMemoryInjection(
+  agentName: string, cfg: AgentConfig, missionText = '',
+  slug: string | null = cfg.project ?? projectFromCwd(cfg.cwd),
+): MemoryInjection {
+  const empty: MemoryInjection = { globalDigest: '', rules: [], slug: null, role: null };
   // The module first, the setting second. This code reads `dbApi` directly: the
   // `memory_*` tables belong to `@timon/db` and stay readable while the
   // module is off, so without this guard the recall would keep injecting
   // rules for a module the user switched off.
   if (!moduleActive(MEMORY_MODULE_ID)) return empty;
   if (!settingBool('TIMON_MEMORY_INJECTION_ENABLED')) return empty;
-  const slug = cfg.project ?? projectFromCwd(cfg.cwd);
   const role = cfg.role ?? null; // agent's trade → cross-cutting role rules
   // Cross-project digest: gated on the FLAG (not on project==null) → works
   // for _main AND every project-less specialist agent. Placed first
@@ -1115,30 +1143,21 @@ export function collectMemoryInjection(agentName: string, cfg: AgentConfig, miss
     try { globalDigest = buildGlobalDigest(); } catch { /* best-effort */ }
   }
   const rules: MemoryRuleRow[] = [];
-  const pitfalls: string[] = [];
   try {
     // Recall: relevant curated rules (FTS5 MATCH ranked by score, recency
     // fallback). Scope = current project + the agent's role + cross-cutting.
     // Adaptive recall (replaces the old fixed `limit: 12`):
-    //   - `core` rules (foundational) ALWAYS injected, hard ceiling CORE_CAP;
+    //   - `core` rules first (project core, then FTS core), hard ceiling CORE_CAP;
     //   - `normal` rules ranked by FTS relevance, up to
-    //     N = clamp(round(2·√(active project rules)), 6, 30) → volume
-    //     scales with project maturity (bigger project = more pitfalls =
-    //     wider recall), sub-linear and bounded;
-    //   - final guard: a character budget (≈ tokens) that applies ONLY
-    //     to `normal` (`core` always go through).
+    //     N = clamp(round(2·√(active project rules)), 6, 30);
+    //   - character budget applies to the block as printed, core included (P07.5).
+    //     Order is deterministic; omitted entries are logged by count only.
     const CORE_CAP = settingNum('TIMON_MEMORY_CORE_CAP');
     const CHAR_BUDGET = settingNum('TIMON_MEMORY_RECALL_MAX_CHARS');
     const activeCount = slug ? dbApi.countActiveRules({ project: slug }) : 0;
     const normalN = Math.min(30, Math.max(6, Math.round(2 * Math.sqrt(activeCount || 1))));
-    // Current project's `core` rules: injected UNCONDITIONALLY, before any
-    // FTS ranking. The comment above says "core ALWAYS injected", but that
-    // was only true within the top-CORE_CAP kept by MATCH: with 36 candidate
-    // core rules for a globex agent and CORE_CAP=10, a project rule could
-    // be skipped because the mission didn't contain its keywords. That is
-    // exactly when it is needed — a "run the targeted tests" rule must
-    // reach a mission that does not mention tests. Volume is bounded
-    // (≤5 per project today).
+    // Current project's `core` rules first (unconditional, before FTS), then
+    // other core hits, then normal.
     const projectCore = slug ? dbApi.coreRulesForProject(slug) : [];
     const core = dbApi.searchRules(missionText, {
       project: slug, agent: agentName, role, includeGlobal: true, tier: 'core', limit: CORE_CAP,
@@ -1147,33 +1166,56 @@ export function collectMemoryInjection(agentName: string, cfg: AgentConfig, miss
       project: slug, agent: agentName, role, includeGlobal: true, tier: 'normal', limit: normalN,
     });
     const seen = new Set<number>();
-    const picked: MemoryRuleRow[] = [];
-    let chars = 0;
+    const candidates: MemoryRuleRow[] = [];
     for (const r of [...projectCore, ...core, ...normal]) {
       if (seen.has(r.id)) continue;
-      if (r.tier !== 'core' && chars + r.text.length > CHAR_BUDGET) continue;
       seen.add(r.id);
+      if (r.tier === 'core' && candidates.length >= CORE_CAP) continue;
+      candidates.push(r);
+    }
+    const picked: MemoryRuleRow[] = [];
+    let chars = 0;
+    let omitted = 0;
+    for (const r of candidates) {
+      const size = formatMemoryInjection({ globalDigest, rules: [...picked, r], slug, role }).memBlock.length;
+      if (size > CHAR_BUDGET) {
+        omitted++;
+        continue;
+      }
       picked.push(r);
-      chars += r.text.length;
+      chars = size;
+    }
+    if (omitted > 0) {
+      console.log(`[memory] budget cut: omitted ${omitted} rule(s) (chars=${chars}/${CHAR_BUDGET})`);
     }
     for (const scope of ['project', 'role', 'agent', 'global']) {
       rules.push(...picked.filter((r) => r.scope === scope));
     }
-    // Recent raw project pitfalls: not yet consolidated into a rule, but
-    // not to be repeated right now.
-    if (slug) pitfalls.push(...dbApi.recentPitfalls(slug, 5).map((p) => p.text));
   } catch (err) {
     console.warn(`[memory] injection read failed for ${agentName}: ${(err as Error).message}`);
   }
-  return { globalDigest, rules, pitfalls, slug, role };
+  return { globalDigest, rules, slug, role };
+}
+
+/** Honest trust label for an injected or listed rule (P07.6). Never "validated". */
+function memoryTrustLabel(trust: string | null | undefined): string {
+  switch (trust) {
+    case 'person': return 'trust: person';
+    case 'proposal_accepted': return 'trust: proposal_accepted (accepted by a person)';
+    case 'synthesis': return 'trust: synthesis';
+    case 'import': return 'trust: import';
+    case 'unknown':
+    default: return 'trust: unknown';
+  }
 }
 
 /** Prompt text of the memory injection: the digest, then the memory block. */
 export function formatMemoryInjection(inj: MemoryInjection): { globalDigest: string; memBlock: string } {
-  const { rules, pitfalls, slug, role } = inj;
+  const { rules, slug, role } = inj;
   const sections: string[] = [];
   if (rules.length) {
-    const byScope = (s: string) => rules.filter((r) => r.scope === s).map((r) => `- ${r.text}`);
+    const line = (r: MemoryRuleRow) => `- [${memoryTrustLabel(r.trust)}] ${r.text.replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ')}`;
+    const byScope = (s: string) => rules.filter((r) => r.scope === s).map(line);
     const proj = byScope('project');
     const roleRules = byScope('role');
     const ag = byScope('agent');
@@ -1183,10 +1225,7 @@ export function formatMemoryInjection(inj: MemoryInjection): { globalDigest: str
     if (roleRules.length) parts.push(`### Your role${role ? ` (${role})` : ''}\n${roleRules.join('\n')}`);
     if (ag.length) parts.push(`### You specifically\n${ag.join('\n')}`);
     if (glob.length) parts.push(`### Cross-cutting\n${glob.join('\n')}`);
-    sections.push(`## Relevant rules (learned & validated)\n${parts.join('\n\n')}`);
-  }
-  if (pitfalls.length) {
-    sections.push(`## Recent pitfalls (not yet consolidated — do not repeat them)\n${pitfalls.map((p) => `- ${p}`).join('\n')}`);
+    sections.push(`## Relevant rules (curated memory)\n${parts.join('\n\n')}`);
   }
   const memBlock = sections.length
     ? `\n\n---\n# 🧠 Memory (learned from past missions)\n\n${sections.join('\n\n')}\n`
@@ -1406,7 +1445,6 @@ export type PromptSegment = {
   body: string;
   /** Finer grain inside a segment, when its parts are separate sources. */
   rules?: MemoryRuleRow[];
-  pitfalls?: string[];
   /** `content` is the body pasted (`import`) or the catalogue line (`include`).
    *  `promoted`: attached to the catalogue, pasted because this backend cannot read it on demand.
    *  `masked`: a vault value was removed from `content`, which no longer shows it.
@@ -1419,7 +1457,11 @@ export type PromptSegment = {
 };
 
 /** What the agent editor holds unsaved and the prompt reads from storage otherwise. */
-export type PromptDraft = { skills?: AgentSkillsDraft; systemPrompt?: string };
+export type PromptDraft = {
+  skills?: AgentSkillsDraft; systemPrompt?: string; memoryProject?: string | null;
+  /** Already collected for this spawn: the prompt and the exposure evidence see the same rules. */
+  memoryInjection?: MemoryInjection;
+};
 
 /**
  * The system prompt as an ordered list of segments. `buildEffectivePrompt` is
@@ -1454,7 +1496,7 @@ export function buildPromptSegments(
   // notes the user wrote, of the same nature.
   const docs = loadIdentityDocs(agentName);
   const memoryOn = moduleActive(MEMORY_MODULE_ID);
-  const inj = collectMemoryInjection(agentName, cfg, missionText);
+  const inj = draft.memoryInjection ?? collectMemoryInjection(agentName, cfg, missionText, draft.memoryProject);
   const memory = formatMemoryInjection(inj);
 
   const segments: PromptSegment[] = [];
@@ -1502,7 +1544,7 @@ export function buildPromptSegments(
   push('system-prompt', base);
   if (skillsBlock) push('skills', skillsBlock, { skills });
   if (memory.globalDigest) push('global-digest', memory.globalDigest);
-  if (memory.memBlock) push('memory', memory.memBlock, { rules: inj.rules, pitfalls: inj.pitfalls });
+  if (memory.memBlock) push('memory', memory.memBlock, { rules: inj.rules });
   return segments;
 }
 
@@ -1512,8 +1554,10 @@ export function buildEffectivePrompt(
   backend: Backend,
   missionText = '',
   forcedSkills: string[] = [],
+  memoryProject?: string | null,
+  memoryInjection?: MemoryInjection,
 ): string {
-  const prompt = buildPromptSegments(agentName, cfg, backend, missionText, forcedSkills).map((s) => s.text).join('');
+  const prompt = buildPromptSegments(agentName, cfg, backend, missionText, forcedSkills, { memoryProject, memoryInjection }).map((s) => s.text).join('');
   if (settingBool('TIMON_LOG_SYSTEM_PROMPT')) {
     // 30k characters per spawn buried the daemon log's useful lines (TODO #343).
     // Masked here only: the file outlives the mission, the prompt itself goes out as written.
@@ -1783,6 +1827,7 @@ export async function spawnAgent(
     opts.workflow ?? null,
   );
   dbApi.setMissionBrowserProfile(missionId, browserProfile?.id ?? null);
+  dbApi.setMissionMemoryProject(missionId, browserCfg.project ?? projectFromCwd(browserCfg.cwd));
   if (typeof opts.title === 'string' && opts.title.trim()) {
     dbApi.setMissionPresetTitle(missionId, opts.title.replace(/\s+/g, ' ').trim().slice(0, 200));
   }
@@ -2351,7 +2396,10 @@ async function spawnTurn(args: {
     agent: agentName, missionId, mode: cfg.permission_mode, permissionModel: backend.permissionModel,
     allowed: cfg.allowed_tools, modeSource: missionRow?.permission_mode_override ? 'mission' : 'agent',
   });
-  const systemPrompt = buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills);
+  // Where the agent lives, not the folder one mission runs in (`cwd_override`).
+  const memoryProject = missionMemoryProject(missionRow, loadConfig(agentName));
+  const inj = collectMemoryInjection(agentName, cfg, message, memoryProject);
+  const systemPrompt = buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj);
 
   // Resolve memory dir based on scope. Create it if needed.
   const scope = cfg.memory_scope ?? 'NONE';
@@ -2394,6 +2442,7 @@ async function spawnTurn(args: {
 
   const agent: RunningAgent = {
     missionId, agentName, proc, handle, backend, startedAt: Date.now(),
+    usageThread: { id: resumeSession, fresh: resumeSession === null },
     // A fresh spawn always begins a turn — there's a user message
     // primed into the args/stdin that claude is about to process. A
     // reattached session is mid-turn only if its `result` never came back;
@@ -2513,8 +2562,16 @@ async function spawnTurn(args: {
   // driver writes its own handshake and carries the first message through it. A
   // line-oriented one carries it in `initialStdin`, which its driver writes (and,
   // for a one-shot CLI, closes stdin after: the CLI reads its prompt until EOF).
-  if (reattach) agent.session!.reattach(reattach.turnActive);
-  else {
+  if (reattach) {
+    agent.session!.reattach(reattach.turnActive);
+    // An active remote turn still owes usage coverage after the daemon restart.
+    if (reattach.turnActive) {
+      noteOpenTurnOnReattach(agent);
+    }
+  } else {
+    // Exposure is flushed from onPromptHandedOff after driver.prompt succeeds.
+    // A guard refusal or failed prompt writes nothing.
+    prepareLaunchExposure(agent, resumeSession, missionRow?.owner_user_id ?? null, inj.rules);
     // A new session has nothing to keep, and a handover restores the one it left.
     agent.session!.begin(message, images, turnGuard(args.beforeLaunch, !resumeSession || !!launchObserver, origin?.turn_retry !== undefined ? turnRetries.get(missionId) : undefined));
   }
@@ -2859,7 +2916,10 @@ export async function sendToAgent(
       logUserInput(live, logMessage ?? cleaned, images, origin, presentation);
       live.session?.send(cleaned, images, turnGuard(turn.beforeLaunch, false, origin?.turn_retry !== undefined ? turnRetries.get(missionId) : undefined));
       // New turn starts now — claude will work until it emits `result`.
-      beginTurn(live);
+      // A protocol session queues the prompt and announces the turn itself
+      // (`onTurnStart`): opening the usage turn here would spend a replay's
+      // saved key before the prompt runs, and its real start would take a new one.
+      beginTurn(live, { usageTurn: !live.session?.speaksProtocol });
       live.budgetSince = live.turnSince;
       return 'delivered';
     }
@@ -3861,8 +3921,11 @@ export async function switchMissionBackend(
     restoreLaunch = replaceMissionLaunch(missionId, backend, m.owner_user_id);
     dbApi.setMissionLlmOverrides(missionId, backend, model);
     // The session belonged to the old CLI: keeping it would attempt an
-    // impossible resume on the next turn (cf. `sendToAgent`).
+    // impossible resume on the next turn (cf. `sendToAgent`). Drop the
+    // cached provider id too — a flush before the new backend emits its id
+    // must not write the previous CLI's session into the exposure row.
     dbApi.clearMissionSession(missionId);
+    clearPendingProviderSession(missionId);
     if (dbApi.getMission(missionId)?.status !== 'running') dbApi.reopenMission(missionId);
     // The replayed history must not be persisted twice. An inbox input still
     // needs its own event and delivery receipt, without the replay wrapper.
@@ -4107,7 +4170,12 @@ export async function steerMission(
   const session = live.session;
 
   if (session?.speaksProtocol && session.canSteer && !images?.length) {
+    const beforeLaunch = live.beforeLaunch;
     if (!(await session.steer(cleaned))) return { outcome: 'no_turn' };
+    // The accepted instruction owns the turn, even if it failed while the steer was acknowledged.
+    if (live.beforeLaunch === beforeLaunch) live.beforeLaunch = undefined;
+    const retry = turnRetries.get(missionId);
+    if (retry?.beforeLaunch && retry.beforeLaunch === beforeLaunch) retry.beforeLaunch = undefined;
     // The instruction is part of the conversation: it shows in the thread, and a
     // resumed session finds it in the transcript.
     logUserInput(live, cleaned, undefined, origin ?? null, presentation ?? null);
@@ -4382,6 +4450,17 @@ export function isRunning(missionId: string): boolean {
   return running.has(missionId);
 }
 
+/** A live mission Timon is ending (stop, interrupt, reaper): a failed result
+ *  it emits now is settled by its `mission_complete`, which carries why. */
+export function isStopping(missionId: string): boolean {
+  return !!running.get(missionId)?.terminationIntent || stoppingForTest.has(missionId);
+}
+const stoppingForTest = new Set<string>();
+/** Tests: a mission that reads as being stopped, without a live process. */
+export function setStoppingForTest(missionId: string, on: boolean): void {
+  if (on) stoppingForTest.add(missionId); else stoppingForTest.delete(missionId);
+}
+
 /** How the backend serving a live mission arbitrates tool uses; null when no
  *  process serves it right now. */
 export function missionPermissionModel(missionId: string): PermissionModel | null {
@@ -4654,11 +4733,12 @@ export async function reattachRemoteMissions(): Promise<Set<string>> {
       continue;
     }
     try {
+      // Loaded here, not at module load: `wake.ts` imports this file.
+      const { beforeLaunch, continuingFallback } = (await import('./wake.js')).reattachedTurnState(m.id);
       await spawnTurn({
         missionId: m.id, agentName: m.agent_name, message: '', resumeSession: m.session_id ?? null, logUser: false,
-        // Loaded here, not at module load: `wake.ts` imports this file.
-        beforeLaunch: (await import('./wake.js')).reattachedTurnGuard(m.id),
-        reattach: { state, turnActive: !dbApi.missionTurnEnded(m.id) },
+        beforeLaunch,
+        reattach: { state, turnActive: continuingFallback || !dbApi.missionTurnEnded(m.id) },
       });
       reattached.add(m.id);
       // Its replay was waiting out its backoff when the daemon stopped: the
@@ -4701,7 +4781,7 @@ export function sweepZombieMissions(keep: ReadonlySet<string> = new Set()): stri
     });
   }
   for (const { id, reason } of swept) {
-    bus.publish({ kind: 'mission_complete', missionId: id, status: 'failed', exitCode: -1, reason });
+    bus.publish({ kind: 'mission_complete', missionId: id, status: 'failed', exitCode: -1, reason, fromSweep: true });
   }
   return swept.map((s) => s.id);
 }
@@ -6404,6 +6484,7 @@ function openMissionSession(
     },
   };
   const driver = open(host);
+  const exposureLife = productionExposureLifecycle(agent);
   return session = new MissionSession(driver, {
     emit,
     requestPermission: host.requestPermission,
@@ -6417,8 +6498,15 @@ function openMissionSession(
       started = true;
       for (const event of pendingEvents.splice(0)) emit(event);
       agent.turnOpenedByTimon = true;
+      // Logical turn opened: mission_complete-only exits still need a usage gap.
+      noteOpenTurn(missionId, beginLogicalUsageTurn(agent));
+      exposureLife.onTurnStart();
     },
-    onTurnRefused: (reason, guard) => endRefusedTurn(agent, reason, guard.replay),
+    onPromptHandedOff: exposureLife.onPromptHandedOff,
+    onTurnRefused: (reason, guard) => {
+      exposureLife.onTurnRefused(reason, guard);
+      endRefusedTurn(agent, reason, guard.replay);
+    },
     onFailed: (message, cause) => {
       // A refused reattachment says nothing about the remote run, which may
       // still be going: its task is surfaced, not replayed into a second run.
@@ -6464,6 +6552,304 @@ function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false, 
   return beforeLaunch && { ask: () => beforeLaunch({ checkOnly: true }), refusalEnds, beforeLaunch, replay };
 }
 
+/**
+ * Mission-scoped logical-turn sequence and open key. Survives a RunningAgent
+ * respawn (one-shot follow-up or retry relaunch). Seeded once per mission and
+ * process from the highest sequence in turn_usage (a high-water mark, not a
+ * row count: keys may skip numbers), so a daemon restart mid-mission continues
+ * after the last recorded turn and never reuses a recorded key.
+ */
+const usageTurnSeqByMission = new Map<string, number>();
+const openUsageTurnByMission = new Map<string, string>();
+
+let maxTurnSeqStmt: ReturnType<typeof db.prepare> | null = null;
+
+/** Highest `<mission>:turn:<n>` recorded for the mission; 0 when none. */
+function recordedUsageTurnHighWater(missionId: string): number {
+  try {
+    const prefix = `${missionId}:turn:`;
+    maxTurnSeqStmt ??= db.prepare(
+      `SELECT MAX(CAST(substr(turn_key, length(@prefix) + 1) AS INTEGER)) AS n
+         FROM turn_usage WHERE mission_id = @mission AND substr(turn_key, 1, length(@prefix)) = @prefix`,
+    );
+    const n = (maxTurnSeqStmt.get({ mission: missionId, prefix }) as { n: number | null } | undefined)?.n;
+    return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function lastRecordedUsageTurnKey(missionId: string): string | null {
+  const rows = dbApi.listTurnUsage(missionId);
+  if (!rows.length) return null;
+  return rows[rows.length - 1]!.turn_key;
+}
+
+/** Next sequence for a new logical turn of this mission (not a retry). */
+function nextUsageTurnSeq(missionId: string): number {
+  // Read once per mission: afterwards this process allocated every newer key.
+  const remembered = usageTurnSeqByMission.get(missionId) ?? recordedUsageTurnHighWater(missionId);
+  const seq = remembered + 1;
+  usageTurnSeqByMission.set(missionId, seq);
+  return seq;
+}
+
+/**
+ * Stable S4/usage turn key for the agent's current logical turn. Derived from
+ * mission + durable turn sequence — never a fresh span UUID or event id — so a
+ * replay of the same turn replaces the prior attempt instead of opening a
+ * second entry, and a new RunningAgent of the same mission does not restart at 1.
+ */
+function stableUsageTurnKey(agent: RunningAgent): string {
+  if (agent.openUsageTurnKey) return agent.openUsageTurnKey;
+  const open = openUsageTurnByMission.get(agent.missionId);
+  if (open) {
+    agent.openUsageTurnKey = open;
+    return open;
+  }
+  return beginLogicalUsageTurn(agent);
+}
+
+/**
+ * Begin a logical usage turn: reuse the key when a Timon replay of the same
+ * turn is still in flight (including after a RunningAgent respawn); otherwise
+ * allocate the next mission-scoped sequence number.
+ */
+function beginLogicalUsageTurn(agent: RunningAgent): string {
+  const missionId = agent.missionId;
+  // The start of a scheduled replay, early or late: it repeats that turn.
+  const retry = turnRetries.get(missionId);
+  if (retry && !retry.closed && retry.turnKey) {
+    const key = retry.turnKey;
+    retry.turnKey = undefined;
+    agent.openUsageTurnKey = key;
+    openUsageTurnByMission.set(missionId, key);
+    return key;
+  }
+  if (turnRetryAwaited(missionId)) {
+    const open = agent.openUsageTurnKey
+      ?? openUsageTurnByMission.get(missionId)
+      ?? lastRecordedUsageTurnKey(missionId);
+    if (open) {
+      agent.openUsageTurnKey = open;
+      openUsageTurnByMission.set(missionId, open);
+      return open;
+    }
+  }
+  const seq = nextUsageTurnSeq(missionId);
+  const key = `${missionId}:turn:${seq}`;
+  agent.usageTurnSeq = seq;
+  agent.openUsageTurnKey = key;
+  openUsageTurnByMission.set(missionId, key);
+  return key;
+}
+
+/** Close the logical usage turn once it is truly done (not pending a replay). */
+function clearOpenUsageTurnKey(agent: RunningAgent): void {
+  agent.openUsageTurnKey = undefined;
+  openUsageTurnByMission.delete(agent.missionId);
+}
+
+/** Production reattach(turnActive) usage-coverage mark — single call site body. */
+function noteOpenTurnOnReattach(agent: RunningAgent): void {
+  noteOpenTurn(agent.missionId, beginLogicalUsageTurn(agent));
+}
+
+/**
+ * The exposure half of a backend launch (spawnTurn's only call site). A fresh
+ * launch (no resume) must not inherit a provider session id cached from a prior
+ * backend on this mission; every launch opens its own exposure launch id so a
+ * provider id emitted later rebinds only this launch's rows. Exported so F4
+ * tests drive this production step instead of clearing the cache themselves.
+ */
+export function prepareLaunchExposure(
+  agent: RunningAgent,
+  resumeSession: string | null | undefined,
+  ownerUserId: string | null,
+  rules: ReadonlyArray<{ id: string | number; text: string }>,
+): void {
+  const { missionId } = agent;
+  if (!resumeSession) clearPendingProviderSession(missionId);
+  agent.pendingRuleExposure = {
+    launchId: beginExposureLaunch(missionId),
+    resumeSession,
+    ownerUserId,
+    rules,
+  };
+}
+
+/**
+ * Write pending rule exposures after the launch guard passed and the prompt
+ * was handed off. Prefer a provider session id already remembered from start()
+ * (`bindExposureProviderSession`); otherwise use the resume id or mission id.
+ * Exported for F4 tests that must drive this production flush (not a copy).
+ */
+export function flushPendingRuleExposure(agent: RunningAgent): void {
+  const pending = agent.pendingRuleExposure;
+  if (!pending) return;
+  agent.pendingRuleExposure = undefined;
+  const { missionId } = agent;
+  observe('agent.rule_exposure', () => {
+    const resume = pending.resumeSession;
+    const known = knownProviderSessionOf(missionId);
+    const sessionId = known
+      ?? (typeof resume === 'string' ? resume : missionId);
+    // The launch is the start: a placeholder session id repeats across fresh
+    // launches, and the evidence key built on it would swallow the second one.
+    const startId = pending.launchId ?? `${missionId}:${sessionId}`;
+    const mode = typeof resume === 'string' ? 'inherited' as const : 'fresh' as const;
+    recordRuleExposures({
+      missionId,
+      startId,
+      launchId: pending.launchId,
+      sessionId,
+      mode,
+      ownerUserId: pending.ownerUserId,
+      rules: pending.rules,
+    });
+  });
+}
+
+/**
+ * Production MissionSession exposure callbacks used by openMissionSession.
+ * Tests must wire these (not a copy): moving flush into onTurnStart goes red
+ * on the F4 rejected-prompt / stopReason-error fixtures.
+ */
+export function productionExposureLifecycle(agent: RunningAgent): {
+  /** Turn is active — must NOT flush exposure (prompt may still fail). */
+  onTurnStart: () => void;
+  onPromptHandedOff: () => void;
+  onTurnRefused: (reason: string, guard: TurnGuard) => void;
+} {
+  return {
+    onTurnStart: () => {
+      // Intentionally empty for exposure: flush belongs on onPromptHandedOff.
+    },
+    onPromptHandedOff: () => {
+      // Exposure only after driver.prompt() succeeded — a failed handoff leaves none.
+      flushPendingRuleExposure(agent);
+    },
+    onTurnRefused: (_reason, _guard) => {
+      agent.pendingRuleExposure = undefined;
+    },
+  };
+}
+
+/**
+ * Production processEvent path when extractSessionId yields an id (ACP often
+ * during start(), before the exposure row exists). Exported so F4 tests bind
+ * through this call site — removing noteExposureSession here must go red.
+ */
+export function onProviderSessionId(missionId: string, sid: string): void {
+  try { dbApi.setMissionSession(missionId, sid); } catch { /* best effort */ }
+  noteExposureSession(missionId, sid);
+}
+
+/**
+ * Production agent.usage observe body. Exported so the usage-isolation test
+ * drives this callback (not a copy); moving the lookup out of observe goes red.
+ */
+export function observeAgentUsage(input: {
+  missionId: string;
+  turnKey: string;
+  attemptKey: string;
+  agentName: string;
+  tokensIn: number | null;
+  tokensOut: number | null;
+  turnEndAt: number;
+  eventAt: number;
+}): void {
+  observe('agent.usage', () => {
+    const mission = dbApi.getMission(input.missionId);
+    hookUsage({
+      missionId: input.missionId,
+      turnKey: input.turnKey,
+      attemptKey: input.attemptKey,
+      ownerUserId: mission?.owner_user_id ?? null,
+      agent: input.agentName,
+      tokensIn: input.tokensIn,
+      tokensOut: input.tokensOut,
+      turnEndAt: input.turnEndAt,
+      eventAt: input.eventAt,
+      ...runFieldsOf(input.missionId),
+    });
+  });
+}
+
+/** Production beginTurn path for F5b tests (noteOpenTurn without hand-marking). */
+export function beginTurnForTest(live: RunningAgent): void {
+  beginTurn(live);
+}
+
+/**
+ * Production reattach(turnActive) usage-coverage path. Same function the spawn
+ * reattach branch calls — not a duplicated statement.
+ */
+export function noteOpenTurnOnReattachForTest(agent: RunningAgent): void {
+  noteOpenTurnOnReattach(agent);
+}
+
+/** Stable usage turn key used by processEvent (never span UUID / event id). */
+export function stableUsageTurnKeyForTest(agent: RunningAgent): string {
+  return stableUsageTurnKey(agent);
+}
+
+/** Production processEvent path for F5 usage/replay tests. */
+export function processEventForTest(agent: RunningAgent, ev: NormalizedEvent): void {
+  processEvent(agent, ev);
+}
+
+/**
+ * Mark a mission's turn retry as in-flight (delivering) so beginLogicalUsageTurn
+ * reuses the open / last-recorded key after a RunningAgent respawn.
+ */
+export function armTurnRetryAwaitedForTest(missionId: string): void {
+  const prior = turnRetries.get(missionId);
+  turnRetries.set(missionId, {
+    spent: prior?.spent ?? 1,
+    timer: null,
+    fields: prior?.fields ?? {
+      transient_failure: {
+        cause: 'test',
+        provider_retries: 0,
+        provider_max: null,
+        timon_retries: 1,
+        timon_max: 3,
+      },
+    },
+    closed: false,
+    delivering: true,
+    beforeLaunch: prior?.beforeLaunch,
+  });
+}
+
+/** Production replay decision for F5 tests: a transient failed `result` of an
+ *  unattended mission schedules the replay. The timer is cleared at once and
+ *  the state left as `runTurnRetry` leaves it once delivery returned (no
+ *  timer, not delivering): a respawn that still awaits its handshake. */
+export function scheduleTurnRetryThenDeliveredForTest(agent: RunningAgent, payload: unknown): boolean {
+  const { echo } = judgeTransientTurn(agent, payload, true);
+  const state = turnRetries.get(agent.missionId);
+  if (echo || !state?.timer) return false;
+  clearTimeout(state.timer);
+  state.timer = null;
+  state.delivering = false;
+  return true;
+}
+
+/** Drop an armed test retry (and clear any real timer). */
+export function clearTurnRetryForTest(missionId: string): void {
+  const state = turnRetries.get(missionId);
+  if (state?.timer) clearTimeout(state.timer);
+  turnRetries.delete(missionId);
+}
+
+/** Clear mission-scoped usage turn sequence / open-key maps (tests). */
+export function resetUsageTurnKeysForTest(): void {
+  usageTurnSeqByMission.clear();
+  openUsageTurnByMission.clear();
+}
+
 /** The thread keeps the end of a turn that was not sent, for whoever waits on it.
  *  Not a word of the provider: neither its breaker nor the usage reads this row. */
 function logTurnNotSent(missionId: string, reason: string): void {
@@ -6490,7 +6876,7 @@ function endRefusedTurn(agent: RunningAgent, reason: string, replay: object | un
 }
 
 /** A turn begins on a live persistent process, whoever opened it. */
-function beginTurn(live: RunningAgent): void {
+function beginTurn(live: RunningAgent, opts: { usageTurn?: boolean } = {}): void {
   // Same rearming as at spawn: this turn owes its own return.
   try { dbApi.markMissionReturnNotified(live.missionId, false); } catch {}
   live.lastTurnFailed = false;
@@ -6503,6 +6889,8 @@ function beginTurn(live: RunningAgent): void {
   live.rateLimited = false;
   live.rateLimitPending = undefined;
   live.interruptedBy = null;
+  // Background-job / self-opened turns need usage-gap coverage too.
+  if (opts.usageTurn !== false) noteOpenTurn(live.missionId, beginLogicalUsageTurn(live));
 }
 
 /**
@@ -6608,14 +6996,14 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // takes the failure for the answer.
   let stored = payload;
   let replaying = false;
-  // The second failed `result` of a turn already judged: it restates the
-  // verdict, and must not close the turn (or count it) a second time.
-  let echo = false;
+  const threadTotals = type === 'result' ? threadTokenTotalsOf(payload) : null;
+  // A one-shot process can complete only one turn.
+  let echo = !!threadTotals && !agent.backend.persistentProcess && agent.usageThread?.reported === true;
   if (type === 'result') {
     if (transient) {
       const judged = judgeTransientTurn(agent, payload, unattended);
       const fields = judged.fields;
-      echo = judged.echo;
+      echo ||= judged.echo;
       stored = { ...(payload as Record<string, unknown>), ...fields };
       replaying = !!fields.timon_retry;
       // An unattended turn the provider dropped AND Timon's replays could not
@@ -6641,38 +7029,80 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     if (echo) stored = { ...(stored as Record<string, unknown>), timon_echo: true };
     agent.providerRetries = undefined;
   }
-  const usage = type === 'result' && !echo ? turnUsageOf(stored, {
+  const seen = type === 'result' && !echo ? {
     processCost: agent.reportedCost,
     earlierCost: agent.reportedCost === undefined ? dbApi.lastReportedCost(agent.missionId, agent.backend.name) : null,
-  }) : null;
-  if (usage) {
+  } : null;
+  // Before `recordSpans`, which closes the turn span (UUID). Usage keys stay
+  // on the stable logical turn key so a replay replaces the prior attempt.
+  const usageTurnKey = type === 'result' ? stableUsageTurnKey(agent) : undefined;
+  let threadResult: ReturnType<typeof dbApi.insertThreadUsageResult> | undefined;
+  if (seen && threadTotals && agent.usageThread) {
+    try {
+      threadResult = dbApi.insertThreadUsageResult({
+        missionId: agent.missionId, backend: agent.backend.name,
+        payload: stored as Record<string, unknown>, thread: agent.usageThread, totals: threadTotals, seen,
+      });
+      agent.usageThread.reported = true;
+    } catch (e) {
+      console.warn(`[usage] mission ${agent.missionId}: thread usage not recorded: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  const usage = seen && !threadResult ? turnUsageOf(stored, seen) : null;
+  if (threadResult) {
+    agent.reportedCost = threadResult.payload.timon_turn_usage.reported_cost_usd;
+    stored = threadResult.payload;
+  } else if (usage) {
     agent.reportedCost = usage.reported_cost_usd;
     stored = { ...(stored as Record<string, unknown>), timon_turn_usage: { ...usage, backend: baseBackendId(agent.backend.name) } };
   }
-  // Before `recordSpans`, which closes the turn.
-  const turnKey = type === 'result' ? agent.spans.turn?.id : undefined;
-  const row = dbApi.insertEvent(agent.missionId, type, stored);
+  const row = threadResult?.row ?? dbApi.insertEvent(agent.missionId, type, stored);
+  // Thread-token turns are booked as deltas inside `insertThreadUsageResult`;
+  // supervision still sees them, under the logical turn key.
+  const bookedUsage = usage ?? threadResult?.payload.timon_turn_usage ?? null;
   // Trace spans (PRD §4.2): after the event, never before it, and never able
   // to fail it — `recordSpans` swallows everything (§12.1).
   recordSpans(agent.backend, agent.spans, stored === payload ? ev : { type, payload: stored }, row.id);
   if (type === 'assistant') journalDirectSkillReads(agent.missionId, payload);
   if (type === 'result') {
+    // Every attempt of a logical turn shares the turn's end (max of attempts),
+    // including across the hour boundary (10:59 → 11:01 → one entry).
+    agent.logicalTurnEndAt ??= new Map();
+    const prevEnd = agent.logicalTurnEndAt.get(usageTurnKey!) ?? 0;
+    const turnEndAt = Math.max(prevEnd, row.timestamp);
+    agent.logicalTurnEndAt.set(usageTurnKey!, turnEndAt);
     if (usage) {
       try {
         dbApi.recordTurnUsage({
           missionId: agent.missionId,
-          turnKey: turnKey ?? `event:${row.id}`,
+          // Thread-token deltas add up per event; a replace would drop an attempt's delta.
+          turnKey: threadTotals ? `event:${row.id}` : usageTurnKey!,
           eventId: row.id,
           ts: row.timestamp,
           backend: agent.backend.name,
           requestedModel: dbApi.getMission(agent.missionId)?.model_override ?? null,
           usage,
+          threadTokens: threadTotals !== null,
           replayed: (stored as Record<string, unknown>).timon_retry !== undefined,
         });
       } catch (e) {
         // A missing row is a gap in the figures; a throw would end the live agent's reader.
         console.warn(`[usage] mission ${agent.missionId}: turn not recorded: ${e instanceof Error ? e.message : String(e)}`);
       }
+    }
+    if (bookedUsage) {
+      // attemptKey includes event id so an upsert replacement of (mission, turn_key)
+      // still leaves each attempt distinct in the supervision inbox.
+      observeAgentUsage({
+        missionId: agent.missionId,
+        turnKey: usageTurnKey!,
+        attemptKey: `${agent.missionId}:${usageTurnKey}:event:${row.id}`,
+        agentName: agent.agentName,
+        tokensIn: bookedUsage.input_tokens ?? null,
+        tokensOut: bookedUsage.output_tokens ?? null,
+        turnEndAt,
+        eventAt: row.timestamp,
+      });
     }
     // Turn just finished. Persistent backends (claude) stay alive
     // waiting for the next user message — the mission row stays in
@@ -6682,6 +7112,8 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     agent.turnSince = Date.now();
     if (agent.turnOpenedByTimon) agent.budgetSince = agent.turnSince;
     agent.turnOpenedByTimon = false;
+    // Keep the usage key while a Timon replay of this turn is still owed.
+    if (!replaying) clearOpenUsageTurnKey(agent);
     agent.authFailed = false;
     // A successful turn proves the quota is back, regardless of the announced
     // reopening time: observation takes precedence over prediction. A STERILE
@@ -6702,7 +7134,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       // stay up for long: the pilot hears of the failure now (`ended`). The open task
       // is only asked about when the provider can answer, not after a bounce or a limit.
       const recoverable = !agent.rateLimited && !sterile && !tripped && !agent.sessionFailing;
-      bus.publish({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const, ended: true, recoverable } : {}) });
+      bus.publish({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const, ended: true, recoverable, ...(agent.terminationIntent ? { stopping: true } : {}) } : {}) });
     }
     if (((sterile && !replaying) || tripped) && !echo && !steered) finalizeBouncedTask(agent);
     // A model switch requested during the turn: the process is idle now, so
@@ -6724,7 +7156,11 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   }
   const sid = agent.backend.extractSessionId(ev);
   if (sid) {
-    try { dbApi.setMissionSession(agent.missionId, sid); } catch {}
+    const thread = agent.usageThread;
+    if (thread && thread.id !== sid) {
+      agent.usageThread = { id: sid, fresh: thread.fresh && thread.id === null };
+    }
+    onProviderSessionId(agent.missionId, sid);
   }
   bus.publish({
     kind: 'event',
@@ -6809,7 +7245,10 @@ function judgeTransientTurn(
   };
   const timer = setTimeout(() => { void runTurnRetry(missionId, attempt, max, failure.cause); }, delayMs);
   timer.unref?.();
-  turnRetries.set(missionId, { spent: attempt, timer, fields, closed: false, beforeLaunch: agent.beforeLaunch });
+  turnRetries.set(missionId, {
+    spent: attempt, timer, fields, closed: false, beforeLaunch: agent.beforeLaunch,
+    turnKey: agent.openUsageTurnKey ?? openUsageTurnByMission.get(missionId),
+  });
   console.warn(
     `[turn-retry] ${missionId.slice(0, 8)} (${agent.agentName}, ${agent.backend.name}) transient failure after `
     + `${failure.provider_retries} provider retries → Timon retry ${attempt}/${max} in ${Math.round(delayMs / 1000)} s`,

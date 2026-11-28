@@ -124,7 +124,11 @@
     },
     "deploy_rebuild_failed": {
       "title": "Échec de la reconstruction automatique : {service}",
-      "body": "La reconstruction Docker du service `{service}` après le merge {sha} (« {title} ») a échoué.\n\n{output}\n\nReconstruction manuelle : `docker compose up -d --build {service}` (dans {dir})."
+      "body": "La reconstruction Docker du service `{service}` après le merge {sha} (« {title} ») a échoué.\n\n{output}{skipped, select, none {} other {\n\nIgnorés (non tentés) : {skipped}.}}\n\nReconstruction manuelle : `docker compose -p {project} up -d --build {service}` (dans {dir})."
+    },
+    "deploy_rebuild_not_verified": {
+      "title": "Déploiement non vérifié : {service}",
+      "body": "Le déploiement Docker du service `{service}` après le merge {sha} (« {title} ») a terminé le up mais l’image en cours n’a pas été vérifiée.\n\n{output}.{continuing, select, none {} other { Poursuite avec : {continuing}.}}\n\nReconstruction manuelle : `docker compose -p {project} up -d --build {service}` (dans {dir})."
     },
     "deploy_rebuilt": {
       "title": "Déploiement automatique : `{service}` reconstruit ✅",
@@ -276,9 +280,9 @@
       "title": "Changement d’adresse confirmé",
       "body": "{name} a déplacé son identifiant de {previous} vers {newEmail}."
     },
-    "memory_curated": {
-      "title": "Mémoire triée — {label}",
-      "body": "+{added, plural, one {# règle} other {# règles}}, {merged, plural, one {# fusion} other {# fusions}}, {superseded} remplacée(s), {rejected} rejetée(s). Vous pouvez y opposer votre veto dans /memory."
+    "memory_proposals_waiting": {
+      "title": "Propositions de mémoire — {label}",
+      "body": "{proposed, plural, one {# proposition attend} other {# propositions attendent}} une personne ({rejected} rejetée(s) par le curateur). Examinez-les dans /memory."
     },
     "egress_new_hosts": {
       "title": "{count, plural, one {Nouvel hôte sortant} other {# nouveaux hôtes sortants}} pour {scopeKind, select, project {le projet} other {l’agent}} {scopeName}",

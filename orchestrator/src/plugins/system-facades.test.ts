@@ -26,7 +26,7 @@ const { readManifest, PLUGIN_API_VERSION } = await import('./manifest.js');
 const { createPluginContext, daemonHost, PluginPermissionError, PluginCallerError, PluginAdminError } = await import('./context.js');
 const { pluginsAdminFor } = await import('./plugins-facade.js');
 const { backupFor } = await import('./backup-facade.js');
-const { runPluginRequest } = await import('./als.js');
+const { identityFromRequest, runPluginRequest } = await import('./als.js');
 const { dbApi } = await import('../db.js');
 const { appendDatedLog } = await import('../log-file.js');
 const { setRedactionSource } = await import('../secrets/redact.js');
@@ -189,6 +189,20 @@ test('backup: enable for a superadmin request or a job, leaving an audit row', a
 test('backup: read-only permission cannot enable', async () => {
   const { plugin, dispose } = await pluginWith(['backup:read']);
   await assert.rejects(as(admin, () => plugin.backup.enable()), PluginPermissionError);
+  await dispose();
+});
+
+test('browser: only a signed-in person sending the request starts one; an account behind the call is not a person', async () => {
+  const user = { id: 'ada', email: 'a@example.test', name: 'Ada', is_superadmin: 0 };
+  const person = (kind: string) => identityFromRequest({ auth: { kind, user } } as never).person;
+  assert.deepEqual(['session', 'device', 'api-token', 'daemon-token'].map(person), [true, true, undefined, undefined]);
+  const { plugin, dispose } = await pluginWith(['browser:manage']);
+  dbApi.upsertBrowserSession({
+    project: 'gamma', containerName: 'timon-browser-gamma', cdpPort: 9302, novncPort: 3000,
+    status: 'stopped', startedAt: 1, stoppedAt: 2, ownerUserId: null,
+  });
+  await assert.rejects(as({ ...admin, unattended: true }, () => plugin.browser.start('__timon_general__')), /approval/);
+  await assert.rejects(as(admin, () => plugin.browser.start('__timon_general__')), /approval/);
   await dispose();
 });
 

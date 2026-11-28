@@ -121,9 +121,68 @@ test('a killed codex mission keeps its rollout, and the next message resumes the
     assert.ok(at >= 0, `a resume, not a fresh thread: ${second.launch.args.join(' ')}`);
     assert.equal(second.launch.args[at + 1], THREAD, 'of the thread the first turn opened');
     assert.equal(readFileSync(rollout, 'utf8'), '{"type":"session_meta"}\n');
+    second.launch.child.stdout.write(`${JSON.stringify({
+      type: 'turn.completed', usage: { input_tokens: 10_000, output_tokens: 100, cached_input_tokens: 2_000 },
+    })}\n`);
+    await until(() => dbApi.listTurnUsage(missionId).length > 0, 'the resumed result');
+    const last = dbApi.listTurnUsage(missionId).at(-1)!;
+    assert.deepEqual([last.input_tokens, last.output_tokens, last.cached_read_tokens], [null, null, null]);
+    assert.equal(last.reported_input_tokens, 10_000);
   } finally {
     killAgent(missionId, { source: 'test' });
   }
+});
+
+test('Codex books three thread totals once across resumes, stream retries and a stop', async () => {
+  const first = await recording(() => spawnAgent('codex.killed', 'first turn'));
+  const missionId = first.result;
+  const thread = '01a18f68-d319-7911-b86f-e6f29bf877e5';
+  const write = (launch: Launch, events: unknown[]) => {
+    for (const event of [{ type: 'thread.started', thread_id: thread }, { type: 'turn.started' }, ...events]) {
+      launch.child.stdout.write(`${JSON.stringify(event)}\n`);
+    }
+  };
+  const completed = (input: number, output: number, cached: number) => ({
+    type: 'turn.completed',
+    usage: { input_tokens: input, output_tokens: output, cached_input_tokens: cached, reasoning_output_tokens: 4 },
+  });
+  const firstTotal = completed(10_000, 100, 2_000);
+  try {
+    write(first.launch, [firstTotal, firstTotal]);
+    await until(() => dbApi.listTurnUsage(missionId).length > 0, 'the first usage row');
+  } finally {
+    killAgent(missionId, { source: 'test' });
+  }
+
+  const interrupted = await recording(() => respawnWithResume(missionId, 'turn to interrupt'));
+  try {
+    assert.equal(interrupted.result, true);
+    write(interrupted.launch, []);
+  } finally {
+    killAgent(missionId, { source: 'test' });
+  }
+
+  const reconnecting = { type: 'error', message: 'Reconnecting... 1/5 (stream disconnected)' };
+  for (const [index, report] of [completed(15_000, 150, 2_500), completed(20_000, 200, 2_800)].entries()) {
+    const resumed = await recording(() => respawnWithResume(missionId, 'next turn'));
+    try {
+      assert.equal(resumed.result, true);
+      const at = resumed.launch.args.indexOf('resume');
+      assert.ok(at >= 0);
+      assert.equal(resumed.launch.args[at + 1], thread);
+      write(resumed.launch, [reconnecting, report]);
+      await until(() => dbApi.listTurnUsage(missionId).filter((r) => r.input_tokens !== null).length >= index + 2, 'the resumed usage row');
+    } finally {
+      killAgent(missionId, { source: 'test' });
+    }
+  }
+
+  const rows = dbApi.listTurnUsage(missionId).filter((r) => r.input_tokens !== null);
+  assert.deepEqual(rows.map((r) => [r.input_tokens, r.output_tokens, r.cached_read_tokens]), [
+    [10_000, 100, 2_000], [5_000, 50, 500], [5_000, 50, 300],
+  ]);
+  const mission = dbApi.getMission(missionId)!;
+  assert.deepEqual([mission.tokens_in, mission.tokens_out], [20_000, 200]);
 });
 
 test('a work return wakes the killed codex mission IN PLACE, on its own thread (#607)', { timeout: 20000 }, async () => {

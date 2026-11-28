@@ -1,5 +1,6 @@
 {
   "apiErrors": {
+    "unauthorized": "Melde dich an, um das Gedächtnis zu nutzen.",
     "unknown": "Etwas ist schiefgelaufen.",
     "http_status": "HTTP {status}",
     "module_unavailable": "Diese Funktion ist in dieser Installation nicht verfügbar: Das Modul dafür ist deaktiviert oder nicht installiert.",

@@ -49,7 +49,7 @@ Generated from the configuration schema and the loader's environment override ta
 | `app` | object | See child fields | Web app served as a daemon-managed child process. | — |
 | `app.enabled` | boolean | false | Whether this feature is enabled. | `TIMON_APP_ENABLED` |
 | `app.listen` | object | See child fields | Network listener configuration. | — |
-| `app.listen.host` | string | "127.0.0.1" | Listener address; use loopback for local-only access. | — |
+| `app.listen.host` | string | "127.0.0.1" | Listener address; use loopback for local-only access. When the daemon launches the web app it copies this into `HOSTNAME_BIND`. Starting `src/server.ts` without that variable also binds loopback; an empty or invalid value refuses to start. Containers that publish a port set `HOSTNAME_BIND=0.0.0.0` explicitly. | `HOSTNAME_BIND` |
 | `app.listen.port` | integer | 3100 | TCP listening port. | `TIMON_APP_PORT` |
 | `app.publicUrl` | string | "http://timon.localhost" | Public URL through which users reach the web app. | — |
 | `modules` | object | {} | Bundled module IDs mapped to enabled state or module-specific options. | — |

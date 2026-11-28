@@ -25,7 +25,7 @@ setSetting('TIMON_BACKGROUND_MODEL_CALLS', 'closure_question');
 invalidateSettingsCache();
 const { bus } = await import('./bus.js');
 const { watchMissionComplete, reconcileOrphanedTasks } = await import('./dispatcher.js');
-const { askUnclosedTaskMission, handleTurnStarted } = await import('./wake.js');
+const { askUnclosedTaskMission, handleTurnStarted, reattachedTurnGuard } = await import('./wake.js');
 const { parseReviewVerdict, runVerificationChain } = await import('./verification-loop.js');
 const { killAgent, reapStaleMissions, upsertAgent } = await import('./agent.js');
 const { stopScope } = await import('./scope-stop.js');
@@ -320,6 +320,52 @@ test('a mission whose question was refused hands its task to a person when its p
   sweepZombieMissions();
   await reconcileOrphanedTasks();
   handedOver(missed.taskId, 'the reconcile, when the event was lost');
+});
+
+test('a withdrawn closure retry marks only a mission whose question is still its latest input', async (t) => {
+  const allow = (reasons: string): void => {
+    process.env.TIMON_BACKGROUND_MODEL_CALLS = reasons;
+    setSetting('TIMON_BACKGROUND_MODEL_CALLS', reasons);
+    invalidateSettingsCache();
+  };
+  t.after(() => { allow('closure_question'); });
+  const stop = watchMissionComplete();
+  try {
+    for (const followUp of [false, true]) {
+      allow('closure_question');
+      const { taskId, missionId } = reviewMission();
+      let guard: import('./background-model-calls.js').BeforeLaunch | undefined;
+      const input = (content: unknown, origin?: object): void => {
+        dbApi.insertEvent(missionId, 'user', { type: 'user', message: { role: 'user', content }, origin });
+      };
+      assert.equal(await askUnclosedTaskMission(missionId, async (_id, question, beforeLaunch) => {
+        guard = beforeLaunch;
+        guard();
+        input(question, { kind: 'system', from: 'orchestrator' });
+        return 'delivered';
+      }), true);
+      input('Automatic retry.', { kind: 'system', turn_retry: 1 });
+      input([{ type: 'tool_result', tool_use_id: 'tool', content: 'ok' }]);
+      const reattached = reattachedTurnGuard(missionId);
+      if (followUp) input('A follow-up.');
+      dbApi.insertEvent(missionId, 'result', {
+        type: 'result', subtype: 'error', is_error: true, error: 'Connection error.', timon_retry: { attempt: 2 },
+      });
+      if (followUp) handleTurnStarted(missionId);
+      allow('');
+      assert.throws(() => guard!({ checkOnly: true }), /no longer allowed/);
+      assert.equal(dbApi.getMission(missionId)?.closure_ignored, followUp ? 0 : 3);
+      if (followUp) {
+        assert.throws(() => reattached!({ checkOnly: true }), /no longer allowed/);
+        assert.equal(dbApi.getMission(missionId)?.closure_ignored, 0);
+      }
+
+      const reason = dbApi.finishMission(missionId, 'failed', 1, 'crash');
+      bus.publish({ kind: 'mission_complete', missionId, status: 'failed', exitCode: 1, reason });
+      const task = dbApi.getTask(taskId);
+      assert.deepEqual([task?.status, task?.requeue_count], followUp ? ['PENDING', 1] : ['BLOCKED', 0]);
+    }
+  } finally { stop(); }
 });
 
 test('a manual kill (DELETE /api/missions/:id, a plugin missions.kill) is user_stop, never a system death', async () => {

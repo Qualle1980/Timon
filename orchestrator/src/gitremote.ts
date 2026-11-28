@@ -387,13 +387,13 @@ function toWebUrl(remote: string): string | null {
 async function listRemoteTargets(
   cwd: string,
   remotes: string[],
-  urls: Map<string, RemoteUrls>,
   branches: GitBranchInfo[],
   refs: RemoteRefs,
 ): Promise<GitRemoteTarget[]> {
   return Promise.all(remotes.map(async (name): Promise<GitRemoteTarget> => {
-    const entry = urls.get(name);
-    const url = entry?.push_url ?? entry?.url ?? null;
+    // The address git uploads to, not the configured string: an alias
+    // (insteadOf) would show one place and send to another (P24.5).
+    const url = await remotePushDestination(cwd, name);
     const targets = await Promise.all(branches.map(async (b): Promise<GitRemoteTargetBranch> => {
       const ref = `${name}/${b.name}`;
       if (!refs.names.has(`refs/remotes/${ref}`)) return { name: b.name, published: false, ahead: null };
@@ -496,7 +496,7 @@ async function buildStatus(
     listBranches(cwd, localBranches, remoteRefs, currentBranch, remoteName),
     countAheadBehind(),
   ]);
-  const targets = await listRemoteTargets(cwd, remotes, urls, branches, remoteRefs);
+  const targets = await listRemoteTargets(cwd, remotes, branches, remoteRefs);
 
   const state: GitRemoteState = !remoteName
     ? 'no-remote'
@@ -617,8 +617,10 @@ export async function createRemote(
   slug: string,
   opts: { private?: boolean; name?: string; description?: string } = {},
   repo?: string,
+  /** `cwd`: the folder the caller already resolved and locked (P24.5). */
+  at: { cwd?: string } = {},
 ): Promise<GitRemoteStatus> {
-  const cwd = workCwd(slug, repo);
+  const cwd = at.cwd ?? workCwd(slug, repo);
   if (!await hasGh()) throw new Error('`gh` CLI not found — install GitHub CLI then run `gh auth login`');
 
   const before = await buildStatus(slug, cwd);
@@ -655,8 +657,15 @@ export async function createRemote(
  *  fails on a branch that was never published. A push to another remote than
  *  that one never touches the upstream: it publishes a copy, the branch keeps
  *  tracking where it did. */
-export async function push(slug: string, branch?: string, repo?: string, remote?: string): Promise<GitRemoteStatus> {
-  const cwd = workCwd(slug, repo);
+export async function push(
+  slug: string,
+  branch?: string,
+  repo?: string,
+  remote?: string,
+  /** `cwd`: the folder the caller already checked (P24.5), used as it is. */
+  opts: { cwd?: string } = {},
+): Promise<GitRemoteStatus> {
+  const cwd = opts.cwd ?? workCwd(slug, repo);
 
   const before = await buildStatus(slug, cwd);
   const targetBranch = branch ?? before.branch;
@@ -690,10 +699,13 @@ export async function push(slug: string, branch?: string, repo?: string, remote?
 
   // Explicit refspec when an upstream exists: the local ref alone would push to
   // a remote branch of the same name, not necessarily the tracked one (locally
-  // renamed branch, upstream under another name).
+  // renamed branch, upstream under another name). Always a destination: without
+  // one, a configured `remote.<name>.push` mapping would pick it, past the
+  // protected-branch check that read the branch name (P24.5).
+  const sameName = `refs/heads/${targetBranch}:refs/heads/${targetBranch}`;
   const args = upstream
-    ? ['push', remoteName, mergeRef ? `refs/heads/${targetBranch}:${mergeRef}` : `refs/heads/${targetBranch}`]
-    : ['push', '-u', remoteName, targetBranch];
+    ? ['push', remoteName, mergeRef ? `refs/heads/${targetBranch}:${mergeRef}` : sameName]
+    : ['push', '-u', remoteName, sameName];
   const r = await run('git', args, cwd, NET_TIMEOUT_MS);
   if (!r.ok) throw new Error(`git push failed: ${failure(r)}`);
 
@@ -764,8 +776,9 @@ export type RemoteChange = { git: GitRemoteStatus; remotes: GitRemoteEntry[]; ch
  *  (ssh asking for a passphrase) must not hold the dialog for two minutes. */
 const CHECK_TIMEOUT_MS = 30_000;
 
-async function repoCwd(slug: string, repo?: string): Promise<string> {
-  const cwd = workCwd(slug, repo);
+/** `pinned`: the folder the caller already resolved and locked (P24.5), used as it is. */
+async function repoCwd(slug: string, repo?: string, pinned?: string): Promise<string> {
+  const cwd = pinned ?? workCwd(slug, repo);
   if (await git(['rev-parse', '--is-inside-work-tree'], cwd) !== 'true') {
     throw new Error('not a git repository — run `git init` first');
   }
@@ -795,6 +808,21 @@ async function readRemotes(cwd: string): Promise<GitRemoteEntry[]> {
   const [names, urls] = await Promise.all([git(['remote'], cwd), readRemoteUrls(cwd)]);
   return (names ?? '').split('\n').map((n) => n.trim()).filter(Boolean)
     .map((name) => ({ name, url: urls.get(name)?.url ?? null, push_url: urls.get(name)?.push_url ?? null }));
+}
+
+/**
+ * The address git really sends a remote's uploads to (`git remote get-url
+ * --push`: pushurl, insteadOf and pushInsteadOf applied), credentials
+ * redacted. Null when the remote does not exist, git does not answer, or it
+ * names several addresses. The status lists it and a caller compares the url
+ * a person confirmed against it (P24.5): a configured alias is never enough.
+ */
+export async function remotePushDestination(cwd: string, name: string): Promise<string | null> {
+  // `--all`: without it git names only the first of several push urls,
+  // which would look like a single destination.
+  const out = await git(['remote', 'get-url', '--push', '--all', '--', name], cwd);
+  const lines = (out ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  return lines.length === 1 ? redactUrlCredentials(lines[0]!) : null;
 }
 
 /** Every remote of the project's repository, not only the publication one. */
@@ -847,8 +875,9 @@ export async function addRemote(
   slug: string,
   opts: { name: string; url: string; check?: boolean },
   repo?: string,
+  at: { cwd?: string } = {},
 ): Promise<RemoteChange> {
-  const cwd = await repoCwd(slug, repo);
+  const cwd = await repoCwd(slug, repo, at.cwd);
   const url = assertRemoteUrl(opts.url, cwd);
   // `--`: neither the name nor the url can ever be read as an option.
   const r = await run('git', ['remote', 'add', '--', opts.name, url], cwd);
@@ -861,8 +890,9 @@ export async function setRemoteUrl(
   slug: string,
   opts: { name: string; url: string; check?: boolean },
   repo?: string,
+  at: { cwd?: string } = {},
 ): Promise<RemoteChange> {
-  const cwd = await repoCwd(slug, repo);
+  const cwd = await repoCwd(slug, repo, at.cwd);
   const url = assertRemoteUrl(opts.url, cwd);
   await assertRemoteExists(cwd, opts.name);
   const r = await run('git', ['remote', 'set-url', '--', opts.name, url], cwd);
@@ -872,8 +902,13 @@ export async function setRemoteUrl(
 
 /** `git remote remove`: git also drops the remote-tracking branches and the
  *  tracking configuration of the branches that followed it. */
-export async function removeRemote(slug: string, name: string, repo?: string): Promise<RemoteChange> {
-  const cwd = await repoCwd(slug, repo);
+export async function removeRemote(
+  slug: string,
+  name: string,
+  repo?: string,
+  at: { cwd?: string } = {},
+): Promise<RemoteChange> {
+  const cwd = await repoCwd(slug, repo, at.cwd);
   await assertRemoteExists(cwd, name);
   const r = await run('git', ['remote', 'remove', '--', name], cwd);
   if (!r.ok) throw new Error(`git remote remove failed: ${failure(r)}`);

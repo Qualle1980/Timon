@@ -1,11 +1,9 @@
 /**
  * Context-window snapshot of a codex mission, read from its rollout.
  *
- * `codex exec --json` only reports usage on `turn.completed`, and that usage
- * is SUMMED over every model call of the turn (millions of tokens on a long
- * tool loop): it cannot say how full the context is. The rollout the CLI
- * writes in the mission's CODEX_HOME can — each `token_count` event carries
- * `last_token_usage` (the latest call alone) and `model_context_window`.
+ * `turn.completed.usage` is the thread's running token total. For context
+ * occupancy, the rollout's `token_count` events carry `last_token_usage`
+ * for the latest call and `model_context_window`.
  */
 import { closeSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';

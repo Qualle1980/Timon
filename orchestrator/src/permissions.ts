@@ -879,6 +879,9 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
   //    be asking.
   //    Nothing here reaches past the human click — the classifier's refusals
   //    never come this far (cf. `approval-rules.ts`).
+  //    `deploy_rebuild` is post-merge Docker rebuild: only a person's click
+  //    may allow it (P24.3). A remembered "always" / session rule, bypass, or
+  //    auto mode must never answer it.
   const nativeScopes = !!input.scopes?.length;
   // A command that runs a local file is answered by a remembered approval only
   // while every file it names is in the state the approval was given for (the
@@ -891,7 +894,9 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
   const scripts = read === 'failed' ? null : read;
   const runsLocalFile = read !== null;
   const scriptState = scripts?.state ?? null;
-  const timonKeeps = input.timonScopes === true && !nativeScopes && (!runsLocalFile || scriptState !== null);
+  const personOnlyDeploy = input.tool_name === 'deploy_rebuild';
+  const timonKeeps = !personOnlyDeploy
+    && input.timonScopes === true && !nativeScopes && (!runsLocalFile || scriptState !== null);
   if (timonKeeps) {
     const rule = findApproval(input.mission_id, input.tool_name, input.input, scriptState);
     if (rule) {
@@ -1359,7 +1364,7 @@ export function resolvePermission(
   //   on its own: DO NOT inject a message (would break the turn's stream).
   // - process dead (mission no longer in memory) → we cannot reinject: we
   //   escalate so the user relaunches the mission.
-  if (final.behavior === 'allow') {
+  if (final.behavior === 'allow' && replaysLateAnswer(p.tool_name)) {
     nudgeIfOrphaned(p, final).catch((err) =>
       console.error(`[permissions] re-trigger ${p.mission_id.slice(0, 8)}: ${(err as Error).message}`),
     );
@@ -1436,6 +1441,15 @@ export function buildContinuation(p: Omit<Pending, 'resolve'>, final: Permission
     `[system] Permission granted (late) for tool \`${p.tool_name}\`. ` +
     `If this action was needed and could not be carried out for lack of timely authorization, resume it now. Otherwise ignore this message.`
   );
+}
+
+/**
+ * Whether a late Allow is replayed into the mission. `deploy_rebuild` is the
+ * daemon's own question after the merge finished (P24.3): no agent waits on
+ * it, and replaying would reopen the finished merge mission.
+ */
+export function replaysLateAnswer(toolName: string): boolean {
+  return toolName !== 'deploy_rebuild';
 }
 
 async function nudgeIfOrphaned(p: Omit<Pending, 'resolve'>, final: PermissionDecision): Promise<void> {

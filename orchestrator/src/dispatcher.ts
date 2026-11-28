@@ -48,6 +48,7 @@ import {
 import { MissionFenceRefusedError, profileLimits } from './resources.js';
 import { approvedCommits, branchHeadSha, reviewBinding, reviewSources } from './code-gate.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
+import { hookOutcome, observe, outcomeKindFromInterruption, runFieldsOf } from './supervision/hooks.js';
 import { ensureIntegrationBranch, usesIntegrationBranch } from './git-integration.js';
 import { chainLanding } from './chain-landing.js';
 import { spawnWideningRefusal } from './users/privileged-overrides.js';
@@ -1519,7 +1520,7 @@ async function dispatch(): Promise<void> {
         const outcome = dbApi.setTaskInterrupted(
           taskId, 'user_stop', interruptionText(err.missionId, 'user_stop'), null, interruptionCode(err.missionId, 'user_stop'),
         );
-        reportInterruptionOutcome(task, 'user_stop', outcome, `mission ${err.missionId}`);
+        reportInterruptionOutcome(task, 'user_stop', outcome, `mission ${err.missionId}`, 'spawn');
         continue;
       }
       // Refused before spawn: nothing failed, and no spawn would do better until
@@ -1558,7 +1559,7 @@ async function dispatch(): Promise<void> {
           null,
           daemonMessage('task_spawn_failed', { attempts: MAX_SPAWN_FAILURES, error: msg, exhausted: 0, taskId: '' }),
         );
-        reportInterruptionOutcome(task, 'crash', outcome, `spawn failed: ${msg}`);
+        reportInterruptionOutcome(task, 'crash', outcome, `spawn failed: ${msg}`, 'spawn');
       }
     } finally {
       liveClaims.delete(claim);
@@ -1639,7 +1640,7 @@ function blockOnRefusedSpawn(task: TaskRow, backend: string): void {
     exact?.until ?? null,
     interruptionMessage(reason, Date.now(), detail, { context: 'spawn_refused' }),
   );
-  reportInterruptionOutcome(task, reason, outcome, `spawn refused on ${backend}`);
+  reportInterruptionOutcome(task, reason, outcome, `spawn refused on ${backend}`, 'spawn');
   if (task.series_id) {
     void switchSeriesToFallback(task.series_id, {
       pilotMissionId: task.creator_mission_id,
@@ -1695,8 +1696,25 @@ function reportInterruptionOutcome(
   reason: InterruptionReason,
   outcome: TaskInterruptionOutcome,
   context: string,
+  phase: 'run' | 'spawn' | 'reconcile',
 ): void {
   if (outcome === 'noop') return;
+  const kind = outcomeKindFromInterruption(reason, outcome, { phase });
+  if (kind) {
+    observe('dispatcher.interruption_outcome', () => {
+      hookOutcome({
+        workKey: `task:${task.id}`,
+        ownerUserId: task.owner_user_id,
+        agent: task.agent_name,
+        outcome: kind,
+        brake: outcome === 'escalated' ? 'crash_loop_ceiling' : undefined,
+        causeKey: task.id,
+        progressForCause: false,
+        ...runFieldsOf(task.mission_id),
+        backend: task.backend_override,
+      });
+    });
+  }
   if (outcome === 'requeued') {
     const attempt = (task.requeue_count ?? 0) + 1;
     console.warn(
@@ -2000,6 +2018,17 @@ export function watchMissionComplete(): () => void {
     // of 2026-07-30, cf. interruption.ts).
     if (newStatus === 'BLOCKED' && endedAfterIgnoredClosure(ev.missionId, ev.reason)) {
       const closed = autoCloseTask(task, ev.missionId);
+      observe('dispatcher.auto_close', () => {
+        hookOutcome({
+          workKey: `task:${task.id}`,
+          ownerUserId: task.owner_user_id,
+          agent: task.agent_name,
+          outcome: closed === 'DONE' ? 'completed' : 'failed_terminal',
+          causeKey: task.id,
+          progressForCause: closed === 'DONE',
+          ...runFieldsOf(task.mission_id),
+        });
+      });
       console.log(`[dispatcher] task ${task.id} → ${closed}: mission ${ev.missionId} reaped idle with its closure question unanswered`);
       return;
     }
@@ -2018,7 +2047,9 @@ export function watchMissionComplete(): () => void {
         quotaResetsAt,
         interruptionCode(ev.missionId, reason, detail),
       );
-      reportInterruptionOutcome(task, reason, outcome, `mission ${ev.missionId}`);
+      // Boot zombie sweep marks fromSweep: treat as reconcile, not a live run retry.
+      const phase = ev.fromSweep ? 'reconcile' : 'run';
+      reportInterruptionOutcome(task, reason, outcome, `mission ${ev.missionId}`, phase);
       if (reason === 'overloaded' && outcome === 'requeued') moveOverloadedTask(task);
       // Quota exhausted, or backend structurally unavailable (circuit
       // breaker): the task didn't fail, its backend shut down. It's the
@@ -2047,6 +2078,17 @@ export function watchMissionComplete(): () => void {
     // closure. Without it the pilot received a mute `task_closed`,
     // indistinguishable from an agent who simply had nothing to say.
     const closed = autoCloseTask(task, ev.missionId);
+    observe('dispatcher.mission_complete_close', () => {
+      hookOutcome({
+        workKey: `task:${task.id}`,
+        ownerUserId: task.owner_user_id,
+        agent: task.agent_name,
+        outcome: closed === 'DONE' ? 'completed' : 'failed_terminal',
+        causeKey: task.id,
+        progressForCause: closed === 'DONE',
+        ...runFieldsOf(task.mission_id),
+      });
+    });
     console.log(`[dispatcher] task ${task.id} → ${closed} (mission ${ev.missionId})`);
   };
   bus.on('event', onBusEvent);
@@ -2101,6 +2143,18 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
       && endedAfterIgnoredClosure(t.mission_id, toInterruptionReason(m.interrupted_reason))) {
       // Same reading as the live path, for a reap whose event died with the daemon.
       const closed = autoCloseTask(t, t.mission_id);
+      // Boot orphan: never failed_terminal — the daemon restart interrupted the work.
+      observe('dispatcher.reconcile_auto_close', () => {
+        hookOutcome({
+          workKey: `task:${t.id}`,
+          ownerUserId: t.owner_user_id,
+          agent: t.agent_name,
+          outcome: closed === 'DONE' ? 'completed' : 'restart_interrupted',
+          causeKey: t.id,
+          progressForCause: closed === 'DONE',
+          ...runFieldsOf(t.mission_id),
+        });
+      });
       console.log(`[dispatcher] reconcile: task ${t.id} IN_PROGRESS→${closed} (mission ${t.mission_id.slice(0, 8)} reaped idle with its closure question unanswered)`);
       fixed++;
     } else if (m.status === 'failed' || m.status === 'terminated' || diedCompleted) {
@@ -2130,7 +2184,7 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
         quotaResetsAt,
         interruptionCode(t.mission_id, reason, detail, 'boot_orphan'),
       );
-      reportInterruptionOutcome(t, reason, outcome, `reconcile, mission ${t.mission_id.slice(0, 8)} ${m.status}`);
+      reportInterruptionOutcome(t, reason, outcome, `reconcile, mission ${t.mission_id.slice(0, 8)} ${m.status}`, 'reconcile');
       // Same conclusion as the live path (`watchMissionComplete`): the work did
       // not fail, its backend shut down, so the WHOLE series has to move. It
       // was missing here, and that is the incident of 2026-09-01 replayed
@@ -2148,6 +2202,18 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
       // Same qualified sentence as the live path: without it the pilot got a
       // mute `task_closed` for every orphan caught at boot (TODO #522).
       const closed = autoCloseTask(t, t.mission_id);
+      // Boot orphan: never failed_terminal — the daemon restart interrupted the work.
+      observe('dispatcher.reconcile_auto_close', () => {
+        hookOutcome({
+          workKey: `task:${t.id}`,
+          ownerUserId: t.owner_user_id,
+          agent: t.agent_name,
+          outcome: closed === 'DONE' ? 'completed' : 'restart_interrupted',
+          causeKey: t.id,
+          progressForCause: closed === 'DONE',
+          ...runFieldsOf(t.mission_id),
+        });
+      });
       console.log(`[dispatcher] reconcile: task ${t.id} IN_PROGRESS→${closed} (mission ${t.mission_id.slice(0, 8)} completed)`);
       fixed++;
     }

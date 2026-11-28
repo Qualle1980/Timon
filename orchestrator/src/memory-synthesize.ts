@@ -2,14 +2,11 @@
  * Memory curator (mechanism 3/3). NIGHTLY job: per project (null slug =
  * cross-project → global rules), reads the raw facts (status `raw`), gives the
  * "smart" model (Sonnet) THE EXISTING CORPUS (with ids) + the facts, and
- * asks it for DECISIONS that are applied automatically (full-auto):
- *   - new       : a really new & actionable rule → inserted active
- *   - merge     : duplicate of an existing rule → +support (optionally refined text)
- *   - supersede : contradicts/replaces an existing rule → new one active +
- *                 the old one goes `superseded` (non-destructive, kept)
- *   - reject    : trivial / "goes without saying" / low value → nothing, traced
- * Each decision is logged in memory_audit (reversible). The human no longer
- * validates each line: they receive a digest and can veto afterwards.
+ * asks it for DECISIONS that become PROPOSALS only (P07.7):
+ *   - new / merge / supersede → stored as pending proposals for a person
+ *   - reject                  → traced, nothing stored
+ * The pass never inserts an active rule and never archives or supersedes one
+ * by itself. A person accepts or rejects each proposal on the Memory page.
  *
  * Economy: one Sonnet one-shot per project, once a night, on compact facts (not
  * the transcripts). Spread over the credit window. Runs under a CLI subscription
@@ -17,13 +14,12 @@
  */
 import { daemonMessage } from './daemon-message.js';
 import { randomUUID } from 'node:crypto';
-import { dbApi, type LearningRow, type MemoryRuleRow } from './db.js';
+import { db, dbApi, type LearningRow, type MemoryRuleRow } from './db.js';
 import { loadConfig, type AgentConfig } from './agent.js';
 import { readMeta } from './projects.js';
 import { oneShotPrompt } from './summary.js';
 import { getRole } from './agent-roles.js';
 import { settingBool, settingNum, settingStr } from './settings.js';
-import { reviseMemoryRule, supersedeMemoryRule } from './memory-session-fence.js';
 import { oneShotTarget } from './backends/index.js';
 import {
   backgroundCallAllowed,
@@ -137,16 +133,12 @@ function renderByKind(rows: LearningRow[]): string {
 
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-function logFresh(ruleId: number, agents: string[]): void {
-  if (agents.length) console.log(`[memory-synth] rule #${ruleId} changed — fresh conversation for ${agents.join(', ')}`);
-}
-
-type CurationStats = { added: number; merged: number; superseded: number; rejected: number };
+type CurationStats = { proposed: number; rejected: number; added: number; merged: number; superseded: number };
 
 /**
- * Applies the curator's decisions. `existing` serves to validate the target_ids
- * (anti-hallucination). Logs each decision in memory_audit.
- * Exported for reuse by the backfill (Phase 4).
+ * Turns curator decisions into pending proposals only (P07.7). Never inserts
+ * an active rule and never archives or supersedes one. `existing` validates
+ * target_ids (anti-hallucination). Logs each decision in memory_audit.
  */
 export function applyCuration(
   decisions: Decision[],
@@ -156,9 +148,8 @@ export function applyCuration(
   existing: MemoryRuleRow[],
   runId: string,
 ): CurationStats {
-  const stats: CurationStats = { added: 0, merged: 0, superseded: 0, rejected: 0 };
+  const stats: CurationStats = { proposed: 0, rejected: 0, added: 0, merged: 0, superseded: 0 };
   const byId = new Map(existing.map((r) => [r.id, r]));
-  let coreActive = existing.filter((r) => r.tier === 'core' && r.status === 'active').length;
 
   for (const d of decisions) {
     const auditBase = { runId, scope, project: slug, agent };
@@ -170,48 +161,82 @@ export function applyCuration(
     if (d.action === 'merge') {
       const target = d.targetId != null ? byId.get(d.targetId) : undefined;
       if (!target) continue; // hallucinated target → ignored
-      dbApi.bumpRuleSupport(target.id, d.clusterSize ?? 1);
-      // A merge that rewords the rule takes the old wording away: the agents
-      // it reached start a fresh conversation (memory-session-fence.ts).
-      if (d.text && d.text !== target.text) logFresh(target.id, reviseMemoryRule(target.id, { text: d.text })?.freshConversation ?? []);
-      dbApi.logMemoryAudit({ ...auditBase, action: 'merge', targetRuleId: target.id, candidateText: d.text ?? null, rationale: d.rationale ?? null });
+      const text = (d.text && d.text !== target.text) ? d.text : target.text;
+      const rationale = [
+        d.rationale ?? 'synthesis proposes a merge',
+        `target_rule_id=${target.id}`,
+        d.text && d.text !== target.text ? 'refined_text' : 'support_only',
+      ].join('; ');
+      const proposalId = dbApi.insertProposal({
+        scope: target.scope, project: target.project, agent: target.agent,
+        kind: target.kind, text, rationale, clusterSize: d.clusterSize ?? 1, source: 'synthesis',
+        role: target.role, action: 'merge', targetRuleId: target.id, target,
+      });
+      dbApi.logMemoryAudit({
+        ...auditBase, action: 'merge', targetRuleId: target.id,
+        candidateText: d.text ?? null, rationale, proposalId,
+      });
+      stats.proposed++;
       stats.merged++;
       continue;
     }
-    // new / supersede: an active rule is inserted, respecting the
-    // curator's CLASSIFICATION (project | role | agent | global), with safe
-    // fallbacks when the pass lacks the info (e.g. invalid role, or 'agent' scope
-    // asked by the nightly pass which has no precise agent).
+    // new / supersede → proposal only; active rules stay untouched.
     let effScope: RuleScope = d.ruleScope ?? scope;
     let project: string | null = slug;
     let ruleAgent: string | null = agent;
     let role: string | null = null;
     if (effScope === 'role') {
       if (d.role && getRole(d.role)) { role = d.role; project = null; ruleAgent = null; }
-      else effScope = slug ? 'project' : 'global'; // invalid role → fallback
+      else effScope = slug ? 'project' : 'global';
     }
     if (effScope === 'agent' && !ruleAgent) effScope = slug ? 'project' : 'global';
     if (effScope === 'project' && !project) effScope = 'global';
-    if (effScope === 'project') { ruleAgent = null; role = null; }
-    if (effScope === 'global') { project = null; ruleAgent = null; role = null; }
-    let tier = d.tier ?? 'normal';
-    if (tier === 'core' && coreActive >= settingNum('TIMON_MEMORY_CORE_CAP')) tier = 'normal'; // hard cap of the core tier
-    const newId = dbApi.insertRule({
-      scope: effScope, project, agent: ruleAgent, role, kind: d.kind ?? 'pitfall', text: d.text!,
-      source: 'synthesis', tier, status: 'active', support: d.clusterSize ?? 1,
-      supersedes: d.action === 'supersede' ? d.targetId ?? null : null,
+    if (effScope === 'project') ruleAgent = null;
+    if (effScope === 'global') { project = null; ruleAgent = null; }
+    if (!d.text) continue;
+    // A replacement of a rule that is not in the corpus replaces nothing: hallucinated, ignored.
+    const replaced = d.action === 'supersede' ? byId.get(d.targetId ?? -1) : undefined;
+    if (d.action === 'supersede' && !replaced) continue;
+    const rationale = d.action === 'supersede'
+      ? `${d.rationale ?? 'synthesis proposes a replacement'}; target_rule_id=${d.targetId ?? '?'}`
+      : (d.rationale ?? 'synthesis proposes a new rule');
+    const proposalId = dbApi.insertProposal({
+      scope: effScope, project, agent: ruleAgent,
+      kind: d.kind ?? 'pitfall', text: d.text, rationale,
+      clusterSize: d.clusterSize ?? 1, source: 'synthesis', role, tier: d.tier ?? null,
+      action: d.action === 'supersede' ? 'supersede' : 'new',
+      targetRuleId: replaced?.id ?? null, target: replaced,
     });
-    if (tier === 'core') coreActive++;
-    if (d.action === 'supersede' && d.targetId != null && byId.has(d.targetId)) {
-      logFresh(d.targetId, supersedeMemoryRule(d.targetId, newId));
-      dbApi.logMemoryAudit({ ...auditBase, action: 'supersede', ruleId: newId, targetRuleId: d.targetId, candidateText: d.text ?? null, rationale: d.rationale ?? null });
-      stats.superseded++;
-    } else {
-      dbApi.logMemoryAudit({ ...auditBase, action: 'new', ruleId: newId, candidateText: d.text ?? null, rationale: d.rationale ?? null });
-      stats.added++;
-    }
+    dbApi.logMemoryAudit({
+      ...auditBase,
+      action: d.action === 'supersede' ? 'supersede' : 'new',
+      targetRuleId: d.action === 'supersede' ? d.targetId ?? null : null,
+      candidateText: d.text, rationale, proposalId,
+    });
+    stats.proposed++;
+    if (d.action === 'supersede') stats.superseded++;
+    else stats.added++;
   }
   return stats;
+}
+
+/**
+ * Stores a run: the facts are consumed with the proposals and journal rows they
+ * led to, or not at all (the next run reads them again).
+ */
+export function storeCuration(
+  facts: LearningRow[], ...curation: Parameters<typeof applyCuration>
+): CurationStats {
+  return db.transaction(() => {
+    // A run by hand may overlap the nightly one: the facts are the first one's.
+    if (!dbApi.learningsStillRaw(facts.map((r) => r.id))) {
+      return { proposed: 0, rejected: 0, added: 0, merged: 0, superseded: 0 };
+    }
+    const stats = applyCuration(...curation);
+    // Even with 0 decisions: analysed, no point submitting them again.
+    dbApi.markLearningsSynthesized(facts.map((r) => r.id));
+    return stats;
+  })();
 }
 
 /** Curation of a scope (null slug = cross-project → global rules). */
@@ -248,38 +273,31 @@ async function curateProject(slug: string | null, requestedBy: ModelCallRequeste
   }
   const decisions = parseDecisions(out);
 
-  // Consumed facts → synthesized (even with 0 decisions: analysed, no point
-  // submitting them again).
-  dbApi.markLearningsSynthesized(rows.map((r) => r.id));
+  const runId = randomUUID();
+  const stats = storeCuration(rows, decisions, scope, slug, null, existing, runId);
   if (decisions.length === 0) {
     console.log(`[memory-curate] ${label}: ${rows.length} facts analysed, 0 decision`);
     return;
   }
 
-  const runId = randomUUID();
-  const stats = applyCuration(decisions, scope, slug, null, existing, runId);
-  const touched = stats.added + stats.merged + stats.superseded;
-  if (touched === 0 && stats.rejected === decisions.length) {
+  if (stats.proposed === 0 && stats.rejected === decisions.length) {
     console.log(`[memory-curate] ${label}: ${rows.length} facts → all rejected (${stats.rejected})`);
     return;
   }
-  // Digest (no gate): the human can veto afterwards through /memory.
-  if (touched > 0) {
+  // Digest: proposals wait for a person on /memory.
+  if (stats.proposed > 0) {
     dbApi.createNotification({
       id: randomUUID(),
       type: 'report',
-      title: `Memory curated — ${label}`,
-      body: `+${stats.added} rule(s), ${stats.merged} merge(s), ${stats.superseded} replaced, ${stats.rejected} rejected. You can veto them in /memory.`,
-      message: daemonMessage('memory_curated', {
-        label, added: stats.added, merged: stats.merged, superseded: stats.superseded, rejected: stats.rejected,
+      title: `Memory proposals — ${label}`,
+      body: `${stats.proposed} proposal(s) waiting for a person (${stats.rejected} rejected by the curator). Review them in /memory.`,
+      message: daemonMessage('memory_proposals_waiting', {
+        label, proposed: stats.proposed, rejected: stats.rejected,
       }),
-      // Anchor to THIS pass: /memory opens the detail of the run's decisions
-      // (rules added/merged/rejected) instead of the whole corpus. The
-      // run_id is the one set on the memory_audit rows by applyCuration.
       anchor: `/memory?run=${runId}`,
     });
   }
-  console.log(`[memory-curate] ${label}: ${rows.length} facts → +${stats.added} new, ${stats.merged} merge, ${stats.superseded} supersede, ${stats.rejected} reject`);
+  console.log(`[memory-curate] ${label}: ${rows.length} facts → ${stats.proposed} proposed, ${stats.rejected} reject`);
 }
 
 async function runSynthesisPass(requestedBy: ModelCallRequester = 'background'): Promise<void> {

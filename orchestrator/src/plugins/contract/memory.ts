@@ -6,6 +6,19 @@ export type MemoryOverview = {
   proposals: {
     id: number; hash: string; slug: string | null; scope: string; kind: string; text: string;
     rationale: string | null; count: number; ts: string;
+    agent: string | null; role: string | null; tier: string | null;
+    /** What accepting does: a new rule, or a change of the rule `targetText` quotes. */
+    action: 'new' | 'merge' | 'supersede' | 'update';
+    targetText: string | null;
+    /** Whom that rule reaches today. */
+    target: { scope: string; project: string | null; agent: string | null; role: string | null; tier: string } | null;
+    /** An `update`: the fields it sets; `intoText`: the rule that absorbs the target. */
+    change: {
+      scope?: string; project?: string | null; agent?: string | null; role?: string | null;
+      tier?: string; status?: string; intoText?: string | null;
+    } | null;
+    /** The rule changed since the proposal: it can only be rejected. */
+    stale: boolean;
   }[];
 };
 
@@ -13,7 +26,7 @@ export type MemorySearchResult = {
   q: string;
   count: number;
   truncated?: boolean;
-  hits: { scope: string; id: string; file: string; kind: string; text: string }[];
+  hits: { scope: string; id: string; file: string; kind: string; text: string; trust?: string }[];
 };
 
 /** A rule as a plugin sees it. */
@@ -32,6 +45,8 @@ export type PluginMemoryRule = Readonly<{
   source: string;
   /** Written by THIS plugin: `rules.rm` accepts it. */
   mine: boolean;
+  /** Provenance label (P07); never invented by the plugin payload. */
+  trust?: string;
 }>;
 
 export type PluginMemoryRuleInput = {
@@ -44,7 +59,7 @@ export type PluginMemoryRuleInput = {
   role?: string;
   /** `pitfall` (default), `decision` or `preference`. */
   kind?: 'pitfall' | 'decision' | 'preference';
-  /** `normal` (default) or `core` (superadmin caller only). */
+  /** `normal` (default). `core` is refused on the plugin path (person only). */
   tier?: 'normal' | 'core';
 };
 
@@ -62,7 +77,7 @@ export type PluginMemorySearchResult = MemorySearchResult;
 
 /** `code` of `PluginMemoryError`: `invalid` (input), `not_found`, `conflict`
  *  (the rule already exists on that scope), `forbidden` (not this plugin's
- *  rule, or a scope reserved to a superadmin). */
+ *  rule, or global/core which only a signed-in person may write). */
 export type PluginMemoryErrorCode = 'invalid' | 'not_found' | 'conflict' | 'forbidden';
 
 export type PluginMemoryEventKind = 'memory_rule_added' | 'memory_rule_removed';

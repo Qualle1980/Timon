@@ -74,6 +74,7 @@ import { CRASH_LOOP_HARD_CEILING, MAX_SYSTEM_REQUEUES, dbApi, type TaskRow, type
 import { diedOfSystemCause } from './crash-loop.js';
 import { isRequeueableInterruption, requeueBackoffMs, toInterruptionReason } from './interruption.js';
 import { presentInboxDigest, isUrgentReturn, returnPayloadOf, type ReturnPayload } from './wake-digest.js';
+import { hookWake, observe, runFieldsOf } from './supervision/hooks.js';
 import { planTodoClosure } from './todo-closure.js';
 import { originOfDigest, type UserEventOrigin } from './user-origin.js';
 import { completeRequestReplies, latestRequestMission, reconcileRequestReplies, requestDeliveryBatch } from './agent-request-replies.js';
@@ -91,6 +92,7 @@ import {
   sendToAgent,
   spawnAgent,
   stoppedByPerson,
+  isStopping,
   switchMissionBackend,
   loadConfig,
 } from './agent.js';
@@ -107,6 +109,7 @@ import { settingNum } from './settings.js';
 import { admitAgentMessage, clearAgentPairs, isHumanInput, resetAgentPairs } from './agent-pair-breaker.js';
 import { isMirrorTask } from './task-mirror.js';
 import { missionLastTurnFailed } from './task-close-evidence.js';
+import { rateLimitFromEvent } from './rate-limit.js';
 import { type BeforeLaunch, assertBackgroundCallStillAllowed, BackgroundCallWithdrawnError, backgroundCallStillAllowed, backgroundCallAllowed, backgroundCallMade, backgroundCallUnknown } from './background-model-calls.js';
 
 /** Aggregation window before a wake — absorbs bursts of task completions.
@@ -665,6 +668,7 @@ async function routeToOwnerMissions(
       }
       for (const m of msgs) dbApi.pickMessage(m.id);
       routeDeferrals.delete(missionId);
+      recordWakeEvidence(agent, msgs, 'delivered', `direct:${missionId}:${msgs.map((m) => m.id).join(',')}`);
       console.log(
         `[wake] ${agent}: ${msgs.length} msg(s) delivered into mission ${missionId.slice(0, 8)}`,
       );
@@ -872,6 +876,12 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
   const adm = canSpawnMission();
   if (!adm.ok) {
     st.backpressureRetries += 1;
+    recordWakeEvidence(
+      agent,
+      deliverable,
+      st.backpressureRetries > 1 ? 'retry' : 'backlog',
+      `backpressure:${agent}:${deliverable.map((m) => m.id).sort().join(',')}`,
+    );
     console.log(`[wake] wake ${agent} deferred (${st.backpressureRetries}×): ${adm.reason}`);
     if (st.backpressureRetries >= MAX_BACKPRESSURE_RETRIES && !st.backpressureEscalated) {
       st.backpressureEscalated = true;
@@ -992,6 +1002,12 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
     st.lastWakeAt = spawnedAt;
     st.spawnFailures = 0;
     st.retryAfter = 0;
+    recordWakeEvidence(
+      agent,
+      deliverable,
+      'delivered',
+      `spawn:${missionId}:${deliverable.map((m) => m.id).join(',')}`,
+    );
     console.log(`[wake] wake ${agent} (mission ${missionId.slice(0, 8)}, ${deliverable.length} msg delivereds)`);
   } catch (err) {
     if (err instanceof MissionStoppedError) {
@@ -999,6 +1015,12 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
       console.log(`[wake] wake ${agent} stopped by a person while it launched: ${unrouted.length} msg(s) wait for the next one`);
       return;
     }
+    recordWakeEvidence(
+      agent,
+      deliverable,
+      'error',
+      `spawn-fail:${agent}:${deliverable.map((m) => m.id).sort().join(',')}:${st.spawnFailures + 1}`,
+    );
     recordSpawnFailure(agent, st, deliverable, err);
   }
 }
@@ -1028,6 +1050,70 @@ function deliveryOwner(batch: AgentMessageRow[]): string | null {
     if (owner) return owner;
   }
   return null;
+}
+
+/** Verified owner of one cause (message); null when unknown. */
+function causeOwner(m: AgentMessageRow): string | null {
+  if (m.owner_user_id) return m.owner_user_id;
+  // A request carries its owner itself (as in the batch owner above): never inferred from missions.
+  if (m.kind === 'request') return null;
+  const task = returnPayloadOf(m)?.task_id ? dbApi.getTask(returnPayloadOf(m)!.task_id!) : null;
+  return task?.owner_user_id
+    ?? dbApi.missionOwnerId(m.from_mission)
+    ?? (m.to_mission ? dbApi.missionOwnerId(m.to_mission) : null);
+}
+
+function causeKeyOf(m: AgentMessageRow): string {
+  return returnPayloadOf(m)?.task_id ?? (m.kind === 'request' ? `request:${m.id}` : `msg:${m.id}`);
+}
+
+/**
+ * One wake evidence row per cause. Mixed/unclear owner across the batch →
+ * a single unassigned bump (null owner) and no per-cause rows.
+ * Supervision-only: lookups and hooks run inside observe so a throw never
+ * turns a delivered wake into a spawn failure.
+ */
+export function recordWakeEvidence(
+  agent: string,
+  batch: AgentMessageRow[],
+  wakeClass: 'delivered' | 'error' | 'backlog' | 'retry',
+  deliveryId: string,
+): void {
+  observe('wake.recordWakeEvidence', () => {
+    const owners = new Set<string>();
+    let unclear = false;
+    for (const m of batch) {
+      const o = causeOwner(m);
+      if (!o) { unclear = true; break; }
+      owners.add(o);
+    }
+    if (unclear || owners.size !== 1) {
+      hookWake({
+        deliveryId,
+        ownerUserId: null,
+        agent,
+        causeKey: 'mixed',
+        class: wakeClass,
+      });
+      return;
+    }
+    const owner = [...owners][0]!;
+    const seen = new Set<string>();
+    for (const m of batch) {
+      const cause = causeKeyOf(m);
+      if (seen.has(cause)) continue;
+      seen.add(cause);
+      const task = returnPayloadOf(m)?.task_id ? dbApi.getTask(returnPayloadOf(m)!.task_id!) : null;
+      hookWake({
+        deliveryId: `${deliveryId}:${cause}`,
+        ownerUserId: owner,
+        agent,
+        causeKey: cause,
+        class: wakeClass,
+        ...runFieldsOf(task?.mission_id ?? m.to_mission ?? m.from_mission),
+      });
+    }
+  });
 }
 
 /** A wake spawn threw. Back off, and past the ceiling give the batch up: the
@@ -1419,6 +1505,25 @@ export const CLOSURE_QUESTION =
   '- If yes, close the task now with `kanban_mark_as_done` (comment mandatory).\n' +
   '- If not, finish your work, then close the task.';
 
+type TurnInputPayload = { message?: { content?: unknown }; origin?: { kind?: string; turn_retry?: unknown } };
+
+function isTurnInput(p: TurnInputPayload): boolean {
+  const content = p.message?.content;
+  return p.origin?.turn_retry === undefined && !(Array.isArray(content)
+    && content.every((block: { type?: unknown } | null) => block?.type === 'tool_result'));
+}
+
+function isClosureQuestion(p: TurnInputPayload): boolean {
+  return p.origin?.kind === 'system' && p.message?.content === CLOSURE_QUESTION;
+}
+
+function turnInputsAfter(missionId: string, eventId: number): TurnInputPayload[] {
+  const rows = dbApi.scanMissionEvents(missionId, {
+    where: "type = 'user' AND id > ?", params: [eventId], order: 'ASC', columns: 'id, payload',
+  }) as { payload: string }[];
+  return rows.map((row) => JSON.parse(row.payload) as TurnInputPayload).filter(isTurnInput);
+}
+
 /**
  * A task mission ended its turn without closing its task: ask the agent, who
  * is the one that knows, instead of deciding for it (TIM-0092). Without this,
@@ -1465,16 +1570,24 @@ export async function askUnclosedTaskMission(
   }
   // A question lost on the way is not one the agent ignored.
   if (spent) return false;
-  closureQuestions.set(missionId, { ...count, asked: count.asked + 1 });
+  count.asked += 1;
+  closureQuestions.set(missionId, count);
   let launched = false;
   // The turn before the question: the question's own failure says nothing about the work.
   const workFailed = missionLastTurnFailed(missionId);
+  const beforeQuestion = dbApi.getLastEventId(missionId);
   // Kept for the replays of this turn: each is one more call, and the setting may be withdrawn meanwhile.
   const beforeLaunch: BeforeLaunch = (opts) => {
     try {
       assertBackgroundCallStillAllowed('closure_question');
     } catch (err) {
-      if (!workFailed) dbApi.markMissionClosureRefused(missionId);
+      if (!workFailed) {
+        // A newer input may already be running when this question's retry is refused.
+        const inputs = turnInputsAfter(missionId, beforeQuestion);
+        if (inputs.length === 0 || (launched && inputs.length === 1 && isClosureQuestion(inputs[0]!))) {
+          dbApi.markMissionClosureRefused(missionId);
+        }
+      }
       throw err;
     }
     if (opts?.checkOnly) return;
@@ -1483,28 +1596,27 @@ export async function askUnclosedTaskMission(
   };
   try {
     const outcome = await send(missionId, CLOSURE_QUESTION, beforeLaunch);
-    // Not sent: another turn is in the way, and its end asks again.
-    if (outcome === 'turn_in_flight' && !launched) {
-      closureQuestions.set(missionId, count);
+    // These outcomes leave the question available for a later turn.
+    if (outcome === 'no_live_process' || (outcome === 'turn_in_flight' && !launched)) {
+      count.asked -= 1;
       return false;
     }
     const delivered = outcome === 'delivered';
     if (delivered) {
-      const now = closureQuestions.get(missionId);
-      if (now) now.delivered += 1;
+      count.delivered += 1;
       backgroundCallMade('closure_question');
     } else {
       backgroundCallUnknown('closure_question');
     }
     return delivered;
   } catch (err) {
-    // Withdrawn while it was being set up: nothing was sent.
     if (err instanceof BackgroundCallWithdrawnError) {
-      closureQuestions.set(missionId, count);
+      count.asked -= 1;
       return false;
     }
     console.error(`[wake] closure question failed ${missionId}: ${(err as Error).message}`);
-    backgroundCallUnknown('closure_question');
+    if (launched) backgroundCallUnknown('closure_question');
+    else count.asked -= 1;
     return false;
   }
 }
@@ -1514,35 +1626,65 @@ export async function askUnclosedTaskMission(
  * daemon restarts: the one it was launched with died with that daemon.
  */
 export function reattachedTurnGuard(missionId: string): BeforeLaunch | undefined {
+  return reattachedTurnState(missionId).beforeLaunch;
+}
+
+export function reattachedTurnState(missionId: string): { beforeLaunch?: BeforeLaunch; continuingFallback: boolean } {
   const m = dbApi.getMission(missionId);
-  if (!m) return undefined;
-  type Input = { message?: { content?: unknown }; origin?: { kind?: string; turn_retry?: unknown }; timon_retry?: unknown; timon_steered?: unknown };
-  const rows = dbApi.listEvents(missionId).filter((row) => row.type === 'user' || row.type === 'result')
-    .map((row) => ({ id: row.id, type: row.type, p: JSON.parse(row.payload) as Input }));
+  if (!m) return { continuingFallback: false };
+  type TurnEvent = TurnInputPayload & {
+    timon_retry?: unknown; timon_steered?: unknown; timon_echo?: unknown;
+    cause?: string; cause_detail?: string; previous_backend?: string; context_mode?: string;
+  };
+  const rows = dbApi.listEvents(missionId)
+    .filter((row) => row.type === 'user' || row.type === 'result' || row.type === 'backend_switch' || row.type === 'turn_retry_abandoned')
+    .map((row) => ({ id: row.id, type: row.type, p: JSON.parse(row.payload) as TurnEvent }));
+  // A successful switch from fallbackRejectedChat resumes the rejected input without logging it again.
+  const continued = new Set<number>();
+  let lastResultId = -1;
+  for (const [i, row] of rows.entries()) {
+    if (row.type === 'result') lastResultId = row.id;
+    const p = row.p;
+    if (row.type !== 'backend_switch' || p.cause !== 'fallback' || p.context_mode === 'pending'
+      || (p.cause_detail !== `${p.previous_backend} rate_limit` && p.cause_detail !== `${p.previous_backend} exhausted`)) continue;
+    for (let j = i - 1; j >= 0; j -= 1) {
+      const previous = rows[j]!;
+      if (previous.type !== 'result') break;
+      if (j !== i - 1 && !rateLimitFromEvent(previous.type, previous.p)) break;
+      continued.add(previous.id);
+    }
+  }
+  const continuingFallback = continued.has(lastResultId);
   // A tool result is a `user` row too, and no input of a turn.
-  const inputs = rows.filter((row) => row.type === 'user' && row.p.origin?.turn_retry === undefined
-    && !(Array.isArray(row.p.message?.content)
-      && (row.p.message.content as { type?: unknown }[]).every((block) => block?.type === 'tool_result')));
+  const inputs = rows.filter((row) => row.type === 'user' && isTurnInput(row.p));
   // Each turn that ended took one input: what is left is the running one, then those that waited.
-  // A failure to be replayed ends its turn only once another input came instead of the replay.
-  const ended = rows.filter((row, i) => row.type === 'result' && row.p.timon_steered !== true
-    && (!row.p.timon_retry || inputs.includes(rows.slice(i + 1).find((next) => next.type === 'user')!))).length;
+  // A retryable failure ends its turn when its replay is abandoned or replaced by new input.
+  const ended = rows.filter((row, i) => {
+    if (row.type !== 'result' || row.p.timon_steered === true || row.p.timon_echo === true || continued.has(row.id)) return false;
+    if (!row.p.timon_retry) return true;
+    const next = rows.slice(i + 1).find((event) => event.type === 'user' || event.type === 'turn_retry_abandoned');
+    return next !== undefined && (next.type === 'turn_retry_abandoned' || inputs.includes(next));
+  }).length;
   const question = inputs.slice(Math.min(ended, Math.max(0, inputs.length - 1)))
-    .find((row) => row.p.origin?.kind === 'system' && row.p.message?.content === CLOSURE_QUESTION);
+    .find((row) => isClosureQuestion(row.p));
   const reason = question ? 'closure_question' : m.source_channel === 'librarian' && ended === 0 ? 'librarian' : null;
-  if (!reason) return undefined;
+  if (!reason) return { continuingFallback };
   // The result before the question: what followed says nothing about the work.
   const workFailed = question && missionLastTurnFailed(missionId, question.id);
-  return (opts) => {
+  const beforeReattach = rows.at(-1)?.id ?? 0;
+  const beforeLaunch: BeforeLaunch = (opts) => {
     try {
       assertBackgroundCallStillAllowed(reason);
     } catch (err) {
-      if (question && !workFailed) dbApi.markMissionClosureRefused(missionId);
+      if (question && !workFailed && turnInputsAfter(missionId, beforeReattach).length === 0) {
+        dbApi.markMissionClosureRefused(missionId);
+      }
       throw err;
     }
     // Its first call was counted before the restart; whatever launches now is one more.
     if (!opts?.checkOnly) backgroundCallUnknown(reason);
   };
+  return { beforeLaunch, continuingFallback };
 }
 
 /** A turn started: the mission is working again, whatever it ignored before. */
@@ -1700,7 +1842,9 @@ export function startWake(): () => void {
       // carries the return, the request reply and the wake (TODO #568).
       if (ev.outcome === 'cancelled') return;
       try {
-        if (!ev.notSent) completeRequestReplies(ev.missionId, ev.outcome);
+        // A failed turn of a mission being stopped is settled by its
+        // `mission_complete`, which carries the stop's reason (a stop is not failed work).
+        if (!ev.notSent && !ev.stopping) completeRequestReplies(ev.missionId, ev.outcome);
         // A turn that ends on a failure (quota exit) is not a
         // return: the process died without producing anything, and it is the
         // mission's finalisation that will tell the pilot what happened.
@@ -1735,7 +1879,7 @@ export function startWake(): () => void {
       }
     } else if (ev.kind === 'mission_complete') {
       try {
-        completeRequestReplies(ev.missionId, ev.status);
+        completeRequestReplies(ev.missionId, ev.status, { reason: ev.reason ?? null, fromSweep: ev.fromSweep === true });
         handleMissionComplete(ev.missionId, ev.status);
       } catch (err) {
         console.error(`[wake] mission_complete handler error ${ev.missionId}: ${(err as Error).message}`);
@@ -1755,7 +1899,7 @@ export function startWake(): () => void {
     }
   };
   bus.on('event', onBusEvent);
-  try { reconcileRequestReplies(); }
+  try { reconcileRequestReplies(true); }
   catch (err) { console.error(`[wake] request reconciliation failed: ${(err as Error).message}`); }
 
   // Boot sweep: inboxes accumulated during downtime do not re-emit
@@ -1807,7 +1951,7 @@ export function startWake(): () => void {
   // invisible here. The BLOCKED-task sweep stays at boot (durable state
   // re-derived), no need to replay it on every tick.
   const sweeper = setInterval(() => {
-    try { reconcileRequestReplies(); }
+    try { reconcileRequestReplies(false, isStopping); }
     catch (err) { console.error(`[wake] request reconciliation failed: ${(err as Error).message}`); }
     sweepInboxes('recurring sweep');
   }, SWEEP_INTERVAL_MS());

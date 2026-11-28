@@ -8,7 +8,7 @@
 import type { Request, Response, Router } from 'express';
 import { dbApi } from '../../db.js';
 import { getBrowserSession, listBrowserSessions, startBrowserSession, stopBrowserSession } from '../../browser-sessions.js';
-import { viewerFromRequest } from '../../users/identity.js';
+import { isPersonAuth, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { apiError } from '../../api-error.js';
 
@@ -42,7 +42,19 @@ export function registerRoutes(app: Router): void {
         res.status(404).json(apiError('not_found', 'not found'));
         return;
       }
-      res.json({ session: await startBrowserSession(req.params.slug, viewer) });
+      // A person's signed-in request is the approval. An agent token needs the
+      // browser_start permission card (or a clear refusal) — P24.4.
+      const mission = req.auth?.missionId
+        ? scopedDb(viewer).getMission(req.auth.missionId)
+        : null;
+      const session = await startBrowserSession(req.params.slug, viewer, {
+        caller: {
+          person: isPersonAuth(req.auth),
+          missionId: req.auth?.missionId ?? null,
+          agent: mission?.agent_name ?? null,
+        },
+      });
+      res.json({ session });
     } catch (err) { res.status(400).json(apiError('browser_start_failed', (err as Error).message, { detail: (err as Error).message })); }
   });
 

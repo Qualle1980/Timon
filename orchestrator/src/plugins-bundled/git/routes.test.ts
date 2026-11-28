@@ -219,8 +219,13 @@ test('every git route refuses wrong types and unknown fields with a 400', async 
 test('well-formed requests still reach git', async () => {
   assert.equal((await post('/api/git-remote/gitproj/fetch', {})).status, 200);
   assert.equal((await fetch(`${base}/api/git-remote/gitproj/fetch`, { method: 'POST', headers: auth })).status, 200);
+  // main / the default branch are refused; a feature branch still pushes.
+  assert.equal((await post('/api/git-remote/gitproj/push', { branch: 'main' })).status, 403);
+  if (!git(work, 'branch', '--list', 'topic')) git(work, 'branch', 'topic');
+  git(work, 'checkout', '-q', 'topic');
   assert.equal((await post('/api/git-remote/gitproj/push', { branch: '' })).status, 200);
-  assert.equal((await post('/api/git-remote/gitproj/push', { branch: 'main' })).status, 200);
+  assert.equal((await post('/api/git-remote/gitproj/push', { branch: 'topic' })).status, 200);
+  git(work, 'checkout', '-q', 'main');
   assert.equal((await fetch(`${base}/api/git/status?slug=gitproj`, { headers: auth })).status, 200);
   const agent = await fetch(`${base}/api/agents/nobody/git`, { headers: auth });
   assert.equal(agent.status, 200);
@@ -240,6 +245,78 @@ test('well-formed requests still reach git', async () => {
   assert.equal((await post('/api/git/checkout', { slug: 'gitproj', branch: 'main' })).status, 200);
   assert.equal((await post('/api/git/delete-branch', { slug: 'gitproj', branch: 'gone', force: false })).status, 200);
   assert.equal(git(work, 'branch', '--list', 'gone'), '');
+});
+
+// P24.5: a configured mapping (`remote.<name>.push`) must not send a checked
+// feature branch onto the remote's default branch.
+test('a configured mapping does not carry a feature branch onto main', async () => {
+  const mainBefore = git(bare, 'rev-parse', 'refs/heads/main');
+  if (!git(work, 'branch', '--list', 'mapped')) git(work, 'branch', 'mapped');
+  git(work, 'checkout', '-q', 'mapped');
+  writeFileSync(join(work, 'mapped-file'), 'm');
+  git(work, 'add', '.');
+  git(work, 'commit', '-qm', 'mapped');
+  git(work, 'checkout', '-q', 'main');
+  git(work, 'config', 'remote.origin.push', 'refs/heads/mapped:refs/heads/main');
+  try {
+    const r = await post('/api/git-remote/gitproj/push', { branch: 'mapped' });
+    assert.equal(git(bare, 'rev-parse', 'refs/heads/main'), mainBefore, `main unchanged (status ${r.status})`);
+    assert.equal(r.status, 200);
+    assert.equal(git(bare, 'rev-parse', 'refs/heads/mapped'), git(work, 'rev-parse', 'mapped'));
+  } finally {
+    git(work, 'config', '--unset-all', 'remote.origin.push');
+  }
+});
+
+// P24.5: the upload goes from the folder the check looked at, even when the
+// project's folder is changed in between.
+test('the upload uses the checked folder, not the project folder read again', async () => {
+  const { push: gitRemotePush } = await import('../../gitremote.js');
+  const root = mkdtempSync(join(tmpdir(), 'timon-git-swap-'));
+  try {
+    const make = (name: string) => {
+      const b = join(root, `${name}.git`);
+      const w = join(root, name);
+      execFileSync('git', ['init', '-q', '--bare', '-b', 'main', b]);
+      execFileSync('git', ['init', '-q', '-b', 'main', w]);
+      git(w, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', name);
+      git(w, 'remote', 'add', 'origin', b);
+      git(w, 'branch', 'topic');
+      return { b, w };
+    };
+    const a = make('a');
+    const other = make('b');
+    writeMeta('swapproj', { cwd: other.w });
+    await gitRemotePush('swapproj', 'topic', undefined, undefined, { cwd: a.w });
+    assert.equal(git(a.b, 'rev-parse', 'refs/heads/topic'), git(a.w, 'rev-parse', 'topic'));
+    assert.equal(git(other.b, 'for-each-ref', 'refs/heads/topic'), '', 'nothing reached the other folder\'s remote');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// P24.5: a remote edit queued behind the lock of checkout A edits A, even when
+// the project's folder moved to B meanwhile.
+test('a remote edit uses the checkout it was locked on, not the project folder read again', async () => {
+  const { setRemoteUrl } = await import('../../gitremote.js');
+  const root = mkdtempSync(join(tmpdir(), 'timon-git-seturl-'));
+  try {
+    const make = (name: string) => {
+      const w = join(root, name);
+      execFileSync('git', ['init', '-q', '-b', 'main', w]);
+      git(w, 'remote', 'add', 'origin', join(root, `${name}-origin.git`));
+      return w;
+    };
+    const a = make('a');
+    const b = make('b');
+    writeMeta('seturlproj', { cwd: b });
+    const target = join(root, 'new-origin.git');
+    await setRemoteUrl('seturlproj', { name: 'origin', url: target, check: false }, undefined, { cwd: a });
+    assert.equal(git(a, 'remote', 'get-url', 'origin'), target);
+    assert.equal(git(b, 'remote', 'get-url', 'origin'), join(root, 'b-origin.git'), 'the other checkout is untouched');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // The client keeps its last known state on a failed read, and reads a 200 as a
@@ -822,8 +899,9 @@ test('the repos route refuses an anonymous caller, even when the middleware lets
   assert.deepEqual(await r.json(), { error: 'unauthorized' });
 });
 
-// A repository with two remotes: `origin`, which `main` tracks, and an empty
-// `mirror`. The push can target either; only `origin` stays the upstream.
+// A repository with two remotes: `origin`, which feature branch `topic` tracks,
+// and an empty `mirror`. Pushing `main` is refused; `topic` can target either
+// remote, and only `origin` stays the upstream.
 const two = mkdtempSync(join(tmpdir(), 'timon-git-two-remotes-'));
 const twoOrigin = join(two, 'origin.git');
 const twoMirror = join(two, 'mirror.git');
@@ -834,9 +912,14 @@ initRepo(twoWork);
 git(twoWork, 'remote', 'add', 'origin', twoOrigin);
 git(twoWork, 'push', '-q', '-u', 'origin', 'main');
 git(twoWork, 'remote', 'add', 'mirror', twoMirror);
+git(twoWork, 'checkout', '-qb', 'topic');
 writeFileSync(join(twoWork, 'g'), 'second');
 git(twoWork, 'add', '.');
 git(twoWork, 'commit', '-qm', 'second');
+git(twoWork, 'push', '-q', '-u', 'origin', 'topic');
+writeFileSync(join(twoWork, 'g2'), 'ahead');
+git(twoWork, 'add', '.');
+git(twoWork, 'commit', '-qm', 'ahead on topic');
 writeMeta('twoproj', { cwd: twoWork });
 test.after(() => { rmSync(two, { recursive: true, force: true }); });
 
@@ -848,56 +931,119 @@ test('the status counts what each remote lacks; a branch absent from one says so
   assert.equal(r.status, 200);
   const { git: s } = await r.json() as TwoStatus;
   assert.equal(s.remote_name, 'origin');
-  assert.deepEqual(s.remotes, [
-    { name: 'mirror', url: twoMirror, web: null, branches: [{ name: 'main', published: false, ahead: null }] },
-    { name: 'origin', url: twoOrigin, web: null, branches: [{ name: 'main', published: true, ahead: 1 }] },
-  ]);
+  const byName = Object.fromEntries(s.remotes.map((t) => [t.name, t]));
+  assert.equal(byName.mirror?.url, twoMirror);
+  assert.equal(byName.origin?.url, twoOrigin);
+  assert.deepEqual(byName.mirror?.branches.find((b) => b.name === 'topic'), { name: 'topic', published: false, ahead: null });
+  assert.deepEqual(byName.origin?.branches.find((b) => b.name === 'topic'), { name: 'topic', published: true, ahead: 1 });
 });
 
 test('push to a second remote publishes there and leaves the upstream alone', async () => {
-  const originHead = git(twoOrigin, 'rev-parse', 'refs/heads/main');
-  const r = await post('/api/git-remote/twoproj/push', { branch: 'main', remote: 'mirror' });
+  const originHead = git(twoOrigin, 'rev-parse', 'refs/heads/topic');
+  assert.equal((await post('/api/git-remote/twoproj/push', { branch: 'main', remote: 'mirror' })).status, 403);
+  const r = await post('/api/git-remote/twoproj/push', { branch: 'topic', remote: 'mirror' });
   assert.equal(r.status, 200);
   const { git: s } = await r.json() as TwoStatus;
-  assert.equal(git(twoMirror, 'rev-parse', 'refs/heads/main'), git(twoWork, 'rev-parse', 'HEAD'));
-  assert.equal(git(twoOrigin, 'rev-parse', 'refs/heads/main'), originHead, 'origin did not move');
-  assert.equal(git(twoWork, 'rev-parse', '--abbrev-ref', 'main@{upstream}'), 'origin/main');
-  assert.equal(s.upstream, 'origin/main');
+  assert.equal(git(twoMirror, 'rev-parse', 'refs/heads/topic'), git(twoWork, 'rev-parse', 'HEAD'));
+  assert.equal(git(twoOrigin, 'rev-parse', 'refs/heads/topic'), originHead, 'origin did not move');
+  assert.equal(git(twoWork, 'rev-parse', '--abbrev-ref', 'topic@{upstream}'), 'origin/topic');
+  assert.equal(s.upstream, 'origin/topic');
   assert.equal(s.ahead, 1, 'still one commit to push to the upstream');
-  assert.deepEqual(s.remotes.map((t) => [t.name, t.branches[0]]), [
-    ['mirror', { name: 'main', published: true, ahead: 0 }],
-    ['origin', { name: 'main', published: true, ahead: 1 }],
+  // By name, not position: branches are listed newest commit first, and main and topic
+  // can share one committer second (then git orders them by name, main first).
+  assert.deepEqual(s.remotes.map((t) => [t.name, t.branches.find((b) => b.name === 'topic')]), [
+    ['mirror', { name: 'topic', published: true, ahead: 0 }],
+    ['origin', { name: 'topic', published: true, ahead: 1 }],
   ]);
   // Naming the upstream itself is the historical push.
   const up = await post('/api/git-remote/twoproj/push', { remote: 'origin' });
   assert.equal(up.status, 200);
-  assert.equal(git(twoOrigin, 'rev-parse', 'refs/heads/main'), git(twoWork, 'rev-parse', 'HEAD'));
+  assert.equal(git(twoOrigin, 'rev-parse', 'refs/heads/topic'), git(twoWork, 'rev-parse', 'HEAD'));
 });
 
 test('push refuses a remote the repository does not declare, or a malformed one', async () => {
   const before = git(twoMirror, 'for-each-ref', '--format=%(refname) %(objectname)');
-  const unknown = await post('/api/git-remote/twoproj/push', { branch: 'main', remote: 'elsewhere' });
+  const unknown = await post('/api/git-remote/twoproj/push', { branch: 'topic', remote: 'elsewhere' });
   assert.equal(unknown.status, 400);
   assert.match((await unknown.json() as { error: string }).error, /remote "elsewhere" not found/);
   for (const remote of ['--force', '-u', '../x', '', 'a b', 7]) {
-    const r = await post('/api/git-remote/twoproj/push', { branch: 'main', remote });
+    const r = await post('/api/git-remote/twoproj/push', { branch: 'topic', remote });
     assert.equal(r.status, 400, `remote ${JSON.stringify(remote)}`);
   }
   assert.equal(git(twoMirror, 'for-each-ref', '--format=%(refname) %(objectname)'), before);
+});
+
+// P24.5: the dialog names a destination. If the remote was pointed elsewhere
+// while it was open, the upload is refused instead of going to the new place.
+test('the upload refuses when the remote no longer points where the dialog showed', async () => {
+  const mirrorBefore = git(twoMirror, 'for-each-ref', '--format=%(refname) %(objectname)');
+  const originBefore = git(twoOrigin, 'for-each-ref', '--format=%(refname) %(objectname)');
+  // origin: a remote with a default branch (the mirror has branches but no HEAD, refused anyway).
+  const moved = await post('/api/git-remote/twoproj/push', { branch: 'topic', remote: 'origin', url: twoMirror });
+  assert.equal(moved.status, 409, await moved.clone().text());
+  assert.equal((await moved.json() as { code: string }).code, 'git_push_destination_changed');
+  assert.equal(git(twoMirror, 'for-each-ref', '--format=%(refname) %(objectname)'), mirrorBefore);
+  assert.equal(git(twoOrigin, 'for-each-ref', '--format=%(refname) %(objectname)'), originBefore);
+  const same = await post('/api/git-remote/twoproj/push', { branch: 'topic', remote: 'origin', url: twoOrigin });
+  assert.equal(same.status, 200, await same.clone().text());
+  assert.equal((await post('/api/git-remote/twoproj/push', { branch: 'topic', url: 'x'.repeat(5000) })).status, 400, 'an oversized url is refused');
+});
+
+// Two push urls: git sends to both, no single address can be confirmed. The
+// status shows none and the server refuses any url a dialog sends for it.
+test('a remote with several upload addresses shows none and is refused', async () => {
+  git(twoWork, 'remote', 'add', 'multi', twoOrigin);
+  git(twoWork, 'remote', 'set-url', '--add', '--push', 'multi', twoOrigin);
+  git(twoWork, 'remote', 'set-url', '--add', '--push', 'multi', twoMirror);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 3100));
+    const r = await fetch(`${base}/api/git-remote/twoproj`, { headers: auth });
+    const { git: s } = await r.json() as TwoStatus;
+    const entry = s.remotes.find((t) => t.name === 'multi');
+    assert.ok(entry, 'the remote is listed');
+    assert.equal(entry.url, null, 'no single address is shown');
+    const sent = await post('/api/git-remote/twoproj/push', { branch: 'topic', remote: 'multi', url: twoOrigin });
+    assert.notEqual(sent.status, 200, await sent.clone().text());
+  } finally {
+    git(twoWork, 'remote', 'remove', 'multi');
+  }
+});
+
+// An alias (`url.<base>.insteadOf`) keeps the configured string while git
+// sends elsewhere: only the address git really uses counts, in the status the
+// dialog shows and in the comparison.
+test('the upload compares the address git uses, not the configured alias', async () => {
+  git(twoWork, 'remote', 'add', 'aliased', 'timonalias:');
+  git(twoWork, 'config', `url.${twoOrigin}.insteadOf`, 'timonalias:');
+  try {
+    // The status is cached for 3 s; the remote was added behind its back.
+    await new Promise((resolve) => setTimeout(resolve, 3100));
+    const r = await fetch(`${base}/api/git-remote/twoproj`, { headers: auth });
+    const { git: s } = await r.json() as TwoStatus;
+    const shown = s.remotes.find((t) => t.name === 'aliased')?.url;
+    assert.ok(shown && shown !== 'timonalias:', `the status shows the resolved address: ${shown}`);
+    const alias = await post('/api/git-remote/twoproj/push', { branch: 'topic', remote: 'aliased', url: 'timonalias:' });
+    assert.equal(alias.status, 409, await alias.clone().text());
+    const real = await post('/api/git-remote/twoproj/push', { branch: 'topic', remote: 'aliased', url: shown });
+    assert.equal(real.status, 200, await real.clone().text());
+  } finally {
+    git(twoWork, 'config', '--unset', `url.${twoOrigin}.insteadOf`);
+    git(twoWork, 'remote', 'remove', 'aliased');
+  }
 });
 
 test('push to a named remote refuses an anonymous caller and an account without projects:manage', async () => {
   writeFileSync(join(twoWork, 'h'), 'third');
   git(twoWork, 'add', '.');
   git(twoWork, 'commit', '-qm', 'third');
-  const before = git(twoMirror, 'rev-parse', 'refs/heads/main');
+  const before = git(twoMirror, 'rev-parse', 'refs/heads/topic');
   const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ remote: 'mirror' }) };
   assert.equal((await fetch(`${base}/api/git-remote/twoproj/push`, init)).status, 401);
   const anon = await fetch(`${openBase}/api/git-remote/twoproj/push`, init);
   assert.equal(anon.status, 401);
   assert.deepEqual(await anon.json(), { error: 'unauthorized' });
   assert.equal((await send('POST', '/api/git-remote/twoproj/push', { remote: 'mirror' }, readerBase)).status, 403);
-  assert.equal(git(twoMirror, 'rev-parse', 'refs/heads/main'), before, 'nothing went out');
+  assert.equal(git(twoMirror, 'rev-parse', 'refs/heads/topic'), before, 'nothing went out');
 });
 
 test('a named remote works on a nested repository too', async () => {
@@ -914,6 +1060,6 @@ test('a named remote works on a nested repository too', async () => {
   assert.equal(git(b, 'rev-parse', `refs/heads/${branch}`), git(notes, 'rev-parse', 'HEAD'));
   assert.equal(git(a, 'for-each-ref'), '', 'the first remote received nothing');
   assert.equal(git(notes, 'config', '--default', '', '--get', `branch.${branch}.remote`), '', 'no upstream was set');
-  // The root repository has no such remote.
-  assert.equal((await post('/api/git-remote/multiproj/push', { remote: 'b' })).status, 400);
+  // The root repository has no such remote (feature branch so the gate does not fire first).
+  assert.equal((await post('/api/git-remote/multiproj/push', { branch: 'topic', remote: 'b' })).status, 400);
 });

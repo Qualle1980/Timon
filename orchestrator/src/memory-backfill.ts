@@ -3,27 +3,26 @@
  * nightly curation that starts from raw facts). Per scope (a project, or the global
  * scope), the model is given ALL the active rules of the scope with their [id],
  * and it decides for each: update (re-tier / re-scope), merge (into another one),
- * archive (trivial/obsolete), or keep. Non-destructive: merge/archive set the
- * rule to `archived` (kept), never DELETE.
+ * archive (trivial/obsolete), or keep. Every decision but `keep` becomes a
+ * proposal: the rules are text a mission may have influenced, and the model
+ * reads them, so nothing it answers changes a rule until a person accepts it.
  *
  * Also serves to fix the historical problem of `global` rules that are in
  * fact project-specific (re-scope to the right project).
  *
- * Safety (see advisor): `dryRun` mode that RETURNS the decisions without writing
- * anything → pilot on 1 scope, inspection, THEN full. A `timon.db` snapshot to take
- * BEFORE, by the human. Per scope (never a single prompt over 924 rules).
+ * `dryRun` returns the decisions without storing a proposal. Per scope (never a
+ * single prompt over 924 rules).
  *
  * One-shot Sonnet under a CLI subscription (not the API). Triggered manually via
  * POST /api/memory/backfill — no nightly job.
  */
 import { randomUUID } from 'node:crypto';
-import { dbApi, type MemoryRuleRow } from './db.js';
+import { db, dbApi, memoryRuleState, type MemoryRuleChange, type MemoryRuleRow } from './db.js';
 import { loadConfig, type AgentConfig } from './agent.js';
 import { readMeta, listProjects } from './projects.js';
 import { oneShotPrompt } from './summary.js';
 import { getRole } from './agent-roles.js';
 import { settingNum, settingStr } from './settings.js';
-import { reviseMemoryRule } from './memory-session-fence.js';
 import { oneShotTarget } from './backends/index.js';
 
 const MAX_RULES_PER_SCOPE = 80; // bounds the prompt; beyond that, processed in batches
@@ -45,7 +44,7 @@ export type BackfillScopeResult = {
   label: string;
   ruleCount: number;
   decisions: Array<BackfillDecision & { ruleText: string }>;
-  applied: boolean;
+  /** Proposals stored by this run; all zero on a dry run. */
   stats: { updated: number; merged: number; archived: number; kept: number };
 };
 
@@ -118,7 +117,7 @@ export async function backfillScope(
   ).filter((r) => r.status === 'active').slice(0, MAX_RULES_PER_SCOPE);
 
   const empty: BackfillScopeResult = {
-    scope, label, ruleCount: rules.length, decisions: [], applied: false,
+    scope, label, ruleCount: rules.length, decisions: [],
     stats: { updated: 0, merged: 0, archived: 0, kept: 0 },
   };
   if (rules.length === 0) return empty;
@@ -141,15 +140,15 @@ export async function backfillScope(
   const withText = decisions.map((d) => ({ ...d, ruleText: byId.get(d.id)!.text }));
 
   if (opts.dryRun) {
-    return { ...empty, decisions: withText, applied: false };
+    return { ...empty, decisions: withText };
   }
 
   const runId = opts.runId ?? randomUUID();
   const stats = applyBackfillDecisions(decisions, rules, scope, slug, validSlugs, runId);
-  return { ...empty, decisions: withText, applied: true, stats };
+  return { ...empty, decisions: withText, stats };
 }
 
-/** Applies the backfill decisions of one scope; logs each in memory_audit. */
+/** Stores the backfill decisions of one scope as proposals; logs each in memory_audit. */
 export function applyBackfillDecisions(
   decisions: BackfillDecision[],
   rules: MemoryRuleRow[],
@@ -159,60 +158,61 @@ export function applyBackfillDecisions(
   runId: string,
 ): BackfillScopeResult['stats'] {
   const byId = new Map(rules.map((r) => [r.id, r]));
-  // Archiving or re-scoping takes the rule away from agents it reached: they
-  // start a fresh conversation (memory-session-fence.ts). A re-tier fences nobody.
-  const fresh = (id: number, patch: Parameters<typeof dbApi.updateRule>[1]): void => {
-    const agents = reviseMemoryRule(id, patch)?.freshConversation ?? [];
-    if (agents.length) console.log(`[memory-backfill] rule #${id} changed — fresh conversation for ${agents.join(', ')}`);
-  };
   let coreActive = rules.filter((r) => r.tier === 'core').length;
   const stats = { updated: 0, merged: 0, archived: 0, kept: 0 };
-  for (const d of decisions) {
-    const rule = byId.get(d.id)!;
-    const audit = { runId, scope, project: slug, agent: null as string | null };
-    if (d.action === 'keep') { stats.kept++; continue; }
-    if (d.action === 'archive') {
-      fresh(d.id, { status: 'archived' });
-      dbApi.logMemoryAudit({ ...audit, action: 'archive', ruleId: d.id, candidateText: rule.text, rationale: d.rationale ?? null });
-      stats.archived++;
-      continue;
-    }
-    if (d.action === 'merge') {
-      const into = d.intoId != null ? byId.get(d.intoId) : undefined;
-      if (!into || into.id === d.id) { stats.kept++; continue; }
-      dbApi.bumpRuleSupport(into.id, rule.support || 1);
-      fresh(d.id, { status: 'archived' });
-      dbApi.logMemoryAudit({ ...audit, action: 'merge', ruleId: d.id, targetRuleId: into.id, candidateText: rule.text, rationale: d.rationale ?? null });
-      stats.merged++;
-      continue;
-    }
-    // update: re-tier and/or re-scope.
-    const patch: Parameters<typeof dbApi.updateRule>[1] = {};
-    if (d.tier) {
-      let tier = d.tier;
-      if (tier === 'core' && coreActive >= settingNum('TIMON_MEMORY_CORE_CAP')) tier = 'normal';
-      if (tier !== rule.tier) { patch.tier = tier; if (tier === 'core') coreActive++; }
-    }
-    if (d.scope) {
-      if (d.scope === 'role') {
-        // Domain re-classification: the heart of this cleanup.
-        const role = (d.role ?? '').toLowerCase();
-        if (role && getRole(role)) {
-          patch.scope = 'role'; patch.role = role; patch.project = null; patch.agent = null;
-        }
-      } else if (d.scope === 'project') {
-        const proj = (d.project ?? '').toLowerCase();
-        if (proj && validSlugs.has(proj)) { patch.scope = 'project'; patch.project = proj; patch.role = null; patch.agent = null; }
-      } else if (d.scope === 'global') {
-        patch.scope = 'global'; patch.project = null; patch.role = null; patch.agent = null;
+  const pending = new Set(dbApi.listPendingProposals().filter((p) => p.action === 'update')
+    .map((p) => `${p.target_rule_id}|${p.target_state}|${p.change}`));
+  const propose = (rule: MemoryRuleRow, change: MemoryRuleChange, action: string, rationale: string | undefined): boolean => {
+    const key = `${rule.id}|${memoryRuleState(rule)}|${JSON.stringify(change)}`;
+    if (pending.has(key)) return false;
+    pending.add(key);
+    const proposalId = dbApi.insertProposal({
+      scope: rule.scope, project: rule.project, agent: rule.agent, role: rule.role,
+      kind: rule.kind, text: rule.text, rationale: rationale ?? null, source: 'backfill',
+      action: 'update', targetRuleId: rule.id, target: rule, change,
+    });
+    dbApi.logMemoryAudit({
+      runId, scope, project: slug, agent: null, action, proposalId,
+      ruleId: rule.id, targetRuleId: change.into ?? null, candidateText: rule.text,
+      rationale: `proposed, waiting for a person${rationale ? `: ${rationale}` : ''}`,
+    });
+    return true;
+  };
+  db.transaction(() => {
+    for (const d of decisions) {
+      const rule = byId.get(d.id);
+      if (!rule || d.action === 'keep') { stats.kept++; continue; }
+      if (d.action === 'archive') {
+        if (propose(rule, { status: 'archived' }, 'archive', d.rationale)) stats.archived++; else stats.kept++;
+        continue;
       }
+      if (d.action === 'merge') {
+        const into = d.intoId != null ? byId.get(d.intoId) : undefined;
+        if (!into || into.id === d.id) { stats.kept++; continue; }
+        if (propose(rule, { status: 'archived', into: into.id, intoState: memoryRuleState(into) }, 'merge', d.rationale)) stats.merged++; else stats.kept++;
+        continue;
+      }
+      // update: re-tier and/or re-scope.
+      const change: MemoryRuleChange = {};
+      if (d.tier) {
+        let tier = d.tier;
+        if (tier === 'core' && coreActive >= settingNum('TIMON_MEMORY_CORE_CAP')) tier = 'normal';
+        if (tier !== rule.tier) { change.tier = tier; if (tier === 'core') coreActive++; }
+      }
+      const role = (d.role ?? '').toLowerCase();
+      const project = (d.project ?? '').toLowerCase();
+      if (d.scope === 'role' && role && getRole(role)) {
+        // Domain re-classification: the heart of this cleanup.
+        Object.assign(change, { scope: 'role', role, project: null, agent: null });
+      } else if (d.scope === 'project' && project && validSlugs.has(project) && !(rule.scope === 'project' && rule.project === project)) {
+        Object.assign(change, { scope: 'project', project, role: null, agent: null });
+      } else if (d.scope === 'global' && rule.scope !== 'global') {
+        Object.assign(change, { scope: 'global', project: null, role: null, agent: null });
+      }
+      if (Object.keys(change).length === 0) { stats.kept++; continue; }
+      if (propose(rule, change, change.scope ? 'rescope' : 'retier', d.rationale)) stats.updated++; else stats.kept++;
     }
-    if (Object.keys(patch).length === 0) { stats.kept++; continue; }
-    fresh(d.id, patch);
-    const act = patch.scope || patch.project !== undefined ? 'rescope' : 'retier';
-    dbApi.logMemoryAudit({ ...audit, action: act, ruleId: d.id, candidateText: rule.text, rationale: d.rationale ?? null });
-    stats.updated++;
-  }
+  })();
   return stats;
 }
 

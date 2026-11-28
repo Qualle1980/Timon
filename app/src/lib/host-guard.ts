@@ -81,7 +81,7 @@ function configuredName(value: string | undefined, isUrl = false): string | null
  * file: the defaults). Closed while the app is declared on the loopback with
  * no TLS proxy: that is when the daemon asks for no setup token, so the first
  * account goes to whoever reaches the form. Read from the config rather than
- * the socket: in Docker the app binds `0.0.0.0` inside its container while
+ * the socket: in Docker the app sets `HOSTNAME_BIND=0.0.0.0` inside its container while
  * Compose publishes it on the host loopback only.
  */
 export function appHostPolicy(raw: unknown): HostPolicy {

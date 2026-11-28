@@ -163,6 +163,10 @@ Providers that come with Timon are not asked for any authorization.
 
 **Settings → AI models → Auto switch** controls global fallback behaviour. The **Fallback model** control shows the last-resort backend and model currently set; click it to open the same [model picker](missions.md#choosing-a-model) as the chat and pick both together. **Remove** leaves no last resort (the switch stops at the model-equivalence step), and **Default** restores the shipped pair. The **Circuit breaker** tab next to it sidelines a backend after repeated sterile turns, and sets how many times Timon retries the turn of an unattended mission whose provider dropped the connection (3 by default, 0 turns it off). A series can override it by scope, and a task can carry an even more specific override. Unknown quota reset times are displayed as unknown; the cooldown is a fallback estimate, not a provider guarantee.
 
+Librarian retries on a fallback provider still require the `librarian` allowance after a daemon restart. If a task closure question never starts, it does not count as an unknown call and can be asked again on a later turn.
+
+When a provider accepts a live steer during a closure question, automatic retries of the redirected turn can continue without the `closure_question` allowance. If you withdraw that allowance, newer follow-up turns still get normal crash recovery.
+
 ### Connection and API key on a provider's page
 
 Choose a provider in **Settings → AI models → Providers** to open its page. Two sections deal with how Timon reaches it, each shown only when it applies:

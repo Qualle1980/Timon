@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import {
   HOME_HELD_EXIT_CODE,
   HomeHeldError,
+  HomeLockError,
   holdHomeLock,
   homeLockFile,
   homeLockHolderFile,
@@ -32,6 +33,45 @@ function otherHolder(home: string, holder: { pid: number; port?: number }): Data
   writeFileSync(homeLockHolderFile(home), JSON.stringify({ ...holder, startedAt: Date.now() }));
   return lock;
 }
+
+test('an error while taking the lock refuses the start with path and reason', () => {
+  const home = freshHome();
+  // A directory where the lock file should be makes SQLite refuse to open it.
+  mkdirSync(homeLockFile(home), { recursive: true });
+  try {
+    assert.throws(() => holdHomeLock(home, { waitMs: 50 }), (error: unknown) => {
+      assert.ok(error instanceof HomeLockError);
+      assert.match(error.message, /refusing to start without the lock/);
+      assert.ok(error.message.includes(home), error.message);
+      return true;
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('home-lock-boot exits 1 with one line when the lock cannot be taken', { timeout: 20_000 }, async () => {
+  const home = freshHome();
+  mkdirSync(homeLockFile(home), { recursive: true });
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/home-lock-boot.ts'], {
+    env: { ...process.env, TIMON_HOME: home, TIMON_RESOURCE_GUARD_ENABLED: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 15_000,
+  });
+  let output = '';
+  child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  child.stderr.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  try {
+    const [code] = await once(child, 'exit') as [number | null];
+    assert.equal(code, 1, output);
+    const lines = output.trim().split(/\r?\n/).filter(Boolean);
+    assert.equal(lines.length, 1, output);
+    assert.match(lines[0]!, /refusing to start without the lock/);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test('a home another daemon holds is refused, naming its pid and port', () => {
   const home = freshHome();

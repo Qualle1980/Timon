@@ -29,6 +29,7 @@ import {
   skillsBlockHeadings,
   type AgentConfig, type PromptSegment,
 } from './agent.js';
+import { missionMemoryProject } from './task-project.js';
 import { draftExcludedSkills, SKILL_MODES, type AgentSkillsDraft, type SkillMode, type SkillVia as PromptSkillVia } from './skill-attachments.js';
 import { listSkills, readSkillsContent } from './skills.js';
 import { listSkillFiles, remoteSkillFiles } from './skill-files.js';
@@ -227,7 +228,6 @@ function draftsFor(agent: string, seg: PromptSegment): Draft[] {
             raw: r.text,
             edit_target: { kind: 'memory_rule' as const, rule_id: r.id },
           })),
-          ...(seg.pitfalls ?? []).map((text, i) => ({ id: `memory-pitfall-${i}`, label: 'pitfall', raw: text, edit_target: null })),
         ],
       }];
     case 'system-prompt':
@@ -282,6 +282,8 @@ export type MissionOverrides = {
   model_override: string | null;
   /** Skills the code added to this mission's spawn (pasted whole). */
   extra_skills?: string | null;
+  /** The project whose memory it has. */
+  memory_project?: string | null;
 };
 
 /**
@@ -303,7 +305,7 @@ export function buildInjections(
   // A display, not a launch: an agent whose provider is gone still shows its prompt.
   let backend: ReturnType<typeof getBackend>;
   try { backend = getBackend(cfg.backend); } catch { backend = getBackend(undefined); }
-  const segments = buildPromptSegments(agent, cfg, backend, missionText, parseExtraSkills(mission?.extra_skills));
+  const segments = buildPromptSegments(agent, cfg, backend, missionText, parseExtraSkills(mission?.extra_skills), { memoryProject: missionMemoryProject(mission, loadConfig(agent)) });
   const drafts = [...segments.flatMap((s) => draftsFor(agent, s)), ...projectFileDrafts(cfg.cwd)];
   const blocks = drafts.map((d, i): InjectionBlock => {
     const shown = mask(d.raw);

@@ -6,7 +6,7 @@
 import type { Request } from 'express';
 import { listAgents } from './agent.js';
 import { explainRefusal, mayDelegate, resolveOrchestrates, type EffectiveOrchestrates } from './agent-orchestration.js';
-import { dbApi } from './db.js';
+import { dbApi, type MissionRow } from './db.js';
 import { mainAgentName } from './main-agent.js';
 import { auditRequest } from './users/audit-actor.js';
 import { isPersonAuth } from './users/identity.js';
@@ -68,4 +68,9 @@ export function effectiveOrchestration(names?: readonly string[]): Map<string, E
     if (effective) out.set(a.name, effective);
   }
   return out;
+}
+
+/** The mission a token is bound to: its own row, also when no account owns it. */
+export function tokenMission(req: Request): MissionRow | null {
+  return (req.auth?.missionId && dbApi.getMission(req.auth.missionId)) || null;
 }

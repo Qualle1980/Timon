@@ -124,7 +124,11 @@
     },
     "deploy_rebuild_failed": {
       "title": "Automatic rebuild failed: {service}",
-      "body": "The Docker rebuild of service `{service}` after merge {sha} (\"{title}\") failed.\n\n{output}\n\nManual rebuild: `docker compose up -d --build {service}` (in {dir})."
+      "body": "The Docker rebuild of service `{service}` after merge {sha} (\"{title}\") failed.\n\n{output}{skipped, select, none {} other {\n\nSkipped (not attempted): {skipped}.}}\n\nManual rebuild: `docker compose -p {project} up -d --build {service}` (in {dir})."
+    },
+    "deploy_rebuild_not_verified": {
+      "title": "Deploy not verified: {service}",
+      "body": "The Docker deploy of service `{service}` after merge {sha} (\"{title}\") completed up but the running image was not verified.\n\n{output}.{continuing, select, none {} other { Continuing with: {continuing}.}}\n\nManual rebuild: `docker compose -p {project} up -d --build {service}` (in {dir})."
     },
     "deploy_rebuilt": {
       "title": "Automatic deploy: `{service}` rebuilt ✅",
@@ -276,9 +280,9 @@
       "title": "Email change confirmed",
       "body": "{name} moved their login from {previous} to {newEmail}."
     },
-    "memory_curated": {
-      "title": "Memory curated — {label}",
-      "body": "+{added, plural, one {# rule} other {# rules}}, {merged, plural, one {# merge} other {# merges}}, {superseded} replaced, {rejected} rejected. You can veto them in /memory."
+    "memory_proposals_waiting": {
+      "title": "Memory proposals — {label}",
+      "body": "{proposed, plural, one {# proposal waits} other {# proposals wait}} for a person ({rejected} rejected by the curator). Review them in /memory."
     },
     "egress_new_hosts": {
       "title": "{count, plural, one {New outbound host} other {# new outbound hosts}} for {scopeKind, select, project {project} other {agent}} {scopeName}",

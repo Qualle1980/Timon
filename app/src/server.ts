@@ -11,6 +11,7 @@
  */
 import http from 'node:http';
 import next from 'next';
+import { resolveHostnameBind } from './lib/hostname-bind';
 import { createHostPolicyReader, hostAllowed, hostGuardExempt } from './lib/host-guard';
 import { listenHostsFor } from './lib/listen-hosts';
 import { TIMON_HOME } from './lib/paths';
@@ -20,7 +21,7 @@ import { createWindowPolicy } from './lib/ui/window-csp';
 
 const dev = process.env.NODE_ENV !== 'production';
 const port = Number(process.env.PORT ?? 3100);
-const hostname = process.env.HOSTNAME_BIND ?? '0.0.0.0';
+const hostname = resolveHostnameBind();
 
 if (!dev) useStandaloneConfig(process.cwd());
 

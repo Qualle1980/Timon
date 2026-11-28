@@ -66,8 +66,31 @@ export function sumKnown(values: Array<number | null | undefined>): number | nul
 /** The last amount of the same provider in this mission, null before any. */
 export type EarlierCost = number | 'unattributed' | null;
 
+export type SeenCost = { processCost?: number | null; earlierCost: EarlierCost };
+
+export type ThreadTokenTotals = Pick<TurnUsage, 'input_tokens' | 'output_tokens' | 'cached_read_tokens'>;
+
 function figure(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function tokenTotal(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+export function threadTokenTotalsOf(payload: unknown): ThreadTokenTotals | null {
+  const p = record(payload);
+  if (record(p?.usage_counters)?.tokens !== 'thread') return null;
+  const usage = record(p?.usage);
+  return {
+    input_tokens: tokenTotal(usage?.input_tokens),
+    output_tokens: tokenTotal(usage?.output_tokens),
+    cached_read_tokens: tokenTotal(usage?.cache_read_input_tokens),
+  };
+}
+
+function tokenDelta(total: number | null, base: number | null | undefined): number | null {
+  return total !== null && base != null && total >= base ? total - base : null;
 }
 
 function usedModel(p: Record<string, unknown> | null): string | null {
@@ -100,7 +123,8 @@ function turnCost(
 
 export function turnUsageOf(
   payload: unknown,
-  seen: { processCost?: number | null; earlierCost: EarlierCost } = { earlierCost: null },
+  seen: SeenCost = { earlierCost: null },
+  thread?: { totals: ThreadTokenTotals; base: ThreadTokenTotals | null },
 ): TurnUsage {
   const p = record(payload);
   const counters = record(p?.usage_counters);
@@ -109,10 +133,10 @@ export function turnUsageOf(
   const scope = counters?.cost === 'turn' || counters?.cost === 'process' ? counters.cost : undefined;
   const reported = figure(p?.total_cost_usd);
   const figures = {
-    input_tokens: figure(usage?.input_tokens),
-    cached_read_tokens: figure(usage?.cache_read_input_tokens),
+    input_tokens: thread ? tokenDelta(thread.totals.input_tokens, thread.base?.input_tokens) : figure(usage?.input_tokens),
+    cached_read_tokens: thread ? tokenDelta(thread.totals.cached_read_tokens, thread.base?.cached_read_tokens) : figure(usage?.cache_read_input_tokens),
     cache_write_tokens: figure(usage?.cache_creation_input_tokens),
-    output_tokens: figure(usage?.output_tokens),
+    output_tokens: thread ? tokenDelta(thread.totals.output_tokens, thread.base?.output_tokens) : figure(usage?.output_tokens),
     reasoning_tokens: figure(usage?.reasoning_tokens),
     cost_usd: turnCost(scope, reported, seen.processCost, seen.earlierCost),
   };
@@ -148,6 +172,7 @@ CREATE TABLE IF NOT EXISTS turn_usage (
   reported_cost_usd REAL,
   reported_input_tokens INTEGER,
   reported_output_tokens INTEGER,
+  thread_tokens INTEGER NOT NULL DEFAULT 0,
   replayed INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL CHECK(status IN ('reported', 'partial', 'missing')),
   UNIQUE(event_id),
@@ -156,6 +181,16 @@ CREATE TABLE IF NOT EXISTS turn_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_turn_usage_mission ON turn_usage(mission_id, ts);
 CREATE INDEX IF NOT EXISTS idx_turn_usage_month ON turn_usage(ts, backend);
+CREATE TABLE IF NOT EXISTS thread_token_totals (
+  mission_id TEXT NOT NULL,
+  backend_instance TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cached_read_tokens INTEGER,
+  PRIMARY KEY (mission_id, backend_instance, thread_id),
+  FOREIGN KEY (mission_id) REFERENCES missions(id) ON DELETE CASCADE
+);
 `;
 
 /**
@@ -167,6 +202,10 @@ CREATE INDEX IF NOT EXISTS idx_turn_usage_month ON turn_usage(ts, backend);
 export function initTurnUsage(db: Database): void {
   db.transaction(() => {
     db.exec(TURN_USAGE_TABLE_SQL);
+    const columns = db.pragma('table_info(turn_usage)') as { name: string }[];
+    if (!columns.some(({ name }) => name === 'thread_tokens')) {
+      db.exec('ALTER TABLE turn_usage ADD COLUMN thread_tokens INTEGER NOT NULL DEFAULT 0');
+    }
     if (db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'turn_usage_base'`).get()) return;
     db.exec(`
 UPDATE missions SET total_cost_usd = NULLIF(total_cost_usd, 0), tokens_in = NULLIF(tokens_in, 0), tokens_out = NULLIF(tokens_out, 0)

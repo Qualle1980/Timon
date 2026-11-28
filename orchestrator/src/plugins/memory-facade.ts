@@ -16,7 +16,8 @@
  *  - a rule reaches the prompt of every agent in its scope. A job writes to
  *    the agents its plugin created only; a request may target any existing
  *    agent, project or role; `scope: 'global'` and `tier: 'core'` (injected
- *    everywhere, always) need a superadmin caller;
+ *    everywhere, always) are refused here — only a signed-in person on the
+ *    Memory routes may write those;
  *  - search and `show` read agent memory, which is secret-bearing
  *    (SECURITY.md §6.5): in a request they need the account to hold
  *    `agents:read` or `agents:manage`, as the memory routes do.
@@ -122,6 +123,7 @@ export function memoryFor(scope: MemoryCallerScope): ScopedMemory {
   const view = (r: MemoryRuleRow): PluginMemoryRule => Object.freeze({
     id: r.id, scope: r.scope, project: r.project, agent: r.agent, role: r.role, kind: r.kind, tier: r.tier,
     status: r.status, text: r.text, createdAt: r.created_at, source: r.source, mine: r.source === origin,
+    trust: r.trust,
   });
 
   /** The agent an `agent`-scoped file or rule targets, resolved for THIS caller. */
@@ -172,8 +174,9 @@ export function memoryFor(scope: MemoryCallerScope): ScopedMemory {
       async add(input) {
         const fields = parse(RuleInputSchema, input);
         const ruleScope = fields.scope ?? 'agent';
-        if (!scope.superadmin && (ruleScope === 'global' || fields.tier === 'core')) {
-          throw new PluginMemoryError('forbidden', 'only a superadmin may write a global or core rule');
+        // P07.1: global and core rules are never written by a plugin path.
+        if (ruleScope === 'global' || fields.tier === 'core') {
+          throw new PluginMemoryError('forbidden', 'global and core rules may only be written by a signed-in person');
         }
         const body: Parameters<typeof addMemoryRule>[0] = { ...fields, scope: ruleScope };
         if (ruleScope === 'agent') {
@@ -190,7 +193,12 @@ export function memoryFor(scope: MemoryCallerScope): ScopedMemory {
           }
         }
         try {
-          return view(addMemoryRule(body, { pluginSource: origin, actor }));
+          return view(addMemoryRule(body, {
+            pluginSource: origin,
+            actor,
+            // The plugin wrote it, whoever's request it handled.
+            trust: 'unknown',
+          }));
         } catch (err) {
           if (err instanceof MemoryRuleError) throw new PluginMemoryError(err.status === 409 ? 'conflict' : 'invalid', err.message);
           throw err;
@@ -210,6 +218,9 @@ export function memoryFor(scope: MemoryCallerScope): ScopedMemory {
         if (!row || (scope.job && row.source !== origin)) throw new PluginMemoryError('not_found', `rule not found: ${id}`);
         if (!scope.superadmin && row.source !== origin) {
           throw new PluginMemoryError('forbidden', `rule ${id} was not written by this plugin`);
+        }
+        if (row.scope === 'global' || row.tier === 'core') {
+          throw new PluginMemoryError('forbidden', 'global and core rules may only be changed by a signed-in person');
         }
         const removed = deleteMemoryRule(id, actor);
         if (!removed) throw new PluginMemoryError('not_found', `rule not found: ${id}`);

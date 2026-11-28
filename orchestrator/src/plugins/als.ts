@@ -10,8 +10,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Request } from 'express';
 import { PLUGIN_OWNER_PREFIX } from '../users/api-tokens.js';
-import { viewerFromRequest } from '../users/identity.js';
+import { isPersonAuth, viewerFromRequest } from '../users/identity.js';
 import type { DbViewer } from '../users/owned.js';
+import { allowsMemoryWrite } from '../users/permissions.js';
 import { viewerAllows } from '../users/surfaces.js';
 
 import type { PluginUser } from './contract/core.js';
@@ -22,6 +23,8 @@ export type PluginRequestIdentity = {
   user: PluginUser | undefined;
   /** `auth.user.id` when the caller is a real account; otherwise `null`. */
   ownerUserId: string | null;
+  /** The mission whose token made the call: its boundary is narrower than its owner's. */
+  missionId?: string;
   /**
    * Nobody is in front of this call although it acts for an account: an
    * event handler, an inbound webhook delivery, a workflow or transport
@@ -30,6 +33,8 @@ export type PluginRequestIdentity = {
    * do either.
    */
   unattended?: true;
+  /** A signed-in person sent this very request: not a mission's token, not a callback. */
+  person?: true;
 };
 
 const pluginRequestAls = new AsyncLocalStorage<PluginRequestIdentity>();
@@ -48,6 +53,8 @@ export function identityFromRequest(req: Request): PluginRequestIdentity {
     viewer: viewerFromRequest(req),
     user,
     ownerUserId: auth?.user?.id ?? null,
+    ...(auth?.missionId ? { missionId: auth.missionId } : {}),
+    ...(isPersonAuth(auth) ? { person: true as const } : {}),
   };
 }
 
@@ -68,10 +75,24 @@ export function inPluginRequest(): boolean {
   return pluginRequestAls.getStore() !== undefined;
 }
 
+/** A signed-in person sent the request being handled. */
+export function pluginCallByPerson(): boolean {
+  return pluginRequestAls.getStore()?.person === true;
+}
+
 /** A job (no request) or an unattended callback: no human answers for this call. */
 export function pluginCallUnattended(): boolean {
   const store = pluginRequestAls.getStore();
   return !store || store.unattended === true;
+}
+
+/** The call is a mission's: what its owner may do is not what it may. */
+export function pluginCallByMission(): boolean {
+  return pluginCallMission() !== undefined;
+}
+
+export function pluginCallMission(): string | undefined {
+  return pluginRequestAls.getStore()?.missionId;
 }
 
 export function currentPluginUser(): PluginUser | undefined {
@@ -104,5 +125,6 @@ export function pluginCallerAllows(
   viewer: DbViewer | null | undefined,
   permission: string,
 ): boolean {
+  if (viewer && permission === 'memory:write') return allowsMemoryWrite({ is_superadmin: viewer.isSuperadmin }, viewer.permissions ?? []);
   return viewerAllows(viewer, permission);
 }

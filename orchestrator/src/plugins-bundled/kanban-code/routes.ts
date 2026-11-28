@@ -14,11 +14,12 @@ import type { Response, Router } from 'express';
 import { dbApi } from '../../db.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { createTaskWorktree, detachTaskWorktree, disposeTaskWorktree, WorktreeServiceError } from '../../worktree-service.js';
-import { rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
+import { isMissionAuth, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { isOwnMissionTask } from '../kanban/own-task.js';
 import { mergeCloseRefusal } from '../kanban/routes.js';
 import { parseEmptyBody, parseMergedShaBody, parseWorktreeCreateBody } from '../kanban/task-write-bodies.js';
 import { apiError } from '../../api-error.js';
+import { hookRefusal, missionActorOf, observe, runFieldsOf } from '../../supervision/hooks.js';
 
 export function registerRoutes(app: Router): void {
   const answer = (res: Response, err: unknown): void => {
@@ -88,7 +89,25 @@ export function registerRoutes(app: Router): void {
     // `timon task done --merged-sha` records here first: a merge that is not
     // proven is refused before a wrong sha lands on the task (TODO #1012).
     const refusal = mergeCloseRefusal(task, sha);
-    if (refusal) { res.status(409).json(apiError('merge_not_proven', refusal, { detail: refusal })); return; }
+    if (refusal) {
+      if (isMissionAuth(req.auth)) {
+        const missionId = req.auth!.missionId!;
+        // Actor = refusing mission's agent/owner; key includes the refused sha.
+        observe('kanban-code.merge_not_proven', () => {
+          const actor = missionActorOf(missionId);
+          hookRefusal({
+            requestKey: `${missionId}:merge_not_proven:${task.id}:${sha}`,
+            ownerUserId: actor.ownerUserId,
+            agent: actor.agent,
+            code: 'merge_not_proven',
+            missionId,
+            ...runFieldsOf(missionId),
+          });
+        });
+      }
+      res.status(409).json(apiError('merge_not_proven', refusal, { detail: refusal }));
+      return;
+    }
     dbApi.setTaskMergedSha(task.id, sha);
     res.json({ task: scope.getTask(task.id) });
   });

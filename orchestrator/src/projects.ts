@@ -275,6 +275,7 @@ export function deleteProject(slug: string): void {
   const dir = projectDir(slug);
   if (existsSync(dir)) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   dbApi.deleteProjectRow(slug);
+  dbApi.rejectProposalsOfProject(slug);
 }
 
 /** Lists the existing workspaces inferred from the projects' metas. No

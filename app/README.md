@@ -9,7 +9,10 @@ that used to live in two separate Next.js apps:
 2. **Channels** — inbound endpoint `POST /api/channels/[name]/inbound`
    exposed at `channels.timon.localhost`. Authenticates webhook calls via
    HMAC-SHA256 and Telegram worker messages via a timestamped signature plus
-   chat-id allowlist, then stores receipts before acknowledging them.
+   an `allowed_chat_ids` allowlist (both the chat and the sender must be
+   listed; an empty or missing list refuses every message — existing setups
+   without an allowlist must add one), then stores receipts before
+   acknowledging them.
 3. **Remote control** — bearer-auth REST at `/api/remote/*` with short-lived
    HS256 tokens, audit trail, rate limit, and an OpenAPI spec at
    `/api/remote/openapi.json` ready to paste into Claude.ai mobile.

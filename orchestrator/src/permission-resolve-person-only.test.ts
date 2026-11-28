@@ -56,6 +56,7 @@ const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 type Caller = { bearer: string } | { cookie: string } | null;
 const mission: Caller = { bearer: selfToken };
 const ownerBrowser: Caller = { cookie: `${SESSION_COOKIE}=${sessionToken}` };
+const daemon: Caller = { bearer: ensureDaemonToken() };
 
 function resolve(id: string, caller: Caller, body: unknown): Promise<Response> {
   const auth = caller === null ? {}
@@ -69,9 +70,9 @@ function resolve(id: string, caller: Caller, body: unknown): Promise<Response> {
 }
 
 let seq = 0;
-function ask(missionId: string, input: Record<string, unknown> = { command: 'rm -rf build' }) {
+function ask(missionId: string, input: Record<string, unknown> = { command: 'rm -rf build' }, toolName = 'Bash') {
   const toolUseId = `tu-${++seq}`;
-  const decision = requestPermission({ mission_id: missionId, agent: 'timon.coder', tool_name: 'Bash', input, tool_use_id: toolUseId });
+  const decision = requestPermission({ mission_id: missionId, agent: 'timon.coder', tool_name: toolName, input, tool_use_id: toolUseId });
   const card = listPending(missionId).find((p) => p.tool_use_id === toolUseId);
   assert.ok(card, 'the card is pending');
   return { decision, card };
@@ -149,5 +150,30 @@ test.describe('resolving a permission card', { concurrency: false }, () => {
     assert.ok(stillPending('m-self', card.id));
     assert.equal((await resolve(card.id, ownerBrowser, { behavior: 'deny', message: 'cleanup' })).status, 200);
     await decision;
+  });
+  // P24: a post-merge Docker rebuild and a project browser start act outside
+  // the mission. The daemon token is on the machine the agents run on: only a
+  // person's own request answers those two cards.
+  test('the daemon token cannot allow a deploy rebuild nor a browser start card', async () => {
+    for (const toolName of ['deploy_rebuild', 'browser_start']) {
+      const { card, decision } = ask('m-self', { message: 'act outside' }, toolName);
+      const res = await resolve(card.id, daemon, { behavior: 'allow', origin: 'ui_card_allow' });
+      assert.equal(res.status, 403, `${toolName}: daemon token refused`);
+      assert.ok(stillPending('m-self', card.id), `${toolName}: the card still waits for a person`);
+      assert.equal((await resolve(card.id, daemon, { behavior: 'deny', message: 'not now' })).status, 200);
+      assert.equal((await decision).behavior, 'deny');
+    }
+  });
+
+  test("the owner's browser allows a deploy rebuild card", async () => {
+    const { card, decision } = ask('m-self', { message: 'rebuild' }, 'deploy_rebuild');
+    assert.equal((await resolve(card.id, ownerBrowser, { behavior: 'allow', origin: 'ui_card_allow' })).status, 200);
+    assert.equal((await decision).behavior, 'allow');
+  });
+
+  test('the daemon token still allows an ordinary card', async () => {
+    const { card, decision } = ask('m-self', { command: 'ls' });
+    assert.equal((await resolve(card.id, daemon, { behavior: 'allow' })).status, 200);
+    assert.equal((await decision).behavior, 'allow');
   });
 });

@@ -31,7 +31,7 @@ export { OWNED_TABLES, ownerSql, rowVisible, viewerSeesAll } from './users/owned
 export type { DbViewer, OwnedTable } from './users/owned.js';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { DB_PATH, LEGACY_ACCOUNT_TABLES_FILE, TIMON_HOME } from './paths.js';
+import { DB_PATH, LEGACY_ACCOUNT_TABLES_FILE, TIMON_HOME, projectDir } from './paths.js';
 import {
   LEGACY_ACCOUNT_TABLES,
   moveLegacyAccountTables,
@@ -78,8 +78,11 @@ import {
   setRedactionSource,
 } from './secrets/redact.js';
 import { daemonMessage, encodeDaemonMessage, type DaemonMessage } from './daemon-message.js';
-import { initTurnUsage, type EarlierCost, type MonthlyUsageBucket, type TurnUsage, type TurnUsageRow } from './turn-usage.js';
-import { splitBackendInstance } from './backends/instance-id.js';
+import {
+  initTurnUsage, turnUsageOf, type EarlierCost, type MonthlyUsageBucket, type SeenCost,
+  type ThreadTokenTotals, type TurnUsage, type TurnUsageRow,
+} from './turn-usage.js';
+import { baseBackendId, splitBackendInstance } from './backends/instance-id.js';
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
 
@@ -1409,6 +1412,13 @@ db.exec(`CREATE TABLE IF NOT EXISTS agent_session_fences (
   agent_name TEXT PRIMARY KEY,
   fenced_at INTEGER NOT NULL
 )`);
+// The same for the conversations an agent had in a project it no longer belongs to.
+db.exec(`CREATE TABLE IF NOT EXISTS agent_project_session_fences (
+  agent_name TEXT NOT NULL,
+  project TEXT NOT NULL,
+  fenced_at INTEGER NOT NULL,
+  PRIMARY KEY (agent_name, project)
+)`);
 
 // What the opening of a mission's chat has folded so far (mission-history-page.ts).
 // Derived from `events` and rebuilt from them when absent, so nothing backfills
@@ -1673,6 +1683,19 @@ if (!ruleCols.includes('support')) db.exec(`ALTER TABLE memory_rules ADD COLUMN 
 // decision (merge/supersede/new/reject) is traced and individually reversible (an
 // after-the-fact veto only makes sense if we can undo ONE decision, not just read a
 if (!ruleCols.includes('role')) db.exec(`ALTER TABLE memory_rules ADD COLUMN role TEXT`);
+// P07 provenance: additive, idempotent. Existing rows keep trust='unknown'.
+// A proposal says what accepting it does: a new rule, or a change of `target_rule_id`.
+const proposalCols = new Set((db.prepare(`PRAGMA table_info(memory_proposals)`).all() as { name: string }[]).map((c) => c.name));
+for (const [name, type] of [
+  ['role', 'TEXT'], ['tier', 'TEXT'], ['target_rule_id', 'INTEGER'], ['mission_id', 'TEXT'],
+  ['action', `TEXT NOT NULL DEFAULT 'new'`], ['change', 'TEXT'], ['target_state', 'TEXT'],
+] as const) {
+  if (!proposalCols.has(name)) db.exec(`ALTER TABLE memory_proposals ADD COLUMN ${name} ${type}`);
+}
+if (!ruleCols.includes('actor')) db.exec(`ALTER TABLE memory_rules ADD COLUMN actor TEXT`);
+if (!ruleCols.includes('mission_id')) db.exec(`ALTER TABLE memory_rules ADD COLUMN mission_id TEXT`);
+if (!ruleCols.includes('commit_sha')) db.exec(`ALTER TABLE memory_rules ADD COLUMN commit_sha TEXT`);
+if (!ruleCols.includes('trust')) db.exec(`ALTER TABLE memory_rules ADD COLUMN trust TEXT NOT NULL DEFAULT 'unknown'`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_rules_status_tier ON memory_rules(status, tier, scope)`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_rules_role ON memory_rules(role) WHERE scope='role'`);
 
@@ -1696,6 +1719,10 @@ CREATE TABLE IF NOT EXISTS memory_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_run ON memory_audit(run_id);
 `);
+// The proposal a journal row is about: accepting it makes the row the new rule's.
+if (!(db.prepare(`PRAGMA table_info(memory_audit)`).all() as { name: string }[]).some((c) => c.name === 'proposal_id')) {
+  db.exec(`ALTER TABLE memory_audit ADD COLUMN proposal_id INTEGER`);
+}
 
 // Background model-call counters (P09): per reason and UTC day. Additive and
 // idempotent — CREATE TABLE IF NOT EXISTS on every boot.
@@ -1958,6 +1985,91 @@ if ((db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name =
   })();
 }
 
+// GA-1 observe: shared evidence inbox + cursor + coverage + incidents (main DB so
+// GA-1-C can write an incident and its card in one transaction). Additive only.
+db.exec(`
+CREATE TABLE IF NOT EXISTS supervision_inbox (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  logical_key TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL CHECK(owner_user_id <> ''),
+  event_at INTEGER NOT NULL,
+  arrived_at INTEGER NOT NULL,
+  data TEXT NOT NULL DEFAULT '{}',
+  UNIQUE(kind, logical_key)
+);
+CREATE INDEX IF NOT EXISTS idx_supervision_inbox_arrived ON supervision_inbox(arrived_at);
+
+-- Evidence without a verified owner never enters the inbox; counted per kind/day.
+CREATE TABLE IF NOT EXISTS supervision_unassigned (
+  kind TEXT NOT NULL,
+  day INTEGER NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (kind, day)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS supervision_cursor (
+  name TEXT PRIMARY KEY,
+  last_seq INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS supervision_coverage (
+  signal TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL CHECK(owner_user_id <> ''),
+  covered_until INTEGER NOT NULL,
+  PRIMARY KEY (signal, owner_user_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS supervision_incidents (
+  id TEXT PRIMARY KEY,
+  signal TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL CHECK(owner_user_id <> ''),
+  group_key TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('active', 'quiet', 'resolved')),
+  started_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  resolved_reason TEXT,
+  card_created INTEGER NOT NULL DEFAULT 0
+);
+-- One open episode per (signal, owner, group).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_supervision_incidents_open
+  ON supervision_incidents(signal, owner_user_id, group_key)
+  WHERE state IN ('active', 'quiet');
+-- Ordered batches of open episodes (quiet aging, per-signal passes): the
+-- next LIMIT rows after the cursor come from the index, not from a scan and
+-- sort of every open episode inside the immediate transaction.
+CREATE INDEX IF NOT EXISTS idx_supervision_incidents_open_order
+  ON supervision_incidents(started_at, id)
+  WHERE state IN ('active', 'quiet');
+CREATE INDEX IF NOT EXISTS idx_supervision_incidents_open_signal_order
+  ON supervision_incidents(signal, started_at, id)
+  WHERE state IN ('active', 'quiet');
+
+-- Detector sliding-window / streak state (same txn as cursor + incident).
+CREATE TABLE IF NOT EXISTS supervision_detector_state (
+  signal TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL CHECK(owner_user_id <> ''),
+  group_key TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY (signal, owner_user_id, group_key)
+) WITHOUT ROWID;
+
+-- Evidence that arrived after its historic window was closed (never reopens).
+CREATE TABLE IF NOT EXISTS supervision_late (
+  day INTEGER NOT NULL PRIMARY KEY,
+  count INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+`);
+
+// S1 is journal-only: GA-1-C skips card creation when journal_only = 1.
+{
+  const incidentCols = (db.prepare(`PRAGMA table_info(supervision_incidents)`).all() as { name: string }[])
+    .map((c) => c.name);
+  if (!incidentCols.includes('journal_only')) {
+    db.exec(`ALTER TABLE supervision_incidents ADD COLUMN journal_only INTEGER NOT NULL DEFAULT 0`);
+  }
+}
+
 // Phase W.0 — traceability (docs/PRD-WORKFLOWS.md §3). `trace_id` is the causal
 // root shared by a mission, everything it spawns, the tasks it creates and the
 // messages it sends. A mission that nothing precedes is its own root. The two
@@ -1986,6 +2098,8 @@ if (!cols.includes('closure_ignored')) db.exec(`ALTER TABLE missions ADD COLUMN 
 // retention in days that applied, NULL while nothing was deleted. The chat
 // tells an emptied conversation from one that never had a message by it.
 if (!cols.includes('history_purged_days')) db.exec(`ALTER TABLE missions ADD COLUMN history_purged_days INTEGER`);
+// The project whose memory the mission was started with ('' = none, NULL = before this version).
+if (!cols.includes('memory_project')) db.exec(`ALTER TABLE missions ADD COLUMN memory_project TEXT`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_missions_trace ON missions(trace_id)`);
 // The run view reads the missions of one run on every refresh (listSpansByRun).
 // Partial: outside workflows the column stays NULL, which is almost every row.
@@ -2598,6 +2712,7 @@ export type MissionRow = {
   closure_ignored: number;
   /** Retention in days that deleted the history; NULL while nothing was deleted (see the column). */
   history_purged_days: number | null;
+  memory_project: string | null;
 };
 
 /** MissionRow + joins for UI listings: title/type of the Kanban task that spawned
@@ -3801,28 +3916,31 @@ const updateUsageStmt = db.prepare(
 // figure nobody attributed may count a turn, a process or the whole conversation:
 // the highest one of a provider is at least spent, and may hold its counted turns
 // as well as the base.
-const turnUsageFloorSql = (base: string, figure: string, reported: string): string =>
+// Thread deltas begin after any old reports that contributed a legacy floor.
+const turnUsageFloorSql = (base: string, figure: string, reported: string, splitThreadTokens: boolean): string =>
   `(SELECT MAX(COALESCE(SUM(p.known), 0) + COALESCE(MAX(b.${base}), 0), COALESCE(SUM(p.floor), 0))
      FROM (SELECT SUM(u.${figure}) AS known,
-                  MAX(COALESCE(SUM(u.${figure}), 0), COALESCE(MAX(CASE WHEN u.${figure} IS NULL THEN u.${reported} END), 0)) AS floor,
-                  COUNT(u.${figure}) + COUNT(u.${reported}) AS figures
-             FROM turn_usage u WHERE u.mission_id = missions.id GROUP BY u.backend, u.account) p
+                  MAX(COALESCE(SUM(u.${figure}), 0), COALESCE(MAX(CASE WHEN u.${figure} IS NULL THEN ${reported} END), 0)) AS floor,
+                  COUNT(u.${figure}) + COUNT(${reported}) AS figures
+             FROM turn_usage u WHERE u.mission_id = missions.id
+             GROUP BY u.backend, u.account${splitThreadTokens ? ', u.thread_tokens' : ''}) p
      LEFT JOIN turn_usage_base b ON b.mission_id = missions.id
    HAVING SUM(p.figures) > 0 OR MAX(b.${base}) IS NOT NULL)`;
 /** A figure, and the stored value it clears: a zero when it is unknown now, none when it was not given. */
 const usageFigure = (value: number | null | undefined): [number | null, 0 | null] => [value ?? null, value === null ? 0 : null];
 // Beside a turn without a figure a zero is no total. A zero no codec declared is none: some
 // providers write it for what they do not know.
-const turnUsageTotalSql = (column: string, base: string, figure: string, reported: string): string => {
-  const unknown = `CASE WHEN EXISTS (SELECT 1 FROM turn_usage u WHERE u.mission_id = missions.id AND u.${figure} IS NULL AND COALESCE(u.${reported}, 0) = 0)
+const turnUsageTotalSql = (column: string, base: string, figure: string, reported: string, splitThreadTokens = false): string => {
+  const fallback = splitThreadTokens ? `CASE WHEN u.thread_tokens = 0 THEN u.${reported} END` : `u.${reported}`;
+  const unknown = `CASE WHEN EXISTS (SELECT 1 FROM turn_usage u WHERE u.mission_id = missions.id AND u.${figure} IS NULL AND COALESCE(${fallback}, 0) = 0)
       OR EXISTS (SELECT 1 FROM turn_usage_base b WHERE b.mission_id = missions.id AND b.${base} IS NULL) THEN 0 END`;
-  return `${column} = COALESCE(NULLIF(${turnUsageFloorSql(base, figure, reported)}, ${unknown}), NULLIF(${column}, ${unknown}))`;
+  return `${column} = COALESCE(NULLIF(${turnUsageFloorSql(base, figure, fallback, splitThreadTokens)}, ${unknown}), NULLIF(${column}, ${unknown}))`;
 };
 const sumTurnUsageStmt = db.prepare(
   `UPDATE missions SET
      ${turnUsageTotalSql('total_cost_usd', 'cost_usd', 'cost_usd', 'reported_cost_usd')},
-     ${turnUsageTotalSql('tokens_in', 'tokens_in', 'input_tokens', 'reported_input_tokens')},
-     ${turnUsageTotalSql('tokens_out', 'tokens_out', 'output_tokens', 'reported_output_tokens')}
+     ${turnUsageTotalSql('tokens_in', 'tokens_in', 'input_tokens', 'reported_input_tokens', true)},
+     ${turnUsageTotalSql('tokens_out', 'tokens_out', 'output_tokens', 'reported_output_tokens', true)}
    WHERE id = ?`,
 );
 const turnUsageEventStmt = db.prepare(`SELECT 1 FROM turn_usage WHERE event_id = ?`);
@@ -3830,11 +3948,11 @@ const upsertTurnUsageStmt = db.prepare(
   `INSERT INTO turn_usage (
       id, mission_id, turn_key, event_id, ts, backend, account, requested_model, used_model,
       input_tokens, cached_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens,
-      cost_usd, reported_cost_usd, reported_input_tokens, reported_output_tokens, replayed, status
+      cost_usd, reported_cost_usd, reported_input_tokens, reported_output_tokens, thread_tokens, replayed, status
     ) VALUES (
       @id, @mission_id, @turn_key, @event_id, @ts, @backend, @account, @requested_model, @used_model,
       @input_tokens, @cached_read_tokens, @cache_write_tokens, @output_tokens, @reasoning_tokens,
-      @cost_usd, @reported_cost_usd, @reported_input_tokens, @reported_output_tokens, @replayed, @status
+      @cost_usd, @reported_cost_usd, @reported_input_tokens, @reported_output_tokens, @thread_tokens, @replayed, @status
     )
     ON CONFLICT(mission_id, turn_key) DO UPDATE SET
       event_id = excluded.event_id,
@@ -3855,7 +3973,10 @@ const endReplayedTurnStmt = db.prepare(
   `UPDATE turn_usage SET replayed = 0
     WHERE event_id = (SELECT MAX(event_id) FROM turn_usage WHERE mission_id = ?) AND replayed = 1`,
 );
-const listTurnUsageStmt = db.prepare(`SELECT * FROM turn_usage WHERE mission_id = ? ORDER BY event_id`);
+const listTurnUsageStmt = db.prepare(`SELECT id, mission_id, turn_key, event_id, ts, backend, account, requested_model,
+    used_model, input_tokens, cached_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens,
+    cost_usd, reported_cost_usd, reported_input_tokens, reported_output_tokens, replayed, status
+  FROM turn_usage WHERE mission_id = ? ORDER BY event_id`);
 const keepTurnUsageTotalStmt = db.prepare(
   `INSERT OR REPLACE INTO turn_usage_base (mission_id, cost_usd, tokens_in, tokens_out)
    SELECT id, total_cost_usd, tokens_in, tokens_out FROM missions WHERE id = ?`,
@@ -3864,6 +3985,18 @@ const clearTurnUsageStmt = db.prepare(`DELETE FROM turn_usage WHERE mission_id =
 const lastReportedCostStmt = db.prepare(
   `SELECT reported_cost_usd AS cost, backend, account FROM turn_usage
     WHERE mission_id = ? ORDER BY event_id DESC LIMIT 1`,
+);
+const threadTokenTotalsStmt = db.prepare(
+  `SELECT input_tokens, output_tokens, cached_read_tokens FROM thread_token_totals
+    WHERE mission_id = ? AND backend_instance = ? AND thread_id = ?`,
+);
+const saveThreadTokenTotalsStmt = db.prepare(
+  `INSERT INTO thread_token_totals (mission_id, backend_instance, thread_id, input_tokens, output_tokens, cached_read_tokens)
+    VALUES (@missionId, @backend, @threadId, @input_tokens, @output_tokens, @cached_read_tokens)
+    ON CONFLICT(mission_id, backend_instance, thread_id) DO UPDATE SET
+      input_tokens = COALESCE(excluded.input_tokens, input_tokens),
+      output_tokens = COALESCE(excluded.output_tokens, output_tokens),
+      cached_read_tokens = COALESCE(excluded.cached_read_tokens, cached_read_tokens)`,
 );
 const updateSessionStmt = db.prepare(
   `UPDATE missions SET session_id = ? WHERE id = ?`,
@@ -4332,6 +4465,9 @@ export type LearningRow = {
   status: string; // migration) ────────────────────────────────── 'client' | 'perso' | null 'active' |
 };
 
+/** Provenance of a curated memory rule (P07). Set by the server from auth. */
+export type MemoryRuleTrust = 'person' | 'proposal_accepted' | 'synthesis' | 'import' | 'unknown';
+
 export type MemoryRuleRow = {
   id: number;
   scope: string; // 'paused' | 'done' | 'archived' 0-100, passive revenue potential (scorer or manual)
@@ -4346,6 +4482,14 @@ export type MemoryRuleRow = {
   tier: string;        // 'archived' 'project' | 'agent' | 'role' | 'global' job (scope='role'): coder |
   supersedes: number | null;
   support: number;
+  /** Who wrote it (account id, agent name, `plugin:<id>`, or null for legacy). */
+  actor: string | null;
+  /** Mission that proposed or wrote it, when known. */
+  mission_id: string | null;
+  /** Git HEAD at write time when known. */
+  commit_sha: string | null;
+  /** How the rule earned its place. Existing rows stay `unknown`. */
+  trust: MemoryRuleTrust;
 };
 
 export type MemoryAuditRow = {
@@ -4363,6 +4507,8 @@ export type MemoryAuditRow = {
   reverted: number;
   /** 1 when the rule this row speaks of no longer exists (`listMemoryAudit`). */
   rule_deleted?: number;
+  /** What became of the proposal this row made; null when it made none. */
+  proposal_status?: string | null;
 };
 
 export type MemoryProposalRow = {
@@ -4379,7 +4525,29 @@ export type MemoryProposalRow = {
   created_at: number;
   decided_at: number | null;
   owner_user_id: string | null;
+  role: string | null;
+  tier: string | null;
+  action: 'new' | 'merge' | 'supersede' | 'update';
+  target_rule_id: number | null;
+  mission_id: string | null;
+  /** JSON `MemoryRuleChange` of an `update`. */
+  change: string | null;
+  /** `memoryRuleState` of the target when the proposal was made. */
+  target_state: string | null;
 };
+
+/** What accepting an `update` proposal does to its target. */
+export type MemoryRuleChange = {
+  scope?: string; project?: string | null; agent?: string | null; role?: string | null;
+  tier?: string; status?: 'archived';
+  /** The rule that takes over the target's support, and its state when proposed. */
+  into?: number; intoState?: string;
+};
+
+/** What a person decides on: a rule that differs in any of it is another one. */
+export function memoryRuleState(r: MemoryRuleRow): string {
+  return JSON.stringify([r.text, r.scope, r.project, r.agent, r.role, r.kind, r.tier, r.status]);
+}
 
 export type DreamProposalRow = {
   id: number;
@@ -5444,9 +5612,13 @@ export const dbApi = {
       // An approval follows the agent it was given to, not its old name.
       db.prepare('UPDATE approval_rules SET agent = ? WHERE agent = ?').run(newName, oldName);
       db.prepare('UPDATE memory_proposals SET agent = ? WHERE agent = ?').run(newName, oldName);
+      // `memoryRuleState` holds the agent's name: the rename alone makes no card stale.
+      db.prepare(`UPDATE memory_proposals SET target_state = json_replace(target_state, '$[3]', ?)
+        WHERE status = 'pending' AND target_state IS NOT NULL AND json_extract(target_state, '$[3]') = ?`).run(newName, oldName);
       db.prepare('UPDATE learnings SET agent = ? WHERE agent = ?').run(newName, oldName);
       // A revoked rule stays revoked under the new name: the sessions it reached moved too.
       db.prepare('UPDATE OR REPLACE agent_session_fences SET agent_name = ? WHERE agent_name = ?').run(newName, oldName);
+      db.prepare('UPDATE OR REPLACE agent_project_session_fences SET agent_name = ? WHERE agent_name = ?').run(newName, oldName);
       // `acting_agent` is re-checked at every run: an old name would make the
       // trigger fail its delegation check from then on.
       db.prepare('UPDATE triggers SET creator_agent = ? WHERE creator_agent = ?').run(newName, oldName);
@@ -6918,6 +7090,7 @@ export const dbApi = {
     backend: string;
     requestedModel: string | null;
     usage: TurnUsage;
+    threadTokens?: boolean;
     replayed?: boolean;
   }): void {
     db.transaction(() => {
@@ -6933,10 +7106,39 @@ export const dbApi = {
         backend,
         account: accountId,
         requested_model: input.requestedModel,
+        thread_tokens: input.threadTokens ? 1 : 0,
         replayed: input.replayed ? 1 : 0,
       });
       sumTurnUsageStmt.run(input.missionId);
     })();
+  },
+  /** Commit the result, booked delta and new baseline together. */
+  insertThreadUsageResult(input: {
+    missionId: string;
+    backend: string;
+    payload: Record<string, unknown>;
+    thread: { id: string | null; fresh: boolean };
+    totals: ThreadTokenTotals;
+    seen: SeenCost;
+  }) {
+    const { missionId, backend, thread, totals } = input;
+    return db.transaction(() => {
+      const previous = thread.id === null ? undefined
+        : threadTokenTotalsStmt.get(missionId, backend, thread.id) as ThreadTokenTotals | undefined;
+      const base = previous ?? (thread.id !== null && thread.fresh
+        ? { input_tokens: 0, output_tokens: 0, cached_read_tokens: 0 } : null);
+      const usage = turnUsageOf(input.payload, input.seen, { totals, base });
+      const payload = { ...input.payload, timon_turn_usage: { ...usage, backend: baseBackendId(backend) } };
+      const row = dbApi.insertEvent(missionId, 'result', payload);
+      // A restart can leave the previous turn's trace span open.
+      dbApi.recordTurnUsage({
+        missionId, backend, turnKey: `event:${row.id}`, eventId: row.id, ts: row.timestamp,
+        requestedModel: dbApi.getMission(missionId)?.model_override ?? null,
+        usage, threadTokens: true, replayed: input.payload.timon_retry !== undefined,
+      });
+      if (thread.id !== null) saveThreadTokenTotalsStmt.run({ missionId, backend, threadId: thread.id, ...totals });
+      return { row, payload };
+    }).immediate();
   },
   /** The replay of the last turn was given up: it ended on its failure. */
   endReplayedTurn(missionId: string): void {
@@ -7067,6 +7269,14 @@ export const dbApi = {
     );
     db.transaction(() => { for (const name of agentNames) stmt.run(name, at); })();
   },
+  /** Bars only the sessions these agents had in `project`. */
+  fenceProjectSessions(agentNames: readonly string[], project: string, at: number): void {
+    const stmt = db.prepare(
+      `INSERT INTO agent_project_session_fences (agent_name, project, fenced_at) VALUES (?, ?, ?)
+       ON CONFLICT(agent_name, project) DO UPDATE SET fenced_at = MAX(fenced_at, excluded.fenced_at)`,
+    );
+    db.transaction(() => { for (const name of agentNames) stmt.run(name, project, at); })();
+  },
   agentSessionFence(agentName: string): number | null {
     const row = db.prepare(`SELECT fenced_at FROM agent_session_fences WHERE agent_name = ?`).get(agentName) as
       { fenced_at: number } | undefined;
@@ -7085,7 +7295,12 @@ export const dbApi = {
          LEFT JOIN agent_session_fences f ON f.agent_name = m.agent_name OR f.agent_name = ?
         WHERE m.session_id = ?`,
     ).get(agentName, sessionId) as { born: number | null; fence: number | null } | undefined;
-    return row?.born != null && row.fence != null && row.born <= row.fence;
+    if (row?.born != null && row.fence != null && row.born <= row.fence) return true;
+    return !!db.prepare(
+      `SELECT 1 FROM missions m JOIN agent_project_session_fences f
+          ON f.project = m.memory_project AND f.agent_name = m.agent_name AND m.started_at <= f.fenced_at
+        WHERE m.session_id = ?`,
+    ).get(sessionId);
   },
   /** Mission a provider session belongs to (the most recent if several share it,
    *  which happens when a mission is resumed in place). Returns enough to recover
@@ -7213,6 +7428,9 @@ export const dbApi = {
    *  cfg.mcp_servers with this array (even empty = zero MCP). NULL = legacy merge. */
   setMissionMcpOverride(id: string, mcpIds: string[]): void {
     setMissionMcpOverrideStmt.run(JSON.stringify(mcpIds), id);
+  },
+  setMissionMemoryProject(id: string, project: string | null): void {
+    db.prepare(`UPDATE missions SET memory_project = ? WHERE id = ?`).run(project ?? '', id);
   },
   setMissionLineage(
     id: string,
@@ -8460,6 +8678,16 @@ export const dbApi = {
   deleteProjectRow(slug: string): void {
     db.prepare(`DELETE FROM projects WHERE slug = ?`).run(slug);
   },
+  /** A removed project's waiting cards are decided with it: a card for it, for one of its
+   *  rules or moving a rule into it would otherwise wait for a later project of that name. */
+  rejectProposalsOfProject(slug: string): number {
+    return db.prepare(
+      `UPDATE memory_proposals SET status='rejected', decided_at=?
+        WHERE status='pending' AND (lower(project) = lower(?)
+          OR target_rule_id IN (SELECT id FROM memory_rules WHERE lower(project) = lower(?))
+          OR lower(json_extract(change, '$.project')) = lower(?))`,
+    ).run(Date.now(), slug, slug, slug).changes;
+  },
 
   // ── workspaces ──────────────────────────────────────────────────────────────
   getWorkspaceRow(slug: string): WorkspaceRow | undefined {
@@ -8558,6 +8786,10 @@ export const dbApi = {
     return (db.prepare(`SELECT DISTINCT project FROM learnings WHERE status='raw'`).all() as { project: string | null }[])
       .map((r) => r.project);
   },
+  learningsStillRaw(ids: number[]): boolean {
+    const raw = db.prepare(`SELECT 1 FROM learnings WHERE id=? AND status='raw'`);
+    return ids.every((id) => raw.get(id) !== undefined);
+  },
   markLearningsSynthesized(ids: number[]): void {
     if (!ids.length) return;
     const stmt = db.prepare(`UPDATE learnings SET status='synthesized' WHERE id=?`);
@@ -8568,19 +8800,21 @@ export const dbApi = {
   countLearnings(): number {
     return (db.prepare(`SELECT COUNT(*) n FROM learnings`).get() as { n: number }).n;
   },
-  /** Aggregated counters for the Memory page. */
-  memoryCounts(): { learnings: number; pitfalls: number; rules: number } {
+  /** Aggregated counters for the Memory page; `reader`: the facts of one agent in its project only. */
+  memoryCounts(reader?: { agent: string; project: string | null }): { learnings: number; pitfalls: number; rules: number } {
+    const where = reader ? 'agent = ? AND project IS ?' : '1=1';
+    const args = reader ? [reader.agent, reader.project] : [];
     return {
-      learnings: (db.prepare(`SELECT COUNT(*) n FROM learnings`).get() as { n: number }).n,
-      pitfalls: (db.prepare(`SELECT COUNT(*) n FROM learnings WHERE kind='pitfall'`).get() as { n: number }).n,
+      learnings: (db.prepare(`SELECT COUNT(*) n FROM learnings WHERE ${where}`).get(...args) as { n: number }).n,
+      pitfalls: (db.prepare(`SELECT COUNT(*) n FROM learnings WHERE kind='pitfall' AND ${where}`).get(...args) as { n: number }).n,
       rules: (db.prepare(`SELECT COUNT(*) n FROM memory_rules`).get() as { n: number }).n,
     };
   },
   /** An agent's learnings grouped by hash (count = occurrences, text/kind =
    *  the most recent). Replaces groupLearnings(file) for the legacy route. */
-  groupedLearnings(agent: string): { hash: string; kind: string; text: string; count: number; lastTs: string }[] {
-    const rows = db.prepare(`SELECT hash, kind, text, ts FROM learnings WHERE agent=? ORDER BY ts`)
-      .all(agent) as { hash: string | null; kind: string; text: string; ts: number }[];
+  groupedLearnings(agent: string, project?: string | null): { hash: string; kind: string; text: string; count: number; lastTs: string }[] {
+    const rows = db.prepare(`SELECT hash, kind, text, ts FROM learnings WHERE agent=? AND (? = 0 OR project IS ?) ORDER BY ts`)
+      .all(agent, project === undefined ? 0 : 1, project ?? null) as { hash: string | null; kind: string; text: string; ts: number }[];
     const byHash = new Map<string, { hash: string; kind: string; text: string; count: number; lastTsNum: number }>();
     for (const r of rows) {
       const key = r.hash ?? `${r.kind}:${r.text}`;
@@ -8594,27 +8828,62 @@ export const dbApi = {
   },
   /** Cross-cutting DB search (FTS5 rules + learnings LIKE), deduplicated.
    *  Replaces the file scan of /api/memory/search. */
-  searchMemory(query: string, limit = 40, onlySource?: string): { scope: string; id: string; file: string; kind: string; text: string }[] {
-    const out: { scope: string; id: string; file: string; kind: string; text: string }[] = [];
+  searchMemory(
+    query: string,
+    limit = 40,
+    onlySource?: string,
+    opts: { project?: string | null; agents?: readonly string[]; includeGlobal?: boolean; activeOnly?: boolean; reader?: { agent: string; role: string | null } } = {},
+  ): { scope: string; id: string; file: string; kind: string; text: string; trust: MemoryRuleTrust }[] {
+    const out: { scope: string; id: string; file: string; kind: string; text: string; trust: MemoryRuleTrust }[] = [];
     const fts = toFtsQuery(query);
+    const activeOnly = opts.activeOnly !== false;
     if (fts) {
       try {
         // `onlySource` filters inside the query: a LIMIT applied before it would
         // starve the caller of its own rules whenever others fill the cap.
+        // P07.4: only active rules; a mission scoped to a project never sees
+        // another project's rules by asking for them.
+        const filters: string[] = [`(r.agent IS NULL OR r.agent NOT LIKE 'trash:%')`];
+        const args: unknown[] = [fts];
+        if (activeOnly) filters.push(`r.status = 'active'`);
+        if (onlySource !== undefined) { filters.push('r.source = ?'); args.push(onlySource); }
+        if (opts.project !== undefined) {
+          const scopeParts = [`(r.scope = 'project' AND r.project = ?)`];
+          args.push(opts.project);
+          if (opts.includeGlobal !== false) scopeParts.push(`(r.scope = 'global')`);
+          if (opts.reader) {
+            scopeParts.push(`(r.scope = 'agent' AND r.agent = ?)`, `(r.scope = 'role' AND r.role = ? AND (r.project IS NULL OR r.project = ?))`);
+            args.push(opts.reader.agent, opts.reader.role, opts.project);
+          } else {
+            const agents = opts.agents ?? [];
+            scopeParts.push(`(r.scope = 'role' AND (r.project IS NULL OR r.project = ?))`);
+            args.push(opts.project);
+            if (agents.length) {
+              scopeParts.push(`(r.scope = 'agent' AND r.agent IN (${agents.map(() => '?').join(', ')}))`);
+              args.push(...agents);
+            }
+          }
+          filters.push(`(${scopeParts.join(' OR ')})`);
+        }
+        args.push(limit);
         const rules = db.prepare(
           `SELECT r.* FROM memory_rules_fts f JOIN memory_rules r ON r.id=f.rowid
-            WHERE f.text MATCH ? AND (r.agent IS NULL OR r.agent NOT LIKE 'trash:%')${onlySource === undefined ? '' : ' AND r.source = ?'} ORDER BY f.rank LIMIT ?`,
-        ).all(...(onlySource === undefined ? [fts, limit] : [fts, onlySource, limit])) as MemoryRuleRow[];
+            WHERE f.text MATCH ? AND ${filters.join(' AND ')} ORDER BY f.rank LIMIT ?`,
+        ).all(...args) as MemoryRuleRow[];
         for (const r of rules) {
-          out.push({ scope: r.scope, id: r.project ?? r.agent ?? '(global)', file: 'rules', kind: r.kind, text: r.text });
+          out.push({
+            scope: r.scope, id: r.project ?? r.agent ?? '(global)', file: 'rules', kind: r.kind, text: r.text,
+            trust: (r.trust ?? 'unknown') as MemoryRuleTrust,
+          });
         }
       } catch { /* invalid FTS → keep just the learnings */ }
     }
     if (onlySource !== undefined) return out.slice(0, limit); // learnings belong to no plugin
     const like = `%${query.replace(/[%_\\]/g, '')}%`;
-    const learns = db.prepare(`SELECT agent, kind, text FROM learnings WHERE text LIKE ? AND (agent IS NULL OR agent NOT LIKE 'trash:%') ORDER BY ts DESC LIMIT ?`)
-      .all(like, limit) as { agent: string | null; kind: string; text: string }[];
-    for (const l of learns) out.push({ scope: 'agent', id: l.agent ?? '?', file: 'learnings', kind: l.kind, text: l.text });
+    const learns = db.prepare(`SELECT agent, kind, text FROM learnings WHERE text LIKE ? AND (agent IS NULL OR agent NOT LIKE 'trash:%') AND (? IS NULL OR agent = ?) AND (? = 0 OR project IS ?) ORDER BY ts DESC LIMIT ?`)
+      .all(like, opts.reader?.agent ?? null, opts.reader?.agent ?? null,
+        opts.project === undefined ? 0 : 1, opts.project ?? null, limit) as { agent: string | null; kind: string; text: string }[];
+    for (const l of learns) out.push({ scope: 'agent', id: l.agent ?? '?', file: 'learnings', kind: l.kind, text: l.text, trust: 'unknown' });
     const seen = new Set<string>();
     const dedup: typeof out = [];
     for (const h of out) {
@@ -8639,13 +8908,16 @@ export const dbApi = {
     scope: string; project?: string | null; agent?: string | null; role?: string | null;
     kind: string; text: string; source?: string;
     tier?: string; status?: string; supersedes?: number | null; support?: number;
+    actor?: string | null; missionId?: string | null; commitSha?: string | null;
+    trust?: MemoryRuleTrust;
   }): number {
     const info = db.prepare(
-      `INSERT INTO memory_rules (scope, project, agent, role, kind, text, source, created_at, tier, status, supersedes, support)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO memory_rules (scope, project, agent, role, kind, text, source, created_at, tier, status, supersedes, support, actor, mission_id, commit_sha, trust)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       r.scope, r.project ?? null, r.agent ?? null, r.role ?? null, r.kind, r.text, r.source ?? 'manual', Date.now(),
       r.tier ?? 'normal', r.status ?? 'active', r.supersedes ?? null, r.support ?? 1,
+      r.actor ?? null, r.missionId ?? null, r.commitSha ?? null, r.trust ?? 'unknown',
     );
     return Number(info.lastInsertRowid);
   },
@@ -8654,12 +8926,14 @@ export const dbApi = {
   updateRule(id: number, patch: {
     scope?: string; project?: string | null; agent?: string | null; role?: string | null;
     kind?: string; text?: string; tier?: string; status?: string; supersedes?: number | null;
+    /** Who wrote the new text; `editMemoryRule` sets them, never a request body. */
+    trust?: MemoryRuleTrust; actor?: string | null; mission_id?: string | null;
   }): MemoryRuleRow | undefined {
     const cur = db.prepare(`SELECT * FROM memory_rules WHERE id=?`).get(id) as MemoryRuleRow | undefined;
     if (!cur) return undefined;
     const sets: string[] = [];
     const args: unknown[] = [];
-    for (const k of ['scope', 'project', 'agent', 'role', 'kind', 'text', 'tier', 'status', 'supersedes'] as const) {
+    for (const k of ['scope', 'project', 'agent', 'role', 'kind', 'text', 'tier', 'status', 'supersedes', 'trust', 'actor', 'mission_id'] as const) {
       if (patch[k] !== undefined) { sets.push(`${k}=?`); args.push(patch[k]); }
     }
     if (!sets.length) return cur;
@@ -8686,13 +8960,13 @@ export const dbApi = {
   logMemoryAudit(a: {
     runId?: string | null; scope?: string | null; project?: string | null; agent?: string | null;
     action: string; ruleId?: number | null; targetRuleId?: number | null;
-    candidateText?: string | null; rationale?: string | null;
+    candidateText?: string | null; rationale?: string | null; proposalId?: number | null;
   }): void {
     db.prepare(
-      `INSERT INTO memory_audit (ts, run_id, scope, project, agent, action, rule_id, target_rule_id, candidate_text, rationale)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO memory_audit (ts, run_id, scope, project, agent, action, rule_id, target_rule_id, candidate_text, rationale, proposal_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(Date.now(), a.runId ?? null, a.scope ?? null, a.project ?? null, a.agent ?? null,
-      a.action, a.ruleId ?? null, a.targetRuleId ?? null, a.candidateText ?? null, a.rationale ?? null);
+      a.action, a.ruleId ?? null, a.targetRuleId ?? null, a.candidateText ?? null, a.rationale ?? null, a.proposalId ?? null);
   },
   /**
    * Removes a rule's wording from the curation journal, keeping the decision
@@ -8710,19 +8984,27 @@ export const dbApi = {
     return db.prepare(`UPDATE memory_audit SET candidate_text = NULL WHERE ${where} AND candidate_text = ?`)
       .run(ruleId, ruleId, onlyText).changes;
   },
-  listMemoryAudit(opts: { runId?: string; project?: string | null; limit?: number } = {}): MemoryAuditRow[] {
+  /** `reader`: the rows of one agent and project, and those of everyone. */
+  listMemoryAudit(opts: { runId?: string; project?: string | null; limit?: number; reader?: { agent: string; project: string | null } } = {}): MemoryAuditRow[] {
     const where: string[] = [];
     const args: unknown[] = [];
     if (opts.runId) { where.push('run_id=?'); args.push(opts.runId); }
     if (opts.project !== undefined) { where.push('project IS ?'); args.push(opts.project); }
+    if (opts.reader) {
+      where.push(`(scope = 'global' OR (scope = 'agent' AND agent = ?) OR (scope = 'project' AND project = ?))`);
+      args.push(opts.reader.agent, opts.reader.project);
+    }
     // `rule_deleted`: the rule the row speaks of (the target of a merge) is
     // gone, so an empty text is the deletion's doing, not a missing record.
     const sql = `SELECT a.*, CASE WHEN COALESCE(CASE WHEN a.action = 'merge' THEN a.target_rule_id END, a.rule_id) IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM memory_rules r
                                     WHERE r.id = COALESCE(CASE WHEN a.action = 'merge' THEN a.target_rule_id END, a.rule_id))
-                 THEN 1 ELSE 0 END AS rule_deleted
+                 THEN 1 ELSE 0 END AS rule_deleted,
+                 (SELECT p.status FROM memory_proposals p WHERE p.id = a.proposal_id) AS proposal_status
                  FROM memory_audit a ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.ts DESC LIMIT ?`;
-    return db.prepare(sql).all(...args, opts.limit ?? 100) as MemoryAuditRow[];
+    const rows = db.prepare(sql).all(...args, opts.limit ?? 100) as MemoryAuditRow[];
+    // The journal also holds what synthesis suggested and nobody accepted.
+    return opts.reader ? rows.map((r) => ({ ...r, candidate_text: null, rationale: null })) : rows;
   },
   listRules(opts: { scope?: string; project?: string | null; agent?: string | null; source?: string } = {}): MemoryRuleRow[] {
     const where: string[] = [];
@@ -8821,14 +9103,17 @@ export const dbApi = {
    */
   findActiveRuleByText(q: {
     scope: string; project?: string | null; agent?: string | null; role?: string | null; text: string;
-  }): MemoryRuleRow | undefined {
-    const norm = (t: string) => t.trim().replace(/\s+/g, ' ').toLowerCase();
+  }, not?: number, exact = false): MemoryRuleRow | undefined {
+    // `exact`: a person accepts these words, and `-d` is not `-D`.
+    const norm = (t: string) => exact ? t.trim() : t.trim().replace(/\s+/g, ' ').toLowerCase();
     const target = norm(q.text);
     const rows = db.prepare(
       `SELECT * FROM memory_rules
-        WHERE status='active' AND scope=? AND project IS ? AND agent IS ? AND role IS ?`,
+        WHERE status='active' AND scope=? AND project IS ? AND agent IS ? AND role IS ?
+        ORDER BY id`,
     ).all(q.scope, q.project ?? null, q.agent ?? null, q.role ?? null) as MemoryRuleRow[];
-    return rows.find((r) => norm(r.text) === target);
+    // The oldest match first, so which look-alike is met does not depend on the query plan.
+    return rows.find((r) => r.id !== not && norm(r.text) === target);
   },
   deleteRule(id: number): void {
     db.prepare(`DELETE FROM memory_rules WHERE id=?`).run(id);
@@ -8838,15 +9123,23 @@ export const dbApi = {
   insertProposal(p: {
     scope?: string; project?: string | null; agent?: string | null;
     kind: string; text: string; rationale?: string | null; clusterSize?: number; source?: string;
-    ownerUserId?: string | null;
+    ownerUserId?: string | null; role?: string | null; tier?: string | null;
+    action?: MemoryProposalRow['action']; targetRuleId?: number | null; missionId?: string | null;
+    change?: MemoryRuleChange | null;
+    /** The target as the proposer saw it; default: as it is now. */
+    target?: MemoryRuleRow;
   }): number {
+    const target = p.target ?? (p.targetRuleId == null ? undefined : this.getRule(p.targetRuleId));
     const info = db.prepare(
-      `INSERT INTO memory_proposals (scope, project, agent, kind, text, rationale, cluster_size, source, status, created_at, owner_user_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      `INSERT INTO memory_proposals (scope, project, agent, kind, text, rationale, cluster_size, source, status, created_at, owner_user_id,
+                                     role, tier, action, target_rule_id, mission_id, change, target_state)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       p.scope ?? 'project', p.project ?? null, p.agent ?? null, p.kind, p.text,
       p.rationale ?? null, p.clusterSize ?? 1, p.source ?? 'synthesis', Date.now(),
       p.ownerUserId ?? null,
+      p.role ?? null, p.tier ?? null, p.action ?? 'new', p.targetRuleId ?? null, p.missionId ?? null,
+      p.change ? JSON.stringify(p.change) : null, target ? memoryRuleState(target) : null,
     );
     return Number(info.lastInsertRowid);
   },
@@ -8874,19 +9167,112 @@ export const dbApi = {
   countPendingProposals(): number {
     return (db.prepare(`SELECT COUNT(*) n FROM memory_proposals WHERE status='pending'`).get() as { n: number }).n;
   },
-  /** Decide a proposal. On 'accepted': insert the corresponding curated rule. */
-  decideProposal(id: number, status: 'accepted' | 'rejected'): MemoryRuleRow | undefined {
+  /** A proposal that changes a rule speaks of the rule it was made from, not of what
+   *  an edit, a move or another decision made of it since. */
+  proposalStale(p: Pick<MemoryProposalRow, 'agent' | 'action' | 'target_rule_id' | 'target_state' | 'change' | 'scope' | 'project'>): boolean {
+    // A trashed agent's proposals wait for its restore.
+    if (p.agent?.startsWith('trash:')) return true;
+    // A rule for a project deleted since would reach nobody, or a later project of that name.
+    const gone = (slug: string | null | undefined) => !!slug && !this.getProjectRow(slug) && !existsSync(projectDir(slug));
+    if (p.action !== 'update' && p.scope === 'project' && gone(p.project)) return true;
+    if (p.action === 'new') return false;
+    const same = (id: number | null, state: string | null | undefined): boolean => {
+      const rule = id === null ? undefined : this.getRule(id);
+      return rule?.status === 'active' && memoryRuleState(rule) === state;
+    };
+    if (!same(p.target_rule_id, p.target_state)) return true;
+    // Nor does a card made late from a rule of a removed project carry it anywhere.
+    const target = p.target_rule_id === null ? undefined : this.getRule(p.target_rule_id);
+    if (target?.scope === 'project' && gone(target.project)) return true;
+    const change = p.change ? JSON.parse(p.change) as MemoryRuleChange : {};
+    if (change.scope === 'project' && gone(change.project)) return true;
+    return change.into !== undefined && !same(change.into, change.intoState);
+  },
+  /** A move whose wording is already a core rule where it goes: that rule takes it over and
+   *  stays core, so a card that lowers the level would not do what it says. */
+  proposalLowersCoreRule(p: Pick<MemoryProposalRow, 'action' | 'target_rule_id' | 'change'>): boolean {
+    if (p.action !== 'update' || p.target_rule_id === null) return false;
+    const target = this.getRule(p.target_rule_id);
+    if (!target) return false;
+    const { into: _into, intoState: _state, ...patch } = JSON.parse(p.change ?? '{}') as MemoryRuleChange;
+    if (!patch.scope) return false;
+    const there = this.findActiveRuleByText({ ...target, ...patch }, target.id, true);
+    // Only a card that names a lower level promises one; a plain move joins the rule there.
+    return there?.tier === 'core' && patch.tier !== undefined && patch.tier !== 'core';
+  },
+  /** Decide a proposal. On 'accepted': insert the corresponding curated rule, or apply a
+   *  merge or a change to its target. Sessions are fenced by the caller
+   *  (`memory-session-fence.ts`). */
+  decideProposal(
+    id: number,
+    status: 'accepted' | 'rejected',
+    opts: { actor?: string | null; missionId?: string | null; commitSha?: string | null } = {},
+  ): MemoryRuleRow | undefined {
     const p = this.getProposal(id);
     if (!p || p.status !== 'pending') return undefined;
+    if (status === 'accepted' && (this.proposalStale(p) || this.proposalLowersCoreRule(p))) return undefined;
     const now = Date.now();
     let rule: MemoryRuleRow | undefined;
+    // Nobody vouched for it yet: the person who accepts the same words does.
+    const vouch = (r: MemoryRuleRow) => r.trust === 'unknown' ? { trust: 'proposal_accepted' as const, actor: opts.actor ?? null } : {};
+    // The wording is there already, added by hand or through another card: one rule, not two.
+    // It takes over the one the card changes; accepted as core it becomes it, never the other way.
+    const absorb = (there: MemoryRuleRow, tier: string | null | undefined, gone?: MemoryRuleRow): MemoryRuleRow | undefined => {
+      // What a change of a rule counts is the rule itself; any other card brings its own observations.
+      if (p.action !== 'update') this.bumpRuleSupport(there.id, p.cluster_size);
+      if (gone) {
+        this.bumpRuleSupport(there.id, gone.support || 1);
+        this.supersedeRule(gone.id);
+      }
+      return this.updateRule(there.id, {
+        ...(tier === 'core' ? { tier } : {}),
+        ...(p.action === 'update' ? {} : vouch(there)),
+      });
+    };
     const tx = db.transaction(() => {
       db.prepare(`UPDATE memory_proposals SET status=?, decided_at=? WHERE id=?`).run(status, now, id);
       if (status === 'accepted') {
+        const target = p.target_rule_id === null ? undefined : this.getRule(p.target_rule_id);
+        if (p.action === 'update' && target) {
+          const { into, intoState: _state, ...patch } = JSON.parse(p.change ?? '{}') as MemoryRuleChange;
+          const there = patch.scope ? this.findActiveRuleByText({ ...target, ...patch }, target.id, true) : undefined;
+          if (there) { rule = absorb(there, patch.tier ?? target.tier, target); return; }
+          if (into !== undefined) this.bumpRuleSupport(into, target.support || 1);
+          rule = this.updateRule(target.id, patch);
+          return;
+        }
+        const merged = p.action === 'merge' ? target : undefined;
+        const there = merged && p.text === merged.text ? undefined
+          : this.findActiveRuleByText(merged ? { ...merged, text: p.text } : p, target?.id, true);
+        if (there) {
+          rule = absorb(there, merged ? merged.tier : p.tier, target);
+          db.prepare(`UPDATE memory_audit SET rule_id = ? WHERE rule_id IS NULL AND proposal_id = ?`).run(there.id, p.id);
+          return;
+        }
+        if (p.action === 'merge' && target) {
+          this.bumpRuleSupport(target.id, p.cluster_size);
+          if (p.text !== target.text) {
+            db.prepare(`UPDATE memory_rules SET text=?, trust='proposal_accepted', actor=?, mission_id=? WHERE id=?`)
+              .run(p.text, opts.actor ?? null, p.mission_id, target.id);
+          } else this.updateRule(target.id, vouch(target));
+          rule = this.getRule(target.id);
+          return;
+        }
         const ruleId = this.insertRule({
+          role: p.role, tier: p.tier ?? undefined, support: p.cluster_size,
+          supersedes: p.action === 'supersede' ? target?.id ?? null : null,
           scope: p.scope, project: p.project, agent: p.agent,
-          kind: p.kind, text: p.text, source: 'synthesis',
+          kind: p.kind, text: p.text,
+          // Provenance of the acceptance, not of the overnight pass that proposed it.
+          source: p.source || 'proposal',
+          trust: 'proposal_accepted',
+          actor: opts.actor ?? null,
+          missionId: opts.missionId ?? p.mission_id,
+          commitSha: opts.commitSha ?? null,
         });
+        if (p.action === 'supersede' && target) this.supersedeRule(target.id, ruleId);
+        // The journal row of the proposal is the new rule's: a deletion empties it too.
+        db.prepare(`UPDATE memory_audit SET rule_id = ? WHERE rule_id IS NULL AND proposal_id = ?`).run(ruleId, p.id);
         rule = db.prepare(`SELECT * FROM memory_rules WHERE id=?`).get(ruleId) as MemoryRuleRow;
       }
     });

@@ -75,6 +75,9 @@ services:
     environment:
       - NODE_ENV=production
       - TIMON_HOME=/data/.timon
+      # Inside the container the published port mapping needs every interface;
+      # the app defaults to loopback when HOSTNAME_BIND is unset.
+      - HOSTNAME_BIND=0.0.0.0
       # host.docker.internal resolves to the docker bridge gateway thanks
       # to the extra_hosts shim — that's how the app container talks to
       # the orchestrator running on the host.
@@ -171,6 +174,8 @@ services:
       # decide `dev`, and then wires the hot-reload websocket.
       - NODE_ENV=development
       - TIMON_HOME=/data/.timon
+      # Same as `app`: publish inside the container on every interface.
+      - HOSTNAME_BIND=0.0.0.0
       - ORCHESTRATOR_URL=http://host.docker.internal:3001
       - APP_URL=http://app-dev:3100
       - TIMON_CHANNEL_ATTACHMENT_HOST_DIR=${TIMON_HOST_HOME:-${HOME}/.timon}/channel-attachments

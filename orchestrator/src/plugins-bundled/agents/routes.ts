@@ -15,15 +15,15 @@ import { dropTrashedAgentBrowserProfiles, resolveBrowserProfile } from '../../br
 import { resolveBrowserProject } from '../../browser-project.js';
 import { dropTrashedAgentMemory } from '../../agent-memory-trash.js';
 import { db, dbApi } from '../../db.js';
-import { forbidden, rejectIfDenied, rejectIfNotDaemonToken, rejectUnlessAny, requestHasPermission, viewerFromRequest } from '../../users/identity.js';
+import { forbidden, isMissionAuth, rejectIfDenied, rejectIfNotDaemonToken, rejectUnlessAny, requestHasPermission, viewerFromRequest } from '../../users/identity.js';
 import { agentAvatarSchema, applyAgentAvatar } from '../../agent-avatar.js';
 import { recordWriteOrigin } from '../../write-origin.js';
 import { GLOBAL_INSTRUCTIONS_FILE } from '../../paths.js';
 import { GLOBAL_INSTRUCTIONS_MAX_CHARS, readGlobalInstructions, writeGlobalInstructions } from '../../global-instructions.js';
-import { agentConfigRefusal, agentWideningDenied, canonicalizePermissionMode, isPrivilegedCaller, overrideAuthority, promptRewriteRefusal, rejectOverride, skillWideningDenied } from '../../users/privileged-overrides.js';
+import { agentConfigRefusal, agentWideningDenied, canonicalizePermissionMode, isPrivilegedCaller, memoryHomeRefusal, overrideAuthority, promptRewriteRefusal, rejectOverride, skillWideningDenied } from '../../users/privileged-overrides.js';
 import { listSkillAttachments } from '../../skill-attachments.js';
 import { scopedDb } from '../../users/scoped-db.js';
-import { browseAgentFiles, deleteAgentPath, mkdirAgentPath, moveAgentPath, openAgentFileRaw, openExternalFileRaw, readExternalFile, renameAgentPath, writeAgentFile, writeExternalFile } from '../../files.js';
+import { browseAgentFiles, deleteAgentPath, missionFilePolicy, mkdirAgentPath, moveAgentPath, openAgentFileRaw, openExternalFileRaw, readExternalFile, renameAgentPath, writeAgentFile, writeExternalFile } from '../../files.js';
 import { sendMedia } from '../../media-send.js';
 import { handleSpawn } from '../../http-helpers.js';
 import { defaultExcludedMcpIds, deleteMcp, getMcp, listMcp, missionTransport, presentMcpServer, redactMcpServer, setMcpOAuth, type McpHttpConfig, type McpStdioConfig, upsertMcp } from '../../mcp.js';
@@ -38,7 +38,7 @@ import { chooseMainAgent, mainAgentName, mainSeatRemovalRefusal, mainSeatState, 
 import { missionLiveness, type MissionLiveness } from '../../mission-liveness.js';
 import { checkReportsTo } from '../../reports-to.js';
 import { orchestratesSchema, mayDelegate } from '../../agent-orchestration.js';
-import { delegatingAgent, effectiveOrchestration, UNKNOWN_CALLER } from '../../delegation-guard.js';
+import { delegatingAgent, delegationRefusal, effectiveOrchestration, tokenMission, UNKNOWN_CALLER } from '../../delegation-guard.js';
 import { auditActor, auditRequest } from '../../users/audit-actor.js';
 import { agentTrashEnabled, agentTrashRetentionDays, getAgentTrashEntry, isAgentTrashId, listAgentTrash, purgeAgentTrashEntry, readTrashedAgentConfig, trashedAgentSkills } from '../../agent-trash.js';
 import { listPending as listPendingPermissions } from '../../permissions.js';
@@ -266,6 +266,20 @@ function escapeHtml(s: string): string {
 
 /** Permissions that open the configuration of an agent for reading. */
 const AGENT_READ = ['agents:read', 'agents:manage'] as const;
+
+function workspaceFileAgent(req: express.Request, res: express.Response, name: string): string | null {
+  if (!isMissionAuth(req.auth)) return name;
+  const agent = tokenMission(req)?.agent_name;
+  const ownFolder = agent ? findAgentFolder(agent) : null;
+  if (ownFolder !== null && ownFolder === findAgentFolder(name)) return ownFolder;
+  forbidden(req, res, { kind: 'scope', reason: 'a mission may only access its own agent workspace files' });
+  return null;
+}
+
+function rejectMissionExternalFile(req: express.Request, res: express.Response): boolean {
+  return isMissionAuth(req.auth)
+    && forbidden(req, res, { kind: 'scope', reason: 'a mission may not access external files' });
+}
 
 /** Who a trash entry says deleted the agent: the agent of a mission, the CLI,
  *  or the person's email. Shown in the trash, never used to grant anything. */
@@ -819,11 +833,14 @@ export function registerRoutes(app: express.IRouter): void {
     const query = injectionsQuery.safeParse(req.query);
     if (!query.success) { res.status(400).json(apiError('invalid_query', 'Invalid query')); return; }
     if (!getAgent(req.params.name)) { res.status(404).json(apiError('agent_not_found', 'agent not found')); return; }
+    // The preview holds the rules of the agent: read like its memory.
+    const refusal = isMissionAuth(req.auth) ? delegationRefusal(req, req.params.name) : null;
+    if (refusal) { rejectOverride(req, res, 'memory.read_denied', `agent:${req.params.name}`, refusal); return; }
     try {
       // A mission of THIS agent only, and only one the caller may see.
-      const mission = query.data.mission_id
-        ? scopedDb(viewerFromRequest(req)).getMission(query.data.mission_id)
-        : undefined;
+      // A mission previews what it has itself, whichever it names.
+      const missionId = isMissionAuth(req.auth) ? req.auth.missionId : query.data.mission_id;
+      const mission = missionId ? scopedDb(viewerFromRequest(req)).getMission(missionId) : undefined;
       const overrides = mission && mission.agent_name.toLowerCase() === req.params.name.toLowerCase() ? mission : null;
       res.json(buildInjections(req.params.name, query.data.mission_text ?? '', overrides));
     } catch (err) {
@@ -939,6 +956,13 @@ export function registerRoutes(app: express.IRouter): void {
       const existing = existsSync(agentDir(body.name))
         ? (() => { try { return loadConfig(body.name!); } catch { return null; } })()
         : null;
+      // A mission's save that does not mention them keeps the agent where it is.
+      if (existing && isMissionAuth(req.auth)) body.config = { ...(existing.project !== undefined && { project: existing.project }), ...(existing.role !== undefined && { role: existing.role }), ...(existing.cwd !== undefined && { cwd: existing.cwd }), ...body.config };
+      const move = memoryHomeRefusal(req, existing, body.config ?? {});
+      if (move) {
+        rejectOverride(req, res, 'agent.config_denied', `agent:${body.name}`, move);
+        return;
+      }
       // Adding a tool or a stdio MCP server needs a person, whatever an
       // agent's token holds: checked before the privileged exemption, which a
       // developer-owner mission passes.
@@ -1219,6 +1243,11 @@ export function registerRoutes(app: express.IRouter): void {
         ?? ('skills' in patch ? skillWideningDenied(req, addedAgentSkills(req.params.name, patch.skills), req.params.name, configured) : null);
       if (widening) {
         rejectOverride(req, res, 'agent.config_denied', `agent:${req.params.name}`, widening);
+        return;
+      }
+      const move = configured && memoryHomeRefusal(req, configured, { ...configured, ...patch });
+      if (move) {
+        rejectOverride(req, res, 'agent.config_denied', `agent:${req.params.name}`, move);
         return;
       }
       // secu-4: same rule as the creation path — a non-superadmin may only
@@ -1702,9 +1731,11 @@ export function registerRoutes(app: express.IRouter): void {
 
   app.get('/api/agents/:name/files', (req, res) => {
     if (rejectUnlessAny(req, res, AGENT_READ)) return;
+    const name = workspaceFileAgent(req, res, req.params.name);
+    if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     try {
-      const r = browseAgentFiles(req.params.name, rel);
+      const r = browseAgentFiles(name, rel, isMissionAuth(req.auth) ? missionFilePolicy : undefined);
       res.json(r);
     } catch (err) {
       res.status(400).json(apiError('agent_file_refused', (err as Error).message, { detail: (err as Error).message }));
@@ -1716,17 +1747,19 @@ export function registerRoutes(app: express.IRouter): void {
   // what leaves is decided by the file's magic bytes (see `openAgentFileRaw`).
   app.get('/api/agents/:name/files/raw', (req, res) => {
     if (rejectUnlessAny(req, res, AGENT_READ)) return;
+    const name = workspaceFileAgent(req, res, req.params.name);
+    if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
-    sendMedia(req, res, () => openAgentFileRaw(req.params.name, rel), false);
+    const policy = isMissionAuth(req.auth) ? missionFilePolicy : undefined;
+    sendMedia(req, res, () => openAgentFileRaw(name, rel, policy), false);
   });
 
-  // A file OUTSIDE the agent's folder, reached from a link the agent posted once
-  // the user confirmed it. Its own permission (`files:external`, held by a
-  // superadmin through `*`), absent from the mission-token cap so an agent can
-  // never use it on its own, and absolute paths only: the sandbox above stays
-  // as it is.
+  // A file outside the agent's folder opens from a link after a person confirms
+  // it. Only absolute paths are accepted. External links require files:external
+  // and are unavailable to missions.
   app.get('/api/agents/:name/files/external', (req, res) => {
     if (rejectIfDenied(req, res, 'files:external')) return;
+    if (rejectMissionExternalFile(req, res)) return;
     const abs = typeof req.query.path === 'string' ? req.query.path : '';
     try {
       res.json(readExternalFile(abs));
@@ -1737,6 +1770,7 @@ export function registerRoutes(app: express.IRouter): void {
 
   app.get('/api/agents/:name/files/external/raw', (req, res) => {
     if (rejectIfDenied(req, res, 'files:external')) return;
+    if (rejectMissionExternalFile(req, res)) return;
     const abs = typeof req.query.path === 'string' ? req.query.path : '';
     sendMedia(req, res, () => openExternalFileRaw(abs), false);
   });
@@ -1744,6 +1778,7 @@ export function registerRoutes(app: express.IRouter): void {
   app.put('/api/agents/:name/files/external', express.text({ type: '*/*', limit: '5mb' }), (req, res) => {
     // Writing is also what `agents:manage` guards inside the folder: both are needed.
     if (rejectIfDenied(req, res, 'files:external') || rejectIfDenied(req, res, 'agents:manage')) return;
+    if (rejectMissionExternalFile(req, res)) return;
     const abs = typeof req.query.path === 'string' ? req.query.path : '';
     try {
       res.json(writeExternalFile(abs, typeof req.body === 'string' ? req.body : ''));
@@ -1754,9 +1789,11 @@ export function registerRoutes(app: express.IRouter): void {
 
   app.delete('/api/agents/:name/files', (req, res) => {
     if (rejectIfDenied(req, res, 'agents:manage')) return;
+    const name = workspaceFileAgent(req, res, req.params.name);
+    if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     try {
-      const r = deleteAgentPath(req.params.name, rel);
+      const r = deleteAgentPath(name, rel, isMissionAuth(req.auth) ? missionFilePolicy : undefined);
       res.json(r);
     } catch (err) {
       res.status(400).json(apiError('agent_file_refused', (err as Error).message, { detail: (err as Error).message }));
@@ -1765,19 +1802,22 @@ export function registerRoutes(app: express.IRouter): void {
 
   app.post('/api/agents/:name/files', (req, res) => {
     if (rejectIfDenied(req, res, 'agents:manage')) return;
+    const name = workspaceFileAgent(req, res, req.params.name);
+    if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     const action = typeof req.query.action === 'string' ? req.query.action : 'file';
+    const policy = isMissionAuth(req.auth) ? missionFilePolicy : undefined;
     try {
       if (action === 'mkdir') {
-        res.json(mkdirAgentPath(req.params.name, rel));
+        res.json(mkdirAgentPath(name, rel, policy));
       } else if (action === 'rename') {
-        const name = typeof req.query.name === 'string' ? req.query.name : '';
-        res.json(renameAgentPath(req.params.name, rel, name));
+        const newName = typeof req.query.name === 'string' ? req.query.name : '';
+        res.json(renameAgentPath(name, rel, newName, policy));
       } else if (action === 'move') {
         const to = typeof req.query.to === 'string' ? req.query.to : '';
-        res.json(moveAgentPath(req.params.name, rel, to));
+        res.json(moveAgentPath(name, rel, to, policy));
       } else {
-        res.json(writeAgentFile(req.params.name, rel, ''));
+        res.json(writeAgentFile(name, rel, '', policy));
       }
     } catch (err) {
       res.status(400).json(apiError('agent_file_refused', (err as Error).message, { detail: (err as Error).message }));
@@ -1789,10 +1829,12 @@ export function registerRoutes(app: express.IRouter): void {
   // GET/POST/DELETE), so every save came back 404 (bug #62 of the beta).
   app.put('/api/agents/:name/files', express.text({ type: '*/*', limit: '5mb' }), (req, res) => {
     if (rejectIfDenied(req, res, 'agents:manage')) return;
+    const name = workspaceFileAgent(req, res, req.params.name);
+    if (name === null) return;
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     const content = typeof req.body === 'string' ? req.body : '';
     try {
-      res.json(writeAgentFile(req.params.name, rel, content));
+      res.json(writeAgentFile(name, rel, content, isMissionAuth(req.auth) ? missionFilePolicy : undefined));
     } catch (err) {
       res.status(400).json(apiError('agent_file_refused', (err as Error).message, { detail: (err as Error).message }));
     }
