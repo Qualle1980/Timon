@@ -456,3 +456,50 @@ test('the end of a launch superseded during preparation is never buffered while 
     assert.deepEqual([docsRows(run.id)[1]!.status, docsRows(run.id)[1]!.error], ['running', null]);
   } finally { for (const gate of gates) gate.release(); gates.length = 0; endMissions(runId); }
 });
+
+test('what a mission said before its launch was stopped is dropped when the launch rejects (wrong: kept in the early map for the daemon lifetime, r7 M1)', async () => {
+  const { row } = seed('gate');
+  gates.length = 0;
+  let runId = '';
+  try {
+    const before = earlyBufferedMissions();
+    const run = startWorkflowRun(row.id, { trigger: { kind: 'api' }, draft: true });
+    runId = run.id;
+    await until(() => gates.length === 1, 'attempt 1 preparing');
+    const first = gates[0]!.missionId;
+    // The user stops the mission while its provider still prepares: its end is buffered, the launch then rejects.
+    db.prepare("UPDATE missions SET status='terminated', interrupted_reason='user_stop', ended_at=? WHERE id=?").run(Date.now(), first);
+    workflowBusEvent({ kind: 'mission_complete', missionId: first, status: 'terminated', exitCode: null, reason: 'stopped' } as never);
+    assert.equal(earlyBufferedMissions(), before + 1, 'buffered while its own launch returns');
+    gates[0]!.release();
+    await until(() => docsRows(run.id)[0]!.status !== 'running', 'the stopped launch settled');
+    assert.equal(earlyBufferedMissions(), before, 'nothing kept once no launch of the node is under way');
+  } finally { for (const gate of gates) gate.release(); gates.length = 0; if (runId) cancelRun(runId); endMissions(runId); }
+});
+
+test('a held-back node that becomes unreachable is skipped without its deferral row (wrong: doctor reports a skipped node as waiting for memory, r7 M2)', async () => {
+  const server = createServer((_req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ approved: true })); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
+  const { row } = seed('witness-child', {}, { schemaVersion: 1, nodes: [
+    { id: 'start', type: 'trigger.manual', config: {} },
+    agentNode('docs', 'witness-child'),
+    { id: 'check', type: 'http', config: { url: `${base}/check`, allowPrivateNetwork: true } },
+    { id: 'review', type: 'human', config: { question: 'Ship it?', options: ['approved', 'rejected'] } },
+  ], edges: [
+    { id: 'a', from: 'start', fromPort: 'out', to: 'docs', condition: 'nodes.check.output.body.approved != true' },
+    { id: 'b', from: 'start', fromPort: 'out', to: 'check' },
+    { id: 'c', from: 'start', fromPort: 'out', to: 'review' },
+  ], variables: [], settings: { maxParallel: 2 } });
+  const hold = holdAfter(1); // the pilot starts, the agent node is held back
+  let runId = '';
+  try {
+    const run = startWorkflowRun(row.id, { trigger: { kind: 'api' }, draft: true });
+    runId = run.id;
+    const node = (id: string) => dbApi.listWorkflowRunNodes(run.id).filter((item) => item.node_id === id).at(-1)!;
+    await until(() => node('check').status === 'ok', 'check done');
+    await reconcile();
+    await until(() => node('docs').status === 'skipped', 'docs skipped once its condition is false');
+    assert.equal(launchDeferralOf('mission', `${run.id}:docs`), null, 'the skipped node leaves no deferral row');
+  } finally { hold.release(); if (runId) cancelRun(runId); endMissions(runId); await new Promise<void>((resolve) => server.close(() => resolve())); }
+});

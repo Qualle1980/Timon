@@ -237,7 +237,8 @@ function skipUnreachable(runId: string, definition: WorkflowDefinition, context:
     const dead = rows.filter((row) => row.status === 'pending' && !incomingSatisfied(row.node_id, definition, rows, context) && !reachable(row.node_id, definition, rows, context));
     if (!dead.length) return skipped;
     const now = Date.now();
-    for (const row of dead) { dbApi.updateWorkflowRunNode(runId, row.node_id, { status: 'skipped', ended_at: now }); publish(runId, row.node_id, 'skipped'); }
+    // A skipped node waits for nothing: a deferral row it had goes with it.
+    for (const row of dead) { dbApi.updateWorkflowRunNode(runId, row.node_id, { status: 'skipped', ended_at: now }); clearLaunchDeferral('mission', `${runId}:${row.node_id}`); publish(runId, row.node_id, 'skipped'); }
     skipped += dead.length;
   }
 }
@@ -593,9 +594,10 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         // not lift the guard of the attempt that replaced it.
         const key = `${runId}:${nodeId}:${attempt}`;
         let missionId: string;
+        let launched: string | undefined;
         launching.add(key);
         try {
-          missionId = await spawnWorkflowAgent({ parentMissionId: context.coordinatorMissionId, ownerUserId: run.owner_user_id, runId, nodeId, slug: workflow.slug, node, context: context as unknown as Record<string, unknown>, skillId: node.type === 'skill' ? String(node.config.skillId) : undefined, extraSkillIds: node.config.completion === 'explicit' ? ['timon-workflow'] : [] });
+          missionId = launched = await spawnWorkflowAgent({ parentMissionId: context.coordinatorMissionId, ownerUserId: run.owner_user_id, runId, nodeId, slug: workflow.slug, node, context: context as unknown as Record<string, unknown>, skillId: node.type === 'skill' ? String(node.config.skillId) : undefined, extraSkillIds: node.config.completion === 'explicit' ? ['timon-workflow'] : [] });
         } catch (caught) {
           if (!(caught instanceof AdmissionDeferredError)) throw caught;
           // Held back by the admission before anything launched (the row says
@@ -607,8 +609,9 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
           return 'deferred';
         } finally {
           launching.delete(key);
+          dropEarlyOfNode(`${runId}:${nodeId}:`, launched);
         }
-        const said = early.get(missionId) ?? [];
+        const said = early.get(missionId)?.replays ?? [];
         early.delete(missionId);
         if (!['running', 'waiting'].includes(dbApi.getWorkflowRun(runId)?.status ?? '')) {
           markUnowned(missionId);
@@ -667,7 +670,7 @@ export function cancelRun(runId: string, kill: (missionId: string) => unknown = 
 
 /** What a mission said while its own launch was still returning, before its
  *  attempt carried its id: replayed once it is attached, dropped if it never is. */
-const early = new Map<string, Array<() => void>>();
+const early = new Map<string, { prefix: string; replays: Array<() => void> }>();
 /** Missions with buffered events (a witness for tests: it must not grow). */
 export const earlyBufferedMissions = (): number => early.size;
 /** Missions whose launch returned without being attached (run ended, attempt
@@ -694,8 +697,17 @@ function ownedAttempt(missionId: string, runId: string, replay?: () => void): Wo
   const rows = dbApi.listWorkflowRunNodes(runId);
   if (unowned.has(missionId) || rows.some((row) => row.mission_id === missionId)) return undefined;
   const nodeId = dbApi.getMission(missionId)?.workflow_node_id;
-  if (nodeId && [...launching].some((key) => key.startsWith(`${runId}:${nodeId}:`))) early.set(missionId, [...(early.get(missionId) ?? []), replay]);
+  const prefix = `${runId}:${nodeId}:`;
+  if (nodeId && [...launching].some((key) => key.startsWith(prefix))) early.set(missionId, { prefix, replays: [...(early.get(missionId)?.replays ?? []), replay] });
   return undefined;
+}
+
+/** Once no launch of a node is under way any more, nothing buffered for it can
+ *  ever be attached: whatever launch ended (returned, refused, stopped), its
+ *  node's entries go, except the mission that just returned and is attached. */
+function dropEarlyOfNode(prefix: string, keep: string | undefined): void {
+  if ([...launching].some((key) => key.startsWith(prefix))) return;
+  for (const [missionId, entry] of early) if (entry.prefix === prefix && missionId !== keep) early.delete(missionId);
 }
 
 export async function reconcile() {
