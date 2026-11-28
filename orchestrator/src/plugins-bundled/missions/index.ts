@@ -26,6 +26,7 @@ import { startEgressProxy } from '../../egress/service.js';
 import { pruneEgressJournal } from '../../egress/journal.js';
 import { registerEgressRoutes } from '../../egress/routes.js';
 import { registerFenceGrantRoutes } from './fence-grant-routes.js';
+import { registerMissionExportRoutes } from '../../mission-export.js';
 
 export const manifest: ModuleManifest = {
   name: '@timon/missions',
@@ -113,6 +114,7 @@ export function apply(ctx: Context): void {
   registerRoutes(ctx.http.router());
   registerEgressRoutes(ctx.http.router());
   registerFenceGrantRoutes(ctx.http.router());
+  registerMissionExportRoutes(ctx.http.router());
 
   // Expiry of the permission cards must be armed BEFORE the sweep of
   // zombie missions (done by `boot.ts` after the audit): otherwise the cards of

@@ -107,6 +107,7 @@
     "agent_file_refused": "Cette opération sur le fichier a été refusée : {detail}",
     "graph_query_invalid": "Indiquez une mission, une tâche ou une routine, et son identifiant.",
     "invalid_query": "La requête est invalide.",
+    "mission_export_failed": "L'export de la mission n'a pas pu être expurgé sans risque : rien n'a été exporté.",
     "mission_not_found": "Cette mission n'existe plus.",
     "mission_not_running": "Aucun agent ne tourne pour cette mission.",
     "turn_in_progress": "Un tour est en cours : attendez qu'il se termine, ou arrêtez-le, avant d'envoyer.",
