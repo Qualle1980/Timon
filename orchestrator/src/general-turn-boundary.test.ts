@@ -22,6 +22,8 @@ const { getHost } = await import('./host/index.js');
 const { spawnAgent, upsertAgent, sendToAgent, steerMission, respawnWithResume, killAgent, isRunning, interruptAgent, liveMissionCount } = await import('./agent.js');
 const { db, dbApi, generalStore } = await import('./db.js');
 const { bus } = await import('./bus.js');
+const { setSetting, invalidateSettingsCache } = await import('./settings.js');
+const { missionFenced } = await import('./mission-fence-state.js');
 const { GeneralNoDirectWorkError } = await import('./general/store.js');
 const { turnEndOf, durableTurnEnd, receiptOf } = await import('./general-turn.js');
 const { reduceTurn } = await import('./general/turn-state.js');
@@ -242,6 +244,45 @@ test('a permission change on an idle legacy General never relaunches it on an in
   const spawned = children.length;
   assert.equal(await sendToAgent(missionId, 'in plan now', undefined, undefined, undefined, undefined, { general: key(turn) }), 'delivered');
   assert.equal(children.slice(spawned).some((c) => c.args.includes(inherited)), false, 'the inherited session is not resumed');
+});
+
+test('an idle unfenced General relaunch under the live gate carries its turn key (wrong: receipt stays linked)', async () => {
+  // Person started while isolation was off; a fence becomes ready; an unattended
+  // worker report must relaunch through the fence AND keep the General turn key
+  // (neighbouring permission-mode relaunch already passes turn.general).
+  const { missionId, first, fake } = await generalMission('start while unfenced');
+  fake.line(SUCCESS);
+  await waitUntil(() => dbApi.listEvents(missionId).some((e) => e.type === 'result'), 'first turn ended');
+  assert.equal(missionFenced(missionId), false, 'live process runs unfenced');
+
+  const previousFence = host.fence;
+  host.fence = {
+    mechanism: 'landlock',
+    probe: () => ({ available: true, abi: 6 }),
+    wrap: (_policy, cmd, args) => ({ cmd, args: [...args] }),
+    witness: async () => ({ ran: true as const, status: 0, stderr: '' }),
+  };
+  assert.deepEqual(setSetting('TIMON_WINDOWS_UNATTENDED', 'block'), { ok: true });
+  invalidateSettingsCache();
+  try {
+    const report = reserve('worker report');
+    link(report, missionId);
+    const spawned = children.length;
+    assert.equal(
+      await sendToAgent(missionId, 'worker report', undefined, { kind: 'system', from: 'worker' }, null, undefined, { general: key(report) }),
+      'delivered',
+    );
+    assert.ok(children.length > spawned, 'unfenced live process was relaunched');
+    const receipt = generalStore.getTurn(report)!;
+    assert.equal(receipt.state, 'delivered', 'relaunch carried the General turn key');
+    assert.ok(receipt.userEventId, 'receipt closed with its user event id');
+    const ev = userEvents(missionId).find((e) => e.payload.general?.turnId === report);
+    assert.ok(ev, 'user event carries general {turnId, surface, kind}');
+  } finally {
+    host.fence = previousFence;
+    setSetting('TIMON_WINDOWS_UNATTENDED', null);
+    invalidateSettingsCache();
+  }
 });
 
 // --- step 9: end of a turn ---

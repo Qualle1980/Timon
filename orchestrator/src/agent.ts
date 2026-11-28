@@ -3277,7 +3277,7 @@ export async function sendToAgent(
           console.warn(`[agent] mission ${missionId.slice(0, 8)}: ${gate.reason} ${gate.nextStep}`);
           // Ends the process and starts the mission again through the launch boundary,
           // which fences it or holds it back with the reason.
-          return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage, turn.beforeLaunch);
+          return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage, turn.beforeLaunch, turn.general);
         }
       }
       // Queued, it would be sent later on an allowance read now. The end of the
