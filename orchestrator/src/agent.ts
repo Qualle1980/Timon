@@ -646,7 +646,7 @@ export function loadStatus(deps: SpawnAdmissionDeps = {}): { high: boolean; load
  *  human-readable reason. On Windows, loadavg is always 0, so a physical
  *  free-RAM floor (`host.resources.minFreeRamMb`) applies instead when set. */
 export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
-  ok: boolean; reason?: string; code?: string; label?: 'UNGESCHUETZT';
+  ok: boolean; reason?: string; code?: string; label?: 'UNFENCED';
   /** Set when the launch boundary (no fence, Windows `block`) holds the work back: what a deferral row records. */
   refusal?: { code: LaunchRefusal; reason: string; nextStep: string };
 } {
@@ -2234,7 +2234,7 @@ async function spawnMissionProcess(
     account: splitBackendInstance(backend.name).accountId,
     credentialStoreWritable: launch.fence?.state === 'fenced' && launch.fence.credentialStoreWritable,
   });
-  // P16a: an unattended run without a fence (Windows `warn`) says UNGESCHUETZT in its thread.
+  // P16a: an unattended run without a fence (Windows `warn`) says UNFENCED in its thread.
   noteUnprotectedLaunch(missionId, launch.fence);
   proc.once('close', () => forgetMissionFence(missionId, proc));
   journalInjectedSecrets({ missionId, agent: agentName, injected: vault?.injected ?? [] });

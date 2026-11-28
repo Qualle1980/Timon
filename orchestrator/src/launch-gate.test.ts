@@ -64,11 +64,11 @@ test('gateTurn refuses an unattended turn to an unfenced live process on linux (
 });
 
 test('gateTurn lets a person reach an unfenced live process, labelled', () => {
-  assert.deepEqual(gateTurn('m1', attended, 'unfenced', { platform: 'linux', apiAuth: authed }), { ok: true, fenced: false, label: 'UNGESCHUETZT' });
+  assert.deepEqual(gateTurn('m1', attended, 'unfenced', { platform: 'linux', apiAuth: authed }), { ok: true, fenced: false, label: 'UNFENCED' });
 });
 
 test('gateTurn on windows labels under warn and refuses under block', () => {
-  assert.deepEqual(gateTurn('m1', unattended, 'unfenced', { platform: 'win32', windowsUnattended: 'warn', apiAuth: authed }), { ok: true, fenced: false, label: 'UNGESCHUETZT' });
+  assert.deepEqual(gateTurn('m1', unattended, 'unfenced', { platform: 'win32', windowsUnattended: 'warn', apiAuth: authed }), { ok: true, fenced: false, label: 'UNFENCED' });
   const blocked = gateTurn('m1', unattended, 'unfenced', { platform: 'win32', windowsUnattended: 'block', apiAuth: authed });
   assert.equal(!blocked.ok && blocked.code, 'unfenced_live_process');
 });
@@ -100,11 +100,11 @@ test('the same chat launched inside the request of its person keeps the labelled
   assert.equal(launch.cmd, '/usr/bin/claude');
 });
 
-test('an unattended launch on windows under warn starts labelled UNGESCHUETZT, under block it waits', () => {
+test('an unattended launch on windows under warn starts labelled UNFENCED, under block it waits', () => {
   const id = missionRow('web');
   const warned = fenceMissionCommand('claude.exe', [], 'u-win', { timonHome: TH, cwd: TH, missionId: id }, { mode: 'auto', fence: undefined, platform: 'win32', warn: () => {} });
   assert.equal(warned.fence?.state, 'unfenced');
-  assert.equal(warned.fence?.state === 'unfenced' && warned.fence.label, 'UNGESCHUETZT');
+  assert.equal(warned.fence?.state === 'unfenced' && warned.fence.label, 'UNFENCED');
   assert.equal(launchDeferralOf('mission', id), null);
   assert.deepEqual(setSetting('TIMON_WINDOWS_UNATTENDED', 'block'), { ok: true });
   try {
@@ -165,7 +165,7 @@ test('canSpawnMission defers unattended work on linux without a fence, labels it
   assert.equal(linux.ok, false);
   assert.equal(linux.code, 'fence_unavailable');
   const win = canSpawnMission({ platform: 'win32', fence: none, windowsUnattended: 'warn', minFreeRamMb: null });
-  assert.deepEqual(win, { ok: true, label: 'UNGESCHUETZT' });
+  assert.deepEqual(win, { ok: true, label: 'UNFENCED' });
 });
 
 test('queued tasks the dispatcher holds back for a missing fence are reported, and go once admitted (wrong: it returned before picking a task and recorded nothing)', async () => {

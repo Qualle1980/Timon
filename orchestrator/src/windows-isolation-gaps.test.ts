@@ -23,11 +23,11 @@ test('P16 gap: Windows has no windows-account mission fence', { ...onWindows, to
   assert.notEqual(hostFenceStatus(getHost().fence).state, 'unsupported');
 });
 
-test('P16 gap closed: with no fence, an unattended spawn is labelled UNGESCHUETZT under warn and refused under block', onWindows, () => {
+test('P16 gap closed: with no fence, an unattended spawn is labelled UNFENCED under warn and refused under block', onWindows, () => {
   // P16a transition (TIMON_WINDOWS_UNATTENDED): never a silent unfenced start.
   const warn = canSpawnMission({ windowsUnattended: 'warn', minFreeRamMb: null });
   assert.equal(warn.ok, true);
-  assert.equal(warn.label, 'UNGESCHUETZT', 'an unattended Windows spawn under warn carries the label');
+  assert.equal(warn.label, 'UNFENCED', 'an unattended Windows spawn under warn carries the label');
   const block = canSpawnMission({ windowsUnattended: 'block', minFreeRamMb: null });
   assert.equal(block.ok, false, 'an unattended mission starts unfenced on Windows under block');
   assert.match(block.reason ?? '', /fence/i);

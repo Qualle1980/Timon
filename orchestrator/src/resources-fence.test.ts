@@ -253,7 +253,7 @@ test('wrap failure unattended: throws fence_wrap_failed and never returns a laun
   }
 });
 
-test('wrap failure attended: runs labelled UNGESCHUETZT', () => {
+test('wrap failure attended: runs labelled UNFENCED', () => {
   // Catches: attended wrap failure refusing the operator or omitting the label.
   const broken = fakeFence({ available: true }, () => { throw new Error('wrap boom'); });
   const warnings: string[] = [];
@@ -262,7 +262,7 @@ test('wrap failure attended: runs labelled UNGESCHUETZT', () => {
   });
   assert.equal(launch.fence?.state, 'unfenced');
   assert.equal(launch.cmd, '/usr/bin/claude');
-  assert.match(warnings[0] ?? '', /UNGESCHUETZT/);
+  assert.match(warnings[0] ?? '', /UNFENCED/);
   assert.match(warnings[0] ?? '', /wrap boom/);
 });
 

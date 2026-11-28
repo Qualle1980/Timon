@@ -1759,7 +1759,7 @@
     "showOlderMessages": "Afficher les messages plus anciens ({count, plural, one {# masqué} other {# masqués}})",
     "loadOlderMessages": "Afficher les messages plus anciens",
     "loadingOlderMessages": "Chargement des messages plus anciens…",
-    "launchUnprotected": "Non protégé (UNGESCHUETZT) : cette exécution sans surveillance a démarré sans isolation.",
+    "launchUnprotected": "Non protégé (UNFENCED) : cette exécution sans surveillance a démarré sans isolation.",
     "turnInterrupted": "tour interrompu",
     "turnCutByRestart": "tour interrompu : Timon a redémarré",
     "conversationResumable": "la conversation reste reprenable — le prochain message repart avec le contexte",

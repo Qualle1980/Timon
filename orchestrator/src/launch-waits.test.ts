@@ -2,7 +2,7 @@
  * P16a 2c: what waits is said in one sentence with its reason and next step,
  * in `timon doctor` and in the report the Security card reads (F2); on
  * Windows the transition setting is said in either value; an unattended run
- * without a fence under `warn` writes UNGESCHUETZT in its own thread, once
+ * without a fence under `warn` writes UNFENCED in its own thread, once
  * per cause.
  */
 import './test-home.js';
@@ -24,9 +24,9 @@ test('off Windows nothing is said about the transition; a deferral is one senten
   assert.deepEqual(lines.deferrals, ['A mission (abcdef12) waits because no fence is available on this machine. Next step: Install the fence, then retry.']);
 });
 
-test('on Windows warn says UNGESCHUETZT with the next step, block says the runs wait', () => {
+test('on Windows warn says UNFENCED with the next step, block says the runs wait', () => {
   const warn = launchWaitLines({ platform: 'win32', windows: 'warn', deferrals: [] }).unattended ?? '';
-  assert.match(warn, /^UNGESCHUETZT: unattended runs on Windows start without a fence, because .*\. Next step: set TIMON_WINDOWS_UNATTENDED=block/);
+  assert.match(warn, /^UNFENCED: unattended runs on Windows start without a fence, because .*\. Next step: set TIMON_WINDOWS_UNATTENDED=block/);
   const block = launchWaitLines({ platform: 'win32', windows: 'block', deferrals: [] }).unattended ?? '';
   assert.match(block, /^Unattended runs on Windows wait, because .*\. Next step: start them yourself from the app/);
 });
@@ -39,7 +39,7 @@ test('timon doctor prints the transition and every deferral under UNATTENDED WOR
     assert.equal(report.unattended === null, process.platform !== 'win32');
     const text = formatDoctor(diagnose());
     assert.match(text, /UNATTENDED WORK:\n(?:  - .*\n)*  - A script \(trigger-\) waits because no fence here\./);
-    if (process.platform === 'win32') assert.match(text, /  - UNGESCHUETZT: unattended runs on Windows/);
+    if (process.platform === 'win32') assert.match(text, /  - UNFENCED: unattended runs on Windows/);
   } finally {
     clearLaunchDeferral('script', 'trigger-xyz#0');
   }
@@ -55,19 +55,19 @@ test('the doctor follows the setting: block on Windows is said as waiting', { sk
   }
 });
 
-test('an unattended run without a fence writes UNGESCHUETZT in its thread once per cause', () => {
+test('an unattended run without a fence writes UNFENCED in its thread once per cause', () => {
   const missionId = randomUUID();
   dbApi.createMission(missionId, 'helper', 'test', undefined, null);
   const events = () => db.prepare('SELECT payload FROM events WHERE mission_id = ? AND type = ?').all(missionId, LAUNCH_UNPROTECTED_EVENT) as { payload: string }[];
-  const labelled = { state: 'unfenced', warning: 'UNGESCHUETZT: this unattended run has no fence, because the Windows worker fence is not set up yet (TIMON_WINDOWS_UNATTENDED=warn).', label: 'UNGESCHUETZT' };
+  const labelled = { state: 'unfenced', warning: 'UNFENCED: this unattended run has no fence, because the Windows worker fence is not set up yet (TIMON_WINDOWS_UNATTENDED=warn).', label: 'UNFENCED' };
   assert.equal(noteUnprotectedLaunch(missionId, { state: 'fenced' }), false);
   assert.equal(noteUnprotectedLaunch(missionId, { state: 'unfenced', warning: 'attended, no label' }), false);
   assert.equal(noteUnprotectedLaunch(missionId, null), false);
   assert.equal(events().length, 0);
   assert.equal(noteUnprotectedLaunch(missionId, labelled), true);
   assert.equal(noteUnprotectedLaunch(missionId, labelled), false, 'a relaunch for the same cause adds nothing');
-  assert.equal(noteUnprotectedLaunch(missionId, { ...labelled, warning: 'UNGESCHUETZT: another cause.' }), true);
+  assert.equal(noteUnprotectedLaunch(missionId, { ...labelled, warning: 'UNFENCED: another cause.' }), true);
   const payloads = events().map((row) => JSON.parse(row.payload) as { type: string; label: string; reason: string });
-  assert.deepEqual(payloads.map((p) => [p.type, p.label]), [['launch_unprotected', 'UNGESCHUETZT'], ['launch_unprotected', 'UNGESCHUETZT']]);
+  assert.deepEqual(payloads.map((p) => [p.type, p.label]), [['launch_unprotected', 'UNFENCED'], ['launch_unprotected', 'UNFENCED']]);
   assert.match(payloads[0]!.reason, /Windows worker fence is not set up yet/);
 });

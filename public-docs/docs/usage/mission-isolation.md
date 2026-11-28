@@ -89,7 +89,7 @@ There, missions run with your full account, as before: a mission can read Timon'
 
 Work nobody started by hand (a routine, a webhook, an agent waking up, a retry) is *unattended*. On Linux and macOS it runs only inside the fence, or waits with the reason. On Windows the fence for such work is not ready yet, so the setting `TIMON_WINDOWS_UNATTENDED` decides:
 
-- `warn` (the default for now): unattended work starts as before, and each such mission says **UNGESCHUETZT** (unprotected) in its conversation.
+- `warn` (the default for now): unattended work starts as before, and each such mission says **UNFENCED** (unprotected) in its conversation.
 - `block`: unattended work waits until the Windows fence is set up; what you start yourself in the app still runs.
 
 Whatever waits is listed, one sentence each with the reason and the next step, in **Settings → System → Security** under **Unattended work** and in `timon doctor` under `UNATTENDED WORK`.

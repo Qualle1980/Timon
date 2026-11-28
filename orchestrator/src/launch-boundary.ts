@@ -19,11 +19,11 @@ export type LaunchRefusal =
   | 'host_tool_refused' | 'unfenced_live_process' | 'out_of_job_detected';
 
 /** The label of an unattended run without a fence under the Windows transition (ASCII: the English guard). */
-export const WINDOWS_UNPROTECTED_LABEL = 'UNGESCHUETZT' as const;
+export const WINDOWS_UNPROTECTED_LABEL = 'UNFENCED' as const;
 
 export type LaunchDecision =
   | { ok: true; fenced: true; mechanism: 'landlock' | 'seatbelt' | 'windows-account' | 'remote' }
-  | { ok: true; fenced: false; label: 'UNGESCHUETZT' }
+  | { ok: true; fenced: false; label: 'UNFENCED' }
   | { ok: false; code: LaunchRefusal; reason: string; nextStep: string; retryable: boolean };
 
 /** Minimal Windows fence shape until P16d owns the full type. */
@@ -66,8 +66,8 @@ function refuse(
   return { ok: false, code, reason, nextStep, retryable };
 }
 
-function ungeschuetzt(): LaunchDecision {
-  return { ok: true, fenced: false, label: 'UNGESCHUETZT' };
+function unfencedDecision(): LaunchDecision {
+  return { ok: true, fenced: false, label: 'UNFENCED' };
 }
 
 function fenceReady(fence: FenceStatus | WindowsFenceStatus): boolean {
@@ -110,7 +110,7 @@ export function decideLaunch(input: {
 
   // Row 1: API still in first-run setup (required false, zero users).
   if (input.apiAuth.required === false && input.apiAuth.users === 0) {
-    if (attended) return ungeschuetzt();
+    if (attended) return unfencedDecision();
     return refuse(
       'api_setup_open',
       'The API is still in first-run setup with no user accounts.',
@@ -132,11 +132,11 @@ export function decideLaunch(input: {
             false,
           );
         }
-        return ungeschuetzt();
+        return unfencedDecision();
       }
       // Unattended: defer, unless the Windows transition setting says otherwise.
       // `enforce` is the person's own "never unfenced": the transition never overrides it.
-      if (onWindows && windowsUnattended === 'warn' && input.filesystem !== 'enforce') return ungeschuetzt();
+      if (onWindows && windowsUnattended === 'warn' && input.filesystem !== 'enforce') return unfencedDecision();
       if (onWindows && windowsUnattended === 'block') {
         return refuse(
           'fence_unavailable',
@@ -155,8 +155,8 @@ export function decideLaunch(input: {
 
     // Row 3: filesystem isolation turned off.
     if (input.filesystem === 'off') {
-      if (attended) return ungeschuetzt();
-      if (onWindows && windowsUnattended === 'warn') return ungeschuetzt();
+      if (attended) return unfencedDecision();
+      if (onWindows && windowsUnattended === 'warn') return unfencedDecision();
       if (onWindows && windowsUnattended === 'block') {
         return refuse(
           'fence_unavailable',
@@ -176,7 +176,7 @@ export function decideLaunch(input: {
     // Row 4: wrapper failed after a ready probe.
     if (!input.admission.ok && input.admission.code === 'fence_wrap_failed') {
       // enforce never runs unfenced, attended or not (same as fenceMissionCommand).
-      if (attended && input.filesystem !== 'enforce') return ungeschuetzt();
+      if (attended && input.filesystem !== 'enforce') return unfencedDecision();
       return refuse(
         'fence_wrap_failed',
         input.admission.reason

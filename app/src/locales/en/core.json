@@ -1759,7 +1759,7 @@
     "showOlderMessages": "Show older messages ({count} hidden)",
     "loadOlderMessages": "Show older messages",
     "loadingOlderMessages": "Loading older messages…",
-    "launchUnprotected": "Unprotected (UNGESCHUETZT): this unattended run started without a fence.",
+    "launchUnprotected": "Unprotected (UNFENCED): this unattended run started without a fence.",
     "turnInterrupted": "turn interrupted",
     "turnCutByRestart": "turn interrupted: Timon restarted",
     "conversationResumable": "the conversation stays resumable — the next message resumes with the context",

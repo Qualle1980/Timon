@@ -101,9 +101,9 @@ export function launchAdmitted(subject: { kind: DeferralSubject; id: string } | 
 /** The label line an unfenced launch carries (UI, run history, log). */
 export function unprotectedLabel(provenance: LaunchProvenance, platform: NodeJS.Platform = process.platform): string {
   if (!provenance.attended && platform === 'win32') {
-    return 'UNGESCHUETZT: this unattended run has no fence, because the Windows worker fence is not set up yet (TIMON_WINDOWS_UNATTENDED=warn).';
+    return 'UNFENCED: this unattended run has no fence, because the Windows worker fence is not set up yet (TIMON_WINDOWS_UNATTENDED=warn).';
   }
-  return 'UNGESCHUETZT: this run has no fence on this machine.';
+  return 'UNFENCED: this run has no fence on this machine.';
 }
 
 /**
@@ -134,9 +134,9 @@ export function gateTurn(
     return { ok: true, fenced: true, mechanism: platform === 'darwin' ? 'seatbelt' : platform === 'win32' ? 'windows-account' : 'landlock' };
   }
   if (live === 'remote') return { ok: true, fenced: true, mechanism: 'remote' };
-  if (provenance.attended) return { ok: true, fenced: false, label: 'UNGESCHUETZT' };
+  if (provenance.attended) return { ok: true, fenced: false, label: 'UNFENCED' };
   const windowsUnattended = deps.windowsUnattended ?? windowsUnattendedMode();
-  if (platform === 'win32' && windowsUnattended === 'warn') return { ok: true, fenced: false, label: 'UNGESCHUETZT' };
+  if (platform === 'win32' && windowsUnattended === 'warn') return { ok: true, fenced: false, label: 'UNFENCED' };
   return {
     ok: false,
     code: 'unfenced_live_process',

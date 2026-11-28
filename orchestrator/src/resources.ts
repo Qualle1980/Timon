@@ -446,7 +446,7 @@ export type MissionFenceOutcome =
     readonly credentialStoreWritable: boolean;
   }
   /** `warning` is null only when the configuration turned the fence off. */
-  | { readonly state: 'unfenced'; readonly warning: string | null; readonly tampered: boolean; readonly label?: 'UNGESCHUETZT' };
+  | { readonly state: 'unfenced'; readonly warning: string | null; readonly tampered: boolean; readonly label?: 'UNFENCED' };
 
 export type MissionLaunch = { cmd: string; args: string[]; fence: MissionFenceOutcome | null };
 
@@ -771,7 +771,7 @@ export function fenceMissionCommand(
         warnedUnfenced.add(line);
         warn(`${label} ${line}`);
       }
-      return { cmd, args, fence: { state: 'unfenced', warning: line, tampered: status.state === 'tampered', label: 'UNGESCHUETZT' } };
+      return { cmd, args, fence: { state: 'unfenced', warning: line, tampered: status.state === 'tampered', label: 'UNFENCED' } };
     }
   }
   if (mode === 'off') return unfenced(offStatus);
@@ -819,10 +819,10 @@ export function fenceMissionCommand(
       const nextStep = 'Fix the fence policy or launcher, then retry; unattended work never falls back to unfenced.';
       throw refuseLaunch({ ok: false, code: 'fence_wrap_failed', reason, nextStep, retryable: false }, subject);
     }
-    // Attended: keep today's unfenced path with a visible UNGESCHUETZT warning.
+    // Attended: keep today's unfenced path with a visible UNFENCED warning.
     return unfenced({
       state: 'unsupported',
-      reason: `UNGESCHUETZT: the fence policy cannot be applied (${detail})`,
+      reason: `UNFENCED: the fence policy cannot be applied (${detail})`,
       abi: status.abi,
     });
   }

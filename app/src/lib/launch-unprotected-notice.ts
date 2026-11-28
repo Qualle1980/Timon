@@ -14,6 +14,6 @@ export type LaunchUnprotectedPayload = { label?: unknown; reason?: unknown };
 export function launchUnprotectedNotice(p: LaunchUnprotectedPayload): string {
   const frame = i18n('chatPage.launchUnprotected');
   // The label is already in the frame: the reason goes on without it.
-  const reason = typeof p.reason === 'string' ? p.reason.trim().replace(/^UNGESCHUETZT:\s*/, '') : '';
+  const reason = typeof p.reason === 'string' ? p.reason.trim().replace(/^UNFENCED:\s*/, '') : '';
   return reason ? `${frame} — ${reason}` : frame;
 }
