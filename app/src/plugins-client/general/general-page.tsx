@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Compass, RefreshCw, Send } from 'lucide-react';
+import { ArrowLeft, Compass, Mic, RefreshCw, Send, Square, VolumeX } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
@@ -25,6 +25,8 @@ import {
   type DecideView, type GeneralGate, type GeneralState, type GeneralStreamEvent, type GeneralSurface,
   type GeneralTurn, type PlanDetail, type PlanSummary, type TurnState,
 } from '@/lib/general-view';
+import { isRetryableStatus, parseBrief, type DeliverResult, type GeneralBrief, type VoiceUtterance } from '@/lib/gpt-live/general-voice';
+import { useGeneralVoice } from '@/lib/gpt-live/use-general-voice';
 
 const STORAGE_KEY = 'timon.general.chat.v1';
 const KEEP_ENTRIES = 40;
@@ -41,6 +43,10 @@ interface ChatEntry {
   answerMissing: boolean;
   sending: boolean;
   sendError: string | null;
+  /** Spoken, not typed: sent with surface `voice`, its answer is read aloud. */
+  voice?: boolean;
+  /** No receipt yet; the same key goes out again by itself. */
+  retrying?: boolean;
 }
 
 const TURN_STATE_KEY: Readonly<Record<TurnState, string>> = {
@@ -99,6 +105,7 @@ export function GeneralPage() {
   const [tab, setTab] = useState<'chat' | 'plans'>('chat');
   const [openTurns, setOpenTurns] = useState<GeneralTurn[]>([]);
   const answerAsked = useRef(new Set<string>());
+  const readBriefRef = useRef<(brief: GeneralBrief) => void>(() => undefined);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
 
@@ -201,6 +208,10 @@ export function GeneralPage() {
   }, [loadPlan, loadPlans]);
 
   const onEvent = useCallback((event: GeneralStreamEvent) => {
+    if (event.kind === 'general_brief') {
+      const brief = parseBrief(event.payload);
+      if (brief) readBriefRef.current(brief);
+    }
     if (event.kind === 'general_turn') {
       const turn = parseTurn(event.payload);
       if (turn) applyTurn(turn);
@@ -244,26 +255,40 @@ export function GeneralPage() {
     }
   }, [entries, patchEntry]);
 
-  const submit = useCallback(async (entry: ChatEntry) => {
+  /**
+   * The one `submit` path, typed or spoken: the entry's key is the idempotency key of every try.
+   * `auto` (the voice outbox): an unknown outcome stays "sending" and is repeated by the caller.
+   */
+  const submit = useCallback(async (entry: Pick<ChatEntry, 'key' | 'text' | 'voice'>, auto = false): Promise<DeliverResult> => {
     patchEntry(entry.key, { sending: true, sendError: null });
     try {
       const res = await fetch('/api/ui/general/submit', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ surface: currentSurface(), text: entry.text, idempotencyKey: entry.key }),
+        body: JSON.stringify({ surface: entry.voice ? 'voice' : currentSurface(), text: entry.text, idempotencyKey: entry.key }),
       });
       const body = await readJson(res);
       if (!res.ok) {
+        if (auto && isRetryableStatus(res.status)) {
+          patchEntry(entry.key, { sending: true, retrying: true });
+          return 'retry';
+        }
         const g = generalGate(res.status, body);
         if (g) setGate(g);
-        patchEntry(entry.key, { sending: false, sendError: apiErrorMessage(body, { status: res.status }) });
-        return;
+        patchEntry(entry.key, { sending: false, retrying: false, sendError: apiErrorMessage(body, { status: res.status }) });
+        return 'refused';
       }
       const turn = parseTurn((body as { turn?: unknown })?.turn);
-      patchEntry(entry.key, { sending: false, turn });
+      patchEntry(entry.key, { sending: false, retrying: false, turn });
       if (turn) setOpenTurns((list) => list.filter((x) => x.id !== turn.id));
+      return 'ack';
     } catch {
+      if (auto) {
+        patchEntry(entry.key, { sending: true, retrying: true });
+        return 'retry';
+      }
       patchEntry(entry.key, { sending: false, sendError: t('generalPage.unreachable') });
+      return 'refused';
     }
   }, [patchEntry]);
 
@@ -278,6 +303,46 @@ export function GeneralPage() {
     });
     void submit(entry);
   }, [submit]);
+
+  /** A spoken utterance enters the chat once, by its key (a restored one may come again). */
+  const addUtterance = useCallback((u: VoiceUtterance) => {
+    setEntries((list) => {
+      if (list.some((e) => e.key === u.key)) return list;
+      const next = [...list, {
+        key: u.key, text: u.text, at: u.at, turn: null, answer: null, answerMissing: false, sending: true, sendError: null, voice: true,
+      }];
+      writeEntries(next);
+      return next;
+    });
+  }, []);
+
+  const voice = useGeneralVoice({
+    deliver: (u) => submit({ key: u.key, text: u.text, voice: true }, true),
+    onUtterance: addUtterance,
+  });
+  readBriefRef.current = voice.readBrief;
+  const voiceActive = voice.state !== 'idle';
+
+  // Starting to talk: what is already answered on screen is not read out again.
+  useEffect(() => {
+    if (!voiceActive) return;
+    voice.skipAnswers(entries.filter((e) => e.answer !== null || e.answerMissing || (e.turn && isTerminalTurn(e.turn.state))).map((e) => e.key));
+    // Only on the switch itself (entries left out on purpose): later answers are the ones to read.
+  }, [voiceActive]);
+
+  // The answer of each spoken turn, read as stored; a turn without one says so briefly.
+  const { readAnswer } = voice;
+  useEffect(() => {
+    if (!voiceActive) return;
+    for (const e of entries) {
+      if (!e.voice || !e.turn) continue;
+      if (e.answer) readAnswer(e.key, e.answer);
+      else if (e.turn.state === 'answered' && e.answerMissing) readAnswer(e.key, t('generalPage.voice.answerInApp'));
+      else if (e.turn.state === 'failed' || e.turn.state === 'cancelled' || e.turn.state === 'uncertain') {
+        readAnswer(e.key, t('generalPage.voice.notAnswered'));
+      }
+    }
+  }, [entries, voiceActive, readAnswer]);
 
   const openPlan = useCallback((id: string | null) => {
     setSelected(id);
@@ -343,6 +408,7 @@ export function GeneralPage() {
             onSend={send}
             onRetry={(entry) => void submit(entry)}
             onResend={(entry) => send(entry.text)}
+            voice={voice}
           />
         </section>
         <section className={cn('min-h-0 flex-col rounded-lg bg-card shadow-sm', tab === 'plans' ? 'flex' : 'hidden lg:flex')}>
@@ -471,7 +537,9 @@ function OffNotice({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-function ChatPane({ entries, foreignOpen, conversationId, disabled, onSend, onRetry, onResend }: {
+type GeneralVoice = ReturnType<typeof useGeneralVoice>;
+
+function ChatPane({ entries, foreignOpen, conversationId, disabled, onSend, onRetry, onResend, voice }: {
   entries: ChatEntry[];
   foreignOpen: number;
   conversationId: string | null;
@@ -479,6 +547,7 @@ function ChatPane({ entries, foreignOpen, conversationId, disabled, onSend, onRe
   onSend: (text: string) => void;
   onRetry: (entry: ChatEntry) => void;
   onResend: (entry: ChatEntry) => void;
+  voice: GeneralVoice;
 }) {
   const [draft, setDraft] = useState('');
   const end = useRef<HTMLDivElement | null>(null);
@@ -513,6 +582,7 @@ function ChatPane({ entries, foreignOpen, conversationId, disabled, onSend, onRe
         )}
         <div ref={end} />
       </div>
+      <VoicePanel voice={voice} />
       <form
         className="flex items-end gap-2 p-3"
         onSubmit={(e) => { e.preventDefault(); submit(); }}
@@ -532,11 +602,67 @@ function ChatPane({ entries, foreignOpen, conversationId, disabled, onSend, onRe
           aria-label={t('generalPage.chat.placeholder')}
           className="min-h-[44px] flex-1 resize-none text-[14px]"
         />
-        <Button type="submit" size="icon" disabled={disabled || !draft.trim()} aria-label={t('generalPage.chat.send')} title={t('generalPage.chat.send')}>
+        <Button type="submit" size="icon" className="h-11 w-11 shrink-0" disabled={disabled || !draft.trim()} aria-label={t('generalPage.chat.send')} title={t('generalPage.chat.send')}>
           <Send className="size-4" aria-hidden />
+        </Button>
+        <Button
+          type="button"
+          size="icon"
+          variant={voice.state === 'idle' ? 'outline' : 'destructive'}
+          className="h-11 w-11 shrink-0 rounded-full"
+          disabled={(disabled && voice.state === 'idle') || voice.state === 'closing'}
+          aria-pressed={voice.state !== 'idle'}
+          aria-label={voice.state === 'idle' ? t('generalPage.voice.start') : t('generalPage.voice.stop')}
+          title={voice.state === 'idle' ? t('generalPage.voice.start') : t('generalPage.voice.stop')}
+          onClick={() => (voice.state === 'idle' ? void voice.start() : voice.stop())}
+        >
+          {voice.state === 'idle' ? <Mic className="size-5" aria-hidden /> : <Square className="size-4" aria-hidden />}
         </Button>
       </form>
     </>
+  );
+}
+
+/**
+ * The talking state above the composer, for one-handed use: what the microphone does, the
+ * words heard so far, what the device is reading and a large stop for the reading. Approval
+ * is never spoken: the hint points to the button in the plan.
+ */
+function VoicePanel({ voice }: { voice: GeneralVoice }) {
+  const active = voice.state !== 'idle';
+  const shown = voice.reading ?? (!voice.canRead ? voice.last : null);
+  if (!active && !voice.error && !(shown && !voice.canRead)) return null;
+  const status = voice.state === 'connecting' ? t('generalPage.voice.connecting')
+    : voice.state === 'closing' ? t('generalPage.voice.closing')
+      : voice.reading ? t('generalPage.voice.micPaused')
+        : t('generalPage.voice.listening');
+  return (
+    <div className="mx-3 space-y-2 rounded-lg bg-muted/50 px-3 py-2.5 text-[13px]" aria-live="polite">
+      {voice.error && <p className="text-destructive">{voice.error}</p>}
+      {active && (
+        <p className="flex items-center gap-2 font-medium">
+          <span className={cn('size-2 shrink-0 rounded-full', voice.reading ? 'bg-muted-foreground/60' : 'animate-pulse bg-red-500')} aria-hidden />
+          {status}
+        </p>
+      )}
+      {active && voice.hearing && <p className="italic text-muted-foreground">{voice.hearing}</p>}
+      {active && voice.pending > 0 && !voice.hearing && (
+        <p className="text-[12px] text-muted-foreground">{t('generalPage.voice.pending', { count: voice.pending })}</p>
+      )}
+      {shown && (
+        <div className="space-y-1">
+          {!voice.canRead && <p className="text-[12px] text-muted-foreground">{t('generalPage.voice.cannotRead')}</p>}
+          <p className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words leading-relaxed">{voice.spokenText(shown)}</p>
+        </div>
+      )}
+      {voice.reading && (
+        <Button type="button" variant="secondary" className="h-11 w-full" onClick={voice.stopReading}>
+          <VolumeX className="mr-2 size-4" aria-hidden />
+          {t('generalPage.voice.stopReading')}
+        </Button>
+      )}
+      {active && <p className="text-[11px] text-muted-foreground">{t('generalPage.voice.approvalHint')}</p>}
+    </div>
   );
 }
 
@@ -555,9 +681,11 @@ function ChatItem({ entry, conversationId, onRetry, onResend }: {
         <p className="whitespace-pre-wrap break-words">{entry.text}</p>
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2 text-[11px] text-muted-foreground">
+        {entry.voice && <Mic className="size-3" aria-label={t('generalPage.voice.spoken')} />}
         <span>{formatRelativeTime(entry.at)}</span>
         <span aria-live="polite">
-          {entry.sending ? t('generalPage.turn.sending')
+          {entry.sending && entry.retrying ? t('generalPage.voice.retrying')
+            : entry.sending ? t('generalPage.turn.sending')
             : entry.sendError ? null
               : turn ? t(TURN_STATE_KEY[turn.state] ?? 'generalPage.turn.reserved')
                 : t('generalPage.turn.sending')}

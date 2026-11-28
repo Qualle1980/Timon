@@ -107,6 +107,24 @@
       "shadowNothing": "Une approbation ne créerait aucune tâche.",
       "recorded": "Ta décision est enregistrée.",
       "reloaded": "La version actuelle est de nouveau affichée."
+    },
+    "voice": {
+      "start": "Parler au Général",
+      "stop": "Arrêter de parler",
+      "connecting": "Activation du micro…",
+      "closing": "Fin en cours…",
+      "listening": "J’écoute. Parle simplement : chaque phrase va au Général.",
+      "micPaused": "Lecture de la réponse à voix haute. Le micro est en pause.",
+      "pending": "{count, plural, one {# message parlé pas encore confirmé, nouvel envoi…} other {# messages parlés pas encore confirmés, nouvel envoi…}}",
+      "stopReading": "Arrêter la lecture",
+      "cannotRead": "La lecture à voix haute n’est pas possible sur cet appareil. Le texte :",
+      "versionPrefix": "Version {version} :",
+      "codeInApp": "(code affiché dans l’application)",
+      "answerInApp": "La réponse est dans l’application.",
+      "notAnswered": "Pas de réponse. Tu peux le renvoyer dans l’application.",
+      "approvalHint": "Les plans ne s’approuvent qu’avec le bouton du plan, jamais à la voix.",
+      "retrying": "Pas encore confirmé, nouvel envoi…",
+      "spoken": "Parlé"
     }
   }
 }

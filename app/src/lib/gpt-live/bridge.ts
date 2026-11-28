@@ -29,8 +29,12 @@ export const TURN_GAP_MS = 1200;
  *  two bubbles. The user speaking still closes it at once. */
 export const VOICE_GAP_MS = 6000;
 
-function gap(speaker: VoiceSpeaker): number {
-  return speaker === 'voice' ? VOICE_GAP_MS : TURN_GAP_MS;
+/** Silences that close a turn, when a caller needs its own (the General's
+ *  voice path waits longer before it sends an utterance). */
+export type TurnGaps = { userMs?: number; voiceMs?: number };
+
+function gap(speaker: VoiceSpeaker, gaps?: TurnGaps): number {
+  return speaker === 'voice' ? gaps?.voiceMs ?? VOICE_GAP_MS : gaps?.userMs ?? TURN_GAP_MS;
 }
 
 /** GPT-Live is audibly talking: its turn is open AND a fragment came recently.
@@ -120,10 +124,11 @@ export function appendFragment(
   fragment: Fragment,
   now: number,
   newId: () => string,
+  gaps?: TurnGaps,
 ): Step {
   let step = close(state, other(speaker));
   const current = step.state.open[speaker];
-  if (current && now - current.lastAt > gap(speaker)) step = chain(step, (s) => close(s, speaker));
+  if (current && now - current.lastAt > gap(speaker, gaps)) step = chain(step, (s) => close(s, speaker));
   // The user taking the floor ends the reading: GPT-Live's next words answer them.
   if (speaker === 'user' && step.state.relaying) step = { ...step, state: { ...step.state, relaying: false } };
   const open = step.state.open[speaker];
@@ -154,11 +159,11 @@ export function startRelay(state: VoiceTranscript): Step {
 }
 
 /** Clock tick: closes the turns that went silent. */
-export function closeIdle(state: VoiceTranscript, now: number): Step {
+export function closeIdle(state: VoiceTranscript, now: number, gaps?: TurnGaps): Step {
   let step: Step = { state, journal: [] };
   for (const speaker of ['user', 'voice'] as const) {
     const turn = step.state.open[speaker];
-    if (turn && now - turn.lastAt > gap(speaker)) step = chain(step, (s) => close(s, speaker));
+    if (turn && now - turn.lastAt > gap(speaker, gaps)) step = chain(step, (s) => close(s, speaker));
   }
   return step;
 }

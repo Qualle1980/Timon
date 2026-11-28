@@ -1,0 +1,223 @@
+'use client';
+
+/**
+ * The General's voice adapter (P13 design 11.1). It shares only the transport
+ * with `useGptLive` (WebRTC session, microphone): no delegation, no `inform`,
+ * nothing GPT-Live would put in its own words.
+ *
+ * - Each finished utterance goes through `deliver`, the same `submit` path
+ *   with idempotency key as the typed chat, retried with the same key until
+ *   a receipt is known (`general-voice.ts`).
+ * - GPT-Live's voice is muted and its delegations ignored; the session is
+ *   told never to answer.
+ * - The General's answers and plan briefs are read by the device itself
+ *   (`speechSynthesis`), word for word; the microphone pauses meanwhile, so
+ *   the device does not hear itself.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+import { getLocale, t } from '@/lib/i18n';
+import { newIdemKey } from '@/lib/general-view';
+import {
+  GENERAL_VOICE_INSTRUCTIONS, GeneralVoiceCore, VerbatimReader,
+  type DeliverResult, type DeviceVoice, type GeneralBrief, type ReadItem, type VoiceStore, type VoiceUtterance,
+} from './general-voice';
+import { LiveTransport } from './transport';
+import type { GptLiveState } from './use-gpt-live';
+
+const STORE_KEY = 'timon.general.voice.v1';
+const TICK_MS = 300;
+/** `session.close` lets the session settle; not forever. */
+const CLOSE_TIMEOUT_MS = 5000;
+
+const sessionStore: VoiceStore = {
+  read() {
+    try { return window.sessionStorage.getItem(STORE_KEY); } catch { return null; }
+  },
+  write(value) {
+    try {
+      if (value === null) window.sessionStorage.removeItem(STORE_KEY);
+      else window.sessionStorage.setItem(STORE_KEY, value);
+    } catch {
+      // Storage blocked: delivery still works for this visit.
+    }
+  },
+};
+
+/** The device's speech synthesis. A failed utterance marks it unavailable: the text is then only shown. */
+function browserVoice(onFailed: () => void): DeviceVoice {
+  let failed = false;
+  const api = (): SpeechSynthesis | null =>
+    typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'
+      ? window.speechSynthesis : null;
+  return {
+    get available() { return !failed && api() !== null; },
+    speak(chunks, done) {
+      const synth = api();
+      if (!synth || chunks.length === 0) { done(); return; }
+      let left = chunks.length;
+      let over = false;
+      const finish = (): void => { if (!over) { over = true; done(); } };
+      for (const chunk of chunks) {
+        const utterance = new SpeechSynthesisUtterance(chunk);
+        utterance.lang = getLocale();
+        utterance.onend = () => { left -= 1; if (left === 0) finish(); };
+        utterance.onerror = (event) => {
+          // Cancelled by us or interrupted by a newer text: not a broken voice.
+          if (event.error !== 'canceled' && event.error !== 'interrupted') { failed = true; onFailed(); }
+          finish();
+        };
+        synth.speak(utterance);
+      }
+    },
+    cancel() {
+      api()?.cancel();
+    },
+  };
+}
+
+export function useGeneralVoice(opts: {
+  /** The page's `submit` with this key and surface `voice`. */
+  deliver: (utterance: VoiceUtterance) => Promise<DeliverResult>;
+  /** A new (or restored) utterance to show in the chat. */
+  onUtterance: (utterance: VoiceUtterance) => void;
+}): {
+  state: GptLiveState;
+  error: string;
+  /** The person's words not sent yet. */
+  hearing: string;
+  /** Utterances still waiting for their receipt. */
+  pending: number;
+  reading: ReadItem | null;
+  /** The last text taken up, for display when reading is not possible. */
+  last: ReadItem | null;
+  canRead: boolean;
+  /** The words the device says for an item. */
+  spokenText: (item: ReadItem) => string;
+  start: () => Promise<void>;
+  stop: () => void;
+  readBrief: (brief: GeneralBrief) => void;
+  readAnswer: (key: string, text: string) => void;
+  skipAnswers: (keys: string[]) => void;
+  stopReading: () => void;
+} {
+  const [state, setState] = useState<GptLiveState>('idle');
+  const [error, setError] = useState('');
+  const [, setRevision] = useState(0);
+  const [canRead, setCanRead] = useState(true);
+  const callbacks = useRef(opts);
+  callbacks.current = opts;
+  const transport = useRef<LiveTransport | null>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const active = useRef(false);
+  const refresh = useCallback(() => setRevision((n) => n + 1), []);
+
+  const parts = useMemo(() => {
+    const core = new GeneralVoiceCore({
+      deliver: (u) => callbacks.current.deliver(u),
+      onUtterance: (u) => callbacks.current.onUtterance(u),
+      onChange: () => {
+        // The person talking holds back any reading; it starts once they pause.
+        reader.setHeld(core.hearing !== '');
+        refresh();
+      },
+      store: sessionStore,
+      newKey: () => newIdemKey('voice'),
+    });
+    const reader: VerbatimReader = new VerbatimReader({
+      voice: browserVoice(() => setCanRead(false)),
+      versionPrefix: (version) => t('generalPage.voice.versionPrefix', { version }),
+      codeNote: t('generalPage.voice.codeInApp'),
+      onChange: () => {
+        const busy = reader.reading !== null;
+        transport.current?.setMicEnabled(!busy);
+        core.setPaused(busy);
+        refresh();
+      },
+    });
+    return { core, reader };
+  }, [refresh]);
+  const { core, reader } = parts;
+
+  // Unconfirmed utterances of an earlier visit go out again, with their keys; retries need the clock even without a session.
+  useEffect(() => {
+    core.restore();
+    const timer = setInterval(() => core.tick(), TICK_MS);
+    return () => clearInterval(timer);
+  }, [core]);
+
+  const cleanup = useCallback(() => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = null;
+    active.current = false;
+    core.endSession();
+    reader.stop();
+    transport.current?.close();
+    transport.current = null;
+    setState('idle');
+  }, [core, reader]);
+
+  const start = useCallback(async () => {
+    if (transport.current) return;
+    setError('');
+    setState('connecting');
+    active.current = true;
+    const live = new LiveTransport();
+    transport.current = live;
+    try {
+      const opened = await live.connect({
+        instructions: GENERAL_VOICE_INSTRUCTIONS,
+        muted: true,
+        onMessage: (raw) => {
+          if (transport.current !== live) return;
+          const signal = core.message(raw);
+          if (signal === 'started') setState('live');
+          else if (signal === 'closed') cleanup();
+          else if (signal === 'error') console.warn('[general-voice] session error event');
+        },
+        onDropped: () => {
+          if (transport.current !== live) return;
+          setError(t('gptLive.errorDropped'));
+          cleanup();
+        },
+      });
+      if (!opened || transport.current !== live) return;
+      live.setMicEnabled(reader.reading === null);
+    } catch (e) {
+      if (transport.current !== live) return;
+      setError((e as Error).message);
+      cleanup();
+    }
+  }, [cleanup, core, reader]);
+
+  const stop = useCallback(() => {
+    // What was being said is finished now and goes out, whatever the session does next.
+    core.endSession();
+    reader.stop();
+    active.current = false;
+    const live = transport.current;
+    if (!live?.isOpen) { cleanup(); return; }
+    setState('closing');
+    live.send({ type: 'session.close' });
+    closeTimer.current = setTimeout(cleanup, CLOSE_TIMEOUT_MS);
+  }, [cleanup, core, reader]);
+
+  // Leaving the page must not leave a billed session (or a voice) running behind it.
+  useEffect(() => () => cleanup(), [cleanup]);
+
+  const readBrief = useCallback((brief: GeneralBrief) => {
+    if (active.current) reader.brief(brief);
+  }, [reader]);
+  const readAnswer = useCallback((key: string, text: string) => {
+    if (active.current) reader.answer(key, text);
+  }, [reader]);
+  const skipAnswers = useCallback((keys: string[]) => reader.skip(keys), [reader]);
+  const stopReading = useCallback(() => reader.stop(), [reader]);
+  const spokenText = useCallback((item: ReadItem) => reader.spokenText(item), [reader]);
+
+  return {
+    state, error, hearing: core.hearing, pending: core.pending, reading: reader.reading, last: reader.last, canRead,
+    spokenText, start, stop, readBrief, readAnswer, skipAnswers, stopReading,
+  };
+}

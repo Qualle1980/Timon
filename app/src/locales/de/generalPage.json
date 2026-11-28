@@ -107,6 +107,24 @@
       "shadowNothing": "Eine Freigabe würde keinen Task anlegen.",
       "recorded": "Deine Entscheidung ist festgehalten.",
       "reloaded": "Die aktuelle Fassung wird wieder angezeigt."
+    },
+    "voice": {
+      "start": "Mit dem General sprechen",
+      "stop": "Sprechen beenden",
+      "connecting": "Mikrofon wird eingeschaltet…",
+      "closing": "Wird beendet…",
+      "listening": "Ich höre zu. Einfach sprechen: Jeder Satz geht an den General.",
+      "micPaused": "Die Antwort wird vorgelesen. Das Mikrofon ist pausiert.",
+      "pending": "{count, plural, one {# gesprochene Nachricht noch nicht bestätigt, wird erneut gesendet…} other {# gesprochene Nachrichten noch nicht bestätigt, werden erneut gesendet…}}",
+      "stopReading": "Vorlesen stoppen",
+      "cannotRead": "Vorlesen ist auf diesem Gerät nicht möglich. Der Text:",
+      "versionPrefix": "Fassung {version}:",
+      "codeInApp": "(Code steht in der App)",
+      "answerInApp": "Die Antwort steht in der App.",
+      "notAnswered": "Nicht beantwortet. Du kannst es in der App erneut senden.",
+      "approvalHint": "Pläne werden nur mit dem Knopf im Plan freigegeben, nie per Stimme.",
+      "retrying": "Noch nicht bestätigt, wird erneut gesendet…",
+      "spoken": "Gesprochen"
     }
   }
 }

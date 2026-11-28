@@ -52,6 +52,9 @@ function scope(): string[] {
     join(SRC, 'lib', 'setup-plan.ts'),
     // The General's view (P13 S7), written clean.
     join(SRC, 'lib', 'general-view.ts'),
+    join(SRC, 'lib', 'gpt-live', 'general-voice.ts'),
+    join(SRC, 'lib', 'gpt-live', 'use-general-voice.ts'),
+    join(SRC, 'lib', 'gpt-live', 'transport.ts'),
     join(SRC, 'plugins-client', 'general.tsx'),
     ...sources(join(SRC, 'plugins-client', 'general')),
     ...sources(join(SRC, 'app', 'api', 'ui', 'general')),

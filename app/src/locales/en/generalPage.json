@@ -107,6 +107,24 @@
       "shadowNothing": "Approval would create no task.",
       "recorded": "Your decision is recorded.",
       "reloaded": "The current version is shown again."
+    },
+    "voice": {
+      "start": "Talk to the General",
+      "stop": "Stop talking",
+      "connecting": "Switching the microphone on…",
+      "closing": "Ending…",
+      "listening": "Listening. Just talk: every sentence goes to the General.",
+      "micPaused": "Reading the answer aloud. The microphone is paused.",
+      "pending": "{count, plural, one {# spoken message not confirmed yet, sending again…} other {# spoken messages not confirmed yet, sending again…}}",
+      "stopReading": "Stop reading",
+      "cannotRead": "Reading aloud is not possible on this device. The text:",
+      "versionPrefix": "Version {version}:",
+      "codeInApp": "(code shown in the app)",
+      "answerInApp": "The answer is in the app.",
+      "notAnswered": "Not answered. You can send it again in the app.",
+      "approvalHint": "Plans are approved only with the button in the plan, never by voice.",
+      "retrying": "Not confirmed yet, sending again…",
+      "spoken": "Spoken"
     }
   }
 }
