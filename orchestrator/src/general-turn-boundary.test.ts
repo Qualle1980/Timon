@@ -88,13 +88,13 @@ const userEvents = (missionId: string) => dbApi.listEvents(missionId)
   .map((e) => ({ id: e.id, payload: JSON.parse(e.payload) as UserPayload }));
 const systemTurns = () => generalStore.listInbox(GENERAL_ID).filter((t) => t.kind === 'system');
 
-/** A General mission spawned through the boundary with its first person turn (what S2 will do). */
+/** A General mission spawned through the boundary with its first person turn, in a fresh session (as the port does). */
 async function generalMission(first = 'first question', agent = AGENT): Promise<{ missionId: string; first: string; fake: Fake }> {
   const missionId = randomUUID();
   generalStore.linkGeneralMission({ generalId: GENERAL_ID, missionId, now: now() });
   const turn = reserve(first);
   link(turn, missionId);
-  await spawnAgent(agent, first, undefined, { missionId, general: key(turn) });
+  await spawnAgent(agent, first, undefined, { missionId, general: key(turn), explicitResume: null });
   missions.push(missionId);
   const fake = children.at(-1)!;
   fake.line({ type: 'system', subtype: 'init', session_id: `sess-${missionId.slice(0, 6)}` });
@@ -312,7 +312,7 @@ test('launch_started is recorded on the receipt BEFORE launchMissionProcess', as
   let atSpawn: number | null | undefined;
   onSpawn = () => { atSpawn = generalStore.getTurn(turn)?.launchStartedAt; };
   try {
-    await spawnAgent(AGENT, 'launch me', undefined, { missionId, general: key(turn) });
+    await spawnAgent(AGENT, 'launch me', undefined, { missionId, general: key(turn), explicitResume: null });
   } finally { onSpawn = null; }
   missions.push(missionId);
   assert.equal(typeof atSpawn, 'number', 'launch_started_at set when the process is spawned');
@@ -341,7 +341,7 @@ test('native steer: steer_send_started is written before the send, the steer say
   generalStore.linkGeneralMission({ generalId: GENERAL_ID, missionId, now: now() });
   const a = reserve('long work');
   link(a, missionId);
-  await spawnAgent(AGENT, 'long work', undefined, { missionId, general: key(a) });
+  await spawnAgent(AGENT, 'long work', undefined, { missionId, general: key(a), explicitResume: null });
   missions.push(missionId);
   await waitUntil(() => generalStore.getTurn(a)!.state === 'delivered', 'A delivered');
   steerTurn = reserve('change course');
@@ -384,7 +384,7 @@ async function nativeSteerMission(
   generalStore.linkGeneralMission({ generalId: GENERAL_ID, missionId, now: now() });
   const a = reserve('long work');
   link(a, missionId);
-  await spawnAgent(AGENT, 'long work', undefined, { missionId, general: key(a) });
+  await spawnAgent(AGENT, 'long work', undefined, { missionId, general: key(a), explicitResume: null });
   missions.push(missionId);
   await waitUntil(() => generalStore.getTurn(a)!.state === 'delivered', 'A delivered');
   return { missionId, a, prompts, steers: () => steers };

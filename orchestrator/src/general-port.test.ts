@@ -140,6 +140,61 @@ test('a new General conversation never resumes the latest session of its agent (
   assert.equal(children.at(-1)!.args.includes('--resume'), false, 'a fresh session, not the old chat');
 });
 
+test('a General conversation that inherited an ordinary chat session starts fresh after a restart (wrong: the stored id resumes the old chat)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const chatId = randomUUID();
+  const oldSession = `sess-chat-${chatId.slice(0, 6)}`;
+  await spawnAgent(AGENT, 'old chat', undefined, { missionId: chatId, ownerUserId: userId });
+  missions.push(chatId);
+  children.at(-1)!.line({ type: 'system', subtype: 'init', session_id: oldSession });
+  await waitUntil(() => dbApi.getMission(chatId)?.session_id === oldSession, 'chat session stored');
+  children.at(-1)!.line(SUCCESS);
+  // A General conversation begun before fresh starts: it carried on the chat's session.
+  const legacyId = randomUUID();
+  await spawnAgent(AGENT, 'legacy General', undefined, { missionId: legacyId, ownerUserId: userId, explicitResume: oldSession });
+  missions.push(legacyId);
+  generalStore.linkGeneralMission({ generalId, missionId: legacyId, now: Date.now() });
+  const legacy = children.at(-1)!;
+  legacy.line({ type: 'system', subtype: 'init', session_id: oldSession });
+  await waitUntil(() => dbApi.getMission(legacyId)?.session_id === oldSession, 'inherited session stored');
+  legacy.line(SUCCESS);
+  legacy.exit(1);
+  await waitUntil(() => dbApi.getMission(legacyId)?.status !== 'running', 'the process ended (a restart)');
+  const spawned = children.length;
+  const r = await say(userId, 'next General question');
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  await waitUntil(() => children.length > spawned, 'a new process');
+  await waitUntil(() => state(r.turnId) === 'delivered', 'delivered');
+  assert.equal(generalStore.getTurn(r.turnId)!.missionId, legacyId, 'same conversation');
+  assert.equal(children.at(-1)!.args.includes(oldSession), false, 'the ordinary chat session is not resumed');
+});
+
+test('a General conversation resumes its own session after a restart (wrong: every relaunch starts blank)', async () => {
+  mode('on');
+  const { userId } = person();
+  const a = await say(userId, 'own session question');
+  assert.ok(a.ok);
+  if (!a.ok) return;
+  missions.push(a.missionId!);
+  await waitUntil(() => state(a.turnId) === 'delivered', 'A delivered');
+  const own = `sess-own-${a.missionId!.slice(0, 6)}`;
+  const fake = children.at(-1)!;
+  fake.line({ type: 'system', subtype: 'init', session_id: own });
+  await waitUntil(() => dbApi.getMission(a.missionId!)?.session_id === own, 'own session stored');
+  fake.line(SUCCESS);
+  await waitUntil(() => state(a.turnId) === 'answered', 'A answered');
+  fake.exit(1);
+  await waitUntil(() => dbApi.getMission(a.missionId!)?.status !== 'running', 'the process ended');
+  const spawned = children.length;
+  const b = await say(userId, 'after the restart');
+  assert.ok(b.ok);
+  if (!b.ok) return;
+  await waitUntil(() => children.length > spawned, 'a new process');
+  assert.ok(children.at(-1)!.args.includes(own), 'its own session is resumed');
+});
+
 test('one turn in work: B waits while A runs, then goes to the same mission; A is answered with its result event', async () => {
   // Wrong variant: B is written to the persistent process at once and takes the end of A.
   mode('on');

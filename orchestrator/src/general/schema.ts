@@ -30,6 +30,7 @@ export const GENERAL_TABLES = [
   'general_step_checks',
   'general_events',
   'general_event_floor',
+  'general_own_sessions',
 ] as const;
 
 export const GENERAL_SCHEMA_SQL = `
@@ -202,6 +203,10 @@ CREATE INDEX IF NOT EXISTS idx_general_events_owner ON general_events(owner_user
 CREATE TABLE IF NOT EXISTS general_event_floor (
   owner_user_id TEXT PRIMARY KEY,
   pruned_through INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS general_own_sessions (
+  mission_id TEXT PRIMARY KEY,
+  marked_at INTEGER NOT NULL
 );
 `;
 

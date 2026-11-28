@@ -2367,6 +2367,8 @@ async function spawnTurn(args: {
 }): Promise<void> {
   assertLicensedExecution(licenseState());
   const { missionId, agentName, message, images, resumeSession, logUser, origin, reattach } = args;
+  // A General mission launched without a session begins its own: later relaunches may resume it.
+  if (resumeSession === null && !reattach && generalStore.isGeneralMission(missionId)) generalStore.markOwnSession(missionId);
   const cfg = loadConfig(agentName);
   // Per-mission overrides take precedence over agent config — that's how
   // a fork can keep the same agent identity (skills, MCP, cwd, system
@@ -3123,7 +3125,7 @@ export async function sendToAgent(
   }
   // Mission is between turns. For one-shot backends, re-spawn into the
   // same missionId with the provider's session id for context resume.
-  const m = dbApi.getMission(missionId);
+  const m = withOwnSession(dbApi.getMission(missionId));
   if (!m) return 'no_live_process';
   const cfg = loadConfig(m.agent_name);
   // The mission override takes priority: a mission switched to codex
@@ -3180,6 +3182,17 @@ export async function sendToAgent(
   }
   if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
   return 'delivered';
+}
+
+/**
+ * The mission as a relaunch resumes it. A General conversation begun before fresh starts may hold
+ * the session of an ordinary chat it carried on (its transcript, begun with the full launch and
+ * the person's CLAUDE.md): it resumes only a session it began itself, otherwise it relaunches
+ * without one and continues from its recorded thread.
+ */
+function withOwnSession<M extends { id: string; session_id: string | null }>(m: M | undefined): M | undefined {
+  if (!m?.session_id || !generalStore.isGeneralMission(m.id) || generalStore.ownsSession(m.id)) return m;
+  return { ...m, session_id: null };
 }
 
 /**
@@ -3336,7 +3349,7 @@ export async function respawnWithResume(
   // P13 §2 step 10 (cf. `sendToAgent`): queued as a system receipt = accepted, nothing launched.
   if (generalGate(missionId, turn.general, message, origin?.turn_retry !== undefined, origin) === 'queued') return true;
   if (running.get(missionId)) return false; // still alive → sendToAgent
-  const m = dbApi.getMission(missionId);
+  const m = withOwnSession(dbApi.getMission(missionId));
   if (!m || (!m.session_id && !turn.replayContext)) return false;
   if (origin?.turn_retry === undefined) cancelTurnRetry(missionId);
   dbApi.reopenMission(missionId);
