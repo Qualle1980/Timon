@@ -2602,7 +2602,12 @@ async function spawnTurn(args: {
   // REVIEW INDEPENDENCE (P15). Asked again on every turn, on the backend and model this turn
   // really runs: the agent's model can be repointed between two turns, and a continued review
   // would then judge the code on its builder's own vendor. Refused before anything starts.
-  refuseDependentReview(missionId, missionRow?.task_id, cfg.backend ?? defaultBackendName(), cfg.model ?? null);
+  // The model is the one the spawn really passes: with none named, `buildSpawn` takes the
+  // catalog default of the backend, which may belong to another vendor than its brand.
+  {
+    const reviewBackend = cfg.backend ?? defaultBackendName();
+    refuseDependentReview(missionId, missionRow?.task_id, reviewBackend, cfg.model ?? catalogBackend(reviewBackend)?.defaultModel ?? null);
+  }
   // WORKING DIRECTORY (TIM-0148). Checked before the quota guard and anything
   // else that depends on the backend: a folder that is gone fails every backend
   // the same way, so it must never read as a dry backend to switch away from.
@@ -3371,6 +3376,9 @@ export async function sendToAgent(
     await (replay ? spawnRecoveredTurn(nextTurn) : spawnTurn(nextTurn));
   } catch (err) {
     if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
+    // The row was reopened above and no process will ever end it: close it, as every other
+    // launch path does, or the review stays `running` with nothing behind it.
+    if (err instanceof ReviewNotIndependentError) dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
     throw err;
   }
   if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
@@ -5049,6 +5057,12 @@ function refuseDependentReview(missionId: string, taskId: string | null | undefi
     bus.publish({ kind: 'event', missionId, type: 'spawn_failed', timestamp: row.timestamp, payload: body });
   } catch (insertErr) {
     console.warn(`[agent] could not record the refused launch: ${(insertErr as Error).message}`);
+  }
+  // Blocked here, for every path that reaches a turn: the one-shot follow-up of a live review
+  // never meets the dispatcher, and the boot reconcile would only read an `unknown` death.
+  if (taskId) {
+    const task = dbApi.getTask(taskId);
+    if (task && task.status !== 'BLOCKED') dbApi.updateTaskStatus(taskId, 'BLOCKED', { blockedReason: reason });
   }
   throw new ReviewNotIndependentError(backendName, reason);
 }

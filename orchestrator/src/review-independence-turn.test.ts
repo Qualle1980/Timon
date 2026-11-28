@@ -24,7 +24,7 @@ await stubCliBinaries('claude', 'grok');
 await mountOfficialProviders();
 const { witnessCli } = await import('../tests/helpers/witness-cli.js');
 const WITNESS_CLI = witnessCli(tmpdir());
-const { upsertAgent, respawnWithResume, killAgent, ReviewNotIndependentError } = await import('./agent.js');
+const { upsertAgent, respawnWithResume, sendToAgent, killAgent, ReviewNotIndependentError } = await import('./agent.js');
 const { db, dbApi } = await import('./db.js');
 const { lastMissionError, reconcileOrphanedTasks } = await import('./dispatcher.js');
 const { registerDialect, registerProfile } = await import('./backends/registry.js');
@@ -55,6 +55,17 @@ const disposers = [
     id: 'review-gateway', dialect: 'review-gateway', label: 'Gateway', vendor: 'Test', custom: true,
     defaultModel: null, models: [{ slug: 'grok-4.6', label: 'Grok' }, { slug: 'claude-sonnet-4.6', label: 'Claude' }],
   } as never),
+  // A gateway branded xAI whose catalog default is an Anthropic model: the spawn runs that default.
+  registerProfile(OWNER, {
+    id: 'review-gateway-xai', dialect: 'review-gateway', label: 'Gateway xAI', vendor: 'Test', custom: true, brand: 'xai',
+    defaultModel: 'claude-sonnet-4.6', models: [{ slug: 'claude-sonnet-4.6', label: 'Claude' }],
+  } as never),
+  // A one-shot CLI: between two turns the review mission has no process, a send respawns it.
+  registerDialect(OWNER, 'review-oneshot', { ...dialect, persistentProcess: false }),
+  registerProfile(OWNER, {
+    id: 'review-oneshot', dialect: 'review-oneshot', label: 'One-shot', vendor: 'Test', custom: true,
+    defaultModel: null, models: [{ slug: 'grok-4.6', label: 'Grok' }, { slug: 'claude-sonnet-4.6', label: 'Claude' }],
+  } as never),
 ];
 const missions: string[] = [];
 after(() => {
@@ -64,11 +75,11 @@ after(() => {
 
 const cwd = mkdtempSync(join(tmpdir(), 'timon-review-independence-turn-cwd-'));
 
-function reviewer(name: string, model: string): void {
+function reviewer(name: string, model: string | undefined, backend = 'review-gateway'): void {
   upsertAgent({
     name,
     system_prompt: 'You are a witness.',
-    config: { backend: 'review-gateway', model, cwd, skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'default' },
+    config: { backend, ...(model ? { model } : {}), cwd, skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'default' },
   });
 }
 
@@ -126,5 +137,33 @@ test('agent repointed to the builder vendor between two turns: the next turn is 
   const task = dbApi.getTask(reviewId)!;
   assert.equal(task.status, 'BLOCKED');
   assert.equal(task.scheduled_at ?? null, null);
+  assert.match(task.blocked_reason ?? '', /would not keep the review independent/);
+});
+
+test('no model named: the turn is judged on the catalog default the spawn runs, not on the brand', async () => {
+  const agent = 'review-turn-default-model';
+  reviewer(agent, undefined, 'review-gateway-xai');
+  const { missionId, reviewId } = reviewMission(agent);
+  const before = launches;
+
+  await assert.rejects(respawnWithResume(missionId, 'Continue.'), (err: unknown) => err instanceof ReviewNotIndependentError);
+  assert.equal(launches, before, 'the xAI brand does not hide the Anthropic default the CLI would run');
+  assert.equal(dbApi.getTask(reviewId)!.status, 'BLOCKED');
+});
+
+test('one-shot follow-up refused: the mission is closed and the task blocked, not left running', async () => {
+  const agent = 'review-turn-oneshot';
+  reviewer(agent, 'grok-4.6', 'review-oneshot');
+  const { missionId, reviewId } = reviewMission(agent);
+  reviewer(agent, 'claude-sonnet-4.6', 'review-oneshot');
+  const before = launches;
+
+  await assert.rejects(sendToAgent(missionId, 'One more thing.'), (err: unknown) => err instanceof ReviewNotIndependentError);
+  assert.equal(launches, before);
+  const mission = dbApi.getMission(missionId)!;
+  assert.equal(mission.status, 'failed', 'no row stays running with no process behind it');
+  assert.notEqual(mission.interrupted_reason, 'crash');
+  const task = dbApi.getTask(reviewId)!;
+  assert.equal(task.status, 'BLOCKED');
   assert.match(task.blocked_reason ?? '', /would not keep the review independent/);
 });
