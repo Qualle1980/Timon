@@ -70,9 +70,15 @@ export type LaunchHere = {
  * `TIMON_WINDOWS_UNATTENDED=block`. `enforce` is never overridden.
  */
 const TEST_UNFENCED_TRANSITION = Symbol.for('timon.test.unattendedWithoutFence');
+/**
+ * Read once, when this module loads: the test preload runs before it, a plugin
+ * loads after it. Setting the symbol later (a plugin in the daemon's process)
+ * lifts nothing.
+ */
+const TEST_TRANSITION_AT_LOAD = (globalThis as Record<symbol, unknown>)[TEST_UNFENCED_TRANSITION] === true;
 
 function testTransitionApplies(pinned: boolean): boolean {
-  if (pinned || (globalThis as Record<symbol, unknown>)[TEST_UNFENCED_TRANSITION] !== true) return false;
+  if (pinned || !TEST_TRANSITION_AT_LOAD) return false;
   // A suite that sets `TIMON_WINDOWS_UNATTENDED=block` asks for the refusal.
   return windowsUnattendedMode() !== 'block';
 }
