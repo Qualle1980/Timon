@@ -47,6 +47,9 @@ export function spentSince(
   nowReading: AccountQuotaReading,
 ): number | null {
   if (startReading.usedPercent === null || nowReading.usedPercent === null) return null;
+  // Readings of another gauge are not comparable; an unknown window end is no evidence of a reset.
+  if (startReading.provider !== nowReading.provider || startReading.account !== nowReading.account) return null;
+  if (startReading.periodEnd === null || nowReading.periodEnd === null) return null;
   if (startReading.periodEnd !== nowReading.periodEnd) {
     // Reset during the run: do not subtract across windows (that goes negative).
     return Math.max(0, nowReading.usedPercent);
