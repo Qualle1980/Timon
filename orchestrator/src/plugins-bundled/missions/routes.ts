@@ -67,6 +67,7 @@ import type { PromptPresentation } from '../../prompt-presentation.js';
 import { servedIconUrl } from '../../uploads.js';
 import { TitleModelBodySchema, effectiveTitleModel, instanceTitleModel, parseTitleModelChoice, serializeTitleModelChoice, titleBackends, titleChoiceRefusal } from '../../mission-title-model.js';
 import { apiError } from '../../api-error.js';
+import { missionReviewIndependenceRefusal } from '../../review-independence-chain.js';
 import { launchErrorStatus, missionLaunchErrorBody } from '../../resources.js';
 import { findReplyTarget, resolveReplyTo } from '../../reply-to.js';
 import {
@@ -392,6 +393,10 @@ async function deliverMissionTurn(
       // fallback that cannot open them would answer as if it had read them.
       const fallbackRefusal = target ? attachmentsRefusal(target.backend, body.attachments) : null;
       let fallbackFailure: { fallback: string; reason: string } | null = null;
+      // A review mission keeps judging on another vendor than the code (P15): a fallback onto
+      // the builder's vendor would have the code reviewed by who wrote it.
+      const independence = target ? missionReviewIndependenceRefusal(m.task_id, target.backend, target.model ?? null) : null;
+      if (target && independence) fallbackFailure = { fallback: target.backend, reason: independence };
       if (target && fallbackRefusal) {
         const cooldown = dbApi.getBackendCooldown(err.backend);
         return {
@@ -406,7 +411,7 @@ async function deliverMissionTurn(
           },
         };
       }
-      if (target) {
+      if (target && !independence) {
         try {
           await switchMissionBackend(m.id, {
             backend: target.backend,
