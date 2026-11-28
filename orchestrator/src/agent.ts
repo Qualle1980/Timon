@@ -118,7 +118,8 @@ import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './m
 import { missionReviewIndependenceRefusal, reviewIndependenceRefusal } from './review-independence-chain.js';
 import { hostFenceStatus, missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { decideLaunchHere, gateTurn, refuseLaunch } from './launch-gate.js';
-import { admissionRefusal, awaitAdmission, currentAdmission, pendingStartCount, startInFlight, type AdmissionDeps } from './admission.js';
+import { AdmissionDeferredError, admissionRefusal, currentAdmission, pendingStartCount, reserveStart, type AdmissionDeps } from './admission.js';
+import { clearLaunchDeferral, recordLaunchDeferral } from './launch-deferrals.js';
 import type { LaunchDecision, LaunchRefusal } from './launch-boundary.js';
 import type { FenceStatus } from './host/fence.js';
 import { getHost, type Host } from './host/index.js';
@@ -681,6 +682,24 @@ export function liveMissionCount(): number {
   return running.size;
 }
 
+/** Whether a mission is a workflow pilot (the coordinator of a run): a mission of a run that is no node's. */
+function isWorkflowPilot(missionId: string): boolean {
+  const row = dbApi.getMission(missionId);
+  return !!row && row.workflow_run_id != null && row.workflow_node_id == null;
+}
+
+/** Live missions that take an adaptive slot (`admission.ts`). A workflow pilot
+ *  takes none: it is mostly idle, and its own nodes need the slot. It still
+ *  counts for the global cap (`liveMissionCount`). */
+export function liveWorkerCount(): number {
+  let workers = 0;
+  for (const id of running.keys()) if (!isWorkflowPilot(id)) workers += 1;
+  return workers;
+}
+
+/** Slot reservations of starts under way, by mission: dropped where the mission becomes live, so a start counts once. */
+const startSlots = new Map<string, () => void>();
+
 /** Live missions inside a turn: the work an update of the service would cut
  *  short. An idle live session holds no work in progress and is not counted. */
 export function workingMissionCount(): number {
@@ -722,7 +741,7 @@ export function loadStatus(deps: SpawnAdmissionDeps = {}): { high: boolean; load
  *  `launch_deferrals` row with the reason. Running work is never stopped. */
 export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
   ok: boolean; reason?: string; code?: string; label?: 'UNFENCED';
-  /** Set when the launch boundary (no fence, Windows `block`) holds the work back: what a deferral row records. */
+  /** Set on every refusal (launch boundary, admission, global cap, high load): what a deferral row records. */
   refusal?: { code: LaunchRefusal; reason: string; nextStep: string };
 } {
   const live = running.size;
@@ -733,19 +752,36 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
     // way on 2026-09-19 and stopped the dispatcher for good (#113). One of
     // them gives its slot back now; the caller's own retry takes it.
     const freed = evictIdleMission();
+    const cap = GLOBAL_MAX_LIVE();
     return {
       ok: false,
-      reason: `global cap reached (${live}/${GLOBAL_MAX_LIVE()} live missions)` +
+      code: 'slot_busy',
+      reason: `global cap reached (${live}/${cap} live missions)` +
         (freed ? ` — idle mission ${freed.slice(0, 8)} released, retrying shortly` : ''),
+      refusal: {
+        code: 'slot_busy',
+        reason: `The limit of live missions is reached: ${live} of ${cap} are running.`,
+        nextStep: 'Running work continues; new starts wait until a mission ends.',
+      },
     };
   }
   const ld = loadStatus(deps);
   if (ld.high) {
-    return { ok: false, reason: `high load (load1=${ld.load1.toFixed(2)} > threshold ${ld.threshold.toFixed(2)})` };
+    return {
+      ok: false,
+      code: 'slot_busy',
+      reason: `high load (load1=${ld.load1.toFixed(2)} > threshold ${ld.threshold.toFixed(2)})`,
+      refusal: {
+        code: 'slot_busy',
+        reason: `The machine is under high load: load average ${ld.load1.toFixed(2)}, above the threshold ${ld.threshold.toFixed(2)}.`,
+        nextStep: 'Running work continues; new starts wait until the load drops.',
+      },
+    };
   }
   const platform = deps.platform ?? process.platform;
-  // Starts admitted but still preparing count as running: two of them cannot take the same last slot.
-  const admission = currentAdmission(deps, live + pendingStartCount());
+  // Starts admitted but still preparing fill slots: two of them cannot take the
+  // same last slot. The pilot of a workflow takes none (`liveWorkerCount`).
+  const admission = currentAdmission(deps, liveWorkerCount(), { reserved: pendingStartCount() });
   // P16a-2: the callers (dispatcher, wake) start unattended work. The launch
   // boundary would refuse it anyway; asked here, the spawner defers instead of
   // creating a mission that cannot start.
@@ -1809,6 +1845,10 @@ function appendAgentLog(agentName: string, entry: unknown): void {
 }
 
 export type SpawnOptions = {
+  /** The release of the adaptive slot the caller reserved for this start
+   *  (`reserveStart`): called when the mission is live, so the start counts
+   *  once. The caller still calls it itself when the start fails. */
+  admissionSlot?: () => void;
   /** Called right before the process (or remote session) of the first turn starts; throws to stop it. */
   beforeLaunch?: BeforeLaunch;
   /** Causal root supplied by the caller, otherwise the mission is its own root. */
@@ -2012,45 +2052,43 @@ export async function spawnAgent(
   source?: Source,
   opts: SpawnOptions = {},
 ): Promise<string> {
-  if (!opts.workflow) return spawnAgentNow(agentName, mission, source, opts);
-  // D7: a workflow node is unattended work like the dispatcher's: it waits on
-  // the same admission (free RAM, commit, CPU, slots) instead of starting into
-  // a machine that is out of memory. The wait is a `launch_deferrals` row, the
-  // node is marked as a start under way (the reconciler leaves it alone), the
-  // slot is reserved at the admitting check, and a run cancelled or a node
-  // finished meanwhile gives up before anything launches.
+  if (!opts.workflow) return spawnWithSlot(agentName, mission, source, opts);
+  // D7: a workflow start is unattended work like the dispatcher's, under the
+  // same admission (free RAM, commit, CPU, slots). It never waits here: held
+  // back, it gets its `launch_deferrals` row and a typed deferral BEFORE any
+  // launch preparation, and the engine keeps the node queued for a later tick.
+  // The pilot (no node) takes no slot: its own nodes need it.
   assertLicensedExecution(licenseState());
   assertBackendEnabled(opts.backendOverride ?? loadConfig(agentName).backend);
   const { runId, nodeId } = opts.workflow;
   const subjectId = nodeId ? `${runId}:${nodeId}` : runId;
-  const attempt = nodeId ? workflowNodeAttempt(runId, nodeId) : null;
-  const stillWanted = (): boolean => {
-    const run = dbApi.getWorkflowRun(runId);
-    if (!run || !['running', 'waiting'].includes(run.status)) return false;
-    if (!nodeId) return true;
-    const now = workflowNodeAttempt(runId, nodeId);
-    return now != null && now.attempt === attempt?.attempt && now.status === 'running' && !now.mission_id;
-  };
-  const done = startInFlight(subjectId);
+  const admission = currentAdmission({}, liveWorkerCount(), { reserved: pendingStartCount(), slotExempt: !nodeId });
+  if (!admission.ok) {
+    const refusal = admissionRefusal(admission);
+    recordLaunchDeferral({ subjectKind: 'mission', subjectId, ...refusal });
+    throw new AdmissionDeferredError(subjectId, refusal);
+  }
+  clearLaunchDeferral('mission', subjectId);
+  // Reserved in the same synchronous step as the check: nobody takes this slot in between.
+  const releaseSlot = nodeId ? reserveStart() : undefined;
   try {
-    const release = await awaitAdmission({ kind: 'mission', id: subjectId }, () => currentAdmission({}, liveMissionCount() + pendingStartCount()), { reserve: true, stillWanted });
-    try {
-      return await spawnAgentNow(agentName, mission, source, opts);
-    } finally {
-      release();
-    }
+    return await spawnWithSlot(agentName, mission, source, releaseSlot ? { ...opts, admissionSlot: releaseSlot } : opts);
   } finally {
-    done();
+    releaseSlot?.();
   }
 }
 
-/** The latest attempt of a workflow node: what a waiting start still belongs to. */
-function workflowNodeAttempt(runId: string, nodeId: string): { attempt: number; status: string; mission_id: string | null } | null {
-  let best: { attempt: number; status: string; mission_id: string | null } | null = null;
-  for (const row of dbApi.listWorkflowRunNodes(runId)) {
-    if (row.node_id === nodeId && (!best || row.attempt > best.attempt)) best = row;
+/** Ties the caller's slot reservation to the mission id, so it is dropped the moment that mission is live. */
+async function spawnWithSlot(agentName: string, mission: string, source: Source | undefined, opts: SpawnOptions): Promise<string> {
+  const slot = opts.admissionSlot;
+  if (!slot) return spawnAgentNow(agentName, mission, source, opts);
+  const missionId = opts.missionId ?? randomUUID();
+  startSlots.set(missionId, slot);
+  try {
+    return await spawnAgentNow(agentName, mission, source, { ...opts, missionId });
+  } finally {
+    startSlots.delete(missionId);
   }
-  return best;
 }
 
 async function spawnAgentNow(
@@ -2850,6 +2888,9 @@ async function spawnTurn(args: {
     beforeLaunch: args.beforeLaunch,
   };
   running.set(missionId, agent);
+  // The start is live: it counts as running from here, no longer as reserved.
+  startSlots.get(missionId)?.();
+  startSlots.delete(missionId);
   if (!reattach) bus.publish({ kind: 'turn_started', missionId, at: agent.turnSince });
   const logInput = (): void => {
     if (logUser) logUserInput(agent, args.logMessage ?? message, images, origin, args.presentation, args.general);

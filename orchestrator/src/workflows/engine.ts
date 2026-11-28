@@ -13,7 +13,8 @@ import { abortPluginExecutors, executePluginWorkflowNode, pluginExecutorActive }
 import { PluginIntegrationError } from '../plugins/integration-primitives.js';
 import { contextValue, interpolateTemplate } from './template.js';
 import { parseAgentOutput, spawnWorkflowAgent, workflowAgentName } from './nodes/agent.js';
-import { AdmissionWithdrawnError, isStartInFlight } from '../admission.js';
+import { AdmissionDeferredError } from '../admission.js';
+import { clearLaunchDeferral } from '../launch-deferrals.js';
 import { deleteAgent, isStopping, killAgent, upsertAgent } from '../agent.js';
 import type { AgentConfig } from '../agent-config.js';
 import { MemoryRuleError, checkMemoryRule } from '../memory-rule-add.js';
@@ -347,6 +348,10 @@ export async function advance(runId: string): Promise<void> {
       ({ definition, context } = load(runId));
       publish(runId, undefined, 'running');
     } catch (error) {
+      // The admission holds the pilot back (its `launch_deferrals` row says
+      // why): the run stays as it is and the next tick (`reconcile`) asks
+      // again. Not a failure; a run cancelled meanwhile is simply not retried.
+      if (error instanceof AdmissionDeferredError) return;
       const message = String(redactDeep((error as Error).message));
       const now = Date.now();
       dbApi.updateWorkflowRun(runId, { status: 'failed', error: message, ended_at: now });
@@ -388,10 +393,14 @@ export async function advance(runId: string): Promise<void> {
       openNodeSpan(runId, row.node_id, node.label ?? node.id, now);
     }
   })();
-  await Promise.all(candidates.map(async (row) => {
-    if (!['running', 'waiting'].includes(dbApi.getWorkflowRun(runId)?.status ?? '')) return;
-    publish(runId, row.node_id, 'running'); await runNode(runId, row.node_id, definition, context);
+  const outcomes = await Promise.all(candidates.map(async (row) => {
+    if (!['running', 'waiting'].includes(dbApi.getWorkflowRun(runId)?.status ?? '')) return undefined;
+    publish(runId, row.node_id, 'running'); return runNode(runId, row.node_id, definition, context);
   }));
+  // A node the admission held back is `pending` again and waits for the next
+  // tick (`reconcile`, or a sibling that ends): another pass for it now would
+  // only ask the same question in a tight loop.
+  const progressed = outcomes.some((outcome) => outcome !== 'deferred');
   if (!['running', 'waiting'].includes(dbApi.getWorkflowRun(runId)?.status ?? '')) return;
   snapshotContext(runId, context);
   const after = latestNodes(dbApi.listWorkflowRunNodes(runId));
@@ -402,6 +411,7 @@ export async function advance(runId: string): Promise<void> {
       dbApi.updateWorkflowRunNode(runId, row.node_id, { status: 'skipped', ended_at: Date.now() });
       if (row.status === 'waiting') closeHumanCard(runId, row.node_id);
     }
+    clearRunDeferrals(runId);
     dbApi.updateWorkflowRun(runId, { status: 'failed', ended_at: Date.now() });
     dbApi.upsertSpans([{ op: 'close', id: `workflow:${runId}`, status: 'error', ended_at: Date.now() }]);
     publish(runId, undefined, 'failed'); return;
@@ -419,10 +429,21 @@ export async function advance(runId: string): Promise<void> {
     dbApi.updateWorkflowRun(runId, { status, ended_at: Date.now() });
     dbApi.upsertSpans([{ op: 'close', id: `workflow:${runId}`, status: status === 'completed' ? 'ok' : 'error', ended_at: Date.now() }]);
     publish(runId, undefined, status);
-  } else if (candidates.length || looped || relooped) void advance(runId);
+  } else if ((candidates.length && progressed) || looped || relooped) void advance(runId);
 }
 
-async function runNode(runId: string, nodeId: string, definition: WorkflowDefinition, context: RunContext) {
+/** Agent nodes whose mission launch is under way in this process (worktree,
+ *  provider checks, process start): `running` without a mission yet, and not
+ *  interrupted. In memory on purpose: after a restart no launch is under way. */
+const launching = new Set<string>();
+
+/** The rows the launch boundary wrote for a run's held-back starts go with the run. */
+function clearRunDeferrals(runId: string): void {
+  clearLaunchDeferral('mission', runId);
+  for (const node of new Set(dbApi.listWorkflowRunNodes(runId).map((row) => row.node_id))) clearLaunchDeferral('mission', `${runId}:${node}`);
+}
+
+async function runNode(runId: string, nodeId: string, definition: WorkflowDefinition, context: RunContext): Promise<'deferred' | void> {
   const node = definition.nodes.find((item) => item.id === nodeId)!;
   const plugin = pluginNodeReference(node.type);
   if (plugin?.kind === 'executor') {
@@ -539,21 +560,38 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         const workflow = dbApi.getWorkflow(run.workflow_id)!;
         // Every agent node is a sub-agent of the pilot (decision of 20/10/2026):
         // a precise task in its own mission, whose result reports to the pilot.
+        const attempt = latestNodes(dbApi.listWorkflowRunNodes(runId)).find((row) => row.node_id === nodeId)?.attempt ?? 1;
+        const key = `${runId}:${nodeId}`;
         let missionId: string;
+        launching.add(key);
         try {
           missionId = await spawnWorkflowAgent({ parentMissionId: context.coordinatorMissionId, ownerUserId: run.owner_user_id, runId, nodeId, slug: workflow.slug, node, context: context as unknown as Record<string, unknown>, skillId: node.type === 'skill' ? String(node.config.skillId) : undefined, extraSkillIds: node.config.completion === 'explicit' ? ['timon-workflow'] : [] });
         } catch (caught) {
-          // Cancelled, finished or retried while it waited for admission: nothing
-          // launched, and the node's row now belongs to whoever ended it.
-          if (caught instanceof AdmissionWithdrawnError) return;
-          throw caught;
+          if (!(caught instanceof AdmissionDeferredError)) throw caught;
+          // Held back by the admission before anything launched (the row says
+          // why): the node is queued again, no attempt used and no timeout
+          // clock running, and a later tick claims it. A run cancelled or a
+          // node ended meanwhile is left to whoever ended it.
+          const queued = db.prepare("UPDATE workflow_run_nodes SET status='pending', started_at=NULL WHERE run_id=? AND node_id=? AND attempt=? AND status='running' AND mission_id IS NULL").run(runId, nodeId, attempt).changes > 0;
+          if (queued) publish(runId, nodeId, 'pending');
+          return 'deferred';
+        } finally {
+          launching.delete(key);
         }
         if (!['running', 'waiting'].includes(dbApi.getWorkflowRun(runId)?.status ?? '')) {
           killAgent(missionId, { source: 'workflow: run no longer active', detail: `run ${runId}, node ${nodeId}` });
           return;
         }
+        // The launch prepared for a while: the attempt it belongs to may have
+        // ended meanwhile (node timeout, retry). Its mission is then nobody's,
+        // and must never be attached to the replacement attempt.
+        const current = latestNodes(dbApi.listWorkflowRunNodes(runId)).find((row) => row.node_id === nodeId);
+        if (!current || current.attempt !== attempt || current.status !== 'running' || current.mission_id) {
+          killAgent(missionId, { source: 'workflow: node attempt superseded', detail: `run ${runId}, node ${nodeId}, attempt ${attempt}` });
+          return;
+        }
         dbApi.updateWorkflowRunNode(runId, nodeId, { input: JSON.stringify(interpolateTemplate(String(node.config.input ?? ''), context)), output: null, error: null });
-        db.prepare(`UPDATE workflow_run_nodes SET mission_id=? WHERE run_id=? AND node_id=? AND attempt=(SELECT MAX(attempt) FROM workflow_run_nodes WHERE run_id=? AND node_id=?)`).run(missionId, runId, nodeId, runId, nodeId);
+        db.prepare('UPDATE workflow_run_nodes SET mission_id=? WHERE run_id=? AND node_id=? AND attempt=?').run(missionId, runId, nodeId, attempt);
         return;
       }
       default:
@@ -587,6 +625,7 @@ export function cancelRun(runId: string, kill: (missionId: string) => unknown = 
     if (node.status === 'running' || node.status === 'waiting') closeNodeSpan(runId, node.node_id, 'error', 'cancelled');
     if (node.status === 'waiting') closeHumanCard(runId, node.node_id);
   }
+  clearRunDeferrals(runId);
   dbApi.updateWorkflowRun(runId, { status: 'cancelled', ended_at: Date.now() }); abortPluginExecutors(runId); dbApi.upsertSpans([{ op: 'close', id: `workflow:${runId}`, status: 'interrupted', ended_at: Date.now(), error: 'cancelled' }]); publish(runId, undefined, 'cancelled'); return true;
 }
 
@@ -607,8 +646,8 @@ export async function reconcile() {
       if (timeout > 0 && node.started_at && node.started_at + timeout <= Date.now()) {
         finishAgentNode(row.id, node.node_id, 'timeout', 'node timeout');
       } else if (node.mission_id && dbApi.getMission(node.mission_id)?.status === 'running') continue;
-      // Its mission start is under way in this process (waiting for admission or launching).
-      else if (!node.mission_id && isStartInFlight(`${row.id}:${node.node_id}`)) continue;
+      // Its mission launch is under way in this process.
+      else if (!node.mission_id && launching.has(`${row.id}:${node.node_id}`)) continue;
       else {
         finishAgentNode(row.id, node.node_id, 'error', 'reconciled after restart', {}, 'failed', 'restart_interrupted');
       }

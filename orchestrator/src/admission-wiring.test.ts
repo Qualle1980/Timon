@@ -1,8 +1,8 @@
 /**
  * L1 adaptive admission at the launch boundary: `canSpawnMission` hands the
  * admission result to `decideLaunchHere` (precedence row 6), the dispatcher
- * records a `launch_deferrals` row with the readable reason (D6), and a
- * workflow node's spawn waits on the same decision (D7). Samples are fakes.
+ * records a `launch_deferrals` row with the readable reason (D6) for every refusal
+ * (also the global cap and high load). Samples are fakes.
  */
 import './test-home.js';
 import { test } from 'node:test';
@@ -12,8 +12,7 @@ import { randomUUID } from 'node:crypto';
 const { canSpawnMission } = await import('./agent.js');
 const { noteHeldBackTasks } = await import('./dispatcher.js');
 const { launchDeferralOf, deferralSentence } = await import('./launch-deferrals.js');
-const { LaunchRefusedError } = await import('./launch-boundary.js');
-const { awaitAdmission, initialAdmissionState } = await import('./admission.js');
+const { initialAdmissionState } = await import('./admission.js');
 const { dbApi } = await import('./db.js');
 
 const idle = (): number[] => [0, 0, 0];
@@ -86,33 +85,37 @@ test('linux keeps its loadavg path: the Windows RAM rule does not apply (wrong: 
   assert.equal(adm.ok, true);
 });
 
-test('a workflow node spawn waits on the same decision, records its deferral, and goes once admitted (wrong: workflow nodes bypass admission, D7)', async () => {
-  const subject = { kind: 'mission' as const, id: `wf-run-${randomUUID()}:node-a` };
-  const answers = [
-    { ok: false as const, code: 'low_memory' as const, reason: 'Low memory: 900 MB of RAM free.', nextStep: 'Running work continues; new starts wait.' },
-    { ok: true as const },
-  ];
-  let sleeps = 0;
-  let seenRow = false;
-  await awaitAdmission(subject, () => answers.shift()!, {
-    pollMs: 10, timeoutMs: 60_000,
-    sleep: async () => { sleeps += 1; seenRow = launchDeferralOf('mission', subject.id)?.code === 'low_memory'; },
-  });
-  assert.equal(sleeps, 1);
-  assert.ok(seenRow, 'the wait is visible as a deferral row');
-  assert.equal(launchDeferralOf('mission', subject.id), null, 'admitted: the row goes');
+test('a high-load refusal carries a refusal the dispatcher and wake record (wrong: only a log line, no row, M6)', async () => {
+  const { noteWakeHold } = await import('./wake.js');
+  const adm = canSpawnMission({ platform: 'linux', loadavg: () => [9999, 0, 0], fence: ready });
+  assert.equal(adm.ok, false);
+  assert.match(adm.reason ?? '', /^high load/);
+  assert.equal(adm.code, 'slot_busy');
+  assert.equal(adm.refusal?.code, 'slot_busy');
+  assert.match(adm.refusal!.reason, /load/i);
+  assert.ok(adm.refusal!.nextStep.length > 0);
+
+  const taskId = randomUUID();
+  dbApi.createTask(taskId, 'A routine on a busy machine', 'adm-agent', { type: 'chore' });
+  noteHeldBackTasks(adm);
+  assert.equal(launchDeferralOf('task', taskId)?.code, 'slot_busy');
+  noteWakeHold('adm-load-agent', adm);
+  assert.equal(launchDeferralOf('mission', 'wake:adm-load-agent')?.code, 'slot_busy');
+  noteHeldBackTasks({ ok: true });
+  noteWakeHold('adm-load-agent', { ok: true });
+  assert.equal(launchDeferralOf('task', taskId), null);
+  assert.equal(launchDeferralOf('mission', 'wake:adm-load-agent'), null);
+  dbApi.updateTaskStatus(taskId, 'DONE');
 });
 
-test('a workflow node that waits past the limit fails with the reason, the row stays (wrong: silent endless wait)', async () => {
-  const subject = { kind: 'mission' as const, id: `wf-run-${randomUUID()}:node-b` };
-  let now = 0;
-  await assert.rejects(
-    awaitAdmission(subject, () => ({ ok: false, code: 'low_commit', reason: 'Commit charge is high.', nextStep: 'Wait.' }), {
-      pollMs: 1000, timeoutMs: 3000, now: () => now, sleep: async (ms) => { now += ms; },
-    }),
-    (err: unknown) => err instanceof LaunchRefusedError && err.code === 'low_commit' && /Commit charge/.test(err.reason),
-  );
-  assert.equal(launchDeferralOf('mission', subject.id)?.code, 'low_commit');
+test('every ready task held back has its row, also past the twentieth (wrong: the report stops after 20, M6)', () => {
+  const ids = Array.from({ length: 25 }, () => randomUUID());
+  for (const id of ids) dbApi.createTask(id, 'One of many held routines', 'adm-agent', { type: 'chore' });
+  noteHeldBackTasks({ ok: false, code: 'low_memory', reason: 'Low memory.', refusal: { code: 'low_memory', reason: 'Low memory: 900 MB.', nextStep: 'Wait.' } });
+  assert.equal(ids.filter((id) => launchDeferralOf('task', id)?.code === 'low_memory').length, 25);
+  noteHeldBackTasks({ ok: true });
+  assert.equal(ids.filter((id) => launchDeferralOf('task', id)).length, 0);
+  for (const id of ids) dbApi.updateTaskStatus(id, 'DONE');
 });
 
 test('a reserved start counts against the slots canSpawnMission sees (wrong: the dispatcher and a workflow node both take the last slot)', async () => {

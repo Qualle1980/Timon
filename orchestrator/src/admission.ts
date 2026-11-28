@@ -6,7 +6,7 @@
  *
  * Two halves:
  *   - `decideAdmission(sample, limits, state)` is pure: every input is passed in.
- *   - `currentAdmission(deps, running)` samples this machine (os.freemem,
+ *   - `currentAdmission(deps, running, slots)` samples this machine (os.freemem,
  *     os.cpus deltas, the cached commit share) and keeps the state between calls.
  *
  * The result fills the frozen seam `AdmissionResult` (`launch-boundary.ts`):
@@ -17,8 +17,7 @@
  */
 import { cpus as osCpus, freemem as osFreemem, totalmem as osTotalmem } from 'node:os';
 import { config } from './config/load.js';
-import { LaunchRefusedError, decideLaunch, type AdmissionResult } from './launch-boundary.js';
-import { clearLaunchDeferral, recordLaunchDeferral, type DeferralSubject } from './launch-deferrals.js';
+import { LaunchRefusedError, decideLaunch, type AdmissionResult, type LaunchRefusal } from './launch-boundary.js';
 import { commitChargePct } from './host/commit-charge.js';
 import { DEFAULT_ADMISSION_LIMITS, type AdmissionLimits } from './admission-defaults.js';
 
@@ -33,8 +32,12 @@ export type AdmissionSample = {
   cpuPct: number | null;
   /** Used share of the commit limit; null = unknown (never read as 0 %). */
   commitPct: number | null;
-  /** Live missions now. */
+  /** Live worker missions now (a workflow pilot is none); the measured need is taken per one of these. */
   running: number;
+  /** Starts admitted but not live yet: they fill slots, but have launched nothing to measure. */
+  reserved?: number;
+  /** A start that takes no slot (the workflow pilot): memory, commit and CPU still hold it back. */
+  slotExempt?: boolean;
   /** Measured average need of one running worker, when a source knows it. */
   workerMb?: number | null;
 };
@@ -148,6 +151,7 @@ export function decideAdmission(
     commit: commitKnown ? 'known' : 'unknown', perWorkerMb: Math.round(need), allowedParallel, running: sample.running,
   };
 
+  const reserved = Math.max(0, sample.reserved ?? 0);
   let result: AdmissionResult = { ok: true };
   if (ram.blocked) {
     result = {
@@ -167,10 +171,10 @@ export function decideAdmission(
       reason: `CPU is busy: ${round(cpuSmoothed)} % averaged over the last ${round(limits.cpuWindowMs / 1000)} s, at or above ${limits.maxCpuPct} % (new starts resume at ${limits.resumeCpuPct} %).`,
       nextStep: `${RUNNING_CONTINUES} until the CPU calms down.`,
     };
-  } else if (sample.running >= allowedParallel) {
+  } else if (!sample.slotExempt && sample.running + reserved >= allowedParallel) {
     result = {
       ok: false, code: 'slot_busy',
-      reason: `All ${allowedParallel} worker slot(s) the free memory allows are in use (${sample.running} running, about ${round(need)} MB each, ${round(sample.freeRamMb)} MB free).`,
+      reason: `All ${allowedParallel} worker slot(s) the free memory allows are in use (${sample.running} running${reserved ? `, ${reserved} starting` : ''}, about ${round(need)} MB each, ${round(sample.freeRamMb)} MB free).`,
       nextStep: `${RUNNING_CONTINUES} until a running mission ends.`,
     };
   }
@@ -273,7 +277,7 @@ function injected(d: AdmissionDeps): boolean {
  * apply on Windows (loadavg is always 0 there); other systems keep their
  * loadavg gate. Registered sources apply everywhere.
  */
-export function currentAdmission(d: AdmissionDeps, running: number): AdmissionResult {
+export function currentAdmission(d: AdmissionDeps, running: number, slots: { reserved?: number; slotExempt?: boolean } = {}): AdmissionResult {
   const platform = d.platform ?? process.platform;
   const own = injected(d);
   if (platform === 'win32' && (own || !TEST_NEUTRAL_ADMISSION)) {
@@ -287,6 +291,8 @@ export function currentAdmission(d: AdmissionDeps, running: number): AdmissionRe
       cpuPct: d.cpuPct ? d.cpuPct() : own ? null : machineCpu(),
       commitPct: d.commitPct ? d.commitPct() : own ? null : commitChargePct(),
       running,
+      reserved: slots.reserved ?? 0,
+      slotExempt: slots.slotExempt === true,
     };
     const holder = d.admissionState ?? (own ? { current: initialAdmissionState() } : machineState);
     const decided = decideAdmission(sample, limits, holder.current);
@@ -299,10 +305,12 @@ export function currentAdmission(d: AdmissionDeps, running: number): AdmissionRe
 // ── starts under way ──────────────────────────────────────────────────────
 
 /**
- * Starts admitted but not yet registered as live missions: the admission
- * counts them as running, so two starts that are both preparing (worktree,
- * provider checks, process launch) cannot take the same last slot. Each
- * reservation is released once, when its start is live or has failed.
+ * Starts admitted but not yet registered as live missions: they fill slots
+ * (`reserved` of the sample), so two starts that are both preparing (worktree,
+ * provider checks, process launch) cannot take the same last slot. A
+ * reservation is not a worker: it never enters the measured need. It is
+ * released once: when its mission is live (`agent.ts`, where the mission
+ * joins the live set), or by the caller when the start failed.
  */
 let pendingStarts = 0;
 
@@ -322,78 +330,16 @@ export function reserveStart(): () => void {
 }
 
 /**
- * Subjects (a workflow run's node) whose start is under way in this process:
- * waiting in admission or preparing its launch. The workflow reconciler leaves
- * such a node alone instead of reading "running, no mission" as interrupted.
- * In memory on purpose: after a restart the wait is gone, and the node is
- * then correctly interrupted.
+ * The admission holds this start back now. Thrown by `spawnAgent` for a
+ * workflow start (D7) after the `launch_deferrals` row is written and before
+ * any launch preparation: nothing waits, nothing launched. The caller keeps
+ * its work queued and asks again on a later tick; it is not a failure.
  */
-const inFlight = new Map<string, number>();
-
-export function startInFlight(id: string): () => void {
-  inFlight.set(id, (inFlight.get(id) ?? 0) + 1);
-  let held = true;
-  return () => {
-    if (!held) return;
-    held = false;
-    const n = (inFlight.get(id) ?? 1) - 1;
-    if (n <= 0) inFlight.delete(id); else inFlight.set(id, n);
-  };
-}
-
-export function isStartInFlight(id: string): boolean {
-  return inFlight.has(id);
-}
-
-/** The subject of a wait no longer wants to start (run cancelled, node finished or retried). */
-export class AdmissionWithdrawnError extends Error {
-  constructor(readonly subjectId: string) {
-    super(`start of ${subjectId} withdrawn while it waited for admission`);
-    this.name = 'AdmissionWithdrawnError';
-  }
-}
-
-/** Poll and limit of a workflow node's admission wait (tests shorten the poll). */
-export const admissionTiming = { pollMs: 15_000, timeoutMs: 15 * 60_000 };
-
-/**
- * Waits until a new start is admitted (a workflow node's mission, D7): while
- * held back, the subject has a `launch_deferrals` row with the reason; past
- * `timeoutMs` it fails with that reason and the row stays. With `reserve`, the
- * slot is taken in the same synchronous step as the admitting check, and the
- * returned function releases it. `stillWanted` is asked before every check: a
- * subject that is no longer wanted gives up BEFORE anything launches.
- */
-export async function awaitAdmission(
-  subject: { kind: DeferralSubject; id: string },
-  check: () => AdmissionResult,
-  opts: {
-    pollMs?: number; timeoutMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number;
-    reserve?: boolean; stillWanted?: () => boolean;
-  } = {},
-): Promise<() => void> {
-  const pollMs = opts.pollMs ?? admissionTiming.pollMs;
-  const timeoutMs = opts.timeoutMs ?? admissionTiming.timeoutMs;
-  const now = opts.now ?? Date.now;
-  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref?.()));
-  const started = now();
-  let recorded = false;
-  for (;;) {
-    if (opts.stillWanted && !opts.stillWanted()) {
-      if (recorded) clearLaunchDeferral(subject.kind, subject.id);
-      throw new AdmissionWithdrawnError(subject.id);
-    }
-    const r = check();
-    if (r.ok) {
-      // Same synchronous step as the check: nobody else can take this slot in between.
-      const release = opts.reserve ? reserveStart() : () => {};
-      if (recorded) clearLaunchDeferral(subject.kind, subject.id);
-      return release;
-    }
-    const refusal = admissionRefusal(r);
-    recordLaunchDeferral({ subjectKind: subject.kind, subjectId: subject.id, ...refusal });
-    recorded = true;
-    if (now() - started >= timeoutMs) throw new LaunchRefusedError(refusal.code, refusal.reason, refusal.nextStep);
-    await sleep(pollMs);
+export class AdmissionDeferredError extends LaunchRefusedError {
+  readonly refusal: { code: LaunchRefusal; reason: string; nextStep: string };
+  constructor(readonly subjectId: string, refusal: { code: LaunchRefusal; reason: string; nextStep: string }) {
+    super(refusal.code, refusal.reason, refusal.nextStep);
+    this.name = 'AdmissionDeferredError';
+    this.refusal = { code: refusal.code, reason: refusal.reason, nextStep: refusal.nextStep };
   }
 }

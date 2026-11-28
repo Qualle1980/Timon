@@ -1259,19 +1259,17 @@ function isNightSchedule(scheduledAt: number): boolean {
   return h >= 22 || h < 8;
 }
 
-/** At most this many queued tasks get a deferral row per tick: the report names them, it does not mirror the board. */
-const HELD_TASKS_REPORTED = 20;
-
 /**
  * P16a-2: the launch boundary holds unattended work back (no usable fence,
  * Windows `block`). The dispatcher returns before it picks a task, so the
  * queued tasks it would have started get a deferral row each: `timon doctor`
  * and the Security card then say what waits and why. Admitted again, the hold
- * is over and the rows go. A cap or load refusal is not a launch deferral.
- * Only a task whose prerequisites are met is held by the boundary: one that
- * waits for its deps would not start anyway, and must not take a report slot
- * from a lower-priority task that would (the gate is read only, no BLOCKED
- * move here — the dispatch loop does that once admitted).
+ * is over and the rows go. Every refusal of `canSpawnMission` carries what to
+ * record (launch boundary, admission, global cap, high load), and every ready
+ * task gets its row: none is left out past a count. Only a task whose
+ * prerequisites are met is held: one that waits for its deps would not start
+ * anyway (the gate is read only, no BLOCKED move here — the dispatch loop
+ * does that once admitted).
  */
 export function noteHeldBackTasks(adm: ReturnType<typeof canSpawnMission>): void {
   try {
@@ -1279,7 +1277,6 @@ export function noteHeldBackTasks(adm: ReturnType<typeof canSpawnMission>): void
     if (!adm.refusal) return;
     const held: TaskRow[] = [];
     for (const task of dbApi.listPendingReady()) {
-      if (held.length >= HELD_TASKS_REPORTED) break;
       if (isMirrorTask(task) || !depsGate(task).ok) continue;
       held.push(task);
     }
@@ -1369,9 +1366,6 @@ async function dispatch(): Promise<void> {
       console.log(`[dispatcher] stopping tick (${spawned} spawned): ${adm2.reason}`);
       break;
     }
-    // Reserved in the same synchronous step as the check: a workflow node or a
-    // wake preparing in parallel cannot take this slot before the mission is live.
-    const releaseSlot = reserveStart();
 
     const taskId = task.id;
     const brief = `${task.title}${task.description ? '\n\n' + task.description : ''}`;
@@ -1381,6 +1375,12 @@ async function dispatch(): Promise<void> {
     const claim = randomUUID();
     let spawnedMission: string | null = null;
     let claimed = false;
+    // Reserved in the same synchronous run as the check above (nothing awaited
+    // in between), and only after the routing is resolved: what throws before
+    // this line keeps no slot, and the `finally` below gives it back on every
+    // path after it. A workflow node or a wake preparing in parallel cannot
+    // take this slot before the mission is live.
+    const releaseSlot = reserveStart();
 
     try {
       let taskExtraSkills: string[] = [];
@@ -1545,6 +1545,8 @@ async function dispatch(): Promise<void> {
           ...(rerouted ? { routed_from: task.agent_name, routing: routing.source, routing_reason: routing.refusal ?? null } : {}),
         } },
         {
+          // Dropped when the mission is live: the start then counts as running, not twice.
+          admissionSlot: releaseSlot,
           origin: { kind: 'dispatcher', from: 'orchestrator', presentation: prompt.presentation },
           extraSkills: [...new Set(baseSkills)],
           mcpServersOverride,

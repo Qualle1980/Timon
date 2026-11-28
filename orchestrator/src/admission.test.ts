@@ -242,58 +242,57 @@ test('maxParallel 0 never refuses an idle machine (wrong: allowedParallel 0)', (
 });
 
 test('reservations: a start counts from the admission decision until it is released (wrong: two parallel starts both see the last slot)', async () => {
-  const { reserveStart, pendingStartCount, awaitAdmission, currentAdmission } = await import('./admission.js');
+  const { reserveStart, pendingStartCount, currentAdmission } = await import('./admission.js');
   const deps = { platform: 'win32' as const, freemem: () => 2200 * 1024 * 1024, totalmem: () => 15_000 * 1024 * 1024, cpuPct: () => 5, commitPct: () => 40 };
   // (2200 - 1500) / 700 = 1 slot.
   const base = pendingStartCount();
-  const check = () => currentAdmission(deps, pendingStartCount() - base);
-  let sleeps = 0;
-  const first = await awaitAdmission({ kind: 'mission', id: 'res-a' }, check, { reserve: true, sleep: async () => { sleeps += 1; } });
+  const check = () => currentAdmission(deps, 0, { reserved: pendingStartCount() - base });
+  assert.equal(check().ok, true);
+  const first = reserveStart();
   assert.equal(pendingStartCount() - base, 1);
-  let releaseSecond: (() => void) | null = null;
-  await awaitAdmission({ kind: 'mission', id: 'res-b' }, check, {
-    reserve: true, pollMs: 1,
-    sleep: async () => { sleeps += 1; if (sleeps === 1) first(); },
-  }).then((r) => { releaseSecond = r; });
-  assert.equal(sleeps, 1, 'the second start waited for the first slot');
-  assert.equal(pendingStartCount() - base, 1);
-  first(); // idempotent: a second release does not free a slot that is not its own
-  assert.equal(pendingStartCount() - base, 1);
-  releaseSecond!();
+  const held = check();
+  assert.equal(held.ok, false);
+  assert.equal(!held.ok && held.code, 'slot_busy');
+  first(); first(); // idempotent: a second release does not free a slot that is not its own
   assert.equal(pendingStartCount() - base, 0);
-  const r = reserveStart();
-  assert.equal(pendingStartCount() - base, 1);
-  r(); r();
-  assert.equal(pendingStartCount() - base, 0);
+  assert.equal(check().ok, true);
 });
 
-test('awaitAdmission gives up before launching once the subject is no longer wanted, and drops its row (wrong: launch, then kill)', async () => {
-  const { awaitAdmission, AdmissionWithdrawnError, pendingStartCount } = await import('./admission.js');
-  const { launchDeferralOf } = await import('./launch-deferrals.js');
-  const base = pendingStartCount();
-  let wanted = true;
-  const answers = [{ ok: false as const, code: 'low_memory' as const, reason: 'Low memory.', nextStep: 'Wait.' }, { ok: true as const }];
-  await assert.rejects(
-    awaitAdmission({ kind: 'mission', id: 'wd-a' }, () => answers.shift()!, {
-      reserve: true, stillWanted: () => wanted,
-      sleep: async () => { assert.equal(launchDeferralOf('mission', 'wd-a')?.code, 'low_memory'); wanted = false; },
-    }),
-    (err: unknown) => err instanceof AdmissionWithdrawnError,
-  );
-  assert.equal(pendingStartCount() - base, 0, 'no slot kept');
-  assert.equal(launchDeferralOf('mission', 'wd-a'), null);
+test('a reservation takes a slot but is no measured worker (wrong: 1 worker + 1 reservation read as two workers at half the need)', () => {
+  // Baseline 5000 MB used; one live worker uses 2000 MB. A reservation has launched nothing.
+  const [, alone, reserved] = run([
+    { running: 0, freeRamMb: 10_000 },
+    { running: 1, freeRamMb: 8000 },
+    { running: 1, reserved: 1, freeRamMb: 8000 },
+  ]);
+  assert.equal(alone!.info.perWorkerMb, 2000);
+  assert.equal(reserved!.info.perWorkerMb, 2000, 'the need is per LIVE worker');
+  // floor((8000 - 1500) / 2000) = 3 slots: 1 running + 1 reserved leaves one.
+  assert.equal(reserved!.info.allowedParallel, 3);
+  assert.equal(reserved!.result.ok, true);
+  const [full] = run([{ running: 1, reserved: 2, freeRamMb: 8000 }], L, reserved!.state);
+  assert.equal(codeOf(full!), 'slot_busy', 'reservations do fill the slots');
+  // Only reservations, nothing live: the idle baseline is still taken.
+  const [idle] = run([{ running: 0, reserved: 1, freeRamMb: 10_000 }]);
+  assert.equal(idle!.state.baselineUsedMb, 5000);
+  assert.equal(idle!.state.perWorkerMb, null);
 });
 
-test('startInFlight marks a subject while its start is under way (wrong: the reconciler sees a node without mission as lost)', async () => {
-  const { startInFlight, isStartInFlight } = await import('./admission.js');
-  assert.equal(isStartInFlight('run:n'), false);
-  const done = startInFlight('run:n');
-  const twice = startInFlight('run:n');
-  assert.equal(isStartInFlight('run:n'), true);
-  done();
-  assert.equal(isStartInFlight('run:n'), true, 'still one start under way');
-  twice(); twice();
-  assert.equal(isStartInFlight('run:n'), false);
+test('a slot-exempt start (the workflow pilot) is held by memory, never by the slots (wrong: the pilot waits for the slot its own nodes need)', () => {
+  const [busy] = run([{ running: 4, slotExempt: true }]);
+  assert.equal(busy!.result.ok, true);
+  const [low] = run([{ running: 0, slotExempt: true, freeRamMb: 900 }]);
+  assert.equal(codeOf(low!), 'low_memory');
+});
+
+test('AdmissionDeferredError carries the refusal a caller records or retries on (wrong: a bare Error that reads as a failure)', async () => {
+  const { AdmissionDeferredError } = await import('./admission.js');
+  const { LaunchRefusedError } = await import('./launch-boundary.js');
+  const err = new AdmissionDeferredError('run:node', { code: 'low_memory', reason: 'Low memory.', nextStep: 'Wait.' });
+  assert.ok(err instanceof LaunchRefusedError, 'still a launch refusal for callers that only know those');
+  assert.equal(err.code, 'low_memory');
+  assert.equal(err.subjectId, 'run:node');
+  assert.deepEqual(err.refusal, { code: 'low_memory', reason: 'Low memory.', nextStep: 'Wait.' });
 });
 
 test('schema: resume below block, maxParallel at least 1, otherwise a clear refusal (wrong: settings that block forever or flap)', async () => {

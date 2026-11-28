@@ -985,6 +985,8 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
         // The chat names the real author of the digest, not the human.
         origin: { ...originOfDigest(deliverable), presentation: composed.presentation },
         ownerUserId,
+        // Dropped when the mission is live: the start then counts as running, not twice.
+        admissionSlot: releaseSlot,
       },
     );
     if (resumesUserSession) dbApi.markMissionUserEngaged(missionId);
@@ -1035,8 +1037,8 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
 
 /**
  * A wake held back by the launch boundary has a `launch_deferrals` row with
- * the reason (subject `wake:<agent>`); an admitted one drops it. A hold that is
- * not a launch refusal (the global cap) keeps its wake evidence only.
+ * the reason (subject `wake:<agent>`); an admitted one drops it. Every refusal
+ * of `canSpawnMission` carries one (also the global cap and high load).
  */
 export function noteWakeHold(agent: string, adm: ReturnType<typeof canSpawnMission>): void {
   const id = `wake:${agent}`;
