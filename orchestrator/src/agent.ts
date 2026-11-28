@@ -14,7 +14,7 @@ import { loadGlobalInstructions } from './global-instructions.js';
 import { configuredVaultMcpServer, configuredVaultRoot } from './vault-root.js';
 import { externalConnectorsToCut, missionMcpConfinement } from './mcp-least-privilege.js';
 import { join, sep } from 'node:path';
-import { loadavg, cpus, freemem, homedir } from 'node:os';
+import { loadavg, cpus, homedir } from 'node:os';
 import { agentTrashEnabled, restoreAgentDir, setTrashedAgentRefs, trashAgentDir, type AgentTrashRefs, type AgentTrashRestore } from './agent-trash.js';
 import {
   AGENTS_DIR, GLOBAL_MEMORY_DIR, TIMON_HOME,
@@ -118,6 +118,7 @@ import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './m
 import { missionReviewIndependenceRefusal, reviewIndependenceRefusal } from './review-independence-chain.js';
 import { hostFenceStatus, missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { decideLaunchHere, gateTurn, refuseLaunch } from './launch-gate.js';
+import { admissionRefusal, awaitAdmission, currentAdmission, type AdmissionDeps } from './admission.js';
 import type { LaunchDecision, LaunchRefusal } from './launch-boundary.js';
 import type { FenceStatus } from './host/fence.js';
 import { getHost, type Host } from './host/index.js';
@@ -695,11 +696,7 @@ export function liveMissionBackends(): ReadonlySet<string> {
 }
 
 /** Optional injection for tests: never monkeypatch os.freemem / process.platform. */
-export type SpawnAdmissionDeps = {
-  platform?: NodeJS.Platform;
-  freemem?: () => number;
-  /** Overrides config host.resources.minFreeRamMb; null = no check. */
-  minFreeRamMb?: number | null;
+export type SpawnAdmissionDeps = AdmissionDeps & {
   loadavg?: () => number[];
   /** Overrides `TIMON_WINDOWS_UNATTENDED` (P16a transition). */
   windowsUnattended?: 'warn' | 'block';
@@ -718,8 +715,11 @@ export function loadStatus(deps: SpawnAdmissionDeps = {}): { high: boolean; load
 /** Admission decision for a NEW mission spawn. Called upstream by the
  *  autonomous spawners (dispatcher, wake) so they DEFER rather than launch
  *  when we are at the global cap or overheating. Returns ok=false + a
- *  human-readable reason. On Windows, loadavg is always 0, so a physical
- *  free-RAM floor (`host.resources.minFreeRamMb`) applies instead when set. */
+ *  human-readable reason. On Windows, loadavg is always 0, so the adaptive
+ *  admission (`admission.ts`: free RAM, commit share, smoothed CPU, slots from
+ *  the measured need, with hysteresis) applies instead. Its result goes through
+ *  the launch boundary (precedence row 6), so a held-back start is a
+ *  `launch_deferrals` row with the reason. Running work is never stopped. */
 export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
   ok: boolean; reason?: string; code?: string; label?: 'UNFENCED';
   /** Set when the launch boundary (no fence, Windows `block`) holds the work back: what a deferral row records. */
@@ -744,22 +744,7 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
     return { ok: false, reason: `high load (load1=${ld.load1.toFixed(2)} > threshold ${ld.threshold.toFixed(2)})` };
   }
   const platform = deps.platform ?? process.platform;
-  if (platform === 'win32') {
-    const minMb = deps.minFreeRamMb !== undefined
-      ? deps.minFreeRamMb
-      : (config().host.resources?.minFreeRamMb ?? null);
-    if (minMb != null) {
-      const free = (deps.freemem ?? freemem)();
-      const freeMb = free / (1024 * 1024);
-      if (freeMb < minMb) {
-        return {
-          ok: false,
-          code: 'low_memory',
-          reason: `low memory (free RAM ${freeMb.toFixed(0)} MB < ${minMb} MB)`,
-        };
-      }
-    }
-  }
+  const admission = currentAdmission(deps, live);
   // P16a-2: the callers (dispatcher, wake) start unattended work. The launch
   // boundary would refuse it anyway; asked here, the spawner defers instead of
   // creating a mission that cannot start.
@@ -768,6 +753,7 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
   const decision = decideLaunchHere({ attended: false, cause: 'dispatcher' }, {
     fence,
     filesystem: mode,
+    admission,
     // `platform` above simulates the memory rule; the fence is this host's unless a test hands one.
     ...(deps.fence ? { platform } : {}),
     ...(deps.windowsUnattended ? { windowsUnattended: deps.windowsUnattended } : {}),
@@ -777,6 +763,12 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
       ok: false, code: decision.code, reason: `${decision.reason} ${decision.nextStep}`,
       refusal: { code: decision.code, reason: decision.reason, nextStep: decision.nextStep },
     };
+  }
+  // Rows 2/3 admit an unfenced run under the Windows `warn` transition before
+  // row 6 is reached: the admission still holds back the new start.
+  if (!admission.ok) {
+    const refusal = admissionRefusal(admission);
+    return { ok: false, code: refusal.code, reason: `${refusal.reason} ${refusal.nextStep}`, refusal };
   }
   if (!decision.fenced) return { ok: true, label: decision.label };
   return { ok: true };
@@ -2037,6 +2029,12 @@ export async function spawnAgent(
       `spawn circuit breaker: ${live} live missions ≥ absolute ceiling ${HARD_MAX_LIVE} ` +
       `(soft cap ${GLOBAL_MAX_LIVE()}). Spawn refused to prevent overheating.`,
     );
+  }
+  // D7: a workflow node is unattended work like the dispatcher's: it waits on
+  // the same admission (free RAM, commit, CPU, slots) instead of starting into
+  // a machine that is out of memory. The wait is a `launch_deferrals` row.
+  if (opts.workflow) {
+    await awaitAdmission({ kind: 'mission', id: `${opts.workflow.runId}:${opts.workflow.nodeId}` }, () => currentAdmission({}, liveMissionCount()));
   }
   // Canonicalize the casing BEFORE creating the mission: the mission
   // row, wake routing (key = agent_name), UI grouping and config/prompt

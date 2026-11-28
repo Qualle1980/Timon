@@ -182,14 +182,32 @@ export const IsolationSchema = z.object({
   egress: EgressSchema.prefault({}).describe("Outbound network proxy offered to missions."),
 }).strict();
 
-/** Physical-memory / commit admission for new mission spawns (P16a / P16d). */
+/**
+ * Adaptive admission of new mission spawns (L1, `admission.ts`): free RAM,
+ * commit share and a smoothed CPU value, each with hysteresis, plus slots from
+ * the measured need of the running workers. Applies on Windows (loadavg is 0
+ * there). Running work is never stopped; only new starts wait.
+ *
+ * The values are PRELIMINARY defaults for a 15 GiB laptop and are to be set
+ * from the L0 measurement (`tools/resmon`). A null value means "the default".
+ */
+const admissionNumber = (description: string) => z.number().nonnegative().nullable().default(null).describe(description);
 export const HostResourcesSchema = z.object({
-  /** Minimum free physical RAM in MiB before admitting a new spawn; null = no check. */
+  /** Minimum free physical RAM in MiB before admitting a new spawn; null = the default (1500). */
   minFreeRamMb: z.number().int().nonnegative().nullable().default(null)
-    .describe("Minimum free physical RAM (MiB) required to spawn a new mission on Windows; null disables the check."),
-  /** Commit-charge floor; reserved for P16d, unused in P16a. */
+    .describe("Minimum free physical RAM (MiB) required to spawn a new mission on Windows; null uses the default (1500)."),
+  /** Commit-charge floor; reserved for P16d, unused (the commit share below is what admission reads). */
   minFreeCommitMb: z.number().int().nonnegative().nullable().default(null)
     .describe("Minimum free commit charge (MiB); reserved for P16d."),
+  hysteresisMb: admissionNumber("Free RAM above minFreeRamMb (MiB) needed before new starts resume; null uses the default (700)."),
+  maxCommitPct: admissionNumber("Commit share (%) at which new starts wait; null uses the default (88)."),
+  resumeCommitPct: admissionNumber("Commit share (%) at which new starts resume; null uses the default (82)."),
+  maxCpuPct: admissionNumber("Smoothed CPU share (%) at which new starts wait; null uses the default (90)."),
+  resumeCpuPct: admissionNumber("Smoothed CPU share (%) at which new starts resume; null uses the default (75)."),
+  minHoldMs: admissionNumber("Minimum time (ms) a block holds before new starts resume; null uses the default (20000)."),
+  reserveMb: admissionNumber("RAM (MiB) kept free when computing how many workers fit; null uses the default (1500)."),
+  perWorkerMbDefault: admissionNumber("Assumed RAM need of one worker (MiB) until one is measured; null uses the default (700)."),
+  maxParallel: admissionNumber("Upper bound of workers admission allows at once; null uses the default (4)."),
 }).strict();
 
 export const HostSchema = z.object({
