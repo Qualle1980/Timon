@@ -134,9 +134,13 @@ function lineMessage(raw) {
     }
 }
 
-/** App-server refused rate limits because there is no ChatGPT session. */
-function isRateLimitsAuthError(message) {
-    return /auth|sign.?in|session|login|unauthenticated|not.?logged/i.test(message);
+/**
+ * App-server refused rate limits because there is no ChatGPT session. Only
+ * phrases that name a missing sign-in count; an outage whose text merely
+ * contains "auth" or "session" stays a plain unavailable reading.
+ */
+export function isRateLimitsAuthError(message) {
+    return /authentication required|not (signed|logged) in|(sign|log).?in required|unauthenticated|unauthorized|no (active )?(chatgpt )?(session|account)/i.test(message);
 }
 
 /**
@@ -303,9 +307,10 @@ export function spawnAppServerConversation(command, args, env, timeoutMs) {
             endTree('SIGTERM');
             // Always wait the grace, then SIGKILL the group — even if the launcher
             // already exited (a grandchild may ignore SIGTERM).
+            // Referenced on purpose: an unref'd timer can be the last pending work
+            // and let a test end while the probe still awaits stop().
             await new Promise((resolve) => {
-                const hard = setTimeout(resolve, 1_000);
-                hard.unref();
+                setTimeout(resolve, 1_000);
             });
             endTree('SIGKILL');
             await exitedPromise;

@@ -15,6 +15,7 @@ import {
   createCodexUsage,
   readRateLimitsFromConversation,
   codexProbeHome,
+  isRateLimitsAuthError,
 } from '../../official-providers/provider-codex/lib/usage.js';
 import { providerRuntime } from '../backends/provider-runtime.js';
 import { isUsageNotSignedInError } from '../backends/usage-error.js';
@@ -400,14 +401,24 @@ test('a reading carries the time it was made, a cached one included', async () =
   });
 });
 
-test('an outage is cached briefly, and force asks again', async () => {
+test('only a missing sign-in is not_signed_in, an auth outage stays unavailable (wrong: any "auth"/"session" text disconnects the gauge)', () => {
+  assert.equal(isRateLimitsAuthError('codex account authentication required to read rate limits'), true);
+  assert.equal(isRateLimitsAuthError('not signed in'), true);
+  assert.equal(isRateLimitsAuthError('login required'), true);
+  assert.equal(isRateLimitsAuthError('authentication service temporarily unavailable'), false);
+  assert.equal(isRateLimitsAuthError('session store busy, retry'), false);
+});
+
+test('an outage is cached briefly, and force asks again (wrong: the second call starts another app-server)', async () => {
   const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
   resetCodexUsageCache();
-  await withFakeEnv({ FAKE_MODE: 'error' }, async () => {
+  const countFile = join(mkdtempSync(join(tmpdir(), 'timon-codex-outage-')), 'count');
+  await withFakeEnv({ FAKE_MODE: 'error', FAKE_COUNT_FILE: countFile }, async () => {
     const opts = { codexCommand: [NODE, FAKE_SCRIPT] as [string, ...string[]] };
     await assert.rejects(getCodexUsage(opts), /Codex usage unavailable/);
     await assert.rejects(getCodexUsage(opts), /Codex usage unavailable/);
   });
+  assert.equal(readFileSync(countFile, 'utf8').length, 1, 'the cached outage must not start a second app-server');
   const usage = await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(42, 6) }, () =>
     getCodexUsage(probeOpts()));
   assert.equal(usage.windows.five_hour?.utilization, 42);
@@ -441,6 +452,16 @@ test('host probe uses CODEX_AUTH_DIR or ~/.codex (wrong: falls back to CODEX_HOM
     const seen = JSON.parse(readFileSync(envFile, 'utf8')) as { CODEX_HOME: string };
     assert.equal(seen.CODEX_HOME, join(homedir(), '.codex'));
     assert.notEqual(seen.CODEX_HOME, otherHome);
+
+    // CODEX_AUTH_DIR set: the child must get exactly that folder (wrong: always ~/.codex).
+    const authDir = mkdtempSync(join(tmpdir(), 'timon-codex-auth-dir-'));
+    process.env.CODEX_AUTH_DIR = authDir;
+    resetCodexUsageCache();
+    const envFile2 = join(FIXTURES, `home-env2-${Date.now()}.json`);
+    await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(9, 1), FAKE_ENV_FILE: envFile2 }, () =>
+      getCodexUsage(probeOpts()));
+    const seen2 = JSON.parse(readFileSync(envFile2, 'utf8')) as { CODEX_HOME: string };
+    assert.equal(seen2.CODEX_HOME, authDir);
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
@@ -509,7 +530,8 @@ async function expectFakeRefusesRateLimits(
       setTimeout(() => reject(new Error('Codex usage unavailable')), 1_500).unref();
     });
     await assert.rejects(pending, (error: Error) => {
-      assert.match(error.message, /not initialized|Codex usage unavailable/i);
+      // Only a protocol refusal counts; a timeout or a crashed fake must not pass.
+      assert.match(error.message, /not initialized/i);
       return true;
     });
   } finally {
