@@ -404,3 +404,55 @@ test('a late event of an attached, superseded attempt is never buffered while th
     assert.deepEqual([rows[1]!.status, rows[1]!.error], ['running', null], 'attempt 2 is untouched');
   } finally { for (const gate of gates) gate.release(); gates.length = 0; endMissions(runId); }
 });
+
+test('a refill checks edge conditions against what the previous batch wrote (wrong: the cached readiness starts a node whose condition turned false, r6 M1)', async () => {
+  const hits: string[] = [];
+  const server = createServer((req, res) => { hits.push(req.url ?? ''); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ approved: true })); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
+  const { row } = seed('witness-child', {}, { schemaVersion: 1, nodes: [
+    { id: 'start', type: 'trigger.manual', config: {} },
+    agentNode('docs', 'witness-child'),
+    { id: 'check', type: 'http', config: { url: `${base}/check`, allowPrivateNetwork: true } },
+    { id: 'third', type: 'http', config: { url: `${base}/third`, method: 'POST', body: '{}', allowPrivateNetwork: true } },
+  ], edges: [
+    { id: 'a', from: 'start', fromPort: 'out', to: 'docs' },
+    { id: 'b', from: 'start', fromPort: 'out', to: 'check' },
+    { id: 'c', from: 'start', fromPort: 'out', to: 'third', condition: 'nodes.check.output.body.approved != true' },
+  ], variables: [], settings: { maxParallel: 2 } });
+  const hold = holdAfter(1); // the pilot starts, the agent node is held back
+  let runId = '';
+  try {
+    const run = startWorkflowRun(row.id, { trigger: { kind: 'api' }, draft: true });
+    runId = run.id;
+    const node = (id: string) => dbApi.listWorkflowRunNodes(run.id).filter((item) => item.node_id === id).at(-1)!;
+    await until(() => node('check').status === 'ok' && launchDeferralOf('mission', `${run.id}:docs`) !== null, 'check done, docs held back');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.deepEqual(hits, ['/check'], 'the guarded node never sent its POST');
+    assert.notEqual(node('third').status, 'ok');
+  } finally { hold.release(); if (runId) cancelRun(runId); endMissions(runId); await new Promise<void>((resolve) => server.close(() => resolve())); }
+});
+
+test('the end of a launch superseded during preparation is never buffered while the retry prepares (wrong: its mission_complete recreates the early entry, r6 M2)', async () => {
+  const { row } = seed('gate');
+  gates.length = 0;
+  let runId = '';
+  try {
+    const run = startWorkflowRun(row.id, { trigger: { kind: 'api' }, draft: true });
+    runId = run.id;
+    await until(() => gates.length === 1, 'attempt 1 preparing');
+    const current = docsRows(run.id).at(-1)!;
+    dbApi.updateWorkflowRunNode(run.id, 'docs', { status: 'error', error: 'node timeout', ended_at: Date.now() });
+    dbApi.insertWorkflowRunNode({ ...current, attempt: current.attempt + 1, status: 'pending', mission_id: null, input: null, output: null, error: null, taken_port: null, started_at: null, ended_at: null, tokens_in: null, tokens_out: null });
+    void advance(run.id);
+    await until(() => gates.length === 2, 'attempt 2 preparing');
+    const first = gates[0]!.missionId;
+    gates[0]!.release();
+    await until(() => dbApi.getMission(first)?.status === 'terminated', 'superseded launch stopped');
+    const before = earlyBufferedMissions();
+    workflowBusEvent({ kind: 'mission_complete', missionId: first, status: 'terminated', exitCode: null, reason: 'superseded' } as never);
+    workflowBusEvent({ kind: 'event', type: 'result', missionId: first, payload: { subtype: 'success', is_error: false, result: 'Late.' } } as never);
+    assert.equal(earlyBufferedMissions(), before, 'nothing of the superseded launch is buffered');
+    assert.deepEqual([docsRows(run.id)[1]!.status, docsRows(run.id)[1]!.error], ['running', null]);
+  } finally { for (const gate of gates) gate.release(); gates.length = 0; endMissions(runId); }
+});

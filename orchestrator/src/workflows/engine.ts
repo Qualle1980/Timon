@@ -389,6 +389,13 @@ export async function advance(runId: string): Promise<void> {
   const outcomes: Array<'deferred' | void> = [];
   for (;;) {
     const rows = latestNodes(dbApi.listWorkflowRunNodes(runId));
+    if (outcomes.length > 0) {
+      // A refill: the previous batch may have written outputs that turn an
+      // edge condition false. Each remaining node is checked again against the
+      // fresh context, as a new pass would, before anything starts.
+      snapshotContext(runId, context);
+      for (const nodeId of [...ready]) if (!incomingSatisfied(nodeId, definition, rows, context)) ready.delete(nodeId);
+    }
     const slots = Math.max(0, limit - rows.filter((row) => row.status === 'running').length);
     const candidates = rows.filter((row) => row.status === 'pending' && ready.has(row.node_id)).slice(0, slots);
     // Each node is asked once per pass, held back or not.
@@ -604,6 +611,7 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         const said = early.get(missionId) ?? [];
         early.delete(missionId);
         if (!['running', 'waiting'].includes(dbApi.getWorkflowRun(runId)?.status ?? '')) {
+          markUnowned(missionId);
           killAgent(missionId, { source: 'workflow: run no longer active', detail: `run ${runId}, node ${nodeId}` });
           return;
         }
@@ -612,6 +620,7 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         // and must never be attached to the replacement attempt.
         const current = latestNodes(dbApi.listWorkflowRunNodes(runId)).find((row) => row.node_id === nodeId);
         if (!current || current.attempt !== attempt || current.status !== 'running' || current.mission_id) {
+          markUnowned(missionId);
           killAgent(missionId, { source: 'workflow: node attempt superseded', detail: `run ${runId}, node ${nodeId}, attempt ${attempt}` });
           return;
         }
@@ -661,6 +670,16 @@ export function cancelRun(runId: string, kill: (missionId: string) => unknown = 
 const early = new Map<string, Array<() => void>>();
 /** Missions with buffered events (a witness for tests: it must not grow). */
 export const earlyBufferedMissions = (): number => early.size;
+/** Missions whose launch returned without being attached (run ended, attempt
+ *  superseded): never buffered, they will never own an attempt. Bounded: only
+ *  the latest ones matter, an event of an older one arrives long before. */
+const unowned = new Set<string>();
+const UNOWNED_MAX = 512;
+function markUnowned(missionId: string): void {
+  unowned.add(missionId);
+  early.delete(missionId);
+  if (unowned.size > UNOWNED_MAX) unowned.delete(unowned.values().next().value as string);
+}
 
 /** The attempt a mission may end: the latest one of its node, still active,
  *  and carrying this mission's id. The node id stored on the mission is not
@@ -673,7 +692,7 @@ function ownedAttempt(missionId: string, runId: string, replay?: () => void): Wo
   // ever attached to an attempt (now superseded) never will be again, and its
   // late events must not be kept for the daemon's lifetime.
   const rows = dbApi.listWorkflowRunNodes(runId);
-  if (rows.some((row) => row.mission_id === missionId)) return undefined;
+  if (unowned.has(missionId) || rows.some((row) => row.mission_id === missionId)) return undefined;
   const nodeId = dbApi.getMission(missionId)?.workflow_node_id;
   if (nodeId && [...launching].some((key) => key.startsWith(`${runId}:${nodeId}:`))) early.set(missionId, [...(early.get(missionId) ?? []), replay]);
   return undefined;

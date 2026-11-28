@@ -156,7 +156,10 @@ export function decideAdmission(
   if (ram.blocked) {
     result = {
       ok: false, code: 'low_memory',
-      reason: `Low memory: ${round(sample.freeRamMb)} MB of RAM free, below the ${floor} MB floor (new starts resume from ${floor + limits.hysteresisMb} MB).`,
+      reason: sample.freeRamMb < floor
+        ? `Low memory: ${round(sample.freeRamMb)} MB of RAM free, below the ${floor} MB floor (new starts resume from ${floor + limits.hysteresisMb} MB).`
+        // Hysteresis: back above the floor, but not yet recovered far enough.
+        : `Low memory: ${round(sample.freeRamMb)} MB of RAM free, recovering after a drop below the ${floor} MB floor (new starts resume from ${floor + limits.hysteresisMb} MB).`,
       nextStep: `${RUNNING_CONTINUES} until memory frees up; close other programs or lower host.resources.minFreeRamMb.`,
     };
   } else if (commitKnown && commit.blocked) {
