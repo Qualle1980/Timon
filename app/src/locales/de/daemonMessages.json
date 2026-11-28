@@ -11,6 +11,7 @@
     "vault_proposal_pending": {
       "title": "Eine Vault-Notiz wartet auf deine Freigabe",
       "body": "{operation, select, create {Neue Notiz} other {Änderung an}} {path}: freigeben oder ablehnen."
-    }
+    },
+    "task_budget_exceeded": "Auftragsbudget überschritten: {limit} verbraucht {used} von höchstens {max}. {reason}"
   }
 }

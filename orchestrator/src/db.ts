@@ -90,6 +90,7 @@ import {
 import {
   createGeneralStore, GeneralNoDirectWorkError, type GeneralLink,
 } from './general/store.js';
+import { initTaskBudgetSchema } from './task-budget.js';
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
 
@@ -2536,6 +2537,9 @@ initGeneralSchema(db);
 migrateGeneralSessions(db);
 /** The General's tables; callers publish on the bus after its transactions commit (§3.2). */
 export const generalStore = createGeneralStore(db);
+
+// P22 S1 — per-root-task budget. Purely additive; older daemons ignore the table.
+initTaskBudgetSchema(db);
 
 export {
   SPAN_KINDS, SPAN_STATUSES,
