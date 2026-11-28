@@ -7639,7 +7639,7 @@ function judgeTransientTurn(
     return { fields, echo: false };
   }
   const attempt = spent + 1;
-  const delayMs = turnRetryDelayMs(attempt, settingNum('TIMON_TURN_RETRY_BASE_MS'), tally?.lastDelayMs);
+  const delayMs = turnRetryDelayMs(attempt, settingNum('TIMON_TURN_RETRY_BASE_MS'), tally?.lastDelayMs, missionId);
   const fields: TransientFailureFields = {
     transient_failure: failure,
     timon_retry: { attempt, max, delay_ms: delayMs },

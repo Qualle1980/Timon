@@ -19,6 +19,7 @@
  */
 
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
+import { jitterUnit, jitteredMs } from './retry-jitter.js';
 
 export const INTERRUPTION_REASONS = [
   'rate_limit',
@@ -233,14 +234,23 @@ export function describeExhaustedRequeues(taskId: string, deaths: number): strin
 export const REQUEUE_BACKOFF_BASE_MS = 2 * 60_000;
 export const REQUEUE_BACKOFF_MAX_MS = 15 * 60_000;
 
-/** Delay before the Nth attempt (N >= 1): 2 min, 4 min, 8 min... capped. */
-export function requeueBackoffMs(attempt: number): number {
+/**
+ * Delay before the Nth attempt (N >= 1): 2 min, 4 min, 8 min... capped.
+ *
+ * With a `seed` (the task id), the delay is stretched by up to +20 % (P22 S0),
+ * the same for the same task and attempt wherever it is recomputed, so tasks
+ * that died together do not come back together. Never above the cap, never
+ * below the bare number. Without a seed: the bare number.
+ */
+export function requeueBackoffMs(attempt: number, seed?: string): number {
   const n = Math.max(1, Math.floor(attempt));
   // 2 ** (n - 1) bounded before the multiplication: an aberrant counter in the
   // database must not produce an Infinity that would write an incoherent
   // `scheduled_at`.
   const factor = Math.min(2 ** Math.min(n - 1, 20), REQUEUE_BACKOFF_MAX_MS);
-  return Math.min(REQUEUE_BACKOFF_MAX_MS, REQUEUE_BACKOFF_BASE_MS * factor);
+  const nominal = Math.min(REQUEUE_BACKOFF_MAX_MS, REQUEUE_BACKOFF_BASE_MS * factor);
+  if (seed === undefined) return nominal;
+  return Math.min(REQUEUE_BACKOFF_MAX_MS, jitteredMs(nominal, `${seed}:requeue:${n}`));
 }
 
 /**
@@ -250,6 +260,19 @@ export function requeueBackoffMs(attempt: number): number {
  * that does so wakes its pilot for nothing.
  */
 export const QUOTA_REOPEN_MARGIN_MS = 2 * 60_000;
+
+/**
+ * Extra spread past the margin (P22 S0): without it every task a quota stopped
+ * leaves on the same second once it reopens, and the herd may fill the fresh
+ * window at once. Only ever LATER, never before reset + margin.
+ */
+export const QUOTA_REOPEN_JITTER_MS = 3 * 60_000;
+
+/** When a task stopped by a quota that reopens at `resetAt` may leave again:
+ *  reset + margin + 0 to 3 min, the same for the same task (`seed`). */
+export function quotaReopenAt(resetAt: number, seed: string): number {
+  return resetAt + QUOTA_REOPEN_MARGIN_MS + Math.round(QUOTA_REOPEN_JITTER_MS * jitterUnit(`${seed}:reopen`));
+}
 
 /**
  * Causes that say "the work did not fail, the backend shut down" — hence the

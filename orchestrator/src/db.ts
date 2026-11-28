@@ -5968,7 +5968,7 @@ export const dbApi = {
       // Exponential backoff: replaying a task the instant its mission died
       // hammers a backend that fails in 300 ms (night of 2026-09-01, three
       // respawns in three minutes).
-      requeueInterruptedStmt.run(Date.now() + requeueBackoffMs(attempt), Date.now(), id);
+      requeueInterruptedStmt.run(Date.now() + requeueBackoffMs(attempt, id), Date.now(), id);
       publishTaskDiff(prev);
       return 'requeued';
     }
