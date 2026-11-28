@@ -220,8 +220,8 @@ const reader = (voice: DeviceVoice) => new VerbatimReader({ voice, versionPrefix
 test('(30) version 4 arrives while version 3 is read: it stops, version 4 is read word for word', () => {
   const v = fakeVoice();
   const r = reader(v.voice);
-  const three = 'Ziel: Login. Zwei Schritte. Schritt eins: Formular, fertig wenn der Test grün ist.';
-  const four = 'Ziel: Login. Drei Schritte. Schritt zwei geändert: neue API, fertig wenn der Aufruf antwortet.';
+  const three = 'Ziel: Login. Zwei Schritte. Schritt eins: Formular, fertig wenn der Test grün ist.'; // french-ok: the General speaks German to the person
+  const four = 'Ziel: Login. Drei Schritte. Schritt zwei geändert: neue API, fertig wenn der Aufruf antwortet.'; // french-ok: the General speaks German to the person
   r.brief({ planId: 'p1', version: 3, spoken: three });
   assert.equal(v.spoken[0], `Fassung 3: ${three}`);
   r.brief({ planId: 'p1', version: 4, spoken: four });

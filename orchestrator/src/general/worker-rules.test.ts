@@ -316,7 +316,7 @@ test('R7: incident moves only one tier (open+incident still beats unknown)', () 
   assert.equal(r.backend, 'claude');
 });
 
-// --- checkFinalRoute (Kap. 5 Endprüfung) ---
+// --- checkFinalRoute (Kap. 5 final check) ---
 
 function finalCtx(over: Partial<FinalRouteContext> = {}): FinalRouteContext {
   return {

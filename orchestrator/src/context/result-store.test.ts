@@ -32,7 +32,7 @@ const ref = (r: ReturnType<ReturnType<typeof createContextResultStore>['snapshot
 test('a snapshot keeps exactly the string, with its own sha256 and utf-8 bytes (wrong: hash of the raw output, char count as bytes)', () => {
   const db = freshDb();
   const store = createContextResultStore(db);
-  const output = '{"ok":true,"output":"Grüße – ✓ 😀"}';
+  const output = '{"ok":true,"output":"Grüße – ✓ 😀"}'; // french-ok: UTF-8 multi-byte sample for byte vs char count
   const r = ref(store.snapshot(snap({ output })));
   assert.match(r, /^cr_[0-9a-f]{32}$/);
   const row = store.list('m1')[0]!;

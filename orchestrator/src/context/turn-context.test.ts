@@ -84,7 +84,7 @@ test('planTransitionInTurn: only a transition persisted inside the turn counts (
 
 test('tailBytes keeps the end within the byte budget and never starts in a surrogate pair (wrong: char count, split pair)', () => {
   assert.equal(tailBytes('abc', 10), 'abc');
-  const text = `head ${'é'.repeat(50)}😀tail`;
+  const text = `head ${'é'.repeat(50)}😀tail`; // french-ok: multi-byte UTF-8 and emoji for byte-budget tail
   const out = tailBytes(text, 20);
   assert.ok(Buffer.byteLength(out, 'utf8') <= 20);
   assert.ok(text.endsWith(out));

@@ -254,15 +254,15 @@ test('meter: shared prefix bytes run into the first changed item up to its first
   assert.equal(s.sharedPrefixBytes, head + Buffer.byteLength('{"role":"user","content":"Summarize chapter '));
   // Multi-byte text: counted in UTF-8 bytes up to the first differing byte.
   const m2 = createRequestMeter();
-  m2.snapshot(body('Größe ä'), { turnStart: 0 });
-  const t = m2.snapshot(body('Größe ö'), { turnStart: 0 });
-  // ä = c3 a4, ö = c3 b6: the lead byte is shared.
-  assert.equal(t.sharedPrefixBytes, head + Buffer.byteLength('{"role":"user","content":"Größe ') + 1);
+  m2.snapshot(body('Größe ä'), { turnStart: 0 }); // french-ok: UTF-8 umlauts for shared-prefix byte counting
+  const t = m2.snapshot(body('Größe ö'), { turnStart: 0 }); // french-ok: UTF-8 umlauts for shared-prefix byte counting
+  // a-umlaut = c3 a4, o-umlaut = c3 b6: the lead byte is shared.
+  assert.equal(t.sharedPrefixBytes, head + Buffer.byteLength('{"role":"user","content":"Größe ') + 1); // french-ok: UTF-8 umlauts for shared-prefix byte counting
 });
 
 test('meter: a byte-identical request shares 100 % (wrong: component bytes over full POST bytes)', () => {
   const meter = createRequestMeter();
-  const body = () => ({ model: 'm1', store: false, input: [{ role: 'developer', content: 'dev' }, { role: 'user', content: 'same prompt ü' }], tools: [{ n: 1 }] });
+  const body = () => ({ model: 'm1', store: false, input: [{ role: 'developer', content: 'dev' }, { role: 'user', content: 'same prompt ü' }], tools: [{ n: 1 }] }); // french-ok: UTF-8 umlaut for identical-request byte share
   const first = meter.snapshot(body(), { turnStart: 0 });
   const again = meter.snapshot(body(), { turnStart: 0 });
   assert.equal(JSON.stringify(body()), JSON.stringify(body()));
@@ -286,7 +286,7 @@ test('meter: request bytes and item sizes stay exact when earlier items come fro
     assert.equal(s.requestBytes, Buffer.byteLength(JSON.stringify(bd)));
     assert.equal(s.inputBytes, Buffer.byteLength(JSON.stringify(bd.input.at(-1))));
     assert.equal(s.historyBytes, bd.input.slice(1, -1).reduce((n, it) => n + Buffer.byteLength(JSON.stringify(it)), 0));
-    messages.push({ role: 'assistant', content: `answer ${i}` }, { role: 'user', content: `q${i} ü` });
+    messages.push({ role: 'assistant', content: `answer ${i}` }, { role: 'user', content: `q${i} ü` }); // french-ok: UTF-8 umlaut in cached history byte sizes
   }
 });
 

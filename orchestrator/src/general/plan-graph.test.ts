@@ -106,7 +106,7 @@ test('topoOrder puts dependencies before dependents', () => {
 });
 
 test('depsAccepted false when research dep DONE but check still open', () => {
-  // Catches: treating DONE alone as accepted (5e: Prüfung offen → false).
+  // Catches: treating DONE alone as accepted (5e: review open → false).
   const b = step({ id: 'b', dependsOn: ['a'] });
   const accepted = (id: string) => {
     // A is DONE but check not yet pass — caller reports false.
