@@ -8,6 +8,7 @@
     "general_busy": "The General could not store the message just now. Try again in a moment.",
     "general_person_changed": "Another account is signed in now. The page shows that account; send your message again from there.",
     "general_turn_not_found": "This message of the General was not found.",
+    "token_route_mismatch": "This key only opens another request of the General.",
     "general_use_submit": "This conversation is the General. Write to it from the General view.",
     "source_channel_reserved": "This source is reserved for Timon itself.",
     "mission_fence_refused": "Timon refused to start this mission: the mission isolation is set to required, and this machine cannot fence it. Change the mode in the Security settings, or fix what the diagnostic reports.",

@@ -8,6 +8,7 @@
     "general_busy": "Le Général n'a pas pu enregistrer le message pour l'instant. Réessayez dans un moment.",
     "general_person_changed": "Un autre compte s'est connecté entre-temps. La page affiche maintenant ce compte ; renvoyez votre message depuis celui-ci.",
     "general_turn_not_found": "Ce message du Général est introuvable.",
+    "token_route_mismatch": "Cette clé n'ouvre qu'une autre requête du Général.",
     "general_use_submit": "Cette conversation est le Général. Écrivez-lui depuis la vue du Général.",
     "source_channel_reserved": "Cette source est réservée à Timon lui-même.",
     "mission_fence_refused": "Timon a refusé de lancer cette mission : l'isolation des missions est réglée sur obligatoire, et cette machine ne peut pas la clôturer. Changez le mode dans les réglages de sécurité, ou corrigez ce que signale le diagnostic.",

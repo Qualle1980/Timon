@@ -27,6 +27,7 @@ export function sharedNavKey(owner: string): string {
 export const NAV_PAGES: ReadonlyArray<{ path: string; title: string }> = [
   { path: '/', title: 'Cockpit' },
   { path: '/brain', title: 'Brain' },
+  { path: '/general', title: 'General' },
   { path: '/agents', title: 'Agents' },
   { path: '/bots', title: 'TIMs' },
   { path: '/projects', title: 'Projects' },
