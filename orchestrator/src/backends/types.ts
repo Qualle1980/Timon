@@ -138,6 +138,10 @@ export type BuildSpawnOpts = {
    *  daemon sets it only on a dialect the product declares able to honour it;
    *  absent = the agent's own tools. */
   readOnlyTools?: boolean;
+  /** The mission is handed no browser server, not even the project's (a General mission,
+   *  P13 2.1: a page is a write path outside the daemon's closed list). Absent = the browser
+   *  the agent's configuration and the project give it. */
+  noBrowser?: boolean;
   /** The message of this turn is a command of the agent itself, not text for
    *  the model (native compaction, `ProviderDefinition.session.compact`): a
    *  dialect that escapes a leading `/` by default lets this one through.

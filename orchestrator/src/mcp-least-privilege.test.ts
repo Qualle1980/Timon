@@ -1,7 +1,7 @@
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { externalConnectorsToCut } from './mcp-least-privilege.js';
+import { externalConnectorsToCut, missionMcpConfinement } from './mcp-least-privilege.js';
 
 const SERVERS = [
   { id: 'ext-claude.ai-notes', name: 'claude.ai Notes', source: 'claude_ai' as const },
@@ -29,4 +29,17 @@ test('a mission that reads untrusted data keeps not even the named connector', (
 test('what the agent asks for stays, and Timon\'s own servers and local servers are never cut', () => {
   const cut = externalConnectorsToCut(SERVERS, { wanted: new Set(['ext-context7']), kept: '', readOnly: false });
   assert.deepEqual(cut, ['ext-claude.ai-notes', 'ext-claude.ai-gmail']);
+});
+
+// ── Codex p13s4codex1 H1 ───────────────────────────────────────────────────
+
+test('p13s4codex1 H1: a General mission keeps no agent server, no notes connector and no project browser', () => {
+  const general = missionMcpConfinement({ task: false, conversion: false, general: true });
+  assert.deepEqual(general, { agentServers: false, cutConnectors: true, keepVault: false, projectBrowser: false });
+  const cut = externalConnectorsToCut(SERVERS, { wanted: new Set(), kept: 'ext-claude.ai-notes', readOnly: !general.keepVault });
+  assert.ok(cut.includes('ext-claude.ai-notes'), 'a write-capable vault connector is cut too');
+  // Unchanged for the others: a task keeps its notes connector and browser, a conversion its browser.
+  assert.deepEqual(missionMcpConfinement({ task: true, conversion: false, general: false }), { agentServers: true, cutConnectors: true, keepVault: true, projectBrowser: true });
+  assert.deepEqual(missionMcpConfinement({ task: false, conversion: true, general: false }), { agentServers: false, cutConnectors: true, keepVault: false, projectBrowser: true });
+  assert.deepEqual(missionMcpConfinement({ task: false, conversion: false, general: false }), { agentServers: true, cutConnectors: false, keepVault: true, projectBrowser: true });
 });

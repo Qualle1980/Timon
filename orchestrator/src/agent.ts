@@ -12,7 +12,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { loadGlobalInstructions } from './global-instructions.js';
 import { configuredVaultMcpServer, configuredVaultRoot } from './vault-root.js';
-import { externalConnectorsToCut } from './mcp-least-privilege.js';
+import { externalConnectorsToCut, missionMcpConfinement } from './mcp-least-privilege.js';
 import { join, sep } from 'node:path';
 import { loadavg, cpus, homedir } from 'node:os';
 import { agentTrashEnabled, restoreAgentDir, setTrashedAgentRefs, trashAgentDir, type AgentTrashRefs, type AgentTrashRestore } from './agent-trash.js';
@@ -2423,11 +2423,12 @@ async function spawnTurn(args: {
   // it runs with Timon's own servers only — an agent's server or an account connector could write
   // a file or send what it read — and, below, on a launch with no shell, no file read and no write.
   const readOnlyTools = isConversionSource(missionRow?.source_meta);
-  if (readOnlyTools) cfg.mcp_servers = [];
-  // The General plans and starts no work (P13 2.1): an agent's server or an account connector
-  // would be a write path outside the daemon's closed list. Timon's own servers only.
+  // The General plans and starts no work (P13 2.1): an agent's server, an account connector (the
+  // notes connector too) or the project's browser would be a write path outside the daemon's
+  // closed list. Timon's own servers only.
   const generalOnlyTimon = generalStore.isGeneralMission(missionId);
-  if (generalOnlyTimon) cfg.mcp_servers = [];
+  const mcpConfinement = missionMcpConfinement({ task: !!missionRow?.task_id, conversion: readOnlyTools, general: generalOnlyTimon });
+  if (!mcpConfinement.agentServers) cfg.mcp_servers = [];
   // Least-privilege for EXTERNAL claude.ai connectors (Gmail, Drive, a
   // notes connector…) on TASK missions. These connectors are enabled-by-default on
   // the claude CLI side and can ONLY be cut via excluded_mcp_servers; the
@@ -2440,16 +2441,16 @@ async function spawnTurn(args: {
   // TIMON_VAULT_MCP_SERVER. Opt-in per role: to give another connector to
   // the librarian/researcher, add its id to that role's mcp_servers. Gated on task_id: only task workers are restricted; the
   // orchestrator (wake/chat) keeps its config intact.
-  if (missionRow?.task_id || readOnlyTools || generalOnlyTimon) {
+  if (mcpConfinement.cutConnectors) {
     const wanted = new Set(cfg.mcp_servers ?? []);
     // No always-on connector for a conversion either (TODO #471): a notes connector can write, and a
     // `bypassPermissions` or `auto` agent would let an injection read in the recording do it.
     const externalsToExclude = externalConnectorsToCut(listMcp(), {
-      wanted, kept: configuredVaultMcpServer(), readOnly: readOnlyTools,
+      wanted, kept: configuredVaultMcpServer(), readOnly: !mcpConfinement.keepVault,
     });
     if (externalsToExclude.length) {
       cfg.excluded_mcp_servers = [...new Set([...(cfg.excluded_mcp_servers ?? []), ...externalsToExclude])];
-      console.log(`[spawn] ${missionRow?.task_id ? `task ${missionRow.task_id.slice(0, 8)}` : `conversion ${missionId.slice(0, 8)}`} (${agentName}): ${externalsToExclude.length} external connector(s) excluded [${externalsToExclude.join(', ')}]`);
+      console.log(`[spawn] ${missionRow?.task_id ? `task ${missionRow.task_id.slice(0, 8)}` : `${generalOnlyTimon ? 'general' : 'conversion'} ${missionId.slice(0, 8)}`} (${agentName}): ${externalsToExclude.length} external connector(s) excluded [${externalsToExclude.join(', ')}]`);
     }
   }
   // allowed_tools: agent config + each active skill's frontmatter +
@@ -2513,6 +2514,7 @@ async function spawnTurn(args: {
     // A backend that cannot use Timon's MCP servers is not handed them.
     ...(backendCapabilities(backend.name).timonMcp ? {} : { timonMcp: false }),
     ...(readOnlyTools ? { readOnlyTools: true } : {}),
+    ...(mcpConfinement.projectBrowser ? {} : { noBrowser: true }),
     ...(args.agentCommand ? { agentCommand: true } : {}),
   };
   // A remote backend spawns nothing: its session is opened below, and its

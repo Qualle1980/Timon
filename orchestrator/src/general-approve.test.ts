@@ -4,7 +4,7 @@
  * branch HEAD sends the plan back to draft; only the owner decides, never the General itself.
  */
 import '../tests/helpers/all-backends.js';
-import { createTestAccount } from '../tests/helpers/accounts.js';
+import { createTestAccount, grantTestPermissions } from '../tests/helpers/accounts.js';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,6 +49,10 @@ upsertAgent({ name: 'aprepo-dev', system_prompt: 'dev', config: { cwd: main.dir,
 
 const dev = createTestAccount(dbApi, { email: 'dev@example.com', name: 'Dev', passwordHash: await hashPassword('x-secret'), isSuperadmin: false });
 const other = createTestAccount(dbApi, { email: 'o@example.com', name: 'O', passwordHash: await hashPassword('y-secret'), isSuperadmin: false });
+// The owner may create tasks (`POST /api/tasks` needs kanban:write); the reader may only read the board.
+const reader = createTestAccount(dbApi, { email: 'r@example.com', name: 'R', passwordHash: await hashPassword('z-secret'), isSuperadmin: false });
+grantTestPermissions(dbApi, dev.id, ['kanban:read', 'kanban:write']);
+grantTestPermissions(dbApi, reader.id, ['kanban:read']);
 const now = Date.now();
 const generalMission = randomUUID();
 dbApi.createMission(generalMission, 'general-ap', 'general conversation', undefined, dev.id);
@@ -63,7 +67,7 @@ app.use(express.json());
 app.use((req, res, next) => {
   const who = req.header('x-test-person');
   if (!who) { real(req, res, next); return; }
-  const user = who === 'dev' ? dev : other;
+  const user = who === 'dev' ? dev : who === 'reader' ? reader : other;
   (req as unknown as { auth: unknown }).auth = { kind: 'session', user, isSuperadmin: false };
   next();
 });
@@ -74,7 +78,8 @@ await once(server, 'listening');
 after(() => { server.close(); mode('off'); });
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-async function post(path: string, body: unknown, as: { token?: string; person?: 'dev' | 'other' } = { token: generalToken }) {
+type As = { token?: string; person?: 'dev' | 'other' | 'reader' };
+async function post(path: string, body: unknown, as: As = { token: generalToken }) {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (as.token) headers.authorization = `Bearer ${as.token}`;
   if (as.person) headers['x-test-person'] = as.person;
@@ -83,25 +88,27 @@ async function post(path: string, body: unknown, as: { token?: string; person?: 
 }
 
 /** A plan of the General in `researched`, as the card shows it. */
-async function researchedPlan(project = 'aprepo'): Promise<{ planId: string; version: number; evidenceSetId: string }> {
+async function researchedPlan(project = 'aprepo', token = generalToken, extraRepo?: string): Promise<{ planId: string; version: number; evidenceSetId: string }> {
+  const as = { token };
   const first = await post('/api/general/plans/submit', {
     goal: 'Add a retry with backoff to the sync client',
     steps: [
       { id: 's1', title: 'Retry', kind: 'code', repo: project, targetBranch: 'main', paths: ['retry.ts'], acceptance: 'a failing call is retried three times with backoff' },
+      ...(extraRepo ? [{ id: 's3', title: 'Retry there too', kind: 'code', repo: extraRepo, targetBranch: 'main', paths: ['retry.ts'], acceptance: 'the second client retries three times as well' }] : []),
       { id: 's2', title: 'Document it', kind: 'doc', acceptance: 'the retry is described in the sync client notes', dependsOn: ['s1'] },
     ],
-  });
+  }, as);
   const planId = first.body.plan.id as string;
-  await post('/api/general/evidence/memory', { planId, queries: ['backoff retry'] });
-  await post('/api/general/evidence/inventory', { planId, repo: project, queries: ['backoffRetry'] });
-  await post('/api/general/evidence/upstream-record', { planId, none: true, reason: 'an internal retry helper, nothing to adopt' });
-  await post('/api/general/evidence/license', { planId, noForeignCode: true });
-  const passed = await post('/api/general/plans/submit', { planId, baseVersion: 1 });
+  await post('/api/general/evidence/memory', { planId, queries: ['backoff retry'] }, as);
+  for (const r of [project, ...(extraRepo ? [extraRepo] : [])]) await post('/api/general/evidence/inventory', { planId, repo: r, queries: ['backoffRetry'] }, as);
+  await post('/api/general/evidence/upstream-record', { planId, none: true, reason: 'an internal retry helper, nothing to adopt' }, as);
+  await post('/api/general/evidence/license', { planId, noForeignCode: true }, as);
+  const passed = await post('/api/general/plans/submit', { planId, baseVersion: 1 }, as);
   assert.equal(passed.body.plan.state, 'researched', JSON.stringify(passed.body));
   return { planId, version: passed.body.plan.version, evidenceSetId: passed.body.plan.evidenceSetId };
 }
 
-const decide = (planId: string, body: Record<string, unknown>, as: { token?: string; person?: 'dev' | 'other' } = { person: 'dev' }) =>
+const decide = (planId: string, body: Record<string, unknown>, as: As = { person: 'dev' }) =>
   post(`/api/general/plans/${planId}/decide`, body, as);
 
 test('shadow: approval logs the task drafts in dependency order and creates no task; the slot stays free', async () => {
@@ -189,4 +196,113 @@ test('S7-0: the owner reads the plan list and a plan with labelled evidence; ano
   assert.equal((await get(`/api/general/plans/${card.planId}`, 'other')).status, 404);
   const asGeneral = await fetch(base + `/api/general/plans/${card.planId}`, { headers: { authorization: `Bearer ${generalToken}` } });
   assert.equal(asGeneral.status, 403, 'the General reads its plans through its tools, not the person\'s view');
+});
+
+// ── Codex p13s4codex1 ──────────────────────────────────────────────────────
+
+/** Runs `fn` with a hook in front of every git call the daemon makes; the hook may act before the call. */
+async function withGitHook<T>(hook: (args: string[]) => void, fn: () => Promise<T>): Promise<T> {
+  const { getHost } = await import('./host/index.js');
+  const host = getHost();
+  const original = host.execAsync.bind(host);
+  host.execAsync = (async (name: string, args: string[], opts?: unknown) => {
+    if (name === 'git') hook(args);
+    return original(name, args, opts as never);
+  }) as typeof host.execAsync;
+  try { return await fn(); } finally { host.execAsync = original; }
+}
+
+const isRevParseIn = (args: string[], dirPart: string) => args.includes('rev-parse') && args.some((a) => a.includes(dirPart));
+
+test('p13s4codex1 M4: an owner without kanban:write cannot record a shadow approval', async () => {
+  const readerMission = randomUUID();
+  dbApi.createMission(readerMission, 'general-rd', 'general conversation', undefined, reader.id);
+  generalStore.ensureInstance({ id: 'g-rd', ownerUserId: reader.id, agentName: 'general-rd', now: Date.now() });
+  generalStore.linkGeneralMission({ generalId: 'g-rd', missionId: readerMission, now: Date.now() });
+  const card = await researchedPlan('aprepo', issueMissionApiToken(readerMission));
+  const r = await decide(card.planId, { decision: 'approve', version: card.version, evidenceSetId: card.evidenceSetId, idemKey: 'idem-reader-1' }, { person: 'reader' });
+  assert.equal(r.status, 403, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'general_step_invalid');
+  assert.equal(generalStore.listShadowDecisions(card.planId).length, 0);
+});
+
+test('p13s4codex1 M5: the project moved to another checkout at the same commit: stale, nothing recorded', async () => {
+  const moving = repo('apmove');
+  upsertAgent({ name: 'apmove-dev', system_prompt: 'dev', config: { cwd: moving.dir, backend: 'claude', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+  const card = await researchedPlan('apmove');
+  const clone = mkdtempSync(join(tmpdir(), 'timon-general-approve-apmove-b-'));
+  execFileSync('git', ['clone', '-q', moving.dir, clone]);
+  const { writeMeta } = await import('./projects.js');
+  writeMeta('apmove', { name: 'apmove', cwd: clone });
+  const r = await decide(card.planId, { decision: 'approve', version: card.version, evidenceSetId: card.evidenceSetId, idemKey: 'idem-move-1' });
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'general_evidence_stale');
+  assert.equal(generalStore.listShadowDecisions(card.planId).length, 0);
+});
+
+test('p13s4codex1 M6: a branch that moves while another repo is still being read makes the decision stale', async () => {
+  const first = repo('aptwoa');
+  const second = repo('aptwob');
+  upsertAgent({ name: 'aptwoa-dev', system_prompt: 'dev', config: { cwd: first.dir, backend: 'claude', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+  upsertAgent({ name: 'aptwob-dev', system_prompt: 'dev', config: { cwd: second.dir, backend: 'claude', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+  const card = await researchedPlan('aptwoa', generalToken, 'aptwob');
+  let armed = true;
+  const r = await withGitHook((args) => {
+    // The second repository's HEAD is being read: the first one advances right now.
+    if (armed && isRevParseIn(args, 'aptwob')) {
+      armed = false;
+      writeFileSync(join(first.dir, 'race.ts'), 'export const race = 1;\n');
+      first.git('add', '.'); first.git('commit', '-q', '-m', 'race');
+    }
+  }, () => decide(card.planId, { decision: 'approve', version: card.version, evidenceSetId: card.evidenceSetId, idemKey: 'idem-race-1' }));
+  assert.equal(armed, false, 'the hook ran');
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'general_evidence_stale');
+  assert.equal(generalStore.listShadowDecisions(card.planId).length, 0);
+});
+
+test('p13s4codex1 M8: `on` refuses before anything changes; a switch to `on` during the check records nothing', async () => {
+  // Moved HEAD under `on`: refused as not executable, the plan stays researched.
+  const moved = await researchedPlan();
+  const orphanCard = await researchedPlan('aporphan');
+  writeFileSync(join(main.dir, 'on-later.ts'), 'export const onLater = 1;\n');
+  main.git('add', '.'); main.git('commit', '-q', '-m', 'on later');
+  mode('on');
+  try {
+    const r = await decide(moved.planId, { decision: 'approve', version: moved.version, evidenceSetId: moved.evidenceSetId, idemKey: 'idem-on-moved' });
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+    assert.equal(r.body.code, 'general_not_executable');
+    assert.equal(generalStore.getPlan(moved.planId)!.state, 'researched', 'no transition under `on`');
+    // A repo no agent works in: still not executable, not a draft validation error.
+    const o = await decide(orphanCard.planId, { decision: 'approve', version: orphanCard.version, evidenceSetId: orphanCard.evidenceSetId, idemKey: 'idem-on-orphan' });
+    assert.equal(o.body.code, 'general_not_executable', JSON.stringify(o.body));
+  } finally { mode('shadow'); }
+
+  // Starts in shadow, the mode switches to `on` while the gate reads git: nothing is recorded.
+  const card = await researchedPlan();
+  try {
+    const r = await withGitHook((args) => { if (args.includes('rev-parse')) mode('on'); },
+      () => decide(card.planId, { decision: 'approve', version: card.version, evidenceSetId: card.evidenceSetId, idemKey: 'idem-switch-1' }));
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+    assert.equal(r.body.code, 'general_not_executable');
+    assert.equal(generalStore.listShadowDecisions(card.planId).length, 0);
+    assert.equal(generalStore.getPlan(card.planId)!.state, 'researched');
+  } finally { mode('shadow'); }
+});
+
+test('p13s4codex1 M9: a retried shadow decision with the same idemKey replays; the key cannot be reused for another decision', async () => {
+  const card = await researchedPlan();
+  const body = { decision: 'approve', version: card.version, evidenceSetId: card.evidenceSetId, idemKey: 'idem-retry-1' };
+  const first = await decide(card.planId, body);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.outcome, 'shadow_record');
+  const again = await decide(card.planId, body);
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.equal(again.body.outcome, 'replay');
+  assert.deepEqual(again.body.wouldCreate, first.body.wouldCreate, 'the stored answer');
+  assert.equal(generalStore.listShadowDecisions(card.planId).length, 1);
+  const otherBody = await decide(card.planId, { ...body, decision: 'reject' });
+  assert.equal(otherBody.status, 409, JSON.stringify(otherBody.body));
+  assert.equal(otherBody.body.code, 'general_already_decided');
+  assert.equal(generalStore.listShadowDecisions(card.planId).length, 1);
 });

@@ -100,7 +100,8 @@ export async function providerMcpPlan(input: {
   // browser recording, TODO #471) is not handed it.
   const grepai = spawn.readOnlyTools ? null : grepaiMcpEntry(cfg.cwd);
   if (grepai) servers.push({ role: 'grepai', type: 'stdio', name: 'grepai', command: grepai.command, args: grepai.args, env: {} });
-  const browser = chromeDevtoolsMcpEntry(cfg);
+  // A mission marked `noBrowser` (the General's) gets no browser at all.
+  const browser = spawn.noBrowser ? null : chromeDevtoolsMcpEntry(cfg);
   if (browser) {
     servers.push({
       role: 'browser', type: 'stdio', name: CHROME_DEVTOOLS_MCP_KEY, command: browser.command, args: browser.args,

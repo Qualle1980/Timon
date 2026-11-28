@@ -9,7 +9,7 @@
  * plan to `researched` with its `evidenceSetId`.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { dbApi, generalStore } from './db.js';
@@ -121,31 +121,48 @@ const BRANCH_RE = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/;
 /**
  * Git on exactly the project's own repository: `--git-dir` is fixed, so neither a parent folder
  * nor a `.git` file pointing elsewhere is consulted (`projectPath` requires a real `.git` folder).
+ * `completed` is false when the command did not give its own answer: the timeout stopped it, its
+ * output overran the cap, or the host's git guard refused to run it. The host reports all three
+ * with exit code 1, the code `git grep` uses for "no match".
  */
-async function git(repoPath: string, args: string[]): Promise<{ code: number; stdout: string }> {
+async function git(repoPath: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string; completed: boolean }> {
   const r = await getHost().execAsync('git', ['--git-dir', join(repoPath, '.git'), '--work-tree', repoPath, ...args], { timeout: 15_000, maxBuffer: 4 * 1024 * 1024 });
-  return { code: r.code ?? 1, stdout: r.stdout ?? '' };
+  const completed = r.timedOut !== true && r.outputCapped !== true && r.refused !== true;
+  return { code: r.code ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '', completed };
+}
+
+/**
+ * Whether a `git grep` answered "no match" and nothing else: exit 1 from a completed command with
+ * no output and no message. Anything else with exit 1 (a capped output still carries lines, a
+ * refusal carries its reason) is no answer.
+ */
+function grepFoundNothing(r: { code: number; stdout: string; stderr: string; completed: boolean }): boolean {
+  return r.code === 1 && r.completed && r.stdout === '' && !r.stderr.trim();
 }
 
 /** HEAD of a local branch of a project, or null (unknown branch, no repo). */
 export async function branchHead(repoPath: string, branch: string): Promise<string | null> {
   if (!BRANCH_RE.test(branch)) return null;
   const r = await git(repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]).catch(() => null);
-  const sha = r && r.code === 0 ? r.stdout.trim() : '';
+  const sha = r && r.code === 0 && r.completed ? r.stdout.trim() : '';
   return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
 }
 
 /**
  * The project's working directory as a canonical path, or null. Only a checkout with its own
  * `.git` folder: a `.git` file (linked worktree, or a pointer to another checkout) or a link is
- * refused, so the evidence is read from the project's repository and no other.
+ * refused, and so is a `.git` folder with a `commondir` (git takes refs and objects from the
+ * repository it names, even with `--git-dir` fixed), so the evidence is read from the project's
+ * repository and no other.
  */
 export function projectPath(slug: string): string | null {
   try {
     const cwd = resolveProjectCwd(slug).cwd;
     if (!cwd) return null;
     const path = realpathSync.native(cwd);
-    return lstatSync(join(path, '.git')).isDirectory() ? path : null;
+    const dotGit = join(path, '.git');
+    if (!lstatSync(dotGit).isDirectory()) return null;
+    return existsSync(join(dotGit, 'commondir')) ? null : path;
   } catch {
     return null;
   }
@@ -166,8 +183,8 @@ export async function recordInventoryEvidence(ctx: Ctx, body: Record<string, unk
   const repo = typeof body.repo === 'string' ? body.repo : '';
   const entries = plan.scope.repos.filter((r) => r.repo === repo);
   if (entries.length === 0) return fail(400, 'general_repo_not_in_scope', `repo ${repo || '(none)'} is not in the plan's scope`);
-  const repoPath = projectPath(repo);
-  if (!repoPath) return fail(409, 'general_repo_unavailable', `the working directory of project ${repo} is not reachable`);
+  const repoPath = planRepoPath(plan, repo);
+  if (!repoPath) return fail(409, 'general_repo_unavailable', `the working directory of project ${repo} is not reachable or is not the checkout the plan was made for; revise the plan`);
   const tasks = dbApi.listTasks(undefined, { id: ctx.ownerUserId, isSuperadmin: false });
   const out: { id: string; kind: EvidenceKind; subject: string }[] = [];
   const summary: unknown[] = [];
@@ -178,9 +195,11 @@ export async function recordInventoryEvidence(ctx: Ctx, body: Record<string, unk
     const searches = [];
     for (const q of parsed.data) {
       const args = ['grep', '-n', '-I', '-i', '-F', '--max-count=3', '-e', q, head, '--', ...entry.paths];
-      const r = await git(repoPath, args).catch(() => ({ code: 2, stdout: '' }));
-      // 0 = hits, 1 = none; anything else (timeout, output cap, git error) is no search.
-      if (r.code !== 0 && r.code !== 1) return fail(502, 'general_inventory_failed', `the code search for "${q}" in ${repo} did not complete; try again`);
+      const r = await git(repoPath, args).catch(() => ({ code: 2, stdout: '', stderr: '', completed: false }));
+      // 0 = hits, 1 = none; anything else (timeout, output cap, refused, git error) is no search.
+      if (!((r.code === 0 && r.completed) || grepFoundNothing(r))) {
+        return fail(502, 'general_inventory_failed', `the code search for "${q}" in ${repo} did not complete; try again`);
+      }
       const lines = r.code === 0 ? r.stdout.split('\n').filter(Boolean) : [];
       const needle = q.toLowerCase();
       const taskHits = tasks
@@ -330,14 +349,44 @@ function evidenceOf(plan: Plan): Evidence[] {
   return all;
 }
 
-/** The PlanGate with the state of now: branch HEADs read before the pure check (also at approval, 3.3 step 4). */
+/**
+ * The checkout a repo of the plan is read from now, or null when its project no longer resolves
+ * to the folder the plan's steps were stored with: the gate must judge the checkout the agents
+ * are chosen for (`stepAgent` compares against the stored `repoPath`), not another one at the
+ * same commit.
+ */
+export function planRepoPath(plan: Plan, repo: string): string | null {
+  const path = projectPath(repo);
+  const stored = plan.steps.filter((s) => s.repo === repo).map((s) => s.repoPath);
+  return path !== null && stored.length > 0 && stored.every((p) => p === path) ? path : null;
+}
+
+const headKey = (repo: string, branch: string): string => `${repo}\0${branch}`;
+
+/** Every branch HEAD of the scope, read in parallel; null for an unknown branch or a moved checkout. */
+async function readHeads(plan: Plan): Promise<Map<string, string | null>> {
+  const entries = plan.scope.repos;
+  const heads = await Promise.all(entries.map(async (entry) => {
+    const path = planRepoPath(plan, entry.repo);
+    return path ? await branchHead(path, entry.targetBranch) : null;
+  }));
+  return new Map(entries.map((entry, i) => [headKey(entry.repo, entry.targetBranch), heads[i] ?? null]));
+}
+
+/**
+ * The PlanGate with the state of now: branch HEADs read before the pure check (also at approval,
+ * 3.3 step 4). The HEADs are read twice and only a HEAD both rounds agree on counts: a branch that
+ * moved while another repo was still being read is unknown, so its inventory is stale. The caller
+ * runs no other await between this and what it records.
+ */
 export async function runGate(plan: Plan): Promise<GateResult> {
-  const heads = new Map<string, string | null>();
-  for (const entry of plan.scope.repos) {
-    const path = projectPath(entry.repo);
-    heads.set(`${entry.repo}\0${entry.targetBranch}`, path ? await branchHead(path, entry.targetBranch) : null);
-  }
-  return planGate(plan, evidenceOf(plan), Date.now(), (repo, branch) => heads.get(`${repo}\0${branch}`) ?? null);
+  const first = await readHeads(plan);
+  const second = plan.scope.repos.length > 0 ? await readHeads(plan) : first;
+  const head = (repo: string, branch: string): string | null => {
+    const a = first.get(headKey(repo, branch)) ?? null;
+    return a !== null && a === (second.get(headKey(repo, branch)) ?? null) ? a : null;
+  };
+  return planGate(plan, evidenceOf(plan), Date.now(), head);
 }
 
 function view(plan: Plan): Extract<SubmitPlanResult, { ok: true }>['plan'] {

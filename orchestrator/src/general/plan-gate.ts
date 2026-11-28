@@ -54,6 +54,15 @@ function sameSet(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
+/**
+ * An inventory whose code search did not complete is no search: records written before the
+ * daemon refused such searches carry `grepError: true` on the failed query.
+ */
+function completedInventory(payload: unknown): boolean {
+  const searches = obj(payload)?.searches;
+  return !Array.isArray(searches) || !searches.some((s) => obj(s)?.grepError === true);
+}
+
 function countsAsUpstream(payload: unknown): boolean {
   const p = obj(payload);
   if (!p) return false;
@@ -107,8 +116,16 @@ export function planGate(
   }
 
   // inventory: one per repo entry in scope, bound to branch + paths + HEAD now.
-  const inventories = own.filter((e) => e.kind === 'inventory');
-  if (plan.scope.repos.length > 0 && inventories.length === 0) missing.push('inventory');
+  const inventories = own.filter((e) => e.kind === 'inventory' && completedInventory(e.payload));
+  // A stored step naming a repo without its branch (saved before the pairing check) is outside the
+  // scope, so no inventory could cover it: the plan needs a revision first.
+  const unpaired = [...new Set(plan.steps.filter((s) => !s.repo !== !s.targetBranch)
+    .map((s) => `${s.repo || '(no repo)'}@${s.targetBranch || '(no branch)'}`))];
+  if ((plan.scope.repos.length > 0 && inventories.length === 0) || unpaired.length > 0) missing.push('inventory');
+  for (const label of unpaired) {
+    uncovered.push(label);
+    details.push(`step ${label}: repo and targetBranch go together; revise the plan`);
+  }
   for (const entry of plan.scope.repos) {
     const label = `${entry.repo}@${entry.targetBranch}`;
     const bound = inventories.filter((e) => {

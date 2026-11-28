@@ -330,3 +330,22 @@ test('headSha gets the branch: main and release/1 with different tips both valid
   const r = planGate(plan, set, NOW, tips);
   assert.equal(r.ok, true, JSON.stringify(r));
 });
+
+// ── Codex p13s4codex1 ──────────────────────────────────────────────────────
+
+test('p13s4codex1 M2: an inventory stored with a failed code search (grepError) never passes', () => {
+  // Catches: a record written before the failed-search refusal counting as a completed search.
+  const plan = planOf([step({ id: 's1' })]);
+  const broken = inventory(plan, {}, { targetBranch: 'main', paths: ['src/'], searches: [{ query: 'foo', codeHits: 0, grepError: true, tasks: [] }] });
+  const r = refusal(planGate(plan, [memory(plan), broken, upstreamSearch(plan), noForeignCode(plan)], NOW, head));
+  assert.ok(r.stale.includes('inv1') || r.uncovered.includes('app@main'), JSON.stringify(r));
+});
+
+test('p13s4codex1 M7: a stored step naming a repo without its branch fails the gate (no inventory possible)', () => {
+  // Catches: a plan saved before the pairing check skipping the inventory for that repo.
+  const plan = planOf([step({ id: 's1' }), step({ id: 'd1', kind: 'doc', repo: 'docs-repo', repoPath: '/repos/docs', targetBranch: null })]);
+  assert.equal(plan.scope.repos.some((r) => r.repo === 'docs-repo'), false, 'the legacy scope omits the repo');
+  const r = refusal(planGate(plan, fullSet(plan), NOW, head));
+  assert.ok(r.missing.includes('inventory'), JSON.stringify(r));
+  assert.ok(r.uncovered.includes('docs-repo@(no branch)'), JSON.stringify(r));
+});

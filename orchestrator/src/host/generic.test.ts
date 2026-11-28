@@ -27,6 +27,13 @@ test('execAsync tells a command it stopped from a command that failed', async ()
   assert.equal(verbose.timedOut, undefined, 'an output over maxBuffer is no timeout');
 });
 
+test('p13s4codex1 M2: an output over maxBuffer is flagged, so a caller reads no answer into its exit code', async () => {
+  const verbose = await host.execAsync(process.execPath, ['-e', 'console.log("x".repeat(4096))'], { timeout: 60_000, maxBuffer: 16 });
+  assert.equal(verbose.outputCapped, true);
+  const quiet = await host.execAsync(process.execPath, ['-e', 'process.exit(1)'], { timeout: 60_000 });
+  assert.equal(quiet.outputCapped, undefined);
+});
+
 test('generic bin finds git in the PATH', () => {
   assert.match(host.bin('git'), /git(?:\.exe)?$/);
 });

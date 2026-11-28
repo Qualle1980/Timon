@@ -6,12 +6,16 @@
  * (`general_evidence_stale`) and nothing is recorded. Each step becomes a task draft judged by the
  * same checks as `POST /api/tasks`, for the person's request (`validateTaskBody`): a plan creates
  * nothing the person could not create. In `shadow` the drafts are only logged ("would create");
- * executable approval (`on`) answers `general_not_executable` until S6 switches it on.
+ * executable approval (`on`) answers `general_not_executable` until S6 switches it on, before
+ * anything is read or changed, and again when the mode changed while the gate read git.
+ * A retried shadow decision (same idemKey) replays the stored one.
  */
 import { realpathSync } from 'node:fs';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { generalStore } from './db.js';
+import { shadowReplayOf, type DecideResult } from './general/store.js';
+import { requestHasPermission } from './users/identity.js';
 import { listAgents } from './agent.js';
 import { generalMode } from './general-port.js';
 import { runGate } from './general-evidence.js';
@@ -73,6 +77,12 @@ export function stepAgent(step: PlanStep, generalAgent: string | null): string |
 
 /** One task body per step in dependency order, each judged like `POST /api/tasks` for this request. */
 export function buildTaskDrafts(req: Request, plan: Plan, generalAgent: string | null): TaskDraft[] | DecideFailure {
+  // `POST /api/tasks` checks the right before the body (`rejectIfDenied`), outside `validateTaskBody`.
+  if (!requestHasPermission(req, 'kanban:write')) {
+    return fail(403, 'general_step_invalid', 'you may not create tasks (kanban:write), so this plan cannot be approved', {
+      refusal: { code: 'forbidden', permission: 'kanban:write' },
+    });
+  }
   const byId = new Map(plan.steps.map((s) => [s.id, s]));
   const drafts: TaskDraft[] = [];
   for (const id of topoOrder(plan.steps)) {
@@ -110,7 +120,15 @@ export async function decideAsPerson(req: Request, userId: string, planId: strin
   const parsed = decisionSchema.safeParse(rawBody);
   if (!parsed.success) return fail(400, 'general_decision_invalid', 'decision, version, evidenceSetId and idemKey are required');
   const request = parsed.data;
+  const notExecutable = (m: string) => fail(409, 'general_not_executable',
+    m === 'on' ? 'executable approval comes with a later update; switch to shadow to try plans' : 'the General is off');
+  // Only shadow decides until S6: `on` is refused before the gate reads or changes anything.
   const mode = generalMode();
+  if (mode !== 'shadow' && !EXECUTABLE_APPROVAL) return notExecutable(mode);
+
+  // A lost answer: the same idemKey replays the stored shadow decision, whatever happened since.
+  const earlier = generalStore.getShadowByIdem(plan.id, request.idemKey);
+  if (earlier) return answer(shadowReplayOf(earlier, request), plan, mode, undefined);
 
   // Step 4 before anything is recorded: only for the card that is current and still open.
   const current = plan.state === 'researched' && request.version === plan.version && request.evidenceSetId === plan.evidenceSetId
@@ -118,6 +136,9 @@ export async function decideAsPerson(req: Request, userId: string, planId: strin
   let wouldCreate: TaskDraft[] | undefined;
   if (current) {
     const gate = await runGate(plan);
+    // The mode may have changed while git was read: nothing is changed or recorded under another mode.
+    const modeNow = generalMode();
+    if (modeNow !== mode) return notExecutable(modeNow);
     if (!gate.ok || gate.evidenceSetId !== plan.evidenceSetId) {
       const back = generalStore.transition({
         planId: plan.id, expectedVersion: plan.version, expectedState: 'researched', to: 'draft',
@@ -137,11 +158,20 @@ export async function decideAsPerson(req: Request, userId: string, planId: strin
     planId: plan.id, request, decidedBy: userId, mode, executable: EXECUTABLE_APPROVAL, now: Date.now(),
     ...(wouldCreate ? { wouldCreate } : {}),
   });
+  return answer(r, plan, mode, wouldCreate);
+}
+
+/** The store's answer as the route's. A shadow replay carries the drafts stored with it. */
+function answer(r: DecideResult<unknown>, plan: Plan, mode: string, wouldCreate: TaskDraft[] | undefined): DecideOk | DecideFailure {
   switch (r.kind) {
     case 'not_found': return fail(404, 'general_plan_not_found', 'no such plan of your General');
     case 'conflict': return fail(503, 'general_busy', 'the decision could not be stored just now; try again');
     case 'no_tasks_for_steps': return fail(409, 'general_not_executable', 'approval created no task for some steps', { stepIds: r.stepIds });
-    case 'replay': return { ok: true, outcome: 'replay', plan: { id: plan.id, version: plan.version, state: plan.state }, result: r.result };
+    case 'replay': {
+      const stored = (r.result ?? null) as { wouldCreate?: unknown } | null;
+      const drafts = stored && Array.isArray(stored.wouldCreate) ? { wouldCreate: stored.wouldCreate as TaskDraft[] } : {};
+      return { ok: true, outcome: 'replay', plan: { id: plan.id, version: plan.version, state: plan.state }, result: r.result, ...drafts };
+    }
     case 'recorded':
       return { ok: true, outcome: r.outcome.kind, plan: { id: r.plan.id, version: r.plan.version, state: r.plan.state }, ...(wouldCreate ? { wouldCreate } : {}) };
     case 'refused': {

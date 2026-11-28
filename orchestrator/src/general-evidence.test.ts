@@ -242,9 +242,13 @@ test('p13s3codex1 H2: a search still running when the plan is revised does not c
   const { Readable } = await import('node:stream');
   let release!: () => void;
   const gate = new Promise<void>((r) => { release = r; });
+  // The transport says when the search is under way: the revision lands after the plan was read.
+  let entered!: () => void;
+  const searching = new Promise<void>((r) => { entered = r; });
   upstreamRouteDeps.current = {
     lookup: async () => [{ address: '140.82.112.6', family: 4 as const }],
     transport: (async () => {
+      entered();
       await gate;
       return { status: 200, headers: { 'content-type': 'application/json' }, body: Readable.from([Buffer.from(JSON.stringify({ total_count: 1, total: 1, items: [], objects: [] }))]) };
     }) as never,
@@ -253,7 +257,7 @@ test('p13s3codex1 H2: a search still running when the plan is revised does not c
     const first = await post('/api/general/plans/submit', PLAN);
     const planId = first.body.plan.id as string;
     const pending = post('/api/general/evidence/upstream-search', { planId, queries: ['backoff retry'] });
-    await new Promise((r) => setTimeout(r, 50));
+    await searching;
     const revised = await post('/api/general/plans/submit', { planId, baseVersion: 1, ...PLAN, goal: 'Something else entirely, with a queue' });
     assert.equal(revised.body.plan.version, 2);
     release();
@@ -311,4 +315,48 @@ test('p13s3codex1 M6: memory evidence reads the scope\'s projects only, not anot
   const r = await post('/api/general/evidence/memory', { planId, queries: ['zebracrossing'] });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(r.body.summary, [{ query: 'zebracrossing', project: 'evrepo', count: 1 }]);
+});
+
+// ── Codex p13s4codex1 ──────────────────────────────────────────────────────
+
+test('p13s4codex1 M2: a timeout, an output overflow or a refused git call is no empty search', async () => {
+  const { getHost } = await import('./host/index.js');
+  const host = getHost();
+  const original = host.execAsync.bind(host);
+  const first = await post('/api/general/plans/submit', PLAN);
+  const planId = first.body.plan.id as string;
+  // What the host adapter answers in each case: all three carry exit code 1, like "no match".
+  const failures = [
+    { code: 1, stdout: '', stderr: '', timedOut: true },
+    { code: 1, stdout: 'HEAD:retry.ts:1:export function backoffRetry', stderr: '' },
+    { code: 1, stdout: '', stderr: 'git: refused: core.fsmonitor is set' },
+  ];
+  try {
+    for (const answer of failures) {
+      host.execAsync = (async (name: string, args: string[], opts?: unknown) => {
+        if (name === 'git' && args.includes('grep')) return answer;
+        return original(name, args, opts as never);
+      }) as typeof host.execAsync;
+      const r = await post('/api/general/evidence/inventory', { planId, repo: 'evrepo', queries: ['backoffRetry'] });
+      assert.equal(r.status, 502, `${JSON.stringify(answer)} -> ${JSON.stringify(r.body)}`);
+      assert.equal(r.body.code, 'general_inventory_failed');
+    }
+    assert.equal(generalStore.listEvidence(planId, 1).filter((e) => e.kind === 'inventory').length, 0);
+  } finally {
+    host.execAsync = original;
+  }
+  // A real empty search still counts as an empty finding.
+  const none = await post('/api/general/evidence/inventory', { planId, repo: 'evrepo', queries: ['nothingmatchesthis'] });
+  assert.equal(none.status, 200, JSON.stringify(none.body));
+  assert.equal(none.body.summary[0].searches[0].codeHits, 0);
+});
+
+test('p13s4codex1 M3: a .git folder whose commondir points to another repository is not read', async () => {
+  const linked = mkdtempSync(join(tmpdir(), 'timon-general-evidence-commondir-'));
+  execFileSync('git', ['init', '-q', '-b', 'main', linked]);
+  writeFileSync(join(linked, '.git', 'commondir'), `${join(repoDir, '.git')}\n`);
+  createProject('evcommondir', { name: 'evcommondir', cwd: linked });
+  const r = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], repo: 'evcommondir' }] });
+  assert.equal(r.status, 400, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'general_repo_unavailable');
 });

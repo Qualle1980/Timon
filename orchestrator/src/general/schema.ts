@@ -25,6 +25,7 @@ export const GENERAL_TABLES = [
   'general_progress',
   'general_decisions',
   'general_shadow_decisions',
+  'general_shadow_idem',
   'general_task_links',
   'general_step_checks',
   'general_events',
@@ -164,6 +165,15 @@ CREATE TABLE IF NOT EXISTS general_shadow_decisions (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_general_shadow_plan ON general_shadow_decisions(plan_id, plan_version);
+CREATE TABLE IF NOT EXISTS general_shadow_idem (
+  plan_id TEXT NOT NULL,
+  idem_key TEXT NOT NULL,
+  shadow_id TEXT NOT NULL,
+  plan_version INTEGER NOT NULL,
+  evidence_set_id TEXT NOT NULL,
+  decision TEXT NOT NULL CHECK (decision IN ('approve','reject')),
+  PRIMARY KEY (plan_id, idem_key)
+);
 CREATE TABLE IF NOT EXISTS general_task_links (
   task_id TEXT PRIMARY KEY,
   plan_id TEXT NOT NULL,

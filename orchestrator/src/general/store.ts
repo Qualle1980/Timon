@@ -246,6 +246,27 @@ export type DecideResult<R> =
   /** A competing writer held the write lock: nothing was written, retry. */
   | { kind: 'conflict' };
 
+/** A shadow decision as its idemKey finds it again. */
+export type ShadowReplay = {
+  readonly shadowId: string;
+  readonly planVersion: number;
+  readonly evidenceSetId: string;
+  readonly decision: 'approve' | 'reject';
+  readonly wouldCreate: unknown;
+};
+
+/**
+ * The same request again replays the stored shadow decision; another request under the same key
+ * is refused with the decision the key already holds (it never records a second row).
+ */
+export function shadowReplayOf<R>(earlier: ShadowReplay, request: DecisionRequest): DecideResult<R> {
+  const same = earlier.planVersion === request.version && earlier.evidenceSetId === request.evidenceSetId
+    && earlier.decision === request.decision;
+  return same
+    ? { kind: 'replay', outcome: { kind: 'replay' }, result: { shadowId: earlier.shadowId, decision: earlier.decision, wouldCreate: earlier.wouldCreate } }
+    : { kind: 'refused', outcome: { kind: 'already_decided', decision: earlier.decision } };
+}
+
 /** Thrown inside the decide transaction to roll it back; decide() turns it into `no_tasks_for_steps`. */
 class NoTasksForStepsError extends Error {
   constructor(readonly stepIds: string[]) {
@@ -493,6 +514,16 @@ export function createGeneralStore(db: GeneralDb) {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ),
     shadowOf: db.prepare(`SELECT * FROM general_shadow_decisions WHERE plan_id = ? ORDER BY at ASC, rowid ASC`),
+    insertShadowIdem: db.prepare(
+      `INSERT INTO general_shadow_idem (plan_id, idem_key, shadow_id, plan_version, evidence_set_id, decision)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ),
+    shadowByIdem: db.prepare(
+      `SELECT i.shadow_id AS shadowId, i.plan_version AS planVersion, i.evidence_set_id AS evidenceSetId, i.decision AS decision,
+              s.would_create AS wouldCreate
+         FROM general_shadow_idem i LEFT JOIN general_shadow_decisions s ON s.id = i.shadow_id
+        WHERE i.plan_id = ? AND i.idem_key = ?`,
+    ),
     insertEvidence: db.prepare(
       `INSERT INTO general_plan_evidence (id, plan_id, plan_version, kind, subject, scope_digest, head_sha, payload,
         digest, recorded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -594,6 +625,13 @@ export function createGeneralStore(db: GeneralDb) {
     }
 
     notify(row.owner_user_id);
+  }
+
+  function readShadowByIdem(planId: string, idemKey: string): ShadowReplay | null {
+    const r = q.shadowByIdem.get(planId, idemKey) as
+      | { shadowId: string; planVersion: number; evidenceSetId: string; decision: 'approve' | 'reject'; wouldCreate: string | null }
+      | undefined;
+    return r ? { ...r, wouldCreate: parseJson<unknown>(r.wouldCreate, null) } : null;
   }
 
   function readPlan(id: string): (Plan & { prevState: PlanState | null }) | null {
@@ -784,6 +822,10 @@ export function createGeneralStore(db: GeneralDb) {
     listShadowDecisions(planId: string): Array<Record<string, unknown>> {
       return q.shadowOf.all(planId) as Array<Record<string, unknown>>;
     },
+    /** The shadow decision recorded under `idemKey` for this plan, if any (a lost answer replays from it). */
+    getShadowByIdem(planId: string, idemKey: string): ShadowReplay | null {
+      return readShadowByIdem(planId, idemKey);
+    },
 
     /**
      * The decide transaction (Kap. 3.3 steps 1-3 via S0 `decidePlan`). An approve writes the decision,
@@ -813,11 +855,15 @@ export function createGeneralStore(db: GeneralDb) {
             return { kind: 'replay', outcome, result: parseJson<unknown>(stored?.result ?? null, null) };
           }
           if (outcome.kind === 'shadow_record') {
+            // A retried shadow decision (same idemKey) replays the stored one; the key never records twice.
+            const earlier = readShadowByIdem(plan.id, input.request.idemKey);
+            if (earlier) return shadowReplayOf(earlier, input.request);
             const shadowId = randomUUID();
             q.insertShadow.run(
               shadowId, plan.id, plan.version, input.request.evidenceSetId, input.request.decision, input.decidedBy,
               input.wouldCreate === undefined ? null : JSON.stringify(input.wouldCreate), input.now,
             );
+            q.insertShadowIdem.run(plan.id, input.request.idemKey, shadowId, plan.version, input.request.evidenceSetId, input.request.decision);
             return { kind: 'recorded', outcome, plan, result: null, shadowId };
           }
           if (outcome.kind !== 'approve' && outcome.kind !== 'reject') return { kind: 'refused', outcome };
