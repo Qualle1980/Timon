@@ -690,7 +690,7 @@ export function launchPrecheck(
     const decision = fenceLaunchDecision(mode, status);
     if (decision.action === 'refuse') throw new MissionFenceRefusedError(decision.error);
   }
-  const decision = decideLaunchHere(provenance, { fence: status, filesystem: mode, platform: on.platform ?? process.platform });
+  const decision = decideLaunchHere(provenance, { fence: status, filesystem: mode, ...(on.platform ? { platform: on.platform } : {}) });
   if (!decision.ok) throw refuseLaunch(decision, subject);
 }
 
@@ -758,7 +758,7 @@ export function fenceMissionCommand(
   if (!provenance.attended) {
     // `enforce` refuses as it always did, with its own words.
     if (mode === 'enforce' && (status.state !== 'ready' || !fence)) return unfenced(status);
-    const decision = decideLaunchHere(provenance, { fence: status, filesystem: mode, platform });
+    const decision = decideLaunchHere(provenance, { fence: status, filesystem: mode, ...(options.platform ? { platform: options.platform } : {}) });
     if (!decision.ok) {
       reportedFence = mode === 'off' ? reportedFence : null;
       throw refuseLaunch(decision, subject);

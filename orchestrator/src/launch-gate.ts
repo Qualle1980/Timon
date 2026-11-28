@@ -59,9 +59,27 @@ export type LaunchHere = {
   apiAuth?: { required: boolean; users: number };
 };
 
+/**
+ * Test suites only: `tests/helpers/unfenced-transition-preload.mjs` sets this,
+ * so a suite about something else than the fence launches its missions on a
+ * machine without one (a CI runner) the way a Windows machine does under the
+ * `warn` transition: labelled UNFENCED instead of waiting. Only code in the
+ * process can set it (no setting, config or environment variable reads it),
+ * and a caller that pins `platform` or the Windows mode (the suites about
+ * the fence) always gets the real rule, as does a suite that configures
+ * `TIMON_WINDOWS_UNATTENDED=block`. `enforce` is never overridden.
+ */
+const TEST_UNFENCED_TRANSITION = Symbol.for('timon.test.unattendedWithoutFence');
+
+function testTransitionApplies(pinned: boolean): boolean {
+  if (pinned || (globalThis as Record<symbol, unknown>)[TEST_UNFENCED_TRANSITION] !== true) return false;
+  // A suite that sets `TIMON_WINDOWS_UNATTENDED=block` asks for the refusal.
+  return windowsUnattendedMode() !== 'block';
+}
+
 /** `decideLaunch` with this machine's API auth state and Windows setting filled in. */
 export function decideLaunchHere(provenance: LaunchProvenance, here: LaunchHere): LaunchDecision {
-  return decideLaunch({
+  const decision = decideLaunch({
     provenance,
     fence: here.fence,
     filesystem: here.filesystem,
@@ -71,6 +89,11 @@ export function decideLaunchHere(provenance: LaunchProvenance, here: LaunchHere)
     platform: here.platform ?? process.platform,
     windowsUnattended: here.windowsUnattended ?? windowsUnattendedMode(),
   });
+  if (!decision.ok && decision.code === 'fence_unavailable' && here.filesystem !== 'enforce'
+    && testTransitionApplies(here.platform !== undefined || here.windowsUnattended !== undefined)) {
+    return { ok: true, fenced: false, label: 'UNFENCED' };
+  }
+  return decision;
 }
 
 /**
@@ -137,6 +160,7 @@ export function gateTurn(
   if (provenance.attended) return { ok: true, fenced: false, label: 'UNFENCED' };
   const windowsUnattended = deps.windowsUnattended ?? windowsUnattendedMode();
   if (platform === 'win32' && windowsUnattended === 'warn') return { ok: true, fenced: false, label: 'UNFENCED' };
+  if (testTransitionApplies(deps.platform !== undefined || deps.windowsUnattended !== undefined)) return { ok: true, fenced: false, label: 'UNFENCED' };
   return {
     ok: false,
     code: 'unfenced_live_process',

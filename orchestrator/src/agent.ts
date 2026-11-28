@@ -694,7 +694,7 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
     fence,
     filesystem: mode,
     // `platform` above simulates the memory rule; the fence is this host's unless a test hands one.
-    platform: deps.fence ? platform : getHost().platform,
+    ...(deps.fence ? { platform } : {}),
     ...(deps.windowsUnattended ? { windowsUnattended: deps.windowsUnattended } : {}),
   });
   if (!decision.ok) {

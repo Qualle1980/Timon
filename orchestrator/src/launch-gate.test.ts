@@ -28,6 +28,8 @@ const TH = process.env.TIMON_HOME!;
 const attended = { attended: true as const, userId: 'u1', via: 'ui-session' as const, requestId: 'r1' };
 const unattended = { attended: false as const, cause: 'wake' as const };
 const authed = { required: true, users: 1 };
+/** A loaded CI runner trips the load gate before the fence is even asked: these tests are about the fence. */
+const idle = (): number[] => [0, 0, 0];
 
 /** A fence that counts what it wraps: a refusal must wrap nothing. */
 function countingFence(available: boolean, wrapThrows = false): HostFence & { wraps: number } {
@@ -161,10 +163,10 @@ test('a script without a fence on linux waits with the reason and never falls ba
 
 test('canSpawnMission defers unattended work on linux without a fence, labels it on windows under warn', () => {
   const none = { state: 'unsupported' as const, reason: 'no landlock', abi: 0 };
-  const linux = canSpawnMission({ platform: 'linux', fence: none });
+  const linux = canSpawnMission({ platform: 'linux', fence: none, loadavg: idle });
   assert.equal(linux.ok, false);
   assert.equal(linux.code, 'fence_unavailable');
-  const win = canSpawnMission({ platform: 'win32', fence: none, windowsUnattended: 'warn', minFreeRamMb: null });
+  const win = canSpawnMission({ platform: 'win32', fence: none, windowsUnattended: 'warn', minFreeRamMb: null, loadavg: idle });
   assert.deepEqual(win, { ok: true, label: 'UNFENCED' });
 });
 
@@ -174,7 +176,7 @@ test('queued tasks the dispatcher holds back for a missing fence are reported, a
   const taskId = randomUUID();
   dbApi.createTask(taskId, 'A nightly routine', 'gate-agent', { type: 'chore' });
   assert.ok(dbApi.listPendingReady().some((t) => t.id === taskId), 'the task is queued and ready');
-  noteHeldBackTasks(canSpawnMission({ platform: 'linux', fence: none }));
+  noteHeldBackTasks(canSpawnMission({ platform: 'linux', fence: none, loadavg: idle }));
   const row = launchDeferralOf('task', taskId);
   assert.ok(row, 'the held-back task has a deferral row');
   assert.equal(row!.code, 'fence_unavailable');
@@ -198,7 +200,7 @@ test('tasks waiting for their prerequisites never fill the report: the routine t
   for (const id of waiting) dbApi.createTask(id, 'Waits for its prerequisite', 'gate-agent', { type: 'chore', priority: 9, deps: [prerequisite] });
   const routine = randomUUID();
   dbApi.createTask(routine, 'A low-priority routine', 'gate-agent', { type: 'chore', priority: 0 });
-  noteHeldBackTasks(canSpawnMission({ platform: 'linux', fence: none }));
+  noteHeldBackTasks(canSpawnMission({ platform: 'linux', fence: none, loadavg: idle }));
   assert.ok(launchDeferralOf('task', routine), 'the routine that would launch is reported');
   assert.equal(waiting.filter((id) => launchDeferralOf('task', id)).length, 0, 'a task waiting for its prerequisite is not held by the fence');
   noteHeldBackTasks({ ok: true });
