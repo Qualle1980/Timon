@@ -15,7 +15,7 @@ export const CHATGPT_PLAN_PROFILE = {
   dialect: 'chatgpt-plan',
   label: DISPLAY_NAME,
   vendor: 'OpenAI',
-  brand: 'chatgpt',
+  brand: 'openai',
   custom: true,
   credentialDirs: manifestBackend('chatgpt-plan').credentialDirs,
   // No vault key and no envFrom: OPENAI_API_KEY must never authorize a turn.
