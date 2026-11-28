@@ -3,6 +3,8 @@
  * Purely additive: only `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` on new
  * `general_*` tables. No existing table is touched, so an older daemon opens the database and
  * simply ignores these tables (§3.2). Not a DESTRUCTIVE_MIGRATIONS entry.
+ * `migrateGeneralSessions` drops only `general_own_sessions`, a general_* table of an unreleased
+ * build: a build that still reads it recreates it empty, and its General then starts fresh sessions.
  * No imports: db.ts hands in its handle (src/general import guard, §0.1).
  */
 
@@ -31,6 +33,7 @@ export const GENERAL_TABLES = [
   'general_events',
   'general_event_floor',
   'general_session_owners',
+  'general_held_sessions',
 ] as const;
 
 export const GENERAL_SCHEMA_SQL = `
@@ -210,9 +213,73 @@ CREATE TABLE IF NOT EXISTS general_session_owners (
   marked_at INTEGER NOT NULL,
   PRIMARY KEY (mission_id, session_id)
 );
+CREATE TABLE IF NOT EXISTS general_held_sessions (
+  session_id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL,
+  marked_at INTEGER NOT NULL
+);
 `;
 
 /** Runs the additive schema; idempotent, safe on every boot. */
 export function initGeneralSchema(db: { exec(sql: string): unknown }): void {
   db.exec(GENERAL_SCHEMA_SQL);
 }
+
+type MigrationDb = {
+  exec(sql: string): unknown;
+  prepare(sql: string): { get(...params: unknown[]): unknown; run(...params: unknown[]): unknown };
+  transaction<T>(fn: () => T): () => T;
+};
+
+/**
+ * Brings the session bookkeeping of an older build up to date; idempotent, run on every boot
+ * after `initGeneralSchema` (it reads the core `missions`, `events` and `thread_token_totals`).
+ *
+ * 1. `general_own_sessions` marked a General mission, not a session: its marker moves to the
+ *    session the mission holds now, unless an ordinary mission holds that session too (a fresh
+ *    start that failed after the marker left the inherited chat session in place). The old
+ *    table is dropped in the same transaction, so a later boot never re-reads it.
+ * 2. `general_held_sessions` records every session a General mission held, so one it carried on
+ *    stays barred to ordinary missions after it moves on. Before this table only the current
+ *    session was stored; the earlier ones are read from what the provider reported (the
+ *    `session_id` of stored events and the usage threads).
+ */
+export function migrateGeneralSessions(db: MigrationDb, now: number = Date.now()): void {
+  const has = (name: string): boolean =>
+    db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name) !== undefined;
+  if (!has('missions')) return;
+  db.transaction(() => {
+    if (has('general_own_sessions')) {
+      db.exec(`
+        INSERT OR IGNORE INTO general_session_owners (mission_id, session_id, marked_at)
+          SELECT o.mission_id, m.session_id, o.marked_at
+            FROM general_own_sessions o JOIN missions m ON m.id = o.mission_id
+           WHERE m.session_id IS NOT NULL
+             AND o.mission_id IN (SELECT mission_id FROM general_missions)
+             AND NOT EXISTS (SELECT 1 FROM missions x WHERE x.session_id = m.session_id
+                               AND x.id NOT IN (SELECT mission_id FROM general_missions));
+        DROP TABLE general_own_sessions;
+      `);
+    }
+    const sources = [
+      `SELECT m.session_id AS s, m.id AS mid FROM missions m JOIN general_missions g ON g.mission_id = m.id`,
+      `SELECT session_id AS s, mission_id AS mid FROM general_session_owners`,
+    ];
+    if (has('events')) {
+      sources.push(`SELECT json_extract(e.payload, '$.session_id') AS s, e.mission_id AS mid
+         FROM general_missions g JOIN events e ON e.mission_id = g.mission_id
+        WHERE json_valid(e.payload)`);
+    }
+    if (has('thread_token_totals')) {
+      sources.push(`SELECT t.thread_id AS s, t.mission_id AS mid
+         FROM general_missions g JOIN thread_token_totals t ON t.mission_id = g.mission_id`);
+    }
+    for (const src of sources) {
+      db.prepare(
+        `INSERT OR IGNORE INTO general_held_sessions (session_id, mission_id, marked_at)
+           SELECT s, mid, ? FROM (${src}) WHERE typeof(s) = 'text' AND s <> ''`,
+      ).run(now);
+    }
+  })();
+}
+

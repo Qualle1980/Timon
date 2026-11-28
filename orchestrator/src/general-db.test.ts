@@ -11,7 +11,7 @@ import Database from 'better-sqlite3';
 
 const { db, dbApi, generalStore } = await import('./db.js');
 const { bus } = await import('./bus.js');
-const { GENERAL_SCHEMA_SQL, GENERAL_TABLES, initGeneralSchema } = await import('./general/schema.js');
+const { GENERAL_SCHEMA_SQL, GENERAL_TABLES, initGeneralSchema, migrateGeneralSessions } = await import('./general/schema.js');
 const { GeneralNoDirectWorkError, GeneralLinkError } = await import('./general/store.js');
 const { deriveScope, scopeDigest } = await import('./general/scope.js');
 type PlanStep = import('./general/types.js').PlanStep;
@@ -54,7 +54,7 @@ test('6: every General table exists after db.ts opens the database', () => {
   // Catches: a §3.1/§2.2 table forgotten in the schema (e.g. general_step_checks or general_turns).
   const names = tableNames(db);
   for (const t of GENERAL_TABLES) assert.ok(names.has(t), `${t} missing`);
-  assert.equal(GENERAL_TABLES.length, 16);
+  assert.equal(GENERAL_TABLES.length, 17);
 });
 
 test('6: the schema change is purely additive (only CREATE ... IF NOT EXISTS on general_* names)', () => {
@@ -96,6 +96,75 @@ test('6: an old database (no General tables) opens; old tables and rows stay byt
   const names = tableNames(old);
   for (const t of GENERAL_TABLES) assert.ok(names.has(t), `${t} missing on the old database`);
   old.close();
+});
+
+/** A database as the build before per-session ownership left it: `general_own_sessions` marks missions. */
+function preOwnershipDb(name: string): Database.Database {
+  const old = new Database(join(process.env.TIMON_HOME!, name));
+  const core = db.prepare(
+    `SELECT sql FROM sqlite_master WHERE type = 'table' AND name IN ('missions', 'events', 'thread_token_totals')`,
+  ).all() as { sql: string }[];
+  assert.equal(core.length, 3);
+  for (const t of core) old.exec(t.sql);
+  initGeneralSchema(old);
+  old.exec(`DROP TABLE general_session_owners; DROP TABLE general_held_sessions;
+    CREATE TABLE general_own_sessions (mission_id TEXT PRIMARY KEY, marked_at INTEGER NOT NULL);`);
+  const mission = old.prepare(`INSERT INTO missions (id, agent_name, mission, started_at, session_id) VALUES (?, 'a', 'm', 1, ?)`);
+  const general = old.prepare(`INSERT INTO general_missions (mission_id, general_id, created_at) VALUES (?, 'g', 1)`);
+  const owned = old.prepare(`INSERT INTO general_own_sessions (mission_id, marked_at) VALUES (?, 7)`);
+  // A General that started fresh and reported its own session.
+  mission.run('g-own', 's-own'); general.run('g-own'); owned.run('g-own');
+  // A General marked before its fresh start failed: it still holds the chat's session.
+  mission.run('o-chat', 's-shared'); mission.run('g-failed', 's-shared'); general.run('g-failed'); owned.run('g-failed');
+  // A General that carried on a chat's session and has since moved on to a fresh one.
+  mission.run('o-prev', 's-prev'); mission.run('g-moved', 's-new'); general.run('g-moved');
+  old.prepare(`INSERT INTO events (mission_id, type, timestamp, payload) VALUES ('g-moved', 'system', 1, ?)`)
+    .run(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's-prev' }));
+  old.prepare(`INSERT INTO thread_token_totals (mission_id, backend_instance, thread_id) VALUES ('g-moved', 'codex', 's-thread')`).run();
+  return old;
+}
+
+test('upgrade: a General session marked in general_own_sessions keeps its owner (wrong: the new table starts empty)', () => {
+  const old = preOwnershipDb('pre-ownership.db');
+  initGeneralSchema(old);
+  migrateGeneralSessions(old);
+  migrateGeneralSessions(old); // second boot: idempotent
+  const owners = old.prepare(`SELECT mission_id, session_id, marked_at FROM general_session_owners ORDER BY mission_id`).all();
+  // The inherited session a failed fresh start left behind is not handed to the General.
+  assert.deepEqual(owners, [{ mission_id: 'g-own', session_id: 's-own', marked_at: 7 }]);
+  assert.equal(tableNames(old).has('general_own_sessions'), false, 'the old marker table is gone');
+  old.close();
+});
+
+test('upgrade: every session a General mission held before the upgrade is recorded (wrong: only the session it holds now)', () => {
+  const old = preOwnershipDb('pre-held.db');
+  initGeneralSchema(old);
+  migrateGeneralSessions(old);
+  const held = (old.prepare(`SELECT session_id FROM general_held_sessions ORDER BY session_id`).all() as { session_id: string }[])
+    .map((r) => r.session_id);
+  assert.deepEqual(held, ['s-new', 's-own', 's-prev', 's-shared', 's-thread']);
+  old.close();
+});
+
+test('a session a General mission held stays a General session after it moves on (wrong: only the current holder counts)', () => {
+  dbApi.createMission('m-held-chat', 'held-agent', 'chat', { channel: 'web', meta: {} }, 'u-held');
+  dbApi.setMissionSession('m-held-chat', 's-held-shared');
+  dbApi.createMission('m-held-general', 'held-agent', 'conversation', { channel: 'general', meta: {} }, 'u-held');
+  generalStore.ensureInstance({ id: 'g-held', ownerUserId: 'u-held', agentName: 'held-agent', now });
+  generalStore.linkGeneralMission({ generalId: 'g-held', missionId: 'm-held-general', now });
+  dbApi.setMissionSession('m-held-general', 's-held-shared');
+  dbApi.setMissionSession('m-held-general', 's-held-fresh');
+  assert.equal(dbApi.isGeneralSession('s-held-shared'), true);
+  // A General linked while it already held the session, then detached from it.
+  dbApi.createMission('m-held-late', 'held-agent', 'conversation', { channel: 'general', meta: {} }, 'u-held');
+  dbApi.setMissionSession('m-held-late', 's-held-late');
+  generalStore.linkGeneralMission({ generalId: 'g-held', missionId: 'm-held-late', now });
+  dbApi.clearMissionSession('m-held-late');
+  assert.equal(dbApi.isGeneralSession('s-held-late'), true);
+  // Control: a session no General ever held.
+  dbApi.createMission('m-held-other', 'held-agent', 'chat', { channel: 'web', meta: {} }, 'u-held');
+  dbApi.setMissionSession('m-held-other', 's-held-other');
+  assert.equal(dbApi.isGeneralSession('s-held-other'), false);
 });
 
 // ── createTask({ deferPublish }) ─────────────────────────────────────────────

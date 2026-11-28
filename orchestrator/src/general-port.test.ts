@@ -311,6 +311,44 @@ test('a failed fresh launch leaves an inherited session unowned: the next relaun
   assert.equal(children.at(-1)!.args.includes(oldSession), false, 'the inherited session is not resumed');
 });
 
+test('a session a legacy General carried on stays barred to ordinary chats after the General moves on (wrong: only the current holder counts)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const oldSession = `sess-hx-${randomUUID().slice(0, 6)}`;
+  const chatId = await chatWithSession(userId, oldSession);
+  const legacyId = randomUUID();
+  await spawnAgent(AGENT, 'legacy General', undefined, { missionId: legacyId, ownerUserId: userId, explicitResume: oldSession });
+  missions.push(legacyId);
+  generalStore.linkGeneralMission({ generalId, missionId: legacyId, now: Date.now() });
+  const legacy = children.at(-1)!;
+  legacy.line({ type: 'system', subtype: 'init', session_id: oldSession });
+  await waitUntil(() => dbApi.getMission(legacyId)?.session_id === oldSession, 'inherited session stored');
+  legacy.line(SUCCESS);
+  legacy.exit(1);
+  await waitUntil(() => dbApi.getMission(legacyId)?.status !== 'running', 'the process ended (a restart)');
+  // The fresh relaunch reports a new session: the General no longer holds the inherited one.
+  const spawned = children.length;
+  const a = await say(userId, 'after the restart');
+  assert.ok(a.ok);
+  if (!a.ok) return;
+  await waitUntil(() => children.length > spawned, 'a new process');
+  const fresh = `sess-hn-${randomUUID().slice(0, 6)}`;
+  children.at(-1)!.line({ type: 'system', subtype: 'init', session_id: fresh });
+  await waitUntil(() => dbApi.getMission(legacyId)?.session_id === fresh, 'fresh session stored');
+  children.at(-1)!.line(SUCCESS);
+  await waitUntil(() => state(a.turnId) === 'answered', 'answered');
+  assert.equal(dbApi.getMission(chatId)?.session_id, oldSession, 'the ordinary chat still points at the shared session');
+  // The shared transcript carries General turns: no ordinary mission resumes it, the chat it began included.
+  assert.equal(resolveSpawnResume(AGENT, randomUUID(), oldSession, undefined, userId), null, 'explicit resume');
+  assert.equal(resolveSpawnResume(AGENT, chatId, oldSession, undefined, userId), null, 'the chat that began it');
+  const before = children.length;
+  const other = randomUUID();
+  await spawnAgent(AGENT, 'ordinary chat', undefined, { missionId: other, ownerUserId: userId, explicitResume: oldSession });
+  missions.push(other);
+  assert.equal(children.length, before + 1);
+  assert.equal(children.at(-1)!.args.includes(oldSession), false, 'the shared transcript is not loaded');
+});
+
 test('one turn in work: B waits while A runs, then goes to the same mission; A is answered with its result event', async () => {
   // Wrong variant: B is written to the persistent process at once and takes the end of A.
   mode('on');

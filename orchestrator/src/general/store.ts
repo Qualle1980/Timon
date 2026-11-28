@@ -564,6 +564,10 @@ export function createGeneralStore(db: GeneralDb) {
     ),
     ownsSession: db.prepare(`SELECT 1 FROM general_session_owners WHERE mission_id = ? AND session_id = ?`),
     sessionOwned: db.prepare(`SELECT 1 FROM general_session_owners WHERE session_id = ?`),
+    markHeldSession: db.prepare(
+      `INSERT OR IGNORE INTO general_held_sessions (session_id, mission_id, marked_at) VALUES (?, ?, ?)`,
+    ),
+    sessionHeld: db.prepare(`SELECT 1 FROM general_held_sessions WHERE session_id = ?`),
     conversationOf: db.prepare(`SELECT 1 FROM general_instances WHERE conversation_mission_id = ?`),
     generalOfMission: db.prepare(`SELECT general_id FROM general_missions WHERE mission_id = ?`),
     turnById: db.prepare(`SELECT * FROM general_turns WHERE id = ?`),
@@ -1009,6 +1013,14 @@ export function createGeneralStore(db: GeneralDb) {
     /** Some General mission began `sessionId`. */
     sessionOwned(sessionId: string): boolean {
       return q.sessionOwned.get(sessionId) !== undefined;
+    },
+    /** The General mission holds `sessionId` (begun or carried on): it stays a General transcript for good. */
+    markHeldSession(missionId: string, sessionId: string, now: number = Date.now()): void {
+      q.markHeldSession.run(sessionId, missionId, now);
+    },
+    /** Some General mission held `sessionId` at some point. */
+    sessionHeld(sessionId: string): boolean {
+      return q.sessionHeld.get(sessionId) !== undefined;
     },
     /** The General a mission belongs to (S2a: a system receipt is queued on its instance). */
     generalOfMission(missionId: string): string | null {
