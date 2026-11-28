@@ -60,6 +60,8 @@ export function AccountStep(): ReactElement {
   const [draft, setDraft] = useState<AccountDraft>(EMPTY);
   const [shown, setShown] = useState(false);
   const [needsToken, setNeedsToken] = useState(false);
+  /** The desktop app handed the setup token over (P16a §4.3): the field stays hidden. */
+  const [tokenFromDesktop, setTokenFromDesktop] = useState(false);
   const [challenge, setChallenge] = useState<CodeChallenge | null>(null);
   const [view, setView] = useState<'form' | 'code'>('form');
   const [sending, setSending] = useState(false);
@@ -73,7 +75,19 @@ export function AccountStep(): ReactElement {
       if (!alive) return;
       if (me.user) skip();
       else if (!me.needsSetup) goTo('signin');
-      else setNeedsToken(me.setupRequiresToken === true);
+      else {
+        const required = me.setupRequiresToken === true;
+        setNeedsToken(required);
+        // On Windows every install asks for the token; the desktop app reads it from its own daemon.
+        const fromDesktop = required ? window.timonDesktop?.setupToken : undefined;
+        if (fromDesktop) {
+          void fromDesktop().then((token) => {
+            if (!alive || !token) return;
+            setDraft((d) => ({ ...d, setupToken: token }));
+            setTokenFromDesktop(true);
+          }).catch(() => { /* the field stays: the person can still paste it */ });
+        }
+      }
     });
     return () => { alive = false; };
   }, [skip, goTo]);
@@ -220,7 +234,7 @@ export function AccountStep(): ReactElement {
             className="h-10"
           />
         </Field>
-        {needsToken && (
+        {needsToken && !tokenFromDesktop && (
           <Field id={`${ids}-token`} label={t('loginPage.setupToken')} required>
             <Input
               id={`${ids}-token`}

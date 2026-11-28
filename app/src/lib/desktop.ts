@@ -13,6 +13,8 @@ declare global {
       revealPath?: (request: { agentId: string; path: string }) => Promise<unknown>;
       /** Absent from a desktop older than 0.1.5. */
       appInfo?: () => Promise<{ version: string }>;
+      /** P16a: this machine's one-time setup token, read by the shell from its own daemon; null once an account exists. Absent from an older desktop. */
+      setupToken?: () => Promise<string | null>;
       /** Opens the logs folder of the data directory; absent before 0.1.5. Resolves to '' or an error. */
       openLogsFolder?: () => Promise<string>;
       /** Opens "About Timon" with the speech-model licences (TODO #582); absent from an older desktop. */

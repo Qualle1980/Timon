@@ -18,6 +18,7 @@ import { t } from '@/lib/i18n';
 import { formatRelativeTime } from '@/lib/intl';
 import { apiErrorMessage } from '@/lib/api-error';
 import { settingsPath } from '@/lib/settings-path';
+import { machineLocalStorage } from '@/lib/machines/machine-storage';
 import {
   GENERAL_HELLO_KIND, GENERAL_RESET_KIND, GENERAL_STREAM_KINDS, GeneralStreamSync, LEGACY_CHAT_STORAGE_KEY, PagePerson,
   answerFromEvents, canDecide, chatStorageKey, decideAvailability, decideView, deliverResultOf, entrySurface,
@@ -58,9 +59,11 @@ const TURN_STATE_KEY: Readonly<Record<TurnState, string>> = {
 /** The history of one verified person on this browser (p13s7codex1 H1); the old shared key is dropped. */
 function readEntries(personId: string): ChatEntry[] {
   try {
-    window.localStorage.removeItem(LEGACY_CHAT_STORAGE_KEY);
+    const storage = machineLocalStorage();
+    if (!storage) return [];
+    storage.removeItem(LEGACY_CHAT_STORAGE_KEY);
     const key = chatStorageKey(personId);
-    return key ? restoreChatEntries(window.localStorage.getItem(key)) : [];
+    return key ? restoreChatEntries(storage.getItem(key)) : [];
   } catch {
     return [];
   }
@@ -70,7 +73,7 @@ function writeEntries(personId: string, entries: ChatEntry[]): void {
   const key = chatStorageKey(personId);
   if (!key) return;
   try {
-    window.localStorage.setItem(key, JSON.stringify(entries.slice(-KEEP_ENTRIES)));
+    machineLocalStorage()?.setItem(key, JSON.stringify(entries.slice(-KEEP_ENTRIES)));
   } catch {
     // Storage blocked or full: the chat still works for this visit.
   }
@@ -651,8 +654,8 @@ function OffNotice({ onRetry }: { onRetry: () => void }) {
   return (
     <Notice title={t('generalPage.off.title')} body={t('generalPage.off.body', { path: settingsPath('missions', 'permissions') })}>
       <ul className="mt-3 space-y-1 text-[13px] leading-relaxed">
-        <li><span className="font-medium">shadow</span> — {t('generalPage.off.shadow')}</li>
-        <li><span className="font-medium">on</span> — {t('generalPage.off.on')}</li>
+        <li>{/* i18n-exempt: a value of TIMON_GENERAL, typed as shown */}<span className="font-medium">shadow</span> — {t('generalPage.off.shadow')}</li>
+        <li>{/* i18n-exempt: a value of TIMON_GENERAL, typed as shown */}<span className="font-medium">on</span> — {t('generalPage.off.on')}</li>
       </ul>
       <Button className="mt-4" size="sm" variant="outline" onClick={onRetry}>
         <RefreshCw className="mr-1.5 size-3.5" aria-hidden />

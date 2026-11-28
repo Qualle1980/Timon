@@ -16,7 +16,7 @@ import { config } from '../../config/load.js';
 import { dbApi } from '../../db.js';
 import { apiError } from '../../api-error.js';
 import { licenseState } from '../../license/runtime.js';
-import { setupListenerExposed, verifySetupToken } from '../../users/setup-token.js';
+import { setupTokenRequired, verifySetupToken } from '../../users/setup-token.js';
 import { checkThrottle, clearThrottle } from '../../users/login-throttle.js';
 import { noteAuthFailure, sendThrottled, throttleIp, throttleKeys } from '../../users/throttle-http.js';
 import { auditRequest } from '../../users/audit-actor.js';
@@ -205,7 +205,7 @@ function setupOpen(req: Request, res: Response, setupToken: unknown): boolean {
     res.status(403).json({ error: 'build_expired' });
     return false;
   }
-  if (setupListenerExposed(config()) && req.auth?.kind !== 'daemon-token') {
+  if (setupTokenRequired(config()) && req.auth?.kind !== 'daemon-token') {
     const keys = throttleKeys(req, 'setup-token', null);
     const verdict = checkThrottle(keys);
     if (!verdict.allowed) { sendThrottled(res, verdict); return false; }

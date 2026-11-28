@@ -14,7 +14,7 @@ import { loadGlobalInstructions } from './global-instructions.js';
 import { configuredVaultMcpServer, configuredVaultRoot } from './vault-root.js';
 import { externalConnectorsToCut, missionMcpConfinement } from './mcp-least-privilege.js';
 import { join, sep } from 'node:path';
-import { loadavg, cpus, homedir } from 'node:os';
+import { loadavg, cpus, freemem, homedir } from 'node:os';
 import { agentTrashEnabled, restoreAgentDir, setTrashedAgentRefs, trashAgentDir, type AgentTrashRefs, type AgentTrashRestore } from './agent-trash.js';
 import {
   AGENTS_DIR, GLOBAL_MEMORY_DIR, TIMON_HOME,
@@ -45,6 +45,7 @@ import { enqueueMissionReturn } from './mission-return.js';
 import { moduleActive } from './kernel/module-state.js';
 import { apiBaseUrl } from './api-url.js';
 import { bus, type AgentEventSnapshot } from './bus.js';
+import { noteUnprotectedLaunch } from './launch-unprotected.js';
 import { redactDeep, redactText } from './secrets/redact.js';
 import { loadGeneralToolSource, missionToolPort, type GeneralToolSource } from './host-tools/general-tools.js';
 import { readSkillsContent, readSkillsAllowedTools } from './skills.js';
@@ -112,7 +113,13 @@ import {
   buildSessionSeed, contextBudget, planTransitionInTurn, rebasableBytes, rebaseDue, rebaseMinTurns, rebaseThresholdBytes, seedOnStart, type EndedTurn,
 } from './context/turn-context.js';
 import { copyRequestMeasure, createContextMeasureQueue, createContextMeasureStore, type ContextMeasureQueue } from './context/measure-store.js';
-import { missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
+import { config } from './config/load.js';
+import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './mission-autonomy.js';
+import { reviewIndependenceRefusal } from './review-independence-chain.js';
+import { hostFenceStatus, missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
+import { decideLaunchHere, gateTurn, refuseLaunch } from './launch-gate.js';
+import type { LaunchDecision, LaunchRefusal } from './launch-boundary.js';
+import type { FenceStatus } from './host/fence.js';
 import { getHost, type Host } from './host/index.js';
 import {
   backgroundDescendants, cliBaseline, cliProcessPid, readProcessTable, type ProcessEntry,
@@ -252,10 +259,11 @@ export function missionIdentityEnv(
     ...(workflow?.workflow_run_id ? { TIMON_WORKFLOW_RUN_ID: workflow.workflow_run_id } : {}),
     ...(workflow?.workflow_node_id ? { TIMON_WORKFLOW_NODE_ID: workflow.workflow_node_id } : {}),
     TIMON_AGENT: opts.agentName,
-    // The bundled CLI reads TIMON_API (not TIMON_ORCH_URL). Pin it to the
-    // address of THIS daemon so a packaged install on :3010 never falls back
+    // The bundled CLI reads TIMON_API; the MCP catalog reads TIMON_ORCH_URL.
+    // Pin both to THIS daemon so a packaged install on :3010 never falls back
     // to the CLI's historical :3000 default.
     TIMON_API: apiBaseUrl(),
+    TIMON_ORCH_URL: apiBaseUrl(),
     // Project slug, so the `timon` CLI (browser, etc.) can resolve it without
     // guessing: a `code` task's cwd is a worktree, so no slug can be inferred.
     // Same precedence as `taskProjectSlug`: declared > cwd.
@@ -686,9 +694,23 @@ export function liveMissionBackends(): ReadonlySet<string> {
   return new Set([...running.values()].map((a) => baseBackendId(a.backend.name)));
 }
 
+/** Optional injection for tests: never monkeypatch os.freemem / process.platform. */
+export type SpawnAdmissionDeps = {
+  platform?: NodeJS.Platform;
+  freemem?: () => number;
+  /** Overrides config host.resources.minFreeRamMb; null = no check. */
+  minFreeRamMb?: number | null;
+  loadavg?: () => number[];
+  /** Overrides `TIMON_WINDOWS_UNATTENDED` (P16a transition). */
+  windowsUnattended?: 'warn' | 'block';
+  /** Overrides the host's fence status. */
+  fence?: FenceStatus;
+};
+
 /** Machine load state: one-minute loadavg versus normalized per-core threshold. */
-export function loadStatus(): { high: boolean; load1: number; threshold: number } {
-  const load1 = loadavg()[0] ?? 0;
+export function loadStatus(deps: SpawnAdmissionDeps = {}): { high: boolean; load1: number; threshold: number } {
+  const avg = deps.loadavg ?? loadavg;
+  const load1 = avg()[0] ?? 0;
   const threshold = LOAD_THRESHOLD_PER_CPU() * CPU_COUNT;
   return { high: load1 > threshold, load1, threshold };
 }
@@ -696,8 +718,13 @@ export function loadStatus(): { high: boolean; load1: number; threshold: number 
 /** Admission decision for a NEW mission spawn. Called upstream by the
  *  autonomous spawners (dispatcher, wake) so they DEFER rather than launch
  *  when we are at the global cap or overheating. Returns ok=false + a
- *  human-readable reason. */
-export function canSpawnMission(): { ok: boolean; reason?: string } {
+ *  human-readable reason. On Windows, loadavg is always 0, so a physical
+ *  free-RAM floor (`host.resources.minFreeRamMb`) applies instead when set. */
+export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
+  ok: boolean; reason?: string; code?: string; label?: 'UNFENCED';
+  /** Set when the launch boundary (no fence, Windows `block`) holds the work back: what a deferral row records. */
+  refusal?: { code: LaunchRefusal; reason: string; nextStep: string };
+} {
   const live = running.size;
   if (live >= GLOBAL_MAX_LIVE()) {
     // The slots are often held by processes that have nothing left to do: a
@@ -712,10 +739,46 @@ export function canSpawnMission(): { ok: boolean; reason?: string } {
         (freed ? ` — idle mission ${freed.slice(0, 8)} released, retrying shortly` : ''),
     };
   }
-  const ld = loadStatus();
+  const ld = loadStatus(deps);
   if (ld.high) {
     return { ok: false, reason: `high load (load1=${ld.load1.toFixed(2)} > threshold ${ld.threshold.toFixed(2)})` };
   }
+  const platform = deps.platform ?? process.platform;
+  if (platform === 'win32') {
+    const minMb = deps.minFreeRamMb !== undefined
+      ? deps.minFreeRamMb
+      : (config().host.resources?.minFreeRamMb ?? null);
+    if (minMb != null) {
+      const free = (deps.freemem ?? freemem)();
+      const freeMb = free / (1024 * 1024);
+      if (freeMb < minMb) {
+        return {
+          ok: false,
+          code: 'low_memory',
+          reason: `low memory (free RAM ${freeMb.toFixed(0)} MB < ${minMb} MB)`,
+        };
+      }
+    }
+  }
+  // P16a-2: the callers (dispatcher, wake) start unattended work. The launch
+  // boundary would refuse it anyway; asked here, the spawner defers instead of
+  // creating a mission that cannot start.
+  const mode = config().host.isolation.filesystem;
+  const fence = deps.fence ?? (mode === 'off' ? { state: 'unsupported' as const, reason: 'off', abi: 0 } : hostFenceStatus(getHost().fence));
+  const decision = decideLaunchHere({ attended: false, cause: 'dispatcher' }, {
+    fence,
+    filesystem: mode,
+    // `platform` above simulates the memory rule; the fence is this host's unless a test hands one.
+    ...(deps.fence ? { platform } : {}),
+    ...(deps.windowsUnattended ? { windowsUnattended: deps.windowsUnattended } : {}),
+  });
+  if (!decision.ok) {
+    return {
+      ok: false, code: decision.code, reason: `${decision.reason} ${decision.nextStep}`,
+      refusal: { code: decision.code, reason: decision.reason, nextStep: decision.nextStep },
+    };
+  }
+  if (!decision.fenced) return { ok: true, label: decision.label };
   return { ok: true };
 }
 
@@ -2365,14 +2428,16 @@ async function spawnMissionProcess(
   // Nothing awaited since: a third party's program is still the file checked for this launch.
   assertSpawnPinned(spec);
   beforeLaunch?.();
-  const proc = host.spawn(launch.cmd, launch.args, {
+  // The fence decision above saw the person; the child's own events (exit, the wake it
+  // schedules) are automated work and must not inherit that attendance (p16a1codex5).
+  const proc = outsidePersonRequest(() => host.spawn(launch.cmd, launch.args, {
     cwd: cwd ?? process.cwd(),
     env: procEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
     // Hide the console window a Windows spawn would otherwise flash for every
     // mission CLI (and for the cmd.exe shim some backends start through).
     windowsHide: true,
-  }) as ChildProcessWithoutNullStreams;
+  })) as ChildProcessWithoutNullStreams;
   // A CLI that dies at launch (a shebang whose interpreter is missing: exit 127)
   // closes its stdin before the prompt is written. Unheard, the EPIPE of that
   // write — or of any later one (next message, model switch) — is an uncaught
@@ -2393,6 +2458,8 @@ async function spawnMissionProcess(
     account: splitBackendInstance(backend.name).accountId,
     credentialStoreWritable: launch.fence?.state === 'fenced' && launch.fence.credentialStoreWritable,
   });
+  // P16a: an unattended run without a fence (Windows `warn`) says UNFENCED in its thread.
+  noteUnprotectedLaunch(missionId, launch.fence);
   proc.once('close', () => forgetMissionFence(missionId, proc));
   journalInjectedSecrets({ missionId, agent: agentName, injected: vault?.injected ?? [] });
   requested?.consume();
@@ -3198,6 +3265,21 @@ export async function sendToAgent(
       // The re-test may have awaited a usage probe: the process can have
       // exited meanwhile, and a message written to a dead session is lost.
       if (running.get(missionId) !== live) return 'no_live_process';
+      // P16a-2 turn lock (§3.2): an unfenced process takes only a turn somebody
+      // watches. Asked before anything is queued or sent, so a refused turn
+      // never reaches that process (a queued turn is written to the CLI now).
+      const gate = liveTurnGate(missionId, live);
+      if (gate) {
+        if (!gate.ok) {
+          if (gate.code !== 'unfenced_live_process') throw refuseLaunch(gate, { kind: 'turn', id: missionId });
+          // Mid-turn the process cannot be ended without losing that turn: the caller retries.
+          if (live.turnActive) return 'turn_in_flight';
+          console.warn(`[agent] mission ${missionId.slice(0, 8)}: ${gate.reason} ${gate.nextStep}`);
+          // Ends the process and starts the mission again through the launch boundary,
+          // which fences it or holds it back with the reason.
+          return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage, turn.beforeLaunch);
+        }
+      }
       // Queued, it would be sent later on an allowance read now. The end of the
       // turn it would wait for asks again.
       if (turn.beforeLaunch && live.session?.hasQueuedTurn) return 'turn_in_flight';
@@ -3696,6 +3778,10 @@ export async function setMissionModel(
       `(claimed by ${backendForModel(model)})`,
     );
   }
+  // P15: on a gateway the model names the vendor; a review may not move onto a builder's one.
+  const reviewTask = m.task_id ? dbApi.getTask(m.task_id) : null;
+  const independence = reviewTask ? reviewIndependenceRefusal(reviewTask, backendName, model) : null;
+  if (independence) throw new Error(independence);
 
   const previousModel = m.model_override ?? cfg.model ?? null;
   // `setMissionLlmOverrides` writes BOTH columns: re-read the backend and
@@ -4247,6 +4333,11 @@ export async function switchMissionBackend(
       + `(claimed by ${backendForModel(model)})`,
     );
   }
+  // A review keeps judging on another vendor than the code it reviews (P15), whatever moves it:
+  // a quota fallback on a follow-up, a wake, or the chat's backend picker all come through here.
+  const reviewTask = m.task_id ? dbApi.getTask(m.task_id) : null;
+  const independence = reviewTask ? reviewIndependenceRefusal(reviewTask, backend, model) : null;
+  if (independence) throw new Error(independence);
 
   // Same backend: nothing to tear down. A simple model change keeps the
   // session AND the process — going through the switch would be a
@@ -4643,6 +4734,20 @@ export async function steerMission(
   const cleaned = input.replace(/\n+$/, '');
   const session = live.session;
 
+  // P16a-2 turn lock (§3.2): a protocol session takes the instruction into its
+  // live process (its own steer, or the next prompt after a cancel), so the
+  // same gate as `sendToAgent` answers first. Refused, nothing reaches the
+  // unfenced process and nothing is cancelled: the turn is running, so it
+  // cannot be relaunched inside the fence now either.
+  if (session?.speaksProtocol) {
+    const gate = liveTurnGate(missionId, live);
+    if (gate && !gate.ok) {
+      if (gate.code !== 'unfenced_live_process') throw refuseLaunch(gate, { kind: 'turn', id: missionId });
+      console.warn(`[agent] mission ${missionId.slice(0, 8)}: steer refused. ${gate.reason}`);
+      return { outcome: 'unsupported' };
+    }
+  }
+
   if (session?.speaksProtocol && session.canSteer && !images?.length) {
     const beforeLaunch = live.beforeLaunch;
     // S0-fix1 Nr. 2: the marker stands before the send; a restart then reads `uncertain`, never resends.
@@ -4703,6 +4808,14 @@ export async function steerMission(
 
   const restarted = await restartTurnWith(live, cleaned, images, origin, presentation, general);
   return restarted.outcome === 'steered' ? { ...restarted, ...queued } : restarted;
+}
+
+/** §3.2: may the live process of this mission take a turn now? Null without a
+ *  mission row (tests, a wrap before the insert: the old attended path, D5). */
+function liveTurnGate(missionId: string, live: RunningAgent): LaunchDecision | null {
+  const row = dbApi.getMission(missionId);
+  if (!row) return null;
+  return gateTurn(missionId, launchProvenance(row), live.proc ? (missionFenced(missionId) ? 'fenced' : 'unfenced') : 'remote');
 }
 
 /** How long a steered protocol turn may take to acknowledge its cancel. */
@@ -5110,25 +5223,7 @@ function backgroundProcesses(live: RunningAgent, table: readonly ProcessEntry[] 
   return backgroundDescendants(table, live.cliPid, live.cliBaselinePids);
 }
 
-/** Channels of missions spawned autonomously (no human behind them).
- *  They are idle-reapable; everything else (chat) is not. */
-const AUTONOMOUS_CHANNELS = new Set([
-  'dispatcher', 'wake', 'recovery', 'verification', 'verification-loop',
-  'pipeline', 'librarian', 'doc', 'routine',
-  // `agent` = sub-mission spawned by an agent via `timon spawn`. No one
-  // behind it either: without this a sub-mission stayed alive
-  // indefinitely after its turn ended (incident 2026-07-27: a
-  // coder held a process for 12h after delivering). The idle
-  // reap only frees the SLOT: the return went out at the end of the turn
-  // (`wake.ts handleMissionTurnComplete`), so the `terminated` it produces
-  // notifies nothing — `missions.return_notified` has already been posted.
-  'agent',
-]);
-
-export function isAutonomousMission(m: { source_channel: string | null; task_id: string | null }): boolean {
-  if (m.task_id) return true; // any dispatched task mission
-  return !!m.source_channel && AUTONOMOUS_CHANNELS.has(m.source_channel);
-}
+export { isAutonomousMission };
 
 /**
  * P11: whether nobody can answer a host tool card on this mission. A missing
@@ -7643,7 +7738,10 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
           eventId: row.id,
           ts: row.timestamp,
           backend: agent.backend.name,
-          requestedModel: dbApi.getMission(agent.missionId)?.model_override ?? null,
+          // The model the turn was launched with: the mission's override, else the agent's own
+          // (a provider whose result names no model would otherwise leave the turn's vendor unknown).
+          requestedModel: dbApi.getMission(agent.missionId)?.model_override
+            ?? (() => { try { return loadConfig(agent.agentName).model ?? null; } catch { return null; } })(),
           usage,
           threadTokens: threadTotals !== null,
           replayed: (stored as Record<string, unknown>).timon_retry !== undefined,

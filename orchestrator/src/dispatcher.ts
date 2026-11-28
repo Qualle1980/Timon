@@ -22,7 +22,12 @@ import {
   asBackendName, assertBackendEnabled, defaultBackendName, isBackendName, backendCapabilities, backendForModel, catalogClaimsModel,
   type BackendName,
 } from './backends/index.js';
-import { whenProvidersLoaded } from './backends/registry.js';
+import { installedProfiles, whenProvidersLoaded } from './backends/registry.js';
+import { resolveLaunchBackend } from './backends/account-launch.js';
+import { catalogBackend } from './backends/catalog.js';
+import { independentReviewRoute, type ReviewRoute } from './review-independence.js';
+import { chainBuilders, providerFamily } from './review-independence-chain.js';
+import { settingBool } from './settings.js';
 import {
   createWorktree, isGitRepo, currentBranch, refreshWorktreeBase, prepareWorktreeDependencies,
   refreshMergeMessage, integrateMergeMessage, branchExists,
@@ -53,8 +58,9 @@ import { ensureIntegrationBranch, usesIntegrationBranch } from './git-integratio
 import { chainLanding } from './chain-landing.js';
 import { spawnWideningRefusal } from './users/privileged-overrides.js';
 import { isMirrorTask } from './task-mirror.js';
+import { clearLaunchDeferralsExcept, recordLaunchDeferral } from './launch-deferrals.js';
 import {
-  backendResumeRoute, cooldownReason, fallbackFor, interruptionForCooldown, noteBackendRateLimit, redirectTaskSpawn, switchSeriesToFallback,
+  backendResumeRoute, cooldownReason, fallbackFor, interruptionForCooldown, isBackendCoolingDown, noteBackendRateLimit, redirectTaskSpawn, switchSeriesToFallback,
 } from './backend-fallback.js';
 import { seriesLlmChoice } from './series-service.js';
 import { autoCloseEvidence } from './task-close-evidence.js';
@@ -893,6 +899,41 @@ export function blockIfBackendCannot(task: TaskRow, backend: BackendName, attach
   return true;
 }
 
+
+/** Whether the review can start on `candidate` for its owner: account resolved, not sidelined, able to run it. */
+function reviewCandidateUsable(task: TaskRow, candidate: string): boolean {
+  if (!isBackendName(candidate)) return false;
+  try {
+    assertBackendEnabled(candidate);
+    // The launch resolves a bare provider to the owner's account: that account's quota is what counts.
+    const launch = resolveLaunchBackend(candidate, task.owner_user_id ?? null);
+    if (isBackendCoolingDown(launch.backend) || isBackendCoolingDown(candidate)) return false;
+  } catch {
+    return false;
+  }
+  return capabilityRefusal(task, candidate) === null;
+}
+
+/**
+ * The route of a review on its final backend (P15): kept when another vendor than every builder
+ * runs it, moved to another vendor when one is usable, otherwise null after BLOCKING the review
+ * with the reason. Other task types keep their route.
+ */
+export function routeReviewIndependently(task: TaskRow, backend: string, model: string | null): ReviewRoute | null {
+  if (task.type !== 'review') return { ok: true, backend, model, switched: false };
+  const route = independentReviewRoute(backend, model, {
+    enabled: () => settingBool('TIMON_REVIEW_INDEPENDENT_PROVIDER'),
+    builders: () => chainBuilders(task),
+    family: providerFamily,
+    candidates: () => installedProfiles().map((profile) => profile.id),
+    candidateModel: (candidate) => catalogBackend(candidate)?.defaultModel ?? null,
+    usable: (candidate) => reviewCandidateUsable(task, candidate),
+  });
+  if (route.ok) return route;
+  blockTask(task, route.reason, daemonMessage('review_not_independent', { cause: route.cause, builders: route.builders }));
+  return null;
+}
+
 /** BLOCKED with the reason when this host has no git for a code/review/merge task (TODO #275). */
 export function blockIfGitMissing(task: TaskRow, capabilities?: readonly string[]): boolean {
   const cwd = (() => { try { return loadConfig(task.agent_name).cwd ?? null; } catch { return null; } })();
@@ -1206,6 +1247,42 @@ function isNightSchedule(scheduledAt: number): boolean {
   return h >= 22 || h < 8;
 }
 
+/** At most this many queued tasks get a deferral row per tick: the report names them, it does not mirror the board. */
+const HELD_TASKS_REPORTED = 20;
+
+/**
+ * P16a-2: the launch boundary holds unattended work back (no usable fence,
+ * Windows `block`). The dispatcher returns before it picks a task, so the
+ * queued tasks it would have started get a deferral row each: `timon doctor`
+ * and the Security card then say what waits and why. Admitted again, the hold
+ * is over and the rows go. A cap or load refusal is not a launch deferral.
+ * Only a task whose prerequisites are met is held by the boundary: one that
+ * waits for its deps would not start anyway, and must not take a report slot
+ * from a lower-priority task that would (the gate is read only, no BLOCKED
+ * move here — the dispatch loop does that once admitted).
+ */
+export function noteHeldBackTasks(adm: ReturnType<typeof canSpawnMission>): void {
+  try {
+    if (adm.ok) { clearLaunchDeferralsExcept('task', []); return; }
+    if (!adm.refusal) return;
+    const held: TaskRow[] = [];
+    for (const task of dbApi.listPendingReady()) {
+      if (held.length >= HELD_TASKS_REPORTED) break;
+      if (isMirrorTask(task) || !depsGate(task).ok) continue;
+      held.push(task);
+    }
+    for (const task of held) {
+      recordLaunchDeferral({
+        subjectKind: 'task', subjectId: task.id, code: adm.refusal.code,
+        reason: adm.refusal.reason, nextStep: adm.refusal.nextStep,
+      });
+    }
+    clearLaunchDeferralsExcept('task', held.map((task) => task.id));
+  } catch (err) {
+    console.warn(`[dispatcher] held-back tasks not reported: ${(err as Error).message}`);
+  }
+}
+
 async function dispatch(): Promise<void> {
   // Before the back-pressure below: a requeue spawns nothing, and a task that
   // waits for its quota must not wait one more tick because the machine is busy.
@@ -1220,6 +1297,7 @@ async function dispatch(): Promise<void> {
   // parallelism where MAX_PARALLEL() (countInProgress alone) is blind to
   // wake/pipeline/recovery/resume missions piling up silently.
   const adm = canSpawnMission();
+  noteHeldBackTasks(adm);
   if (!adm.ok) {
     console.log(`[dispatcher] dispatch deferred: ${adm.reason}`);
     return;
@@ -1328,13 +1406,28 @@ async function dispatch(): Promise<void> {
         // fallbackFor).
         { backend: task.fallback_backend_override, model: task.fallback_model_override },
       );
-      const backend = redirect?.backend ?? spec.backend;
-      const model = redirect ? redirect.model : spec.model;
+      let backend = redirect?.backend ?? spec.backend;
+      let model = redirect ? redirect.model : spec.model;
       if (redirect) {
         console.warn(
           `[dispatcher] task ${taskId} redirected to ${redirect.backend} ` +
           `(planned backend ${cooldownReason(spec.backend ?? loadConfig(effectiveAgentName).backend)})`,
         );
+      }
+      // A review runs on another vendor than the code it judges (P15), decided on the final
+      // backend: a quota redirect may land on the builder's own vendor.
+      if (task.type === 'review') {
+        const agentCfg = loadConfig(effectiveAgentName);
+        const planned = backend ?? agentCfg.backend ?? defaultBackendName();
+        const route = routeReviewIndependently(task, planned, model ?? (backend ? null : agentCfg.model ?? null));
+        if (!route?.ok) continue;
+        if (route.switched) {
+          console.warn(`[dispatcher] review ${taskId} moved from ${planned} to ${route.backend}: same vendor as the code it judges (P15)`);
+          backend = route.backend as BackendName;
+          // Named explicitly (never null for a replacement): a null override lets the launch fall
+          // back on the agent's own model, which belongs to the provider the review just left.
+          model = route.model;
+        }
       }
       // Checked on the FINAL backend (a quota fallback may land on one that
       // cannot) and BEFORE `resolveWorktree`, which creates the worktree and

@@ -182,6 +182,16 @@ export const IsolationSchema = z.object({
   egress: EgressSchema.prefault({}).describe("Outbound network proxy offered to missions."),
 }).strict();
 
+/** Physical-memory / commit admission for new mission spawns (P16a / P16d). */
+export const HostResourcesSchema = z.object({
+  /** Minimum free physical RAM in MiB before admitting a new spawn; null = no check. */
+  minFreeRamMb: z.number().int().nonnegative().nullable().default(null)
+    .describe("Minimum free physical RAM (MiB) required to spawn a new mission on Windows; null disables the check."),
+  /** Commit-charge floor; reserved for P16d, unused in P16a. */
+  minFreeCommitMb: z.number().int().nonnegative().nullable().default(null)
+    .describe("Minimum free commit charge (MiB); reserved for P16d."),
+}).strict();
+
 export const HostSchema = z.object({
   docker: z.enum(['auto', 'required', 'disabled']).default('auto').describe("Container capability policy."),
   traefik: z.boolean().default(true).describe("Whether a Traefik deployment is available."),
@@ -190,6 +200,8 @@ export const HostSchema = z.object({
   binaries: z.record(z.string(), z.string().nullable()).default({}).describe("Binary names mapped to absolute paths; null uses PATH discovery."),
   /** Mission filesystem confinement (audit finding #4). */
   isolation: IsolationSchema.prefault({}).describe("Requested mission filesystem restrictions."),
+  /** Spawn admission floors (physical RAM on Windows in P16a). */
+  resources: HostResourcesSchema.prefault({}).describe("Host resource admission thresholds for new missions."),
 });
 
 export const AppSchema = z.object({

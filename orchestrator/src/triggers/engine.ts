@@ -41,17 +41,35 @@ function journalKey(opts: FireOptions): string | null {
   return opts.deliveryKey ?? opts.replayKey ?? null;
 }
 
-function execute(trigger: Trigger, input: TriggerInput, opts: FireOptions, reason: string | null = null): FireResult {
+/**
+ * `answersSender`: the result goes back to whoever sent the call (a webhook's
+ * HTTP response), so a held script can be refused even without a key. A
+ * flushed burst was answered long ago (202), a schedule and an event have no
+ * sender.
+ */
+function execute(trigger: Trigger, input: TriggerInput, opts: FireOptions, reason: string | null = null, answersSender = false): FireResult {
   if (trigger.source !== 'schedule') markTriggered(trigger.id, Date.now());
   const outcomes = runActions(trigger, input);
   const failed = outcomes.filter((o): o is Extract<ActionOutcome, { ok: false }> => !o.ok);
+  // P16a-2: a script held back (no fence, no operator approval left) did not run.
+  const held = outcomes.flatMap((o) => (o.ok && typeof o.preview?.deferred === 'string' ? [`${o.type}: ${o.preview.deferred}`] : []));
+  const keys = guardKeys(opts);
   // Nothing happened: the sender's retry must not be taken for a duplicate.
   // A partial failure keeps the claim — a retry would repeat what succeeded.
-  if (failed.length === outcomes.length && guardKeys(opts).length) releaseDelivery(trigger.id, guardKeys(opts));
-  const status = failed.length ? 'error' : 'received';
+  const nothingRan = failed.length + held.length === outcomes.length;
+  if (nothingRan && keys.length) releaseDelivery(trigger.id, keys);
+  // A delivery whose script only waits is not acknowledged: the sender retries
+  // it (502) and it runs once the fence is repaired — with or without a key
+  // (GitLab may send none: nothing to release, still nothing to acknowledge).
+  // A schedule has nobody to retry; its waiting script is journaled and said
+  // by the script runner.
+  const unacknowledged = held.length > 0 && nothingRan && (keys.length > 0 || answersSender);
+  const status = failed.length || unacknowledged ? 'error' : 'received';
   recordDelivery({
     triggerId: trigger.id, status, deliveryKey: journalKey(opts), excerpt: opts.excerpt,
-    reason: failed.length ? failed.map((f) => `${f.type}: ${f.error}`).join('; ') : reason,
+    reason: failed.length || unacknowledged
+      ? [...failed.map((f) => `${f.type}: ${f.error}`), ...(unacknowledged ? held : [])].join('; ')
+      : reason,
     result: outcomes,
   });
   return { status, outcomes };
@@ -137,7 +155,7 @@ export function fireTrigger(trigger: Trigger, input: TriggerInput, opts: FireOpt
     recordDelivery({ triggerId: trigger.id, status: 'coalesced', deliveryKey: journalKey(opts), excerpt });
     return { status: 'coalesced' };
   }
-  return execute(trigger, input, { ...opts, excerpt });
+  return execute(trigger, input, { ...opts, excerpt }, null, trigger.source === 'webhook');
 }
 
 // ── schedule source ──────────────────────────────────────────────────────────

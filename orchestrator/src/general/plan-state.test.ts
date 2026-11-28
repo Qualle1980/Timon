@@ -87,7 +87,7 @@ test('researched → draft allowed for reject/change', () => {
 });
 
 test('blocked can return to each prior working state', () => {
-  // Catches: blocked way-back incomplete (Kap. 3 way back).
+  // Catches: blocked way-back incomplete (ch. 3 way back).
   for (const to of [
     'draft',
     'researched',

@@ -27,7 +27,7 @@ import { INTEGRATION_INBOUND_PATH } from '../../plugins/integration-http-path.js
 import { TRIGGER_HOOK_PATH } from '../../triggers/hook-path.js';
 import { PLUGIN_HOOK_PATH } from '../../plugins/webhook-path.js';
 import { authenticateRemoteMcp, isRemoteMcpPath } from '../../remote-mcp/auth.js';
-import { setupListenerExposed } from '../../users/setup-token.js';
+import { apiAuthRequired } from '../../users/setup-token.js';
 import { isDeviceToken, lookupDevice } from '../../users/devices.js';
 import { rejectConversionRoute } from '../../users/conversion-mission.js';
 import { rejectGeneralRoute } from '../../general-guard.js';
@@ -101,12 +101,10 @@ export function authIsRequired(cfg: {
   daemon: { auth: 'auto' | 'required' | 'off'; listen: { host: string }; behindTlsProxy: boolean };
   app: { listen: { host: string } };
 }): boolean {
-  const { auth, listen } = cfg.daemon;
-  if (auth === 'required') return true;
   // `off` gets no branch of its own: `loadConfig` refuses it wherever `auto`
   // would require auth, and a config forced in memory (`setConfig`) that
   // skipped that check must not open an exposed listener (TODO #528).
-  return listen.host !== '127.0.0.1' || setupListenerExposed(cfg);
+  return apiAuthRequired(cfg);
 }
 
 /**

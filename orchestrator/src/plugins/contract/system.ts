@@ -142,6 +142,14 @@ export type DoctorReport = {
     launcher: string | null;
     /** Paths the systemd masking policy would hide. Non-zero and unfenced = inert. */
     maskedPaths: number;
+    /**
+     * P16a: what unattended work does on this machine, one English sentence
+     * with the reason and the next step (Windows transition setting); null
+     * when nothing is to be said. Absent from an older daemon.
+     */
+    unattended?: string | null;
+    /** P16a: what the launch boundary holds back now, one English sentence each. Absent from an older daemon. */
+    deferrals?: string[];
   };
   /**
    * Free space on the filesystem of `timonHome` (TIM-0109): a full or failing

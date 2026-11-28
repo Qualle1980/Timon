@@ -296,6 +296,10 @@ function main() {
       withHeapCeiling(process.env.NODE_OPTIONS, heapMb)),
     TIMON_TEST_RSS_DIR: rssDir,
     TIMON_TEST_MAX_RSS_MB: String(rssMb),
+    // The HTTP suites create their first account on the loopback of a
+    // throwaway home; the Windows setup-token rule (P16a §4.3) has its own
+    // tests, which turn it back on.
+    TIMON_SETUP_TOKEN_LOCAL: 'off',
   };
   // Set by a parent `node --test`: the child would then speak the runner's
   // internal protocol instead of running its own suite.

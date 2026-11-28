@@ -8,7 +8,7 @@
 import '../tests/helpers/all-backends.js';
 import './test-home.js';
 import '../tests/helpers/paid-license.js';
-import { test, after } from 'node:test';
+import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -17,6 +17,7 @@ import { delimiter, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { waitUntil } from '../tests/helpers/wait-until.js';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 // More launches than the day profile's live-mission ceiling (8 between 08:00 and 20:00): pinned, so
@@ -38,7 +39,7 @@ const { mountOfficialProviders, stubCodexSignIn } = await import('../tests/helpe
 await stubCodexSignIn();
 const { getHost } = await import('./host/index.js');
 const { getBackend } = await import('./backends/index.js');
-const { spawnAgent, upsertAgent, killAgent, defaultMainPrompt } = await import('./agent.js');
+const { spawnAgent, upsertAgent, killAgent, defaultMainPrompt, liveMissionCount } = await import('./agent.js');
 const { generalStore } = await import('./db.js');
 const { BUILTIN_DECLARATIONS } = await import('./backends/builtin-declarations.js');
 const { invalidateSettingsCache } = await import('./settings.js');
@@ -69,7 +70,12 @@ const OWNER = 'u-general-mcp';
 const GENERAL_ID = 'g-general-mcp';
 generalStore.ensureInstance({ id: GENERAL_ID, ownerUserId: OWNER, agentName: 'claude.general', now: Date.now() });
 const missions: string[] = [];
-after(() => { for (const id of missions) killAgent(id, { source: 'test' }); });
+// Each test ends what it launched: left live, the missions of the earlier tests reach the spawn
+// circuit breaker's ceiling (2x the soft cap, 4 by day) and refuse the later launches.
+afterEach(async () => {
+  for (const id of missions.splice(0)) killAgent(id, { source: 'test' });
+  await waitUntil(() => liveMissionCount() === 0, 'the launched missions ended');
+});
 
 function fakeChild(): ChildProcessWithoutNullStreams {
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;

@@ -136,6 +136,10 @@
         "label": "Workflows",
         "description": "Visuelle Automatisierungsabläufe, Läufe und ihr vollständiger Ausführungs-Trace."
       },
+      "@timon/general": {
+        "label": "General",
+        "description": "Eine Unterhaltung, die mit dir plant: Der General macht aus einem Ziel einen Plan, legt ihn dir zur Entscheidung vor und verfolgt die Arbeit, die er startet."
+      },
       "@timon/dreams": {
         "label": "Träume",
         "description": "Der nächtliche Durchgang: Verbesserungsansätze und Chancen, die der Orchestrator vorschlägt, und die Projektbewertung, die sie ordnet."

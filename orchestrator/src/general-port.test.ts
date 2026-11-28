@@ -6,7 +6,7 @@
 import '../tests/helpers/all-backends.js';
 import './test-home.js';
 import '../tests/helpers/paid-license.js';
-import { test, after } from 'node:test';
+import { test, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -24,7 +24,7 @@ import { waitUntil } from '../tests/helpers/wait-until.js';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 const { getHost } = await import('./host/index.js');
-const { upsertAgent, sendToAgent, killAgent, spawnAgent, resolveSpawnResume } = await import('./agent.js');
+const { upsertAgent, sendToAgent, killAgent, spawnAgent, resolveSpawnResume, liveMissionCount } = await import('./agent.js');
 const { dbApi, generalStore } = await import('./db.js');
 const { setSetting, invalidateSettingsCache } = await import('./settings.js');
 const { submit, turnOf, startGeneralQueue, recoverGeneral } = await import('./general-port.js');
@@ -66,6 +66,12 @@ const SUCCESS = { type: 'result', subtype: 'success', is_error: false, result: '
 const missions: string[] = [];
 const stop = startGeneralQueue();
 after(() => { stop(); for (const id of missions) killAgent(id, { source: 'test' }); });
+// Each test ends the missions it left live: kept until the end of the file they reach the spawn
+// circuit breaker's ceiling (2x the soft cap, 4 by day) and refuse the later tests' launches.
+afterEach(async () => {
+  for (const row of dbApi.listRunningMissions()) killAgent(row.id, { source: 'test' });
+  await waitUntil(() => liveMissionCount() === 0, 'every mission of the test ended');
+});
 
 function mode(v: string): void { setSetting('TIMON_GENERAL', v); invalidateSettingsCache(); }
 

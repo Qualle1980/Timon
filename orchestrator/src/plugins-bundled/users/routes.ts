@@ -11,7 +11,7 @@ import { freeAccountAllowed, FREE_ACCOUNT_RESTRICTED_MESSAGE } from '../../users
 import { closeSessionConnections } from '../../users/session-connections.js';
 import { config } from '../../config/load.js';
 import { setupPolicy, type SetupPolicy } from '../../users/setup-policy.js';
-import { consumeSetupToken, readOrCreateSetupToken, setupListenerExposed, verifySetupToken } from '../../users/setup-token.js';
+import { consumeSetupToken, readOrCreateSetupToken, setupTokenRequired, verifySetupToken } from '../../users/setup-token.js';
 import { activate, LicenseServerError, type ClientOptions } from '../../license/client.js';
 import { installLicenseToken } from '../../license/license.js';
 import { writeLicenseKey, recordServerContact } from '../../license/refresh.js';
@@ -214,7 +214,7 @@ function mePayload(req: Request, signedOut = false): {
   return {
     user: user ? toPublicUser(user) : null,
     needsSetup,
-    setupRequiresToken: needsSetup && setupListenerExposed(config()),
+    setupRequiresToken: needsSetup && setupTokenRequired(config()),
     prefs: dbApi.userPrefsGet(user?.id),
     can,
     welcome: meWelcome(user?.id ?? null),
@@ -473,7 +473,7 @@ export function registerRoutes(app: Router, options: UserRoutesOptions = {}): vo
       res.status(409).json(apiError('already_set_up', 'already set up'));
       return;
     }
-    res.json({ token: readOrCreateSetupToken(), required: setupListenerExposed(config()) });
+    res.json({ token: readOrCreateSetupToken(), required: setupTokenRequired(config()) });
   });
 
   app.post('/api/auth/setup', async (req, res) => {
@@ -493,7 +493,8 @@ export function registerRoutes(app: Router, options: UserRoutesOptions = {}): vo
     // holder of the daemon-token, or of the one-time setup token that only
     // someone able to read the home can print (SECU-USERS U-9, TODO #327).
     const body = (req.body ?? {}) as AuthBody;
-    if (setupListenerExposed(config()) && req.auth?.kind !== 'daemon-token') {
+    // P16a §4.3: on Windows always, a worker slot account reaches the loopback too.
+    if (setupTokenRequired(config()) && req.auth?.kind !== 'daemon-token') {
       const tokenKeys = throttleKeys(req, 'setup-token', null);
       const tokenVerdict = checkThrottle(tokenKeys);
       if (!tokenVerdict.allowed) { sendThrottled(res, tokenVerdict); return; }

@@ -8,6 +8,7 @@
     "general_busy": "Der General konnte die Nachricht gerade nicht speichern. Versuche es gleich noch einmal.",
     "general_person_changed": "Inzwischen ist ein anderes Konto angemeldet. Die Seite zeigt jetzt dieses Konto; sende deine Nachricht von dort erneut.",
     "general_turn_not_found": "Diese Nachricht des Generals wurde nicht gefunden.",
+    "token_route_mismatch": "Dieser Schlüssel öffnet nur eine andere Anfrage des Generals.",
     "general_use_submit": "Diese Unterhaltung ist der General. Schreibe ihm in der General-Ansicht.",
     "source_channel_reserved": "Diese Quelle ist für Timon selbst reserviert.",
     "unauthorized": "Melde dich an, um das Gedächtnis zu nutzen.",

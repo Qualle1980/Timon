@@ -34,6 +34,9 @@ import { resolveIsolation } from './host/isolation.js';
 import { fenceLaunchDecision, type FenceStatus } from './host/fence.js';
 import type { FenceMechanism } from './host/types.js';
 import { hostFenceStatus } from './resources.js';
+import { windowsUnattendedMode, type WindowsUnattended } from './launch-gate.js';
+import { deferralSentence, listLaunchDeferrals, type LaunchDeferral } from './launch-deferrals.js';
+import { WINDOWS_UNPROTECTED_LABEL } from './launch-boundary.js';
 import type { TimonConfig } from './config/schema.js';
 import { TIMON_HOME } from './paths.js';
 import { formatBytes, freeBytes, LOW_DISK_BYTES } from './storage-failure.js';
@@ -253,7 +256,7 @@ export function diagnose(): DoctorReport {
 export function missionIsolationNow(cfg: TimonConfig = config()): ReturnType<typeof missionIsolationReport> {
   const host = getHost();
   const configured = cfg.host.isolation.filesystem;
-  return missionIsolationReport({
+  const now = missionIsolationReport({
     configured,
     status: configured === 'off' ? null : hostFenceStatus(host.fence),
     mechanism: host.fence?.mechanism ?? null,
@@ -262,6 +265,30 @@ export function missionIsolationNow(cfg: TimonConfig = config()): ReturnType<typ
     launcher: host.isolation?.launcher ?? null,
     maskedPaths: configured === 'off' ? 0 : resolveIsolation(cfg, { timonHome: TIMON_HOME }).deny.length,
   });
+  const waits = launchWaitLines({ platform: process.platform, windows: windowsUnattendedMode(), deferrals: currentDeferrals() });
+  return { ...now, report: { ...now.report, ...waits } };
+}
+
+/** The deferrals as they are now; none when the database cannot say (a doctor never fails on it). */
+function currentDeferrals(): LaunchDeferral[] {
+  try { return listLaunchDeferrals(20); } catch { return []; }
+}
+
+/**
+ * P16a (F2, "Entscheidung Uebergang"): what unattended work does on this
+ * machine and what waits, one sentence each with the reason and the next
+ * step, for `timon doctor` and the Security card. On Windows the transition
+ * setting `TIMON_WINDOWS_UNATTENDED` is said in either value.
+ */
+export function launchWaitLines(input: {
+  platform: NodeJS.Platform;
+  windows: WindowsUnattended;
+  deferrals: readonly Pick<LaunchDeferral, 'subject_kind' | 'subject_id' | 'reason' | 'next_step'>[];
+}): { unattended: string | null; deferrals: string[] } {
+  const unattended = input.platform !== 'win32' ? null : input.windows === 'warn'
+    ? `${WINDOWS_UNPROTECTED_LABEL}: unattended runs on Windows start without a fence, because the Windows worker fence is not set up yet (TIMON_WINDOWS_UNATTENDED=warn). Next step: set TIMON_WINDOWS_UNATTENDED=block to hold them back until it is.`
+    : 'Unattended runs on Windows wait, because the Windows worker fence is not set up yet (TIMON_WINDOWS_UNATTENDED=block). Next step: start them yourself from the app, or set TIMON_WINDOWS_UNATTENDED=warn to let them run unprotected.';
+  return { unattended, deferrals: input.deferrals.map((d) => deferralSentence(d)) };
 }
 
 /** What the missing capabilities cost, module by module (see `DoctorReport.modules`). */
@@ -462,6 +489,12 @@ export function formatDoctor(r: DoctorReport): string {
   // Not a blocker in `auto` or `off`, but never a line lost in the middle.
   if (!r.missionIsolation.enforced && r.missionIsolation.launch !== 'refused') {
     lines.push('', 'WARNING:', `  - mission isolation ${r.missionIsolation.message}`);
+  }
+  // P16a: unattended work on this machine, and what waits, one sentence each.
+  const waits = [r.missionIsolation.unattended, ...(r.missionIsolation.deferrals ?? [])].filter((line): line is string => !!line);
+  if (waits.length) {
+    lines.push('', 'UNATTENDED WORK:');
+    for (const line of waits) lines.push(`  - ${line}`);
   }
   if (r.blockers.length) {
     lines.push('', 'BLOCKING:');

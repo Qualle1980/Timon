@@ -330,3 +330,12 @@ test('a file that says nothing readable withdraws nothing', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a bundled provider runs its own subscription CLI, every other plugin is refused it', async () => {
+  const { assertProviderExecAllowed, PluginPolicyError } = await import('./policy.js');
+  for (const cli of ['claude', 'codex', 'grok', 'gemini']) {
+    assert.equal(assertProviderExecAllowed(`provider-${cli}`, cli, { trusted: true }), cli, cli);
+    assert.throws(() => assertProviderExecAllowed('third-party', cli, { trusted: false }), PluginPolicyError, cli);
+  }
+  assert.throws(() => assertProviderExecAllowed('provider-grok', 'timon', { trusted: true }), PluginPolicyError);
+});

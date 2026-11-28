@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { getLocale, t } from '@/lib/i18n';
 import { newIdemKey } from '@/lib/general-view';
+import { machineSessionStorage } from '@/lib/machines/machine-storage';
 import {
   GENERAL_VOICE_INSTRUCTIONS, GeneralVoiceCore, LEGACY_VOICE_STORAGE_KEY, VerbatimReader, voiceStorageKey,
   type DeliverResult, type DeviceVoice, type GeneralBrief, type ReadItem, type VoiceStore, type VoiceUtterance,
@@ -36,12 +37,13 @@ function sessionStore(personId: string | null): VoiceStore | undefined {
   if (!key) return undefined;
   return {
     read() {
-      try { return window.sessionStorage.getItem(key); } catch { return null; }
+      try { return machineSessionStorage()?.getItem(key) ?? null; } catch { return null; }
     },
     write(value) {
       try {
-        if (value === null) window.sessionStorage.removeItem(key);
-        else window.sessionStorage.setItem(key, value);
+        const storage = machineSessionStorage();
+        if (value === null) storage?.removeItem(key);
+        else storage?.setItem(key, value);
       } catch {
         // Storage blocked: delivery still works for this visit.
       }
@@ -169,7 +171,7 @@ export function useGeneralVoice(opts: {
   // Only once the daemon named the person, and only that person's (p13s7codex3 H1).
   useEffect(() => {
     if (!personId) return;
-    try { window.sessionStorage.removeItem(LEGACY_VOICE_STORAGE_KEY); } catch { /* storage blocked */ }
+    try { machineSessionStorage()?.removeItem(LEGACY_VOICE_STORAGE_KEY); } catch { /* storage blocked */ }
     core.restore();
     const timer = setInterval(() => core.tick(), TICK_MS);
     return () => clearInterval(timer);

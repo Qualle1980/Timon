@@ -197,6 +197,11 @@ export function JournalDialog({ trigger, onClose }: { trigger: TriggerPublic; on
           <li key={row.id} className="rounded-lg border border-border px-3 py-2">
             <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
               <StatusBadge status={row.status} />
+              {isScriptRun(row.result) && row.result.run_as === 'operator' && (
+                <span className="rounded border border-[hsl(var(--warning))] px-1.5 py-0.5 text-[10.5px] text-[hsl(var(--warning))]" data-testid="trigger-journal-operator">
+                  {t('triggersPage.operatorScript.badge')} · {t('triggersPage.operatorScript.historyBadge')}
+                </span>
+              )}
               <span className="tabular-nums text-muted-foreground">{fmtTime(row.at)}</span>
               {row.reason && <span className="text-muted-foreground">{row.reason}</span>}
               {/* code-font: a delivery key */}

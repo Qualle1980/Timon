@@ -160,6 +160,10 @@
         "label": "Workflows",
         "description": "Visual automation flows, runs and their full execution trace."
       },
+      "@timon/general": {
+        "label": "General",
+        "description": "One conversation that plans with you: the General turns a goal into a plan, shows it for your decision and follows the work it starts."
+      },
       "@timon/dreams": {
         "label": "Dreams",
         "description": "The overnight pass: improvement leads and opportunities the orchestrator proposes, and the project scoring that ranks them."

@@ -65,7 +65,7 @@ export function featureOf(method: string, template: string | null): Feature | nu
 export const API_AREAS = [
   'admin', 'agent-look', 'agent-roles', 'agent-trash', 'agents', 'app', 'appearance', 'audit-log', 'auth', 'backends',
   'background-model-calls', 'backup', 'bots', 'browser', 'capabilities', 'chat', 'company', 'devices', 'docker', 'doctor', 'dreams', 'events',
-  'files', 'git', 'git-remote', 'global-instructions', 'gpt-live', 'graph', 'grepai', 'groups',
+  'files', 'general', 'git', 'git-remote', 'global-instructions', 'gpt-live', 'graph', 'grepai', 'groups',
   'health', 'host', 'human', 'integrations', 'invitations', 'islands', 'kanban', 'layout', 'license', 'machines',
   'mcp', 'mcp-apps', 'memory', 'messages', 'mission-titles', 'missions', 'native-browser', 'nav', 'navigate', 'notifications',
   'onboarding', 'orchestrator', 'partners', 'permissions', 'pipelines', 'plugin-connections', 'plugins', 'prefs', 'project-todo',
@@ -159,7 +159,7 @@ export function causeOf(status: number, errorCode: string | null, errorText: str
  */
 export const PAGE_SECTIONS = [
   'home', 'activate', 'activity', 'agents', 'agents-grid', 'apps', 'bots', 'brain', 'capabilities', 'chat', 'confirm-email',
-  'dashboard', 'dreams', 'edit', 'events', 'groups', 'invite', 'islands', 'kanban', 'license', 'login', 'mcp',
+  'dashboard', 'dreams', 'edit', 'events', 'general', 'groups', 'invite', 'islands', 'kanban', 'license', 'login', 'mcp',
   'memory', 'messages', 'missions', 'multichat', 'notifications', 'onboarding', 'pipelines', 'plugins', 'profile', 'projects',
   'remote', 'roles', 'secrets', 'settings', 'setup', 'skills', 'terminal', 'trace', 'users', 'workflows', 'plugin',
 ] as const;
