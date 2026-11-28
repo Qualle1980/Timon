@@ -878,6 +878,27 @@ export type RemoteSessionHost = SessionHost & {
    * to measure it and ignores a throw.
    */
   measureRequest?(measure: RemoteRequestMeasure): void;
+  /**
+   * P14 S2 (`TIMON_CONTEXT_MODE=on`): checked before every request. A request
+   * whose JSON weighs more than `maxRequestBytes`, or one that would carry more
+   * than `maxRoundOutputBytes` of new tool output from the round before, is not
+   * sent: the turn ends with `context_over_budget` (nothing is cut silently).
+   * Absent = no check.
+   */
+  readonly contextBudget?: { readonly maxRequestBytes: number; readonly maxRoundOutputBytes: number };
+};
+
+/** P14 S2: one item of a history a driver is rebased on (`SessionDriver.rebase`). */
+export type SessionSeedItem =
+  | { readonly role: 'user' | 'assistant'; readonly content: string }
+  | { readonly type: 'function_call'; readonly call_id: string; readonly name: string; readonly namespace?: string; readonly arguments: string }
+  | { readonly type: 'function_call_output'; readonly call_id: string; readonly output: string };
+
+/** P14 S2: the history a session continues from, built by Timon from its own
+ *  records up to `throughEventId` (the committed cutoff). Never a secret. */
+export type SessionSeed = {
+  readonly items: readonly SessionSeedItem[];
+  readonly throughEventId: number;
 };
 
 /** What a remote driver reports of one request (`RemoteSessionHost.measureRequest`).
@@ -965,6 +986,13 @@ export interface SessionDriver {
   /** Cf. `Backend.setModel`, but for the session this driver holds. Absent =
    *  no live switch. NEVER during a turn. */
   setModel?(model: string): Promise<boolean>;
+  /** P14 S2: replace the history the session holds by `seed`; the invariant
+   *  instructions and the tool list stay byte-identical. Only while idle:
+   *  resolves `false` (and changes nothing) before `start`, after `close`,
+   *  while a turn runs, or when the seed is not well formed (a `function_call`
+   *  without its `function_call_output` under the same `call_id`, or the
+   *  reverse). Absent = the session cannot be rebased: the runner only warns. */
+  rebase?(seed: SessionSeed): Promise<boolean>;
   /** Release listeners and reject what is pending. The runner owns the process
    *  and kills it; the driver never does. */
   close(): void;

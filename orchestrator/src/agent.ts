@@ -107,6 +107,10 @@ import { reportInertShellPreallow } from './auto-mode-preallow.js';
 import { nestedSandboxOf } from './backends/capabilities.js';
 import { settingBool, settingNum } from './settings.js';
 import { contextMode } from './context/mode.js';
+import type { SessionSeed } from './backends/types.js';
+import {
+  buildSessionSeed, contextBudget, planTransitionSeq, rebaseDue, rebaseThresholdBytes, seedOnStart, type EndedTurn,
+} from './context/turn-context.js';
 import { copyRequestMeasure, createContextMeasureQueue, createContextMeasureStore, type ContextMeasureQueue } from './context/measure-store.js';
 import { missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { getHost, type Host } from './host/index.js';
@@ -2343,6 +2347,9 @@ async function spawnTurn(args: {
   beforeLaunch?: BeforeLaunch;
   /** P13 S2a: the General turn this launch opens (`general-turn.ts`). */
   general?: GeneralTurnKey;
+  /** P14 S2: a fresh remote session starts from this history (`SessionDriver.rebase` after
+   *  `start`), then gets `message` alone; a driver without rebase gets `fallback` instead. */
+  seed?: { readonly seed: SessionSeed; readonly fallback: string };
 }): Promise<void> {
   assertLicensedExecution(licenseState());
   const { missionId, agentName, message, images, resumeSession, logUser, origin, reattach } = args;
@@ -2655,12 +2662,16 @@ async function spawnTurn(args: {
   if (remote) {
     agent.session = openMissionSession(
       agent,
-      (host) => openRemoteSession(definition, {
-        spawn: spawnOpts, host, ...(reattach ? { resume: reattach } : {}),
-        // Asked again once the credentials are there: they may take a while. The launch is counted already.
-        // A stored conversation is opened all the same: only its turn is refused, in `begin` below.
-        ...(args.beforeLaunch && !reattach && (!resumeSession || launchObserver) ? { beforeOpen: () => args.beforeLaunch!({ checkOnly: true }) } : {}),
-      }),
+      (host) => {
+        const driver = openRemoteSession(definition, {
+          spawn: spawnOpts, host, ...(reattach ? { resume: reattach } : {}),
+          // Asked again once the credentials are there: they may take a while. The launch is counted already.
+          // A stored conversation is opened all the same: only its turn is refused, in `begin` below.
+          ...(args.beforeLaunch && !reattach && (!resumeSession || launchObserver) ? { beforeOpen: () => args.beforeLaunch!({ checkOnly: true }) } : {}),
+        });
+        // P14 S2: a fresh session starts from its seed (or, without rebase, gets the fallback text).
+        return args.seed && !reattach ? seedOnStart(driver, args.seed.seed, args.seed.fallback) : driver;
+      },
       remote,
       launchObserver,
       generalToolSource,
@@ -3322,8 +3333,10 @@ export async function respawnWithResume(
     beforeLaunch: turn.beforeLaunch,
     general: turn.general,
   };
+  // P14 S2: a remote session that cannot be resumed died with its daemon: seeded, never empty.
+  const lostWithDaemon = !!m.session_id && seededRecovery(m.backend_override ?? loadConfig(m.agent_name).backend ?? defaultBackendName());
   try {
-    await (m.session_id ? spawnTurn(nextTurn) : spawnRecoveredTurn(nextTurn));
+    await (m.session_id && !lostWithDaemon ? spawnTurn(nextTurn) : spawnRecoveredTurn(nextTurn));
   } catch (err) {
     if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
     // Nothing failed: nobody may start this turn any more, and the caller ends it.
@@ -3863,6 +3876,34 @@ async function spawnRecoveredTurn(
   backendSwitches.add(turn.missionId);
   recoveringTurns.add(turn.missionId);
   try {
+    const mission = dbApi.getMission(turn.missionId);
+    const backendId = mission ? mission.backend_override ?? loadConfig(mission.agent_name).backend ?? defaultBackendName() : null;
+    if (mission && backendId && !turn.agentCommand && seededRecovery(backendId)) {
+      // P14 S2: the seed is Timon's record (no model summary, no tool rerun); the new message
+      // follows it once, as the prompt.
+      turn.beforeLaunch?.({ checkOnly: true });
+      const through = throughEventId ?? dbApi.getLastEventId(turn.missionId) ?? 0;
+      const { seed, text } = await buildSessionSeed(turn.missionId, through);
+      const { buildBackendSwitchKickoff, estimateTokens } = await import('./summary.js');
+      const model = mission.model_override ?? loadConfig(mission.agent_name).model ?? null;
+      const payload = { backend: backendId, model, context_mode: 'seed', context_tokens: estimateTokens(text), through_event_id: through };
+      const row = dbApi.insertEvent(turn.missionId, 'context_recovery', payload);
+      bus.publish({ kind: 'event', missionId: turn.missionId, type: 'context_recovery', timestamp: row.timestamp, payload });
+      if (dbApi.getMission(turn.missionId)?.status !== 'running') return;
+      if (interruptedRecoveries.has(turn.missionId)) {
+        endOpenGeneralTurns(turn.missionId, 'cancelled');
+        return;
+      }
+      const fallback = buildBackendSwitchKickoff({
+        context: text, mode: 'transcript', missionId: turn.missionId, previousBackend: backendId, continuation: turn.message,
+      });
+      await spawnTurn({
+        ...turn, resumeSession: null, agentCommand: false, reattach: undefined,
+        logMessage: turn.logMessage ?? turn.message, seed: { seed, fallback },
+      });
+      if (interruptedRecoveries.has(turn.missionId) && running.has(turn.missionId)) interruptAgent(turn.missionId);
+      return;
+    }
     // The context may cost a summary of its own.
     turn.beforeLaunch?.({ checkOnly: true });
     const kickoff = await replayMissionContext(
@@ -3887,6 +3928,61 @@ async function spawnRecoveredTurn(
     recoveringTurns.delete(turn.missionId);
     interruptedRecoveries.delete(turn.missionId);
   }
+}
+
+/** P14 S2: in mode on, a remote session that cannot be resumed restarts from Timon's seed. */
+function seededRecovery(backendId: string): boolean {
+  return contextMode() === 'on' && isRemoteBackend(backendId) && !isResumableBackendName(backendId);
+}
+
+/** P14 S2: the size of the last request each live remote session sent (mode on). */
+const contextLastRequestBytes = new WeakMap<RunningAgent, number>();
+/** P14 S2: the plan transition each mission was last rebased at. */
+const contextRebasePlanSeq = new Map<string, number>();
+const rebaseUnsupportedWarned = new Set<string>();
+
+export type BoundaryRebase = 'rebased' | 'skipped' | 'unsupported' | 'refused';
+
+/**
+ * P14 S2: the plan-boundary rebase. Called by the General's queue under the serialization that
+ * delivers its turns, after the turn `ended` settled and before the next receipt opens. Rebases
+ * the live session on Timon's seed (cutoff: the turn's committed answer) when `rebaseDue` says so;
+ * a backend without `rebase` is only warned about (no summary turn, no `/compact`).
+ */
+export async function rebaseAtBoundary(
+  missionId: string,
+  generalId: string,
+  ended: EndedTurn & { readonly answerEventId: number | null },
+): Promise<BoundaryRebase> {
+  if (contextMode() !== 'on') return 'skipped';
+  const live = running.get(missionId);
+  const idle = (): boolean => running.get(missionId) === live && !!live?.session && !live.turnActive
+    && !live.session.hasQueuedTurn && !backendSwitches.has(missionId) && !live.terminationIntent;
+  if (!live || !idle()) return 'skipped';
+  const planSeq = planTransitionSeq(generalId);
+  const lastRequestBytes = contextLastRequestBytes.get(live) ?? null;
+  if (!rebaseDue({
+    ended, planSeq, lastPlanSeq: contextRebasePlanSeq.get(missionId) ?? 0, lastRequestBytes,
+    thresholdBytes: rebaseThresholdBytes(), retryPending: turnRetryPending(missionId),
+  })) return 'skipped';
+  const driver = live.session!.driver;
+  if (typeof driver.rebase !== 'function') {
+    if (!rebaseUnsupportedWarned.has(missionId)) {
+      rebaseUnsupportedWarned.add(missionId);
+      console.warn(`[context] mission ${missionId.slice(0, 8)}: ${live.backend.name} cannot rebase its session; its context keeps growing`);
+    }
+    return 'unsupported';
+  }
+  const through = ended.answerEventId ?? dbApi.getLastEventId(missionId) ?? 0;
+  const { seed, text } = await buildSessionSeed(missionId, through);
+  // Built off the turn path: a turn that started meanwhile keeps its history.
+  if (!idle() || !(await driver.rebase(seed))) return idle() ? 'refused' : 'skipped';
+  contextRebasePlanSeq.set(missionId, planSeq);
+  contextLastRequestBytes.delete(live);
+  const payload = { through_event_id: through, seed_bytes: Buffer.byteLength(text, 'utf8'), request_bytes_before: lastRequestBytes, plan_seq: planSeq };
+  const row = dbApi.insertEvent(missionId, 'context_rebase', payload);
+  bus.publish({ kind: 'event', missionId, type: 'context_rebase', timestamp: row.timestamp, payload });
+  return 'rebased';
 }
 
 /** Missions whose fresh-fallback replay runs now, and those a person interrupted meanwhile. */
@@ -6738,6 +6834,14 @@ function openMissionSession(
     },
     // P14 S0: shadow mode measures each request, content-free; off offers nothing.
     ...(contextMode() === 'shadow' ? { measureRequest: (m) => recordContextMeasure(agent, m) } : {}),
+    // P14 S2: on measures as shadow, keeps the last request size for the boundary, and sets the budget.
+    ...(contextMode() === 'on' ? {
+      measureRequest: (m) => {
+        if (typeof m.requestBytes === 'number') contextLastRequestBytes.set(agent, m.requestBytes);
+        recordContextMeasure(agent, m);
+      },
+      contextBudget: contextBudget(),
+    } : {}),
   };
   const driver = open(host);
   const exposureLife = productionExposureLifecycle(agent);

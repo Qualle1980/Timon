@@ -41,6 +41,11 @@ export function deferredDriver(open: () => Promise<SessionDriver>): SessionDrive
     async setModel(model: string): Promise<boolean> {
       return inner?.setModel && !closed ? inner.setModel(model) : false;
     },
+    // P14 S2: present once the opened driver has it (read after `start`), absent otherwise.
+    get rebase(): SessionDriver['rebase'] {
+      const driver = inner;
+      return driver?.rebase && !closed ? (seed) => driver.rebase!(seed) : undefined;
+    },
     close(): void {
       if (closed) return;
       closed = true;

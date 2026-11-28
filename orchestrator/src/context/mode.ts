@@ -1,7 +1,7 @@
 /**
- * P14 context switch. S0 knows two modes: `off` (nothing measured, nothing
- * changed) and `shadow` (each remote request is measured, content-free; the
- * wire stays byte-identical). Any other value reads `off`.
+ * P14 context switch: `off` (nothing measured, nothing changed), `shadow` (each
+ * remote request is measured, content-free; the wire stays byte-identical) and
+ * `on` (S2: shadow plus budget, rebase and seeded recovery). Any other value reads `off`.
  */
 import { settingBool, settingStr } from '../settings.js';
 
@@ -16,10 +16,13 @@ export function contextResultsEnabled(): boolean {
   try { return settingBool(CONTEXT_RESULTS_SETTING) === true; } catch { return false; }
 }
 
-export type ContextMode = 'off' | 'shadow';
+/** `on` (P14 S2): measured as in shadow, plus the request budget, the boundary rebase and the
+ *  seeded recovery of a ChatGPT-plan session (`turn-context.ts`). */
+export type ContextMode = 'off' | 'shadow' | 'on';
 
 export function contextMode(): ContextMode {
   let raw: unknown;
   try { raw = settingStr(CONTEXT_MODE_SETTING); } catch { return 'off'; }
-  return typeof raw === 'string' && raw.trim().toLowerCase() === 'shadow' ? 'shadow' : 'off';
+  const v = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return v === 'shadow' || v === 'on' ? v : 'off';
 }

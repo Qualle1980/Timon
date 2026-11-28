@@ -47,7 +47,7 @@ export type {
   EnvValue, HostToolCallRequest, HostToolDescriptor, HostToolResult, ImageAttachment, LocalEnvPolicy, NormalizedEvent, OpenSpan, PermissionDecision, PermissionModel,
   PermissionRequest, PermissionWait, ProfileRuntime, ProviderConfig, ProviderRetryKind, ProviderRetryPayload, RateLimitReporting, RegisteredProfile, RemoteDialect,
   RemoteRequestMeasure, RemoteResumeState, RemoteSessionHost, RemoteSessionOpenArgs, RemoteSessionResume, SecretRef, SessionCapabilities,
-  SessionAnswer, SessionAskOutcome, SessionAskRequest, SessionDriver, SessionEnd, SessionHost, SessionInfo, SessionOpenArgs,
+  SessionAnswer, SessionAskOutcome, SessionAskRequest, SessionDriver, SessionSeed, SessionSeedItem, SessionEnd, SessionHost, SessionInfo, SessionOpenArgs,
   SessionQuestion, SessionQuestionOption, SessionStdio, SessionStore, SpanOp,
   SpanState, SpawnResult, TurnOutcome, UsageProbeOptions, UsageWindow,
 } from '../../../orchestrator/src/backends/types.js';

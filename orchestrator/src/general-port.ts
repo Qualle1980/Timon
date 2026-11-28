@@ -11,7 +11,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi, generalStore } from './db.js';
-import { loadConfig, respawnWithResume, sendToAgent, spawnAgent, steerMission, turnRetryPending } from './agent.js';
+import { loadConfig, rebaseAtBoundary, respawnWithResume, sendToAgent, spawnAgent, steerMission, turnRetryPending } from './agent.js';
 import { defaultBackendName } from './backends/index.js';
 import { attachmentsRefusal } from './backends/capabilities.js';
 import { durableTurnEnd, onSystemReceiptQueued, receiptOf, type GeneralTurnKey } from './general-turn.js';
@@ -226,6 +226,8 @@ async function pumpOnce(generalId: string): Promise<void> {
       if (cur.state === 'linked' || cur.state === 'reserved') await deliver(instance.id, cur);
       return;
     }
+    // P14 S2: the boundary between the turn that settled and the next receipt.
+    if (cur?.missionId) await boundary(generalId, cur);
     generalStore.setInflightTurn(generalId, null);
   }
   // A waiting steer goes first: it was meant for the turn that just ended, not after the others.
@@ -235,6 +237,15 @@ async function pumpOnce(generalId: string): Promise<void> {
   if (!next) return;
   generalStore.setInflightTurn(generalId, next.id);
   await deliver(generalId, next);
+}
+
+/** P14 S2: a rebase at this boundary when it is due (`rebaseAtBoundary`); never blocks the queue. */
+async function boundary(generalId: string, ended: TurnReceiptRow): Promise<void> {
+  try {
+    await rebaseAtBoundary(ended.missionId!, generalId, { kind: ended.kind, state: ended.state, answerEventId: ended.answerEventId });
+  } catch (err) {
+    console.warn(`[general] rebase of ${ended.missionId!.slice(0, 8)} skipped: ${(err as Error).message}`);
+  }
 }
 
 const keyOf = (t: TurnReceiptRow): GeneralTurnKey => ({ turnId: t.id, surface: t.surface, kind: t.kind });

@@ -195,6 +195,65 @@ function addUsage(sum, round) {
 }
 
 /**
+ * P14 S2: a seed the history may be replaced by — known item shapes only, no
+ * system role, and every function_call followed by exactly one
+ * function_call_output under the same call_id (and no output without its call).
+ * Returns copies, or null when the seed is not well formed.
+ *
+ * @param {unknown} seed
+ * @returns {import('./request.js').InputMessage[] | null}
+ */
+function seedItems(seed) {
+  if (!isObject(seed) || !Array.isArray(seed.items)) return null;
+  /** @type {import('./request.js').InputMessage[]} */
+  const out = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+  /** @type {string | null} */
+  let open = null;
+  for (const item of seed.items) {
+    if (!isObject(item)) return null;
+    if (item.type === 'function_call') {
+      if (open !== null || typeof item.call_id !== 'string' || item.call_id.length === 0 || seen.has(item.call_id)
+        || typeof item.name !== 'string' || typeof item.arguments !== 'string'
+        || (item.namespace !== undefined && typeof item.namespace !== 'string')) return null;
+      seen.add(item.call_id);
+      open = item.call_id;
+      out.push({
+        type: 'function_call', call_id: item.call_id, name: item.name,
+        ...(typeof item.namespace === 'string' ? { namespace: item.namespace } : {}),
+        arguments: item.arguments,
+      });
+      continue;
+    }
+    if (item.type === 'function_call_output') {
+      if (open === null || item.call_id !== open || typeof item.output !== 'string') return null;
+      open = null;
+      out.push({ type: 'function_call_output', call_id: item.call_id, output: item.output });
+      continue;
+    }
+    if (open !== null || item.type !== undefined || (item.role !== 'user' && item.role !== 'assistant')
+      || typeof item.content !== 'string') return null;
+    out.push({ role: item.role, content: item.content });
+  }
+  return open === null ? out : null;
+}
+
+/**
+ * P14 S2: the host's request budget, or null when it set none (or an unusable one).
+ *
+ * @param {unknown} budget
+ * @returns {{ maxRequestBytes: number; maxRoundOutputBytes: number } | null}
+ */
+function readBudget(budget) {
+  if (!isObject(budget)) return null;
+  const { maxRequestBytes, maxRoundOutputBytes } = budget;
+  if (typeof maxRequestBytes !== 'number' || !(maxRequestBytes > 0)
+    || typeof maxRoundOutputBytes !== 'number' || !(maxRoundOutputBytes > 0)) return null;
+  return { maxRequestBytes, maxRoundOutputBytes };
+}
+
+/**
  * @param {import('@timon-ai/sdk/provider').ProviderRuntime} runtime
  * @param {ChatgptPlanDialectOptions} options
  * @returns {import('@timon-ai/sdk/provider').RemoteDialect}
@@ -229,6 +288,8 @@ export function createChatgptPlanDialect(runtime, options) {
     const measureHook = typeof host.measureRequest === 'function' ? host.measureRequest.bind(host) : null;
     const meter = measureHook ? (options.createRequestMeter ?? createRequestMeter)() : null;
     let turnSeq = 0;
+    // P14 S2 (on): checked before every request; absent = none (off and shadow send as before).
+    const budget = readBudget(host.contextBudget);
 
     const cancelledResult = () => {
       const base = events.resultSuccessEvent();
@@ -386,6 +447,8 @@ export function createChatgptPlanDialect(runtime, options) {
         running = ctrl;
         /** @type {import('./errors.js').UsageFigures | null} */
         let usage = null;
+        /** UTF-8 bytes of the tool outputs the round before added (P14 S2 cap). */
+        let roundOutputBytes = 0;
         try {
           for (let round = 0; ; round += 1) {
             if (ctrl.signal.aborted) return cancelled();
@@ -419,6 +482,19 @@ export function createChatgptPlanDialect(runtime, options) {
             // SIWC guidance: serialize tool calls locally and say so.
             body.parallel_tool_calls = false;
             pending = null;
+            if (budget) {
+              // Never cut silently: a request that does not fit is not sent at all.
+              const requestBytes = Buffer.byteLength(JSON.stringify(body), 'utf8');
+              if (requestBytes > budget.maxRequestBytes || roundOutputBytes > budget.maxRoundOutputBytes) {
+                rollback();
+                return failTurn(
+                  'context_over_budget',
+                  roundOutputBytes > budget.maxRoundOutputBytes
+                    ? `The tool results of one round (${roundOutputBytes} bytes) exceed the context budget of ${budget.maxRoundOutputBytes} bytes; the turn was stopped.`
+                    : `The request (${requestBytes} bytes) exceeds the context budget of ${budget.maxRequestBytes} bytes; the turn was stopped.`,
+                );
+              }
+            }
             if (meter) {
               // A measurement that cannot be taken is dropped; the request is sent regardless.
               try {
@@ -497,6 +573,7 @@ export function createChatgptPlanDialect(runtime, options) {
               messages.push({ role: 'assistant', content: outcome.text });
               host.emit(events.assistantTextEvent(outcome.text));
             }
+            roundOutputBytes = 0;
             for (const call of outcome.calls) {
               if (ctrl.signal.aborted) return cancelled();
               // The original item stays in the history (without the item id:
@@ -505,6 +582,7 @@ export function createChatgptPlanDialect(runtime, options) {
               const answer = await runToolCall(call, ctrl.signal);
               const output = JSON.stringify(answer.forModel);
               messages.push({ type: 'function_call_output', call_id: call.call_id, output });
+              roundOutputBytes += Buffer.byteLength(output, 'utf8');
               host.emit(events.toolResultEvent({ toolUseId: call.call_id, content: output, isError: answer.isError }));
             }
           }
@@ -529,6 +607,20 @@ export function createChatgptPlanDialect(runtime, options) {
 
       async cancel() {
         running?.abort();
+      },
+
+      /**
+       * P14 S2: replace the history by Timon's seed, only while idle. The
+       * developer message and the tools fixed at open stay as they are.
+       * @param {import('@timon-ai/sdk/provider').SessionSeed} seed
+       */
+      async rebase(seed) {
+        if (closed || !info || running) return false;
+        const items = seedItems(seed);
+        if (!items) return false;
+        messages.length = 0;
+        messages.push(...items);
+        return true;
       },
 
       close() {

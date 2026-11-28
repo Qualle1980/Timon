@@ -201,7 +201,7 @@ test('the table holds no text column besides ids, hash and enums (wrong: a conte
   assert.deepEqual(text, ['backend', 'mission_id', 'outcome', 'prefix_hash', 'session_id', 'turn_key', 'usage_status']);
 });
 
-test('mode: off by default, shadow when set, anything else off (wrong: default on, or "on" accepted in S0)', () => {
+test('mode: off by default, shadow or on (S2) when set, anything else off (wrong: default on, or an unknown value accepted)', () => {
   delete process.env[CONTEXT_MODE_SETTING];
   setSetting(CONTEXT_MODE_SETTING, null);
   invalidateSettingsCache();
@@ -209,6 +209,8 @@ test('mode: off by default, shadow when set, anything else off (wrong: default o
   setSetting(CONTEXT_MODE_SETTING, 'shadow');
   assert.equal(contextMode(), 'shadow');
   setSetting(CONTEXT_MODE_SETTING, 'on');
+  assert.equal(contextMode(), 'on');
+  setSetting(CONTEXT_MODE_SETTING, 'budget');
   assert.equal(contextMode(), 'off');
   setSetting(CONTEXT_MODE_SETTING, 'SHADOW ');
   assert.equal(contextMode(), 'shadow');
