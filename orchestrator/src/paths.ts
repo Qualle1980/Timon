@@ -206,6 +206,9 @@ export const LICENSE_STATE_FILE = join(TIMON_HOME, 'license.state.json');
  *  data under its own consent, never exported nor shown to a mission. */
 export const PARTNER_LEADS_FILE = join(TIMON_HOME, 'partner-leads.json');
 
+/** Obsidian adapter state (P17): proposals, ledger of approved writes, snapshots taken before a write. */
+export const VAULT_DIR = join(TIMON_HOME, 'vault');
+
 export const projectDir = (slug: string) => join(PROJECTS_DIR, slug);
 export const projectRolesFile = (slug: string) => join(projectDir(slug), 'roles.json');
 export const projectMetaFile = (slug: string) => join(projectDir(slug), 'meta.json');
@@ -232,7 +235,7 @@ export const ZONES = {
   config: [
     'agents', 'projects', 'skills', 'mcp', 'memory', 'roles.json', 'apps', 'uploads',
     'timon.config.json', 'plugins', 'plugins-data', 'backends', 'notification-sounds', 'trash',
-    'legacy-account-tables.json',
+    'legacy-account-tables.json', 'vault',
   ],
   /** NEVER exported, never logged. */
   secrets: ['secrets.env', 'remote-key', 'remote.db', 'daemon-token', 'update-token', 'plugin-token-key', 'secret-key', 'secret-key.next', 'secret-key.location', 'license.jwt', 'device-id', 'install-id', 'license.key', 'license.state.json', 'license.enrollment-secret', 'partner-leads.json'],

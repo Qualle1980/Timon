@@ -173,3 +173,39 @@ test('a custom openai-responses provider never takes the Codex account levels', 
     delete process.env['CODEX_HOME'];
   }
 });
+
+test('levels discovery reported win over the models.dev snapshot, and a saved local label still wins (wrong: the snapshot, or saving the list, hides what the account reported)', async (t) => {
+  t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected network'); });
+  const { registerProfile } = await import('./registry.js');
+  const { saveBackendOverlay } = await import('./overlays.js');
+  const { db } = await import('../db.js');
+  // A custom plugin profile, as ChatGPT Plan is: the snapshot is consulted for it.
+  const release = registerProfile('reasoning-pin', {
+    id: 'pin-plan', dialect: 'claude', label: 'Pin plan', custom: true,
+    models: [{ slug: 'qwen3.8-max', label: 'qwen3.8-max' }], defaultModel: 'qwen3.8-max',
+  });
+  try {
+    const of = (slug: string) => catalogBackend('pin-plan')!.models.find((m) => m.slug === slug);
+    assert.equal(of('qwen3.8-max')?.reasoning?.source, 'catalog', 'before discovery, the snapshot is all there is');
+    const profile = activeProfiles().find(({ profile: p }) => p.id === 'pin-plan')!.profile;
+    await refreshModels(profile, true, async () => [
+      { slug: 'qwen3.8-max', supportedReasoningLevels: ['low', 'high'] },
+      { slug: 'claude-sonnet-4.6', supportedReasoningLevels: ['low', 'medium', 'xhigh'] },
+    ]);
+    // The person renames both: one the profile lists, one only discovery found (a local addition).
+    saveBackendOverlay('pin-plan', { models: [{ slug: 'qwen3.8-max', label: 'Qwen mine' }, { slug: 'claude-sonnet-4.6', label: 'Sonnet mine' }] });
+    for (const [slug, label, levels] of [
+      ['qwen3.8-max', 'Qwen mine', ['low', 'high']],
+      ['claude-sonnet-4.6', 'Sonnet mine', ['low', 'medium', 'xhigh']],
+    ] as const) {
+      const model = of(slug)!;
+      assert.equal(model.label, label, `${slug}: the local label wins`);
+      assert.deepEqual(model.supportedReasoningLevels, levels, `${slug}: the discovered levels feed the slider`);
+      assert.deepEqual(model.reasoning, { source: 'agent', thinks: true, controls: [{ type: 'levels', values: [...levels] }] },
+        `${slug}: discovery, not the snapshot`);
+    }
+  } finally {
+    release();
+    db.prepare('DELETE FROM backend_overlays').run();
+  }
+});

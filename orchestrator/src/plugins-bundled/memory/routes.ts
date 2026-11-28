@@ -23,6 +23,7 @@ import {
   requestMayWriteGlobalOrCore,
   viewerFromRequest,
 } from '../../users/identity.js';
+import { registerVaultRoutes } from './vault-routes.js';
 import { recordWriteOrigin } from '../../write-origin.js';
 import { promptRewriteRefusal, rejectOverride } from '../../users/privileged-overrides.js';
 import { scopedDb } from '../../users/scoped-db.js';
@@ -182,6 +183,7 @@ function rejectUnlessMemoryWrite(req: Request, res: Response): boolean {
 }
 
 export function registerRoutes(app: Router): void {
+  registerVaultRoutes(app);
   // The writer of an agent, for the `agent_*` events its write causes.
   app.use('/api/agents', recordWriteOrigin);
   normalizeAgentNameParam(app);

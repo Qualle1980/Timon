@@ -41,7 +41,9 @@ export function mergeModelPreferences(
   const available = (discovered ?? base).filter((model) => !gone.has(model.slug));
   const merged = new Map(available.map((model) => [model.slug, { ...model, ...known.get(model.slug) }]));
   for (const model of base) {
-    if (model.addedAt !== undefined && !gone.has(model.slug)) merged.set(model.slug, model);
+    // Local wins field by field; what discovery reported (the account's
+    // reasoning levels) stays underneath instead of being dropped.
+    if (model.addedAt !== undefined && !gone.has(model.slug)) merged.set(model.slug, { ...merged.get(model.slug), ...model });
   }
   const local = preferences ?? [];
   const result: CatalogModel[] = [];

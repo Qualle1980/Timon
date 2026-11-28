@@ -58,6 +58,10 @@ const t = createTranslator({
     networkTimeout: 'Network request timed out',
     networkAborted: 'Network request was interrupted',
     networkDetail: '{summary} — {message}',
+    sharedWith: 'Shared with {name} · last read {time}',
+    manageUsage: 'Manage usage',
+    staleSince: 'Last known usage from {time} — refresh unavailable',
+    sourceUnavailable: 'Usage is read through {name}, which is not available here.',
   },
   fr: {
     title: 'Quotas LLM',
@@ -147,7 +151,35 @@ const t = createTranslator({
     networkAborted: '网络请求已中断',
     networkDetail: '{summary} — {message}',
   },
+  // Only the lines of the shared quota so far; every other key falls back to English.
+  de: {
+    sharedWith: 'Gemeinsam mit {name} · zuletzt gelesen {time}',
+    manageUsage: 'Verbrauch verwalten',
+    staleSince: 'Letzter bekannter Verbrauch von {time} — Aktualisierung nicht möglich', // french-ok: German column of the table (the guard exempts fr only)
+    sourceUnavailable: 'Der Verbrauch wird über {name} gelesen, das hier nicht verfügbar ist.', // french-ok: German column of the table (the guard exempts fr only)
+  },
 })
+
+/**
+ * Entries whose figures are another backend's (`sharedWith`): the name the line
+ * shows, and the provider's own page where that pool is managed. Only a page
+ * that SHOWS usage — never one that buys credits or resets a limit.
+ */
+const SHARED_SOURCES = {
+  codex: { name: 'Codex', usagePage: 'https://chatgpt.com/settings/usage' },
+}
+
+function sharedSource(id) {
+  return Object.hasOwn(SHARED_SOURCES, id) ? SHARED_SOURCES[id] : { name: id, usagePage: null }
+}
+
+/** `HH:MM` in the reader's locale, or null for a missing or invalid time. */
+function clockLabel(value) {
+  if (value === null || value === undefined) return null
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return null
+  return new Intl.DateTimeFormat(getLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }).format(date)
+}
 
 // Same drawing as `icon.svg` (the gallery picto): the widget window shows it.
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" stroke-opacity=".35"/><path d="M12 4a8 8 0 0 1 7.2 11.5"/><path d="M12 8.5V12l2.5 1.5"/></svg>'
@@ -394,7 +426,8 @@ function Bar({ value, warning, critical }) {
     }))
 }
 
-function QuotaRows({ entries, compact = false, warning = 70, critical = 90 }) {
+/** Exported for the tests, which render the rows without a platform around them. */
+export function QuotaRows({ entries, compact = false, warning = 70, critical = 90 }) {
   return h('div', { className: 'flex flex-col gap-1' }, entries.map((entry) => {
     const windows = Object.entries((entry.usage && entry.usage.windows) || {}).filter(([, w]) => w)
     const extra = entry.usage && entry.usage.extra
@@ -428,19 +461,56 @@ function QuotaRows({ entries, compact = false, warning = 70, critical = 90 }) {
           // quota must never look alike. A missing CLI session is idle, not
           // an error — no destructive colour, no retry copy.
           : h('div', { className: 'mt-1 text-muted-foreground', style: SMALL },
-            entry.state === 'disconnected'
-              ? h('div', { role: 'status' },
-                h('p', null, t('notSignedIn')),
-                h('p', { className: 'mt-0.5' }, entry.backend === 'grok' ? t('connectGrok')
-                  : entry.backend === 'copilot' ? t('connectCopilot')
-                  : entry.backend === 'codex' ? t('connectCodex')
-                  : entry.backend === 'claude' ? t('connectClaude') : t('connect')))
-              : h('p', null, entry.state === 'unsupported' ? t('unsupported') : t('unavailable')),
+            entry.state === 'source_unavailable'
+              // The pool is read through another backend that is not here: no
+              // sign-in would help, so none is asked for.
+              ? h('p', { role: 'status' }, t('sourceUnavailable', { name: sharedSource(entry.sharedWith).name }))
+              : entry.state === 'disconnected'
+                ? h(SignInHint, { backend: entry.sharedWith || entry.backend })
+                : h('p', null, entry.state === 'unsupported' ? t('unsupported') : t('unavailable')),
             entry.error && entry.state !== 'disconnected'
               ? h('p', { className: 'mt-0.5 break-words text-destructive' },
                 t('errorDetail', { message: errorLabel(entry.error) }))
-              : null)))
+              : null),
+        measured ? h(UsageNote, { entry }) : null))
   }))
+}
+
+/** A missing CLI session, and the command that ends it. A shared entry asks for
+ *  its source's sign-in: that is the session its figures come from. */
+function SignInHint({ backend }) {
+  return h('div', { role: 'status' },
+    h('p', null, t('notSignedIn')),
+    h('p', { className: 'mt-0.5' }, backend === 'grok' ? t('connectGrok')
+      : backend === 'copilot' ? t('connectCopilot')
+      : backend === 'codex' ? t('connectCodex')
+      : backend === 'claude' ? t('connectClaude') : t('connect')))
+}
+
+/**
+ * Muted lines under the bars: when a kept reading was made (stale), and whose
+ * pool a shared entry shows with a link to the page that manages it. The time
+ * of a stale entry is the reading it keeps, not the probe that just failed.
+ */
+function UsageNote({ entry }) {
+  const staleTime = entry.stale ? clockLabel(entry.staleAt) : null
+  const shared = entry.sharedWith ? sharedSource(entry.sharedWith) : null
+  const sharedTime = entry.stale ? staleTime : clockLabel(entry.readAt)
+  if (!staleTime && !(shared && sharedTime)) return null
+  return h('div', { className: 'mt-1.5 space-y-0.5 text-muted-foreground', style: SMALL },
+    staleTime ? h('p', null, t('staleSince', { time: staleTime })) : null,
+    shared && sharedTime
+      ? h('p', { className: 'flex flex-wrap items-baseline justify-between gap-x-3' },
+        h('span', null, t('sharedWith', { name: shared.name, time: sharedTime })),
+        shared.usagePage
+          ? h('a', {
+            href: shared.usagePage,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            className: 'underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+          }, t('manageUsage'))
+          : null)
+      : null)
 }
 
 function QuotaHistory({ history, visibleBackends }) {

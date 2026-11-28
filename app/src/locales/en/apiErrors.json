@@ -639,6 +639,22 @@
     "general_decision_invalid": "The decision could not be read. Open the plan again and decide there.",
     "general_step_invalid": "A step of the plan would create a task you cannot create. The General must change it.",
     "general_repo_agent_mismatch": "No agent works in the folder of this project. Set one up for the project first.",
-    "general_inventory_failed": "The code search did not complete. The General tries again."
+    "general_inventory_failed": "The code search did not complete. The General tries again.",
+    "vault_off": "The Obsidian vault is not set up. Choose its folder in the settings (Obsidian vault path).",
+    "vault_failed": "The Obsidian vault could not complete this request.",
+    "vault_refused": "The Obsidian vault refused this change.",
+    "vault_proposal_not_found": "This vault proposal does not exist any more.",
+    "vault_proposal_stale": "The note changed since this proposal was made. Ask for a fresh proposal.",
+    "vault_proposal_decided": "This vault proposal has already been decided.",
+    "vault_changed": "The vault folder changed since this proposal was made. Ask for a fresh proposal.",
+    "vault_delete_blocked": "Deleting notes from the vault is not allowed here.",
+    "vault_path_outside_vault": "This path lies outside the Obsidian vault.",
+    "vault_path_protected": "This part of the vault is protected and cannot be changed.",
+    "vault_path_invalid": "This is not a valid note path in the vault.",
+    "vault_content_invalid": "The note content is not valid.",
+    "vault_content_too_large": "The note is too large to propose.",
+    "vault_no_change": "The proposal would not change the note.",
+    "vault_rationale_required": "Say why the note should change: a proposal needs a reason.",
+    "vault_secret_detected": "The note seems to contain a secret, so it was not proposed. Remove the secret and try again."
   }
 }

@@ -77,6 +77,8 @@ export type CatalogBackend = {
   /** Can the backend report the ACCOUNT's usage? False → the UI
    *  shows no quota gauge rather than a gauge at zero. */
   accountUsage: boolean;
+  /** Backend whose probe measures this entry's quota (see `BackendProfile.usageFrom`). */
+  usageFrom?: string;
   /** Does the session survive the death of the process (see `Backend.sessionResumable`)?
    *  False → cutting a turn is a HARD stop: the UI must warn before
    *  offering it, instead of promising a resume the CLI will refuse. */
@@ -303,7 +305,11 @@ function staticCatalogEntries(): CatalogBackend[] {
     // may exist, but it measures the first-party account (see
     // `claudeDialect.accountUsage`, which returns null in that case). So it is announced
     // as absent instead of promising a gauge that will stay empty.
-    accountUsage: !!dialect.accountUsage && !profile.custom,
+    // A profile that shares another backend's pool (`usageFrom`) and has no probe
+    // of its own is measured by that backend's probe, so it has a gauge even when
+    // it is custom. A probe of its own wins: `usageFrom` is then not carried.
+    accountUsage: ownAccountUsage(dialect, profile) || !!profile.usageFrom,
+    ...(profile.usageFrom && !ownAccountUsage(dialect, profile) ? { usageFrom: profile.usageFrom } : {}),
     ...(dialect.permissionsByAgent?.(profile.id) ? { selfManagedPermissions: true } : {}),
     ...(dialect.appliesPermissionMode ? { permissionModeApplied: true } : {}),
     ...(dialect.supportedPermissionModes ? { supportedPermissionModes: [...dialect.supportedPermissionModes] } : {}),
@@ -319,6 +325,13 @@ function staticCatalogEntries(): CatalogBackend[] {
     ...productHints(profile.id),
   }));
   return staticCatalog;
+}
+
+/** Whether the profile is measured by its own dialect probe: a custom profile is
+ *  redirected to a third-party endpoint, so the dialect's probe would measure the
+ *  first-party account instead (see `staticCatalogEntries`). */
+function ownAccountUsage(dialect: { accountUsage?: unknown }, profile: BackendProfile): boolean {
+  return !!dialect.accountUsage && !profile.custom;
 }
 
 /** What the provider of `dialect` marked as unverified, copied: the catalogue is served as is. */
