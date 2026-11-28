@@ -195,7 +195,13 @@ export async function recordInventoryEvidence(ctx: Ctx, body: Record<string, unk
   const entries = plan.scope.repos.filter((r) => r.repo === repo);
   if (entries.length === 0) return fail(400, 'general_repo_not_in_scope', `repo ${repo || '(none)'} is not in the plan's scope`);
   const repoPath = planRepoPath(plan, repo);
-  if (!repoPath) return fail(409, 'general_repo_unavailable', `the working directory of project ${repo} is not reachable or is not the checkout the plan was made for. ${repoUnavailableWayOut(repo)}`);
+  if (!repoPath) {
+    // A registered project whose checkout moved: revising the plan with the same repo binds it to the current one (toSteps).
+    const wayOut = projectPath(repo) !== null
+      ? `Its checkout moved since the plan was made: revise the plan with the same repo ${repo} to bind it to the current checkout, then search again.`
+      : repoUnavailableWayOut(repo);
+    return fail(409, 'general_repo_unavailable', `the working directory of project ${repo} is not reachable or is not the checkout the plan was made for. ${wayOut}`);
+  }
   const tasks = dbApi.listTasks(undefined, { id: ctx.ownerUserId, isSuperadmin: false });
   const out: { id: string; kind: EvidenceKind; subject: string }[] = [];
   const summary: unknown[] = [];

@@ -25,7 +25,7 @@ const { hashPassword } = await import('./users/password.js');
 const { issueMissionApiToken } = await import('./users/api-tokens.js');
 const { createDaemonAuthMiddleware } = await import('./plugins-bundled/http/auth.js');
 const { registerGeneralEvidenceRoutes } = await import('./plugins-bundled/general/evidence-routes.js');
-const { createProject } = await import('./projects.js');
+const { createProject, readMeta, writeMeta } = await import('./projects.js');
 const { setSetting, invalidateSettingsCache } = await import('./settings.js');
 
 function mode(v: string): void { setSetting('TIMON_GENERAL', v); invalidateSettingsCache(); }
@@ -399,4 +399,26 @@ test('p13s4codex1 M3: a .git folder whose commondir points to another repository
   const r = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], repo: 'evcommondir' }] });
   assert.equal(r.status, 400, JSON.stringify(r.body));
   assert.equal(r.body.code, 'general_repo_unavailable');
+});
+
+test('p14leancodex1 L4: a moved checkout of a registered project says to revise the plan with the same repo (wrong: register it or pick another)', async () => {
+  const repoAt = (prefix: string): string => {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+    writeFileSync(join(dir, 'retry.ts'), 'export const x = 1;\n');
+    execFileSync('git', ['-C', dir, '-c', 'user.email=t@example.com', '-c', 'user.name=t', 'add', '.']);
+    execFileSync('git', ['-C', dir, '-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '-m', 'init']);
+    return dir;
+  };
+  createProject('evmoved', { name: 'evmoved', cwd: repoAt('timon-general-evidence-before-') });
+  const first = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], repo: 'evmoved' }] });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  writeMeta('evmoved', { ...readMeta('evmoved'), cwd: repoAt('timon-general-evidence-after-') });
+  const r = await post('/api/general/evidence/inventory', { planId: first.body.plan.id, repo: 'evmoved', queries: ['export'] });
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'general_repo_unavailable');
+  const message = JSON.stringify(r.body);
+  assert.match(message, /revise the plan/i);
+  assert.match(message, /same repo/i);
+  assert.doesNotMatch(message, /register project/i);
 });
