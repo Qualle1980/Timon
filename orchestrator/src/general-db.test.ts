@@ -9,9 +9,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 
-const { db, dbApi, generalStore } = await import('./db.js');
+const { db, dbApi, generalStore, attachEventsArchive } = await import('./db.js');
 const { bus } = await import('./bus.js');
-const { GENERAL_SCHEMA_SQL, GENERAL_TABLES, initGeneralSchema, migrateGeneralSessions } = await import('./general/schema.js');
+const {
+  GENERAL_SCHEMA_SQL, GENERAL_TABLES, HELD_BACKFILL_ARCHIVE, HELD_BACKFILL_MAIN, initGeneralSchema, migrateGeneralSessions,
+} = await import('./general/schema.js');
 const { GeneralNoDirectWorkError, GeneralLinkError } = await import('./general/store.js');
 const { deriveScope, scopeDigest } = await import('./general/scope.js');
 type PlanStep = import('./general/types.js').PlanStep;
@@ -54,7 +56,7 @@ test('6: every General table exists after db.ts opens the database', () => {
   // Catches: a §3.1/§2.2 table forgotten in the schema (e.g. general_step_checks or general_turns).
   const names = tableNames(db);
   for (const t of GENERAL_TABLES) assert.ok(names.has(t), `${t} missing`);
-  assert.equal(GENERAL_TABLES.length, 17);
+  assert.equal(GENERAL_TABLES.length, 18);
 });
 
 test('6: the schema change is purely additive (only CREATE ... IF NOT EXISTS on general_* names)', () => {
@@ -124,26 +126,64 @@ function preOwnershipDb(name: string): Database.Database {
   return old;
 }
 
-test('upgrade: a General session marked in general_own_sessions keeps its owner (wrong: the new table starts empty)', () => {
+test('upgrade: a marker in general_own_sessions grants no ownership (wrong: the marker preceded the fresh session)', () => {
   const old = preOwnershipDb('pre-ownership.db');
   initGeneralSchema(old);
   migrateGeneralSessions(old);
-  migrateGeneralSessions(old); // second boot: idempotent
-  const owners = old.prepare(`SELECT mission_id, session_id, marked_at FROM general_session_owners ORDER BY mission_id`).all();
-  // The inherited session a failed fresh start left behind is not handed to the General.
-  assert.deepEqual(owners, [{ mission_id: 'g-own', session_id: 's-own', marked_at: 7 }]);
+  migrateGeneralSessions(old); // second boot
+  // Neither the General that reported its own session nor the one whose fresh start failed owns one:
+  // the marker was written before the provider reported a session, so it proves nothing.
+  assert.deepEqual(old.prepare(`SELECT mission_id, session_id FROM general_session_owners`).all(), []);
   assert.equal(tableNames(old).has('general_own_sessions'), false, 'the old marker table is gone');
   old.close();
 });
 
 test('upgrade: every session a General mission held before the upgrade is recorded (wrong: only the session it holds now)', () => {
   const old = preOwnershipDb('pre-held.db');
+  // A non-init event naming a session is not read: only init events report the session.
+  old.prepare(`INSERT INTO events (mission_id, type, timestamp, payload) VALUES ('g-moved', 'result', 2, ?)`)
+    .run(JSON.stringify({ type: 'result', session_id: 's-result' }));
   initGeneralSchema(old);
   migrateGeneralSessions(old);
   const held = (old.prepare(`SELECT session_id FROM general_held_sessions ORDER BY session_id`).all() as { session_id: string }[])
     .map((r) => r.session_id);
   assert.deepEqual(held, ['s-new', 's-own', 's-prev', 's-shared', 's-thread']);
   old.close();
+});
+
+test('upgrade: the held-session backfill runs once (wrong: every boot re-reads the events)', () => {
+  const old = preOwnershipDb('pre-once.db');
+  initGeneralSchema(old);
+  migrateGeneralSessions(old, 11);
+  assert.deepEqual(old.prepare(`SELECT k, done_at FROM general_migration_state`).all(),
+    [{ k: HELD_BACKFILL_MAIN, done_at: 11 }]);
+  // An init event that only a re-read would find: the second boot must not read events again.
+  old.prepare(`INSERT INTO events (mission_id, type, timestamp, payload) VALUES ('g-moved', 'system', 3, ?)`)
+    .run(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's-second-boot' }));
+  migrateGeneralSessions(old, 12);
+  assert.equal(old.prepare(`SELECT 1 FROM general_held_sessions WHERE session_id = 's-second-boot'`).get(), undefined);
+  assert.deepEqual(old.prepare(`SELECT k, done_at FROM general_migration_state`).all(),
+    [{ k: HELD_BACKFILL_MAIN, done_at: 11 }]);
+  old.close();
+});
+
+test('upgrade: a General session found only in the event archive is barred to ordinary missions (wrong: hot events only)', () => {
+  dbApi.createMission('m-arch-chat', 'arch-agent', 'chat', { channel: 'web', meta: {} }, 'u-arch');
+  dbApi.createMission('m-arch-general', 'arch-agent', 'conversation', { channel: 'general', meta: {} }, 'u-arch');
+  generalStore.ensureInstance({ id: 'g-arch', ownerUserId: 'u-arch', agentName: 'arch-agent', now });
+  generalStore.linkGeneralMission({ generalId: 'g-arch', missionId: 'm-arch-general', now });
+  // The legacy General carried on the chat's session; that init event now lives only in the archive.
+  const file = join(process.env.TIMON_HOME!, 'archive-held.db');
+  const archive = new Database(file);
+  archive.exec(`CREATE TABLE events (id INTEGER PRIMARY KEY, mission_id TEXT NOT NULL, type TEXT NOT NULL,
+    timestamp INTEGER NOT NULL, payload TEXT NOT NULL)`);
+  archive.prepare(`INSERT INTO events (id, mission_id, type, timestamp, payload) VALUES (900001, 'm-arch-general', 'system', 1, ?)`)
+    .run(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's-arch-chat' }));
+  archive.close();
+  assert.equal(dbApi.isGeneralSession('s-arch-chat'), false);
+  attachEventsArchive(file);
+  assert.equal(dbApi.isGeneralSession('s-arch-chat'), true);
+  assert.ok(db.prepare(`SELECT 1 FROM general_migration_state WHERE k = ?`).get(HELD_BACKFILL_ARCHIVE));
 });
 
 test('a session a General mission held stays a General session after it moves on (wrong: only the current holder counts)', () => {

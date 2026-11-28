@@ -83,7 +83,9 @@ import {
   type ThreadTokenTotals, type TurnUsage, type TurnUsageRow,
 } from './turn-usage.js';
 import { baseBackendId, splitBackendInstance } from './backends/instance-id.js';
-import { initGeneralSchema, migrateGeneralSessions } from './general/schema.js';
+import {
+  backfillGeneralHeldSessionsFromArchive, initGeneralSchema, migrateGeneralSessions,
+} from './general/schema.js';
 import {
   createGeneralStore, GeneralNoDirectWorkError, type GeneralLink,
 } from './general/store.js';
@@ -2323,7 +2325,7 @@ initTurnUsage(db);
 // P13 General (design §3.1, §2.2): new general_* tables only, `CREATE ... IF NOT EXISTS`.
 // Purely additive — an older daemon ignores them — so NOT in DESTRUCTIVE_MIGRATIONS.
 initGeneralSchema(db);
-// Session ownership of an older build: markers move to the session, held sessions are recorded.
+// Session bookkeeping of an older build: the unreleased marker table goes, held sessions are recorded once.
 migrateGeneralSessions(db);
 /** The General's tables; callers publish on the bus after its transactions commit (§3.2). */
 export const generalStore = createGeneralStore(db);
@@ -3691,6 +3693,8 @@ CREATE TABLE IF NOT EXISTS archive.events (
 CREATE INDEX IF NOT EXISTS archive.idx_events_mission ON events(mission_id, id);
 `);
   ensureChatViewIndex('archive');
+  // Once per database: sessions a General reported in events that were already archived.
+  backfillGeneralHeldSessionsFromArchive(db);
   listEventsUnionStmt = db.prepare(
     `SELECT id, mission_id, type, timestamp, payload FROM events WHERE mission_id = ?
      UNION ALL
