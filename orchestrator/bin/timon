@@ -834,6 +834,8 @@ Agents & missions:
                                          never above your own level, others need agents:privileged-config)
   timon mission egress <id> [--limit N] [--before ID]
                                          outbound connections the mission made through the egress proxy (off by default)
+  timon mission export <id> [--out FILE] [--max-bytes N]
+                                         redacted audit trail of one mission as JSON lines (owner only)
 
 Skills (~/.timon/skills/<id>/SKILL.md):
   timon skill list                        list installed skills
@@ -2004,6 +2006,42 @@ async function cmdMissionEgress(argv) {
   process.stdout.write(JSON.stringify(j, null, 2) + '\n');
 }
 
+/** `timon mission export <id>` — the mission's redacted audit trail (P22 S5),
+ *  JSON lines. The route redacts and holds the access rule (owner, or the
+ *  mission's own token); the CLI only writes the body to stdout or --out. A
+ *  file is whole only when its last line is `{"kind":"end","complete":true…}`. */
+async function cmdMissionExport(argv) {
+  const out = takeFlag(argv, 'out');
+  const maxBytes = takeFlag(argv, 'max-bytes');
+  const id = argv[0];
+  if (!id) {
+    process.stderr.write('usage: timon mission export <mission_id> [--out FILE] [--max-bytes N]\n');
+    process.exit(64);
+  }
+  const qs = maxBytes !== undefined ? `?max_bytes=${encodeURIComponent(maxBytes)}` : '';
+  const path = `/api/missions/${encodeURIComponent(id)}/export${qs}`;
+  const r = await fetch(API + path, { headers: { ...timonHeaders() } });
+  const text = await r.text();
+  if (!r.ok) {
+    process.stderr.write(`timon GET ${path} → ${r.status}\n`);
+    const line = refusalText(text);
+    if (line !== text) process.stderr.write(`${line}\n`);
+    process.stderr.write(`${text}\n`);
+    process.exitCode = 2;
+    return;
+  }
+  const last = text.trimEnd().split('\n').at(-1) ?? '';
+  let complete = false;
+  try { complete = JSON.parse(last).complete === true; } catch { /* no end line */ }
+  if (out) {
+    fs.writeFileSync(out, text, { mode: 0o600 });
+    process.stderr.write(`${out}: ${Buffer.byteLength(text)} bytes\n`);
+  } else {
+    process.stdout.write(text);
+  }
+  if (!complete) process.stderr.write('warning: export cut at the size cap (see the last line, "omitted"); raise --max-bytes\n');
+}
+
 async function cmdMission(argv) {
   const [sub, ...rest] = argv;
   switch (sub) {
@@ -2019,8 +2057,10 @@ async function cmdMission(argv) {
       return cmdMissionPermissionMode(rest);
     case 'egress':
       return cmdMissionEgress(rest);
+    case 'export':
+      return cmdMissionExport(rest);
     default:
-      process.stderr.write('usage: timon mission <summarize|fork|search|reindex|permission-mode|egress> …\n');
+      process.stderr.write('usage: timon mission <summarize|fork|search|reindex|permission-mode|egress|export> …\n');
       process.exit(64);
   }
 }

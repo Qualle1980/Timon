@@ -96,6 +96,7 @@
     "agent_file_refused": "This file operation was refused: {detail}",
     "graph_query_invalid": "Name a mission, a task or a routine, and its id.",
     "invalid_query": "The query is invalid.",
+    "mission_export_failed": "The mission export could not be redacted safely, so nothing was exported.",
     "mission_not_found": "This mission no longer exists.",
     "mission_not_running": "No agent is running for this mission.",
     "turn_in_progress": "A turn is in progress: wait for it to finish, or stop it, before sending.",
