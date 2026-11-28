@@ -82,7 +82,8 @@ after(() => {
 
 function mode(value: 'on' | null): void {
   setSetting('TIMON_CONTEXT_MODE', value);
-  setSetting('TIMON_CONTEXT_THRESHOLD_TOKENS', value ? 1 : null);
+  // The lowest threshold the setting allows (16 000 tokens = 64 000 bytes of history).
+  setSetting('TIMON_CONTEXT_THRESHOLD_TOKENS', value ? '16000' : null);
   invalidateSettingsCache();
 }
 
@@ -116,26 +117,34 @@ async function general() {
   return { say };
 }
 
+// 19 000 × '€' = 57 000 bytes: one message stays under the 64 000-byte threshold, two turns pass it.
+const big = (tag: string) => `${tag} question ${'€'.repeat(19_000)} ${tag} end`;
+
 test('on: after an answered person turn over the threshold, the next turn carries the seed, then its message once; prefix unchanged', async () => {
   mode('on');
   const { say } = await general();
   const before = bodies.length;
-  const first = await say('alpha question');
-  await say('beta question');
-  const [a, b] = bodies.slice(before);
-  assert.ok(a && b, 'two requests');
-  assert.deepEqual(userTexts(a), ['alpha question']);
-  const texts = userTexts(b);
-  assert.equal(texts.length, 2, JSON.stringify(texts));
+  const first = await say(big('alpha'));
+  const second = await say(big('beta'));
+  await say('gamma question');
+  await say('delta question');
+  const [a, b, c, d] = bodies.slice(before);
+  assert.ok(a && b && c && d, 'four requests');
+  assert.deepEqual(userTexts(a), [big('alpha')]);
+  assert.equal(userTexts(b).length, 2, 'under the threshold after alpha (its fixed prefix not counted): no rebase yet');
+  assert.equal(b.input.some((i) => i.role === 'assistant'), true);
+  const texts = userTexts(c);
+  assert.equal(texts.length, 2, JSON.stringify(texts.map((t) => t.length)));
   assert.match(texts[0]!, /^\[Timon context, rebuilt by Timon from its records through event \d+/);
-  assert.match(texts[0]!, /alpha question/);
-  assert.equal(texts[1], 'beta question');
-  assert.equal(b.input.some((i) => i.role === 'assistant'), false, 'the old history is gone');
-  assert.equal(prefixHash(b), prefixHash(a));
+  assert.match(texts[0]!, /beta end/);
+  assert.equal(texts[1], 'gamma question');
+  assert.equal(c.input.some((i) => i.role === 'assistant'), false, 'the old history is gone');
+  assert.equal(prefixHash(c), prefixHash(a));
+  // Hysteresis: the seed plus one short turn does not rebase again.
+  assert.equal(userTexts(d)[0], texts[0], 'delta still continues from the same seed');
   const rebases = dbApi.listEvents(first.missionId!).filter((e: { type: string }) => e.type === 'context_rebase');
-  // One per answered turn here (the threshold is 1 token): the first one is cut at alpha's answer.
-  assert.ok(rebases.length >= 1);
-  assert.equal(JSON.parse(rebases[0]!.payload).through_event_id, first.answerEventId);
+  assert.equal(rebases.length, 1, 'one rebase in four turns (wrong: one per turn)');
+  assert.equal(JSON.parse(rebases[0]!.payload).through_event_id, second.answerEventId);
 });
 
 test('off: the same conversation keeps its whole history (wrong: a rebase without the setting)', async () => {

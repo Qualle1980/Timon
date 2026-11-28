@@ -352,9 +352,11 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_CONTEXT_MODE', type: 'string', default: 'off', group: 'Permissions', advanced: true,
     label: 'Context measurement (remote agents)',
     description: 'off: nothing is measured. shadow: each request a remote agent (ChatGPT plan) sends is measured — sizes, counts, a short hash and the usage the provider reported, never a text — and kept per mission; the requests stay exactly as they are. on: measured as in shadow, and Timon manages the context: a request over the context budget is not sent (the turn ends with context_over_budget), after a finished turn whose last request passed the threshold the session continues from a record Timon builds (plans and the latest part of the thread) instead of its whole history, and a ChatGPT plan conversation reopened after a restart starts from that record instead of empty. Applies to sessions opened after the change. Any other value reads off.' },
-  { key: 'TIMON_CONTEXT_THRESHOLD_TOKENS', type: 'int', default: 60_000, min: 1, group: 'Permissions', advanced: true,
+  // min: above the largest seed (32 KiB thread + 8 KiB plans, about 10k tokens) with room to grow;
+  // below it a rebase fired every turn (P14 S3 pilot). `rebaseThresholdBytes` clamps env/config too.
+  { key: 'TIMON_CONTEXT_THRESHOLD_TOKENS', type: 'int', default: 60_000, min: 16_000, group: 'Permissions', advanced: true,
     label: 'Context threshold (remote agents, mode on)',
-    description: 'With the context mode on: once a request of a remote agent passed this many tokens (estimated at 4 characters each), the next finished turn rebuilds its context from Timon\'s record.' },
+    description: 'With the context mode on: once the history a request of a remote agent carries (its fixed instructions and tools not counted) passed this many tokens (estimated at 4 characters each), the next finished turn rebuilds its context from Timon\'s record; after a rebuild, only once it grew again by half this value. At least 16000.' },
   { key: 'TIMON_CONTEXT_BUDGET_TOKENS', type: 'int', default: 100_000, min: 1, group: 'Permissions', advanced: true,
     label: 'Context budget (remote agents, mode on)',
     description: 'With the context mode on: a request of a remote agent above this many tokens (estimated at 4 characters each) is not sent; the turn ends with context_over_budget instead of a silent cut.' },

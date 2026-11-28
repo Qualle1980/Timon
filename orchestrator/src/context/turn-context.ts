@@ -14,7 +14,7 @@
  */
 import type { SessionDriver, SessionSeed } from '../backends/types.js';
 import { db, dbApi, generalStore } from '../db.js';
-import { settingNum } from '../settings.js';
+import { resolve, settingNum } from '../settings.js';
 import type { Plan } from '../general/types.js';
 
 export const CONTEXT_THRESHOLD_SETTING = 'TIMON_CONTEXT_THRESHOLD_TOKENS';
@@ -35,9 +35,21 @@ export function contextBudget(): { maxRequestBytes: number; maxRoundOutputBytes:
   return { maxRequestBytes: tokensSetting(CONTEXT_BUDGET_SETTING, 100_000) * BYTES_PER_TOKEN, maxRoundOutputBytes: ROUND_OUTPUT_MAX_BYTES };
 }
 
-/** Request size above which the next committed boundary rebases the session. */
+/**
+ * Size of the rebasable part of the last request (history, input and this turn's items: what a
+ * rebase replaces, never the invariant developer text and tools) above which the next committed
+ * boundary rebases the session. A value under the setting's minimum (env and config bypass the
+ * check of `setSetting`) reads as the minimum: below it the seed alone would pass it again.
+ */
 export function rebaseThresholdBytes(): number {
-  return tokensSetting(CONTEXT_THRESHOLD_SETTING, 60_000) * BYTES_PER_TOKEN;
+  let min = 1;
+  try { min = resolve(CONTEXT_THRESHOLD_SETTING)?.def.min ?? 1; } catch { /* registry unavailable */ }
+  return Math.max(min, tokensSetting(CONTEXT_THRESHOLD_SETTING, 60_000)) * BYTES_PER_TOKEN;
+}
+
+/** The rebasable part of a measured request: everything a rebase replaces. */
+export function rebasableBytes(m: { readonly historyBytes: number; readonly inputBytes: number; readonly turnItemsBytes: number }): number {
+  return m.historyBytes + m.inputBytes + m.turnItemsBytes;
 }
 
 function tokensSetting(key: string, fallback: number): number {
@@ -59,19 +71,26 @@ export type EndedTurn = { readonly kind: 'person' | 'system'; readonly state: st
  * system turn in which a plan transition was persisted (bound to this boundary: a maintenance
  * acknowledgement transitions no plan, and a transition from before its turn does not count).
  * Never after a cancelled, failed or uncertain turn, never while Timon still replays a turn, and
- * only when the session's last request passed the threshold (between rebases the history only grows).
+ * only when the rebasable part of the session's last request passed the threshold (between rebases
+ * the history only grows). Hysteresis: after a rebase, the history must also have grown by half the
+ * threshold beyond the seed it started from, so a seed near the threshold cannot rebase every turn.
  */
 export function rebaseDue(input: {
   readonly ended: EndedTurn | null;
   readonly planTransitionInTurn: boolean;
-  readonly lastRequestBytes: number | null;
+  /** `rebasableBytes` of the session's last request; null = none measured since open/rebase. */
+  readonly lastRebasableBytes: number | null;
+  /** Bytes of the seed of this session's last rebase; null = none since it opened. */
+  readonly lastSeedBytes: number | null;
   readonly thresholdBytes: number;
   readonly retryPending: boolean;
 }): boolean {
   const { ended } = input;
   if (!ended || ended.state !== 'answered' || input.retryPending) return false;
   if (ended.kind !== 'person' && !input.planTransitionInTurn) return false;
-  return input.lastRequestBytes !== null && input.lastRequestBytes > input.thresholdBytes;
+  const r = input.lastRebasableBytes;
+  if (r === null || r <= input.thresholdBytes) return false;
+  return input.lastSeedBytes === null || r - input.lastSeedBytes >= input.thresholdBytes / 2;
 }
 
 /** The START of a text within a UTF-8 byte budget, never ending inside a surrogate pair. */

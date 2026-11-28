@@ -37,6 +37,14 @@ test('config loses against the environment', () => {
   assert.equal(settingInt('TIMON_MAX_LIVE_MISSIONS'), 7);
 });
 
+test('the context threshold refuses a value under the largest seed (wrong: min 1, a rebase every turn)', async () => {
+  const { setSetting } = await import('./settings.js');
+  const refused = setSetting('TIMON_CONTEXT_THRESHOLD_TOKENS', '1');
+  assert.equal(refused.ok, false);
+  assert.equal(setSetting('TIMON_CONTEXT_THRESHOLD_TOKENS', '16000').ok, true);
+  setSetting('TIMON_CONTEXT_THRESHOLD_TOKENS', null);
+});
+
 test('a key missing from the config keeps its usual source', () => {
   invalidateSettingsCache();
   const r = resolve('TIMON_LOAD_THRESHOLD');

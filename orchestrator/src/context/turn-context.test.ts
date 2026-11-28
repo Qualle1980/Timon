@@ -15,13 +15,14 @@ const {
 } = await import('./turn-context.js');
 
 const due = (over: Partial<Parameters<typeof rebaseDue>[0]> = {}) => rebaseDue({
-  ended: { kind: 'person', state: 'answered' }, planTransitionInTurn: false, lastRequestBytes: 500, thresholdBytes: 100, retryPending: false, ...over,
+  ended: { kind: 'person', state: 'answered' }, planTransitionInTurn: false, lastRebasableBytes: 500, lastSeedBytes: null,
+  thresholdBytes: 100, retryPending: false, ...over,
 });
 
 test('rebaseDue: only after a committed turn over the threshold (wrong: on retries, aborts, maintenance acks, or every turn)', () => {
   assert.equal(due(), true, 'answered person turn over the threshold');
-  assert.equal(due({ lastRequestBytes: 100 }), false, 'at the threshold');
-  assert.equal(due({ lastRequestBytes: null }), false, 'no request measured');
+  assert.equal(due({ lastRebasableBytes: 100 }), false, 'at the threshold');
+  assert.equal(due({ lastRebasableBytes: null }), false, 'no request measured');
   assert.equal(due({ retryPending: true }), false, 'a Timon replay is owed');
   for (const state of ['cancelled', 'failed', 'uncertain', 'merged', 'delivered']) {
     assert.equal(due({ ended: { kind: 'person', state } }), false, state);
@@ -30,6 +31,29 @@ test('rebaseDue: only after a committed turn over the threshold (wrong: on retri
   assert.equal(due({ ended: { kind: 'system', state: 'answered' } }), false, 'a maintenance ack: no plan transition in its turn');
   assert.equal(due({ ended: { kind: 'system', state: 'answered' }, planTransitionInTurn: true }), true, 'a plan transition persisted in that turn');
   assert.equal(due({ ended: { kind: 'system', state: 'cancelled' }, planTransitionInTurn: true }), false, 'plan transition in an aborted turn');
+});
+
+test('rebaseDue: hysteresis after a rebase (wrong: the seed alone passes the threshold again and every turn rebases)', () => {
+  // Pilot: threshold below seed + one turn, each request after the rebase passed it again.
+  assert.equal(due({ thresholdBytes: 100, lastSeedBytes: 90, lastRebasableBytes: 120 }), false, 'grew less than half the threshold beyond the seed');
+  assert.equal(due({ thresholdBytes: 100, lastSeedBytes: 90, lastRebasableBytes: 140 }), true, 'grew half the threshold beyond the seed');
+  assert.equal(due({ thresholdBytes: 100, lastSeedBytes: 10, lastRebasableBytes: 100 }), false, 'still at the threshold');
+});
+
+test('rebaseThresholdBytes: a value below the setting minimum reads as the minimum (wrong: env/config bypass min, threshold 1 rebases every turn)', async () => {
+  const { resolve, invalidateSettingsCache } = await import('../settings.js');
+  const { rebaseThresholdBytes, CONTEXT_THRESHOLD_SETTING } = await import('./turn-context.js');
+  const min = resolve(CONTEXT_THRESHOLD_SETTING)!.def.min!;
+  assert.ok(min * 4 > 48 * 1024, `the minimum (${min} tokens) lies above the largest seed`);
+  process.env[CONTEXT_THRESHOLD_SETTING] = '1';
+  invalidateSettingsCache();
+  try {
+    assert.equal(rebaseThresholdBytes(), min * 4);
+  } finally {
+    delete process.env[CONTEXT_THRESHOLD_SETTING];
+    invalidateSettingsCache();
+  }
+  assert.equal(rebaseThresholdBytes(), 60_000 * 4, 'the default');
 });
 
 test('planTransitionInTurn: only a transition persisted inside the turn counts (wrong: any newer transition, as for a later maintenance ack)', () => {
