@@ -15,6 +15,11 @@ import { join } from 'node:path';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+
+// The missions of this file end only in `after()`. Between 08:00 and 20:00 the day profile
+// caps live missions at 2 × 4, so from the ninth spawn on every test waited 30 s for a
+// delivery the circuit breaker refused: the result depended on the time of day.
+process.env.TIMON_HARD_MAX_LIVE_MISSIONS ??= '50';
 import { waitUntil } from '../tests/helpers/wait-until.js';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
