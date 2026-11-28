@@ -28,7 +28,9 @@ import type { PermissionDecision, RequestInput } from '../permissions.js';
 import type { HostToolCallRequest, HostToolDescriptor, HostToolResult } from '../backends/types.js';
 import { loadConfig } from '../agent-config.js';
 import { bus } from '../bus.js';
-import { dbApi } from '../db.js';
+import { contextMode } from '../context/mode.js';
+import { createContextResultStore, createResultSnapshotQueue, type ContextResultStore, type ResultSnapshotQueue } from '../context/result-store.js';
+import { db, dbApi } from '../db.js';
 import { TIMON_HOME, WORKSPACE_DIR } from '../paths.js';
 import { systemEnv } from '../secrets/env.js';
 import { redactText } from '../secrets/redact.js';
@@ -48,6 +50,7 @@ import {
   fileListEffect, fileListTool, fileReadEffect, fileReadTool, statusEffect, statusTool,
   type FileListInput, type FileReadInput, type StatusInput,
 } from './tools/read.js';
+import { toolResultGetEffect, toolResultGetTool, type ToolResultGetInput } from './tools/result-get.js';
 import { createWriteEffects, fileDeleteTool, fileWriteTool } from './tools/write.js';
 import type { RegisteredTool, ToolResult } from './types.js';
 
@@ -61,10 +64,13 @@ export function hostToolsEnabled(): boolean {
 /**
  * Every stage-1 tool, version 1. No push, no remote, no shell. `readOnly` (a General
  * mission, P13 S8 D46): the side-effect-free ones only, a write tool is not even offered.
+ * `contextResults` (P14): also `tool_result_get`. Off by default, so the offered list
+ * (and the wire) stays as it was until a slice that hands out refs turns it on.
  */
-export function createHostToolRegistry(opts: { readOnly?: boolean } = {}): ToolRegistry {
+export function createHostToolRegistry(opts: { readOnly?: boolean; contextResults?: boolean } = {}): ToolRegistry {
   const registry = new ToolRegistry();
-  const reads = [statusTool, fileReadTool, fileListTool, gitStatusTool, gitLogTool, gitDiffTool];
+  const reads = [statusTool, fileReadTool, fileListTool, gitStatusTool, gitLogTool, gitDiffTool,
+    ...(opts.contextResults ? [toolResultGetTool] : [])];
   const writes = opts.readOnly ? [] : [fileWriteTool, fileDeleteTool, gitAddTool, gitCommitTool];
   for (const def of [...reads, ...writes]) registry.register(def as Parameters<ToolRegistry['register']>[0]);
   return registry;
@@ -91,6 +97,40 @@ export function sweepHostToolCallsOnBoot(): number {
   return journal.sweepRunning();
 }
 
+let resultStore: ContextResultStore | null = null;
+let snapshotQueue: ResultSnapshotQueue | null = null;
+
+/** The daemon's result store (P14 S1), on the shared db. */
+export function contextResultStore(): ContextResultStore {
+  return resultStore ??= createContextResultStore(db);
+}
+
+/**
+ * P14 S1, shadow only: queue an immutable snapshot of the string the model gets
+ * as `function_call_output` for this successful call. The plan dialect sends
+ * `JSON.stringify({ ok: true, output })` (dialect.js runToolCall); the snapshot
+ * mirrors it. Errors, `tool_result_get` pages and `private_read` stay out. Never
+ * throws and never waits: the write happens on a later tick.
+ */
+function snapshotForModel(missionId: string, ownerUserId: string | null, result: HostToolResult): void {
+  try {
+    if (contextMode() !== 'shadow' || !result.ok) return;
+    const row = journal.get(missionId, result.callId);
+    if (!row || row.state !== 'succeeded' || row.tool === toolResultGetTool.name) return;
+    snapshotQueue ??= createResultSnapshotQueue(contextResultStore(), { database: db });
+    snapshotQueue.push({
+      missionId,
+      ownerUserId,
+      callId: result.callId,
+      tool: row.tool,
+      toolClass: row.class,
+      isError: false,
+      output: JSON.stringify({ ok: true, output: result.output }),
+      now: Date.now(),
+    });
+  } catch { /* a snapshot is never worth a failed call */ }
+}
+
 /** What the driver may send: no mission, no owner. A field it adds is an error. */
 const callRequestSchema = z.strictObject({
   callId: z.string().min(1).max(200),
@@ -109,6 +149,8 @@ export interface MissionHostToolsOptions {
   readonly isUnattended: (missionId: string) => boolean;
   /** A General mission (P13 S8 D46): the side-effect-free tools only. */
   readonly readOnly?: boolean;
+  /** P14: offer `tool_result_get` (off by default; S1 hands out no refs yet). */
+  readonly contextResults?: boolean;
 }
 
 export interface MissionHostTools {
@@ -154,7 +196,7 @@ async function gitValue<T extends { ok: boolean }>(run: Promise<T>): Promise<T> 
 
 export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTools {
   const { missionId, agentName } = opts;
-  const registry = createHostToolRegistry({ readOnly: opts.readOnly === true });
+  const registry = createHostToolRegistry({ readOnly: opts.readOnly === true, contextResults: opts.contextResults === true });
   const tools = Object.freeze(hostToolDescriptors(registry));
   // One guard for classify and for the write effects' own re-check.
   const pathCheck = createPathCheck();
@@ -218,6 +260,12 @@ export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTool
     git_status: (c) => gitValue(gitStatusEffect(c.target, c.input as GitStatusInput, gitCtx(c.missionId))),
     git_log: (c) => gitValue(gitLogEffect(c.target, c.input as GitLogInput, gitCtx(c.missionId))),
     git_diff: (c) => gitValue(gitDiffEffect(c.target, c.input as GitDiffInput, gitCtx(c.missionId))),
+    // The owner is read now, from the mission row: a ref never crosses missions or owners.
+    tool_result_get: async (c) => toolResultGetEffect(c.input as ToolResultGetInput, {
+      missionId: c.missionId,
+      ownerUserId: dbApi.getMission(c.missionId)?.owner_user_id ?? null,
+      store: contextResultStore(),
+    }),
   };
   const writeEffects: Record<string, ToolEffectFn> = createWriteEffects({ pathCheck });
   const gitWriteEffects: Record<string, ToolEffectFn> = createGitWriteEffects({
@@ -263,16 +311,19 @@ export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTool
     }
     const mission = dbApi.getMission(missionId);
     if (!mission) return refusal(parsed.data.callId, 'invalid_input', 'the mission no longer exists');
+    const ownerUserId = mission.owner_user_id ?? null;
     try {
-      return await executor.callTool({
+      const result = await executor.callTool({
         missionId,
-        ownerUserId: mission.owner_user_id ?? null,
+        ownerUserId,
         callId: parsed.data.callId,
         tool: parsed.data.tool,
         version: parsed.data.version,
         schemaHash: parsed.data.schemaHash,
         input: parsed.data.input,
       }, signal);
+      snapshotForModel(missionId, ownerUserId, result);
+      return result;
     } catch (e) {
       // The journal says what happened; the driver must never see a rejection.
       console.warn(`[host-tools:${missionId.slice(0, 8)}] call failed: ${redactText((e as Error).message ?? String(e))}`);
