@@ -19,6 +19,13 @@ const PACKAGE_VERSION = String(require('../package.json').version || '0.1.0');
 const CACHE_TTL_MS = 60_000;
 /** Past this, the probe kills the process and reports unknown. */
 const PROBE_TIMEOUT_MS = 30_000;
+/** The probe queue waits at most this long past a probe's deadline. */
+const QUEUE_GRACE_MS = 2_000;
+
+/** @param {{ timeoutMs?: number }} opts */
+function probeTimeoutMs(opts) {
+    return Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : PROBE_TIMEOUT_MS;
+}
 /** Short windows (≤ 6 h) map to `five_hour`; the weekly one is `seven_day`. */
 const FIVE_HOUR_MAX_MINS = 360;
 /** Canonical short window the app-server usually reports. */
@@ -348,7 +355,14 @@ export function createCodexUsage(services) {
      */
     function load(configDir, opts) {
         const run = probeQueue.then(() => loadNow(configDir, opts));
-        probeQueue = run.then(() => undefined, () => undefined);
+        // The queue moves on when the probe settles, or at the latest after its
+        // own deadline plus a grace: a child that never emits `exit` (stuck I/O)
+        // must not hold every later Codex/ChatGPT Plan probe.
+        const holdMs = probeTimeoutMs(opts) + QUEUE_GRACE_MS;
+        const cap = new Promise((resolve) => {
+            setTimeout(resolve, holdMs).unref();
+        });
+        probeQueue = Promise.race([run.then(() => undefined, () => undefined), cap]);
         return run;
     }
 
@@ -357,9 +371,7 @@ export function createCodexUsage(services) {
      * @param {{ force?: boolean; timeoutMs?: number; now?: number; codexCommand?: readonly [string, ...string[]] }} opts
      */
     async function loadNow(configDir, opts) {
-        const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
-            ? opts.timeoutMs
-            : PROBE_TIMEOUT_MS;
+        const timeoutMs = probeTimeoutMs(opts);
         // Production: whitelist via binary.converse + explicit CODEX_HOME / cleared API keys.
         // Tests: `codexCommand` inherits process.env (FAKE_* knobs, PATH) with the same clears.
         const env = opts.codexCommand

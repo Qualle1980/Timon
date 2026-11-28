@@ -146,7 +146,7 @@ function services() {
 function writeFakeAppServer(dir: string): string {
   const script = join(dir, 'fake-codex-app-server.mjs');
   writeFileSync(script, `#!/usr/bin/env node
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import readline from 'node:readline';
 
 if (process.env.FAKE_COUNT_FILE) appendFileSync(process.env.FAKE_COUNT_FILE, 'x');
@@ -165,7 +165,9 @@ if (process.env.FAKE_ENV_FILE) {
 
 if (!process.argv.includes('app-server')) process.exit(2);
 
-const mode = process.env.FAKE_MODE || 'ok';
+// A per-account override (only in temp account folders made by the tests).
+const modeFile = process.env.CODEX_HOME ? process.env.CODEX_HOME + '/fake-mode' : '';
+const mode = (modeFile && existsSync(modeFile) ? readFileSync(modeFile, 'utf8').trim() : process.env.FAKE_MODE) || 'ok';
 if (mode === 'hang') {
   setInterval(() => {}, 60_000);
 } else {
@@ -286,6 +288,23 @@ test('timeout → unknown, and the process is ended', async () => {
     await new Promise((r) => setTimeout(r, 50));
   }
   assert.equal(alive(pid), false, `stand-in pid ${pid} must be gone after timeout`);
+});
+
+test('a timed-out probe does not leave the next queued account pending (wrong: the queue waits on the hung probe)', async () => {
+  const { getCodexAccountUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const hungHome = mkdtempSync(join(tmpdir(), 'timon-codex-hung-'));
+  writeFileSync(join(hungHome, 'fake-mode'), 'hang');
+  const okHome = mkdtempSync(join(tmpdir(), 'timon-codex-after-hang-'));
+  // Both are queued at once: the first hangs and times out, the second must still answer.
+  const [hung, account] = await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(33, 1) }, () =>
+    Promise.allSettled([
+      getCodexAccountUsage(hungHome, probeOpts(400)),
+      getCodexAccountUsage(okHome, probeOpts(4_000)),
+    ]));
+  assert.equal(hung.status, 'rejected');
+  assert.equal(account.status, 'fulfilled', String((account as PromiseRejectedResult).reason ?? ''));
+  assert.equal((account as PromiseFulfilledResult<Awaited<ReturnType<typeof getCodexAccountUsage>>>).value.windows.five_hour?.utilization, 33);
 });
 
 test('missing binary → unknown', async () => {
