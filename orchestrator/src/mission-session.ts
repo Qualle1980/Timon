@@ -18,7 +18,7 @@ import type { BeforeLaunch } from './background-model-calls.js';
 import { isLineSessionDriver } from './backends/engine/index.js';
 import type {
   ApprovalScope, ImageAttachment, NormalizedEvent, PermissionDecision as SessionDecision, PermissionRequest, PermissionWait,
-  SessionAskOutcome, SessionAskRequest, SessionDriver, SessionHost,
+  SessionAskOutcome, SessionAskRequest, SessionDriver, SessionHost, TurnOutcome,
 } from './backends/index.js';
 import { askRequestProblem, askUserInput, readSessionAnswers } from './backends/session-questions.js';
 
@@ -56,6 +56,10 @@ export class MissionSession {
   private resultSeen = false;
   /** Turns sent that have not reached the agent: they wait for the one running. */
   private queued = 0;
+  /** A turn is being started (handshake, guard) and its prompt is not sent yet. */
+  private starting = false;
+  /** A stop asked in that window: applied the moment the prompt is sent, never lost. */
+  private cancelPending = false;
 
   constructor(
     readonly driver: SessionDriver,
@@ -161,6 +165,10 @@ export class MissionSession {
 
   /** Stops the running turn; it still ends with its own `result`. */
   async cancel(): Promise<void> {
+    // The turn shows as active from its start, but its prompt is not out yet:
+    // a cancel now would reach a driver with nothing to stop, and the turn
+    // would then run to its end. It is kept and sent right after the prompt.
+    if (this.starting) { this.cancelPending = true; return; }
     try {
       await this.driver.cancel();
     } catch {
@@ -178,17 +186,25 @@ export class MissionSession {
     this.queued += 1;
     this.run(async () => {
       this.queued -= 1;
-      await before();
-      if (this.dead) return;
+      this.starting = true;
+      let reply: Promise<TurnOutcome>;
       try {
-        guard?.ask();
-      } catch (err) {
-        if (!guard || guard.refusalEnds) throw err;
-        this.deps.onTurnRefused?.(err instanceof Error ? err.message : String(err), guard);
-        return;
+        await before();
+        if (this.dead) return;
+        try {
+          guard?.ask();
+        } catch (err) {
+          if (!guard || guard.refusalEnds) throw err;
+          this.deps.onTurnRefused?.(err instanceof Error ? err.message : String(err), guard);
+          return;
+        }
+        this.deps.onTurnStart(guard);
+        reply = this.driver.prompt(text, images);
+      } finally {
+        this.starting = false;
       }
-      this.deps.onTurnStart(guard);
-      const outcome = await this.driver.prompt(text, images);
+      if (this.cancelPending) { this.cancelPending = false; void this.cancel(); }
+      const outcome = await reply;
       if (this.dead) return;
       // ACP resolves with stopReason 'error' when session/prompt was rejected
       // while the transport stayed alive — that is not a successful handoff.
