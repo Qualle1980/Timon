@@ -161,6 +161,30 @@ test('an unknown mission gives null', () => {
   assert.equal(buildMissionExport(randomUUID()), null);
 });
 
+test('exported incidents mark mission vs agent scope; other owners stay out', () => {
+  const owner = randomUUID();
+  const otherOwner = randomUUID();
+  const id = randomUUID();
+  plantMission(id, owner);
+  const mission = db.prepare(`SELECT started_at FROM missions WHERE id = ?`).get(id) as { started_at: number };
+  const t = mission.started_at;
+  const insert = db.prepare(
+    `INSERT INTO supervision_incidents
+       (id, signal, owner_user_id, group_key, state, started_at, updated_at, resolved_reason, card_created)
+     VALUES (?, 'S1', ?, ?, 'active', ?, ?, NULL, 0)`,
+  );
+  insert.run(`inc-mission-${id}`, owner, id, t, t + 1);
+  insert.run(`inc-agent-${id}`, owner, 'export.agent', t, t + 2);
+  insert.run(`inc-other-${id}`, otherOwner, id, t, t + 3);
+
+  const rows = parse(buildMissionExport(id)!.lines).filter((row) => row.kind === 'incident');
+  assert.equal(rows.length, 2);
+  const byKey = Object.fromEntries(rows.map((row) => [row.incident.group_key, row.incident]));
+  assert.equal(byKey[id].scope, 'mission');
+  assert.equal(byKey['export.agent'].scope, 'agent');
+  assert.ok(!rows.some((row) => row.incident.id === `inc-other-${id}`));
+});
+
 // ── Route ────────────────────────────────────────────────────────────────────
 
 const TOKEN = 'witness-daemon-token';

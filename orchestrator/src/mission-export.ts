@@ -5,9 +5,12 @@
  * One line per record, in this order: `export` (format header), `mission`,
  * `task`, `event` (by id), `span` (by seq), `turn_usage` (by event id),
  * `tool_call` (host tool journal, by creation), `incident` (GA-1 episodes of
- * the mission's agent and owner overlapping its lifetime), `audit` (audit_log
- * rows targeting the mission), then `end` with the counts. A reader knows the
- * file is whole only from an `end` line with `complete: true`.
+ * the mission's agent and owner overlapping its lifetime — marked `scope:
+ * 'mission'` when `group_key` is this mission id, else `scope: 'agent'` for
+ * agent-wide episodes that may concern a parallel mission; never attributed
+ * as belonging to this mission alone), `audit` (audit_log rows targeting the
+ * mission), then `end` with the counts. A reader knows the file is whole only
+ * from an `end` line with `complete: true`.
  *
  * Fail-closed redaction, on every row, whatever the write path did:
  *  - each string (object keys included, JSON columns parsed first) goes
@@ -241,7 +244,10 @@ export function buildMissionExport(missionId: string, opts: MissionExportOptions
           AND started_at <= ? AND updated_at >= ?
         ORDER BY started_at, id`,
     ).iterate(owner, missionId, agent, like, until, mission.started_at as number) as Iterable<Row>) {
-      emitRow('incident', 'incident', incident);
+      emitRow('incident', 'incident', {
+        ...incident,
+        scope: incident.group_key === missionId ? 'mission' : 'agent',
+      });
     }
   }
 
