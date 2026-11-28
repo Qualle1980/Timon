@@ -138,7 +138,7 @@ test('the workflow pilot takes no adaptive slot but stays under the global cap (
   await endAll();
 });
 
-test('a workflow node whose turn ended frees its adaptive slot, an idle chat does not (wrong: the idle persistent process holds the only slot for an hour, r8 M1)', async () => {
+test('a live session whose turn ended frees its adaptive slot, workflow node and chat alike (wrong: the idle persistent process holds the only slot for an hour, r8/r9 M1)', async () => {
   const runId = claimedRun();
   const node = await spawnAgent(AGENT, 'do the node', { channel: 'workflow' }, { workflow: { runId, nodeId: 'start' } });
   const nodeChild = lastChild!;
@@ -149,9 +149,11 @@ test('a workflow node whose turn ended frees its adaptive slot, an idle chat doe
   assert.equal(dbApi.getMission(node)?.status, 'running', 'its process stays alive');
   assert.equal(oneSlot().ok, true, 'the next node of the run may start');
   const chat = await spawnAgent(AGENT, 'chat', { channel: 'test' });
+  assert.equal(liveWorkerCount(), 1, 'a chat in its turn takes the slot');
   lastChild!.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: `s-${chat}` })}\n`);
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(liveWorkerCount(), 1, 'an idle chat session still takes its slot');
+  await waitUntil(() => liveWorkerCount() === 0, 'the idle chat frees the slot');
+  assert.equal(dbApi.getMission(chat)?.status, 'running', 'the chat session stays open');
+  assert.equal(oneSlot().ok, true, 'new work may start next to an idle chat');
   await endAll();
 });
 

@@ -165,13 +165,13 @@ export function decideAdmission(
   } else if (commitKnown && commit.blocked) {
     result = {
       ok: false, code: 'low_commit',
-      reason: `Commit charge is high: ${sample.commitPct!.toFixed(1)} % of the commit limit in use, at or above ${limits.maxCommitPct} % (new starts resume at ${limits.resumeCommitPct} %).`,
+      reason: `Commit charge is high: ${sample.commitPct!.toFixed(1)} % of the commit limit in use, ${sample.commitPct! >= limits.maxCommitPct ? `at or above ${limits.maxCommitPct} %` : `recovering after reaching ${limits.maxCommitPct} %`} (new starts resume at ${limits.resumeCommitPct} %).`,
       nextStep: `${RUNNING_CONTINUES} until other work finishes; close other programs or enlarge the page file.`,
     };
   } else if (cpuSmoothed != null && cpu.blocked) {
     result = {
       ok: false, code: 'slot_busy',
-      reason: `CPU is busy: ${round(cpuSmoothed)} % averaged over the last ${round(limits.cpuWindowMs / 1000)} s, at or above ${limits.maxCpuPct} % (new starts resume at ${limits.resumeCpuPct} %).`,
+      reason: `CPU is busy: ${round(cpuSmoothed)} % averaged over the last ${round(limits.cpuWindowMs / 1000)} s, ${cpuSmoothed >= limits.maxCpuPct ? `at or above ${limits.maxCpuPct} %` : `recovering after reaching ${limits.maxCpuPct} %`} (new starts resume at ${limits.resumeCpuPct} %).`,
       nextStep: `${RUNNING_CONTINUES} until the CPU calms down.`,
     };
   } else if (!sample.slotExempt && sample.running + reserved >= allowedParallel) {
