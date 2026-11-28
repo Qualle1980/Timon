@@ -23,6 +23,8 @@ export type AccountUsage = {
     currency?: string;
     disabled_reason?: string | null;
   } | null;
+  /** ISO time the provider was actually asked, when the probe keeps a cache. */
+  read_at?: string;
 };
 
 export type UsageEntry = {
@@ -38,4 +40,8 @@ export type UsageEntry = {
   /** `false` when a probe exists but there is no CLI session. */
   connected?: boolean;
   reason?: string;
+  /** Present when this entry's figures are another backend's (`usageFrom`): that backend's id. */
+  sharedWith?: string;
+  /** ISO time of the reading the shared figures come from (a cached one included). */
+  readAt?: string;
 };

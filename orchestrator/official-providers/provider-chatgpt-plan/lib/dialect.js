@@ -31,6 +31,9 @@ export { TOOL_NAMESPACE };
 export const MAX_TOOL_ROUNDS = 16;
 
 const RESPONSES_URL = 'https://api.openai.com/v1/responses';
+const MODELS_URL = 'https://api.openai.com/v1/models';
+/** A reasoning level name as the model list and the agent config carry it. */
+const LEVEL_NAME = /^[a-z][a-z0-9_-]{0,39}$/;
 const USAGE_SETTINGS_URL = 'https://chatgpt.com/settings/usage';
 const CONSENT_KV_KEY = 'backgroundConsent';
 
@@ -99,6 +102,7 @@ async function consumeResponsesStream(response, signal) {
     } catch {
       body = null;
     }
+    logRejection(response, body);
     return { error: classify(response.status, body) };
   }
   if (!response.body) {
@@ -187,6 +191,18 @@ function addUsage(sum, round) {
 }
 
 /**
+ * One safe diagnostic line for a refused request: HTTP status, request id, and the API's own
+ * error code/param/message (never the bearer token, never the request body).
+ * @param {Response} response
+ * @param {unknown} body
+ */
+function logRejection(response, body) {
+  const err = body && typeof body === 'object' && 'error' in body && body.error && typeof body.error === 'object' ? /** @type {Record<string, unknown>} */ (body.error) : {};
+  const str = (v) => (typeof v === 'string' ? v.slice(0, 400) : null);
+  console.warn(`[chatgpt-plan] responses refused status=${response.status} request_id=${response.headers.get('x-request-id') ?? '-'} code=${str(err.code) ?? '-'} param=${str(err.param) ?? '-'} message=${str(err.message) ?? '-'}`);
+}
+
+/**
  * @param {import('@timon-ai/sdk/provider').ProviderRuntime} runtime
  * @param {ChatgptPlanDialectOptions} options
  * @returns {import('@timon-ai/sdk/provider').RemoteDialect}
@@ -205,6 +221,9 @@ export function createChatgptPlanDialect(runtime, options) {
    */
   function openSession({ spawn, host, env: _env, launch }) {
     const model = spawn.cfg?.model;
+    // The agent's chosen level (agent editor offers the levels discoverModels reported).
+    const effort = typeof spawn.cfg?.reasoningEffort === 'string' && LEVEL_NAME.test(spawn.cfg.reasoningEffort)
+      ? spawn.cfg.reasoningEffort : null;
     /** @type {import('./request.js').InputMessage[]} */
     const messages = [];
     // Tools only when the host can run them: no callTool, no tools offered.
@@ -365,6 +384,7 @@ export function createChatgptPlanDialect(runtime, options) {
             });
             // SIWC guidance: serialize tool calls locally and say so.
             body.parallel_tool_calls = false;
+            if (effort) body.reasoning = { effort };
 
             const response = await postResponses(fetchImpl, RESPONSES_URL, body, access.accessToken, ctrl.signal);
             if (closed) throw new Error('the session was closed');
@@ -486,8 +506,39 @@ export function createChatgptPlanDialect(runtime, options) {
     localEnv: { names: [], prefixes: [] },
     extractSessionId: events.extractInitSessionId,
     openSession,
+    // The signed-in account's own catalog (SIWC "Models and inference"): GET /v1/models
+    // with the same OAuth token, keep `visibility: "list"`, server order, pass `slug`.
+    // Rejects when it cannot tell; the catalogue then keeps the profile's fallback list.
     async discoverModels() {
-      return CHATGPT_PLAN_MODELS.map((slug) => ({ slug }));
+      if (typeof fetchImpl !== 'function' || !session) throw new Error('chatgpt_models_unavailable');
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 10_000);
+      try {
+        const access = await session.getAccessToken(ctrl.signal);
+        if (!access.ok) throw new Error(`chatgpt_models_${access.reason ?? 'signed_out'}`);
+        const response = await fetchImpl(MODELS_URL, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${access.accessToken}`, Accept: 'application/json' },
+          signal: ctrl.signal,
+        });
+        if (!response.ok) throw new Error(`chatgpt_models_http_${response.status}`);
+        const body = await response.json();
+        const list = Array.isArray(body?.models) ? body.models : [];
+        const models = list
+          .filter((m) => m && m.visibility === 'list' && typeof m.slug === 'string' && m.slug)
+          .map((m) => {
+            const levels = Array.isArray(m.supported_reasoning_levels)
+              ? m.supported_reasoning_levels
+                .map((l) => (l && typeof l === 'object' ? l.effort : l))
+                .filter((e) => typeof e === 'string' && LEVEL_NAME.test(e))
+              : [];
+            return levels.length > 0 ? { slug: m.slug, supportedReasoningLevels: levels } : { slug: m.slug };
+          });
+        if (models.length === 0) throw new Error('chatgpt_models_empty');
+        return models;
+      } finally {
+        clearTimeout(timer);
+      }
     },
   };
 }

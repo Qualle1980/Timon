@@ -146,3 +146,13 @@ test('an old plugin overlay cannot override a file that later reuses its release
     assert.deepEqual(current.models.map((model) => model.slug), ['original']);
   } finally { removeFile(); db.prepare('DELETE FROM backend_overlays').run(); }
 });
+
+test('a saved local model keeps the levels discovery reported for it (wrong: saving the model list hid the reasoning picker of gpt-6.2-sol)', () => {
+  const now = 1_000_000_000_000;
+  // The overlay puts the saved entry into the base list; discovery found the same slug with its account levels.
+  const base = [{ slug: 'gpt-6.2-sol', label: 'Mine', addedAt: now - 1 }];
+  const discovered = [{ slug: 'gpt-6.2-sol', label: 'gpt-6.2-sol', supportedReasoningLevels: ['low', 'high', 'ultra'] }];
+  const [model] = mergeModelPreferences(base, discovered, [{ slug: 'gpt-6.2-sol', label: 'Mine', addedAt: now - 1 }], [], now);
+  assert.deepEqual(model?.supportedReasoningLevels, ['low', 'high', 'ultra']);
+  assert.equal(model?.label, 'Mine', 'the local label still wins');
+});

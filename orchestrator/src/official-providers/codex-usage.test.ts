@@ -158,3 +158,48 @@ test('an account: an expired token is a gap its next mission fills, a refused on
     isUsageNotSignedInError(error) && /settings/.test(error.message));
   assert.equal(fetchImpl.calls, 1);
 });
+
+test('two simultaneous probes share one request (wrong: each caller fetches, two requests for one pool)', async () => {
+  hostSignIn(jwt(IN_AN_HOUR()));
+  const { getCodexUsage } = createCodexUsage(providerRuntime);
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const fetchImpl = stubFetch([() => usageBody()]);
+  const slow = (async (...args: Parameters<typeof fetch>) => { await gate; return fetchImpl(...args); }) as typeof fetch;
+  const first = getCodexUsage({ fetchImpl: slow });
+  const second = getCodexUsage({ fetchImpl: slow });
+  // A ↻ arriving while the request is in flight joins it: that reading is already fresh.
+  const forced = getCodexUsage({ force: true, fetchImpl: slow });
+  release();
+  const [a, b, c] = await Promise.all([first, second, forced]);
+  assert.equal(fetchImpl.calls, 1);
+  assert.deepEqual(a, b);
+  assert.deepEqual(a, c);
+  // Once settled, the next ↻ asks again: the shared promise is gone.
+  await getCodexUsage({ force: true, fetchImpl });
+  assert.equal(fetchImpl.calls, 2);
+});
+
+test('a failing request in flight fails every caller once, and is not stuck (wrong: one caller hangs or the failure sticks)', async () => {
+  hostSignIn(jwt(IN_AN_HOUR()));
+  const { getCodexUsage } = createCodexUsage(providerRuntime);
+  const fetchImpl = stubFetch([() => new Response('bad gateway', { status: 502 }), usageBody]);
+  const results = await Promise.allSettled([getCodexUsage({ fetchImpl }), getCodexUsage({ fetchImpl })]);
+  assert.deepEqual(results.map((r) => r.status), ['rejected', 'rejected']);
+  assert.equal(fetchImpl.calls, 1);
+  const usage = await getCodexUsage({ force: true, fetchImpl });
+  assert.equal(usage.windows.five_hour?.utilization, 42);
+});
+
+test('a reading carries the time it was made, a cached one included (wrong: "last read" = now on every cache hit)', async () => {
+  hostSignIn(jwt(IN_AN_HOUR()));
+  const { getCodexUsage } = createCodexUsage(providerRuntime);
+  const fetchImpl = stubFetch([usageBody]);
+  const before = Date.now();
+  const first = await getCodexUsage({ fetchImpl }) as { read_at?: string };
+  assert.ok(first.read_at && Date.parse(first.read_at) >= before, `read_at: ${first.read_at}`);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  const cached = await getCodexUsage({ fetchImpl }) as { read_at?: string };
+  assert.equal(fetchImpl.calls, 1, 'served from the cache');
+  assert.equal(cached.read_at, first.read_at);
+});

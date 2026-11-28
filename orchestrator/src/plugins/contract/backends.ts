@@ -29,6 +29,7 @@ export type PluginBackendCatalog = {
     permissionModel: PermissionModel;
     rateLimitReporting: RateLimitReporting;
     accountUsage: boolean;
+    usageFrom?: string;
     sessionResumable: boolean;
     selfManagedPermissions?: boolean;
     permissionModeApplied?: boolean;

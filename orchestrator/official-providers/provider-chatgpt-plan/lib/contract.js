@@ -79,7 +79,8 @@ export const OAUTH_SESSION_SPEC = Object.freeze({
     issuedClientIdParam: 'client_id',
     /** Sent on the first registration, left out on re-authorization. */
     firstAuthorizeParams: Object.freeze({ agent_name_hint: AGENT_NAME_HINT }),
-    hostIdParam: 'ext_agent_host_id',
+    // Off like the reference devkit (sendHostId defaults off): auth.openai.com rejects it.
+    hostIdParam: null,
   }),
   scopes: Object.freeze(['openid', 'profile', 'email', 'offline_access', 'resource.invoke', REQUIRED_SCOPE]),
   requiredGrantedScopes: Object.freeze([REQUIRED_SCOPE]),

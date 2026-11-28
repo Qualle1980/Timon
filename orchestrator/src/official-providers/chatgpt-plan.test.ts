@@ -14,6 +14,8 @@ import { createChatgptPlanDialect } from '../../official-providers/provider-chat
 import { registerAuthRoutes } from '../../official-providers/provider-chatgpt-plan/lib/auth-routes.js';
 import { CHATGPT_PLAN_PROFILE, CHATGPT_PLAN_MODELS } from '../../official-providers/provider-chatgpt-plan/lib/profile.js';
 import { DISPLAY_NAME, OAUTH_SESSION_SPEC } from '../../official-providers/provider-chatgpt-plan/lib/contract.js';
+import { toResponsesTools } from '../../official-providers/provider-chatgpt-plan/lib/tools.js';
+import { z } from 'zod';
 
 const TOKEN = 'chatgpt-plan-test-access-token';
 const RESPONSES_URL = 'https://api.openai.com/v1/responses';
@@ -125,6 +127,7 @@ function openTurn(options: {
   kv?: ReturnType<typeof memoryKv>;
   env?: Record<string, string>;
   model?: string;
+  effort?: string;
 }) {
   const emitted: Emitted[] = [];
   const dialect = createChatgptPlanDialect(
@@ -150,7 +153,7 @@ function openTurn(options: {
       systemPrompt: 'Be brief.',
       message: '',
       resumeSession: null,
-      cfg: { model: options.model ?? CHATGPT_PLAN_MODELS[0]! },
+      cfg: { model: options.model ?? CHATGPT_PLAN_MODELS[0]!, ...(options.effort ? { reasoningEffort: options.effort } : {}) },
       missionId: 'mission-chatgpt-plan-1',
     },
     host: {
@@ -519,24 +522,34 @@ test('dialect declarations: no localEnv names, worktree true, session not resuma
   assert.deepEqual(CHATGPT_PLAN_PROFILE.models.map((m) => m.slug), [...CHATGPT_PLAN_MODELS]);
 });
 
-test('discoverModels is static and never calls the network', async () => {
-  let network = 0;
-  const real = globalThis.fetch;
-  globalThis.fetch = async () => {
-    network += 1;
-    return jsonResponse({});
-  };
-  try {
-    const dialect = createChatgptPlanDialect(createProviderContext({ oauthSession: fakeSession() }).provider.runtime, {
-      session: fakeSession(),
-    });
-    assert.ok(dialect.discoverModels);
-    const models = await dialect.discoverModels!({ id: 'chatgpt-plan', cmd: '', env: {} });
-    assert.ok(models.length > 0);
-    assert.equal(network, 0);
-  } finally {
-    globalThis.fetch = real;
-  }
+test('discoverModels reads the account catalog from GET /v1/models, keeps visibility "list" in server order (wrong: a hardcoded list)', async () => {
+  const calls: Array<{ url: string; auth: string | null }> = [];
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), auth: new Headers(init?.headers).get('authorization') });
+    return jsonResponse({ models: [
+      { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list' },
+      { slug: 'internal-x', display_name: 'X', visibility: 'hide' },
+      { slug: 'gpt-6.1-sol', display_name: 'GPT-6.1 Sol', visibility: 'list' },
+    ] });
+  }) as typeof fetch;
+  const dialect = createChatgptPlanDialect(createProviderContext({ oauthSession: fakeSession() }).provider.runtime, {
+    session: fakeSession(), fetch: fetchImpl,
+  });
+  const models = await dialect.discoverModels!({ id: 'chatgpt-plan', cmd: '', env: {} });
+  assert.deepEqual(models, [{ slug: 'gpt-6.2-sol' }, { slug: 'gpt-6.1-sol' }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.openai.com/v1/models');
+  assert.match(calls[0].auth ?? '', /^Bearer /);
+});
+
+test('discoverModels rejects (catalogue keeps its fallback) on HTTP error, empty list or no fetch (wrong: silently answer stale ids)', async () => {
+  const mk = (fetchImpl?: typeof fetch) => createChatgptPlanDialect(createProviderContext({ oauthSession: fakeSession() }).provider.runtime, {
+    session: fakeSession(), fetch: fetchImpl,
+  });
+  const profile = { id: 'chatgpt-plan', cmd: '', env: {} };
+  await assert.rejects(mk(async () => new Response('no', { status: 401 })).discoverModels!(profile), /chatgpt_models_http_401/);
+  await assert.rejects(mk(async () => jsonResponse({ models: [] })).discoverModels!(profile), /chatgpt_models_empty/);
+  await assert.rejects(mk(undefined).discoverModels!(profile), /chatgpt_models_unavailable/);
 });
 
 test('refresh_not_ready is transient with retryAt; revoked maps cleanly (wrong: treat as needs_login always)', async () => {
@@ -559,4 +572,38 @@ test('refresh_not_ready is transient with retryAt; revoked maps cleanly (wrong: 
   assert.equal((await b.driver.prompt('Hi')).stopReason, 'error');
   assert.match(String(b.emitted.at(-1)?.payload.error), /revoked/);
   b.driver.close();
+});
+
+test('the wire copy of a host tool schema drops look-around/back-reference patterns the API refuses, keeps plain ones (wrong: invalid_json_schema from git_stage)', () => {
+  // Same pattern as host-tools/tools/git-write.ts NAMED_FILE: look-aheads.
+  const NAMED_FILE = /^(?![-:])(?!(?:.*[\\/])?\.{1,2}(?:[\\/]|$))[^*?[\]\u0000-\u001f]*[^*?[\]\u0000-\u001f\\/]$/;
+  const input = z.object({ files: z.array(z.string().regex(NAMED_FILE)).min(1), sha: z.string().regex(/^[0-9a-f]{64}$/) }).strict();
+  const built = toResponsesTools([{ name: 'git_stage', description: 'stage', inputSchema: z.toJSONSchema(input) as Record<string, unknown> }]);
+  assert.ok(built);
+  const fn = (built.tools[0] as { tools: Array<{ parameters: any }> }).tools[0];
+  assert.equal(fn.parameters.properties.files.items.pattern, undefined);
+  assert.equal(fn.parameters.properties.sha.pattern, '^[0-9a-f]{64}$');
+  assert.ok(!JSON.stringify(fn.parameters).includes('(?!'));
+});
+
+test('the agent reasoning level goes out as reasoning.effort; none set = no reasoning field (wrong: level ignored)', async () => {
+  for (const [effort, expected] of [['high', { effort: 'high' }], [undefined, undefined], ['BAD LEVEL', undefined]] as const) {
+    const session = fakeSession();
+    const { calls, fetchImpl } = scriptedFetch(() => sseResponse(completedSse('ok')));
+    const { driver } = openTurn({ session, fetchImpl, effort });
+    await driver.start();
+    assert.equal((await driver.prompt('Hi')).stopReason, 'end_turn');
+    assert.deepEqual(parsedBody(calls[0]!).reasoning, expected);
+    driver.close();
+  }
+});
+
+test('discoverModels carries the per-model reasoning levels from supported_reasoning_levels (wrong: no levels to pick)', async () => {
+  const fetchImpl = (async () => jsonResponse({ models: [
+    { slug: 'gpt-6.2-sol', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'high' }] },
+    { slug: 'gpt-6.1-mini', visibility: 'list' },
+  ] })) as typeof fetch;
+  const dialect = createChatgptPlanDialect(createProviderContext({ oauthSession: fakeSession() }).provider.runtime, { session: fakeSession(), fetch: fetchImpl });
+  const models = await dialect.discoverModels!({ id: 'chatgpt-plan', cmd: '', env: {} });
+  assert.deepEqual(models, [{ slug: 'gpt-6.2-sol', supportedReasoningLevels: ['low', 'medium', 'high'] }, { slug: 'gpt-6.1-mini' }]);
 });
