@@ -37,6 +37,7 @@ import { disposeProviderScratch } from './backends/provider-scratch.js';
 import { backendRunsReadOnlyTools, backendTrust } from './backends/registry.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
 import { runSessionOneShot } from './session-one-shot.js';
+import { cooldownHeld, isUsageLimitKind, sameQuotaPool } from './backends/quota-pool.js';
 import { recordOneShotProcess } from './mission-fence-state.js';
 import type { LaunchProvenance } from './launch-boundary.js';
 import { insidePersonRequest } from './mission-autonomy.js';
@@ -314,6 +315,22 @@ export function unknownModelFallback(backend: string, model: string | undefined,
   return fallback === model ? { retry: false } : { retry: true, model: fallback };
 }
 
+/** Thrown before anything starts when a one-shot targets a backend sidelined by a usage limit. */
+export class OneShotAtLimitError extends Error {
+  constructor(readonly backend: string) {
+    super(`backend ${backend} is at a usage limit: no one-shot request is sent to it until the limit is released`);
+    this.name = 'OneShotAtLimitError';
+  }
+}
+
+function refuseOneShotAtLimit(name: string): void {
+  // Pool-wide: codex and chatgpt-plan (and their accounts) share one ChatGPT quota, so a limit
+  // on one of them also holds a one-shot moved to the other (`oneShotTarget`).
+  const held = dbApi.listBackendCooldowns()
+    .find((row) => (row.backend === name || sameQuotaPool(row.backend, name)) && isUsageLimitKind(row.kind) && cooldownHeld(row));
+  if (held) throw new OneShotAtLimitError(name);
+}
+
 async function runOneShot(
   agentName: string,
   agentCfg: AgentConfig,
@@ -325,6 +342,9 @@ async function runOneShot(
   timeoutMs: number | undefined,
   beforeLaunch: BeforeLaunch | undefined,
 ): Promise<string> {
+  // A one-shot is a model request like any turn: never on a backend held at a usage limit (R3).
+  // The summary of a backend switch then falls to the arriving backend or to the transcript tail.
+  refuseOneShotAtLimit(backend.name);
   const minimalCfg: AgentConfig = {
     backend: backend.name as AgentConfig['backend'],
     model,

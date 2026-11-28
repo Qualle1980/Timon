@@ -25,7 +25,7 @@ await import('../tests/helpers/paid-license.js');
 const { db, dbApi } = await import('./db.js');
 const accounts = await import('./backends/accounts.js');
 const { invalidateSettingsCache } = await import('./settings.js');
-const { fallbackFor, redirectIfStillDry, switchSeriesToFallback, clearBackendCooldown } = await import('./backend-fallback.js');
+const { fallbackFor, redirectIfStillDry, switchSeriesToFallback, clearBackendCooldown, backendResumeRoute } = await import('./backend-fallback.js');
 const { setBackendBinaryAvailabilityForTest } = await import('./backends/binary-check.js');
 const { systemMissionId } = await import('./notify.js');
 const { quietWindow, waitUntil } = await import('../tests/helpers/wait-until.js');
@@ -327,4 +327,27 @@ test('R1: a pilot stranded by a usage limit is told why, and never advised to si
   assert.doesNotMatch(alert.body ?? '', /sign in another claude account/);
   assert.match(alert.body ?? '', /timon series fallback set --series r1limit-series --scope orchestrator/);
   setBackendBinaryAvailabilityForTest(() => true);
+});
+
+test('R3: a pilot stranded on an ESTIMATED ChatGPT-pool limit is never promised a reopening at the estimate', async () => {
+  reset();
+  // The provider gave no reset time: exact = 0, Timon's own estimate.
+  dbApi.setBackendCooldown('codex', Date.now() + HOUR, 'five_hour', false, 'rate_limit');
+  for (const b of ['claude', 'grok', 'chatgpt-plan']) dbApi.setBackendCooldown(b, Date.now() + HOUR, 'five_hour', true, 'rate_limit');
+  assert.equal(fallbackFor('codex', { seriesId: 'r3estimate-series', scope: 'orchestrator', fromModel: 'gpt-5' }), null);
+  await waitUntil(() => strandedAlerts('r3estimate-series').length > 0, 'the stranded-pilot alert');
+  const alert = strandedAlerts('r3estimate-series')[0]!;
+  assert.match(alert.message_code ?? '', /"estimated":"yes"/);
+  assert.match(alert.body ?? '', /gave no reset time/);
+  assert.doesNotMatch(alert.body ?? '', /it can resume once/);
+  reset();
+});
+
+test('R3: a task blocked on an estimated ChatGPT-pool limit is not reopened when the estimate passes', () => {
+  reset();
+  dbApi.setBackendCooldown('codex', Date.now() - 1000, 'five_hour', false, 'rate_limit');
+  for (const b of ['claude', 'grok', 'chatgpt-plan']) dbApi.setBackendCooldown(b, Date.now() + HOUR, 'five_hour', true, 'rate_limit');
+  const route = backendResumeRoute('codex', { seriesId: null, scope: 'code', fromModel: 'gpt-5' }, undefined, Date.now() + HOUR);
+  assert.notEqual(route, 'reopened', 'the estimate does not release the task row either');
+  reset();
 });

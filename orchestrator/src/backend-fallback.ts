@@ -44,7 +44,7 @@ import { defaultEquivalentFallback } from './backends/equivalence.js';
 import { isAccountInstanceId, splitBackendInstance } from './backends/instance-id.js';
 import { getBackendAccount, setBackendAccountStatus } from './backends/accounts.js';
 import { launchBackendName, ownConnections, replaceMissionLaunch } from './backends/account-launch.js';
-import { cooldownHeld, isUsageLimitKind, sameQuotaPool } from './backends/quota-pool.js';
+import { cooldownHeld, estimateCannotRelease, isUsageLimitKind, sameQuotaPool } from './backends/quota-pool.js';
 import type { RateLimitHit } from './rate-limit.js';
 import { hasProvenTurn, type BreakerTrip } from './backend-breaker.js';
 import { notifyUser } from './notify.js';
@@ -564,7 +564,8 @@ function alertPilotStranded(from: string | null | undefined, seriesId: string | 
   const series = seriesId ? ` --series ${seriesId}` : '';
   console.warn(`[fallback] pilot on ${name} stranded: no usable fallback, owner alerted`);
   if (usageLimited(name)) {
-    alertPilotStrandedByLimit(name, backend, seriesId, series, ownerUserId, until);
+    const row = dbApi.getBackendCooldown(name);
+    alertPilotStrandedByLimit(name, backend, seriesId, series, ownerUserId, until, !!row && estimateCannotRelease(row));
     return;
   }
   void import('./notifications.js').then(({ createNotification }) => {
@@ -608,6 +609,8 @@ function alertPilotStrandedByLimit(
   seriesFlag: string,
   ownerUserId: string | null,
   until: number,
+  /** The provider gave no reset time and Timon's estimate cannot release it (R3): never shown as a reopening. */
+  estimated: boolean,
 ): void {
   void import('./notifications.js').then(({ createNotification }) => {
     createNotification({
@@ -621,6 +624,7 @@ function alertPilotStrandedByLimit(
         series: seriesId ? seriesId.slice(0, 8) : 'none',
         seriesFlag,
         until,
+        estimated: estimated ? 'yes' : 'no',
       }),
       body: [
         `The orchestrator${seriesId ? ` of series \`${seriesId.slice(0, 8)}\`` : ''} runs on \`${name}\`, which reached its usage limit.`,
@@ -629,7 +633,9 @@ function alertPilotStrandedByLimit(
         '**Action needed** (one is enough):',
         '- sign in another provider in Settings → Models → Subscription accounts;',
         `- give the orchestrator a fallback on another provider: \`timon series fallback set${seriesFlag} --scope orchestrator --backend <backend> --model <model>\`;`,
-        `- or wait: it can resume once \`${name}\` is back (${messageDateTime(until)}).`,
+        estimated
+          ? `- or wait: the provider gave no reset time (Timon's estimate: ${messageDateTime(until)}); it resumes only once the usage reading shows the quota open again, or when you send again.`
+          : `- or wait: it can resume once \`${name}\` is back (${messageDateTime(until)}).`,
       ].join('\n'),
     });
   }).catch((err: unknown) => {
@@ -775,7 +781,8 @@ export function backendResumeRoute(
   if (reopenedAt != null) {
     const name = asBackendName(source);
     const row = name ? dbApi.getBackendCooldown(name) : undefined;
-    if (row?.kind === 'rate_limit' && row.exact !== 1 && row.noted_at <= reopenedAt) return 'reopened';
+    // An estimate of a ChatGPT-pool limit never releases it (R3): the task row stays blocked too.
+    if (row?.kind === 'rate_limit' && row.exact !== 1 && row.noted_at <= reopenedAt && !estimateCannotRelease(row)) return 'reopened';
   }
   return null;
 }

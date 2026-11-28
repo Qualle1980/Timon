@@ -14,6 +14,8 @@ import { launchProvenance, runAttendedByPerson } from '../../mission-autonomy.js
 import { BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, respawnWithResume, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
 import { sendAgentMessage, CrossTeamError, UnknownAgentError, UnknownMissionError, InvalidReplyError } from '../../agent-messages.js';
 import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
+import { estimateCannotRelease } from '../../backends/quota-pool.js';
+
 import { messageDateTime } from '../../message-dates.js';
 import { asBackendName, defaultBackendName } from '../../backends/index.js';
 import { config } from '../../config/load.js';
@@ -80,6 +82,13 @@ import {
   getIdempotency,
   resolveIdempotent,
 } from '../../idempotency.js';
+
+/** The time a limit really ends, for the chat to show as a reopening: never Timon's own estimate
+ *  of a ChatGPT-pool limit, which does not release it (R3). */
+function releaseTime(row: { backend: string; until: number; exact: number; kind: string } | undefined): number | null {
+  if (!row) return null;
+  return estimateCannotRelease(row) ? null : row.until;
+}
 
 const IdempotencyResolveBody = z.object({
   scope: z.string().min(1).max(40).default('spawn'),
@@ -425,7 +434,7 @@ async function deliverMissionTurn(
                 + `remove the files to continue on ${target.backend}, or send again once ${err.backend} is back.`),
             backend: err.backend,
             fallback: target.backend,
-            resetsAt: cooldown?.until ?? null,
+            resetsAt: releaseTime(cooldown),
           },
         };
       }
@@ -477,7 +486,7 @@ async function deliverMissionTurn(
           code: 'backend_exhausted',
           backend: err.backend,
           ...(fallbackFailure ? { fallback: fallbackFailure.fallback } : {}),
-          resetsAt: cooldown?.until ?? null,
+          resetsAt: releaseTime(cooldown),
         },
       };
     }
@@ -1539,7 +1548,7 @@ export function registerRoutes(
     } catch (err) {
       // 429 = the target is dry: nothing moved, and the toast says until when.
       if (err instanceof BackendExhaustedError) {
-        const until = dbApi.getBackendCooldown(err.backend)?.until ?? null;
+        const until = releaseTime(dbApi.getBackendCooldown(err.backend));
         res.status(429).json({
           error: `backend ${err.backend} is ${cooldownReason(err.backend)}${until ? ` until ${messageDateTime(until)}` : ''}: the conversation stays where it is`,
           code: 'backend_exhausted',
