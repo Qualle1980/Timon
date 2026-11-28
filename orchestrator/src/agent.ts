@@ -5025,12 +5025,6 @@ function isRemoteBackend(name: BackendName | undefined | null): boolean {
 }
 
 /**
- * Refuses a launch whose working directory cannot be used, with a notice in the
- * thread naming the folder (TIM-0148). Without it Node reports the folder as
- * `spawn <binary> ENOENT`: the `spawn_failed` notice then blamed an installed
- * CLI, and the mission died as a `crash` that the dispatcher replayed.
- */
-/**
  * A turn of a review mission that would run on the vendor of the code it judges (P15). Its own
  * type: no system failed, so it costs no requeue budget (`launchFailureCause`), and the
  * dispatcher blocks the task for a person instead of replaying it into the same refusal.
@@ -5059,6 +5053,12 @@ function refuseDependentReview(missionId: string, taskId: string | null | undefi
   throw new ReviewNotIndependentError(backendName, reason);
 }
 
+/**
+ * Refuses a launch whose working directory cannot be used, with a notice in the
+ * thread naming the folder (TIM-0148). Without it Node reports the folder as
+ * `spawn <binary> ENOENT`: the `spawn_failed` notice then blamed an installed
+ * CLI, and the mission died as a `crash` that the dispatcher replayed.
+ */
 function refuseUnusableCwd(missionId: string, backendName: string, cwd: string): void {
   try {
     assertUsableCwd(cwd);
