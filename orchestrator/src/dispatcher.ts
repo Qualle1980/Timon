@@ -25,6 +25,7 @@ import {
 } from './backends/index.js';
 import { installedProfiles, whenProvidersLoaded } from './backends/registry.js';
 import { resolveLaunchBackend } from './backends/account-launch.js';
+import { cooldownHeld } from './backends/quota-pool.js';
 import { catalogBackend } from './backends/catalog.js';
 import { independentReviewRoute, type ReviewRoute } from './review-independence.js';
 import { chainBuilders, providerFamily } from './review-independence-chain.js';
@@ -1971,7 +1972,7 @@ function qualifyMissionDeath(
     });
   }
   const row = backend ? dbApi.getBackendCooldown(backend) : undefined;
-  const sidelined = row?.kind === 'rate_limit' && row.until > Date.now();
+  const sidelined = row?.kind === 'rate_limit' && cooldownHeld(row);
   const requalifiable = sidelined && (guessed === 'killed' || guessed === 'timeout' || guessed === 'crash');
   if (requalifiable && !quota) {
     if ((task.blind_quota_deaths ?? 0) >= MAX_BLIND_QUOTA_DEATHS) {

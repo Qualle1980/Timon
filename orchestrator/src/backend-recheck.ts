@@ -24,7 +24,9 @@
  *      accounts; OpenAI terms audit of 2026-11-28, R3): no real model call
  *      tests it. Only the usage reading above (no model call), the provider's
  *      reset time it records, or a person's own gesture (their send, inside
- *      their request) releases it. A 429 alone never yields a reset time.
+ *      their request) releases it. A 429 alone never yields a reset time, so
+ *      an ESTIMATED `until` does not end it either (`cooldownHeld`): only an
+ *      exact provider time does; the estimate is kept for display.
  *
  * The interval is also how long the failure that recorded the exclusion stays
  * the freshest evidence there is: probes cache their answer (up to 2 min for
@@ -37,7 +39,7 @@ import { asBackendName, getBackend, type BackendName } from './backends/index.js
 import type { AccountUsage } from './backends/types.js';
 import { getBackendUsage } from './usage.js';
 import { messageTime } from './message-dates.js';
-import { isUsageLimitKind, trialSpawnAllowedAfterLimit } from './backends/quota-pool.js';
+import { cooldownHeld, isUsageLimitKind, trialSpawnAllowedAfterLimit } from './backends/quota-pool.js';
 import { insidePersonRequest } from './mission-autonomy.js';
 
 /** Minimum gap between two real tests of the same sidelined backend. */
@@ -138,7 +140,7 @@ export async function backendStillDry(
   const row = dbApi.getBackendCooldown(name);
   if (!row) return false;
   const now = Date.now();
-  if (row.until <= now) {
+  if (!cooldownHeld(row, now)) {
     dbApi.clearBackendCooldown(name);
     return false;
   }
@@ -150,7 +152,7 @@ export async function backendStillDry(
     // cleared it, or a fresh failure re-recorded it. Its newest state wins.
     const current = dbApi.getBackendCooldown(name);
     if (!current) return false;
-    if (current.noted_at !== row.noted_at) return current.until > Date.now();
+    if (current.noted_at !== row.noted_at) return cooldownHeld(current);
     if (verdict?.state === 'open') {
       dbApi.clearBackendCooldown(name);
       console.log(`[fallback] backend ${name}: usage probe shows its quota open — exclusion lifted`);
@@ -222,7 +224,7 @@ async function runSweep(): Promise<void> {
   const now = Date.now();
   const due: BackendName[] = [];
   for (const row of dbApi.listBackendCooldowns()) {
-    if (row.kind !== 'rate_limit' || row.until <= now) continue;
+    if (row.kind !== 'rate_limit' || !cooldownHeld(row, now)) continue;
     const name = asBackendName(row.backend);
     if (!name || !hasUsageProbe(name)) continue;
     if (now - Math.max(row.noted_at, lastProbe.get(name) ?? 0) < RECHECK_INTERVAL_MS) continue;

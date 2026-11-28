@@ -55,3 +55,22 @@ export function trialSpawnAllowedAfterLimit(name: string | null | undefined): bo
   const pool = quotaPool(name);
   return pool === null || !NO_TRIAL_SPAWN_POOLS.has(pool);
 }
+
+/** The fields of a `backend_cooldowns` row the hold rule reads. */
+type CooldownLike = { backend: string; until: number; exact: number; kind: string };
+
+/**
+ * Whether Timon's own ESTIMATE of a reset is not allowed to end this limit
+ * (TICKET 1 of R3): a usage limit on the ChatGPT pool that the provider gave no
+ * reset time for (`exact = 0`). It stays until the usage reading says the quota
+ * is open, or a person sends again; `until` is then only an estimate to show.
+ */
+export function estimateCannotRelease(row: CooldownLike): boolean {
+  return row.exact !== 1 && isUsageLimitKind(row.kind) && !trialSpawnAllowedAfterLimit(row.backend);
+}
+
+/** Whether a cooldown row still sidelines its backend at `now`: before its
+ *  `until`, or past an estimate that cannot release it. */
+export function cooldownHeld(row: CooldownLike, now = Date.now()): boolean {
+  return row.until > now || estimateCannotRelease(row);
+}

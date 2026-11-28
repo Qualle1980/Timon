@@ -19,7 +19,7 @@ const { dbApi } = await import('./db.js');
 const {
   backendStillDry, setUsageProbeForTest, usageVerdict, RECHECK_INTERVAL_MS, sweepQuotaCooldowns, startQuotaRecheckSweep,
 } = await import('./backend-recheck.js');
-const { redirectIfStillDry } = await import('./backend-fallback.js');
+const { redirectIfStillDry, isBackendCoolingDown } = await import('./backend-fallback.js');
 
 const HOUR = 3_600_000;
 
@@ -175,6 +175,53 @@ test('402 and circuit breaker are not settled by a usage window: the spawn is th
       assert.equal(await backendStillDry(name, { claimTrial: true }), true, `${name}: no automatic follow-up`);
       dbApi.clearBackendCooldown(name);
     }
+  });
+
+  // TICKET 1 (R3 follow-up): on the ChatGPT pool a limit with no reset time
+  // from the provider (`exact = 0`) does not end on Timon's own estimate. It
+  // stays until the usage reading says the quota is open, or a person sends.
+  // An exact provider time still ends it, and other providers keep the estimate.
+  const PAST_ESTIMATE = 6 * HOUR; // recorded 6 h ago with a 5 h estimate: over by 1 h
+
+  test('TICKET 1: an estimated ChatGPT-pool limit outlives its estimate (wrong: released by the clock)', async () => {
+    for (const name of pooled) {
+      sideline(name, PAST_ESTIMATE);
+      countingProbe(null);
+      assert.equal(isBackendCoolingDown(name), true, `${name}: still recorded past the estimate`);
+      assert.equal(await backendStillDry(name, { claimTrial: true }), true, `${name}: a spawn is refused`);
+      assert.equal(await backendStillDry(name, { claimTrial: false }), true, `${name}: a router is told it is dry`);
+      assert.ok(dbApi.getBackendCooldown(name), `${name}: the record is kept, with its estimate for display`);
+      // The usage reading (no model call) is what releases it.
+      countingProbe({ state: 'open' });
+      assert.equal(await backendStillDry(name, { claimTrial: true }), false, `${name}: probe open releases`);
+      assert.equal(dbApi.getBackendCooldown(name), undefined);
+      // So does a person sending again.
+      sideline(name, PAST_ESTIMATE);
+      countingProbe(null);
+      assert.equal(await runAttendedByPerson('m-t1', () => backendStillDry(name, { claimTrial: true })), false, `${name}: a person's send`);
+      dbApi.clearBackendCooldown(name);
+    }
+    // An exact provider reset that has passed still ends it.
+    const realNow = Date.now;
+    const at = realNow() - PAST_ESTIMATE;
+    Date.now = () => at;
+    try { dbApi.setBackendCooldown('codex', at + 5 * HOUR, 'five_hour', true, 'rate_limit'); } finally { Date.now = realNow; }
+    countingProbe(null);
+    assert.equal(await backendStillDry('codex', { claimTrial: true }), false, 'exact reset passed: released');
+    assert.equal(dbApi.getBackendCooldown('codex'), undefined);
+    // Another provider keeps its estimate.
+    sideline('claude', PAST_ESTIMATE);
+    assert.equal(isBackendCoolingDown('claude'), false, 'claude: the estimate ends it');
+    assert.equal(dbApi.getBackendCooldown('claude'), undefined);
+  });
+
+  test('TICKET 1: the sweep keeps reading the usage of a ChatGPT-pool limit past its estimate (wrong: skipped as over)', async () => {
+    sideline('codex', PAST_ESTIMATE);
+    const asked: string[] = [];
+    setUsageProbeForTest(async (name) => { asked.push(name); return { state: 'open' }; });
+    await sweepQuotaCooldowns();
+    assert.deepEqual(asked, ['codex']);
+    assert.equal(dbApi.getBackendCooldown('codex'), undefined, 'released by the usage reading');
   });
 }
 

@@ -44,7 +44,7 @@ import { defaultEquivalentFallback } from './backends/equivalence.js';
 import { isAccountInstanceId, splitBackendInstance } from './backends/instance-id.js';
 import { getBackendAccount, setBackendAccountStatus } from './backends/accounts.js';
 import { launchBackendName, ownConnections, replaceMissionLaunch } from './backends/account-launch.js';
-import { isUsageLimitKind, sameQuotaPool } from './backends/quota-pool.js';
+import { cooldownHeld, isUsageLimitKind, sameQuotaPool } from './backends/quota-pool.js';
 import type { RateLimitHit } from './rate-limit.js';
 import { hasProvenTurn, type BreakerTrip } from './backend-breaker.js';
 import { notifyUser } from './notify.js';
@@ -96,7 +96,7 @@ export function noteBackendRateLimit(backend: string | null | undefined, hit: Ra
   // afterwards: the 429 describes a quota that will reopen, the 402 describes
   // an account that will not. Without this, the first 429 after a 402 would
   // bring the backend back into rotation five hours later, into the wall.
-  if (known?.kind === 'exhausted' && known.until > Date.now()) return;
+  if (known?.kind === 'exhausted' && cooldownHeld(known)) return;
   const exact = Boolean(hit.resetsAt && hit.resetsAt > Date.now());
   const until = exact
     ? hit.resetsAt!
@@ -137,10 +137,10 @@ export function noteBackendRateLimit(backend: string | null | undefined, hit: Ra
  */
 function noteBackendExhausted(
   name: BackendName,
-  known: { until: number; kind: string } | undefined,
+  known: { backend: string; until: number; exact: number; kind: string } | undefined,
 ): void {
   const until = Date.now() + Math.max(60_000, settingInt('TIMON_BACKEND_EXHAUSTED_COOLDOWN_MS'));
-  const alreadyKnown = known?.kind === 'exhausted' && known.until > Date.now();
+  const alreadyKnown = known?.kind === 'exhausted' && cooldownHeld(known);
   if (alreadyKnown && known.until >= until) return;
   dbApi.setBackendCooldown(name, until, 'balance exhausted', false, 'exhausted');
   console.warn(
@@ -190,7 +190,7 @@ export function noteBackendUnavailable(trip: BreakerTrip): void {
   const { accountId } = splitBackendInstance(name);
   if (trip.cause === 'auth' && accountId) setBackendAccountStatus(accountId, 'reauth');
   const known = dbApi.getBackendCooldown(name);
-  const informed = known && known.kind !== 'unavailable' && known.until > Date.now();
+  const informed = known && known.kind !== 'unavailable' && cooldownHeld(known);
   // An unproven backend (no turn since boot) is sidelined briefly: the user
   // fixing their setup must be able to retry without waiting out a cooldown
   // sized for a provider outage, or resetting anything by hand (TIM-0009).
@@ -355,7 +355,8 @@ export function cooldownCause(backend: string | null | undefined): 'quota' | 'au
 }
 
 /** True if the registry still records an exclusion for this backend. An expired
- *  cooldown is purged on read: nothing else runs to do it for us.
+ *  cooldown is purged on read: nothing else runs to do it for us. An estimated
+ *  limit on the ChatGPT pool never expires by the clock (`cooldownHeld`).
  *
  *  A RECORD, not a verdict: it serves display and the choice of a fallback
  *  target. Whether a spawn may start is `backendStillDry` (backend-recheck.ts),
@@ -365,7 +366,7 @@ export function isBackendCoolingDown(backend: string | null | undefined): boolea
   if (!name) return false;
   const row = dbApi.getBackendCooldown(name);
   if (!row) return false;
-  if (row.until <= Date.now()) {
+  if (!cooldownHeld(row)) {
     dbApi.clearBackendCooldown(name);
     return false;
   }
@@ -539,7 +540,7 @@ function usageLimited(from: string | null | undefined): boolean {
   const name = asBackendName(from);
   if (!name) return false;
   const row = dbApi.getBackendCooldown(name);
-  return !!row && row.until > Date.now() && isUsageLimitKind(row.kind);
+  return !!row && cooldownHeld(row) && isUsageLimitKind(row.kind);
 }
 
 /** Last alert raised per dry backend, keyed to the end of its exclusion: one
