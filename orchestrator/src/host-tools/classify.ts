@@ -24,7 +24,7 @@ import {
 import type { ToolRegistry } from './registry.js';
 
 /** Bump whenever a rule below changes: it is part of every envelope digest, so old approvals lapse. */
-export const CLASSIFY_RULE_VERSION = 'p11-classify-4';
+export const CLASSIFY_RULE_VERSION = 'p11-classify-5';
 
 /** Never written by a tool, whatever the mission's configuration adds. */
 const ALWAYS_PROTECTED = ['main', 'master'] as const;
@@ -35,8 +35,14 @@ const FILE_EFFECTS: ReadonlySet<ToolEffect> = new Set(['read', 'write', 'delete'
 const CREDENTIAL_NAMES: ReadonlySet<string> = new Set([
   '.env', '.npmrc', '.netrc', '_netrc', '.git-credentials', '.pypirc', '.pgpass', '.htpasswd',
   'credentials', 'credentials.json', 'secrets.json', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519',
+  // Agent CLIs' own sign-ins: Claude `.credentials.json`, Codex `auth.json`.
+  '.credentials.json', 'auth.json',
 ]);
-const CREDENTIAL_DIRS: ReadonlySet<string> = new Set(['.ssh', '.aws', '.gnupg', '.azure', '.kube', '.docker']);
+const CREDENTIAL_DIRS: ReadonlySet<string> = new Set([
+  '.ssh', '.aws', '.gnupg', '.azure', '.kube', '.docker',
+  // Agent CLI config dirs (Claude, Codex).
+  '.claude', '.codex',
+]);
 const CREDENTIAL_EXTS = ['.pem', '.key', '.p12', '.pfx', '.jks', '.keystore'] as const;
 
 function fail(code: ToolError['code'], message: string, ruleId?: RuleId): ClassifyOutcome {

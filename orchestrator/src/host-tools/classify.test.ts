@@ -132,6 +132,19 @@ test('BLOCK rules: protected branches, add-all forms, .git paths, credential fil
     assert.equal(show(classify(rd, req(rd, 'file_read', { path: p }), ctx())), 'BLOCK:block.credential_file', p);
   }
   assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'docs/env.md' }), ctx())), 'SAFE:registered');
+  // Wrong variant caught: host classify knew .env/.ssh but not agent CLI sign-ins
+  // (Claude `.credentials.json` / `.claude`, Codex `auth.json` / `.codex`) that lean Claude already refuses.
+  for (const p of [
+    'proj/.claude/.credentials.json',
+    'C:\\Users\\x\\.codex\\auth.json',
+    'sub/auth.json',
+    'proj/.Claude./settings.json',
+    'home/.CODEX/auth.json',
+    '.credentials.json',
+  ]) {
+    assert.equal(show(classify(rd, req(rd, 'file_read', { path: p }), ctx())), 'BLOCK:block.credential_file', p);
+  }
+  assert.equal(show(classify(rd, req(rd, 'file_read', { path: 'src/auth.ts' }), ctx())), 'SAFE:registered');
 });
 
 test('Timon\'s own data folder is a credential for read and write; a worktree below it keeps its files', () => {

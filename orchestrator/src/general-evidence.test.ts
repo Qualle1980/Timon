@@ -25,7 +25,7 @@ const { hashPassword } = await import('./users/password.js');
 const { issueMissionApiToken } = await import('./users/api-tokens.js');
 const { createDaemonAuthMiddleware } = await import('./plugins-bundled/http/auth.js');
 const { registerGeneralEvidenceRoutes } = await import('./plugins-bundled/general/evidence-routes.js');
-const { createProject } = await import('./projects.js');
+const { createProject, readMeta, writeMeta } = await import('./projects.js');
 const { setSetting, invalidateSettingsCache } = await import('./settings.js');
 
 function mode(v: string): void { setSetting('TIMON_GENERAL', v); invalidateSettingsCache(); }
@@ -151,6 +151,17 @@ test('inputs are checked: unknown repo, repo outside the scope, option-like path
   const badRepo = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], repo: 'nope' }] });
   assert.equal(badRepo.status, 400);
   assert.equal(badRepo.body.code, 'general_repo_unavailable');
+  // genmodels-s2: a model sent the same plan four times. The answer says a retry changes nothing
+  // and where to go instead: the person registers the project, or the step goes without a repo.
+  const said = String(badRepo.body.error);
+  assert.match(said, /again fails the same way/, said);
+  assert.match(said, /ask the person to register project nope/, said);
+  assert.match(said, /Research, doc and chore steps may leave repo and targetBranch out/, said);
+  // That way is open: a doc step without a repo is a valid plan.
+  const noRepo = await post('/api/general/plans/submit', {
+    ...PLAN, steps: [{ id: 'd1', title: 'Notes', kind: 'doc', acceptance: 'the notes name the three retry delays' }],
+  });
+  assert.equal(noRepo.status, 200, JSON.stringify(noRepo.body));
   const optionPath = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], paths: ['--output=x'] }] });
   assert.equal(optionPath.status, 400);
   const parent = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], paths: ['../etc'] }] });
@@ -388,4 +399,26 @@ test('p13s4codex1 M3: a .git folder whose commondir points to another repository
   const r = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], repo: 'evcommondir' }] });
   assert.equal(r.status, 400, JSON.stringify(r.body));
   assert.equal(r.body.code, 'general_repo_unavailable');
+});
+
+test('p14leancodex1 L4: a moved checkout of a registered project says to revise the plan with the same repo (wrong: register it or pick another)', async () => {
+  const repoAt = (prefix: string): string => {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+    writeFileSync(join(dir, 'retry.ts'), 'export const x = 1;\n');
+    execFileSync('git', ['-C', dir, '-c', 'user.email=t@example.com', '-c', 'user.name=t', 'add', '.']);
+    execFileSync('git', ['-C', dir, '-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '-m', 'init']);
+    return dir;
+  };
+  createProject('evmoved', { name: 'evmoved', cwd: repoAt('timon-general-evidence-before-') });
+  const first = await post('/api/general/plans/submit', { ...PLAN, steps: [{ ...PLAN.steps[0], repo: 'evmoved' }] });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  writeMeta('evmoved', { ...readMeta('evmoved'), cwd: repoAt('timon-general-evidence-after-') });
+  const r = await post('/api/general/evidence/inventory', { planId: first.body.plan.id, repo: 'evmoved', queries: ['export'] });
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'general_repo_unavailable');
+  const message = JSON.stringify(r.body);
+  assert.match(message, /revise the plan/i);
+  assert.match(message, /same repo/i);
+  assert.doesNotMatch(message, /register project/i);
 });

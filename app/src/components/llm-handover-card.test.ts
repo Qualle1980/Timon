@@ -24,6 +24,15 @@ test('each recovery mode says what was really replayed', () => {
   assert.match(recoveryLabel({ mode: 'none', tokens: 0 }), /earlier context is lost/);
 });
 
+test('a seeded recovery (P14 S2) reads as restored from Timon\'s record, never as lost (wrong: falls through to none)', () => {
+  const label = recoveryLabel({ mode: 'seed', tokens: 4_000 });
+  assert.match(label, /restored.*Timon's record/);
+  assert.doesNotMatch(label, /lost/);
+  const html = card('seed');
+  assert.match(html, /restored/);
+  assert.doesNotMatch(html, /earlier context is lost/);
+});
+
 test('the card names the lost session and its mode, in the forced tone', () => {
   const lost = card('none');
   assert.match(lost, /Native session unavailable/);

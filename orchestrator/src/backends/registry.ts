@@ -425,6 +425,25 @@ export function backendRunsOnlyMissionMcp(id: string | null | undefined): boolea
 }
 
 /**
+ * Whether backend `id` (account instances included) runs the product claude dialect that
+ * honours `BuildSpawnOpts.leanLaunch` in its spawn args (`claude.js`: `--tools=Read,Glob,Grep`,
+ * `--system-prompt-file`, …). Fail-closed on an id nobody answers to. Spawn and the General
+ * lean preamble share this check so a `claude@<id>` profile never gets lean tools with the
+ * full preamble (Codex p14leancodex3 Nr. 3).
+ */
+export function backendAppliesLeanLaunch(id: string | null | undefined): boolean {
+  if (!id) return false;
+  const entry = activeProfiles().find((candidate) => candidate.profile.id === id);
+  if (!entry) return false;
+  const dialectId = entry.profile.dialect;
+  // Only the product `claude` dialect reads `leanLaunch` today; profiles that ride on it
+  // (account instances, API-key overlays) inherit the same spawn path.
+  return dialectId === 'claude'
+    && trustedDialects.has(dialectId)
+    && dialects.get(dialectId) === entry.dialect;
+}
+
+/**
  * The backend `id` runs a dialect that offers the host port's tools to the model and runs their calls
  * (`hostToolCalls`, P13 S8): what a General mission needs on a backend without Timon's MCP. Same
  * trust rule as `backendRunsOnlyMissionMcp`: a trusted registration of a product dialect only.

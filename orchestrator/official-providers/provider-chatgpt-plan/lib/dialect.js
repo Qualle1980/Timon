@@ -24,10 +24,14 @@ import { parseSse } from './sse.js';
 import { CHATGPT_PLAN_MODELS } from './profile.js';
 import { isHostToolPort, toHostToolCall } from './contract.js';
 import { schemaViolation, toResponsesTools, TOOL_NAMESPACE } from './tools.js';
+import { createRequestMeter } from './measure.js';
 
 export { TOOL_NAMESPACE };
 
-/** Requests per turn at most; a model still calling tools after that ends the turn with an error. */
+/**
+ * Requests per turn at most. The last one is sent with `tool_choice: 'none'`; a model
+ * that still calls tools then ends the turn with an error.
+ */
 export const MAX_TOOL_ROUNDS = 16;
 
 const RESPONSES_URL = 'https://api.openai.com/v1/responses';
@@ -55,6 +59,7 @@ const CAPABILITIES = Object.freeze({ loadSession: false, resume: false, mcp: fal
  *     host?: import('@timon-ai/sdk/provider').RemoteSessionHost;
  *   }) => boolean;
  *   kv?: ConsentKv;
+ *   createRequestMeter?: () => { snapshot(body: Record<string, unknown>, where: { turnStart: number; source?: readonly unknown[] }): import('./measure.js').RequestSnapshot };
  * }} ChatgptPlanDialectOptions
  */
 
@@ -91,7 +96,10 @@ async function rememberConsent(kv) {
  *
  * @param {Response} response
  * @param {AbortSignal} [signal]
- * @returns {Promise<{ text: string; usageEvent: unknown; calls: WireCall[] } | { error: import('./errors.js').ClassifiedError }>}
+ * An incomplete response keeps the usage it reported (`usageEvent`), for the
+ * per-request measurement only.
+ *
+ * @returns {Promise<{ text: string; usageEvent: unknown; calls: WireCall[] } | { error: import('./errors.js').ClassifiedError; usageEvent?: unknown }>}
  */
 async function consumeResponsesStream(response, signal) {
   if (!response.ok) {
@@ -157,6 +165,9 @@ async function consumeResponsesStream(response, signal) {
         completedEvent = data;
         continue;
       }
+      if (type === 'response.incomplete' && isObject(data) && isObject(data.response) && isObject(data.response.usage)) {
+        return { error: classify(response.status, null, data), usageEvent: data };
+      }
       if (type === 'error' || type === 'response.failed' || type === 'response.incomplete') {
         return { error: classify(response.status, null, data) };
       }
@@ -188,6 +199,65 @@ function addUsage(sum, round) {
     cached_input_tokens: add(sum.cached_input_tokens, round.cached_input_tokens),
     reasoning_tokens: add(sum.reasoning_tokens, round.reasoning_tokens),
   };
+}
+
+/**
+ * P14 S2: a seed the history may be replaced by — known item shapes only, no
+ * system role, and every function_call followed by exactly one
+ * function_call_output under the same call_id (and no output without its call).
+ * Returns copies, or null when the seed is not well formed.
+ *
+ * @param {unknown} seed
+ * @returns {import('./request.js').InputMessage[] | null}
+ */
+function seedItems(seed) {
+  if (!isObject(seed) || !Array.isArray(seed.items)) return null;
+  /** @type {import('./request.js').InputMessage[]} */
+  const out = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+  /** @type {string | null} */
+  let open = null;
+  for (const item of seed.items) {
+    if (!isObject(item)) return null;
+    if (item.type === 'function_call') {
+      if (open !== null || typeof item.call_id !== 'string' || item.call_id.length === 0 || seen.has(item.call_id)
+        || typeof item.name !== 'string' || typeof item.arguments !== 'string'
+        || (item.namespace !== undefined && typeof item.namespace !== 'string')) return null;
+      seen.add(item.call_id);
+      open = item.call_id;
+      out.push({
+        type: 'function_call', call_id: item.call_id, name: item.name,
+        ...(typeof item.namespace === 'string' ? { namespace: item.namespace } : {}),
+        arguments: item.arguments,
+      });
+      continue;
+    }
+    if (item.type === 'function_call_output') {
+      if (open === null || item.call_id !== open || typeof item.output !== 'string') return null;
+      open = null;
+      out.push({ type: 'function_call_output', call_id: item.call_id, output: item.output });
+      continue;
+    }
+    if (open !== null || item.type !== undefined || (item.role !== 'user' && item.role !== 'assistant')
+      || typeof item.content !== 'string') return null;
+    out.push({ role: item.role, content: item.content });
+  }
+  return open === null ? out : null;
+}
+
+/**
+ * P14 S2: the host's request budget, or null when it set none (or an unusable one).
+ *
+ * @param {unknown} budget
+ * @returns {{ maxRequestBytes: number; maxRoundOutputBytes: number } | null}
+ */
+function readBudget(budget) {
+  if (!isObject(budget)) return null;
+  const { maxRequestBytes, maxRoundOutputBytes } = budget;
+  if (typeof maxRequestBytes !== 'number' || !(maxRequestBytes > 0)
+    || typeof maxRoundOutputBytes !== 'number' || !(maxRoundOutputBytes > 0)) return null;
+  return { maxRequestBytes, maxRoundOutputBytes };
 }
 
 /**
@@ -235,6 +305,16 @@ export function createChatgptPlanDialect(runtime, options) {
     /** @type {AbortController | null} */
     let running = null;
     const developer = typeof spawn.systemPrompt === 'string' ? spawn.systemPrompt : '';
+    // P14 S0: measure each request only when the host asks for it (shadow mode).
+    // The meter reads the body and never changes it.
+    const measureHook = typeof host.measureRequest === 'function' ? host.measureRequest.bind(host) : null;
+    const meter = measureHook ? (options.createRequestMeter ?? createRequestMeter)() : null;
+    let turnSeq = 0;
+    // P14 S2 (on): checked before every request; absent = none (off and shadow send as before).
+    const budget = readBudget(host.contextBudget);
+    /** Bytes of a request with no input items (model, developer, tools): fixed per session. */
+    /** @type {number | null} */
+    let prefixBytes = null;
 
     const cancelledResult = () => {
       const base = events.resultSuccessEvent();
@@ -340,9 +420,49 @@ export function createChatgptPlanDialect(runtime, options) {
         }
 
         const turnStart = messages.length;
+        turnSeq += 1;
+        const turnNo = turnSeq;
+        /** @type {{ round: number; snap: import('./measure.js').RequestSnapshot } | null} */
+        let pending = null;
+        /**
+         * Hand the measurement of the request in flight to the host, once.
+         * Content-free; a failing host never fails the turn.
+         * The hook runs here, while the turn is still open (its logical turn key
+         * is read now); a host must only queue in it and store later.
+         * @param {'ok' | 'error' | 'cancelled'} outcome
+         * @param {import('./errors.js').UsageFigures | null} figures
+         */
+        const settle = (outcome, figures) => {
+          if (!pending || !measureHook) return;
+          const { round, snap } = pending;
+          pending = null;
+          try {
+            const r = /** @type {unknown} */ (measureHook({
+              sessionId: info?.sessionId ?? '',
+              turn: turnNo,
+              round,
+              outcome,
+              ...snap,
+              usage: figures
+                ? {
+                  inputTokens: figures.input_tokens,
+                  cachedInputTokens: figures.cached_input_tokens,
+                  outputTokens: figures.output_tokens,
+                  reasoningTokens: figures.reasoning_tokens,
+                }
+                : null,
+            }));
+            if (r && typeof (/** @type {{ catch?: unknown }} */ (r)).catch === 'function') {
+              /** @type {Promise<unknown>} */ (r).catch(() => {});
+            }
+          } catch {
+            // Measuring never fails a turn.
+          }
+        };
         // A failed or cancelled turn leaves no trace in the history.
         const rollback = () => { messages.length = turnStart; };
         const cancelled = () => {
+          settle('cancelled', null);
           rollback();
           host.emit(cancelledResult());
           return { stopReason: /** @type {const} */ ('cancelled') };
@@ -352,6 +472,8 @@ export function createChatgptPlanDialect(runtime, options) {
         running = ctrl;
         /** @type {import('./errors.js').UsageFigures | null} */
         let usage = null;
+        /** UTF-8 bytes of the tool outputs the round before added (P14 S2 cap). */
+        let roundOutputBytes = 0;
         try {
           for (let round = 0; ; round += 1) {
             if (ctrl.signal.aborted) return cancelled();
@@ -382,9 +504,41 @@ export function createChatgptPlanDialect(runtime, options) {
               messages,
               ...(offered ? { tools: offered.tools } : {}),
             });
+            // The last allowed request forbids tools so the turn ends with an answer
+            // instead of an error. The tool list stays: same request prefix, same cache.
+            if (offered && round + 1 >= MAX_TOOL_ROUNDS) body.tool_choice = 'none';
             // SIWC guidance: serialize tool calls locally and say so.
             body.parallel_tool_calls = false;
             if (effort) body.reasoning = { effort };
+            pending = null;
+            if (budget) {
+              // Never cut silently: what this turn itself adds and cannot fit is not sent at all.
+              // History carried from earlier turns never refuses a turn (a long chat keeps
+              // answering; the host rebases it at a boundary or warns), nor does an invariant
+              // prefix already past the budget (a setting below it would refuse every turn).
+              const sized = (/** @type {import('./request.js').InputMessage[]} */ m) => Buffer.byteLength(JSON.stringify(
+                { ...buildResponsesBody({ model, developer, messages: m, ...(offered ? { tools: offered.tools } : {}) }), parallel_tool_calls: false },
+              ), 'utf8');
+              prefixBytes ??= sized([]);
+              const ownBytes = prefixBytes > budget.maxRequestBytes ? 0 : sized(messages.slice(turnStart));
+              if (ownBytes > budget.maxRequestBytes || roundOutputBytes > budget.maxRoundOutputBytes) {
+                rollback();
+                return failTurn(
+                  'context_over_budget',
+                  roundOutputBytes > budget.maxRoundOutputBytes
+                    ? `The tool results of one round (${roundOutputBytes} bytes) exceed the context budget of ${budget.maxRoundOutputBytes} bytes; the turn was stopped.`
+                    : `This turn's request (${ownBytes} bytes without the earlier turns) exceeds the context budget of ${budget.maxRequestBytes} bytes; the turn was stopped.`,
+                );
+              }
+            }
+            if (meter) {
+              // A measurement that cannot be taken is dropped; the request is sent regardless.
+              try {
+                pending = { round, snap: meter.snapshot(body, { turnStart, source: messages }) };
+              } catch {
+                pending = null;
+              }
+            }
 
             const response = await postResponses(fetchImpl, RESPONSES_URL, body, access.accessToken, ctrl.signal);
             if (closed) throw new Error('the session was closed');
@@ -395,6 +549,7 @@ export function createChatgptPlanDialect(runtime, options) {
             if (ctrl.signal.aborted) return cancelled();
 
             if ('error' in outcome) {
+              settle('error', 'usageEvent' in outcome && outcome.usageEvent ? extractUsage(outcome.usageEvent) : null);
               rollback();
               const classified = outcome.error;
               // not_eligible must never start a login loop.
@@ -421,7 +576,9 @@ export function createChatgptPlanDialect(runtime, options) {
               );
             }
 
-            usage = addUsage(usage, extractUsage(outcome.usageEvent));
+            const roundUsage = extractUsage(outcome.usageEvent);
+            settle('ok', roundUsage);
+            usage = addUsage(usage, roundUsage);
 
             if (outcome.calls.length === 0) {
               messages.push({ role: 'assistant', content: outcome.text });
@@ -452,6 +609,7 @@ export function createChatgptPlanDialect(runtime, options) {
               messages.push({ role: 'assistant', content: outcome.text });
               host.emit(events.assistantTextEvent(outcome.text));
             }
+            roundOutputBytes = 0;
             for (const call of outcome.calls) {
               if (ctrl.signal.aborted) return cancelled();
               // The original item stays in the history (without the item id:
@@ -460,10 +618,12 @@ export function createChatgptPlanDialect(runtime, options) {
               const answer = await runToolCall(call, ctrl.signal);
               const output = JSON.stringify(answer.forModel);
               messages.push({ type: 'function_call_output', call_id: call.call_id, output });
+              roundOutputBytes += Buffer.byteLength(output, 'utf8');
               host.emit(events.toolResultEvent({ toolUseId: call.call_id, content: output, isError: answer.isError }));
             }
           }
         } catch (err) {
+          settle(ctrl.signal.aborted || (err instanceof Error && err.name === 'AbortError') ? 'cancelled' : 'error', null);
           rollback();
           if (closed) throw new Error('the session was closed');
           if (ctrl.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
@@ -483,6 +643,20 @@ export function createChatgptPlanDialect(runtime, options) {
 
       async cancel() {
         running?.abort();
+      },
+
+      /**
+       * P14 S2: replace the history by Timon's seed, only while idle. The
+       * developer message and the tools fixed at open stay as they are.
+       * @param {import('@timon-ai/sdk/provider').SessionSeed} seed
+       */
+      async rebase(seed) {
+        if (closed || !info || running) return false;
+        const items = seedItems(seed);
+        if (!items) return false;
+        messages.length = 0;
+        messages.push(...items);
+        return true;
       },
 
       close() {

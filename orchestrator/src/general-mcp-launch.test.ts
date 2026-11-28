@@ -20,6 +20,9 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { waitUntil } from '../tests/helpers/wait-until.js';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+// More launches than the day profile's live-mission ceiling (8 between 08:00 and 20:00): pinned, so
+// the result does not depend on the time of day.
+process.env.TIMON_HARD_MAX_LIVE_MISSIONS ??= '50';
 // The profiles exist only when their CLI is found: stand-in files, nothing here executes them.
 const BIN = mkdtempSync(join(tmpdir(), 'timon-general-mcp-bin-'));
 for (const name of ['claude', 'copilot', 'opencode', 'codex', 'grok']) writeFileSync(join(BIN, process.platform === 'win32' ? `${name}.cmd` : name), '', { mode: 0o755 });
@@ -36,9 +39,11 @@ const { mountOfficialProviders, stubCodexSignIn } = await import('../tests/helpe
 await stubCodexSignIn();
 const { getHost } = await import('./host/index.js');
 const { getBackend } = await import('./backends/index.js');
-const { spawnAgent, upsertAgent, killAgent, liveMissionCount } = await import('./agent.js');
+const { spawnAgent, upsertAgent, killAgent, defaultMainPrompt, liveMissionCount } = await import('./agent.js');
 const { generalStore } = await import('./db.js');
 const { BUILTIN_DECLARATIONS } = await import('./backends/builtin-declarations.js');
+const { invalidateSettingsCache } = await import('./settings.js');
+const { createBackendAccount } = await import('./backends/accounts.js');
 await mountOfficialProviders();
 
 for (const backend of ['claude', 'copilot', 'opencode', 'kimi', 'codex', 'grok', 'llmtr']) {
@@ -121,14 +126,189 @@ test('a General mission on claude starts with --strict-mcp-config: the CLI\'s ow
   assert.ok(run.spawned);
   assert.ok(run.args.includes('--mcp-config'));
   assert.equal(run.args.filter((arg) => arg === '--strict-mcp-config').length, 1);
-  // Not a read-only-tools launch: the General keeps its built-in set.
-  assert.equal(run.args.includes('--tools='), false);
+});
+
+/** The heading of the General's tool block (agent.ts `generalLeanBlock`), searched for absence. */
+const GENERAL_TOOLS_HEADING = '## Your tools as the General';
+
+/** The value right after `flag` in `args`, or undefined. */
+function valueOf(args: string[], flag: string): string | undefined {
+  const at = args.indexOf(flag);
+  return at >= 0 ? args[at + 1] : undefined;
+}
+
+test('a General mission on claude starts lean: its own system prompt, only the read-only file tools, no user CLAUDE.md, settings or skills', async () => {
+  const run = await launch('claude.general', true);
+  assert.equal(run.error, undefined);
+  assert.ok(run.spawned);
+  // The General's prompt REPLACES the Claude Code prompt (it is not appended to it).
+  const file = valueOf(run.args, '--system-prompt-file');
+  assert.ok(file, '--system-prompt-file is passed');
+  const prompt = readFileSync(file!, 'utf8');
+  assert.match(prompt, /general — does nothing\./);
+  // genmodels-s2: the General tried Bash, Write and project_create; the prompt names its tools,
+  // that work goes only through a plan, and one question first when the request is unclear (A5).
+  assert.match(prompt, /You read files only with Read, Glob and Grep\./);
+  assert.match(prompt, /You write, edit, run and create nothing yourself/);
+  assert.match(prompt, /work happens only through a plan you submit with `general_plan_submit`/);
+  assert.match(prompt, /If the request is unclear, ask exactly one question before you plan\./);
+  assert.equal(prompt.split(GENERAL_TOOLS_HEADING).length, 2, 'the block is sent once');
+  assert.equal(run.args.includes('--append-system-prompt-file'), false);
+  // Only the read-only file tools: the General reads the project (Read, Glob, Grep) and writes
+  // nothing itself; no shell, no edit, no fetch. Everything else is Timon's MCP tools.
+  const tools = run.args.filter((arg) => arg.startsWith('--tools'));
+  assert.deepEqual(tools, ['--tools=Read,Glob,Grep']);
+  for (const tool of ['Write', 'Edit', 'Bash', 'PowerShell', 'WebFetch', 'NotebookEdit']) assert.equal(tools[0]!.includes(tool), false, tool);
+  // The read tools never read credential files (the same names the host tools block, classify.ts).
+  const denied = (valueOf(run.args, '--disallowedTools') ?? '').split(',');
+  for (const rule of ['Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/.ssh/**)', 'Read(**/id_rsa)', 'Read(**/.git-credentials)',
+    // Claude's and Codex' own sign-ins (account-keychain.js: <configDir>/.credentials.json).
+    'Read(**/.credentials.json)', 'Read(**/auth.json)', 'Read(**/.claude/**)', 'Read(**/.codex/**)']) {
+    assert.ok(denied.includes(rule), rule);
+  }
+  // No user/project/local settings (hooks, plugins, permissions), no skills or slash commands.
+  assert.equal(run.args.filter((arg) => arg === '--setting-sources=').length, 1);
+  assert.ok(run.args.includes('--disable-slash-commands'));
+  // A resumed session sends THIS launch's prompt, not the one recorded when it began.
+  assert.equal(valueOf(run.args, '--system-prompt-snapshot'), 'off');
+  // No CLAUDE.md (the person's global one is private) and no auto memory.
+  assert.equal(run.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS, '1');
+  assert.equal(run.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1');
+  // Timon's servers stay, and only them.
+  assert.ok(run.args.includes('--mcp-config'));
+  assert.ok(run.args.includes('--strict-mcp-config'));
+});
+
+/** Bytes of a lean Claude General `--system-prompt-file` (for the before/after report). */
+function leanSystemPrompt(run: Launch): string {
+  const file = valueOf(run.args, '--system-prompt-file');
+  assert.ok(file, '--system-prompt-file is passed');
+  return readFileSync(file!, 'utf8');
+}
+
+test('lean Claude General preamble omits tools it is not offered; GENERAL_LEAN_BLOCK once; two launches are byte-identical', async () => {
+  const first = await launch('claude.general', true);
+  assert.equal(first.error, undefined);
+  const prompt = leanSystemPrompt(first);
+  console.log(`[lean-preamble bytes] lean Claude General system prompt: ${Buffer.byteLength(prompt, 'utf8')} B`);
+  // The main-agent create/spawn contract must not appear: the lean General cannot create
+  // agents or projects, and its own preamble must not advertise those tools.
+  for (const name of ['project_create', 'agent_create', 'workspace_list']) {
+    assert.equal(prompt.includes(name), false, `${name} must not appear in the lean General prompt`);
+  }
+  assert.equal(prompt.split(GENERAL_TOOLS_HEADING).length, 2, 'GENERAL_LEAN_BLOCK heading appears exactly once');
+  assert.equal(prompt.includes('whatever the text below offers'), false, 'no hedge about a contradictory preamble');
+  assert.match(prompt, /Runtime context — Timon/);
+  assert.match(prompt, /Asking the user/);
+  const second = await launch('claude.general', true);
+  assert.equal(second.error, undefined);
+  const again = leanSystemPrompt(second);
+  assert.equal(again, prompt, 'prompt cache: two lean General launches share the same system prompt bytes');
+});
+
+test('an ordinary claude mission still receives the main-agent preamble (project_create)', async () => {
+  const run = await launch('claude.general', false);
+  assert.equal(run.error, undefined);
+  const file = valueOf(run.args, '--append-system-prompt-file');
+  assert.ok(file, '--append-system-prompt-file is passed');
+  const prompt = readFileSync(file!, 'utf8');
+  assert.ok(prompt.includes('project_create'), 'ordinary missions keep the create-project contract');
+  assert.equal(prompt.includes(GENERAL_TOOLS_HEADING), false);
+});
+
+test('a General on a claude@<id> account profile gets the lean preamble when it gets the lean tools', async () => {
+  // Codex p14leancodex3 Nr. 3: account instances keep the claude dialect's leanLaunch
+  // tools, so the prompt gate must not require the exact name `claude`.
+  const row = createBackendAccount({ backend: 'claude', name: 'Lean account', ownerUserId: null });
+  const backend = `claude@${row.id}`;
+  const agent = 'claude.account.general';
+  upsertAgent({
+    name: agent,
+    system_prompt: 'general — account profile.',
+    config: { backend, cwd: PROJECT, skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'bypassPermissions' },
+  });
+  const run = await launch(agent, true);
+  assert.equal(run.error, undefined, run.error?.message);
+  assert.ok(run.spawned);
+  const tools = run.args.filter((arg) => arg.startsWith('--tools'));
+  assert.deepEqual(tools, ['--tools=Read,Glob,Grep'], 'lean tools are applied for the account instance');
+  const prompt = leanSystemPrompt(run);
+  assert.equal(prompt.split(GENERAL_TOOLS_HEADING).length, 2, 'lean preamble matches the lean tools');
+  assert.match(prompt, /You read files only with Read, Glob and Grep\./);
+  assert.match(prompt, /general — account profile\./);
+});
+
+test('lean General keeps its agent prompt and custom directives in full (wrong: lines naming withheld tools are cut)', async () => {
+  // Codex p14leancodex4 Nr. 4: a line filter dropped unrelated constraints and left fragments of
+  // the seeded spawn example. The lean block states that unoffered tool names do not apply.
+  const seeded = defaultMainPrompt();
+  const directive = 'Never include customer names in plans submitted instead of `mission_spawn`.\n'
+    + 'Answer in German.';
+  upsertAgent({
+    name: 'claude.seeded.general',
+    system_prompt: seeded,
+    config: {
+      backend: 'claude', cwd: PROJECT, skills: [], mcp_servers: [], memory_scope: 'NONE',
+      permission_mode: 'bypassPermissions', directives: directive,
+    },
+  });
+  const run = await launch('claude.seeded.general', true);
+  assert.equal(run.error, undefined, run.error?.message);
+  const prompt = leanSystemPrompt(run);
+  assert.ok(prompt.includes(`# Custom directives\n\n${directive}\n`), 'the custom directive arrives unchanged');
+  assert.ok(prompt.includes(seeded.trim()), 'the agent prompt arrives unchanged');
+  assert.equal(prompt.split(GENERAL_TOOLS_HEADING).length, 2);
+  assert.match(prompt, /not among the tools this launch offers\ndo not apply/);
+  assert.match(prompt, /general_plan_submit/);
+});
+
+test('an ordinary mission with the seeded main agent prompt still names timon spawn / mission_spawn', async () => {
+  const seeded = defaultMainPrompt();
+  upsertAgent({
+    name: 'claude.seeded.ordinary',
+    system_prompt: seeded,
+    config: { backend: 'claude', cwd: PROJECT, skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'bypassPermissions' },
+  });
+  const run = await launch('claude.seeded.ordinary', false);
+  assert.equal(run.error, undefined, run.error?.message);
+  const file = valueOf(run.args, '--append-system-prompt-file');
+  assert.ok(file);
+  const prompt = readFileSync(file!, 'utf8');
+  assert.ok(prompt.includes('timon spawn'), 'ordinary missions keep the spawn contract');
+  assert.ok(prompt.includes('mission_spawn'), 'ordinary missions keep mission_spawn');
+  assert.equal(prompt.includes(GENERAL_TOOLS_HEADING), false);
+});
+
+test('TIMON_GENERAL_LEAN_LAUNCH=0 restores the full Claude Code launch for the General (servers stay confined)', async () => {
+  process.env.TIMON_GENERAL_LEAN_LAUNCH = '0';
+  invalidateSettingsCache();
+  try {
+    const run = await launch('claude.general', true);
+    assert.equal(run.error, undefined);
+    assert.ok(run.args.includes('--append-system-prompt-file'));
+    // The full launch has Claude Code's tools: the lean tool lines would be wrong there.
+    assert.equal(readFileSync(valueOf(run.args, '--append-system-prompt-file')!, 'utf8').includes(GENERAL_TOOLS_HEADING), false);
+    assert.equal(run.args.includes('--system-prompt-file'), false);
+    assert.equal(run.args.includes('--tools='), false);
+    assert.equal(run.args.includes('--setting-sources='), false);
+    assert.equal(run.args.includes('--system-prompt-snapshot'), false);
+    assert.equal(run.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS, undefined);
+    assert.equal(run.args.filter((arg) => arg === '--strict-mcp-config').length, 1);
+  } finally {
+    delete process.env.TIMON_GENERAL_LEAN_LAUNCH;
+    invalidateSettingsCache();
+  }
 });
 
 test('an ordinary mission of the same claude agent keeps the CLI\'s other MCP servers', async () => {
   const run = await launch('claude.general', false);
   assert.equal(run.error, undefined);
   assert.equal(run.args.includes('--strict-mcp-config'), false);
+  // The lean launch is the General's only: a worker keeps Claude Code's prompt, tools and settings.
+  assert.ok(run.args.includes('--append-system-prompt-file'));
+  assert.equal(readFileSync(valueOf(run.args, '--append-system-prompt-file')!, 'utf8').includes(GENERAL_TOOLS_HEADING), false);
+  for (const flag of ['--system-prompt-file', '--tools=', '--setting-sources=', '--disable-slash-commands']) assert.equal(run.args.includes(flag), false, flag);
+  assert.equal(run.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS, undefined);
 });
 
 test('a General mission on copilot allows no tool beyond its own servers, even in a mode that allows all', async () => {

@@ -83,7 +83,9 @@ import {
   type ThreadTokenTotals, type TurnUsage, type TurnUsageRow,
 } from './turn-usage.js';
 import { baseBackendId, splitBackendInstance } from './backends/instance-id.js';
-import { initGeneralSchema } from './general/schema.js';
+import {
+  backfillGeneralHeldSessionsFromArchive, initGeneralSchema, migrateGeneralSessions,
+} from './general/schema.js';
 import {
   createGeneralStore, GeneralNoDirectWorkError, type GeneralLink,
 } from './general/store.js';
@@ -2323,6 +2325,8 @@ initTurnUsage(db);
 // P13 General (design §3.1, §2.2): new general_* tables only, `CREATE ... IF NOT EXISTS`.
 // Purely additive — an older daemon ignores them — so NOT in DESTRUCTIVE_MIGRATIONS.
 initGeneralSchema(db);
+// Session bookkeeping of an older build: the unreleased marker table goes, held sessions are recorded once.
+migrateGeneralSessions(db);
 /** The General's tables; callers publish on the bus after its transactions commit (§3.2). */
 export const generalStore = createGeneralStore(db);
 
@@ -3689,6 +3693,8 @@ CREATE TABLE IF NOT EXISTS archive.events (
 CREATE INDEX IF NOT EXISTS archive.idx_events_mission ON events(mission_id, id);
 `);
   ensureChatViewIndex('archive');
+  // Once per database: sessions a General reported in events that were already archived.
+  backfillGeneralHeldSessionsFromArchive(db);
   listEventsUnionStmt = db.prepare(
     `SELECT id, mission_id, type, timestamp, payload FROM events WHERE mission_id = ?
      UNION ALL
@@ -4011,6 +4017,18 @@ const saveThreadTokenTotalsStmt = db.prepare(
 const updateSessionStmt = db.prepare(
   `UPDATE missions SET session_id = ? WHERE id = ?`,
 );
+const missionSessionStmt = db.prepare(`SELECT session_id FROM missions WHERE id = ?`);
+/** Changes a mission's session. A General mission's sessions, the one it leaves and the one it
+ *  takes, are recorded as General transcripts first: once it moves on, the mission row no longer
+ *  says it held them. */
+const writeMissionSession = db.transaction((id: string, sessionId: string | null): void => {
+  if (generalStore.isGeneralMission(id)) {
+    const current = (missionSessionStmt.get(id) as { session_id: string | null } | undefined)?.session_id ?? null;
+    if (current) generalStore.markHeldSession(id, current);
+    if (sessionId) generalStore.markHeldSession(id, sessionId);
+  }
+  updateSessionStmt.run(sessionId, id);
+});
 const updateSummaryStmt = db.prepare(
   `UPDATE missions SET summary = ?, summary_at = ?, summary_event_id = ? WHERE id = ?`,
 );
@@ -4414,6 +4432,7 @@ const taskCountsStmt = db.prepare(
 const latestSessionStmt = db.prepare(
   `SELECT session_id FROM missions
    WHERE agent_name = ? AND session_id IS NOT NULL
+     AND id NOT IN (SELECT mission_id FROM general_missions)
      AND started_at > COALESCE((SELECT fenced_at FROM agent_session_fences WHERE agent_name = missions.agent_name), -1)
    ORDER BY started_at DESC LIMIT 1`,
 );
@@ -7226,14 +7245,14 @@ export const dbApi = {
     ).all(month, month, backend, backend, ...owner.params) as MonthlyUsageBucket[];
   },
   setMissionSession(id: string, sessionId: string): void {
-    updateSessionStmt.run(sessionId, id);
+    writeMissionSession(id, sessionId);
   },
   /** Detach the mission from its provider session. Called on backend switch: the
    *  id belongs to the old CLI and means nothing to the new one — leaving it in
    *  place would attempt an impossible resume on the next turn (`sendToAgent`
    *  passes `m.session_id` as-is to one-shot backends). */
   clearMissionSession(id: string): void {
-    updateSessionStmt.run(null, id);
+    writeMissionSession(id, null);
   },
   /** Sweep any mission left `running` from a previous orchestrator
    *  process — its subprocess is gone, so the row is a zombie. Marks
@@ -7290,10 +7309,12 @@ export const dbApi = {
   confirmClosureIgnoredReap(id: string): void {
     db.prepare(`UPDATE missions SET closure_ignored = closure_ignored + 1 WHERE id = ? AND closure_ignored IN (1, 3)`).run(id);
   },
+  /** Never a General conversation's session: its transcript and plans stay out of ordinary missions. */
   getLatestSessionForAgent(agentName: string, ownerUserId?: string | null): string | null {
     const row = (ownerUserId === undefined ? latestSessionStmt.get(agentName)
       : db.prepare(`SELECT session_id FROM missions WHERE agent_name = ? AND owner_user_id IS ?
           AND session_id IS NOT NULL
+          AND id NOT IN (SELECT mission_id FROM general_missions)
           AND started_at > COALESCE((SELECT fenced_at FROM agent_session_fences WHERE agent_name = missions.agent_name), -1)
           ORDER BY started_at DESC LIMIT 1`).get(agentName, ownerUserId)) as
       { session_id: string } | undefined;
@@ -7345,6 +7366,14 @@ export const dbApi = {
   /** Mission a provider session belongs to (the most recent if several share it,
    *  which happens when a mission is resumed in place). Returns enough to recover
    *  its effective backend. */
+  /** A General mission holds, began or ever carried on `sessionId`: its transcript carries General
+   *  turns and plans. A chat session a legacy General carried on is barred for good, the chat that
+   *  began it included. */
+  isGeneralSession(sessionId: string): boolean {
+    return generalStore.sessionOwned(sessionId) || generalStore.sessionHeld(sessionId) || !!db.prepare(
+      `SELECT 1 FROM missions WHERE session_id = ? AND id IN (SELECT mission_id FROM general_missions) LIMIT 1`,
+    ).get(sessionId);
+  },
   getMissionBySessionId(
     sessionId: string,
   ): { id: string; agentName: string; backendOverride: string | null; ownerUserId: string | null } | null {

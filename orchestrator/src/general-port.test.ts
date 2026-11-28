@@ -15,22 +15,27 @@ import { join } from 'node:path';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+
+// The missions of this file end only in `after()`. Between 08:00 and 20:00 the day profile
+// caps live missions at 2 × 4, so from the ninth spawn on every test waited 30 s for a
+// delivery the circuit breaker refused: the result depended on the time of day.
+process.env.TIMON_HARD_MAX_LIVE_MISSIONS ??= '50';
 import { waitUntil } from '../tests/helpers/wait-until.js';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 const { getHost } = await import('./host/index.js');
-const { upsertAgent, sendToAgent, killAgent, liveMissionCount } = await import('./agent.js');
+const { upsertAgent, sendToAgent, killAgent, spawnAgent, resolveSpawnResume, liveMissionCount } = await import('./agent.js');
 const { dbApi, generalStore } = await import('./db.js');
 const { setSetting, invalidateSettingsCache } = await import('./settings.js');
 const { submit, turnOf, startGeneralQueue, recoverGeneral } = await import('./general-port.js');
 const { chatAttachmentsRoot } = await import('./chat-attachments.js');
 const { missionLifetime } = await import('./plugins-bundled/missions/index.js');
 
-type Fake = { written: string[]; line: (event: unknown) => void; exit: (code: number) => void };
+type Fake = { args: string[]; written: string[]; line: (event: unknown) => void; exit: (code: number) => void };
 const children: Fake[] = [];
 let spawnProbe: (() => void) | null = null;
 const host = getHost();
-host.spawn = (() => {
+host.spawn = ((_cmd: string, args: string[]) => {
   spawnProbe?.();
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;
   child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
@@ -41,7 +46,7 @@ host.spawn = (() => {
   child.stdin.resume();
   const exit = (code: number) => { child.exitCode = code; child.emit('exit', code); child.emit('close', code); };
   child.kill = (() => { setImmediate(() => exit(143)); return true; }) as typeof child.kill;
-  children.push({ written, exit, line: (event) => { child.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`)); } });
+  children.push({ args: [...(args ?? [])], written, exit, line: (event) => { child.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`)); } });
   return child;
 }) as typeof host.spawn;
 
@@ -118,6 +123,236 @@ test('first submit links before the start and spawns the General mission with th
   assert.equal(generalStore.generalOfMission(missionId), generalId);
   assert.equal(dbApi.getMission(missionId)?.source_channel, 'general');
   await waitUntil(() => state(r.ok ? r.turnId : '') === 'delivered', 'A delivered');
+});
+
+test('a new General conversation never resumes the latest session of its agent (wrong: the old _main chat, with its CLAUDE.md, carries on)', async () => {
+  mode('on');
+  const { userId } = person();
+  // An ordinary chat of the same agent and owner, with a provider session.
+  const chatId = randomUUID();
+  await spawnAgent(AGENT, 'old chat', undefined, { missionId: chatId, ownerUserId: userId });
+  missions.push(chatId);
+  const chat = children.at(-1)!;
+  chat.line({ type: 'system', subtype: 'init', session_id: `sess-old-${chatId.slice(0, 6)}` });
+  await waitUntil(() => dbApi.getLatestSessionForAgent(AGENT, userId) === `sess-old-${chatId.slice(0, 6)}`, 'old session stored');
+  chat.line(SUCCESS);
+  const spawned = children.length;
+  const r = await say(userId, 'first General question');
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  missions.push(r.missionId!);
+  await waitUntil(() => state(r.turnId) === 'delivered', 'delivered');
+  assert.equal(children.length, spawned + 1, 'one new process for the General');
+  assert.equal(children.at(-1)!.args.includes('--resume'), false, 'a fresh session, not the old chat');
+});
+
+test('a General conversation that inherited an ordinary chat session starts fresh after a restart (wrong: the stored id resumes the old chat)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const chatId = randomUUID();
+  const oldSession = `sess-chat-${chatId.slice(0, 6)}`;
+  await spawnAgent(AGENT, 'old chat', undefined, { missionId: chatId, ownerUserId: userId });
+  missions.push(chatId);
+  children.at(-1)!.line({ type: 'system', subtype: 'init', session_id: oldSession });
+  await waitUntil(() => dbApi.getMission(chatId)?.session_id === oldSession, 'chat session stored');
+  children.at(-1)!.line(SUCCESS);
+  // A General conversation begun before fresh starts: it carried on the chat's session.
+  const legacyId = randomUUID();
+  await spawnAgent(AGENT, 'legacy General', undefined, { missionId: legacyId, ownerUserId: userId, explicitResume: oldSession });
+  missions.push(legacyId);
+  generalStore.linkGeneralMission({ generalId, missionId: legacyId, now: Date.now() });
+  const legacy = children.at(-1)!;
+  legacy.line({ type: 'system', subtype: 'init', session_id: oldSession });
+  await waitUntil(() => dbApi.getMission(legacyId)?.session_id === oldSession, 'inherited session stored');
+  legacy.line(SUCCESS);
+  legacy.exit(1);
+  await waitUntil(() => dbApi.getMission(legacyId)?.status !== 'running', 'the process ended (a restart)');
+  const spawned = children.length;
+  const r = await say(userId, 'next General question');
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  await waitUntil(() => children.length > spawned, 'a new process');
+  await waitUntil(() => state(r.turnId) === 'delivered', 'delivered');
+  assert.equal(generalStore.getTurn(r.turnId)!.missionId, legacyId, 'same conversation');
+  assert.equal(children.at(-1)!.args.includes(oldSession), false, 'the ordinary chat session is not resumed');
+});
+
+test('a General conversation resumes its own session after a restart (wrong: every relaunch starts blank)', async () => {
+  mode('on');
+  const { userId } = person();
+  const a = await say(userId, 'own session question');
+  assert.ok(a.ok);
+  if (!a.ok) return;
+  missions.push(a.missionId!);
+  await waitUntil(() => state(a.turnId) === 'delivered', 'A delivered');
+  const own = `sess-own-${a.missionId!.slice(0, 6)}`;
+  const fake = children.at(-1)!;
+  fake.line({ type: 'system', subtype: 'init', session_id: own });
+  await waitUntil(() => dbApi.getMission(a.missionId!)?.session_id === own, 'own session stored');
+  fake.line(SUCCESS);
+  await waitUntil(() => state(a.turnId) === 'answered', 'A answered');
+  fake.exit(1);
+  await waitUntil(() => dbApi.getMission(a.missionId!)?.status !== 'running', 'the process ended');
+  const spawned = children.length;
+  const b = await say(userId, 'after the restart');
+  assert.ok(b.ok);
+  if (!b.ok) return;
+  await waitUntil(() => children.length > spawned, 'a new process');
+  assert.ok(children.at(-1)!.args.includes(own), 'its own session is resumed');
+});
+
+test('an ordinary mission never resumes a General session (wrong: the latest session of the agent is the General conversation)', async () => {
+  mode('on');
+  const { userId } = person();
+  const g = await say(userId, 'General question');
+  assert.ok(g.ok);
+  if (!g.ok) return;
+  missions.push(g.missionId!);
+  await waitUntil(() => state(g.turnId) === 'delivered', 'delivered');
+  const generalSession = `sess-gen-${g.missionId!.slice(0, 6)}`;
+  children.at(-1)!.line({ type: 'system', subtype: 'init', session_id: generalSession });
+  await waitUntil(() => dbApi.getMission(g.missionId!)?.session_id === generalSession, 'General session stored');
+  children.at(-1)!.line(SUCCESS);
+  await waitUntil(() => state(g.turnId) === 'answered', 'answered');
+  assert.notEqual(dbApi.getLatestSessionForAgent(AGENT, userId), generalSession, 'owner-scoped lookup skips the General');
+  assert.notEqual(dbApi.getLatestSessionForAgent(AGENT), generalSession, 'agent-wide lookup skips the General');
+  const spawned = children.length;
+  const chatId = randomUUID();
+  await spawnAgent(AGENT, 'ordinary chat', undefined, { missionId: chatId, ownerUserId: userId });
+  missions.push(chatId);
+  assert.equal(children.length, spawned + 1);
+  assert.equal(children.at(-1)!.args.includes(generalSession), false, 'the General transcript is not inherited');
+});
+
+/** An ordinary chat of AGENT for `userId` that reported `session`. */
+async function chatWithSession(userId: string, session: string): Promise<string> {
+  const chatId = randomUUID();
+  await spawnAgent(AGENT, 'old chat', undefined, { missionId: chatId, ownerUserId: userId, explicitResume: null });
+  missions.push(chatId);
+  children.at(-1)!.line({ type: 'system', subtype: 'init', session_id: session });
+  await waitUntil(() => dbApi.getMission(chatId)?.session_id === session, 'chat session stored');
+  children.at(-1)!.line(SUCCESS);
+  return chatId;
+}
+
+/** A General conversation begun through the port that reported `session` and answered. */
+async function generalWithSession(userId: string, session: string): Promise<string> {
+  const g = await say(userId, 'General question');
+  assert.ok(g.ok);
+  if (!g.ok) throw new Error('not submitted');
+  missions.push(g.missionId!);
+  await waitUntil(() => state(g.turnId) === 'delivered', 'delivered');
+  children.at(-1)!.line({ type: 'system', subtype: 'init', session_id: session });
+  await waitUntil(() => dbApi.getMission(g.missionId!)?.session_id === session, 'General session stored');
+  children.at(-1)!.line(SUCCESS);
+  await waitUntil(() => state(g.turnId) === 'answered', 'answered');
+  return g.missionId!;
+}
+
+test('an explicit resume id never takes a General session into an ordinary mission (wrong: an explicit id skips the boundary)', async () => {
+  mode('on');
+  const { userId } = person();
+  const generalSession = `sess-gx-${randomUUID().slice(0, 6)}`;
+  await generalWithSession(userId, generalSession);
+  assert.equal(resolveSpawnResume(AGENT, randomUUID(), generalSession, undefined, userId), null, 'resolver');
+  const spawned = children.length;
+  const chatId = randomUUID();
+  await spawnAgent(AGENT, 'ordinary chat', undefined, { missionId: chatId, ownerUserId: userId, explicitResume: generalSession });
+  missions.push(chatId);
+  assert.equal(children.length, spawned + 1);
+  assert.equal(children.at(-1)!.args.includes(generalSession), false, 'the General transcript is not loaded');
+});
+
+test('an explicit resume id never takes an ordinary session into a General mission (wrong: only the implicit lookup is blocked)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const chatSession = `sess-cx-${randomUUID().slice(0, 6)}`;
+  await chatWithSession(userId, chatSession);
+  const generalMission = randomUUID();
+  generalStore.linkGeneralMission({ generalId, missionId: generalMission, now: Date.now() });
+  assert.equal(resolveSpawnResume(AGENT, generalMission, chatSession, undefined, userId), null);
+  // Control: the same id is resumable by an ordinary mission.
+  assert.equal(resolveSpawnResume(AGENT, randomUUID(), chatSession, undefined, userId), chatSession);
+});
+
+test('resolveSpawnResume: a General mission without a resume choice never takes the latest session (wrong: only the port passes null)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const chatSession = `sess-lx-${randomUUID().slice(0, 6)}`;
+  await chatWithSession(userId, chatSession);
+  // Control: an ordinary mission without a choice takes it.
+  assert.equal(resolveSpawnResume(AGENT, randomUUID(), undefined, undefined, userId), chatSession);
+  const generalMission = randomUUID();
+  generalStore.linkGeneralMission({ generalId, missionId: generalMission, now: Date.now() });
+  assert.equal(resolveSpawnResume(AGENT, generalMission, undefined, undefined, userId), null);
+});
+
+test('a failed fresh launch leaves an inherited session unowned: the next relaunch does not resume it (wrong: marked before the launch)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const oldSession = `sess-fx-${randomUUID().slice(0, 6)}`;
+  await chatWithSession(userId, oldSession);
+  const legacyId = randomUUID();
+  await spawnAgent(AGENT, 'legacy General', undefined, { missionId: legacyId, ownerUserId: userId, explicitResume: oldSession });
+  missions.push(legacyId);
+  generalStore.linkGeneralMission({ generalId, missionId: legacyId, now: Date.now() });
+  const legacy = children.at(-1)!;
+  legacy.line({ type: 'system', subtype: 'init', session_id: oldSession });
+  await waitUntil(() => dbApi.getMission(legacyId)?.session_id === oldSession, 'inherited session stored');
+  legacy.line(SUCCESS);
+  legacy.exit(1);
+  await waitUntil(() => dbApi.getMission(legacyId)?.status !== 'running', 'the process ended (a restart)');
+  // The fresh relaunch fails before the provider reports anything.
+  spawnProbe = () => { spawnProbe = null; throw new Error('provider failed to start'); };
+  const a = await say(userId, 'first after restart');
+  spawnProbe = null;
+  if (a.ok) await waitUntil(() => !['reserved', 'linked', 'delivered'].includes(state(a.turnId)), 'the failed launch ends its turn');
+  assert.equal(generalStore.ownsSession(legacyId, oldSession), false, 'the inherited session is not owned');
+  const spawned = children.length;
+  const b = await say(userId, 'second after restart');
+  assert.ok(b.ok);
+  if (!b.ok) return;
+  await waitUntil(() => children.length > spawned, 'a new process');
+  assert.equal(generalStore.getTurn(b.turnId)!.missionId, legacyId, 'same conversation');
+  assert.equal(children.at(-1)!.args.includes(oldSession), false, 'the inherited session is not resumed');
+});
+
+test('a session a legacy General carried on stays barred to ordinary chats after the General moves on (wrong: only the current holder counts)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const oldSession = `sess-hx-${randomUUID().slice(0, 6)}`;
+  const chatId = await chatWithSession(userId, oldSession);
+  const legacyId = randomUUID();
+  await spawnAgent(AGENT, 'legacy General', undefined, { missionId: legacyId, ownerUserId: userId, explicitResume: oldSession });
+  missions.push(legacyId);
+  generalStore.linkGeneralMission({ generalId, missionId: legacyId, now: Date.now() });
+  const legacy = children.at(-1)!;
+  legacy.line({ type: 'system', subtype: 'init', session_id: oldSession });
+  await waitUntil(() => dbApi.getMission(legacyId)?.session_id === oldSession, 'inherited session stored');
+  legacy.line(SUCCESS);
+  legacy.exit(1);
+  await waitUntil(() => dbApi.getMission(legacyId)?.status !== 'running', 'the process ended (a restart)');
+  // The fresh relaunch reports a new session: the General no longer holds the inherited one.
+  const spawned = children.length;
+  const a = await say(userId, 'after the restart');
+  assert.ok(a.ok);
+  if (!a.ok) return;
+  await waitUntil(() => children.length > spawned, 'a new process');
+  const fresh = `sess-hn-${randomUUID().slice(0, 6)}`;
+  children.at(-1)!.line({ type: 'system', subtype: 'init', session_id: fresh });
+  await waitUntil(() => dbApi.getMission(legacyId)?.session_id === fresh, 'fresh session stored');
+  children.at(-1)!.line(SUCCESS);
+  await waitUntil(() => state(a.turnId) === 'answered', 'answered');
+  assert.equal(dbApi.getMission(chatId)?.session_id, oldSession, 'the ordinary chat still points at the shared session');
+  // The shared transcript carries General turns: no ordinary mission resumes it, the chat it began included.
+  assert.equal(resolveSpawnResume(AGENT, randomUUID(), oldSession, undefined, userId), null, 'explicit resume');
+  assert.equal(resolveSpawnResume(AGENT, chatId, oldSession, undefined, userId), null, 'the chat that began it');
+  const before = children.length;
+  const other = randomUUID();
+  await spawnAgent(AGENT, 'ordinary chat', undefined, { missionId: other, ownerUserId: userId, explicitResume: oldSession });
+  missions.push(other);
+  assert.equal(children.length, before + 1);
+  assert.equal(children.at(-1)!.args.includes(oldSession), false, 'the shared transcript is not loaded');
 });
 
 test('one turn in work: B waits while A runs, then goes to the same mission; A is answered with its result event', async () => {

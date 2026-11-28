@@ -16,6 +16,36 @@ import { manifestBackend } from './manifest.js';
 export const NO_TOOLS_ARGS = Object.freeze(['--tools=', '--strict-mcp-config']);
 /** `BuildSpawnOpts.onlyMissionMcp`: no server but those of `--mcp-config` (Codex p13s4codex2 Nr. 1). */
 const STRICT_MCP_ARG = '--strict-mcp-config';
+/**
+ * `BuildSpawnOpts.leanLaunch` (a General): the mission's prompt replaces Claude Code's
+ * (`--system-prompt-file`), only the read-only file tools (`--tools=Read,Glob,Grep`: the General
+ * reads the project, never writes, runs or fetches itself), no user/project/local settings
+ * (`--setting-sources=`: hooks, plugins, permissions), no skills or commands
+ * (`--disable-slash-commands`); the environment keeps every CLAUDE.md and the auto memory out.
+ * `--system-prompt-snapshot off`: a resumed session otherwise keeps the system prompt recorded on
+ * its first request (Claude Code's full one, for a session begun before the lean launch) until it
+ * is compacted; off, the file of THIS launch is sent (the same bytes on every request: the prompt
+ * cache still hits). Flags and variables as documented for Claude Code 2.1.332 (`claude --help`,
+ * cli-reference, env-vars).
+ */
+export const LEAN_TOOLS_ARG = '--tools=Read,Glob,Grep';
+export const LEAN_ARGS = Object.freeze([LEAN_TOOLS_ARG, '--setting-sources=', '--disable-slash-commands', '--system-prompt-snapshot', 'off']);
+/**
+ * Credential files the lean read tools never open: the names the host tools block
+ * (src/host-tools/classify.ts CREDENTIAL_NAMES/DIRS/EXTS). Claude Code applies Read rules
+ * to Glob and Grep too (best effort).
+ */
+const CREDENTIAL_FILE_NAMES = ['.env', '.env.*', '.npmrc', '.netrc', '_netrc', '.git-credentials', '.pypirc', '.pgpass', '.htpasswd',
+ 'credentials', 'credentials.json', 'secrets.json', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519',
+ '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore',
+ // Agent CLIs' own sign-ins: Claude's <configDir>/.credentials.json (account-keychain.js), Codex' auth.json.
+ '.credentials.json', 'auth.json'];
+const CREDENTIAL_DIR_NAMES = ['.ssh', '.aws', '.gnupg', '.azure', '.kube', '.docker', '.claude', '.codex'];
+export const LEAN_DENIED_READS = Object.freeze([
+ ...CREDENTIAL_FILE_NAMES.map((name) => `Read(**/${name})`),
+ ...CREDENTIAL_DIR_NAMES.map((dir) => `Read(**/${dir}/**)`),
+]);
+export const LEAN_ENV = Object.freeze({ CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
 
 /** What the core reads about this provider (C1, C2); why its values are what they are: `profile.js`. */
 const CLAUDE = manifestBackend('claude');
@@ -47,7 +77,8 @@ async function buildArgs(opts, thinkingArgs) {
  const scratch = await services.scratch.mission(opts);
  scratch.writeFile('system-prompt.md', opts.systemPrompt);
  const args = ['--input-format', 'stream-json', '--output-format', 'stream-json',
-   '--append-system-prompt-file', scratch.resolve('system-prompt.md'), '--verbose', '--include-partial-messages'];
+   opts.leanLaunch ? '--system-prompt-file' : '--append-system-prompt-file', scratch.resolve('system-prompt.md'),
+   '--verbose', '--include-partial-messages'];
  if (cfg.model) args.push('--model', cfg.model);
  args.push(...thinkingArgs);
  if (cfg.permission_mode) args.push('--permission-mode', cfg.permission_mode);
@@ -92,6 +123,9 @@ async function buildArgs(opts, thinkingArgs) {
  // Only the servers of `--mcp-config` (a General mission): the user's, the project's and the
  // account's own stay out, which an exclusion list of the servers Timon knows cannot promise.
  else if (opts.onlyMissionMcp) args.push(STRICT_MCP_ARG);
+ // A `readOnlyTools` launch keeps its empty built-in set: the lean read tools are not added to it.
+ if (opts.leanLaunch) args.push(...LEAN_ARGS.filter((arg) => !(opts.readOnlyTools && (arg === LEAN_TOOLS_ARG || NO_TOOLS_ARGS.includes(arg)))));
+ if (opts.leanLaunch && !opts.readOnlyTools) for (const rule of LEAN_DENIED_READS) disallowed.add(rule);
  args.push('--disallowedTools', [...disallowed].join(','));
  return args;
 }
@@ -168,7 +202,7 @@ const legacy = {
             cmd: profile.cmd,
             args,
             cwd: opts.cfg.cwd,
-            env: withThinkingEnv(env, thinking.env),
+            env: withThinkingEnv(opts.leanLaunch ? { ...(env ?? {}), ...LEAN_ENV } : env, thinking.env),
             initialStdin: streamJsonUser(opts.message, opts.images),
         };
     },

@@ -2206,7 +2206,8 @@
         "onlyMissionMcp?": "boolean | undefined",
         "noBrowser?": "boolean | undefined",
         "agentCommand?": "boolean | undefined",
-        "oneShot?": "boolean | undefined"
+        "oneShot?": "boolean | undefined",
+        "leanLaunch?": "boolean | undefined"
       }
     },
     "SpawnResult": {
@@ -2413,7 +2414,9 @@
         "callTool?": "((request: HostToolCallRequest, signal?: AbortSignal) => Promise<HostToolResult>) | undefined",
         "unattended?": "boolean | undefined",
         "end": "(outcome: SessionEnd) => void",
-        "saveResume": "(state: RemoteResumeState | null) => void"
+        "saveResume": "(state: RemoteResumeState | null) => void",
+        "measureRequest?": "((measure: RemoteRequestMeasure) => void) | undefined",
+        "contextBudget?": "{ readonly maxRequestBytes: number; readonly maxRoundOutputBytes: number; } | undefined"
       }
     },
     "SessionEnd": {
@@ -2435,7 +2438,8 @@
         "cancel": "() => Promise<void>",
         "steer?": "((text: string) => Promise<boolean>) | undefined",
         "setModel?": "((model: string) => Promise<boolean>) | undefined",
-        "close": "() => void"
+        "close": "() => void",
+        "rebase?": "((seed: SessionSeed) => Promise<boolean>) | undefined"
       }
     },
     "SessionHost": {

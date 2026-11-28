@@ -68,7 +68,7 @@ import {
   getBackend, backendMetadata, assertBackendEnabled, backendForModel, catalogBackend, catalogClaimsModel, asBackendName,
   ASSISTANT_DELTA, PROVIDER_RETRY, backendCapabilities, backendNames, canReadSkillOnDemand, defaultBackendName, implicitBackendName,
   type Backend, type BackendCapabilities, type BackendName, type BuildSpawnOpts, type ImageAttachment, type NormalizedEvent, type SpawnResult,
-  type RemoteSessionHost, type RemoteSessionResume, type SessionDriver, type SessionEnd,
+  type RemoteRequestMeasure, type RemoteSessionHost, type RemoteSessionResume, type SessionDriver, type SessionEnd,
   type PermissionModel,
   type SpanState,
 } from './backends/index.js';
@@ -107,6 +107,12 @@ import { resolvedPermissionModeFor } from './backends/catalog.js';
 import { reportInertShellPreallow } from './auto-mode-preallow.js';
 import { nestedSandboxOf } from './backends/capabilities.js';
 import { settingBool, settingNum } from './settings.js';
+import { contextMode } from './context/mode.js';
+import type { SessionSeed } from './backends/types.js';
+import {
+  buildSessionSeed, contextBudget, planTransitionInTurn, rebasableBytes, rebaseDue, rebaseMinTurns, rebaseThresholdBytes, seedOnStart, type EndedTurn,
+} from './context/turn-context.js';
+import { copyRequestMeasure, createContextMeasureQueue, createContextMeasureStore, type ContextMeasureQueue } from './context/measure-store.js';
 import { config } from './config/load.js';
 import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './mission-autonomy.js';
 import { reviewIndependenceRefusal } from './review-independence-chain.js';
@@ -127,7 +133,7 @@ import { conversionBackendRefusal, conversionMissionById, conversionToolCardRefu
 import { issueMissionApiToken, ownerForSpawn, PLUGIN_OWNER_PREFIX } from './users/api-tokens.js';
 import { missionEgressEnv } from './egress/service.js';
 import { baseBackendId, isAccountInstanceId, splitBackendInstance } from './backends/instance-id.js';
-import { backendCallsHostTools, backendOwnerPlugin, backendRunsOnlyMissionMcp, backendTrust, type BackendTrust } from './backends/registry.js';
+import { backendAppliesLeanLaunch, backendCallsHostTools, backendOwnerPlugin, backendRunsOnlyMissionMcp, backendTrust, type BackendTrust } from './backends/registry.js';
 import { DEFAULT_BACKEND_CAPABILITIES } from './backends/types.js';
 import { BUILTIN_DECLARATIONS } from './backends/builtin-declarations.js';
 import { deniedBackendIds, isBackendDenied } from './backends/denied-backends.js';
@@ -442,6 +448,9 @@ export type RunningAgent = {
   reportedCost?: number | null;
   /** Thread identity for this launch, independent of later mission switches. */
   usageThread?: { id: string | null; fresh: boolean; reported?: boolean };
+  /** A General mission's launch, fresh or on a session it began (`resumableSession`): every
+   *  session it reports is the mission's own (`general_session_owners`). */
+  ownsReportedSessions?: boolean;
   /** The last `result` was a failure: a clean process exit must not say otherwise. */
   lastTurnFailed?: boolean;
   /** The session broke and the process is being stopped: nobody may write to it. */
@@ -904,6 +913,9 @@ type PreambleContext = {
    *  false, the tools the preamble names (`timon`, `timon_ask`) do not exist for
    *  this agent: promising them would make it call tools it does not have. */
   timonMcp: boolean;
+  /** Lean Claude General launch: omit tools/abilities this General is not offered
+   *  (create agents/projects, shell, file writes, direct mission start, browser…). */
+  leanGeneral?: boolean;
 };
 
 /** How an agent talks to the others and starts work: MCP tools of `timon`. */
@@ -1215,11 +1227,102 @@ state your assumption in your report.
 }
 
 /**
+ * What a General in the lean claude start can do (genmodels-s2: it reached for Bash, Write and
+ * `project_create`, none of which it is offered; A5: it planned an unclear request at once). One
+ * fixed block: every byte of it is part of the cached prefix, so it changes rarely and as a whole.
+ *
+ * The agent's own prompt, role and custom directives follow in full (p14leancodex4 Nr. 4: filtering
+ * them dropped unrelated constraints and left fragments). They can name tools this launch withholds;
+ * this block is the authority for what the General may call and says so without naming them.
+ */
+export const GENERAL_LEAN_BLOCK = `## Your tools as the General
+
+You read files only with Read, Glob and Grep. You write, edit, run and create nothing yourself
+(no shell, no file writes, no project or task creation):
+work happens only through a plan you submit with \`general_plan_submit\`, which the person approves.
+If the request is unclear, ask exactly one question before you plan.
+Tool or command names later in this prompt that are not among the tools this launch offers
+do not apply: ignore them and use \`general_plan_submit\` for work you cannot do with Read, Glob,
+Grep or the General MCP tools.
+
+`;
+
+/**
+ * Head of the lean General preamble: same "where things live" frame as the main
+ * agent, without create-agent paths, shell, browser, media, or the official
+ * tools table (none of which this launch offers).
+ */
+function timonPreambleHeadLean(ctx: PreambleContext): string {
+  return `# Runtime context — Timon
+
+You are spawned by **Timon**, a local-first multi-agent platform running on the user's
+machine. This describes Timon only: the user's own conventions come from the global
+instructions, your identity docs, your memory rules and the project's AGENTS.md / CLAUDE.md.
+
+## Where things live
+
+- **Host OS**: ${hostOsLabel()}.
+- **Your code**: your working directory (\`cwd\`) is set.
+- **Timon data** (\`${timonPath()}\`): database \`${timonPath('timon.db')}\` (never edit),
+  agents \`${timonPath('agents', '<name>')}\` (config.json, system-prompt.md, SOUL.md and other
+  identity docs), skills \`${timonPath('skills', '<id>', 'SKILL.md')}\`.
+- Read the instruction file at the root of your \`cwd\` (\`AGENTS.md\` or \`CLAUDE.md\`) before
+  exploring; do not grep/glob/find the whole filesystem to get your bearings.
+${ctx.vault ? vaultSection(ctx.vault) : ''}${ctx.grepai ? grepaiSection() : ''}`;
+}
+
+/**
+ * Asking the person, for the lean General: the \`question\` channel stays; Kanban
+ * forms, chat_post_message and unattended spawn rules are left out (tools this
+ * launch does not offer).
+ */
+function timonAskingAsLeanGeneral(): string {
+  return `## Asking the user — hard rule
+
+You run in a web UI, **not** a TTY. For any decision, arbitration, choice between options, or
+permission to run a tool, call the \`question\` tool of the \`timon_ask\` MCP (\`mcp__timon_ask__question\`
+or \`timon_ask_question\` depending on your CLI; 1–4 questions, 2–4 options each, or no options for a free-text answer): it is the only
+channel that shows buttons. **Never** ask "may I do X?" as free text: the user has no button to
+answer and you stay blocked. When an option is an action, set its \`actor\` (\`agent\`: you do it;
+\`user\`: the user does) and word its label in the infinitive ("Switch the repository to main"): the
+form shows who acts as a badge.
+
+**Explain in the call, not before it.** The text you write in your turn right before a tool call may
+never reach the user: it can end up in your reasoning, which is not shown. When the user needs a
+report, a comparison or a table to choose well, put it in the \`message\` field (markdown) of
+\`question\`: Timon posts it as a normal chat message right above the form.
+
+`;
+}
+
+/**
+ * Memory section for the lean General: read guidance only (no \`memory_rule_add\` —
+ * that tool is not on the General profile).
+ */
+function preambleMemoryLean(): string {
+  return `## Timon memory
+
+Use Timon's memory, not the memory files of the CLI that runs you (they belong to an outer
+session). Read it with the \`memory_rule_list\` and \`memory_search\` tools (you have no shell for the
+\`timon\` CLI). **Memory \`.md\` files inject NOTHING** (\`pieges.md\`
+is dead; a project's \`memory/instructions.md\` / \`decisions.md\` are references to \`Read\`): a rule that
+must reach an agent has to exist in the database. Your agent name is in the header of this preamble;
+otherwise list \`${timonPath('agents')}\`.
+
+`;
+}
+
+/**
  * The full preamble. Assembled rather than a constant since `memory` is an `opt`
  * module and since some parts depend on the user's setup: what the agent reads
  * must describe the Timon that actually runs, not the whole catalog.
  */
 function timonPreamble(memoryOn: boolean, ctx: PreambleContext): string {
+  if (ctx.leanGeneral) {
+    return timonPreambleHeadLean(ctx)
+      + (memoryOn && ctx.timonMcp ? preambleMemoryLean() : '')
+      + timonAskingAsLeanGeneral();
+  }
   // Memory rules are written with `memory_rule_add` / the `timon` CLI: an agent
   // without Timon's MCP servers has no gesture to follow.
   return timonPreambleHead(ctx)
@@ -1376,8 +1479,8 @@ export function buildMemoryBlock(agentName: string, cfg: AgentConfig, missionTex
  * exception. We now state what is true for THIS backend, from the same
  * capabilities the code reads (cf. `backends/types.ts`).
  */
-function backendContextBlock(backend: Backend, model: string | null): string {
-  const vault = configuredVaultRoot();
+function backendContextBlock(backend: Backend, model: string | null, leanGeneral = false): string {
+  const vault = leanGeneral ? '' : configuredVaultRoot();
   const permissions: Record<PermissionModel, string> = {
     'mcp-bridge':
       "- **Permissions**: a tool use not pre-allowed goes to the classifier, which decides clear cases "
@@ -1391,17 +1494,18 @@ function backendContextBlock(backend: Backend, model: string | null): string {
     none:
       "- **No permission guard**: nothing arbitrates your tool uses, caution is on you.",
   };
-  const connectors = backend.hostedConnectors
-    ? "- **Account connectors** (Gmail, Drive…) available besides the Timon MCPs."
-    : "- **No account connectors.**"
-      + (vault ? ` The vault is a local folder: \`grep\` / \`Read\` on \`${vault}\`.` : '');
+  // Lean General: only Timon's mission MCP servers are loaded — account connectors stay out.
+  const connectors = leanGeneral || !backend.hostedConnectors
+    ? "- **No account connectors.**"
+      + (vault ? ` The vault is a local folder: \`grep\` / \`Read\` on \`${vault}\`.` : '')
+    : "- **Account connectors** (Gmail, Drive…) available besides the Timon MCPs.";
   // The CLI injects ITS OWN identity prompt, written for the vendor's first-party
   // model ("You are Codex, based on GPT-5"); a third-party profile reusing it
   // inherits that false identity. Stating the truth after it gets the last word.
   const identity = model
     ? `\n- **You run \`${model}\` via \`${backend.name}\`**, whatever the CLI's own prompt claims: answer that if asked.`
     : '';
-  const browser = backend.browserToolsHint ? `\n${backend.browserToolsHint}` : '';
+  const browser = leanGeneral ? '' : (backend.browserToolsHint ? `\n${backend.browserToolsHint}` : '');
   const permissionsHint = backend.permissionsHint ? `\n${backend.permissionsHint}` : '';
   return `## Your LLM backend (\`${backend.name}\`)
 
@@ -1589,6 +1693,8 @@ export type PromptDraft = {
   skills?: AgentSkillsDraft; systemPrompt?: string; memoryProject?: string | null;
   /** Already collected for this spawn: the prompt and the exposure evidence see the same rules. */
   memoryInjection?: MemoryInjection;
+  /** Lean Claude General: use the General-only preamble (no create/shell/write contract). */
+  leanGeneral?: boolean;
 };
 
 /**
@@ -1636,15 +1742,18 @@ export function buildPromptSegments(
   };
   // A backend that brings its own identity (`timonPreamble: false`) is sent the
   // agent's own prompt only: Timon's folders and tools mean nothing to it.
+  const leanGeneral = draft.leanGeneral === true;
   if (backendCapabilities(backend.name).timonPreamble) {
     push('preamble', timonPreamble(memoryOn, {
-      vault: configuredVaultRoot(),
-      grepai: !!cfg.cwd && existsSync(join(cfg.cwd, '.grepai')),
-      pilot: cfg.orchestrator === true || cfg.role === 'orchestrator'
-        || (Array.isArray(cfg.orchestrates) ? cfg.orchestrates.length > 0 : cfg.orchestrates === '*'),
+      // A General mission is handed no vault connector and no grepai server.
+      vault: leanGeneral ? '' : configuredVaultRoot(),
+      grepai: !leanGeneral && !!cfg.cwd && existsSync(join(cfg.cwd, '.grepai')),
+      pilot: !leanGeneral && (cfg.orchestrator === true || cfg.role === 'orchestrator'
+        || (Array.isArray(cfg.orchestrates) ? cfg.orchestrates.length > 0 : cfg.orchestrates === '*')),
       timonMcp: backendCapabilities(backend.name).timonMcp,
+      leanGeneral,
     }));
-    push('backend', backendContextBlock(backend, model));
+    push('backend', backendContextBlock(backend, model, leanGeneral));
   }
   // What the user wants from every agent, before anything about this one.
   const instructions = loadGlobalInstructions();
@@ -1684,8 +1793,9 @@ export function buildEffectivePrompt(
   forcedSkills: string[] = [],
   memoryProject?: string | null,
   memoryInjection?: MemoryInjection,
+  leanGeneral?: boolean,
 ): string {
-  const prompt = buildPromptSegments(agentName, cfg, backend, missionText, forcedSkills, { memoryProject, memoryInjection }).map((s) => s.text).join('');
+  const prompt = buildPromptSegments(agentName, cfg, backend, missionText, forcedSkills, { memoryProject, memoryInjection, leanGeneral }).map((s) => s.text).join('');
   if (settingBool('TIMON_LOG_SYSTEM_PROMPT')) {
     // 30k characters per spawn buried the daemon log's useful lines (TODO #343).
     // Masked here only: the file outlives the mission, the prompt itself goes out as written.
@@ -1830,6 +1940,11 @@ function resumeSessionIfSameBackend(
   if (!owner) return null;
   const targetOwner = ownerUserId ?? dbApi.getMission(missionId)?.owner_user_id ?? null;
   if (owner.ownerUserId !== targetOwner) return null;
+  // Explicit ids too: a General resumes only a session it began, an ordinary mission never a General's.
+  if (resumableSession(missionId, sessionId) === null) {
+    console.warn(`[resume] session ${sessionId.slice(0, 8)} crosses the General boundary for mission ${missionId.slice(0, 8)} — fresh conversation`);
+    return null;
+  }
   // A memory rule this session saw was removed or rewritten since it began:
   // its history still carries the rule, so the new mission starts fresh
   // (memory-session-fence.ts). Checked here, where every new mission's resume
@@ -1887,8 +2002,9 @@ export function resolveSpawnResume(
   backendOverride?: string | null,
   ownerUserId?: string | null,
 ): string | null {
+  // A General mission never starts from the agent's latest session (an ordinary chat's).
   const requested =
-    explicitResume === null
+    explicitResume === null || (explicitResume === undefined && generalStore.isGeneralMission(missionId))
       ? null
       : explicitResume
         ?? (backendOverride || !canResumeForeignSessionOn(effectiveBackendName(agentName))
@@ -2408,9 +2524,19 @@ async function spawnTurn(args: {
   beforeLaunch?: BeforeLaunch;
   /** P13 S2a: the General turn this launch opens (`general-turn.ts`). */
   general?: GeneralTurnKey;
+  /** P14 S2: a fresh remote session starts from this history (`SessionDriver.rebase` after
+   *  `start`), then gets `message` alone; a driver without rebase gets `fallback` instead. */
+  seed?: { readonly seed: SessionSeed; readonly fallback: string };
 }): Promise<void> {
   assertLicensedExecution(licenseState());
-  const { missionId, agentName, message, images, resumeSession, logUser, origin, reattach } = args;
+  const { missionId, agentName, message, images, logUser, origin, reattach } = args;
+  // Every launch passes here, whatever relaunched it (send, wake, permission level, steer, boot).
+  const resumeSession = resumableSession(missionId, args.resumeSession);
+  if (resumeSession !== args.resumeSession) {
+    if (reattach) throw new Error('its session crosses the General boundary (a session the mission did not begin)');
+    console.warn(`[resume] mission ${missionId.slice(0, 8)}: session ${args.resumeSession!.slice(0, 8)} crosses the General boundary — fresh conversation`);
+  }
+  const ownsReportedSessions = generalStore.isGeneralMission(missionId);
   const cfg = loadConfig(agentName);
   // Per-mission overrides take precedence over agent config — that's how
   // a fork can keep the same agent identity (skills, MCP, cwd, system
@@ -2596,7 +2722,16 @@ async function spawnTurn(args: {
   // Where the agent lives, not the folder one mission runs in (`cwd_override`).
   const memoryProject = missionMemoryProject(missionRow, loadConfig(agentName));
   const inj = collectMemoryInjection(agentName, cfg, message, memoryProject);
-  const systemPrompt = buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj);
+  // The lean start on the claude dialect (`--tools=Read,Glob,Grep`) replaces Claude Code's prompt:
+  // the block that names the General's tools goes first, a fixed prefix that the prompt cache keeps.
+  // Its preamble is the General variant (no create/shell/write contract the launch withholds).
+  // `backendAppliesLeanLaunch` is the same gate the dialect uses for those spawn opts (account
+  // instances `claude@<id>` included): prompt and tools stay paired (Codex p14leancodex3 Nr. 3).
+  const leanLaunch = generalOnlyTimon && settingBool('TIMON_GENERAL_LEAN_LAUNCH')
+    && backendAppliesLeanLaunch(backend.name);
+  const leanGeneralPrompt = leanLaunch && !readOnlyTools;
+  const systemPrompt = (leanGeneralPrompt ? GENERAL_LEAN_BLOCK : '')
+    + buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj, leanGeneralPrompt);
 
   // Resolve memory dir based on scope. Create it if needed.
   const scope = cfg.memory_scope ?? 'NONE';
@@ -2626,6 +2761,9 @@ async function spawnTurn(args: {
     ...(readOnlyTools ? { readOnlyTools: true } : {}),
     ...(mcpConfinement.projectBrowser ? {} : { noBrowser: true }),
     ...(generalOnlyTimon ? { onlyMissionMcp: true } : {}),
+    // The General needs none of the CLI's own prompt or the person's configuration: its tools are
+    // Timon's MCP servers plus the read-only Read/Glob/Grep (Ahmad's global CLAUDE.md is private and stays out too).
+    ...(leanLaunch ? { leanLaunch: true } : {}),
     ...(args.agentCommand ? { agentCommand: true } : {}),
   };
   // A remote backend spawns nothing: its session is opened below, and its
@@ -2644,6 +2782,7 @@ async function spawnTurn(args: {
   const agent: RunningAgent = {
     missionId, agentName, proc, handle, backend, startedAt: Date.now(),
     usageThread: { id: resumeSession, fresh: resumeSession === null },
+    ...(ownsReportedSessions ? { ownsReportedSessions: true } : {}),
     // A fresh spawn always begins a turn — there's a user message
     // primed into the args/stdin that claude is about to process. A
     // reattached session is mid-turn only if its `result` never came back;
@@ -2720,12 +2859,16 @@ async function spawnTurn(args: {
   if (remote) {
     agent.session = openMissionSession(
       agent,
-      (host) => openRemoteSession(definition, {
-        spawn: spawnOpts, host, ...(reattach ? { resume: reattach } : {}),
-        // Asked again once the credentials are there: they may take a while. The launch is counted already.
-        // A stored conversation is opened all the same: only its turn is refused, in `begin` below.
-        ...(args.beforeLaunch && !reattach && (!resumeSession || launchObserver) ? { beforeOpen: () => args.beforeLaunch!({ checkOnly: true }) } : {}),
-      }),
+      (host) => {
+        const driver = openRemoteSession(definition, {
+          spawn: spawnOpts, host, ...(reattach ? { resume: reattach } : {}),
+          // Asked again once the credentials are there: they may take a while. The launch is counted already.
+          // A stored conversation is opened all the same: only its turn is refused, in `begin` below.
+          ...(args.beforeLaunch && !reattach && (!resumeSession || launchObserver) ? { beforeOpen: () => args.beforeLaunch!({ checkOnly: true }) } : {}),
+        });
+        // P14 S2: a fresh session starts from its seed (or, without rebase, gets the fallback text).
+        return args.seed && !reattach ? seedOnStart(driver, args.seed.seed, args.seed.fallback) : driver;
+      },
       remote,
       launchObserver,
       generalToolSource,
@@ -3134,7 +3277,7 @@ export async function sendToAgent(
           console.warn(`[agent] mission ${missionId.slice(0, 8)}: ${gate.reason} ${gate.nextStep}`);
           // Ends the process and starts the mission again through the launch boundary,
           // which fences it or holds it back with the reason.
-          return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage, turn.beforeLaunch);
+          return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage, turn.beforeLaunch, turn.general);
         }
       }
       // Queued, it would be sent later on an allowance read now. The end of the
@@ -3171,7 +3314,7 @@ export async function sendToAgent(
   }
   // Mission is between turns. For one-shot backends, re-spawn into the
   // same missionId with the provider's session id for context resume.
-  const m = dbApi.getMission(missionId);
+  const m = withOwnSession(dbApi.getMission(missionId));
   if (!m) return 'no_live_process';
   const cfg = loadConfig(m.agent_name);
   // The mission override takes priority: a mission switched to codex
@@ -3231,6 +3374,29 @@ export async function sendToAgent(
 }
 
 /**
+ * The mission as a relaunch resumes it. A General conversation begun before fresh starts may hold
+ * the session of an ordinary chat it carried on (its transcript, begun with the full launch and
+ * the person's CLAUDE.md): it resumes only a session it began itself, otherwise it relaunches
+ * without one and continues from its recorded thread.
+ */
+function withOwnSession<M extends { id: string; session_id: string | null }>(m: M | undefined): M | undefined {
+  if (!m?.session_id || resumableSession(m.id, m.session_id) !== null) return m;
+  return { ...m, session_id: null };
+}
+
+/**
+ * `sessionId` if `missionId` may resume it, else null. The boundary between the General and
+ * ordinary missions holds for every resume: a General mission resumes only a session one of its
+ * own launches reported (`general_session_owners`), an ordinary mission never one a General
+ * mission holds or began (its transcript carries General turns and plans).
+ */
+function resumableSession(missionId: string, sessionId: string | null): string | null {
+  if (!sessionId) return null;
+  if (generalStore.isGeneralMission(missionId)) return generalStore.ownsSession(missionId, sessionId) ? sessionId : null;
+  return dbApi.isGeneralSession(sessionId) ? null : sessionId;
+}
+
+/**
  * The replay stands in for a session that went missing. A backend that ended a
  * turn without reporting one has no session to go missing: replaying would pay
  * the transcript at every turn for a thread it can never reopen. That is read
@@ -3261,7 +3427,7 @@ function announceSessionlessTurn(missionId: string, backend: string, model: stri
  *  relaunch would start a blank thread: the level then waits for the next
  *  launch, and the message goes to the live CLI. */
 function permissionModeStale(live: RunningAgent): boolean {
-  const m = dbApi.getMission(live.missionId);
+  const m = withOwnSession(dbApi.getMission(live.missionId));
   const stored = m?.permission_mode_override ?? null;
   // Compared as the backend runs it: a mode it resolves to the live one changes nothing.
   const wanted = stored === null ? null : resolvedPermissionModeFor(live.backend.name, stored) ?? stored;
@@ -3289,7 +3455,7 @@ async function relaunchWithPermissionMode(
   general?: GeneralTurnKey,
 ): Promise<SendOutcome> {
   const missionId = live.missionId;
-  const m = dbApi.getMission(missionId);
+  const m = withOwnSession(dbApi.getMission(missionId));
   if (!m?.session_id) return 'no_live_process';
   // The caller asked for this launch before its process is ended; a veto after that
   // would fail the mission. Whatever replays or recovers the turn later is asked again.
@@ -3384,7 +3550,7 @@ export async function respawnWithResume(
   // P13 §2 step 10 (cf. `sendToAgent`): queued as a system receipt = accepted, nothing launched.
   if (generalGate(missionId, turn.general, message, origin?.turn_retry !== undefined, origin) === 'queued') return true;
   if (running.get(missionId)) return false; // still alive → sendToAgent
-  const m = dbApi.getMission(missionId);
+  const m = withOwnSession(dbApi.getMission(missionId));
   if (!m || (!m.session_id && !turn.replayContext)) return false;
   if (origin?.turn_retry === undefined) cancelTurnRetry(missionId);
   dbApi.reopenMission(missionId);
@@ -3402,8 +3568,10 @@ export async function respawnWithResume(
     beforeLaunch: turn.beforeLaunch,
     general: turn.general,
   };
+  // P14 S2: a remote session that cannot be resumed died with its daemon: seeded, never empty.
+  const lostWithDaemon = !!m.session_id && seededRecovery(m.backend_override ?? loadConfig(m.agent_name).backend ?? defaultBackendName());
   try {
-    await (m.session_id ? spawnTurn(nextTurn) : spawnRecoveredTurn(nextTurn));
+    await (m.session_id && !lostWithDaemon ? spawnTurn(nextTurn) : spawnRecoveredTurn(nextTurn));
   } catch (err) {
     if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
     // Nothing failed: nobody may start this turn any more, and the caller ends it.
@@ -3947,6 +4115,34 @@ async function spawnRecoveredTurn(
   backendSwitches.add(turn.missionId);
   recoveringTurns.add(turn.missionId);
   try {
+    const mission = dbApi.getMission(turn.missionId);
+    const backendId = mission ? mission.backend_override ?? loadConfig(mission.agent_name).backend ?? defaultBackendName() : null;
+    if (mission && backendId && !turn.agentCommand && seededRecovery(backendId)) {
+      // P14 S2: the seed is Timon's record (no model summary, no tool rerun); the new message
+      // follows it once, as the prompt.
+      turn.beforeLaunch?.({ checkOnly: true });
+      const through = throughEventId ?? dbApi.getLastEventId(turn.missionId) ?? 0;
+      const { seed, text } = await buildSessionSeed(turn.missionId, through);
+      const { buildBackendSwitchKickoff, estimateTokens } = await import('./summary.js');
+      const model = mission.model_override ?? loadConfig(mission.agent_name).model ?? null;
+      const payload = { backend: backendId, model, context_mode: 'seed', context_tokens: estimateTokens(text), through_event_id: through };
+      const row = dbApi.insertEvent(turn.missionId, 'context_recovery', payload);
+      bus.publish({ kind: 'event', missionId: turn.missionId, type: 'context_recovery', timestamp: row.timestamp, payload });
+      if (dbApi.getMission(turn.missionId)?.status !== 'running') return;
+      if (interruptedRecoveries.has(turn.missionId)) {
+        endOpenGeneralTurns(turn.missionId, 'cancelled');
+        return;
+      }
+      const fallback = buildBackendSwitchKickoff({
+        context: text, mode: 'transcript', missionId: turn.missionId, previousBackend: backendId, continuation: turn.message,
+      });
+      await spawnTurn({
+        ...turn, resumeSession: null, agentCommand: false, reattach: undefined,
+        logMessage: turn.logMessage ?? turn.message, seed: { seed, fallback },
+      });
+      if (interruptedRecoveries.has(turn.missionId) && running.has(turn.missionId)) interruptAgent(turn.missionId);
+      return;
+    }
     // The context may cost a summary of its own.
     turn.beforeLaunch?.({ checkOnly: true });
     const kickoff = await replayMissionContext(
@@ -3971,6 +4167,74 @@ async function spawnRecoveredTurn(
     recoveringTurns.delete(turn.missionId);
     interruptedRecoveries.delete(turn.missionId);
   }
+}
+
+/** P14 S2: in mode on, a remote session that cannot be resumed restarts from Timon's seed. */
+function seededRecovery(backendId: string): boolean {
+  return contextMode() === 'on' && isRemoteBackend(backendId) && !isResumableBackendName(backendId);
+}
+
+/** P14 S2: the size of the last request each live remote session sent (mode on). */
+const contextLastRequestBytes = new WeakMap<RunningAgent, { request: number; rebasable: number }>();
+/** Seed bytes of a live session's last boundary rebase (the hysteresis of `rebaseDue`). */
+const contextLastSeedBytes = new WeakMap<RunningAgent, number>();
+/** Answered turns a live session ran since its last boundary rebase (absent: none yet). */
+const contextTurnsSinceRebase = new WeakMap<RunningAgent, number>();
+const rebaseUnsupportedWarned = new Set<string>();
+/** P14 S2: sessions already warned that their carried history passed the budget. */
+const overBudgetWarned = new WeakSet<RunningAgent>();
+
+export type BoundaryRebase = 'rebased' | 'skipped' | 'unsupported' | 'refused';
+
+/**
+ * P14 S2: the plan-boundary rebase. Called by the General's queue under the serialization that
+ * delivers its turns, after the turn `ended` settled and before the next receipt opens. Rebases
+ * the live session on Timon's seed (cutoff: the turn's committed answer) when `rebaseDue` says so;
+ * a backend without `rebase` is only warned about (no summary turn, no `/compact`).
+ */
+export async function rebaseAtBoundary(
+  missionId: string,
+  generalId: string,
+  /** `fromMs`/`toMs`: when the turn began (launch, else receipt) and when it settled. */
+  ended: EndedTurn & { readonly answerEventId: number | null; readonly fromMs: number; readonly toMs: number },
+): Promise<BoundaryRebase> {
+  if (contextMode() !== 'on') return 'skipped';
+  const live = running.get(missionId);
+  const idle = (): boolean => running.get(missionId) === live && !!live?.session && !live.turnActive
+    && !live.session.hasQueuedTurn && !backendSwitches.has(missionId) && !live.terminationIntent;
+  if (live && ended.state === 'answered' && contextTurnsSinceRebase.has(live)) {
+    contextTurnsSinceRebase.set(live, contextTurnsSinceRebase.get(live)! + 1);
+  }
+  if (!live || !idle()) return 'skipped';
+  const last = contextLastRequestBytes.get(live) ?? null;
+  const lastRequestBytes = last?.request ?? null;
+  const planInTurn = ended.kind !== 'person' && planTransitionInTurn(generalId, ended.fromMs, ended.toMs);
+  if (!rebaseDue({
+    ended, planTransitionInTurn: planInTurn, lastRebasableBytes: last?.rebasable ?? null,
+    lastSeedBytes: contextLastSeedBytes.get(live) ?? null,
+    turnsSinceRebase: contextTurnsSinceRebase.get(live) ?? null, minTurns: rebaseMinTurns(),
+    budgetBytes: contextBudget().maxRequestBytes, thresholdBytes: rebaseThresholdBytes(), retryPending: turnRetryPending(missionId),
+  })) return 'skipped';
+  const driver = live.session!.driver;
+  if (typeof driver.rebase !== 'function') {
+    if (!rebaseUnsupportedWarned.has(missionId)) {
+      rebaseUnsupportedWarned.add(missionId);
+      console.warn(`[context] mission ${missionId.slice(0, 8)}: ${live.backend.name} cannot rebase its session; its context keeps growing`);
+    }
+    return 'unsupported';
+  }
+  const through = ended.answerEventId ?? dbApi.getLastEventId(missionId) ?? 0;
+  const { seed, text } = await buildSessionSeed(missionId, through);
+  // Built off the turn path: a turn that started meanwhile keeps its history.
+  if (!idle() || !(await driver.rebase(seed))) return idle() ? 'refused' : 'skipped';
+  contextLastRequestBytes.delete(live);
+  const seedBytes = Buffer.byteLength(text, 'utf8');
+  contextLastSeedBytes.set(live, seedBytes);
+  contextTurnsSinceRebase.set(live, 0);
+  const payload = { through_event_id: through, seed_bytes: seedBytes, request_bytes_before: lastRequestBytes, trigger: ended.kind === 'person' ? 'person_turn' : 'plan_transition' };
+  const row = dbApi.insertEvent(missionId, 'context_rebase', payload);
+  bus.publish({ kind: 'event', missionId, type: 'context_rebase', timestamp: row.timestamp, payload });
+  return 'rebased';
 }
 
 /** Missions whose fresh-fallback replay runs now, and those a person interrupted meanwhile. */
@@ -4583,7 +4847,7 @@ async function restartTurnWith(
   general?: GeneralTurnKey,
 ): Promise<SteerResult> {
   const missionId = live.missionId;
-  const m = dbApi.getMission(missionId);
+  const m = withOwnSession(dbApi.getMission(missionId));
   // No thread yet (the CLI has not said which one it opened): a new process
   // would start blank, and the instruction would replace the request.
   if (!m?.session_id) return { outcome: 'unsupported' };
@@ -6800,6 +7064,7 @@ function openMissionSession(
     isUnattended: hostToolMissionUnattended,
     generalSource: generalToolSource,
   });
+  const budget = contextBudget();
   const host: RemoteSessionHost = {
     ...(hostTools ? { tools: hostTools.tools, callTool: hostTools.callTool } : {}),
     // P12 S7: same predicate as the host tools; a missing row counts as unattended.
@@ -6829,6 +7094,23 @@ function openMissionSession(
       if (!remote || remote.closing() || running.get(missionId) !== agent) return;
       dbApi.setMissionRemoteResume(missionId, json);
     },
+    // P14 S0: shadow mode measures each request, content-free; off offers nothing.
+    ...(contextMode() === 'shadow' ? { measureRequest: (m) => recordContextMeasure(agent, m) } : {}),
+    // P14 S2: on measures as shadow, keeps the last request size for the boundary, and sets the budget.
+    ...(contextMode() === 'on' ? {
+      measureRequest: (m) => {
+        if (typeof m.requestBytes === 'number') {
+          contextLastRequestBytes.set(agent, { request: m.requestBytes, rebasable: rebasableBytes(m) });
+          // Sent unchanged (never refused for its history): said once, the boundary may rebase it.
+          if (m.requestBytes > budget.maxRequestBytes && !overBudgetWarned.has(agent)) {
+            overBudgetWarned.add(agent);
+            console.warn(`[context] mission ${missionId.slice(0, 8)}: requests carry more than the context budget (${budget.maxRequestBytes} bytes); sent unchanged`);
+          }
+        }
+        recordContextMeasure(agent, m);
+      },
+      contextBudget: budget,
+    } : {}),
   };
   const driver = open(host);
   const exposureLife = productionExposureLifecycle(agent);
@@ -6897,6 +7179,33 @@ function fallbackRejectedChat(agent: RunningAgent): void {
 /** The guard of a turn as its session asks it: the launch is counted already. */
 function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false, replay?: object): TurnGuard | undefined {
   return beforeLaunch && { ask: () => beforeLaunch({ checkOnly: true }), refusalEnds, beforeLaunch, replay };
+}
+
+let contextMeasureQueue: ContextMeasureQueue | null = null;
+
+/**
+ * P14 S0: one shadow measurement of a remote request, under the mission's logical turn
+ * (read now, while that turn is open). Never throws and never writes inside the turn:
+ * the row is queued and stored on a later tick, dropped when the queue is full or the
+ * database busy.
+ */
+function recordContextMeasure(agent: RunningAgent, m: RemoteRequestMeasure): void {
+  try {
+    // A plain copy now (allowed fields, primitives, each getter read once): the
+    // later write never touches the provider's object.
+    const copy = copyRequestMeasure(m);
+    if (!copy) return;
+    contextMeasureQueue ??= createContextMeasureQueue(createContextMeasureStore(db));
+    contextMeasureQueue.push({
+      ...copy,
+      missionId: agent.missionId,
+      backend: baseBackendId(agent.backend.name),
+      turnKey: agent.openUsageTurnKey ?? openUsageTurnByMission.get(agent.missionId) ?? null,
+      ts: Date.now(),
+    });
+  } catch (e) {
+    console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: measurement not recorded: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 /**
@@ -7087,8 +7396,10 @@ export function productionExposureLifecycle(agent: RunningAgent): {
  * during start(), before the exposure row exists). Exported so F4 tests bind
  * through this call site — removing noteExposureSession here must go red.
  */
-export function onProviderSessionId(missionId: string, sid: string): void {
+export function onProviderSessionId(missionId: string, sid: string, ownSession = false): void {
   try { dbApi.setMissionSession(missionId, sid); } catch { /* best effort */ }
+  // Marked only once the provider names the session: a launch that fails first marks nothing.
+  if (ownSession) try { generalStore.markOwnSession(missionId, sid); } catch { /* best effort */ }
   noteExposureSession(missionId, sid);
 }
 
@@ -7516,7 +7827,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     if (thread && thread.id !== sid) {
       agent.usageThread = { id: sid, fresh: thread.fresh && thread.id === null };
     }
-    onProviderSessionId(agent.missionId, sid);
+    onProviderSessionId(agent.missionId, sid, agent.ownsReportedSessions === true);
   }
   bus.publish({
     kind: 'event',

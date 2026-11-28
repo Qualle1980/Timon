@@ -2196,6 +2196,7 @@
       "recoveryTranscript": "Aufgezeichnete Unterhaltung in einer neuen Sitzung wiedergegeben (~{tokens} k Tokens)",
       "recoverySummary": "Unterhaltung als Zusammenfassung in einer neuen Sitzung wiedergegeben: Details können fehlen",
       "recoveryTail": "Nur das Ende der Unterhaltung wurde in einer neuen Sitzung wiedergegeben: Der Anfang fehlt",
+      "recoverySeed": "Unterhaltung in einer neuen Sitzung aus Timons Aufzeichnung wiederhergestellt: Pläne und der letzte Teil des Verlaufs; ältere Details können fehlen",
       "recoveryNone": "Kein aufgezeichneter Verlauf: Der frühere Kontext ist verloren, der Agent beginnt ohne ihn",
       "titleModel": "Modellübergabe",
       "titleBackend": "Backend-Übergabe",

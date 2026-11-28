@@ -2189,6 +2189,7 @@
       "recoveryTranscript": "Zapisana rozmowa odtworzona w nowej sesji (~{tokens} tys. tokenów)",
       "recoverySummary": "Rozmowę odtworzono w nowej sesji jako podsumowanie: może brakować szczegółów",
       "recoveryTail": "W nowej sesji odtworzono tylko koniec rozmowy: brakuje początku",
+      "recoverySeed": "Rozmowę przywrócono w nowej sesji z zapisu Timona: plany i najnowsza część wątku; starszych szczegółów może brakować",
       "recoveryNone": "Brak zapisanej historii: wcześniejszy kontekst przepadł, agent zaczyna bez niego",
       "titleModel": "Przekazanie modelu",
       "titleBackend": "Przekazanie backendu",

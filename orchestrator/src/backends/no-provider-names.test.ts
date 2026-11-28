@@ -49,6 +49,7 @@ const EXEMPT: Record<string, Exemption> = {
   'orchestrator/src/backends/denied-backends.ts': { reason: 'TIMON_DENIED_BACKENDS default denial: the owner excludes Codex by id before any provider plugin loads; a manifest-derived default would lift when that plugin is absent', until: 'stays (product default deny list)' },
   'orchestrator/src/settings.ts': { reason: 'TIMON_DENIED_BACKENDS setting default value spells the same excluded provider id as denied-backends.ts; must stay a fixed string default, not a declaration lookup', until: 'stays (settings table default for denied providers)' },
   'orchestrator/src/review-independence.ts': { reason: 'VENDOR_OF_BRAND maps logo keys (`brand`, `modelBrands` of the declarations) onto the vendor running the model; the keys are logo names, like brand-mark.tsx, not provider ids', until: 'stays (brand-to-vendor table)' },
+  'orchestrator/src/context/replay.ts': { reason: 'P14 S0 offline replay: drives the official ChatGPT-plan dialect module directly (loaded from its plugin path, fake fetch, no provider contacted) and passes that dialect its own profile id; it measures exactly this one dialect, so no declaration lookup applies', until: 'stays while the replay measures only the ChatGPT-plan dialect' },
   'orchestrator/src/agent.ts': { reason: 'orchestrator seed prompt: blurb and create-example for each active backend id, filtered through backendNames() so a denied provider is never offered', until: 'stays (main-agent prompt must name the backends it may create on)' },
 };
 

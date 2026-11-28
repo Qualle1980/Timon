@@ -22,16 +22,18 @@ const { getHost } = await import('./host/index.js');
 const { spawnAgent, upsertAgent, sendToAgent, steerMission, respawnWithResume, killAgent, isRunning, interruptAgent, liveMissionCount } = await import('./agent.js');
 const { db, dbApi, generalStore } = await import('./db.js');
 const { bus } = await import('./bus.js');
+const { setSetting, invalidateSettingsCache } = await import('./settings.js');
+const { missionFenced } = await import('./mission-fence-state.js');
 const { GeneralNoDirectWorkError } = await import('./general/store.js');
 const { turnEndOf, durableTurnEnd, receiptOf } = await import('./general-turn.js');
 const { reduceTurn } = await import('./general/turn-state.js');
 type BusEvent = import('./bus.js').BusEvent;
 
-type Fake = { written: string[]; line: (event: unknown) => void; exit: (code: number) => void; err: (text: string) => void };
+type Fake = { args: string[]; written: string[]; line: (event: unknown) => void; exit: (code: number) => void; err: (text: string) => void };
 const children: Fake[] = [];
 let onSpawn: (() => void) | null = null;
 const host = getHost();
-host.spawn = (() => {
+host.spawn = ((_cmd: string, args: string[]) => {
   onSpawn?.();
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;
   child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
@@ -42,7 +44,7 @@ host.spawn = (() => {
   child.stdin.resume();
   const exit = (code: number) => { child.exitCode = code; child.emit('exit', code); child.emit('close', code); };
   child.kill = (() => { setImmediate(() => exit(143)); return true; }) as typeof child.kill;
-  children.push({ written, exit, err: (text) => { child.stderr.emit('data', Buffer.from(text)); }, line: (event) => { child.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`)); } });
+  children.push({ args: [...(args ?? [])], written, exit, err: (text) => { child.stderr.emit('data', Buffer.from(text)); }, line: (event) => { child.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`)); } });
   return child;
 }) as typeof host.spawn;
 
@@ -94,13 +96,13 @@ const userEvents = (missionId: string) => dbApi.listEvents(missionId)
   .map((e) => ({ id: e.id, payload: JSON.parse(e.payload) as UserPayload }));
 const systemTurns = () => generalStore.listInbox(GENERAL_ID).filter((t) => t.kind === 'system');
 
-/** A General mission spawned through the boundary with its first person turn (what S2 will do). */
+/** A General mission spawned through the boundary with its first person turn, in a fresh session (as the port does). */
 async function generalMission(first = 'first question', agent = AGENT): Promise<{ missionId: string; first: string; fake: Fake }> {
   const missionId = randomUUID();
   generalStore.linkGeneralMission({ generalId: GENERAL_ID, missionId, now: now() });
   const turn = reserve(first);
   link(turn, missionId);
-  await spawnAgent(agent, first, undefined, { missionId, general: key(turn) });
+  await spawnAgent(agent, first, undefined, { missionId, general: key(turn), explicitResume: null });
   missions.push(missionId);
   const fake = children.at(-1)!;
   fake.line({ type: 'system', subtype: 'init', session_id: `sess-${missionId.slice(0, 6)}` });
@@ -226,6 +228,63 @@ test('a mission NOT in general_missions keeps the old send (no receipt, no gener
   assert.equal(systemTurns().length, queuedBefore);
 });
 
+test('a permission change on an idle legacy General never relaunches it on an inherited session (wrong: the stored id goes straight to spawnTurn)', async () => {
+  // A General conversation begun before fresh starts: it carries on an ordinary chat's session.
+  const inherited = `sess-inh-${randomUUID().slice(0, 6)}`;
+  const missionId = await spawnAgent(AGENT, 'old chat', undefined, { explicitResume: null });
+  missions.push(missionId);
+  const fake = children.at(-1)!;
+  fake.line({ type: 'system', subtype: 'init', session_id: inherited });
+  fake.line(SUCCESS);
+  await waitUntil(() => dbApi.getMission(missionId)?.session_id === inherited, 'inherited session stored');
+  generalStore.linkGeneralMission({ generalId: GENERAL_ID, missionId, now: now() });
+  dbApi.setMissionPermissionModeOverride(missionId, 'plan');
+  const turn = reserve('in plan now');
+  link(turn, missionId);
+  const spawned = children.length;
+  assert.equal(await sendToAgent(missionId, 'in plan now', undefined, undefined, undefined, undefined, { general: key(turn) }), 'delivered');
+  assert.equal(children.slice(spawned).some((c) => c.args.includes(inherited)), false, 'the inherited session is not resumed');
+});
+
+test('an idle unfenced General relaunch under the live gate carries its turn key (wrong: receipt stays linked)', async () => {
+  // Person started while isolation was off; a fence becomes ready; an unattended
+  // worker report must relaunch through the fence AND keep the General turn key
+  // (neighbouring permission-mode relaunch already passes turn.general).
+  const { missionId, first, fake } = await generalMission('start while unfenced');
+  fake.line(SUCCESS);
+  await waitUntil(() => dbApi.listEvents(missionId).some((e) => e.type === 'result'), 'first turn ended');
+  assert.equal(missionFenced(missionId), false, 'live process runs unfenced');
+
+  const previousFence = host.fence;
+  host.fence = {
+    mechanism: 'landlock',
+    probe: () => ({ available: true, abi: 6 }),
+    wrap: (_policy, cmd, args) => ({ cmd, args: [...args] }),
+    witness: async () => ({ ran: true as const, status: 0, stderr: '' }),
+  };
+  assert.deepEqual(setSetting('TIMON_WINDOWS_UNATTENDED', 'block'), { ok: true });
+  invalidateSettingsCache();
+  try {
+    const report = reserve('worker report');
+    link(report, missionId);
+    const spawned = children.length;
+    assert.equal(
+      await sendToAgent(missionId, 'worker report', undefined, { kind: 'system', from: 'worker' }, null, undefined, { general: key(report) }),
+      'delivered',
+    );
+    assert.ok(children.length > spawned, 'unfenced live process was relaunched');
+    const receipt = generalStore.getTurn(report)!;
+    assert.equal(receipt.state, 'delivered', 'relaunch carried the General turn key');
+    assert.ok(receipt.userEventId, 'receipt closed with its user event id');
+    const ev = userEvents(missionId).find((e) => e.payload.general?.turnId === report);
+    assert.ok(ev, 'user event carries general {turnId, surface, kind}');
+  } finally {
+    host.fence = previousFence;
+    setSetting('TIMON_WINDOWS_UNATTENDED', null);
+    invalidateSettingsCache();
+  }
+});
+
 // --- step 9: end of a turn ---
 
 test('turnEndOf: a retry pending is not the end; no outcome = answered; cancelled / failed map through', () => {
@@ -318,7 +377,7 @@ test('launch_started is recorded on the receipt BEFORE launchMissionProcess', as
   let atSpawn: number | null | undefined;
   onSpawn = () => { atSpawn = generalStore.getTurn(turn)?.launchStartedAt; };
   try {
-    await spawnAgent(AGENT, 'launch me', undefined, { missionId, general: key(turn) });
+    await spawnAgent(AGENT, 'launch me', undefined, { missionId, general: key(turn), explicitResume: null });
   } finally { onSpawn = null; }
   missions.push(missionId);
   assert.equal(typeof atSpawn, 'number', 'launch_started_at set when the process is spawned');
@@ -347,7 +406,7 @@ test('native steer: steer_send_started is written before the send, the steer say
   generalStore.linkGeneralMission({ generalId: GENERAL_ID, missionId, now: now() });
   const a = reserve('long work');
   link(a, missionId);
-  await spawnAgent(AGENT, 'long work', undefined, { missionId, general: key(a) });
+  await spawnAgent(AGENT, 'long work', undefined, { missionId, general: key(a), explicitResume: null });
   missions.push(missionId);
   await waitUntil(() => generalStore.getTurn(a)!.state === 'delivered', 'A delivered');
   steerTurn = reserve('change course');
@@ -390,7 +449,7 @@ async function nativeSteerMission(
   generalStore.linkGeneralMission({ generalId: GENERAL_ID, missionId, now: now() });
   const a = reserve('long work');
   link(a, missionId);
-  await spawnAgent(AGENT, 'long work', undefined, { missionId, general: key(a) });
+  await spawnAgent(AGENT, 'long work', undefined, { missionId, general: key(a), explicitResume: null });
   missions.push(missionId);
   await waitUntil(() => generalStore.getTurn(a)!.state === 'delivered', 'A delivered');
   return { missionId, a, prompts, steers: () => steers };

@@ -144,6 +144,10 @@ export type BuildSpawnOpts = {
    *  declares able to honour it (`ProductBackendDeclaration.onlyMissionMcp`); absent = the CLI's own
    *  configuration as well. */
   onlyMissionMcp?: boolean;
+  /** A General mission's lean launch (`TIMON_GENERAL_LEAN_LAUNCH`): the dialect starts its CLI with
+   *  the mission's own system prompt in place of the CLI's, only read-only file tools, and none of the
+   *  person's settings, skills, CLAUDE.md or memory. Absent = the CLI's full launch. */
+  leanLaunch?: boolean;
   /** The mission is handed no browser server, not even the project's (a General mission,
    *  P13 2.1: a page is a write path outside the daemon's closed list). Absent = the browser
    *  the agent's configuration and the project give it. */
@@ -881,6 +885,72 @@ export type RemoteSessionHost = SessionHost & {
    * profile. Ignored once the session is over.
    */
   saveResume(state: RemoteResumeState | null): void;
+  /**
+   * P14 S0 (`TIMON_CONTEXT_MODE=shadow`): one call per request the driver sent,
+   * after its outcome is known. Absent = do not measure. Content-free by
+   * contract: sizes, counts and hashes only. The driver never changes a request
+   * to measure it and ignores a throw.
+   */
+  measureRequest?(measure: RemoteRequestMeasure): void;
+  /**
+   * P14 S2 (`TIMON_CONTEXT_MODE=on`): checked before every request. A request
+   * whose JSON weighs more than `maxRequestBytes`, or one that would carry more
+   * than `maxRoundOutputBytes` of new tool output from the round before, is not
+   * sent: the turn ends with `context_over_budget` (nothing is cut silently).
+   * Absent = no check.
+   */
+  readonly contextBudget?: { readonly maxRequestBytes: number; readonly maxRoundOutputBytes: number };
+};
+
+/** P14 S2: one item of a history a driver is rebased on (`SessionDriver.rebase`). */
+export type SessionSeedItem =
+  | { readonly role: 'user' | 'assistant'; readonly content: string }
+  | { readonly type: 'function_call'; readonly call_id: string; readonly name: string; readonly namespace?: string; readonly arguments: string }
+  | { readonly type: 'function_call_output'; readonly call_id: string; readonly output: string };
+
+/** P14 S2: the history a session continues from, built by Timon from its own
+ *  records up to `throughEventId` (the committed cutoff). Never a secret. */
+export type SessionSeed = {
+  readonly items: readonly SessionSeedItem[];
+  readonly throughEventId: number;
+};
+
+/** What a remote driver reports of one request (`RemoteSessionHost.measureRequest`).
+ *  Bytes are UTF-8 bytes of the JSON the driver sent. */
+export type RemoteRequestMeasure = {
+  /** The driver's own session id (`SessionInfo.sessionId`). */
+  readonly sessionId: string;
+  /** 1-based count of `prompt` calls in this session. */
+  readonly turn: number;
+  /** 0-based request index inside the turn (the tool loop's round). */
+  readonly round: number;
+  readonly outcome: 'ok' | 'error' | 'cancelled';
+  readonly requestBytes: number;
+  /** The invariant instructions (developer message). */
+  readonly instructionsBytes: number;
+  readonly toolsBytes: number;
+  readonly toolCount: number;
+  /** Items of earlier turns. */
+  readonly historyBytes: number;
+  readonly historyItems: number;
+  /** This turn's user message. */
+  readonly inputBytes: number;
+  /** This turn's tool-loop items so far (calls, outputs, interim text). */
+  readonly turnItemsBytes: number;
+  readonly turnItems: number;
+  /** Short hex hash over model, instructions and tools. */
+  readonly prefixHash: string;
+  /** Unchanged leading part against the previous request of the session
+   *  (tools, then input items); null for the first request. */
+  readonly sharedPrefixBytes: number | null;
+  readonly sharedPrefixItems: number | null;
+  /** Usage of THIS request as the provider reported it; null = none (failed or cancelled). */
+  readonly usage: {
+    readonly inputTokens: number | null;
+    readonly cachedInputTokens: number | null;
+    readonly outputTokens: number | null;
+    readonly reasoningTokens: number | null;
+  } | null;
 };
 
 /** The resume state of a remote session: opaque to the daemon, plain JSON,
@@ -930,6 +1000,13 @@ export interface SessionDriver {
   /** Cf. `Backend.setModel`, but for the session this driver holds. Absent =
    *  no live switch. NEVER during a turn. */
   setModel?(model: string): Promise<boolean>;
+  /** P14 S2: replace the history the session holds by `seed`; the invariant
+   *  instructions and the tool list stay byte-identical. Only while idle:
+   *  resolves `false` (and changes nothing) before `start`, after `close`,
+   *  while a turn runs, or when the seed is not well formed (a `function_call`
+   *  without its `function_call_output` under the same `call_id`, or the
+   *  reverse). Absent = the session cannot be rebased: the runner only warns. */
+  rebase?(seed: SessionSeed): Promise<boolean>;
   /** Release listeners and reject what is pending. The runner owns the process
    *  and kills it; the driver never does. */
   close(): void;

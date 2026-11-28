@@ -2189,6 +2189,7 @@
       "recoveryTranscript": "Conversa registrada reproduzida em uma nova sessão (~{tokens} mil tokens)",
       "recoverySummary": "Conversa reproduzida em uma nova sessão como resumo: podem faltar detalhes",
       "recoveryTail": "Apenas o final da conversa foi reproduzido em uma nova sessão: o início está ausente",
+      "recoverySeed": "Conversa restaurada em uma nova sessão a partir do registro do Timon: planos e a parte mais recente da conversa; detalhes antigos podem estar ausentes",
       "recoveryNone": "Nenhum histórico registrado: o contexto anterior foi perdido, o agente começa sem ele",
       "titleModel": "Transferência de modelo",
       "titleBackend": "Transferência de backend",
