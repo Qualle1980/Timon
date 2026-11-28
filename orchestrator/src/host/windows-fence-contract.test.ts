@@ -1,0 +1,326 @@
+/**
+ * The Windows fence contract (P16b slice 1): everything Timon hands the
+ * Windows launcher is checked here, in TypeScript, before any native call.
+ * Pure logic: every path below is made up ("C:\TimonTest\...") and only read
+ * through path.win32, so the answers are the same on Linux and on Windows.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+  capabilitySidFor, decodeWinfenceRun, encodeWinfenceRun, isForbiddenRestrictingSid, isUnderWinPath, normalizeWinPath,
+  protectedPathsExposed, winfenceEnv, winfencePathProblem, WinfenceContractError, WINFENCE_ENV_NEVER,
+  WINFENCE_MAX_REQUEST_BYTES, WINFENCE_WIRE_HEADER, type WinfenceContractCode, type WinfenceRun,
+} from './windows-fence-contract.js';
+
+const GOLDEN = fileURLToPath(new URL('./__fixtures__/winfence-run-v1.bin', import.meta.url));
+const MODULE = fileURLToPath(new URL('./windows-fence-contract.ts', import.meta.url));
+
+function refusal(fn: () => unknown, code: WinfenceContractCode): void {
+  assert.throws(fn, (err: unknown) => {
+    assert.ok(err instanceof WinfenceContractError, `expected WinfenceContractError, got ${String(err)}`);
+    assert.equal(err.code, code, `expected ${code}, got ${err.code}: ${err.detail}`);
+    return true;
+  });
+}
+
+const PROTECTED = ['C:\\TimonTest\\main\\.git'] as const;
+
+/** The full request of the golden file. */
+function fullRun(): WinfenceRun {
+  return {
+    mode: 'job+write-guard',
+    requestId: 'm-42:nonce_1',
+    program: 'C:\\TimonTest\\bin\\cli.exe',
+    args: ['--print', 'a b'],
+    cwd: 'C:\\TimonTest\\w1\\repo',
+    env: { TIMON_MISSION_ID: 'm-42', PATH: 'C:\\TimonTest\\bin', LANG: 'C.UTF-8' },
+    rw: ['C:\\TimonTest\\w1\\repo', 'C:\\TimonTest\\w1\\tmp'],
+    ro: ['C:\\TimonTest\\bin'],
+    capabilitySid: 'S-1-5-21-1-2-3-4',
+    limits: { jobMemoryBytes: 536870912, activeProcesses: 64, killOnClose: true, allowBreakaway: false, killAtMemoryLimit: true, pollMs: 2000 },
+  };
+}
+
+/** The golden fields, written out by hand: the file must hold exactly these. */
+const GOLDEN_FIELDS = [
+  WINFENCE_WIRE_HEADER,
+  'mode', 'job+write-guard',
+  'request', 'm-42:nonce_1',
+  'program', 'C:\\TimonTest\\bin\\cli.exe',
+  'cwd', 'C:\\TimonTest\\w1\\repo',
+  'arg', '--print', 'arg', 'a b',
+  'env', 'LANG=C.UTF-8', 'env', 'PATH=C:\\TimonTest\\bin', 'env', 'TIMON_MISSION_ID=m-42',
+  'rw', 'C:\\TimonTest\\w1\\repo', 'rw', 'C:\\TimonTest\\w1\\tmp',
+  'ro', 'C:\\TimonTest\\bin',
+  'cap', 'S-1-5-21-1-2-3-4',
+  'job-memory', '536870912',
+  'job-procs', '64',
+  'poll-ms', '2000',
+];
+
+function wire(fields: readonly string[]): Buffer {
+  return Buffer.from(fields.map((f) => `${f}\0`).join(''), 'utf8');
+}
+
+// 1. Path table -------------------------------------------------------------
+
+test('path table: an absolute drive path passes, every refusal has its own code (wrong: a path that opens the fence reaches the launcher)', () => {
+  assert.equal(winfencePathProblem('C:\\TimonTest\\w1\\repo'), null);
+  assert.equal(winfencePathProblem('C:\\'), null);
+  const cases: Array<[string, WinfenceContractCode]> = [
+    ['TimonTest\\repo', 'path_relative'], // wrong: resolved against the launcher's cwd
+    ['C:TimonTest', 'path_relative'], // wrong: drive-relative, depends on the drive's current folder
+    ['\\TimonTest', 'path_relative'], // wrong: rooted on whatever drive is current
+    ['\\\\server\\share\\x', 'path_unc'], // wrong: a network share inside the fence
+    ['//server/share/x', 'path_unc'], // wrong: forward-slash UNC slips past a backslash check
+    ['\\\\?\\C:\\TimonTest', 'path_device'], // wrong: the \\?\ prefix skips Win32 normalization
+    ['\\\\.\\PhysicalDrive0', 'path_device'], // wrong: a raw device namespace
+    ['C:\\TimonTest\\CON', 'path_device'], // wrong: a reserved name opens the console, not a file
+    ['C:\\TimonTest\\nul.txt', 'path_device'], // wrong: a reserved name with an extension is still the device
+    ['C:\\TimonTest\\COM1\\x', 'path_device'], // wrong: a reserved name as a middle segment
+    ['C:\\TimonTest\\lpt9.log', 'path_device'], // wrong: LPT1-9, case-insensitive
+    ['C:\\TimonTest\\file.txt:secret', 'path_stream'], // wrong: an alternate data stream
+    ['C:\\TimonTest\\..\\Secret', 'path_dotdot'], // wrong: leaves the granted root
+    ['C:\\TimonTest\\dir.', 'path_trailing'], // wrong: Win32 strips the dot, two spellings of one file
+    ['C:\\TimonTest\\dir \\x', 'path_trailing'], // wrong: Win32 strips the space
+    ['C:\\TimonTest\\.\\x', 'path_trailing'], // wrong: a "." segment is another spelling
+    ['C:\\TIMONT~1\\repo', 'path_short_name'], // wrong: an 8.3 alias of a protected folder
+    ['C:\\TimonTest\\a\0b', 'path_nul'], // wrong: the C reader stops at the NUL and grants a prefix
+  ];
+  for (const [path, code] of cases) assert.equal(winfencePathProblem(path), code, path);
+});
+
+test('path table: forward slashes and a lower-case drive normalize to the same accepted path (wrong: two spellings, two decisions)', () => {
+  // portability: Windows path, checked with path.win32
+  for (const spelling of ['c:/TimonTest/w1/repo', 'C:\\TimonTest\\w1\\repo\\', 'c:\\TimonTest//w1\\repo']) {
+    assert.equal(winfencePathProblem(spelling), null, spelling);
+    assert.equal(normalizeWinPath(spelling), 'C:\\TimonTest\\w1\\repo', spelling);
+  }
+  assert.equal(normalizeWinPath('c:/'), 'C:\\'); // the root keeps its separator
+});
+
+// 2. isUnderWinPath ---------------------------------------------------------
+
+test('isUnderWinPath: case-insensitive, the parent counts, a prefix without separator does not (wrong: C:\\Workshop counted as inside C:\\Work)', () => {
+  assert.equal(isUnderWinPath('c:\\work\\a', 'C:\\Work'), true);
+  assert.equal(isUnderWinPath('C:\\Work', 'C:\\Work'), true);
+  assert.equal(isUnderWinPath('C:\\Workshop', 'C:\\Work'), false);
+  assert.equal(isUnderWinPath('C:\\Work\\a', 'C:\\'), true);
+  assert.equal(isUnderWinPath('C:\\Work\\..\\Secret', 'C:\\Work'), false); // wrong: '..' climbs out of the parent
+});
+
+// 3. protectedPathsExposed --------------------------------------------------
+
+test('protectedPathsExposed: equal, inside and containing are exposed, case is ignored, a sibling is not (wrong: rw D:\\wt hands out D:\\wt\\repo\\.git)', () => {
+  const prot = ['D:\\wt\\repo\\.git', 'C:\\TimonTest\\Home'];
+  assert.deepEqual(protectedPathsExposed(['C:\\TimonTest\\Home'], prot), ['C:\\TimonTest\\Home']); // equal
+  assert.deepEqual(protectedPathsExposed(['C:\\TimonTest\\Home\\x'], prot), ['C:\\TimonTest\\Home\\x']); // inside
+  assert.deepEqual(protectedPathsExposed(['D:\\wt'], prot), ['D:\\wt']); // containing
+  assert.deepEqual(protectedPathsExposed(['d:\\WT\\REPO\\.GIT'], prot), ['d:\\WT\\REPO\\.GIT']); // case differs
+  assert.deepEqual(protectedPathsExposed(['C:\\TimonTest\\HomeOther', 'D:\\wt\\other'], prot), []); // siblings
+});
+
+test('protectedPathsExposed fails closed on a writable root it cannot judge (wrong: a ".." root read as unrelated)', () => {
+  assert.deepEqual(protectedPathsExposed(['C:\\TimonTest\\x\\..\\Home'], ['C:\\TimonTest\\Home']), ['C:\\TimonTest\\x\\..\\Home']);
+});
+
+// 4. winfenceEnv ------------------------------------------------------------
+
+test('winfenceEnv: a NEVER name is dropped even when allowlisted (wrong: timon_home reaches the child in lower case)', () => {
+  const out = winfenceEnv({ timon_home: 'C:\\TimonTest\\Home', LANG: 'C' }, { names: ['TIMON_HOME', 'LANG'], prefixes: [] }, {});
+  assert.deepEqual(out.env, { LANG: 'C' });
+  assert.deepEqual(out.dropped, ['timon_home']);
+});
+
+test('winfenceEnv: names compare case-insensitively (wrong: Path is lost because the allowlist says PATH)', () => {
+  const out = winfenceEnv({ Path: 'C:\\TimonTest\\bin', Secret: 'x' }, { names: ['PATH'], prefixes: [] }, {});
+  assert.deepEqual(out.env, { Path: 'C:\\TimonTest\\bin' });
+});
+
+test('winfenceEnv: a forced TEMP is dropped and listed like any NEVER name (wrong: TEMP points into Ahmad\'s profile; the launcher sets it)', () => {
+  const out = winfenceEnv({}, { names: [], prefixes: [] }, { TEMP: 'C:\\TimonTest\\tmp', TIMON_MISSION_ID: 'm1' });
+  assert.deepEqual(out.env, { TIMON_MISSION_ID: 'm1' });
+  assert.deepEqual(out.dropped, ['TEMP']);
+});
+
+test('winfenceEnv: a prefix passes, a forced value wins, a NUL value and a vault prefix are dropped (wrong: CLAUDE_X lost, or the source beats the forced value)', () => {
+  const out = winfenceEnv(
+    { CLAUDE_X: '1', path: 'C:\\Evil', BAD: 'a\0b', TIMON_VAULT_KEY: 'k', OTHER: 'o', UNSET: undefined },
+    { names: ['PATH', 'BAD', 'UNSET', 'TIMON_VAULT_KEY'], prefixes: ['CLAUDE_'] },
+    { PATH: 'C:\\TimonTest\\bin' },
+  );
+  assert.deepEqual(out.env, { CLAUDE_X: '1', PATH: 'C:\\TimonTest\\bin' });
+  assert.deepEqual([...out.dropped].sort(), ['BAD', 'TIMON_VAULT_KEY']);
+});
+
+test('WINFENCE_ENV_NEVER names the daemon, vault and profile variables (wrong: one of them silently allowed)', () => {
+  for (const name of ['TIMON_HOME', 'TIMON_DAEMON_TOKEN', 'TIMON_VAULT_*', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP']) {
+    assert.ok(WINFENCE_ENV_NEVER.includes(name), name);
+  }
+});
+
+// 5. SIDs -------------------------------------------------------------------
+
+test('SIDs: every widely held SID is refused as a restricting SID (wrong: Everyone as restricting SID lets the child write everywhere Everyone can)', () => {
+  for (const sid of ['S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-5-0-123456', 'S-1-5-18', 'S-1-5-32-544', 's-1-1-0']) {
+    assert.equal(isForbiddenRestrictingSid(sid), true, sid);
+  }
+  assert.equal(isForbiddenRestrictingSid('S-1-5-21-1-2-3-4'), false);
+});
+
+test('capabilitySidFor: stable, per scope, S-1-5-21-<4 numbers>, never forbidden over 1000 scopes (wrong: a random or shared SID per launch)', () => {
+  const secret = 'ab'.repeat(32);
+  assert.equal(capabilitySidFor(secret, 'w1'), capabilitySidFor(secret, 'w1'));
+  assert.notEqual(capabilitySidFor(secret, 'w1'), capabilitySidFor(secret, 'w2'));
+  assert.notEqual(capabilitySidFor(secret, 'w1'), capabilitySidFor('cd'.repeat(32), 'w1'));
+  const seen = new Set<string>();
+  for (let i = 0; i < 1000; i++) {
+    const sid = capabilitySidFor(secret, `scope-${i}`);
+    assert.match(sid, /^S-1-5-21-\d+-\d+-\d+-\d+$/);
+    for (const part of sid.split('-').slice(4)) assert.ok(Number(part) <= 0xffffffff);
+    assert.equal(isForbiddenRestrictingSid(sid), false, sid);
+    seen.add(sid);
+  }
+  assert.equal(seen.size, 1000);
+});
+
+test('capabilitySidFor refuses a secret that is not hex or too short (wrong: an empty secret gives every install the same SID)', () => {
+  refusal(() => capabilitySidFor('', 'w1'), 'sid_malformed');
+  refusal(() => capabilitySidFor('zz'.repeat(32), 'w1'), 'sid_malformed');
+  refusal(() => capabilitySidFor('ab'.repeat(4), 'w1'), 'sid_malformed');
+});
+
+// 6. Round trip and golden bytes --------------------------------------------
+
+test('encode/decode round trip of a full request (wrong: a field lost or reordered across the wire)', () => {
+  const run = fullRun();
+  const back = decodeWinfenceRun(encodeWinfenceRun(run, PROTECTED));
+  assert.deepEqual(back, { ...run, env: { LANG: 'C.UTF-8', PATH: 'C:\\TimonTest\\bin', TIMON_MISSION_ID: 'm-42' } });
+  const job: WinfenceRun = { ...run, mode: 'job', capabilitySid: null, limits: { ...run.limits, jobMemoryBytes: null } };
+  assert.deepEqual(decodeWinfenceRun(encodeWinfenceRun(job, PROTECTED)), { ...job, env: back.env });
+});
+
+test('the encoded bytes equal the golden file byte for byte (wrong: TypeScript writer and Rust reader drift apart)', () => {
+  const golden = readFileSync(GOLDEN);
+  assert.deepEqual(golden, wire(GOLDEN_FIELDS)); // the file is what the hand-written field list says
+  assert.deepEqual(encodeWinfenceRun(fullRun(), PROTECTED), golden);
+});
+
+test('encode writes normalized paths (wrong: the launcher compares c:/x against C:\\x)', () => {
+  const run = { ...fullRun(), cwd: 'c:/TimonTest/w1/repo/', rw: ['c:/TimonTest/w1/repo', 'C:\\TimonTest\\w1\\tmp'] };
+  assert.deepEqual(encodeWinfenceRun(run, PROTECTED), readFileSync(GOLDEN));
+});
+
+// 7. Encode refusals --------------------------------------------------------
+// Each one: wrong = the launcher receives it and has to catch it alone.
+
+test('encode refuses a path problem in program, cwd, rw and ro', () => {
+  refusal(() => encodeWinfenceRun({ ...fullRun(), program: 'cli.exe' }, PROTECTED), 'path_relative');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), cwd: 'C:\\TimonTest\\w1\\repo\\..\\x' }, PROTECTED), 'path_dotdot');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), rw: ['\\\\server\\share'] }, PROTECTED), 'path_unc');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), ro: ['C:\\TimonTest\\bin:ads'] }, PROTECTED), 'path_stream');
+});
+
+test('encode refuses a writable root that exposes a protected path', () => {
+  refusal(() => encodeWinfenceRun({ ...fullRun(), rw: ['C:\\TimonTest'] }, PROTECTED), 'protected_exposed');
+});
+
+test('encode refuses an env name from WINFENCE_ENV_NEVER, case-insensitively and by prefix', () => {
+  refusal(() => encodeWinfenceRun({ ...fullRun(), env: { timon_home: 'x' } }, PROTECTED), 'env_forbidden');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), env: { TIMON_VAULT_X: 'x' } }, PROTECTED), 'env_forbidden');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), env: { Tmp: 'x' } }, PROTECTED), 'env_forbidden');
+});
+
+test('encode refuses limits outside their ranges', () => {
+  const lim = fullRun().limits;
+  for (const limits of [
+    { ...lim, activeProcesses: 0 }, { ...lim, activeProcesses: 1025 }, { ...lim, activeProcesses: 1.5 },
+    { ...lim, pollMs: 499 }, { ...lim, pollMs: 10001 }, { ...lim, jobMemoryBytes: 0 }, { ...lim, jobMemoryBytes: -1 },
+    { ...lim, jobMemoryBytes: Number.NaN },
+  ]) refusal(() => encodeWinfenceRun({ ...fullRun(), limits }, PROTECTED), 'limits_invalid');
+});
+
+test('encode refuses a forbidden or malformed capability SID', () => {
+  refusal(() => encodeWinfenceRun({ ...fullRun(), capabilitySid: 'S-1-1-0' }, PROTECTED), 'sid_forbidden');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), capabilitySid: 'S-1-5-5-0-99' }, PROTECTED), 'sid_forbidden');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), capabilitySid: 'not-a-sid' }, PROTECTED), 'sid_malformed');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), capabilitySid: 'S-1-5-21-1-2-3-4294967296' }, PROTECTED), 'sid_malformed');
+});
+
+test('encode refuses job+write-guard without a capability SID, or with no writable root', () => {
+  refusal(() => encodeWinfenceRun({ ...fullRun(), capabilitySid: null }, PROTECTED), 'sid_malformed');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), rw: [], cwd: 'C:\\TimonTest\\bin' }, PROTECTED), 'wire_malformed');
+});
+
+test('encode refuses a request above WINFENCE_MAX_REQUEST_BYTES', () => {
+  refusal(() => encodeWinfenceRun({ ...fullRun(), args: ['x'.repeat(WINFENCE_MAX_REQUEST_BYTES)] }, PROTECTED), 'too_large');
+});
+
+test('encode refuses a cwd under no rw or ro root', () => {
+  refusal(() => encodeWinfenceRun({ ...fullRun(), cwd: 'C:\\TimonTest\\elsewhere' }, PROTECTED), 'wire_malformed');
+});
+
+// 8. Decode refusals --------------------------------------------------------
+
+test('decode refuses a truncated buffer (wrong: a cut-off request read as a shorter valid one)', () => {
+  const bytes = encodeWinfenceRun(fullRun(), PROTECTED);
+  refusal(() => decodeWinfenceRun(bytes.subarray(0, bytes.length - 1)), 'wire_malformed'); // missing terminator
+  refusal(() => decodeWinfenceRun(wire(GOLDEN_FIELDS.slice(0, -2))), 'wire_malformed'); // missing poll-ms
+});
+
+test('decode refuses an unknown directive (wrong: a field the reader ignores but a later reader honours)', () => {
+  const fields = [...GOLDEN_FIELDS];
+  fields.splice(fields.indexOf('ro'), 0, 'deny', 'C:\\TimonTest\\x');
+  refusal(() => decodeWinfenceRun(wire(fields)), 'wire_malformed');
+});
+
+test('decode refuses a repeated "mode" (wrong: first and last value read by different readers)', () => {
+  const fields = [...GOLDEN_FIELDS];
+  fields.splice(3, 0, 'mode', 'job');
+  refusal(() => decodeWinfenceRun(wire(fields)), 'wire_malformed');
+});
+
+test('decode refuses bytes after the last field (wrong: a smuggled second request)', () => {
+  refusal(() => decodeWinfenceRun(Buffer.concat([readFileSync(GOLDEN), Buffer.from('rw\0C:\\\0')])), 'wire_malformed');
+  refusal(() => decodeWinfenceRun(Buffer.concat([readFileSync(GOLDEN), Buffer.from('x')])), 'wire_malformed');
+});
+
+test('decode refuses a header of version 2 (wrong: a newer format read with old rules)', () => {
+  refusal(() => decodeWinfenceRun(wire(['timon-winfence/2', ...GOLDEN_FIELDS.slice(1)])), 'wire_malformed');
+});
+
+test('decode refuses a buffer of WINFENCE_MAX_REQUEST_BYTES + 1 (wrong: unbounded read before any check)', () => {
+  refusal(() => decodeWinfenceRun(new Uint8Array(WINFENCE_MAX_REQUEST_BYTES + 1)), 'too_large');
+});
+
+test('decode refuses a value the encoder would never write (wrong: two encodings of one request)', () => {
+  const swap = (from: string, to: string) => GOLDEN_FIELDS.map((f) => (f === from ? to : f));
+  refusal(() => decodeWinfenceRun(wire(swap('C:\\TimonTest\\bin', 'c:\\TimonTest\\bin'))), 'wire_malformed'); // not normalized
+  refusal(() => decodeWinfenceRun(wire(swap('64', '064'))), 'wire_malformed'); // not canonical decimal
+  const env = [...GOLDEN_FIELDS];
+  [env[14], env[16]] = [env[16]!, env[14]!]; // env out of sorted order
+  refusal(() => decodeWinfenceRun(wire(env)), 'wire_malformed');
+  refusal(() => decodeWinfenceRun(wire(swap('2000', '1'))), 'limits_invalid'); // decoded limits checked too
+});
+
+// 9. Limits through a cast --------------------------------------------------
+
+test('limits: allowBreakaway forced to true through a cast is refused (wrong: the Dodaios default slips in)', () => {
+  const run = fullRun();
+  const cast = (patch: object) => ({ ...run, limits: { ...run.limits, ...patch } }) as unknown as WinfenceRun;
+  refusal(() => encodeWinfenceRun(cast({ allowBreakaway: true }), PROTECTED), 'limits_invalid');
+  refusal(() => encodeWinfenceRun(cast({ killOnClose: false }), PROTECTED), 'limits_invalid');
+  refusal(() => encodeWinfenceRun(cast({ killAtMemoryLimit: 1 }), PROTECTED), 'limits_invalid');
+});
+
+// 10. Purity ----------------------------------------------------------------
+
+test('purity: the module imports no fs, child_process or os and reads no process.* (wrong: the contract starts touching the machine, launch-inventory needs an entry)', () => {
+  const src = readFileSync(MODULE, 'utf8');
+  assert.doesNotMatch(src, /from\s+['"](node:)?(fs|fs\/promises|child_process|os)['"]/);
+  assert.doesNotMatch(src, /require\(|import\(/);
+  assert.doesNotMatch(src, /\bprocess\./);
+  assert.match(src, /from\s+'node:path'/); // win32 explicitly, not the host's path flavour
+});
