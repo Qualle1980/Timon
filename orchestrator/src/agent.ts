@@ -1168,10 +1168,9 @@ state your assumption in your report.
  * `project_create`, none of which it is offered; A5: it planned an unclear request at once). One
  * fixed block: every byte of it is part of the cached prefix, so it changes rarely and as a whole.
  *
- * Codex p14leancodex3 Nr. 4: the agent's own system prompt (including the seeded `_main` text) can
- * name tools this launch withholds. We drop paragraphs that name those withheld tools (see
- * `leanSafeAgentSystemPrompt`) and keep the rest for identity; this block remains the authority
- * for what the General may call. We do not name the withheld tools here so the model is not primed.
+ * The agent's own prompt, role and custom directives follow in full (p14leancodex4 Nr. 4: filtering
+ * them dropped unrelated constraints and left fragments). They can name tools this launch withholds;
+ * this block is the authority for what the General may call and says so without naming them.
  */
 export const GENERAL_LEAN_BLOCK = `## Your tools as the General
 
@@ -1452,28 +1451,6 @@ ${connectors}${identity}${browser}
 `;
 }
 
-/**
- * Lean General only: drop lines that name tools or CLI commands this launch withholds.
- * Identity/personality lines without those names stay (including other orchestrator role
- * lines). Matches the bare name and MCP-prefixed forms (`mcp__timon__mission_spawn`): a
- * word-boundary pattern would miss the latter. GENERAL_LEAN_BLOCK remains the tool
- * authority (Codex p14leancodex3 Nr. 4).
- */
-const LEAN_AGENT_PROMPT_WITHHELD = /mission_spawn|timon spawn|project_create|agent_create|workspace_list/;
-
-export function leanSafeAgentSystemPrompt(text: string): string {
-  return text
-    .split(/\n{2,}/)
-    .map((unit) => unit
-      .split('\n')
-      .filter((line) => !LEAN_AGENT_PROMPT_WITHHELD.test(line))
-      .join('\n')
-      .trimEnd())
-    .filter((unit) => unit.trim().length > 0)
-    .join('\n\n')
-    .trim();
-}
-
 /** `missions.extra_skills` (JSON list); a malformed value reads as none. */
 export function parseExtraSkills(json: string | null | undefined): string[] {
   if (!json) return [];
@@ -1728,26 +1705,17 @@ export function buildPromptSegments(
       push('docs', `${soul ? '\n' : ''}# Identity docs\n${docs.map((d) => `\n## ${d.name}\n\n${d.content}${d.truncated ? '\n… [truncated]' : ''}\n`).join('')}`, { docs });
     }
     if (role) {
-      // Fresh agents default to the orchestrator role, whose directives name mission_spawn.
-      const roleText = withCurrentCloseFlags(role.default_directives);
-      const roleBody = leanGeneral ? leanSafeAgentSystemPrompt(roleText) : roleText;
-      if (roleBody) {
-        push('role', `${soul || docs.length > 0 ? '\n' : ''}# Role: ${role.label}\n\n${roleBody}\n`, {
-          role: { id: role.id, label: role.label, builtin: role.builtin === true },
-        });
-      }
+      push('role', `${soul || docs.length > 0 ? '\n' : ''}# Role: ${role.label}\n\n${withCurrentCloseFlags(role.default_directives)}\n`, {
+        role: { id: role.id, label: role.label, builtin: role.builtin === true },
+      });
     }
-    if (customDirectives) {
-      const dirBody = leanGeneral ? leanSafeAgentSystemPrompt(customDirectives) : customDirectives;
-      if (dirBody) push('directives', `\n# Custom directives\n\n${dirBody}\n`);
-    }
+    if (customDirectives) push('directives', `\n# Custom directives\n\n${customDirectives}\n`);
   }
   glue += '\n';
   // Stable text first, the part recalled per mission last: the rules learned
   // read against a project the model already knows, and a memory that differs
   // from one mission to the next cannot break the identical prefix before it.
-  // Lean General: strip lines that name tools this launch withholds; keep identity.
-  push('system-prompt', leanGeneral ? leanSafeAgentSystemPrompt(base) : base);
+  push('system-prompt', base);
   if (skillsBlock) push('skills', skillsBlock, { skills });
   if (memory.globalDigest) push('global-digest', memory.globalDigest);
   if (memory.memBlock) push('memory', memory.memBlock, { rules: inj.rules });

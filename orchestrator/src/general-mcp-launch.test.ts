@@ -232,23 +232,27 @@ test('a General on a claude@<id> account profile gets the lean preamble when it 
   assert.match(prompt, /general — account profile\./);
 });
 
-test('lean General with the seeded main agent prompt does not tell it to use timon spawn / mission_spawn', async () => {
-  // Codex p14leancodex3 Nr. 4: the default `_main` system prompt delegates through
-  // those tools; the lean launch does not offer them.
+test('lean General keeps its agent prompt and custom directives in full (wrong: lines naming withheld tools are cut)', async () => {
+  // Codex p14leancodex4 Nr. 4: a line filter dropped unrelated constraints and left fragments of
+  // the seeded spawn example. The lean block states that unoffered tool names do not apply.
   const seeded = defaultMainPrompt();
-  assert.ok(seeded.includes('timon spawn'), 'fixture: seeded prompt names timon spawn');
-  assert.ok(seeded.includes('mission_spawn'), 'fixture: seeded prompt names mission_spawn');
+  const directive = 'Never include customer names in plans submitted instead of `mission_spawn`.\n'
+    + 'Answer in German.';
   upsertAgent({
     name: 'claude.seeded.general',
     system_prompt: seeded,
-    config: { backend: 'claude', cwd: PROJECT, skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'bypassPermissions' },
+    config: {
+      backend: 'claude', cwd: PROJECT, skills: [], mcp_servers: [], memory_scope: 'NONE',
+      permission_mode: 'bypassPermissions', directives: directive,
+    },
   });
   const run = await launch('claude.seeded.general', true);
   assert.equal(run.error, undefined, run.error?.message);
   const prompt = leanSystemPrompt(run);
-  assert.equal(prompt.includes('timon spawn'), false, 'lean General must not be told to use timon spawn');
-  assert.equal(prompt.includes('mission_spawn'), false, 'lean General must not be told to use mission_spawn');
+  assert.ok(prompt.includes(`# Custom directives\n\n${directive}\n`), 'the custom directive arrives unchanged');
+  assert.ok(prompt.includes(seeded.trim()), 'the agent prompt arrives unchanged');
   assert.equal(prompt.split(GENERAL_TOOLS_HEADING).length, 2);
+  assert.match(prompt, /not among the tools this launch offers\ndo not apply/);
   assert.match(prompt, /general_plan_submit/);
 });
 
