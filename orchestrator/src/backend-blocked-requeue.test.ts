@@ -33,7 +33,7 @@ await mountOfficialProviders();
 }
 const { clearBackendCooldown } = await import('./backend-fallback.js');
 const { requeueBackendBlockedTasks, resetBackendRequeues } = await import('./dispatcher.js');
-const { REQUEUE_BACKOFF_BASE_MS } = await import('./interruption.js');
+const { REQUEUE_BACKOFF_BASE_MS, requeueBackoffMs } = await import('./interruption.js');
 
 const HOUR = 3600_000;
 
@@ -182,15 +182,16 @@ test('a limit that left no exclusion behind is retried with a growing delay, not
   const id = blockedTask();
   const blockedAt = dbApi.getTask(id)!.updated_at;
 
-  // Just blocked: the first try waits the base delay.
+  // Just blocked: the first try waits the base delay, stretched by the task's jitter (P22 S0).
   assert.equal(requeueBackendBlockedTasks(blockedAt + 1000), 0);
-  assert.equal(requeueBackendBlockedTasks(blockedAt + REQUEUE_BACKOFF_BASE_MS), 1);
+  assert.equal(requeueBackendBlockedTasks(blockedAt + requeueBackoffMs(1, id) - 1), 0);
+  assert.equal(requeueBackendBlockedTasks(blockedAt + requeueBackoffMs(1, id)), 1);
 
   // The same limit stops it again, still without an exclusion.
   dbApi.setTaskInterrupted(id, 'rate_limit', 'Mission interrupted (rate_limit)');
   const again = dbApi.getTask(id)!.updated_at;
   assert.equal(requeueBackendBlockedTasks(again + REQUEUE_BACKOFF_BASE_MS), 0);
-  assert.equal(requeueBackendBlockedTasks(again + 2 * REQUEUE_BACKOFF_BASE_MS), 1);
+  assert.equal(requeueBackendBlockedTasks(again + requeueBackoffMs(2, id)), 1);
 });
 
 test('round 6: a Plan task with nowhere else to go leaves as the pool\'s one test request once the estimate lapsed (wrong: kept BLOCKED forever, Plan has no gauge)', async () => {

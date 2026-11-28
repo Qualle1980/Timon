@@ -20,6 +20,7 @@ process.env.TIMON_TURN_RETRIES = '3';
 const { getHost } = await import('./host/index.js');
 const { spawnAgent, upsertAgent, sendToAgent, turnRetryPending, clientTurnState } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
+const { turnRetryDelayMs } = await import('./turn-retry.js');
 const { bus } = await import('./bus.js');
 const { backendNames } = await import('./backends/index.js');
 const { clearBackendCooldown } = await import('./backend-fallback.js');
@@ -105,7 +106,8 @@ test('a dropped turn is replayed in its session on an unattended mission, never 
     completed.length = 0;
     await sendToAgent(routine.id, 'And tomorrow?');
     emit(routine.child, DROPPED);
-    assert.deepEqual(results(routine.id).at(-1)!.timon_retry, { attempt: 1, max: 3, delay_ms: 20 });
+    // The base wait, stretched by the mission's own jitter (P22 S0).
+    assert.deepEqual(results(routine.id).at(-1)!.timon_retry, { attempt: 1, max: 3, delay_ms: turnRetryDelayMs(1, 20, null, routine.id) });
     await waitUntil(() => routine.input.filter((line) => line.includes('automatic retry 1/3')).length === 2, 'a fresh series');
     emit(routine.child, DONE);
     assert.ok(completed.includes(routine.id));

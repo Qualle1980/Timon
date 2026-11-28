@@ -1371,7 +1371,7 @@ export function requeueRecentSystemDeaths(now: number = Date.now()): number {
     // ran above, and the next death writes its own cause and mission.
     dbApi.clearTaskInterruption(t.id);
     // Same backoff as an agent's requeue: an overloaded backend may still be.
-    dbApi.deferTask(t.id, now + requeueBackoffMs(Math.max(1, deaths)));
+    dbApi.deferTask(t.id, now + requeueBackoffMs(Math.max(1, deaths), t.id));
     console.log(`[wake] boot: task ${t.id} requeued after a system death (${reason}, ${deaths}/${CRASH_LOOP_HARD_CEILING} deaths)`);
     requeued.add(t.id);
   }

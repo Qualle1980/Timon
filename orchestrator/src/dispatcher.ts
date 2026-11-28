@@ -50,7 +50,7 @@ import { evaluateDeps, repairWaitStall, type DepGate } from './merge-gate.js';
 import {
   describeInterruption,
   interruptionMessage,
-  QUOTA_REOPEN_MARGIN_MS,
+  quotaReopenAt,
   requeueBackoffMs,
   toInterruptionReason,
   triggersBackendFallback,
@@ -2232,7 +2232,7 @@ function reportInterruptionOutcome(
     const attempt = (task.requeue_count ?? 0) + 1;
     console.warn(
       `[dispatcher] task ${task.id} → PENDING [${reason}] (${context}, retry ` +
-      `${attempt}/${MAX_SYSTEM_REQUEUES} in ${Math.round(requeueBackoffMs(attempt) / 1000)} s)`,
+      `${attempt}/${MAX_SYSTEM_REQUEUES} in ${Math.round(requeueBackoffMs(attempt, task.id) / 1000)} s)`,
     );
     return;
   }
@@ -2858,8 +2858,8 @@ export function requeueBackendBlockedTasks(now = Date.now()): number {
     if (!reason || !triggersBackendFallback(reason) || isMirrorTask(task)) continue;
     const attempts = backendRequeues.get(task.id) ?? 0;
     const reopensAt = task.quota_resets_at ?? null;
-    const reopened = reopensAt !== null && now >= reopensAt + QUOTA_REOPEN_MARGIN_MS;
-    if (!reopened && now - task.updated_at < requeueBackoffMs(attempts + 1)) continue;
+    const reopened = reopensAt !== null && now >= quotaReopenAt(reopensAt, task.id);
+    if (!reopened && now - task.updated_at < requeueBackoffMs(attempts + 1, task.id)) continue;
     let route: ReturnType<typeof backendResumeRoute>;
     let pool: string | null = null;
     try {

@@ -39,7 +39,7 @@ const { redirectIfStillDry } = await import('./backend-fallback.js');
 const { RECHECK_INTERVAL_MS, setUsageProbeForTest } = await import('./backend-recheck.js');
 const { MAX_BLIND_QUOTA_DEATHS, MAX_SYSTEM_REQUEUES } = await import('./db.js');
 const { upsertAgent } = await import('./agent.js');
-const { QUOTA_REOPEN_MARGIN_MS } = await import('./interruption.js');
+const { quotaReopenAt } = await import('./interruption.js');
 const { bestRateLimit } = await import('./rate-limit.js');
 
 const MINUTE = 60_000;
@@ -47,7 +47,8 @@ const night = (hhmm: string): number => new Date(`2026-10-31T${hhmm}:00`).getTim
 const setClock = (at: number): void => mock.timers.setTime(at);
 
 const REOPENS = night('03:50');
-const LEAVES = REOPENS + QUOTA_REOPEN_MARGIN_MS;
+/** When this task leaves: the reopening, its margin and the task's own jitter (P22 S0). */
+const leaves = (taskId: string, reopens: number = REOPENS): number => quotaReopenAt(reopens, taskId);
 
 const quotaEvent = (status: 'queued' | 'rejected', resetsAt = REOPENS) => ({
   type: 'rate_limit_event',
@@ -144,9 +145,9 @@ test('a queued request reaped as idle waits for the announced reopening, without
   assert.equal(cooldown?.until, REOPENS);
   assert.equal(cooldown?.exact, 1);
 
-  noSpawnBetween(taskId, night('01:43'), LEAVES);
+  noSpawnBetween(taskId, night('01:43'), leaves(taskId));
 
-  setClock(LEAVES);
+  setClock(leaves(taskId));
   assert.equal(requeueBackendBlockedTasks(), 1);
   const task = dbApi.getTask(taskId);
   assert.equal(task?.status, 'PENDING');
@@ -215,7 +216,7 @@ test('a hung reap and a crash on a queued request read the same', () => {
     const task = dbApi.getTask(taskId);
     assert.equal(task?.interrupted_reason, 'rate_limit', guess);
     assert.equal(task?.requeue_count, 0, guess);
-    noSpawnBetween(taskId, night('02:16'), LEAVES);
+    noSpawnBetween(taskId, night('02:16'), leaves(taskId));
     dbApi.updateTaskStatus(taskId, 'DONE', {});
   }
 });
@@ -233,8 +234,8 @@ test('a death on a backend known dry does not eat the budget either, and takes i
   assert.equal(task?.interrupted_reason, 'rate_limit');
   assert.equal(task?.requeue_count, 0);
   assert.equal(task?.quota_resets_at, REOPENS);
-  noSpawnBetween(taskId, night('02:31'), LEAVES);
-  setClock(LEAVES);
+  noSpawnBetween(taskId, night('02:31'), leaves(taskId));
+  setClock(leaves(taskId));
   assert.equal(requeueBackendBlockedTasks(), 1);
 });
 
@@ -248,7 +249,7 @@ test('a limit announced at the time of death is held for the margin past its reo
   setClock(REOPENS + 1000);
   assert.equal(requeueBackendBlockedTasks(), 0);
   assert.equal(dbApi.getTask(taskId)?.status, 'BLOCKED');
-  setClock(LEAVES);
+  setClock(leaves(taskId));
   assert.equal(requeueBackendBlockedTasks(), 1);
 });
 
@@ -273,8 +274,8 @@ test('an estimate written before the reopening does not hold the task past it: t
   assert.equal(dbApi.getBackendCooldown('grok')?.exact, 0);
   await new Promise((resolve) => setTimeout(resolve, 20));
 
-  noSpawnBetween(taskId, night('03:30'), LEAVES);
-  setClock(LEAVES);
+  noSpawnBetween(taskId, night('03:30'), leaves(taskId));
+  setClock(leaves(taskId));
   assert.equal(requeueBackendBlockedTasks(), 1, 'the series leaves with nobody awake');
   assert.equal(dbApi.getTask(taskId)?.status, 'PENDING');
   assert.equal(dbApi.getMission(pilotId)?.status, 'failed', 'and the pilot was not needed for it');
@@ -303,8 +304,8 @@ test('a later reset the provider announced keeps the task until that one', () =>
   const later = night('06:00');
   dbApi.setBackendCooldown('grok', later, 'seven_day', true, 'rate_limit');
 
-  noSpawnBetween(taskId, LEAVES, later);
-  setClock(later + QUOTA_REOPEN_MARGIN_MS);
+  noSpawnBetween(taskId, leaves(taskId), later);
+  setClock(leaves(taskId, later));
   assert.equal(requeueBackendBlockedTasks(), 1);
 });
 
@@ -333,10 +334,10 @@ test('a reopening seen early wins once; a second wall on the same limit waits fo
 
   // The probe says open again: this task does not walk back into the wall.
   clearBackendCooldown('grok');
-  noSpawnBetween(taskId, night('02:13'), LEAVES);
+  noSpawnBetween(taskId, night('02:13'), leaves(taskId));
 
   // The exponential backoff of a limit that left no time does not apply here.
-  setClock(LEAVES);
+  setClock(leaves(taskId));
   assert.equal(requeueBackendBlockedTasks(), 1);
 });
 
@@ -349,17 +350,17 @@ test('blocked again just before the reopening, a task leaves at the announced ti
   clearBackendCooldown('grok');
   assert.equal(requeueBackendBlockedTasks(), 1);
 
-  // Its second block is 3 min old at LEAVES; a limit with no time would wait 4.
+  // Blocked again a minute before the reopening; a limit with no time would wait 4 min or more.
   const second = randomUUID();
   dbApi.createMission(second, 'p.coder', 'night volet');
   dbApi.setMissionLlmOverrides(second, 'grok', 'grok-4.6');
   dbApi.assignTaskMission(taskId, second);
   dbApi.insertEvent(second, 'rate_limit_event', quotaEvent('rejected'));
-  setClock(LEAVES - 3 * MINUTE);
+  setClock(REOPENS - MINUTE);
   die(second, 'failed', 'rate_limit');
   assert.equal(dbApi.getTask(taskId)?.quota_resets_at, REOPENS);
 
-  setClock(LEAVES);
+  setClock(leaves(taskId));
   assert.equal(requeueBackendBlockedTasks(), 1);
 });
 
@@ -385,7 +386,7 @@ test('the announced reopening survives a daemon restart', () => {
   setClock(night('02:00'));
   resetBackendRequeues();
   assert.equal(requeueBackendBlockedTasks(), 0);
-  setClock(LEAVES);
+  setClock(leaves(taskId));
   assert.equal(requeueBackendBlockedTasks(), 1);
 });
 
@@ -416,8 +417,8 @@ test('a spawn refused on a dry backend is a quota block, not three crashes', asy
   assert.equal(task?.requeue_count, 0);
   assert.equal(task?.quota_resets_at, REOPENS);
   assert.equal(task?.mission_id, null);
-  noSpawnBetween(taskId, night('01:40'), LEAVES);
-  setClock(LEAVES);
+  noSpawnBetween(taskId, night('01:40'), leaves(taskId));
+  setClock(leaves(taskId));
   assert.equal(requeueBackendBlockedTasks(), 1);
   assert.equal(dbApi.getTask(taskId)?.status, 'PENDING');
 });
@@ -495,7 +496,7 @@ test('past the announced reopening, an estimate still standing: the log names th
     noteBackendRateLimit('grok', { kind: 'rate_limit', window: null, resetsAt: null, source: 'status', pending: false });
     assert.equal(dbApi.getBackendCooldown('grok')?.exact, 0);
 
-    setClock(LEAVES);
+    setClock(leaves(taskId));
     assert.equal(requeueBackendBlockedTasks(), 1);
     const said = warnings.mock.calls.map((call) => String(call.arguments[0]));
     assert.ok(said.some((line) => line.includes(taskId) && line.includes('it leaves on its fallback')), said.join('\n'));
@@ -627,7 +628,7 @@ test('a task that crashes in a loop during an exclusion ends up blocked as a cra
   assert.equal(deaths, MAX_BLIND_QUOTA_DEATHS + MAX_SYSTEM_REQUEUES + 1);
 
   // Neither the fallback nor the reopening picks it up: it waits for a decision.
-  setClock(FAR_REOPENING + QUOTA_REOPEN_MARGIN_MS);
+  setClock(leaves(taskId, FAR_REOPENING));
   clearBackendCooldown('grok');
   assert.equal(requeueBackendBlockedTasks(), 0);
   assert.equal(dbApi.getTask(taskId)?.status, 'BLOCKED');
