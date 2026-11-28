@@ -22,6 +22,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, openSync, statSync, type Stats } from 'node:fs';
+import { join } from 'node:path';
 import type { ExecResult } from './types.js';
 
 export type OwnerOnlyOutcome = 'tightened' | 'unchanged' | 'missing' | 'skipped' | 'failed';
@@ -130,6 +131,16 @@ const defaultExec: SyncExec = (file, args, opts) => {
   return { code: res.status ?? 1, stdout: res.stdout ?? '', stderr: res.stderr ?? '', ...(timedOut ? { timedOut: true } : {}) };
 };
 
+/**
+ * Windows PowerShell by its absolute System32 path (Codex p22s0codex1 #4),
+ * like `windows-service-launcher.ts`: an earlier `powershell.exe` on the PATH
+ * must not decide what an ACL is. Bare name only when neither variable exists.
+ */
+export function systemPowershell(env: NodeJS.ProcessEnv = process.env): string {
+  const root = env.SystemRoot ?? env.windir;
+  return root ? join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell.exe';
+}
+
 function powershellArgs(script: string): string[] {
   return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
 }
@@ -234,13 +245,6 @@ export function hasForeignAce(sddl: string, sid: string): boolean {
   return dacl.aces.some((ace) => !allowedTrustee(ace.trustee, sid));
 }
 
-/** The trustees `hasForeignAce` objects to, for a message a person can act on. */
-export function foreignTrustees(sddl: string, sid: string): string[] {
-  const dacl = parseDacl(sddl);
-  if (!dacl) return ['(no readable DACL: everyone)'];
-  return [...new Set(dacl.aces.filter((ace) => !allowedTrustee(ace.trustee, sid)).map((ace) => ace.trustee))];
-}
-
 /** LocalSystem, LocalService or NetworkService: an account that cannot stand for the person. */
 export function isServiceAccountSid(sid: string): boolean {
   return SERVICE_ACCOUNTS.has(sid.toUpperCase());
@@ -265,7 +269,7 @@ export function readPathAcl(path: string, deps: WindowsAclDeps = {}): { sid: str
 type AclSnapshot = { sid: string; sddl: (string | null)[] };
 
 function readAcls(paths: string[], deps: WindowsAclDeps, exec: SyncExec): AclSnapshot | string {
-  const res = exec('powershell.exe', powershellArgs(READ_SCRIPT), {
+  const res = exec(systemPowershell(), powershellArgs(READ_SCRIPT), {
     env: { ...process.env, TIMON_ACL_PATHS: paths.join('\n') },
     timeout: deps.readTimeoutMs ?? READ_TIMEOUT_MS,
   });
@@ -329,7 +333,7 @@ export function restrictHomeAclToOwner(home: string, files: string[], deps: Wind
     }
     if (plan.unreadable.length > 0) warn(`[perms] cannot read the ACL of ${plan.unreadable.length} path(s) under ${home}, they are not checked`);
     if (!plan.dir && plan.reset.length === 0) return 'unchanged';
-    const res = exec('powershell.exe', powershellArgs(APPLY_SCRIPT), {
+    const res = exec(systemPowershell(), powershellArgs(APPLY_SCRIPT), {
       env: {
         ...process.env,
         TIMON_ACL_HOME: home,

@@ -116,14 +116,15 @@ export function tallyProviderRetry(tally: ProviderRetryTally | undefined, payloa
 
 /** Wait before Timon's attempt `attempt` (1-based): base, ×2, ×4… and never
  *  shorter than the wait the provider itself announced last. With a `seed`
- *  (the mission id), Timon's own part is stretched by up to +20 % (P22 S0), so
- *  missions cut by the same outage do not all replay on the same second. */
+ *  (the mission id), the resulting wait is stretched by up to +20 % (P22 S0),
+ *  AFTER the max(): missions handed the same provider wait by one outage do not
+ *  all replay on the same second, and none replays before that wait. */
 export function turnRetryDelayMs(
   attempt: number, baseMs: number, providerDelayMs?: number | null, seed?: string,
 ): number {
   const nominal = Math.max(0, baseMs) * 2 ** Math.max(0, attempt - 1);
-  const base = seed === undefined ? nominal : jitteredMs(nominal, `${seed}:turn:${Math.max(1, attempt)}`);
-  return Math.max(base, typeof providerDelayMs === 'number' && providerDelayMs > 0 ? providerDelayMs : 0);
+  const wait = Math.max(nominal, typeof providerDelayMs === 'number' && providerDelayMs > 0 ? providerDelayMs : 0);
+  return seed === undefined ? wait : jitteredMs(wait, `${seed}:turn:${Math.max(1, attempt)}`);
 }
 
 /** Fields a failed `result` carries once judged transient. Snake case, like

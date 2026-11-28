@@ -473,7 +473,8 @@ export function formatDoctor(r: DoctorReport): string {
     lines.push('', 'WARNING:', `  - mission isolation ${r.missionIsolation.message}`);
   }
   if (r.secretKey?.state === 'insecure') {
-    lines.push('', 'WARNING:', `  - secret key file ${r.secretKey.detail}: the vault refuses it until its permissions are reset (then \`timon secret rekey\`)`);
+    const effect = r.secretKey.refused === false ? 'the vault still uses it, reset its permissions' : 'the vault refuses it until its permissions are reset';
+    lines.push('', 'WARNING:', `  - secret key file ${r.secretKey.detail}: ${effect} (then \`timon secret rekey\`)`);
   }
   if (r.blockers.length) {
     lines.push('', 'BLOCKING:');

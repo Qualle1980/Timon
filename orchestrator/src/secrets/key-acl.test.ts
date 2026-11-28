@@ -11,8 +11,12 @@
 import '../test-home.js';
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SECRET_KEY_FILE } from '../paths.js';
 import { MASTER_KEY_BYTES } from './box.js';
 import {
@@ -21,6 +25,7 @@ import {
 } from './key.js';
 import { formatSecretKeyLine } from '../doctor.js';
 
+const SRC = dirname(dirname(fileURLToPath(import.meta.url)));
 const ME = 'S-1-5-21-1111111111-2222222222-3333333333-1001';
 const OTHER = 'S-1-5-21-1111111111-2222222222-3333333333-1004';
 /** What a key file inherits from a home `restrictHomeAclToOwner` locked down. */
@@ -108,6 +113,58 @@ test('a daemon running as a service account cannot judge the owner: unverified, 
   assert.deepEqual(key, Buffer.from(raw, 'base64'));
   assert.match(warnings.join('\n'), /service account/);
   assert.equal(checkSecretKeyFile().state, 'unverified');
+});
+
+test('an ACL the parser cannot read is unverified (warned), not refused', () => {
+  // Codex p22s0codex1 #2: a conditional ACE (nested parentheses) made the
+  // parser fail closed, and S7 then refused a key its owner can read.
+  const conditional = `D:(A;;FA;;;${ME})(XD;;FR;;;WD;(@User.Project == "x"))`;
+  const raw = freshKey();
+  setKeyAclProbeForTest(probe({ sid: ME, sddl: conditional }), 'win32');
+  let key: Buffer | null = null;
+  const warnings = captureWarn(() => { key = readMasterKey(); });
+  assert.deepEqual(key, Buffer.from(raw, 'base64'));
+  assert.match(warnings.join('\n'), /cannot verify/);
+  assert.equal(checkSecretKeyFile().state, 'unverified');
+});
+
+test('a NULL DACL is reported as open to everyone, distinct from unverified, and warned', () => {
+  const raw = freshKey();
+  setKeyAclProbeForTest(probe({ sid: ME, sddl: `O:${ME}D:NO_ACCESS_CONTROL` }), 'win32');
+  let key: Buffer | null = null;
+  const warnings = captureWarn(() => { key = readMasterKey(); });
+  assert.deepEqual(key, Buffer.from(raw, 'base64'));
+  assert.match(warnings.join('\n'), /NULL DACL/);
+  const report = checkSecretKeyFile();
+  assert.equal(report.state, 'insecure');
+  assert.equal(report.refused, false);
+  assert.match(report.detail, /NULL DACL/);
+});
+
+test('a deny entry for another account exposes nothing: the key is read', () => {
+  const raw = freshKey();
+  setKeyAclProbeForTest(probe({ sid: ME, sddl: `D:P(A;;FA;;;${ME})(A;;FA;;;SY)(D;;FA;;;WD)` }), 'win32');
+  assert.deepEqual(readMasterKey(), Buffer.from(raw, 'base64'));
+  assert.equal(checkSecretKeyFile().state, 'ok');
+});
+
+test('the real probe runs under a plain NODE_TEST_CONTEXT (no env bypass)', {
+  skip: process.platform === 'win32' ? false : 'real Windows ACLs only',
+}, () => {
+  // Codex p22s0codex1 #3: an inherited NODE_TEST_CONTEXT used to skip the
+  // probe in a real daemon. A child without the test bootstrap, that env set,
+  // a key file inheriting %TEMP%'s ACL (other accounts + Administrators).
+  const dir = mkdtempSync(join(tmpdir(), 'p22-acl-child-'));
+  const file = join(dir, 'secret-key');
+  writeFileSync(file, randomBytes(MASTER_KEY_BYTES).toString('base64'));
+  const script = `const { checkSecretKeyFile } = await import(${JSON.stringify(pathToFileURL(join(SRC, 'secrets', 'key.ts')).href)});`
+    + `process.stdout.write(JSON.stringify(checkSecretKeyFile(${JSON.stringify(file)})));`;
+  const res = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+    env: { ...process.env, NODE_TEST_CONTEXT: 'child-v8', TIMON_HOME: dir }, encoding: 'utf8', timeout: 60_000,
+  });
+  const state = (JSON.parse(res.stdout.trim().split('\n').at(-1) || '{}') as { state?: string }).state;
+  assert.ok(state === 'insecure' || state === 'ok', `probe skipped or failed: ${res.stdout} ${res.stderr}`);
+  assert.notEqual(state, 'not-checked');
 });
 
 test('the POSIX path is unchanged: no ACL probe off Windows', () => {

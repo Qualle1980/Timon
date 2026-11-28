@@ -92,7 +92,7 @@ export type DoctorReport = {
    * `not-checked` when this process did not probe it. Optional: older daemons
    * do not send it.
    */
-  secretKey?: { state: 'ok' | 'insecure' | 'unverified' | 'absent' | 'not-checked'; path: string; detail: string };
+  secretKey?: { state: 'ok' | 'insecure' | 'unverified' | 'absent' | 'not-checked'; path: string; detail: string; refused?: boolean };
   binaries: BinaryReport[];
   /** Whether the user is signed in, for the providers that can tell (C4). */
   auth: ProviderAuthReport[];

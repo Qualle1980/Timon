@@ -372,6 +372,17 @@ export function isBackendCoolingDown(backend: string | null | undefined): boolea
 }
 
 /**
+ * The exact reopening the registry records for this backend (P22 S0, Codex
+ * p22s0codex1 #5), read WITHOUT purging an expired row: the dispatcher needs
+ * the time even on the tick the exclusion ends. `null` for an estimate.
+ */
+export function exactCooldownUntil(backend: string | null | undefined, scope?: FallbackScopeArg): number | null {
+  const name = asBackendName(fallbackSource(backend, scope));
+  const row = name ? dbApi.getBackendCooldown(name) : undefined;
+  return row && row.exact === 1 ? row.until : null;
+}
+
+/**
  * Where to look for a fallback from: a task stores a bare backend, but its
  * mission may run on an account of it (TODO #52) — what is dry, and what must
  * not fall back on its own, is that account. Resolved only when the caller

@@ -54,7 +54,7 @@ import { chainLanding } from './chain-landing.js';
 import { spawnWideningRefusal } from './users/privileged-overrides.js';
 import { isMirrorTask } from './task-mirror.js';
 import {
-  backendResumeRoute, cooldownReason, fallbackFor, interruptionForCooldown, noteBackendRateLimit, redirectTaskSpawn, switchSeriesToFallback,
+  backendResumeRoute, cooldownReason, exactCooldownUntil, fallbackFor, interruptionForCooldown, noteBackendRateLimit, redirectTaskSpawn, switchSeriesToFallback,
 } from './backend-fallback.js';
 import { seriesLlmChoice } from './series-service.js';
 import { autoCloseEvidence } from './task-close-evidence.js';
@@ -2324,13 +2324,39 @@ export function resetBackendRequeues(): void {
  * earns one try, because observation beats the announced time; a task that already
  * got a try and hit a limit again waits for the announced time.
  */
+/** The registry's exact reset of the backend this task would launch on, when later than `known`. */
+function laterExactReset(task: TaskRow, known: number): number | null {
+  try {
+    const agent = resolveTaskRouting(task).agent;
+    const spec = resolveRoleSpec(task);
+    const cfg = loadConfig(agent);
+    const until = exactCooldownUntil(spec.backend ?? cfg.backend ?? defaultBackendName(), {
+      seriesId: task.series_id, scope: task.type, planGroup: task.plan_group, ownerUserId: task.owner_user_id ?? null,
+    });
+    return until !== null && until > known ? until : null;
+  } catch {
+    return null;
+  }
+}
+
 export function requeueBackendBlockedTasks(now = Date.now()): number {
   let requeued = 0;
   for (const task of dbApi.listTasks('BLOCKED')) {
     const reason = toInterruptionReason(task.interrupted_reason);
     if (!reason || !triggersBackendFallback(reason) || isMirrorTask(task)) continue;
     const attempts = backendRequeues.get(task.id) ?? 0;
-    const reopensAt = task.quota_resets_at ?? null;
+    let reopensAt = task.quota_resets_at ?? null;
+    // A later exact reset the provider announced since (another window full)
+    // becomes the task's: without it the task's own spread elapses long before,
+    // and every such task leaves on the tick the exclusion ends (Codex
+    // p22s0codex1 #5).
+    if (reopensAt !== null) {
+      const later = laterExactReset(task, reopensAt);
+      if (later !== null) {
+        dbApi.setTaskQuotaResetsAt(task.id, later);
+        reopensAt = later;
+      }
+    }
     const reopened = reopensAt !== null && now >= quotaReopenAt(reopensAt, task.id);
     if (!reopened && now - task.updated_at < requeueBackoffMs(attempts + 1, task.id)) continue;
     let route: ReturnType<typeof backendResumeRoute>;

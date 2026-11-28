@@ -12,6 +12,7 @@ import {
   parseDacl,
   prepareOwnerOnlyFile,
   restrictHomeAclToOwner,
+  systemPowershell,
   tightenToOwner,
   type SyncExec,
 } from './owner-only.js';
@@ -168,7 +169,8 @@ function aclStore(initial: Record<string, string>, opts: { applyCode?: number; a
   const store = new Map(Object.entries(initial));
   const calls: { kind: 'read' | 'apply'; env: NodeJS.ProcessEnv; args: string[] }[] = [];
   const exec: SyncExec = (file, args, { env }) => {
-    assert.equal(file, 'powershell.exe');
+    // Absolute System32 path, never the PATH search (Codex p22s0codex1 #4).
+    assert.equal(file, systemPowershell());
     if (env.TIMON_ACL_PATHS !== undefined) {
       calls.push({ kind: 'read', env, args });
       const lines = [SID, ...env.TIMON_ACL_PATHS.split('\n').map((p, i) => `${i}\t${store.get(p) ?? '-'}`)];

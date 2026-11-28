@@ -73,7 +73,8 @@ test('without a seed, the requeue backoff and the turn replay are the old exact 
 
 test('(3) a turn replay never undercuts the wait the provider announced', () => {
   for (const id of ids) {
-    assert.equal(turnRetryDelayMs(1, 30_000, 90_000, id), 90_000);
+    const dominated = turnRetryDelayMs(1, 30_000, 90_000, id);
+    assert.ok(dominated >= 90_000 && dominated <= 108_000, `${dominated}`);
     const own = turnRetryDelayMs(2, 30_000, null, id);
     assert.ok(own >= 60_000 && own <= 72_000, `${own}`);
     // A provider wait shorter than ours does not shorten ours either.
@@ -81,6 +82,10 @@ test('(3) a turn replay never undercuts the wait the provider announced', () => 
   }
   assert.ok(new Set(ids.map((id) => turnRetryDelayMs(1, 30_000, null, id))).size > 40,
     'two missions replaying the same attempt do not wait the same time');
+  // Codex p22s0codex1 #6: missions handed the same 90 s by the provider used to
+  // replay on the same second. The spread applies after the max().
+  assert.ok(new Set(ids.map((id) => turnRetryDelayMs(1, 30_000, 90_000, id))).size > 40,
+    'a provider-dominated wait is still the same second for every mission');
 });
 
 test('(4) a requeue backoff never exceeds the 15 min ceiling and never undercuts its nominal', () => {
