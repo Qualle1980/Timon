@@ -408,6 +408,44 @@ test('S8-Offen: `question` reaches the person through the permission gate as the
   } finally { answer = async () => ({ behavior: 'deny', message: 'test denies' }); }
 });
 
+test('S8-Offen: Stop before the call or while the gate loads opens no question card (wrong: a card after its own permission_expired, unanswerable)', async () => {
+  // The real gate, loaded the way production loads it; `hold` stands in for the module load.
+  let hold: Promise<void> = Promise.resolve();
+  const realGate = missionGeneralTools({
+    missionId: mine, agentName: AGENT, source,
+    requestPermission: async (input) => { await hold; return (await import('../permissions.js')).requestPermission(input); },
+  });
+  const { listPending } = await import('../permissions.js');
+  const q = { questions: [{ question: 'Stop test?', header: 'Stop', options: [{ label: 'a' }, { label: 'b' }] }], message: 'S8 stop note' };
+  const cardEvents = (callId: string) => dbApi.listEvents(mine).filter((e) => {
+    const p = JSON.parse(String(e.payload ?? '{}')) as { tool_use_id?: string; text?: string };
+    return (e.type === 'permission_request' && p.tool_use_id === `general-question:${callId}`) || JSON.stringify(p).includes('S8 stop note');
+  });
+
+  // 1. Stopped before the call.
+  const before = new AbortController();
+  before.abort();
+  const r1 = await callOn(realGate, 'stop-before', 'question', q, before.signal);
+  assert.equal(r1.ok, false);
+  assert.equal(r1.error.code, 'denied');
+  assert.deepEqual(cardEvents('stop-before'), [], 'no card, no message');
+
+  // 2. Stopped while the gate module loads.
+  let release!: () => void;
+  hold = new Promise<void>((r) => { release = r; });
+  const during = new AbortController();
+  const pending = callOn(realGate, 'stop-loading', 'question', q, during.signal);
+  await new Promise((r) => setTimeout(r, 20));
+  during.abort();
+  release();
+  const r2 = await pending;
+  assert.equal(r2.ok, false);
+  assert.match(r2.error.message, /stopped before its card opened/);
+  assert.deepEqual(cardEvents('stop-loading'), [], 'no card, no message');
+  assert.equal(listPending(mine).length, 0, 'no open card');
+  hold = Promise.resolve();
+});
+
 test('S8-Offen: the namespace of a General mission says what its tools do, not "change files" (wrong: the P11 wording)', async () => {
   const calls = await turn(mine, [() => textRound('hi')]);
   const ns = (bodyOf(calls[0]!).tools as Array<{ name: string; description: string }>)[0]!;

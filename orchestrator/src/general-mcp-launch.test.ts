@@ -34,6 +34,7 @@ process.env.LLMTR_API_KEY = 'test-only-llmtr';
 const { mountOfficialProviders, stubCodexSignIn } = await import('../tests/helpers/official-providers.js');
 await stubCodexSignIn();
 const { getHost } = await import('./host/index.js');
+const { getBackend } = await import('./backends/index.js');
 const { spawnAgent, upsertAgent, killAgent } = await import('./agent.js');
 const { generalStore } = await import('./db.js');
 const { BUILTIN_DECLARATIONS } = await import('./backends/builtin-declarations.js');
@@ -286,11 +287,20 @@ test('the product declares onlyMissionMcp for exactly the dialects whose launch 
 });
 
 test('Codex p13s8codex1 Nr. 2: a General mission on llmtr is refused before the start: its dialect cannot call the General tools (wrong: a General that can never submit a plan)', async () => {
-  const run = await launch('llmtr.general', true);
-  assert.ok(run.error, 'refused');
-  assert.equal(run.error.code, 'general_backend_cannot_call_tools');
-  assert.equal(run.error.name, 'GeneralBackendToolsError');
-  assert.equal(run.spawned, false);
+  // llmtr opens an in-process session, no child: watch the session opening itself (Codex p13s8codex2 Nr. 2).
+  const backend = getBackend('llmtr') as { openRemoteSession?: (...a: unknown[]) => unknown };
+  assert.equal(typeof backend.openRemoteSession, 'function', 'llmtr opens a remote session');
+  const original = backend.openRemoteSession!;
+  let opened = 0;
+  backend.openRemoteSession = function (this: unknown, ...a: unknown[]) { opened += 1; return original.apply(this, a); };
+  try {
+    const run = await launch('llmtr.general', true);
+    assert.ok(run.error, 'refused');
+    assert.equal(run.error.code, 'general_backend_cannot_call_tools');
+    assert.equal(run.error.name, 'GeneralBackendToolsError');
+    assert.equal(run.spawned, false);
+    assert.equal(opened, 0, 'no session opened before the refusal');
+  } finally { backend.openRemoteSession = original; }
 });
 
 test('the product declares hostToolCalls for exactly the dialects that offer the host port to the model and run its calls', () => {

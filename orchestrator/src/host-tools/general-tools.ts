@@ -200,6 +200,8 @@ export function missionGeneralTools(opts: MissionGeneralToolsOptions): MissionHo
 
   /** `question`: the `ask_user` card of the permission gate, as `timon_ask` raises it; Stop retires it. */
   const questionEffect: ToolEffectFn = async (c) => {
+    // Stopped already: no card, no message above it (the gate checks again after its own load).
+    if (c.signal?.aborted) throw new ToolEffectError('denied', 'the turn was stopped before the question was asked');
     const input = c.input as { questions: unknown; message?: unknown };
     const decision = await opts.requestPermission({
       mission_id: c.missionId,

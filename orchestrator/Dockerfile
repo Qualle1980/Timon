@@ -43,21 +43,22 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
 
+# Every bin module, together: `timon`, permission-mcp.mjs and timon-mcp.mjs
+# import their siblings (cli-*.mjs, mcp-tools-*.mjs, timon-mcp-catalog.mjs,
+# docs-local.mjs, ...) by relative path, and `timon` loads ../dist. A per-file
+# list kept missing the newest import; the whole directory cannot.
+COPY bin /app/bin
+RUN chmod +x /app/bin/timon /app/bin/permission-mcp.mjs /app/bin/timon-mcp.mjs
+
 # `timon` CLI for sub-agents to discover peers, spawn missions, etc.
-# Lives in $PATH so any spawned `claude` can run `timon spawn …`.
-COPY bin/timon /usr/local/bin/timon
-RUN chmod +x /usr/local/bin/timon
+# Lives in $PATH so any spawned `claude` can run `timon spawn ...`. A symlink:
+# Node resolves the main module's real path, so its relative imports and
+# ../dist resolve under /app.
+RUN ln -s /app/bin/timon /usr/local/bin/timon
 
-# Permission-prompt MCP server, spawned by claude per-mission via
-# --permission-prompt-tool mcp__timon_ask__request.
-COPY bin/permission-mcp.mjs /app/bin/permission-mcp.mjs
-COPY bin/mcp-tools-question.mjs /app/bin/mcp-tools-question.mjs
-RUN chmod +x /app/bin/permission-mcp.mjs
-
-# Official TIMON MCP server: kanban_* + mission_spawn tools, spawned
-# alongside permission-mcp by every claude agent.
-COPY bin/timon-mcp.mjs /app/bin/timon-mcp.mjs
-RUN chmod +x /app/bin/timon-mcp.mjs
+# Permission-prompt MCP server (/app/bin/permission-mcp.mjs), spawned by claude
+# per-mission via --permission-prompt-tool mcp__timon_ask__request, and the
+# official TIMON MCP server (/app/bin/timon-mcp.mjs) spawned alongside it.
 
 ENV NODE_ENV=production
 ENV TIMON_HOME=/data/.timon
