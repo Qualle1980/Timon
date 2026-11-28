@@ -4,6 +4,7 @@
  * as `mayExecute`: a route checks its request, a plugin its manifest and caller.
  */
 import { runActions } from './actions.js';
+import { asManualRun } from './script-run.js';
 import { scheduleInput } from './engine.js';
 import { evaluateFilter } from './filter.js';
 import { TRIGGER_HOOK_BODY_LIMIT } from './hook-path.js';
@@ -38,7 +39,7 @@ export function runTriggerTest<R extends { status: number } = TriggerTestRefusal
   }
   const denied = mayExecute();
   if (denied) return { refused: denied };
-  const outcomes = runActions(trigger, input);
+  const outcomes = asManualRun(() => runActions(trigger, input));
   const failed = outcomes.filter((o) => !o.ok);
   recordDelivery({
     triggerId: trigger.id, status: 'test', result: outcomes,

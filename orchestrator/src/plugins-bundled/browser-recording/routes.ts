@@ -7,6 +7,7 @@
  * Nobody else, the daemon token included: it belongs to the CLI and the agents, not to a browser,
  * and no agent lists or reads a user's recordings.
  */
+import { runAttendedByPerson } from '../../mission-autonomy.js';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { Request, Response, Router } from 'express';
@@ -187,10 +188,11 @@ export function registerBrowserRecordingRoutes(app: Router, deps: BrowserRecordi
     const missionId = randomUUID();
     const learning = markBrowserRecordingLearning(meta, missionId);
     try {
-      await spawn(agent, learnBrief(meta, skillId, body.autoSubmit === true), { channel: 'chat', meta: { browser_recording_id: meta.id } }, {
+      // The signed-in person starts it (P16a-2: attended).
+      await runAttendedByPerson(missionId, () => spawn(agent, learnBrief(meta, skillId, body.autoSubmit === true), { channel: 'chat', meta: { browser_recording_id: meta.id } }, {
         missionId, ownerUserId: userId, browserProfileId: profile.id, extraSkills: [skillId],
         title: `Learn: ${meta.title}`.slice(0, 200),
-      });
+      }), { userId });
     } catch (error) {
       revertBrowserRecordingLearning(meta);
       throw new NativeBrowserError(apiError('browser_conversion_start_failed', `The conversion mission could not start: ${(error as Error).message}`, { detail: (error as Error).message }), 503);

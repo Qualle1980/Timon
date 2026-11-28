@@ -43,6 +43,8 @@ export type SessionOneShotArgs = {
   readonly spawnOpts: BuildSpawnOpts;
   /** What `buildSealedSpawn` returned for this launch. */
   readonly spec: SpawnResult;
+  /** What actually starts (P16a-2): the command `fenceMissionCommand` wrapped in summary.ts, or `spec` itself. */
+  readonly launch?: { readonly cmd: string; readonly args: readonly string[] };
   readonly env: NodeJS.ProcessEnv;
   /** Handshake + `session/new` + model, from the spawn. */
   readonly openTimeoutMs: number;
@@ -98,7 +100,7 @@ export async function runSessionOneShot(args: SessionOneShotArgs): Promise<strin
   try {
     assertSpawnPinned(spec);
     args.beforeLaunch?.();
-    proc = getHost().spawn(spec.cmd, spec.args, {
+    proc = getHost().spawn(args.launch?.cmd ?? spec.cmd, [...(args.launch?.args ?? spec.args)], {
       cwd: spec.cwd ?? spawnOpts.cfg.cwd ?? process.cwd(),
       env: args.env,
       stdio: ['pipe', 'pipe', 'pipe'],

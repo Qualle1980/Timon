@@ -144,6 +144,7 @@ import type { WorkingEnterMode } from '@/components/chat/chat-appearance';
 import { endsStreamingBubble, routeStreamDelta } from '@/lib/stream-delta';
 import { spawnFailureNotice, type SpawnFailedPayload } from '@/lib/spawn-failure-notice';
 import { turnInterruptedNotice, type TurnInterruptedPayload } from '@/lib/turn-interrupted-notice';
+import { launchUnprotectedNotice, type LaunchUnprotectedPayload } from '@/lib/launch-unprotected-notice';
 import { chatTroubleSignal, type SetupChatSignal } from '@/components/onboarding/setup-trouble';
 import {
   lineOnAbandoned, lineOnOutput, lineOnProviderRetry, lineOnReplayStarted, lineOnResult, retryLineOpen, type RetryLine,
@@ -3597,6 +3598,21 @@ export function ChatClient({
       turnSeq.current += 1;
       setThinking(false);
       setThinkingHint(null);
+      return;
+    }
+    // P16a: an unattended run started without a fence (Windows transition): the thread says so.
+    if (meta.type === 'launch_unprotected') {
+      const notice = launchUnprotectedNotice(payload as LaunchUnprotectedPayload);
+      setMessages((m) => [
+        ...m,
+        {
+          id: crypto.randomUUID(),
+          role: 'notice',
+          t: fmtTimeAt(meta.timestamp),
+          content: '',
+          notice,
+        },
+      ]);
       return;
     }
     if (meta.type === 'turn_interrupted') {

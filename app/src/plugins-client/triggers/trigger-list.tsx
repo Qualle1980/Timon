@@ -10,11 +10,12 @@ import { isModuleOn, useCapabilities } from '@/lib/capabilities';
 import { fmtDate } from '../routines/routines-page';
 import { requestJson, triggerApi, TRIGGERS_API } from './api';
 import {
-  hookUrl, needsScriptApproval, type AuthScheme, type EventConfig, type ScheduleConfig, type TriggerPublic, type TriggerSource, type WebhookConfig,
+  hookUrl, isOperatorScript, needsScriptApproval, type AuthScheme, type EventConfig, type ScheduleConfig, type TriggerPublic, type TriggerSource, type WebhookConfig,
 } from './model';
 import { copyWithToast } from './modal';
 import { SecretDialog } from './secret-dialog';
 import { JournalDialog, TestDialog } from './test-and-journal';
+import { OperatorScriptDialog } from './operator-script-dialog';
 import { TriggerEditor, type SavedTrigger, type WorkflowChoice } from './trigger-editor';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 
@@ -102,6 +103,7 @@ export function TriggerList({ source, excludeRoutines = false }: { source: Trigg
   const shown = queue[0] ?? null;
   const [testing, setTesting] = useState<TriggerPublic | null>(null);
   const [journal, setJournal] = useState<TriggerPublic | null>(null);
+  const [operatorOf, setOperatorOf] = useState<{ trigger: TriggerPublic; index: number } | null>(null);
 
   function saved({ trigger, secret, outbound_secret: outboundSecret }: SavedTrigger) {
     setEditing(null);
@@ -171,6 +173,9 @@ export function TriggerList({ source, excludeRoutines = false }: { source: Trigg
       )}
       {testing && <TestDialog trigger={testing} onClose={() => { setTesting(null); void reload(); }} />}
       {journal && <JournalDialog trigger={journal} onClose={() => setJournal(null)} />}
+      {operatorOf && (
+        <OperatorScriptDialog trigger={operatorOf.trigger} index={operatorOf.index} onClose={() => setOperatorOf(null)} onChanged={() => void reload()} />
+      )}
       {shown && <SecretDialog key={shown.secret} secret={shown.secret} scheme={shown.scheme} url={shown.url} outbound={shown.outbound} onClose={() => setQueue((q) => q.slice(1))} />}
       <div className="flex items-center gap-2">
         <Button size="sm" onClick={() => setEditing('new')} className="h-7 px-3 text-[12px]">{t(`triggersPage.new.${source}`)}</Button>
@@ -223,9 +228,20 @@ export function TriggerList({ source, excludeRoutines = false }: { source: Trigg
             </Button>
           )}
           <span className={CHIP}>{sourceChip(trigger)}</span>
-          {(trigger.actions ?? []).map((action, index) => (
+          {(trigger.actions ?? []).map((action, index) => (action.type === 'script' ? (
+            // P16a F1: a script says how it runs; the chip opens where a person changes it.
+            <button
+              key={index}
+              type="button"
+              onClick={() => setOperatorOf({ trigger, index })}
+              data-testid="trigger-script-kind"
+              className={cn(CHIP, 'hover:border-primary hover:text-primary', isOperatorScript(trigger, index) && 'border-[hsl(var(--warning))] text-[hsl(var(--warning))]')}
+            >
+              {isOperatorScript(trigger, index) ? t('triggersPage.operatorScript.badge') : t('triggersPage.operatorScript.fenced')}
+            </button>
+          ) : (
             <span key={index} className={CHIP}>{t(`triggersPage.actions.${action.type}`)}</span>
-          ))}
+          )))}
           {trigger.creator_agent && <span className={CHIP}>{t('triggersPage.byAgent', { agent: trigger.creator_agent })}</span>}
           <div className="hidden flex-col items-end tabular-nums text-[10.5px] leading-tight text-muted-foreground/70 md:flex">
             {trigger.source === 'schedule' && <span>{t('routinesPage.next', { date: fmtDate(trigger.next_run_at) })}</span>}

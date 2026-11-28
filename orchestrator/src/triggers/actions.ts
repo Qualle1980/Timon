@@ -28,7 +28,7 @@ import { publishPluginRealtime } from '../plugins/realtime.js';
 import { parseTodoUrgency } from '../project-todo-tags.js';
 import type { TriggerInput } from './payload.js';
 import { enqueueWebhook, webhookEnvelope } from './outbound.js';
-import { scriptPreview, startScript, type ScriptAction } from './script-run.js';
+import { scriptPreview, startScript, takeScriptDeferral, type ScriptAction } from './script-run.js';
 import { renderTemplate } from './template.js';
 import { ACTION_PERMISSION, type TriggerAction } from './schema.js';
 import { setTaskTrigger, type Trigger } from './store.js';
@@ -285,6 +285,10 @@ export function runActions(trigger: Trigger, input: TriggerInput, opts: { dryRun
       if (rendered.type === 'script' && id === null) {
         return { type: action.type, ok: true, id: null, preview: { skipped: 'a previous run is still going, or too many scripts run at once' } };
       }
+      // Held back (no fence, no operator approval left): journaled as waiting by
+      // the script runner; the engine must not acknowledge it as done.
+      const held = rendered.type === 'script' && typeof id === 'string' ? takeScriptDeferral(id) : null;
+      if (held) return { type: action.type, ok: true, id, preview: { deferred: held } };
       return { type: action.type, ok: true, id };
     } catch (err) {
       return { type: action.type, ok: false, error: (err as Error).message };

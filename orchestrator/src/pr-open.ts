@@ -14,6 +14,7 @@
  * A branch under embargo (`sec/…`) is never pushed from here, whatever its
  * setting says: it lands by hand once the advisory is out.
  */
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig } from './agent.js';
@@ -27,6 +28,10 @@ import {
 import { getHost } from './host/index.js';
 import { nodeRuntime } from './host/node-runtime.js';
 import type { ExecResult } from './host/types.js';
+import { LaunchRefusedError } from './launch-boundary.js';
+import { TIMON_HOME } from './paths.js';
+import { fenceMissionCommand, type MissionLaunch } from './resources.js';
+import { systemEnv } from './secrets/env.js';
 import { readProjectIntegration, type ProjectIntegration } from './project-integration.js';
 
 export const PR_CHECKS = [
@@ -287,11 +292,26 @@ async function runPublicTree(repo: string, branch: string): Promise<PublicTreeOu
   const script = join(repo, ...PUBLIC_TREE_SCRIPT);
   if (!existsSync(script)) return { ran: false };
   const runtime = nodeRuntime(config());
+  // P16a-2: the script is the repository's own content, which an agent may
+  // have written: it runs as a `repo-script` through the launch boundary,
+  // fenced (read-only checkout) or held back with the reason, and with the
+  // system whitelist of the environment, never the daemon's secrets.
+  let launch: MissionLaunch;
+  const unit = `repocheck-${randomUUID().slice(0, 8)}`;
+  try {
+    launch = fenceMissionCommand(runtime.command, [script, '--ref', branch], unit, {
+      timonHome: TIMON_HOME, cwd: repo, workspace: 'ro', missionId: unit,
+    }, { provenance: { attended: false, cause: 'repo-script' }, deferral: { kind: 'repo-script', id: repo } });
+  } catch (err) {
+    if (err instanceof LaunchRefusedError) return { ran: true, ok: false, summary: `the check is held back: ${err.reason} Next step: ${err.nextStep}` };
+    return { ran: true, ok: false, summary: `the check could not start: ${(err as Error).message}` };
+  }
+  const tmp = launch.fence?.state === 'fenced' && launch.fence.tmpDir ? { TMPDIR: launch.fence.tmpDir } : {};
   let r: ExecResult;
   try {
-    r = await getHost().execAsync(runtime.command, [script, '--ref', branch], {
+    r = await getHost().execAsync(launch.cmd, launch.args, {
       cwd: repo,
-      env: { ...process.env, ...runtime.env },
+      env: { ...systemEnv(), ...runtime.env, ...tmp },
       timeout: 180_000,
       windowsHide: true,
       maxBuffer: 16 * 1024 * 1024,

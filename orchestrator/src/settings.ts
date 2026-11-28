@@ -189,6 +189,11 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_FALLBACK_ENABLED', type: 'bool', default: true, group: 'LLM fallback',
     label: 'Automatic switch on exhausted quota',
     description: "When a backend announces its usage limit, the missions and tasks that depend on it restart on the fallback backend instead of dying in a cascade." },
+  // P15: a different role name proves nothing (a seeded reviewer inherits the pilot's LLM).
+  // cf. review-independence.ts.
+  { key: 'TIMON_REVIEW_INDEPENDENT_PROVIDER', type: 'bool', default: true, group: 'LLM fallback',
+    label: 'Reviews by another provider',
+    description: "A review runs on another model vendor than every mission that wrote the code it judges (two accounts of one vendor count as one). When the planned reviewer is the same vendor, the review moves to an available provider of another vendor, Claude and Grok first; when there is none, or the code's vendor cannot be told, the review is BLOCKED with the reason instead of passing. Off = the review runs where it was planned." },
   { key: 'TIMON_PREFERRED_BACKEND', type: 'string', default: '', group: 'LLM fallback',
     label: 'Preferred provider',
     description: "Provider a new agent, mission or chat runs on when nothing else names one, as long as it is active and signed in. Empty (default) = the first active provider that is signed in." },
@@ -293,6 +298,15 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_RESOURCE_WATCH_MS', type: 'int', default: 30_000, group: 'Resources', unit: 'ms',
     label: 'Watch frequency', advanced: true,
     description: "How often cgroup counters are re-read (profile switch, OOM detection). Floor at 5 s." },
+  // P16a transition until the Windows worker fence (P16d) is accepted: warn
+  // keeps unattended Windows launches labelled UNFENCED; block defers them.
+  // Linux and macOS never read this setting.
+  { key: 'TIMON_WINDOWS_UNATTENDED', type: 'string', default: 'warn', group: 'Resources',
+    label: 'Unattended launches on Windows',
+    description: "warn (default): unattended missions on Windows may start without a fence and carry the "
+      + "UNFENCED label. block: unattended launches wait until a Windows fence is ready (E1). "
+      + "Has no effect on Linux or macOS. After P16d acceptance the intended default becomes block.",
+    advanced: true },
 
   // ── Reaper (cleanup of dead missions) ─────────────────────────────────
   { key: 'TIMON_REAP_IDLE_MS', type: 'int', default: 600_000, group: 'Reaper', unit: 'ms',
