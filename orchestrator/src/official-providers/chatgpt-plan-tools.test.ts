@@ -332,6 +332,30 @@ test(`round limit ${MAX_TOOL_ROUNDS} -> structured error, no request beyond it (
   driver.close();
 });
 
+test('last allowed request forbids tools -> the turn ends with an answer (wrong: error after all rounds)', async () => {
+  const host = fakeTools(okRead);
+  let n = 0;
+  const scripted = scriptedFetch([
+    () => {
+      n += 1;
+      const sent = bodyOf(scripted.calls[scripted.calls.length - 1]!);
+      if (sent.tool_choice === 'none') return textRound('summary so far');
+      return toolRound([{ call_id: `loop_${n}`, namespace: TOOL_NAMESPACE, name: 'file_read', arguments: '{"path":"a"}' }]);
+    },
+  ]);
+  const { driver, emitted } = open({ fetchImpl: scripted.fetchImpl, host });
+  await driver.start();
+  assert.equal((await driver.prompt('Go')).stopReason, 'end_turn');
+  assert.equal(scripted.calls.length, MAX_TOOL_ROUNDS);
+  // Only the last request forbids tools; the tool list itself stays (same cached prefix).
+  const bodies = scripted.calls.map(bodyOf);
+  assert.deepEqual(bodies.map((b) => b.tool_choice ?? null), [...Array(MAX_TOOL_ROUNDS - 1).fill(null), 'none']);
+  assert.ok(Array.isArray(bodies[MAX_TOOL_ROUNDS - 1]!.tools));
+  assert.equal(host.seen.length, MAX_TOOL_ROUNDS - 1);
+  assert.notEqual(lastResult(emitted).is_error, true);
+  driver.close();
+});
+
 test('usage is summed over the rounds (wrong: report only the last round)', async () => {
   const host = fakeTools(okRead);
   const { fetchImpl } = scriptedFetch([

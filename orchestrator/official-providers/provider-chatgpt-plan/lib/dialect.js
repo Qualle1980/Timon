@@ -28,7 +28,10 @@ import { createRequestMeter } from './measure.js';
 
 export { TOOL_NAMESPACE };
 
-/** Requests per turn at most; a model still calling tools after that ends the turn with an error. */
+/**
+ * Requests per turn at most. The last one is sent with `tool_choice: 'none'`; a model
+ * that still calls tools then ends the turn with an error.
+ */
 export const MAX_TOOL_ROUNDS = 16;
 
 const RESPONSES_URL = 'https://api.openai.com/v1/responses';
@@ -501,6 +504,9 @@ export function createChatgptPlanDialect(runtime, options) {
               messages,
               ...(offered ? { tools: offered.tools } : {}),
             });
+            // The last allowed request forbids tools so the turn ends with an answer
+            // instead of an error. The tool list stays: same request prefix, same cache.
+            if (offered && round + 1 >= MAX_TOOL_ROUNDS) body.tool_choice = 'none';
             // SIWC guidance: serialize tool calls locally and say so.
             body.parallel_tool_calls = false;
             if (effort) body.reasoning = { effort };
