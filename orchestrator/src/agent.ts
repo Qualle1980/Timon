@@ -690,10 +690,17 @@ function isWorkflowPilot(missionId: string): boolean {
 
 /** Live missions that take an adaptive slot (`admission.ts`). A workflow pilot
  *  takes none: it is mostly idle, and its own nodes need the slot. It still
- *  counts for the global cap (`liveMissionCount`). */
+ *  counts for the global cap (`liveMissionCount`). Nor does a workflow node's
+ *  mission between turns: its turn ended (the node is done or waits), and an
+ *  idle persistent process kept for an hour must not hold the next node back;
+ *  the memory it keeps is still seen by the RAM and commit checks. */
 export function liveWorkerCount(): number {
   let workers = 0;
-  for (const id of running.keys()) if (!isWorkflowPilot(id)) workers += 1;
+  for (const [id, live] of running) {
+    if (isWorkflowPilot(id)) continue;
+    if (!live.turnActive && dbApi.getMission(id)?.workflow_node_id != null) continue;
+    workers += 1;
+  }
   return workers;
 }
 

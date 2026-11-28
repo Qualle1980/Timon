@@ -28,10 +28,12 @@ const { launchDeferralOf } = await import('./launch-deferrals.js');
 const { createRun } = await import('./workflows/engine.js');
 
 let spawned = 0;
+let lastChild: ChildProcessWithoutNullStreams | null = null;
 const host = getHost();
 host.spawn = ((_cmd: string, _args: string[]) => {
   spawned += 1;
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;
+  lastChild = child;
   child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
   child.pid = 8100 + spawned; child.exitCode = null; child.signalCode = null;
   child.stdin.resume();
@@ -133,6 +135,23 @@ test('the workflow pilot takes no adaptive slot but stays under the global cap (
   assert.equal(oneSlot().code, 'slot_busy', 'the node does take the slot');
   assert.equal(dbApi.getMission(pilot)?.status, 'running');
   assert.equal(dbApi.getMission(node)?.status, 'running');
+  await endAll();
+});
+
+test('a workflow node whose turn ended frees its adaptive slot, an idle chat does not (wrong: the idle persistent process holds the only slot for an hour, r8 M1)', async () => {
+  const runId = claimedRun();
+  const node = await spawnAgent(AGENT, 'do the node', { channel: 'workflow' }, { workflow: { runId, nodeId: 'start' } });
+  const nodeChild = lastChild!;
+  assert.equal(liveWorkerCount(), 1, 'in its turn the node takes the slot');
+  const result = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: `s-${node}` });
+  nodeChild.stdout.write(`${result}\n`);
+  await waitUntil(() => liveWorkerCount() === 0, 'the idle node frees the slot');
+  assert.equal(dbApi.getMission(node)?.status, 'running', 'its process stays alive');
+  assert.equal(oneSlot().ok, true, 'the next node of the run may start');
+  const chat = await spawnAgent(AGENT, 'chat', { channel: 'test' });
+  lastChild!.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: `s-${chat}` })}\n`);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(liveWorkerCount(), 1, 'an idle chat session still takes its slot');
   await endAll();
 });
 
