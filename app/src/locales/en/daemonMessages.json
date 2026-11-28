@@ -319,6 +319,7 @@
     "layout_proposal_to_review": {
       "title": "{kind, select, widgets {Widget arrangement} islands {Island layout} island_arrangement {Island arrangement} nav {Menu} navigate {Navigation} trigger {Trigger} other {Arrangement}} to review: {agent}",
       "body": "{mission}{project, select, none {} other { ({project})}}{note, select, none {} other { — {note}}}"
-    }
+    },
+    "task_budget_exceeded": "Task budget exceeded: {limit} used {used} of max {max}. {reason}"
   }
 }

@@ -1,0 +1,5 @@
+{
+  "daemonMessages": {
+    "task_budget_exceeded": "Auftragsbudget überschritten: {limit} verbraucht {used} von höchstens {max}. {reason}"
+  }
+}
