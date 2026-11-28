@@ -72,3 +72,12 @@ export function reviewIndependenceRefusal(review: TaskRow, backend: string, mode
   return `This mission is the review of code written by ${families ? [...families].join(', ') : 'a provider whose vendor cannot be told'}: `
     + `moving it to ${backend} would not keep the review independent. Send again once the review's own provider is back.`;
 }
+
+/**
+ * `reviewIndependenceRefusal` for the task a live mission serves, read by the system: a route must
+ * not narrow this read to its viewer, or a task hidden from that viewer would lift the rule.
+ */
+export function missionReviewIndependenceRefusal(taskId: string | null | undefined, backend: string, model: string | null): string | null {
+  const review = taskId ? dbApi.getTask(taskId) : undefined;
+  return review ? reviewIndependenceRefusal(review, backend, model) : null;
+}
