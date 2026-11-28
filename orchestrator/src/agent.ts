@@ -126,7 +126,7 @@ import { conversionBackendRefusal, conversionMissionById, conversionToolCardRefu
 import { issueMissionApiToken, ownerForSpawn, PLUGIN_OWNER_PREFIX } from './users/api-tokens.js';
 import { missionEgressEnv } from './egress/service.js';
 import { baseBackendId, isAccountInstanceId, splitBackendInstance } from './backends/instance-id.js';
-import { backendCallsHostTools, backendOwnerPlugin, backendRunsOnlyMissionMcp, backendTrust, type BackendTrust } from './backends/registry.js';
+import { backendAppliesLeanLaunch, backendCallsHostTools, backendOwnerPlugin, backendRunsOnlyMissionMcp, backendTrust, type BackendTrust } from './backends/registry.js';
 import { DEFAULT_BACKEND_CAPABILITIES } from './backends/types.js';
 import { BUILTIN_DECLARATIONS } from './backends/builtin-declarations.js';
 import { deniedBackendIds, isBackendDenied } from './backends/denied-backends.js';
@@ -1167,6 +1167,11 @@ state your assumption in your report.
  * What a General in the lean claude start can do (genmodels-s2: it reached for Bash, Write and
  * `project_create`, none of which it is offered; A5: it planned an unclear request at once). One
  * fixed block: every byte of it is part of the cached prefix, so it changes rarely and as a whole.
+ *
+ * Codex p14leancodex3 Nr. 4: the agent's own system prompt (including the seeded `_main` text) can
+ * name tools this launch withholds. We drop paragraphs that name those withheld tools (see
+ * `leanSafeAgentSystemPrompt`) and keep the rest for identity; this block remains the authority
+ * for what the General may call. We do not name the withheld tools here so the model is not primed.
  */
 export const GENERAL_LEAN_BLOCK = `## Your tools as the General
 
@@ -1174,6 +1179,9 @@ You read files only with Read, Glob and Grep. You write, edit, run and create no
 (no shell, no file writes, no project or task creation):
 work happens only through a plan you submit with \`general_plan_submit\`, which the person approves.
 If the request is unclear, ask exactly one question before you plan.
+Tool or command names later in this prompt that are not among the tools this launch offers
+do not apply: ignore them and use \`general_plan_submit\` for work you cannot do with Read, Glob,
+Grep or the General MCP tools.
 
 `;
 
@@ -1409,8 +1417,8 @@ export function buildMemoryBlock(agentName: string, cfg: AgentConfig, missionTex
  * exception. We now state what is true for THIS backend, from the same
  * capabilities the code reads (cf. `backends/types.ts`).
  */
-function backendContextBlock(backend: Backend, model: string | null): string {
-  const vault = configuredVaultRoot();
+function backendContextBlock(backend: Backend, model: string | null, leanGeneral = false): string {
+  const vault = leanGeneral ? '' : configuredVaultRoot();
   const permissions: Record<PermissionModel, string> = {
     'mcp-bridge':
       "- **Permissions**: a tool use not pre-allowed goes to the classifier, which decides clear cases "
@@ -1424,23 +1432,46 @@ function backendContextBlock(backend: Backend, model: string | null): string {
     none:
       "- **No permission guard**: nothing arbitrates your tool uses, caution is on you.",
   };
-  const connectors = backend.hostedConnectors
-    ? "- **Account connectors** (Gmail, Drive…) available besides the Timon MCPs."
-    : "- **No account connectors.**"
-      + (vault ? ` The vault is a local folder: \`grep\` / \`Read\` on \`${vault}\`.` : '');
+  // Lean General: only Timon's mission MCP servers are loaded — account connectors stay out.
+  const connectors = leanGeneral || !backend.hostedConnectors
+    ? "- **No account connectors.**"
+      + (vault ? ` The vault is a local folder: \`grep\` / \`Read\` on \`${vault}\`.` : '')
+    : "- **Account connectors** (Gmail, Drive…) available besides the Timon MCPs.";
   // The CLI injects ITS OWN identity prompt, written for the vendor's first-party
   // model ("You are Codex, based on GPT-5"); a third-party profile reusing it
   // inherits that false identity. Stating the truth after it gets the last word.
   const identity = model
     ? `\n- **You run \`${model}\` via \`${backend.name}\`**, whatever the CLI's own prompt claims: answer that if asked.`
     : '';
-  const browser = backend.browserToolsHint ? `\n${backend.browserToolsHint}` : '';
+  const browser = leanGeneral ? '' : (backend.browserToolsHint ? `\n${backend.browserToolsHint}` : '');
   const permissionsHint = backend.permissionsHint ? `\n${backend.permissionsHint}` : '';
   return `## Your LLM backend (\`${backend.name}\`)
 
 ${permissions[backend.permissionModel]}${permissionsHint}
 ${connectors}${identity}${browser}
 `;
+}
+
+/**
+ * Lean General only: drop lines that name tools or CLI commands this launch withholds.
+ * Identity/personality lines without those names stay (including other orchestrator role
+ * lines). Matches the bare name and MCP-prefixed forms (`mcp__timon__mission_spawn`): a
+ * word-boundary pattern would miss the latter. GENERAL_LEAN_BLOCK remains the tool
+ * authority (Codex p14leancodex3 Nr. 4).
+ */
+const LEAN_AGENT_PROMPT_WITHHELD = /mission_spawn|timon spawn|project_create|agent_create|workspace_list/;
+
+export function leanSafeAgentSystemPrompt(text: string): string {
+  return text
+    .split(/\n{2,}/)
+    .map((unit) => unit
+      .split('\n')
+      .filter((line) => !LEAN_AGENT_PROMPT_WITHHELD.test(line))
+      .join('\n')
+      .trimEnd())
+    .filter((unit) => unit.trim().length > 0)
+    .join('\n\n')
+    .trim();
 }
 
 /** `missions.extra_skills` (JSON list); a malformed value reads as none. */
@@ -1671,8 +1702,8 @@ export function buildPromptSegments(
   };
   // A backend that brings its own identity (`timonPreamble: false`) is sent the
   // agent's own prompt only: Timon's folders and tools mean nothing to it.
+  const leanGeneral = draft.leanGeneral === true;
   if (backendCapabilities(backend.name).timonPreamble) {
-    const leanGeneral = draft.leanGeneral === true;
     push('preamble', timonPreamble(memoryOn, {
       // A General mission is handed no vault connector and no grepai server.
       vault: leanGeneral ? '' : configuredVaultRoot(),
@@ -1682,7 +1713,7 @@ export function buildPromptSegments(
       timonMcp: backendCapabilities(backend.name).timonMcp,
       leanGeneral,
     }));
-    push('backend', backendContextBlock(backend, model));
+    push('backend', backendContextBlock(backend, model, leanGeneral));
   }
   // What the user wants from every agent, before anything about this one.
   const instructions = loadGlobalInstructions();
@@ -1697,17 +1728,26 @@ export function buildPromptSegments(
       push('docs', `${soul ? '\n' : ''}# Identity docs\n${docs.map((d) => `\n## ${d.name}\n\n${d.content}${d.truncated ? '\n… [truncated]' : ''}\n`).join('')}`, { docs });
     }
     if (role) {
-      push('role', `${soul || docs.length > 0 ? '\n' : ''}# Role: ${role.label}\n\n${withCurrentCloseFlags(role.default_directives)}\n`, {
-        role: { id: role.id, label: role.label, builtin: role.builtin === true },
-      });
+      // Fresh agents default to the orchestrator role, whose directives name mission_spawn.
+      const roleText = withCurrentCloseFlags(role.default_directives);
+      const roleBody = leanGeneral ? leanSafeAgentSystemPrompt(roleText) : roleText;
+      if (roleBody) {
+        push('role', `${soul || docs.length > 0 ? '\n' : ''}# Role: ${role.label}\n\n${roleBody}\n`, {
+          role: { id: role.id, label: role.label, builtin: role.builtin === true },
+        });
+      }
     }
-    if (customDirectives) push('directives', `\n# Custom directives\n\n${customDirectives}\n`);
+    if (customDirectives) {
+      const dirBody = leanGeneral ? leanSafeAgentSystemPrompt(customDirectives) : customDirectives;
+      if (dirBody) push('directives', `\n# Custom directives\n\n${dirBody}\n`);
+    }
   }
   glue += '\n';
   // Stable text first, the part recalled per mission last: the rules learned
   // read against a project the model already knows, and a memory that differs
   // from one mission to the next cannot break the identical prefix before it.
-  push('system-prompt', base);
+  // Lean General: strip lines that name tools this launch withholds; keep identity.
+  push('system-prompt', leanGeneral ? leanSafeAgentSystemPrompt(base) : base);
   if (skillsBlock) push('skills', skillsBlock, { skills });
   if (memory.globalDigest) push('global-digest', memory.globalDigest);
   if (memory.memBlock) push('memory', memory.memBlock, { rules: inj.rules });
@@ -2647,11 +2687,14 @@ async function spawnTurn(args: {
   // Where the agent lives, not the folder one mission runs in (`cwd_override`).
   const memoryProject = missionMemoryProject(missionRow, loadConfig(agentName));
   const inj = collectMemoryInjection(agentName, cfg, message, memoryProject);
-  // The lean start on claude (`--tools=Read,Glob,Grep`) replaces Claude Code's prompt: the block
-  // that names the General's tools goes first, a fixed prefix that the prompt cache keeps.
+  // The lean start on the claude dialect (`--tools=Read,Glob,Grep`) replaces Claude Code's prompt:
+  // the block that names the General's tools goes first, a fixed prefix that the prompt cache keeps.
   // Its preamble is the General variant (no create/shell/write contract the launch withholds).
-  const leanLaunch = generalOnlyTimon && settingBool('TIMON_GENERAL_LEAN_LAUNCH');
-  const leanGeneralPrompt = leanLaunch && backend.name === 'claude' && !readOnlyTools;
+  // `backendAppliesLeanLaunch` is the same gate the dialect uses for those spawn opts (account
+  // instances `claude@<id>` included): prompt and tools stay paired (Codex p14leancodex3 Nr. 3).
+  const leanLaunch = generalOnlyTimon && settingBool('TIMON_GENERAL_LEAN_LAUNCH')
+    && backendAppliesLeanLaunch(backend.name);
+  const leanGeneralPrompt = leanLaunch && !readOnlyTools;
   const systemPrompt = (leanGeneralPrompt ? GENERAL_LEAN_BLOCK : '')
     + buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj, leanGeneralPrompt);
 

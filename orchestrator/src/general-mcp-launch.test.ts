@@ -38,10 +38,11 @@ const { mountOfficialProviders, stubCodexSignIn } = await import('../tests/helpe
 await stubCodexSignIn();
 const { getHost } = await import('./host/index.js');
 const { getBackend } = await import('./backends/index.js');
-const { spawnAgent, upsertAgent, killAgent } = await import('./agent.js');
+const { spawnAgent, upsertAgent, killAgent, defaultMainPrompt } = await import('./agent.js');
 const { generalStore } = await import('./db.js');
 const { BUILTIN_DECLARATIONS } = await import('./backends/builtin-declarations.js');
 const { invalidateSettingsCache } = await import('./settings.js');
+const { createBackendAccount } = await import('./backends/accounts.js');
 await mountOfficialProviders();
 
 for (const backend of ['claude', 'copilot', 'opencode', 'kimi', 'codex', 'grok', 'llmtr']) {
@@ -206,6 +207,65 @@ test('an ordinary claude mission still receives the main-agent preamble (project
   assert.ok(file, '--append-system-prompt-file is passed');
   const prompt = readFileSync(file!, 'utf8');
   assert.ok(prompt.includes('project_create'), 'ordinary missions keep the create-project contract');
+  assert.equal(prompt.includes(GENERAL_TOOLS_HEADING), false);
+});
+
+test('a General on a claude@<id> account profile gets the lean preamble when it gets the lean tools', async () => {
+  // Codex p14leancodex3 Nr. 3: account instances keep the claude dialect's leanLaunch
+  // tools, so the prompt gate must not require the exact name `claude`.
+  const row = createBackendAccount({ backend: 'claude', name: 'Lean account', ownerUserId: null });
+  const backend = `claude@${row.id}`;
+  const agent = 'claude.account.general';
+  upsertAgent({
+    name: agent,
+    system_prompt: 'general — account profile.',
+    config: { backend, cwd: PROJECT, skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'bypassPermissions' },
+  });
+  const run = await launch(agent, true);
+  assert.equal(run.error, undefined, run.error?.message);
+  assert.ok(run.spawned);
+  const tools = run.args.filter((arg) => arg.startsWith('--tools'));
+  assert.deepEqual(tools, ['--tools=Read,Glob,Grep'], 'lean tools are applied for the account instance');
+  const prompt = leanSystemPrompt(run);
+  assert.equal(prompt.split(GENERAL_TOOLS_HEADING).length, 2, 'lean preamble matches the lean tools');
+  assert.match(prompt, /You read files only with Read, Glob and Grep\./);
+  assert.match(prompt, /general — account profile\./);
+});
+
+test('lean General with the seeded main agent prompt does not tell it to use timon spawn / mission_spawn', async () => {
+  // Codex p14leancodex3 Nr. 4: the default `_main` system prompt delegates through
+  // those tools; the lean launch does not offer them.
+  const seeded = defaultMainPrompt();
+  assert.ok(seeded.includes('timon spawn'), 'fixture: seeded prompt names timon spawn');
+  assert.ok(seeded.includes('mission_spawn'), 'fixture: seeded prompt names mission_spawn');
+  upsertAgent({
+    name: 'claude.seeded.general',
+    system_prompt: seeded,
+    config: { backend: 'claude', cwd: PROJECT, skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'bypassPermissions' },
+  });
+  const run = await launch('claude.seeded.general', true);
+  assert.equal(run.error, undefined, run.error?.message);
+  const prompt = leanSystemPrompt(run);
+  assert.equal(prompt.includes('timon spawn'), false, 'lean General must not be told to use timon spawn');
+  assert.equal(prompt.includes('mission_spawn'), false, 'lean General must not be told to use mission_spawn');
+  assert.equal(prompt.split(GENERAL_TOOLS_HEADING).length, 2);
+  assert.match(prompt, /general_plan_submit/);
+});
+
+test('an ordinary mission with the seeded main agent prompt still names timon spawn / mission_spawn', async () => {
+  const seeded = defaultMainPrompt();
+  upsertAgent({
+    name: 'claude.seeded.ordinary',
+    system_prompt: seeded,
+    config: { backend: 'claude', cwd: PROJECT, skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'bypassPermissions' },
+  });
+  const run = await launch('claude.seeded.ordinary', false);
+  assert.equal(run.error, undefined, run.error?.message);
+  const file = valueOf(run.args, '--append-system-prompt-file');
+  assert.ok(file);
+  const prompt = readFileSync(file!, 'utf8');
+  assert.ok(prompt.includes('timon spawn'), 'ordinary missions keep the spawn contract');
+  assert.ok(prompt.includes('mission_spawn'), 'ordinary missions keep mission_spawn');
   assert.equal(prompt.includes(GENERAL_TOOLS_HEADING), false);
 });
 
