@@ -7,10 +7,16 @@
  * executor): a registry of their own, strict schemas built from the same JSON Schema, effect
  * `daemon_route`, class SAFE, journaled like every P11 call.
  *
- * The effect calls the tool's own handler with an HTTP caller on the daemon's own address and a
- * short-lived delegate token of THIS mission (revoked after the call), like the remote MCP. So the
- * auth middleware, the General's closed route list, the mode, the plan gate and the person behind
- * the token are the same as on the MCP path. The mission is bound here; the driver names none.
+ * The effect calls the tool's own handler with an HTTP caller on the daemon's own LOOPBACK address
+ * (the socket it listens on, never `TIMON_ORCH_URL`, Codex p13s8codex1 Nr. 1) and a delegate of THIS
+ * mission that opens exactly the one route the handler names, once, for seconds, revoked after the
+ * call. So the auth middleware, the General's closed route list, the mode, the plan gate and the
+ * person behind the token are the same as on the MCP path. The mission is bound here; the driver
+ * names none. The turn's signal and a deadline end the request (Nr. 4).
+ *
+ * `question` (the `timon_ask` tool, same source module) raises the same `ask_user` card through the
+ * same permission gate the `/api/permissions/request` route calls, in process: no bearer leaves the
+ * daemon, and a card that waits half an hour for a person is no HTTP request a client may time out.
  *
  * Switch: offered when the General mode is `shadow` or `on` at session open, checked again at
  * every call and right before the effect. Independent of TIMON_HOST_TOOLS_ENABLED, which still
@@ -21,44 +27,50 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import type { PermissionDecision, RequestInput } from '../permissions.js';
 import type { HostToolCallRequest, HostToolResult } from '../backends/types.js';
-import { apiBaseUrl } from '../api-url.js';
+import { loopbackApiBaseUrl } from '../api-url.js';
 import { bus } from '../bus.js';
 import { dbApi, generalStore } from '../db.js';
 import { generalMode } from '../general-port.js';
 import { loadMcpCatalog, MCP_CATALOG_PATH, type McpRestCall } from '../remote-mcp/catalog.js';
 import { redactText } from '../secrets/redact.js';
-import { issueMissionDelegateToken } from '../users/api-tokens.js';
+import { issueRouteDelegateToken, revokeRouteDelegateToken } from '../users/api-tokens.js';
 import { createExecutor } from './executor.js';
 import * as journal from './journal.js';
 import { createPathCheck } from './path-guard.js';
 import { ToolRegistry } from './registry.js';
 import type { ToolEffectFn } from './executor.js';
-import type { RegisteredTool, ToolDefinition, ToolResult } from './types.js';
+import { ToolEffectError, type RegisteredTool, type ToolDefinition, type ToolResult } from './types.js';
 import { hostToolDescriptors, hostToolsEnabled, missionHostTools, type MissionHostTools } from './wiring.js';
 
 type JsonSchema = Parameters<typeof z.fromJSONSchema>[0];
 type GeneralHandler = (args: Record<string, unknown>, ctx: { call: McpRestCall }) => Promise<unknown>;
 
-/** What the tool module exports, as this file reads it. */
+type ToolSpec = { name: string; description?: string; inputSchema: unknown };
+
+/** What the tool modules export, as this file reads them. */
 export interface GeneralToolSource {
-  readonly tools: ReadonlyArray<{ name: string; description?: string; inputSchema: unknown }>;
+  readonly tools: ReadonlyArray<ToolSpec>;
   readonly handlers: Readonly<Record<string, GeneralHandler>>;
-  readonly httpCaller: (base: string, identityHeaders: Record<string, string>) => McpRestCall;
+  readonly httpCaller: (base: string, identityHeaders: Record<string, string>, options?: { signal?: AbortSignal }) => McpRestCall;
+  /** `timon_ask`'s `question`, worded for a mission that plans through `general_plan_submit`. */
+  readonly question: ToolSpec;
 }
 
-/** Same layout rule as the catalog: the module sits next to it in `bin/`. */
+/** Same layout rule as the catalog: the modules sit next to it in `bin/`. */
 const GENERAL_MODULE_PATH = join(dirname(MCP_CATALOG_PATH), 'mcp-tools-general.mjs');
+const QUESTION_MODULE_PATH = join(dirname(MCP_CATALOG_PATH), 'mcp-tools-question.mjs');
 
 let loading: Promise<GeneralToolSource> | null = null;
 
 /** Loads the one source once. Async: the session opens synchronously, so its launch awaits this first. */
 export function loadGeneralToolSource(): Promise<GeneralToolSource> {
   loading ??= (async () => {
-    const [mod, catalog] = await Promise.all([
+    const [mod, ask, catalog] = await Promise.all([
       import(pathToFileURL(GENERAL_MODULE_PATH).href) as Promise<Pick<GeneralToolSource, 'tools' | 'handlers'>>,
+      import(pathToFileURL(QUESTION_MODULE_PATH).href) as Promise<{ questionTool(opts: { planForm: boolean }): ToolSpec }>,
       loadMcpCatalog(),
     ]);
-    return Object.freeze({ tools: mod.tools, handlers: mod.handlers, httpCaller: catalog.httpCaller });
+    return Object.freeze({ tools: mod.tools, handlers: mod.handlers, httpCaller: catalog.httpCaller, question: ask.questionTool({ planForm: false }) });
   })().catch((err: unknown) => { loading = null; throw err; });
   return loading;
 }
@@ -68,20 +80,56 @@ export function generalToolsEnabled(missionId: string): boolean {
   return generalMode() !== 'off' && generalStore.isGeneralMission(missionId);
 }
 
-/** One registry per source: version 1, strict schema from the module's JSON Schema, effect `daemon_route`. */
+/**
+ * One registry per source: version 1, strict schema from the module's JSON Schema, effect
+ * `daemon_route` (the General routes; `question`, the daemon's permission gate), class SAFE.
+ */
 export function createGeneralToolRegistry(source: GeneralToolSource): ToolRegistry {
   const registry = new ToolRegistry();
-  for (const t of source.tools) {
-    if (typeof source.handlers[t.name] !== 'function') throw new Error(`general tool ${t.name} has no handler`);
+  const define = (t: ToolSpec): void => {
     const input = z.fromJSONSchema(t.inputSchema as JsonSchema) as unknown as z.ZodObject;
     const def: ToolDefinition = { name: t.name, version: 1, description: t.description ?? '', input, effect: 'daemon_route', class: 'SAFE' };
     registry.register(def);
+  };
+  for (const t of source.tools) {
+    if (typeof source.handlers[t.name] !== 'function') throw new Error(`general tool ${t.name} has no handler`);
+    define(t);
   }
+  if (source.handlers[source.question.name]) throw new Error(`general tool ${source.question.name} is defined twice`);
+  // The forms server leaves its objects open; the host port takes strict input only.
+  define({ ...source.question, inputSchema: closedObjects(source.question.inputSchema) });
   return registry;
 }
 
-/** A delegate token lives as long as one call may take at most. */
-const DELEGATE_TTL_MS = 5 * 60_000;
+/** A copy of `schema` whose every object schema refuses unknown keys (`additionalProperties: false`). */
+function closedObjects(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(closedObjects);
+  if (schema === null || typeof schema !== 'object') return schema;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(schema)) {
+    out[k] = k === 'properties' && v && typeof v === 'object'
+      ? Object.fromEntries(Object.entries(v).map(([name, sub]) => [name, closedObjects(sub)]))
+      : closedObjects(v);
+  }
+  if (out.type === 'object' && out.additionalProperties === undefined) out.additionalProperties = false;
+  return out;
+}
+
+/**
+ * The route token only has to reach the auth middleware, which consumes it at once: a few seconds.
+ * The request itself is bounded by its deadline.
+ */
+const ROUTE_TOKEN_TTL_MS = 30_000;
+/** A General route answers within this, or the call ends as `outcome_unknown` (Codex p13s8codex1 Nr. 4). */
+export const GENERAL_ROUTE_DEADLINE_MS = 30_000;
+/** The known long runs: searches and fetches of foreign hosts (10 s per source, several sources), git grep. */
+const LONG_ROUTE_DEADLINE_MS: Readonly<Record<string, number>> = Object.freeze({
+  '/api/general/evidence/upstream-search': 120_000,
+  '/api/general/evidence/upstream-check': 60_000,
+  '/api/general/evidence/inventory': 60_000,
+});
+/** The routes a General tool may name: the daemon's General API, POST only. */
+const GENERAL_ROUTE_PREFIX = '/api/general/';
 
 const callRequestSchema = z.strictObject({
   callId: z.string().min(1).max(200),
@@ -99,9 +147,13 @@ export interface MissionGeneralToolsOptions {
   readonly missionId: string;
   readonly agentName: string;
   readonly source: GeneralToolSource;
-  /** Tests only: the daemon's address (production: `apiBaseUrl()`). */
-  readonly daemonUrl?: string;
+  /** The permission gate (production: permissions.ts `requestPermission`): the `question` card. */
+  readonly requestPermission: (input: RequestInput) => Promise<PermissionDecision>;
+  /** Tests only: one deadline for every route instead of `GENERAL_ROUTE_DEADLINE_MS` and the long runs. */
+  readonly deadlineMs?: number;
 }
+
+const isAbort = (e: unknown): boolean => e instanceof Error && (e.name === 'AbortError' || e.name === 'TimeoutError');
 
 /** The General tools of one mission, as a HostToolPort. */
 export function missionGeneralTools(opts: MissionGeneralToolsOptions): MissionHostTools {
@@ -110,23 +162,67 @@ export function missionGeneralTools(opts: MissionGeneralToolsOptions): MissionHo
   const tools = Object.freeze(hostToolDescriptors(registry));
   const enabled = () => generalToolsEnabled(missionId);
 
-  const effect = (name: string): ToolEffectFn => async (c) => {
-    const delegate = issueMissionDelegateToken(c.missionId, `general-host-tools:${c.callId}`.slice(0, 200), DELEGATE_TTL_MS, agentName);
-    try {
-      const call = source.httpCaller(opts.daemonUrl ?? apiBaseUrl(), {
-        'X-TIMON-Mission': c.missionId,
-        'X-TIMON-Agent': agentName,
-        Authorization: `Bearer ${delegate.raw}`,
-      });
-      return await source.handlers[name]!(c.input as Record<string, unknown>, { call });
-    } finally {
-      dbApi.revokeApiToken(delegate.hash);
+  /**
+   * A General route: the handler names it; the caller grants exactly that one (method + path), once,
+   * on the loopback, under the turn's signal and the route's deadline. A second request of the same
+   * handler call is refused before it is sent.
+   */
+  const routeEffect = (name: string): ToolEffectFn => async (c) => {
+    const base = loopbackApiBaseUrl();
+    if (!base) throw new ToolEffectError('execution_failed', 'the daemon listens on no loopback address: the General tools reach it only there');
+    let requests = 0;
+    const call: McpRestCall = async (method, path, body) => {
+      requests += 1;
+      if (requests > 1) throw new ToolEffectError('execution_failed', 'a General tool call makes one daemon request');
+      if (method.toUpperCase() !== 'POST' || !path.startsWith(GENERAL_ROUTE_PREFIX) || path.includes('?')) {
+        throw new ToolEffectError('execution_failed', `a General tool reaches the General routes only, not ${method} ${path}`);
+      }
+      const deadline = opts.deadlineMs ?? LONG_ROUTE_DEADLINE_MS[path] ?? GENERAL_ROUTE_DEADLINE_MS;
+      const signal = c.signal ? AbortSignal.any([c.signal, AbortSignal.timeout(deadline)]) : AbortSignal.timeout(deadline);
+      const delegate = issueRouteDelegateToken(c.missionId, { method: 'POST', path }, ROUTE_TOKEN_TTL_MS, agentName, `general-host-tools:${c.callId}`);
+      try {
+        return await source.httpCaller(base, {
+          'X-TIMON-Mission': c.missionId,
+          'X-TIMON-Agent': agentName,
+          Authorization: `Bearer ${delegate.raw}`,
+        }, { signal })(method, path, body);
+      } catch (e) {
+        if (!isAbort(e) && !signal.aborted) throw e;
+        // The daemon may have run the route already: neither done nor not done.
+        const why = c.signal?.aborted ? 'the turn was stopped' : `the daemon did not answer within ${deadline} ms`;
+        throw new ToolEffectError('outcome_unknown', `${name}: ${why}; the call may still have taken effect`);
+      } finally {
+        revokeRouteDelegateToken(delegate.hash);
+      }
+    };
+    return await source.handlers[name]!(c.input as Record<string, unknown>, { call });
+  };
+
+  /** `question`: the `ask_user` card of the permission gate, as `timon_ask` raises it; Stop retires it. */
+  const questionEffect: ToolEffectFn = async (c) => {
+    const input = c.input as { questions: unknown; message?: unknown };
+    const decision = await opts.requestPermission({
+      mission_id: c.missionId,
+      agent: agentName,
+      tool_name: 'ask_user',
+      input: input.message === undefined ? { questions: input.questions } : { questions: input.questions, message: input.message },
+      tool_use_id: `general-question:${c.callId}`.slice(0, 200),
+      ...(c.signal ? { signal: c.signal, retireAtOnce: true } : {}),
+    });
+    if (decision.behavior !== 'allow') {
+      throw new ToolEffectError('denied', decision.message?.trim() || 'the person closed the question without an answer');
     }
+    const updated = (decision.updatedInput ?? {}) as { answers?: unknown; note?: unknown };
+    return updated.note ? { answers: updated.answers ?? {}, note: updated.note } : { answers: updated.answers ?? {} };
   };
 
   const executor = createExecutor({
     registry,
-    effects: (t: RegisteredTool) => (t.version === 1 && t.effect === 'daemon_route' && source.handlers[t.name] ? effect(t.name) : undefined),
+    effects: (t: RegisteredTool) => {
+      if (t.version !== 1 || t.effect !== 'daemon_route') return undefined;
+      if (t.name === source.question.name) return questionEffect;
+      return source.handlers[t.name] ? routeEffect(t.name) : undefined;
+    },
     // No file, no git: no root. A conversion mission is never a General's; classify blocks it anyway.
     missionContext: () => ({ root: null, conversionMission: false }),
     pathCheck: createPathCheck(),
@@ -179,8 +275,6 @@ export interface MissionToolPortOptions {
   readonly isUnattended: (missionId: string) => boolean;
   /** Given only for a backend without Timon's MCP (D44); null = the General tools come by MCP. */
   readonly generalSource: GeneralToolSource | null;
-  /** Tests only: the daemon's address. */
-  readonly daemonUrl?: string;
 }
 
 /**
@@ -194,7 +288,7 @@ export function missionToolPort(opts: MissionToolPortOptions): Pick<MissionHostT
   const isGeneral = generalStore.isGeneralMission(missionId);
   const ports: MissionHostTools[] = [];
   if (opts.generalSource && generalToolsEnabled(missionId)) {
-    ports.push(missionGeneralTools({ missionId, agentName, source: opts.generalSource, ...(opts.daemonUrl ? { daemonUrl: opts.daemonUrl } : {}) }));
+    ports.push(missionGeneralTools({ missionId, agentName, source: opts.generalSource, requestPermission: opts.requestPermission }));
   }
   if (hostToolsEnabled()) {
     ports.push(missionHostTools({

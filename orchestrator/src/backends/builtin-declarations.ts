@@ -116,6 +116,13 @@ export type BuiltinDeclarations = Omit<ProviderDeclarations, 'binary'> & {
    * refused rather than launched with the CLI's own servers (Codex p13s4codex2 Nr. 1).
    */
   readonly onlyMissionMcp?: true;
+  /**
+   * The dialect of this key offers the host port's tools (`RemoteSessionHost.tools`) to the model and
+   * runs its calls (`callTool`). A General mission on a backend without Timon's MCP gets its tools only
+   * that way: on any other such backend it is refused rather than run with no way to submit a plan
+   * (Codex p13s8codex1 Nr. 2). Same trust rule as `onlyMissionMcp`.
+   */
+  readonly hostToolCalls?: true;
   /** The vendor's installation page: what the onboarding links to when it cannot run an installer here. */
   readonly installDocs?: string;
   /**
@@ -179,6 +186,7 @@ const ProductBackendSchema = z.object({
   modelBrands: z.array(z.object({ match: LABEL, brand: LABEL }).strict()).max(16).optional(),
   readOnlyTools: z.literal(true).optional(),
   onlyMissionMcp: z.literal(true).optional(),
+  hostToolCalls: z.literal(true).optional(),
   installDocs: HTTPS_URL.optional(),
   updateCheck: z.object({
     latest: z.union([z.object({ npm: NPM_PACKAGE }).strict(), z.object({ text: HTTPS_URL }).strict()]),

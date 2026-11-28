@@ -51,6 +51,7 @@ RUN chmod +x /usr/local/bin/timon
 # Permission-prompt MCP server, spawned by claude per-mission via
 # --permission-prompt-tool mcp__timon_ask__request.
 COPY bin/permission-mcp.mjs /app/bin/permission-mcp.mjs
+COPY bin/mcp-tools-question.mjs /app/bin/mcp-tools-question.mjs
 RUN chmod +x /app/bin/permission-mcp.mjs
 
 # Official TIMON MCP server: kanban_* + mission_spawn tools, spawned

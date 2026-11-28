@@ -142,6 +142,50 @@ export function issueMissionDelegateToken(missionId: string, label: string, ttlM
   return { raw, hash };
 }
 
+/** Label prefix of a route delegate: a row that carries it is never a mission-wide bearer. */
+export const ROUTE_TOKEN_LABEL_PREFIX = 'route:';
+
+/** The one request a route delegate opens, and whether it was presented already. */
+interface RouteGrant { readonly method: string; readonly path: string; used: boolean }
+const routeGrants = new Map<string, RouteGrant>();
+
+/**
+ * A delegate of the mission for ONE request the daemon makes to itself (P13 S8, Codex p13s8codex1
+ * Nr. 1): the General tools of a backend without Timon's MCP. Same identity and grants as
+ * `issueMissionDelegateToken`, narrowed by the auth middleware (`routeTokenVerdict`) to exactly
+ * `route` (method and path), once. The grant lives in this process only: the row is labelled
+ * `route:…`, and a row whose grant the process does not hold (a restarted daemon, a revoked grant)
+ * opens nothing. Revoke with `revokeRouteDelegateToken` once the call returned.
+ */
+export function issueRouteDelegateToken(
+  missionId: string, route: { method: string; path: string }, ttlMs: number, agentName: string, label: string,
+): { raw: string; hash: string } {
+  const issued = issueMissionDelegateToken(missionId, `${ROUTE_TOKEN_LABEL_PREFIX}${label}`.slice(0, 200), ttlMs, agentName);
+  routeGrants.set(issued.hash, { method: route.method.toUpperCase(), path: route.path, used: false });
+  return issued;
+}
+
+/**
+ * What the auth middleware does with a live token on `method path`: `pass` for any token that is no
+ * route delegate, and for a route delegate on its own route the first time; `wrong_route` (403) on
+ * another route; `spent` (401) when it was presented already or its grant is gone. The first use is
+ * consumed here, before the route runs.
+ */
+export function routeTokenVerdict(token: { token_hash: string; label: string | null }, method: string, path: string): 'pass' | 'wrong_route' | 'spent' {
+  if (!token.label?.startsWith(ROUTE_TOKEN_LABEL_PREFIX)) return 'pass';
+  const grant = routeGrants.get(token.token_hash);
+  if (!grant || grant.used) return 'spent';
+  if (grant.method !== method.toUpperCase() || grant.path !== path) return 'wrong_route';
+  grant.used = true;
+  return 'pass';
+}
+
+/** Ends a route delegate: its grant, and its row (tests keep the row to check the grant alone). */
+export function revokeRouteDelegateToken(hash: string, opts: { keepRow?: boolean } = {}): void {
+  routeGrants.delete(hash);
+  if (!opts.keepRow) dbApi.revokeApiToken(hash);
+}
+
 /** Owner to stamp on a newly created mission row, before the child starts. */
 export function ownerForSpawn(opts: {
   ownerUserId?: string | null;

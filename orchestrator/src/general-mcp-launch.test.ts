@@ -28,6 +28,8 @@ process.on('exit', () => { for (const dir of [BIN, PROJECT]) rmSync(dir, { recur
 
 // kimi rides on the claude CLI with a key of its own: a placeholder nothing ever sends.
 process.env.KIMI_API_KEY = 'test-only-kimi';
+// llmtr is a chat gateway with a key of its own: a placeholder nothing ever sends (no turn starts).
+process.env.LLMTR_API_KEY = 'test-only-llmtr';
 
 const { mountOfficialProviders, stubCodexSignIn } = await import('../tests/helpers/official-providers.js');
 await stubCodexSignIn();
@@ -37,7 +39,7 @@ const { generalStore } = await import('./db.js');
 const { BUILTIN_DECLARATIONS } = await import('./backends/builtin-declarations.js');
 await mountOfficialProviders();
 
-for (const backend of ['claude', 'copilot', 'opencode', 'kimi', 'codex', 'grok']) {
+for (const backend of ['claude', 'copilot', 'opencode', 'kimi', 'codex', 'grok', 'llmtr']) {
   upsertAgent({
     name: `${backend}.general`,
     system_prompt: 'general — does nothing.',
@@ -281,6 +283,21 @@ test('the backend declarations are frozen all the way down: a plugin cannot decl
 test('the product declares onlyMissionMcp for exactly the dialects whose launch honours it', () => {
   const declaring = Object.entries(BUILTIN_DECLARATIONS).filter(([, d]) => (d as { onlyMissionMcp?: true }).onlyMissionMcp === true).map(([id]) => id).sort();
   assert.deepEqual(declaring, ['chatgpt-plan', 'claude', 'codex', 'copilot', 'grok', 'llmtr']);
+});
+
+test('Codex p13s8codex1 Nr. 2: a General mission on llmtr is refused before the start: its dialect cannot call the General tools (wrong: a General that can never submit a plan)', async () => {
+  const run = await launch('llmtr.general', true);
+  assert.ok(run.error, 'refused');
+  assert.equal(run.error.code, 'general_backend_cannot_call_tools');
+  assert.equal(run.error.name, 'GeneralBackendToolsError');
+  assert.equal(run.spawned, false);
+});
+
+test('the product declares hostToolCalls for exactly the dialects that offer the host port to the model and run its calls', () => {
+  const declaring = Object.entries(BUILTIN_DECLARATIONS).filter(([, d]) => (d as { hostToolCalls?: true }).hostToolCalls === true).map(([id]) => id).sort();
+  assert.deepEqual(declaring, ['chatgpt-plan']);
+  const llmtr = BUILTIN_DECLARATIONS.llmtr as Record<string, unknown>;
+  assert.throws(() => { llmtr.hostToolCalls = true; }, TypeError);
 });
 
 /** The `env` of each server in the claude `--mcp-config` payload. */

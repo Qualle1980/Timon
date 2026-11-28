@@ -33,6 +33,7 @@
 import readline from 'node:readline';
 import http from 'node:http';
 import { URL } from 'node:url';
+import { MESSAGE_HINT, MESSAGE_PROPERTY, questionTool } from './mcp-tools-question.mjs';
 
 const ORCH = process.env.TIMON_ORCH_URL || 'http://localhost:3000';
 const MISSION_ID = process.env.TIMON_MISSION_ID || '';
@@ -218,87 +219,7 @@ const REQUEST_TOOL = {
   },
 };
 
-/**
- * The `message` both forms take. Posted by the daemon as a NORMAL chat message
- * right above the card, never inside it: a long text a model writes in its turn
- * right before the call can end up in its reasoning and never be shown, while
- * a tool's arguments always arrive whole. Bound: `MAX_CHAT_POST_CHARS`
- * (`orchestrator/src/chat-post.ts`).
- */
-const MESSAGE_PROPERTY = {
-  type: 'string',
-  maxLength: 20000,
-  description:
-    'Optional. A normal message (markdown: headings, lists, tables) posted in the chat right ABOVE the form, so the '
-    + 'human has every piece of information needed to choose well: your report, a comparison, a table of the options. '
-    + 'Put it here rather than in your turn\'s text: text written right before a tool call may never reach the human. '
-    + 'Max 20000 characters.',
-};
-
-const MESSAGE_HINT =
-  'To give the human what they need to choose (a report, a comparison table), put it in `message`: it is posted as a '
-  + 'normal chat message right above the form. The text you write in your turn right before this call may never reach '
-  + 'the human (it can end up in your reasoning, which is not shown), so do not rely on it. ';
-
-const QUESTION_TOOL = {
-  name: 'question',
-  description:
-    'Ask the human a ONE-OFF question and wait for the answer: a decision, an arbitration, a choice between options, a go / no-go, a confirmation. '
-    + 'Opens a form with buttons in the TIMON chat and blocks until the human answers. '
-    + 'Use it instead of the builtin AskUserQuestion tool and instead of a question typed as plain text: neither gives the human a button to click. '
-    + 'NOT for planning work: to create or dispatch Kanban tasks, start a chantier or a series of tasks, run work in parallel, or choose models and fallbacks, call `kanban_plan`. '
-    + '1–4 questions, each with 2–4 options, optional multiSelect. '
-    + 'For an OPEN question (a name, a phrase, a value the human types — e.g. "What should the agent that handles your emails be called?"), omit `options`: the form shows a single text field, optionally hinted by `placeholder`, and the answer is the typed text. '
-    + 'Every question with options also ends with a free-text field: the human may add a remark to a choice, or answer in their own words and tick nothing. '
-    + 'When an option is an ACTION, say who carries it out with `actor` ("agent": you will do it; "user": the human will) and word the label in the infinitive ("Switch the repository to main"): the form shows the badge, the label no longer has to say "I" or "you". '
-    + 'Returns {answers: {<question text>: <answer>}} once the human submits, keyed by the text of each question. <answer> is the picked label (a string), the picked labels (an array, multiSelect), or the typed text (open question). '
-    + 'When the human also typed in the free-text field of a question with options, that question\'s answer becomes an object holding the text beside the pick — {"choice": <label>, "text": <typed>}, {"choices": [<labels>], "text": <typed>} on a multiSelect, or {"text": <typed>} when they ticked nothing; the text may qualify or override the pick, take it into account. '
-    + 'Example: {"answers": {"Which branch?": "main", "Which checks?": ["lint", "types"], "Ship it now?": {"choice": "Wait", "text": "after the demo on Friday"}}}. '
-    + 'If the human cancels, the tool errors. '
-    + MESSAGE_HINT
-    + '(Formerly `ask_user`.)',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      message: MESSAGE_PROPERTY,
-      questions: {
-        type: 'array',
-        minItems: 1,
-        maxItems: 4,
-        items: {
-          type: 'object',
-          properties: {
-            question: { type: 'string', description: 'Full question text, ending with `?`.' },
-            header: { type: 'string', description: 'Very short label (max 12 chars), shown as a chip above the question.' },
-            multiSelect: { type: 'boolean', default: false },
-            placeholder: { type: 'string', description: 'Free-text question only: hint shown in the empty text field.' },
-            options: {
-              type: 'array',
-              description: '2–4 choices. Omit it for a free-text question (one text field).',
-              minItems: 2,
-              maxItems: 4,
-              items: {
-                type: 'object',
-                properties: {
-                  label: { type: 'string', description: 'Short choice. An action is worded in the infinitive; `actor` says who carries it out.' },
-                  description: { type: 'string' },
-                  actor: {
-                    type: 'string',
-                    enum: ['agent', 'user'],
-                    description: 'Who carries the option out when it is an action: "agent" (you) or "user" (the human). Shown as a badge before the label. Omit it for an option that is not an action.',
-                  },
-                },
-                required: ['label'],
-              },
-            },
-          },
-          required: ['question', 'header'],
-        },
-      },
-    },
-    required: ['questions'],
-  },
-};
+const QUESTION_TOOL = questionTool({ planForm: PLAN_FORM });
 
 const KANBAN_PLAN_TOOL = {
   name: 'kanban_plan',

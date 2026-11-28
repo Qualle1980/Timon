@@ -77,12 +77,14 @@ async function docsPages() {
 /**
  * A REST caller on `base` with fixed identity headers. The stdio server builds
  * one from its environment; the daemon's remote endpoint builds one per tool
- * call with a credential of the mission it acts for.
+ * call with a credential of the mission it acts for. `options.signal` ends the request (a stopped
+ * turn, a deadline): the daemon's own General tools pass one.
  */
-function httpCaller(base, identityHeaders) {
+function httpCaller(base, identityHeaders, options = {}) {
   return async function call(method, path, body) {
     const init = { method, headers: { 'content-type': 'application/json', ...identityHeaders } };
     if (body !== undefined) init.body = JSON.stringify(body);
+    if (options.signal) init.signal = options.signal;
     const r = await fetch(`${base}${path}`, init);
     const text = await r.text();
     let data;

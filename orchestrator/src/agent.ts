@@ -120,7 +120,7 @@ import { conversionBackendRefusal, conversionMissionById, conversionToolCardRefu
 import { issueMissionApiToken, ownerForSpawn, PLUGIN_OWNER_PREFIX } from './users/api-tokens.js';
 import { missionEgressEnv } from './egress/service.js';
 import { baseBackendId, isAccountInstanceId, splitBackendInstance } from './backends/instance-id.js';
-import { backendOwnerPlugin, backendRunsOnlyMissionMcp, backendTrust, type BackendTrust } from './backends/registry.js';
+import { backendCallsHostTools, backendOwnerPlugin, backendRunsOnlyMissionMcp, backendTrust, type BackendTrust } from './backends/registry.js';
 import { DEFAULT_BACKEND_CAPABILITIES } from './backends/types.js';
 import { BUILTIN_DECLARATIONS } from './backends/builtin-declarations.js';
 import { deniedBackendIds, isBackendDenied } from './backends/denied-backends.js';
@@ -2004,8 +2004,22 @@ function launchFailureCause(err: unknown): InterruptionReason | null {
 export class GeneralBackendMcpError extends Error {
   readonly code = 'general_backend_loads_own_mcp';
   constructor(readonly backend: string) {
-    super(`general_backend_loads_own_mcp: a General mission cannot run on backend ${backend}: it would load MCP servers of the CLI's own configuration; choose claude, codex, copilot, grok, chatgpt-plan or llmtr`);
+    super(`general_backend_loads_own_mcp: a General mission cannot run on backend ${backend}: it would load MCP servers of the CLI's own configuration; choose claude, codex, copilot, grok or chatgpt-plan`);
     this.name = 'GeneralBackendMcpError';
+  }
+}
+
+/**
+ * A General mission refused on a backend without Timon's MCP whose dialect cannot call the host
+ * port's tools (`backendCallsHostTools`, e.g. a text-only chat gateway): the model could never reach
+ * `general_plan_submit`. No process, no turn (Codex p13s8codex1 Nr. 2); a code of the same family as
+ * `GeneralBackendMcpError`.
+ */
+export class GeneralBackendToolsError extends Error {
+  readonly code = 'general_backend_cannot_call_tools';
+  constructor(readonly backend: string) {
+    super(`general_backend_cannot_call_tools: a General mission cannot run on backend ${backend}: it has no Timon MCP and its model cannot call the General tools; choose claude, codex, copilot, grok or chatgpt-plan`);
+    this.name = 'GeneralBackendToolsError';
   }
 }
 
@@ -2493,6 +2507,11 @@ async function spawnTurn(args: {
   // The General's closed list holds only if the CLI loads no server of its own configuration (the
   // user's, the project's, the account's), which Timon's inventory never sees (Codex p13s4codex2
   // Nr. 1). A dialect that cannot launch that way does not run a General mission at all.
+  // Without Timon's MCP the General tools come only through the host port: a dialect that does not
+  // offer it to the model (llmtr: text only) would run a General that can never submit a plan.
+  if (generalOnlyTimon && !backendCapabilities(backend.name).timonMcp && !backendCallsHostTools(backend.name)) {
+    throw new GeneralBackendToolsError(backend.name);
+  }
   if (generalOnlyTimon && !backendRunsOnlyMissionMcp(backend.name)) {
     throw new GeneralBackendMcpError(backend.name);
   }

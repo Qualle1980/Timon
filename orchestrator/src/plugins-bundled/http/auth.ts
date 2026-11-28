@@ -22,6 +22,7 @@ import { config } from '../../config/load.js';
 import '../../users/identity.js';
 import { freeAccountAllowed, FREE_ACCOUNT_RESTRICTED_MESSAGE } from '../../users/free-access.js';
 import { EGRESS_PROXY_TOKEN_SCOPE } from '../../users/permissions.js';
+import { routeTokenVerdict } from '../../users/api-tokens.js';
 import { INTEGRATION_INBOUND_PATH } from '../../plugins/integration-http-path.js';
 import { TRIGGER_HOOK_PATH } from '../../triggers/hook-path.js';
 import { PLUGIN_HOOK_PATH } from '../../plugins/webhook-path.js';
@@ -265,6 +266,16 @@ export function createDaemonAuthMiddleware(opts: {
     if (given !== undefined) {
       const live = dbApi.getLiveApiToken(hashSessionToken(given));
       if (live) {
+        // A route delegate (the daemon calling itself for one General tool) opens its one route, once.
+        const verdict = routeTokenVerdict(live.token, req.method, req.path);
+        if (verdict === 'spent') {
+          res.status(401).json({ error: 'unauthorized' });
+          return;
+        }
+        if (verdict === 'wrong_route') {
+          res.status(403).json(apiError('token_route_mismatch', 'this token opens another route'));
+          return;
+        }
         if (live.user && !freeAccountAllowed(live.user.id)) {
           res.status(403).json(apiError('free_account_restricted', FREE_ACCOUNT_RESTRICTED_MESSAGE));
           return;

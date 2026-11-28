@@ -52,6 +52,28 @@ export function fitsStrictMode(schema) {
   return true;
 }
 
+/** The host tools that change something in the mission's folder (P11). */
+const CHANGING_TOOLS = new Set(['file_write', 'file_delete', 'git_add', 'git_commit']);
+
+/**
+ * What the namespace says, from what it holds: a General mission's tools research and submit a plan
+ * and ask the person; files and git are named only when lent, and "change" only when a tool does.
+ *
+ * @param {readonly string[]} names
+ * @returns {string}
+ */
+export function namespaceDescription(names) {
+  const files = names.some((n) => n.startsWith('file_') || n.startsWith('git_'));
+  const changes = names.some((n) => CHANGING_TOOLS.has(n));
+  const folder = files ? `${changes ? 'read and change' : 'read'} files and git in this mission's folder` : '';
+  if (names.some((n) => n.startsWith('general_'))) {
+    const ask = names.includes('question') ? ', ask the person with `question`' : '';
+    return 'Tools of the Timon host for the General: research evidence for a plan and submit it to the plan gate '
+      + `(general_*)${ask}${folder ? `, ${folder}` : ''}. The General starts no work itself: the person approves a researched plan in the app.`;
+  }
+  return `Tools of the Timon host: ${folder || 'this mission\'s host tools'}.`;
+}
+
 /**
  * @typedef {import('./contract.js').HostToolDescriptor} HostToolDescriptor
  * @typedef {{ tools: Array<Record<string, unknown>>; byName: Map<string, HostToolDescriptor> }} OfferedTools
@@ -87,7 +109,7 @@ export function toResponsesTools(descriptors) {
     tools: [{
       type: 'namespace',
       name: TOOL_NAMESPACE,
-      description: 'Tools of the Timon host: read and change files and git in this mission\'s folder.',
+      description: namespaceDescription([...byName.keys()]),
       tools: functions,
     }],
   };

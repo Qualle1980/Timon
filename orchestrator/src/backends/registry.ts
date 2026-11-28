@@ -424,6 +424,20 @@ export function backendRunsOnlyMissionMcp(id: string | null | undefined): boolea
 }
 
 /**
+ * The backend `id` runs a dialect that offers the host port's tools to the model and runs their calls
+ * (`hostToolCalls`, P13 S8): what a General mission needs on a backend without Timon's MCP. Same
+ * trust rule as `backendRunsOnlyMissionMcp`: a trusted registration of a product dialect only.
+ */
+export function backendCallsHostTools(id: string | null | undefined): boolean {
+  if (!id) return false;
+  const entry = activeProfiles().find((candidate) => candidate.profile.id === id);
+  if (!entry) return false;
+  const dialectId = entry.profile.dialect;
+  return trustedDialects.has(dialectId) && dialects.get(dialectId) === entry.dialect
+    && BUILTIN_DECLARATIONS[dialectId]?.hostToolCalls === true;
+}
+
+/**
  * Test dialects (a fake CLI with no MCP at all) a General mission may run on: the exact registration
  * only, and only in a process where no plugin can run. Host plugins live in the daemon's process, so a
  * test-process flag (`NODE_ENV`) would not hold (Codex p13s4codex3 Nr. 2): the hook is SEALED for good

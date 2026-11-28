@@ -94,6 +94,8 @@ export interface EffectContext {
   readonly callId: string;
   readonly input: unknown;
   readonly target: ResolvedTarget;
+  /** The turn's signal (a Stop): an effect that waits on something ends with it. */
+  readonly signal?: AbortSignal;
 }
 
 export type ToolEffectFn = (ctx: EffectContext) => Promise<unknown>;
@@ -400,7 +402,7 @@ export function createExecutor(deps: ExecutorDeps): HostToolExecutor {
 
     let output: unknown;
     try {
-      output = await effect({ missionId, callId, input: cl.envelope.input, target: cl.envelope.target });
+      output = await effect({ missionId, callId, input: cl.envelope.input, target: cl.envelope.target, ...(signal ? { signal } : {}) });
     } catch (e) {
       // A tool may name the code (digest_changed, blocked); anything else is execution_failed.
       const typed = e instanceof ToolEffectError && isErrorCode(e.code) ? e : null;
