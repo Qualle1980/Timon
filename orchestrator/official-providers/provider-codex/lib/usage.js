@@ -85,7 +85,12 @@ export function windowsByDuration(result) {
         for (const key of ['primary', 'secondary']) {
             const w = asRecord(snap?.[key]);
             const mins = finite(w?.windowDurationMins);
-            if (w && mins !== null && Number.isInteger(mins) && !found.has(mins))
+            if (!w || mins === null || !Number.isInteger(mins))
+                continue;
+            // The first complete entry per duration wins; an incomplete one only
+            // holds the slot until a complete one of the same duration arrives.
+            const held = found.get(mins);
+            if (held === undefined || (normalizeWindow(held) === null && normalizeWindow(w) !== null))
                 found.set(mins, w);
         }
     }

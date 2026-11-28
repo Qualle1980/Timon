@@ -111,6 +111,14 @@ test('incomplete canonical 300 must not erase a valid 360 five_hour (wrong: null
   assert.equal(incompleteFirst.windows.five_hour?.utilization, 44, 'incomplete 300 then 360');
 });
 
+test('an incomplete codex-bucket 300 does not hide a complete legacy 300 (wrong: first entry per duration wins even when empty)', () => {
+  const usage = normalizeCodexUsage({
+    rateLimitsByLimitId: { codex: { primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: null } } },
+    rateLimits: { primary: { usedPercent: 37, windowDurationMins: 300, resetsAt: FIVE_HOUR } },
+  });
+  assert.equal(usage.windows.five_hour?.utilization, 37);
+});
+
 test('10080 minutes maps to seven_day (wrong: five_hour)', () => {
   const usage = normalizeCodexUsage({
     rateLimits: {
@@ -403,133 +411,6 @@ test('an outage is cached briefly, and force asks again', async () => {
   const usage = await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(42, 6) }, () =>
     getCodexUsage(probeOpts()));
   assert.equal(usage.windows.five_hour?.utilization, 42);
-});
-
-test('production converse SIGKILLs a SIGTERM-ignoring grandchild when the launcher exits (wrong: early return leaves the group)', {
-  skip: process.platform === 'win32'
-    ? 'POSIX process-group SIGKILL on launcher exit; Windows taskkill /T unchanged'
-    : false,
-}, async () => {
-  if (!process.env.TIMON_HOME) {
-    process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-codex-kill-home-'));
-  }
-  const { createProviderBinary } = await import('../backends/provider-binary.js');
-  const { delimiter } = await import('node:path');
-  const dir = mkdtempSync(join(tmpdir(), 'timon-codex-grandchild-prod-'));
-  const grandchildPidFile = join(dir, 'grandchild.pid');
-  const launcher = join(dir, 'codex');
-  // PID path is an argv argument (production whitelist drops GRANDCHILD_PID_FILE).
-  writeFileSync(launcher, `#!/usr/bin/env node
-import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-if (!args.includes('app-server')) process.exit(2);
-const grandchildPidFile = args[args.indexOf('app-server') + 1];
-if (!grandchildPidFile) process.exit(3);
-const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], {
-  stdio: 'ignore',
-  detached: false,
-  env: process.env,
-});
-writeFileSync(grandchildPidFile, String(child.pid));
-setInterval(() => {}, 60_000);
-`);
-  try { chmodSync(launcher, 0o755); } catch { /* Windows */ }
-
-  const previousPath = process.env.PATH;
-  process.env.PATH = `${dir}${delimiter}${previousPath ?? ''}`;
-  const { api, stopAll } = createProviderBinary({
-    pluginId: 'provider-codex-usage-kill-test',
-    trusted: true,
-    authorizedBinaries: ['codex'],
-  });
-  let grandchildPid = 0;
-  try {
-    const conversation = await api.converse('codex', ['app-server', grandchildPidFile], { timeoutMs: 60_000 });
-    const started = Date.now();
-    while (!existsSync(grandchildPidFile) && Date.now() - started < 2_000) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    assert.ok(existsSync(grandchildPidFile), 'launcher must write the grandchild PID file before assertions');
-    grandchildPid = Number(readFileSync(grandchildPidFile, 'utf8'));
-    assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0, `grandchild pid: ${grandchildPid}`);
-
-    // End only the launcher (positive pid): same-group grandchild that ignores SIGTERM stays.
-    assert.ok(conversation.pid && conversation.pid > 1);
-    process.kill(conversation.pid, 'SIGKILL');
-    await conversation.exited;
-    await conversation.stop();
-  } finally {
-    await stopAll();
-    process.env.PATH = previousPath;
-    if (grandchildPid > 0) {
-      try { process.kill(grandchildPid, 'SIGKILL'); } catch { /* already gone */ }
-    }
-  }
-
-  assert.ok(existsSync(grandchildPidFile), 'PID file must exist (launcher failure must not satisfy the test)');
-  assert.equal(alive(grandchildPid), false, `grandchild pid ${grandchildPid} must be gone after launcher exit + stop`);
-});
-
-test('stopAll SIGKILLs every tracked POSIX group synchronously before it returns (wrong: pending grace timer lost on process.exit)', {
-  skip: process.platform === 'win32'
-    ? 'POSIX process-group sync SIGKILL in stopAll; Windows taskkill /T unchanged'
-    : false,
-}, async () => {
-  if (!process.env.TIMON_HOME) {
-    process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-codex-stopall-home-'));
-  }
-  const { createProviderBinary } = await import('../backends/provider-binary.js');
-  const { delimiter } = await import('node:path');
-  const dir = mkdtempSync(join(tmpdir(), 'timon-codex-stopall-'));
-  const grandchildPidFile = join(dir, 'grandchild.pid');
-  const launcher = join(dir, 'codex');
-  writeFileSync(launcher, `#!/usr/bin/env node
-import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-if (!args.includes('app-server')) process.exit(2);
-const grandchildPidFile = args[args.indexOf('app-server') + 1];
-if (!grandchildPidFile) process.exit(3);
-const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], {
-  stdio: 'ignore',
-  detached: false,
-  env: process.env,
-});
-writeFileSync(grandchildPidFile, String(child.pid));
-setInterval(() => {}, 60_000);
-`);
-  try { chmodSync(launcher, 0o755); } catch { /* Windows */ }
-
-  const previousPath = process.env.PATH;
-  process.env.PATH = `${dir}${delimiter}${previousPath ?? ''}`;
-  const { api, stopAll } = createProviderBinary({
-    pluginId: 'provider-codex-usage-stopall-test',
-    trusted: true,
-    authorizedBinaries: ['codex'],
-  });
-  let grandchildPid = 0;
-  try {
-    await api.converse('codex', ['app-server', grandchildPidFile], { timeoutMs: 60_000 });
-    const started = Date.now();
-    while (!existsSync(grandchildPidFile) && Date.now() - started < 2_000) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    assert.ok(existsSync(grandchildPidFile), 'launcher must write the grandchild PID file');
-    grandchildPid = Number(readFileSync(grandchildPidFile, 'utf8'));
-    assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
-    assert.equal(alive(grandchildPid), true, 'grandchild must be alive before stopAll');
-
-    // Fire-and-forget like plugin dispose: sync SIGKILL must run before the first await.
-    void stopAll();
-    assert.equal(alive(grandchildPid), false, 'stopAll must SIGKILL the group before returning to the event loop');
-  } finally {
-    await stopAll();
-    process.env.PATH = previousPath;
-    if (grandchildPid > 0) {
-      try { process.kill(grandchildPid, 'SIGKILL'); } catch { /* already gone */ }
-    }
-  }
 });
 
 test('host probe uses CODEX_AUTH_DIR or ~/.codex (wrong: falls back to CODEX_HOME)', async () => {

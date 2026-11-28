@@ -25,7 +25,7 @@
 
 import type { ChildProcess } from 'node:child_process';
 import { getHost } from '../host/index.js';
-import { forceEndProcessTree, killProcessTree, stopProcessGroup } from '../host/kill-tree.js';
+import { killProcessTree } from '../host/kill-tree.js';
 import { assertProviderExecAllowed } from '../plugins/policy.js';
 import { assertDeclaredIdentity } from './binary-identity.js';
 import { deniedBackendError, deniedBackendIds } from './denied-backends.js';
@@ -86,8 +86,6 @@ function clamp(value: number | undefined, fallback: number, max: number): number
 export function createProviderBinary(scope: ProviderBinaryScope): { api: ProviderBinary; stopAll(): Promise<void> } {
   const servers = new Set<ProviderServer>();
   const conversations = new Set<ProviderConversation>();
-  /** Held roots of `converse` children: stopAll SIGKILLs their groups before any await. */
-  const conversationChildren = new Set<ChildProcess>();
 
   const declared = (name: string): void => {
     if (!scope.authorizedBinaries.includes(name)) {
@@ -139,11 +137,8 @@ export function createProviderBinary(scope: ProviderBinaryScope): { api: Provide
     await identified(name, resolved);
     // NODE_DEBUG would write traces onto the stdout that carries the protocol.
     const { NODE_DEBUG: _debug, ...env } = childEnv(options.env);
-    // POSIX: own process group so stop/timeout ends grandchildren (e.g. a Codex
-    // launcher's native app-server). Windows: unchanged — taskkill /T via killProcessTree.
-    const grouped = getHost().platform !== 'win32';
     const child: ChildProcess = getHost().spawn(resolved, [...args], {
-      env, cwd: TIMON_HOME, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: grouped,
+      env, cwd: TIMON_HOME, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
     let tail = '';
     let exited = false;
@@ -162,7 +157,6 @@ export function createProviderBinary(scope: ProviderBinaryScope): { api: Provide
     });
     const deadline = setTimeout(() => { void conversation.stop(); }, clamp(options.timeoutMs, DEFAULT_CONVERSATION_MS, MAX_CONVERSATION_MS));
     deadline.unref();
-    conversationChildren.add(child);
     const conversation: ProviderConversation = {
       pid: child.pid ?? null,
       cwd: TIMON_HOME,
@@ -173,24 +167,6 @@ export function createProviderBinary(scope: ProviderBinaryScope): { api: Provide
       async stop() {
         clearTimeout(deadline);
         conversations.delete(conversation);
-        conversationChildren.delete(child);
-        if (grouped) {
-          // Launcher already gone: SIGKILL the group now (ignore ESRCH). Keep
-          // SIGTERM-then-grace only while the launcher is still alive.
-          if (exited) {
-            forceEndProcessTree(child);
-            return;
-          }
-          try { child.stdin?.end(); } catch { /* already closed */ }
-          stopProcessGroup(child, 'SIGTERM');
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, STOP_GRACE_MS);
-            timer.unref();
-          });
-          forceEndProcessTree(child);
-          await exitedPromise;
-          return;
-        }
         if (exited) return;
         try { child.stdin?.end(); } catch { /* already closed */ }
         // A `.cmd` shim on Windows: `kill()` alone would leave the CLI running.
@@ -201,14 +177,7 @@ export function createProviderBinary(scope: ProviderBinaryScope): { api: Provide
         clearTimeout(timer);
       },
     };
-    // No app-server may outlive its launcher: SIGKILL the group the moment the
-    // launcher exits (grandchildren that ignore SIGTERM die with it).
-    void exitedPromise.then(() => {
-      clearTimeout(deadline);
-      conversations.delete(conversation);
-      conversationChildren.delete(child);
-      if (grouped) forceEndProcessTree(child);
-    });
+    void exitedPromise.then(() => { clearTimeout(deadline); conversations.delete(conversation); });
     conversations.add(conversation);
     return conversation;
   };
@@ -311,9 +280,6 @@ export function createProviderBinary(scope: ProviderBinaryScope): { api: Provide
   return {
     api,
     async stopAll() {
-      // Sync SIGKILL every tracked converse group before any await, so a
-      // fire-and-forget dispose + process.exit cannot drop a pending grace timer.
-      for (const child of [...conversationChildren]) forceEndProcessTree(child);
       await Promise.all([...servers, ...conversations].map((entry) => entry.stop()));
     },
   };
