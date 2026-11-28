@@ -25,6 +25,7 @@ import { toPosixRelative } from './host/portable-names.js';
 import { agentDir, TIMON_HOME, WORKSPACE_DIR } from './paths.js';
 import { existsSync } from 'node:fs';
 import { cwdProblem } from './cwd-check.js';
+import { configuredVaultRoot } from './vault.js';
 import { readFileSync as readFile } from 'node:fs';
 
 const MAX_FILE_BYTES = 256 * 1024;
@@ -147,6 +148,24 @@ export const missionFilePolicy: MissionFilePolicy = { home: TIMON_HOME, workspac
 
 function refuseMissionPath(): never {
   throw new MediaError(403, 'path refused by mission file policy', 'path_refused');
+}
+
+/**
+ * The Obsidian vault changes only through an approved proposal (P17): a
+ * mission may read it through its workspace, but never write, remove, move or
+ * create inside it, nor remove a folder that holds it.
+ */
+function refuseVaultWrite(policy: MissionFilePolicy | undefined, target: string): void {
+  if (!policy) return;
+  const vault = configuredVaultRoot();
+  if (!vault) return;
+  let real = target;
+  try { real = realpathSync.native(target); } catch { /* missing target: already resolved through its parents */ }
+  // The entry itself counts too: removing or moving a link that sits in the
+  // vault changes the vault even when the link points elsewhere.
+  if (containsNative(vault, target) || containsNative(vault, real) || containsNative(real, vault)) {
+    throw new MediaError(403, 'path refused: the Obsidian vault changes only through approved proposals', 'path_refused');
+  }
 }
 
 function checkMissionSpelling(rel: string): void {
@@ -381,6 +400,7 @@ export function writeAgentFile(
   }
   const { root, resolvePath } = agentFileScope(agentName, policy);
   const target = resolvePath(relPath, true);
+  refuseVaultWrite(policy, target);
   if (writeDeniedAt(root, relPath, target)) {
     throw new Error(`writes refused under this path: ${relPath}`);
   }
@@ -417,6 +437,7 @@ export function deleteAgentPath(
   const { root, entry } = agentFileScope(agentName, policy);
   if (lexicalResolve(root, relPath) === root) throw new Error('cannot delete the agent root');
   const target = entry(relPath);
+  refuseVaultWrite(policy, target);
   if (writeDeniedAt(root, relPath, target)) throw new Error(`deletes refused under this path: ${relPath}`);
   const st = lstatSync(target, { throwIfNoEntry: false });
   if (!st) throw new Error(`not found: ${relPath}`);
@@ -438,6 +459,7 @@ export function mkdirAgentPath(
   if (writeDenied(relPath)) throw new Error(`mkdir refused under this path: ${relPath}`);
   const { root, resolvePath } = agentFileScope(agentName, policy);
   const target = resolvePath(relPath, true);
+  refuseVaultWrite(policy, target);
   if (writeDeniedAt(root, relPath, target)) throw new Error(`mkdir refused under this path: ${relPath}`);
   if (existsSync(target)) {
     const st = statSync(target);
@@ -471,6 +493,8 @@ export function moveAgentPath(
   }
   const dest = join(destDir, basename(src));
   destination?.(dest);
+  refuseVaultWrite(policy, src);
+  refuseVaultWrite(policy, dest);
   const destRel = relFrom(root, dest);
   if (writeDeniedAt(root, from, src) || writeDenied(destRel)) {
     throw new Error(`moves refused under this path: ${from}`);
@@ -506,6 +530,8 @@ export function renameAgentPath(
   if (!srcStat) throw new Error(`not found: ${from}`);
   const dest = join(dirname(src), name);
   destination?.(dest);
+  refuseVaultWrite(policy, src);
+  refuseVaultWrite(policy, dest);
   const destRel = relFrom(root, dest);
   if (writeDeniedAt(root, from, src) || writeDenied(destRel)) {
     throw new Error(`renames refused under this path: ${from}`);

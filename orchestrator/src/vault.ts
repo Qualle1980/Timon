@@ -1,0 +1,350 @@
+/**
+ * P17 - Obsidian vault adapter: search for every role, writes only as a
+ * reviewed proposal.
+ *
+ * - `searchVault`: read-only keyword search over the vault's Markdown notes,
+ *   a hit count limit and a trust status per hit.
+ * - `proposeVaultChange`: stores a proposal with a diff. Nothing is written.
+ *   A secret in the new text rejects the proposal; removing a note is refused.
+ * - `approveVaultProposal`: the only write path. Snapshot of the old file
+ *   first, then an atomic write (temp file + rename). Called for a person only.
+ *
+ * The vault path comes from the setting `TIMON_VAULT_PATH`; empty = off.
+ * State (proposals, ledger, snapshots) lives under `<TIMON_HOME>/vault/`.
+ */
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync,
+  realpathSync, renameSync, statSync, unlinkSync, writeSync,
+} from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { TIMON_HOME, VAULT_DIR } from './paths.js';
+import { settingStr } from './settings.js';
+
+export class VaultError extends Error {
+  constructor(public readonly code: string, message: string) {
+    super(message);
+    this.name = 'VaultError';
+  }
+}
+
+export const VAULT_SEARCH_DEFAULT_LIMIT = 8;
+export const VAULT_SEARCH_MAX_LIMIT = 50;
+export const VAULT_NOTE_MAX_BYTES = 200_000;
+const SCAN_FILE_CAP = 5000;
+const SNIPPET_CHARS = 240;
+const SKIP_DIRS = new Set(['.obsidian', '.git', '.trash', 'node_modules']);
+
+export type VaultTrust = 'person' | 'agent-approved';
+export type VaultHit = { path: string; snippet: string; score: number; trust: VaultTrust };
+export type VaultSearchResult = { q: string; count: number; truncated: boolean; hits: VaultHit[] };
+export type VaultProposalStatus = 'pending' | 'approved' | 'rejected';
+export type VaultProposal = {
+  id: string;
+  path: string;
+  /** SHA-256 of the note when proposed; null = the note does not exist yet. */
+  baseSha: string | null;
+  content: string;
+  diff: string;
+  rationale: string;
+  proposer: string | null;
+  /** Resolved vault root the proposal was made for. */
+  root: string;
+  status: VaultProposalStatus;
+  createdAt: number;
+  decidedAt?: number;
+  decidedBy?: string | null;
+  backup?: string | null;
+};
+
+/** The configured vault root, or null (adapter off / folder missing). */
+export function configuredVaultRoot(): string | null {
+  let raw = '';
+  try { raw = String(settingStr('TIMON_VAULT_PATH') ?? '').trim(); } catch { return null; }
+  if (!raw) return null;
+  try {
+    if (!statSync(raw).isDirectory()) return null;
+    const root = realpathSync(raw);
+    // Proposals, snapshots and the ledger live under TIMON_HOME: a vault that
+    // contains it (or sits in it) would put them in the vault tree.
+    let home = TIMON_HOME;
+    try { home = realpathSync(TIMON_HOME); } catch { /* not created yet */ }
+    if (samePathOrInside(root, home) || samePathOrInside(home, root)) return null;
+    return root;
+  } catch {
+    return null;
+  }
+}
+
+/** `..` only as a whole first segment leaves the parent; a child named `..x` stays inside. */
+const LEAVES = /^\.\.(?:[\\/]|$)/;
+
+export function pathInsideOrSame(parent: string, child: string): boolean {
+  const a = process.platform === 'win32' ? parent.toLowerCase() : parent;
+  const b = process.platform === 'win32' ? child.toLowerCase() : child;
+  const rel = relative(a, b);
+  return rel === '' || (!LEAVES.test(rel) && !isAbsolute(rel));
+}
+const samePathOrInside = pathInsideOrSame;
+
+export function requireVaultRoot(): string {
+  const root = configuredVaultRoot();
+  if (!root) throw new VaultError('vault_off', 'the Obsidian vault is not configured (setting TIMON_VAULT_PATH)');
+  return root;
+}
+
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+
+function isInside(root: string, abs: string): boolean {
+  const rel = relative(root, abs);
+  return rel !== '' && !LEAVES.test(rel) && !isAbsolute(rel);
+}
+
+/**
+ * A note path inside the vault: relative, `.md`, no `..`, no hidden or tool
+ * folders, and no symlink leading outside. Returns the absolute path.
+ */
+export function resolveVaultNote(root: string, rel: unknown): { abs: string; rel: string } {
+  if (typeof rel !== 'string' || !rel.trim() || rel.includes('\0')) throw new VaultError('path_invalid', 'a note path is required');
+  const norm = rel.trim().replace(/\\/g, '/');
+  if (isAbsolute(norm) || /^[A-Za-z]:/.test(norm) || norm.startsWith('/')) throw new VaultError('path_outside_vault', 'the path must be relative to the vault');
+  const parts = norm.split('/').filter((p) => p !== '' && p !== '.');
+  if (parts.length === 0 || parts.some((p) => p === '..')) throw new VaultError('path_outside_vault', 'the path leaves the vault');
+  if (parts.some((p) => SKIP_DIRS.has(p))) throw new VaultError('path_protected', 'that folder of the vault is protected');
+  if (!/\.md$/i.test(parts[parts.length - 1]!)) throw new VaultError('path_invalid', 'only Markdown notes (.md) can be proposed');
+  const abs = resolve(root, ...parts);
+  if (!isInside(root, abs)) throw new VaultError('path_outside_vault', 'the path leaves the vault');
+  // A symlink on an existing ancestor (or the note itself) must stay inside.
+  let probe = abs;
+  while (!existsSync(probe) && probe !== root) probe = dirname(probe);
+  let real: string;
+  try { real = realpathSync(probe); } catch { throw new VaultError('path_invalid', 'the path cannot be resolved'); }
+  if (real !== root && !isInside(root, real)) throw new VaultError('path_outside_vault', 'the path leaves the vault through a link');
+  return { abs, rel: parts.join('/') };
+}
+
+/* -- secrets --------------------------------------------------------------- */
+
+const SECRET_PATTERNS: { name: string; re: RegExp }[] = [
+  { name: 'api key', re: /(?:^|[^A-Za-z0-9])(?:sk-(?:proj-|ant-|live-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|[sr]k_live_[0-9A-Za-z]{16,})/ },
+  { name: 'private key', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+  { name: 'JWT', re: /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/ },
+  { name: 'credential assignment', re: /\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]secret)\b["']?\s*[:=]\s*["']?[^\s"']{8,}/i },
+  { name: 'credential in URL', re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]{3,}@/i },
+];
+
+/** Names of the secret kinds found in `text` (empty = clean). Never returns the secret. */
+export function scanForSecrets(text: string): string[] {
+  const found: string[] = [];
+  for (const p of SECRET_PATTERNS) if (p.re.test(text)) found.push(p.name);
+  return found;
+}
+
+/* -- ledger: which notes an approved proposal last wrote -------------------- */
+
+const ledgerFile = () => join(VAULT_DIR, 'ledger.json');
+const proposalsDir = () => join(VAULT_DIR, 'proposals');
+const backupsDir = () => join(VAULT_DIR, 'backups');
+
+function readLedger(): Record<string, string> {
+  try { return JSON.parse(readFileSync(ledgerFile(), 'utf8')) as Record<string, string>; } catch { return {}; }
+}
+
+/** Atomic write: temp file in the same folder, flushed, then renamed over the target. */
+export function atomicWrite(abs: string, data: string, beforeRename?: () => void): void {
+  mkdirSync(dirname(abs), { recursive: true });
+  const tmp = `${abs}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  const fd = openSync(tmp, 'w');
+  try {
+    writeSync(fd, data);
+    fsyncSync(fd);
+  } catch (err) {
+    closeSync(fd);
+    try { unlinkSync(tmp); } catch { /* best effort */ }
+    throw err;
+  }
+  closeSync(fd);
+  try {
+    beforeRename?.();
+    renameSync(tmp, abs);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch { /* best effort */ }
+    throw err;
+  }
+}
+
+/* -- search ---------------------------------------------------------------- */
+
+function* walkNotes(root: string): Generator<string> {
+  let seen = 0;
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop()!;
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      if (e.isSymbolicLink()) continue;
+      if (e.isDirectory()) {
+        if (!SKIP_DIRS.has(e.name)) stack.push(join(dir, e.name));
+      } else if (e.isFile() && /\.md$/i.test(e.name)) {
+        if (++seen > SCAN_FILE_CAP) return;
+        yield join(dir, e.name);
+      }
+    }
+  }
+}
+
+export function searchVault(root: string, rawQuery: string, opts: { limit?: number } = {}): VaultSearchResult {
+  const q = String(rawQuery ?? '').trim();
+  const limit = Math.min(VAULT_SEARCH_MAX_LIMIT, Math.max(1, Math.floor(Number(opts.limit) || VAULT_SEARCH_DEFAULT_LIMIT)));
+  if (!q) return { q: '', count: 0, truncated: false, hits: [] };
+  const terms = [...new Set(q.toLowerCase().split(/\s+/).filter((t) => t.length > 0))];
+  const ledger = readLedger();
+  const scored: VaultHit[] = [];
+  for (const abs of walkNotes(root)) {
+    let text: string;
+    try {
+      if (statSync(abs).size > VAULT_NOTE_MAX_BYTES * 5) continue;
+      text = readFileSync(abs, 'utf8');
+    } catch { continue; }
+    const rel = relative(root, abs).split(sep).join('/');
+    const lower = text.toLowerCase();
+    const lowerPath = rel.toLowerCase();
+    let score = 0;
+    let all = true;
+    let first = -1;
+    for (const t of terms) {
+      const inBody = lower.indexOf(t);
+      const inPath = lowerPath.includes(t);
+      if (inBody < 0 && !inPath) { all = false; continue; }
+      score += (inPath ? 3 : 0) + (inBody >= 0 ? 1 + Math.min(3, lower.split(t).length - 2) : 0);
+      if (inBody >= 0 && (first < 0 || inBody < first)) first = inBody;
+    }
+    // Every word must match: an over-matching vault search would put more
+    // private text into prompts.
+    if (!all || score === 0) continue;
+    const start = Math.max(0, first < 0 ? 0 : first - 60);
+    const snippet = text.slice(start, start + SNIPPET_CHARS).replace(/\s+/g, ' ').trim();
+    const trust: VaultTrust = ledger[rel] === sha(text) ? 'agent-approved' : 'person';
+    scored.push({ path: rel, snippet, score, trust });
+  }
+  scored.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+  return { q, count: Math.min(scored.length, limit), truncated: scored.length > limit, hits: scored.slice(0, limit) };
+}
+
+/* -- diff ------------------------------------------------------------------ */
+
+/** Small line diff (LCS) in unified-like form, enough for a person to review. */
+export function lineDiff(before: string, after: string): string {
+  const a = before === '' ? [] : before.split('\n');
+  const b = after === '' ? [] : after.split('\n');
+  if (a.length * b.length > 4_000_000) {
+    return `--- old (${a.length} lines)\n+++ new (${b.length} lines)\n(note too large for a line diff; the whole note is replaced)`;
+  }
+  const dp: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      dp[i]![j] = a[i] === b[j] ? dp[i + 1]![j + 1]! + 1 : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+    }
+  }
+  const out: string[] = [before === '' ? '--- (new note)' : '--- old', '+++ new'];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) { out.push(` ${a[i]}`); i++; j++; }
+    else if (j < b.length && (i === a.length || dp[i]![j + 1]! >= dp[i + 1]![j]!)) { out.push(`+${b[j]}`); j++; }
+    else { out.push(`-${a[i]}`); i++; }
+  }
+  return out.join('\n');
+}
+
+/* -- proposals ------------------------------------------------------------- */
+
+const proposalFile = (id: string) => join(proposalsDir(), `${id}.json`);
+
+function saveProposal(p: VaultProposal): void {
+  atomicWrite(proposalFile(p.id), JSON.stringify(p, null, 2));
+}
+
+export function getVaultProposal(id: string): VaultProposal | undefined {
+  if (!/^[0-9a-f-]{36}$/.test(id)) return undefined;
+  try { return JSON.parse(readFileSync(proposalFile(id), 'utf8')) as VaultProposal; } catch { return undefined; }
+}
+
+export function listVaultProposals(status?: VaultProposalStatus): VaultProposal[] {
+  let names: string[] = [];
+  try { names = readdirSync(proposalsDir()); } catch { return []; }
+  const all = names.filter((n) => n.endsWith('.json')).map((n) => getVaultProposal(n.slice(0, -5))).filter((p): p is VaultProposal => !!p);
+  return all.filter((p) => !status || p.status === status).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export type ProposeInput = { path: unknown; content?: unknown; rationale?: unknown; operation?: unknown };
+
+/**
+ * Stores a proposal; writes nothing to the vault. Refuses removal, a path
+ * outside the vault and any text that looks like a secret.
+ */
+export function proposeVaultChange(root: string, input: ProposeInput, proposer: string | null): VaultProposal {
+  const op = input.operation === undefined ? 'write' : String(input.operation);
+  if (op !== 'write') throw new VaultError('delete_blocked', `operation "${op}" is blocked: the vault adapter only creates or updates notes, it never removes or moves them`);
+  const { abs, rel } = resolveVaultNote(root, input.path);
+  const pathSecrets = scanForSecrets(rel);
+  if (pathSecrets.length) throw new VaultError('secret_detected', `the note path contains what looks like a secret (${pathSecrets.join(', ')})`);
+  if (typeof input.content !== 'string') throw new VaultError('content_invalid', 'content (the full new text of the note) is required');
+  if (Buffer.byteLength(input.content) > VAULT_NOTE_MAX_BYTES) throw new VaultError('content_too_large', `a note may not exceed ${VAULT_NOTE_MAX_BYTES} bytes`);
+  const rationale = typeof input.rationale === 'string' ? input.rationale.trim().slice(0, 1000) : '';
+  if (!rationale) throw new VaultError('rationale_required', 'a one-sentence rationale is required');
+  const secrets = scanForSecrets(input.content);
+  if (secrets.length) throw new VaultError('secret_detected', `the proposal contains what looks like a secret (${secrets.join(', ')}); remove it`);
+  const before = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
+  if (before !== null && before === input.content) throw new VaultError('no_change', 'the note already has this text');
+  const p: VaultProposal = {
+    id: randomUUID(), path: rel, baseSha: before === null ? null : sha(before),
+    content: input.content, diff: lineDiff(before ?? '', input.content), rationale,
+    proposer, root, status: 'pending', createdAt: Date.now(),
+  };
+  saveProposal(p);
+  return p;
+}
+
+/** The single write path. A person's approval: snapshot, then atomic write. */
+export function approveVaultProposal(root: string, id: string, approver: string | null): VaultProposal {
+  const p = getVaultProposal(id);
+  if (!p) throw new VaultError('proposal_not_found', 'no such proposal');
+  if (p.status !== 'pending') throw new VaultError('proposal_decided', `the proposal is already ${p.status}`);
+  if (p.root !== root) throw new VaultError('vault_changed', 'the configured vault is not the one this proposal was made for');
+  const { abs, rel } = resolveVaultNote(root, p.path);
+  const secrets = [...scanForSecrets(p.content), ...scanForSecrets(rel)];
+  if (secrets.length) throw new VaultError('secret_detected', `the proposal contains what looks like a secret (${secrets.join(', ')})`);
+  const exists = existsSync(abs);
+  const current = exists ? readFileSync(abs, 'utf8') : null;
+  if ((current === null ? null : sha(current)) !== p.baseSha) {
+    throw new VaultError('proposal_stale', 'the note changed since the proposal was made; ask for a fresh proposal');
+  }
+  let backup: string | null = null;
+  if (exists) {
+    const dest = join(backupsDir(), `${new Date(p.createdAt).toISOString().replace(/[:.]/g, '-')}-${p.id.slice(0, 8)}`, ...rel.split('/'));
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(abs, dest);
+    backup = dest;
+  }
+  atomicWrite(abs, p.content, () => {
+    const now = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
+    if ((now === null ? null : sha(now)) !== p.baseSha) throw new VaultError('proposal_stale', 'the note changed while it was being written; ask for a fresh proposal');
+  });
+  const ledger = readLedger();
+  ledger[rel] = sha(p.content);
+  atomicWrite(ledgerFile(), JSON.stringify(ledger, null, 2));
+  const done: VaultProposal = { ...p, status: 'approved', decidedAt: Date.now(), decidedBy: approver, backup };
+  saveProposal(done);
+  return done;
+}
+
+export function rejectVaultProposal(id: string, by: string | null): VaultProposal {
+  const p = getVaultProposal(id);
+  if (!p) throw new VaultError('proposal_not_found', 'no such proposal');
+  if (p.status !== 'pending') throw new VaultError('proposal_decided', `the proposal is already ${p.status}`);
+  const done: VaultProposal = { ...p, status: 'rejected', decidedAt: Date.now(), decidedBy: by };
+  saveProposal(done);
+  return done;
+}
