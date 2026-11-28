@@ -44,6 +44,7 @@ import { defaultEquivalentFallback } from './backends/equivalence.js';
 import { isAccountInstanceId, splitBackendInstance } from './backends/instance-id.js';
 import { getBackendAccount, setBackendAccountStatus } from './backends/accounts.js';
 import { launchBackendName, ownConnections, replaceMissionLaunch } from './backends/account-launch.js';
+import { isUsageLimitKind, sameQuotaPool } from './backends/quota-pool.js';
 import type { RateLimitHit } from './rate-limit.js';
 import { hasProvenTurn, type BreakerTrip } from './backend-breaker.js';
 import { notifyUser } from './notify.js';
@@ -444,6 +445,15 @@ type FallbackScopeArg = {
  * model and a transcript the CLI reads natively), then 3 and 4. Never to
  * another user's account (`ownConnections`). A pilot that still finds nothing
  * stays stopped, and its owner gets one urgent alert saying what to do.
+ *
+ * USAGE LIMITS (OpenAI terms audit of 2026-11-28, R1). When `from` is out of
+ * quota (`rate_limit`) or of credit (`exhausted`), no level may land on the
+ * same quota pool (`sameQuotaPool`): another account of the same provider, or
+ * codex <-> chatgpt-plan, would be rotating accounts to get around a usage
+ * limit, which the providers' terms forbid. So level 2 bis is skipped, and a
+ * declared fallback onto that pool is passed over like any unworkable one.
+ * Another provider, or a stop, stays. A breaker outage (`unavailable`) is not
+ * a limit and keeps #701 as it was.
  */
 export function fallbackFor(
   stored: string | null | undefined,
@@ -452,6 +462,7 @@ export function fallbackFor(
 ): FallbackTarget | null {
   if (!settingBool('TIMON_FALLBACK_ENABLED')) return null;
   const from = fallbackSource(stored, scope);
+  const atUsageLimit = usageLimited(from);
 
   /** The target we keep, or null if it is not workable — in which case the
    *  caller drops one level. With no explicit model, the arrival backend's
@@ -461,6 +472,7 @@ export function fallbackFor(
   const usable = (backend: string | null | undefined, model: string | null | undefined) => {
     const target = asBackendName(backend);
     if (!target || target === asBackendName(from)) return null;
+    if (atUsageLimit && sameQuotaPool(target, from)) return null;
     if (isBackendCoolingDown(target)) return null;
     // A target whose CLI is not on this machine dies at spawn: switching onto
     // it turns a dry backend into a dead mission.
@@ -494,7 +506,9 @@ export function fallbackFor(
   if (isAccountInstanceId(from) && !pilot) return null;
 
   const owner = scope?.missionOwnerUserId !== undefined ? scope.missionOwnerUserId : scope?.ownerUserId;
-  if (pilot && from) {
+  // R1: at a usage limit the owner's other connections of this provider are
+  // never tried; the stranded alert says why (`alertPilotStrandedByLimit`).
+  if (pilot && from && !atUsageLimit) {
     if (owner !== undefined) {
       for (const connection of ownConnections(from, owner)) {
         // Same provider, same CLI: the slug means the same thing there.
@@ -508,7 +522,8 @@ export function fallbackFor(
   const equivalent = defaultEquivalentFallback(
     from,
     scope?.fromModel,
-    (b) => !isBackendCoolingDown(b) && backendBinaryAvailable(b) && !providerSignedOut(b),
+    (b) => !isBackendCoolingDown(b) && backendBinaryAvailable(b) && !providerSignedOut(b)
+      && !(atUsageLimit && sameQuotaPool(b, from)),
   );
   if (equivalent) return equivalent;
 
@@ -516,6 +531,15 @@ export function fallbackFor(
   if (global) return global;
   if (pilot && scope) alertPilotStranded(from, scope.seriesId, owner ?? null);
   return null;
+}
+
+/** Whether `from` is sidelined by a usage limit (quota window or credit), the
+ *  one case where its own quota pool is off limits (R1). */
+function usageLimited(from: string | null | undefined): boolean {
+  const name = asBackendName(from);
+  if (!name) return false;
+  const row = dbApi.getBackendCooldown(name);
+  return !!row && row.until > Date.now() && isUsageLimitKind(row.kind);
 }
 
 /** Last alert raised per dry backend, keyed to the end of its exclusion: one
@@ -538,6 +562,10 @@ function alertPilotStranded(from: string | null | undefined, seriesId: string | 
   const { backend } = splitBackendInstance(name);
   const series = seriesId ? ` --series ${seriesId}` : '';
   console.warn(`[fallback] pilot on ${name} stranded: no usable fallback, owner alerted`);
+  if (usageLimited(name)) {
+    alertPilotStrandedByLimit(name, backend, seriesId, series, ownerUserId, until);
+    return;
+  }
   void import('./notifications.js').then(({ createNotification }) => {
     createNotification({
       type: 'alert',
@@ -559,6 +587,47 @@ function alertPilotStranded(from: string | null | undefined, seriesId: string | 
         '**Action needed** (one is enough):',
         `- sign in another ${backend} account, or another provider, in Settings → Models → Subscription accounts;`,
         `- give the orchestrator a fallback that works: \`timon series fallback set${series} --scope orchestrator --backend <backend> --model <model>\`;`,
+        `- or wait: it can resume once \`${name}\` is back (${messageDateTime(until)}).`,
+      ].join('\n'),
+    });
+  }).catch((err: unknown) => {
+    console.error(`[fallback] could not raise the stranded-pilot alert for ${name}: ${(err as Error).message}`);
+  });
+}
+
+/**
+ * The same alert when `name` reached a usage limit (R1): its other accounts are
+ * not offered, since moving onto them would get around the limit. The advice
+ * names another provider, a fallback on one, or the provider's reset.
+ */
+function alertPilotStrandedByLimit(
+  name: string,
+  provider: string,
+  seriesId: string | null,
+  seriesFlag: string,
+  ownerUserId: string | null,
+  until: number,
+): void {
+  void import('./notifications.js').then(({ createNotification }) => {
+    createNotification({
+      type: 'alert',
+      urgent: true,
+      ownerUserId,
+      title: `Orchestrator stopped: ${name} reached its usage limit`,
+      message: daemonMessage('orchestrator_stranded_limit', {
+        backend: name,
+        provider,
+        series: seriesId ? seriesId.slice(0, 8) : 'none',
+        seriesFlag,
+        until,
+      }),
+      body: [
+        `The orchestrator${seriesId ? ` of series \`${seriesId.slice(0, 8)}\`` : ''} runs on \`${name}\`, which reached its usage limit.`,
+        `Timon does not switch to another ${provider} account, or to another plan that shares its quota, to get around a usage limit: the provider's terms forbid it. No other provider is available either: it stays stopped, and the returns of its tasks wait.`,
+        '',
+        '**Action needed** (one is enough):',
+        '- sign in another provider in Settings → Models → Subscription accounts;',
+        `- give the orchestrator a fallback on another provider: \`timon series fallback set${seriesFlag} --scope orchestrator --backend <backend> --model <model>\`;`,
         `- or wait: it can resume once \`${name}\` is back (${messageDateTime(until)}).`,
       ].join('\n'),
     });

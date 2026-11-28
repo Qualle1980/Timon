@@ -106,24 +106,77 @@ test('probe confirms a full window → refused, and the reset time becomes the p
 });
 
 test('no probe answer: one trial spawn, then the next waits for its outcome', async () => {
-  sideline('codex', STALE);
+  // Outside the ChatGPT pool (R3 below): claude keeps the trial spawn.
+  sideline('claude', STALE);
   countingProbe(null);
-  assert.equal(await backendStillDry('codex', { claimTrial: false }), false, 'a router lets it through');
-  assert.equal(await backendStillDry('codex', { claimTrial: false }), false, 'without taking the slot');
-  assert.equal(await backendStillDry('codex', { claimTrial: true }), false, 'the spawn takes the slot');
-  assert.equal(await backendStillDry('codex', { claimTrial: true }), true, 'a second spawn is refused');
-  assert.ok(dbApi.getBackendCooldown('codex'), 'only a turn that succeeds lifts the record');
+  assert.equal(await backendStillDry('claude', { claimTrial: false }), false, 'a router lets it through');
+  assert.equal(await backendStillDry('claude', { claimTrial: false }), false, 'without taking the slot');
+  assert.equal(await backendStillDry('claude', { claimTrial: true }), false, 'the spawn takes the slot');
+  assert.equal(await backendStillDry('claude', { claimTrial: true }), true, 'a second spawn is refused');
+  assert.ok(dbApi.getBackendCooldown('claude'), 'only a turn that succeeds lifts the record');
+  dbApi.clearBackendCooldown('claude');
 });
 
 test('402 and circuit breaker are not settled by a usage window: the spawn is the test', async () => {
-  for (const kind of ['exhausted', 'unavailable'] as const) {
-    sideline('codex', STALE, kind);
+  const cases = [['claude', 'exhausted'], ['claude', 'unavailable'], ['codex', 'unavailable']] as const;
+  for (const [backend, kind] of cases) {
+    sideline(backend, STALE, kind);
     const probe = countingProbe({ state: 'open' });
-    assert.equal(await backendStillDry('codex', { claimTrial: true }), false, kind);
-    assert.equal(probe.calls(), 0, `${kind}: no probe`);
-    assert.equal(await backendStillDry('codex', { claimTrial: true }), true, `${kind}: one trial at a time`);
+    assert.equal(await backendStillDry(backend, { claimTrial: true }), false, `${backend} ${kind}`);
+    assert.equal(probe.calls(), 0, `${backend} ${kind}: no probe`);
+    assert.equal(await backendStillDry(backend, { claimTrial: true }), true, `${backend} ${kind}: one trial at a time`);
+    dbApi.clearBackendCooldown(backend);
   }
 });
+
+// R3 (OpenAI terms audit, 2026-11-28): after a usage limit on the ChatGPT pool
+// (codex, chatgpt-plan and their accounts), no real model call is made to find
+// out whether the limit is over. Only the usage reading (no model call) or a
+// person's own gesture releases it; a 429 alone never yields a reset time.
+{
+  const { runAttendedByPerson } = await import('./mission-autonomy.js');
+  const { asBackendName } = await import('./backends/index.js');
+  const { mountFakeChatgptPlan } = await import('../tests/helpers/chatgpt-plan-fake.js');
+  await mountFakeChatgptPlan();
+  assert.equal(asBackendName('chatgpt-plan'), 'chatgpt-plan', 'chatgpt-plan is a backend here');
+  const { createBackendAccount, accountInstance } = await import('./backends/accounts.js');
+  const pooled = ['codex', 'chatgpt-plan', accountInstance(createBackendAccount({ backend: 'codex', name: 'R3', ownerUserId: null }))];
+
+  test('R3: ChatGPT pool, limit hit and no usage answer: no automatic trial spawn, ever (wrong: one real call every 2 min)', async () => {
+    for (const name of pooled) {
+      sideline(name, STALE);
+      countingProbe(null);
+      for (let i = 0; i < 3; i++) {
+        assert.equal(await backendStillDry(name, { claimTrial: true }), true, `${name}: spawn ${i} refused`);
+        assert.equal(await backendStillDry(name, { claimTrial: false }), true, `${name}: router ${i} told it is dry`);
+      }
+      assert.ok(dbApi.getBackendCooldown(name), `${name}: the record stays`);
+      dbApi.clearBackendCooldown(name);
+    }
+  });
+
+  test('R3: ChatGPT pool out of credit (402): no trial spawn either', async () => {
+    for (const name of pooled) {
+      sideline(name, STALE, 'exhausted');
+      countingProbe(null);
+      assert.equal(await backendStillDry(name, { claimTrial: true }), true, name);
+      dbApi.clearBackendCooldown(name);
+    }
+  });
+
+  test('R3: a person sending again may try the ChatGPT pool once; the next automatic spawn may not', async () => {
+    for (const name of pooled) {
+      sideline(name, STALE);
+      countingProbe(null);
+      const byPerson = await runAttendedByPerson('m-r3', () => backendStillDry(name, { claimTrial: true }));
+      assert.equal(byPerson, false, `${name}: the person's own send goes ahead`);
+      // Long after that send (the trial slot forgotten), an automatic spawn still may not try.
+      countingProbe(null);
+      assert.equal(await backendStillDry(name, { claimTrial: true }), true, `${name}: no automatic follow-up`);
+      dbApi.clearBackendCooldown(name);
+    }
+  });
+}
 
 test('a record changed while the probe ran wins over the probe answer', async () => {
   sideline('codex', STALE);

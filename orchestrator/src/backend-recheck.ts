@@ -19,7 +19,12 @@
  *      signed in) and for the two other families (402 without credit, circuit
  *      breaker), the spawn itself is the test: ONE attempt per backend per
  *      `RECHECK_INTERVAL_MS`. A turn that succeeds lifts the exclusion
- *      (`clearBackendCooldown` in agent.ts), a new failure records it again.
+ *      (`clearBackendCooldown` in agent.ts), a new failure records it again;
+ *   3. EXCEPT a usage limit on the ChatGPT pool (codex, chatgpt-plan and their
+ *      accounts; OpenAI terms audit of 2026-11-28, R3): no real model call
+ *      tests it. Only the usage reading above (no model call), the provider's
+ *      reset time it records, or a person's own gesture (their send, inside
+ *      their request) releases it. A 429 alone never yields a reset time.
  *
  * The interval is also how long the failure that recorded the exclusion stays
  * the freshest evidence there is: probes cache their answer (up to 2 min for
@@ -32,6 +37,8 @@ import { asBackendName, getBackend, type BackendName } from './backends/index.js
 import type { AccountUsage } from './backends/types.js';
 import { getBackendUsage } from './usage.js';
 import { messageTime } from './message-dates.js';
+import { isUsageLimitKind, trialSpawnAllowedAfterLimit } from './backends/quota-pool.js';
+import { insidePersonRequest } from './mission-autonomy.js';
 
 /** Minimum gap between two real tests of the same sidelined backend. */
 export const RECHECK_INTERVAL_MS = 2 * 60_000;
@@ -158,6 +165,15 @@ export async function backendStillDry(
       );
       return true;
     }
+  }
+
+  // R3: on the ChatGPT pool a usage limit is never tested by a model call the
+  // daemon starts on its own. A person sending again is a gesture of their own.
+  if (isUsageLimitKind(row.kind) && !trialSpawnAllowedAfterLimit(name) && !insidePersonRequest()) {
+    if (opts.claimTrial) {
+      console.log(`[fallback] backend ${name}: usage limit and no usage reading — no trial spawn, waiting for the reset or a person`);
+    }
+    return true;
   }
 
   if (opts.claimTrial) {

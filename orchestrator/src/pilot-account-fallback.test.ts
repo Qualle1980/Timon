@@ -32,6 +32,8 @@ const { quietWindow, waitUntil } = await import('../tests/helpers/wait-until.js'
 {
   const { mountOfficialProviders } = await import('../tests/helpers/official-providers.js');
   await mountOfficialProviders();
+  const { mountFakeChatgptPlan } = await import('../tests/helpers/chatgpt-plan-fake.js');
+  await mountFakeChatgptPlan();
 }
 setBackendBinaryAvailabilityForTest(() => true);
 
@@ -56,8 +58,16 @@ const HOUR = 3_600_000;
 function dry(backend: string): void {
   dbApi.setBackendCooldown(backend, Date.now() + HOUR, 'five_hour', true, 'rate_limit');
 }
+/** A breaker outage, not a usage limit: the one case left where the pilot
+ *  may still move to another connection of the same provider (R1). */
+function down(backend: string): void {
+  dbApi.setBackendCooldown(backend, Date.now() + HOUR, 'circuit breaker', false, 'unavailable');
+}
+function limited(backend: string, kind: 'rate_limit' | 'exhausted'): void {
+  dbApi.setBackendCooldown(backend, Date.now() + HOUR, kind === 'rate_limit' ? 'five_hour' : null, true, kind);
+}
 function reset(): void {
-  for (const b of ['claude', 'codex', 'grok', romId, adaPersoId, adaProId, beaId]) clearBackendCooldown(b);
+  for (const b of ['claude', 'codex', 'grok', 'chatgpt-plan', romId, adaPersoId, adaProId, beaId]) clearBackendCooldown(b);
   setBackendBinaryAvailabilityForTest(() => true);
 }
 /** By series, not a global count: the alerts of the tests above land
@@ -67,26 +77,26 @@ function strandedAlerts(seriesId: string) {
     .filter((n) => n.title.startsWith('Orchestrator stopped') && (n.body ?? '').includes(seriesId));
 }
 
-test('the incident: a pilot dry on its account, its rule naming that account, moves to the host sign-in, same model', () => {
+test('the incident: a pilot down on its account, its rule naming that account, moves to the host sign-in, same model', () => {
   reset();
   const seriesId = randomUUID();
   dbApi.setSeriesFallback(seriesId, 'orchestrator', romId, 'opus');
-  dry(romId);
+  down(romId);
   const target = fallbackFor(romId, { seriesId, scope: 'orchestrator', fromModel: 'opus', missionOwnerUserId: rom.id });
   assert.deepEqual(target, { backend: 'claude', model: 'opus' });
 });
 
-test('a pilot whose default connection is dry too moves to another account of its owner', () => {
+test('a pilot whose default connection is down too moves to another account of its owner', () => {
   reset();
-  dry(adaPersoId);
+  down(adaPersoId);
   const target = fallbackFor(adaPersoId, { seriesId: null, scope: 'orchestrator', fromModel: 'opus', missionOwnerUserId: ada.id });
   assert.deepEqual(target, { backend: adaProId, model: 'opus' });
 });
 
 test('a granted account counts as the owner\'s; another user\'s account never does', () => {
   reset();
-  dry(adaPersoId);
-  dry(adaProId);
+  down(adaPersoId);
+  down(adaProId);
   // Equivalence and the global setting out of reach: only accounts remain.
   setBackendBinaryAvailabilityForTest((b) => b.startsWith('claude'));
   const scope = { seriesId: null, scope: 'orchestrator' as const, fromModel: 'opus', missionOwnerUserId: ada.id };
@@ -126,7 +136,7 @@ test('an unknown owner tries no account, the automatic levels still apply', () =
 
 test('the wake paths take the same way out', async () => {
   reset();
-  dry(adaPersoId);
+  down(adaPersoId);
   // A resumed pilot: its row already carries the account.
   assert.equal(
     (await redirectIfStillDry(adaPersoId, { seriesId: null, scope: 'orchestrator', fromModel: 'opus', missionOwnerUserId: ada.id }))?.backend,
@@ -219,10 +229,10 @@ function seedSeries(pilotAgent: string, pilotBackend: string, owner: string): { 
   return { seriesId, pilotId };
 }
 
-test('a dead pilot on a dry account is repointed to its owner\'s other connection; one notice, to the series\' pilot', async () => {
+test('a dead pilot on a down account is repointed to its owner\'s other connection; one notice, to the series\' pilot', async () => {
   reset();
-  dry(romId);
-  dry('grok');
+  down(romId);
+  down('grok');
   const { seriesId, pilotId } = seedSeries('p1.main', romId, rom.id);
   // One switchover per task that died on the dry backend, in the same second.
   await Promise.all([0, 1, 2, 3].map(() => switchSeriesToFallback(seriesId, {
@@ -250,4 +260,71 @@ test('a pilot left in place is announced as such', async () => {
   assert.equal(notices.length, 1);
   assert.equal(notices[0]!.title, 'Quota exhausted — tasks switched, orchestrator NOT moved');
   assert.match(notices[0]!.body, /Orchestrator: NOT moved/);
+});
+
+// R1 (OpenAI terms audit, 2026-11-28): a usage limit is never got around by
+// moving to another account of the same provider, nor between codex and
+// chatgpt-plan, which draw on the same ChatGPT pool. Another provider, or a
+// hard stop, stays allowed.
+for (const kind of ['rate_limit', 'exhausted'] as const) {
+  test(`R1 ${kind}: a pilot at its limit never moves to another account of its provider (wrong: claude@A -> claude@B)`, () => {
+    reset();
+    limited(adaPersoId, kind);
+    const scope = { seriesId: null, scope: 'orchestrator' as const, fromModel: 'opus', missionOwnerUserId: ada.id };
+    setBackendBinaryAvailabilityForTest((b) => b.startsWith('claude'));
+    assert.equal(fallbackFor(adaPersoId, scope), null, 'only claude connections left: a hard stop');
+    setBackendBinaryAvailabilityForTest(() => true);
+    const target = fallbackFor(adaPersoId, scope);
+    assert.ok(target, 'another provider is still allowed');
+    assert.ok(!target.backend.startsWith('claude'), `moved to ${target.backend}`);
+  });
+
+  test(`R1 ${kind}: the incident at a limit goes to another provider, not to the host's claude sign-in`, () => {
+    reset();
+    const seriesId = randomUUID();
+    dbApi.setSeriesFallback(seriesId, 'orchestrator', romId, 'opus');
+    limited(romId, kind);
+    assert.equal(
+      fallbackFor(romId, { seriesId, scope: 'orchestrator', fromModel: 'opus', missionOwnerUserId: rom.id })?.backend,
+      'codex',
+    );
+  });
+
+  test(`R1 ${kind}: even a declared fallback onto another account of the same provider is skipped`, () => {
+    reset();
+    limited(adaPersoId, kind);
+    const seriesId = randomUUID();
+    dbApi.setSeriesFallback(seriesId, 'orchestrator', adaProId, 'opus');
+    const pilot = fallbackFor(adaPersoId, { seriesId, scope: 'orchestrator', fromModel: 'opus', missionOwnerUserId: ada.id });
+    assert.notEqual(pilot?.backend, adaProId);
+    assert.ok(!pilot?.backend.startsWith('claude'));
+    const task = fallbackFor(adaPersoId, { seriesId: null, scope: 'code', fromModel: 'opus', ownerUserId: ada.id }, { backend: adaProId, model: 'opus' });
+    assert.equal(task, null, 'a task override naming the sister account does not move it either');
+  });
+
+  test(`R1 ${kind}: codex and chatgpt-plan share one ChatGPT pool, so neither is a fallback for the other`, () => {
+    reset();
+    for (const [from, to] of [['codex', 'chatgpt-plan'], ['chatgpt-plan', 'codex']] as const) {
+      limited(from, kind);
+      const scope = { seriesId: null, scope: 'code' as const, fromModel: 'gpt-5' };
+      assert.notEqual(fallbackFor(from, scope, { backend: to, model: null })?.backend, to, `${from} -> ${to} by override`);
+      assert.notEqual(fallbackFor(from, scope)?.backend, to, `${from} -> ${to} by equivalence or the global setting`);
+      clearBackendCooldown(from);
+    }
+  });
+}
+
+test('R1: a pilot stranded by a usage limit is told why, and never advised to sign in another account of that provider', async () => {
+  reset();
+  limited(romId, 'rate_limit');
+  setBackendBinaryAvailabilityForTest((b) => b.startsWith('claude'));
+  assert.equal(fallbackFor(romId, { seriesId: 'r1limit-series', scope: 'orchestrator', fromModel: 'opus', missionOwnerUserId: rom.id }), null);
+  await waitUntil(() => strandedAlerts('r1limit-series').length > 0, 'the stranded-pilot alert');
+  const alert = strandedAlerts('r1limit-series')[0]!;
+  assert.match(alert.message_code ?? '', /orchestrator_stranded_limit/);
+  assert.match(alert.body ?? '', /usage limit/);
+  assert.match(alert.body ?? '', /does not switch to another claude account/);
+  assert.doesNotMatch(alert.body ?? '', /sign in another claude account/);
+  assert.match(alert.body ?? '', /timon series fallback set --series r1limit-series --scope orchestrator/);
+  setBackendBinaryAvailabilityForTest(() => true);
 });

@@ -1,0 +1,57 @@
+/**
+ * Which backends draw on the same usage quota, and what a usage limit forbids
+ * (OpenAI terms audit of 2026-11-28, R1 and R3).
+ *
+ * R1. A usage limit is never got around by moving to another account of the
+ * same provider: the providers' terms forbid "rotating accounts, or otherwise
+ * bypassing usage limits". The accounts of one provider share its name
+ * (`claude`, `claude@k3f9…`), and a profile that measures its quota on another
+ * backend (`usageFrom`: chatgpt-plan on codex, the same ChatGPT pool) counts as
+ * that backend. Another provider stays a fair fallback, and so does a stop.
+ *
+ * R3. On the ChatGPT pool, no real model call is made to find out whether a
+ * limit is over ("Pause new requests … Do not … infer a reset time from this
+ * code alone"): only the usage reading, which calls no model, or a person's own
+ * gesture may release it (`backendStillDry`).
+ */
+import { catalogBackend } from './catalog.js';
+import { splitBackendInstance } from './instance-id.js';
+
+/** Shared pools known even before the catalogue is loaded (profile.js `usageFrom`). */
+const KNOWN_SHARED_POOLS: Readonly<Record<string, string>> = { 'chatgpt-plan': 'codex' };
+
+/** Pools on which no trial spawn tests a usage limit (R3). */
+const NO_TRIAL_SPAWN_POOLS: ReadonlySet<string> = new Set(['codex']);
+
+/** The quota pool a backend or account instance draws on: its provider, or
+ *  the backend its quota is measured on. Null for no name. */
+export function quotaPool(name: string | null | undefined): string | null {
+  if (!name) return null;
+  const { backend } = splitBackendInstance(name);
+  let shared: string | undefined;
+  try {
+    shared = catalogBackend(backend)?.usageFrom;
+  } catch {
+    shared = undefined;
+  }
+  shared ??= KNOWN_SHARED_POOLS[backend];
+  return shared ? splitBackendInstance(shared).backend : backend;
+}
+
+/** Whether two names draw on one quota pool (two accounts of one provider, codex and chatgpt-plan). */
+export function sameQuotaPool(a: string | null | undefined, b: string | null | undefined): boolean {
+  const pa = quotaPool(a);
+  return pa !== null && pa === quotaPool(b);
+}
+
+/** A cooldown that records a usage limit: a full quota window, or no credit left.
+ *  A circuit-breaker outage (`unavailable`) is not one. */
+export function isUsageLimitKind(kind: string | null | undefined): boolean {
+  return kind === 'rate_limit' || kind === 'exhausted';
+}
+
+/** Whether a usage limit on this backend may be tested by a real spawn (R3). */
+export function trialSpawnAllowedAfterLimit(name: string | null | undefined): boolean {
+  const pool = quotaPool(name);
+  return pool === null || !NO_TRIAL_SPAWN_POOLS.has(pool);
+}
