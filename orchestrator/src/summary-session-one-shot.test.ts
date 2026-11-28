@@ -16,7 +16,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -173,6 +173,50 @@ test('a usage limit noted while the session handshake runs refuses the prompt, t
     assert.equal(launches.length, before + 1, 'the session was opened');
     await stopped(launches.at(-1)!.child);
   } finally {
+    dbApi.clearBackendCooldown('opencode');
+  }
+});
+
+test('a fenced one-shot refused before its prompt leaves no fence policy behind (wrong: the policy stays until the next daemon start)', async () => {
+  const { dbApi } = await import('./db.js');
+  const { OneShotAtLimitError } = await import('./summary.js');
+  const { TIMON_HOME } = await import('./paths.js');
+  process.env.TIMON_SESSION_ONE_SHOT_OPEN_MS = String(OPEN_MS);
+  invalidateSettingsCache();
+  agentEnv = {};
+  // A stand-in fence that is ready on any OS: it writes its policy as the real ones do, and wraps nothing.
+  const written: string[] = [];
+  const previous = host.fence;
+  host.fence = {
+    mechanism: 'landlock',
+    probe: () => ({ available: true, abi: 4 }),
+    wrap: (_policy, cmd, args, policyFile) => {
+      mkdirSync(dirname(policyFile), { recursive: true });
+      writeFileSync(policyFile, 'policy');
+      written.push(policyFile);
+      return { cmd, args: [...args] };
+    },
+    witness: async () => ({ ran: true, status: 0, stderr: '' }),
+  } as NonNullable<typeof host.fence>;
+  try {
+    await assert.rejects(
+      oneShotPrompt('acme.summarizer', cfg, 'hello', 'Summarize.', undefined, undefined, (opts) => {
+        if (!opts?.checkOnly) dbApi.setBackendCooldown('opencode', Date.now() + 3_600_000, null, false, 'rate_limit');
+      }),
+      (err: unknown) => err instanceof OneShotAtLimitError,
+    );
+    assert.equal(written.length, 1, 'control: the launch was fenced and its policy written');
+    assert.ok(written[0]!.startsWith(join(TIMON_HOME, 'run', 'fence')));
+    assert.equal(existsSync(written[0]!), false, 'the refused launch removed its policy');
+    await stopped(launches.at(-1)!.child);
+    // The normal end of a fenced one-shot removes it the same way.
+    dbApi.clearBackendCooldown('opencode');
+    assert.equal(await oneShotPrompt('acme.summarizer', cfg, 'hello', 'Summarize.'), 'Hello');
+    assert.equal(written.length, 2);
+    assert.equal(existsSync(written[1]!), false, 'a finished one-shot removed its policy');
+    await stopped(launches.at(-1)!.child);
+  } finally {
+    if (previous) host.fence = previous; else delete host.fence;
     dbApi.clearBackendCooldown('opencode');
   }
 });

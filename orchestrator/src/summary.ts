@@ -41,7 +41,7 @@ import { findHeldUsageLimit } from './backends/quota-pool.js';
 import { recordOneShotProcess } from './mission-fence-state.js';
 import type { LaunchProvenance } from './launch-boundary.js';
 import { insidePersonRequest } from './mission-autonomy.js';
-import { fenceMissionCommand, launchPrecheck } from './resources.js';
+import { fenceMissionCommand, launchPrecheck, releaseFencePolicy, type MissionFenceOutcome } from './resources.js';
 import type { BuildSpawnOpts, SpawnResult } from './backends/types.js';
 
 const SUMMARY_SYSTEM_PROMPT = `You compress a conversation transcript so \
@@ -393,10 +393,14 @@ async function runOneShot(
   // mission's is (`agent.ts`). The seal issues no token — there is no mission to
   // issue one for; a reference to it that reached the process would read empty.
   const seal = backendTrust(backend.name) === 'core' ? null : openLaunchSeal(missionId, backend.name, spawnOpts, () => '');
-  // The launch is throwaway: its references and its folder go with it, whatever ends it.
+  // The launch is throwaway: its references, its folder and the policy of its
+  // fence go with it, whatever ends it (a prompt refused after the handshake included).
+  let fenced: MissionFenceOutcome | null = null;
   const release = (): void => {
     if (seal) closeLaunchSeal(seal);
     disposeProviderScratch(missionId);
+    releaseFencePolicy(fenced);
+    fenced = null;
   };
   let spec: SpawnResult;
   try {
@@ -409,7 +413,7 @@ async function runOneShot(
     throw err;
   }
   // Unattended: wrapped by the fence (read-only workspace: a summary writes nothing), or refused.
-  let launch: { cmd: string; args: string[] };
+  let launch: { cmd: string; args: string[]; fence?: MissionFenceOutcome | null };
   try {
     launch = provenance.attended
       ? { cmd: spec.cmd, args: spec.args }
@@ -425,6 +429,7 @@ async function runOneShot(
     release();
     throw err;
   }
+  fenced = launch.fence ?? null;
   // A session-driven agent (ACP) answers nothing until a client writes the handshake: read as lines, it
   // waited for one until the timeout (TIM-0129). Its own driver runs the one-shot instead.
   if (backend.openSession) {

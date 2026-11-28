@@ -113,6 +113,25 @@ export function foreignPoolHolds<T extends CooldownLike>(name: string, rows: rea
     && usageLimitHoldApplies(name, row.backend));
 }
 
+/** Whether usage limits held on OTHER names can block `name`: the ChatGPT pool only. */
+export function holdsArePoolWide(name: string): boolean {
+  return !trialSpawnAllowedAfterLimit(name);
+}
+
+/**
+ * `findHeldUsageLimit` read from the registry. The other rows are listed only
+ * for a ChatGPT-pool backend; every other one asks for its own row alone.
+ */
+export function heldUsageLimitFor<T extends CooldownLike>(
+  name: string,
+  registry: { getBackendCooldown(name: string): T | undefined; listBackendCooldowns(): T[] },
+  now = Date.now(),
+): T | undefined {
+  if (holdsArePoolWide(name)) return findHeldUsageLimit(name, registry.listBackendCooldowns(), now);
+  const own = registry.getBackendCooldown(name);
+  return own && isUsageLimitKind(own.kind) && cooldownHeld(own, now) ? own : undefined;
+}
+
 /**
  * The held usage-limit cooldown that blocks `name`, if any.
  * Shared by one-shot refusal (`summary.ts`) and spawn/live-send (`backendStillDry`).

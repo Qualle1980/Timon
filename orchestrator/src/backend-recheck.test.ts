@@ -457,3 +457,25 @@ test('redirectIfStillDry: an exclusion the probe disproves redirects nowhere', a
     } finally { clean(); setUsageProbeForTest(null); }
   });
 }
+
+test('only a ChatGPT-pool backend reads the other rows (wrong: a healthy claude send lists the whole cooldown table)', async () => {
+  for (const b of ['claude', 'codex', 'chatgpt-plan']) dbApi.clearBackendCooldown(b);
+  setUsageProbeForTest(async () => null);
+  const real = dbApi.listBackendCooldowns;
+  let lists = 0;
+  dbApi.listBackendCooldowns = ((...args: []) => { lists++; return real.apply(dbApi, args); }) as typeof real;
+  try {
+    assert.equal(await backendStillDry('claude', { claimTrial: true }), false);
+    sideline('claude', 1_000);
+    assert.equal(await backendStillDry('claude', { claimTrial: true }), true, 'its own row still refuses it');
+    assert.equal(lists, 0, 'claude asks for its own row only');
+    assert.equal(await backendStillDry('codex', { claimTrial: true }), false);
+    assert.ok(lists > 0, 'codex still looks at its pool');
+    sideline('chatgpt-plan', 1_000);
+    assert.equal(await backendStillDry('codex', { claimTrial: true }), true, 'and a pool member\'s hold still refuses it');
+  } finally {
+    dbApi.listBackendCooldowns = real;
+    for (const b of ['claude', 'codex', 'chatgpt-plan']) dbApi.clearBackendCooldown(b);
+    setUsageProbeForTest(null);
+  }
+});

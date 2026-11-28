@@ -39,7 +39,7 @@ import { asBackendName, getBackend, type BackendName } from './backends/index.js
 import type { AccountUsage } from './backends/types.js';
 import { getBackendUsage } from './usage.js';
 import { messageTime } from './message-dates.js';
-import { cooldownHeld, foreignPoolHolds, isUsageLimitKind, trialSpawnAllowedAfterLimit, usageReadingFrom } from './backends/quota-pool.js';
+import { cooldownHeld, foreignPoolHolds, holdsArePoolWide, isUsageLimitKind, trialSpawnAllowedAfterLimit, usageReadingFrom } from './backends/quota-pool.js';
 import { insidePersonRequest } from './mission-autonomy.js';
 
 /** Minimum gap between two real tests of the same sidelined backend. */
@@ -152,7 +152,9 @@ export async function backendStillDry(
   // clear or move it (codex@B's probe reads B's sign-in, never A's). Only the
   // own row goes through the probe and the trial below, and `name` is admitted
   // only when no hold at all remains.
-  const foreignHeld = (): boolean => foreignPoolHolds(name, dbApi.listBackendCooldowns()).length > 0;
+  // Only the ChatGPT pool has foreign holds: any other backend reads its own row alone.
+  const poolWide = holdsArePoolWide(name);
+  const foreignHeld = (): boolean => poolWide && foreignPoolHolds(name, dbApi.listBackendCooldowns()).length > 0;
   const own = await ownRowStillDry(name, foreignHeld, opts);
   return own || foreignHeld();
 }

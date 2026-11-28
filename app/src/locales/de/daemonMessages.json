@@ -2,7 +2,7 @@
   "daemonMessages": {
     "backend_no_credit": {
       "title": "Backend {backend}: kein Guthaben mehr",
-      "body": "`{backend}` antwortet mit einem Zahlungsfehler (HTTP 402 / Guthaben aufgebraucht): Das Konto hat kein Guthaben mehr.\n\nAnders als ein Nutzungslimit **öffnet sich das nicht von selbst**: Das Konto muss aufgeladen werden.\n\n- {estimated, select, yes {Backend zurückgestellt, bis eine Verbrauchsabfrage das Konto wieder offen meldet oder du selbst an es sendest.} other {Backend zurückgestellt bis {until, date, medium} {until, time, short} (oder bis ein Turn darauf wieder gelingt).}}\n- Missionen und Tasks, die davon abhängen, wechseln auf ihren Fallback-Plan."
+      "body": "`{backend}` antwortet mit einem Zahlungsfehler (HTTP 402 / Guthaben aufgebraucht): Das Konto hat kein Guthaben mehr.\n\nAnders als ein Nutzungslimit **öffnet sich das nicht von selbst**: Das Konto muss aufgeladen werden.\n\n- {estimated, select, yes {Backend zurückgestellt, bis du das Konto aufgeladen hast und danach selbst an es sendest: Timon probiert es nicht von sich aus, und ein Turn, der darauf gelingt, hebt die Sperre auf.} other {Backend zurückgestellt bis {until, date, medium} {until, time, short} (oder bis ein Turn darauf wieder gelingt).}}\n- Missionen und Tasks, die davon abhängen, wechseln auf ihren Fallback-Plan."
     },
     "orchestrator_stranded_limit": {
       "title": "Orchestrator gestoppt: {backend} hat sein Nutzungslimit erreicht",

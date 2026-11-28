@@ -10,7 +10,7 @@
 import { createTestAccount } from '../tests/helpers/accounts.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -25,7 +25,7 @@ await import('../tests/helpers/paid-license.js');
 const { db, dbApi } = await import('./db.js');
 const accounts = await import('./backends/accounts.js');
 const { invalidateSettingsCache } = await import('./settings.js');
-const { fallbackFor, redirectIfStillDry, switchSeriesToFallback, clearBackendCooldown, backendResumeRoute } = await import('./backend-fallback.js');
+const { fallbackFor, redirectIfStillDry, redirectTaskSpawn, switchSeriesToFallback, clearBackendCooldown, backendResumeRoute } = await import('./backend-fallback.js');
 const { setBackendBinaryAvailabilityForTest } = await import('./backends/binary-check.js');
 const { systemMissionId } = await import('./notify.js');
 const { quietWindow, waitUntil } = await import('../tests/helpers/wait-until.js');
@@ -389,12 +389,87 @@ test('402 alert on the ChatGPT pool: an estimate is never shown as the end of th
   noteBackendRateLimit('codex', { kind: 'exhausted', pending: false, resetsAt: null, window: null } as never);
   const alerts = queuedAlerts(title);
   assert.equal(alerts.length, before + 1, 'one alert');
-  assert.doesNotMatch(alerts[0]!.body, /sidelined until (?!a usage reading)/, "no time shown as the end");
+  assert.doesNotMatch(alerts[0]!.body, /sidelined until (?!you top up)/, "no time shown as the end");
   assert.equal(alerts[0]!.params?.estimated, 'yes');
+  // The real way out: no usage reading lifts a 402 hold (wrong: "until a usage reading shows the account open").
+  assert.doesNotMatch(alerts[0]!.body, /usage reading/);
+  assert.match(alerts[0]!.body, /top up the account and then send to it yourself/);
+  for (const [locale, reading, send] of [['en', /usage reading/, /send to it yourself/], ['de', /Verbrauchsabfrage/, /selbst an es sendest/], ['fr', /lecture de l’usage/, /écriviez vous-même/]] as const) {
+    const file = new URL(`../../app/src/locales/${locale}/daemonMessages.json`, import.meta.url);
+    const text = (JSON.parse(readFileSync(file, 'utf8')) as { daemonMessages: { backend_no_credit: { body: string } } }).daemonMessages.backend_no_credit.body;
+    assert.doesNotMatch(text, reading, `${locale}: no usage reading promised for a 402`);
+    assert.match(text, send, `${locale}: says to send again after the top-up`);
+  }
   // Another provider: the time it shows does end the hold, so it stays.
   noteBackendRateLimit('grok', { kind: 'exhausted', pending: false, resetsAt: null, window: null } as never);
   const grok = queuedAlerts('Backend grok: no credit left')[0]!;
-  assert.match(grok.body, /sidelined until (?!a usage reading)/);
+  assert.match(grok.body, /sidelined until (?!you top up)/);
   assert.equal(grok.params?.estimated, 'no');
   reset();
+});
+
+test('a reset-less 429 after an EXPIRED exact reset sets a new hold (wrong: the stale exact row discards it and the next launch goes out)', async () => {
+  reset();
+  const { noteBackendRateLimit } = await import('./backend-fallback.js');
+  const { cooldownHeld } = await import('./backends/quota-pool.js');
+  for (const backend of ['codex', 'grok']) {
+    // The provider's reset passed a minute ago; the row is still in the table.
+    dbApi.setBackendCooldown(backend, Date.now() - 60_000, 'five_hour', true, 'rate_limit');
+    noteBackendRateLimit(backend, { kind: 'rate_limit', pending: false, resetsAt: null, window: null, source: 'result' } as never);
+    const row = dbApi.getBackendCooldown(backend);
+    assert.ok(row && cooldownHeld(row), `${backend}: the fresh 429 holds the backend again`);
+    assert.ok(row.until > Date.now(), `${backend}: its end is ahead, not the passed reset`);
+  }
+  // Still held: an exact reset ahead is never replaced by an estimate.
+  const ahead = Date.now() + HOUR;
+  dbApi.setBackendCooldown('grok', ahead, 'five_hour', true, 'rate_limit');
+  noteBackendRateLimit('grok', { kind: 'rate_limit', pending: false, resetsAt: null, window: null, source: 'result' } as never);
+  assert.equal(dbApi.getBackendCooldown('grok')?.until, ahead);
+  assert.equal(dbApi.getBackendCooldown('grok')?.exact, 1);
+  reset();
+});
+
+test('R1 cascade: a sibling that runs on limited claude@A through its SERIES ROLE is not rotated onto claude@B (wrong: its source read from the task override or agent config alone)', async () => {
+  reset();
+  const seriesId = randomUUID();
+  const grokTask = randomUUID();
+  const roleTask = randomUUID();
+  dbApi.createTask(grokTask, 'volet on grok', 'p.coder', { type: 'code', seriesId, backendOverride: 'grok', modelOverride: null });
+  // No override of its own: dispatch launches it on the series role.
+  dbApi.createTask(roleTask, 'volet on the series role', 'p.coder', { type: 'code', seriesId });
+  dbApi.setSeriesRole(seriesId, 'code', adaPersoId, 'opus');
+  for (const id of [grokTask, roleTask]) dbApi.setTaskInterrupted(id, 'rate_limit', 'usage limit');
+  limited('grok', 'rate_limit');
+  limited(adaPersoId, 'rate_limit');
+  dbApi.setSeriesFallback(seriesId, 'code', adaProId, 'opus');
+  try {
+    await switchSeriesToFallback(seriesId);
+    assert.equal(dbApi.getTask(grokTask)?.backend_override, adaProId, 'the grok task moves to another provider');
+    assert.equal(dbApi.getTask(grokTask)?.status, 'PENDING');
+    assert.equal(dbApi.getTask(roleTask)?.backend_override ?? null, null, 'the series-role task is not rotated onto claude@B');
+    assert.equal(dbApi.getTask(roleTask)?.status, 'BLOCKED', 'nor requeued');
+  } finally {
+    reset();
+  }
+});
+
+test('R3 routing: a hold on chatgpt-plan keeps a codex task off codex (wrong: exact-name lookup says "reopened" and the spawn is refused again)', async () => {
+  reset();
+  const scope = { seriesId: null, scope: 'code' as const, fromModel: 'gpt-5', ownerUserId: null };
+  const declared = { backend: 'grok', model: null };
+  try {
+    for (const estimatePassed of [false, true]) {
+      // No row on codex itself: only its pool member is held (an estimate past its time still holds).
+      if (estimatePassed) dbApi.setBackendCooldown('chatgpt-plan', Date.now() - 1000, null, false, 'rate_limit');
+      else limited('chatgpt-plan', 'rate_limit');
+      assert.equal(backendResumeRoute('codex', scope, declared), 'fallback', 'the resume check sends it to its fallback');
+      assert.equal(backendResumeRoute('codex', scope, { backend: 'none', model: null }), null, 'with nowhere to go it keeps waiting, never "reopened"');
+      assert.equal((await redirectTaskSpawn('codex', scope, declared))?.backend, 'grok', 'the spawn is routed to the declared fallback');
+    }
+    // Outside the ChatGPT pool the lookup stays exact: claude@A held leaves claude@B open.
+    limited(adaPersoId, 'rate_limit');
+    assert.equal(backendResumeRoute(adaProId, { ...scope, fromModel: 'opus' }), 'reopened');
+  } finally {
+    reset();
+  }
 });

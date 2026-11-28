@@ -44,7 +44,7 @@ import { defaultEquivalentFallback } from './backends/equivalence.js';
 import { isAccountInstanceId, splitBackendInstance } from './backends/instance-id.js';
 import { getBackendAccount, setBackendAccountStatus } from './backends/accounts.js';
 import { launchBackendName, ownConnections, replaceMissionLaunch } from './backends/account-launch.js';
-import { cooldownHeld, estimateCannotRelease, isUsageLimitKind, sameQuotaPool } from './backends/quota-pool.js';
+import { cooldownHeld, estimateCannotRelease, heldUsageLimitFor, sameQuotaPool } from './backends/quota-pool.js';
 import type { RateLimitHit } from './rate-limit.js';
 import { hasProvenTurn, type BreakerTrip } from './backend-breaker.js';
 import { notifyUser } from './notify.js';
@@ -104,7 +104,9 @@ export function noteBackendRateLimit(backend: string | null | undefined, hit: Ra
   if (known) {
     // An estimate never touches an exact time already known, not even to push
     // it further out: the provider is the one who knows when its window reopens.
-    if (!exact && known.exact === 1) return;
+    // Only while that time still holds: past it, a 429 is a new limit, and the
+    // expired row must not discard it.
+    if (!exact && known.exact === 1 && cooldownHeld(known)) return;
     // Between two figures of equal quality we never shorten a running
     // cooldown: two successive hits on the same window would otherwise
     // announce an ever closer reopening.
@@ -143,8 +145,9 @@ function noteBackendExhausted(
   const alreadyKnown = known?.kind === 'exhausted' && cooldownHeld(known);
   if (alreadyKnown && known.until >= until) return;
   dbApi.setBackendCooldown(name, until, 'balance exhausted', false, 'exhausted');
-  // On the ChatGPT pool the estimate does not end the hold (R3): only a usage
-  // reading or a person's own send does, so no time is shown as its end.
+  // On the ChatGPT pool the estimate does not end the hold (R3), so no time is
+  // shown as its end. No usage reading lifts a 402 either (`backend-recheck.ts`
+  // probes `rate_limit` rows only): what does is a person's own send that succeeds.
   const estimated = estimateCannotRelease({ backend: name, until, exact: 0, kind: 'exhausted' });
   console.warn(
     `[fallback] backend ${name} has NO CREDIT LEFT (402) ` +
@@ -159,7 +162,7 @@ function noteBackendExhausted(
       'Unlike a usage limit, **this does not reopen on its own** — the account has to be topped up.',
       '',
       estimated
-        ? '- Backend sidelined until a usage reading shows the account open again, or you send to it yourself.'
+        ? '- Backend sidelined until you top up the account and then send to it yourself: Timon does not try it on its own, and a turn that succeeds on it lifts the hold.'
         : `- Backend sidelined until ${messageDateTime(until)} (or until a turn succeeds on it again).`,
       '- Missions and tasks that depend on it switch onto their fallback plan.',
     ].join('\n'),
@@ -549,13 +552,19 @@ export function fallbackFor(
   return null;
 }
 
-/** Whether `from` is sidelined by a usage limit (quota window or credit), the
+/** Whether `from` is held at a usage limit (quota window or credit; on the
+ *  ChatGPT pool, one recorded on any member: `heldUsageLimitFor`), the
  *  one case where its own quota pool is off limits (R1). */
 function usageLimited(from: string | null | undefined): boolean {
   const name = asBackendName(from);
-  if (!name) return false;
-  const row = dbApi.getBackendCooldown(name);
-  return !!row && cooldownHeld(row) && isUsageLimitKind(row.kind);
+  return !!name && heldUsageLimitFor(name, dbApi) !== undefined;
+}
+
+/** Whether a launch on `source` is refused now: its own exclusion, or a usage
+ *  limit held on its ChatGPT pool. The lookup of the launch guard
+ *  (`backendStillDry`), so routing and the guard cannot disagree. */
+function sidelinedForLaunch(source: string | null | undefined): boolean {
+  return isBackendCoolingDown(source) || usageLimited(source);
 }
 
 /** Last alert raised per dry backend, keyed to the end of its exclusion: one
@@ -708,7 +717,7 @@ export function redirectIfExhausted(
   scope?: FallbackScopeArg,
   taskOverride?: TaskFallbackOverride | null,
 ): FallbackTarget | null {
-  if (!isBackendCoolingDown(fallbackSource(backend, scope))) return null;
+  if (!sidelinedForLaunch(fallbackSource(backend, scope))) return null;
   return fallbackFor(backend, scope, taskOverride);
 }
 
@@ -789,7 +798,7 @@ export function backendResumeRoute(
   reopenedAt?: number | null,
 ): 'reopened' | 'fallback' | null {
   const source = fallbackSource(backend, scope);
-  if (!isBackendCoolingDown(source)) return 'reopened';
+  if (!sidelinedForLaunch(source)) return 'reopened';
   // Before the estimate below: `redirectTaskSpawn` reads the same row, and a
   // workable fallback is where that spawn goes.
   if (fallbackFor(backend, scope, taskOverride)) return 'fallback';
@@ -893,6 +902,8 @@ async function switchSeriesNow(seriesId: string, opts: SeriesSwitchOptions): Pro
   // of. Loading it at call time avoids wiring an import cycle at load time for
   // a path that only serves a quota outage.
   const { switchMissionBackend, loadConfig, logBackendSwitch } = await import('./agent.js');
+  // Lazy for the same reason: the dispatcher imports this module.
+  const { resolveTaskLlm } = await import('./dispatcher.js');
 
   /** The backend this agent actually uses today — the row's override if there
    *  is one, otherwise its config. Without this we would "switch over" an actor
@@ -1074,7 +1085,11 @@ async function switchSeriesNow(seriesId: string, opts: SeriesSwitchOptions): Pro
     // rotating accounts. It stays where it is, and stays blocked.
     const open = ofKey.filter((t) => t.status === 'PENDING' || t.status === 'BLOCKED');
     const rotates = (t: (typeof tasks)[number]): boolean => {
-      const from = fallbackSource(effective(t.backend_override, t.agent_name), { seriesId, scope: t.type, ownerUserId: t.owner_user_id ?? null });
+      // The backend dispatch would launch it on: task override, series role,
+      // project role, agent config (`resolveTaskLlm`), not the first and last alone.
+      let stored: string | null;
+      try { stored = resolveTaskLlm(t).backend; } catch { stored = effective(t.backend_override, t.agent_name); }
+      const from = fallbackSource(stored, { seriesId, scope: t.type, ownerUserId: t.owner_user_id ?? null });
       return usageLimited(from) && sameQuotaPool(target.backend, from);
     };
     const left = open.filter(rotates);
