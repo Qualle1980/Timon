@@ -39,7 +39,7 @@ import { asBackendName, getBackend, type BackendName } from './backends/index.js
 import type { AccountUsage } from './backends/types.js';
 import { getBackendUsage } from './usage.js';
 import { messageTime } from './message-dates.js';
-import { cooldownHeld, isUsageLimitKind, trialSpawnAllowedAfterLimit } from './backends/quota-pool.js';
+import { cooldownHeld, findHeldUsageLimit, isUsageLimitKind, trialSpawnAllowedAfterLimit } from './backends/quota-pool.js';
 import { insidePersonRequest } from './mission-autonomy.js';
 
 /** Minimum gap between two real tests of the same sidelined backend. */
@@ -137,11 +137,15 @@ export async function backendStillDry(
 ): Promise<boolean> {
   const name = asBackendName(backend);
   if (!name) return false;
-  const row = dbApi.getBackendCooldown(name);
+  // Usage-limit holds: ChatGPT pool-wide (codex ↔ chatgpt-plan ↔ @accounts);
+  // every other provider is exact-name only. Non-usage rows (breaker) stay exact.
+  const row = findHeldUsageLimit(name, dbApi.listBackendCooldowns())
+    ?? dbApi.getBackendCooldown(name);
   if (!row) return false;
+  const heldOn = row.backend;
   const now = Date.now();
   if (!cooldownHeld(row, now)) {
-    dbApi.clearBackendCooldown(name);
+    dbApi.clearBackendCooldown(heldOn);
     return false;
   }
   if (now - Math.max(row.noted_at, lastTrial.get(name) ?? 0) < RECHECK_INTERVAL_MS) return true;
@@ -150,17 +154,18 @@ export async function backendStillDry(
     const verdict = await probeOnce(name);
     // The registry may have moved while the probe ran: a turn that succeeded
     // cleared it, or a fresh failure re-recorded it. Its newest state wins.
-    const current = dbApi.getBackendCooldown(name);
+    const current = findHeldUsageLimit(name, dbApi.listBackendCooldowns())
+      ?? dbApi.getBackendCooldown(heldOn);
     if (!current) return false;
     if (current.noted_at !== row.noted_at) return cooldownHeld(current);
     if (verdict?.state === 'open') {
-      dbApi.clearBackendCooldown(name);
+      dbApi.clearBackendCooldown(current.backend);
       console.log(`[fallback] backend ${name}: usage probe shows its quota open — exclusion lifted`);
       return false;
     }
     if (verdict?.state === 'dry') {
       // Kept for display: the provider's reset time replaces the estimate.
-      dbApi.setBackendCooldown(name, verdict.resetsAt, verdict.window, true, 'rate_limit');
+      dbApi.setBackendCooldown(current.backend, verdict.resetsAt, verdict.window, true, 'rate_limit');
       console.warn(
         `[fallback] backend ${name}: usage probe confirms ${verdict.window} full ` +
         `— sidelined until ${messageTime(verdict.resetsAt)}`,

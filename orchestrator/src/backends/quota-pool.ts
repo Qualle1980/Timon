@@ -57,7 +57,7 @@ export function trialSpawnAllowedAfterLimit(name: string | null | undefined): bo
 }
 
 /** The fields of a `backend_cooldowns` row the hold rule reads. */
-type CooldownLike = { backend: string; until: number; exact: number; kind: string };
+export type CooldownLike = { backend: string; until: number; exact: number; kind: string };
 
 /**
  * Whether Timon's own ESTIMATE of a reset is not allowed to end this limit
@@ -73,4 +73,29 @@ export function estimateCannotRelease(row: CooldownLike): boolean {
  *  `until`, or past an estimate that cannot release it. */
 export function cooldownHeld(row: CooldownLike, now = Date.now()): boolean {
   return row.until > now || estimateCannotRelease(row);
+}
+
+/**
+ * Whether a usage-limit hold recorded on `heldBackend` also blocks `requested`.
+ * ChatGPT pool only (codex, chatgpt-plan and their @accounts): pool-wide.
+ * Every other backend: exact name only (claude@A held leaves claude@B open).
+ */
+export function usageLimitHoldApplies(requested: string, heldBackend: string): boolean {
+  if (requested === heldBackend) return true;
+  const pool = quotaPool(requested);
+  return pool !== null && NO_TRIAL_SPAWN_POOLS.has(pool) && sameQuotaPool(requested, heldBackend);
+}
+
+/**
+ * The held usage-limit cooldown that blocks `name`, if any.
+ * Shared by one-shot refusal (`summary.ts`) and spawn/live-send (`backendStillDry`).
+ */
+export function findHeldUsageLimit<T extends CooldownLike>(
+  name: string,
+  rows: readonly T[],
+  now = Date.now(),
+): T | undefined {
+  return rows.find(
+    (row) => isUsageLimitKind(row.kind) && cooldownHeld(row, now) && usageLimitHoldApplies(name, row.backend),
+  );
 }

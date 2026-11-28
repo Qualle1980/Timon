@@ -223,6 +223,52 @@ test('402 and circuit breaker are not settled by a usage window: the spawn is th
     assert.deepEqual(asked, ['codex']);
     assert.equal(dbApi.getBackendCooldown('codex'), undefined, 'released by the usage reading');
   });
+
+  // R3 pool-wide spawn guard: a hold on one ChatGPT-pool member blocks every
+  // other member through backendStillDry (spawnTurn start check + live-send).
+  test('R3 pool: chatgpt-plan held also dries codex (wrong: codex starts while chatgpt-plan is held)', async () => {
+    sideline('chatgpt-plan', STALE);
+    countingProbe(null);
+    try {
+      assert.equal(await backendStillDry('codex', { claimTrial: true }), true);
+      assert.equal(await backendStillDry('codex', { claimTrial: false }), true);
+      assert.ok(dbApi.getBackendCooldown('chatgpt-plan'), 'the hold stays on chatgpt-plan');
+      assert.equal(dbApi.getBackendCooldown('codex'), undefined, 'no separate codex row');
+    } finally {
+      dbApi.clearBackendCooldown('chatgpt-plan');
+      dbApi.clearBackendCooldown('codex');
+    }
+  });
+
+  test('R3 pool: codex@A held also dries codex@B (wrong: codex@B starts while codex@A is held)', async () => {
+    const a = pooled[2]!;
+    const b = accountInstance(createBackendAccount({ backend: 'codex', name: 'R3-B', ownerUserId: null }));
+    sideline(a, STALE);
+    countingProbe(null);
+    try {
+      assert.equal(await backendStillDry(b, { claimTrial: true }), true);
+      assert.ok(dbApi.getBackendCooldown(a));
+      assert.equal(dbApi.getBackendCooldown(b), undefined);
+    } finally {
+      dbApi.clearBackendCooldown(a);
+      dbApi.clearBackendCooldown(b);
+    }
+  });
+
+  test('R3 pool: claude@A held leaves claude@B open (wrong: claude@B refused while only claude@A is held)', async () => {
+    const { createBackendAccount: makeClaude, accountInstance: claudeInst } = await import('./backends/accounts.js');
+    const a = claudeInst(makeClaude({ backend: 'claude', name: 'Pool-A', ownerUserId: null }));
+    const b = claudeInst(makeClaude({ backend: 'claude', name: 'Pool-B', ownerUserId: null }));
+    sideline(a, STALE);
+    countingProbe(null);
+    try {
+      assert.equal(await backendStillDry(b, { claimTrial: true }), false);
+      assert.ok(dbApi.getBackendCooldown(a));
+    } finally {
+      dbApi.clearBackendCooldown(a);
+      dbApi.clearBackendCooldown(b);
+    }
+  });
 }
 
 test('a record changed while the probe ran wins over the probe answer', async () => {

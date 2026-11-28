@@ -70,3 +70,34 @@ test('a circuit-breaker outage is no usage limit: the one-shot is not refused fo
     (err: unknown) => !(err instanceof OneShotAtLimitError),
   );
 });
+
+test('a limit on claude@A does not refuse a one-shot on claude@B (wrong: claude@B refused while only claude@A is held)', async () => {
+  const { createBackendAccount, accountInstance } = await import('./backends/accounts.js');
+  const a = accountInstance(createBackendAccount({ backend: 'claude', name: 'OneShot-A', ownerUserId: null }));
+  const b = accountInstance(createBackendAccount({ backend: 'claude', name: 'OneShot-B', ownerUserId: null }));
+  dbApi.setBackendCooldown(a, Date.now() + HOUR, '5h', false, 'rate_limit');
+  try {
+    await summarizeMission(missionWithTranscript(), { llm: { backend: b, model: null } });
+  } catch (err) {
+    assert.ok(!(err instanceof OneShotAtLimitError), 'claude@B must not inherit claude@A\'s usage-limit hold');
+  }
+});
+
+test('one-shot rechecks after prep (wrong: one-shot launches after a hold appears during preparation)', async () => {
+  const { getBackend } = await import('./backends/index.js');
+  const backend = getBackend('codex');
+  const orig = backend.buildSpawn.bind(backend);
+  backend.buildSpawn = async (opts) => {
+    // Hold appears while preparation is awaited — the first check already passed.
+    dbApi.setBackendCooldown('chatgpt-plan', Date.now() + HOUR, '5h', false, 'rate_limit');
+    return orig(opts);
+  };
+  try {
+    await assert.rejects(
+      summarizeMission(missionWithTranscript(), { llm: { backend: 'codex', model: null } }),
+      (err: unknown) => err instanceof OneShotAtLimitError,
+    );
+  } finally {
+    backend.buildSpawn = orig;
+  }
+});

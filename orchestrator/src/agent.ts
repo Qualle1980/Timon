@@ -97,7 +97,6 @@ import {
   noteBackendRateLimit,
   noteBackendUnavailable,
   clearBackendCooldown,
-  isBackendCoolingDown,
   interruptionForCooldown,
   cooldownReason,
   fallbackFor,
@@ -3265,8 +3264,10 @@ export async function sendToAgent(
   const live = running.get(missionId);
   if (live) {
     if (live.backend.persistentProcess) {
-      if (isBackendCoolingDown(live.backend.name)
-        && await backendStillDry(live.backend.name, { claimTrial: !live.turnActive })) {
+      // Pool-aware via backendStillDry (ChatGPT pool-wide; other providers exact).
+      // Do not gate on isBackendCoolingDown: that is exact-name only and would
+      // miss a hold recorded on another member of the same ChatGPT pool.
+      if (await backendStillDry(live.backend.name, { claimTrial: !live.turnActive })) {
         if (live.turnActive) return 'turn_in_flight';
         dbApi.setMissionInterrupted(missionId, interruptionForCooldown(live.backend.name));
         throw new BackendExhaustedError(live.backend.name);

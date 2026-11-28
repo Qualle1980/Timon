@@ -37,7 +37,7 @@ import { disposeProviderScratch } from './backends/provider-scratch.js';
 import { backendRunsReadOnlyTools, backendTrust } from './backends/registry.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
 import { runSessionOneShot } from './session-one-shot.js';
-import { cooldownHeld, isUsageLimitKind, sameQuotaPool } from './backends/quota-pool.js';
+import { findHeldUsageLimit } from './backends/quota-pool.js';
 import { recordOneShotProcess } from './mission-fence-state.js';
 import type { LaunchProvenance } from './launch-boundary.js';
 import { insidePersonRequest } from './mission-autonomy.js';
@@ -324,11 +324,9 @@ export class OneShotAtLimitError extends Error {
 }
 
 function refuseOneShotAtLimit(name: string): void {
-  // Pool-wide: codex and chatgpt-plan (and their accounts) share one ChatGPT quota, so a limit
-  // on one of them also holds a one-shot moved to the other (`oneShotTarget`).
-  const held = dbApi.listBackendCooldowns()
-    .find((row) => (row.backend === name || sameQuotaPool(row.backend, name)) && isUsageLimitKind(row.kind) && cooldownHeld(row));
-  if (held) throw new OneShotAtLimitError(name);
+  // ChatGPT pool only (codex, chatgpt-plan and @accounts): one shared quota.
+  // Every other backend is exact-name only (claude@A held leaves claude@B open).
+  if (findHeldUsageLimit(name, dbApi.listBackendCooldowns())) throw new OneShotAtLimitError(name);
 }
 
 async function runOneShot(
@@ -420,6 +418,14 @@ async function runOneShot(
         agent: agentName,
         missionId,
       }, { provenance, deferral });
+  } catch (err) {
+    release();
+    throw err;
+  }
+  // Recheck after preparation awaits: a limit noted while buildSpawn/fence ran
+  // must still refuse before any model call (session or line-based).
+  try {
+    refuseOneShotAtLimit(backend.name);
   } catch (err) {
     release();
     throw err;
