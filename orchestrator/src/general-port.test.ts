@@ -651,3 +651,55 @@ test('fix1 Nr. 5: a write that fails midway leaves no file and answers busy (wro
   assert.deepEqual(left, [], 'no turn folder left');
   assert.equal(generalStore.listInbox(generalId).length, 0, 'no receipt');
 });
+
+test('P16a-2: a person\'s General turn launches attended when the fence is unavailable on linux; a system turn stays refused', async () => {
+  // Wrong variant: the queue launches outside attendance, so the person's first General message
+  // is refused like any unattended wake (HTTP 202 with a failed turn, no process).
+  mode('on');
+  const host = getHost();
+  const previousFence = host.fence;
+  const platformDesc = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const { launchDeferralOf } = await import('./launch-deferrals.js');
+  const { pump } = await import('./general-port.js');
+  host.fence = {
+    mechanism: 'landlock',
+    probe: () => ({ available: false, reason: 'kernel without Landlock', abi: 0 }),
+    wrap: () => { throw new Error('never'); },
+    witness: async () => ({ ok: true as const }),
+  };
+  // Pin linux + defeat the test unfenced transition so unattended work is refused here.
+  Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' });
+  setSetting('TIMON_WINDOWS_UNATTENDED', 'block');
+  invalidateSettingsCache();
+  try {
+    const { userId, generalId } = person();
+    const before = children.length;
+    const r = await say(userId, 'attended general');
+    assert.ok(r.ok, 'person submit ok');
+    if (!r.ok) return;
+    missions.push(r.missionId!);
+    await waitUntil(() => state(r.turnId) === 'delivered', 'person turn delivered under unavailable fence');
+    assert.ok(children.length > before, 'a process started for the person');
+
+    const sysOwner = person();
+    const reserved = generalStore.reserveTurn({
+      id: randomUUID(), generalId: sysOwner.generalId, ownerUserId: sysOwner.userId, kind: 'system',
+      idemKey: null, fingerprint: null, surface: null, mode: null, inputText: 'system wake', now: Date.now(),
+    });
+    assert.equal(reserved.kind, 'reserved');
+    if (reserved.kind !== 'reserved') return;
+    const spawned = children.length;
+    await pump(sysOwner.generalId);
+    // launch_started is written before the fence decision, so a refusal reads uncertain (2.2).
+    assert.equal(state(reserved.turn.id), 'uncertain', 'system turn refused without a fence');
+    assert.equal(children.length, spawned, 'system turn launched nothing');
+    const sys = generalStore.getTurn(reserved.turn.id)!;
+    assert.ok(sys.missionId);
+    assert.equal(launchDeferralOf('mission', sys.missionId!)?.code, 'fence_unavailable');
+  } finally {
+    host.fence = previousFence;
+    Object.defineProperty(process, 'platform', platformDesc);
+    setSetting('TIMON_WINDOWS_UNATTENDED', null);
+    invalidateSettingsCache();
+  }
+});

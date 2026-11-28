@@ -18,6 +18,7 @@ import { durableTurnEnd, onSystemReceiptQueued, receiptOf, type GeneralTurnKey }
 import { composeChatTurn, discardChatAttachments, persistChatAttachments, type SkippedAttachment } from './chat-attachments.js';
 import { resolveReplyTo } from './reply-to.js';
 import { mainAgentName } from './main-agent.js';
+import { runAttendedByPerson } from './mission-autonomy.js';
 import { settingStr } from './settings.js';
 import type { UserEventOrigin } from './user-origin.js';
 import type { GeneralAttachment, GeneralInstance, TurnReceiptRow } from './general/store.js';
@@ -195,7 +196,11 @@ async function steerOnce(generalId: string, turnId: string): Promise<void> {
   if (!a || a.state !== 'delivered' || !a.missionId) return pumpOnce(generalId);
   try {
     const { text, presentation } = turnText(a.missionId, b);
-    const r = await steerMission(a.missionId, text, originOf(b), undefined, presentation, keyOf(b));
+    const steer = () => steerMission(a.missionId!, text, originOf(b), undefined, presentation, keyOf(b));
+    // A person's steer is attended like their message (P16a-2): the HTTP submit has returned.
+    const r = b.kind === 'person'
+      ? await runAttendedByPerson(a.missionId, steer, { userId: b.ownerUserId })
+      : await steer();
     const now = generalStore.getTurn(turnId)!;
     const aNow = generalStore.getTurn(a.id)!;
     if (r.general === 'uncertain' && now.state === 'reserved') {
@@ -265,34 +270,42 @@ async function deliver(generalId: string, turn: TurnReceiptRow): Promise<void> {
   try {
     let missionId = turn.missionId ?? instance.conversationMissionId;
     const row = missionId ? dbApi.getMission(missionId) : undefined;
-    if (!row) {
-      // Link without a mission row: spawn with the SAME id (never a second mission).
-      missionId = missionId ?? randomUUID();
-      generalStore.linkGeneralMission({ generalId, missionId, now });
+    // A person's queued turn must launch attended (P16a-2): the HTTP submit has already returned.
+    const launch = async (): Promise<void> => {
+      if (!row) {
+        // Link without a mission row: spawn with the SAME id (never a second mission).
+        missionId = missionId ?? randomUUID();
+        generalStore.linkGeneralMission({ generalId, missionId, now });
+        if (turn.state === 'reserved') settle(turn, 'reserved', { state: 'linked', missionId });
+        const agentName = instance.agentName ?? mainAgentName();
+        if (!agentName) throw new Error('no main agent');
+        // The mission acts for the person who owns the General, never with system identity.
+        // The first text is composed like every later one: its files (and a quote) reach the agent.
+        const first = turnText(missionId, turn);
+        await spawnAgent(agentName, first.text, { channel: 'general' }, {
+          missionId, general: keyOf(turn), origin: originOf(turn) ?? undefined, ownerUserId: instance.ownerUserId,
+          presentation: first.presentation,
+        });
+        return;
+      }
       if (turn.state === 'reserved') settle(turn, 'reserved', { state: 'linked', missionId });
-      const agentName = instance.agentName ?? mainAgentName();
-      if (!agentName) throw new Error('no main agent');
-      // The mission acts for the person who owns the General, never with system identity.
-      // The first text is composed like every later one: its files (and a quote) reach the agent.
-      const first = turnText(missionId, turn);
-      await spawnAgent(agentName, first.text, { channel: 'general' }, {
-        missionId, general: keyOf(turn), origin: originOf(turn) ?? undefined, ownerUserId: instance.ownerUserId,
-        presentation: first.presentation,
-      });
-      return;
+      const linked = generalStore.getTurn(turn.id)!;
+      const { text, presentation } = turnText(missionId!, linked);
+      // A message written in the thread continues it, session or not (as the chat route does).
+      const how = { general: keyOf(linked), replayContext: true };
+      const outcome = await sendToAgent(missionId!, text, undefined, originOf(linked), presentation, linked.inputText, how);
+      if (outcome === 'no_live_process') {
+        const resumed = await respawnWithResume(missionId!, text, undefined, originOf(linked), presentation, linked.inputText, how);
+        // Refused before any launch: the text reached no backend, the next turn must not wait on it.
+        if (!resumed) throw new Error('the conversation could not be resumed');
+      }
+      // 'turn_in_flight': the receipt stays linked; the next turn_complete of the mission retries.
+    };
+    if (turn.kind === 'person') {
+      await runAttendedByPerson(missionId ?? null, launch, { userId: turn.ownerUserId });
+    } else {
+      await launch();
     }
-    if (turn.state === 'reserved') settle(turn, 'reserved', { state: 'linked', missionId });
-    const linked = generalStore.getTurn(turn.id)!;
-    const { text, presentation } = turnText(missionId!, linked);
-    // A message written in the thread continues it, session or not (as the chat route does).
-    const how = { general: keyOf(linked), replayContext: true };
-    const outcome = await sendToAgent(missionId!, text, undefined, originOf(linked), presentation, linked.inputText, how);
-    if (outcome === 'no_live_process') {
-      const resumed = await respawnWithResume(missionId!, text, undefined, originOf(linked), presentation, linked.inputText, how);
-      // Refused before any launch: the text reached no backend, the next turn must not wait on it.
-      if (!resumed) throw new Error('the conversation could not be resumed');
-    }
-    // 'turn_in_flight': the receipt stays linked; the next turn_complete of the mission retries.
   } catch (err) {
     const cur = generalStore.getTurn(turn.id);
     if (cur && !TERMINAL.has(cur.state)) {
