@@ -69,6 +69,12 @@ const LEGACY_TOOLS = { ask_user: 'question', ask_series_plan: 'kanban_plan' };
 const LIST_REQUEST = process.env.TIMON_ASK_FORMS_ONLY !== '1';
 
 /**
+ * P13 S8 (D47): a General mission plans through `general_plan_submit`; the daemon refuses its
+ * `kanban_plan` form anyway, so it is neither listed nor callable there.
+ */
+const PLAN_FORM = process.env.TIMON_ASK_NO_PLAN_FORM !== '1';
+
+/**
  * What a form card is called by the orchestrator, the database and the UI. It
  * is NOT the tool's public name and did not follow its rename: every past
  * mission's events carry it, and they must replay as they were.
@@ -372,7 +378,7 @@ rl.on('line', async (line) => {
   if (msg.method === 'tools/list') {
     return send({
       jsonrpc: '2.0', id,
-      result: { tools: [...(LIST_REQUEST ? [REQUEST_TOOL] : []), QUESTION_TOOL, KANBAN_PLAN_TOOL] },
+      result: { tools: [...(LIST_REQUEST ? [REQUEST_TOOL] : []), QUESTION_TOOL, ...(PLAN_FORM ? [KANBAN_PLAN_TOOL] : [])] },
     });
   }
 
@@ -431,6 +437,12 @@ rl.on('line', async (line) => {
             isError: true,
             content: [{ type: 'text', text: decision?.message || 'user declined to answer' }],
           },
+        });
+      }
+      if (name === 'kanban_plan' && !PLAN_FORM) {
+        return send({
+          jsonrpc: '2.0', id,
+          result: { isError: true, content: [{ type: 'text', text: 'kanban_plan is not available to this mission: submit a plan with general_plan_submit' }] },
         });
       }
       if (name === 'kanban_plan') {

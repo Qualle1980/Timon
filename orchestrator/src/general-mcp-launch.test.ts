@@ -282,3 +282,21 @@ test('the product declares onlyMissionMcp for exactly the dialects whose launch 
   const declaring = Object.entries(BUILTIN_DECLARATIONS).filter(([, d]) => (d as { onlyMissionMcp?: true }).onlyMissionMcp === true).map(([id]) => id).sort();
   assert.deepEqual(declaring, ['chatgpt-plan', 'claude', 'codex', 'copilot', 'grok', 'llmtr']);
 });
+
+/** The `env` of each server in the claude `--mcp-config` payload. */
+function claudeServerEnv(run: Launch): Record<string, Record<string, string>> {
+  const value = run.args[run.args.indexOf('--mcp-config') + 1]!;
+  const payload = JSON.parse(value.trimStart().startsWith('{') ? value : readFileSync(value, 'utf8')) as {
+    mcpServers: Record<string, { env?: Record<string, string> }>;
+  };
+  return Object.fromEntries(Object.entries(payload.mcpServers).map(([name, s]) => [name, s.env ?? {}]));
+}
+
+test('P13 S8: a General mission\'s Timon servers start with the General profile; an ordinary mission keeps the whole list (wrong: every mission slim, or the General full)', async () => {
+  const gen = claudeServerEnv(await launch('claude.general', true));
+  assert.equal(gen.timon?.TIMON_MCP_PROFILE, 'general');
+  assert.equal(gen.timon_ask?.TIMON_ASK_NO_PLAN_FORM, '1');
+  const plain = claudeServerEnv(await launch('claude.general', false));
+  assert.equal(plain.timon?.TIMON_MCP_PROFILE, undefined);
+  assert.equal(plain.timon_ask?.TIMON_ASK_NO_PLAN_FORM, undefined);
+});

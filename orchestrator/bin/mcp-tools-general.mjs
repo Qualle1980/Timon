@@ -145,6 +145,18 @@ export const tools = [
   },
 ];
 
+/**
+ * The General profile (P13 S8, D47/D48): what a General mission's `tools/list` shows next to the
+ * tools above. Closed and chosen by hand: every daemon request of these tools is a GET (checked
+ * against `src/general/guard.ts` by `general-mcp-profile.test.ts`); the docs tools read the local
+ * documentation. The route guard stays the authority at call time.
+ */
+export const GENERAL_READ_TOOLS = Object.freeze([
+  'agent_list', 'backends_list', 'docs_read', 'docs_search', 'kanban_get', 'kanban_list',
+  'memory_overview', 'memory_rule_list', 'memory_search', 'mission_search', 'mission_status',
+  'project_list', 'project_roles', 'project_todo_list', 'skill_list', 'workspace_list',
+]);
+
 /** Only the arguments a route takes: an unknown key would be refused by the daemon anyway. */
 function pick(args, keys) {
   const body = {};

@@ -1371,6 +1371,16 @@ const EXTRA_MODULES = [agentTools, missionTools, kanbanTools, projectTools, syst
 const EXTRA_HANDLERS = Object.assign({}, ...EXTRA_MODULES.map((m) => m.handlers));
 for (const m of EXTRA_MODULES) TOOLS.push(...m.tools);
 
+/**
+ * P13 S8 (D47): the names a profile shows, or null for no profile (the whole catalog). The daemon
+ * sets `TIMON_MCP_PROFILE=general` for a General mission; an unknown value shows nothing.
+ */
+function profileToolNames(profile) {
+  if (!profile) return null;
+  if (profile === 'general') return new Set([...generalTools.tools.map((t) => t.name), ...generalTools.GENERAL_READ_TOOLS]);
+  return new Set();
+}
+
 /** Context of the agent running inside this process (the stdio server). */
 function stdioContext() {
   return {
@@ -1839,4 +1849,4 @@ function readHostAvatar(ctx, file) {
   return readAvatarFile(file);
 }
 
-export { TOOLS, httpCaller, runTool, stdioContext, TextResult };
+export { TOOLS, httpCaller, profileToolNames, runTool, stdioContext, TextResult };

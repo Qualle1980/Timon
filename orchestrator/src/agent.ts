@@ -46,7 +46,7 @@ import { moduleActive } from './kernel/module-state.js';
 import { apiBaseUrl } from './api-url.js';
 import { bus, type AgentEventSnapshot } from './bus.js';
 import { redactDeep, redactText } from './secrets/redact.js';
-import { hostToolsEnabled, missionHostTools } from './host-tools/wiring.js';
+import { loadGeneralToolSource, missionToolPort, type GeneralToolSource } from './host-tools/general-tools.js';
 import { readSkillsContent, readSkillsAllowedTools } from './skills.js';
 import { describeSkill } from './skill-registry.js';
 import { listSkillFiles, remoteSkillFiles, REMOTE_SKILL_FILES_BUDGET, REMOTE_SKILL_FILES_PROMPT_BUDGET, skillFilesOnDisk } from './skill-files.js';
@@ -2496,6 +2496,11 @@ async function spawnTurn(args: {
   if (generalOnlyTimon && !backendRunsOnlyMissionMcp(backend.name)) {
     throw new GeneralBackendMcpError(backend.name);
   }
+  // P13 S8 (D44): a General on a backend without Timon's MCP (chatgpt-plan) gets the General tools
+  // through the session's host port; the source module is loaded here, the session opens sync.
+  const generalToolSource = generalOnlyTimon && !backendCapabilities(backend.name).timonMcp
+    ? await loadGeneralToolSource()
+    : null;
   // A pre-allow the CLI will drop must not fail in silence: an autonomous
   // mission would only show it as a denied card in the daemon log.
   reportInertShellPreallow({
@@ -2637,6 +2642,7 @@ async function spawnTurn(args: {
       }),
       remote,
       launchObserver,
+      generalToolSource,
     );
   } else if (launched) {
     // The agent may not hand its own environment on to the MCP servers it starts,
@@ -6635,6 +6641,7 @@ function openMissionSession(
   open: (host: RemoteSessionHost) => SessionDriver,
   remote?: RemoteMissionHandle,
   launch?: TurnLaunchObserver,
+  generalToolSource: GeneralToolSource | null = null,
 ): MissionSession {
   const { missionId, agentName, handle, backend } = agent;
   const enrich = backend.enrichEvent;
@@ -6669,16 +6676,16 @@ function openMissionSession(
     if (!agent.terminationIntent) agent.terminationIntent = 'bounced';
     try { handle.stop(); } catch { /* already dead: the exit handler does the rest */ }
   };
-  // P11: host tools only when a person turned them on; bound to this mission.
-  const hostTools = hostToolsEnabled()
-    ? missionHostTools({
-      missionId,
-      agentName,
-      // Loaded here, not at module load: `permissions.ts` imports this file.
-      requestPermission: async (input) => (await import('./permissions.js')).requestPermission(input),
-      isUnattended: hostToolMissionUnattended,
-    })
-    : null;
+  // P11: host tools only when a person turned them on (read-only for a General mission); P13 S8:
+  // the General tools for a General on a backend without Timon's MCP. Bound to this mission.
+  const hostTools = missionToolPort({
+    missionId,
+    agentName,
+    // Loaded here, not at module load: `permissions.ts` imports this file.
+    requestPermission: async (input) => (await import('./permissions.js')).requestPermission(input),
+    isUnattended: hostToolMissionUnattended,
+    generalSource: generalToolSource,
+  });
   const host: RemoteSessionHost = {
     ...(hostTools ? { tools: hostTools.tools, callTool: hostTools.callTool } : {}),
     // P12 S7: same predicate as the host tools; a missing row counts as unattended.

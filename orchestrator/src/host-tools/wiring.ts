@@ -58,13 +58,15 @@ export function hostToolsEnabled(): boolean {
   return settingBool(HOST_TOOLS_SETTING) === true;
 }
 
-/** Every stage-1 tool, version 1. No push, no remote, no shell. */
-export function createHostToolRegistry(): ToolRegistry {
+/**
+ * Every stage-1 tool, version 1. No push, no remote, no shell. `readOnly` (a General
+ * mission, P13 S8 D46): the side-effect-free ones only, a write tool is not even offered.
+ */
+export function createHostToolRegistry(opts: { readOnly?: boolean } = {}): ToolRegistry {
   const registry = new ToolRegistry();
-  for (const def of [
-    statusTool, fileReadTool, fileListTool, gitStatusTool, gitLogTool, gitDiffTool,
-    fileWriteTool, fileDeleteTool, gitAddTool, gitCommitTool,
-  ]) registry.register(def as Parameters<ToolRegistry['register']>[0]);
+  const reads = [statusTool, fileReadTool, fileListTool, gitStatusTool, gitLogTool, gitDiffTool];
+  const writes = opts.readOnly ? [] : [fileWriteTool, fileDeleteTool, gitAddTool, gitCommitTool];
+  for (const def of [...reads, ...writes]) registry.register(def as Parameters<ToolRegistry['register']>[0]);
   return registry;
 }
 
@@ -105,6 +107,8 @@ export interface MissionHostToolsOptions {
   readonly requestPermission: (input: RequestInput) => Promise<PermissionDecision>;
   /** Production: `isAutonomousMission` on the mission row; a missing row counts as unattended. */
   readonly isUnattended: (missionId: string) => boolean;
+  /** A General mission (P13 S8 D46): the side-effect-free tools only. */
+  readonly readOnly?: boolean;
 }
 
 export interface MissionHostTools {
@@ -150,7 +154,7 @@ async function gitValue<T extends { ok: boolean }>(run: Promise<T>): Promise<T> 
 
 export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTools {
   const { missionId, agentName } = opts;
-  const registry = createHostToolRegistry();
+  const registry = createHostToolRegistry({ readOnly: opts.readOnly === true });
   const tools = Object.freeze(hostToolDescriptors(registry));
   // One guard for classify and for the write effects' own re-check.
   const pathCheck = createPathCheck();
