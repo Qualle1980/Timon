@@ -107,7 +107,7 @@ import { reportInertShellPreallow } from './auto-mode-preallow.js';
 import { nestedSandboxOf } from './backends/capabilities.js';
 import { settingBool, settingNum } from './settings.js';
 import { contextMode } from './context/mode.js';
-import { createContextMeasureQueue, createContextMeasureStore, type ContextMeasureQueue } from './context/measure-store.js';
+import { copyRequestMeasure, createContextMeasureQueue, createContextMeasureStore, type ContextMeasureQueue } from './context/measure-store.js';
 import { missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { getHost, type Host } from './host/index.js';
 import {
@@ -6818,9 +6818,13 @@ let contextMeasureQueue: ContextMeasureQueue | null = null;
  */
 function recordContextMeasure(agent: RunningAgent, m: RemoteRequestMeasure): void {
   try {
+    // A plain copy now (allowed fields, primitives, each getter read once): the
+    // later write never touches the provider's object.
+    const copy = copyRequestMeasure(m);
+    if (!copy) return;
     contextMeasureQueue ??= createContextMeasureQueue(createContextMeasureStore(db));
     contextMeasureQueue.push({
-      ...m,
+      ...copy,
       missionId: agent.missionId,
       backend: baseBackendId(agent.backend.name),
       turnKey: agent.openUsageTurnKey ?? openUsageTurnByMission.get(agent.missionId) ?? null,

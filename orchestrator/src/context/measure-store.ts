@@ -97,6 +97,54 @@ CREATE TABLE IF NOT EXISTS context_request_measures (
 CREATE INDEX IF NOT EXISTS idx_context_request_measures_mission ON context_request_measures(mission_id, id);
 `;
 
+const MEASURE_FIELDS = ['sessionId', 'turn', 'round', 'outcome', 'requestBytes', 'instructionsBytes', 'toolsBytes',
+  'toolCount', 'historyBytes', 'historyItems', 'inputBytes', 'turnItemsBytes', 'turnItems', 'prefixHash',
+  'sharedPrefixBytes', 'sharedPrefixItems'] as const;
+const USAGE_FIELDS = ['inputTokens', 'cachedInputTokens', 'outputTokens', 'reasoningTokens'] as const;
+const INPUT_FIELDS = ['missionId', 'backend', 'turnKey', 'ts'] as const;
+
+/** A primitive kept as is; anything else becomes a value the shape check refuses. */
+const primitive = (v: unknown): string | number | null =>
+  v === null || typeof v === 'string' || typeof v === 'number' ? v : Number.NaN;
+
+/**
+ * A plain copy of the allowed fields only, each read exactly once, as primitives.
+ * The store validates and writes only this copy, so a provider getter never runs
+ * inside the write (where the busy timeout is zero). Null when a read throws.
+ */
+export function copyRequestMeasure(m: unknown): RemoteRequestMeasure | null {
+  try {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+    const src = m as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const k of MEASURE_FIELDS) out[k] = primitive(src[k]);
+    const u = src.usage;
+    if (u === null) out.usage = null;
+    else if (u && typeof u === 'object' && !Array.isArray(u)) {
+      const usage: Record<string, unknown> = {};
+      for (const k of USAGE_FIELDS) usage[k] = primitive((u as Record<string, unknown>)[k]);
+      out.usage = usage;
+    } else out.usage = Number.NaN;
+    return out as RemoteRequestMeasure;
+  } catch {
+    return null;
+  }
+}
+
+/** `copyRequestMeasure` plus the daemon's own fields. */
+export function copyContextMeasure(m: unknown): ContextMeasureInput | null {
+  const base = copyRequestMeasure(m);
+  if (!base) return null;
+  try {
+    const src = m as Record<string, unknown>;
+    const out: Record<string, unknown> = { ...base };
+    for (const k of INPUT_FIELDS) out[k] = primitive(src[k]);
+    return out as ContextMeasureInput;
+  } catch {
+    return null;
+  }
+}
+
 const ID = /^[A-Za-z0-9:._-]{1,128}$/;
 const HASH = /^[0-9a-f]{8,64}$/;
 const OUTCOMES = new Set(['ok', 'error', 'cancelled']);
@@ -133,7 +181,17 @@ export function createContextMeasureStore(database: Database): ContextMeasureSto
   let ready = false;
   const ensure = (): void => {
     if (ready) return;
-    database.exec(TABLE_SQL);
+    // An older build created the table without STRICT; measurements are disposable,
+    // so a non-strict table is rebuilt rather than kept with its looser typing.
+    const existing = database.prepare(
+      `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'context_request_measures'`,
+    ).get() as { sql: string | null } | undefined;
+    database.transaction(() => {
+      if (existing && !/\)\s*STRICT\s*$/i.test(existing.sql ?? '')) {
+        database.exec('DROP TABLE context_request_measures');
+      }
+      database.exec(TABLE_SQL);
+    })();
     ready = true;
   };
 
@@ -165,17 +223,22 @@ INSERT INTO context_request_measures (
       usageStatus(u), u?.inputTokens ?? null, u?.cachedInputTokens ?? null, u?.outputTokens ?? null, u?.reasoningTokens ?? null,
     );
   };
-  const fits = (m: unknown): m is ContextMeasureInput => !!m && typeof m === 'object' && !Array.isArray(m) && valid(m as ContextMeasureInput);
+  // Copy first (every getter read once, outside the transaction), then check the copy.
+  const fitting = (m: unknown): ContextMeasureInput | null => {
+    const c = copyContextMeasure(m);
+    return c && valid(c) ? c : null;
+  };
 
   return {
-    record(m) {
-      if (!fits(m)) return false;
+    record(input) {
+      const m = fitting(input);
+      if (!m) return false;
       ensure();
       database.transaction(() => insert(m))();
       return true;
     },
     recordBatch(inputs) {
-      const ok = inputs.filter(fits);
+      const ok = inputs.map(fitting).filter((m): m is ContextMeasureInput => m !== null);
       if (ok.length === 0) return 0;
       const timeout = database.pragma('busy_timeout', { simple: true }) as number;
       database.pragma('busy_timeout = 0');

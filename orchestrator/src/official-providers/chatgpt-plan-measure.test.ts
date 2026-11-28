@@ -15,6 +15,7 @@ import { createChatgptPlanDialect, TOOL_NAMESPACE } from '../../official-provide
 import { createRequestMeter } from '../../official-providers/provider-chatgpt-plan/lib/measure.js';
 import { CHATGPT_PLAN_MODELS } from '../../official-providers/provider-chatgpt-plan/lib/profile.js';
 import { createContextMeasureQueue, type ContextMeasureStore } from '../context/measure-store.js';
+import { componentBytes, summarize } from '../context/replay.js';
 
 type Seen = { url: string; init: RequestInit };
 const USAGE = { input_tokens: 100, output_tokens: 7, input_tokens_details: { cached_tokens: 64 }, output_tokens_details: { reasoning_tokens: 2 } };
@@ -163,7 +164,8 @@ test('shared prefix: null first, then tools + every unchanged leading item (wron
   // Request 1 repeats developer + user of request 0, then appends.
   assert.equal(measured[1]!.sharedPrefixItems, 2);
   const model = (i: number) => (JSON.parse(String(calls[i]!.init.body)) as { model: string }).model;
-  assert.equal(measured[1]!.sharedPrefixBytes, b(model(0)) + measured[1]!.toolsBytes + b(items(0)[0]) + b(items(0)[1]));
+  assert.ok(model(0) === model(1), 'same model: the prefix is not reset');
+  assert.equal(measured[1]!.sharedPrefixBytes, measured[1]!.toolsBytes + b(items(0)[0]) + b(items(0)[1]));
   // Request 2 repeats all 4 items of request 1 (developer, user, call, output); the assistant text and new user message follow.
   assert.equal(measured[2]!.sharedPrefixItems, items(1).length);
 });
@@ -247,7 +249,7 @@ test('meter: shared prefix bytes run into the first changed item up to its first
   meter.snapshot(body('Summarize chapter 1'), { turnStart: 0 });
   const s = meter.snapshot(body('Summarize chapter 2'), { turnStart: 0 });
   const b = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
-  const head = b('m1') + b(tools) + b({ role: 'developer', content: 'dev' });
+  const head = b(tools) + b({ role: 'developer', content: 'dev' });
   assert.equal(s.sharedPrefixItems, 1, 'the changed user item is not a shared item');
   assert.equal(s.sharedPrefixBytes, head + Buffer.byteLength('{"role":"user","content":"Summarize chapter '));
   // Multi-byte text: counted in UTF-8 bytes up to the first differing byte.
@@ -256,6 +258,19 @@ test('meter: shared prefix bytes run into the first changed item up to its first
   const t = m2.snapshot(body('Größe ö'), { turnStart: 0 });
   // ä = c3 a4, ö = c3 b6: the lead byte is shared.
   assert.equal(t.sharedPrefixBytes, head + Buffer.byteLength('{"role":"user","content":"Größe ') + 1);
+});
+
+test('meter: a byte-identical request shares 100 % (wrong: component bytes over full POST bytes)', () => {
+  const meter = createRequestMeter();
+  const body = () => ({ model: 'm1', store: false, input: [{ role: 'developer', content: 'dev' }, { role: 'user', content: 'same prompt ü' }], tools: [{ n: 1 }] });
+  const first = meter.snapshot(body(), { turnStart: 0 });
+  const again = meter.snapshot(body(), { turnStart: 0 });
+  assert.equal(JSON.stringify(body()), JSON.stringify(body()));
+  const total = componentBytes(again as unknown as RemoteRequestMeasure);
+  assert.equal(again.sharedPrefixBytes, total);
+  assert.ok(again.requestBytes > total, 'the POST adds framing the prefix does not count');
+  const row = (m: typeof first) => ({ ...m, sessionId: 's', turn: 1, round: 0, outcome: 'ok', usage: null }) as RemoteRequestMeasure;
+  assert.equal(summarize([row(first), row(again)]).sharedPrefixShare, 1);
 });
 
 test('meter: request bytes and item sizes stay exact when earlier items come from the cache (wrong: stale or re-serialized history)', () => {
@@ -304,33 +319,46 @@ test('response.incomplete with usage: the measurement keeps that usage (wrong: u
   driver.close();
 });
 
-test('a slow or throwing store delays neither the tool dispatch nor the turn result (wrong: the write runs inside the turn)', async () => {
+test('the store write never runs inside the turn: deferred past the tool dispatch, a slow one only takes its own time (wrong: the write runs inside measureRequest or the turn waits for it)', async () => {
+  // Real asynchronous delays (a tool waiting on I/O, a late next response): the
+  // queued batch may then run while the turn waits, and a slow one delays the next
+  // step by its own duration; it never runs synchronously in measureRequest, never
+  // before the tool dispatch, and a locked database throws at once (busy timeout 0)
+  // instead of waiting. A throwing store still lets the turn finish.
+  const io = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   for (const mode of ['slow', 'throws'] as const) {
     const order: string[] = [];
+    let writes = 0;
     const store: ContextMeasureStore = {
       record: () => true,
       recordBatch: (items) => {
+        writes += 1;
         order.push('write');
         if (mode === 'throws') throw new Error('database is locked');
-        const until = Date.now() + 300;
-        while (Date.now() < until) { /* a stalled writer */ }
+        const until = Date.now() + 40;
+        while (Date.now() < until) { /* a short synchronous write */ }
         return items.length;
       },
       list: () => [],
     };
     const queue = createContextMeasureQueue(store, { warn: () => {} });
-    const { fetchImpl } = scriptedFetch(script());
+    const steps = script();
+    const { fetchImpl } = scriptedFetch(steps.map((step) => async () => { await io(15); return step(); }));
     const driver = open(fetchImpl, {
       tools: readTools.tools,
-      callTool: async (req) => { order.push('tool'); return readTools.callTool(req); },
+      callTool: async (req) => { order.push('tool'); await io(25); return readTools.callTool(req); },
       emit: (ev: unknown) => { if ((ev as { type?: string }).type === 'result') order.push('result'); },
-      measureRequest: (m) => { queue.push({ ...m, missionId: 'm1', backend: 'chatgpt-plan', turnKey: null, ts: Date.now() }); },
+      measureRequest: (m) => {
+        const before = writes;
+        queue.push({ ...m, missionId: 'm1', backend: 'chatgpt-plan', turnKey: null, ts: Date.now() });
+        assert.equal(writes, before, 'push never writes synchronously');
+      },
     });
     await driver.start();
     assert.equal((await driver.prompt('x')).stopReason, 'end_turn');
     driver.close();
     await new Promise<void>((r) => setImmediate(r));
-    assert.ok(order.includes('write') && order.indexOf('tool') < order.indexOf('write'), `${mode}: ${order.join(',')}`);
-    assert.ok(order.indexOf('result') < order.lastIndexOf('write'), `${mode}: ${order.join(',')}`);
+    assert.ok(writes > 0 && order.indexOf('tool') < order.indexOf('write'), `${mode}: ${order.join(',')}`);
+    assert.equal(queue.pending(), 0, `${mode}: every queued row was handed to the store`);
   }
 });

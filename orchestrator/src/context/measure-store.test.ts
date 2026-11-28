@@ -9,7 +9,7 @@ import Database from 'better-sqlite3';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createContextMeasureQueue, createContextMeasureStore, type ContextMeasureInput, type ContextMeasureStore } from './measure-store.js';
+import { copyRequestMeasure, createContextMeasureQueue, createContextMeasureStore, type ContextMeasureInput, type ContextMeasureStore } from './measure-store.js';
 import { contextMode, CONTEXT_MODE_SETTING } from './mode.js';
 import { setSetting, invalidateSettingsCache } from '../settings.js';
 
@@ -214,4 +214,46 @@ test('mode: off by default, shadow when set, anything else off (wrong: default o
   assert.equal(contextMode(), 'shadow');
   setSetting(CONTEXT_MODE_SETTING, null);
   assert.equal(contextMode(), 'off');
+});
+
+test('a table from an older build without STRICT is rebuilt on open (wrong: CREATE IF NOT EXISTS keeps the loose schema)', () => {
+  const db = freshDb();
+  db.exec(`CREATE TABLE context_request_measures (id INTEGER PRIMARY KEY AUTOINCREMENT, mission_id TEXT NOT NULL, session_id TEXT NOT NULL);
+    INSERT INTO context_request_measures (mission_id, session_id) VALUES ('m1', x'00ff');`);
+  const store = createContextMeasureStore(db);
+  assert.equal(store.record(base()), true);
+  const sql = (db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'context_request_measures'`).get() as { sql: string }).sql;
+  assert.match(sql, /\)\s*STRICT$/);
+  assert.equal(store.list('m1').length, 1, 'the old rows were disposable and are gone');
+  assert.throws(() => db.prepare(`INSERT INTO context_request_measures (mission_id, backend, session_id, attempt, turn, round, ts, outcome,
+    request_bytes, instructions_bytes, tools_bytes, tool_count, history_bytes, history_items, input_bytes, turn_items_bytes, turn_items,
+    prefix_hash, usage_status) VALUES ('m1', 'b', x'00', 1, 1, 0, 1, 'ok', 0, 0, 0, 0, 0, 0, 0, 0, 0, 'ab12cd34', 'missing')`).run());
+  // A second store over the now strict table keeps its rows.
+  assert.equal(createContextMeasureStore(db).list('m1').length, 1);
+});
+
+test('the store writes a copy: each getter is read once, before the write (wrong: provider getters run again inside the transaction)', () => {
+  for (const batch of [false, true]) {
+    const db = freshDb();
+    const store = createContextMeasureStore(db);
+    let reads = 0;
+    const usage = { cachedInputTokens: 0, outputTokens: 9, reasoningTokens: null } as Record<string, unknown>;
+    Object.defineProperty(usage, 'inputTokens', {
+      enumerable: true,
+      get() { reads += 1; if (reads > 1) throw new Error('second read'); return 120; },
+    });
+    let sessionReads = 0;
+    const m = { ...base(), usage } as Record<string, unknown>;
+    Object.defineProperty(m, 'sessionId', { enumerable: true, get() { sessionReads += 1; return '5c7a0b8e-1111-4222-8333-944455556666'; } });
+    if (batch) assert.equal(store.recordBatch([m as unknown as ContextMeasureInput]), 1);
+    else assert.equal(store.record(m as unknown as ContextMeasureInput), true);
+    assert.deepEqual([reads, sessionReads], [1, 1], batch ? 'recordBatch' : 'record');
+    assert.equal(store.list('m1')[0]!.input_tokens, 120);
+  }
+  // Extra fields and non-primitives never survive the copy.
+  const copy = copyRequestMeasure({ ...base(), text: 'secret', usage: { inputTokens: 1, cachedInputTokens: 1, outputTokens: 1, reasoningTokens: 1, extra: 'x' } });
+  assert.equal(JSON.stringify(copy).includes('secret') || JSON.stringify(copy).includes('extra'), false);
+  assert.equal(Number.isNaN(copyRequestMeasure({ ...base(), turn: { valueOf: () => 1 } })!.turn), true);
+  const throwing = Object.defineProperty({ ...base() }, 'round', { get() { throw new Error('boom'); } });
+  assert.equal(copyRequestMeasure(throwing), null);
 });

@@ -55,7 +55,11 @@ export type ReplaySummary = {
   readonly maxRequestBytes: number;
   readonly totalRequestBytes: number;
   readonly prefixHashes: number;
-  /** Shared-prefix bytes over request bytes, for every request after the first. */
+  /**
+   * Shared-prefix bytes over component bytes (tools + every input item, the layout
+   * sharedPrefixBytes is counted in), for every request after the first. A request
+   * byte-identical to the previous one is 1.
+   */
   readonly sharedPrefixShare: number;
   readonly turns: ReadonlyArray<{ readonly turn: number; readonly requests: number; readonly maxRequestBytes: number; readonly sumRequestBytes: number }>;
   readonly usage: {
@@ -140,6 +144,7 @@ async function run(f: ReplayFixture, measure: boolean): Promise<{ bodies: string
   const { createChatgptPlanDialect, TOOL_NAMESPACE } = await planModule<PlanDialectModule>('dialect.js');
   const { toResponsesTools } = await planModule<PlanToolsModule>('tools.js');
   const rounds = f.turns.flatMap((t) => t.rounds);
+  const roundTurn = f.turns.flatMap((t, i) => t.rounds.map(() => i));
   const bodies: string[] = [];
   const rows: RemoteRequestMeasure[] = [];
   const outputs = new Map<string, number>();
@@ -207,8 +212,12 @@ async function run(f: ReplayFixture, measure: boolean): Promise<{ bodies: string
       const before = n;
       const outcome = await driver.prompt(fill('u', t.inputBytes - INPUT_OVERHEAD));
       if (outcome.stopReason !== 'end_turn') throw new Error(`replay: a turn ended with ${outcome.stopReason}`);
-      // Each turn must use exactly its own rounds, or the rows would be misattributed.
-      if (n - before !== t.rounds.length) throw new Error(`replay: turn ${i + 1} used ${n - before} of ${t.rounds.length} rounds`);
+      // Each turn may use only its own rounds, or the rows would be misattributed:
+      // an overrun shows here, an early end at the next turn or below.
+      for (let k = before; k < n; k += 1) {
+        if (roundTurn[k] !== i) throw new Error(`replay: turn ${i + 1} used a round of turn ${(roundTurn[k] ?? -1) + 1}`);
+      }
+      if (n === before) throw new Error(`replay: turn ${i + 1} sent no request`);
     }
     if (n !== rounds.length) throw new Error(`replay: ${rounds.length - n} fixture round(s) left unused`);
   } finally {
@@ -217,7 +226,11 @@ async function run(f: ReplayFixture, measure: boolean): Promise<{ bodies: string
   return { bodies, rows };
 }
 
-function summarize(rows: RemoteRequestMeasure[]): ReplaySummary {
+/** The bytes sharedPrefixBytes is measured against: tools plus every serialized input item. */
+export const componentBytes = (m: RemoteRequestMeasure): number =>
+  m.toolsBytes + m.instructionsBytes + m.historyBytes + m.inputBytes + m.turnItemsBytes;
+
+export function summarize(rows: RemoteRequestMeasure[]): ReplaySummary {
   const byTurn = new Map<number, { requests: number; maxRequestBytes: number; sumRequestBytes: number }>();
   for (const m of rows) {
     const t = byTurn.get(m.turn) ?? { requests: 0, maxRequestBytes: 0, sumRequestBytes: 0 };
@@ -227,7 +240,7 @@ function summarize(rows: RemoteRequestMeasure[]): ReplaySummary {
     byTurn.set(m.turn, t);
   }
   const later = rows.filter((m) => m.sharedPrefixBytes !== null);
-  const laterBytes = later.reduce((s, m) => s + m.requestBytes, 0);
+  const laterBytes = later.reduce((s, m) => s + componentBytes(m), 0);
   const reported = rows.filter((m) => m.usage !== null && m.usage.inputTokens !== null);
   const inputs = reported.map((m) => m.usage!.inputTokens!);
   const cached = reported.map((m) => m.usage!.cachedInputTokens);

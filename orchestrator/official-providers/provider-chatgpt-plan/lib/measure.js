@@ -8,9 +8,12 @@
  *
  * Shared prefix: the longest run of bytes this request starts with that the
  * previous request of the same session also started with, in the order a
- * provider renders it (model, tools, then the input items). Whole unchanged
- * items count fully; the first changed item counts up to its first differing
- * byte. A changed model or tool list shares nothing.
+ * provider renders it (tools, then the input items). Whole unchanged items
+ * count fully; the first changed item counts up to its first differing byte.
+ * A changed model or tool list shares nothing. Counted in the component layout
+ * (the serialized tools plus each serialized item, no JSON framing): the same
+ * layout as toolsBytes + instructionsBytes + historyBytes + inputBytes +
+ * turnItemsBytes, so a byte-identical request shares exactly that sum.
  *
  * Cost: the history grows every round, so items already measured are not
  * serialized again. With `where.source` (the dialect's own message objects,
@@ -150,7 +153,6 @@ export function createRequestMeter() {
       const items = entries.map((e) => e.json);
 
       const modelJson = elementJson(body.model ?? null);
-      const modelBytes = bytes(modelJson);
       const head = `${modelJson}\u0000${tools.hash}`;
 
       const userAt = 1 + where.turnStart; // input[0] is the developer message
@@ -174,7 +176,7 @@ export function createRequestMeter() {
             ? commonPrefixBytes(/** @type {string} */ (items[k]), /** @type {string} */ (prev[k]))
             : 0;
           sharedPrefixItems = k;
-          sharedPrefixBytes = modelBytes + tools.size + sum(0, k) + partial;
+          sharedPrefixBytes = tools.size + sum(0, k) + partial;
         }
       }
       previous = { head, items };

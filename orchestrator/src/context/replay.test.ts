@@ -95,7 +95,9 @@ test('a text-only round followed by another round in the same turn is refused (w
 });
 
 test('replay checks each turn used its own rounds and the fixture is used up (wrong: misattributed rounds still report wireEqual)', async () => {
-  await assert.rejects(replayFixture(EARLY_TEXT, { trustShape: true }), /turn 1 used 1 of 2 rounds/);
+  // The next turn eats the leftover round of turn 1: caught at that turn.
+  await assert.rejects(replayFixture(EARLY_TEXT, { trustShape: true }), /turn 2 used a round of turn 1/);
+  // The last turn ends early: only the end check sees the leftover round.
   const tail: ReplayFixture = { ...FIXTURE, turns: [{ inputBytes: 100, rounds: [{ textBytes: 10 }, { textBytes: 20 }] }] };
-  await assert.rejects(replayFixture(tail, { trustShape: true }), /turn 1 used 1 of 2 rounds/);
+  await assert.rejects(replayFixture(tail, { trustShape: true }), /1 fixture round\(s\) left unused/);
 });
