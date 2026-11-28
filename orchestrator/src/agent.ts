@@ -1996,6 +1996,19 @@ function launchFailureCause(err: unknown): InterruptionReason | null {
  * a real crash — a quota that will reopen deserves neither a failure
  * alert nor a tight retry.
  */
+/**
+ * A General mission refused on a backend whose launch cannot keep the CLI's own MCP servers out
+ * (`backendRunsOnlyMissionMcp`): no process is started. A code of its own, so a caller (and a test)
+ * tells this lock from any other failure of the General turn (Codex p13s4codex3 Nr. 3).
+ */
+export class GeneralBackendMcpError extends Error {
+  readonly code = 'general_backend_loads_own_mcp';
+  constructor(readonly backend: string) {
+    super(`general_backend_loads_own_mcp: a General mission cannot run on backend ${backend}: it would load MCP servers of the CLI's own configuration; choose claude, codex, copilot, grok, chatgpt-plan or llmtr`);
+    this.name = 'GeneralBackendMcpError';
+  }
+}
+
 export class BackendExhaustedError extends Error {
   readonly backend: string;
   constructor(backend: string) {
@@ -2481,7 +2494,7 @@ async function spawnTurn(args: {
   // user's, the project's, the account's), which Timon's inventory never sees (Codex p13s4codex2
   // Nr. 1). A dialect that cannot launch that way does not run a General mission at all.
   if (generalOnlyTimon && !backendRunsOnlyMissionMcp(backend.name)) {
-    throw new Error(`a General mission cannot run on backend ${backend.name}: it would load MCP servers of the CLI's own configuration; choose claude, codex, copilot, grok, chatgpt-plan or llmtr`);
+    throw new GeneralBackendMcpError(backend.name);
   }
   // A pre-allow the CLI will drop must not fail in silence: an autonomous
   // mission would only show it as a denied card in the daemon log.

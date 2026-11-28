@@ -243,7 +243,10 @@ export function copilotRules(policy, formsServer) {
         const args = [];
         if (permissionMode === 'plan' || permissionMode === 'read-only') {
             args.push('--allow-tool=read');
-            for (const server of READ_ONLY_MCP)
+            // Only a server Timon handed this launch: the CLI also loads the user's own
+            // configuration, and a server of theirs that bears one of these names (`grepai` with no
+            // index in the workspace) would take the grant (Codex p13s4codex3 Nr. 1).
+            for (const server of READ_ONLY_MCP.filter((name) => mcpServers.includes(name)))
                 args.push(`--allow-tool=${server}`);
             args.push('--deny-tool=write', '--deny-tool=shell', '--deny-tool=url', '--deny-tool=memory');
         }

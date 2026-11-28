@@ -59,7 +59,7 @@ import { mountProviderPack, type PackProfileStatus } from './provider-pack.js';
 import { entryUrl, evictRequireCache, treeStamp } from './hot-reload.js';
 import { setPluginSource } from '../kernel/rejection-guard.js';
 import { baseBackendId } from '../backends/instance-id.js';
-import { beginProviderSwap, HotUpdateRefusedError, inactiveProfiles, installedProfiles, registeredBackendOwners } from '../backends/registry.js';
+import { beginProviderSwap, HotUpdateRefusedError, inactiveProfiles, installedProfiles, registeredBackendOwners, sealTestHooks } from '../backends/registry.js';
 
 /**
  * Rejection codes, used as-is in `skipped:<code>` (§10.5). The first three come
@@ -448,6 +448,8 @@ export class PluginLoader {
   readonly covers = new CoverRegistry();
 
   constructor(private readonly root: Context, private readonly opts: PluginLoaderOptions) {
+    // Plugins can run in this process from now on: the registry's test hooks end here (Codex p13s4codex3 Nr. 2).
+    sealTestHooks();
     this.dir = opts.dir ?? PLUGINS_DIR;
   }
 

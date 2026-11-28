@@ -139,6 +139,8 @@ const PROVIDERS_WAIT_MS = 120_000;
 
 /** Boot only: the plugin loader is about to run. */
 export function expectProviders(): void {
+  // Before any plugin module is imported: from here on no test hook changes a security answer.
+  sealTestHooks();
   if (providersExpected) return;
   let done!: () => void;
   const promise = new Promise<void>((resolve) => { done = resolve; });
@@ -416,14 +418,28 @@ export function backendRunsOnlyMissionMcp(id: string | null | undefined): boolea
   const entry = activeProfiles().find((candidate) => candidate.profile.id === id);
   if (!entry) return false;
   const dialectId = entry.profile.dialect;
-  if (onlyMissionMcpTestDialects.get(dialectId) === entry.dialect) return true;
+  if (!testHooksSealed && onlyMissionMcpTestDialects.get(dialectId) === entry.dialect) return true;
   return trustedDialects.has(dialectId) && dialects.get(dialectId) === entry.dialect
     && BUILTIN_DECLARATIONS[dialectId]?.onlyMissionMcp === true;
 }
 
-/** Test dialects (a fake CLI with no MCP at all) a General mission may run on: the exact registration only. */
+/**
+ * Test dialects (a fake CLI with no MCP at all) a General mission may run on: the exact registration
+ * only, and only in a process where no plugin can run. Host plugins live in the daemon's process, so a
+ * test-process flag (`NODE_ENV`) would not hold (Codex p13s4codex3 Nr. 2): the hook is SEALED for good
+ * the moment the boot announces the plugin loader (`expectProviders`) or a `PluginLoader` is built,
+ * both before any plugin module is imported. Once sealed, a call throws and the entries a test made
+ * earlier no longer count either.
+ */
 const onlyMissionMcpTestDialects = new Map<string, AnyDialect>();
+let testHooksSealed = false;
+/** Ends the test hooks of this module for the life of the process (never lifted). */
+export function sealTestHooks(): void {
+  testHooksSealed = true;
+  onlyMissionMcpTestDialects.clear();
+}
 export function allowOnlyMissionMcpDialectForTest(id: string): void {
+  if (testHooksSealed) throw new Error('the test hooks of the backend registry are sealed: plugins can load in this process');
   const dialect = dialects.get(id);
   if (!dialect) throw new Error(`dialect \`${id}\` is not registered`);
   onlyMissionMcpTestDialects.set(id, dialect);

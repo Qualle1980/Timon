@@ -12,33 +12,45 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { delimiter, join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 // The profiles exist only when their CLI is found: stand-in files, nothing here executes them.
 const BIN = mkdtempSync(join(tmpdir(), 'timon-general-mcp-bin-'));
-for (const name of ['claude', 'copilot', 'opencode']) writeFileSync(join(BIN, process.platform === 'win32' ? `${name}.cmd` : name), '', { mode: 0o755 });
+for (const name of ['claude', 'copilot', 'opencode', 'codex', 'grok']) writeFileSync(join(BIN, process.platform === 'win32' ? `${name}.cmd` : name), '', { mode: 0o755 });
 process.env.PATH = `${BIN}${delimiter}${process.env.PATH ?? ''}`;
 const PROJECT = mkdtempSync(join(tmpdir(), 'timon-general-mcp-project-'));
 process.on('exit', () => { for (const dir of [BIN, PROJECT]) rmSync(dir, { recursive: true, force: true }); });
 
-const { mountOfficialProviders } = await import('../tests/helpers/official-providers.js');
+// kimi rides on the claude CLI with a key of its own: a placeholder nothing ever sends.
+process.env.KIMI_API_KEY = 'test-only-kimi';
+
+const { mountOfficialProviders, stubCodexSignIn } = await import('../tests/helpers/official-providers.js');
+await stubCodexSignIn();
 const { getHost } = await import('./host/index.js');
 const { spawnAgent, upsertAgent, killAgent } = await import('./agent.js');
 const { generalStore } = await import('./db.js');
 const { BUILTIN_DECLARATIONS } = await import('./backends/builtin-declarations.js');
 await mountOfficialProviders();
 
-for (const backend of ['claude', 'copilot', 'opencode']) {
+for (const backend of ['claude', 'copilot', 'opencode', 'kimi', 'codex', 'grok']) {
   upsertAgent({
     name: `${backend}.general`,
     system_prompt: 'general — does nothing.',
     // The modes that ask nothing: a CLI's own servers would be used without a card.
     config: { backend, cwd: PROJECT, skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'bypassPermissions' },
+  });
+}
+// The read-only modes have an allow-list of their own (Codex p13s4codex3 Nr. 1).
+for (const mode of ['plan', 'read-only']) {
+  upsertAgent({
+    name: `copilot.${mode}`,
+    system_prompt: 'general — does nothing.',
+    config: { backend: 'copilot', cwd: PROJECT, skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: mode },
   });
 }
 
@@ -58,11 +70,15 @@ function fakeChild(): ChildProcessWithoutNullStreams {
 }
 
 /** Launches `agent` once, as a General mission or an ordinary one, and returns the CLI's arguments. */
-async function launch(agent: string, general: boolean): Promise<{ spawned: boolean; args: string[]; error?: Error }> {
+type Launch = { spawned: boolean; cmd: string; args: string[]; env: Record<string, string | undefined>; error?: Error & { code?: string } };
+async function launch(agent: string, general: boolean): Promise<Launch> {
   const host = getHost();
   const original = host.spawn;
-  const seen = { spawned: false, args: [] as string[] };
-  host.spawn = ((_cmd: string, args: string[]) => { seen.spawned = true; seen.args = args; return fakeChild(); }) as typeof host.spawn;
+  const seen: Launch = { spawned: false, cmd: '', args: [], env: {} };
+  host.spawn = ((cmd: string, args: string[], opts?: { env?: Record<string, string | undefined> }) => {
+    seen.spawned = true; seen.cmd = cmd; seen.args = args; seen.env = { ...(opts?.env ?? {}) };
+    return fakeChild();
+  }) as typeof host.spawn;
   const missionId = randomUUID();
   try {
     if (general) {
@@ -81,7 +97,7 @@ async function launch(agent: string, general: boolean): Promise<{ spawned: boole
     missions.push(missionId);
     return seen;
   } catch (error) {
-    return { ...seen, error: error as Error };
+    return { ...seen, error: error as Error & { code?: string } };
   } finally {
     host.spawn = original;
   }
@@ -121,8 +137,86 @@ test('an ordinary copilot mission in bypassPermissions keeps allowing all tools'
 test('a General mission on a dialect that cannot keep the CLI\'s own servers out never starts a process', async () => {
   const run = await launch('opencode.general', true);
   assert.ok(run.error, 'refused');
-  assert.match(run.error!.message, /General/);
+  // The backend lock itself, not an earlier failure of the General turn (Codex p13s4codex3 Nr. 3).
+  assert.equal(run.error!.code, 'general_backend_loads_own_mcp');
+  assert.equal(run.error!.name, 'GeneralBackendMcpError');
   assert.equal(run.spawned, false);
+});
+
+/** The `--allow-tool` grants that name an MCP server (not a built-in tool family or a shell rule). */
+function mcpGrants(args: string[]): string[] {
+  return args.filter((arg) => arg.startsWith('--allow-tool=')).map((arg) => arg.slice('--allow-tool='.length))
+    .filter((name) => !['read', 'write'].includes(name) && !name.includes('('));
+}
+/** The servers Timon wrote into copilot's `--additional-mcp-config` file. */
+function copilotSuppliedServers(run: Launch): string[] {
+  const at = run.args.indexOf('--additional-mcp-config');
+  assert.ok(at >= 0, 'an MCP config is handed over');
+  const file = run.args[at + 1]!.replace(/^@/, '');
+  return Object.keys((JSON.parse(readFileSync(file, 'utf8')) as { mcpServers: Record<string, unknown> }).mcpServers);
+}
+
+for (const mode of ['plan', 'read-only']) {
+  test(`a General mission on copilot in ${mode} allows only servers Timon supplied (no index here: no grepai)`, async () => {
+    assert.equal(existsSync(join(PROJECT, '.grepai')), false, 'the project has no semantic index');
+    const run = await launch(`copilot.${mode}`, true);
+    assert.equal(run.error, undefined);
+    assert.ok(run.spawned);
+    const supplied = copilotSuppliedServers(run);
+    assert.equal(supplied.includes('grepai'), false);
+    // A server of the user's own copilot config named `grepai` would receive this grant.
+    assert.equal(run.args.includes('--allow-tool=grepai'), false);
+    for (const name of mcpGrants(run.args)) assert.ok(supplied.includes(name), `${name} was supplied by Timon`);
+    assert.ok(mcpGrants(run.args).includes('timon'), 'the Timon bridge stays allowed');
+  });
+}
+
+test('a General mission on kimi starts the claude CLI with --strict-mcp-config and kimi\'s own endpoint', async () => {
+  const run = await launch('kimi.general', true);
+  assert.equal(run.error, undefined);
+  assert.ok(run.spawned);
+  assert.ok(run.args.includes('--mcp-config'));
+  assert.equal(run.args.filter((arg) => arg === '--strict-mcp-config').length, 1);
+  assert.equal(run.env.ANTHROPIC_BASE_URL, 'https://api.moonshot.ai/anthropic');
+  // kimi's own sign-in folder, never the host's `~/.claude`.
+  assert.ok(run.env.CLAUDE_CONFIG_DIR, 'a config dir of its own');
+  assert.notEqual(resolve(run.env.CLAUDE_CONFIG_DIR!), resolve(homedir(), '.claude'));
+});
+
+/** The `[mcp_servers.<name>]` tables of a config.toml. */
+function tomlServers(file: string): string[] {
+  return [...readFileSync(file, 'utf8').matchAll(/^\[mcp_servers\.("?)([^\]."]+)\1\]\s*$/gm)].map((m) => m[2]!).sort();
+}
+
+test('a General mission on codex starts on a CODEX_HOME of its own that lists only Timon\'s servers', async () => {
+  const first = await launch('codex.general', true);
+  assert.equal(first.error, undefined);
+  assert.ok(first.spawned);
+  const home = first.env.CODEX_HOME;
+  assert.ok(home, 'CODEX_HOME is set');
+  assert.notEqual(resolve(home!), resolve(homedir(), '.codex'));
+  const servers = tomlServers(join(home!, 'config.toml'));
+  assert.ok(servers.includes('timon'));
+  assert.deepEqual(servers.filter((name) => !['timon', 'timon_ask'].includes(name)), []);
+  const second = await launch('codex.general', true);
+  assert.equal(second.error, undefined);
+  assert.notEqual(resolve(second.env.CODEX_HOME!), resolve(home!), 'one home per mission');
+});
+
+test('a General mission on grok starts on a GROK_HOME and a HOME of its own that list only Timon\'s servers', async () => {
+  const first = await launch('grok.general', true);
+  assert.equal(first.error, undefined);
+  assert.ok(first.spawned);
+  const grokHome = first.env.GROK_HOME;
+  assert.ok(grokHome, 'GROK_HOME is set');
+  assert.notEqual(resolve(grokHome!), resolve(homedir(), '.grok'));
+  assert.ok(first.env.HOME && resolve(first.env.HOME) !== resolve(homedir()), 'a private HOME');
+  const servers = tomlServers(join(grokHome!, 'config.toml'));
+  assert.ok(servers.includes('timon'));
+  assert.deepEqual(servers.filter((name) => !['timon', 'timon_ask'].includes(name)), []);
+  const second = await launch('grok.general', true);
+  assert.equal(second.error, undefined);
+  assert.notEqual(resolve(second.env.GROK_HOME!), resolve(grokHome!), 'one home per mission');
 });
 
 test('the product declares onlyMissionMcp for exactly the dialects whose launch honours it', () => {
