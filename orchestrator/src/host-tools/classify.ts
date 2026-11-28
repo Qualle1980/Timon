@@ -62,7 +62,7 @@ function foldPath(path: string): string {
 function isInside(child: string, parent: string): boolean {
   const c = foldPath(child);
   const p = foldPath(parent);
-  return c === p || c.startsWith(`${p}/`);
+  return c === p || c.startsWith(`${p}/`); // portability: both sides folded to "/" by foldPath, compared not opened
 }
 
 /**
