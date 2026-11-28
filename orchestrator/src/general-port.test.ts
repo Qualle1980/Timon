@@ -24,18 +24,18 @@ import { waitUntil } from '../tests/helpers/wait-until.js';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 const { getHost } = await import('./host/index.js');
-const { upsertAgent, sendToAgent, killAgent } = await import('./agent.js');
+const { upsertAgent, sendToAgent, killAgent, spawnAgent } = await import('./agent.js');
 const { dbApi, generalStore } = await import('./db.js');
 const { setSetting, invalidateSettingsCache } = await import('./settings.js');
 const { submit, turnOf, startGeneralQueue, recoverGeneral } = await import('./general-port.js');
 const { chatAttachmentsRoot } = await import('./chat-attachments.js');
 const { missionLifetime } = await import('./plugins-bundled/missions/index.js');
 
-type Fake = { written: string[]; line: (event: unknown) => void; exit: (code: number) => void };
+type Fake = { args: string[]; written: string[]; line: (event: unknown) => void; exit: (code: number) => void };
 const children: Fake[] = [];
 let spawnProbe: (() => void) | null = null;
 const host = getHost();
-host.spawn = (() => {
+host.spawn = ((_cmd: string, args: string[]) => {
   spawnProbe?.();
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;
   child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
@@ -46,7 +46,7 @@ host.spawn = (() => {
   child.stdin.resume();
   const exit = (code: number) => { child.exitCode = code; child.emit('exit', code); child.emit('close', code); };
   child.kill = (() => { setImmediate(() => exit(143)); return true; }) as typeof child.kill;
-  children.push({ written, exit, line: (event) => { child.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`)); } });
+  children.push({ args: [...(args ?? [])], written, exit, line: (event) => { child.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`)); } });
   return child;
 }) as typeof host.spawn;
 
@@ -117,6 +117,27 @@ test('first submit links before the start and spawns the General mission with th
   assert.equal(generalStore.generalOfMission(missionId), generalId);
   assert.equal(dbApi.getMission(missionId)?.source_channel, 'general');
   await waitUntil(() => state(r.ok ? r.turnId : '') === 'delivered', 'A delivered');
+});
+
+test('a new General conversation never resumes the latest session of its agent (wrong: the old _main chat, with its CLAUDE.md, carries on)', async () => {
+  mode('on');
+  const { userId } = person();
+  // An ordinary chat of the same agent and owner, with a provider session.
+  const chatId = randomUUID();
+  await spawnAgent(AGENT, 'old chat', undefined, { missionId: chatId, ownerUserId: userId });
+  missions.push(chatId);
+  const chat = children.at(-1)!;
+  chat.line({ type: 'system', subtype: 'init', session_id: `sess-old-${chatId.slice(0, 6)}` });
+  await waitUntil(() => dbApi.getLatestSessionForAgent(AGENT, userId) === `sess-old-${chatId.slice(0, 6)}`, 'old session stored');
+  chat.line(SUCCESS);
+  const spawned = children.length;
+  const r = await say(userId, 'first General question');
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  missions.push(r.missionId!);
+  await waitUntil(() => state(r.turnId) === 'delivered', 'delivered');
+  assert.equal(children.length, spawned + 1, 'one new process for the General');
+  assert.equal(children.at(-1)!.args.includes('--resume'), false, 'a fresh session, not the old chat');
 });
 
 test('one turn in work: B waits while A runs, then goes to the same mission; A is answered with its result event', async () => {

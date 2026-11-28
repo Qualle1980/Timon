@@ -292,6 +292,10 @@ async function deliver(generalId: string, turn: TurnReceiptRow): Promise<void> {
       await spawnAgent(agentName, first.text, { channel: 'general' }, {
         missionId, general: keyOf(turn), origin: originOf(turn) ?? undefined, ownerUserId: instance.ownerUserId,
         presentation: first.presentation,
+        // A new General conversation starts its own session: the agent's latest one (the main seat's
+        // chat, begun with Claude Code's full launch and the person's CLAUDE.md, or another backend's
+        // or launch's) never carries on into it. Later turns resume this mission's own session.
+        explicitResume: null,
       });
       return;
     }
