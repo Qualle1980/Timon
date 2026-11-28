@@ -18,7 +18,7 @@ import { messageDateTime } from '../../message-dates.js';
 import { asBackendName, defaultBackendName } from '../../backends/index.js';
 import { config } from '../../config/load.js';
 import { anonymousCallerIsPerson } from '../../users/setup-token.js';
-import { db, dbApi, SPAN_CURSOR_PATTERN, type EventRow, type MissionRow } from '../../db.js';
+import { db, dbApi, generalStore, SPAN_CURSOR_PATTERN, type EventRow, type MissionRow } from '../../db.js';
 import { handleSpawn } from '../../http-helpers.js';
 import { agentCommunicationAllowed, developerAutoAllows } from '../../users/agent-permissions.js';
 import { createDelegationHandler } from '../../mission-delegation.js';
@@ -32,6 +32,7 @@ import { parseTimeBound } from '../../mission-search.js';
 import { APPROVAL_SCOPES } from '../../backends/types.js';
 import { DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
 import { decideAccess } from '../terminal-web/access.js';
+import { queryPersonOk } from '../general/routes.js';
 import { resolve } from '../../settings.js';
 import { expandSlashCommand } from '../../slash.js';
 import {
@@ -55,6 +56,7 @@ import { viewerFromRequest, type DbViewer, type RequestAuth, isPersonAuth } from
 import { scopedDb } from '../../users/scoped-db.js';
 import { auditRequest, requestActor } from '../../users/audit-actor.js';
 import { conversionFormRefusal, conversionMissionOf, conversionToolCardRefusal } from '../../users/conversion-mission.js';
+import { rejectGeneralForm } from '../../general-guard.js';
 import { backfillTraceSpans, rebuildMissionSpans } from '../../trace-span-backfill.js';
 import { recordRequestDelivery } from '../../agent-request-replies.js';
 import { stopScope, StopBodySchema, UnknownScopeError } from '../../scope-stop.js';
@@ -491,6 +493,19 @@ export function registerRoutes(
   compactDeps: CompactDeps = defaultCompactDeps(),
 ): void {
   /**
+   * P13 2.1: inputs INTO a General mission go through its turn queue only (`/api/general/submit`).
+   * Registered first, so it runs before every handler below. `interrupt` stays open: a person
+   * may always cut the running turn.
+   */
+  app.post([
+    '/api/agents/:id/send', '/api/missions/:id/steer', '/api/missions/:id/compact', '/api/missions/:id/backend',
+    '/api/missions/:id/model', '/api/missions/:id/reasoning-effort', '/api/missions/:id/permission-mode',
+    '/api/missions/:id/fork', '/api/missions/:id/summarize',
+  ], (req, res, next) => {
+    if (!generalStore.isGeneralMission(String(req.params.id))) { next(); return; }
+    res.status(409).json(apiError('general_use_submit', 'this conversation is the General: write to it with /api/general/submit'));
+  });
+  /**
    * Technical stop of one agent or one project (`scope-stop.ts`). Explicit
    * authentication: an anonymous caller is refused even on the first-run open
    * API. A non-superadmin acts on its own rows only.
@@ -912,6 +927,9 @@ export function registerRoutes(
       res.status(400).json(apiError('history_paging_chat_only', 'tail, before and after only page the chat view'));
       return;
     }
+    // The /general page names its person (p13s7codex5 M3): mission scoping alone would let a new
+    // session (a superadmin, say) hand the previous account's answer to its stale tab.
+    if (!queryPersonOk(req, req.auth?.user?.id ?? '', res)) return;
     const timing = new ServerTiming();
     const m = scopedDb(viewerFromRequest(req)).getMission(req.params.id);
     if (!m) {
@@ -1688,6 +1706,8 @@ export function registerRoutes(
       forbidden(req, res, { kind: 'scope', reason: 'mission_id differs from the mission this token belongs to', hint: 'Ask for permission on your own mission only.' });
       return;
     }
+    // A General mission opens no typed form: a kanban_plan would be work before any approval (P13 2.1).
+    if (rejectGeneralForm(req, res, body.input)) return;
     const conversion = conversionMissionOf(req);
     const formRefusal = conversion ? conversionFormRefusal(body.input) : null;
     if (formRefusal) {

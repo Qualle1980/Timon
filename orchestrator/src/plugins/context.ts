@@ -634,7 +634,7 @@ export type PluginHost = {
   };
   backends: {
     registerProfile(pluginId: string, profile: RegisteredProfile, trusted: boolean): () => void;
-    registerDialect(pluginId: string, id: string, dialect: Dialect | RemoteDialect, options?: { strict?: boolean }): () => void;
+    registerDialect(pluginId: string, id: string, dialect: Dialect | RemoteDialect, options?: { strict?: boolean; trusted?: boolean }): () => void;
   };
 };
 
@@ -1849,7 +1849,10 @@ export function createPluginContext(
         } else if (dialect.id !== dialectId) {
           console.warn(prefix, 'dialect.id differs from the registerDialect identifier; registration uses the latter. Set both identifiers to the same value.');
         }
-        return ctx.effect(() => host.backends.registerDialect(id, dialectId, dialect, { strict: spec.manifest.apiVersion >= 11 }));
+        // A plugin shipped in the release vouches for its dialect here as through `ctx.provider.registerProvider`
+        // (P13 S8, Codex p13s8codex1 Nr. 5): without it the product's declarations of a remote dialect
+        // (`onlyMissionMcp`, `hostToolCalls` of chatgpt-plan) never applied and its General was refused.
+        return ctx.effect(() => host.backends.registerDialect(id, dialectId, dialect, { strict: spec.manifest.apiVersion >= 11, trusted: spec.builtin === true }));
       },
       async list(): Promise<PluginBackendCatalog> { return backendCatalog().list(); },
     },

@@ -52,10 +52,13 @@ export function isStricter(a: ToolClass, b: ToolClass): boolean {
  *   - status: reads Timon's own state only (no file, no git, no model call);
  *   - read / write / delete: a file under the mission root;
  *   - git_read: a read-only git command (status, log, diff);
- *   - git_write: a git command that changes the repository (add, commit).
+ *   - git_write: a git command that changes the repository (add, commit);
+ *   - daemon_route: one of the daemon's own REST routes, called under a token of the
+ *     mission (P13 S8, the General's tools): no file, no git; the route's own gates decide.
+ *     Not side-effect-free: its output is stored, a retry with the same callId replays it.
  * `delete` is at least ASK, whatever the registration says.
  */
-export const TOOL_EFFECTS = ['status', 'read', 'write', 'delete', 'git_read', 'git_write'] as const;
+export const TOOL_EFFECTS = ['status', 'read', 'write', 'delete', 'git_read', 'git_write', 'daemon_route'] as const;
 export type ToolEffect = (typeof TOOL_EFFECTS)[number];
 
 // ---------------------------------------------------------------------------

@@ -703,50 +703,67 @@ function pilotMissionOf(
  * a single exit — otherwise the promotion would replay in its own way the
  * dozen guards set here (pipeline, backend, project, `scheduled_at`, git base).
  */
-export function createTaskFromBody(
+/** What `validateTaskBody` derived from a body it accepted, ready for `createTask`. */
+export type ValidatedTaskBody = {
+  readonly planGroup: ReturnType<typeof parsePlanGroup>;
+  readonly scheduledAt: number | null | undefined;
+  readonly schedWarning: string | null;
+  readonly type: TaskType | undefined;
+  readonly base: string | null;
+  readonly todoId: number | null | undefined;
+};
+
+/**
+ * Every check `POST /api/tasks` runs before a task exists, judged for the caller of `req`
+ * (delegation, overrides, pipeline, backend, project, plan group, schedule, type, git, base,
+ * to-do link). Pure: nothing is written. Shared with the General's approval (P13 3.3), which
+ * runs it with the person's request so a plan creates nothing the person could not create.
+ */
+export function validateTaskBody(
   req: express.Request,
   body: TaskCreateBody,
-): { status: number; json: Record<string, unknown> } {
+): { ok: false; status: number; json: Record<string, unknown> } | { ok: true; value: ValidatedTaskBody } {
+  const refused = (status: number, json: Record<string, unknown>) => ({ ok: false as const, status, json });
   if (!body.title || !body.agent_name) {
-    return { status: 400, json: { ...apiError('task_fields_required', 'title and agent_name required') } };
+    return refused(400, { ...apiError('task_fields_required', 'title and agent_name required') });
   }
   // Delegation list: assigning work to another agent is delegating. Checked
   // first so a refused caller learns nothing from the other validations.
   const refusal = delegationRefusal(req, body.agent_name);
   if (refusal) {
-    return { status: 403, json: { ...apiError('orchestration_denied', `task refused: ${refusal}`, { detail: refusal }) } };
+    return refused(403, { ...apiError('orchestration_denied', `task refused: ${refusal}`, { detail: refusal }) });
   }
   const overrideRefusal = taskOverrideDenied(req, body, body.agent_name);
   if (overrideRefusal) {
     // `taskOverrideDenied` audited the refusal already (`task.override_denied`).
-    return { status: 403, json: { ...forbiddenBody(req, { kind: 'override', reason: overrideRefusal }) } };
+    return refused(403, { ...forbiddenBody(req, { kind: 'override', reason: overrideRefusal }) });
   }
   // Strict validation: an unknown value would silently disable
   // the review if it were let through. Reject instead of guessing.
   const fieldRefusal = pipelineRefusal(body.pipeline) ?? backendRefusal(body) ?? projectRefusal(body.project)
     ?? planGroupRefusal(body.plan_group);
-  if (fieldRefusal) return { status: 400, json: { ...apiError('task_field_invalid', fieldRefusal, { detail: fieldRefusal }) } };
+  if (fieldRefusal) return refused(400, { ...apiError('task_field_invalid', fieldRefusal, { detail: fieldRefusal }) });
   const planGroup = parsePlanGroup(body.plan_group);
   // Same discipline: a `scheduled_at` as an ISO string was stored as is,
   // then compared numerically at dispatch → the task never left (or
   // left right away). No error anywhere. Reject.
   const sched = validateScheduledAt(body.scheduled_at);
   if (!sched.ok) {
-    return { status: 400, json: { ...apiError('scheduled_at_invalid', sched.error, { detail: sched.error }) } };
+    return refused(400, { ...apiError('scheduled_at_invalid', sched.error, { detail: sched.error }) });
   }
   const schedWarning = checkScheduledAtPlausibility(sched.value, Date.now());
   if (schedWarning) console.warn(`[tasks] ${schedWarning}`);
   let type: TaskType | undefined;
   if (body.type !== undefined) {
     if (!isTaskType(body.type)) {
-      return { status: 400, json: { ...apiError('task_type_invalid', `invalid type "${body.type}"`, { type: String(body.type) }) } };
+      return refused(400, { ...apiError('task_type_invalid', `invalid type "${body.type}"`, { type: String(body.type) }) });
     }
     type = body.type;
   }
   // Refused here rather than BLOCKED at dispatch: the caller learns at once
   // that this host cannot run it (TODO #275).
   const gitRefusal = gitTaskRefusal(type, { cwd: agentCwd(body.agent_name) });
-  if (gitRefusal) return { status: 400, json: { ...apiError('git_missing', gitRefusal) } };
+  if (gitRefusal) return refused(400, { ...apiError('git_missing', gitRefusal) });
   // The base becomes an argument of `git worktree add`: a leading `-` would be
   // read as a flag there. The dubious shape is refused here rather than
   // discovered at dispatch, as for an unknown pipeline or project. A
@@ -756,12 +773,27 @@ export function createTaskFromBody(
   if (body.base != null && body.base !== '') {
     base = String(body.base).trim();
     if (!isPlausibleGitRef(base)) {
-      return { status: 400, json: { ...apiError('task_base_invalid', `base "${body.base}" is not a plausible git ref`, { base }) } };
+      return refused(400, { ...apiError('task_base_invalid', `base "${body.base}" is not a plausible git ref`, { base }) });
     }
   }
   // Checked before the task exists: a refused link must not leave a task behind.
   const todo = parseTodoLink(req, body.todo_id);
-  if (!todo.ok) return { status: 400, json: { ...todo.body } };
+  if (!todo.ok) return refused(400, { ...todo.body });
+  return { ok: true, value: { planGroup, scheduledAt: sched.value, schedWarning, type, base, todoId: todo.value } };
+}
+
+export function createTaskFromBody(
+  req: express.Request,
+  body: TaskCreateBody,
+): { status: number; json: Record<string, unknown> } {
+  const checked = validateTaskBody(req, body);
+  if (!checked.ok) return { status: checked.status, json: checked.json };
+  // validateTaskBody refused a body without both.
+  const agentName = body.agent_name!;
+  const title = body.title!;
+  const { planGroup, schedWarning, type, base } = checked.value;
+  const sched = { value: checked.value.scheduledAt };
+  const todo = { value: checked.value.todoId };
   // Calling mission: the header is authoritative (it comes from the agent process), the body
   // is only a fallback. Only a mission that REALLY exists is kept — a ghost
   // id would attach the series to an unreachable pilot.
@@ -783,13 +815,13 @@ export function createTaskFromBody(
   // role's agent as before (never a 403: the caller asked for nothing).
   if (pilotLlm && !isPrivilegedCaller(req)) {
     let target: AgentConfig | null = null;
-    try { target = loadConfig(body.agent_name); } catch { /* unknown agent: judged bare */ }
+    try { target = loadConfig(agentName); } catch { /* unknown agent: judged bare */ }
     const inherited = { backend_override: pilotLlm.backend, model_override: pilotLlm.model };
     if (taskOverrideRefusal(inherited, target, overrideAuthority(req))) pilotLlm = null;
   }
   const id = crypto.randomUUID();
   const scope = scopedDb(viewerFromRequest(req));
-  scope.createTask(id, body.title, body.agent_name, {
+  scope.createTask(id, title, agentName, {
     description: body.description,
     priority: body.priority,
     deps: body.deps,
@@ -966,8 +998,13 @@ export function registerRoutes(app: Router): void {
     // (`ctx.pipelines.run` does the same with `runOwner()`): without it the run
     // row stayed NULL and its tasks took an inherited owner.
     const owner = pipelineAccountOf(req);
+    // P13 §2.1: a mission token's own mission goes along, so runPipeline refuses a General mission.
+    const callerMission = req.auth?.kind === 'api-token' && req.auth.missionId ? req.auth.missionId : null;
     try {
-      const result = runPipeline(target.id, parsed.value.input ?? {}, owner !== undefined ? { ownerUserId: owner } : {});
+      const result = runPipeline(target.id, parsed.value.input ?? {}, {
+        ...(owner !== undefined ? { ownerUserId: owner } : {}),
+        ...(callerMission ? { creatorMissionId: callerMission } : {}),
+      });
       const pipeline = getPipeline(target.id);
       if (pipeline) {
         emitAutomationEvent({

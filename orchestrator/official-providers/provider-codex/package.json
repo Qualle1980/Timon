@@ -25,6 +25,7 @@
         {
           "id": "codex",
           "rank": 20,
+          "onlyMissionMcp": true,
           "binary": {
             "names": [
               "codex"

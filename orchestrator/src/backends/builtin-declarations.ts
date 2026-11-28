@@ -109,6 +109,20 @@ export type BuiltinDeclarations = Omit<ProviderDeclarations, 'binary'> & {
    * unconfined. A security claim the product makes for its own code, so never a plugin's.
    */
   readonly readOnlyTools?: true;
+  /**
+   * The dialect of this key honours `BuildSpawnOpts.onlyMissionMcp`: its launch reaches no MCP
+   * server or tool source but the ones the daemon handed it, whatever the CLI itself has configured.
+   * Read by DIALECT id, for a trusted registration only: a General mission on any other backend is
+   * refused rather than launched with the CLI's own servers (Codex p13s4codex2 Nr. 1).
+   */
+  readonly onlyMissionMcp?: true;
+  /**
+   * The dialect of this key offers the host port's tools (`RemoteSessionHost.tools`) to the model and
+   * runs its calls (`callTool`). A General mission on a backend without Timon's MCP gets its tools only
+   * that way: on any other such backend it is refused rather than run with no way to submit a plan
+   * (Codex p13s8codex1 Nr. 2). Same trust rule as `onlyMissionMcp`.
+   */
+  readonly hostToolCalls?: true;
   /** The vendor's installation page: what the onboarding links to when it cannot run an installer here. */
   readonly installDocs?: string;
   /**
@@ -171,6 +185,8 @@ const ProductBackendSchema = z.object({
   setupCard: z.object({ label: LABEL, order: z.number().int(), suggested: z.literal(true).optional() }).strict().optional(),
   modelBrands: z.array(z.object({ match: LABEL, brand: LABEL }).strict()).max(16).optional(),
   readOnlyTools: z.literal(true).optional(),
+  onlyMissionMcp: z.literal(true).optional(),
+  hostToolCalls: z.literal(true).optional(),
   installDocs: HTTPS_URL.optional(),
   updateCheck: z.object({
     latest: z.union([z.object({ npm: NPM_PACKAGE }).strict(), z.object({ text: HTTPS_URL }).strict()]),
@@ -295,16 +311,29 @@ function readProductBackends(): ProductBackend[] {
         console.warn(`[backends] ${join(dir, 'package.json')}: \`${entry.id}\` ignored — ${overlap}`);
         continue;
       }
-      found.push(Object.freeze(entry));
+      found.push(entry);
     }
   }
   return found.sort((a, b) => a.rank - b.rank);
 }
 
-const PRODUCT_BACKENDS: readonly ProductBackend[] = Object.freeze(readProductBackends());
+/**
+ * Freezes `value` and everything it holds. The declarations are read for security decisions
+ * (`onlyMissionMcp`, `readOnlyTools`) by a daemon whose host plugins share its process and can import
+ * this module: a shallow freeze would leave each backend's own object writable (Codex p13s4codex4 Nr. 1).
+ */
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const inner of Object.values(value)) deepFreeze(inner);
+  }
+  return value;
+}
 
-/** What each backend of the product declares, by id, in the order the product lists them. */
-export const BUILTIN_DECLARATIONS: Readonly<Record<string, BuiltinDeclarations>> = Object.freeze(Object.fromEntries(
+const PRODUCT_BACKENDS: readonly ProductBackend[] = deepFreeze(readProductBackends());
+
+/** What each backend of the product declares, by id, in the order the product lists them. Frozen all the way down. */
+export const BUILTIN_DECLARATIONS: Readonly<Record<string, BuiltinDeclarations>> = deepFreeze(Object.fromEntries(
   PRODUCT_BACKENDS.map(({ id, rank: _rank, ...declared }) => [id, declared] as const)));
 
 /**

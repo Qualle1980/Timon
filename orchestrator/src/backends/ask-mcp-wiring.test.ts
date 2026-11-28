@@ -114,7 +114,11 @@ test('copilot: the server and the read-only allow-list both carry the new name',
   const { copilotRules } = await import('../../official-providers/provider-copilot/lib/copilot.js') as {
     copilotRules(policy: typeof COMMAND_POLICY, formsServer: string): { permissionArgs(mode: string, servers: readonly string[]): string[] };
   };
-  assert.ok(copilotRules(COMMAND_POLICY, ASK_MCP_SERVER).permissionArgs('read-only', []).includes(`--allow-tool=${ASK_MCP_SERVER}`));
+  const rules = copilotRules(COMMAND_POLICY, ASK_MCP_SERVER);
+  assert.ok(rules.permissionArgs('read-only', ['timon', ASK_MCP_SERVER]).includes(`--allow-tool=${ASK_MCP_SERVER}`));
+  // Only a server the launch supplies is granted: a name of the user's own copilot config is not
+  // Timon's (Codex p13s4codex3 Nr. 1).
+  assert.ok(!rules.permissionArgs('read-only', []).includes(`--allow-tool=${ASK_MCP_SERVER}`));
 });
 
 test('acp (opencode, Hermes): the session receives the server under the new name', async () => {

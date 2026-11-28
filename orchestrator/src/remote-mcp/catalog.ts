@@ -22,7 +22,7 @@ export type McpToolContext = { call: McpRestCall; env: McpToolEnv; hostFiles: bo
 
 export type McpCatalog = {
   TOOLS: readonly McpToolDef[];
-  httpCaller(base: string, identityHeaders: Record<string, string>): McpRestCall;
+  httpCaller(base: string, identityHeaders: Record<string, string>, options?: { signal?: AbortSignal }): McpRestCall;
   runTool(name: string, args: Record<string, unknown>, ctx: McpToolContext): Promise<unknown>;
   TextResult: new (text: string) => { text: string };
 };

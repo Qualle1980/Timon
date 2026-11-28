@@ -70,3 +70,11 @@ test('a backend that declares no Timon MCP gets none, runtime or not', async () 
   const plan = await providerMcpPlan({ spawn: { ...spawn, timonMcp: false }, seal: undefined, node: packaged });
   assert.deepEqual(own(plan.servers), []);
 });
+
+test('p13s4codex1 H1: a launch marked noBrowser gets no browser server, even with a project browser profile', async () => {
+  const withBrowser: BuildSpawnOpts = { ...spawn, cfg: { cwd: TIMON_HOME, browser_profile_id: 'profile-1' } };
+  const normal = await providerMcpPlan({ spawn: withBrowser, seal: undefined, node: packaged });
+  assert.ok(normal.servers.some((s) => s.role === 'browser'), 'a normal launch is handed the project browser');
+  const general = await providerMcpPlan({ spawn: { ...withBrowser, noBrowser: true }, seal: undefined, node: packaged });
+  assert.equal(general.servers.some((s) => s.role === 'browser'), false);
+});

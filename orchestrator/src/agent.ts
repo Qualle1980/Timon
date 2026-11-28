@@ -12,7 +12,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { loadGlobalInstructions } from './global-instructions.js';
 import { configuredVaultMcpServer, configuredVaultRoot } from './vault-root.js';
-import { externalConnectorsToCut } from './mcp-least-privilege.js';
+import { externalConnectorsToCut, missionMcpConfinement } from './mcp-least-privilege.js';
 import { join, sep } from 'node:path';
 import { loadavg, cpus, freemem, homedir } from 'node:os';
 import { agentTrashEnabled, restoreAgentDir, setTrashedAgentRefs, trashAgentDir, type AgentTrashRefs, type AgentTrashRestore } from './agent-trash.js';
@@ -23,7 +23,12 @@ import {
 } from './paths.js';
 import { appendDatedLog } from './log-file.js';
 import { createNotification } from './notifications.js';
-import { db, dbApi, type RenamedAgentTrigger, type Source, type MemoryRuleRow } from './db.js';
+import { db, dbApi, generalStore, type RenamedAgentTrigger, type Source, type MemoryRuleRow } from './db.js';
+import { GeneralNoDirectWorkError } from './general/store.js';
+import {
+  clearSteerSendStarted, generalEventField, generalGate, GeneralTurnError, linkQueuedSteer, recordLaunchStarted,
+  recordSteerQueued, recordSteerSendStarted, recordUserEvent, type GeneralTurnKey,
+} from './general-turn.js';
 import { originFromSpawnSource, type UserEventOrigin } from './user-origin.js';
 import type { PromptPresentation } from './prompt-presentation.js';
 import { recordRequestDelivery } from './agent-request-replies.js';
@@ -42,7 +47,7 @@ import { apiBaseUrl } from './api-url.js';
 import { bus, type AgentEventSnapshot } from './bus.js';
 import { noteUnprotectedLaunch } from './launch-unprotected.js';
 import { redactDeep, redactText } from './secrets/redact.js';
-import { hostToolsEnabled, missionHostTools } from './host-tools/wiring.js';
+import { loadGeneralToolSource, missionToolPort, type GeneralToolSource } from './host-tools/general-tools.js';
 import { readSkillsContent, readSkillsAllowedTools } from './skills.js';
 import { describeSkill } from './skill-registry.js';
 import { listSkillFiles, remoteSkillFiles, REMOTE_SKILL_FILES_BUDGET, REMOTE_SKILL_FILES_PROMPT_BUDGET, skillFilesOnDisk } from './skill-files.js';
@@ -122,7 +127,7 @@ import { conversionBackendRefusal, conversionMissionById, conversionToolCardRefu
 import { issueMissionApiToken, ownerForSpawn, PLUGIN_OWNER_PREFIX } from './users/api-tokens.js';
 import { missionEgressEnv } from './egress/service.js';
 import { baseBackendId, isAccountInstanceId, splitBackendInstance } from './backends/instance-id.js';
-import { backendOwnerPlugin, backendTrust, type BackendTrust } from './backends/registry.js';
+import { backendCallsHostTools, backendOwnerPlugin, backendRunsOnlyMissionMcp, backendTrust, type BackendTrust } from './backends/registry.js';
 import { DEFAULT_BACKEND_CAPABILITIES } from './backends/types.js';
 import { BUILTIN_DECLARATIONS } from './backends/builtin-declarations.js';
 import { deniedBackendIds, isBackendDenied } from './backends/denied-backends.js';
@@ -480,6 +485,66 @@ const running = new Map<string, RunningAgent>();
 // Context planning is asynchronous: sends and other switches must wait until
 // the replacement process owns the conversation, even while the old one is idle.
 const backendSwitches = new Set<string>();
+
+/**
+ * P13 §2 step 10: receipt ids of the General turns open on a mission's backend, oldest first.
+ * Kept per mission rather than on the `RunningAgent` object: a one-shot backend and a Timon
+ * replay replace that object inside the same turn. Each `turn_complete` takes the id of the turn
+ * it ends (a queued steer on stdin opens B while A still runs: A's end must not be given to B).
+ */
+const generalOpenTurns = new Map<string, string[]>();
+
+function openGeneralTurn(missionId: string, turnId: string): void {
+  const q = generalOpenTurns.get(missionId) ?? [];
+  if (!q.includes(turnId)) q.push(turnId);
+  generalOpenTurns.set(missionId, q);
+}
+
+type TurnCompleteEvent = Extract<Parameters<typeof bus.publish>[0], { kind: 'turn_complete' }>;
+
+/** Every `turn_complete` of agent.ts goes out here, with the receipt id of the turn it ends. */
+function publishTurnComplete(ev: TurnCompleteEvent, from?: RunningAgent): void {
+  // A late result of a process already replaced (backend switch, restart steer past its grace)
+  // ends no receipt: the head of the queue belongs to the replacement (p13s2acodex4 Nr. 3).
+  const current = from ? running.get(ev.missionId) : undefined;
+  if (from && current && current !== from) { bus.publish(ev); return; }
+  const q = generalOpenTurns.get(ev.missionId);
+  const turnId = q?.shift();
+  if (q && q.length === 0) generalOpenTurns.delete(ev.missionId);
+  bus.publish(turnId ? { ...ev, generalTurnId: turnId } : ev);
+}
+
+type MissionCompleteEvent = Extract<Parameters<typeof bus.publish>[0], { kind: 'mission_complete' }>;
+
+/**
+ * Every `mission_complete` of agent.ts goes out here. A General turn still open when the mission
+ * ends (a stop while no process is registered: the fresh-fallback replay, a ghost row) is closed
+ * first, `cancelled` on a terminated mission and `failed` otherwise — a later resume would take
+ * its receipt id (p13s2acodex3). Paths that already closed their turns leave the queue empty.
+ */
+function publishMissionComplete(ev: MissionCompleteEvent): void {
+  endOpenGeneralTurns(ev.missionId, ev.status === 'terminated' ? 'cancelled' : 'failed');
+  bus.publish(ev);
+}
+
+/** A General turn whose process was stopped without a `result` (restart steer, backend switch) ends cancelled. */
+function cancelOpenGeneralTurns(missionId: string): void {
+  while (generalOpenTurns.has(missionId)) publishTurnComplete({ kind: 'turn_complete', missionId, outcome: 'cancelled' });
+}
+
+/**
+ * S2a-fix1 Nr. 2: the process is gone and these General turns never got their `result` (exit,
+ * crash, spawn failure, mission end). Each one is closed — `cancelled` when the stop was ours on
+ * purpose, else `failed` with `process_ended` — and the queue emptied, before any resume can
+ * open the next turn on the same mission (a stale id would take that turn's end).
+ */
+function endOpenGeneralTurns(missionId: string, outcome: 'failed' | 'cancelled'): void {
+  while (generalOpenTurns.has(missionId)) {
+    publishTurnComplete(outcome === 'cancelled'
+      ? { kind: 'turn_complete', missionId, outcome }
+      : { kind: 'turn_complete', missionId, outcome, ended: true, reason: 'process_ended' });
+  }
+}
 
 /** Awaited work leading to a turn of this mission that has no process yet. */
 const turnPreparations = new Map<string, number>();
@@ -1648,6 +1713,8 @@ export type SpawnOptions = {
   /** Workflow ownership is persisted on the mission for event routing. */
   workflow?: { runId: string; nodeId: string | null } | null;
   parentMissionId?: string;
+  /** P13 S2a: the General turn this first text opens (only the General turn module passes it). */
+  general?: GeneralTurnKey;
   /**
    * Session resume override:
    *   undefined → default — resume the agent's most recent session
@@ -1860,6 +1927,18 @@ export async function spawnAgent(
   // paths must all carry the real on-disk name, not the caller-supplied
   // casing.
   agentName = canonicalAgentName(agentName);
+  // P13 S1 Nr. 5: a spawn naming its parent only here (workflow node) gets the same lock as
+  // createMission's `source.meta.parent_mission_id`.
+  if (opts.parentMissionId && generalStore.isGeneralMission(opts.parentMissionId)) {
+    throw new GeneralNoDirectWorkError(`mission spawn under General mission ${opts.parentMissionId}`);
+  }
+  // P13 §2 step 10: a General mission is spawned by the General turn module only, with its key.
+  if (opts.missionId && !opts.general && generalStore.isGeneralMission(opts.missionId)) {
+    throw new GeneralTurnError(`spawn of General mission ${opts.missionId} without a turn key`);
+  }
+  if (opts.general && !(opts.missionId && generalStore.isGeneralMission(opts.missionId))) {
+    throw new GeneralTurnError(`turn key ${opts.general.turnId} for a mission that is no General mission`);
+  }
   const ownerUserId = ownerForSpawn({ ownerUserId: opts.ownerUserId, sourceChannel: source?.channel });
   assertFreeAccountAccess(ownerUserId);
   const browserCfg = loadConfig(agentName);
@@ -1936,6 +2015,7 @@ export async function spawnAgent(
       origin: opts.origin ?? originFromSpawnSource(source),
       presentation: opts.presentation,
       beforeLaunch: opts.beforeLaunch,
+      general: opts.general,
     });
   } catch (err) {
     if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
@@ -1979,6 +2059,33 @@ function launchFailureCause(err: unknown): InterruptionReason | null {
  * a real crash — a quota that will reopen deserves neither a failure
  * alert nor a tight retry.
  */
+/**
+ * A General mission refused on a backend whose launch cannot keep the CLI's own MCP servers out
+ * (`backendRunsOnlyMissionMcp`): no process is started. A code of its own, so a caller (and a test)
+ * tells this lock from any other failure of the General turn (Codex p13s4codex3 Nr. 3).
+ */
+export class GeneralBackendMcpError extends Error {
+  readonly code = 'general_backend_loads_own_mcp';
+  constructor(readonly backend: string) {
+    super(`general_backend_loads_own_mcp: a General mission cannot run on backend ${backend}: it would load MCP servers of the CLI's own configuration; choose claude, codex, copilot, grok or chatgpt-plan`);
+    this.name = 'GeneralBackendMcpError';
+  }
+}
+
+/**
+ * A General mission refused on a backend without Timon's MCP whose dialect cannot call the host
+ * port's tools (`backendCallsHostTools`, e.g. a text-only chat gateway): the model could never reach
+ * `general_plan_submit`. No process, no turn (Codex p13s8codex1 Nr. 2); a code of the same family as
+ * `GeneralBackendMcpError`.
+ */
+export class GeneralBackendToolsError extends Error {
+  readonly code = 'general_backend_cannot_call_tools';
+  constructor(readonly backend: string) {
+    super(`general_backend_cannot_call_tools: a General mission cannot run on backend ${backend}: it has no Timon MCP and its model cannot call the General tools; choose claude, codex, copilot, grok or chatgpt-plan`);
+    this.name = 'GeneralBackendToolsError';
+  }
+}
+
 export class BackendExhaustedError extends Error {
   readonly backend: string;
   constructor(backend: string) {
@@ -2299,6 +2406,8 @@ async function spawnTurn(args: {
   onStarted?: () => void;
   /** Called right before the process (or remote session) starts; throws to stop it. */
   beforeLaunch?: BeforeLaunch;
+  /** P13 S2a: the General turn this launch opens (`general-turn.ts`). */
+  general?: GeneralTurnKey;
 }): Promise<void> {
   assertLicensedExecution(licenseState());
   const { missionId, agentName, message, images, resumeSession, logUser, origin, reattach } = args;
@@ -2408,7 +2517,12 @@ async function spawnTurn(args: {
   // it runs with Timon's own servers only — an agent's server or an account connector could write
   // a file or send what it read — and, below, on a launch with no shell, no file read and no write.
   const readOnlyTools = isConversionSource(missionRow?.source_meta);
-  if (readOnlyTools) cfg.mcp_servers = [];
+  // The General plans and starts no work (P13 2.1): an agent's server, an account connector (the
+  // notes connector too) or the project's browser would be a write path outside the daemon's
+  // closed list. Timon's own servers only.
+  const generalOnlyTimon = generalStore.isGeneralMission(missionId);
+  const mcpConfinement = missionMcpConfinement({ task: !!missionRow?.task_id, conversion: readOnlyTools, general: generalOnlyTimon });
+  if (!mcpConfinement.agentServers) cfg.mcp_servers = [];
   // Least-privilege for EXTERNAL claude.ai connectors (Gmail, Drive, a
   // notes connector…) on TASK missions. These connectors are enabled-by-default on
   // the claude CLI side and can ONLY be cut via excluded_mcp_servers; the
@@ -2421,16 +2535,16 @@ async function spawnTurn(args: {
   // TIMON_VAULT_MCP_SERVER. Opt-in per role: to give another connector to
   // the librarian/researcher, add its id to that role's mcp_servers. Gated on task_id: only task workers are restricted; the
   // orchestrator (wake/chat) keeps its config intact.
-  if (missionRow?.task_id || readOnlyTools) {
+  if (mcpConfinement.cutConnectors) {
     const wanted = new Set(cfg.mcp_servers ?? []);
     // No always-on connector for a conversion either (TODO #471): a notes connector can write, and a
     // `bypassPermissions` or `auto` agent would let an injection read in the recording do it.
     const externalsToExclude = externalConnectorsToCut(listMcp(), {
-      wanted, kept: configuredVaultMcpServer(), readOnly: readOnlyTools,
+      wanted, kept: configuredVaultMcpServer(), readOnly: !mcpConfinement.keepVault,
     });
     if (externalsToExclude.length) {
       cfg.excluded_mcp_servers = [...new Set([...(cfg.excluded_mcp_servers ?? []), ...externalsToExclude])];
-      console.log(`[spawn] ${missionRow?.task_id ? `task ${missionRow.task_id.slice(0, 8)}` : `conversion ${missionId.slice(0, 8)}`} (${agentName}): ${externalsToExclude.length} external connector(s) excluded [${externalsToExclude.join(', ')}]`);
+      console.log(`[spawn] ${missionRow?.task_id ? `task ${missionRow.task_id.slice(0, 8)}` : `${generalOnlyTimon ? 'general' : 'conversion'} ${missionId.slice(0, 8)}`} (${agentName}): ${externalsToExclude.length} external connector(s) excluded [${externalsToExclude.join(', ')}]`);
     }
   }
   // allowed_tools: agent config + each active skill's frontmatter +
@@ -2457,6 +2571,22 @@ async function spawnTurn(args: {
   // launch without a shell and file writes does not run the conversion at all.
   const confinement = readOnlyTools ? conversionBackendRefusal(backend.name) : null;
   if (confinement) throw new Error(confinement);
+  // The General's closed list holds only if the CLI loads no server of its own configuration (the
+  // user's, the project's, the account's), which Timon's inventory never sees (Codex p13s4codex2
+  // Nr. 1). A dialect that cannot launch that way does not run a General mission at all.
+  // Without Timon's MCP the General tools come only through the host port: a dialect that does not
+  // offer it to the model (llmtr: text only) would run a General that can never submit a plan.
+  if (generalOnlyTimon && !backendCapabilities(backend.name).timonMcp && !backendCallsHostTools(backend.name)) {
+    throw new GeneralBackendToolsError(backend.name);
+  }
+  if (generalOnlyTimon && !backendRunsOnlyMissionMcp(backend.name)) {
+    throw new GeneralBackendMcpError(backend.name);
+  }
+  // P13 S8 (D44): a General on a backend without Timon's MCP (chatgpt-plan) gets the General tools
+  // through the session's host port; the source module is loaded here, the session opens sync.
+  const generalToolSource = generalOnlyTimon && !backendCapabilities(backend.name).timonMcp
+    ? await loadGeneralToolSource()
+    : null;
   // A pre-allow the CLI will drop must not fail in silence: an autonomous
   // mission would only show it as a denied card in the daemon log.
   reportInertShellPreallow({
@@ -2494,12 +2624,16 @@ async function spawnTurn(args: {
     // A backend that cannot use Timon's MCP servers is not handed them.
     ...(backendCapabilities(backend.name).timonMcp ? {} : { timonMcp: false }),
     ...(readOnlyTools ? { readOnlyTools: true } : {}),
+    ...(mcpConfinement.projectBrowser ? {} : { noBrowser: true }),
+    ...(generalOnlyTimon ? { onlyMissionMcp: true } : {}),
     ...(args.agentCommand ? { agentCommand: true } : {}),
   };
   // A remote backend spawns nothing: its session is opened below, and its
   // handle ends when that session does.
   const remote = backend.openRemoteSession ? remoteHandle() : null;
   if (reattach && !remote) throw new Error(`backend ${backend.name} has no remote session to reattach`);
+  // P13 §2.2: before the launch — from here on the text may reach the backend (restart: uncertain).
+  if (args.general) recordLaunchStarted(args.general);
   // A reattached turn is running already: only its replay is one more call.
   if (remote && !reattach) args.beforeLaunch?.();
   const launched = remote ? null : await whileTurnPrepares(missionId, () =>
@@ -2530,7 +2664,7 @@ async function spawnTurn(args: {
   running.set(missionId, agent);
   if (!reattach) bus.publish({ kind: 'turn_started', missionId, at: agent.turnSince });
   const logInput = (): void => {
-    if (logUser) logUserInput(agent, args.logMessage ?? message, images, origin, args.presentation);
+    if (logUser) logUserInput(agent, args.logMessage ?? message, images, origin, args.presentation, args.general);
   };
   let resolveStart!: () => void;
   let rejectStart!: (err: Error) => void;
@@ -2594,6 +2728,7 @@ async function spawnTurn(args: {
       }),
       remote,
       launchObserver,
+      generalToolSource,
     );
   } else if (launched) {
     // The agent may not hand its own environment on to the MCP servers it starts,
@@ -2652,6 +2787,7 @@ async function spawnTurn(args: {
     if (launchObserver?.failed(err)) return;
     running.delete(missionId);
     agent.session?.close();
+    endOpenGeneralTurns(missionId, stoppedByPerson(missionId) ? 'cancelled' : 'failed');
     process.stderr.write(
       `[${backend.name}:${missionId.slice(0, 8)}] spawn failed: ${err.message}\n`,
     );
@@ -2664,7 +2800,7 @@ async function spawnTurn(args: {
     if (stoppedByPerson(missionId)) {
       if (dbApi.getMission(missionId)?.status === 'running') {
         const cause = dbApi.finishMission(missionId, 'terminated', 0, 'user_stop');
-        bus.publish({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason: cause });
+        publishMissionComplete({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason: cause });
         notifyParentOnComplete(missionId, 'terminated');
       }
       disposeEphemeralAgentIfDone(agentName);
@@ -2673,7 +2809,7 @@ async function spawnTurn(args: {
     // Spawn failure (missing binary, EACCES…): the process never lived →
     // `crash`, the closest "system death" family.
     const reason = dbApi.finishMission(missionId, 'failed', 1, 'crash');
-    bus.publish({ kind: 'mission_complete', missionId, status: 'failed', exitCode: 1, reason });
+    publishMissionComplete({ kind: 'mission_complete', missionId, status: 'failed', exitCode: 1, reason });
     appendAgentLog(agentName, {
       kind: 'mission_complete', missionId, status: 'failed',
       exitCode: 1, ts: Date.now(),
@@ -2683,7 +2819,9 @@ async function spawnTurn(args: {
   });
 
   handle.onExit((exitCode) => {
-    running.delete(missionId);
+    // Only its own entry: a replacement already registered (restart steer past its grace)
+    // stays reachable for interrupts and follow-ups (p13s2acodex5 Nr. 2).
+    if (running.get(missionId) === agent) running.delete(missionId);
     // Lets go of the pipes and rejects what the driver still waits for.
     agent.session?.close();
     // This session is over here: nothing left for a later boot to reattach.
@@ -2742,7 +2880,10 @@ async function spawnTurn(args: {
     // their quota replenishes. We DON'T tear down codex's per-mission HOME
     // here either — the rollout file is what makes resume possible.
     // A person's stop is the end of the mission whatever its CLI was waiting for.
-    if (failed && agent.rateLimited && !personStop) {
+    // An interrupt is ours on purpose: the generic end below closes it as cut (p13s2acodex4 Nr. 2).
+    // General missions only: a task keeps today's quota handling (p13s2acodex5 Nr. 4).
+    const interrupted = agent.terminationIntent === 'interrupted' && generalStore.isGeneralMission(missionId);
+    if (failed && agent.rateLimited && !personStop && !interrupted) {
       // We persist the cause BEFORE handing back control: the mission
       // stays `running` with no process, so it's the reaper (several
       // minutes later, with no in-memory state) or the next boot's
@@ -2753,7 +2894,10 @@ async function spawnTurn(args: {
       // The cause observed on the stream (`exhausted` on a 402), never a
       // hardcoded `rate_limit`: it is what the Kanban will show.
       dbApi.setMissionInterrupted(missionId, agent.interruptedBy ?? 'rate_limit');
-      bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed' });
+      // The open General turn got no `result`: closed as process_ended BEFORE the generic end,
+      // which would otherwise take its receipt id without a reason (p13s2acodex2 Nr. 2).
+      endOpenGeneralTurns(missionId, 'failed');
+      publishTurnComplete({ kind: 'turn_complete', missionId, outcome: 'failed' });
       return;
     }
     // Fresh-fallback: the backend exited because the session to resume
@@ -2764,7 +2908,7 @@ async function spawnTurn(args: {
     // null), and the retry passes resumeSession=null. logUser=false: the
     // message was already logged on the first attempt. The new session
     // id will be persisted via the init event.
-    if (failed && resumeSession && agent.sessionNotFound && !personStop) {
+    if (failed && resumeSession && agent.sessionNotFound && !personStop && !interrupted) {
       console.warn(
         `[${backend.name}:${missionId.slice(0, 8)}] session ${resumeSession.slice(0, 8)} ` +
           `not found — replaying mission context on a fresh session`,
@@ -2779,15 +2923,22 @@ async function spawnTurn(args: {
           `[${backend.name}:${missionId.slice(0, 8)}] fresh-fallback failed: ${(err as Error).message}\n`,
         );
         // A person's stop during the replay already closed the mission, and said so.
-        if (stoppedByPerson(missionId)) return;
+        if (stoppedByPerson(missionId)) {
+          endOpenGeneralTurns(missionId, 'cancelled');
+          return;
+        }
         // Nobody may replay it any more: between two turns, as after any one-shot exit.
         if (err instanceof BackgroundCallWithdrawnError) {
           logTurnNotSent(missionId, err.message);
-          bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
+          publishTurnComplete({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
+          endOpenGeneralTurns(missionId, 'failed');
           return;
         }
+        // The turn kept open for the replay never ran: closed before the mission ends, or the
+        // next resume's end would be given to it (p13s2acodex2 Nr. 1).
+        endOpenGeneralTurns(missionId, 'failed');
         const reason = dbApi.finishMission(missionId, 'failed', exitCode ?? 1, 'crash');
-        bus.publish({ kind: 'mission_complete', missionId, status: 'failed', exitCode: exitCode ?? 1, reason });
+        publishMissionComplete({ kind: 'mission_complete', missionId, status: 'failed', exitCode: exitCode ?? 1, reason });
         appendAgentLog(agentName, {
           kind: 'mission_complete', missionId, status: 'failed',
           exitCode: exitCode ?? 1, ts: Date.now(),
@@ -2802,6 +2953,9 @@ async function spawnTurn(args: {
     // killed mission stayed `running`, the wake loop asked it whether its task
     // was finished, and that resume found no rollout (TIM-0111).
     if (backend.finishMissionOnExit || failed || agent.terminationIntent) {
+      // The process is over: a General turn still open got no `result` (S2a-fix1 Nr. 2).
+      const stop = agent.terminationIntent;
+      endOpenGeneralTurns(missionId, personStop || stop === 'idle' || stop === 'stopped' || stop === 'interrupted' ? 'cancelled' : 'failed');
       // Mission ALREADY terminal: someone else finalized it before us
       // (kill API, a leaked registry entry's reap, boot's zombie sweep).
       // `finishMission` isn't idempotent — it rewrites `status`/`ended_at`
@@ -2862,7 +3016,7 @@ async function spawnTurn(args: {
               : intent === 'idle' || intent === 'stopped' ? 'killed'
                 : 'crash';
       const effectiveReason = dbApi.finishMission(missionId, status, exitCode ?? 1, reason);
-      bus.publish({ kind: 'mission_complete', missionId, status, exitCode: exitCode ?? 1, reason: effectiveReason });
+      publishMissionComplete({ kind: 'mission_complete', missionId, status, exitCode: exitCode ?? 1, reason: effectiveReason });
       appendAgentLog(agentName, {
         kind: 'mission_complete', missionId, status,
         exitCode: exitCode ?? 1, ts: Date.now(),
@@ -2886,7 +3040,10 @@ async function spawnTurn(args: {
       // One-shot backend, clean exit: the mission stays 'running' in the DB
       // so a follow-up user message can re-spawn into the same chat. We
       // just emit a turn_complete event for UI breadcrumbs.
-      bus.publish({ kind: 'turn_complete', missionId, outcome: agent.lastTurnFailed ? 'failed' : 'completed' });
+      // A General turn still open here had no `result`: process_ended first, so the generic
+      // end cannot hand it `completed` (p13s2acodex2 Nr. 2).
+      endOpenGeneralTurns(missionId, 'failed');
+      publishTurnComplete({ kind: 'turn_complete', missionId, outcome: agent.lastTurnFailed ? 'failed' : 'completed' });
     }
   });
   // A person stopped it while the launch was being prepared, when there was no
@@ -2941,10 +3098,13 @@ export async function sendToAgent(
   /** `agentCommand`: `input` is a command of the agent (native compaction).
    *  `replayContext`: a mission without a session continues from its recorded
    *  thread; only a message written in that thread asks for it (it costs quota). */
-  turn: { agentCommand?: boolean; replayContext?: boolean; beforeLaunch?: BeforeLaunch } = {},
+  turn: { agentCommand?: boolean; replayContext?: boolean; beforeLaunch?: BeforeLaunch; general?: GeneralTurnKey } = {},
 ): Promise<SendOutcome> {
   assertLicensedExecution(licenseState());
   assertFreeAccountAccess(dbApi.getMission(missionId)?.owner_user_id);
+  // P13 §2 step 10: on a General mission only the turn module opens a turn; any other input is
+  // stored as a system receipt and counts as accepted (callers never fall back to another path).
+  if (generalGate(missionId, turn.general, input.replace(/\n+$/, ''), origin?.turn_retry !== undefined, origin) === 'queued') return 'delivered';
   if (backendSwitches.has(missionId)) return 'turn_in_flight';
   // A new input starts a new turn: a replay still waiting would answer a
   // request nobody is asking any more.
@@ -2983,7 +3143,7 @@ export async function sendToAgent(
       // Before anything is stopped or sent: a relaunch below ends the idle process first.
       turn.beforeLaunch?.();
       if (!live.turnActive && permissionModeStale(live)) {
-        return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage, turn.beforeLaunch);
+        return await relaunchWithPermissionMode(live, cleaned, images, origin, presentation, logMessage, turn.beforeLaunch, turn.general);
       }
       if (live.session?.speaksProtocol) {
         // Its session sets the guard of each turn as that turn starts.
@@ -2995,7 +3155,7 @@ export async function sendToAgent(
         live.beforeLaunch = turn.beforeLaunch;
         live.queuedGuards = undefined;
       }
-      logUserInput(live, logMessage ?? cleaned, images, origin, presentation);
+      logUserInput(live, logMessage ?? cleaned, images, origin, presentation, turn.general);
       live.session?.send(cleaned, images, turnGuard(turn.beforeLaunch, false, origin?.turn_retry !== undefined ? turnRetries.get(missionId) : undefined));
       // New turn starts now — claude will work until it emits `result`.
       // A protocol session queues the prompt and announces the turn itself
@@ -3053,6 +3213,7 @@ export async function sendToAgent(
     presentation,
     agentCommand: turn.agentCommand,
     beforeLaunch: turn.beforeLaunch,
+    general: turn.general,
   };
   const backendId = m.backend_override ?? cfg.backend ?? defaultBackendName();
   const replay = turn.replayContext && owesContextReplay(m, backendId);
@@ -3125,6 +3286,7 @@ async function relaunchWithPermissionMode(
   presentation: PromptPresentation | null | undefined,
   logMessage?: string,
   beforeLaunch?: BeforeLaunch,
+  general?: GeneralTurnKey,
 ): Promise<SendOutcome> {
   const missionId = live.missionId;
   const m = dbApi.getMission(missionId);
@@ -3155,6 +3317,7 @@ async function relaunchWithPermissionMode(
         origin,
         presentation,
         beforeLaunch: laterLaunches,
+        general,
       });
     } catch (err) {
       if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
@@ -3216,8 +3379,10 @@ export async function respawnWithResume(
   /** What the thread keeps instead of `message` (see `spawnTurn`'s `logMessage`). */
   logMessage?: string,
   /** Cf. `sendToAgent`. */
-  turn: { agentCommand?: boolean; replayContext?: boolean; beforeLaunch?: BeforeLaunch } = {},
+  turn: { agentCommand?: boolean; replayContext?: boolean; beforeLaunch?: BeforeLaunch; general?: GeneralTurnKey } = {},
 ): Promise<boolean> {
+  // P13 §2 step 10 (cf. `sendToAgent`): queued as a system receipt = accepted, nothing launched.
+  if (generalGate(missionId, turn.general, message, origin?.turn_retry !== undefined, origin) === 'queued') return true;
   if (running.get(missionId)) return false; // still alive → sendToAgent
   const m = dbApi.getMission(missionId);
   if (!m || (!m.session_id && !turn.replayContext)) return false;
@@ -3235,6 +3400,7 @@ export async function respawnWithResume(
     presentation,
     agentCommand: turn.agentCommand,
     beforeLaunch: turn.beforeLaunch,
+    general: turn.general,
   };
   try {
     await (m.session_id ? spawnTurn(nextTurn) : spawnRecoveredTurn(nextTurn));
@@ -3265,6 +3431,8 @@ function logUserInput(
   images?: ImageAttachment[],
   origin?: UserEventOrigin | null,
   presentation?: PromptPresentation | null,
+  /** P13 §2 step 8: the General turn this text belongs to, written with the event. */
+  general?: GeneralTurnKey,
 ): void {
   let content: unknown = text;
   if (images && images.length) {
@@ -3285,14 +3453,20 @@ function logUserInput(
   // the runtime only decided how to SECTION their own text. `readOrigin`
   // needs kind+from, so such a payload keeps the bubble on the human's side.
   const shown = presentation ? { ...(origin ?? {}), presentation } : origin;
-  const payload = shown
+  const base = shown
     ? { type: 'user', message: { role: 'user', content }, origin: shown }
     : { type: 'user', message: { role: 'user', content } };
+  const payload = general ? { ...base, general: generalEventField(general) } : base;
+  let turnState: string | null = null;
   const row = db.transaction(() => {
     const event = dbApi.insertEvent(agent.missionId, 'user', payload);
     if (origin?.message_ids) recordRequestDelivery(agent.missionId, event.id, origin.message_ids);
+    // Same transaction (§2.2): a receipt that cannot move rolls the event back with it.
+    if (general) turnState = recordUserEvent(general, agent.missionId, event.id, generalOpenTurns.get(agent.missionId)?.[0] ?? null);
     return event;
   })();
+  // A delivered turn is now open on the backend; a merged (native steer) one rides the running turn.
+  if (general && turnState === 'delivered') openGeneralTurn(agent.missionId, general.turnId);
   bus.publish({
     kind: 'event',
     missionId: agent.missionId,
@@ -3771,6 +3945,7 @@ async function spawnRecoveredTurn(
   sourceMissionId?: string,
 ): Promise<void> {
   backendSwitches.add(turn.missionId);
+  recoveringTurns.add(turn.missionId);
   try {
     // The context may cost a summary of its own.
     turn.beforeLaunch?.({ checkOnly: true });
@@ -3779,14 +3954,28 @@ async function spawnRecoveredTurn(
     );
     // Stopped during the summary: whoever closed it already told everyone.
     if (dbApi.getMission(turn.missionId)?.status !== 'running') return;
+    // Interrupted during the summary: the turn is cut, the conversation stays resumable.
+    if (interruptedRecoveries.has(turn.missionId)) {
+      endOpenGeneralTurns(turn.missionId, 'cancelled');
+      return;
+    }
     await spawnTurn({
       ...turn, message: kickoff, resumeSession: null, agentCommand: false, reattach: undefined,
       logMessage: turn.logMessage ?? turn.message,
     });
+    // Interrupted while spawnTurn prepared (quota check, spawn preparation): the process is
+    // registered now, the ordinary interrupt cuts it and closes the turn (p13s2acodex5 Nr. 1).
+    if (interruptedRecoveries.has(turn.missionId) && running.has(turn.missionId)) interruptAgent(turn.missionId);
   } finally {
     backendSwitches.delete(turn.missionId);
+    recoveringTurns.delete(turn.missionId);
+    interruptedRecoveries.delete(turn.missionId);
   }
 }
+
+/** Missions whose fresh-fallback replay runs now, and those a person interrupted meanwhile. */
+const recoveringTurns = new Set<string>();
+const interruptedRecoveries = new Set<string>();
 
 /** Stops a process tree and waits for its exit. Soft tree stop, then forced
  *  end after the grace period, then we hand back control regardless: an HTTP
@@ -3841,12 +4030,20 @@ export async function switchMissionBackend(
     contextMode?: SwitchContextChoice;
     /** Cf. `RunningAgent.beforeLaunch`: a switch made for a turn nobody asked for. */
     beforeLaunch?: BeforeLaunch;
+    /** P13 S2a: the General turn the switch's turn opens; required on a General mission. */
+    general?: GeneralTurnKey;
   } & SwitchOrigin,
 ): Promise<BackendSwitchOutcome | null> {
   assertLicensedExecution(licenseState());
   const m = dbApi.getMission(missionId);
   if (!m) return null;
   assertFreeAccountAccess(m.owner_user_id);
+  // P13 §2 step 10: a switch opens a turn (its kickoff); on a General mission only with the key.
+  // No receipt can hold a switch, so a call without one is refused instead of queued.
+  if (!opts.general && generalStore.isGeneralMission(missionId)) {
+    throw new GeneralTurnError(`backend switch of General mission ${missionId} without a turn key`);
+  }
+  if (opts.general) generalGate(missionId, opts.general, opts.message ?? '', false);
 
   if (backendSwitches.has(missionId)) {
     throw new TurnInFlightError('a backend switch is in progress — wait for it to finish');
@@ -3996,6 +4193,8 @@ export async function switchMissionBackend(
     live.switching = true;
     live.terminationIntent = 'stopped';
     await stopProcessAndWait(live);
+    // The stopped turn published no end (`switching`): its General receipt ends cancelled here.
+    cancelOpenGeneralTurns(missionId);
   }
   // Also a stop that landed while the context was being summarised. An earlier
   // one of a mission already over is not in the way: this switch reopens it.
@@ -4025,11 +4224,13 @@ export async function switchMissionBackend(
       agentName: m.agent_name,
       message: kickoff,
       resumeSession: null,
-      logUser: opts.inputOrigin !== undefined,
+      // A General turn is delivered only with its user event (§2.2).
+      logUser: opts.inputOrigin !== undefined || !!opts.general,
       logMessage: opts.logMessage ?? opts.message ?? undefined,
       origin: opts.inputOrigin,
       presentation: opts.inputPresentation,
       beforeLaunch: opts.beforeLaunch,
+      general: opts.general,
       // Written once the turn starts, ahead of its input and of the responses
       // it explains: the thread never announces a context nobody received.
       onStarted: () => logBackendSwitch(missionId, {
@@ -4063,7 +4264,7 @@ export async function switchMissionBackend(
     // `terminated` is what a conversation resumes from between two turns.
     if (stopped ? status === 'running' : live && status === 'running') {
       const cause = dbApi.finishMission(missionId, 'terminated', 0, stopped ? 'user_stop' : 'killed');
-      bus.publish({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason: cause });
+      publishMissionComplete({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason: cause });
       notifyParentOnComplete(missionId, 'terminated');
     }
     if (stoppedMeanwhile) throw new MissionStoppedError(missionId);
@@ -4148,7 +4349,7 @@ export function killAgent(missionId: string, origin: KillOrigin): 'killed' | 'cl
     // mid-stop does not restart a person's stop as a system death.
     if (origin.reason) dbApi.setMissionInterrupted(missionId, origin.reason);
     const reason = dbApi.finishMission(missionId, 'terminated', 0, origin.reason ?? 'killed');
-    bus.publish({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason });
+    publishMissionComplete({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason });
     notifyParentOnComplete(missionId, 'terminated');
     console.warn(`[kill] mission ${missionId.slice(0, 8)} (${m.agent_name}) had no process — row closed, ${describeKillOrigin(origin)}`);
     return 'closed';
@@ -4226,7 +4427,12 @@ export type SteerOutcome = 'steered' | 'no_turn' | 'unsupported' | 'not_running'
  */
 export type SteerMethod = 'live' | 'restart';
 
-export type SteerResult = { outcome: SteerOutcome; method?: SteerMethod };
+/** `general` (General missions only, P13 §2 step 5): `native` = merged into the running turn,
+ *  `queued` = the running turn ends first and this one follows (or a system receipt was queued);
+ *  without a `method`, nothing was sent yet: the receipt waits `reserved` for the S2 queue.
+ *  `uncertain` = a native send began and its ack was lost: the receipt keeps its send marker and
+ *  must NOT be delivered again (S0 rule: the person decides). */
+export type SteerResult = { outcome: SteerOutcome; method?: SteerMethod; general?: 'native' | 'queued' | 'uncertain' };
 
 /**
  * Redirects the turn that is running, whatever the backend speaks (TODO #488):
@@ -4248,11 +4454,15 @@ export async function steerMission(
   images?: ImageAttachment[],
   /** How the thread shows the instruction (a reply's quote, `reply-to.ts`). */
   presentation?: PromptPresentation | null,
+  /** P13 S2a: the General turn (a `reserved` receipt) this steer carries. */
+  general?: GeneralTurnKey,
 ): Promise<SteerResult> {
   assertLicensedExecution(licenseState());
   const mission = dbApi.getMission(missionId);
   assertFreeAccountAccess(mission?.owner_user_id);
   if (!mission) return { outcome: 'not_running' };
+  // P13 §2 step 10: without the turn module's key, a General mission takes the text as a system receipt.
+  if (generalGate(missionId, general, input.replace(/\n+$/, ''), false, origin) === 'queued') return { outcome: 'steered', general: 'queued' };
   const live = running.get(missionId);
   if (!live || !live.turnActive) return { outcome: 'no_turn' };
   // A backend switch or a relaunch owns the process: nothing to redirect yet.
@@ -4276,20 +4486,41 @@ export async function steerMission(
 
   if (session?.speaksProtocol && session.canSteer && !images?.length) {
     const beforeLaunch = live.beforeLaunch;
-    if (!(await session.steer(cleaned))) return { outcome: 'no_turn' };
+    // S0-fix1 Nr. 2: the marker stands before the send; a restart then reads `uncertain`, never resends.
+    // S2a-fix1 Nr. 3: the parent is the open turn NOW, stored with the marker; its end may come before the ack.
+    if (general) recordSteerSendStarted(general, generalOpenTurns.get(missionId)?.[0] ?? null);
+    const send = await session.steer(cleaned);
+    if (send !== 'sent') {
+      // S2a-fix1 Nr. 4: only a refusal before anything was sent clears the marker. Once the send
+      // began (a lost ack), the agent may hold the instruction: the marker stays, nothing is resent.
+      if (general && send === 'unknown') return { outcome: 'unsupported', general: 'uncertain' };
+      if (general) clearSteerSendStarted(general);
+      return { outcome: 'no_turn' };
+    }
     // The accepted instruction owns the turn, even if it failed while the steer was acknowledged.
     if (live.beforeLaunch === beforeLaunch) live.beforeLaunch = undefined;
     const retry = turnRetries.get(missionId);
     if (retry?.beforeLaunch && retry.beforeLaunch === beforeLaunch) retry.beforeLaunch = undefined;
     // The instruction is part of the conversation: it shows in the thread, and a
     // resumed session finds it in the transcript.
-    logUserInput(live, cleaned, undefined, origin ?? null, presentation ?? null);
-    return { outcome: 'steered', method: 'live' };
+    logUserInput(live, cleaned, undefined, origin ?? null, presentation ?? null, general);
+    return general ? { outcome: 'steered', method: 'live', general: 'native' } : { outcome: 'steered', method: 'live' };
   }
 
+  // S2a-fix1 Nr. 1: a live stdin would open B while A still runs (two General turns in work, A's
+  // result then the first after B's user event). B waits reserved for A's end; the S2 queue delivers it.
+  if (general && live.backend.persistentProcess && !session?.speaksProtocol) {
+    recordSteerQueued(general);
+    return { outcome: 'steered', general: 'queued' };
+  }
+  // Every other way stops the running turn first (§2 step 5): the receipt becomes its own linked turn.
+  if (general) linkQueuedSteer(general, missionId);
+  const queued = general ? { general: 'queued' as const } : {};
+  const turn = general ? { general } : undefined;
+
   if (live.backend.persistentProcess && !session?.speaksProtocol) {
-    const sent = await sendToAgent(missionId, cleaned, images, origin, presentation);
-    return sent === 'delivered' ? { outcome: 'steered', method: 'live' } : { outcome: 'unsupported' };
+    const sent = await sendToAgent(missionId, cleaned, images, origin, presentation, undefined, turn);
+    return sent === 'delivered' ? { outcome: 'steered', method: 'live', ...queued } : { outcome: 'unsupported' };
   }
 
   if (session?.speaksProtocol) {
@@ -4302,13 +4533,17 @@ export async function steerMission(
     // instruction behind the stopped turn, so the next `result` is still its.
     live.steerCancelled = true;
     await session.cancel();
-    await turnEnded(live, STEER_CANCEL_WAIT_MS);
+    await turnEnded(live, steerCancelWaitMs());
     if (running.get(missionId) !== live) return { outcome: 'unsupported' };
-    const sent = await sendToAgent(missionId, cleaned, images, origin, presentation);
-    return sent === 'delivered' ? { outcome: 'steered', method: 'restart' } : { outcome: 'unsupported' };
+    // P13 S2-2b fix: a General steer is never sent while the stopped turn is still open (two turns
+    // delivered at once): its receipt stays linked and the queue delivers it after A's end.
+    if (general && live.turnActive) return { outcome: 'unsupported', general: 'queued' };
+    const sent = await sendToAgent(missionId, cleaned, images, origin, presentation, undefined, turn);
+    return sent === 'delivered' ? { outcome: 'steered', method: 'restart', ...queued } : { outcome: 'unsupported' };
   }
 
-  return restartTurnWith(live, cleaned, images, origin, presentation);
+  const restarted = await restartTurnWith(live, cleaned, images, origin, presentation, general);
+  return restarted.outcome === 'steered' ? { ...restarted, ...queued } : restarted;
 }
 
 /** §3.2: may the live process of this mission take a turn now? Null without a
@@ -4321,6 +4556,10 @@ function liveTurnGate(missionId: string, live: RunningAgent): LaunchDecision | n
 
 /** How long a steered protocol turn may take to acknowledge its cancel. */
 const STEER_CANCEL_WAIT_MS = 5_000;
+function steerCancelWaitMs(): number {
+  const n = Number(process.env.TIMON_STEER_CANCEL_WAIT_MS);
+  return Number.isFinite(n) && n > 0 ? n : STEER_CANCEL_WAIT_MS;
+}
 
 /** Resolves once the turn is over (or the process gone), at most after `maxMs`. */
 async function turnEnded(live: RunningAgent, maxMs: number): Promise<void> {
@@ -4341,6 +4580,7 @@ async function restartTurnWith(
   images: ImageAttachment[] | undefined,
   origin: UserEventOrigin | null | undefined,
   presentation?: PromptPresentation | null,
+  general?: GeneralTurnKey,
 ): Promise<SteerResult> {
   const missionId = live.missionId;
   const m = dbApi.getMission(missionId);
@@ -4356,6 +4596,8 @@ async function restartTurnWith(
     cancelTurnRetry(missionId);
     logTurnInterrupted(missionId, { resumable: true, backend: live.backend.name, turn_active: true, reason: 'steered' });
     await stopProcessAndWait(live);
+    // The stopped turn published no end (`switching`): its General receipt ends cancelled here.
+    cancelOpenGeneralTurns(missionId);
     if (stoppedByPerson(missionId)) return { outcome: 'not_running' };
     if (dbApi.getMission(missionId)?.status !== 'running') dbApi.reopenMission(missionId);
     try {
@@ -4368,6 +4610,7 @@ async function restartTurnWith(
         logUser: true,
         origin,
         presentation,
+        general,
       });
     } catch (err) {
       if (stoppedByPerson(missionId)) return { outcome: 'not_running' };
@@ -4399,6 +4642,14 @@ export function interruptAgent(missionId: string): InterruptOutcome {
     // fact.
     && !!m?.session_id;
   if (!live) {
+    // The fresh fallback replays the context with no process registered: the interrupt is
+    // remembered and the replay launches nothing (p13s2acodex4 Nr. 2).
+    // General missions only; a task keeps today's not_running answer (p13s2acodex5 Nr. 3).
+    if (recoveringTurns.has(missionId) && generalStore.isGeneralMission(missionId)) {
+      interruptedRecoveries.add(missionId);
+      logTurnInterrupted(missionId, { resumable, backend: backendName, turn_active: true });
+      return { status: 'interrupted', resumable, backend: backendName, turnActive: true };
+    }
     return { status: 'not_running', resumable, backend: backendName, turnActive: false };
   }
   const turnActive = live.turnActive;
@@ -4876,7 +5127,7 @@ export function sweepZombieMissions(keep: ReadonlySet<string> = new Set()): stri
     });
   }
   for (const { id, reason } of swept) {
-    bus.publish({ kind: 'mission_complete', missionId: id, status: 'failed', exitCode: -1, reason, fromSweep: true });
+    publishMissionComplete({ kind: 'mission_complete', missionId: id, status: 'failed', exitCode: -1, reason, fromSweep: true });
   }
   return swept.map((s) => s.id);
 }
@@ -4934,7 +5185,7 @@ export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = 
         if (now - lastActivity < REAP_IDLE_MS()) continue;
         dbApi.confirmClosureIgnoredReap(m.id);
         const reason = dbApi.finishMission(m.id, 'terminated', 0, 'killed');
-        bus.publish({ kind: 'mission_complete', missionId: m.id, status: 'terminated', exitCode: 0, reason });
+        publishMissionComplete({ kind: 'mission_complete', missionId: m.id, status: 'terminated', exitCode: 0, reason });
         notifyParentOnComplete(m.id, 'terminated');
         console.log(
           `[reaper] autonomous one-shot mission ${m.id.slice(0, 8)} (${m.agent_name}, ${backendName}) ` +
@@ -4953,7 +5204,7 @@ export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = 
       // keeps a previously recorded cause — typically the `rate_limit` set
       // at exit, which is THE case that left tasks BLOCKED with no reason.
       const reason = dbApi.finishMission(m.id, 'terminated', 0, 'crash');
-      bus.publish({ kind: 'mission_complete', missionId: m.id, status: 'terminated', exitCode: 0, reason });
+      publishMissionComplete({ kind: 'mission_complete', missionId: m.id, status: 'terminated', exitCode: 0, reason });
       console.warn(`[reaper] orphan mission ${m.id.slice(0, 8)} (${m.agent_name}, process absent, DB running) → terminated (${reason ?? 'unknown cause'})`);
       orphaned++;
       continue;
@@ -6504,6 +6755,7 @@ function openMissionSession(
   open: (host: RemoteSessionHost) => SessionDriver,
   remote?: RemoteMissionHandle,
   launch?: TurnLaunchObserver,
+  generalToolSource: GeneralToolSource | null = null,
 ): MissionSession {
   const { missionId, agentName, handle, backend } = agent;
   const enrich = backend.enrichEvent;
@@ -6538,16 +6790,16 @@ function openMissionSession(
     if (!agent.terminationIntent) agent.terminationIntent = 'bounced';
     try { handle.stop(); } catch { /* already dead: the exit handler does the rest */ }
   };
-  // P11: host tools only when a person turned them on; bound to this mission.
-  const hostTools = hostToolsEnabled()
-    ? missionHostTools({
-      missionId,
-      agentName,
-      // Loaded here, not at module load: `permissions.ts` imports this file.
-      requestPermission: async (input) => (await import('./permissions.js')).requestPermission(input),
-      isUnattended: hostToolMissionUnattended,
-    })
-    : null;
+  // P11: host tools only when a person turned them on (read-only for a General mission); P13 S8:
+  // the General tools for a General on a backend without Timon's MCP. Bound to this mission.
+  const hostTools = missionToolPort({
+    missionId,
+    agentName,
+    // Loaded here, not at module load: `permissions.ts` imports this file.
+    requestPermission: async (input) => (await import('./permissions.js')).requestPermission(input),
+    isUnattended: hostToolMissionUnattended,
+    generalSource: generalToolSource,
+  });
   const host: RemoteSessionHost = {
     ...(hostTools ? { tools: hostTools.tools, callTool: hostTools.callTool } : {}),
     // P12 S7: same predicate as the host tools; a missing row counts as unattended.
@@ -6967,7 +7219,7 @@ function endRefusedTurn(agent: RunningAgent, reason: string, replay: object | un
   const retry = turnRetries.get(missionId);
   if (retry && retry === replay && !retry.closed && !retry.timer) abandonTurnRetry(missionId, reason);
   // The replay of another turn still waits: that turn is not over.
-  else if (open && !retry?.timer) bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
+  else if (open && !retry?.timer) publishTurnComplete({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
 }
 
 /** A turn begins on a live persistent process, whoever opened it. */
@@ -7226,13 +7478,19 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     }
     if (steered) {
       if (!agent.switching) agent.steerCancelled = false;
-      bus.publish({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' });
+      publishTurnComplete({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' }, agent);
+    } else if (!replaying && !echo && !failed && (stored as Record<string, unknown>).subtype === 'cancelled'
+      && generalStore.isGeneralMission(agent.missionId)) {
+      // A protocol session acknowledged `session/cancel` (an interrupt that kept the process):
+      // the turn was cut, not answered (p13s2acodex4 Nr. 1). General missions only: other
+      // listeners (wake inbox) read a clean end here and must keep it (p13s2acodex5 Nr. 5).
+      publishTurnComplete({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' }, agent);
     } else if (!replaying && !echo) {
       // No outcome reads as completed; a failure says so (P03.1). The process may
       // stay up for long: the pilot hears of the failure now (`ended`). The open task
       // is only asked about when the provider can answer, not after a bounce or a limit.
       const recoverable = !agent.rateLimited && !sterile && !tripped && !agent.sessionFailing;
-      bus.publish({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const, ended: true, recoverable, ...(agent.terminationIntent ? { stopping: true } : {}) } : {}) });
+      publishTurnComplete({ kind: 'turn_complete', missionId: agent.missionId, ...(failed ? { outcome: 'failed' as const, ended: true, recoverable, ...(agent.terminationIntent ? { stopping: true } : {}) } : {}) }, agent);
     }
     if (((sterile && !replaying) || tripped) && !echo && !steered) finalizeBouncedTask(agent);
     // A model switch requested during the turn: the process is idle now, so
@@ -7415,5 +7673,5 @@ function abandonTurnRetry(missionId: string, reason: string): void {
   const payload = { type: 'turn_retry_abandoned', reason };
   const row = dbApi.insertEvent(missionId, 'turn_retry_abandoned', payload);
   bus.publish({ kind: 'event', missionId, type: 'turn_retry_abandoned', timestamp: row.timestamp, payload });
-  bus.publish({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true });
+  publishTurnComplete({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true });
 }

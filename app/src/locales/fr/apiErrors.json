@@ -1,5 +1,16 @@
 {
   "apiErrors": {
+    "general_off": "Le Général est désactivé. Activez-le dans les réglages (TIMON_GENERAL) pour l'utiliser.",
+    "general_not_person": "Seule la personne connectée peut écrire au Général.",
+    "general_input_invalid": "Le message n'a pas pu être envoyé au Général : il faut un texte, une clé et une surface connue.",
+    "general_no_main_seat": "Le Général a d'abord besoin d'un agent principal. Configurez-en un, puis réessayez.",
+    "general_fingerprint_conflict": "Cette clé de message a déjà servi pour un autre message. Envoyez-le comme nouveau message.",
+    "general_busy": "Le Général n'a pas pu enregistrer le message pour l'instant. Réessayez dans un moment.",
+    "general_person_changed": "Un autre compte s'est connecté entre-temps. La page affiche maintenant ce compte ; renvoyez votre message depuis celui-ci.",
+    "general_turn_not_found": "Ce message du Général est introuvable.",
+    "token_route_mismatch": "Cette clé n'ouvre qu'une autre requête du Général.",
+    "general_use_submit": "Cette conversation est le Général. Écrivez-lui depuis la vue du Général.",
+    "source_channel_reserved": "Cette source est réservée à Timon lui-même.",
     "launch_deferred": "Timon met cela en attente : {reason} Étape suivante : {next_step}",
     "mission_fence_refused": "Timon a refusé de lancer cette mission : l'isolation des missions est réglée sur obligatoire, et cette machine ne peut pas la clôturer. Changez le mode dans les réglages de sécurité, ou corrigez ce que signale le diagnostic.",
     "cwd_unusable": "Timon n'a pas pu lancer cette mission : son dossier de travail {path} est introuvable ou ne peut pas être ouvert. Restaurez le dossier, ou changez celui de l'agent ou de son projet.",
@@ -608,6 +619,24 @@
     "setup_team_invalid_preset": "Choisissez l'une des équipes proposées.",
     "setup_restart_steps_pending": "Terminez les étapes précédentes avant de redémarrer.",
     "setup_restart_unavailable": "Timon ne peut pas se redémarrer lui-même sur cette machine. Redémarrez-le avec la commande affichée.",
-    "setup_restart_required": "Cette machine fait tourner Timon comme un service : redémarrez-le pour terminer la configuration."
+    "setup_restart_required": "Cette machine fait tourner Timon comme un service : redémarrez-le pour terminer la configuration.",
+    "general_only": "Seule la conversation du Général peut enregistrer des recherches et soumettre des plans.",
+    "general_no_direct_work": "Le Général ne lance aucun travail lui-même. Il soumet un plan, et vous l'approuvez.",
+    "general_plan_not_found": "Ce plan du Général est introuvable.",
+    "general_plan_not_editable": "Ce plan ne peut plus être modifié. Un plan de suite est nécessaire.",
+    "general_plan_changed": "Le plan a changé entre-temps. Ouvrez sa version actuelle.",
+    "general_evidence_invalid": "L'entrée de recherche est incomplète ou mal formée.",
+    "general_plan_invalid": "Le plan est incomplet : chaque étape demande un critère d'acceptation vérifiable, et les étapes ne peuvent pas dépendre les unes des autres en boucle.",
+    "general_repo_not_in_scope": "Ce projet ne fait pas partie du plan.",
+    "general_repo_unavailable": "Le projet est inconnu ou son dossier est inaccessible.",
+    "general_branch_unknown": "La branche du plan n'a aucun commit dans ce projet.",
+    "general_stream_full": "Trop de vues en direct du Général sont ouvertes. Fermez-en une et réessayez.",
+    "general_already_decided": "Cette version du plan a déjà été décidée sur un autre appareil.",
+    "general_not_executable": "Approuver un plan ne lance pas encore de travail. Utilisez le mode fantôme pour essayer des plans.",
+    "general_evidence_stale": "Les recherches de ce plan sont dépassées. Le Général les vérifie à nouveau.",
+    "general_decision_invalid": "La décision est illisible. Rouvrez le plan et décidez-y.",
+    "general_step_invalid": "Une étape du plan créerait une tâche que vous ne pouvez pas créer. Le Général doit la modifier.",
+    "general_repo_agent_mismatch": "Aucun agent ne travaille dans le dossier de ce projet. Configurez-en d'abord un pour le projet.",
+    "general_inventory_failed": "La recherche dans le code n'a pas abouti. Le Général réessaie."
   }
 }

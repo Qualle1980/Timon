@@ -1,0 +1,189 @@
+/**
+ * MCP tools of the General (P13 design Kap. 4): research evidence and plan submission.
+ *
+ * Only a General mission's token reaches these routes; any other caller hears 403
+ * `general_only`. The daemon runs the searches and stores query and result: the model
+ * cannot write a memory, inventory or upstream search itself. Its own verdicts
+ * (`general_upstream_record`, `general_license_record`) are stored labelled as the
+ * model's. A plan becomes `researched` only when `general_plan_submit` finds all four
+ * kinds of evidence for its current scope; the person then approves it in the app.
+ * The General starts no work itself: `kanban_add`, `mission_spawn` and `kanban_plan`
+ * answer 403 `general_no_direct_work` in a General mission.
+ */
+
+const planId = { type: 'string', description: 'Plan id returned by general_plan_submit.' };
+const queries = {
+  type: 'array', minItems: 1, maxItems: 5,
+  items: { type: 'string', minLength: 3, maxLength: 200 },
+  description: '1 to 5 search phrases, 3 to 200 characters each.',
+};
+
+const step = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', description: 'Step id, unique in the plan (letters, digits, . _ -).' },
+    title: { type: 'string' },
+    kind: { type: 'string', enum: ['code', 'research', 'doc', 'chore'], description: 'Review and merge are no steps: the verification chain adds them.' },
+    repo: { type: ['string', 'null'], description: 'Project slug; required for code.' },
+    targetBranch: { type: ['string', 'null'], description: 'Branch the work starts from; required for code.' },
+    paths: { type: 'array', items: { type: 'string' }, description: 'Affected folders or file patterns, relative to the repo; empty = the whole repo.' },
+    acceptance: { type: 'string', minLength: 10, description: 'Testable acceptance wording, at least 10 characters.' },
+    dependsOn: { type: 'array', items: { type: 'string' }, description: 'Ids of steps that must be done first; no cycle.' },
+  },
+  required: ['id', 'title', 'kind', 'acceptance'],
+  additionalProperties: false,
+};
+
+export const tools = [
+  {
+    name: 'general_plan_submit',
+    title: 'Submit a General plan',
+    description:
+      'Creates or revises a plan and runs the PlanGate. Without planId: a new plan (draft). '
+      + 'With planId + baseVersion and goal/steps: a revision (new version; evidence must cover the new scope). '
+      + 'With planId + baseVersion only: re-runs the gate after you recorded evidence. '
+      + 'The gate needs memory, inventory (one per repo in scope), upstream (a daemon search or {none, reason}) and license evidence; '
+      + 'it answers with what is missing, uncovered or stale. A pass makes the plan `researched` for the person to approve.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        planId,
+        baseVersion: { type: 'integer', minimum: 1, description: 'Version you read; another version answers plan_changed.' },
+        goal: { type: 'string', minLength: 3 },
+        steps: { type: 'array', minItems: 1, maxItems: 30, items: step },
+        dependencies: { type: 'array', items: { type: 'string' }, description: 'Foreign packages or sources the plan adopts; each needs a license record.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'general_memory_check',
+    title: 'Search memory for a plan',
+    description: 'The daemon searches the memory as your agent reads it and stores queries and hits as the plan\'s memory evidence. 0 hits is a recorded empty finding.',
+    inputSchema: { type: 'object', properties: { planId, queries }, required: ['planId', 'queries'], additionalProperties: false },
+  },
+  {
+    name: 'general_inventory_check',
+    title: 'Check if it is already solved',
+    description: 'The daemon runs git grep at the HEAD of the plan\'s target branch over the scope\'s paths in one repo, and searches the person\'s tasks. '
+      + 'Needed once per repo in scope; it goes stale when the branch moves.',
+    inputSchema: {
+      type: 'object',
+      properties: { planId, repo: { type: 'string', description: 'Project slug of a repo in the plan\'s scope.' }, queries },
+      required: ['planId', 'repo', 'queries'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'general_upstream_search',
+    title: 'Search for existing solutions',
+    description: 'The daemon searches GitHub (repositories, code) and npm and stores the result. Counts as the upstream search only when a source answered '
+      + '(a rate limit or block is kept but does not count).',
+    inputSchema: { type: 'object', properties: { planId, queries }, required: ['planId', 'queries'], additionalProperties: false },
+  },
+  {
+    name: 'general_upstream_check',
+    title: 'Fetch a found source',
+    description: 'The daemon fetches one https page of an allowed host (GitHub, npm, PyPI, crates.io, GitLab, Codeberg) and stores status and an excerpt. '
+      + 'Shown as checked by the daemon; it is no search.',
+    inputSchema: {
+      type: 'object',
+      properties: { planId, url: { type: 'string', description: 'https URL found by general_upstream_search.' } },
+      required: ['planId', 'url'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'general_upstream_record',
+    title: 'Record a verdict on sources',
+    description: 'Your verdict per source (adopt, idea, reject), stored as the model\'s. Or {none: true, reason} when no upstream search is needed — that counts, with its reason shown to the person.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        planId,
+        none: { type: 'boolean', enum: [true] },
+        reason: { type: 'string', minLength: 10 },
+        sources: {
+          type: 'array', minItems: 1, maxItems: 20,
+          items: {
+            type: 'object',
+            properties: { url: { type: 'string' }, verdict: { type: 'string', enum: ['adopt', 'idea', 'reject'] }, note: { type: 'string' } },
+            required: ['url', 'verdict'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['planId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'general_license_record',
+    title: 'Record licenses of a plan',
+    description: 'One entry per dependency of the plan (SPDX id, compatible, provenance entry needed), or {noForeignCode: true} for a plan without dependencies. '
+      + 'An incompatible license refuses the plan.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        planId,
+        noForeignCode: { type: 'boolean', enum: [true] },
+        entries: {
+          type: 'array', minItems: 1, maxItems: 50,
+          items: {
+            type: 'object',
+            properties: {
+              dependency: { type: 'string' }, spdx: { type: 'string' }, compatible: { type: 'boolean' }, provenanceRequired: { type: 'boolean' },
+            },
+            required: ['dependency', 'spdx', 'compatible', 'provenanceRequired'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['planId'],
+      additionalProperties: false,
+    },
+  },
+];
+
+/**
+ * The General profile (P13 S8, D47/D48): what a General mission's `tools/list` shows next to the
+ * tools above. Closed and chosen by hand: every daemon request of these tools is a GET (checked
+ * against `src/general/guard.ts` by `general-mcp-profile.test.ts`); the docs tools read the local
+ * documentation. The route guard stays the authority at call time.
+ */
+export const GENERAL_READ_TOOLS = Object.freeze([
+  'agent_list', 'backends_list', 'docs_read', 'docs_search', 'kanban_get', 'kanban_list',
+  'memory_overview', 'memory_rule_list', 'memory_search', 'mission_search', 'mission_status',
+  'project_list', 'project_roles', 'project_todo_list', 'skill_list', 'workspace_list',
+]);
+
+/** Only the arguments a route takes: an unknown key would be refused by the daemon anyway. */
+function pick(args, keys) {
+  const body = {};
+  for (const key of keys) if (args[key] !== undefined) body[key] = args[key];
+  return body;
+}
+
+export const handlers = {
+  async general_plan_submit(args, { call }) {
+    return await call('POST', '/api/general/plans/submit', pick(args, ['planId', 'baseVersion', 'goal', 'steps', 'dependencies']));
+  },
+  async general_memory_check(args, { call }) {
+    return await call('POST', '/api/general/evidence/memory', pick(args, ['planId', 'queries']));
+  },
+  async general_inventory_check(args, { call }) {
+    return await call('POST', '/api/general/evidence/inventory', pick(args, ['planId', 'repo', 'queries']));
+  },
+  async general_upstream_search(args, { call }) {
+    return await call('POST', '/api/general/evidence/upstream-search', pick(args, ['planId', 'queries']));
+  },
+  async general_upstream_check(args, { call }) {
+    return await call('POST', '/api/general/evidence/upstream-check', pick(args, ['planId', 'url']));
+  },
+  async general_upstream_record(args, { call }) {
+    return await call('POST', '/api/general/evidence/upstream-record', pick(args, ['planId', 'none', 'reason', 'sources']));
+  },
+  async general_license_record(args, { call }) {
+    return await call('POST', '/api/general/evidence/license', pick(args, ['planId', 'noForeignCode', 'entries']));
+  },
+};

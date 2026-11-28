@@ -54,7 +54,7 @@ import { Context } from '@deepseek-ai/cordis';
 import Loader from '@deepseek-ai/cordis-plugin-loader';
 import Timer from '@deepseek-ai/cordis-plugin-timer';
 import { ConfigError, config } from './config/load.js';
-import { apiPort, recordBoundAddress } from './api-url.js';
+import { apiPort, recordBoundAddress, recordListenAddresses } from './api-url.js';
 import { listenAll, listenHostsFor } from './listen-hosts.js';
 import { loadSecretsAtBoot } from './secrets.js';
 import { setLogLimits } from './log-file.js';
@@ -366,6 +366,11 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
     void listenAll(app, listenHost, port, console.warn, extraHosts).then((servers) => {
       const address = servers[0]!.address();
       recordBoundAddress(typeof address === 'object' && address ? address.address : null);
+      // The daemon's calls to itself (the General tools of a backend without Timon's MCP) go to these.
+      recordListenAddresses(servers.flatMap((server) => {
+        const a = server.address();
+        return typeof a === 'object' && a ? [{ address: a.address, port: a.port }] : [];
+      }));
       recordHomeLockPort(TIMON_HOME, port);
       for (const server of servers) {
         // WebSocket upgrades bypass Express: hand them to the modules that claimed one.

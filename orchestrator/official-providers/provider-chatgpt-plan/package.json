@@ -39,6 +39,8 @@
         {
           "id": "chatgpt-plan",
           "rank": 90,
+          "onlyMissionMcp": true,
+          "hostToolCalls": true,
           "credentialDirs": []
         }
       ]

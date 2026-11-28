@@ -140,6 +140,8 @@ const PROVIDERS_WAIT_MS = 120_000;
 
 /** Boot only: the plugin loader is about to run. */
 export function expectProviders(): void {
+  // Before any plugin module is imported: from here on no test hook changes a security answer.
+  sealTestHooks();
   if (providersExpected) return;
   let done!: () => void;
   const promise = new Promise<void>((resolve) => { done = resolve; });
@@ -406,6 +408,56 @@ export function backendRunsReadOnlyTools(id: string | null | undefined): boolean
   const dialectId = entry.profile.dialect;
   return trustedDialects.has(dialectId) && dialects.get(dialectId) === entry.dialect
     && BUILTIN_DECLARATIONS[dialectId]?.readOnlyTools === true;
+}
+
+/**
+ * Whether a mission on backend `id` can be launched with `BuildSpawnOpts.onlyMissionMcp`: same
+ * trust rule as `backendRunsReadOnlyTools`, read by dialect, fail-closed on an id nobody answers to.
+ */
+export function backendRunsOnlyMissionMcp(id: string | null | undefined): boolean {
+  if (!id) return false;
+  const entry = activeProfiles().find((candidate) => candidate.profile.id === id);
+  if (!entry) return false;
+  const dialectId = entry.profile.dialect;
+  if (!testHooksSealed && onlyMissionMcpTestDialects.get(dialectId) === entry.dialect) return true;
+  return trustedDialects.has(dialectId) && dialects.get(dialectId) === entry.dialect
+    && BUILTIN_DECLARATIONS[dialectId]?.onlyMissionMcp === true;
+}
+
+/**
+ * The backend `id` runs a dialect that offers the host port's tools to the model and runs their calls
+ * (`hostToolCalls`, P13 S8): what a General mission needs on a backend without Timon's MCP. Same
+ * trust rule as `backendRunsOnlyMissionMcp`: a trusted registration of a product dialect only.
+ */
+export function backendCallsHostTools(id: string | null | undefined): boolean {
+  if (!id) return false;
+  const entry = activeProfiles().find((candidate) => candidate.profile.id === id);
+  if (!entry) return false;
+  const dialectId = entry.profile.dialect;
+  return trustedDialects.has(dialectId) && dialects.get(dialectId) === entry.dialect
+    && BUILTIN_DECLARATIONS[dialectId]?.hostToolCalls === true;
+}
+
+/**
+ * Test dialects (a fake CLI with no MCP at all) a General mission may run on: the exact registration
+ * only, and only in a process where no plugin can run. Host plugins live in the daemon's process, so a
+ * test-process flag (`NODE_ENV`) would not hold (Codex p13s4codex3 Nr. 2): the hook is SEALED for good
+ * the moment the boot announces the plugin loader (`expectProviders`) or a `PluginLoader` is built,
+ * both before any plugin module is imported. Once sealed, a call throws and the entries a test made
+ * earlier no longer count either.
+ */
+const onlyMissionMcpTestDialects = new Map<string, AnyDialect>();
+let testHooksSealed = false;
+/** Ends the test hooks of this module for the life of the process (never lifted). */
+export function sealTestHooks(): void {
+  testHooksSealed = true;
+  onlyMissionMcpTestDialects.clear();
+}
+export function allowOnlyMissionMcpDialectForTest(id: string): void {
+  if (testHooksSealed) throw new Error('the test hooks of the backend registry are sealed: plugins can load in this process');
+  const dialect = dialects.get(id);
+  if (!dialect) throw new Error(`dialect \`${id}\` is not registered`);
+  onlyMissionMcpTestDialects.set(id, dialect);
 }
 
 /** Whether the backend `id` runs on a dialect the product answers for (core or official). */
@@ -742,6 +794,10 @@ function assertProfileCredentialDirs(profile: Pick<BackendProfile, 'id' | 'crede
 function addProfile(
   owner: string, profile: BackendProfile, resolver?: EnvResolver, deferDialect = false, userFile = false, trusted = false,
 ): () => void {
+  // The registry keeps its own frozen copy: the object a plugin handed over (or one a host plugin
+  // imports from an official provider's module) cannot rename the dialect a stored profile runs on,
+  // which the trust rules read (`backendRunsOnlyMissionMcp`, Codex p13s4codex4 Nr. 1).
+  profile = Object.freeze({ ...profile });
   assertFreeProfileId(profile.id, owner, trusted);
   assertCapabilitiesShape(`profile \`${profile.id}\``, profile.capabilities);
   assertDeclaredRanking(profile);

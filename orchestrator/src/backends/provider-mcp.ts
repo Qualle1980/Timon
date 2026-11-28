@@ -18,7 +18,8 @@ import { TIMON_HOME } from '../paths.js';
 import { config } from '../config/load.js';
 import { settingStr } from '../settings.js';
 import { nodeRuntime, type NodeRuntime } from '../host/node-runtime.js';
-import { ASK_MCP_FORMS_ONLY_ENV, ASK_MCP_SERVER, CLAUDE_PERMISSION_PROMPT_TOOL, claudeAskToolNames } from '../ask-mcp.js';
+import { ASK_MCP_FORMS_ONLY_ENV, ASK_MCP_NO_PLAN_FORM_ENV, ASK_MCP_SERVER, CLAUDE_PERMISSION_PROMPT_TOOL, claudeAskToolNames } from '../ask-mcp.js';
+import { generalStore } from '../db.js';
 import { CHROME_DEVTOOLS_MCP_KEY, chromeDevtoolsMcpEntry, noteBrowserSessionSpawned } from '../browser-mcp.js';
 import { getMcp, grepaiMcpEntry, resolveLaunchServers, listMcp, isDiscoveredMcp } from '../mcp.js';
 import { isInjectedMcpServer } from '../injected-mcp.js';
@@ -31,6 +32,8 @@ import type { ProviderMcpOptions, ProviderMcpPlan, ProviderMcpServer } from './p
 import type { BuildSpawnOpts } from './types.js';
 import { resolve } from 'node:path';
 import { mcpScriptPaths } from './mcp-paths.js';
+/** P13 S8 (D47): the profile `timon-mcp.mjs` lists (`profileToolNames` in the catalog). */
+export const TIMON_MCP_PROFILE_ENV = 'TIMON_MCP_PROFILE';
 const { timon: TIMON_MCP_PATH, forms: PERMISSION_MCP_PATH } = mcpScriptPaths(resolve(import.meta.dirname, '..', '..'), { timon: process.env.TIMON_MCP_PATH, forms: process.env.TIMON_PERMISSION_MCP_PATH });
 
 /** The agent's own servers, minus the ones Timon injects itself: an entry of the agent's named like the project's index or browser would shadow the one bound to this project. */
@@ -76,6 +79,9 @@ export async function providerMcpPlan(input: {
   };
 
   const servers: ProviderMcpServer[] = [];
+  // P13 S8 (D47): a General mission sees the General profile of Timon's servers. Read from the
+  // daemon's own record, never from a flag a plugin could leave out.
+  const general = generalStore.isGeneralMission(spawn.missionId);
   // Timon's own servers, unless the backend declares `timonMcp: false`.
   if (spawn.timonMcp !== false) {
     // The Node the daemon itself runs on when packaged (Electron's binary as Node): a CLI
@@ -87,20 +93,25 @@ export async function providerMcpPlan(input: {
     // the files it points a local agent at (`project_todo_attachments_list`).
     servers.push({
       role: 'timon', type: 'stdio', name: 'timon', command: node.command, args: [TIMON_MCP_PATH],
-      env: { ...identityEnv, TIMON_HOME, ...node.env },
+      env: { ...identityEnv, TIMON_HOME, ...node.env, ...(general ? { [TIMON_MCP_PROFILE_ENV]: 'general' } : {}) },
     });
     servers.push({
       role: 'forms', type: 'stdio', name: ASK_MCP_SERVER, command: node.command, args: [PERMISSION_MCP_PATH],
       // `request` is listed only for a CLI that routes permission prompts to it:
       // otherwise nothing calls it, and it is kept out of the model's tool list.
-      env: { ...identityEnv, ...node.env, ...(permissionPrompt ? {} : { [ASK_MCP_FORMS_ONLY_ENV]: '1' }) },
+      env: {
+        ...identityEnv, ...node.env,
+        ...(permissionPrompt ? {} : { [ASK_MCP_FORMS_ONLY_ENV]: '1' }),
+        ...(general ? { [ASK_MCP_NO_PLAN_FORM_ENV]: '1' } : {}),
+      },
     });
   }
   // The project's index serves file contents: a mission that must read no file (the conversion of a
   // browser recording, TODO #471) is not handed it.
   const grepai = spawn.readOnlyTools ? null : grepaiMcpEntry(cfg.cwd);
   if (grepai) servers.push({ role: 'grepai', type: 'stdio', name: 'grepai', command: grepai.command, args: grepai.args, env: {} });
-  const browser = chromeDevtoolsMcpEntry(cfg);
+  // A mission marked `noBrowser` (the General's) gets no browser at all.
+  const browser = spawn.noBrowser ? null : chromeDevtoolsMcpEntry(cfg);
   if (browser) {
     servers.push({
       role: 'browser', type: 'stdio', name: CHROME_DEVTOOLS_MCP_KEY, command: browser.command, args: browser.args,

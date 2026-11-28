@@ -26,7 +26,7 @@ import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import type { NextFunction, Request, RequestHandler, Response as ExpressResponse } from 'express';
 import { existsSync } from 'node:fs';
 import { canonicalAgentName, loadConfig } from './agent-config.js';
-import { dbApi } from './db.js';
+import { dbApi, generalStore } from './db.js';
 import { applyMissionMcpServers } from './mission-mcp-servers.js';
 import { agentConfig } from './paths.js';
 import { isConversionSource } from './users/conversion-mission.js';
@@ -91,6 +91,8 @@ export function missionHasServer(missionId: string, agent: string, serverId: str
   const mission = dbApi.getMission(missionId);
   if (!mission || mission.agent_name !== agent) return false;
   if (isConversionSource(mission.source_meta)) return false;
+  // A General mission reaches no relayed server: its writes go through the daemon's closed list (P13 2.1).
+  if (generalStore.isGeneralMission(missionId)) return false;
   if (!existsSync(agentConfig(canonicalAgentName(agent)))) return false;
   let servers: { mcp_servers?: string[] };
   try {

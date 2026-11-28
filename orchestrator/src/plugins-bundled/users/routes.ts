@@ -8,6 +8,7 @@ import { writeAppearance } from '../../appearance.js';
 import type { Router, Request, RequestHandler, Response } from 'express';
 import { z } from 'zod';
 import { freeAccountAllowed, FREE_ACCOUNT_RESTRICTED_MESSAGE } from '../../users/free-access.js';
+import { closeSessionConnections } from '../../users/session-connections.js';
 import { config } from '../../config/load.js';
 import { setupPolicy, type SetupPolicy } from '../../users/setup-policy.js';
 import { consumeSetupToken, readOrCreateSetupToken, setupTokenRequired, verifySetupToken } from '../../users/setup-token.js';
@@ -61,7 +62,7 @@ import {
   issueInviteToken,
   readCookie,
 } from '../../users/session.js';
-import { cookieOpts, cookieSecure, setSession } from '../../users/session-open.js';
+import { cookieOpts, cookieSecure, retireRequestSession, setSession } from '../../users/session-open.js';
 import { accountProviderHolder } from '../../users/account-provider-state.js';
 import { apiError } from '../../api-error.js';
 import type { EmailCodeStore } from '../../users/email-code.js';
@@ -674,6 +675,7 @@ export function registerRoutes(app: Router, options: UserRoutesOptions = {}): vo
       const rehashed = await hashPassword(password);
       if (dbApi.getUserById(user.id)?.password_hash === user.password_hash) dbApi.setUserPassword(user.id, rehashed);
     }
+    retireRequestSession(req);
     setSession(res, user.id, req.header('user-agent') ?? undefined);
     // Signed in again after the upgrade: the mascot is offered next.
     if (dbApi.userWelcomeStage(user.id) === 'signin') dbApi.setUserWelcomeStage(user.id, 'mascot');
@@ -700,7 +702,12 @@ export function registerRoutes(app: Router, options: UserRoutesOptions = {}): vo
       typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined,
       SESSION_COOKIE,
     );
-    if (raw) dbApi.deleteSession(hashSessionToken(raw));
+    if (raw) {
+      const hash = hashSessionToken(raw);
+      dbApi.deleteSession(hash);
+      // A stream this session holds open would outlive the logout (p13s7codex4 H2).
+      closeSessionConnections(hash);
+    }
     res.setHeader('Set-Cookie', clearSessionCookie({ secure: cookieSecure() }));
     res.json({ ok: true });
   });

@@ -4,10 +4,11 @@
  * Moved out of the users routes so the account provider seam opens a session
  * exactly as `/api/auth/login` does, without seeing the token.
  */
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { config } from '../config/load.js';
 import { dbApi } from '../db.js';
-import { SESSION_TTL_MS, hashSessionToken, issueSessionToken, serializeSessionCookie } from './session.js';
+import { SESSION_COOKIE, SESSION_TTL_MS, hashSessionToken, issueSessionToken, readCookie, serializeSessionCookie } from './session.js';
+import { closeSessionConnections } from './session-connections.js';
 
 export function cookieSecure(): boolean {
   const { listen, behindTlsProxy } = config().daemon;
@@ -30,4 +31,18 @@ export function setSession(res: Response, userId: string, userAgent: string | un
   });
   dbApi.touchUserLogin(userId, now);
   res.setHeader('Set-Cookie', serializeSessionCookie(token, cookieOpts()));
+}
+
+/**
+ * A login over a browser that already holds a session retires that session (p13s7codex5 H1):
+ * its row is deleted and the streams it holds are closed, whether the same person or another
+ * signs in. Otherwise the old row stays live and a stream opened under it keeps delivering the
+ * previous person's events, because the new cookie does not change the credential it holds.
+ */
+export function retireRequestSession(req: Pick<Request, 'headers'>): void {
+  const raw = readCookie(typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined, SESSION_COOKIE);
+  if (!raw) return;
+  const hash = hashSessionToken(raw);
+  dbApi.deleteSession(hash);
+  closeSessionConnections(hash);
 }

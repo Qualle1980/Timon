@@ -170,6 +170,12 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
     // and serves as execution cwd for the `!`cmd`` blocks.
     // Resolve a backend name only when attachments are present; empty inputs
     // short-circuit inside attachmentsRefusal and must not require an active LLM.
+    // P13 2.1: `general` is the daemon's label for the General's own mission; a caller never
+    // sets it (it would bring no rights either — those come from `general_missions` only).
+    if (body.source_channel === 'general') {
+      res.status(400).json(apiError('source_channel_reserved', 'source_channel general is reserved for the daemon'));
+      return;
+    }
     const attachmentRefusal = Array.isArray(body.attachments) && body.attachments.length > 0
       ? attachmentsRefusal(
         body.backend_override ?? agentConfig?.backend ?? defaultBackendName(),

@@ -29,6 +29,7 @@ import * as navigateTools from './mcp-tools-navigate.mjs';
 import * as onboardingTools from './mcp-tools-onboarding.mjs';
 import * as setupTools from './mcp-tools-setup.mjs';
 import * as uiDocumentTools from './mcp-tools-ui-documents.mjs';
+import * as generalTools from './mcp-tools-general.mjs';
 import * as vaultTools from './mcp-tools-vault.mjs';
 
 const ORCH = process.env.TIMON_ORCH_URL || 'http://localhost:3000';
@@ -77,12 +78,14 @@ async function docsPages() {
 /**
  * A REST caller on `base` with fixed identity headers. The stdio server builds
  * one from its environment; the daemon's remote endpoint builds one per tool
- * call with a credential of the mission it acts for.
+ * call with a credential of the mission it acts for. `options.signal` ends the request (a stopped
+ * turn, a deadline): the daemon's own General tools pass one.
  */
-function httpCaller(base, identityHeaders) {
+function httpCaller(base, identityHeaders, options = {}) {
   return async function call(method, path, body) {
     const init = { method, headers: { 'content-type': 'application/json', ...identityHeaders } };
     if (body !== undefined) init.body = JSON.stringify(body);
+    if (options.signal) init.signal = options.signal;
     const r = await fetch(`${base}${path}`, init);
     const text = await r.text();
     let data;
@@ -1367,9 +1370,19 @@ const DEPRECATED_TOOL_ALIASES = {
   todo_later_delete: 'project_todo_delete',
 };
 
-const EXTRA_MODULES = [agentTools, missionTools, kanbanTools, projectTools, systemTools, widgetTools, islandTools, navigateTools, onboardingTools, setupTools, uiDocumentTools, vaultTools];
+const EXTRA_MODULES = [agentTools, missionTools, kanbanTools, projectTools, systemTools, widgetTools, islandTools, navigateTools, onboardingTools, setupTools, uiDocumentTools, generalTools, vaultTools];
 const EXTRA_HANDLERS = Object.assign({}, ...EXTRA_MODULES.map((m) => m.handlers));
 for (const m of EXTRA_MODULES) TOOLS.push(...m.tools);
+
+/**
+ * P13 S8 (D47): the names a profile shows, or null for no profile (the whole catalog). The daemon
+ * sets `TIMON_MCP_PROFILE=general` for a General mission; an unknown value shows nothing.
+ */
+function profileToolNames(profile) {
+  if (!profile) return null;
+  if (profile === 'general') return new Set([...generalTools.tools.map((t) => t.name), ...generalTools.GENERAL_READ_TOOLS]);
+  return new Set();
+}
 
 /** Context of the agent running inside this process (the stdio server). */
 function stdioContext() {
@@ -1839,4 +1852,4 @@ function readHostAvatar(ctx, file) {
   return readAvatarFile(file);
 }
 
-export { TOOLS, httpCaller, runTool, stdioContext, TextResult };
+export { TOOLS, httpCaller, profileToolNames, runTool, stdioContext, TextResult };

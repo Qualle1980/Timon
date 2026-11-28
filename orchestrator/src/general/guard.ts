@@ -1,0 +1,44 @@
+/**
+ * P13 S3a — what a General mission's token may write (design 2.1, positive list).
+ *
+ * The General plans; it never starts work itself, in every mode and before or after an approval.
+ * Its token reaches reads, its own evidence and plan routes, and the person's question form.
+ * Closed by default: a write route added to the daemon later stays refused to it until it is
+ * listed here. Exact, case-sensitive spellings: a spelling the list does not know is refused.
+ * Pure logic; the request side lives in `general-guard.ts`.
+ */
+
+const READ_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/** Each line says which General tool calls it (`bin/mcp-tools-general.mjs`). */
+const GENERAL_WRITE_ROUTES: readonly { method: string; path: RegExp }[] = [
+  // general_memory_check, general_inventory_check, general_upstream_search/_check/_record, general_license_record.
+  { method: 'POST', path: /^\/api\/general\/evidence\/[a-z][a-z-]*$/ },
+  // general_plan_submit.
+  { method: 'POST', path: /^\/api\/general\/plans\/submit$/ },
+  // `question`, and the harness's own Allow/Deny cards; a typed form is refused (`generalFormRefusal`).
+  { method: 'POST', path: /^\/api\/permissions\/request$/ },
+];
+
+export const GENERAL_NO_DIRECT_WORK = 'general_no_direct_work';
+
+export const GENERAL_NO_DIRECT_WORK_HINT = 'The General starts no work itself: submit a plan with general_plan_submit; '
+  + 'the person approves it and the tasks are created then.';
+
+/** Whether a General mission's token may send `method path`. */
+export function generalRouteAllowed(method: string, path: string): boolean {
+  if (READ_METHODS.has(method)) return true;
+  return GENERAL_WRITE_ROUTES.some((route) => route.method === method && route.path.test(path));
+}
+
+/**
+ * Refusal reason for a permission request of a General mission, or null. A typed form
+ * (`kanban_plan`, persisted as `series_plan`) would turn a spoken request into work before
+ * any approval (design 11.3, decision 7); questions and Allow/Deny cards carry no `form`.
+ */
+export function generalFormRefusal(input: unknown): string | null {
+  if (input && typeof input === 'object' && 'form' in input) {
+    return 'the General asks questions only; a plan goes through general_plan_submit, not a kanban_plan form';
+  }
+  return null;
+}

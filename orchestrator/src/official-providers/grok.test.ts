@@ -249,9 +249,12 @@ test('Timon\'s MCP servers start with the user\'s real home, not the CLI\'s', as
   assert.ok(timonEnv.includes(`HOME = ${JSON.stringify(homedir())}`), timonEnv);
 });
 
-test('Windows: USERPROFILE moves with HOME, both ways', () => {
-  assert.deepEqual(homeHelpers.privateHomeEnv('P', 'win32'), { HOME: 'P', USERPROFILE: 'P' });
-  assert.deepEqual(homeHelpers.realHomeEnv('win32'), { HOME: homedir(), USERPROFILE: homedir() });
+test('Windows: USERPROFILE and the per-user config folders move with HOME, both ways', () => {
+  assert.deepEqual(homeHelpers.privateHomeEnv('P', 'win32'), {
+    HOME: 'P', USERPROFILE: 'P', APPDATA: join('P', 'AppData', 'Roaming'), LOCALAPPDATA: join('P', 'AppData', 'Local'),
+  });
+  const realAppData = Object.fromEntries(['APPDATA', 'LOCALAPPDATA'].flatMap((key) => (process.env[key] ? [[key, process.env[key]!]] : [])));
+  assert.deepEqual(homeHelpers.realHomeEnv('win32'), { HOME: homedir(), USERPROFILE: homedir(), ...realAppData });
   assert.deepEqual(homeHelpers.privateHomeEnv('P', 'linux'), { HOME: 'P' });
   assert.deepEqual(homeHelpers.realHomeEnv('darwin'), { HOME: homedir() });
 });

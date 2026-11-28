@@ -15,7 +15,8 @@
  * No Turing-complete templating — if ever needed, plug in Handlebars.
  */
 import { randomUUID } from 'node:crypto';
-import { dbApi, viewerSeesAll, type DbViewer, type TaskType, TASK_TYPES, type PipelineRow, type PipelineRunRow } from './db.js';
+import { GeneralNoDirectWorkError } from './general/store.js';
+import { dbApi, generalStore, viewerSeesAll, type DbViewer, type TaskType, TASK_TYPES, type PipelineRow, type PipelineRunRow } from './db.js';
 
 export type PipelineStep = {
   id: string;
@@ -197,12 +198,19 @@ export type PipelineRunResult = {
 /**
  * `ownerUserId`: whose tasks the run opens; absent = they inherit an owner as any task does.
  * `pluginId`: the plugin starting it, recorded for its cap of runs at once.
+ * `creatorMissionId`: the calling mission when the caller is a mission token. P13 §2.1 lock: a
+ * General mission creates no work, so its run is refused before the run row or any task exists.
+ * It is not written on the tasks: a normal mission's pipeline behaves exactly as before.
  */
 export function runPipeline(
-  id: string, input: Record<string, unknown> = {}, opts: { ownerUserId?: string | null; pluginId?: string } = {},
+  id: string, input: Record<string, unknown> = {},
+  opts: { ownerUserId?: string | null; pluginId?: string; creatorMissionId?: string | null } = {},
 ): PipelineRunResult {
   const pipeline = getPipeline(id);
   if (!pipeline) throw new Error(`pipeline ${id} not found`);
+  if (opts.creatorMissionId && generalStore.isGeneralMission(opts.creatorMissionId)) {
+    throw new GeneralNoDirectWorkError(`pipeline run by General mission ${opts.creatorMissionId}`);
+  }
 
   const runId = randomUUID();
   const startedAt = Date.now();

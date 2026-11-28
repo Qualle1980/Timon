@@ -21,6 +21,15 @@ export type ExecResult = {
   /** `execAsync` only: the `timeout` stopped the command, so `code` is not its
    *  answer. A caller that reads a failure as a fact needs the difference. */
   timedOut?: boolean;
+  /** `execAsync` only: the output overran `maxBuffer` and the command was stopped, so `code`
+   *  is not its answer and `stdout` is cut. */
+  outputCapped?: boolean;
+  /** git only: the host's configuration guard refused the call (or its scan failed), so the
+   *  command did not run and `code` is no answer of git's. */
+  refused?: boolean;
+  /** The command was stopped by a signal (`execAsync`: whoever sent it, Node's timeout or the OS),
+   *  so `code` is not its answer: a signalled `git grep` with no output is no "no match". */
+  signalled?: boolean;
 };
 export type SpawnOpts = SpawnOptions;
 

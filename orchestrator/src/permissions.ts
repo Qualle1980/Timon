@@ -771,6 +771,14 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
   const cached = RESOLVED.get(key) ?? dbApi.findResolvedPermission(input.mission_id, input.tool_use_id, digest);
   if (cached) return Promise.resolve(cached);
 
+  // 1 bis. A caller that retires its card at once and is already stopped (Stop
+  //    landed while its call was queued or this module loaded) gets no card:
+  //    one would be published after its own `permission_expired` and stay open,
+  //    unanswerable. No event, no message, nothing to retire.
+  if (input.retireAtOnce === true && input.signal?.aborted) {
+    return Promise.resolve({ behavior: 'deny', message: 'the call was stopped before its card opened' });
+  }
+
   // 2. `ask_user` entry guard (incident 2026-08-21, cf. header above). A form
   //    the UI wouldn't know how to render must NOT produce a card: the
   //    resulting generic card displayed Approve/Deny over questions it didn't

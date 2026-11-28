@@ -360,6 +360,9 @@ export const SETTINGS: SettingDef[] = [
     label: 'Grace before retiring an abandoned card', advanced: true,
     description: "When the agent stops waiting for a card (call cancelled, MCP bridge gone), the card is retired after this delay, unless the bridge reconnects to it first. Longer than the bridge's own reconnect backoff, so a dropped socket is not mistaken for a cancellation." },
 
+  { key: 'TIMON_GENERAL', type: 'string', default: 'off', group: 'Permissions',
+    label: 'General (one conversation that plans the work)',
+    description: 'off: the General is not used and the app shows the usual chat. shadow: the General talks, plans and shows what it would start, but creates no task. on: full effect. Any other value reads off. Only a signed-in person may change this setting.' },
   { key: 'TIMON_HOST_TOOLS_ENABLED', type: 'bool', default: false, group: 'Permissions',
     label: 'Host tools for remote agents',
     description: "Offers remote agents tools that run on this machine, inside the mission's folder: read and list files, git status, log and diff, and, with a person's approval for each call, write or delete a file, git add and git commit. Writes need a task worktree and a person watching the mission; main and master are never written. Off by default. Only a signed-in person may change this setting." },

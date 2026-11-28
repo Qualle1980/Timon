@@ -14,6 +14,8 @@ import { manifestBackend } from './manifest.js';
  * would drop if it were a separate `""`.
  */
 export const NO_TOOLS_ARGS = Object.freeze(['--tools=', '--strict-mcp-config']);
+/** `BuildSpawnOpts.onlyMissionMcp`: no server but those of `--mcp-config` (Codex p13s4codex2 Nr. 1). */
+const STRICT_MCP_ARG = '--strict-mcp-config';
 
 /** What the core reads about this provider (C1, C2); why its values are what they are: `profile.js`. */
 const CLAUDE = manifestBackend('claude');
@@ -87,6 +89,9 @@ async function buildArgs(opts, thinkingArgs) {
  // A mission that must run no shell and read or write no file: the built-in set is emptied, so a tool
  // a later CLI adds (or `PowerShell` on Windows) stays off too. MCP tools are not built-ins and stay.
  if (opts.readOnlyTools) args.push(...NO_TOOLS_ARGS);
+ // Only the servers of `--mcp-config` (a General mission): the user's, the project's and the
+ // account's own stay out, which an exclusion list of the servers Timon knows cannot promise.
+ else if (opts.onlyMissionMcp) args.push(STRICT_MCP_ARG);
  args.push('--disallowedTools', [...disallowed].join(','));
  return args;
 }

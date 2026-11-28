@@ -65,6 +65,29 @@ function resultOf(r: ReturnType<typeof spawnSync>): ExecResult {
 }
 
 /**
+ * What `execFile` handed back, as an `ExecResult`. A signal ends the command without an answer
+ * whoever sent it: Node's timeout sets `killed`, the OS (an OOM kill, a stop from outside) does not,
+ * and both leave `code` null, read as 1 — the exit code of "no match" for `git grep`. So every
+ * signalled stop is flagged (Codex p13s4codex2 Nr. 2), not only the one Node sent.
+ */
+export function execFileOutcome(
+  error: (Error & { code?: string | number | null; killed?: boolean; signal?: NodeJS.Signals | string | null }) | null,
+  stdout: string | Buffer | undefined,
+  stderr: string | Buffer | undefined,
+): ExecResult {
+  return {
+    code: typeof error?.code === 'number' ? error.code : error ? 1 : 0,
+    stdout: stdout?.toString() ?? '',
+    stderr: stderr?.toString() ?? error?.message ?? '',
+    // `killed` is also set when the output overran `maxBuffer`: the command
+    // did answer then, too much.
+    ...(error?.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? { timedOut: true } : {}),
+    ...(error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? { outputCapped: true } : {}),
+    ...(error?.signal ? { signalled: true } : {}),
+  };
+}
+
+/**
  * `binaryOptions` stands in for the real platform and environment in tests.
  * `pins` defaults to the config the adapter was built with; the daemon passes
  * the LIVE config instead, so a path pinned from Settings reaches the next
@@ -92,14 +115,7 @@ export function createGenericHost(
       : { file, args, extra: {} };
   };
   const execFileResult = (file: string, args: string[], opts: ExecOpts) => new Promise<ExecResult>((resolve) => {
-    execFile(file, args, opts, (error, stdout, stderr) => resolve({
-      code: typeof error?.code === 'number' ? error.code : error ? 1 : 0,
-      stdout: stdout?.toString() ?? '',
-      stderr: stderr?.toString() ?? error?.message ?? '',
-      // `killed` is also set when the output overran `maxBuffer`: the command
-      // did answer then, too much.
-      ...(error?.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? { timedOut: true } : {}),
-    }));
+    execFile(file, args, opts, (error, stdout, stderr) => resolve(execFileOutcome(error, stdout, stderr)));
   });
 
   // Every git the daemon runs goes through `git-neutral.ts`: a mission writes
@@ -116,7 +132,7 @@ export function createGenericHost(
   });
   const finishGitCall = (args: string[], opts: ExecOpts, entries: GitConfigEntry[] | null, submodules: string[] = []): GitCall => {
     const call = neutralGitCall(args, entries, opts.env ?? process.env, { submodules, ...(typeof opts.cwd === 'string' ? { cwd: opts.cwd } : {}) });
-    if ('refused' in call) return { failed: { code: 1, stdout: '', stderr: call.refused } };
+    if ('refused' in call) return { failed: { code: 1, stdout: '', stderr: call.refused, refused: true } };
     return { args: call.args, opts: { ...opts, env: call.env } };
   };
   const gitCallSync = (file: string, args: string[], opts: ExecOpts): GitCall => {
@@ -148,11 +164,11 @@ export function createGenericHost(
     };
     let r = await run(scan.scoped);
     if (r.code !== 0 && !r.timedOut) { scoped = false; r = await run(scan.plain); }
-    if (r.code !== 0) return { failed: r };
+    if (r.code !== 0) return { failed: { ...r, refused: true } };
     const toplevel = gitToplevelArgs(args);
     if (!toplevel) return finishGitCall(args, opts, parseGitConfigList(r.stdout, scoped));
     const top = await run(toplevel);
-    if (top.code !== 0) return { failed: top };
+    if (top.code !== 0) return { failed: { ...top, refused: true } };
     const outputs = await Promise.all(gitmodulesScanArgs(args, top.stdout.trim()).map(async (a) => (await run(a)).stdout));
     return finishGitCall(args, opts, parseGitConfigList(r.stdout, scoped), parseSubmoduleNames(outputs));
   };

@@ -71,6 +71,9 @@ export function isFormCardTool(toolName: string): boolean {
  */
 export const ASK_MCP_FORMS_ONLY_ENV = 'TIMON_ASK_FORMS_ONLY';
 
+/** P13 S8 (D47): set for a General mission: `kanban_plan` is neither listed nor callable. */
+export const ASK_MCP_NO_PLAN_FORM_ENV = 'TIMON_ASK_NO_PLAN_FORM';
+
 /** Whether `name` is the forms server, under its current or its former name. */
 export function isAskMcpServer(name: string): boolean {
   return name === ASK_MCP_SERVER || name === LEGACY_ASK_MCP_SERVER;

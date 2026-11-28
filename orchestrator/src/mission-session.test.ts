@@ -184,19 +184,23 @@ test('permission bridge: a card that cannot be raised is a refusal, never an all
   assert.deepEqual(await decide({ toolCallId: 'c', tool: 'ls', title: null, input: {} }), { allow: false });
 });
 
-test('steer: a driver without it cannot be steered, one that throws is a refusal, one that takes it says so', async () => {
+test('steer: a driver without it is not_sent, one that throws is unknown (never an exception), one that takes it is sent', async () => {
+  // Wrong variant (P13 S2a-fix1 Nr. 4): a throw after the send began collapses to the same answer as "nothing sent".
   const plain = new MissionSession(fakeDriver(), deps().d);
   assert.equal(plain.canSteer, false);
-  assert.equal(await plain.steer('go left'), false);
+  assert.equal(await plain.steer('go left'), 'not_sent');
 
   const sent: string[] = [];
   const steerable = new MissionSession({ ...fakeDriver(), steer: async (text: string) => { sent.push(text); return true; } }, deps().d);
   assert.equal(steerable.canSteer, true);
-  assert.equal(await steerable.steer('go left'), true);
+  assert.equal(await steerable.steer('go left'), 'sent');
   assert.deepEqual(sent, ['go left']);
 
+  const nothing = new MissionSession({ ...fakeDriver(), steer: async () => false }, deps().d);
+  assert.equal(await nothing.steer('go left'), 'not_sent');
+
   const failing = new MissionSession({ ...fakeDriver(), steer: async () => { throw new Error('gateway down'); } }, deps().d);
-  assert.equal(await failing.steer('go left'), false);
+  assert.equal(await failing.steer('go left'), 'unknown');
 });
 
 test('question bridge: the card is the `question` form, its answers come back per question, labels and text apart', async () => {
