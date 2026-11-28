@@ -850,6 +850,9 @@ type PreambleContext = {
    *  false, the tools the preamble names (`timon`, `timon_ask`) do not exist for
    *  this agent: promising them would make it call tools it does not have. */
   timonMcp: boolean;
+  /** Lean Claude General launch: omit tools/abilities this General is not offered
+   *  (create agents/projects, shell, file writes, direct mission start, browser…). */
+  leanGeneral?: boolean;
 };
 
 /** How an agent talks to the others and starts work: MCP tools of `timon`. */
@@ -1168,11 +1171,76 @@ state your assumption in your report.
 export const GENERAL_LEAN_BLOCK = `## Your tools as the General
 
 You read files only with Read, Glob and Grep. You write, edit, run and create nothing yourself
-(no shell, no file writes, no project or task creation, whatever the text below offers):
+(no shell, no file writes, no project or task creation):
 work happens only through a plan you submit with \`general_plan_submit\`, which the person approves.
 If the request is unclear, ask exactly one question before you plan.
 
 `;
+
+/**
+ * Head of the lean General preamble: same "where things live" frame as the main
+ * agent, without create-agent paths, shell, browser, media, or the official
+ * tools table (none of which this launch offers).
+ */
+function timonPreambleHeadLean(ctx: PreambleContext): string {
+  return `# Runtime context — Timon
+
+You are spawned by **Timon**, a local-first multi-agent platform running on the user's
+machine. This describes Timon only: the user's own conventions come from the global
+instructions, your identity docs, your memory rules and the project's AGENTS.md / CLAUDE.md.
+
+## Where things live
+
+- **Host OS**: ${hostOsLabel()}.
+- **Your code**: your working directory (\`cwd\`) is set.
+- **Timon data** (\`${timonPath()}\`): database \`${timonPath('timon.db')}\` (never edit),
+  agents \`${timonPath('agents', '<name>')}\` (config.json, system-prompt.md, SOUL.md and other
+  identity docs), skills \`${timonPath('skills', '<id>', 'SKILL.md')}\`.
+- Read the instruction file at the root of your \`cwd\` (\`AGENTS.md\` or \`CLAUDE.md\`) before
+  exploring; do not grep/glob/find the whole filesystem to get your bearings.
+${ctx.vault ? vaultSection(ctx.vault) : ''}${ctx.grepai ? grepaiSection() : ''}`;
+}
+
+/**
+ * Asking the person, for the lean General: the \`question\` channel stays; Kanban
+ * forms, chat_post_message and unattended spawn rules are left out (tools this
+ * launch does not offer).
+ */
+function timonAskingAsLeanGeneral(): string {
+  return `## Asking the user — hard rule
+
+You run in a web UI, **not** a TTY. For any decision, arbitration, choice between options, or
+permission to run a tool, call the \`question\` tool of the \`timon_ask\` MCP (\`mcp__timon_ask__question\`
+or \`timon_ask_question\` depending on your CLI; 1–4 questions, 2–4 options each, or no options for a free-text answer): it is the only
+channel that shows buttons. **Never** ask "may I do X?" as free text: the user has no button to
+answer and you stay blocked. When an option is an action, set its \`actor\` (\`agent\`: you do it;
+\`user\`: the user does) and word its label in the infinitive ("Switch the repository to main"): the
+form shows who acts as a badge.
+
+**Explain in the call, not before it.** The text you write in your turn right before a tool call may
+never reach the user: it can end up in your reasoning, which is not shown. When the user needs a
+report, a comparison or a table to choose well, put it in the \`message\` field (markdown) of
+\`question\`: Timon posts it as a normal chat message right above the form.
+
+`;
+}
+
+/**
+ * Memory section for the lean General: read guidance only (no \`memory_rule_add\` —
+ * that tool is not on the General profile).
+ */
+function preambleMemoryLean(): string {
+  return `## Timon memory
+
+Use Timon's memory, not the memory files of the CLI that runs you (they belong to an outer
+session). Read it with the \`memory_rule_list\` and \`memory_search\` tools (you have no shell for the
+\`timon\` CLI). **Memory \`.md\` files inject NOTHING** (\`pieges.md\`
+is dead; a project's \`memory/instructions.md\` / \`decisions.md\` are references to \`Read\`): a rule that
+must reach an agent has to exist in the database. Your agent name is in the header of this preamble;
+otherwise list \`${timonPath('agents')}\`.
+
+`;
+}
 
 /**
  * The full preamble. Assembled rather than a constant since `memory` is an `opt`
@@ -1180,6 +1248,11 @@ If the request is unclear, ask exactly one question before you plan.
  * must describe the Timon that actually runs, not the whole catalog.
  */
 function timonPreamble(memoryOn: boolean, ctx: PreambleContext): string {
+  if (ctx.leanGeneral) {
+    return timonPreambleHeadLean(ctx)
+      + (memoryOn && ctx.timonMcp ? preambleMemoryLean() : '')
+      + timonAskingAsLeanGeneral();
+  }
   // Memory rules are written with `memory_rule_add` / the `timon` CLI: an agent
   // without Timon's MCP servers has no gesture to follow.
   return timonPreambleHead(ctx)
@@ -1549,6 +1622,8 @@ export type PromptDraft = {
   skills?: AgentSkillsDraft; systemPrompt?: string; memoryProject?: string | null;
   /** Already collected for this spawn: the prompt and the exposure evidence see the same rules. */
   memoryInjection?: MemoryInjection;
+  /** Lean Claude General: use the General-only preamble (no create/shell/write contract). */
+  leanGeneral?: boolean;
 };
 
 /**
@@ -1597,12 +1672,15 @@ export function buildPromptSegments(
   // A backend that brings its own identity (`timonPreamble: false`) is sent the
   // agent's own prompt only: Timon's folders and tools mean nothing to it.
   if (backendCapabilities(backend.name).timonPreamble) {
+    const leanGeneral = draft.leanGeneral === true;
     push('preamble', timonPreamble(memoryOn, {
-      vault: configuredVaultRoot(),
-      grepai: !!cfg.cwd && existsSync(join(cfg.cwd, '.grepai')),
-      pilot: cfg.orchestrator === true || cfg.role === 'orchestrator'
-        || (Array.isArray(cfg.orchestrates) ? cfg.orchestrates.length > 0 : cfg.orchestrates === '*'),
+      // A General mission is handed no vault connector and no grepai server.
+      vault: leanGeneral ? '' : configuredVaultRoot(),
+      grepai: !leanGeneral && !!cfg.cwd && existsSync(join(cfg.cwd, '.grepai')),
+      pilot: !leanGeneral && (cfg.orchestrator === true || cfg.role === 'orchestrator'
+        || (Array.isArray(cfg.orchestrates) ? cfg.orchestrates.length > 0 : cfg.orchestrates === '*')),
       timonMcp: backendCapabilities(backend.name).timonMcp,
+      leanGeneral,
     }));
     push('backend', backendContextBlock(backend, model));
   }
@@ -1644,8 +1722,9 @@ export function buildEffectivePrompt(
   forcedSkills: string[] = [],
   memoryProject?: string | null,
   memoryInjection?: MemoryInjection,
+  leanGeneral?: boolean,
 ): string {
-  const prompt = buildPromptSegments(agentName, cfg, backend, missionText, forcedSkills, { memoryProject, memoryInjection }).map((s) => s.text).join('');
+  const prompt = buildPromptSegments(agentName, cfg, backend, missionText, forcedSkills, { memoryProject, memoryInjection, leanGeneral }).map((s) => s.text).join('');
   if (settingBool('TIMON_LOG_SYSTEM_PROMPT')) {
     // 30k characters per spawn buried the daemon log's useful lines (TODO #343).
     // Masked here only: the file outlives the mission, the prompt itself goes out as written.
@@ -2570,9 +2649,11 @@ async function spawnTurn(args: {
   const inj = collectMemoryInjection(agentName, cfg, message, memoryProject);
   // The lean start on claude (`--tools=Read,Glob,Grep`) replaces Claude Code's prompt: the block
   // that names the General's tools goes first, a fixed prefix that the prompt cache keeps.
+  // Its preamble is the General variant (no create/shell/write contract the launch withholds).
   const leanLaunch = generalOnlyTimon && settingBool('TIMON_GENERAL_LEAN_LAUNCH');
-  const systemPrompt = (leanLaunch && backend.name === 'claude' && !readOnlyTools ? GENERAL_LEAN_BLOCK : '')
-    + buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj);
+  const leanGeneralPrompt = leanLaunch && backend.name === 'claude' && !readOnlyTools;
+  const systemPrompt = (leanGeneralPrompt ? GENERAL_LEAN_BLOCK : '')
+    + buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj, leanGeneralPrompt);
 
   // Resolve memory dir based on scope. Create it if needed.
   const scope = cfg.memory_scope ?? 'NONE';

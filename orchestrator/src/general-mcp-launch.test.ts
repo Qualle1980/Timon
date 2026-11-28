@@ -172,6 +172,43 @@ test('a General mission on claude starts lean: its own system prompt, only the r
   assert.ok(run.args.includes('--strict-mcp-config'));
 });
 
+/** Bytes of a lean Claude General `--system-prompt-file` (for the before/after report). */
+function leanSystemPrompt(run: Launch): string {
+  const file = valueOf(run.args, '--system-prompt-file');
+  assert.ok(file, '--system-prompt-file is passed');
+  return readFileSync(file!, 'utf8');
+}
+
+test('lean Claude General preamble omits tools it is not offered; GENERAL_LEAN_BLOCK once; two launches are byte-identical', async () => {
+  const first = await launch('claude.general', true);
+  assert.equal(first.error, undefined);
+  const prompt = leanSystemPrompt(first);
+  console.log(`[lean-preamble bytes] lean Claude General system prompt: ${Buffer.byteLength(prompt, 'utf8')} B`);
+  // The main-agent create/spawn contract must not appear: the lean General cannot create
+  // agents or projects, and its own preamble must not advertise those tools.
+  for (const name of ['project_create', 'agent_create', 'workspace_list']) {
+    assert.equal(prompt.includes(name), false, `${name} must not appear in the lean General prompt`);
+  }
+  assert.equal(prompt.split(GENERAL_TOOLS_HEADING).length, 2, 'GENERAL_LEAN_BLOCK heading appears exactly once');
+  assert.equal(prompt.includes('whatever the text below offers'), false, 'no hedge about a contradictory preamble');
+  assert.match(prompt, /Runtime context — Timon/);
+  assert.match(prompt, /Asking the user/);
+  const second = await launch('claude.general', true);
+  assert.equal(second.error, undefined);
+  const again = leanSystemPrompt(second);
+  assert.equal(again, prompt, 'prompt cache: two lean General launches share the same system prompt bytes');
+});
+
+test('an ordinary claude mission still receives the main-agent preamble (project_create)', async () => {
+  const run = await launch('claude.general', false);
+  assert.equal(run.error, undefined);
+  const file = valueOf(run.args, '--append-system-prompt-file');
+  assert.ok(file, '--append-system-prompt-file is passed');
+  const prompt = readFileSync(file!, 'utf8');
+  assert.ok(prompt.includes('project_create'), 'ordinary missions keep the create-project contract');
+  assert.equal(prompt.includes(GENERAL_TOOLS_HEADING), false);
+});
+
 test('TIMON_GENERAL_LEAN_LAUNCH=0 restores the full Claude Code launch for the General (servers stay confined)', async () => {
   process.env.TIMON_GENERAL_LEAN_LAUNCH = '0';
   invalidateSettingsCache();
