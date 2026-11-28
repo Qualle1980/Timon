@@ -141,6 +141,11 @@ test('a General mission on claude starts lean: its own system prompt, only the r
   const tools = run.args.filter((arg) => arg.startsWith('--tools'));
   assert.deepEqual(tools, ['--tools=Read,Glob,Grep']);
   for (const tool of ['Write', 'Edit', 'Bash', 'PowerShell', 'WebFetch', 'NotebookEdit']) assert.equal(tools[0]!.includes(tool), false, tool);
+  // The read tools never read credential files (the same names the host tools block, classify.ts).
+  const denied = (valueOf(run.args, '--disallowedTools') ?? '').split(',');
+  for (const rule of ['Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/.ssh/**)', 'Read(**/id_rsa)', 'Read(**/.git-credentials)']) {
+    assert.ok(denied.includes(rule), rule);
+  }
   // No user/project/local settings (hooks, plugins, permissions), no skills or slash commands.
   assert.equal(run.args.filter((arg) => arg === '--setting-sources=').length, 1);
   assert.ok(run.args.includes('--disable-slash-commands'));
