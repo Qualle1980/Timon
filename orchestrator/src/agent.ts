@@ -1158,6 +1158,20 @@ state your assumption in your report.
 }
 
 /**
+ * What a General in the lean claude start can do (genmodels-s2: it reached for Bash, Write and
+ * `project_create`, none of which it is offered; A5: it planned an unclear request at once). One
+ * fixed block: every byte of it is part of the cached prefix, so it changes rarely and as a whole.
+ */
+export const GENERAL_LEAN_BLOCK = `## Your tools as the General
+
+You read files only with Read, Glob and Grep. You write, edit, run and create nothing yourself
+(no shell, no file writes, no project or task creation, whatever the text below offers):
+work happens only through a plan you submit with \`general_plan_submit\`, which the person approves.
+If the request is unclear, ask exactly one question before you plan.
+
+`;
+
+/**
  * The full preamble. Assembled rather than a constant since `memory` is an `opt`
  * module and since some parts depend on the user's setup: what the agent reads
  * must describe the Timon that actually runs, not the whole catalog.
@@ -2538,7 +2552,11 @@ async function spawnTurn(args: {
   // Where the agent lives, not the folder one mission runs in (`cwd_override`).
   const memoryProject = missionMemoryProject(missionRow, loadConfig(agentName));
   const inj = collectMemoryInjection(agentName, cfg, message, memoryProject);
-  const systemPrompt = buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj);
+  // The lean start on claude (`--tools=Read,Glob,Grep`) replaces Claude Code's prompt: the block
+  // that names the General's tools goes first, a fixed prefix that the prompt cache keeps.
+  const leanLaunch = generalOnlyTimon && settingBool('TIMON_GENERAL_LEAN_LAUNCH');
+  const systemPrompt = (leanLaunch && backend.name === 'claude' && !readOnlyTools ? GENERAL_LEAN_BLOCK : '')
+    + buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj);
 
   // Resolve memory dir based on scope. Create it if needed.
   const scope = cfg.memory_scope ?? 'NONE';
@@ -2570,7 +2588,7 @@ async function spawnTurn(args: {
     ...(generalOnlyTimon ? { onlyMissionMcp: true } : {}),
     // The General needs none of the CLI's own prompt or the person's configuration: its tools are
     // Timon's MCP servers plus the read-only Read/Glob/Grep (Ahmad's global CLAUDE.md is private and stays out too).
-    ...(generalOnlyTimon && settingBool('TIMON_GENERAL_LEAN_LAUNCH') ? { leanLaunch: true } : {}),
+    ...(leanLaunch ? { leanLaunch: true } : {}),
     ...(args.agentCommand ? { agentCommand: true } : {}),
   };
   // A remote backend spawns nothing: its session is opened below, and its

@@ -121,6 +121,9 @@ test('a General mission on claude starts with --strict-mcp-config: the CLI\'s ow
   assert.equal(run.args.filter((arg) => arg === '--strict-mcp-config').length, 1);
 });
 
+/** The heading of the General's tool block (agent.ts `generalLeanBlock`), searched for absence. */
+const GENERAL_TOOLS_HEADING = '## Your tools as the General';
+
 /** The value right after `flag` in `args`, or undefined. */
 function valueOf(args: string[], flag: string): string | undefined {
   const at = args.indexOf(flag);
@@ -134,7 +137,15 @@ test('a General mission on claude starts lean: its own system prompt, only the r
   // The General's prompt REPLACES the Claude Code prompt (it is not appended to it).
   const file = valueOf(run.args, '--system-prompt-file');
   assert.ok(file, '--system-prompt-file is passed');
-  assert.match(readFileSync(file!, 'utf8'), /general — does nothing\./);
+  const prompt = readFileSync(file!, 'utf8');
+  assert.match(prompt, /general — does nothing\./);
+  // genmodels-s2: the General tried Bash, Write and project_create; the prompt names its tools,
+  // that work goes only through a plan, and one question first when the request is unclear (A5).
+  assert.match(prompt, /You read files only with Read, Glob and Grep\./);
+  assert.match(prompt, /You write, edit, run and create nothing yourself/);
+  assert.match(prompt, /work happens only through a plan you submit with `general_plan_submit`/);
+  assert.match(prompt, /If the request is unclear, ask exactly one question before you plan\./);
+  assert.equal(prompt.split(GENERAL_TOOLS_HEADING).length, 2, 'the block is sent once');
   assert.equal(run.args.includes('--append-system-prompt-file'), false);
   // Only the read-only file tools: the General reads the project (Read, Glob, Grep) and writes
   // nothing itself; no shell, no edit, no fetch. Everything else is Timon's MCP tools.
@@ -166,6 +177,8 @@ test('TIMON_GENERAL_LEAN_LAUNCH=0 restores the full Claude Code launch for the G
     const run = await launch('claude.general', true);
     assert.equal(run.error, undefined);
     assert.ok(run.args.includes('--append-system-prompt-file'));
+    // The full launch has Claude Code's tools: the lean tool lines would be wrong there.
+    assert.equal(readFileSync(valueOf(run.args, '--append-system-prompt-file')!, 'utf8').includes(GENERAL_TOOLS_HEADING), false);
     assert.equal(run.args.includes('--system-prompt-file'), false);
     assert.equal(run.args.includes('--tools='), false);
     assert.equal(run.args.includes('--setting-sources='), false);
@@ -184,6 +197,7 @@ test('an ordinary mission of the same claude agent keeps the CLI\'s other MCP se
   assert.equal(run.args.includes('--strict-mcp-config'), false);
   // The lean launch is the General's only: a worker keeps Claude Code's prompt, tools and settings.
   assert.ok(run.args.includes('--append-system-prompt-file'));
+  assert.equal(readFileSync(valueOf(run.args, '--append-system-prompt-file')!, 'utf8').includes(GENERAL_TOOLS_HEADING), false);
   for (const flag of ['--system-prompt-file', '--tools=', '--setting-sources=', '--disable-slash-commands']) assert.equal(run.args.includes(flag), false, flag);
   assert.equal(run.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS, undefined);
 });
