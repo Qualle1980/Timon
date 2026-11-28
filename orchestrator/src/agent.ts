@@ -104,6 +104,7 @@ import { nestedSandboxOf } from './backends/capabilities.js';
 import { settingBool, settingNum } from './settings.js';
 import { config } from './config/load.js';
 import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './mission-autonomy.js';
+import { reviewIndependenceRefusal } from './review-independence-chain.js';
 import { hostFenceStatus, missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { decideLaunchHere, gateTurn, refuseLaunch } from './launch-gate.js';
 import type { LaunchDecision, LaunchRefusal } from './launch-boundary.js';
@@ -3435,6 +3436,10 @@ export async function setMissionModel(
       `(claimed by ${backendForModel(model)})`,
     );
   }
+  // P15: on a gateway the model names the vendor; a review may not move onto a builder's one.
+  const reviewTask = m.task_id ? dbApi.getTask(m.task_id) : null;
+  const independence = reviewTask ? reviewIndependenceRefusal(reviewTask, backendName, model) : null;
+  if (independence) throw new Error(independence);
 
   const previousModel = m.model_override ?? cfg.model ?? null;
   // `setMissionLlmOverrides` writes BOTH columns: re-read the backend and
@@ -3867,6 +3872,11 @@ export async function switchMissionBackend(
       + `(claimed by ${backendForModel(model)})`,
     );
   }
+  // A review keeps judging on another vendor than the code it reviews (P15), whatever moves it:
+  // a quota fallback on a follow-up, a wake, or the chat's backend picker all come through here.
+  const reviewTask = m.task_id ? dbApi.getTask(m.task_id) : null;
+  const independence = reviewTask ? reviewIndependenceRefusal(reviewTask, backend, model) : null;
+  if (independence) throw new Error(independence);
 
   // Same backend: nothing to tear down. A simple model change keeps the
   // session AND the process — going through the switch would be a
@@ -7165,7 +7175,10 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
           eventId: row.id,
           ts: row.timestamp,
           backend: agent.backend.name,
-          requestedModel: dbApi.getMission(agent.missionId)?.model_override ?? null,
+          // The model the turn was launched with: the mission's override, else the agent's own
+          // (a provider whose result names no model would otherwise leave the turn's vendor unknown).
+          requestedModel: dbApi.getMission(agent.missionId)?.model_override
+            ?? (() => { try { return loadConfig(agent.agentName).model ?? null; } catch { return null; } })(),
           usage,
           threadTokens: threadTotals !== null,
           replayed: (stored as Record<string, unknown>).timon_retry !== undefined,
