@@ -73,6 +73,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/code-gate.ts': 'S',
   'src/docker.ts': 'S',
   'src/doctor.ts': 'S',
+  'src/general-evidence.ts': 'S', // the General's research: git rev-parse / grep with fixed arguments
   'src/git-integration.ts': 'S',
   'src/git.ts': 'S',
   'src/gitremote.ts': 'S',
