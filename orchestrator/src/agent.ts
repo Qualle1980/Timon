@@ -109,7 +109,7 @@ import { settingBool, settingNum } from './settings.js';
 import { contextMode } from './context/mode.js';
 import type { SessionSeed } from './backends/types.js';
 import {
-  buildSessionSeed, contextBudget, planTransitionInTurn, rebasableBytes, rebaseDue, rebaseThresholdBytes, seedOnStart, type EndedTurn,
+  buildSessionSeed, contextBudget, planTransitionInTurn, rebasableBytes, rebaseDue, rebaseMinTurns, rebaseThresholdBytes, seedOnStart, type EndedTurn,
 } from './context/turn-context.js';
 import { copyRequestMeasure, createContextMeasureQueue, createContextMeasureStore, type ContextMeasureQueue } from './context/measure-store.js';
 import { missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
@@ -3939,6 +3939,8 @@ function seededRecovery(backendId: string): boolean {
 const contextLastRequestBytes = new WeakMap<RunningAgent, { request: number; rebasable: number }>();
 /** Seed bytes of a live session's last boundary rebase (the hysteresis of `rebaseDue`). */
 const contextLastSeedBytes = new WeakMap<RunningAgent, number>();
+/** Answered turns a live session ran since its last boundary rebase (absent: none yet). */
+const contextTurnsSinceRebase = new WeakMap<RunningAgent, number>();
 const rebaseUnsupportedWarned = new Set<string>();
 /** P14 S2: sessions already warned that their carried history passed the budget. */
 const overBudgetWarned = new WeakSet<RunningAgent>();
@@ -3961,13 +3963,18 @@ export async function rebaseAtBoundary(
   const live = running.get(missionId);
   const idle = (): boolean => running.get(missionId) === live && !!live?.session && !live.turnActive
     && !live.session.hasQueuedTurn && !backendSwitches.has(missionId) && !live.terminationIntent;
+  if (live && ended.state === 'answered' && contextTurnsSinceRebase.has(live)) {
+    contextTurnsSinceRebase.set(live, contextTurnsSinceRebase.get(live)! + 1);
+  }
   if (!live || !idle()) return 'skipped';
   const last = contextLastRequestBytes.get(live) ?? null;
   const lastRequestBytes = last?.request ?? null;
   const planInTurn = ended.kind !== 'person' && planTransitionInTurn(generalId, ended.fromMs, ended.toMs);
   if (!rebaseDue({
     ended, planTransitionInTurn: planInTurn, lastRebasableBytes: last?.rebasable ?? null,
-    lastSeedBytes: contextLastSeedBytes.get(live) ?? null, thresholdBytes: rebaseThresholdBytes(), retryPending: turnRetryPending(missionId),
+    lastSeedBytes: contextLastSeedBytes.get(live) ?? null,
+    turnsSinceRebase: contextTurnsSinceRebase.get(live) ?? null, minTurns: rebaseMinTurns(),
+    budgetBytes: contextBudget().maxRequestBytes, thresholdBytes: rebaseThresholdBytes(), retryPending: turnRetryPending(missionId),
   })) return 'skipped';
   const driver = live.session!.driver;
   if (typeof driver.rebase !== 'function') {
@@ -3984,6 +3991,7 @@ export async function rebaseAtBoundary(
   contextLastRequestBytes.delete(live);
   const seedBytes = Buffer.byteLength(text, 'utf8');
   contextLastSeedBytes.set(live, seedBytes);
+  contextTurnsSinceRebase.set(live, 0);
   const payload = { through_event_id: through, seed_bytes: seedBytes, request_bytes_before: lastRequestBytes, trigger: ended.kind === 'person' ? 'person_turn' : 'plan_transition' };
   const row = dbApi.insertEvent(missionId, 'context_rebase', payload);
   bus.publish({ kind: 'event', missionId, type: 'context_rebase', timestamp: row.timestamp, payload });

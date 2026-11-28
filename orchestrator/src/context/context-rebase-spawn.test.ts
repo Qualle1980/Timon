@@ -30,6 +30,7 @@ const { submit, startGeneralQueue } = await import('../general-port.js');
 
 type Body = { model: string; input: Array<Record<string, unknown>>; tools?: unknown };
 const bodies: Body[] = [];
+const raws: string[] = [];
 function sse(events: Array<Record<string, unknown>>): Response {
   return new Response(events.map((e) => `event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`).join(''), {
     status: 200, headers: { 'Content-Type': 'text/event-stream' },
@@ -38,6 +39,7 @@ function sse(events: Array<Record<string, unknown>>): Response {
 const scripted: typeof fetch = async (_input, init) => {
   const body = JSON.parse(String(init?.body ?? '{}')) as Body;
   bodies.push(body);
+  raws.push(String(init?.body ?? ''));
   const last = body.input[body.input.length - 1]!;
   return sse([
     { type: 'response.created' },
@@ -140,6 +142,14 @@ test('on: after an answered person turn over the threshold, the next turn carrie
   assert.equal(texts[1], 'gamma question');
   assert.equal(c.input.some((i) => i.role === 'assistant'), false, 'the old history is gone');
   assert.equal(prefixHash(c), prefixHash(a));
+  // Everything but the history stays identical across the rebase (model, developer item, tools
+  // and their order, parallel_tool_calls, reasoning): the seed follows the fixed developer item.
+  const fixed = (x: Body) => JSON.stringify({ ...x, input: x.input.slice(0, 1) });
+  assert.equal(fixed(c), fixed(a));
+  const [ra, rc] = [raws[before]!, raws[before + 2]!];
+  const head = (raw: string, x: Body) => raw.slice(0, raw.indexOf(JSON.stringify(x.input[1])));
+  assert.ok(head(rc, c).length > 0);
+  assert.equal(head(rc, c), head(ra, a), 'the request bytes before the history are byte-identical');
   // Hysteresis: the seed plus one short turn does not rebase again.
   assert.equal(userTexts(d)[0], texts[0], 'delta still continues from the same seed');
   const rebases = dbApi.listEvents(first.missionId!).filter((e: { type: string }) => e.type === 'context_rebase');

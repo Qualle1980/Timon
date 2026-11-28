@@ -16,7 +16,7 @@ const {
 
 const due = (over: Partial<Parameters<typeof rebaseDue>[0]> = {}) => rebaseDue({
   ended: { kind: 'person', state: 'answered' }, planTransitionInTurn: false, lastRebasableBytes: 500, lastSeedBytes: null,
-  thresholdBytes: 100, retryPending: false, ...over,
+  turnsSinceRebase: null, minTurns: 8, budgetBytes: 10_000, thresholdBytes: 100, retryPending: false, ...over,
 });
 
 test('rebaseDue: only after a committed turn over the threshold (wrong: on retries, aborts, maintenance acks, or every turn)', () => {
@@ -38,6 +38,19 @@ test('rebaseDue: hysteresis after a rebase (wrong: the seed alone passes the thr
   assert.equal(due({ thresholdBytes: 100, lastSeedBytes: 90, lastRebasableBytes: 120 }), false, 'grew less than half the threshold beyond the seed');
   assert.equal(due({ thresholdBytes: 100, lastSeedBytes: 90, lastRebasableBytes: 140 }), true, 'grew half the threshold beyond the seed');
   assert.equal(due({ thresholdBytes: 100, lastSeedBytes: 10, lastRebasableBytes: 100 }), false, 'still at the threshold');
+});
+
+test('rebaseDue: at least minTurns answered turns on one seed, unless past the hard budget (wrong: a rebase as soon as the size allows, cache lost each time)', () => {
+  const after = { lastSeedBytes: 10, lastRebasableBytes: 500 };
+  assert.equal(due({ ...after, turnsSinceRebase: 7 }), false, 'seven turns on the seed');
+  assert.equal(due({ ...after, turnsSinceRebase: 8 }), true, 'eight turns');
+  assert.equal(due({ ...after, turnsSinceRebase: 1, budgetBytes: 400 }), true, 'past the hard budget');
+  assert.equal(due({ turnsSinceRebase: null }), true, 'the first rebase of a session waits for no turn count');
+});
+
+test('rebaseMinTurns: default 8 (wrong: no gap setting)', async () => {
+  const { rebaseMinTurns } = await import('./turn-context.js');
+  assert.equal(rebaseMinTurns(), 8);
 });
 
 test('rebaseThresholdBytes: a value below the setting minimum reads as the minimum (wrong: env/config bypass min, threshold 1 rebases every turn)', async () => {

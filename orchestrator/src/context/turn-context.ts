@@ -19,6 +19,8 @@ import type { Plan } from '../general/types.js';
 
 export const CONTEXT_THRESHOLD_SETTING = 'TIMON_CONTEXT_THRESHOLD_TOKENS';
 export const CONTEXT_BUDGET_SETTING = 'TIMON_CONTEXT_BUDGET_TOKENS';
+/** Answered turns a session runs on one seed before the next rebase (the hard budget overrides). */
+export const CONTEXT_REBASE_MIN_TURNS_SETTING = 'TIMON_CONTEXT_REBASE_MIN_TURNS';
 /** Recorded thread the seed carries, at most (§9.5: 32 KiB of the running work). */
 export const SEED_RECENT_MAX_BYTES = 32 * 1024;
 /** Plan section of the seed, at most. */
@@ -47,6 +49,11 @@ export function rebaseThresholdBytes(): number {
   return Math.max(min, tokensSetting(CONTEXT_THRESHOLD_SETTING, 60_000)) * BYTES_PER_TOKEN;
 }
 
+/** Answered turns since the last rebase before another one is due (each rebase drops the cache). */
+export function rebaseMinTurns(): number {
+  return tokensSetting(CONTEXT_REBASE_MIN_TURNS_SETTING, 8);
+}
+
 /** The rebasable part of a measured request: everything a rebase replaces. */
 export function rebasableBytes(m: { readonly historyBytes: number; readonly inputBytes: number; readonly turnItemsBytes: number }): number {
   return m.historyBytes + m.inputBytes + m.turnItemsBytes;
@@ -73,7 +80,9 @@ export type EndedTurn = { readonly kind: 'person' | 'system'; readonly state: st
  * Never after a cancelled, failed or uncertain turn, never while Timon still replays a turn, and
  * only when the rebasable part of the session's last request passed the threshold (between rebases
  * the history only grows). Hysteresis: after a rebase, the history must also have grown by half the
- * threshold beyond the seed it started from, so a seed near the threshold cannot rebase every turn.
+ * threshold beyond the seed it started from, so a seed near the threshold cannot rebase every turn,
+ * and at least `minTurns` answered turns must have run on that seed (each rebase drops the provider
+ * cache behind the fixed prefix: rebase seldom and large), unless the history passed the hard budget.
  */
 export function rebaseDue(input: {
   readonly ended: EndedTurn | null;
@@ -82,6 +91,11 @@ export function rebaseDue(input: {
   readonly lastRebasableBytes: number | null;
   /** Bytes of the seed of this session's last rebase; null = none since it opened. */
   readonly lastSeedBytes: number | null;
+  /** Answered turns since this session's last rebase, the ending one included; null = none yet. */
+  readonly turnsSinceRebase: number | null;
+  readonly minTurns: number;
+  /** The hard request budget: rebasable bytes past it rebase without waiting for `minTurns`. */
+  readonly budgetBytes: number;
   readonly thresholdBytes: number;
   readonly retryPending: boolean;
 }): boolean {
@@ -90,7 +104,8 @@ export function rebaseDue(input: {
   if (ended.kind !== 'person' && !input.planTransitionInTurn) return false;
   const r = input.lastRebasableBytes;
   if (r === null || r <= input.thresholdBytes) return false;
-  return input.lastSeedBytes === null || r - input.lastSeedBytes >= input.thresholdBytes / 2;
+  if (input.lastSeedBytes !== null && r - input.lastSeedBytes < input.thresholdBytes / 2) return false;
+  return input.turnsSinceRebase === null || input.turnsSinceRebase >= input.minTurns || r > input.budgetBytes;
 }
 
 /** The START of a text within a UTF-8 byte budget, never ending inside a surrogate pair. */
