@@ -38,6 +38,8 @@ import { backendRunsReadOnlyTools, backendTrust } from './backends/registry.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
 import { runSessionOneShot } from './session-one-shot.js';
 import { findHeldUsageLimit } from './backends/quota-pool.js';
+import { bestRateLimit } from './rate-limit.js';
+import { noteBackendRateLimit } from './backend-fallback.js';
 import { recordOneShotProcess } from './mission-fence-state.js';
 import type { LaunchProvenance } from './launch-boundary.js';
 import { insidePersonRequest } from './mission-autonomy.js';
@@ -496,6 +498,11 @@ async function runOneShot(
     proc.stdout.setEncoding('utf8');
     proc.stdout.on('data', createLineSplitter((line) => {
       for (const ev of backend.parseLine(line)) {
+        // A usage limit met by a one-shot sidelines the backend for all of Timon,
+        // as a mission turn does (agent.ts): a one-shot may be the first call to
+        // hit it, and the next automatic request must see the hold.
+        const limit = bestRateLimit([{ type: ev.type, payload: ev.payload }], { includePending: false });
+        if (limit) noteBackendRateLimit(backend.name, limit);
         if (ev.type === 'assistant') {
           const blocks = (ev.payload as any)?.message?.content;
           const t = extractText(blocks);

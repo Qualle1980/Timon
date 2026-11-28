@@ -191,10 +191,17 @@ test('402 and circuit breaker are not settled by a usage window: the spawn is th
       assert.equal(await backendStillDry(name, { claimTrial: true }), true, `${name}: a spawn is refused`);
       assert.equal(await backendStillDry(name, { claimTrial: false }), true, `${name}: a router is told it is dry`);
       assert.ok(dbApi.getBackendCooldown(name), `${name}: the record is kept, with its estimate for display`);
-      // The usage reading (no model call) is what releases it.
+      // The backend's OWN usage reading (no model call) is what releases it. chatgpt-plan has
+      // none: the Codex gauge may read another ChatGPT account, so nothing read releases Plan.
       countingProbe({ state: 'open' });
-      assert.equal(await backendStillDry(name, { claimTrial: true }), false, `${name}: probe open releases`);
-      assert.equal(dbApi.getBackendCooldown(name), undefined);
+      if (name === 'chatgpt-plan') {
+        assert.equal(await backendStillDry(name, { claimTrial: true }), true, `${name}: no own gauge, no release`);
+        assert.ok(dbApi.getBackendCooldown(name), `${name}: the hold stays`);
+        dbApi.clearBackendCooldown(name);
+      } else {
+        assert.equal(await backendStillDry(name, { claimTrial: true }), false, `${name}: probe open releases`);
+        assert.equal(dbApi.getBackendCooldown(name), undefined);
+      }
       // So does a person sending again.
       sideline(name, PAST_ESTIMATE);
       countingProbe(null);
@@ -446,14 +453,18 @@ test('redirectIfStillDry: an exclusion the probe disproves redirects nowhere', a
     } finally { clean(); }
   });
 
-  test('sweep follows usageFrom: a chatgpt-plan hold is read on the codex gauge and released when open (wrong: skipped, held forever)', async () => {
+  test('a chatgpt-plan hold is never released by another sign-in\'s gauge (wrong: an open Codex reading of account B lifts the Plan hold of account A)', async () => {
+    // ChatGPT Plan runs on Timon's own OAuth session, the Codex gauge on the CLI sign-in:
+    // they can be different ChatGPT accounts, so the Codex reading says nothing about Plan.
     sideline('chatgpt-plan', 6 * HOUR);
     const asked: string[] = [];
     setUsageProbeForTest(async (name) => { asked.push(name); return { state: 'open' }; });
     try {
       await sweepQuotaCooldowns();
-      assert.deepEqual(asked, ['codex']);
-      assert.equal(dbApi.getBackendCooldown('chatgpt-plan'), undefined);
+      assert.deepEqual(asked, [], 'no gauge is asked for chatgpt-plan');
+      assert.ok(dbApi.getBackendCooldown('chatgpt-plan'), 'the Plan hold stays');
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), true, 'and still refuses a start');
+      assert.deepEqual(asked, [], 'the start check asks no foreign gauge either');
     } finally { clean(); setUsageProbeForTest(null); }
   });
 }

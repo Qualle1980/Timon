@@ -39,7 +39,7 @@ import { asBackendName, getBackend, type BackendName } from './backends/index.js
 import type { AccountUsage } from './backends/types.js';
 import { getBackendUsage } from './usage.js';
 import { messageTime } from './message-dates.js';
-import { cooldownHeld, foreignPoolHolds, holdsArePoolWide, isUsageLimitKind, trialSpawnAllowedAfterLimit, usageReadingFrom } from './backends/quota-pool.js';
+import { cooldownHeld, foreignPoolHolds, holdsArePoolWide, isUsageLimitKind, trialSpawnAllowedAfterLimit } from './backends/quota-pool.js';
 import { insidePersonRequest } from './mission-autonomy.js';
 
 /** Minimum gap between two real tests of the same sidelined backend. */
@@ -105,16 +105,18 @@ async function probeUsage(backend: BackendName): Promise<UsageVerdict | null> {
 
 let probe: Probe = probeUsage;
 
-/** The backend whose usage probe answers for `name`: its own, or the one its
- *  quota is measured on (`usageFrom`: chatgpt-plan reads the Codex gauge). */
+/** The backend whose usage probe may release a hold on `name`: only its own.
+ *  `usageFrom` (chatgpt-plan shows the Codex gauge) is for display only: Plan
+ *  runs on Timon's OAuth session, the gauge on the Codex CLI sign-in, and the
+ *  two can be different ChatGPT accounts, so that reading never lifts a hold. */
 function probeTarget(name: BackendName): BackendName | null {
-  if (ownUsageProbe(name)) return name;
-  const from = asBackendName(usageReadingFrom(name));
-  return from && ownUsageProbe(from) ? from : null;
+  return ownUsageProbe(name) ? name : null;
 }
 
 function probeOnce(target: BackendName): Promise<UsageVerdict | null> {
-  const name = probeTarget(target) ?? target;
+  // No probe of its own (chatgpt-plan): nothing may release its hold by a reading.
+  const name = probeTarget(target);
+  if (name === null) return Promise.resolve(null);
   const running = inflight.get(name);
   if (running) return running;
   lastProbe.set(name, Date.now());
