@@ -5062,7 +5062,11 @@ function refuseDependentReview(missionId: string, taskId: string | null | undefi
   // never meets the dispatcher, and the boot reconcile would only read an `unknown` death.
   if (taskId) {
     const task = dbApi.getTask(taskId);
-    if (task && task.status !== 'BLOCKED') dbApi.updateTaskStatus(taskId, 'BLOCKED', { blockedReason: reason });
+    // Only the run this mission holds: a review already DONE keeps its verdict, and an old
+    // thread of the task never blocks the run another mission now carries.
+    if (task && task.status === 'IN_PROGRESS' && task.mission_id === missionId) {
+      dbApi.updateTaskStatus(taskId, 'BLOCKED', { blockedReason: reason });
+    }
   }
   throw new ReviewNotIndependentError(backendName, reason);
 }

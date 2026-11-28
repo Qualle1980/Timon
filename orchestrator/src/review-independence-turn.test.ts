@@ -167,3 +167,15 @@ test('one-shot follow-up refused: the mission is closed and the task blocked, no
   assert.equal(task.status, 'BLOCKED');
   assert.match(task.blocked_reason ?? '', /would not keep the review independent/);
 });
+
+test('a review already DONE keeps its verdict when a later turn of its thread is refused', async () => {
+  const agent = 'review-turn-done';
+  reviewer(agent, 'grok-4.6', 'review-oneshot');
+  const { missionId, reviewId } = reviewMission(agent);
+  dbApi.updateTaskStatus(reviewId, 'DONE', { doneComment: 'verdict: pass' });
+  reviewer(agent, 'claude-sonnet-4.6', 'review-oneshot');
+
+  await assert.rejects(sendToAgent(missionId, 'One more thing.'), (err: unknown) => err instanceof ReviewNotIndependentError);
+  const task = dbApi.getTask(reviewId)!;
+  assert.equal(task.status, 'DONE', 'the closed review is not reopened as BLOCKED');
+});
