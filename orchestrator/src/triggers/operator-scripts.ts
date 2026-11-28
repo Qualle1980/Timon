@@ -8,8 +8,11 @@
  * The mark lives here, not in the trigger definition: saving a trigger is open
  * to API tokens, the mark is not. Only a signed-in person who types the
  * password again sets it or allows a run (`plugins-bundled/triggers/routes.ts`).
- * The approval is bound to the program, argv and folder it was given for: an
- * edited action no longer matches, and its operator run waits for a new one.
+ * The approval is bound to the program, argv and folder it was given for, and
+ * to the contents of the files they run (`content`, the fingerprint taken when
+ * the password was typed): an edited action or a rewritten file no longer
+ * matches, even once re-approved as a fenced script, and its operator run
+ * waits for a new one.
  * There is no silent switch between the two kinds: an operator script without
  * an approval left waits, it never runs fenced instead, and a fenced script
  * that fails never runs on the operator's account.
@@ -26,6 +29,8 @@ export type OperatorScript = {
   command: string;
   args: string[];
   cwd: string;
+  /** The fingerprint of the files it runs when it was allowed (`operatorContent`). */
+  content: string;
   granted_by: string;
   granted_at: number;
   runs_left: number;
@@ -35,7 +40,7 @@ export type OperatorScript = {
 
 type Row = Omit<OperatorScript, 'args'> & { args: string };
 
-export type OperatorRun = { command: string; args?: readonly string[]; cwd: string };
+export type OperatorRun = { command: string; args?: readonly string[]; cwd: string; content: string };
 
 const TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS trigger_operator_scripts (
@@ -44,6 +49,7 @@ CREATE TABLE IF NOT EXISTS trigger_operator_scripts (
   command TEXT NOT NULL,
   args TEXT NOT NULL,
   cwd TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
   granted_by TEXT NOT NULL,
   granted_at INTEGER NOT NULL,
   runs_left INTEGER NOT NULL DEFAULT 0,
@@ -57,6 +63,11 @@ let ready = false;
 function ensure(): void {
   if (ready) return;
   db.exec(TABLE_SQL);
+  // A table from before `content`: its approvals bind to no contents, so none is left to use.
+  const columns = db.prepare('PRAGMA table_info(trigger_operator_scripts)').all() as { name: string }[];
+  if (!columns.some((column) => column.name === 'content')) {
+    db.exec("ALTER TABLE trigger_operator_scripts ADD COLUMN content TEXT NOT NULL DEFAULT ''");
+  }
   ready = true;
 }
 
@@ -87,7 +98,8 @@ export function operatorScriptsOf(triggerId: string): OperatorScript[] {
 
 /** Whether the mark still matches the action as it is saved now. */
 export function operatorMatches(mark: OperatorScript, run: OperatorRun): boolean {
-  return mark.command === run.command && mark.cwd === run.cwd && JSON.stringify(mark.args) === argsOf(run);
+  return mark.command === run.command && mark.cwd === run.cwd && JSON.stringify(mark.args) === argsOf(run)
+    && mark.content !== '' && mark.content === run.content;
 }
 
 /** What the Triggers page shows for a mark against the saved action. */
@@ -100,12 +112,12 @@ export function operatorState(mark: OperatorScript, run: OperatorRun | null): Op
 export function grantOperatorRun(triggerId: string, index: number, run: OperatorRun, userId: string, now: number = Date.now()): OperatorScript {
   ensure();
   db.prepare(`
-    INSERT INTO trigger_operator_scripts (trigger_id, action_index, command, args, cwd, granted_by, granted_at, runs_left)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+    INSERT INTO trigger_operator_scripts (trigger_id, action_index, command, args, cwd, content, granted_by, granted_at, runs_left)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
     ON CONFLICT (trigger_id, action_index) DO UPDATE SET
-      command = excluded.command, args = excluded.args, cwd = excluded.cwd,
+      command = excluded.command, args = excluded.args, cwd = excluded.cwd, content = excluded.content,
       granted_by = excluded.granted_by, granted_at = excluded.granted_at, runs_left = 1
-  `).run(triggerId, index, run.command, argsOf(run), run.cwd, userId, now);
+  `).run(triggerId, index, run.command, argsOf(run), run.cwd, run.content, userId, now);
   return operatorScriptFor(triggerId, index)!;
 }
 
@@ -124,12 +136,14 @@ export function forgetOperatorScripts(triggerId: string): void {
 
 /**
  * Uses up the one-time approval for this run, in one statement: true only when
- * an approval was left and it was given for this very program, argv and folder.
+ * an approval was left and it was given for this very program, argv, folder
+ * and file contents.
  */
 export function consumeOperatorRun(triggerId: string, index: number, run: OperatorRun, runId: string, now: number = Date.now()): boolean {
   ensure();
   return db.prepare(`
     UPDATE trigger_operator_scripts SET runs_left = 0, last_run_id = ?, last_run_at = ?
     WHERE trigger_id = ? AND action_index = ? AND runs_left > 0 AND command = ? AND args = ? AND cwd = ?
-  `).run(runId, now, triggerId, index, run.command, argsOf(run), run.cwd).changes === 1;
+      AND content <> '' AND content = ?
+  `).run(runId, now, triggerId, index, run.command, argsOf(run), run.cwd, run.content).changes === 1;
 }

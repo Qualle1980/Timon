@@ -42,7 +42,7 @@ import { scriptPreviews } from '../script-preview.js';
 import { projectFromRegisteredCwd } from '../task-project.js';
 import { SCRIPT_DEFAULT_TIMEOUT_S, type TriggerAction } from './schema.js';
 import { disableTriggerRow, getScriptPins, recordDelivery, type ScriptPin, type Trigger } from './store.js';
-import { consumeOperatorRun, operatorMatches, operatorScriptFor } from './operator-scripts.js';
+import { consumeOperatorRun, operatorMatches, operatorScriptFor, type OperatorRun } from './operator-scripts.js';
 
 export type ScriptAction = Extract<TriggerAction, { type: 'script' }>;
 
@@ -147,6 +147,23 @@ export function fingerprintScript(action: Pick<ScriptRun, 'command' | 'args'>, p
     return { error: `what it runs cannot be fingerprinted: ${why.length ? why.join(', ') : 'too many files'}` };
   }
   return { root, real_cwd: place.cwd, state: read.state, files: read.checks.map((check) => ({ path: check.path, state: check.state })) };
+}
+
+/** The fingerprint an operator approval binds to (`operator-scripts.ts`): folder and file contents in one string. */
+function contentOf(read: ScriptFingerprint): string {
+  return JSON.stringify([read.root, read.real_cwd, read.state]);
+}
+
+/**
+ * The action with the fingerprint of its files as they are now: what an
+ * operator approval is given for and checked against. An error when they
+ * cannot be fingerprinted: nobody can allow that to run on their account.
+ */
+export function operatorRunNow(run: ScriptRun): OperatorRun | { error: string } {
+  const place = scriptCwd(run.cwd);
+  const read = 'error' in place ? place : fingerprintScript(run, place);
+  if ('error' in read) return read;
+  return { command: run.command, args: [...(run.args ?? [])], cwd: run.cwd, content: contentOf(read) };
 }
 
 /** Same program, argv and folder: what decides which files run. */
@@ -412,8 +429,12 @@ export function startScript(trigger: Trigger, action: ScriptAction, index: numbe
   try {
     if (operator) {
       if (manualRuns > 0) { deferred(OPERATOR_MANUAL); return runId; }
-      if (!consumeOperatorRun(trigger.id, index, action, runId)) {
-        deferred(operatorMatches(operator, action) ? OPERATOR_USED : OPERATOR_CHANGED);
+      // The approved fingerprint, just checked against the disk: an operator
+      // approval given for other contents (rewritten and re-approved since) is void.
+      const pin = pinFor(getScriptPins(trigger.id), action)!;
+      const run: OperatorRun = { ...action, content: contentOf(pin) };
+      if (!consumeOperatorRun(trigger.id, index, run, runId)) {
+        deferred(operatorMatches(operator, run) ? OPERATOR_USED : OPERATOR_CHANGED);
         return runId;
       }
       launch = { cmd: executable(action.command, place.cwd), args: [...(action.args ?? [])], fence: null };

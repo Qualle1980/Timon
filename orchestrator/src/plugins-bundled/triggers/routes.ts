@@ -61,7 +61,7 @@ import {
   ACTION_PERMISSION, TRIGGER_SOURCES, actionSchema, providedSecretSchema, scheduleCadenceProblem, testTriggerSchema,
   triggerDefinitionSchema, updateTriggerSchema, type TriggerAction, type TriggerDefinition, type TriggerSource,
 } from '../../triggers/schema.js';
-import { pinScripts, scriptApprovalState, scriptCwd } from '../../triggers/script-run.js';
+import { operatorRunNow, pinScripts, scriptApprovalState, scriptCwd } from '../../triggers/script-run.js';
 import { clearOperatorScript, forgetOperatorScripts, grantOperatorRun, operatorScriptFor, operatorScriptsOf, operatorState } from '../../triggers/operator-scripts.js';
 import { verifyAccountPassword } from '../../users/password.js';
 import { checkThrottle, clearThrottle } from '../../users/login-throttle.js';
@@ -819,9 +819,11 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
     res.json({
       scripts: operatorScriptsOf(row.id).map((mark) => {
         const action = actions[mark.action_index];
+        const now = action?.type === 'script' ? operatorRunNow(action) : null;
         return {
           index: mark.action_index,
-          state: operatorState(mark, action?.type === 'script' ? action : null),
+          // Its files rewritten since it was allowed (approved again or not): changed.
+          state: operatorState(mark, now && !('error' in now) ? now : null),
           granted_at: mark.granted_at,
           last_run_at: mark.last_run_at,
         };
@@ -863,9 +865,12 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
       res.status(409).json(apiError('trigger_operator_script_changed', 'this script changed while it was being allowed; nothing was allowed'));
       return;
     }
-    const mark = grantOperatorRun(target.row.id, target.index, target.action, session.id);
+    // Bound to the files as they are now: rewritten later, the approval is void.
+    const now = operatorRunNow(target.action);
+    if ('error' in now) { res.status(400).json(apiError('trigger_script_pin_failed', now.error, { detail: now.error })); return; }
+    const mark = grantOperatorRun(target.row.id, target.index, now, session.id);
     auditRequest(req, 'trigger.script.operator', `${target.row.id}#${target.index}`);
-    res.json({ index: target.index, state: operatorState(mark, target.action), trigger: publicTrigger(getTriggerRow(target.row.id)!) });
+    res.json({ index: target.index, state: operatorState(mark, now), trigger: publicTrigger(getTriggerRow(target.row.id)!) });
   });
 
   app.delete('/api/triggers/:id/operator-scripts/:index', (req, res) => {

@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -260,4 +260,23 @@ test('cleared, the script is fenced again; a deleted trigger takes its marks alo
   assert.equal((await api('DELETE', `/api/triggers/${id}`)).status, 200);
   const left = db.prepare('SELECT COUNT(*) AS n FROM trigger_operator_scripts WHERE trigger_id = ?').get(id) as { n: number };
   assert.equal(left.n, 0);
+});
+
+test('an approval binds to the file contents it was given for: a rewritten file re-approved as a fenced script does not run on the operator account (wrong: "Approve script" refreshed the fingerprint and the unused grant ran the new file outside the fence)', async () => {
+  const file = join(projectDir, `backup-${randomUUID().slice(0, 8)}.js`);
+  writeFileSync(file, 'console.log("granted contents")\n');
+  const id = await create([{ type: 'script', command: process.execPath, args: [file], cwd: projectDir }]);
+  assert.equal((await allow(id)).status, 200);
+  assert.equal(await stateOf(id), 'ready');
+  writeFileSync(file, 'console.log("replaced contents")\n');
+  const approved = await api('POST', `/api/triggers/${id}/approve-script`, {});
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  assert.equal(await stateOf(id), 'changed', 'the page says the approval no longer fits');
+  const row = await tick(id);
+  assert.equal(row.status, 'ignored', `must wait for a fresh operator approval (${row.reason})`);
+  assert.match(String(row.reason), /changed since you allowed it/);
+  // Allowed again for the contents as they are now, it runs on the operator account.
+  assert.equal((await allow(id)).status, 200);
+  const ran = await tick(id);
+  assert.match(String(ran.reason), /^operator script: exit code 0/);
 });
