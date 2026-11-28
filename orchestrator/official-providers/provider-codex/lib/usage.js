@@ -338,12 +338,25 @@ export function createCodexUsage(services) {
     /** One slot per account directory: the first account answered must never
      *  become every account's figure. */
     const accountSlots = new Map();
+    /** Probes run one at a time: a bulk refresh of many accounts must not
+     *  fill the broker's conversation slots or race its slot check. */
+    let probeQueue = Promise.resolve();
 
     /**
      * @param {string | undefined} configDir
      * @param {{ force?: boolean; timeoutMs?: number; now?: number; codexCommand?: readonly [string, ...string[]] }} opts
      */
-    async function load(configDir, opts) {
+    function load(configDir, opts) {
+        const run = probeQueue.then(() => loadNow(configDir, opts));
+        probeQueue = run.then(() => undefined, () => undefined);
+        return run;
+    }
+
+    /**
+     * @param {string | undefined} configDir
+     * @param {{ force?: boolean; timeoutMs?: number; now?: number; codexCommand?: readonly [string, ...string[]] }} opts
+     */
+    async function loadNow(configDir, opts) {
         const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
             ? opts.timeoutMs
             : PROBE_TIMEOUT_MS;

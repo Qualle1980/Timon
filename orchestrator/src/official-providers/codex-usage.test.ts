@@ -150,6 +150,9 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import readline from 'node:readline';
 
 if (process.env.FAKE_COUNT_FILE) appendFileSync(process.env.FAKE_COUNT_FILE, 'x');
+// Concurrency probe: each fake logs its start time (a hard kill on Windows skips exit handlers).
+if (process.env.FAKE_START_LOG) appendFileSync(process.env.FAKE_START_LOG, Date.now() + '\\n');
+const FAKE_DELAY_MS = Number(process.env.FAKE_DELAY_MS || 0);
 if (process.env.FAKE_PID_FILE) writeFileSync(process.env.FAKE_PID_FILE, String(process.pid));
 if (process.env.FAKE_ENV_FILE) {
   writeFileSync(process.env.FAKE_ENV_FILE, JSON.stringify({
@@ -193,7 +196,7 @@ if (mode === 'hang') {
           error: { code: -32600, message: 'codex account authentication required to read rate limits' },
         }) + '\\n');
       } else {
-        process.stdout.write(JSON.stringify({ id: m.id, result: answer() }) + '\\n');
+        setTimeout(() => process.stdout.write(JSON.stringify({ id: m.id, result: answer() }) + '\\n'), FAKE_DELAY_MS);
       }
     }
   });
@@ -371,6 +374,25 @@ test('an account probe uses that account directory as CODEX_HOME', async () => {
   assert.equal(seen.CODEX_HOME, dir);
 });
 
+test('probes of several accounts run one after another (wrong: a bulk refresh starts one app-server per account at once)', async () => {
+  const { getCodexAccountUsage, getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const startLog = join(mkdtempSync(join(tmpdir(), 'timon-codex-starts-')), 'starts');
+  const homes = [1, 2, 3, 4, 5].map((n) => mkdtempSync(join(tmpdir(), `timon-codex-acct${n}-`)));
+  const delayMs = 300;
+  const results = await withFakeEnv(
+    { FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(11, 1), FAKE_START_LOG: startLog, FAKE_DELAY_MS: String(delayMs) },
+    () => Promise.all([getCodexUsage(probeOpts()), ...homes.map((home) => getCodexAccountUsage(home, probeOpts()))]),
+  );
+  assert.equal(results.length, 6);
+  for (const usage of results) assert.equal(usage.windows.five_hour?.utilization, 11, 'every account answered');
+  const starts = readFileSync(startLog, 'utf8').trim().split('\n').map(Number).sort((a, b) => a - b);
+  assert.equal(starts.length, 6, 'one app-server per account');
+  // Serial: the next start waits for the previous answer (>= delayMs). Parallel starts land within a few ms.
+  const gaps = starts.slice(1).map((t, i) => t - starts[i]);
+  assert.ok(Math.min(...gaps) >= delayMs - 20, `start gaps (ms): ${gaps.join(',')}`);
+});
+
 test('two simultaneous probes share one app-server start', async () => {
   const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
   resetCodexUsageCache();
@@ -514,7 +536,7 @@ async function expectFakeRefusesRateLimits(
           if (msg.id === 2) {
             off();
             if (msg.error) {
-              reject(new Error(msg.error.message ?? 'not initialized'));
+              reject(new Error(msg.error.message ?? `RPC error without message (code ${String((msg.error as { code?: unknown }).code)})`));
               return;
             }
             reject(new Error('fake answered rateLimits without a complete handshake (wrong)'));
