@@ -22,6 +22,24 @@ const PROBE_TIMEOUT_MS = 30_000;
 /** The probe queue waits at most this long past a probe's deadline. */
 const QUEUE_GRACE_MS = 2_000;
 
+/**
+ * `probe`, or a rejection once `ms` have passed since this call: the caller
+ * never waits on a probe whose process does not end.
+ *
+ * @template T
+ * @param {Promise<T>} probe
+ * @param {number} ms
+ * @returns {Promise<T>}
+ */
+export function capProbe(probe, ms) {
+    let timer;
+    const cap = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Codex usage unavailable')), ms);
+        timer.unref?.();
+    });
+    return Promise.race([probe, cap]).finally(() => clearTimeout(timer));
+}
+
 /** @param {{ timeoutMs?: number }} opts */
 function probeTimeoutMs(opts) {
     return Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : PROBE_TIMEOUT_MS;
@@ -354,15 +372,12 @@ export function createCodexUsage(services) {
      * @param {{ force?: boolean; timeoutMs?: number; now?: number; codexCommand?: readonly [string, ...string[]] }} opts
      */
     function load(configDir, opts) {
-        const run = probeQueue.then(() => loadNow(configDir, opts));
-        // The queue moves on when the probe settles, or at the latest after its
-        // own deadline plus a grace: a child that never emits `exit` (stuck I/O)
-        // must not hold every later Codex/ChatGPT Plan probe.
-        const holdMs = probeTimeoutMs(opts) + QUEUE_GRACE_MS;
-        const cap = new Promise((resolve) => {
-            setTimeout(resolve, holdMs).unref();
-        });
-        probeQueue = Promise.race([run.then(() => undefined, () => undefined), cap]);
+        // The cap starts when this probe starts (not when it was queued) and
+        // bounds both the queue and the caller: a child that never emits `exit`
+        // (stuck I/O) answers "unavailable" after its deadline plus a grace.
+        const run = probeQueue.then(() =>
+            capProbe(loadNow(configDir, opts), probeTimeoutMs(opts) + QUEUE_GRACE_MS));
+        probeQueue = run.then(() => undefined, () => undefined);
         return run;
     }
 

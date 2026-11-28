@@ -16,6 +16,7 @@ import {
   readRateLimitsFromConversation,
   codexProbeHome,
   isRateLimitsAuthError,
+  capProbe,
 } from '../../official-providers/provider-codex/lib/usage.js';
 import { providerRuntime } from '../backends/provider-runtime.js';
 import { isUsageNotSignedInError } from '../backends/usage-error.js';
@@ -305,6 +306,16 @@ test('a timed-out probe does not leave the next queued account pending (wrong: t
   assert.equal(hung.status, 'rejected');
   assert.equal(account.status, 'fulfilled', String((account as PromiseRejectedResult).reason ?? ''));
   assert.equal((account as PromiseFulfilledResult<Awaited<ReturnType<typeof getCodexAccountUsage>>>).value.windows.five_hour?.utilization, 33);
+});
+
+test('a probe that never settles answers unavailable after its cap, counted from its start (wrong: the caller waits forever / the cap runs from enqueue)', async () => {
+  const never = new Promise<never>(() => { /* a child that never emits exit */ });
+  const started = Date.now();
+  await assert.rejects(capProbe(never, 200), /Codex usage unavailable/);
+  const took = Date.now() - started;
+  assert.ok(took >= 190 && took < 2_000, `cap after ${took} ms`);
+  // A probe that answers in time keeps its answer.
+  assert.equal(await capProbe(Promise.resolve(7), 200), 7);
 });
 
 test('missing binary → unknown', async () => {
