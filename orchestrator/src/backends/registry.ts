@@ -407,6 +407,28 @@ export function backendRunsReadOnlyTools(id: string | null | undefined): boolean
     && BUILTIN_DECLARATIONS[dialectId]?.readOnlyTools === true;
 }
 
+/**
+ * Whether a mission on backend `id` can be launched with `BuildSpawnOpts.onlyMissionMcp`: same
+ * trust rule as `backendRunsReadOnlyTools`, read by dialect, fail-closed on an id nobody answers to.
+ */
+export function backendRunsOnlyMissionMcp(id: string | null | undefined): boolean {
+  if (!id) return false;
+  const entry = activeProfiles().find((candidate) => candidate.profile.id === id);
+  if (!entry) return false;
+  const dialectId = entry.profile.dialect;
+  if (onlyMissionMcpTestDialects.get(dialectId) === entry.dialect) return true;
+  return trustedDialects.has(dialectId) && dialects.get(dialectId) === entry.dialect
+    && BUILTIN_DECLARATIONS[dialectId]?.onlyMissionMcp === true;
+}
+
+/** Test dialects (a fake CLI with no MCP at all) a General mission may run on: the exact registration only. */
+const onlyMissionMcpTestDialects = new Map<string, AnyDialect>();
+export function allowOnlyMissionMcpDialectForTest(id: string): void {
+  const dialect = dialects.get(id);
+  if (!dialect) throw new Error(`dialect \`${id}\` is not registered`);
+  onlyMissionMcpTestDialects.set(id, dialect);
+}
+
 /** Whether the backend `id` runs on a dialect the product answers for (core or official). */
 export function isProductBackend(id: string): boolean {
   return backendTrust(id) !== 'third-party';

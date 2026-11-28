@@ -28,6 +28,7 @@
         {
           "id": "llmtr",
           "rank": 100,
+          "onlyMissionMcp": true,
           "credentialDirs": []
         }
       ]

@@ -65,6 +65,29 @@ function resultOf(r: ReturnType<typeof spawnSync>): ExecResult {
 }
 
 /**
+ * What `execFile` handed back, as an `ExecResult`. A signal ends the command without an answer
+ * whoever sent it: Node's timeout sets `killed`, the OS (an OOM kill, a stop from outside) does not,
+ * and both leave `code` null, read as 1 — the exit code of "no match" for `git grep`. So every
+ * signalled stop is flagged (Codex p13s4codex2 Nr. 2), not only the one Node sent.
+ */
+export function execFileOutcome(
+  error: (Error & { code?: string | number | null; killed?: boolean; signal?: NodeJS.Signals | string | null }) | null,
+  stdout: string | Buffer | undefined,
+  stderr: string | Buffer | undefined,
+): ExecResult {
+  return {
+    code: typeof error?.code === 'number' ? error.code : error ? 1 : 0,
+    stdout: stdout?.toString() ?? '',
+    stderr: stderr?.toString() ?? error?.message ?? '',
+    // `killed` is also set when the output overran `maxBuffer`: the command
+    // did answer then, too much.
+    ...(error?.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? { timedOut: true } : {}),
+    ...(error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? { outputCapped: true } : {}),
+    ...(error?.signal ? { signalled: true } : {}),
+  };
+}
+
+/**
  * `binaryOptions` stands in for the real platform and environment in tests.
  * `pins` defaults to the config the adapter was built with; the daemon passes
  * the LIVE config instead, so a path pinned from Settings reaches the next
@@ -92,15 +115,7 @@ export function createGenericHost(
       : { file, args, extra: {} };
   };
   const execFileResult = (file: string, args: string[], opts: ExecOpts) => new Promise<ExecResult>((resolve) => {
-    execFile(file, args, opts, (error, stdout, stderr) => resolve({
-      code: typeof error?.code === 'number' ? error.code : error ? 1 : 0,
-      stdout: stdout?.toString() ?? '',
-      stderr: stderr?.toString() ?? error?.message ?? '',
-      // `killed` is also set when the output overran `maxBuffer`: the command
-      // did answer then, too much.
-      ...(error?.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? { timedOut: true } : {}),
-      ...(error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? { outputCapped: true } : {}),
-    }));
+    execFile(file, args, opts, (error, stdout, stderr) => resolve(execFileOutcome(error, stdout, stderr)));
   });
 
   // Every git the daemon runs goes through `git-neutral.ts`: a mission writes

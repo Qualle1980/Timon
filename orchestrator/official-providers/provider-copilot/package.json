@@ -25,6 +25,7 @@
         {
           "id": "copilot",
           "rank": 40,
+          "onlyMissionMcp": true,
           "binary": {
             "names": [
               "copilot"

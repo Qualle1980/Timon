@@ -109,6 +109,13 @@ export type BuiltinDeclarations = Omit<ProviderDeclarations, 'binary'> & {
    * unconfined. A security claim the product makes for its own code, so never a plugin's.
    */
   readonly readOnlyTools?: true;
+  /**
+   * The dialect of this key honours `BuildSpawnOpts.onlyMissionMcp`: its launch reaches no MCP
+   * server or tool source but the ones the daemon handed it, whatever the CLI itself has configured.
+   * Read by DIALECT id, for a trusted registration only: a General mission on any other backend is
+   * refused rather than launched with the CLI's own servers (Codex p13s4codex2 Nr. 1).
+   */
+  readonly onlyMissionMcp?: true;
   /** The vendor's installation page: what the onboarding links to when it cannot run an installer here. */
   readonly installDocs?: string;
   /**
@@ -171,6 +178,7 @@ const ProductBackendSchema = z.object({
   setupCard: z.object({ label: LABEL, order: z.number().int(), suggested: z.literal(true).optional() }).strict().optional(),
   modelBrands: z.array(z.object({ match: LABEL, brand: LABEL }).strict()).max(16).optional(),
   readOnlyTools: z.literal(true).optional(),
+  onlyMissionMcp: z.literal(true).optional(),
   installDocs: HTTPS_URL.optional(),
   updateCheck: z.object({
     latest: z.union([z.object({ npm: NPM_PACKAGE }).strict(), z.object({ text: HTTPS_URL }).strict()]),

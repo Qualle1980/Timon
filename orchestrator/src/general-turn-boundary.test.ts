@@ -439,7 +439,7 @@ test('spawnAgent with opts.parentMissionId of a General mission is refused like 
 
 // --- S2a-fix2 (Codex p13s2acodex2): every exit path closes the open General turn as process_ended ---
 
-const { registerDialect, registerProfile } = await import('./backends/registry.js');
+const { registerDialect, registerProfile, allowOnlyMissionMcpDialectForTest } = await import('./backends/registry.js');
 type Dialect = import('./backends/types.js').Dialect;
 type NormalizedEvent = import('./backends/types.js').NormalizedEvent;
 const ONE_SHOT = 's2a-one-shot';
@@ -458,6 +458,8 @@ const oneShot: Dialect = {
   isSessionNotFoundError(stderr) { return stderr.includes('No conversation found'); },
 };
 registerDialect(`${ONE_SHOT}-test`, ONE_SHOT, oneShot);
+// The witness CLI loads no MCP server at all: a General mission may run on it (Codex p13s4codex2 Nr. 1).
+allowOnlyMissionMcpDialectForTest(ONE_SHOT);
 registerProfile(`${ONE_SHOT}-test`, {
   id: ONE_SHOT, dialect: ONE_SHOT, label: 'One shot', vendor: 'Test', custom: true,
   defaultModel: 'witness', models: [{ slug: 'witness', label: 'Witness' }],

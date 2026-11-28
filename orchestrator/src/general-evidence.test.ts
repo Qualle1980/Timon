@@ -20,6 +20,7 @@ await import('../tests/helpers/paid-license.js');
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 
 const { dbApi, generalStore } = await import('./db.js');
+const { INVENTORY_FORMAT } = await import('./general/plan-gate.js');
 const { hashPassword } = await import('./users/password.js');
 const { issueMissionApiToken } = await import('./users/api-tokens.js');
 const { createDaemonAuthMiddleware } = await import('./plugins-bundled/http/auth.js');
@@ -349,6 +350,34 @@ test('p13s4codex1 M2: a timeout, an output overflow or a refused git call is no 
   const none = await post('/api/general/evidence/inventory', { planId, repo: 'evrepo', queries: ['nothingmatchesthis'] });
   assert.equal(none.status, 200, JSON.stringify(none.body));
   assert.equal(none.body.summary[0].searches[0].codeHits, 0);
+});
+
+// ── Codex p13s4codex2 ──────────────────────────────────────────────────────
+
+test('p13s4codex2 M2: a git grep stopped by a signal is no empty search; a stored inventory carries its format', async () => {
+  const { getHost } = await import('./host/index.js');
+  const host = getHost();
+  const original = host.execAsync.bind(host);
+  const first = await post('/api/general/plans/submit', PLAN);
+  const planId = first.body.plan.id as string;
+  try {
+    // The OS terminated `git grep` before it wrote anything: exit 1, no output, `signalled`.
+    host.execAsync = (async (name: string, args: string[], opts?: unknown) => {
+      if (name === 'git' && args.includes('grep')) return { code: 1, stdout: '', stderr: '', signalled: true };
+      return original(name, args, opts as never);
+    }) as typeof host.execAsync;
+    const r = await post('/api/general/evidence/inventory', { planId, repo: 'evrepo', queries: ['backoffRetry'] });
+    assert.equal(r.status, 502, JSON.stringify(r.body));
+    assert.equal(r.body.code, 'general_inventory_failed');
+    assert.equal(generalStore.listEvidence(planId, 1).filter((e) => e.kind === 'inventory').length, 0);
+  } finally {
+    host.execAsync = original;
+  }
+  const ok = await post('/api/general/evidence/inventory', { planId, repo: 'evrepo', queries: ['nothingmatchesthis'] });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  const stored = generalStore.listEvidence(planId, 1).filter((e) => e.kind === 'inventory');
+  assert.equal(stored.length, 1);
+  assert.equal((stored[0]!.payload as { format?: unknown }).format, INVENTORY_FORMAT);
 });
 
 test('p13s4codex1 M3: a .git folder whose commondir points to another repository is not read', async () => {

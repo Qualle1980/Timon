@@ -17,7 +17,7 @@ import { getHost } from './host/index.js';
 import { searchMemoryHits } from './memory-queries.js';
 import { resolveProjectCwd } from './project-cwd.js';
 import { loadConfig } from './agent-config.js';
-import { planGate } from './general/plan-gate.js';
+import { INVENTORY_FORMAT, planGate } from './general/plan-gate.js';
 import { deriveScope, scopeDigest } from './general/scope.js';
 import { validateSteps, PlanGraphError } from './general/plan-graph.js';
 import type { Actor } from './general/store.js';
@@ -121,13 +121,13 @@ const BRANCH_RE = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/;
 /**
  * Git on exactly the project's own repository: `--git-dir` is fixed, so neither a parent folder
  * nor a `.git` file pointing elsewhere is consulted (`projectPath` requires a real `.git` folder).
- * `completed` is false when the command did not give its own answer: the timeout stopped it, its
- * output overran the cap, or the host's git guard refused to run it. The host reports all three
- * with exit code 1, the code `git grep` uses for "no match".
+ * `completed` is false when the command did not give its own answer: the timeout or another signal
+ * stopped it, its output overran the cap, or the host's git guard refused to run it. The host
+ * reports all of them with exit code 1, the code `git grep` uses for "no match".
  */
 async function git(repoPath: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string; completed: boolean }> {
   const r = await getHost().execAsync('git', ['--git-dir', join(repoPath, '.git'), '--work-tree', repoPath, ...args], { timeout: 15_000, maxBuffer: 4 * 1024 * 1024 });
-  const completed = r.timedOut !== true && r.outputCapped !== true && r.refused !== true;
+  const completed = r.timedOut !== true && r.outputCapped !== true && r.refused !== true && r.signalled !== true;
   return { code: r.code ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '', completed };
 }
 
@@ -210,7 +210,8 @@ export async function recordInventoryEvidence(ctx: Ctx, body: Record<string, unk
         tasks: taskHits,
       });
     }
-    const payload = { targetBranch: entry.targetBranch, paths: entry.paths, headSha: head, searches, at: Date.now() };
+    // `format`: this record was written by a daemon that counts only a completed search as one.
+    const payload = { format: INVENTORY_FORMAT, targetBranch: entry.targetBranch, paths: entry.paths, headSha: head, searches, at: Date.now() };
     const moved = movedSince(plan);
     if (moved) return moved;
     const e = record(plan, 'inventory', repo, payload, 'daemon', head);

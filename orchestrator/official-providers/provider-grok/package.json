@@ -25,6 +25,7 @@
         {
           "id": "grok",
           "rank": 30,
+          "onlyMissionMcp": true,
           "binary": {
             "names": [
               "grok"

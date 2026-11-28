@@ -3,7 +3,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planGate, DEFAULT_EVIDENCE_MAX_AGE_MS } from './plan-gate.js';
+import { planGate, DEFAULT_EVIDENCE_MAX_AGE_MS, INVENTORY_FORMAT } from './plan-gate.js';
 import { deriveScope, scopeDigest, evidenceSetId } from './scope.js';
 import type { Evidence, EvidenceKind, Plan, PlanStep } from './types.js';
 
@@ -77,7 +77,7 @@ function inventory(plan: Plan, over: Partial<Evidence> = {}, payload?: unknown):
     plan,
     'inv1',
     'inventory',
-    payload ?? { targetBranch: 'main', paths: ['src/'], queries: ['foo'], hits: [] },
+    payload ?? { format: INVENTORY_FORMAT, targetBranch: 'main', paths: ['src/'], queries: ['foo'], hits: [] },
     { subject: 'app', headSha: HEAD, ...over },
   );
 }
@@ -248,14 +248,14 @@ test('upstream search plus attestation -> ok', () => {
 test('inventory for another target branch -> uncovered', () => {
   // Catches: inventory bound only to repo, not to targetBranch (5c).
   const plan = planOf([step({ id: 's1' })]);
-  const set = [memory(plan), inventory(plan, {}, { targetBranch: 'develop', paths: ['src/'] }), upstreamSearch(plan), noForeignCode(plan)];
+  const set = [memory(plan), inventory(plan, {}, { format: INVENTORY_FORMAT, targetBranch: 'develop', paths: ['src/'] }), upstreamSearch(plan), noForeignCode(plan)];
   assert.deepEqual(refusal(planGate(plan, set, NOW, head)).uncovered, ['app@main']);
 });
 
 test('inventory for other paths -> uncovered', () => {
   // Catches: inventory bound only to repo/branch, not to paths (5c).
   const plan = planOf([step({ id: 's1' })]);
-  const set = [memory(plan), inventory(plan, {}, { targetBranch: 'main', paths: ['docs/'] }), upstreamSearch(plan), noForeignCode(plan)];
+  const set = [memory(plan), inventory(plan, {}, { format: INVENTORY_FORMAT, targetBranch: 'main', paths: ['docs/'] }), upstreamSearch(plan), noForeignCode(plan)];
   assert.deepEqual(refusal(planGate(plan, set, NOW, head)).uncovered, ['app@main']);
 });
 
@@ -324,7 +324,7 @@ test('headSha gets the branch: main and release/1 with different tips both valid
   const set = [
     memory(plan), upstreamSearch(plan), noForeignCode(plan),
     inventory(plan, { id: 'inv-main', headSha: 'sha-main' }),
-    inventory(plan, { id: 'inv-rel', headSha: 'sha-rel' }, { targetBranch: 'release/1', paths: ['src/'] }),
+    inventory(plan, { id: 'inv-rel', headSha: 'sha-rel' }, { format: INVENTORY_FORMAT, targetBranch: 'release/1', paths: ['src/'] }),
   ];
   const tips = (repo: string, branch: string) => (repo === 'app' ? (branch === 'main' ? 'sha-main' : branch === 'release/1' ? 'sha-rel' : null) : null);
   const r = planGate(plan, set, NOW, tips);
@@ -336,7 +336,7 @@ test('headSha gets the branch: main and release/1 with different tips both valid
 test('p13s4codex1 M2: an inventory stored with a failed code search (grepError) never passes', () => {
   // Catches: a record written before the failed-search refusal counting as a completed search.
   const plan = planOf([step({ id: 's1' })]);
-  const broken = inventory(plan, {}, { targetBranch: 'main', paths: ['src/'], searches: [{ query: 'foo', codeHits: 0, grepError: true, tasks: [] }] });
+  const broken = inventory(plan, {}, { format: INVENTORY_FORMAT, targetBranch: 'main', paths: ['src/'], searches: [{ query: 'foo', codeHits: 0, grepError: true, tasks: [] }] });
   const r = refusal(planGate(plan, [memory(plan), broken, upstreamSearch(plan), noForeignCode(plan)], NOW, head));
   assert.ok(r.stale.includes('inv1') || r.uncovered.includes('app@main'), JSON.stringify(r));
 });
@@ -348,4 +348,17 @@ test('p13s4codex1 M7: a stored step naming a repo without its branch fails the g
   const r = refusal(planGate(plan, fullSet(plan), NOW, head));
   assert.ok(r.missing.includes('inventory'), JSON.stringify(r));
   assert.ok(r.uncovered.includes('docs-repo@(no branch)'), JSON.stringify(r));
+});
+
+// ── Codex p13s4codex2 ──────────────────────────────────────────────────────
+
+test('p13s4codex2 M2: an inventory stored before the format marker (zero hits, no grepError) never passes', () => {
+  // Catches: a record written while an ambiguous exit 1 still counted as "no match" passing as a search.
+  const plan = planOf([step({ id: 's1' })]);
+  const legacy = inventory(plan, {}, { targetBranch: 'main', paths: ['src/'], headSha: HEAD, searches: [{ query: 'foo', codeHits: 0, code: [], tasks: [] }], at: NOW - DAY });
+  const r = refusal(planGate(plan, [memory(plan), legacy, upstreamSearch(plan), noForeignCode(plan)], NOW, head));
+  assert.ok(r.missing.includes('inventory') || r.uncovered.includes('app@main'), JSON.stringify(r));
+  // The same record with the current format passes.
+  const current = inventory(plan, {}, { format: INVENTORY_FORMAT, targetBranch: 'main', paths: ['src/'], headSha: HEAD, searches: [{ query: 'foo', codeHits: 0, code: [], tasks: [] }], at: NOW - DAY });
+  assert.equal(planGate(plan, [memory(plan), current, upstreamSearch(plan), noForeignCode(plan)], NOW, head).ok, true);
 });

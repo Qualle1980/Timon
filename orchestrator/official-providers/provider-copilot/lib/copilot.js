@@ -325,6 +325,20 @@ const IMAGE_EXT = {
  * @param {Array<{ media_type: string, data: string }> | undefined} images
  * @returns {string[]}
  */
+/**
+ * The permission mode the allow rules are written for. A mission that may reach only its own MCP
+ * servers (`onlyMissionMcp`, a General mission) never gets `--allow-all-tools`: the CLI also loads
+ * the servers of the user's own configuration, which `--additional-mcp-config` adds to rather than
+ * replaces, and only a rule naming each allowed server keeps theirs refused (Codex p13s4codex2
+ * Nr. 1). Such a mission runs under the workspace rules instead of the unsandboxed ones.
+ * @param {{ onlyMissionMcp?: boolean, cfg: { permission_mode?: string } }} opts
+ */
+export function onlyMissionMcpMode(opts) {
+    const mode = opts.cfg.permission_mode;
+    if (opts.onlyMissionMcp && (mode === 'bypassPermissions' || mode === 'danger-full-access'))
+        return 'auto';
+    return mode;
+}
 function writeTurnImages(scratch, images) {
     if (!images || images.length === 0)
         return [];
@@ -557,7 +571,7 @@ export function createCopilotProvider(services) {
                 '--disable-builtin-mcps',
                 ...(opts.readOnlyTools
                     ? rules.readOnlyToolArgs(Object.keys(mcpConfig.mcpServers))
-                    : rules.permissionArgs(opts.cfg.permission_mode, Object.keys(mcpConfig.mcpServers), opts.cfg.allowed_tools)),
+                    : rules.permissionArgs(onlyMissionMcpMode(opts), Object.keys(mcpConfig.mcpServers), opts.cfg.allowed_tools)),
             ];
             if (opts.cfg.model)
                 args.push('--model', opts.cfg.model);

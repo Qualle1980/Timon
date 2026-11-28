@@ -138,6 +138,12 @@ export type BuildSpawnOpts = {
    *  daemon sets it only on a dialect the product declares able to honour it;
    *  absent = the agent's own tools. */
   readOnlyTools?: boolean;
+  /** The mission may reach only the MCP servers the daemon hands it (a General mission, Codex
+   *  p13s4codex2 Nr. 1): the dialect loads no server or tool source the CLI itself has configured
+   *  (the user's, the project's, the account's). The daemon sets it only on a dialect the product
+   *  declares able to honour it (`ProductBackendDeclaration.onlyMissionMcp`); absent = the CLI's own
+   *  configuration as well. */
+  onlyMissionMcp?: boolean;
   /** The mission is handed no browser server, not even the project's (a General mission,
    *  P13 2.1: a page is a write path outside the daemon's closed list). Absent = the browser
    *  the agent's configuration and the project give it. */

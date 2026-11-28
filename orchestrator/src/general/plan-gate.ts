@@ -55,11 +55,21 @@ function sameSet(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
- * An inventory whose code search did not complete is no search: records written before the
- * daemon refused such searches carry `grepError: true` on the failed query.
+ * The format of an inventory record whose every search completed (Codex p13s4codex2 Nr. 2): the
+ * daemon writing it refuses a search the timeout, a signal, the output cap or the git guard
+ * stopped. An older record may hold such a search as zero hits with nothing to tell it apart, so
+ * it never passes: the General runs the inventory again.
+ */
+export const INVENTORY_FORMAT = 2;
+
+/**
+ * An inventory counts only in the current format, and never with a failed search on it (records
+ * of an earlier daemon carry `grepError: true` on the failed query).
  */
 function completedInventory(payload: unknown): boolean {
-  const searches = obj(payload)?.searches;
+  const p = obj(payload);
+  if (p?.format !== INVENTORY_FORMAT) return false;
+  const searches = p.searches;
   return !Array.isArray(searches) || !searches.some((s) => obj(s)?.grepError === true);
 }
 

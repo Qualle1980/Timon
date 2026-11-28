@@ -7,7 +7,7 @@ import { test } from 'node:test';
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-host-test-'));
 
 const { TimonConfigSchema } = await import('../config/schema.js');
-const { createGenericHost, unresolvedBinaryPath } = await import('./generic.js');
+const { createGenericHost, unresolvedBinaryPath, execFileOutcome } = await import('./generic.js');
 
 const host = createGenericHost(TimonConfigSchema.parse({}));
 
@@ -32,6 +32,30 @@ test('p13s4codex1 M2: an output over maxBuffer is flagged, so a caller reads no 
   assert.equal(verbose.outputCapped, true);
   const quiet = await host.execAsync(process.execPath, ['-e', 'process.exit(1)'], { timeout: 60_000 });
   assert.equal(quiet.outputCapped, undefined);
+});
+
+test('p13s4codex2 M2: a command stopped by a signal is flagged, killed or not, and never reads as exit 1 with no output', () => {
+  // What `execFile` hands back when the OS terminates the child before it wrote anything: no exit
+  // code, a signal, and `killed` false because Node did not send it.
+  const external = Object.assign(new Error('Command failed'), { code: null, signal: 'SIGKILL', killed: false });
+  const r = execFileOutcome(external as never, '', '');
+  assert.equal(r.signalled, true);
+  assert.notEqual(r.code, 0);
+  // Node's own kill (the timeout) is flagged as a timeout AND as a signalled stop.
+  const timeout = Object.assign(new Error('Command failed'), { code: null, signal: 'SIGTERM', killed: true });
+  const t = execFileOutcome(timeout as never, '', '');
+  assert.equal(t.timedOut, true);
+  assert.equal(t.signalled, true);
+  // A plain exit 1 is no signal.
+  const exit1 = Object.assign(new Error('Command failed'), { code: 1, signal: null, killed: false });
+  assert.equal(execFileOutcome(exit1 as never, '', '').signalled, undefined);
+  assert.equal(execFileOutcome(null, 'ok', '').signalled, undefined);
+});
+
+test('p13s4codex2 M2: a real child that ends by a signal is flagged (POSIX: Windows has no signal exit)', { skip: process.platform === 'win32' }, async () => {
+  const r = await host.execAsync(process.execPath, ['-e', 'process.kill(process.pid, "SIGKILL")'], { timeout: 60_000 });
+  assert.equal(r.signalled, true);
+  assert.equal(r.timedOut, undefined);
 });
 
 test('generic bin finds git in the PATH', () => {

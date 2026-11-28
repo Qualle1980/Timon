@@ -120,7 +120,7 @@ import { conversionBackendRefusal, conversionMissionById, conversionToolCardRefu
 import { issueMissionApiToken, ownerForSpawn, PLUGIN_OWNER_PREFIX } from './users/api-tokens.js';
 import { missionEgressEnv } from './egress/service.js';
 import { baseBackendId, isAccountInstanceId, splitBackendInstance } from './backends/instance-id.js';
-import { backendOwnerPlugin, backendTrust, type BackendTrust } from './backends/registry.js';
+import { backendOwnerPlugin, backendRunsOnlyMissionMcp, backendTrust, type BackendTrust } from './backends/registry.js';
 import { DEFAULT_BACKEND_CAPABILITIES } from './backends/types.js';
 import { BUILTIN_DECLARATIONS } from './backends/builtin-declarations.js';
 import { deniedBackendIds, isBackendDenied } from './backends/denied-backends.js';
@@ -2477,6 +2477,12 @@ async function spawnTurn(args: {
   // launch without a shell and file writes does not run the conversion at all.
   const confinement = readOnlyTools ? conversionBackendRefusal(backend.name) : null;
   if (confinement) throw new Error(confinement);
+  // The General's closed list holds only if the CLI loads no server of its own configuration (the
+  // user's, the project's, the account's), which Timon's inventory never sees (Codex p13s4codex2
+  // Nr. 1). A dialect that cannot launch that way does not run a General mission at all.
+  if (generalOnlyTimon && !backendRunsOnlyMissionMcp(backend.name)) {
+    throw new Error(`a General mission cannot run on backend ${backend.name}: it would load MCP servers of the CLI's own configuration; choose claude, codex, copilot, grok, chatgpt-plan or llmtr`);
+  }
   // A pre-allow the CLI will drop must not fail in silence: an autonomous
   // mission would only show it as a denied card in the daemon log.
   reportInertShellPreallow({
@@ -2515,6 +2521,7 @@ async function spawnTurn(args: {
     ...(backendCapabilities(backend.name).timonMcp ? {} : { timonMcp: false }),
     ...(readOnlyTools ? { readOnlyTools: true } : {}),
     ...(mcpConfinement.projectBrowser ? {} : { noBrowser: true }),
+    ...(generalOnlyTimon ? { onlyMissionMcp: true } : {}),
     ...(args.agentCommand ? { agentCommand: true } : {}),
   };
   // A remote backend spawns nothing: its session is opened below, and its

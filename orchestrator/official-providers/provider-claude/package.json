@@ -32,6 +32,7 @@
         {
           "id": "claude",
           "rank": 10,
+          "onlyMissionMcp": true,
           "binary": {
             "names": [
               "claude"

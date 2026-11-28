@@ -27,6 +27,9 @@ export type ExecResult = {
   /** git only: the host's configuration guard refused the call (or its scan failed), so the
    *  command did not run and `code` is no answer of git's. */
   refused?: boolean;
+  /** The command was stopped by a signal (`execAsync`: whoever sent it, Node's timeout or the OS),
+   *  so `code` is not its answer: a signalled `git grep` with no output is no "no match". */
+  signalled?: boolean;
 };
 export type SpawnOpts = SpawnOptions;
 
