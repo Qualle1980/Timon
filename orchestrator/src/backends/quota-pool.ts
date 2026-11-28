@@ -20,6 +20,23 @@ import { splitBackendInstance } from './instance-id.js';
 /** Shared pools known even before the catalogue is loaded (profile.js `usageFrom`). */
 const KNOWN_SHARED_POOLS: Readonly<Record<string, string>> = { 'chatgpt-plan': 'codex' };
 
+/**
+ * The backend whose usage reading is this name's own (`usageFrom`: chatgpt-plan
+ * reads the Codex gauge). Null when the name declares none, or is an account
+ * instance (an @account reads its own sign-in, never another one's).
+ */
+export function usageReadingFrom(name: string): string | null {
+  const { backend, accountId } = splitBackendInstance(name);
+  if (accountId) return null;
+  let shared: string | undefined;
+  try {
+    shared = catalogBackend(backend)?.usageFrom;
+  } catch {
+    shared = undefined;
+  }
+  return shared ?? KNOWN_SHARED_POOLS[backend] ?? null;
+}
+
 /** Pools on which no trial spawn tests a usage limit (R3). */
 const NO_TRIAL_SPAWN_POOLS: ReadonlySet<string> = new Set(['codex']);
 
@@ -84,6 +101,16 @@ export function usageLimitHoldApplies(requested: string, heldBackend: string): b
   if (requested === heldBackend) return true;
   const pool = quotaPool(requested);
   return pool !== null && NO_TRIAL_SPAWN_POOLS.has(pool) && sameQuotaPool(requested, heldBackend);
+}
+
+/**
+ * The held usage-limit rows recorded on OTHER members of `name`'s pool: they
+ * only ever block `name`; a reading of `name`'s own account says nothing about
+ * them (PR A round 3). Empty outside the ChatGPT pool.
+ */
+export function foreignPoolHolds<T extends CooldownLike>(name: string, rows: readonly T[], now = Date.now()): T[] {
+  return rows.filter((row) => row.backend !== name && isUsageLimitKind(row.kind) && cooldownHeld(row, now)
+    && usageLimitHoldApplies(name, row.backend));
 }
 
 /**

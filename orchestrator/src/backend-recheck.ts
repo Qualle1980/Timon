@@ -39,7 +39,7 @@ import { asBackendName, getBackend, type BackendName } from './backends/index.js
 import type { AccountUsage } from './backends/types.js';
 import { getBackendUsage } from './usage.js';
 import { messageTime } from './message-dates.js';
-import { cooldownHeld, findHeldUsageLimit, isUsageLimitKind, trialSpawnAllowedAfterLimit } from './backends/quota-pool.js';
+import { cooldownHeld, foreignPoolHolds, isUsageLimitKind, trialSpawnAllowedAfterLimit, usageReadingFrom } from './backends/quota-pool.js';
 import { insidePersonRequest } from './mission-autonomy.js';
 
 /** Minimum gap between two real tests of the same sidelined backend. */
@@ -105,7 +105,16 @@ async function probeUsage(backend: BackendName): Promise<UsageVerdict | null> {
 
 let probe: Probe = probeUsage;
 
-function probeOnce(name: BackendName): Promise<UsageVerdict | null> {
+/** The backend whose usage probe answers for `name`: its own, or the one its
+ *  quota is measured on (`usageFrom`: chatgpt-plan reads the Codex gauge). */
+function probeTarget(name: BackendName): BackendName | null {
+  if (ownUsageProbe(name)) return name;
+  const from = asBackendName(usageReadingFrom(name));
+  return from && ownUsageProbe(from) ? from : null;
+}
+
+function probeOnce(target: BackendName): Promise<UsageVerdict | null> {
+  const name = probeTarget(target) ?? target;
   const running = inflight.get(name);
   if (running) return running;
   lastProbe.set(name, Date.now());
@@ -137,15 +146,29 @@ export async function backendStillDry(
 ): Promise<boolean> {
   const name = asBackendName(backend);
   if (!name) return false;
-  // Usage-limit holds: ChatGPT pool-wide (codex ↔ chatgpt-plan ↔ @accounts);
-  // every other provider is exact-name only. Non-usage rows (breaker) stay exact.
-  const row = findHeldUsageLimit(name, dbApi.listBackendCooldowns())
-    ?? dbApi.getBackendCooldown(name);
+  // PR A round 3. Every hold that applies to `name`: its own row (usage limit
+  // or breaker), and the usage limits held on other members of its ChatGPT
+  // pool. A foreign row only ever BLOCKS: nothing read on `name`'s account may
+  // clear or move it (codex@B's probe reads B's sign-in, never A's). Only the
+  // own row goes through the probe and the trial below, and `name` is admitted
+  // only when no hold at all remains.
+  const foreignHeld = (): boolean => foreignPoolHolds(name, dbApi.listBackendCooldowns()).length > 0;
+  const own = await ownRowStillDry(name, foreignHeld, opts);
+  return own || foreignHeld();
+}
+
+/** The re-test of `name`'s OWN row (see `backendStillDry`). `foreignHeld`
+ *  keeps a trial slot from being spent on a turn another hold refuses anyway. */
+async function ownRowStillDry(
+  name: BackendName,
+  foreignHeld: () => boolean,
+  opts: { claimTrial: boolean },
+): Promise<boolean> {
+  const row = dbApi.getBackendCooldown(name);
   if (!row) return false;
-  const heldOn = row.backend;
   const now = Date.now();
   if (!cooldownHeld(row, now)) {
-    dbApi.clearBackendCooldown(heldOn);
+    dbApi.clearBackendCooldownRow(row);
     return false;
   }
   if (now - Math.max(row.noted_at, lastTrial.get(name) ?? 0) < RECHECK_INTERVAL_MS) return true;
@@ -153,19 +176,21 @@ export async function backendStillDry(
   if (row.kind === 'rate_limit') {
     const verdict = await probeOnce(name);
     // The registry may have moved while the probe ran: a turn that succeeded
-    // cleared it, or a fresh failure re-recorded it. Its newest state wins.
-    const current = findHeldUsageLimit(name, dbApi.listBackendCooldowns())
-      ?? dbApi.getBackendCooldown(heldOn);
+    // cleared it, or a fresh failure re-recorded it. Its newest state wins, and
+    // the probe acts only on the very row it was asked about.
+    const current = dbApi.getBackendCooldown(name);
     if (!current) return false;
-    if (current.noted_at !== row.noted_at) return cooldownHeld(current);
+    if (!sameRow(current, row)) return cooldownHeld(current);
     if (verdict?.state === 'open') {
-      dbApi.clearBackendCooldown(current.backend);
-      console.log(`[fallback] backend ${name}: usage probe shows its quota open — exclusion lifted`);
-      return false;
+      if (dbApi.clearBackendCooldownRow(current)) {
+        console.log(`[fallback] backend ${name}: usage probe shows its quota open — exclusion lifted`);
+        return false;
+      }
+      return Boolean(dbApi.getBackendCooldown(name));
     }
     if (verdict?.state === 'dry') {
       // Kept for display: the provider's reset time replaces the estimate.
-      dbApi.setBackendCooldown(current.backend, verdict.resetsAt, verdict.window, true, 'rate_limit');
+      dbApi.updateBackendCooldownRow(current, verdict.resetsAt, verdict.window, true);
       console.warn(
         `[fallback] backend ${name}: usage probe confirms ${verdict.window} full ` +
         `— sidelined until ${messageTime(verdict.resetsAt)}`,
@@ -183,11 +208,20 @@ export async function backendStillDry(
     return true;
   }
 
-  if (opts.claimTrial) {
+  if (opts.claimTrial && !foreignHeld()) {
     lastTrial.set(name, Date.now());
     console.log(`[fallback] backend ${name}: sidelined as ${row.kind}, nothing to ask — this spawn is the test`);
   }
   return false;
+}
+
+/** One row, by every field a re-record changes (not `noted_at` alone: two
+ *  failures can land in the same millisecond). */
+function sameRow(
+  a: { backend: string; kind: string; noted_at: number; until: number; exact: number },
+  b: { backend: string; kind: string; noted_at: number; until: number; exact: number },
+): boolean {
+  return a.backend === b.backend && a.kind === b.kind && a.noted_at === b.noted_at && a.until === b.until && a.exact === b.exact;
 }
 
 /** Gap between two sweeps of the quota exclusions. */
@@ -199,12 +233,17 @@ const SWEEP_CONCURRENCY = 2;
 
 /** Whether `name` has a usage probe to ask. Without one, only a spawn can test
  *  the backend, and the sweep has no spawn to offer. */
-function hasUsageProbe(name: BackendName): boolean {
+function ownUsageProbe(name: BackendName): boolean {
   try {
     return typeof getBackend(name).accountUsage === 'function';
   } catch {
     return false;
   }
+}
+
+/** Own probe, or the one its quota is measured on (`usageFrom`). */
+function hasUsageProbe(name: BackendName): boolean {
+  return probeTarget(name) !== null;
 }
 
 let sweeping: Promise<void> | null = null;

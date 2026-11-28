@@ -4736,6 +4736,10 @@ const setSeriesLlmStmt = db.prepare(
   `UPDATE tasks SET backend_override = ?, model_override = ?, updated_at = ?
     WHERE series_id = ? AND type = ? AND status IN ('PENDING', 'BLOCKED')`,
 );
+const setTasksLlmStmt = db.prepare(
+  `UPDATE tasks SET backend_override = ?, model_override = ?, updated_at = ?
+    WHERE id = ? AND status IN ('PENDING', 'BLOCKED')`,
+);
 // `IS ?` so that a NULL group (tasks outside any group) matches as a value.
 const setSeriesGroupLlmStmt = db.prepare(
   `UPDATE tasks SET backend_override = ?, model_override = ?, updated_at = ?
@@ -4939,6 +4943,14 @@ const setBackendCooldownStmt = db.prepare(
 const getBackendCooldownStmt = db.prepare(`SELECT * FROM backend_cooldowns WHERE backend = ?`);
 const listBackendCooldownsStmt = db.prepare(`SELECT * FROM backend_cooldowns ORDER BY until DESC`);
 const clearBackendCooldownStmt = db.prepare(`DELETE FROM backend_cooldowns WHERE backend = ?`);
+const clearBackendCooldownRowStmt = db.prepare(
+  `DELETE FROM backend_cooldowns WHERE backend = ? AND kind = ? AND noted_at = ? AND until = ? AND exact = ?`,
+);
+const clearBackendCooldownBeforeStmt = db.prepare(`DELETE FROM backend_cooldowns WHERE backend = ? AND noted_at < ?`);
+const updateBackendCooldownRowStmt = db.prepare(
+  `UPDATE backend_cooldowns SET until = ?, quota_window = ?, exact = ?
+    WHERE backend = ? AND kind = ? AND noted_at = ? AND until = ? AND exact = ?`,
+);
 
 /** Scope of a fallback rule within a series. `'*'` applies to every task type not
  *  named explicitly; `'orchestrator'` targets the pilot mission and NEVER inherits
@@ -6362,10 +6374,13 @@ export const dbApi = {
      *  rather than a type: a type may have moved in one group and stayed in
      *  another, whose fallback was refused or dry. */
     moved?: ReadonlyArray<{ type: TaskType; planGroup: string | null }>,
+    /** Tasks the move left in place (R1): they stay blocked. */
+    keep?: ReadonlySet<string>,
   ): number {
     const targets = (listTasksBySeriesStmt.all(seriesId) as TaskRow[]).filter((t) => {
       const reason = toInterruptionReason(t.interrupted_reason);
       if (t.status !== 'BLOCKED' || reason === null) return false;
+      if (keep?.has(t.id)) return false;
       if (moved && !moved.some((m) => m.type === t.type && m.planGroup === (t.plan_group ?? null))) return false;
       return BACKEND_FALLBACK_REASONS.includes(reason);
     });
@@ -6405,6 +6420,14 @@ export const dbApi = {
   ): number {
     if (planGroup === undefined) return setSeriesLlmStmt.run(backend, model, Date.now(), seriesId, type).changes;
     return setSeriesGroupLlmStmt.run(backend, model, Date.now(), seriesId, type, planGroup).changes;
+  },
+  /** `setSeriesLlmOverride` for the named tasks only, each still PENDING or BLOCKED
+   *  (the series cascade leaves out a task the move would rotate within its own quota pool, R1). */
+  setTasksLlmOverride(taskIds: readonly string[], backend: string | null, model: string | null): number {
+    let n = 0;
+    const now = Date.now();
+    for (const id of taskIds) n += setTasksLlmStmt.run(backend, model, now, id).changes;
+    return n;
   },
 
   /**
@@ -6488,6 +6511,25 @@ export const dbApi = {
   },
   clearBackendCooldown(backend: string): void {
     clearBackendCooldownStmt.run(backend);
+  },
+  /** Deletes the row only if it is still exactly `row` (backend, kind, noted_at,
+   *  until, exact): a probe never clears a row recorded or changed after it read. True when deleted. */
+  clearBackendCooldownRow(row: Pick<BackendCooldownRow, 'backend' | 'kind' | 'noted_at' | 'until' | 'exact'>): boolean {
+    return clearBackendCooldownRowStmt.run(row.backend, row.kind, row.noted_at, row.until, row.exact).changes > 0;
+  },
+  /** Sets a provider reset on the row only if it is still exactly `row`. True when updated. */
+  updateBackendCooldownRow(
+    row: Pick<BackendCooldownRow, 'backend' | 'kind' | 'noted_at' | 'until' | 'exact'>,
+    until: number,
+    quotaWindow: string | null,
+    exact: boolean,
+  ): boolean {
+    return updateBackendCooldownRowStmt.run(until, quotaWindow, exact ? 1 : 0, row.backend, row.kind, row.noted_at, row.until, row.exact).changes > 0;
+  },
+  /** Deletes the row only if it was noted strictly before `before`: a turn that
+   *  started earlier never erases a limit recorded during it. True when deleted. */
+  clearBackendCooldownNotedBefore(backend: string, before: number): boolean {
+    return clearBackendCooldownBeforeStmt.run(backend, before).changes > 0;
   },
 
   // ── missions ───────────────────────────────────────────────────────────────

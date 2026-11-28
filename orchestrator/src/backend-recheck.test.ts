@@ -369,3 +369,91 @@ test('redirectIfStillDry: an exclusion the probe disproves redirects nowhere', a
     setUsageProbeForTest(null);
   });
 }
+
+// PR A round 3: a hold recorded on another member Y of the ChatGPT pool only
+// ever blocks X; only a probe of Y's own account may clear or update Y's row.
+{
+  const { createBackendAccount, accountInstance } = await import('./backends/accounts.js');
+  const A = accountInstance(createBackendAccount({ backend: 'codex', name: 'Round3-A', ownerUserId: null }));
+  const B = accountInstance(createBackendAccount({ backend: 'codex', name: 'Round3-B', ownerUserId: null }));
+  const snapshot = (name: string) => {
+    const row = dbApi.getBackendCooldown(name);
+    return row ? { until: row.until, noted_at: row.noted_at, kind: row.kind, exact: row.exact } : undefined;
+  };
+  const clean = () => { for (const n of [A, B, 'codex', 'chatgpt-plan']) dbApi.clearBackendCooldown(n); };
+
+  test('pool hold on codex@A: an OPEN probe answer for codex@B neither clears A nor admits B (wrong: B healthy erases A)', async () => {
+    sideline(A, STALE);
+    const before = snapshot(A);
+    const asked: string[] = [];
+    setUsageProbeForTest(async (name) => { asked.push(name); return { state: 'open' }; });
+    try {
+      assert.equal(await backendStillDry(B, { claimTrial: true }), true);
+      assert.deepEqual(snapshot(A), before, 'A unchanged');
+      assert.ok(!asked.includes(A), 'B never probes for A');
+    } finally { clean(); }
+  });
+
+  test('pool hold on codex@A: a DRY probe answer for codex@B does not move A\'s reset (wrong: B\'s reset releases A early)', async () => {
+    sideline(A, STALE);
+    const before = snapshot(A);
+    setUsageProbeForTest(async () => ({ state: 'dry', resetsAt: Date.now() + 60_000, window: 'five_hour' }));
+    try {
+      assert.equal(await backendStillDry(B, { claimTrial: true }), true);
+      assert.deepEqual(snapshot(A), before);
+      assert.equal(dbApi.getBackendCooldown(B), undefined, 'no row invented on B');
+    } finally { clean(); }
+  });
+
+  test('two holds: releasing codex\'s own limit leaves the chatgpt-plan hold blocking (wrong: latest-until row only)', async () => {
+    sideline('codex', STALE);
+    sideline('chatgpt-plan', STALE);
+    const plan = snapshot('chatgpt-plan');
+    setUsageProbeForTest(async () => ({ state: 'open' }));
+    try {
+      assert.equal(await backendStillDry('codex', { claimTrial: true }), true, 'still held by chatgpt-plan');
+      assert.equal(dbApi.getBackendCooldown('codex'), undefined, 'codex\'s own probe released codex');
+      assert.deepEqual(snapshot('chatgpt-plan'), plan);
+    } finally { clean(); }
+  });
+
+  test('two holds: an own breaker stays even when a pool usage row is the latest one (wrong: the breaker is hidden)', async () => {
+    sideline('codex', STALE, 'unavailable');
+    const realNow = Date.now;
+    const at = realNow() - STALE;
+    Date.now = () => at;
+    try { dbApi.setBackendCooldown('chatgpt-plan', at + 50 * HOUR, null, false, 'rate_limit'); } finally { Date.now = realNow; }
+    setUsageProbeForTest(async () => ({ state: 'open' }));
+    try {
+      assert.equal(await backendStillDry('codex', { claimTrial: true }), true);
+      assert.equal(dbApi.getBackendCooldown('codex')?.kind, 'unavailable');
+      assert.ok(dbApi.getBackendCooldown('chatgpt-plan'));
+    } finally { clean(); }
+  });
+
+  test('a row replaced in the same millisecond while the probe ran is not cleared by the old probe (wrong: noted_at alone as key)', async () => {
+    sideline('codex', STALE);
+    const old = dbApi.getBackendCooldown('codex')!;
+    setUsageProbeForTest(async () => {
+      const realNow = Date.now;
+      Date.now = () => old.noted_at;
+      try { dbApi.setBackendCooldown('codex', old.until + HOUR, 'balance exhausted', false, 'exhausted'); } finally { Date.now = realNow; }
+      return { state: 'open' };
+    });
+    try {
+      assert.equal(await backendStillDry('codex', { claimTrial: true }), true);
+      assert.equal(dbApi.getBackendCooldown('codex')?.kind, 'exhausted', 'the replacement stays');
+    } finally { clean(); }
+  });
+
+  test('sweep follows usageFrom: a chatgpt-plan hold is read on the codex gauge and released when open (wrong: skipped, held forever)', async () => {
+    sideline('chatgpt-plan', 6 * HOUR);
+    const asked: string[] = [];
+    setUsageProbeForTest(async (name) => { asked.push(name); return { state: 'open' }; });
+    try {
+      await sweepQuotaCooldowns();
+      assert.deepEqual(asked, ['codex']);
+      assert.equal(dbApi.getBackendCooldown('chatgpt-plan'), undefined);
+    } finally { clean(); setUsageProbeForTest(null); }
+  });
+}
