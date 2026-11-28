@@ -142,6 +142,24 @@ function tokenSetFromAuthCodeResponse(
   };
 }
 
+/** A code fit for a log line: word characters only, bounded (a provider's `error` is free text). */
+function logSafeCode(code: unknown): string {
+  if (typeof code !== 'string') return 'unknown';
+  const safe = code.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 64);
+  return safe || 'unknown';
+}
+
+/** The system code under a failed fetch (`ECONNREFUSED`, `UND_ERR_*`), never its message. */
+function causeCodeOf(err: unknown): string | null {
+  let at: unknown = err;
+  for (let depth = 0; depth < 3 && at && typeof at === 'object'; depth += 1) {
+    const code = (at as { code?: unknown }).code;
+    if (typeof code === 'string' && code) return logSafeCode(code);
+    at = (at as { cause?: unknown }).cause;
+  }
+  return null;
+}
+
 function errorCodeOf(err: unknown): string {
   if (err instanceof OidcError) return err.code;
   if (err instanceof LoopbackError) return err.code;
@@ -172,11 +190,24 @@ export function createOAuthSessionService(options: CreateOAuthSessionServiceOpti
   const holderId = options.holderId ?? `oauth-session-${process.pid}-${randomBytes(8).toString('hex')}`;
 
   let current: Attempt | null = null;
+  /** Error code of the last finished login attempt (null: none, or it succeeded). A failed
+   *  attempt never writes the store when no record exists, so status() would not show it. */
+  let lastAttemptErrorCode: string | null = null;
 
   function readStatus(): OAuthSessionStatus {
     const loaded = sessions.read(storeName, key);
-    if (!loaded) return emptyStatus(null);
+    if (!loaded) return emptyStatus(lastAttemptErrorCode);
     return statusFromRecord(loaded.record);
+  }
+
+  /** Every attempt outcome passes here once: logged by code only (never a token, code or URL). */
+  function noteAttemptOutcome(status: OAuthSessionStatus): void {
+    lastAttemptErrorCode = status.lastErrorCode;
+    if (status.lastErrorCode) {
+      console.warn(`[oauth-session] ${logSafeCode(storeName)}: login attempt failed: ${logSafeCode(status.lastErrorCode)} (state ${status.state})`);
+    } else {
+      console.log(`[oauth-session] ${logSafeCode(storeName)}: login attempt ended: ${status.state}`);
+    }
   }
 
   async function postAuthorizationCode(opts: {
@@ -207,8 +238,10 @@ export function createOAuthSessionService(options: CreateOAuthSessionServiceOpti
         redirect: 'manual',
         signal: opts.signal,
       });
-    } catch {
+    } catch (err) {
       if (opts.signal?.aborted) return { ok: false, code: 'aborted' };
+      const cause = causeCodeOf(err);
+      console.warn(`[oauth-session] ${logSafeCode(storeName)}: token request failed: network_error${cause ? ` (${cause})` : ''}`);
       return { ok: false, code: 'network_error' };
     }
 
@@ -563,10 +596,16 @@ export function createOAuthSessionService(options: CreateOAuthSessionServiceOpti
         firstRegistration,
       }).toString();
 
-      let settle!: (status: OAuthSessionStatus) => void;
+      let resolveDone!: (status: OAuthSessionStatus) => void;
       const done = new Promise<OAuthSessionStatus>((resolve) => {
-        settle = resolve;
+        resolveDone = resolve;
       });
+      // A caller may drop `done` (the provider's login route does): the outcome is noted here.
+      const settle = (status: OAuthSessionStatus): void => {
+        noteAttemptOutcome(status);
+        resolveDone(status);
+      };
+      lastAttemptErrorCode = null;
 
       const attempt: Attempt = {
         attemptId,

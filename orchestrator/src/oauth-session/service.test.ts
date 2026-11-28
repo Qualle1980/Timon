@@ -612,3 +612,72 @@ test('logout clears tokens and keeps clientId (wrong variant: wiping clientId so
   await service.completeCallback(`${redirectUri}?code=x&state=bad&client_id=${ISSUED_CLIENT_ID}`);
   db.close();
 });
+
+test('a refused token POST with no stored session is logged (code only) and shown by status() (wrong variant: lastErrorCode null, nothing logged)', async () => {
+  const { db, sessions } = openStore();
+  const SECRET_CODE = 'auth-code-MUST-NOT-LEAK';
+  const { fetchImpl, posts } = countingFetch(() => {
+    throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
+  });
+  const service = createOAuthSessionService({
+    spec: makeSpec(), store: sessions, storeName: STORE, key: KEY, hostId: HOST_ID, fetchImpl, jwksFetch: jwksOk(),
+  });
+  const logged: string[] = [];
+  const original = { warn: console.warn, log: console.log, error: console.error, info: console.info };
+  for (const k of ['warn', 'log', 'error', 'info'] as const) {
+    console[k] = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
+  }
+  let status: OAuthSessionStatus;
+  try {
+    assert.equal((await service.status()).lastErrorCode, null, 'nothing attempted yet');
+    const login = await service.startLogin();
+    await hitCallback(login.authorizeUrl, { code: SECRET_CODE });
+    assert.equal((await login.done).lastErrorCode, 'network_error');
+    status = await service.status();
+  } finally {
+    Object.assign(console, original);
+  }
+  assert.equal(posts.length, 1);
+  assert.equal(sessions.read(STORE, KEY), null, 'no record was written');
+  assert.equal(status.state, 'needs_login');
+  assert.equal(status.lastErrorCode, 'network_error');
+  const text = logged.join('\n');
+  assert.match(text, /network_error/);
+  assert.match(text, /ECONNREFUSED/, 'the cause code helps diagnose a refused POST');
+  assert.equal(text.includes(SECRET_CODE), false, 'never the authorization code');
+  assert.equal(/https?:\/\//.test(text), false, 'never a URL');
+  db.close();
+});
+
+test('a later successful login clears the attempt error status() showed (wrong variant: a stale error after sign-in)', async () => {
+  const { db, sessions } = openStore();
+  let fail = true;
+  let authorizeNonce = '';
+  const { fetchImpl } = countingFetch(() => {
+    if (fail) return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify(tokenJson({ id_token: idToken({ nonce: authorizeNonce }) })), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+  const service = createOAuthSessionService({
+    spec: makeSpec(), store: sessions, storeName: STORE, key: KEY, hostId: HOST_ID, fetchImpl, jwksFetch: jwksOk(),
+  });
+  const original = console.warn;
+  console.warn = () => {};
+  try {
+    const first = await service.startLogin();
+    await hitCallback(first.authorizeUrl);
+    await first.done;
+    assert.equal((await service.status()).lastErrorCode, 'invalid_grant');
+    fail = false;
+    const second = await service.startLogin();
+    assert.equal((await service.status()).lastErrorCode, null, 'a new attempt starts clean');
+    authorizeNonce = new URL(second.authorizeUrl).searchParams.get('nonce')!;
+    await hitCallback(second.authorizeUrl);
+    assert.equal((await second.done).state, 'active');
+  } finally {
+    console.warn = original;
+  }
+  const status = await service.status();
+  assert.equal(status.state, 'active');
+  assert.equal(status.lastErrorCode, null);
+  db.close();
+});
