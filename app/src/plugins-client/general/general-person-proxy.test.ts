@@ -18,3 +18,11 @@ test('p13s7codex4: the page leaves on another person instead of resetting in pla
   assert.doesNotMatch(src, /adoptPerson/, 'the in-place reset is gone');
   assert.match(src, /GENERAL_HELLO_KIND/, 'the stream hello is checked');
 });
+
+test('p13s7codex5 M3: the answer read names the page person and is dropped once the page leaves', () => {
+  const src = readFileSync(join(process.cwd(), 'src', 'plugins-client', 'general', 'general-page.tsx'), 'utf8');
+  const read = src.slice(src.indexOf('read its text once from the conversation'), src.indexOf('The one `submit` path'));
+  assert.match(read, /person=\$\{encodeURIComponent\(page\.person\)\}/, 'wrong: the transcript read carries no expected person');
+  assert.match(read, /page\.accept\(/, 'a 409 or 401 leaves the page');
+  assert.match(read, /page\.leaving\) return;/, 'wrong: an answer applies or is spoken after the reload began');
+});

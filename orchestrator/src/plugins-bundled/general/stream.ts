@@ -133,11 +133,13 @@ export function generalStreamHandler(req: Request, res: Response, ownerUserId: s
     untrackDevice = trackDeviceConnection(req.auth.deviceId, 'events', evict);
   }
   if (opts.sessionHash) untrackSession = trackSessionConnection(opts.sessionHash, evict);
-  if (last === null) last = generalStore.eventCursor(ownerUserId); // live only
-  else flush();
   // `retry` keeps EventSource's reconnect calm; the comment opens the body for proxies.
   write(': open\nretry: 3000\n\n');
+  // The hello comes before any replay (p13s7codex5 M5): the page checks whose stream it reads
+  // before it applies a single event of it.
   write(`event: general_hello\ndata: ${JSON.stringify({ kind: 'general_hello', personId: ownerUserId })}\n\n`);
+  if (last === null) last = generalStore.eventCursor(ownerUserId); // live only
+  else flush();
   if (closed) return;
   ping = setInterval(() => { if (stillOwner()) write(': ping\n\n'); }, pingMs());
   ping.unref?.();

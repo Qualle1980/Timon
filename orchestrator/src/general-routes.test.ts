@@ -225,3 +225,17 @@ test('p13s7codex4 H1/M3: state and turn reads are bound to the expected person (
     assert.equal(own.body.personId, userId, `${path} names the verified person`);
   }
 });
+
+test('p13s7codex5 M3: the answer read of a mission is bound to the expected person when the page names one', async () => {
+  mode('on');
+  const { userId } = person();
+  // A superadmin reads any mission: mission scoping alone lets the new session read the old page's answer.
+  const me: Who = { kind: 'session', userId, superadmin: true };
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, AGENT, 'a conversation');
+  const foreign = await call(me, 'GET', `/api/missions/${missionId}?after=1&person=u-previous`);
+  assert.equal(foreign.status, 409, "wrong: a page of the previous account reads an answer under the new session");
+  assert.equal(foreign.body.code, 'general_person_changed');
+  assert.equal((await call(me, 'GET', `/api/missions/${missionId}?after=1&person=${encodeURIComponent(userId)}`)).status, 200);
+  assert.equal((await call(me, 'GET', `/api/missions/${missionId}?after=1`)).status, 200, 'without ?person= no check');
+});

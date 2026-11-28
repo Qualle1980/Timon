@@ -30,6 +30,7 @@ import { parseTimeBound } from '../../mission-search.js';
 import { APPROVAL_SCOPES } from '../../backends/types.js';
 import { DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
 import { decideAccess } from '../terminal-web/access.js';
+import { queryPersonOk } from '../general/routes.js';
 import { resolve } from '../../settings.js';
 import { expandSlashCommand } from '../../slash.js';
 import {
@@ -905,6 +906,9 @@ export function registerRoutes(
       res.status(400).json(apiError('history_paging_chat_only', 'tail, before and after only page the chat view'));
       return;
     }
+    // The /general page names its person (p13s7codex5 M3): mission scoping alone would let a new
+    // session (a superadmin, say) hand the previous account's answer to its stale tab.
+    if (!queryPersonOk(req, req.auth?.user?.id ?? '', res)) return;
     const timing = new ServerTiming();
     const m = scopedDb(viewerFromRequest(req)).getMission(req.params.id);
     if (!m) {

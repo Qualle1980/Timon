@@ -304,13 +304,25 @@ export function GeneralPage() {
       if (!turn || turn.state !== 'answered' || e.answer !== null || e.answerMissing || !turn.missionId) continue;
       if (answerAsked.current.has(turn.id)) continue;
       answerAsked.current.add(turn.id);
+      if (page.leaving) return;
       const after = turn.userEventId !== null ? `?after=${turn.userEventId}` : '?tail=50';
-      void fetch(`/api/ui/missions/${encodeURIComponent(turn.missionId)}${after}`, { cache: 'no-store' })
-        .then(async (res) => (res.ok ? answerFromEvents((await readJson(res) as { events?: unknown })?.events, turn.userEventId, turn.answerEventId) : null))
+      // Bound to the page's person: a tab of the previous account never reads under the new
+      // session, and nothing applies or is spoken once the page leaves (p13s7codex5 M3).
+      const person = page.person ? `&person=${encodeURIComponent(page.person)}` : '';
+      void fetch(`/api/ui/missions/${encodeURIComponent(turn.missionId)}${after}${person}`, { cache: 'no-store' })
+        .then(async (res) => {
+          const body = await readJson(res);
+          // A 401 or another person leaves the page; `undefined` drops the result.
+          if (!res.ok) return page.accept(res.status, body) ? null : undefined;
+          return answerFromEvents((body as { events?: unknown })?.events, turn.userEventId, turn.answerEventId);
+        })
         .catch(() => null)
-        .then((text) => patchEntry(e.key, text ? { answer: text } : { answerMissing: true }));
+        .then((text) => {
+          if (text === undefined || page.leaving) return;
+          patchEntry(e.key, text ? { answer: text } : { answerMissing: true });
+        });
     }
-  }, [entries, patchEntry]);
+  }, [entries, patchEntry, page]);
 
   /**
    * The one `submit` path, typed or spoken: the entry's key is the idempotency key of every try.

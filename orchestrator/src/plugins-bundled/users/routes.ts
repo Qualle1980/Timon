@@ -62,7 +62,7 @@ import {
   issueInviteToken,
   readCookie,
 } from '../../users/session.js';
-import { cookieOpts, cookieSecure, setSession } from '../../users/session-open.js';
+import { cookieOpts, cookieSecure, retireRequestSession, setSession } from '../../users/session-open.js';
 import { accountProviderHolder } from '../../users/account-provider-state.js';
 import { apiError } from '../../api-error.js';
 import type { EmailCodeStore } from '../../users/email-code.js';
@@ -674,6 +674,7 @@ export function registerRoutes(app: Router, options: UserRoutesOptions = {}): vo
       const rehashed = await hashPassword(password);
       if (dbApi.getUserById(user.id)?.password_hash === user.password_hash) dbApi.setUserPassword(user.id, rehashed);
     }
+    retireRequestSession(req);
     setSession(res, user.id, req.header('user-agent') ?? undefined);
     // Signed in again after the upgrade: the mascot is offered next.
     if (dbApi.userWelcomeStage(user.id) === 'signin') dbApi.setUserWelcomeStage(user.id, 'mascot');

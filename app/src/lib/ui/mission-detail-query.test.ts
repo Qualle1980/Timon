@@ -20,3 +20,9 @@ test('the raw view and anything that is not a plain integer stay behind', () => 
   assert.equal(forward('other=1&tail=2'), '?tail=2');
   assert.equal(forward('after=1x'), '');
 });
+
+test('p13s7codex5 M3: the /general page person reaches the daemon, an empty one stays behind', () => {
+  assert.equal(forward('after=5&person=u-1'), '?after=5&person=u-1');
+  assert.equal(forward('after=5&person='), '?after=5');
+  assert.equal(forward(`after=5&person=${'x'.repeat(201)}`), '?after=5');
+});

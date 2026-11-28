@@ -51,6 +51,8 @@ async function openStream(base: string, query = '', headers: Record<string, stri
   const waiters: (() => void)[] = [];
   let buf = '';
   let hello: Record<string, unknown> | null = null;
+  /** How many data frames had arrived before `general_hello` (0 = it came first). */
+  let helloAt: number | null = null;
   let ended = false;
   if (res.ok && res.body) {
     void (async () => {
@@ -69,7 +71,7 @@ async function openStream(base: string, query = '', headers: Record<string, stri
               else if (line.startsWith('data: ')) data += line.slice(6);
             }
             if (!data) continue; // comments, retry
-            if (event === 'general_hello') { hello = JSON.parse(data) as Record<string, unknown>; continue; }
+            if (event === 'general_hello') { hello = JSON.parse(data) as Record<string, unknown>; helloAt = frames.length; continue; }
             frames.push({ id, event, data: JSON.parse(data) as Record<string, unknown> });
             waiters.splice(0).forEach((w) => w());
           }
@@ -83,6 +85,7 @@ async function openStream(base: string, query = '', headers: Record<string, stri
   return {
     status: res.status,
     get hello() { return hello; },
+    get helloAt() { return helloAt; },
     get ended() { return ended; },
     /** Waits until the daemon ended the stream (true) or the time ran out (false). */
     async closedWithin(ms = 2000): Promise<boolean> {
@@ -314,6 +317,21 @@ test('p13s7codex4 H2: the stream says whose it is when it opens', async () => {
   assert.equal(s.status, 200);
   for (let i = 0; i < 20 && !s.hello; i++) await new Promise((r) => setTimeout(r, 25));
   assert.equal(s.hello?.personId, me.userId, 'wrong: the page cannot tell whose stream it reads');
+  s.close();
+});
+
+test('p13s7codex5 M5: on a resume, general_hello comes before the replayed events', async () => {
+  mode('on');
+  const me = person();
+  const base = await serve({ kind: 'session', userId: me.userId });
+  const { cursor } = await stateOf(base);
+  reserve(me, 'missed one');
+  reserve(me, 'missed two');
+  const s = await openStream(base, `?after=${cursor}`);
+  assert.equal(s.status, 200);
+  assert.ok(await s.next(), 'the replay arrives');
+  assert.equal(s.hello?.personId, me.userId);
+  assert.equal(s.helloAt, 0, 'wrong: replayed events reach the page before it knows whose stream it reads');
   s.close();
 });
 
