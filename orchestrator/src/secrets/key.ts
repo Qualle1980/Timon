@@ -35,6 +35,7 @@ import { randomBytes } from 'node:crypto';
 import { PENDING_SECRET_KEY_FILE, SECRET_KEY_FILE, SECRET_KEY_LOCATION_FILE, TIMON_HOME } from '../paths.js';
 import { getHost } from '../host/index.js';
 import type { Keyring } from '../host/types.js';
+import { foreignTrustees, hasForeignAce, isServiceAccountSid, readPathAcl } from '../host/owner-only.js';
 import { MASTER_KEY_BYTES } from './box.js';
 
 /** Account name under the `timon` service (SECRETS-VAULT §4.2). */
@@ -47,6 +48,8 @@ export type SecretKeyErrorCode =
   | 'malformed'
   /** The key file is readable by someone other than its owner. */
   | 'insecure-mode'
+  /** Windows: the key file's ACL grants or denies an account other than its owner and SYSTEM. */
+  | 'insecure-acl'
   /** No key anywhere, and creating one would orphan existing encrypted secrets. */
   | 'would-orphan'
   /** No key anywhere and the caller asked for a read-only resolution. */
@@ -317,6 +320,109 @@ function decodeKey(raw: string): Buffer {
   return key;
 }
 
+/** What one read of a key file's ACL returned (Windows). `sddl: null` = not readable. */
+export type KeyFileAcl = { sid: string; sddl: string | null } | { error: string };
+export type KeyAclProbe = (file: string) => KeyFileAcl | null;
+
+/**
+ * The real probe: one PowerShell read of the file's SDDL (`host/owner-only.ts`).
+ * Under `node --test` it answers `null` (not probed) unless a test injects its
+ * own, like the keyring (`host/linux.ts`): a test home lives in %TEMP%, whose
+ * inherited ACL names Administrators and other accounts, and a suite must not
+ * spawn PowerShell for every key it reads.
+ */
+const realKeyAclProbe: KeyAclProbe = (file) => (process.env.NODE_TEST_CONTEXT ? null : readPathAcl(file));
+let keyAclProbe: KeyAclProbe = realKeyAclProbe;
+let keyAclPlatform: NodeJS.Platform | null = null;
+const warnedUnverified = new Set<string>();
+
+/** Tests only: inject the ACL read (and the platform it pretends to run on). `null` restores both. */
+export function setKeyAclProbeForTest(probe: KeyAclProbe | null, platform: NodeJS.Platform | null = null): void {
+  keyAclProbe = probe ?? realKeyAclProbe;
+  keyAclPlatform = probe ? platform : null;
+  warnedUnverified.clear();
+}
+
+function platformNow(): NodeJS.Platform {
+  return keyAclPlatform ?? process.platform;
+}
+
+type AclVerdict =
+  | { state: 'ok'; detail: string }
+  | { state: 'insecure'; detail: string; trustees: string[] }
+  | { state: 'unverified'; detail: string }
+  | { state: 'skipped' };
+
+/** Pure judgement of one probe answer. Same rule as the boot hardening (`hasForeignAce`). */
+function judgeKeyAcl(acl: KeyFileAcl | null): AclVerdict {
+  if (acl === null) return { state: 'skipped' };
+  if ('error' in acl) return { state: 'unverified', detail: `cannot verify who can read it (${acl.error})` };
+  if (isServiceAccountSid(acl.sid)) {
+    return { state: 'unverified', detail: `cannot verify who can read it: the process runs as a service account (${acl.sid})` };
+  }
+  if (acl.sddl === null) return { state: 'unverified', detail: 'cannot verify who can read it: its ACL is not readable' };
+  if (!hasForeignAce(acl.sddl, acl.sid)) return { state: 'ok', detail: 'owner and SYSTEM only' };
+  const trustees = foreignTrustees(acl.sddl, acl.sid);
+  return { state: 'insecure', detail: `also open to ${trustees.join(', ')}`, trustees };
+}
+
+/**
+ * Windows half of the check (P22 S7). Only an ACL that names another account
+ * refuses: that is the exposure the POSIX mode check refuses too. An ACL that
+ * cannot be judged (PowerShell timed out, FAT drive, service account) is said
+ * once, loudly, and the key is still used: a transient read failure must
+ * never seal the vault (the rule of this module: unreadable never means "start
+ * over", and here it does not mean "lock out" either).
+ *
+ * The daemon start resets the key file to the home's owner-only ACL
+ * (`restrictHomeAclToOwner`) before anything reads the key, so a home that
+ * starts normally passes; a refusal means that reset could not apply.
+ */
+function assertWindowsOwnerOnly(file: string): void {
+  const verdict = judgeKeyAcl(keyAclProbe(file));
+  if (verdict.state === 'ok' || verdict.state === 'skipped') return;
+  if (verdict.state === 'unverified') {
+    if (!warnedUnverified.has(file)) {
+      warnedUnverified.add(file);
+      console.warn(`[secrets] ${file}: ${verdict.detail}. The key is used anyway; check its permissions (\`timon doctor\`).`);
+    }
+    return;
+  }
+  throw new SecretKeyError(
+    'insecure-acl',
+    `${file} is readable beyond its owner: its ACL also names ${verdict.trustees.join(', ')}. `
+    + 'The master key opens every secret in the vault. Reset its permissions '
+    + `(\`icacls "${file}" /reset\`, then restart Timon, which restricts its home to you again) and, since it `
+    + 'may have been read, rotate it with `timon secret rekey`.',
+  );
+}
+
+/** One line of `timon doctor` about the key file (P22 S7). */
+export type SecretKeyFileReport = {
+  state: 'ok' | 'insecure' | 'unverified' | 'absent' | 'not-checked';
+  path: string;
+  detail: string;
+};
+
+/** The key file as `timon doctor` reports it. Never throws, never reads the key's bytes. */
+export function checkSecretKeyFile(file: string = SECRET_KEY_FILE): SecretKeyFileReport {
+  let mode: number;
+  try {
+    mode = statSync(file).mode & 0o777;
+  } catch {
+    return { state: 'absent', path: file, detail: 'no key file (keyring, or no secret stored yet)' };
+  }
+  if (platformNow() !== 'win32') {
+    const shown = mode.toString(8).padStart(4, '0');
+    return (mode & 0o077) === 0
+      ? { state: 'ok', path: file, detail: `mode ${shown}` }
+      : { state: 'insecure', path: file, detail: `mode ${shown}: readable beyond its owner` };
+  }
+  const verdict = judgeKeyAcl(keyAclProbe(file));
+  if (verdict.state === 'skipped') return { state: 'not-checked', path: file, detail: 'ACL not probed in this process' };
+  return { state: verdict.state, path: file, detail: verdict.detail };
+}
+
 /**
  * Refuse a key file any account but its owner can read, BEFORE its bytes are
  * used for anything (§4.2).
@@ -325,10 +431,11 @@ function decodeKey(raw: string): Buffer {
  * absorb the one signal that the key spent time exposed — a stray `umask 0`, a
  * restore from an archive that flattened modes, a copy onto a share. The
  * operator has to know, because the right answer is often to rotate, not to
- * tighten. Windows has no POSIX mode bits, so the check does not apply there.
+ * tighten. Windows has no POSIX mode bits: there the ACL is checked instead
+ * (P22 S7).
  */
 function assertOwnerOnly(file: string): void {
-  if (process.platform === 'win32') return;
+  if (platformNow() === 'win32') return assertWindowsOwnerOnly(file);
   const mode = statSync(file).mode & 0o777;
   if ((mode & 0o077) === 0) return;
   throw new SecretKeyError(

@@ -234,6 +234,34 @@ export function hasForeignAce(sddl: string, sid: string): boolean {
   return dacl.aces.some((ace) => !allowedTrustee(ace.trustee, sid));
 }
 
+/** The trustees `hasForeignAce` objects to, for a message a person can act on. */
+export function foreignTrustees(sddl: string, sid: string): string[] {
+  const dacl = parseDacl(sddl);
+  if (!dacl) return ['(no readable DACL: everyone)'];
+  return [...new Set(dacl.aces.filter((ace) => !allowedTrustee(ace.trustee, sid)).map((ace) => ace.trustee))];
+}
+
+/** LocalSystem, LocalService or NetworkService: an account that cannot stand for the person. */
+export function isServiceAccountSid(sid: string): boolean {
+  return SERVICE_ACCOUNTS.has(sid.toUpperCase());
+}
+
+/**
+ * The account running this process and the SDDL of one path, read once
+ * (P22 S7, the master key file). `sddl: null` when the path is missing or its
+ * ACL cannot be read; `error` when the read itself failed. Never throws.
+ */
+export function readPathAcl(path: string, deps: WindowsAclDeps = {}): { sid: string; sddl: string | null } | { error: string } {
+  try {
+    const snap = readAcls([path], deps, deps.exec ?? defaultExec);
+    if (typeof snap === 'string') return { error: snap };
+    const sddl = snap.sddl[0] ?? null;
+    return { sid: snap.sid, sddl: sddl === '!' ? null : sddl };
+  } catch (error) {
+    return { error: (error as Error).message };
+  }
+}
+
 type AclSnapshot = { sid: string; sddl: (string | null)[] };
 
 function readAcls(paths: string[], deps: WindowsAclDeps, exec: SyncExec): AclSnapshot | string {

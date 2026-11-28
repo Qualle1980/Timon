@@ -45,6 +45,7 @@ import { BUILTIN_API_KEY_PROVIDERS, BUILTIN_DECLARATIONS, builtinBinaries, built
 import { activeProfiles, authStatusNow, installedProfiles } from './backends/registry.js';
 import { usableProviders } from './backends/usable.js';
 import { isRemoteDialect } from './backends/types.js';
+import { checkSecretKeyFile } from './secrets/key.js';
 import type { DoctorReport, BinaryReport, BinaryProvider, ProviderAuthReport } from './plugins/contract/system.js';
 export type { DoctorReport, BinaryReport, BinaryProvider, ProviderAuthReport } from './plugins/contract/system.js';
 
@@ -153,6 +154,12 @@ export function doctorMainSeat(): DoctorReport['mainSeat'] {
   }
 }
 
+/** The `timon doctor` line of the vault's key file (P22 S7). */
+export function formatSecretKeyLine(r: NonNullable<DoctorReport['secretKey']>): string {
+  const word = r.state === 'insecure' ? 'INSECURE' : r.state;
+  return `secret key file   ${word} — ${r.path} (${r.detail})`;
+}
+
 export function diagnose(): DoctorReport {
   const cfg = config();
   const pins = cfg.host.binaries;
@@ -221,6 +228,7 @@ export function diagnose(): DoctorReport {
     edition: cfg.edition,
     timonHome: TIMON_HOME,
     configFile: { path: CONFIG_FILE, present: existsSync(CONFIG_FILE) },
+    secretKey: checkSecretKeyFile(),
     binaries,
     auth,
     apiKeyProviders: BUILTIN_API_KEY_PROVIDERS.map((entry) => {
@@ -449,6 +457,7 @@ export function formatDoctor(r: DoctorReport): string {
   );
   const masking = maskingLine(r.missionIsolation);
   if (masking) lines.push(`mission FS masking ${masking}`);
+  if (r.secretKey) lines.push(formatSecretKeyLine(r.secretKey));
   lines.push(
     `free disk space  ${r.storage.freeBytes === null ? 'unknown' : formatBytes(r.storage.freeBytes)}${r.storage.low ? ' — LOW: the database may fail to write' : ''}`,
     '',
@@ -462,6 +471,9 @@ export function formatDoctor(r: DoctorReport): string {
   // Not a blocker in `auto` or `off`, but never a line lost in the middle.
   if (!r.missionIsolation.enforced && r.missionIsolation.launch !== 'refused') {
     lines.push('', 'WARNING:', `  - mission isolation ${r.missionIsolation.message}`);
+  }
+  if (r.secretKey?.state === 'insecure') {
+    lines.push('', 'WARNING:', `  - secret key file ${r.secretKey.detail}: the vault refuses it until its permissions are reset (then \`timon secret rekey\`)`);
   }
   if (r.blockers.length) {
     lines.push('', 'BLOCKING:');
