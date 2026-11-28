@@ -4414,6 +4414,7 @@ const taskCountsStmt = db.prepare(
 const latestSessionStmt = db.prepare(
   `SELECT session_id FROM missions
    WHERE agent_name = ? AND session_id IS NOT NULL
+     AND id NOT IN (SELECT mission_id FROM general_missions)
      AND started_at > COALESCE((SELECT fenced_at FROM agent_session_fences WHERE agent_name = missions.agent_name), -1)
    ORDER BY started_at DESC LIMIT 1`,
 );
@@ -7290,10 +7291,12 @@ export const dbApi = {
   confirmClosureIgnoredReap(id: string): void {
     db.prepare(`UPDATE missions SET closure_ignored = closure_ignored + 1 WHERE id = ? AND closure_ignored IN (1, 3)`).run(id);
   },
+  /** Never a General conversation's session: its transcript and plans stay out of ordinary missions. */
   getLatestSessionForAgent(agentName: string, ownerUserId?: string | null): string | null {
     const row = (ownerUserId === undefined ? latestSessionStmt.get(agentName)
       : db.prepare(`SELECT session_id FROM missions WHERE agent_name = ? AND owner_user_id IS ?
           AND session_id IS NOT NULL
+          AND id NOT IN (SELECT mission_id FROM general_missions)
           AND started_at > COALESCE((SELECT fenced_at FROM agent_session_fences WHERE agent_name = missions.agent_name), -1)
           ORDER BY started_at DESC LIMIT 1`).get(agentName, ownerUserId)) as
       { session_id: string } | undefined;

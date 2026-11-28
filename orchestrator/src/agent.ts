@@ -1844,8 +1844,9 @@ export function resolveSpawnResume(
   backendOverride?: string | null,
   ownerUserId?: string | null,
 ): string | null {
+  // A General mission never starts from the agent's latest session (an ordinary chat's).
   const requested =
-    explicitResume === null
+    explicitResume === null || (explicitResume === undefined && generalStore.isGeneralMission(missionId))
       ? null
       : explicitResume
         ?? (backendOverride || !canResumeForeignSessionOn(effectiveBackendName(agentName))

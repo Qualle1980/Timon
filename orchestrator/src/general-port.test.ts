@@ -195,6 +195,29 @@ test('a General conversation resumes its own session after a restart (wrong: eve
   assert.ok(children.at(-1)!.args.includes(own), 'its own session is resumed');
 });
 
+test('an ordinary mission never resumes a General session (wrong: the latest session of the agent is the General conversation)', async () => {
+  mode('on');
+  const { userId } = person();
+  const g = await say(userId, 'General question');
+  assert.ok(g.ok);
+  if (!g.ok) return;
+  missions.push(g.missionId!);
+  await waitUntil(() => state(g.turnId) === 'delivered', 'delivered');
+  const generalSession = `sess-gen-${g.missionId!.slice(0, 6)}`;
+  children.at(-1)!.line({ type: 'system', subtype: 'init', session_id: generalSession });
+  await waitUntil(() => dbApi.getMission(g.missionId!)?.session_id === generalSession, 'General session stored');
+  children.at(-1)!.line(SUCCESS);
+  await waitUntil(() => state(g.turnId) === 'answered', 'answered');
+  assert.notEqual(dbApi.getLatestSessionForAgent(AGENT, userId), generalSession, 'owner-scoped lookup skips the General');
+  assert.notEqual(dbApi.getLatestSessionForAgent(AGENT), generalSession, 'agent-wide lookup skips the General');
+  const spawned = children.length;
+  const chatId = randomUUID();
+  await spawnAgent(AGENT, 'ordinary chat', undefined, { missionId: chatId, ownerUserId: userId });
+  missions.push(chatId);
+  assert.equal(children.length, spawned + 1);
+  assert.equal(children.at(-1)!.args.includes(generalSession), false, 'the General transcript is not inherited');
+});
+
 test('one turn in work: B waits while A runs, then goes to the same mission; A is answered with its result event', async () => {
   // Wrong variant: B is written to the persistent process at once and takes the end of A.
   mode('on');
