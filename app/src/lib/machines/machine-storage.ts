@@ -109,29 +109,6 @@ export function machineSessionStorage(): Storage | null {
 }
 
 /**
- * A key written before it was kept per machine, on a remote machine: until
- * then it sat unprefixed, where the local machine now owns it. Moves it once
- * into the active machine's namespace (when that holds nothing yet), or with
- * `drop` just removes the old unprefixed copy. The local machine already
- * reads unprefixed keys: nothing to do there.
- */
-export function adoptUnscopedKey(which: 'local' | 'session', key: string, options: { drop?: boolean } = {}): void {
-  const machineId = activeMachineId();
-  if (machineId === LOCAL_MACHINE_ID) return;
-  const base = browserStorage(which === 'local' ? 'localStorage' : 'sessionStorage');
-  if (!base) return;
-  try {
-    const old = base.getItem(key);
-    if (old === null) return;
-    const scoped = machineKey(key, machineId);
-    if (!options.drop && base.getItem(scoped) === null) base.setItem(scoped, old);
-    base.removeItem(key);
-  } catch {
-    // Storage blocked or full: the old copy stays where it was.
-  }
-}
-
-/**
  * Erases what this browser kept for a machine taken out of the fleet. The
  * local machine is never forgotten: its keys are the unprefixed ones, which
  * would include every per-device preference.

@@ -4,7 +4,6 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   activeMachineId,
-  adoptUnscopedKey,
   forgetMachineStorage,
   MACHINE_ATTRIBUTE,
   machineKey,
@@ -105,27 +104,6 @@ test('forgetting a machine erases its keys in both storages, and never local one
   forgetMachineStorage(LOCAL_MACHINE_ID);
   forgetMachineStorage('../');
   assert.deepEqual(local.raw(), { 'timon-theme': 'dark' });
-});
-
-test('a key kept before per-machine storage is adopted once by a remote machine, never by local', () => {
-  const { local, session } = inPage('vps', new MemoryStorage(), new MemoryStorage());
-  local.setItem('timon:general:chat:p1', 'old-history');
-  local.setItem('timon:general:chat', 'shared-legacy');
-  session.setItem('timon:general:voice:p1', 'outbox');
-  adoptUnscopedKey('local', 'timon:general:chat:p1');
-  adoptUnscopedKey('local', 'timon:general:chat', { drop: true });
-  adoptUnscopedKey('session', 'timon:general:voice:p1');
-  assert.deepEqual(local.raw(), { 'm:vps:timon:general:chat:p1': 'old-history' }, 'history moved, shared legacy key dropped');
-  assert.deepEqual(session.raw(), { 'm:vps:timon:general:voice:p1': 'outbox' });
-  // A machine that already wrote its own copy keeps it; the old one is only removed.
-  local.setItem('timon:general:chat:p1', 'older');
-  adoptUnscopedKey('local', 'timon:general:chat:p1');
-  assert.deepEqual(local.raw(), { 'm:vps:timon:general:chat:p1': 'old-history' });
-  // Local owns unprefixed keys already: nothing moves.
-  const page = inPage(undefined, new MemoryStorage(), new MemoryStorage());
-  page.local.setItem('timon:general:chat:p1', 'local-history');
-  adoptUnscopedKey('local', 'timon:general:chat:p1');
-  assert.deepEqual(page.local.raw(), { 'timon:general:chat:p1': 'local-history' });
 });
 
 test('the root layout writes the attribute this module reads', () => {
