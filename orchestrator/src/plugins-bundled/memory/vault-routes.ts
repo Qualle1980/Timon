@@ -14,14 +14,31 @@ import {
   proposeVaultChange, rejectVaultProposal, searchVault, type VaultProposalStatus,
 } from '../../vault.js';
 
+/** The wire code and status of every vault refusal, spelled out so each code has its message. */
+function vaultRefusal(code: string, message: string): { status: number; body: ReturnType<typeof apiError> } {
+  switch (code) {
+    case 'vault_off': return { status: 503, body: apiError('vault_off', message) };
+    case 'proposal_not_found': return { status: 404, body: apiError('vault_proposal_not_found', message) };
+    case 'proposal_stale': return { status: 409, body: apiError('vault_proposal_stale', message) };
+    case 'proposal_decided': return { status: 409, body: apiError('vault_proposal_decided', message) };
+    case 'vault_changed': return { status: 409, body: apiError('vault_changed', message) };
+    case 'delete_blocked': return { status: 403, body: apiError('vault_delete_blocked', message) };
+    case 'path_outside_vault': return { status: 403, body: apiError('vault_path_outside_vault', message) };
+    case 'path_protected': return { status: 403, body: apiError('vault_path_protected', message) };
+    case 'path_invalid': return { status: 400, body: apiError('vault_path_invalid', message) };
+    case 'content_invalid': return { status: 400, body: apiError('vault_content_invalid', message) };
+    case 'content_too_large': return { status: 400, body: apiError('vault_content_too_large', message) };
+    case 'no_change': return { status: 400, body: apiError('vault_no_change', message) };
+    case 'rationale_required': return { status: 400, body: apiError('vault_rationale_required', message) };
+    case 'secret_detected': return { status: 400, body: apiError('vault_secret_detected', message) };
+    default: return { status: 400, body: apiError('vault_refused', message) };
+  }
+}
+
 function refuse(res: Response, err: unknown): void {
   if (err instanceof VaultError) {
-    const status = err.code === 'vault_off' ? 503
-      : err.code === 'proposal_not_found' ? 404
-        : err.code === 'proposal_stale' || err.code === 'proposal_decided' || err.code === 'vault_changed' ? 409
-          : err.code === 'delete_blocked' || err.code === 'path_outside_vault' || err.code === 'path_protected' ? 403
-            : 400;
-    res.status(status).json(apiError(`vault_${err.code}`, err.message));
+    const { status, body } = vaultRefusal(err.code, err.message);
+    res.status(status).json(body);
     return;
   }
   res.status(500).json(apiError('vault_failed', (err as Error).message));
