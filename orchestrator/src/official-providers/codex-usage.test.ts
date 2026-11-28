@@ -310,8 +310,14 @@ test('a timed-out probe does not leave the next queued account pending (wrong: t
 
 test('a probe that never settles answers unavailable after its cap, counted from its start (wrong: the caller waits forever / the cap runs from enqueue)', async () => {
   const never = new Promise<never>(() => { /* a child that never emits exit */ });
+  // capProbe's timer is unref'd (it must not hold the daemon open); keep the loop alive here.
+  const keepAlive = setInterval(() => {}, 50);
   const started = Date.now();
-  await assert.rejects(capProbe(never, 200), /Codex usage unavailable/);
+  try {
+    await assert.rejects(capProbe(never, 200), /Codex usage unavailable/);
+  } finally {
+    clearInterval(keepAlive);
+  }
   const took = Date.now() - started;
   assert.ok(took >= 190 && took < 2_000, `cap after ${took} ms`);
   // A probe that answers in time keeps its answer.

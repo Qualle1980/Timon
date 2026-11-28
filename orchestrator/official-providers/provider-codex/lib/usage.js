@@ -228,7 +228,8 @@ export async function readRateLimitsFromConversation(conversation) {
                         const errObj = asRecord(msg.error);
                         const message = typeof errObj?.message === 'string' ? errObj.message : '';
                         if (isRateLimitsAuthError(message)) {
-                            const err = new Error(message || 'No Codex ChatGPT sign-in; run `codex login` and retry');
+                            // Missions need the sign-in as a file, so the hint names the file-store login too.
+                            const err = new Error(`${message ? `${message}. ` : ''}No Codex ChatGPT sign-in found; run \`codex login\` (\`codex -c cli_auth_credentials_store=file login\` if Codex keeps it in the OS keyring) and retry`);
                             err.code = 'not_signed_in';
                             err.name = 'UsageNotSignedInError';
                             return finish(err);

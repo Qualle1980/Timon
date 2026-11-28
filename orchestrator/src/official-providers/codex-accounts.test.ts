@@ -48,7 +48,11 @@ test('codex measures an account on its own directory, never the host\'s sign-in 
   mkdirSync(process.env.CODEX_AUTH_DIR!, { recursive: true });
   writeFileSync(join(process.env.CODEX_AUTH_DIR!, 'auth.json'), JSON.stringify({ tokens: { access_token: 'host', account_id: 'host' } }));
   const dialect = getDialect('codex') as import('../backends/types.js').Dialect;
-  await assert.rejects(dialect.accountUsage!(account().profile), (error) => isUsageNotSignedInError(error));
+  // The probe asks `codex app-server` with the account's own CODEX_HOME (asserted in
+  // codex-usage.test.ts). Here, without a Codex CLI, it answers "not signed in" or
+  // "unavailable" — never the host's figures (wrong: the host sign-in stands in).
+  await assert.rejects(dialect.accountUsage!(account().profile), (error) =>
+    isUsageNotSignedInError(error) || /Codex usage unavailable/.test(String((error as Error)?.message)));
 });
 
 test('an account not signed in yet refuses the launch, even with a host login', async (t) => {
