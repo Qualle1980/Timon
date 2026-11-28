@@ -52,6 +52,8 @@ export type SessionOneShotArgs = {
   readonly timeoutMs?: number;
   /** Called right before the process starts, and with `checkOnly` right before the prompt; throws to stop. */
   readonly beforeLaunch?: BeforeLaunch;
+  /** Asked after the session opened, right before the prompt is sent; throws to send nothing. */
+  readonly beforePrompt?: () => void;
   /** Seal and scratch folder of the launch; called more than once, so idempotent. */
   release(): void;
 };
@@ -207,6 +209,7 @@ export async function runSessionOneShot(args: SessionOneShotArgs): Promise<strin
     }
     // Withdrawn while the session opened: nothing was sent.
     args.beforeLaunch?.({ checkOnly: true });
+    args.beforePrompt?.();
     const outcome = await Promise.race([
       orExit(driver.prompt(spawnOpts.message)),
       gone,

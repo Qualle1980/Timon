@@ -1,5 +1,9 @@
 {
   "daemonMessages": {
+    "backend_no_credit": {
+      "title": "Backend {backend}: kein Guthaben mehr",
+      "body": "`{backend}` antwortet mit einem Zahlungsfehler (HTTP 402 / Guthaben aufgebraucht): Das Konto hat kein Guthaben mehr.\n\nAnders als ein Nutzungslimit **öffnet sich das nicht von selbst**: Das Konto muss aufgeladen werden.\n\n- {estimated, select, yes {Backend zurückgestellt, bis eine Verbrauchsabfrage das Konto wieder offen meldet oder du selbst an es sendest.} other {Backend zurückgestellt bis {until, date, medium} {until, time, short} (oder bis ein Turn darauf wieder gelingt).}}\n- Missionen und Tasks, die davon abhängen, wechseln auf ihren Fallback-Plan."
+    },
     "orchestrator_stranded_limit": {
       "title": "Orchestrator gestoppt: {backend} hat sein Nutzungslimit erreicht",
       "body": "Der Orchestrator{series, select, none {} other { der Serie `{series}`}} läuft auf `{backend}`, das sein Nutzungslimit erreicht hat. Timon wechselt nicht auf ein anderes {provider}-Konto und auch nicht auf ein anderes Abo mit demselben Kontingent, um ein Nutzungslimit zu umgehen: Die Bedingungen des Anbieters verbieten das. Ein anderer Anbieter ist ebenfalls nicht verfügbar: Er bleibt gestoppt, und die Rückmeldungen seiner Tasks warten.\n\n**Handlung nötig** (eine genügt):\n- einen anderen Anbieter unter den Abo-Konten in den Einstellungen anmelden;\n- dem Orchestrator einen Fallback bei einem anderen Anbieter geben: `timon series fallback set{seriesFlag} --scope orchestrator --backend <backend> --model <model>`;\n- oder warten: {estimated, select, yes {Der Anbieter hat keine Rücksetzzeit genannt (Schätzung von Timon: {until, date, medium} {until, time, short}); er macht erst weiter, wenn die Verbrauchsabfrage das Kontingent wieder offen meldet oder du erneut sendest} other {Er kann weitermachen, sobald `{backend}` wieder verfügbar ist ({until, date, medium} {until, time, short})}}."

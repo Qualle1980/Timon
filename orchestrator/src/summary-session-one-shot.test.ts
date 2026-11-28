@@ -155,6 +155,28 @@ test('opencode: a launch refused at the last moment starts no process', async ()
   assert.equal(launches.length, before);
 });
 
+test('a usage limit noted while the session handshake runs refuses the prompt, the session is closed (wrong: driver.prompt() after the hold)', async () => {
+  const { dbApi } = await import('./db.js');
+  const { OneShotAtLimitError } = await import('./summary.js');
+  process.env.TIMON_SESSION_ONE_SHOT_OPEN_MS = String(OPEN_MS);
+  invalidateSettingsCache();
+  agentEnv = {};
+  const before = launches.length;
+  try {
+    await assert.rejects(
+      oneShotPrompt('acme.summarizer', cfg, 'hello', 'Summarize.', undefined, undefined, (opts) => {
+        // The process is about to start: the handshake is still ahead, and a turn elsewhere records a limit.
+        if (!opts?.checkOnly) dbApi.setBackendCooldown('opencode', Date.now() + 3_600_000, null, false, 'rate_limit');
+      }),
+      (err: unknown) => err instanceof OneShotAtLimitError,
+    );
+    assert.equal(launches.length, before + 1, 'the session was opened');
+    await stopped(launches.at(-1)!.child);
+  } finally {
+    dbApi.clearBackendCooldown('opencode');
+  }
+});
+
 test('a tool use the agent asks for is refused', async () => {
   const { out, launch } = await run('perm');
   assert.equal(await out, 'selected:deny');

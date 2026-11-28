@@ -143,9 +143,12 @@ function noteBackendExhausted(
   const alreadyKnown = known?.kind === 'exhausted' && cooldownHeld(known);
   if (alreadyKnown && known.until >= until) return;
   dbApi.setBackendCooldown(name, until, 'balance exhausted', false, 'exhausted');
+  // On the ChatGPT pool the estimate does not end the hold (R3): only a usage
+  // reading or a person's own send does, so no time is shown as its end.
+  const estimated = estimateCannotRelease({ backend: name, until, exact: 0, kind: 'exhausted' });
   console.warn(
     `[fallback] backend ${name} has NO CREDIT LEFT (402) ` +
-    `— sidelined until ${messageDateTime(until)}, top up the account`,
+    (estimated ? '— sidelined until the account is topped up' : `— sidelined until ${messageDateTime(until)}, top up the account`),
   );
   if (alreadyKnown) return;
   notifyUser(
@@ -155,10 +158,12 @@ function noteBackendExhausted(
       '',
       'Unlike a usage limit, **this does not reopen on its own** — the account has to be topped up.',
       '',
-      `- Backend sidelined until ${messageDateTime(until)} (or until a turn succeeds on it again).`,
+      estimated
+        ? '- Backend sidelined until a usage reading shows the account open again, or you send to it yourself.'
+        : `- Backend sidelined until ${messageDateTime(until)} (or until a turn succeeds on it again).`,
       '- Missions and tasks that depend on it switch onto their fallback plan.',
     ].join('\n'),
-    { message: daemonMessage('backend_no_credit', { backend: name, until }) },
+    { message: daemonMessage('backend_no_credit', { backend: name, until, estimated: estimated ? 'yes' : 'no' }) },
   );
 }
 
@@ -304,10 +309,20 @@ function notifyAccountSignedOut(backend: string, accountId: string): void {
 
 /** Quota reopened: we lift the exclusion. Called as soon as a turn succeeds on
  *  this backend — empirical proof wins over the announced time. */
-export function clearBackendCooldown(backend: string | null | undefined): void {
+export function clearBackendCooldown(
+  backend: string | null | undefined,
+  /** A turn's own success: only a limit noted BEFORE `notedBefore` (the turn's
+   *  start) is its to lift. One recorded meanwhile, by a turn running in
+   *  parallel, describes a later state of the account and stays. */
+  opts: { notedBefore?: number } = {},
+): void {
   const name = asBackendName(backend);
   if (!name || !dbApi.getBackendCooldown(name)) return;
-  dbApi.clearBackendCooldown(name);
+  if (opts.notedBefore !== undefined) {
+    if (!dbApi.clearBackendCooldownNotedBefore(name, opts.notedBefore)) return;
+  } else {
+    dbApi.clearBackendCooldown(name);
+  }
   console.log(`[fallback] backend ${name} available again`);
 }
 
@@ -1039,6 +1054,7 @@ async function switchSeriesNow(seriesId: string, opts: SeriesSwitchOptions): Pro
     { seriesId, scope: t.type, ownerUserId: t.owner_user_id ?? null },
   ));
   const movesOfSeries = seriesMoves.get(seriesId) ?? new Map<string, string>();
+  const keptInPlace = new Set<string>();
   for (const [key, { type, planGroup }] of keys) {
     if (!governs(type, planGroup)) continue;
     const ofKey = tasks.filter((t) => t.type === type && (t.plan_group ?? null) === planGroup);
@@ -1053,7 +1069,19 @@ async function switchSeriesNow(seriesId: string, opts: SeriesSwitchOptions): Pro
       { backend: sample.fallback_backend_override, model: sample.fallback_model_override },
     );
     if (!target) continue;
-    const n = dbApi.setSeriesLlmOverride(seriesId, type, target.backend, target.model, planGroup);
+    // R1 per task, not on the sample alone: a sibling at a usage limit on the
+    // target's own quota pool (claude@A when the target is claude@B) would be
+    // rotating accounts. It stays where it is, and stays blocked.
+    const open = ofKey.filter((t) => t.status === 'PENDING' || t.status === 'BLOCKED');
+    const rotates = (t: (typeof tasks)[number]): boolean => {
+      const from = fallbackSource(effective(t.backend_override, t.agent_name), { seriesId, scope: t.type, ownerUserId: t.owner_user_id ?? null });
+      return usageLimited(from) && sameQuotaPool(target.backend, from);
+    };
+    const left = open.filter(rotates);
+    for (const t of left) keptInPlace.add(t.id);
+    const n = left.length === 0
+      ? dbApi.setSeriesLlmOverride(seriesId, type, target.backend, target.model, planGroup)
+      : dbApi.setTasksLlmOverride(open.filter((t) => !rotates(t)).map((t) => t.id), target.backend, target.model);
     if (n === 0) continue;
     changed += n;
     announceFallback(effective(sample.backend_override, sample.agent_name), target.backend);
@@ -1072,7 +1100,7 @@ async function switchSeriesNow(seriesId: string, opts: SeriesSwitchOptions): Pro
   // dry itself) must stay BLOCKED. Unblocking it would send it back onto the
   // very backend that stopped it, which is the requeue turned against itself.
   const requeued = movedKeys.length > 0
-    ? dbApi.requeueRateLimitedTasks(seriesId, movedKeys)
+    ? dbApi.requeueRateLimitedTasks(seriesId, movedKeys, keptInPlace)
     : 0;
   if (!pilotSwitched && changed === 0) return null;
 

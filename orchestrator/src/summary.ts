@@ -401,6 +401,9 @@ async function runOneShot(
   let spec: SpawnResult;
   try {
     spec = await buildSealedSpawn(backend, spawnOpts, seal);
+    // Recheck after the preparation awaited, before the fence writes its
+    // policy: a limit noted meanwhile refuses with nothing left behind.
+    refuseOneShotAtLimit(backend.name);
   } catch (err) {
     release();
     throw err;
@@ -422,19 +425,13 @@ async function runOneShot(
     release();
     throw err;
   }
-  // Recheck after preparation awaits: a limit noted while buildSpawn/fence ran
-  // must still refuse before any model call (session or line-based).
-  try {
-    refuseOneShotAtLimit(backend.name);
-  } catch (err) {
-    release();
-    throw err;
-  }
   // A session-driven agent (ACP) answers nothing until a client writes the handshake: read as lines, it
   // waited for one until the timeout (TIM-0129). Its own driver runs the one-shot instead.
   if (backend.openSession) {
     return runSessionOneShot({
       backend, spawnOpts, spec, launch, release, timeoutMs, beforeLaunch,
+      // The handshake awaited: a limit noted meanwhile refuses before the prompt is sent.
+      beforePrompt: () => refuseOneShotAtLimit(backend.name),
       env: { ...systemEnv(), ...(spec.env ?? {}) },
       openTimeoutMs: settingNum('TIMON_SESSION_ONE_SHOT_OPEN_MS'),
     });

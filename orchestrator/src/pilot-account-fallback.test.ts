@@ -351,3 +351,50 @@ test('R3: a task blocked on an estimated ChatGPT-pool limit is not reopened when
   assert.notEqual(route, 'reopened', 'the estimate does not release the task row either');
   reset();
 });
+
+test('R1 cascade: a series fallback onto claude@B moves the grok task but never a sibling limited on claude@A (wrong: one sample task decides for all)', async () => {
+  reset();
+  const seriesId = randomUUID();
+  const grokTask = randomUUID();
+  const claudeTask = randomUUID();
+  dbApi.createTask(grokTask, 'volet on grok', 'p.coder', { type: 'code', seriesId, backendOverride: 'grok', modelOverride: null });
+  dbApi.createTask(claudeTask, 'volet on claude@A', 'p.coder', { type: 'code', seriesId, backendOverride: adaPersoId, modelOverride: 'opus' });
+  for (const id of [grokTask, claudeTask]) dbApi.setTaskInterrupted(id, 'rate_limit', 'usage limit');
+  limited('grok', 'rate_limit');
+  limited(adaPersoId, 'rate_limit');
+  dbApi.setSeriesFallback(seriesId, 'code', adaProId, 'opus');
+  try {
+    await switchSeriesToFallback(seriesId);
+    assert.equal(dbApi.getTask(grokTask)?.backend_override, adaProId, 'the grok task moves to another provider');
+    assert.equal(dbApi.getTask(grokTask)?.status, 'PENDING');
+    assert.equal(dbApi.getTask(claudeTask)?.backend_override, adaPersoId, 'the claude@A task is not rotated onto claude@B');
+    assert.equal(dbApi.getTask(claudeTask)?.status, 'BLOCKED', 'nor requeued');
+  } finally {
+    reset();
+  }
+});
+
+/** The payloads of the alerts `notifyUser` queued, newest first. */
+function queuedAlerts(title: string): Array<{ body: string; code?: string; params?: Record<string, unknown> }> {
+  return (db.prepare("SELECT payload FROM agent_messages WHERE kind = 'notification' ORDER BY rowid DESC").all() as { payload: string }[])
+    .map((r) => JSON.parse(r.payload) as { title: string; body: string; code?: string; params?: Record<string, unknown> })
+    .filter((p) => p.title === title);
+}
+
+test('402 alert on the ChatGPT pool: an estimate is never shown as the end of the hold (wrong: "sidelined until <estimate>")', async () => {
+  reset();
+  const { noteBackendRateLimit } = await import('./backend-fallback.js');
+  const title = 'Backend codex: no credit left';
+  const before = queuedAlerts(title).length;
+  noteBackendRateLimit('codex', { kind: 'exhausted', pending: false, resetsAt: null, window: null } as never);
+  const alerts = queuedAlerts(title);
+  assert.equal(alerts.length, before + 1, 'one alert');
+  assert.doesNotMatch(alerts[0]!.body, /sidelined until (?!a usage reading)/, "no time shown as the end");
+  assert.equal(alerts[0]!.params?.estimated, 'yes');
+  // Another provider: the time it shows does end the hold, so it stays.
+  noteBackendRateLimit('grok', { kind: 'exhausted', pending: false, resetsAt: null, window: null } as never);
+  const grok = queuedAlerts('Backend grok: no credit left')[0]!;
+  assert.match(grok.body, /sidelined until (?!a usage reading)/);
+  assert.equal(grok.params?.estimated, 'no');
+  reset();
+});

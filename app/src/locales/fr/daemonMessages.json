@@ -153,7 +153,7 @@
     },
     "backend_no_credit": {
       "title": "Backend {backend} : plus de crédit",
-      "body": "`{backend}` répond par une erreur de paiement (HTTP 402 / solde épuisé) : le compte n’a plus de crédit.\n\nContrairement à une limite d’usage, **cela ne se rouvre pas tout seul** — il faut recharger le compte.\n\n- Backend écarté jusqu’au {until, date, medium} {until, time, short} (ou jusqu’à ce qu’un tour y réussisse de nouveau).\n- Les missions et les tasks qui en dépendent basculent sur leur plan de repli."
+      "body": "`{backend}` répond par une erreur de paiement (HTTP 402 / solde épuisé) : le compte n’a plus de crédit.\n\nContrairement à une limite d’usage, **cela ne se rouvre pas tout seul** — il faut recharger le compte.\n\n- {estimated, select, yes {Backend écarté jusqu’à ce qu’une lecture de l’usage montre le compte de nouveau ouvert, ou que vous lui écriviez vous-même.} other {Backend écarté jusqu’au {until, date, medium} {until, time, short} (ou jusqu’à ce qu’un tour y réussisse de nouveau).}}\n- Les missions et les tasks qui en dépendent basculent sur leur plan de repli."
     },
     "series_fallback_applied": {
       "title": "{outcome, select, rule {Règle de repli appliquée — série déplacée (portée {scope})} switched {Quota épuisé — série basculée sur son plan de repli} stuck {Quota épuisé — tasks basculées, orchestrateur NON déplacé} other {Quota épuisé — tasks basculées sur leur plan de repli}}",

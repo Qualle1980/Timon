@@ -7822,6 +7822,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     // 'running' but the agent is now idle. The strip uses this to
     // stop showing "thinking" until the user speaks again.
     agent.turnActive = false;
+    const turnStartedAt = agent.turnSince;
     agent.turnSince = Date.now();
     if (agent.turnOpenedByTimon) agent.budgetSince = agent.turnSince;
     agent.turnOpenedByTimon = false;
@@ -7836,7 +7837,9 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     const failed = !steered && turnResultOutcome(stored) === 'failed';
     agent.lastTurnFailed = failed;
     if (!agent.rateLimited && !sterile) {
-      clearBackendCooldown(agent.backend.name);
+      // Only a limit noted before this turn started: one a parallel turn
+      // recorded meanwhile describes a later state of the account.
+      clearBackendCooldown(agent.backend.name, { notedBefore: turnStartedAt });
       dbApi.setMissionInterrupted(agent.missionId, null);
     }
     if (steered) {

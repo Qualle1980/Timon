@@ -153,7 +153,7 @@
     },
     "backend_no_credit": {
       "title": "Backend {backend}: no credit left",
-      "body": "`{backend}` answers with a payment error (HTTP 402 / balance exhausted): the account has no credit left.\n\nUnlike a usage limit, **this does not reopen on its own** — the account has to be topped up.\n\n- Backend sidelined until {until, date, medium} {until, time, short} (or until a turn succeeds on it again).\n- Missions and tasks that depend on it switch onto their fallback plan."
+      "body": "`{backend}` answers with a payment error (HTTP 402 / balance exhausted): the account has no credit left.\n\nUnlike a usage limit, **this does not reopen on its own** — the account has to be topped up.\n\n- {estimated, select, yes {Backend sidelined until a usage reading shows the account open again, or you send to it yourself.} other {Backend sidelined until {until, date, medium} {until, time, short} (or until a turn succeeds on it again).}}\n- Missions and tasks that depend on it switch onto their fallback plan."
     },
     "series_fallback_applied": {
       "title": "{outcome, select, rule {Fallback rule applied — series moved (scope {scope})} switched {Quota exhausted — series switched to its fallback plan} stuck {Quota exhausted — tasks switched, orchestrator NOT moved} other {Quota exhausted — tasks switched to their fallback plan}}",
