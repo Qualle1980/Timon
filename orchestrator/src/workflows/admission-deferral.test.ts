@@ -26,14 +26,21 @@ const { registerDialect, registerProfile } = await import('../backends/registry.
 const { registerAdmissionSource, pendingStartCount } = await import('../admission.js');
 const { launchDeferralOf } = await import('../launch-deferrals.js');
 const { startWorkflowRun, completeWorkflowTurn, advance, cancelRun, reconcile } = await import('./engine.js');
+const { workflowBusEvent } = await import('../plugins-bundled/workflows/index.js');
+const { db } = await import('../db.js');
 
 /** Runs once inside the launch preparation of the next `supersede` node. */
 let duringPreparation: ((missionId: string) => void) | null = null;
+/** Launch preparations of `gate` nodes, each held until released. */
+const gates: Array<{ missionId: string; release: () => void }> = [];
 const dialect: Dialect = {
   defaultCmd: WITNESS_CLI, persistentProcess: false, finishMissionOnExit: false,
   sessionResumable: true, sessionStore: 'global', permissionModel: 'none', rateLimitReporting: 'none', hostedConnectors: false,
   async buildSpawn(opts) {
     if (opts.cfg.model === 'supersede' && duringPreparation) { const hook = duringPreparation; duringPreparation = null; hook(opts.missionId); }
+    if (opts.cfg.model === 'gate') await new Promise<void>((release) => { gates.push({ missionId: opts.missionId, release }); });
+    // `slow`: a mission that stays alive and never answers on its own.
+    if (opts.cfg.model === 'slow') return { cmd: WITNESS_CLI, args: ['-e', `console.log(JSON.stringify(${JSON.stringify({ type: 'system', payload: { subtype: 'init', session_id: `witness-${opts.missionId}` } })})); setTimeout(() => {}, 60000);`], cwd: opts.cfg.cwd, initialStdin: null };
     const output = [
       { type: 'system', payload: { subtype: 'init', session_id: `witness-${opts.missionId}` } },
       { type: 'result', payload: { subtype: 'success', is_error: false, result: opts.message.includes('is starting.') ? 'Acknowledged.' : 'Documentation complete.' } },
@@ -62,11 +69,14 @@ async function returnsSoon(pass: Promise<void>, what: string): Promise<void> {
   try { await Promise.race([pass, late]); } finally { clearTimeout(timer); }
 }
 
-function seed(model = 'witness-child') {
+const agentNode = (id: string, model: string, extra: Record<string, unknown> = {}) =>
+  ({ id, type: 'agent', config: { identity: { instructions: 'Write documentation.', backend: 'workflow-witness', model }, input: 'Document the result.', ...extra } });
+
+function seed(model = 'witness-child', docsConfig: Record<string, unknown> = {}, custom?: Record<string, unknown>) {
   const id = randomUUID();
-  const definition = { schemaVersion: 1, nodes: [
+  const definition = custom ?? { schemaVersion: 1, nodes: [
     { id: 'start', type: 'trigger.manual', config: {} },
-    { id: 'docs', type: 'agent', config: { identity: { instructions: 'Write documentation.', backend: 'workflow-witness', model }, input: 'Document the result.' } },
+    agentNode('docs', model, docsConfig),
     { id: 'output', type: 'output', config: { template: '{{nodes.docs.output.text}}' } },
   ], edges: [{ id: 'a', from: 'start', fromPort: 'out', to: 'docs' }, { id: 'b', from: 'docs', fromPort: 'done', to: 'output' }], variables: [], settings: {} };
   const agent = `pilot-${id.slice(0, 8)}`;
@@ -189,7 +199,8 @@ test('a run cancelled while its node is held back launches nothing afterwards (w
 
 test('a launch whose attempt was superseded during preparation is stopped and never attached to the replacement (wrong: old mission written to MAX(attempt), H2)', async () => {
   const { row } = seed('supersede');
-  bus.on('event', completeOnResult);
+  // The production subscription: the stop of the superseded mission reaches the engine too.
+  bus.on('event', workflowBusEvent);
   let runId = '';
   let first = '';
   duringPreparation = (missionId) => {
@@ -211,5 +222,131 @@ test('a launch whose attempt was superseded during preparation is stopped and ne
     assert.equal(two!.status, 'ok');
     await until(() => dbApi.getMission(first)?.status !== 'running', 'superseded mission stopped');
     assert.equal(dbApi.getMission(first)?.status, 'terminated');
-  } finally { duringPreparation = null; bus.off('event', completeOnResult); endMissions(runId); }
+  } finally { duringPreparation = null; bus.off('event', workflowBusEvent); endMissions(runId); }
+});
+
+test('the end of a superseded mission never fails or uses a retry of the newer attempt, through the production subscription (wrong: failWorkflowMission ends the latest attempt, r4 M1)', async () => {
+  const { row } = seed('slow', { retries: 1, timeoutMs: 60_000 });
+  bus.on('event', workflowBusEvent);
+  let runId = '';
+  try {
+    const run = startWorkflowRun(row.id, { trigger: { kind: 'api' }, draft: true });
+    runId = run.id;
+    await until(() => !!docsRows(run.id)[0]?.mission_id, 'attempt 1 mission');
+    const first = docsRows(run.id)[0]!.mission_id!;
+    // Its deadline passed: the reconciler ends attempt 1 and queues attempt 2.
+    dbApi.updateWorkflowRunNode(run.id, 'docs', { started_at: Date.now() - 120_000 });
+    await reconcile();
+    await until(() => !!docsRows(run.id)[1]?.mission_id, 'attempt 2 mission');
+    const second = docsRows(run.id)[1]!.mission_id!;
+    assert.notEqual(second, first);
+    killAgent(first, { source: 'test: superseded mission ends' });
+    await until(() => dbApi.getMission(first)?.status !== 'running', 'first mission ended');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // A late answer of the superseded mission is not the newer attempt's either.
+    workflowBusEvent({ kind: 'event', type: 'result', missionId: first, payload: { subtype: 'success', is_error: false, result: 'Late.' } } as never);
+    workflowBusEvent({ kind: 'event', type: 'turn_interrupted', missionId: first, payload: {} } as never);
+    const rows = docsRows(run.id);
+    assert.equal(rows.length, 2, 'no retry consumed by the old mission');
+    assert.deepEqual([rows[1]!.status, rows[1]!.error, rows[1]!.mission_id], ['running', null, second], 'attempt 2 is untouched');
+    assert.equal(dbApi.getWorkflowRun(run.id)?.status, 'running');
+    // The owner still ends its own attempt.
+    workflowBusEvent({ kind: 'event', type: 'result', missionId: second, payload: { subtype: 'success', is_error: false, result: 'Second done.' } } as never);
+    await until(() => dbApi.getWorkflowRun(run.id)?.status === 'completed', 'run completed by attempt 2');
+    assert.equal(docsRows(run.id)[1]!.status, 'ok');
+    assert.equal(JSON.parse(dbApi.getWorkflowRun(run.id)!.context).output, 'Second done.');
+  } finally { bus.off('event', workflowBusEvent); endMissions(runId); }
+});
+
+test('an older launch that ends does not clear the reconcile guard of the newer attempt (wrong: guard keyed by run and node, "reconciled after restart", r4 M2)', async () => {
+  const { row } = seed('gate');
+  bus.on('event', workflowBusEvent);
+  gates.length = 0;
+  let runId = '';
+  try {
+    const run = startWorkflowRun(row.id, { trigger: { kind: 'api' }, draft: true });
+    runId = run.id;
+    await until(() => gates.length === 1, 'attempt 1 preparing');
+    const current = docsRows(run.id).at(-1)!;
+    dbApi.updateWorkflowRunNode(run.id, 'docs', { status: 'error', error: 'node timeout', ended_at: Date.now() });
+    dbApi.insertWorkflowRunNode({ ...current, attempt: current.attempt + 1, status: 'pending', mission_id: null, input: null, output: null, error: null, taken_port: null, started_at: null, ended_at: null, tokens_in: null, tokens_out: null });
+    void advance(run.id);
+    await until(() => gates.length === 2, 'attempt 2 preparing');
+    const first = gates[0]!.missionId;
+    gates[0]!.release();
+    await until(() => dbApi.getMission(first)?.status === 'terminated', 'superseded launch stopped');
+    await reconcile();
+    const rows = docsRows(run.id);
+    assert.equal(rows.length, 2);
+    assert.deepEqual([rows[1]!.status, rows[1]!.error], ['running', null], 'attempt 2 is still preparing, not lost');
+    assert.equal(dbApi.getWorkflowRun(run.id)?.status, 'running');
+    gates[1]!.release();
+    await until(() => dbApi.getWorkflowRun(run.id)?.status === 'completed', 'run completed by attempt 2');
+    assert.equal(docsRows(run.id)[1]!.mission_id, gates[1]!.missionId);
+  } finally { for (const gate of gates) gate.release(); gates.length = 0; bus.off('event', workflowBusEvent); endMissions(runId); }
+});
+
+test('a held-back agent does not use the only parallel slot: an independent approval opens (wrong: the agent is picked and deferred on every tick, r4 M3)', async () => {
+  const { row } = seed('witness-child', {}, { schemaVersion: 1, nodes: [
+    { id: 'start', type: 'trigger.manual', config: {} },
+    agentNode('docs', 'witness-child'),
+    { id: 'review', type: 'human', config: { question: 'Ship it?', options: ['approved', 'rejected'] } },
+  ], edges: [{ id: 'a', from: 'start', fromPort: 'out', to: 'docs' }, { id: 'b', from: 'start', fromPort: 'out', to: 'review' }], variables: [], settings: { maxParallel: 1 } });
+  const hold = holdAfter(1); // the pilot starts, the agent node is held back
+  let runId = '';
+  try {
+    const run = startWorkflowRun(row.id, { trigger: { kind: 'api' }, draft: true });
+    runId = run.id;
+    await until(() => launchDeferralOf('mission', `${run.id}:docs`) !== null, 'docs deferral row');
+    const node = (id: string) => dbApi.listWorkflowRunNodes(run.id).filter((item) => item.node_id === id).at(-1)!;
+    await until(() => node('review').status === 'waiting', 'approval card opened while the agent is held back');
+    assert.deepEqual([node('docs').status, node('docs').mission_id], ['pending', null]);
+    assert.equal(docsRows(run.id).length, 1);
+    const refusedSoFar = hold.refused();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(hold.refused(), refusedSoFar, 'still no tight loop');
+    assert.equal(dbApi.getWorkflowRun(run.id)?.status, 'running');
+  } finally { hold.release(); if (runId) cancelRun(runId); endMissions(runId); }
+});
+
+test('a run that fails on its cost limit takes its deferral rows with it (wrong: the held-back sibling keeps reporting waiting work, r4 N4)', async () => {
+  const { row } = seed('slow', {}, { schemaVersion: 1, nodes: [
+    { id: 'start', type: 'trigger.manual', config: {} },
+    agentNode('one', 'slow'), agentNode('two', 'slow'),
+  ], edges: [{ id: 'a', from: 'start', fromPort: 'out', to: 'one' }, { id: 'b', from: 'start', fromPort: 'out', to: 'two' }], variables: [], settings: { maxCostUsd: 0.5 } });
+  const hold = holdAfter(2); // the pilot and one node start, the other node is held back
+  let runId = '';
+  try {
+    const run = startWorkflowRun(row.id, { trigger: { kind: 'api' }, draft: true });
+    runId = run.id;
+    const agents = () => dbApi.listWorkflowRunNodes(run.id).filter((item) => item.node_id !== 'start');
+    await until(() => agents().some((item) => item.mission_id) && agents().some((item) => launchDeferralOf('mission', `${run.id}:${item.node_id}`) !== null), 'one node running, one held back');
+    const started = agents().find((item) => item.mission_id)!;
+    const held = agents().find((item) => !item.mission_id)!;
+    db.prepare('UPDATE missions SET total_cost_usd=? WHERE id=?').run(5, started.mission_id);
+    workflowBusEvent({ kind: 'event', type: 'result', missionId: started.mission_id!, payload: { subtype: 'success', is_error: false, result: 'Expensive.' } } as never);
+    assert.equal(dbApi.getWorkflowRun(run.id)?.status, 'failed');
+    assert.equal(dbApi.getWorkflowRun(run.id)?.error, 'max cost exceeded');
+    assert.equal(launchDeferralOf('mission', `${run.id}:${held.node_id}`), null, 'the row goes with the run');
+    hold.release();
+    await reconcile();
+    assert.equal(dbApi.listMissionsByTrace(run.id).length, 2, 'nothing launches after the run failed');
+  } finally { hold.release(); endMissions(runId); }
+});
+
+test('what a mission says while its own launch still returns is kept for its attempt (wrong: ignored as unowned, the node waits for the reconciler)', async () => {
+  const { row } = seed('gate');
+  gates.length = 0;
+  let runId = '';
+  try {
+    const run = startWorkflowRun(row.id, { trigger: { kind: 'api' }, draft: true });
+    runId = run.id;
+    await until(() => gates.length === 1, 'attempt 1 preparing');
+    workflowBusEvent({ kind: 'mission_complete', missionId: gates[0]!.missionId, status: 'failed', exitCode: 1, reason: 'crash' } as never);
+    assert.equal(docsRows(run.id)[0]!.status, 'running', 'not attached yet');
+    gates[0]!.release();
+    await until(() => docsRows(run.id)[0]!.status === 'error', 'node ended by its own mission');
+    assert.equal(docsRows(run.id)[0]!.error, 'mission failed');
+    assert.equal(docsRows(run.id)[0]!.mission_id, gates[0]!.missionId);
+  } finally { for (const gate of gates) gate.release(); gates.length = 0; endMissions(runId); }
 });

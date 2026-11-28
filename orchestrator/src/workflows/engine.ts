@@ -356,6 +356,7 @@ export async function advance(runId: string): Promise<void> {
       const now = Date.now();
       dbApi.updateWorkflowRun(runId, { status: 'failed', error: message, ended_at: now });
       for (const node of dbApi.listWorkflowRunNodes(runId)) dbApi.updateWorkflowRunNode(runId, node.node_id, { status: 'skipped', ended_at: now });
+      clearRunDeferrals(runId);
       dbApi.upsertSpans([{ op: 'close', id: `workflow:${runId}`, status: 'error', ended_at: now, error: message }]);
       publish(runId, undefined, 'failed');
       return;
@@ -379,24 +380,36 @@ export async function advance(runId: string): Promise<void> {
   // back to `pending` first, so nothing of the old pass is started twice.
   const looped = followLoops(runId, definition, context);
   if (looped) snapshotContext(runId, context);
-  const rows = latestNodes(dbApi.listWorkflowRunNodes(runId));
   const limit = definition.settings.maxParallel ?? 3;
-  const slots = Math.max(0, limit - rows.filter((row) => row.status === 'running').length);
-  const candidates = rows.filter((row) => row.status === 'pending' && incomingSatisfied(row.node_id, definition, rows, context)).slice(0, slots);
-  // Claiming is synchronous and happens before any effect. A concurrent advance
-  // sees `running`, never a second opportunity to notify/spawn.
-  db.transaction(() => {
-    for (const row of candidates) {
-      const node = definition.nodes.find((item) => item.id === row.node_id)!;
-      const now = Date.now();
-      dbApi.updateWorkflowRunNode(runId, row.node_id, { status: 'running', started_at: now });
-      openNodeSpan(runId, row.node_id, node.label ?? node.id, now);
-    }
-  })();
-  const outcomes = await Promise.all(candidates.map(async (row) => {
-    if (!['running', 'waiting'].includes(dbApi.getWorkflowRun(runId)?.status ?? '')) return undefined;
-    publish(runId, row.node_id, 'running'); return runNode(runId, row.node_id, definition, context);
-  }));
+  // What is ready now. A start the admission holds back gives its place to the
+  // next ready node of this list within the same pass: admission only concerns
+  // mission starts, so an approval or any other node behind a held-back agent
+  // must not wait with it (`maxParallel: 1` would starve it on every tick).
+  const ready = new Set(((rows) => rows.filter((row) => row.status === 'pending' && incomingSatisfied(row.node_id, definition, rows, context)).map((row) => row.node_id))(latestNodes(dbApi.listWorkflowRunNodes(runId))));
+  const outcomes: Array<'deferred' | void> = [];
+  for (;;) {
+    const rows = latestNodes(dbApi.listWorkflowRunNodes(runId));
+    const slots = Math.max(0, limit - rows.filter((row) => row.status === 'running').length);
+    const candidates = rows.filter((row) => row.status === 'pending' && ready.has(row.node_id)).slice(0, slots);
+    // Each node is asked once per pass, held back or not.
+    for (const row of candidates) ready.delete(row.node_id);
+    // Claiming is synchronous and happens before any effect. A concurrent advance
+    // sees `running`, never a second opportunity to notify/spawn.
+    db.transaction(() => {
+      for (const row of candidates) {
+        const node = definition.nodes.find((item) => item.id === row.node_id)!;
+        const now = Date.now();
+        dbApi.updateWorkflowRunNode(runId, row.node_id, { status: 'running', started_at: now });
+        openNodeSpan(runId, row.node_id, node.label ?? node.id, now);
+      }
+    })();
+    const batch = await Promise.all(candidates.map(async (row) => {
+      if (!['running', 'waiting'].includes(dbApi.getWorkflowRun(runId)?.status ?? '')) return undefined;
+      publish(runId, row.node_id, 'running'); return runNode(runId, row.node_id, definition, context);
+    }));
+    outcomes.push(...batch);
+    if (!batch.includes('deferred') || !['running', 'waiting'].includes(dbApi.getWorkflowRun(runId)?.status ?? '')) break;
+  }
   // A node the admission held back is `pending` again and waits for the next
   // tick (`reconcile`, or a sibling that ends): another pass for it now would
   // only ask the same question in a tight loop.
@@ -426,18 +439,21 @@ export async function advance(runId: string): Promise<void> {
   if (!active) {
     const failed = settled.some((row) => ['error', 'timeout'].includes(row.status));
     const status = failed && definition.settings.onError !== 'continue' ? 'failed' : 'completed';
+    clearRunDeferrals(runId);
     dbApi.updateWorkflowRun(runId, { status, ended_at: Date.now() });
     dbApi.upsertSpans([{ op: 'close', id: `workflow:${runId}`, status: status === 'completed' ? 'ok' : 'error', ended_at: Date.now() }]);
     publish(runId, undefined, status);
-  } else if ((candidates.length && progressed) || looped || relooped) void advance(runId);
+  } else if ((outcomes.length && progressed) || looped || relooped) void advance(runId);
 }
 
-/** Agent nodes whose mission launch is under way in this process (worktree,
- *  provider checks, process start): `running` without a mission yet, and not
- *  interrupted. In memory on purpose: after a restart no launch is under way. */
+/** Agent node attempts (`run:node:attempt`) whose mission launch is under way
+ *  in this process (worktree, provider checks, process start): `running`
+ *  without a mission yet, and not interrupted. In memory on purpose: after a
+ *  restart no launch is under way. */
 const launching = new Set<string>();
 
-/** The rows the launch boundary wrote for a run's held-back starts go with the run. */
+/** The rows the launch boundary wrote for a run's held-back starts go with
+ *  the run, however it ends (cancelled, failed, cost limit, completed). */
 function clearRunDeferrals(runId: string): void {
   clearLaunchDeferral('mission', runId);
   for (const node of new Set(dbApi.listWorkflowRunNodes(runId).map((row) => row.node_id))) clearLaunchDeferral('mission', `${runId}:${node}`);
@@ -561,7 +577,9 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         // Every agent node is a sub-agent of the pilot (decision of 20/10/2026):
         // a precise task in its own mission, whose result reports to the pilot.
         const attempt = latestNodes(dbApi.listWorkflowRunNodes(runId)).find((row) => row.node_id === nodeId)?.attempt ?? 1;
-        const key = `${runId}:${nodeId}`;
+        // Per attempt: the launch of a superseded attempt that returns late must
+        // not lift the guard of the attempt that replaced it.
+        const key = `${runId}:${nodeId}:${attempt}`;
         let missionId: string;
         launching.add(key);
         try {
@@ -578,6 +596,8 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         } finally {
           launching.delete(key);
         }
+        const said = early.get(missionId) ?? [];
+        early.delete(missionId);
         if (!['running', 'waiting'].includes(dbApi.getWorkflowRun(runId)?.status ?? '')) {
           killAgent(missionId, { source: 'workflow: run no longer active', detail: `run ${runId}, node ${nodeId}` });
           return;
@@ -592,6 +612,8 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         }
         dbApi.updateWorkflowRunNode(runId, nodeId, { input: JSON.stringify(interpolateTemplate(String(node.config.input ?? ''), context)), output: null, error: null });
         db.prepare('UPDATE workflow_run_nodes SET mission_id=? WHERE run_id=? AND node_id=? AND attempt=?').run(missionId, runId, nodeId, attempt);
+        // The attempt is this mission's from here on: what it already said counts now.
+        for (const replay of said) replay();
         return;
       }
       default:
@@ -629,8 +651,20 @@ export function cancelRun(runId: string, kill: (missionId: string) => unknown = 
   dbApi.updateWorkflowRun(runId, { status: 'cancelled', ended_at: Date.now() }); abortPluginExecutors(runId); dbApi.upsertSpans([{ op: 'close', id: `workflow:${runId}`, status: 'interrupted', ended_at: Date.now(), error: 'cancelled' }]); publish(runId, undefined, 'cancelled'); return true;
 }
 
-function missionNodeId(missionId: string, runId: string): string | undefined {
-  return latestNodes(dbApi.listWorkflowRunNodes(runId)).find((row) => row.mission_id === missionId && ['running', 'waiting'].includes(row.status))?.node_id;
+/** What a mission said while its own launch was still returning, before its
+ *  attempt carried its id: replayed once it is attached, dropped if it never is. */
+const early = new Map<string, Array<() => void>>();
+
+/** The attempt a mission may end: the latest one of its node, still active,
+ *  and carrying this mission's id. The node id stored on the mission is not
+ *  enough: a mission whose attempt was superseded (timeout, retry) would end
+ *  the replacement, which is another mission's work. */
+function ownedAttempt(missionId: string, runId: string, replay?: () => void): WorkflowRunNodeRow | undefined {
+  const owned = latestNodes(dbApi.listWorkflowRunNodes(runId)).find((row) => row.mission_id === missionId && ['running', 'waiting'].includes(row.status));
+  if (owned || !replay) return owned;
+  const nodeId = dbApi.getMission(missionId)?.workflow_node_id;
+  if (nodeId && [...launching].some((key) => key.startsWith(`${runId}:${nodeId}:`))) early.set(missionId, [...(early.get(missionId) ?? []), replay]);
+  return undefined;
 }
 
 export async function reconcile() {
@@ -647,7 +681,7 @@ export async function reconcile() {
         finishAgentNode(row.id, node.node_id, 'timeout', 'node timeout');
       } else if (node.mission_id && dbApi.getMission(node.mission_id)?.status === 'running') continue;
       // Its mission launch is under way in this process.
-      else if (!node.mission_id && launching.has(`${row.id}:${node.node_id}`)) continue;
+      else if (!node.mission_id && launching.has(`${row.id}:${node.node_id}:${node.attempt}`)) continue;
       else {
         finishAgentNode(row.id, node.node_id, 'error', 'reconciled after restart', {}, 'failed', 'restart_interrupted');
       }
@@ -656,10 +690,12 @@ export async function reconcile() {
   }
 }
 
-function finishAgentNode(runId: string, nodeId: string, status: 'ok' | 'error' | 'timeout', error: string | null, output: unknown = {}, port = 'failed', failureKind: OutcomeKind = 'failed_terminal') {
+/** `attempt`: the attempt the caller means; a newer one is left alone. */
+function finishAgentNode(runId: string, nodeId: string, status: 'ok' | 'error' | 'timeout', error: string | null, output: unknown = {}, port = 'failed', failureKind: OutcomeKind = 'failed_terminal', attempt?: number) {
   const run = dbApi.getWorkflowRun(runId); if (!run || !['running', 'waiting'].includes(run.status)) return;
   const { definition, context } = load(runId); const row = latestNodes(dbApi.listWorkflowRunNodes(runId)).find((item) => item.node_id === nodeId);
   if (!row || !['running', 'waiting'].includes(row.status)) return;
+  if (attempt !== undefined && row.attempt !== attempt) return;
   const config = definition.nodes.find((item) => item.id === nodeId)?.config as { retries?: unknown } | undefined;
   const retries = Number(config?.retries ?? 0);
   // Attempts count from the current loop pass: an earlier pass does not eat this one's retries.
@@ -693,11 +729,12 @@ function finishAgentNode(runId: string, nodeId: string, status: 'ok' | 'error' |
 
 export function completeWorkflowTurn(missionId: string, payload: unknown): void {
   const mission = dbApi.getMission(missionId); if (!mission?.workflow_run_id) return;
-  const nodeId = mission.workflow_node_id ?? missionNodeId(missionId, mission.workflow_run_id);
-  if (!nodeId) {
+  const owned = ownedAttempt(missionId, mission.workflow_run_id, () => completeWorkflowTurn(missionId, payload));
+  if (!owned) {
     if (dbApi.getWorkflowRun(mission.workflow_run_id)) aggregateRunUsage(mission.workflow_run_id);
     return;
   }
+  const nodeId = owned.node_id;
   const { definition } = load(mission.workflow_run_id);
   const node = definition.nodes.find((item) => item.id === nodeId);
   if (!node || node.config.completion === 'explicit') return;
@@ -711,11 +748,11 @@ export function completeWorkflowTurn(missionId: string, payload: unknown): void 
     finishAgentNode(mission.workflow_run_id, nodeId, 'error', resultFailureMessage(payload), {}, 'failed',
       // A failure flushed while Timon stops the mission is the stop's, not the work's;
       // the node still closes now (a quota pause may never send mission_complete).
-      limited ? 'quota' : isStopping(missionId) ? 'planned_stop' : 'failed_terminal');
+      limited ? 'quota' : isStopping(missionId) ? 'planned_stop' : 'failed_terminal', owned.attempt);
   }
   else {
     const result = parseAgentOutput(payload);
-    finishAgentNode(mission.workflow_run_id, nodeId, 'ok', null, result.output, result.port);
+    finishAgentNode(mission.workflow_run_id, nodeId, 'ok', null, result.output, result.port, undefined, owned.attempt);
   }
   aggregateRunUsage(mission.workflow_run_id);
 }
@@ -736,8 +773,8 @@ function resultFailureMessage(payload: unknown): string {
 /** `kind`: what this failure says about the work (cf. `outcomeKindOfMissionEnd`). */
 export function failWorkflowMission(missionId: string, error: string, kind: OutcomeKind = 'failed_terminal'): void {
   const mission = dbApi.getMission(missionId); if (!mission?.workflow_run_id) return;
-  const nodeId = mission.workflow_node_id ?? missionNodeId(missionId, mission.workflow_run_id);
-  if (nodeId) finishAgentNode(mission.workflow_run_id, nodeId, 'error', error, {}, 'failed', kind);
+  const owned = ownedAttempt(missionId, mission.workflow_run_id, () => failWorkflowMission(missionId, error, kind));
+  if (owned) finishAgentNode(mission.workflow_run_id, owned.node_id, 'error', error, {}, 'failed', kind, owned.attempt);
 }
 
 export function completeWorkflowNode(runId: string, nodeId: string, output: unknown, route = 'done'): boolean {
@@ -776,6 +813,8 @@ function aggregateRunUsage(runId: string): void {
       closeNodeSpan(runId, node.node_id, 'error', 'max cost exceeded');
       if (node.status === 'waiting') closeHumanCard(runId, node.node_id);
     }
+    // Nothing of this run starts any more: its held-back starts stop reporting waiting work.
+    clearRunDeferrals(runId);
     dbApi.updateWorkflowRun(runId, { status: 'failed', error: 'max cost exceeded', ended_at: now });
     dbApi.upsertSpans([{ op: 'close', id: `workflow:${runId}`, status: 'error', ended_at: now, error: 'max cost exceeded' }]);
     publish(runId, undefined, 'failed');
