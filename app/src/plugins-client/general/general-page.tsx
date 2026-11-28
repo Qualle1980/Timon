@@ -18,7 +18,7 @@ import { t } from '@/lib/i18n';
 import { formatRelativeTime } from '@/lib/intl';
 import { apiErrorMessage } from '@/lib/api-error';
 import { settingsPath } from '@/lib/settings-path';
-import { adoptUnscopedKey, machineLocalStorage } from '@/lib/machines/machine-storage';
+import { machineLocalStorage } from '@/lib/machines/machine-storage';
 import {
   GENERAL_HELLO_KIND, GENERAL_RESET_KIND, GENERAL_STREAM_KINDS, GeneralStreamSync, LEGACY_CHAT_STORAGE_KEY, PagePerson,
   answerFromEvents, canDecide, chatStorageKey, decideAvailability, decideView, deliverResultOf, entrySurface,
@@ -62,9 +62,7 @@ function readEntries(personId: string): ChatEntry[] {
     const storage = machineLocalStorage();
     if (!storage) return [];
     storage.removeItem(LEGACY_CHAT_STORAGE_KEY);
-    adoptUnscopedKey('local', LEGACY_CHAT_STORAGE_KEY, { drop: true });
     const key = chatStorageKey(personId);
-    if (key) adoptUnscopedKey('local', key);
     return key ? restoreChatEntries(storage.getItem(key)) : [];
   } catch {
     return [];
