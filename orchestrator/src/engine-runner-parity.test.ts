@@ -328,7 +328,8 @@ test('claude: a line the parser drops still counts as the agent at work', async 
   const missionId = await spawnAgent('parity-claude-noise', 'ping');
   const fake = children.at(-1)!;
   fake.child.stdout.emit('data', Buffer.from('a banner, not json\n'));
-  assert.deepEqual(types(missionId).filter((t) => t !== 'user'), [], 'dropped, not persisted');
+  // A runner without a mission fence labels the launch (launch_unprotected): not the line under test.
+  assert.deepEqual(types(missionId).filter((t) => t !== 'user' && t !== 'launch_unprotected'), [], 'dropped, not persisted');
   await killAgent(missionId, { source: 'test' });
 });
 
