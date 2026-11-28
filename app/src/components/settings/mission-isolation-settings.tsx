@@ -21,7 +21,7 @@ import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-contex
 import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import {
-  draftsProblem, exceptionsSummary, fetchMissionIsolation, fromDrafts, isolationSummary, isolationTone,
+  draftsProblem, exceptionsSummary, fetchMissionIsolation, unattendedLines, fromDrafts, isolationSummary, isolationTone,
   MissionIsolationError, saveMissionIsolation, toDrafts,
   type ExceptionDraft, type FenceExceptions, type IsolationMode, type IsolationPatch, type IsolationSettingsState, type IsolationTone,
 } from '@/lib/mission-isolation';
@@ -98,6 +98,7 @@ export function MissionIsolationSettings(): ReactElement {
   const tone = isolationTone(verdict);
   const exposed = !verdict.enforced;
   const socketsAllowed = settings.unixSockets === 'allow';
+  const waiting = unattendedLines(verdict);
 
   return (
     <section className="max-w-3xl space-y-2" data-testid="mission-isolation-settings">
@@ -132,6 +133,18 @@ export function MissionIsolationSettings(): ReactElement {
             </div>
           )}
         </Row>
+
+        {waiting.length > 0 && (
+          <Row
+            title={<span>{t('missionIsolation.unattended.title')}</span>}
+            status={
+              <ul className="m-0 list-disc space-y-1 pl-4" lang="en" data-testid="mission-isolation-unattended">
+                {waiting.map((line) => <li key={line}>{line}</li>)}
+              </ul>
+            }
+            action={null}
+          />
+        )}
 
         <Row
           title={<label id="mission-isolation-mode-label">{t('missionIsolation.mode.title')}</label>}

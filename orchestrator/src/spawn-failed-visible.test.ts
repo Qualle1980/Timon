@@ -77,7 +77,8 @@ test('binary not found: the mission carries a readable event, not an empty threa
   assert.equal(payload.cause, 'missing');
   // The thread holds ONLY the message sent and this notice: no reply, no
   // `result` — exactly the case where the user had nothing to read.
-  assert.deepEqual(events.map((e) => e.type), ['user', 'spawn_failed']);
+  // A runner without a mission fence labels the launch (launch_unprotected): not the notice under test.
+  assert.deepEqual(events.map((e) => e.type).filter((t) => t !== 'launch_unprotected'), ['user', 'spawn_failed']);
 
   const mission = dbApi.getMission(missionId);
   assert.equal(mission?.status, 'failed');

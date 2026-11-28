@@ -58,6 +58,7 @@ import { ensureIntegrationBranch, usesIntegrationBranch } from './git-integratio
 import { chainLanding } from './chain-landing.js';
 import { spawnWideningRefusal } from './users/privileged-overrides.js';
 import { isMirrorTask } from './task-mirror.js';
+import { clearLaunchDeferralsExcept, recordLaunchDeferral } from './launch-deferrals.js';
 import {
   backendResumeRoute, cooldownReason, fallbackFor, interruptionForCooldown, isBackendCoolingDown, noteBackendRateLimit, redirectTaskSpawn, switchSeriesToFallback,
 } from './backend-fallback.js';
@@ -1246,6 +1247,42 @@ function isNightSchedule(scheduledAt: number): boolean {
   return h >= 22 || h < 8;
 }
 
+/** At most this many queued tasks get a deferral row per tick: the report names them, it does not mirror the board. */
+const HELD_TASKS_REPORTED = 20;
+
+/**
+ * P16a-2: the launch boundary holds unattended work back (no usable fence,
+ * Windows `block`). The dispatcher returns before it picks a task, so the
+ * queued tasks it would have started get a deferral row each: `timon doctor`
+ * and the Security card then say what waits and why. Admitted again, the hold
+ * is over and the rows go. A cap or load refusal is not a launch deferral.
+ * Only a task whose prerequisites are met is held by the boundary: one that
+ * waits for its deps would not start anyway, and must not take a report slot
+ * from a lower-priority task that would (the gate is read only, no BLOCKED
+ * move here — the dispatch loop does that once admitted).
+ */
+export function noteHeldBackTasks(adm: ReturnType<typeof canSpawnMission>): void {
+  try {
+    if (adm.ok) { clearLaunchDeferralsExcept('task', []); return; }
+    if (!adm.refusal) return;
+    const held: TaskRow[] = [];
+    for (const task of dbApi.listPendingReady()) {
+      if (held.length >= HELD_TASKS_REPORTED) break;
+      if (isMirrorTask(task) || !depsGate(task).ok) continue;
+      held.push(task);
+    }
+    for (const task of held) {
+      recordLaunchDeferral({
+        subjectKind: 'task', subjectId: task.id, code: adm.refusal.code,
+        reason: adm.refusal.reason, nextStep: adm.refusal.nextStep,
+      });
+    }
+    clearLaunchDeferralsExcept('task', held.map((task) => task.id));
+  } catch (err) {
+    console.warn(`[dispatcher] held-back tasks not reported: ${(err as Error).message}`);
+  }
+}
+
 async function dispatch(): Promise<void> {
   // Before the back-pressure below: a requeue spawns nothing, and a task that
   // waits for its quota must not wait one more tick because the machine is busy.
@@ -1260,6 +1297,7 @@ async function dispatch(): Promise<void> {
   // parallelism where MAX_PARALLEL() (countInProgress alone) is blind to
   // wake/pipeline/recovery/resume missions piling up silently.
   const adm = canSpawnMission();
+  noteHeldBackTasks(adm);
   if (!adm.ok) {
     console.log(`[dispatcher] dispatch deferred: ${adm.reason}`);
     return;

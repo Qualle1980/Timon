@@ -91,3 +91,11 @@ test('a launch refused by the fence is recognised by its code, nothing else', ()
   assert.equal(isFenceRefusal({ error: 'backend claude is out of quota', code: 'backend_exhausted' }), false);
   assert.equal(isFenceRefusal(null), false);
 });
+
+test('the unattended row says the transition first, then what waits, and stays away when nothing is said', async () => {
+  const { unattendedLines } = await import('./mission-isolation');
+  assert.deepEqual(unattendedLines({ unattended: 'UNFENCED: unattended runs on Windows start without a fence.', deferrals: ['A mission (abcdef12) waits because x. Next step: y'] }),
+    ['UNFENCED: unattended runs on Windows start without a fence.', 'A mission (abcdef12) waits because x. Next step: y']);
+  assert.deepEqual(unattendedLines({ unattended: null, deferrals: [] }), []);
+  assert.deepEqual(unattendedLines({}), [], 'an older daemon sends neither');
+});

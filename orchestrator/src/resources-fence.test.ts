@@ -29,6 +29,7 @@ import {
   fenceLaunchFailure, launchErrorStatus, missionLaunchErrorBody, fenceMissionCommand, fencePolicyFile, fenceWitnessFailure, hostFenceStatus, MissionFenceRefusedError, noteFenceLaunchFailure,
   missionFenceExpected, resetFenceLaunchFailureForTest, watchFencedLaunch, wrapMissionLaunch, type MissionFenceOutcome,
 } from './resources.js';
+import { LaunchRefusedError } from './launch-boundary.js';
 
 // The fence checks every grant on the path it resolves to: the tree exists,
 // and is spelled the way it resolves (`/private/var` on macOS, the long name of
@@ -202,6 +203,67 @@ test('a policy the fence cannot render is a fence that cannot be applied', () =>
   assert.equal(launch.fence?.state, 'unfenced');
   assert.match(warnings[0] ?? '', /cannot be applied \(a fence path holds a control character\)/);
   assert.throws(() => fenceMissionCommand('/usr/bin/claude', [], 'u', TARGET, { mode: 'enforce', fence: broken, warn: () => {} }), MissionFenceRefusedError);
+});
+
+test('wrap failure unattended: throws fence_wrap_failed and never returns a launch', async () => {
+  // Catches: unattended wrap failure falling back to unfenced (E1 regression).
+  const broken = fakeFence({ available: true }, () => { throw new Error('wrap boom'); });
+  let wrapped = 0;
+  const fence = fakeFence({ available: true }, () => {
+    wrapped += 1;
+    throw new Error('wrap boom');
+  });
+  assert.throws(
+    () => fenceMissionCommand('/usr/bin/claude', [], 'u', TARGET, {
+      mode: 'auto', fence: broken, warn: () => {}, unattended: true,
+    }),
+    (err: unknown) => err instanceof LaunchRefusedError
+      && err.code === 'fence_wrap_failed'
+      && /wrap boom/.test(err.reason)
+      && err.nextStep.length > 0,
+  );
+  // Same with an instrumented fence: wrap was attempted, no MissionLaunch returned.
+  assert.throws(
+    () => fenceMissionCommand('/usr/bin/claude', [], 'u', TARGET, {
+      mode: 'auto', fence, warn: () => {}, unattended: true,
+    }),
+    LaunchRefusedError,
+  );
+  assert.equal(wrapped, 1, 'wrap was attempted once; nothing was spawned beyond it');
+
+  // Fake host.spawn: a throw before spawn must leave the call count at zero.
+  const { getHost } = await import('./host/index.js');
+  const host = getHost();
+  const original = host.spawn;
+  let spawns = 0;
+  host.spawn = ((cmd: string, args: string[]) => {
+    spawns += 1;
+    throw new Error(`spawn must not run: ${cmd} ${args.join(' ')}`);
+  }) as typeof host.spawn;
+  try {
+    assert.throws(() => {
+      const launch = fenceMissionCommand('/usr/bin/claude', [], 'u-spawn', TARGET, {
+        mode: 'auto', fence: broken, warn: () => {}, unattended: true,
+      });
+      host.spawn(launch.cmd, launch.args);
+    }, LaunchRefusedError);
+    assert.equal(spawns, 0, 'host.spawn was never called after fence_wrap_failed');
+  } finally {
+    host.spawn = original;
+  }
+});
+
+test('wrap failure attended: runs labelled UNFENCED', () => {
+  // Catches: attended wrap failure refusing the operator or omitting the label.
+  const broken = fakeFence({ available: true }, () => { throw new Error('wrap boom'); });
+  const warnings: string[] = [];
+  const launch = fenceMissionCommand('/usr/bin/claude', [], 'u', TARGET, {
+    mode: 'auto', fence: broken, warn: (l) => warnings.push(l), unattended: false,
+  });
+  assert.equal(launch.fence?.state, 'unfenced');
+  assert.equal(launch.cmd, '/usr/bin/claude');
+  assert.match(warnings[0] ?? '', /UNFENCED/);
+  assert.match(warnings[0] ?? '', /wrap boom/);
 });
 
 test('off fences nothing and warns about nothing; Windows has no fence to ask', () => {

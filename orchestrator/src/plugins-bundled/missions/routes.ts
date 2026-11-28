@@ -10,12 +10,14 @@
  */
 import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
+import { launchProvenance, runAttendedByPerson } from '../../mission-autonomy.js';
 import { BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, respawnWithResume, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
 import { sendAgentMessage, CrossTeamError, UnknownAgentError, UnknownMissionError, InvalidReplyError } from '../../agent-messages.js';
 import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
 import { messageDateTime } from '../../message-dates.js';
 import { asBackendName, defaultBackendName } from '../../backends/index.js';
 import { config } from '../../config/load.js';
+import { anonymousCallerIsPerson } from '../../users/setup-token.js';
 import { db, dbApi, SPAN_CURSOR_PATTERN, type EventRow, type MissionRow } from '../../db.js';
 import { handleSpawn } from '../../http-helpers.js';
 import { agentCommunicationAllowed, developerAutoAllows } from '../../users/agent-permissions.js';
@@ -68,7 +70,7 @@ import { servedIconUrl } from '../../uploads.js';
 import { TitleModelBodySchema, effectiveTitleModel, instanceTitleModel, parseTitleModelChoice, serializeTitleModelChoice, titleBackends, titleChoiceRefusal } from '../../mission-title-model.js';
 import { apiError } from '../../api-error.js';
 import { missionReviewIndependenceRefusal } from '../../review-independence-chain.js';
-import { launchErrorStatus, missionLaunchErrorBody } from '../../resources.js';
+import { launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from '../../resources.js';
 import { findReplyTarget, resolveReplyTo } from '../../reply-to.js';
 import {
   IDEMPOTENCY_RESOLVE_PATH,
@@ -259,9 +261,11 @@ export function agentCallerOrigin(req: Request): UserEventOrigin | null {
 }
 
 /** A person typed this turn: a session or a paired device, or the open API of a
- *  first run. Never a mission token, nor the daemon-token (CLI, scripts, plugins). */
+ *  first run where nobody else reaches it (`anonymousCallerIsPerson`). Never a
+ *  mission token, nor the daemon-token (CLI, scripts, plugins). */
 export function personWrote(req: Pick<Request, 'auth'>, origin: UserEventOrigin | null): boolean {
-  return origin === null && (!req.auth || isPersonAuth(req.auth));
+  if (origin !== null) return false;
+  return req.auth ? isPersonAuth(req.auth) : anonymousCallerIsPerson(config());
 }
 
 /** What `POST /api/missions/:id/steer` takes: an instruction, and the images
@@ -333,7 +337,19 @@ async function deliverMissionTurn(
   const sendCwd = m.cwd_override
     ?? (() => { try { return loadConfig(m.agent_name).cwd; } catch { return undefined; } })()
     ?? undefined;
-  const slash = shown ? null : await expandSlashCommand(body.input, { cwd: sendCwd });
+  // P16a-2: the launch boundary answers before the command is expanded or a
+  // file saved. Attended only inside a person's own request for this mission.
+  const askedBy = launchProvenance(m);
+  try {
+    launchPrecheck(askedBy, { kind: 'turn', id: m.id });
+  } catch (err) {
+    return { status: launchErrorStatus(err, 500), body: { ...missionLaunchErrorBody(err) } };
+  }
+  const slash = shown ? null : await expandSlashCommand(body.input, {
+    cwd: sendCwd,
+    attended: askedBy.attended,
+    ...(sendCwd ? { roots: [sendCwd] } : {}),
+  });
   if (slash?.skill) console.log(`[slash] send mission ${m.id.slice(0, 8)} with skill /${slash.skill}`);
   const skipped: SkippedAttachment[] = [];
   const persisted = shown ? [] : persistChatAttachments(m.id, body.attachments, skipped);
@@ -1146,8 +1162,13 @@ export function registerRoutes(
       return;
     }
     const origin = agentCallerOrigin(req);
-    const outcome = await sendMissionTurn(m, body, origin);
-    if (outcome.status < 300 && personWrote(req, origin)) dbApi.markMissionUserEngaged(m.id);
+    const person = personWrote(req, origin);
+    // A relaunch this person's follow-up causes is attended (`isUnattendedLaunch`),
+    // decided for this call only — not for later automated turns of the mission.
+    const outcome = await (person
+      ? runAttendedByPerson(m.id, () => sendMissionTurn(m, body, origin), { userId: req.auth?.user?.id ?? null })
+      : sendMissionTurn(m, body, origin));
+    if (outcome.status < 300 && person) dbApi.markMissionUserEngaged(m.id);
     res.status(outcome.status).json(outcome.body);
   });
 
@@ -1180,7 +1201,11 @@ export function registerRoutes(
       : { text: parsed.data.input, presentation: undefined };
     try {
       const origin = agentCallerOrigin(req);
-      const { outcome, method } = await steerMission(owned.id, turn.text, origin, parsed.data.images, turn.presentation);
+      const steer = () => steerMission(owned.id, turn.text, origin, parsed.data.images, turn.presentation);
+      // A person's own instruction is attended for this mission (P16a-2); a token's is not.
+      const { outcome, method } = await (personWrote(req, origin)
+        ? runAttendedByPerson(owned.id, steer, { userId: req.auth?.user?.id ?? null })
+        : steer());
       if (outcome === 'steered') {
         if (personWrote(req, origin)) dbApi.markMissionUserEngaged(owned.id);
         res.json({ ok: true, method });
@@ -1268,14 +1293,18 @@ export function registerRoutes(
     const owned = ownedMissionOr404(req, res);
     if (!owned) return;
     try {
-      const out = await forkMission({
+      const fork = () => forkMission({
         sourceMissionId: owned.id,
-        targetAgent: body.agent,
+        targetAgent: body.agent!,
         continuation: body.message,
         backendOverride: body.backend ?? null,
         modelOverride: body.model ?? null,
         reasoningEffort: body.reasoning_effort ?? null,
       });
+      // A person's fork: the new mission it launches is attended (P16a-2).
+      const out = await (personWrote(req, agentCallerOrigin(req))
+        ? runAttendedByPerson(null, fork, { userId: req.auth?.user?.id ?? null })
+        : fork());
       res.json(out);
     } catch (err) {
       res.status(400).json(apiError('fork_failed', (err as Error).message, { detail: (err as Error).message }));
@@ -1855,10 +1884,15 @@ export function registerRoutes(
       }
     }
     const answeredBy = viewerFromRequest(req)?.id;
-    const ok = resolvePermission(
+    const resolve = () => resolvePermission(
       req.params.id, decision, parseDecisionOrigin(body.origin),
       answeredBy ? { kind: 'user', id: answeredBy } : undefined,
     );
+    // A person's own answer: replaying it into an idle mission is their turn
+    // (P16a-2, attended). A token's answer is not.
+    const ok = personWrote(req, null)
+      ? runAttendedByPerson(pending.mission_id, resolve, { userId: answeredBy ?? null })
+      : resolve();
     if (!ok) {
       res.status(404).json(apiError('permission_request_gone', 'permission request not found (already resolved or expired)'));
       return;

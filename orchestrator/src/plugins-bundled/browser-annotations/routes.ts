@@ -14,6 +14,7 @@ import type { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import { getBrowserProfile, resolveBrowserProfile, type BrowserProfile } from '../../browser-profiles.js';
 import { resolveBrowserProject } from '../../browser-project.js';
+import { runAttendedByPerson } from '../../mission-autonomy.js';
 import { isPersonAuth, requestHasPermission, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { browserErrorBody, callNativeBrowser, NativeBrowserError } from '../../native-browser-provider.js';
@@ -394,8 +395,9 @@ export function registerBrowserAnnotationRoutes(app: Router, deps: BrowserAnnota
     let pinProfile = false;
     if (mission) {
       const target = mission;
+      // The signed-in person posts the batch (`personOf`): this turn is attended (P16a-2).
       const delivered = await deliver(target.id, missionCwd(target), (turn) =>
-        sendMissionTurn(target, { input: turn.input, images: turn.images }, null, turn.shown));
+        runAttendedByPerson(target.id, () => sendMissionTurn(target, { input: turn.input, images: turn.images }, null, turn.shown), { userId }));
       // The composer's own fallback: a conversation that cannot be resumed restarts on its session.
       if (delivered.outcome.status !== 404) return answer(target.id, delivered, false);
       // A conversation that died before it ever had a session was a new one: it starts fresh, never
@@ -407,12 +409,12 @@ export function registerBrowserAnnotationRoutes(app: Router, deps: BrowserAnnota
     const missionId = randomUUID();
     const delivered = await deliver(missionId, agentCwd(agent), async (turn) => {
       try {
-        await spawnAgent(agent, turn.input, undefined, {
+        await runAttendedByPerson(missionId, () => spawnAgent(agent, turn.input, undefined, {
           missionId, ownerUserId: userId, images: turn.images, presentation: turn.shown.presentation, logMessage: turn.shown.text, missionLabel: turn.label,
           // The composer's own rule: "New conversation" sends null, a known session is pinpointed, else the latest.
           ...(resume !== undefined ? { explicitResume: resume } : body.fresh ? { explicitResume: null } : {}),
           ...(pinProfile ? { browserProfileId: profile.id } : {}),
-        });
+        }), { userId });
         return { status: 201, body: {} };
       } catch (error) {
         if (error instanceof BackendExhaustedError) {

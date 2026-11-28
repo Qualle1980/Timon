@@ -1759,6 +1759,7 @@
     "showOlderMessages": "Show older messages ({count} hidden)",
     "loadOlderMessages": "Show older messages",
     "loadingOlderMessages": "Loading older messages…",
+    "launchUnprotected": "Unprotected (UNFENCED): this unattended run started without a fence.",
     "turnInterrupted": "turn interrupted",
     "turnCutByRestart": "turn interrupted: Timon restarted",
     "conversationResumable": "the conversation stays resumable — the next message resumes with the context",
@@ -3537,6 +3538,28 @@
     "rotateFailed": "The daemon did not return a secret",
     "rotateOutbound": "new signing secret",
     "rotateOutboundConfirm": "Give \"{name}\" a new signing secret? The receiver refuses its calls until it has the new one.",
+    "operatorScript": {
+      "badge": "Operator script",
+      "fenced": "Fenced script",
+      "title": "How \"{name}\" runs its script",
+      "explainFenced": "The script runs fenced: it can change its own folder and nothing else on this PC.",
+      "explainOperator": "Operator script: it runs on your own account, outside the fence, and only once per approval.",
+      "ready": "One run on your account is allowed.",
+      "used": "Its one run on your account is used up: it waits until you allow another.",
+      "changed": "It changed since you allowed it: it waits until you allow it again.",
+      "program": "Program",
+      "argument": "Argument {n}",
+      "arguments": "Arguments",
+      "noArguments": "none",
+      "folder": "Folder",
+      "password": "Your password",
+      "allow": "Allow one run on my account",
+      "allowed": "One run on your account allowed",
+      "makeFenced": "Run it fenced again",
+      "madeFenced": "The script runs fenced again",
+      "close": "Close",
+      "historyBadge": "on your account"
+    },
     "scriptApproval": {
       "unapproved": "Script not approved",
       "changed": "Script changed since it was approved",
@@ -4323,6 +4346,9 @@
     }
   },
   "missionIsolation": {
+    "unattended": {
+      "title": "Unattended work"
+    },
     "section": "Mission isolation",
     "forbidden": "Only the superadmin, signed in to the app, can see and change the mission isolation.",
     "loadError": "The mission isolation could not be loaded. Check that Timon is running, then reload the page.",

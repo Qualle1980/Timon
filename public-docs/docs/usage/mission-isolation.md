@@ -84,3 +84,14 @@ Covered: `npx`, `pnpm dlx` and `uvx`. Not covered: `yarn dlx`, `bunx`, Deno's `n
 ## Windows, and Linux without Landlock
 
 There, missions run with your full account, as before: a mission can read Timon's private files, including the operator token and the vault key. On a computer only you use, that matches what a CLI started in your own terminal can do. On an installation with several accounts, it means anyone who may start missions can reach more than their permissions allow: set the mode to **Required**, so that such a computer refuses missions, or give the **Spawn missions** permission only to people you would trust with the whole installation. Separating people for real then takes separate operating-system accounts, or separate computers.
+
+### Unattended work on Windows
+
+Work nobody started by hand (a routine, a webhook, an agent waking up, a retry) is *unattended*. On Linux and macOS it runs only inside the fence, or waits with the reason. On Windows the fence for such work is not ready yet, so the setting `TIMON_WINDOWS_UNATTENDED` decides:
+
+- `warn` (the default for now): unattended work starts as before, and each such mission says **UNFENCED** (unprotected) in its conversation.
+- `block`: unattended work waits until the Windows fence is set up; what you start yourself in the app still runs.
+
+Whatever waits is listed, one sentence each with the reason and the next step, in **Settings → System → Security** under **Unattended work** and in `timon doctor` under `UNATTENDED WORK`.
+
+On Windows, creating the first account also asks for the one-time setup token, because other accounts on the same computer can reach Timon too. The desktop app fills it in for you; in a browser, run `timon setup-token` and paste the result.

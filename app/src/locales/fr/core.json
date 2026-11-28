@@ -1759,6 +1759,7 @@
     "showOlderMessages": "Afficher les messages plus anciens ({count, plural, one {# masqué} other {# masqués}})",
     "loadOlderMessages": "Afficher les messages plus anciens",
     "loadingOlderMessages": "Chargement des messages plus anciens…",
+    "launchUnprotected": "Non protégé (UNFENCED) : cette exécution sans surveillance a démarré sans isolation.",
     "turnInterrupted": "tour interrompu",
     "turnCutByRestart": "tour interrompu : Timon a redémarré",
     "conversationResumable": "la conversation reste reprenable — le prochain message repart avec le contexte",
@@ -3537,6 +3538,28 @@
     "rotateFailed": "Le daemon n'a pas renvoyé de secret",
     "rotateOutbound": "nouveau secret de signature",
     "rotateOutboundConfirm": "Donner un nouveau secret de signature à « {name} » ? Le destinataire refuse ses appels tant qu'il n'a pas le nouveau.",
+    "operatorScript": {
+      "badge": "Script opérateur",
+      "fenced": "Script isolé",
+      "title": "Comment « {name} » lance son script",
+      "explainFenced": "Le script tourne isolé : il peut modifier son propre dossier et rien d'autre sur ce PC.",
+      "explainOperator": "Script opérateur : il tourne sur votre propre compte, hors de l'isolation, et une seule fois par autorisation.",
+      "ready": "Une exécution sur votre compte est autorisée.",
+      "used": "Son exécution sur votre compte est utilisée : il attend que vous en autorisiez une autre.",
+      "changed": "Il a changé depuis votre autorisation : il attend que vous l'autorisiez à nouveau.",
+      "program": "Programme",
+      "argument": "Argument {n}",
+      "arguments": "Arguments",
+      "noArguments": "aucun",
+      "folder": "Dossier",
+      "password": "Votre mot de passe",
+      "allow": "Autoriser une exécution sur mon compte",
+      "allowed": "Une exécution sur votre compte autorisée",
+      "makeFenced": "Le relancer isolé",
+      "madeFenced": "Le script tourne de nouveau isolé",
+      "close": "Fermer",
+      "historyBadge": "sur votre compte"
+    },
     "scriptApproval": {
       "unapproved": "Script non approuvé",
       "changed": "Script modifié depuis son approbation",
@@ -4323,6 +4346,9 @@
     }
   },
   "missionIsolation": {
+    "unattended": {
+      "title": "Travail sans surveillance"
+    },
     "section": "Isolation des missions",
     "forbidden": "Seul le superadmin, connecté à l'application, peut voir et modifier l'isolation des missions.",
     "loadError": "L'isolation des missions n'a pas pu être chargée. Vérifiez que Timon tourne, puis rechargez la page.",

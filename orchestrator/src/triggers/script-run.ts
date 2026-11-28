@@ -24,6 +24,8 @@
  *    no overlap by default, a global ceiling on concurrent runs, and the
  *    trigger switched off after consecutive failures.
  */
+import { LaunchRefusedError } from '../launch-boundary.js';
+import { fenceScriptCommand, type MissionLaunch } from '../resources.js';
 import { daemonMessage, type DaemonMessage } from '../daemon-message.js';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
@@ -40,6 +42,7 @@ import { scriptPreviews } from '../script-preview.js';
 import { projectFromRegisteredCwd } from '../task-project.js';
 import { SCRIPT_DEFAULT_TIMEOUT_S, type TriggerAction } from './schema.js';
 import { disableTriggerRow, getScriptPins, recordDelivery, type ScriptPin, type Trigger } from './store.js';
+import { consumeOperatorRun, operatorMatches, operatorScriptFor, type OperatorRun } from './operator-scripts.js';
 
 export type ScriptAction = Extract<TriggerAction, { type: 'script' }>;
 
@@ -58,6 +61,23 @@ type Running = { child: ChildProcess; triggerId: string };
 const running = new Map<string, Running>();
 /** `trigger id#action index` of the runs in progress, for `overlap: skip`. */
 const busy = new Set<string>();
+
+// P16a F1 (§4.2): why an operator script did not run. One sentence, a next step.
+const OPERATOR_USED = 'Operator script waiting: its one-time approval to run on your account is used up. Next step: allow one more run on the Triggers page.';
+const OPERATOR_CHANGED = 'Operator script waiting: it changed since you allowed it to run on your account. Next step: allow it again on the Triggers page.';
+const OPERATOR_MANUAL = 'Operator script not run by hand: it runs on your account only from its own schedule or event. Next step: wait for its next run, or make it a fenced script.';
+
+/** Depth of the runs fired by hand (`/test` with `execute`); `runActions` is synchronous. */
+let manualRuns = 0;
+
+/**
+ * Runs `fn` as a run fired by hand: an operator script in it is held back, so
+ * only the daemon's own tick ever uses a one-time approval (§4.2).
+ */
+export function asManualRun<T>(fn: () => T): T {
+  manualRuns += 1;
+  try { return fn(); } finally { manualRuns -= 1; }
+}
 
 export type ScriptPlace = { cwd: string; project: string; root: string };
 
@@ -127,6 +147,23 @@ export function fingerprintScript(action: Pick<ScriptRun, 'command' | 'args'>, p
     return { error: `what it runs cannot be fingerprinted: ${why.length ? why.join(', ') : 'too many files'}` };
   }
   return { root, real_cwd: place.cwd, state: read.state, files: read.checks.map((check) => ({ path: check.path, state: check.state })) };
+}
+
+/** The fingerprint an operator approval binds to (`operator-scripts.ts`): folder and file contents in one string. */
+function contentOf(read: ScriptFingerprint): string {
+  return JSON.stringify([read.root, read.real_cwd, read.state]);
+}
+
+/**
+ * The action with the fingerprint of its files as they are now: what an
+ * operator approval is given for and checked against. An error when they
+ * cannot be fingerprinted: nobody can allow that to run on their account.
+ */
+export function operatorRunNow(run: ScriptRun): OperatorRun | { error: string } {
+  const place = scriptCwd(run.cwd);
+  const read = 'error' in place ? place : fingerprintScript(run, place);
+  if ('error' in read) return read;
+  return { command: run.command, args: [...(run.args ?? [])], cwd: run.cwd, content: contentOf(read) };
 }
 
 /** Same program, argv and folder: what decides which files run. */
@@ -272,6 +309,8 @@ export type ScriptResult = {
   duration_ms: number;
   stdout_tail: string;
   stderr_tail: string;
+  /** P16a F1: ran on the operator's account with a one-time approval; absent for a fenced run. */
+  run_as?: 'operator';
 };
 
 /** True when the last `SCRIPT_DISABLE_AFTER` finished runs of the trigger all failed. */
@@ -305,7 +344,8 @@ function lastScriptReason(triggerId: string): string | null {
  * are off — only they can approve — but once, not at every tick.
  */
 function finish(trigger: Trigger, action: ScriptAction, result: ScriptResult, error: string | null, unapproved = false): void {
-  const reason = error ? (unapproved ? error : `script: ${error}`) : `script: exit code 0 in ${result.duration_ms} ms`;
+  const label = result.run_as === 'operator' ? 'operator script' : 'script';
+  const reason = error ? (unapproved ? error : `${label}: ${error}`) : `${label}: exit code 0 in ${result.duration_ms} ms`;
   const repeated = unapproved && lastScriptReason(trigger.id) === reason;
   recordDelivery({
     triggerId: trigger.id, status: error ? 'error' : 'received', deliveryKey: `script:${result.run_id}`,
@@ -327,6 +367,20 @@ function finish(trigger: Trigger, action: ScriptAction, result: ScriptResult, er
   }
 }
 
+/** Runs `startScript` held back (fence refused, operator approval missing), read once by `takeScriptDeferral`. */
+const heldBack = new Map<string, string>();
+
+/**
+ * Whether the run `startScript` just returned was held back, and why. Read once,
+ * right after the start: the trigger engine then neither acknowledges the
+ * delivery nor keeps its claim, so the sender's retry runs it later.
+ */
+export function takeScriptDeferral(runId: string): string | null {
+  const reason = heldBack.get(runId) ?? null;
+  heldBack.delete(runId);
+  return reason;
+}
+
 /**
  * Starts one run and returns its id, or `null` when it is skipped (previous run
  * still going, or the concurrency ceiling reached). Never throws for a run that
@@ -344,6 +398,17 @@ export function startScript(trigger: Trigger, action: ScriptAction, index: numbe
       run_id: runId, code: null, signal: null, timed_out: false, duration_ms: 0, stdout_tail: '', stderr_tail: '',
     }, error, unapproved));
   };
+  // Held back by the launch boundary: journaled as ignored, so a machine without
+  // a fence never switches the trigger off; said once, like an unapproved run.
+  const deferred = (reason: string): void => {
+    // Known now, in the same tick: the caller must not take this run for done.
+    heldBack.set(runId, reason);
+    setImmediate(() => {
+      const repeated = lastScriptReason(trigger.id) === reason;
+      recordDelivery({ triggerId: trigger.id, status: 'ignored', deliveryKey: `script:${runId}`, reason });
+      if (!repeated) alert(trigger, `Script waiting: ${trigger.name}`, reason, daemonMessage('trigger_script_not_run', { name: trigger.name, error: reason }));
+    });
+  };
   const place = scriptCwd(action.cwd);
   if ('error' in place) { empty(place.error); return runId; }
   // Checked right before the spawn, in the same tick: what runs is what was read.
@@ -355,9 +420,39 @@ export function startScript(trigger: Trigger, action: ScriptAction, index: numbe
   const secrets = Object.fromEntries((action.env ?? []).map((name) => [name, granted[name]!]));
   const env: NodeJS.ProcessEnv = { ...systemEnv(), TIMON_HOME, ...secrets };
 
+  // F1 (P16a-2): the approved script runs inside the fence, its folder
+  // writable, or waits with the reason; it never falls back to Ahmad's account.
+  // An operator script (§4.2) runs on his account, only with the one-time
+  // approval a person gave, used up here; without one it waits, never fenced.
+  let launch: MissionLaunch;
+  const operator = operatorScriptFor(trigger.id, index);
+  try {
+    if (operator) {
+      if (manualRuns > 0) { deferred(OPERATOR_MANUAL); return runId; }
+      // The approved fingerprint, just checked against the disk: an operator
+      // approval given for other contents (rewritten and re-approved since) is void.
+      const pin = pinFor(getScriptPins(trigger.id), action)!;
+      const run: OperatorRun = { ...action, content: contentOf(pin) };
+      if (!consumeOperatorRun(trigger.id, index, run, runId)) {
+        deferred(operatorMatches(operator, run) ? OPERATOR_USED : OPERATOR_CHANGED);
+        return runId;
+      }
+      launch = { cmd: executable(action.command, place.cwd), args: [...(action.args ?? [])], fence: null };
+    } else {
+      launch = fenceScriptCommand(executable(action.command, place.cwd), [...(action.args ?? [])], {
+        cwd: place.cwd, subjectId: key, cause: 'trigger',
+      });
+    }
+  } catch (err) {
+    if (err instanceof LaunchRefusedError) { deferred(`Script held back: ${err.reason} Next step: ${err.nextStep}`); return runId; }
+    empty(`could not start: ${(err as Error).message}`);
+    return runId;
+  }
+  if (launch.fence?.state === 'fenced' && launch.fence.tmpDir) env.TMPDIR = launch.fence.tmpDir;
+
   let child: ChildProcess;
   try {
-    child = getHost().spawn(executable(action.command, place.cwd), action.args ?? [], {
+    child = getHost().spawn(launch.cmd, launch.args, {
       cwd: place.cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
       // Its own process group off Windows, so the time limit reaches what it started.
       detached: process.platform !== 'win32',
@@ -406,6 +501,7 @@ export function startScript(trigger: Trigger, action: ScriptAction, index: numbe
       // Scrubbed on the whole buffer, then cut: a value is never split by the cut.
       stdout_tail: tail(scrubOutput(stdout, secrets)),
       stderr_tail: tail(scrubOutput(stderr, secrets)),
+      ...(operator ? { run_as: 'operator' as const } : {}),
     };
     const error = startError
       ?? (timedOut ? `timed out after ${action.timeout_s ?? SCRIPT_DEFAULT_TIMEOUT_S} s`

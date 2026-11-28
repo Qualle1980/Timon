@@ -17,7 +17,8 @@
   "timonTests": {
     "imports": [
       "tsx",
-      "../scripts/test-tmp-preload.mjs"
+      "../scripts/test-tmp-preload.mjs",
+      "./tests/helpers/unfenced-transition-preload.mjs"
     ],
     "files": [
       "../scripts/*.test.mjs",

@@ -28,8 +28,12 @@ import {
 } from './chat-attachments.js';
 import { defaultBackendName } from './backends/index.js';
 import { attachmentsRefusal } from './backends/capabilities.js';
-import { rejectIfDenied } from './users/identity.js';
-import { launchErrorStatus, missionLaunchErrorBody } from './resources.js';
+import { isPersonAuth, rejectIfDenied } from './users/identity.js';
+import { anonymousCallerIsPerson } from './users/setup-token.js';
+import { config } from './config/load.js';
+import { launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from './resources.js';
+import type { LaunchProvenance } from './launch-boundary.js';
+import { runAttendedByPerson } from './mission-autonomy.js';
 import { isPrivilegedCaller, overrideAuthority, rejectOverride, type SpawnOverrides, spawnOverrideRefusal, spawnWideningDenied } from './users/privileged-overrides.js';
 import { apiError } from './api-error.js';
 import {
@@ -177,7 +181,26 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
       return;
     }
     const slashCwd = agentConfig?.cwd;
-    const slash = await expandSlashCommand(rawMission, { cwd: slashCwd });
+    // P16a-2: who asks. A person's own session (or the first-run setup, which
+    // has no account yet, where nobody else reaches the open API) is attended;
+    // a token — an agent's `timon spawn`, an operator script — is not. The
+    // launch boundary answers before the slash command is expanded: a refused
+    // launch runs nothing and reads nothing.
+    const person = req.auth ? isPersonAuth(req.auth) : anonymousCallerIsPerson(config());
+    const askedBy: LaunchProvenance = person
+      ? { attended: true, userId: req.auth?.user?.id ?? 'local', via: 'ui-session', requestId: randomUUID() }
+      : { attended: false, cause: req.auth?.missionId ? 'delegation' : 'api-token' };
+    try {
+      launchPrecheck(askedBy, null);
+    } catch (err) {
+      res.status(launchErrorStatus(err, 500)).json(missionLaunchErrorBody(err));
+      return;
+    }
+    const slash = await expandSlashCommand(rawMission, {
+      cwd: slashCwd,
+      attended: askedBy.attended,
+      ...(slashCwd ? { roots: [slashCwd] } : {}),
+    });
     if (slash.skill) console.log(`[slash] spawn ${agent} with skill /${slash.skill}`);
 
     // Persistent idempotency: reserve BEFORE attachments or spawn. Requests
@@ -273,7 +296,7 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
     // row exists must not release the key.
     let completed = false;
     try {
-      await launch(agent, mission, source, {
+      const launchIt = () => launch(agent, mission, source, {
         missionId,
         // 'resume_session_id' must be present on the parsed object to count as
         // explicit — `in` distinguishes the absent case from `null`.
@@ -294,6 +317,10 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
         traceId: body.trace_id ?? null,
         title: body.title ?? null,
       });
+      // The launch of the mission this request creates is the person's (`launchProvenance`).
+      await (askedBy.attended
+        ? runAttendedByPerson(missionId, launchIt, { userId: askedBy.userId, requestId: askedBy.requestId })
+        : launchIt());
       if (reservedKey) completeIdempotent({ scope: 'spawn', owner, key: reservedKey, missionId });
       completed = true;
       // Denormalises lineage from source_meta to allow indexed graph queries

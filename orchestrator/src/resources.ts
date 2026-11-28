@@ -75,6 +75,7 @@
  * `IOWeight=` on a user unit is therefore silently inert: the
  * disk priority goes through `ionice` on the process, not through the cgroup.
  */
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, homedir, loadavg } from 'node:os';
 import { basename, join } from 'node:path';
@@ -83,7 +84,13 @@ import type { TimonConfig } from './config/schema.js';
 import { apiError } from './api-error.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { CwdUnusableError } from './cwd-check.js';
+import { dbApi } from './db.js';
+import { LaunchRefusedError, type LaunchProvenance } from './launch-boundary.js';
+import { decideLaunchHere, launchAdmitted, refuseLaunch, unprotectedLabel } from './launch-gate.js';
+import type { DeferralSubject } from './launch-deferrals.js';
+import { launchProvenance } from './mission-autonomy.js';
 import { getHost } from './host/index.js';
+import { TIMON_HOME } from './paths.js';
 import { nodeRuntime } from './host/node-runtime.js';
 import { daemonRuntimePaths } from './mission-fence-target.js';
 import { FENCE_EXIT, fenceLaunchDecision, type FenceStatus } from './host/fence.js';
@@ -439,7 +446,7 @@ export type MissionFenceOutcome =
     readonly credentialStoreWritable: boolean;
   }
   /** `warning` is null only when the configuration turned the fence off. */
-  | { readonly state: 'unfenced'; readonly warning: string | null; readonly tampered: boolean };
+  | { readonly state: 'unfenced'; readonly warning: string | null; readonly tampered: boolean; readonly label?: 'UNFENCED' };
 
 export type MissionLaunch = { cmd: string; args: string[]; fence: MissionFenceOutcome | null };
 
@@ -464,13 +471,19 @@ export class MissionFenceRefusedError extends Error {
  */
 export function launchErrorStatus(err: unknown, otherwise: number): number {
   if (err instanceof MissionFenceRefusedError) return 503;
+  // Held back by the launch boundary (P16a): the machine, not the request, has to change.
+  if (err instanceof LaunchRefusedError) return 503;
   // The agent's folder is gone or closed: the request is fine, the setup is not (TIM-0148).
   if (err instanceof CwdUnusableError) return 409;
   return otherwise;
 }
 
-export function missionLaunchErrorBody(err: unknown): { error: string; code?: string } {
+export function missionLaunchErrorBody(err: unknown): { error: string; code?: string; refusal?: string } {
   if (err instanceof MissionFenceRefusedError) return { ...apiError('mission_fence_refused', err.message) };
+  if (err instanceof LaunchRefusedError) {
+    // The refusal code rides beside the message params: the sentence does not read it.
+    return { ...apiError('launch_deferred', `${err.reason} Next step: ${err.nextStep}`, { reason: err.reason, next_step: err.nextStep }), refusal: err.code };
+  }
   if (err instanceof CwdUnusableError) return { ...apiError('cwd_unusable', err.message, { path: err.path }) };
   return { error: err instanceof Error ? err.message : String(err) };
 }
@@ -604,7 +617,82 @@ export type FenceMissionOptions = {
   nestedSandbox?: NestedSandboxDeclaration | undefined;
   /** Where the decision and the dropped grants are reported. */
   warn?: (line: string) => void;
+  /**
+   * Who asked for this launch (P16a-2, per turn). When omitted, read from the
+   * mission row and the person's request around this call (`launchProvenance`).
+   */
+  provenance?: LaunchProvenance;
+  /** Shorthand of tests and callers without a row: true = unattended, false = attended. */
+  unattended?: boolean;
+  /** What a refusal is recorded against in `launch_deferrals`; default the mission. */
+  deferral?: { kind: DeferralSubject; id: string } | null;
+  /** Overridable for tests. */
+  platform?: NodeJS.Platform;
 };
+
+/**
+ * Who asked for this launch (P16a-2: per turn, from the daemon's own entry
+ * points, never from the channel). A launch without a mission row (tests, a
+ * wrap before the insert) keeps the attended path it always had: the row is
+ * what an unattended launch is recorded against.
+ */
+function launchProvenanceOf(options: FenceMissionOptions, target: FenceTarget): LaunchProvenance {
+  if (options.provenance) return options.provenance;
+  if (options.unattended !== undefined) {
+    return options.unattended ? { attended: false, cause: 'resume' } : { attended: true, userId: 'local', via: 'ui-session', requestId: 'direct' };
+  }
+  const missionId = target.missionId;
+  const m = missionId ? dbApi.getMission(missionId) : undefined;
+  if (!m) return { attended: true, userId: 'local', via: 'ui-session', requestId: 'no-row' };
+  return launchProvenance(m);
+}
+
+/**
+ * P16a-2 (F1): an approved script of a trigger or a workflow node runs as
+ * agent work, inside the fence (its working folder writable), or waits with
+ * the reason (`LaunchRefusedError`). It never falls back to Ahmad's account:
+ * that is an operator script, marked and approved apart (§4.2).
+ */
+export function fenceScriptCommand(
+  cmd: string,
+  args: string[],
+  input: { cwd: string; subjectId: string; cause: 'trigger' | 'workflow' },
+  options: Pick<FenceMissionOptions, 'fence' | 'mode' | 'platform' | 'warn'> = {},
+): MissionLaunch {
+  const unit = `timon-script-${createHash('sha256').update(input.subjectId).digest('hex').slice(0, 12)}`;
+  return fenceMissionCommand(cmd, args, unit, {
+    timonHome: TIMON_HOME,
+    cwd: input.cwd,
+    workspace: 'rw',
+  }, {
+    ...options,
+    provenance: { attended: false, cause: input.cause },
+    deferral: { kind: 'script', id: input.subjectId },
+  });
+}
+
+/**
+ * P16a-2: the launch boundary asked before a request does anything for a turn
+ * (expanding a slash command, saving attachments): what `fenceMissionCommand`
+ * will decide for the same provenance on this machine now. Throws
+ * `LaunchRefusedError` (recorded against `subject`) when it would refuse.
+ */
+export function launchPrecheck(
+  provenance: LaunchProvenance,
+  subject: { kind: DeferralSubject; id: string } | null,
+  on: { fence?: HostFence | undefined; mode?: FenceMode; platform?: NodeJS.Platform } = {},
+): void {
+  if (provenance.attended) return;
+  const mode = on.mode ?? config().host.isolation.filesystem;
+  const fence = 'fence' in on ? on.fence : getHost().fence;
+  const status: FenceStatus = mode === 'off' ? { state: 'unsupported', reason: 'off', abi: 0 } : hostFenceStatus(fence);
+  if (mode === 'enforce' && status.state !== 'ready') {
+    const decision = fenceLaunchDecision(mode, status);
+    if (decision.action === 'refuse') throw new MissionFenceRefusedError(decision.error);
+  }
+  const decision = decideLaunchHere(provenance, { fence: status, filesystem: mode, ...(on.platform ? { platform: on.platform } : {}) });
+  if (!decision.ok) throw refuseLaunch(decision, subject);
+}
 
 /**
  * Whether the next launch of a mission of `target` will run inside a fence that
@@ -658,8 +746,35 @@ export function fenceMissionCommand(
     return { cmd, args, fence: { state: 'unfenced', warning: decision.warning, tampered: decision.tampered } };
   };
 
-  if (mode === 'off') return unfenced({ state: 'unsupported', reason: 'off', abi: 0 });
-  const status = hostFenceStatus(fence);
+  // P16a-2: the launch boundary decides first, before any folder is made or
+  // command wrapped. An unattended launch never falls back to unfenced, except
+  // the labelled Windows transition (`TIMON_WINDOWS_UNATTENDED=warn`).
+  const provenance = launchProvenanceOf(options, target);
+  const platform = options.platform ?? process.platform;
+  const subject = options.deferral !== undefined ? options.deferral
+    : target.missionId ? { kind: 'mission' as const, id: target.missionId } : null;
+  const offStatus: FenceStatus = { state: 'unsupported', reason: 'off', abi: 0 };
+  const status = mode === 'off' ? offStatus : hostFenceStatus(fence);
+  if (!provenance.attended) {
+    // `enforce` refuses as it always did, with its own words.
+    if (mode === 'enforce' && (status.state !== 'ready' || !fence)) return unfenced(status);
+    const decision = decideLaunchHere(provenance, { fence: status, filesystem: mode, ...(options.platform ? { platform: options.platform } : {}) });
+    if (!decision.ok) {
+      reportedFence = mode === 'off' ? reportedFence : null;
+      throw refuseLaunch(decision, subject);
+    }
+    if (!decision.fenced) {
+      launchAdmitted(subject);
+      const line = unprotectedLabel(provenance, platform);
+      // Once in the log, like any unfenced cause: the run history carries it per mission.
+      if (options.warn || !warnedUnfenced.has(line)) {
+        warnedUnfenced.add(line);
+        warn(`${label} ${line}`);
+      }
+      return { cmd, args, fence: { state: 'unfenced', warning: line, tampered: status.state === 'tampered', label: 'UNFENCED' } };
+    }
+  }
+  if (mode === 'off') return unfenced(offStatus);
   if (status.state !== 'ready' || !fence) {
     reportedFence = null;
     return unfenced(status);
@@ -695,9 +810,21 @@ export function fenceMissionCommand(
   try {
     const wrapped = fence.wrap(policy, cmd, nested.args, policyFile);
     reportFenceReady(fence.mechanism, status.abi);
+    launchAdmitted(subject);
     return { ...wrapped, fence: { state: 'fenced', mechanism: fence.mechanism, policyFile, tmpDir, workspace, packageCacheDir, credentialStoreWritable } };
   } catch (err) {
-    return unfenced({ state: 'unsupported', reason: `the fence policy cannot be applied (${(err as Error).message})`, abi: status.abi });
+    const detail = (err as Error).message;
+    if (!provenance.attended) {
+      const reason = `The fence reported ready but wrapping the command failed (${detail}).`;
+      const nextStep = 'Fix the fence policy or launcher, then retry; unattended work never falls back to unfenced.';
+      throw refuseLaunch({ ok: false, code: 'fence_wrap_failed', reason, nextStep, retryable: false }, subject);
+    }
+    // Attended: keep today's unfenced path with a visible UNFENCED warning.
+    return unfenced({
+      state: 'unsupported',
+      reason: `UNFENCED: the fence policy cannot be applied (${detail})`,
+      abi: status.abi,
+    });
   }
 }
 

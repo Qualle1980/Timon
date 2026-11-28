@@ -39,7 +39,7 @@ type _PolicyErrorMatchesContract = Assert<Equals<PluginPolicyError, ContractPlug
  * Never executable by a plugin, whatever the allowlist says.
  *
  * These are not "sensitive binaries", they are the subscriptions and the
- * daemon itself: `claude` / `codex` ARE the paid accounts Timon runs on,
+ * daemon itself: `claude` / `codex` / `grok` / `gemini` ARE the paid accounts Timon runs on (P16a §3.1: never in a plugin allowlist),
  * `git-credential-*` hands out the git tokens, and `timon` drives the daemon
  * with the operator's own rights. An operator who allowlists one of them has
  * almost certainly not understood the consequence, so the list is absolute
@@ -50,7 +50,7 @@ type _PolicyErrorMatchesContract = Assert<Equals<PluginPolicyError, ContractPlug
  * into the ancestor's home — an archive frozen precisely because it holds data
  * no other copy has.
  */
-const SUBSCRIPTION_CLIS = ['claude', 'codex'];
+const SUBSCRIPTION_CLIS = ['claude', 'codex', 'grok', 'gemini'];
 const EXEC_DENIED = [...SUBSCRIPTION_CLIS, 'timon', 'pkos']; // public-name-ok: the archive guard refuses it by name
 
 /**
@@ -571,7 +571,7 @@ export function assertSpawnAllowed(pluginId: string, now: number = Date.now(), v
 export function assertProviderExecAllowed(pluginId: string, bin: string, options: { trusted: boolean }): string {
   if (!options.trusted) return assertExecAllowed(pluginId, bin);
   const key = binKey(bin);
-  const subscriptionCli = key === 'claude' || key === 'codex';
+  const subscriptionCli = SUBSCRIPTION_CLIS.includes(key);
   const denied = execDeniedReason(bin);
   if (denied && !subscriptionCli) throw new PluginPolicyError(pluginId, 'host:exec', denied);
   return bin;

@@ -49,7 +49,7 @@ import {
 import { delegatingAgent, delegationRefusal, UNKNOWN_CALLER } from '../../delegation-guard.js';
 import { agentDir } from '../../paths.js';
 import { PLUGIN_OWNER_PREFIX } from '../../users/api-tokens.js';
-import { requestHasPermission, viewerFromRequest, forbidden } from '../../users/identity.js';
+import { isPersonAuth, requestHasPermission, viewerFromRequest, forbidden } from '../../users/identity.js';
 import { auditRequest } from '../../users/audit-actor.js';
 import { rejectOverride, spawnWideningDenied } from '../../users/privileged-overrides.js';
 import { routineTaskExtras } from '../../routines.js';
@@ -61,7 +61,11 @@ import {
   ACTION_PERMISSION, TRIGGER_SOURCES, actionSchema, providedSecretSchema, scheduleCadenceProblem, testTriggerSchema,
   triggerDefinitionSchema, updateTriggerSchema, type TriggerAction, type TriggerDefinition, type TriggerSource,
 } from '../../triggers/schema.js';
-import { pinScripts, scriptApprovalState, scriptCwd } from '../../triggers/script-run.js';
+import { operatorRunNow, pinScripts, scriptApprovalState, scriptCwd } from '../../triggers/script-run.js';
+import { clearOperatorScript, forgetOperatorScripts, grantOperatorRun, operatorScriptFor, operatorScriptsOf, operatorState } from '../../triggers/operator-scripts.js';
+import { verifyAccountPassword } from '../../users/password.js';
+import { checkThrottle, clearThrottle } from '../../users/login-throttle.js';
+import { noteAuthFailure, sendThrottled, testCredential, throttleKeys } from '../../users/throttle-http.js';
 import { generateSecret } from '../../triggers/signature.js';
 import { runTriggerTest } from '../../triggers/test-run.js';
 import {
@@ -96,6 +100,19 @@ function visible(req: Request, row: TriggerRow): boolean {
   const me = req.auth?.user?.id ?? null;
   return me !== null && row.owner_user_id === me;
 }
+
+/** P16a F1: allowing an operator run asks for the password again. `expect` is
+ *  the script the person saw in the dialog: the approval binds to it, and an
+ *  action replaced or reordered meanwhile (another editor, during the password
+ *  check) is refused instead of approved in its place. */
+const OPERATOR_BODY = z.object({
+  password: z.string().min(1).max(1024),
+  expect: z.object({
+    command: z.string().max(4096),
+    args: z.array(z.string().max(4096)).max(256).optional(),
+    cwd: z.string().max(4096),
+  }).strict(),
+});
 
 function paramId(req: Request): string {
   const value: unknown = req.params.id;
@@ -150,6 +167,8 @@ export function publicTrigger(row: TriggerRow) {
     url: row.source === 'webhook' && row.slug ? `/api/triggers/hooks/${row.slug}` : null,
     /** `approved` | `unapproved` | `changed` for a trigger that runs a script, else null. */
     script_approval: scriptApprovalOf(row),
+    /** P16a F1: indices of the script actions marked as operator scripts (the badge); their approvals are read by a person only. */
+    operator_script_actions: operatorScriptsOf(row.id).map((mark) => mark.action_index),
     last_run_at: row.last_run_at,
     next_run_at: row.next_run_at,
     created_at: row.created_at,
@@ -691,6 +710,7 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
     const row = loadVisible(req, res);
     if (!row) return;
     deleteTrigger(row.id);
+    forgetOperatorScripts(row.id);
     if (row.created_by !== 'routine') emitAutomationEvent({ kind: 'trigger_removed', row, origin: automationOriginOf(req) });
     res.json({ ok: true });
   });
@@ -761,6 +781,106 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
       trigger: publicTrigger(getTriggerRow(row.id)!),
       approved: pinned.pins.map((pin) => ({ command: pin.command, cwd: pin.cwd, files: pin.files.map((file) => file.path) })),
     });
+  });
+
+  /**
+   * P16a F1 (§4.2): operator scripts. Only a signed-in superadmin (a session or
+   * a paired device, never an API or mission token) reads the approvals, marks
+   * a script, allows one run (password typed again) or turns it back into a
+   * fenced script. Refused before the lookup, so a token learns nothing.
+   */
+  const operatorCaller = (req: Request, res: Response): boolean => {
+    if (!manager(req, res)) return false;
+    if (!isPersonAuth(req.auth) || !req.auth.user || !req.auth.isSuperadmin) {
+      res.status(403).json(apiError('trigger_operator_person_required', 'only a signed-in superadmin sets an operator script'));
+      return false;
+    }
+    return true;
+  };
+  const scriptActionAt = (req: Request, res: Response): { row: TriggerRow; index: number; action: Extract<TriggerAction, { type: 'script' }> } | null => {
+    const row = loadVisible(req, res);
+    if (!row) return null;
+    const trigger = parseTrigger(row);
+    if (!trigger) { res.status(409).json(apiError('trigger_unreadable', 'stored trigger is unreadable')); return null; }
+    const index = Number(req.params['index']);
+    const action = Number.isInteger(index) ? trigger.actions[index] : undefined;
+    if (!action || action.type !== 'script') {
+      res.status(400).json(apiError('trigger_operator_not_script', 'this action is not a script'));
+      return null;
+    }
+    return { row, index, action };
+  };
+
+  app.get('/api/triggers/:id/operator-scripts', (req, res) => {
+    if (!operatorCaller(req, res)) return;
+    const row = loadVisible(req, res);
+    if (!row) return;
+    const actions = parseTrigger(row)?.actions ?? [];
+    res.json({
+      scripts: operatorScriptsOf(row.id).map((mark) => {
+        const action = actions[mark.action_index];
+        const now = action?.type === 'script' ? operatorRunNow(action) : null;
+        return {
+          index: mark.action_index,
+          // Its files rewritten since it was allowed (approved again or not): changed.
+          state: operatorState(mark, now && !('error' in now) ? now : null),
+          granted_at: mark.granted_at,
+          last_run_at: mark.last_run_at,
+        };
+      }),
+    });
+  });
+
+  app.post('/api/triggers/:id/operator-scripts/:index', async (req, res) => {
+    if (!operatorCaller(req, res)) return;
+    const session = req.auth!.user!;
+    const keys = throttleKeys(req, 'operator-script', session.email);
+    const verdict = checkThrottle(keys);
+    if (!verdict.allowed) { sendThrottled(res, verdict); return; }
+    const parsed = OPERATOR_BODY.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      if (parsed.error.issues.some((issue) => issue.path[0] === 'password')) {
+        res.status(400).json(apiError('password_required', 'password required'));
+      } else {
+        res.status(400).json(apiError('trigger_operator_expect_required', 'say which script is allowed (command, args, folder)'));
+      }
+      return;
+    }
+    const user = dbApi.getUserById(session.id);
+    if (!user || !(await testCredential(keys, () => verifyAccountPassword(parsed.data.password, user)))) {
+      noteAuthFailure(req, keys);
+      auditRequest(req, 'trigger.script.operator.denied', paramId(req));
+      res.status(401).json(apiError('invalid_credentials', 'invalid credentials'));
+      return;
+    }
+    clearThrottle(keys);
+    // Read after the password check: the action as it is saved NOW must be
+    // the one the person saw, or the approval would go to a replacement.
+    const target = scriptActionAt(req, res);
+    if (!target) return;
+    const seen = parsed.data.expect;
+    if (seen.command !== target.action.command || seen.cwd !== target.action.cwd
+      || JSON.stringify(seen.args ?? []) !== JSON.stringify(target.action.args ?? [])) {
+      auditRequest(req, 'trigger.script.operator.changed', `${target.row.id}#${target.index}`);
+      res.status(409).json(apiError('trigger_operator_script_changed', 'this script changed while it was being allowed; nothing was allowed'));
+      return;
+    }
+    // Bound to the files as they are now: rewritten later, the approval is void.
+    const now = operatorRunNow(target.action);
+    if ('error' in now) { res.status(400).json(apiError('trigger_script_pin_failed', now.error, { detail: now.error })); return; }
+    const mark = grantOperatorRun(target.row.id, target.index, now, session.id);
+    auditRequest(req, 'trigger.script.operator', `${target.row.id}#${target.index}`);
+    res.json({ index: target.index, state: operatorState(mark, now), trigger: publicTrigger(getTriggerRow(target.row.id)!) });
+  });
+
+  app.delete('/api/triggers/:id/operator-scripts/:index', (req, res) => {
+    if (!operatorCaller(req, res)) return;
+    const target = scriptActionAt(req, res);
+    if (!target) return;
+    const had = operatorScriptFor(target.row.id, target.index) !== null;
+    clearOperatorScript(target.row.id, target.index);
+    if (had) auditRequest(req, 'trigger.script.fenced', `${target.row.id}#${target.index}`);
+    res.json({ index: target.index, trigger: publicTrigger(getTriggerRow(target.row.id)!) });
   });
 
   app.post('/api/triggers/:id/test', (req, res) => {

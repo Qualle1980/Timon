@@ -85,6 +85,11 @@ export type EventConfig = { event: EventKind; rate_limit?: number; coalesce?: Co
 export type ScriptApproval = 'approved' | 'unapproved' | 'changed';
 
 /** The state a person has to act on: a script without approval, or changed since. */
+/** P16a F1: whether the script action at `index` is marked as an operator script (the badge). */
+export function isOperatorScript(trigger: Pick<TriggerPublic, 'operator_script_actions'>, index: number): boolean {
+  return (trigger.operator_script_actions ?? []).includes(index);
+}
+
 export function needsScriptApproval(trigger: Pick<TriggerPublic, 'script_approval'>): boolean {
   return trigger.script_approval === 'unapproved' || trigger.script_approval === 'changed';
 }
@@ -107,6 +112,8 @@ export type TriggerPublic = {
   url: string | null;
   /** Where its scripts stand against their approval; null without a script, absent on an older daemon. */
   script_approval?: ScriptApproval | null;
+  /** P16a F1: indices of the script actions marked as operator scripts; absent on an older daemon. */
+  operator_script_actions?: number[];
   last_run_at: number | null;
   next_run_at: number | null;
   created_at: number;
@@ -134,6 +141,8 @@ export type Delivery = {
 export type ScriptRun = {
   type: 'script'; run_id: string; code: number | null; signal: string | null; timed_out: boolean;
   duration_ms: number; stdout_tail: string; stderr_tail: string;
+  /** P16a F1: ran on the operator's account with a one-time approval; absent for a fenced run. */
+  run_as?: 'operator';
 };
 
 export function isScriptRun(value: unknown): value is ScriptRun {
