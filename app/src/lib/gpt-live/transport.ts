@@ -53,7 +53,8 @@ async function waitForIce(peer: RTCPeerConnection): Promise<void> {
 export type LiveTransportOptions = {
   /** Appended to the daemon's own instructions, after the interface language. */
   instructions?: string;
-  history?: LiveHistoryMessage[];
+  /** Read right before the session request, after the microphone permission and ICE: an answer given meanwhile is in. */
+  history?: () => LiveHistoryMessage[];
   /** Every data channel message, raw. */
   onMessage: (raw: string) => void;
   /** The channel closed without `close()`: the session dropped. */
@@ -128,7 +129,7 @@ export class LiveTransport {
       body: JSON.stringify({
         sdp,
         instructions: opts.instructions ? `${language}\n\n${opts.instructions}` : language,
-        history: opts.history ?? [],
+        history: opts.history?.() ?? [],
       }),
     });
     const body = (await res.json().catch(() => ({}))) as { sdp?: unknown; code?: unknown };

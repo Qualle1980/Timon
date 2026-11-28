@@ -283,3 +283,41 @@ test('a brief needs a plan id, a positive version and spoken text', () => {
   assert.equal(parseBrief(null), null);
   assert.equal(parseBrief(['p1']), null);
 });
+
+test('p13s7codex2 H2: a late receipt of a core that was left behind does not erase a newer utterance from storage', async () => {
+  const store = memoryStore();
+  let now = 2_000_000;
+  let release: (r: DeliverResult) => void = () => undefined;
+  const oldCore = new GeneralVoiceCore({
+    deliver: () => new Promise<DeliverResult>((resolve) => { release = resolve; }),
+    onUtterance: () => undefined,
+    store,
+    clock: () => now,
+    newKey: () => 'voice-a',
+  });
+  oldCore.message(heard('Plan A.', 0));
+  oldCore.endSession(); // A goes out; its submit hangs; the page is left.
+
+  const newCore = new GeneralVoiceCore({
+    deliver: () => new Promise<DeliverResult>(() => undefined),
+    onUtterance: () => undefined,
+    store,
+    clock: () => now,
+    newKey: () => 'voice-b',
+  });
+  newCore.restore(); // back on the page: A again, same key
+  now += 100;
+  newCore.message(heard('Now plan B', 100)); // B is still being said
+
+  release('ack'); // the old request for A succeeds; the unmounted core writes
+  await settle();
+  const saved = JSON.parse(store.value ?? '{}') as { open: { key: string; text: string } | null; outbox: { key: string }[] };
+  assert.equal(saved.open?.key, 'voice-b', 'B survives in storage (wrong: the old snapshot overwrites it)');
+  assert.equal(saved.open?.text, 'Now plan B');
+
+  // B finished, then the old core writes once more (another late answer): B stays.
+  newCore.endSession();
+  oldCore.tick();
+  const again = JSON.parse(store.value ?? '{}') as { outbox: { key: string }[] };
+  assert.ok(again.outbox.some((x) => x.key === 'voice-b'), 'B is still unconfirmed in storage');
+});

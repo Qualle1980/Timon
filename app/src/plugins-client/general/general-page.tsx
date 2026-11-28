@@ -22,11 +22,11 @@ import {
   GENERAL_RESET_KIND, GENERAL_STREAM_KINDS, GeneralStreamSync, LEGACY_CHAT_STORAGE_KEY, answerFromEvents, canDecide,
   chatStorageKey, decideAvailability, decideView, entrySurface, evidenceOriginKey, evidenceSummary, generalGate,
   isTerminalTurn, loadSnapshot, newIdemKey, parseStreamFrame, parseTurn, personOfState, planStateKey, progressText,
-  restoreChatEntries, shadowDecisionViews, surfaceFor,
+  restoreChatEntries, shadowDecisionViews, submitOutcome, surfaceFor,
   type DecideView, type GeneralGate, type GeneralState, type GeneralStreamEvent, type GeneralSurface,
   type GeneralTurn, type PlanDetail, type PlanSummary, type StoredChatEntry, type TurnState,
 } from '@/lib/general-view';
-import { isRetryableStatus, parseBrief, type DeliverResult, type GeneralBrief, type VoiceUtterance } from '@/lib/gpt-live/general-voice';
+import { parseBrief, type DeliverResult, type GeneralBrief, type VoiceUtterance } from '@/lib/gpt-live/general-voice';
 import { useGeneralVoice } from '@/lib/gpt-live/use-general-voice';
 
 const KEEP_ENTRIES = 40;
@@ -72,6 +72,22 @@ function currentSurface(): GeneralSurface {
   const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
     && !window.matchMedia('(pointer: fine)').matches;
   return surfaceFor(window.innerWidth, coarse);
+}
+
+/** Tailwind's `lg`: from here the chat and the plans are side by side. */
+const WIDE_QUERY = '(min-width: 1024px)';
+
+function useWideLayout(): boolean {
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia(WIDE_QUERY);
+    const sync = (): void => setWide(query.matches);
+    sync();
+    query.addEventListener('change', sync);
+    return () => query.removeEventListener('change', sync);
+  }, []);
+  return wide;
 }
 
 async function readJson(res: Response): Promise<unknown> {
@@ -276,19 +292,25 @@ export function GeneralPage() {
         body: JSON.stringify({ surface, text: entry.text, idempotencyKey: entry.key }),
       });
       const body = await readJson(res);
-      if (!res.ok) {
-        if (auto && isRetryableStatus(res.status)) {
-          patchEntry(entry.key, { sending: true, retrying: true });
-          return 'retry';
-        }
+      const outcome = submitOutcome(res, body, auto);
+      if (outcome.kind === 'retry') {
+        patchEntry(entry.key, { sending: true, retrying: true });
+        return 'retry';
+      }
+      if (outcome.kind === 'unconfirmed') {
+        // Accepted or not, no receipt reached us: the entry offers a retry with its own key.
+        patchEntry(entry.key, { sending: false, retrying: false, unconfirmed: true });
+        return 'retry';
+      }
+      if (outcome.kind === 'refused') {
         const g = generalGate(res.status, body);
         if (g) setGate(g);
         patchEntry(entry.key, { sending: false, retrying: false, sendError: apiErrorMessage(body, { status: res.status }) });
         return 'refused';
       }
-      const turn = parseTurn((body as { turn?: unknown })?.turn);
+      const { turn } = outcome;
       patchEntry(entry.key, { sending: false, retrying: false, turn });
-      if (turn) setOpenTurns((list) => list.filter((x) => x.id !== turn.id));
+      setOpenTurns((list) => list.filter((x) => x.id !== turn.id));
       return 'ack';
     } catch {
       if (auto) {
@@ -320,9 +342,12 @@ export function GeneralPage() {
     });
   }, []);
 
+  // The chat (and its Stop button) is hidden on a narrow screen showing the plans: the voice ends with it.
+  const wide = useWideLayout();
   const voice = useGeneralVoice({
     deliver: (u) => submit({ key: u.key, text: u.text, voice: true }, true),
     onUtterance: addUtterance,
+    enabled: gate === null && (tab === 'chat' || wide),
   });
   readBriefRef.current = voice.readBrief;
   const voiceActive = voice.state !== 'idle';

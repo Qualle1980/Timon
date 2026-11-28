@@ -195,7 +195,7 @@ export function useGptLive(opts: {
       audio.current ??= new Audio();
       const opened = await live.connect({
         audio: audio.current,
-        history: callbacks.current.history?.() ?? [],
+        history: () => callbacks.current.history?.() ?? [],
         onMessage,
         onDropped: () => {
           if (transport.current !== live || finalized.current) return;

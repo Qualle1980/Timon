@@ -6,6 +6,8 @@
  * of React and of fetch, so the tests read it directly.
  */
 
+import { isRetryableStatus } from './gpt-live/general-voice';
+
 export type GeneralSurface = 'desktop' | 'mobile';
 export type GeneralMode = 'off' | 'shadow' | 'on';
 
@@ -523,4 +525,22 @@ export function decideAvailability(mode: GeneralMode | null | undefined): 'shado
   if (mode === 'shadow') return 'shadow';
   if (mode === 'on') return EXECUTABLE_APPROVAL_AVAILABLE ? 'executable' : 'not_executable';
   return 'unknown';
+}
+
+/**
+ * What one `submit` answer means. A receipt is only a body with a turn: a 2xx whose body was cut
+ * off (`readJson` null) is unknown, so the voice outbox repeats it with the same key and a typed
+ * message is shown unconfirmed with its retry (p13s7codex2 M4). `auto`: the voice outbox.
+ */
+export type SubmitOutcome =
+  | { kind: 'ack'; turn: GeneralTurn }
+  | { kind: 'retry' }
+  | { kind: 'unconfirmed' }
+  | { kind: 'refused' };
+
+export function submitOutcome(res: { ok: boolean; status: number }, body: unknown, auto: boolean): SubmitOutcome {
+  if (!res.ok) return auto && isRetryableStatus(res.status) ? { kind: 'retry' } : { kind: 'refused' };
+  const turn = parseTurn(asRecord(body)?.turn);
+  if (turn) return { kind: 'ack', turn };
+  return auto ? { kind: 'retry' } : { kind: 'unconfirmed' };
 }

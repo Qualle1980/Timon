@@ -88,6 +88,10 @@ export class GeneralVoiceCore {
   private inFlight = new Set<string>();
   private firstAt = new Map<string, number>();
   private paused = false;
+  /** After Stop: the session may still send transcript events; none of them is the person's message any more. */
+  private closed = false;
+  /** Every key this core wrote to storage: it rewrites only these, other cores' entries stay (p13s7codex2 H2). */
+  private readonly ownKeys = new Set<string>();
   private readonly opts: GeneralVoiceCoreOptions;
   private readonly now: () => number;
 
@@ -129,7 +133,7 @@ export class GeneralVoiceCore {
 
   /** A fragment of the person's words. Ignored while the device reads aloud (its own voice would come back). */
   fragment(delta: string): void {
-    if (this.paused || !delta) return;
+    if (this.paused || this.closed || !delta) return;
     const now = this.now();
     const step = appendFragment(this.transcript, 'user', { delta }, now, this.opts.newKey, GAPS);
     const open = step.state.open.user;
@@ -161,6 +165,17 @@ export class GeneralVoiceCore {
     this.opts.onChange?.();
   }
 
+  /** Stop: what was said so far goes out; anything heard afterwards is dropped until `open()`. */
+  close(): void {
+    this.endSession();
+    this.closed = true;
+  }
+
+  /** A new session starts listening. */
+  open(): void {
+    this.closed = false;
+  }
+
   /** While the device reads aloud the microphone is off: what was being said goes out first. */
   setPaused(paused: boolean): void {
     if (paused === this.paused) return;
@@ -170,14 +185,8 @@ export class GeneralVoiceCore {
 
   /** After a reload: the utterance that was open and every unconfirmed one go out again, same key. */
   restore(): void {
-    let saved: Saved | null = null;
-    try {
-      const raw = this.opts.store?.read();
-      saved = raw ? (JSON.parse(raw) as Saved) : null;
-    } catch {
-      saved = null;
-    }
-    if (!saved || saved.v !== 1) return;
+    const saved = this.opts.store ? readSaved(this.opts.store) : null;
+    if (!saved) return;
     const now = this.now();
     const items = [...(Array.isArray(saved.outbox) ? saved.outbox : []), ...(saved.open ? [saved.open] : [])];
     for (const u of items) {
@@ -243,16 +252,41 @@ export class GeneralVoiceCore {
     if (!store) return;
     const open = this.transcript.open.user;
     const openText = open ? turnText(open) : '';
+    const mineOpen = open && openText ? { key: open.id, text: openText, at: this.firstAt.get(open.id) ?? this.now() } : null;
+    const mine = this.outbox.map(({ key, text, at }) => ({ key, text, at }));
+    if (mineOpen) this.ownKeys.add(mineOpen.key);
+    for (const u of mine) this.ownKeys.add(u.key);
+    // Merge per key, not a snapshot: a core left behind (its page gone, a request still running)
+    // must not erase what a newer core of the same tab saved meanwhile.
+    const other = readSaved(store);
+    const foreign = (u: VoiceUtterance | null | undefined): u is VoiceUtterance =>
+      !!u && typeof u.key === 'string' && !this.ownKeys.has(u.key);
+    const otherOpen = foreign(other?.open) ? other!.open : null;
     const saved: Saved = {
       v: 1,
-      open: open && openText ? { key: open.id, text: openText, at: this.firstAt.get(open.id) ?? this.now() } : null,
-      outbox: this.outbox.map(({ key, text, at }) => ({ key, text, at })),
+      open: mineOpen ?? otherOpen,
+      outbox: [
+        ...(other?.outbox ?? []).filter(foreign).filter((u) => !mine.some((m) => m.key === u.key)),
+        ...(mineOpen && otherOpen ? [otherOpen] : []),
+        ...mine,
+      ],
     };
     try {
       store.write(saved.open || saved.outbox.length > 0 ? JSON.stringify(saved) : null);
     } catch {
       // Storage blocked: delivery still works for this visit.
     }
+  }
+}
+
+function readSaved(store: VoiceStore): Saved | null {
+  try {
+    const raw = store.read();
+    const saved = raw ? (JSON.parse(raw) as Saved) : null;
+    if (!saved || saved.v !== 1) return null;
+    return { v: 1, open: saved.open ?? null, outbox: Array.isArray(saved.outbox) ? saved.outbox : [] };
+  } catch {
+    return null;
   }
 }
 

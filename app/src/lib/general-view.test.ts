@@ -238,3 +238,15 @@ test('the approval card says when the daemon cannot execute an approval (p13s7co
   assert.equal(decideAvailability(null), 'unknown');
   assert.equal(decideAvailability('off'), 'unknown');
 });
+
+test('p13s7codex2 M4: a 202 whose body was lost is no receipt; the voice outbox retries with the same key', async () => {
+  const { submitOutcome } = await import('./general-view');
+  const turn = { id: 't1', state: 'reserved' };
+  assert.deepEqual(submitOutcome({ ok: true, status: 202 }, { turn }, true).kind, 'ack');
+  assert.equal(submitOutcome({ ok: true, status: 202 }, null, true).kind, 'retry', 'readJson null after 202 headers');
+  assert.equal(submitOutcome({ ok: true, status: 202 }, {}, true).kind, 'retry');
+  assert.equal(submitOutcome({ ok: true, status: 202 }, null, false).kind, 'unconfirmed', 'typed: shown as unconfirmed, retry offered');
+  assert.equal(submitOutcome({ ok: false, status: 503 }, null, true).kind, 'retry');
+  assert.equal(submitOutcome({ ok: false, status: 503 }, null, false).kind, 'refused');
+  assert.equal(submitOutcome({ ok: false, status: 400 }, { code: 'x' }, true).kind, 'refused');
+});

@@ -45,12 +45,14 @@ const sessionStore: VoiceStore = {
   },
 };
 
+const speechApi = (): SpeechSynthesis | null =>
+  typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'
+    ? window.speechSynthesis : null;
+
 /** The device's speech synthesis. A failed utterance marks it unavailable: the text is then only shown. */
 function browserVoice(onFailed: () => void): DeviceVoice {
   let failed = false;
-  const api = (): SpeechSynthesis | null =>
-    typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'
-      ? window.speechSynthesis : null;
+  const api = speechApi;
   return {
     get available() { return !failed && api() !== null; },
     speak(chunks, done) {
@@ -82,6 +84,11 @@ export function useGeneralVoice(opts: {
   deliver: (utterance: VoiceUtterance) => Promise<DeliverResult>;
   /** A new (or restored) utterance to show in the chat. */
   onUtterance: (utterance: VoiceUtterance) => void;
+  /**
+   * False while the page cannot show the Stop button (off or access notice, chat hidden):
+   * a running session ends at once and none starts (p13s7codex2 H1). Default true.
+   */
+  enabled?: boolean;
 }): {
   state: GptLiveState;
   error: string;
@@ -105,7 +112,8 @@ export function useGeneralVoice(opts: {
   const [state, setState] = useState<GptLiveState>('idle');
   const [error, setError] = useState('');
   const [, setRevision] = useState(0);
-  const [canRead, setCanRead] = useState(true);
+  // Without the API no error ever comes: the text fallback must show from the start (p13s7codex2 M6).
+  const [canRead, setCanRead] = useState(() => speechApi() !== null);
   const callbacks = useRef(opts);
   callbacks.current = opts;
   const transport = useRef<LiveTransport | null>(null);
@@ -131,7 +139,8 @@ export function useGeneralVoice(opts: {
       codeNote: t('generalPage.voice.codeInApp'),
       onChange: () => {
         const busy = reader.reading !== null;
-        transport.current?.setMicEnabled(!busy);
+        // After Stop the microphone stays off, whatever the reader does (p13s7codex2 M5).
+        transport.current?.setMicEnabled(active.current && !busy);
         core.setPaused(busy);
         refresh();
       },
@@ -151,18 +160,24 @@ export function useGeneralVoice(opts: {
     if (closeTimer.current) clearTimeout(closeTimer.current);
     closeTimer.current = null;
     active.current = false;
-    core.endSession();
+    transport.current?.setMicEnabled(false);
+    core.close();
     reader.stop();
     transport.current?.close();
     transport.current = null;
     setState('idle');
   }, [core, reader]);
 
+  const enabled = opts.enabled ?? true;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+
   const start = useCallback(async () => {
-    if (transport.current) return;
+    if (transport.current || !enabledRef.current) return;
     setError('');
     setState('connecting');
     active.current = true;
+    core.open();
     const live = new LiveTransport();
     transport.current = live;
     try {
@@ -183,7 +198,7 @@ export function useGeneralVoice(opts: {
         },
       });
       if (!opened || transport.current !== live) return;
-      live.setMicEnabled(reader.reading === null);
+      live.setMicEnabled(active.current && reader.reading === null);
     } catch (e) {
       if (transport.current !== live) return;
       setError((e as Error).message);
@@ -192,10 +207,11 @@ export function useGeneralVoice(opts: {
   }, [cleanup, core, reader]);
 
   const stop = useCallback(() => {
-    // What was being said is finished now and goes out, whatever the session does next.
-    core.endSession();
-    reader.stop();
+    // Muted on the click; what was said so far goes out, anything heard later is dropped.
     active.current = false;
+    transport.current?.setMicEnabled(false);
+    core.close();
+    reader.stop();
     const live = transport.current;
     if (!live?.isOpen) { cleanup(); return; }
     setState('closing');
@@ -205,6 +221,11 @@ export function useGeneralVoice(opts: {
 
   // Leaving the page must not leave a billed session (or a voice) running behind it.
   useEffect(() => () => cleanup(), [cleanup]);
+
+  // No Stop button on screen: no session either.
+  useEffect(() => {
+    if (!enabled && (transport.current || active.current)) cleanup();
+  }, [enabled, cleanup]);
 
   const readBrief = useCallback((brief: GeneralBrief) => {
     if (active.current) reader.brief(brief);

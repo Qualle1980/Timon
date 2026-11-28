@@ -10,6 +10,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { planBrief } from './brief.js';
 import { decidePlan } from './decision.js';
 import { canTransition, isEditable, revise } from './plan-state.js';
 import type {
@@ -612,19 +613,30 @@ export function createGeneralStore(db: GeneralDb) {
     });
   };
 
-  /** Appends a turn event in the caller's transaction; prunes the person's oldest now and then. */
+  /** Appends an event of the person in the caller's transaction; prunes the person's oldest now and then. */
+  function appendEvent(generalId: string, ownerUserId: string, kind: string, payload: unknown, now: number): void {
+    q.insertEvent.run(generalId, ownerUserId, kind, JSON.stringify(payload), now);
+    // Per owner, on each of its inserts (one indexed lookup): a shared id counter decides nothing.
+    const cut = q.pruneCutoff.get(ownerUserId, GENERAL_EVENTS_KEEP) as { id: number } | undefined;
+    if (cut) {
+      q.pruneEvents.run(ownerUserId, cut.id);
+      q.setFloor.run(ownerUserId, cut.id);
+    }
+
+    notify(ownerUserId);
+  }
+
   function appendTurnEvent(turnId: string, now: number): void {
     const row = q.turnById.get(turnId) as TurnRow | undefined;
     if (!row) return;
-    const id = Number(q.insertEvent.run(row.general_id, row.owner_user_id, 'general_turn', JSON.stringify(turnView(toTurn(row))), now).lastInsertRowid);
-    // Per owner, on each of its inserts (one indexed lookup): a shared id counter decides nothing.
-    const cut = q.pruneCutoff.get(row.owner_user_id, GENERAL_EVENTS_KEEP) as { id: number } | undefined;
-    if (cut) {
-      q.pruneEvents.run(row.owner_user_id, cut.id);
-      q.setFloor.run(row.owner_user_id, cut.id);
-    }
+    appendEvent(row.general_id, row.owner_user_id, 'general_turn', turnView(toTurn(row)), now);
+  }
 
-    notify(row.owner_user_id);
+  /** `general_brief` (design 11.1): the spoken text of a new plan version, in the write's transaction. */
+  function appendBriefEvent(plan: Plan, now: number): void {
+    const inst = q.instanceById.get(plan.generalId) as { owner_user_id: string } | undefined;
+    if (!inst) return;
+    appendEvent(plan.generalId, inst.owner_user_id, 'general_brief', planBrief(plan), now);
   }
 
   function readShadowByIdem(planId: string, idemKey: string): ShadowReplay | null {
@@ -721,6 +733,7 @@ export function createGeneralStore(db: GeneralDb) {
         );
         writeSteps(plan.id, plan.steps);
         const seq = appendTransition(plan.id, plan.version, null, plan.state, actor, 'submit', now);
+        appendBriefEvent(stripPrev(readPlan(plan.id)!), now);
         return { kind: 'ok' as const, seq };
       }, () => ({ kind: 'conflict' as const }));
     },
@@ -760,7 +773,9 @@ export function createGeneralStore(db: GeneralDb) {
         q.deleteSteps.run(next.id);
         writeSteps(next.id, next.steps);
         const seq = appendTransition(next.id, next.version, cur.state, 'draft', input.actor, 'revise', input.now);
-        return { kind: 'ok' as const, plan: stripPrev(readPlan(next.id)!), seq };
+        const plan = stripPrev(readPlan(next.id)!);
+        appendBriefEvent(plan, input.now);
+        return { kind: 'ok' as const, plan, seq };
       }, busyConflict(input.planId));
     },
 

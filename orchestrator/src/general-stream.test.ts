@@ -233,3 +233,44 @@ test('fix1 Nr. 6: two people writing in turn are both pruned (wrong: pruning on 
     assert.equal(n, GENERAL_EVENTS_KEEP, p.userId);
   }
 });
+
+test('p13s7codex2 H3: creating and revising a plan sends general_brief with the spoken text of that version (wrong: only general_turn is ever emitted)', async () => {
+  mode('on');
+  const { deriveScope, scopeDigest } = await import('./general/scope.js');
+  const { planBrief } = await import('./general/brief.js');
+  const me = person();
+  const base = await serve({ kind: 'session', userId: me.userId });
+  const s = await openStream(base);
+  const step = (id: string, title: string) => ({
+    id, title, kind: 'research' as const, repo: null, repoPath: null, targetBranch: null, baseSha: null,
+    paths: [], agentName: null, acceptance: 'the notes name three options. More detail follows.', dependsOn: [], userOverride: null, taskId: null,
+  });
+  const steps = [step('s1', 'Compare the options')];
+  const scope = deriveScope({ goal: 'Pick a sync library', steps, dependencies: [] });
+  const planId = `gp_${randomUUID()}`;
+  const plan = {
+    id: planId, generalId: me.generalId, goal: 'Pick a sync library', state: 'draft' as const, version: 1, evidenceSetId: null,
+    scope, scopeDigest: scopeDigest(scope), steps, blockedReason: null, followsPlanId: null,
+  };
+  assert.equal(generalStore.insertPlan(plan, { kind: 'general', id: me.generalId }, Date.now()).kind, 'ok');
+  const f1 = await s.next();
+  assert.ok(f1, 'a brief arrives');
+  assert.equal(f1.event, 'general_brief');
+  const p1 = f1.data.payload as { planId: string; version: number; spoken: string };
+  assert.deepEqual(p1, { planId, version: 1, spoken: planBrief(plan).spoken });
+  assert.match(p1.spoken, /Compare the options/);
+  assert.doesNotMatch(p1.spoken, /More detail/, 'one sentence of acceptance');
+
+  const r = generalStore.revisePlan({
+    planId, expectedVersion: 1, edit: { steps: [step('s1', 'Compare the options'), step('s2', 'Write the decision')] },
+    actor: { kind: 'general', id: me.generalId }, now: Date.now(),
+  });
+  assert.equal(r.kind, 'ok');
+  const f2 = await s.next();
+  assert.ok(f2 && f2.id! > f1.id!);
+  assert.equal(f2.event, 'general_brief');
+  const p2 = f2.data.payload as { version: number; spoken: string };
+  assert.equal(p2.version, 2);
+  assert.match(p2.spoken, /2\) Write the decision/);
+  s.close();
+});
