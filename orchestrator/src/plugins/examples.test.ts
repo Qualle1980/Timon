@@ -74,6 +74,37 @@ test('plugin-quota-monitor: keeps the last measure when a probe fails', async ()
   assert.equal(quotaShouldKeepPolling([]), true);
 });
 
+test('plugin-quota-monitor: a shared entry whose source is gone keeps the other entries polling (wrong: "disconnected" stops every gauge)', async () => {
+  const values = new Map<string, unknown>();
+  const ctx = { storage: { kv: {
+    get: async (key: string) => values.get(key),
+    set: async (key: string, value: unknown) => { values.set(key, value); },
+  } } };
+  const usage = { windows: { five_hour: { utilization: 20, resets_at: '2026-09-04T18:00:00Z' } }, extra: null };
+  // The server's answer for ChatGPT Plan without Codex installed (usage.ts sharedUsageFor).
+  const gone = await preserveLastUsage(ctx, {
+    backend: 'chatgpt-plan', available: false, usage: null, reason: 'usage_source_unavailable', sharedWith: 'codex',
+  }, 1000);
+  assert.equal(gone.state, 'source_unavailable');
+  const claude = await preserveLastUsage(ctx, { backend: 'claude', available: true, usage, connected: true }, 1000);
+  assert.equal(quotaShouldKeepPolling([gone, claude]), true, 'the connected Claude gauge keeps refreshing');
+});
+
+test('plugin-quota-monitor: a stale entry keeps the provider read time, not the collection time (wrong: "last read" = when a cache hit was collected)', async () => {
+  const values = new Map<string, unknown>();
+  const ctx = { storage: { kv: {
+    get: async (key: string) => values.get(key),
+    set: async (key: string, value: unknown) => { values.set(key, value); },
+  } } };
+  const readAt = '2026-11-27T09:05:00.000Z';
+  const usage = { windows: { five_hour: { utilization: 40, resets_at: '2026-11-27T12:00:00Z' } }, extra: null, read_at: readAt };
+  // Read by Codex at 09:05, collected (from its cache) at 09:06, then a forced refresh fails.
+  await preserveLastUsage(ctx, { backend: 'chatgpt-plan', available: true, usage, sharedWith: 'codex', readAt }, Date.parse('2026-11-27T09:06:00.000Z'));
+  const stale = await preserveLastUsage(ctx, { backend: 'chatgpt-plan', available: false, usage: null, error: 'wham/usage 502', sharedWith: 'codex' }, Date.parse('2026-11-27T09:07:00.000Z'));
+  assert.equal(stale.state, 'stale');
+  assert.equal(stale.staleAt, Date.parse(readAt));
+});
+
 /** Installs a folder of `examples/` the way `timon plugin add` would. */
 function installExample(root: string, folder: string, pkgName: string): void {
   const dest = join(root, 'node_modules', pkgName);

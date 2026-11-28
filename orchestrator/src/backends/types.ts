@@ -262,6 +262,9 @@ export type AccountUsage = {
     currency?: string;
     disabled_reason?: string | null;
   } | null;
+  /** ISO time the provider was actually asked, when the probe keeps a cache:
+   *  a cached answer then still tells how old its figures are. */
+  read_at?: string;
 };
 
 /**
@@ -420,6 +423,13 @@ export type BackendProfile = {
   slugPrefixes?: string[];
   /** Served by a third-party provider rather than a first-party CLI (UI badge). */
   custom?: boolean;
+  /**
+   * Id of the backend whose usage probe measures THIS profile's quota, when both
+   * draw on one pool (ChatGPT Plan and Codex share the ChatGPT account's). The
+   * quota list then reuses that probe instead of a second reader of the same
+   * figures. Only consulted when this profile has no probe of its own.
+   */
+  usageFrom?: string;
   /**
    * How this backend is billed / authenticated, to display as-is in the
    * agent editor. DECLARATIVE on purpose: it is the only way to have a

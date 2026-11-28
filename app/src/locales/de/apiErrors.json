@@ -104,6 +104,22 @@
     "general_decision_invalid": "Die Entscheidung war nicht lesbar. Öffne den Plan erneut und entscheide dort.",
     "general_step_invalid": "Ein Schritt des Plans würde einen Task anlegen, den du nicht anlegen darfst. Der General muss ihn ändern.",
     "general_repo_agent_mismatch": "Kein Agent arbeitet im Ordner dieses Projekts. Richte zuerst einen für das Projekt ein.",
-    "general_inventory_failed": "Die Code-Suche wurde nicht fertig. Der General versucht es erneut."
+    "general_inventory_failed": "Die Code-Suche wurde nicht fertig. Der General versucht es erneut.",
+    "vault_off": "Der Obsidian-Tresor ist nicht eingerichtet. Wähle seinen Ordner in den Einstellungen (Pfad des Obsidian-Tresors).",
+    "vault_failed": "Der Obsidian-Tresor konnte diese Anfrage nicht ausführen.",
+    "vault_refused": "Der Obsidian-Tresor hat diese Änderung abgelehnt.",
+    "vault_proposal_not_found": "Diesen Tresor-Vorschlag gibt es nicht mehr.",
+    "vault_proposal_stale": "Die Notiz hat sich seit dem Vorschlag geändert. Bitte um einen neuen Vorschlag.",
+    "vault_proposal_decided": "Über diesen Tresor-Vorschlag wurde schon entschieden.",
+    "vault_changed": "Der Tresor-Ordner hat sich seit dem Vorschlag geändert. Bitte um einen neuen Vorschlag.",
+    "vault_delete_blocked": "Notizen im Tresor zu löschen ist hier nicht erlaubt.",
+    "vault_path_outside_vault": "Dieser Pfad liegt außerhalb des Obsidian-Tresors.",
+    "vault_path_protected": "Dieser Teil des Tresors ist geschützt und kann nicht geändert werden.",
+    "vault_path_invalid": "Das ist kein gültiger Notizpfad im Tresor.",
+    "vault_content_invalid": "Der Inhalt der Notiz ist ungültig.",
+    "vault_content_too_large": "Die Notiz ist zu groß für einen Vorschlag.",
+    "vault_no_change": "Der Vorschlag würde die Notiz nicht ändern.",
+    "vault_rationale_required": "Sag, warum sich die Notiz ändern soll: Ein Vorschlag braucht einen Grund.",
+    "vault_secret_detected": "Die Notiz scheint ein Geheimnis zu enthalten und wurde nicht vorgeschlagen. Entferne es und versuche es erneut."
   }
 }

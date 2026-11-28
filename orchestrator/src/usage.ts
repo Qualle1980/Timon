@@ -24,7 +24,9 @@
 
 import {
   backendCatalog,
+  deniedUsageProbe,
   getBackend,
+  isBackendName,
   type AccountUsage,
   type Backend,
   type BackendName,
@@ -33,6 +35,7 @@ import {
 } from './backends/index.js';
 import { isUsageNotSignedInError, type UsageNotSignedInCode } from './backends/usage-error.js';
 import { listBackendAccountsFor } from './backends/accounts.js';
+import { isAccountInstanceId } from './backends/instance-id.js';
 import type { DbViewer } from './users/owned.js';
 import type { UsageEntry, UsageCollector } from './plugins/contract/usage.js';
 export type { UsageEntry, UsageCollector } from './plugins/contract/usage.js';
@@ -82,7 +85,11 @@ export async function getBackendUsage(
   return probeBackend(backend, forceGranted(backend.name, options));
 }
 
-async function probeBackend(backend: Backend, force: boolean): Promise<UsageReport> {
+/** What a probe needs: a name and, when there is one, the probe itself. A
+ *  `Backend` is one; so is the read-only probe of a denied backend. */
+type UsageSource = Pick<Backend, 'name' | 'accountUsage'>;
+
+async function probeBackend(backend: UsageSource, force: boolean): Promise<UsageReport> {
   if (!backend.accountUsage) {
     return {
       backend: backend.name,
@@ -147,6 +154,63 @@ function entryOf(item: CatalogBackend): Omit<UsageEntry, 'available' | 'usage'> 
   };
 }
 
+/** The source of a shared entry, or null when it cannot be read right now
+ *  (uninstalled, switched off, no credentials): never the default backend
+ *  instead. A backend denied for work (`TIMON_DENIED_BACKENDS`) is still read
+ *  through its usage probe alone: the gauge starts nothing, and the denied
+ *  backend stays out of the registry, so no mission can reach it this way. */
+function usageSource(source: string): UsageSource | null {
+  if (isBackendName(source)) {
+    try {
+      return getBackend(source);
+    } catch {
+      return null;
+    }
+  }
+  const probe = deniedUsageProbe(source);
+  return probe ? { name: source, accountUsage: probe } : null;
+}
+
+/** Whether `viewer` may see `source` itself: a subscription account they may
+ *  not use does not exist for them, through a shared entry neither. */
+function sourceVisible(source: string, visible: ReadonlySet<string>): boolean {
+  const entry = backendCatalog().find((candidate) => candidate.id === source);
+  // An account instance that is not in the catalogue right now (its backend
+  // off or denied) has no owner to check against: treated as not visible, so
+  // its id never leaks.
+  if (!entry) return !isAccountInstanceId(source);
+  return !entry.account || visible.has(entry.account.id);
+}
+
+/**
+ * Usage of an entry that draws on another backend's quota (`usageFrom`, set by
+ * the catalogue only when the entry has no probe of its own): the SOURCE's
+ * probe, through the same path as the source's own entry, so its cache (Codex:
+ * 60 s per sign-in) serves both and the pool is read once. The figures keep
+ * this entry's identity, with `sharedWith` naming whose they are.
+ */
+async function sharedUsageFor(item: CatalogBackend, source: string, force: boolean): Promise<UsageEntry> {
+  const base = { ...entryOf(item), sharedWith: source };
+  const backend = usageSource(source);
+  // No `connected: false`: no sign-in would bring this source back, and a
+  // disconnected entry stops the monitor's polling of every other entry.
+  if (!backend) return { ...base, available: false, usage: null, reason: USAGE_SOURCE_UNAVAILABLE };
+  try {
+    const report = await probeBackend(backend, force);
+    if (!report.supported) return { ...base, available: false, usage: null };
+    if (!report.connected) return { ...base, available: false, usage: null, connected: false, reason: report.reason };
+    // The time of the underlying reading (a cached one included); a probe that
+    // keeps no record of it was read just now.
+    const readAt = report.usage.read_at ?? new Date().toISOString();
+    return { ...base, available: true, usage: report.usage, connected: true, readAt };
+  } catch (error) {
+    return { ...base, available: false, usage: null, error: (error as Error).message };
+  }
+}
+
+/** `UsageEntry.reason` of a shared entry whose source backend is not active. */
+export const USAGE_SOURCE_UNAVAILABLE = 'usage_source_unavailable';
+
 /**
  * Usage of one catalogue entry. Exported for the tests, and because it states
  * the precedence in one place: the dialect probe FIRST, a plugin collector
@@ -156,11 +220,21 @@ function entryOf(item: CatalogBackend): Omit<UsageEntry, 'available' | 'usage'> 
  * measurement is temporarily failing, which would silently swap a real outage
  * for a third party's numbers.
  */
-export async function collectUsageFor(item: CatalogBackend, options?: UsageProbeOptions): Promise<UsageEntry> {
+export async function collectUsageFor(
+  item: CatalogBackend,
+  options?: UsageProbeOptions,
+  visible: ReadonlySet<string> = new Set(),
+): Promise<UsageEntry> {
   const base = entryOf(item);
+  // A source the viewer may not see: no figures and no name of it, the same
+  // answer as an entry without any probe. Checked BEFORE the floor, so such a
+  // viewer cannot use up the refresh of someone who may see it.
+  if (item.usageFrom && !sourceVisible(item.usageFrom, visible)) return { ...base, available: false, usage: null };
   // Decided once: the dialect probe and the collector below are two ways of
-  // measuring the same entry, not two refreshes.
-  const force = forceGranted(item.id, options);
+  // measuring the same entry, not two refreshes. The floor belongs to what is
+  // probed: a shared entry and its source hit one endpoint, so they share it.
+  const force = forceGranted(item.usageFrom ?? item.id, options);
+  if (item.usageFrom) return sharedUsageFor(item, item.usageFrom, force);
   try {
     if (item.accountUsage) {
       const report = await probeBackend(getBackend(item.id as BackendName), force);
@@ -215,7 +289,7 @@ function visibleAccounts(viewer: DbViewer | null | undefined): Set<string> {
 export async function collectUsage(viewer: DbViewer | null = null, options?: UsageProbeOptions): Promise<UsageEntry[]> {
   const visible = visibleAccounts(viewer);
   const items = backendCatalog().filter((entry) => !entry.account || visible.has(entry.account.id));
-  const entries = await Promise.all(items.map((item) => collectUsageFor(item, options)));
+  const entries = await Promise.all(items.map((item) => collectUsageFor(item, options, visible)));
   return entries.filter((entry, index) => !items[index]!.account || entry.available || entry.error !== undefined);
 }
 
@@ -227,6 +301,7 @@ export async function collectBackendUsage(
   options?: UsageProbeOptions,
 ): Promise<UsageEntry | null> {
   const item = backendCatalog().find((candidate) => candidate.id === backend);
-  if (!item || (item.account && !visibleAccounts(viewer).has(item.account.id))) return null;
-  return collectUsageFor(item, options);
+  const visible = visibleAccounts(viewer);
+  if (!item || (item.account && !visible.has(item.account.id))) return null;
+  return collectUsageFor(item, options, visible);
 }

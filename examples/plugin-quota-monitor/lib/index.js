@@ -38,7 +38,10 @@ export async function preserveLastUsage(ctx, entry, at) {
   const risk = usageRisk(entry.usage)
   const key = `${LATEST_PREFIX}${entry.backend}`
   if (entry.available && risk !== null) {
-    await ctx.storage.kv.set(key, { at, usage: entry.usage, risk })
+    // The provider's read time when it says one (a cached reading keeps the
+    // time it was read): a stale entry later shows when the figures were
+    // true, not when the monitor last collected them.
+    await ctx.storage.kv.set(key, { at: readTime(entry) ?? at, usage: entry.usage, risk })
     return { ...entry, risk, state: 'available', stale: false }
   }
   if (entry.error) {
@@ -59,9 +62,20 @@ export async function preserveLastUsage(ctx, entry, at) {
     risk,
     state: entry.available ? 'available'
       : entry.connected === false ? 'disconnected'
+      // The pool is read through another backend that is not here. Not
+      // "disconnected": no sign-in brings it back, and the polling of every
+      // other entry must go on.
+      : entry.reason === 'usage_source_unavailable' ? 'source_unavailable'
       : entry.error ? 'unavailable' : 'unsupported',
     stale: false,
   }
+}
+
+/** Epoch ms of the reading an entry carries (`readAt` of a shared entry, else
+ *  the probe's `read_at`), or null when it names none. */
+function readTime(entry) {
+  const value = Date.parse(entry.readAt ?? entry.usage?.read_at ?? '')
+  return Number.isFinite(value) ? value : null
 }
 
 /** Keep polling while a probe can still change. A missing CLI session will

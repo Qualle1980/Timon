@@ -79,6 +79,29 @@ export function namespaceDescription(names) {
  * @typedef {{ tools: Array<Record<string, unknown>>; byName: Map<string, HostToolDescriptor> }} OfferedTools
  */
 
+/** Look-around and back-references: the API's regex engine refuses them (invalid_json_schema). */
+const UNSUPPORTED_PATTERN = /\(\?<?[=!]|\\[1-9]|\\k</;
+
+/**
+ * The copy of a host tool's schema sent to the API: a `pattern` the API cannot parse is left
+ * out. Only the wire copy changes — the host still validates every call against its own schema.
+ * @param {unknown} schema
+ * @returns {unknown}
+ */
+export function wireSchema(schema) {
+  if (Array.isArray(schema)) return schema.map(wireSchema);
+  if (!isObject(schema)) return schema;
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === 'pattern' && typeof value === 'string' && UNSUPPORTED_PATTERN.test(value)) continue;
+    out[key] = key === 'properties' && isObject(value)
+      ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, wireSchema(v)]))
+      : wireSchema(value);
+  }
+  return out;
+}
+
 /**
  * Map host descriptors to the top-level `tools` array. A descriptor whose name
  * the route would refuse is left out (and so is unknown to the model).
@@ -93,7 +116,8 @@ export function toResponsesTools(descriptors) {
   const functions = [];
   for (const d of descriptors) {
     if (!d || typeof d.name !== 'string' || !NAME_PATTERN.test(d.name) || byName.has(d.name)) continue;
-    const { $schema: _dialect, ...parameters } = isObject(d.inputSchema) ? d.inputSchema : { type: 'object' };
+    const { $schema: _dialect, ...raw } = isObject(d.inputSchema) ? d.inputSchema : { type: 'object' };
+    const parameters = /** @type {Record<string, unknown>} */ (wireSchema(raw));
     byName.set(d.name, d);
     functions.push({
       type: 'function',
