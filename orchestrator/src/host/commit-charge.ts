@@ -29,8 +29,10 @@ export function parseCommitCharge(stdout: string): number | null {
   try { parsed = JSON.parse(stdout); } catch { return null; }
   if (!parsed || typeof parsed !== 'object') return null;
   const row = parsed as Record<string, unknown>;
-  const total = Number(row.TotalVirtualMemorySize);
-  const free = Number(row.FreeVirtualMemory);
+  // Only real numbers: `Number(null)` is 0 free and would read as a full commit limit.
+  const total = row.TotalVirtualMemorySize;
+  const free = row.FreeVirtualMemory;
+  if (typeof total !== 'number' || typeof free !== 'number') return null;
   if (!Number.isFinite(total) || !Number.isFinite(free) || total <= 0 || free < 0 || free > total) return null;
   return Math.round(((total - free) / total) * 1000) / 10;
 }

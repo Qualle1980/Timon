@@ -13,6 +13,7 @@ import {
   type TaskType,
 } from './db.js';
 import { BackendExhaustedError, MissionStoppedError, ReviewNotIndependentError, spawnAgent, canSpawnMission, killAgent } from './agent.js';
+import { reserveStart } from './admission.js';
 import { CwdUnusableError } from './cwd-check.js';
 import { taskProjectSlug } from './task-project.js';
 import { bus } from './bus.js';
@@ -1363,9 +1364,14 @@ async function dispatch(): Promise<void> {
     // along the loop).
     const adm2 = canSpawnMission();
     if (!adm2.ok) {
+      // The tasks still waiting get their row now, not on a later tick that may admit them.
+      noteHeldBackTasks(adm2);
       console.log(`[dispatcher] stopping tick (${spawned} spawned): ${adm2.reason}`);
       break;
     }
+    // Reserved in the same synchronous step as the check: a workflow node or a
+    // wake preparing in parallel cannot take this slot before the mission is live.
+    const releaseSlot = reserveStart();
 
     const taskId = task.id;
     const brief = `${task.title}${task.description ? '\n\n' + task.description : ''}`;
@@ -1673,6 +1679,7 @@ async function dispatch(): Promise<void> {
         reportInterruptionOutcome(task, 'crash', outcome, `spawn failed: ${msg}`, 'spawn');
       }
     } finally {
+      releaseSlot();
       liveClaims.delete(claim);
     }
   }

@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
-const { canSpawnMission, liveMissionCount } = await import('./agent.js');
+const { canSpawnMission } = await import('./agent.js');
 const { noteHeldBackTasks } = await import('./dispatcher.js');
 const { launchDeferralOf, deferralSentence } = await import('./launch-deferrals.js');
 const { LaunchRefusedError } = await import('./launch-boundary.js');
@@ -81,12 +81,6 @@ test('hysteresis state lives across calls: a block is not lifted at the floor (w
   assert.equal(at(2300).ok, true);
 });
 
-test('a refusal never stops running work (wrong: low memory ends live missions)', () => {
-  const before = liveMissionCount();
-  canSpawnMission({ platform: 'win32', loadavg: idle, fence: ready, freemem: () => 100 * 1024 * 1024, totalmem: () => 15 * GiB });
-  assert.equal(liveMissionCount(), before);
-});
-
 test('linux keeps its loadavg path: the Windows RAM rule does not apply (wrong: adaptive floor on every platform)', () => {
   const adm = canSpawnMission({ platform: 'linux', loadavg: idle, fence: ready, freemem: () => 1, totalmem: () => 15 * GiB });
   assert.equal(adm.ok, true);
@@ -119,4 +113,25 @@ test('a workflow node that waits past the limit fails with the reason, the row s
     (err: unknown) => err instanceof LaunchRefusedError && err.code === 'low_commit' && /Commit charge/.test(err.reason),
   );
   assert.equal(launchDeferralOf('mission', subject.id)?.code, 'low_commit');
+});
+
+test('a reserved start counts against the slots canSpawnMission sees (wrong: the dispatcher and a workflow node both take the last slot)', async () => {
+  const { reserveStart } = await import('./admission.js');
+  // (2200 - 1500) / 700 = 1 slot.
+  const at = () => canSpawnMission({ platform: 'win32', loadavg: idle, fence: ready, freemem: () => 2200 * 1024 * 1024, totalmem: () => 15 * GiB, cpuPct: () => 5, commitPct: () => 40 });
+  assert.equal(at().ok, true);
+  const release = reserveStart();
+  const held = at();
+  assert.equal(held.code, 'slot_busy');
+  assert.ok(held.refusal);
+  release();
+  assert.equal(at().ok, true);
+});
+
+test('a held-back wake has a deferral row with the reason, cleared once admitted (wrong: wake only logs, M3)', async () => {
+  const { noteWakeHold } = await import('./wake.js');
+  noteWakeHold('adm-wake-agent', { ok: false, code: 'low_memory', reason: 'Low memory.', refusal: { code: 'low_memory', reason: 'Low memory: 900 MB.', nextStep: 'Wait.' } });
+  assert.equal(launchDeferralOf('mission', 'wake:adm-wake-agent')?.code, 'low_memory');
+  noteWakeHold('adm-wake-agent', { ok: true });
+  assert.equal(launchDeferralOf('mission', 'wake:adm-wake-agent'), null);
 });

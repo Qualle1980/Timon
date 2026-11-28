@@ -67,6 +67,8 @@ import { composePrompt } from './prompt-presentation.js';
  *
  * Wiring: `startWake()` at boot, after `startRecovery()` / `startDispatcher()`.
  */
+import { reserveStart } from './admission.js';
+import { clearLaunchDeferral, recordLaunchDeferral } from './launch-deferrals.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { bus, type BusEvent } from './bus.js';
@@ -874,6 +876,7 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
   // Back-pressure (anti-freeze): at the global cap / under overload, defer and
   // retry in BACKPRESSURE_RETRY_MS (the recurring sweep retries too).
   const adm = canSpawnMission();
+  noteWakeHold(agent, adm);
   if (!adm.ok) {
     st.backpressureRetries += 1;
     recordWakeEvidence(
@@ -937,6 +940,9 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
   ], digest.presentation.segments);
   const prompt = composed.text;
   const ownerUserId = deliveryOwner(deliverable);
+  // Reserved in the same synchronous run as the admitting check above (nothing
+  // awaited in between), until the mission is live or its launch failed.
+  const releaseSlot = reserveStart();
   try {
     // Resume only if (a) the agent does not already have an active mission (otherwise
     // collision on the --resume transcript) AND (b) its backend knows how to resume
@@ -1022,7 +1028,21 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
       `spawn-fail:${agent}:${deliverable.map((m) => m.id).sort().join(',')}:${st.spawnFailures + 1}`,
     );
     recordSpawnFailure(agent, st, deliverable, err);
+  } finally {
+    releaseSlot();
   }
+}
+
+/**
+ * A wake held back by the launch boundary has a `launch_deferrals` row with
+ * the reason (subject `wake:<agent>`); an admitted one drops it. A hold that is
+ * not a launch refusal (the global cap) keeps its wake evidence only.
+ */
+export function noteWakeHold(agent: string, adm: ReturnType<typeof canSpawnMission>): void {
+  const id = `wake:${agent}`;
+  if (adm.ok) { clearLaunchDeferral('mission', id); return; }
+  if (!adm.refusal) return;
+  recordLaunchDeferral({ subjectKind: 'mission', subjectId: id, code: adm.refusal.code, reason: adm.refusal.reason, nextStep: adm.refusal.nextStep });
 }
 
 function agentExists(agent: string): boolean {

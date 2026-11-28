@@ -226,3 +226,90 @@ test('commit sampler: one fixed command, cached, low frequency, unknown on failu
   const linux = createCommitSampler({ platform: 'linux', now: () => 0, intervalMs: 30_000, exec: async () => { throw new Error('never'); } });
   assert.equal(linux.read(), null);
 });
+
+test('commit parsing: a null, missing or non-numeric field is unknown, never 100 % (wrong: Number(null) = 0 free)', () => {
+  assert.equal(parseCommitCharge('{"TotalVirtualMemorySize": 20000000, "FreeVirtualMemory": null}'), null);
+  assert.equal(parseCommitCharge('{"TotalVirtualMemorySize": 20000000}'), null);
+  assert.equal(parseCommitCharge('{"TotalVirtualMemorySize": null, "FreeVirtualMemory": 5}'), null);
+  assert.equal(parseCommitCharge('{"TotalVirtualMemorySize": "20000000", "FreeVirtualMemory": ""}'), null);
+  assert.equal(parseCommitCharge('{"TotalVirtualMemorySize": 20000000, "FreeVirtualMemory": true}'), null);
+});
+
+test('maxParallel 0 never refuses an idle machine (wrong: allowedParallel 0)', () => {
+  const [d] = run([{ running: 0 }], { ...L, maxParallel: 0 });
+  assert.equal(d!.info.allowedParallel, 1);
+  assert.equal(d!.result.ok, true);
+});
+
+test('reservations: a start counts from the admission decision until it is released (wrong: two parallel starts both see the last slot)', async () => {
+  const { reserveStart, pendingStartCount, awaitAdmission, currentAdmission } = await import('./admission.js');
+  const deps = { platform: 'win32' as const, freemem: () => 2200 * 1024 * 1024, totalmem: () => 15_000 * 1024 * 1024, cpuPct: () => 5, commitPct: () => 40 };
+  // (2200 - 1500) / 700 = 1 slot.
+  const base = pendingStartCount();
+  const check = () => currentAdmission(deps, pendingStartCount() - base);
+  let sleeps = 0;
+  const first = await awaitAdmission({ kind: 'mission', id: 'res-a' }, check, { reserve: true, sleep: async () => { sleeps += 1; } });
+  assert.equal(pendingStartCount() - base, 1);
+  let releaseSecond: (() => void) | null = null;
+  await awaitAdmission({ kind: 'mission', id: 'res-b' }, check, {
+    reserve: true, pollMs: 1,
+    sleep: async () => { sleeps += 1; if (sleeps === 1) first(); },
+  }).then((r) => { releaseSecond = r; });
+  assert.equal(sleeps, 1, 'the second start waited for the first slot');
+  assert.equal(pendingStartCount() - base, 1);
+  first(); // idempotent: a second release does not free a slot that is not its own
+  assert.equal(pendingStartCount() - base, 1);
+  releaseSecond!();
+  assert.equal(pendingStartCount() - base, 0);
+  const r = reserveStart();
+  assert.equal(pendingStartCount() - base, 1);
+  r(); r();
+  assert.equal(pendingStartCount() - base, 0);
+});
+
+test('awaitAdmission gives up before launching once the subject is no longer wanted, and drops its row (wrong: launch, then kill)', async () => {
+  const { awaitAdmission, AdmissionWithdrawnError, pendingStartCount } = await import('./admission.js');
+  const { launchDeferralOf } = await import('./launch-deferrals.js');
+  const base = pendingStartCount();
+  let wanted = true;
+  const answers = [{ ok: false as const, code: 'low_memory' as const, reason: 'Low memory.', nextStep: 'Wait.' }, { ok: true as const }];
+  await assert.rejects(
+    awaitAdmission({ kind: 'mission', id: 'wd-a' }, () => answers.shift()!, {
+      reserve: true, stillWanted: () => wanted,
+      sleep: async () => { assert.equal(launchDeferralOf('mission', 'wd-a')?.code, 'low_memory'); wanted = false; },
+    }),
+    (err: unknown) => err instanceof AdmissionWithdrawnError,
+  );
+  assert.equal(pendingStartCount() - base, 0, 'no slot kept');
+  assert.equal(launchDeferralOf('mission', 'wd-a'), null);
+});
+
+test('startInFlight marks a subject while its start is under way (wrong: the reconciler sees a node without mission as lost)', async () => {
+  const { startInFlight, isStartInFlight } = await import('./admission.js');
+  assert.equal(isStartInFlight('run:n'), false);
+  const done = startInFlight('run:n');
+  const twice = startInFlight('run:n');
+  assert.equal(isStartInFlight('run:n'), true);
+  done();
+  assert.equal(isStartInFlight('run:n'), true, 'still one start under way');
+  twice(); twice();
+  assert.equal(isStartInFlight('run:n'), false);
+});
+
+test('schema: resume below block, maxParallel at least 1, otherwise a clear refusal (wrong: settings that block forever or flap)', async () => {
+  const { HostResourcesSchema } = await import('./config/schema.js');
+  const bad = (v: object, re: RegExp) => {
+    const r = HostResourcesSchema.safeParse(v);
+    assert.equal(r.success, false, JSON.stringify(v));
+    assert.match(JSON.stringify(r.error!.issues), re);
+  };
+  bad({ maxCommitPct: 88, resumeCommitPct: 95 }, /resumeCommitPct must be below maxCommitPct/);
+  bad({ resumeCommitPct: 90 }, /resumeCommitPct must be below maxCommitPct \(88\)/);
+  bad({ maxCpuPct: 70 }, /resumeCpuPct must be below maxCpuPct/);
+  bad({ maxParallel: 0 }, /maxParallel/);
+  bad({ maxParallel: 1.5 }, /maxParallel/);
+  bad({ hysteresisMb: -1 }, /hysteresisMb/);
+  bad({ maxCommitPct: 120 }, /maxCommitPct/);
+  assert.equal(HostResourcesSchema.safeParse({ maxCpuPct: 95, resumeCpuPct: 80, maxParallel: 1 }).success, true);
+  assert.equal(HostResourcesSchema.safeParse({}).success, true);
+});

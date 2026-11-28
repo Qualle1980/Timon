@@ -118,7 +118,7 @@ import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './m
 import { missionReviewIndependenceRefusal, reviewIndependenceRefusal } from './review-independence-chain.js';
 import { hostFenceStatus, missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { decideLaunchHere, gateTurn, refuseLaunch } from './launch-gate.js';
-import { admissionRefusal, awaitAdmission, currentAdmission, type AdmissionDeps } from './admission.js';
+import { admissionRefusal, awaitAdmission, currentAdmission, pendingStartCount, startInFlight, type AdmissionDeps } from './admission.js';
 import type { LaunchDecision, LaunchRefusal } from './launch-boundary.js';
 import type { FenceStatus } from './host/fence.js';
 import { getHost, type Host } from './host/index.js';
@@ -744,7 +744,8 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
     return { ok: false, reason: `high load (load1=${ld.load1.toFixed(2)} > threshold ${ld.threshold.toFixed(2)})` };
   }
   const platform = deps.platform ?? process.platform;
-  const admission = currentAdmission(deps, live);
+  // Starts admitted but still preparing count as running: two of them cannot take the same last slot.
+  const admission = currentAdmission(deps, live + pendingStartCount());
   // P16a-2: the callers (dispatcher, wake) start unattended work. The launch
   // boundary would refuse it anyway; asked here, the spawner defers instead of
   // creating a mission that cannot start.
@@ -2011,6 +2012,53 @@ export async function spawnAgent(
   source?: Source,
   opts: SpawnOptions = {},
 ): Promise<string> {
+  if (!opts.workflow) return spawnAgentNow(agentName, mission, source, opts);
+  // D7: a workflow node is unattended work like the dispatcher's: it waits on
+  // the same admission (free RAM, commit, CPU, slots) instead of starting into
+  // a machine that is out of memory. The wait is a `launch_deferrals` row, the
+  // node is marked as a start under way (the reconciler leaves it alone), the
+  // slot is reserved at the admitting check, and a run cancelled or a node
+  // finished meanwhile gives up before anything launches.
+  assertLicensedExecution(licenseState());
+  assertBackendEnabled(opts.backendOverride ?? loadConfig(agentName).backend);
+  const { runId, nodeId } = opts.workflow;
+  const subjectId = nodeId ? `${runId}:${nodeId}` : runId;
+  const attempt = nodeId ? workflowNodeAttempt(runId, nodeId) : null;
+  const stillWanted = (): boolean => {
+    const run = dbApi.getWorkflowRun(runId);
+    if (!run || !['running', 'waiting'].includes(run.status)) return false;
+    if (!nodeId) return true;
+    const now = workflowNodeAttempt(runId, nodeId);
+    return now != null && now.attempt === attempt?.attempt && now.status === 'running' && !now.mission_id;
+  };
+  const done = startInFlight(subjectId);
+  try {
+    const release = await awaitAdmission({ kind: 'mission', id: subjectId }, () => currentAdmission({}, liveMissionCount() + pendingStartCount()), { reserve: true, stillWanted });
+    try {
+      return await spawnAgentNow(agentName, mission, source, opts);
+    } finally {
+      release();
+    }
+  } finally {
+    done();
+  }
+}
+
+/** The latest attempt of a workflow node: what a waiting start still belongs to. */
+function workflowNodeAttempt(runId: string, nodeId: string): { attempt: number; status: string; mission_id: string | null } | null {
+  let best: { attempt: number; status: string; mission_id: string | null } | null = null;
+  for (const row of dbApi.listWorkflowRunNodes(runId)) {
+    if (row.node_id === nodeId && (!best || row.attempt > best.attempt)) best = row;
+  }
+  return best;
+}
+
+async function spawnAgentNow(
+  agentName: string,
+  mission: string,
+  source: Source | undefined,
+  opts: SpawnOptions,
+): Promise<string> {
   assertLicensedExecution(licenseState());
   assertBackendEnabled(opts.backendOverride ?? loadConfig(agentName).backend);
   // HARD last-resort circuit breaker. `canSpawnMission()` (soft cap) is
@@ -2029,12 +2077,6 @@ export async function spawnAgent(
       `spawn circuit breaker: ${live} live missions ≥ absolute ceiling ${HARD_MAX_LIVE} ` +
       `(soft cap ${GLOBAL_MAX_LIVE()}). Spawn refused to prevent overheating.`,
     );
-  }
-  // D7: a workflow node is unattended work like the dispatcher's: it waits on
-  // the same admission (free RAM, commit, CPU, slots) instead of starting into
-  // a machine that is out of memory. The wait is a `launch_deferrals` row.
-  if (opts.workflow) {
-    await awaitAdmission({ kind: 'mission', id: `${opts.workflow.runId}:${opts.workflow.nodeId}` }, () => currentAdmission({}, liveMissionCount()));
   }
   // Canonicalize the casing BEFORE creating the mission: the mission
   // row, wake routing (key = agent_name), UI grouping and config/prompt

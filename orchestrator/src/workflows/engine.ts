@@ -13,6 +13,7 @@ import { abortPluginExecutors, executePluginWorkflowNode, pluginExecutorActive }
 import { PluginIntegrationError } from '../plugins/integration-primitives.js';
 import { contextValue, interpolateTemplate } from './template.js';
 import { parseAgentOutput, spawnWorkflowAgent, workflowAgentName } from './nodes/agent.js';
+import { AdmissionWithdrawnError, isStartInFlight } from '../admission.js';
 import { deleteAgent, isStopping, killAgent, upsertAgent } from '../agent.js';
 import type { AgentConfig } from '../agent-config.js';
 import { MemoryRuleError, checkMemoryRule } from '../memory-rule-add.js';
@@ -538,7 +539,15 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         const workflow = dbApi.getWorkflow(run.workflow_id)!;
         // Every agent node is a sub-agent of the pilot (decision of 20/10/2026):
         // a precise task in its own mission, whose result reports to the pilot.
-        const missionId = await spawnWorkflowAgent({ parentMissionId: context.coordinatorMissionId, ownerUserId: run.owner_user_id, runId, nodeId, slug: workflow.slug, node, context: context as unknown as Record<string, unknown>, skillId: node.type === 'skill' ? String(node.config.skillId) : undefined, extraSkillIds: node.config.completion === 'explicit' ? ['timon-workflow'] : [] });
+        let missionId: string;
+        try {
+          missionId = await spawnWorkflowAgent({ parentMissionId: context.coordinatorMissionId, ownerUserId: run.owner_user_id, runId, nodeId, slug: workflow.slug, node, context: context as unknown as Record<string, unknown>, skillId: node.type === 'skill' ? String(node.config.skillId) : undefined, extraSkillIds: node.config.completion === 'explicit' ? ['timon-workflow'] : [] });
+        } catch (caught) {
+          // Cancelled, finished or retried while it waited for admission: nothing
+          // launched, and the node's row now belongs to whoever ended it.
+          if (caught instanceof AdmissionWithdrawnError) return;
+          throw caught;
+        }
         if (!['running', 'waiting'].includes(dbApi.getWorkflowRun(runId)?.status ?? '')) {
           killAgent(missionId, { source: 'workflow: run no longer active', detail: `run ${runId}, node ${nodeId}` });
           return;
@@ -598,6 +607,8 @@ export async function reconcile() {
       if (timeout > 0 && node.started_at && node.started_at + timeout <= Date.now()) {
         finishAgentNode(row.id, node.node_id, 'timeout', 'node timeout');
       } else if (node.mission_id && dbApi.getMission(node.mission_id)?.status === 'running') continue;
+      // Its mission start is under way in this process (waiting for admission or launching).
+      else if (!node.mission_id && isStartInFlight(`${row.id}:${node.node_id}`)) continue;
       else {
         finishAgentNode(row.id, node.node_id, 'error', 'reconciled after restart', {}, 'failed', 'restart_interrupted');
       }

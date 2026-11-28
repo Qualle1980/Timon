@@ -20,6 +20,7 @@ import { config } from './config/load.js';
 import { LaunchRefusedError, decideLaunch, type AdmissionResult } from './launch-boundary.js';
 import { clearLaunchDeferral, recordLaunchDeferral, type DeferralSubject } from './launch-deferrals.js';
 import { commitChargePct } from './host/commit-charge.js';
+import { DEFAULT_ADMISSION_LIMITS, type AdmissionLimits } from './admission-defaults.js';
 
 const MB = 1024 * 1024;
 
@@ -38,39 +39,7 @@ export type AdmissionSample = {
   workerMb?: number | null;
 };
 
-export type AdmissionLimits = {
-  /** null = the RAM signal is off (a test's explicit override only; config null means the default). */
-  minFreeRamMb: number | null;
-  hysteresisMb: number;
-  maxCommitPct: number;
-  resumeCommitPct: number;
-  maxCpuPct: number;
-  resumeCpuPct: number;
-  minHoldMs: number;
-  reserveMb: number;
-  perWorkerMbDefault: number;
-  maxParallel: number;
-  /** Window of the CPU median. */
-  cpuWindowMs: number;
-};
-
-/**
- * Defaults for a 15 GiB laptop. PRELIMINARY: they are to be set from the L0
- * measurement (`tools/resmon`), not kept as guessed.
- */
-export const DEFAULT_ADMISSION_LIMITS: AdmissionLimits = {
-  minFreeRamMb: 1500,
-  hysteresisMb: 700,
-  maxCommitPct: 88,
-  resumeCommitPct: 82,
-  maxCpuPct: 90,
-  resumeCpuPct: 75,
-  minHoldMs: 20_000,
-  reserveMb: 1500,
-  perWorkerMbDefault: 700,
-  maxParallel: 4,
-  cpuWindowMs: 45_000,
-};
+export { DEFAULT_ADMISSION_LIMITS, type AdmissionLimits } from './admission-defaults.js';
 
 type ConfiguredResources = Partial<{ [K in keyof AdmissionLimits]: AdmissionLimits[K] | null }> | undefined;
 
@@ -170,7 +139,8 @@ export function decideAdmission(
   }
   const need = perWorkerMb ?? limits.perWorkerMbDefault;
   const fit = Math.floor((sample.freeRamMb - limits.reserveMb) / need);
-  const allowedParallel = Math.min(limits.maxParallel, Math.max(1, Number.isFinite(fit) ? fit : limits.maxParallel));
+  // Never below one: an idle machine always takes one start (and a zero bound never blocks for good).
+  const allowedParallel = Math.max(1, Math.min(limits.maxParallel, Number.isFinite(fit) ? fit : limits.maxParallel));
 
   const next: AdmissionState = { ram, commit, cpu, cpuWindow, baselineUsedMb, perWorkerMb };
   const info: AdmissionInfo = {
@@ -326,27 +296,99 @@ export function currentAdmission(d: AdmissionDeps, running: number): AdmissionRe
   return sourceAdmission();
 }
 
+// ── starts under way ──────────────────────────────────────────────────────
+
+/**
+ * Starts admitted but not yet registered as live missions: the admission
+ * counts them as running, so two starts that are both preparing (worktree,
+ * provider checks, process launch) cannot take the same last slot. Each
+ * reservation is released once, when its start is live or has failed.
+ */
+let pendingStarts = 0;
+
+export function pendingStartCount(): number {
+  return pendingStarts;
+}
+
+/** Takes one slot now; the returned release is idempotent. */
+export function reserveStart(): () => void {
+  pendingStarts += 1;
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    pendingStarts = Math.max(0, pendingStarts - 1);
+  };
+}
+
+/**
+ * Subjects (a workflow run's node) whose start is under way in this process:
+ * waiting in admission or preparing its launch. The workflow reconciler leaves
+ * such a node alone instead of reading "running, no mission" as interrupted.
+ * In memory on purpose: after a restart the wait is gone, and the node is
+ * then correctly interrupted.
+ */
+const inFlight = new Map<string, number>();
+
+export function startInFlight(id: string): () => void {
+  inFlight.set(id, (inFlight.get(id) ?? 0) + 1);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    const n = (inFlight.get(id) ?? 1) - 1;
+    if (n <= 0) inFlight.delete(id); else inFlight.set(id, n);
+  };
+}
+
+export function isStartInFlight(id: string): boolean {
+  return inFlight.has(id);
+}
+
+/** The subject of a wait no longer wants to start (run cancelled, node finished or retried). */
+export class AdmissionWithdrawnError extends Error {
+  constructor(readonly subjectId: string) {
+    super(`start of ${subjectId} withdrawn while it waited for admission`);
+    this.name = 'AdmissionWithdrawnError';
+  }
+}
+
+/** Poll and limit of a workflow node's admission wait (tests shorten the poll). */
+export const admissionTiming = { pollMs: 15_000, timeoutMs: 15 * 60_000 };
+
 /**
  * Waits until a new start is admitted (a workflow node's mission, D7): while
  * held back, the subject has a `launch_deferrals` row with the reason; past
- * `timeoutMs` it fails with that reason and the row stays.
+ * `timeoutMs` it fails with that reason and the row stays. With `reserve`, the
+ * slot is taken in the same synchronous step as the admitting check, and the
+ * returned function releases it. `stillWanted` is asked before every check: a
+ * subject that is no longer wanted gives up BEFORE anything launches.
  */
 export async function awaitAdmission(
   subject: { kind: DeferralSubject; id: string },
   check: () => AdmissionResult,
-  opts: { pollMs?: number; timeoutMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
-): Promise<void> {
-  const pollMs = opts.pollMs ?? 15_000;
-  const timeoutMs = opts.timeoutMs ?? 15 * 60_000;
+  opts: {
+    pollMs?: number; timeoutMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number;
+    reserve?: boolean; stillWanted?: () => boolean;
+  } = {},
+): Promise<() => void> {
+  const pollMs = opts.pollMs ?? admissionTiming.pollMs;
+  const timeoutMs = opts.timeoutMs ?? admissionTiming.timeoutMs;
   const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref?.()));
   const started = now();
   let recorded = false;
   for (;;) {
+    if (opts.stillWanted && !opts.stillWanted()) {
+      if (recorded) clearLaunchDeferral(subject.kind, subject.id);
+      throw new AdmissionWithdrawnError(subject.id);
+    }
     const r = check();
     if (r.ok) {
+      // Same synchronous step as the check: nobody else can take this slot in between.
+      const release = opts.reserve ? reserveStart() : () => {};
       if (recorded) clearLaunchDeferral(subject.kind, subject.id);
-      return;
+      return release;
     }
     const refusal = admissionRefusal(r);
     recordLaunchDeferral({ subjectKind: subject.kind, subjectId: subject.id, ...refusal });
