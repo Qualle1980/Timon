@@ -65,7 +65,7 @@ function overlaps(file: string, pattern: string): boolean {
     }
     return false;
   }
-  return file === pattern || file.startsWith(`${pattern}/`);
+  return file === pattern || file.startsWith(`${pattern}/`); // portability: git pathspecs always use "/", compared not opened
 }
 
 export function baseDriftVerdict(input: BaseDriftInput): BaseDriftVerdict {
