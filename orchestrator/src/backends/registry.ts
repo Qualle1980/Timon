@@ -1259,10 +1259,11 @@ export function installedProfiles(): readonly BackendProfile[] {
 /**
  * Backends whose usage probe starts no process: it reads the sign-in file and
  * calls the provider over HTTPS. Only these are probed while denied. A probe
- * that starts the provider's CLI (Copilot) would run the very process the deny
- * list forbids, so a backend is added here only after its probe was read.
+ * that starts the provider's CLI (Copilot, Codex app-server) would run the very
+ * process the deny list forbids, so a backend is added here only after its
+ * probe was read. Codex left this set when its gauge moved to `codex app-server`.
  */
-const PROCESS_FREE_USAGE_PROBES: ReadonlySet<string> = new Set(['codex']);
+const PROCESS_FREE_USAGE_PROBES: ReadonlySet<string> = new Set();
 
 /**
  * Read-only usage probe of a profile that is installed but denied for work

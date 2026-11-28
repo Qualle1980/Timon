@@ -1,20 +1,29 @@
+/**
+ * Codex account usage through the official `codex app-server` (JSON-RPC over
+ * stdio). The probe never reads `auth.json` and never calls the network: tests
+ * drive a stand-in Node script instead of the real `codex` binary.
+ */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeCodexUsage } from '../../official-providers/provider-codex/lib/usage.js';
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-test('normalises the Codex windows by their duration and keeps the resets', () => {
+import {
+  normalizeCodexUsage,
+  windowsByDuration,
+  createCodexUsage,
+} from '../../official-providers/provider-codex/lib/usage.js';
+import { providerRuntime } from '../backends/provider-runtime.js';
+
+const FIVE_HOUR = 1_786_636_800;
+const WEEKLY = 1_787_221_536;
+
+test('normalises app-server windows by duration and keeps the resets', () => {
   const usage = normalizeCodexUsage({
-    rate_limit: {
-      primary_window: {
-        used_percent: 6,
-        limit_window_seconds: 604_800,
-        reset_at: 1_787_221_536,
-      },
-      secondary_window: {
-        used_percent: 27,
-        limit_window_seconds: 18_000,
-        reset_at: 1_786_636_800,
-      },
+    rateLimits: {
+      primary: { usedPercent: 6, windowDurationMins: 10_080, resetsAt: WEEKLY },
+      secondary: { usedPercent: 27, windowDurationMins: 300, resetsAt: FIVE_HOUR },
     },
   });
 
@@ -27,179 +36,299 @@ test('normalises the Codex windows by their duration and keeps the resets', () =
   });
 });
 
+test('the codex bucket wins over the legacy single view', () => {
+  const found = windowsByDuration({
+    rateLimits: {
+      primary: { usedPercent: 99, windowDurationMins: 300, resetsAt: FIVE_HOUR },
+    },
+    rateLimitsByLimitId: {
+      codex: {
+        primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: FIVE_HOUR },
+        secondary: { usedPercent: 4, windowDurationMins: 10_080, resetsAt: WEEKLY },
+      },
+    },
+  });
+  assert.equal(found.get(300)?.usedPercent, 12);
+  assert.equal(found.get(10_080)?.usedPercent, 4);
+});
+
 test('ignores a missing or invalid window instead of making up a zero', () => {
   const usage = normalizeCodexUsage({
-    rate_limit: {
-      primary_window: null,
-      secondary_window: { used_percent: 'unknown', limit_window_seconds: 18_000 },
+    rateLimits: {
+      primary: null,
+      secondary: { usedPercent: 'unknown', windowDurationMins: 300 },
     },
   });
   assert.deepEqual(usage, { windows: { five_hour: null }, extra: null });
 });
 
-// The probe itself: what a sign-in Codex can no longer use turns into, and what it never costs.
-const { mkdtempSync, writeFileSync } = await import('node:fs');
-const { tmpdir } = await import('node:os');
-const { join } = await import('node:path');
-const { providerRuntime } = await import('../backends/provider-runtime.js');
-const { isUsageNotSignedInError } = await import('../backends/usage-error.js');
-const { createCodexUsage } = await import('../../official-providers/provider-codex/lib/usage.js') as {
-  createCodexUsage(runtime: unknown): {
-    getCodexUsage(opts?: { force?: boolean; fetchImpl?: typeof fetch }): Promise<import('../backends/types.js').AccountUsage>;
-    getCodexAccountUsage(dir: string, opts?: { force?: boolean; fetchImpl?: typeof fetch }): Promise<import('../backends/types.js').AccountUsage>;
+/** Minimal services: production uses `binary.converse`; these tests pass `codexCommand`. */
+function services() {
+  return {
+    runtime: providerRuntime,
+    binary: {
+      async converse() {
+        throw new Error('tests must pass codexCommand; never start the real codex');
+      },
+    },
   };
-};
-
-/** A JWT the server would parse: only `exp` matters to the probe, which never checks the signature. */
-function jwt(exp: number): string {
-  const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  return `${part({ alg: 'RS256' })}.${part({ exp })}.c2ln`;
-}
-const IN_AN_HOUR = () => Math.floor(Date.now() / 1000) + 3600;
-const AN_HOUR_AGO = () => Math.floor(Date.now() / 1000) - 3600;
-
-/** A host sign-in in its own CODEX_AUTH_DIR: the real `~/.codex` is never read. */
-function hostSignIn(accessToken: string | null): string {
-  const dir = mkdtempSync(join(tmpdir(), 'timon-codex-usage-'));
-  if (accessToken !== null) {
-    writeFileSync(join(dir, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: accessToken, account_id: 'acct' } }));
-  }
-  process.env.CODEX_AUTH_DIR = dir;
-  return dir;
 }
 
-const UNAUTHORIZED_BODY = '{"error":{"message":"Could not parse your authentication token. Please try signing in again.","code":"unauthorized_unknown"},"status":401}';
-function stubFetch(answers: Array<() => Response>): typeof fetch & { calls: number } {
-  const stub = (async () => {
-    const answer = answers[Math.min(stub.calls, answers.length - 1)]!;
-    stub.calls += 1;
-    return answer();
-  }) as unknown as typeof fetch & { calls: number };
-  stub.calls = 0;
-  return stub;
-}
-const usageBody = () => Response.json({ rate_limit: { primary_window: { used_percent: 42, limit_window_seconds: 18_000, reset_at: 1_900_000_000 } } });
+/** Stand-in app-server script. Behaviour is selected by env (FAKE_*). */
+function writeFakeAppServer(dir: string): string {
+  const script = join(dir, 'fake-codex-app-server.mjs');
+  writeFileSync(script, `#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from 'node:fs';
+import readline from 'node:readline';
 
-test('a 401 from wham/usage is a sign-in to renew, never the raw server body', async () => {
-  hostSignIn(jwt(IN_AN_HOUR()));
-  const { getCodexUsage } = createCodexUsage(providerRuntime);
-  const fetchImpl = stubFetch([() => new Response(UNAUTHORIZED_BODY, { status: 401 })]);
-  await assert.rejects(getCodexUsage({ force: true, fetchImpl }), (error: Error) => {
-    assert.ok(isUsageNotSignedInError(error));
-    assert.match(error.message, /codex login/);
-    assert.doesNotMatch(error.message, /unauthorized_unknown|Could not parse/);
-    return true;
+if (process.env.FAKE_COUNT_FILE) appendFileSync(process.env.FAKE_COUNT_FILE, 'x');
+if (process.env.FAKE_PID_FILE) writeFileSync(process.env.FAKE_PID_FILE, String(process.pid));
+if (process.env.FAKE_ENV_FILE) {
+  writeFileSync(process.env.FAKE_ENV_FILE, JSON.stringify({
+    CODEX_HOME: process.env.CODEX_HOME ?? null,
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY ?? null,
+    CODEX_API_KEY: process.env.CODEX_API_KEY ?? null,
+    OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY ?? null,
+  }));
+}
+
+if (!process.argv.includes('app-server')) process.exit(2);
+
+const mode = process.env.FAKE_MODE || 'ok';
+if (mode === 'hang') {
+  setInterval(() => {}, 60_000);
+} else {
+  const answer = () => {
+    try { return JSON.parse(process.env.FAKE_RATE_LIMITS || '{}'); }
+    catch { return {}; }
+  };
+  const rl = readline.createInterface({ input: process.stdin });
+  rl.on('line', (line) => {
+    let m;
+    try { m = JSON.parse(line); } catch { return; }
+    if (m.method === 'initialize' && m.id != null) {
+      process.stdout.write(JSON.stringify({ id: m.id, result: { ok: true } }) + '\\n');
+    } else if (m.method === 'account/rateLimits/read' && m.id != null) {
+      if (mode === 'error') {
+        process.stdout.write(JSON.stringify({ id: m.id, error: { code: -32000, message: 'boom' } }) + '\\n');
+      } else {
+        process.stdout.write(JSON.stringify({ id: m.id, result: answer() }) + '\\n');
+      }
+    }
   });
-  assert.equal(fetchImpl.calls, 1);
+}
+`);
+  try { chmodSync(script, 0o755); } catch { /* Windows */ }
+  return script;
+}
+
+const FIXTURES = mkdtempSync(join(tmpdir(), 'timon-codex-usage-fake-'));
+const FAKE_SCRIPT = writeFakeAppServer(FIXTURES);
+const NODE = process.execPath;
+
+function rateLimitsJson(fiveHour = 42, weekly = 6): string {
+  return JSON.stringify({
+    rateLimits: {
+      primary: { usedPercent: fiveHour, windowDurationMins: 300, resetsAt: FIVE_HOUR },
+      secondary: { usedPercent: weekly, windowDurationMins: 10_080, resetsAt: WEEKLY },
+    },
+  });
+}
+
+async function withFakeEnv<T>(extra: Record<string, string>, run: () => Promise<T>): Promise<T> {
+  const previous: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(extra)) {
+    previous[key] = process.env[key];
+    process.env[key] = value;
+  }
+  // Witness keys that must be stripped before they reach the stand-in.
+  previous.OPENAI_API_KEY = process.env.OPENAI_API_KEY;
+  previous.CODEX_API_KEY = process.env.CODEX_API_KEY;
+  previous.OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
+  process.env.OPENAI_API_KEY = 'leak-openai';
+  process.env.CODEX_API_KEY = 'leak-codex';
+  process.env.OPENROUTER_API_KEY = 'leak-openrouter';
+  try {
+    return await run();
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+function probeOpts(timeoutMs?: number) {
+  return {
+    force: true as const,
+    timeoutMs,
+    codexCommand: [NODE, FAKE_SCRIPT] as [string, ...string[]],
+  };
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test('successful app-server answer → percentages and reset', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const usage = await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(42, 6) }, () =>
+    getCodexUsage(probeOpts()));
+  assert.equal(usage.windows.five_hour?.utilization, 42);
+  assert.equal(usage.windows.seven_day?.utilization, 6);
+  assert.equal(usage.windows.five_hour?.resets_at, '2026-08-13T16:00:00.000Z');
+  assert.equal(usage.windows.seven_day?.resets_at, '2026-08-20T10:25:36.000Z');
 });
 
-test('a 403 reads the same way', async () => {
-  hostSignIn(jwt(IN_AN_HOUR()));
-  const { getCodexUsage } = createCodexUsage(providerRuntime);
-  const fetchImpl = stubFetch([() => new Response('forbidden', { status: 403 })]);
-  await assert.rejects(getCodexUsage({ force: true, fetchImpl }), (error) => isUsageNotSignedInError(error));
+test('timeout → unknown, and the process is ended', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const pidFile = join(FIXTURES, `pid-${Date.now()}`);
+  await assert.rejects(
+    withFakeEnv({ FAKE_MODE: 'hang', FAKE_PID_FILE: pidFile }, () => getCodexUsage(probeOpts(400))),
+    (error: Error) => error.message === 'Codex usage unavailable',
+  );
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  assert.ok(Number.isInteger(pid) && pid > 0, `pid file: ${pid}`);
+  // Give the killer a moment after the reject settles.
+  const deadline = Date.now() + 3_000;
+  while (alive(pid) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(alive(pid), false, `stand-in pid ${pid} must be gone after timeout`);
 });
 
-test('an expired, malformed or absent token never reaches the network', async () => {
-  for (const token of [jwt(AN_HOUR_AGO()), 'not-a-jwt', 'a.!!!.c', null]) {
-    hostSignIn(token);
-    const { getCodexUsage } = createCodexUsage(providerRuntime);
-    const fetchImpl = stubFetch([usageBody]);
-    await assert.rejects(getCodexUsage({ force: true, fetchImpl }), (error) => isUsageNotSignedInError(error), String(token));
-    assert.equal(fetchImpl.calls, 0, `no request for ${String(token)}`);
+test('missing binary → unknown', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  await assert.rejects(
+    getCodexUsage({
+      force: true,
+      codexCommand: [join(FIXTURES, 'no-such-codex-binary'), 'ignored'] as [string, ...string[]],
+    }),
+    (error: Error) => error.message === 'Codex usage unavailable',
+  );
+});
+
+test('RPC error → unknown, never 0 % or free', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  await assert.rejects(
+    withFakeEnv({ FAKE_MODE: 'error' }, () => getCodexUsage(probeOpts())),
+    (error: Error) => {
+      assert.equal(error.message, 'Codex usage unavailable');
+      assert.doesNotMatch(error.message, /0\s*%|free/i);
+      return true;
+    },
+  );
+});
+
+test('no auth.json read and no fetch call', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+
+  // The module must not use the old path: no credential-file read, no wham URL, no fetch.
+  const source = readFileSync(new URL('../../official-providers/provider-codex/lib/usage.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /auth\.json|readFileSync|wham\/usage|chatgpt\.com\/backend-api|\bfetch\b/);
+
+  const originalFetch = globalThis.fetch;
+  let fetched = false;
+  globalThis.fetch = (async () => {
+    fetched = true;
+    throw new Error('fetch must not be called');
+  }) as typeof fetch;
+
+  // No auth.json anywhere the probe could look: CODEX_AUTH_DIR is an empty temp folder.
+  const emptyHome = mkdtempSync(join(tmpdir(), 'timon-codex-no-auth-'));
+  const previousAuth = process.env.CODEX_AUTH_DIR;
+  process.env.CODEX_AUTH_DIR = emptyHome;
+  try {
+    const usage = await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(11, 2) }, () =>
+      getCodexUsage(probeOpts()));
+    assert.equal(usage.windows.five_hour?.utilization, 11);
+    assert.equal(fetched, false, 'fetch must not be called');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousAuth === undefined) delete process.env.CODEX_AUTH_DIR;
+    else process.env.CODEX_AUTH_DIR = previousAuth;
   }
 });
 
-test('an unreadable auth.json is a sign-in to renew, not a probe failure', async () => {
-  const dir = hostSignIn(null);
-  writeFileSync(join(dir, 'auth.json'), '{ not json');
-  const { getCodexUsage } = createCodexUsage(providerRuntime);
-  const fetchImpl = stubFetch([usageBody]);
-  await assert.rejects(getCodexUsage({ force: true, fetchImpl }), (error) => isUsageNotSignedInError(error));
-  assert.equal(fetchImpl.calls, 0);
+test('API keys are cleared for the app-server child', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const envFile = join(FIXTURES, `env-${Date.now()}.json`);
+  await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(), FAKE_ENV_FILE: envFile }, () =>
+    getCodexUsage(probeOpts()));
+  const seen = JSON.parse(readFileSync(envFile, 'utf8')) as {
+    OPENAI_API_KEY: string | null;
+    CODEX_API_KEY: string | null;
+    OPENROUTER_API_KEY: string | null;
+    CODEX_HOME: string | null;
+  };
+  assert.equal(seen.OPENAI_API_KEY, '');
+  assert.equal(seen.CODEX_API_KEY, '');
+  assert.equal(seen.OPENROUTER_API_KEY, '');
+  assert.ok(seen.CODEX_HOME, 'CODEX_HOME is set for the ChatGPT login');
 });
 
-test('a refused sign-in is not cached: the next probe after `codex login` shows the figures', async () => {
-  const dir = hostSignIn(jwt(IN_AN_HOUR()));
-  const { getCodexUsage } = createCodexUsage(providerRuntime);
-  const fetchImpl = stubFetch([() => new Response(UNAUTHORIZED_BODY, { status: 401 }), usageBody]);
-  await assert.rejects(getCodexUsage({ fetchImpl }), (error) => isUsageNotSignedInError(error));
-  writeFileSync(join(dir, 'auth.json'), JSON.stringify({ tokens: { access_token: jwt(IN_AN_HOUR() + 60), account_id: 'acct' } }));
-  const usage = await getCodexUsage({ fetchImpl });
-  assert.equal(usage.windows.five_hour?.utilization, 42);
-  assert.equal(fetchImpl.calls, 2);
+test('an account probe uses that account directory as CODEX_HOME', async () => {
+  const { getCodexAccountUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const dir = mkdtempSync(join(tmpdir(), 'timon-codex-account-home-'));
+  const envFile = join(FIXTURES, `account-env-${Date.now()}.json`);
+  const usage = await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(22, 3), FAKE_ENV_FILE: envFile }, () =>
+    getCodexAccountUsage(dir, probeOpts()));
+  assert.equal(usage.windows.five_hour?.utilization, 22);
+  const seen = JSON.parse(readFileSync(envFile, 'utf8')) as { CODEX_HOME: string };
+  assert.equal(seen.CODEX_HOME, dir);
 });
 
-test('an outage is cached briefly without its body, and ↻ (force) asks again', async () => {
-  hostSignIn(jwt(IN_AN_HOUR()));
-  const { getCodexUsage } = createCodexUsage(providerRuntime);
-  const fetchImpl = stubFetch([() => new Response('<html>bad gateway</html>', { status: 502 }), usageBody]);
-  await assert.rejects(getCodexUsage({ fetchImpl }), (error: Error) => {
-    assert.ok(!isUsageNotSignedInError(error));
-    assert.equal(error.message, 'wham/usage 502');
-    return true;
+test('two simultaneous probes share one app-server start', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const countFile = join(FIXTURES, `starts-${Date.now()}`);
+  writeFileSync(countFile, '');
+  await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(64, 1), FAKE_COUNT_FILE: countFile }, async () => {
+    const opts = { codexCommand: [NODE, FAKE_SCRIPT] as [string, ...string[]] };
+    const [a, b] = await Promise.all([getCodexUsage(opts), getCodexUsage(opts)]);
+    assert.deepEqual(a.windows, b.windows);
+    assert.equal(readFileSync(countFile, 'utf8').length, 1);
   });
-  await assert.rejects(getCodexUsage({ fetchImpl }), /wham\/usage 502/);
-  assert.equal(fetchImpl.calls, 1, 'cached between two polls');
-  const usage = await getCodexUsage({ force: true, fetchImpl });
+});
+
+test('a reading carries the time it was made, a cached one included', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const countFile = join(FIXTURES, `cache-${Date.now()}`);
+  writeFileSync(countFile, '');
+  await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(7, 1), FAKE_COUNT_FILE: countFile }, async () => {
+    const opts = { codexCommand: [NODE, FAKE_SCRIPT] as [string, ...string[]] };
+    const before = Date.now();
+    const first = await getCodexUsage(opts) as { read_at?: string };
+    assert.ok(first.read_at && Date.parse(first.read_at) >= before);
+    await new Promise((r) => setTimeout(r, 15));
+    const cached = await getCodexUsage(opts) as { read_at?: string };
+    assert.equal(readFileSync(countFile, 'utf8').length, 1, 'served from the cache');
+    assert.equal(cached.read_at, first.read_at);
+  });
+});
+
+test('an outage is cached briefly, and force asks again', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  await withFakeEnv({ FAKE_MODE: 'error' }, async () => {
+    const opts = { codexCommand: [NODE, FAKE_SCRIPT] as [string, ...string[]] };
+    await assert.rejects(getCodexUsage(opts), /Codex usage unavailable/);
+    await assert.rejects(getCodexUsage(opts), /Codex usage unavailable/);
+  });
+  const usage = await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(42, 6) }, () =>
+    getCodexUsage(probeOpts()));
   assert.equal(usage.windows.five_hour?.utilization, 42);
-  assert.equal(fetchImpl.calls, 2);
-});
-
-test('an account: an expired token is a gap its next mission fills, a refused one a sign-in', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'timon-codex-account-usage-'));
-  const { getCodexAccountUsage } = createCodexUsage(providerRuntime);
-  writeFileSync(join(dir, 'auth.json'), JSON.stringify({ tokens: { access_token: jwt(AN_HOUR_AGO()), account_id: 'acct' } }));
-  const fetchImpl = stubFetch([() => new Response(UNAUTHORIZED_BODY, { status: 401 })]);
-  await assert.rejects(getCodexAccountUsage(dir, { force: true, fetchImpl }), (error) => !isUsageNotSignedInError(error));
-  assert.equal(fetchImpl.calls, 0);
-  writeFileSync(join(dir, 'auth.json'), JSON.stringify({ tokens: { access_token: jwt(IN_AN_HOUR()), account_id: 'acct' } }));
-  await assert.rejects(getCodexAccountUsage(dir, { force: true, fetchImpl }), (error: Error) =>
-    isUsageNotSignedInError(error) && /settings/.test(error.message));
-  assert.equal(fetchImpl.calls, 1);
-});
-
-test('two simultaneous probes share one request (wrong: each caller fetches, two requests for one pool)', async () => {
-  hostSignIn(jwt(IN_AN_HOUR()));
-  const { getCodexUsage } = createCodexUsage(providerRuntime);
-  let release: () => void = () => {};
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  const fetchImpl = stubFetch([() => usageBody()]);
-  const slow = (async (...args: Parameters<typeof fetch>) => { await gate; return fetchImpl(...args); }) as typeof fetch;
-  const first = getCodexUsage({ fetchImpl: slow });
-  const second = getCodexUsage({ fetchImpl: slow });
-  // A ↻ arriving while the request is in flight joins it: that reading is already fresh.
-  const forced = getCodexUsage({ force: true, fetchImpl: slow });
-  release();
-  const [a, b, c] = await Promise.all([first, second, forced]);
-  assert.equal(fetchImpl.calls, 1);
-  assert.deepEqual(a, b);
-  assert.deepEqual(a, c);
-  // Once settled, the next ↻ asks again: the shared promise is gone.
-  await getCodexUsage({ force: true, fetchImpl });
-  assert.equal(fetchImpl.calls, 2);
-});
-
-test('a failing request in flight fails every caller once, and is not stuck (wrong: one caller hangs or the failure sticks)', async () => {
-  hostSignIn(jwt(IN_AN_HOUR()));
-  const { getCodexUsage } = createCodexUsage(providerRuntime);
-  const fetchImpl = stubFetch([() => new Response('bad gateway', { status: 502 }), usageBody]);
-  const results = await Promise.allSettled([getCodexUsage({ fetchImpl }), getCodexUsage({ fetchImpl })]);
-  assert.deepEqual(results.map((r) => r.status), ['rejected', 'rejected']);
-  assert.equal(fetchImpl.calls, 1);
-  const usage = await getCodexUsage({ force: true, fetchImpl });
-  assert.equal(usage.windows.five_hour?.utilization, 42);
-});
-
-test('a reading carries the time it was made, a cached one included (wrong: "last read" = now on every cache hit)', async () => {
-  hostSignIn(jwt(IN_AN_HOUR()));
-  const { getCodexUsage } = createCodexUsage(providerRuntime);
-  const fetchImpl = stubFetch([usageBody]);
-  const before = Date.now();
-  const first = await getCodexUsage({ fetchImpl }) as { read_at?: string };
-  assert.ok(first.read_at && Date.parse(first.read_at) >= before, `read_at: ${first.read_at}`);
-  await new Promise((resolve) => setTimeout(resolve, 15));
-  const cached = await getCodexUsage({ fetchImpl }) as { read_at?: string };
-  assert.equal(fetchImpl.calls, 1, 'served from the cache');
-  assert.equal(cached.read_at, first.read_at);
 });

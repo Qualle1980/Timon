@@ -279,7 +279,7 @@ function combineSystemAndUser(systemPrompt, message) {
  */
 export function createCodexProvider(services, log) {
     const { runtime } = services;
-    const { getCodexAccountUsage, getCodexUsage } = createCodexUsage(runtime);
+    const { getCodexAccountUsage, getCodexUsage } = createCodexUsage(services);
     /** `codex --version`, once per daemon lifetime; null when unknown. */
     let cliVersion;
     /** Where each mission's CODEX_HOME is and when its running turn started: the `result` goes looking for the rollout and the pictures there. */

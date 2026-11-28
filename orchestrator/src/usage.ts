@@ -186,7 +186,7 @@ function sourceVisible(source: string, visible: ReadonlySet<string>): boolean {
  * Usage of an entry that draws on another backend's quota (`usageFrom`, set by
  * the catalogue only when the entry has no probe of its own): the SOURCE's
  * probe, through the same path as the source's own entry, so its cache (Codex:
- * 60 s per sign-in) serves both and the pool is read once. The figures keep
+ * 5 min per sign-in) serves both and the pool is read once. The figures keep
  * this entry's identity, with `sharedWith` naming whose they are.
  */
 async function sharedUsageFor(item: CatalogBackend, source: string, force: boolean): Promise<UsageEntry> {
