@@ -290,6 +290,9 @@ export function createChatgptPlanDialect(runtime, options) {
     let turnSeq = 0;
     // P14 S2 (on): checked before every request; absent = none (off and shadow send as before).
     const budget = readBudget(host.contextBudget);
+    /** Bytes of a request with no input items (model, developer, tools): fixed per session. */
+    /** @type {number | null} */
+    let prefixBytes = null;
 
     const cancelledResult = () => {
       const base = events.resultSuccessEvent();
@@ -483,15 +486,22 @@ export function createChatgptPlanDialect(runtime, options) {
             body.parallel_tool_calls = false;
             pending = null;
             if (budget) {
-              // Never cut silently: a request that does not fit is not sent at all.
-              const requestBytes = Buffer.byteLength(JSON.stringify(body), 'utf8');
-              if (requestBytes > budget.maxRequestBytes || roundOutputBytes > budget.maxRoundOutputBytes) {
+              // Never cut silently: what this turn itself adds and cannot fit is not sent at all.
+              // History carried from earlier turns never refuses a turn (a long chat keeps
+              // answering; the host rebases it at a boundary or warns), nor does an invariant
+              // prefix already past the budget (a setting below it would refuse every turn).
+              const sized = (/** @type {import('./request.js').InputMessage[]} */ m) => Buffer.byteLength(JSON.stringify(
+                { ...buildResponsesBody({ model, developer, messages: m, ...(offered ? { tools: offered.tools } : {}) }), parallel_tool_calls: false },
+              ), 'utf8');
+              prefixBytes ??= sized([]);
+              const ownBytes = prefixBytes > budget.maxRequestBytes ? 0 : sized(messages.slice(turnStart));
+              if (ownBytes > budget.maxRequestBytes || roundOutputBytes > budget.maxRoundOutputBytes) {
                 rollback();
                 return failTurn(
                   'context_over_budget',
                   roundOutputBytes > budget.maxRoundOutputBytes
                     ? `The tool results of one round (${roundOutputBytes} bytes) exceed the context budget of ${budget.maxRoundOutputBytes} bytes; the turn was stopped.`
-                    : `The request (${requestBytes} bytes) exceeds the context budget of ${budget.maxRequestBytes} bytes; the turn was stopped.`,
+                    : `This turn's request (${ownBytes} bytes without the earlier turns) exceeds the context budget of ${budget.maxRequestBytes} bytes; the turn was stopped.`,
                 );
               }
             }

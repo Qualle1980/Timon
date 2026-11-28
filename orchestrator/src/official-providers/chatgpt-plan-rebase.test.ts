@@ -157,6 +157,19 @@ test('an oversized request is never sent: the turn ends context_over_budget and 
   driver.close();
 });
 
+test('a long chat keeps answering once its carried history passes the budget (wrong: every later turn fails over budget)', async () => {
+  const long = 'z'.repeat(1_500);
+  const { calls, fetchImpl } = scriptedFetch([() => textRound(long)]);
+  const { driver } = open(fetchImpl, { contextBudget: { maxRequestBytes: 3_000, maxRoundOutputBytes: 1_000_000 } });
+  await driver.start();
+  for (let i = 0; i < 6; i += 1) {
+    assert.equal((await driver.prompt(`turn ${i}`)).stopReason, 'end_turn', `turn ${i}`);
+  }
+  assert.equal(calls.length, 6);
+  assert.ok(Buffer.byteLength(String(calls[5]!.init.body)) > 3_000, 'the history alone is past the budget');
+  driver.close();
+});
+
 test('a round whose new tool output passes the cap ends the turn before the next request (wrong: the next round sends it)', async () => {
   const { calls, fetchImpl } = scriptedFetch([() => toolRound('call_1'), () => textRound('never')]);
   const { driver, events } = open(fetchImpl, {

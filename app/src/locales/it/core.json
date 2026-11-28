@@ -2189,6 +2189,7 @@
       "recoveryTranscript": "Conversazione registrata riprodotta su una sessione nuova (~{tokens} k token)",
       "recoverySummary": "Conversazione riprodotta su una sessione nuova come riassunto: potrebbero mancare dei dettagli",
       "recoveryTail": "Solo la fine della conversazione è stata riprodotta su una sessione nuova: manca l’inizio",
+      "recoverySeed": "Conversazione ripristinata su una sessione nuova dal registro di Timon: piani e l’ultima parte del thread; potrebbero mancare dettagli più vecchi",
       "recoveryNone": "Nessuna cronologia registrata: il contesto precedente è perso, l’agente parte senza",
       "titleModel": "Passaggio di modello",
       "titleBackend": "Passaggio di backend",

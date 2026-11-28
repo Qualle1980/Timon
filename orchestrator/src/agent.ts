@@ -109,7 +109,7 @@ import { settingBool, settingNum } from './settings.js';
 import { contextMode } from './context/mode.js';
 import type { SessionSeed } from './backends/types.js';
 import {
-  buildSessionSeed, contextBudget, planTransitionSeq, rebaseDue, rebaseThresholdBytes, seedOnStart, type EndedTurn,
+  buildSessionSeed, contextBudget, planTransitionInTurn, rebaseDue, rebaseThresholdBytes, seedOnStart, type EndedTurn,
 } from './context/turn-context.js';
 import { copyRequestMeasure, createContextMeasureQueue, createContextMeasureStore, type ContextMeasureQueue } from './context/measure-store.js';
 import { missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
@@ -3937,9 +3937,9 @@ function seededRecovery(backendId: string): boolean {
 
 /** P14 S2: the size of the last request each live remote session sent (mode on). */
 const contextLastRequestBytes = new WeakMap<RunningAgent, number>();
-/** P14 S2: the plan transition each mission was last rebased at. */
-const contextRebasePlanSeq = new Map<string, number>();
 const rebaseUnsupportedWarned = new Set<string>();
+/** P14 S2: sessions already warned that their carried history passed the budget. */
+const overBudgetWarned = new WeakSet<RunningAgent>();
 
 export type BoundaryRebase = 'rebased' | 'skipped' | 'unsupported' | 'refused';
 
@@ -3952,17 +3952,18 @@ export type BoundaryRebase = 'rebased' | 'skipped' | 'unsupported' | 'refused';
 export async function rebaseAtBoundary(
   missionId: string,
   generalId: string,
-  ended: EndedTurn & { readonly answerEventId: number | null },
+  /** `fromMs`/`toMs`: when the turn began (launch, else receipt) and when it settled. */
+  ended: EndedTurn & { readonly answerEventId: number | null; readonly fromMs: number; readonly toMs: number },
 ): Promise<BoundaryRebase> {
   if (contextMode() !== 'on') return 'skipped';
   const live = running.get(missionId);
   const idle = (): boolean => running.get(missionId) === live && !!live?.session && !live.turnActive
     && !live.session.hasQueuedTurn && !backendSwitches.has(missionId) && !live.terminationIntent;
   if (!live || !idle()) return 'skipped';
-  const planSeq = planTransitionSeq(generalId);
   const lastRequestBytes = contextLastRequestBytes.get(live) ?? null;
+  const planInTurn = ended.kind !== 'person' && planTransitionInTurn(generalId, ended.fromMs, ended.toMs);
   if (!rebaseDue({
-    ended, planSeq, lastPlanSeq: contextRebasePlanSeq.get(missionId) ?? 0, lastRequestBytes,
+    ended, planTransitionInTurn: planInTurn, lastRequestBytes,
     thresholdBytes: rebaseThresholdBytes(), retryPending: turnRetryPending(missionId),
   })) return 'skipped';
   const driver = live.session!.driver;
@@ -3977,9 +3978,8 @@ export async function rebaseAtBoundary(
   const { seed, text } = await buildSessionSeed(missionId, through);
   // Built off the turn path: a turn that started meanwhile keeps its history.
   if (!idle() || !(await driver.rebase(seed))) return idle() ? 'refused' : 'skipped';
-  contextRebasePlanSeq.set(missionId, planSeq);
   contextLastRequestBytes.delete(live);
-  const payload = { through_event_id: through, seed_bytes: Buffer.byteLength(text, 'utf8'), request_bytes_before: lastRequestBytes, plan_seq: planSeq };
+  const payload = { through_event_id: through, seed_bytes: Buffer.byteLength(text, 'utf8'), request_bytes_before: lastRequestBytes, trigger: ended.kind === 'person' ? 'person_turn' : 'plan_transition' };
   const row = dbApi.insertEvent(missionId, 'context_rebase', payload);
   bus.publish({ kind: 'event', missionId, type: 'context_rebase', timestamp: row.timestamp, payload });
   return 'rebased';
@@ -6803,6 +6803,7 @@ function openMissionSession(
     isUnattended: hostToolMissionUnattended,
     generalSource: generalToolSource,
   });
+  const budget = contextBudget();
   const host: RemoteSessionHost = {
     ...(hostTools ? { tools: hostTools.tools, callTool: hostTools.callTool } : {}),
     // P12 S7: same predicate as the host tools; a missing row counts as unattended.
@@ -6837,10 +6838,17 @@ function openMissionSession(
     // P14 S2: on measures as shadow, keeps the last request size for the boundary, and sets the budget.
     ...(contextMode() === 'on' ? {
       measureRequest: (m) => {
-        if (typeof m.requestBytes === 'number') contextLastRequestBytes.set(agent, m.requestBytes);
+        if (typeof m.requestBytes === 'number') {
+          contextLastRequestBytes.set(agent, m.requestBytes);
+          // Sent unchanged (never refused for its history): said once, the boundary may rebase it.
+          if (m.requestBytes > budget.maxRequestBytes && !overBudgetWarned.has(agent)) {
+            overBudgetWarned.add(agent);
+            console.warn(`[context] mission ${missionId.slice(0, 8)}: requests carry more than the context budget (${budget.maxRequestBytes} bytes); sent unchanged`);
+          }
+        }
         recordContextMeasure(agent, m);
       },
-      contextBudget: contextBudget(),
+      contextBudget: budget,
     } : {}),
   };
   const driver = open(host);

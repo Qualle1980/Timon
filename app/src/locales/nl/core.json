@@ -2189,6 +2189,7 @@
       "recoveryTranscript": "Opgenomen gesprek opnieuw afgespeeld in een nieuwe sessie (~{tokens} k tokens)",
       "recoverySummary": "Gesprek als samenvatting opnieuw afgespeeld in een nieuwe sessie: details kunnen ontbreken",
       "recoveryTail": "Alleen het einde van het gesprek is opnieuw afgespeeld in een nieuwe sessie: het begin ontbreekt",
+      "recoverySeed": "Gesprek hersteld in een nieuwe sessie uit het verslag van Timon: plannen en het laatste deel van de draad; oudere details kunnen ontbreken",
       "recoveryNone": "Geen opgenomen geschiedenis: de eerdere context is verloren, de agent begint zonder",
       "titleModel": "Modeloverdracht",
       "titleBackend": "Backendoverdracht",

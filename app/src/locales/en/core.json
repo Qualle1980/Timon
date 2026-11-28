@@ -1983,6 +1983,7 @@
       "recoveryTranscript": "Recorded conversation replayed on a fresh session (~{tokens} k tokens)",
       "recoverySummary": "Conversation replayed on a fresh session as a summary: details may be missing",
       "recoveryTail": "Only the end of the conversation was replayed on a fresh session: the beginning is missing",
+      "recoverySeed": "Conversation restored on a fresh session from Timon's record: plans and the latest part of the thread; older details may be missing",
       "recoveryNone": "No recorded history: the earlier context is lost, the agent starts without it",
       "titleModel": "Model handover",
       "titleBackend": "Backend handover",

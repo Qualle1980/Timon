@@ -55,23 +55,32 @@ function tokensSetting(key: string, fallback: number): number {
 export type EndedTurn = { readonly kind: 'person' | 'system'; readonly state: string };
 
 /**
- * May this boundary rebase? Only after a committed turn (`answered`): a person's turn, or any
- * answered turn when a plan transition was persisted since the last rebase. Never after a
- * cancelled, failed or uncertain turn, never while Timon still replays a turn, and only when the
- * session's last request passed the threshold (between rebases the history only grows).
+ * May this boundary rebase? Only after a committed turn (`answered`): a person's turn, or a
+ * system turn in which a plan transition was persisted (bound to this boundary: a maintenance
+ * acknowledgement transitions no plan, and a transition from before its turn does not count).
+ * Never after a cancelled, failed or uncertain turn, never while Timon still replays a turn, and
+ * only when the session's last request passed the threshold (between rebases the history only grows).
  */
 export function rebaseDue(input: {
   readonly ended: EndedTurn | null;
-  readonly planSeq: number;
-  readonly lastPlanSeq: number;
+  readonly planTransitionInTurn: boolean;
   readonly lastRequestBytes: number | null;
   readonly thresholdBytes: number;
   readonly retryPending: boolean;
 }): boolean {
   const { ended } = input;
   if (!ended || ended.state !== 'answered' || input.retryPending) return false;
-  if (ended.kind !== 'person' && !(input.planSeq > input.lastPlanSeq)) return false;
+  if (ended.kind !== 'person' && !input.planTransitionInTurn) return false;
   return input.lastRequestBytes !== null && input.lastRequestBytes > input.thresholdBytes;
+}
+
+/** The START of a text within a UTF-8 byte budget, never ending inside a surrogate pair. */
+export function headBytes(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let out = text.slice(0, maxBytes);
+  while (Buffer.byteLength(out, 'utf8') > maxBytes) out = out.slice(0, Math.max(0, out.length - Math.max(1, Math.ceil(out.length * 0.05))));
+  const last = out.charCodeAt(out.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? out.slice(0, -1) : out;
 }
 
 /** The END of a text within a UTF-8 byte budget, never starting inside a surrogate pair. */
@@ -93,7 +102,7 @@ export function renderPlans(plans: readonly Plan[], maxBytes = SEED_PLANS_MAX_BY
   let text = lines.join('\n');
   // Newest plan first: what does not fit is the oldest end.
   while (Buffer.byteLength(text, 'utf8') > maxBytes && lines.length > 1) { lines.pop(); text = lines.join('\n'); }
-  return Buffer.byteLength(text, 'utf8') > maxBytes ? text.slice(0, maxBytes) : text;
+  return headBytes(text, maxBytes);
 }
 
 /** The seed's one user message. Deterministic: no date, no counter but the cutoff. */
@@ -141,12 +150,13 @@ export function seedOnStart(driver: SessionDriver, seed: SessionSeed, fallback: 
 
 // --- readers ---
 
-/** The newest persisted plan transition of a General (0 = none). */
-export function planTransitionSeq(generalId: string): number {
+/** Was a plan transition of this General persisted between `fromMs` and `toMs` (inclusive)? */
+export function planTransitionInTurn(generalId: string, fromMs: number, toMs: number): boolean {
   const row = db.prepare(
-    `SELECT MAX(t.seq) AS seq FROM general_plan_transitions t JOIN general_plans p ON p.id = t.plan_id WHERE p.general_id = ?`,
-  ).get(generalId) as { seq: number | null } | undefined;
-  return row?.seq ?? 0;
+    `SELECT 1 AS hit FROM general_plan_transitions t JOIN general_plans p ON p.id = t.plan_id
+     WHERE p.general_id = ? AND t.at >= ? AND t.at <= ? LIMIT 1`,
+  ).get(generalId, fromMs, toMs) as { hit: number } | undefined;
+  return row?.hit === 1;
 }
 
 /**

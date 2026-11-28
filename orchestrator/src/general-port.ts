@@ -242,7 +242,10 @@ async function pumpOnce(generalId: string): Promise<void> {
 /** P14 S2: a rebase at this boundary when it is due (`rebaseAtBoundary`); never blocks the queue. */
 async function boundary(generalId: string, ended: TurnReceiptRow): Promise<void> {
   try {
-    await rebaseAtBoundary(ended.missionId!, generalId, { kind: ended.kind, state: ended.state, answerEventId: ended.answerEventId });
+    await rebaseAtBoundary(ended.missionId!, generalId, {
+      kind: ended.kind, state: ended.state, answerEventId: ended.answerEventId,
+      fromMs: ended.launchStartedAt ?? ended.createdAt, toMs: ended.updatedAt,
+    });
   } catch (err) {
     console.warn(`[general] rebase of ${ended.missionId!.slice(0, 8)} skipped: ${(err as Error).message}`);
   }

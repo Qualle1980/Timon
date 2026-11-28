@@ -2219,6 +2219,7 @@
       "recoveryTranscript": "已在新会话中重新载入保存的对话记录（约 {tokens} 千个 token）",
       "recoverySummary": "已在新会话中载入对话摘要，部分细节可能丢失",
       "recoveryTail": "新会话仅载入了对话末尾，缺少开头部分",
+      "recoverySeed": "已根据 Timon 的记录在新会话中恢复对话：计划和对话的最新部分；较早的细节可能缺失",
       "recoveryNone": "没有保存的对话记录，智能体将从头开始，不沿用之前的上下文",
       "titleModel": "模型切换",
       "titleBackend": "后端切换",

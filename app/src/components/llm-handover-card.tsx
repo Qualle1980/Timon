@@ -36,7 +36,9 @@ export type ModelSwitchStatus = 'applied' | 'queued' | 'next_turn' | 'persisted'
  *  compressed the conversation, when its beginning had simply been dropped. */
 /** `pending` = the mission was repointed without a turn: nothing crossed yet,
  *  the recorded thread goes with the next message written in it. */
-export type HandoverContextMode = 'transcript' | 'summary' | 'tail' | 'none' | 'pending';
+/** `seed` = recovery only (P14 S2): the fresh session started from Timon's own record (plans
+ *  and the latest part of the thread), no model summary. */
+export type HandoverContextMode = 'transcript' | 'summary' | 'tail' | 'none' | 'pending' | 'seed';
 
 /** One side of the handover. `backend` may be unknown for old `model_switch`
  *  rows (persisted before the event named it): the catalog is then searched
@@ -176,6 +178,7 @@ export function recoveryLabel(context: LlmHandover['context']): string {
   }
   if (mode === 'summary') return t('chatPage.handover.recoverySummary');
   if (mode === 'tail') return t('chatPage.handover.recoveryTail');
+  if (mode === 'seed') return t('chatPage.handover.recoverySeed');
   return t('chatPage.handover.recoveryNone');
 }
 

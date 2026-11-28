@@ -1983,6 +1983,7 @@
       "recoveryTranscript": "Conversation enregistrée rejouée sur une nouvelle session (~{tokens} k tokens)",
       "recoverySummary": "Conversation rejouée sur une nouvelle session sous forme de résumé : des détails peuvent manquer",
       "recoveryTail": "Seule la fin de la conversation a été rejouée sur une nouvelle session : le début manque",
+      "recoverySeed": "Conversation restaurée sur une nouvelle session à partir de l’enregistrement de Timon : plans et dernière partie du fil ; des détails anciens peuvent manquer",
       "recoveryNone": "Aucun historique enregistré : le contexte précédent est perdu, l'agent repart sans lui",
       "titleModel": "Passation de modèle",
       "titleBackend": "Passation de backend",

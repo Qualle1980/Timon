@@ -25,7 +25,7 @@ const { dbApi, generalStore } = await import('../db.js');
 const { createTestAccount } = await import('../../tests/helpers/accounts.js');
 const { hashPassword } = await import('../users/password.js');
 const { officialContext } = await import('../../tests/helpers/official-providers.js');
-const { spawnAgent, upsertAgent, killAgent, respawnWithResume } = await import('../agent.js');
+const { spawnAgent, upsertAgent, killAgent, respawnWithResume, sendToAgent } = await import('../agent.js');
 const { submit, startGeneralQueue } = await import('../general-port.js');
 
 type Body = { model: string; input: Array<Record<string, unknown>>; tools?: unknown };
@@ -76,7 +76,7 @@ const missions: string[] = [];
 after(() => {
   stopQueue();
   for (const id of missions) { try { killAgent(id, { source: 'test' }); } catch { /* ended */ } }
-  for (const key of ['TIMON_CONTEXT_MODE', 'TIMON_CONTEXT_THRESHOLD_TOKENS', 'TIMON_GENERAL']) setSetting(key, null);
+  for (const key of ['TIMON_CONTEXT_MODE', 'TIMON_CONTEXT_THRESHOLD_TOKENS', 'TIMON_CONTEXT_BUDGET_TOKENS', 'TIMON_GENERAL']) setSetting(key, null);
   invalidateSettingsCache();
 });
 
@@ -188,4 +188,34 @@ test('off: the same restart opens an empty session as before (wrong: seeded with
   await until(() => resultCount(missionId) >= 2, 'the restarted result');
   assert.deepEqual(userTexts(bodies[before]!), ['theta again']);
   assert.equal(dbApi.listEvents(missionId).some((e: { type: string }) => e.type === 'context_recovery'), false);
+});
+
+test('on: a plain chat whose history passes the budget keeps answering, unchanged (wrong: every later turn context_over_budget)', async () => {
+  // A probe measures a first request; the budget then sits just above it (read at session open):
+  // the carried history passes it within two turns.
+  mode(null);
+  const probe = randomUUID();
+  const probed = bodies.length;
+  await spawnAgent(AGENT, 'iota 0', undefined, { missionId: probe });
+  missions.push(probe);
+  await until(() => resultCount(probe) >= 1, 'the probe result');
+  const first = Buffer.byteLength(JSON.stringify(bodies[probed]!));
+  mode('on');
+  setSetting('TIMON_CONTEXT_BUDGET_TOKENS', Math.ceil((first + 120) / 4));
+  invalidateSettingsCache();
+  const missionId = randomUUID();
+  const before = bodies.length;
+  await spawnAgent(AGENT, 'iota 0', undefined, { missionId });
+  missions.push(missionId);
+  await until(() => resultCount(missionId) >= 1, 'the first result');
+  for (let i = 1; i <= 4; i += 1) {
+    assert.equal(await sendToAgent(missionId, `iota ${i}`), 'delivered');
+    await until(() => resultCount(missionId) >= i + 1, `result ${i}`);
+  }
+  const results = dbApi.listEvents(missionId).filter((e: { type: string }) => e.type === 'result');
+  assert.equal(results.some((e: { payload: string }) => e.payload.includes('context_over_budget')), false);
+  assert.equal(bodies.length - before, 5);
+  assert.ok(Buffer.byteLength(JSON.stringify(bodies[bodies.length - 1])) > first + 120, 'the last request is past the budget');
+  setSetting('TIMON_CONTEXT_BUDGET_TOKENS', null);
+  invalidateSettingsCache();
 });

@@ -9,13 +9,13 @@ import { randomUUID } from 'node:crypto';
 import type { SessionDriver, SessionSeed } from '../backends/types.js';
 import type { Plan } from '../general/types.js';
 
-const { dbApi } = await import('../db.js');
+const { db, dbApi } = await import('../db.js');
 const {
-  buildSessionSeed, rebaseDue, renderPlans, renderSeedText, seedOnStart, tailBytes,
+  buildSessionSeed, planTransitionInTurn, rebaseDue, renderPlans, renderSeedText, seedOnStart, tailBytes,
 } = await import('./turn-context.js');
 
 const due = (over: Partial<Parameters<typeof rebaseDue>[0]> = {}) => rebaseDue({
-  ended: { kind: 'person', state: 'answered' }, planSeq: 0, lastPlanSeq: 0, lastRequestBytes: 500, thresholdBytes: 100, retryPending: false, ...over,
+  ended: { kind: 'person', state: 'answered' }, planTransitionInTurn: false, lastRequestBytes: 500, thresholdBytes: 100, retryPending: false, ...over,
 });
 
 test('rebaseDue: only after a committed turn over the threshold (wrong: on retries, aborts, maintenance acks, or every turn)', () => {
@@ -27,10 +27,22 @@ test('rebaseDue: only after a committed turn over the threshold (wrong: on retri
     assert.equal(due({ ended: { kind: 'person', state } }), false, state);
   }
   assert.equal(due({ ended: null }), false, 'no turn ended here');
-  assert.equal(due({ ended: { kind: 'system', state: 'answered' } }), false, 'a system receipt alone');
-  assert.equal(due({ ended: { kind: 'system', state: 'answered' }, planSeq: 7, lastPlanSeq: 6 }), true, 'with a new plan transition');
-  assert.equal(due({ ended: { kind: 'system', state: 'answered' }, planSeq: 7, lastPlanSeq: 7 }), false, 'transition already rebased at');
-  assert.equal(due({ ended: { kind: 'system', state: 'cancelled' }, planSeq: 7 }), false, 'plan transition after an aborted turn');
+  assert.equal(due({ ended: { kind: 'system', state: 'answered' } }), false, 'a maintenance ack: no plan transition in its turn');
+  assert.equal(due({ ended: { kind: 'system', state: 'answered' }, planTransitionInTurn: true }), true, 'a plan transition persisted in that turn');
+  assert.equal(due({ ended: { kind: 'system', state: 'cancelled' }, planTransitionInTurn: true }), false, 'plan transition in an aborted turn');
+});
+
+test('planTransitionInTurn: only a transition persisted inside the turn counts (wrong: any newer transition, as for a later maintenance ack)', () => {
+  const g = `g-${randomUUID()}`;
+  const plan = `p-${randomUUID()}`;
+  db.prepare(`INSERT INTO general_plans (id, general_id, goal, state, version, scope, scope_digest, created_at, updated_at)
+    VALUES (?, ?, 'goal', 'draft', 1, '{}', 'd', 1, 1)`).run(plan, g);
+  db.prepare(`INSERT INTO general_plan_transitions (plan_id, plan_version, from_state, to_state, actor_kind, actor_id, reason, at)
+    VALUES (?, 1, NULL, 'draft', 'general', NULL, NULL, 1000)`).run(plan);
+  assert.equal(planTransitionInTurn(g, 900, 1100), true, 'inside');
+  assert.equal(planTransitionInTurn(g, 1001, 5000), false, 'before the turn began');
+  assert.equal(planTransitionInTurn(g, 500, 999), false, 'after the turn ended');
+  assert.equal(planTransitionInTurn('g-other', 0, 5000), false, 'another General');
 });
 
 test('tailBytes keeps the end within the byte budget and never starts in a surrogate pair (wrong: char count, split pair)', () => {
@@ -59,6 +71,16 @@ test('renderPlans states goal, state, version and steps, newest first, within it
   const capped = renderPlans([plan('p-new', 1), plan('p-old', 400)], 300);
   assert.ok(Buffer.byteLength(capped, 'utf8') <= 300);
   assert.match(capped, /p-new/);
+});
+
+test('renderPlans caps one multibyte heading in UTF-8 bytes and never splits a pair (wrong: UTF-16 slice, ~3 bytes per unit)', () => {
+  const cjk = { ...plan('p-cjk', 0), goal: '漢'.repeat(3_000) };
+  const out = renderPlans([cjk]);
+  assert.ok(Buffer.byteLength(out, 'utf8') <= 8 * 1024, String(Buffer.byteLength(out, 'utf8')));
+  const emoji = renderPlans([{ ...plan('p-emo', 0), goal: '😀'.repeat(100) }], 41);
+  assert.ok(Buffer.byteLength(emoji, 'utf8') <= 41);
+  const last = emoji.charCodeAt(emoji.length - 1);
+  assert.equal(last >= 0xd800 && last <= 0xdbff, false, 'no lone high surrogate at the end');
 });
 
 test('renderSeedText is deterministic and names the cutoff (wrong: a date or counter in the seed)', () => {
