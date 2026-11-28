@@ -1,4 +1,5 @@
 import { composePrompt } from './prompt-presentation.js';
+import { providerSignedOut } from './backends/sign-in-state.js';
 import { taskAttachmentParts, taskAttachmentsWithInherited, type StoredTaskAttachment } from './attachments.js';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -11,7 +12,7 @@ import {
   type TaskRow,
   type TaskType,
 } from './db.js';
-import { BackendExhaustedError, MissionStoppedError, spawnAgent, canSpawnMission, killAgent } from './agent.js';
+import { BackendExhaustedError, MissionStoppedError, ReviewNotIndependentError, spawnAgent, canSpawnMission, killAgent } from './agent.js';
 import { CwdUnusableError } from './cwd-check.js';
 import { taskProjectSlug } from './task-project.js';
 import { bus } from './bus.js';
@@ -901,17 +902,27 @@ export function blockIfBackendCannot(task: TaskRow, backend: BackendName, attach
 
 
 /** Whether the review can start on `candidate` for its owner: account resolved, not sidelined, able to run it. */
-function reviewCandidateUsable(task: TaskRow, candidate: string): boolean {
+export function reviewCandidateUsable(task: TaskRow, candidate: string): boolean {
   if (!isBackendName(candidate)) return false;
   try {
     assertBackendEnabled(candidate);
     // The launch resolves a bare provider to the owner's account: that account's quota is what counts.
     const launch = resolveLaunchBackend(candidate, task.owner_user_id ?? null);
     if (isBackendCoolingDown(launch.backend) || isBackendCoolingDown(candidate)) return false;
+    // A provider the user is known to be signed out of would fail the launch (as `fallbackFor` skips it).
+    if (providerSignedOut(launch.backend) || providerSignedOut(candidate)) return false;
   } catch {
     return false;
   }
-  return capabilityRefusal(task, candidate) === null;
+  // The attachments the launch announces, the inherited ones included (same count as the final check).
+  return capabilityRefusal(task, candidate, taskAttachmentsWithInherited(task).length) === null;
+}
+
+/** The model the launch of a review will run on `planned`, the backend it resolved to. */
+export function reviewLaunchModel(planned: string, model: string | null | undefined, agentModel: string | null): string | null {
+  // As the launch resolves it: the override's model, else the agent's (a backend override keeps
+  // it, `spawnTurn` reads `cfg.model`), else what the backend runs by default.
+  return model ?? agentModel ?? catalogBackend(planned)?.defaultModel ?? null;
 }
 
 /**
@@ -1419,7 +1430,7 @@ async function dispatch(): Promise<void> {
       if (task.type === 'review') {
         const agentCfg = loadConfig(effectiveAgentName);
         const planned = backend ?? agentCfg.backend ?? defaultBackendName();
-        const route = routeReviewIndependently(task, planned, model ?? (backend ? null : agentCfg.model ?? null));
+        const route = routeReviewIndependently(task, planned, reviewLaunchModel(planned, model, agentCfg.model ?? null));
         if (!route?.ok) continue;
         if (route.switched) {
           console.warn(`[dispatcher] review ${taskId} moved from ${planned} to ${route.backend}: same vendor as the code it judges (P15)`);
@@ -1630,6 +1641,13 @@ async function dispatch(): Promise<void> {
       if (err instanceof CwdUnusableError) {
         spawnFailures.delete(taskId);
         blockOnUnusableCwd(task, err);
+        continue;
+      }
+      // A review refused on its builder's vendor (P15): a replay would meet the same refusal.
+      if (err instanceof ReviewNotIndependentError) {
+        spawnFailures.delete(taskId);
+        console.warn(`[dispatcher] task ${task.id} → BLOCKED: ${err.message}`);
+        dbApi.updateTaskStatus(task.id, 'BLOCKED', { blockedReason: err.message });
         continue;
       }
       // `enforce` without a fence refuses every launch the same way until
@@ -1860,7 +1878,7 @@ export function lastMissionError(missionId: string): string | null {
     const ev = events[i]!;
     if (ev.type !== 'backend_failed' && ev.type !== 'spawn_failed' && ev.type !== 'assistant') continue;
     let p: {
-      binary?: unknown; cause?: unknown; cwd?: unknown; exitCode?: unknown; stderr?: unknown; error?: unknown;
+      binary?: unknown; cause?: unknown; cwd?: unknown; exitCode?: unknown; stderr?: unknown; error?: unknown; reason?: unknown;
       message?: { content?: unknown };
     };
     try { p = JSON.parse(ev.payload) as typeof p; } catch { continue; }
@@ -1871,6 +1889,7 @@ export function lastMissionError(missionId: string): string | null {
       const text = parts.map((c) => (typeof c?.text === 'string' ? c.text : '')).join(' ').trim();
       return text ? `the backend reported ${p.error}: ${clip(text)}` : `the backend reported ${p.error}.`;
     }
+    if (ev.type === 'spawn_failed' && typeof p.reason === 'string') return p.reason;
     if (ev.type === 'spawn_failed' && typeof p.cwd === 'string') return `the working directory ${p.cwd} could not be used (${String(p.cause ?? 'unknown')}).`;
     if (ev.type === 'spawn_failed') return `the ${String(p.binary ?? 'backend')} CLI could not start (${String(p.cause ?? 'unknown')}).`;
     const stderr = typeof p.stderr === 'string' ? p.stderr.trim() : '';
