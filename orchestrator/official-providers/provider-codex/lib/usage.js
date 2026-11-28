@@ -104,9 +104,18 @@ export function normalizeCodexUsage(result) {
     const windows = {};
     for (const [mins, raw] of found) {
         const key = mins <= FIVE_HOUR_MAX_MINS ? 'five_hour' : 'seven_day';
-        // Prefer the canonical durations when both a short and a long window exist.
-        if (mins === FIVE_HOUR_MINS || mins === WEEKLY_MINS || windows[key] === undefined)
-            windows[key] = normalizeWindow(raw);
+        const normalized = normalizeWindow(raw);
+        const isCanonical = mins === FIVE_HOUR_MINS || mins === WEEKLY_MINS;
+        const current = windows[key];
+        // Prefer a complete window over an incomplete one. Canonical durations
+        // still win when they are complete; an incomplete 300 must not erase a
+        // valid 360 (or the reverse order).
+        if (current === undefined) {
+            windows[key] = normalized;
+        }
+        else if (normalized !== null && (isCanonical || current === null)) {
+            windows[key] = normalized;
+        }
     }
     return { windows, extra: null };
 }
