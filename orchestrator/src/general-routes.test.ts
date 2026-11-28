@@ -205,3 +205,23 @@ test('p13s7codex3 H2: submit names the person; a submit for another expected per
   assert.equal(ok.body.personId, userId, 'the receipt names the verified person');
   missions.push((ok.body.turn as { missionId: string }).missionId);
 });
+
+test('p13s7codex4 H1/M3: state and turn reads are bound to the expected person (409) and name the verified one', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const me: Who = { kind: 'session', userId };
+  const id = randomUUID();
+  const reserved = generalStore.reserveTurn({
+    id, generalId, ownerUserId: userId, kind: 'person', idemKey: randomUUID(), fingerprint: 'f',
+    surface: 'desktop', mode: null, inputText: 'bound', now: Date.now(),
+  });
+  assert.equal(reserved.kind, 'reserved');
+  for (const path of ['/api/general/state', `/api/general/turns/${id}`]) {
+    const foreign = await call(me, 'GET', `${path}?person=u-previous`);
+    assert.equal(foreign.status, 409, `wrong: ${path} answers for the new session to a page of the previous account`);
+    assert.equal(foreign.body.code, 'general_person_changed');
+    const own = await call(me, 'GET', `${path}?person=${encodeURIComponent(userId)}`);
+    assert.equal(own.status, 200, path);
+    assert.equal(own.body.personId, userId, `${path} names the verified person`);
+  }
+});

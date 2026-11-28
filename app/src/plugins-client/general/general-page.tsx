@@ -19,10 +19,11 @@ import { formatRelativeTime } from '@/lib/intl';
 import { apiErrorMessage } from '@/lib/api-error';
 import { settingsPath } from '@/lib/settings-path';
 import {
-  GENERAL_RESET_KIND, GENERAL_STREAM_KINDS, GeneralStreamSync, LEGACY_CHAT_STORAGE_KEY, answerFromEvents, canDecide,
-  chatStorageKey, decideAvailability, decideView, entrySurface, evidenceOriginKey, evidenceSummary, generalGate,
-  generalStreamUrl, isPersonChanged, isTerminalTurn, loadSnapshot, newIdemKey, parseStreamFrame, parseTurn, personOfState,
-  planStateKey, progressText, restoreChatEntries, shadowDecisionViews, submitOutcome, surfaceFor,
+  GENERAL_HELLO_KIND, GENERAL_RESET_KIND, GENERAL_STREAM_KINDS, GeneralStreamSync, LEGACY_CHAT_STORAGE_KEY, PagePerson,
+  answerFromEvents, canDecide, chatStorageKey, decideAvailability, decideView, deliverResultOf, entrySurface,
+  evidenceOriginKey, evidenceSummary, generalApiUrl, generalGate, generalStreamUrl, isTerminalTurn, loadSnapshot,
+  newIdemKey, parseStreamFrame, parseTurn, planStateKey, progressText, restoreChatEntries, shadowDecisionViews,
+  submitOutcome, surfaceFor, type PageLeave,
   type DecideView, type GeneralGate, type GeneralState, type GeneralStreamEvent, type GeneralSurface,
   type GeneralTurn, type PlanDetail, type PlanSummary, type StoredChatEntry, type TurnState,
 } from '@/lib/general-view';
@@ -31,6 +32,14 @@ import { useGeneralVoice } from '@/lib/gpt-live/use-general-voice';
 
 const KEEP_ENTRIES = 40;
 const TURN_POLL_MS = 4000;
+/** While the tab is visible the state is read this often: a second line behind the stream's own check. */
+const PERSON_CHECK_MS = 30_000;
+
+/** Another person or signed out: the page starts over, nothing of the shown person stays (p13s7codex4). */
+function leavePage(how: PageLeave): void {
+  if (how === 'login') window.location.replace('/login?reason=expired');
+  else window.location.reload();
+}
 
 /** One message of this device and what became of it. */
 type ChatEntry = StoredChatEntry;
@@ -102,9 +111,10 @@ export function GeneralPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [live, setLive] = useState(false);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
-  // Whose history `entries` is: set together with it, only from a state answer the daemon verified.
+  // The person this page shows, for its whole life: any other one reloads it (p13s7codex4, hard cut).
+  const [page] = useState(() => new PagePerson(leavePage));
+  // Whose history `entries` is: set once, from the first answer the daemon verified.
   const [owner, setOwner] = useState<string | null>(null);
-  const ownerRef = useRef<string | null>(null);
   const [plans, setPlans] = useState<PlanSummary[] | null>(null);
   const [plansError, setPlansError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -121,26 +131,15 @@ export function GeneralPage() {
   // Stored after each change, under the key of the person it belongs to.
   useEffect(() => { if (owner) writeEntries(owner, entries); }, [owner, entries]);
 
-  /**
-   * A verified state names its person: another person's history is never shown (sign-out, account
-   * switch). On a switch nothing of the previous person stays (p13s7codex3 H2): chat, plans, the open
-   * plan and foreign turns start anew; the stream and the voice follow `owner` and restart with it.
-   */
-  const adoptPerson = useCallback((personId: string | null) => {
-    if (ownerRef.current === personId) return;
-    ownerRef.current = personId;
-    answerAsked.current.clear();
+  /** The first verified person: their history, stream and voice start; it never changes afterwards. */
+  const ownerSet = useRef(false);
+  const takeOwner = useCallback(() => {
+    const personId = page.person;
+    if (!personId || ownerSet.current) return;
+    ownerSet.current = true;
     setOwner(personId);
-    setEntries(personId ? readEntries(personId) : []);
-    if (plansTimer.current) { clearTimeout(plansTimer.current); plansTimer.current = null; }
-    setPlans(null);
-    setPlansError(null);
-    selectedRef.current = null;
-    setSelected(null);
-    setDetail(null);
-    setDetailError(null);
-    setOpenTurns([]);
-  }, []);
+    setEntries(readEntries(personId));
+  }, [page]);
 
   const patchEntry = useCallback((key: string, patch: Partial<ChatEntry>) => {
     setEntries((list) => list.map((e) => (e.key === key ? { ...e, ...patch } : e)));
@@ -164,12 +163,11 @@ export function GeneralPage() {
   }, []);
 
   const loadPlans = useCallback(async () => {
-    // An answer that arrives after a person switch belongs to the previous person: dropped.
-    const who = ownerRef.current;
     try {
-      const res = await fetch('/api/ui/general/plans', { cache: 'no-store' });
+      // Asked and answered for the page's person: an answer naming another one reloads the page (p13s7codex4 M4).
+      const res = await fetch(generalApiUrl('plans', page.person), { cache: 'no-store' });
       const body = await readJson(res);
-      if (ownerRef.current !== who) return;
+      if (!page.accept(res.status, body)) return;
       if (!res.ok) {
         const g = generalGate(res.status, body);
         if (g) setGate(g);
@@ -179,16 +177,15 @@ export function GeneralPage() {
       setPlans(Array.isArray((body as { plans?: unknown })?.plans) ? (body as { plans: PlanSummary[] }).plans : []);
       setPlansError(null);
     } catch {
-      if (ownerRef.current === who) setPlansError(t('generalPage.unreachable'));
+      if (!page.leaving) setPlansError(t('generalPage.unreachable'));
     }
-  }, []);
+  }, [page]);
 
   const loadPlan = useCallback(async (id: string) => {
-    const who = ownerRef.current;
     try {
-      const res = await fetch(`/api/ui/general/plans/${encodeURIComponent(id)}`, { cache: 'no-store' });
+      const res = await fetch(generalApiUrl(`plans/${encodeURIComponent(id)}`, page.person), { cache: 'no-store' });
       const body = await readJson(res);
-      if (selectedRef.current !== id || ownerRef.current !== who) return;
+      if (!page.accept(res.status, body) || selectedRef.current !== id) return;
       if (!res.ok) {
         const g = generalGate(res.status, body);
         if (g) setGate(g);
@@ -198,39 +195,34 @@ export function GeneralPage() {
       setDetail(body as PlanDetail);
       setDetailError(null);
     } catch {
-      if (selectedRef.current === id && ownerRef.current === who) setDetailError(t('generalPage.unreachable'));
+      if (selectedRef.current === id && !page.leaving) setDetailError(t('generalPage.unreachable'));
     }
-  }, []);
+  }, [page]);
 
   const stateSeq = useRef(0);
   /**
-   * The full state; its cursor, or null when it could not be read. Only the newest read counts:
-   * an older answer may name the person signed in before (p13s7codex3 H2).
+   * The full state; its cursor, or null when it could not be read. A state of another person, a 401
+   * or a 409 leaves the page before anything is applied, so a snapshot never releases buffered
+   * events into another person's view (p13s7codex4 M3). Only the newest read counts.
+   * `refresh`: also reload the plans (the periodic person check does not).
    */
-  const loadState = useCallback(async (): Promise<number | null> => {
+  const loadState = useCallback(async (refresh = true): Promise<number | null> => {
     const seq = ++stateSeq.current;
     try {
-      const res = await fetch('/api/ui/general/state', { cache: 'no-store' });
+      const res = await fetch(generalApiUrl('state', page.person), { cache: 'no-store' });
       const body = await readJson(res);
-      if (seq !== stateSeq.current) return null;
+      if (!page.accept(res.status, body) || seq !== stateSeq.current) return null;
       if (!res.ok) {
-        const g = generalGate(res.status, body);
-        setGate(g);
+        setGate(generalGate(res.status, body));
         setLoadError(apiErrorMessage(body, { status: res.status }));
-        // Signed out or not a person: nothing of the last person stays on screen.
-        if (res.status === 401 || g === 'not_person') {
-          setState(null);
-          adoptPerson(null);
-        }
         return null;
       }
       const next = body as GeneralState;
-      const personId = personOfState(next);
+      takeOwner();
       setGate(null);
       setLoadError(null);
-      adoptPerson(personId);
-      setState(personId ? next : null);
-      if (!personId) return null;
+      setState(next);
+      if (!refresh) return typeof next.cursor === 'number' ? next.cursor : 0;
       const open = (Array.isArray(next.openTurns) ? next.openTurns : []).map(parseTurn).filter((x): x is GeneralTurn => x !== null);
       setOpenTurns(open);
       for (const turn of open) applyTurn(turn);
@@ -238,10 +230,10 @@ export function GeneralPage() {
       if (selectedRef.current) void loadPlan(selectedRef.current);
       return typeof next.cursor === 'number' ? next.cursor : 0;
     } catch {
-      if (seq === stateSeq.current) setLoadError(t('generalPage.unreachable'));
+      if (seq === stateSeq.current && !page.leaving) setLoadError(t('generalPage.unreachable'));
       return null;
     }
-  }, [adoptPerson, applyTurn, loadPlan, loadPlans]);
+  }, [page, takeOwner, applyTurn, loadPlan, loadPlans]);
 
   const refreshPlansSoon = useCallback(() => {
     if (plansTimer.current) clearTimeout(plansTimer.current);
@@ -266,19 +258,23 @@ export function GeneralPage() {
     refreshPlansSoon();
   }, [applyTurn, refreshPlansSoon]);
 
-  // The stream is opened for the person the state named, and again for each new one (p13s7codex3 H2).
-  const retryState = useGeneralStream(gate === null, owner, loadState, onEvent, setLive);
+  // The stream of the page's person; its hello naming another one reloads the page (p13s7codex4 H2).
+  const onHello = useCallback((payload: unknown) => page.hello(payload), [page]);
+  const retryState = useGeneralStream(gate === null, owner, loadState, onEvent, onHello, setLive);
 
-  // No person yet (first visit, signed out): the state is read without a stream until one is named.
+  // No person yet (first visit): the state is read without a stream until one is named.
   useEffect(() => {
     if (gate === null && !owner) void loadState();
   }, [gate, owner, loadState]);
 
-  // Back to this tab: another account may have signed in elsewhere meanwhile.
+  // Back to this tab, and every half minute while it is visible: another account may have signed in
+  // elsewhere, or this one signed out (a second line behind the daemon's own check of the stream).
   useEffect(() => {
-    const onVisible = (): void => { if (document.visibilityState === 'visible') void loadState(); };
+    const visible = (): boolean => document.visibilityState === 'visible';
+    const onVisible = (): void => { if (visible()) void loadState(); };
+    const timer = setInterval(() => { if (visible()) void loadState(false); }, PERSON_CHECK_MS);
     document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [loadState]);
 
   // Waiting for an answer: the stream normally brings it, a slow poll covers a missed frame.
@@ -288,14 +284,18 @@ export function GeneralPage() {
     const ids = pending.split(',');
     const timer = setInterval(() => {
       for (const id of ids) {
-        void fetch(`/api/ui/general/turns/${encodeURIComponent(id)}`, { cache: 'no-store' })
-          .then(async (res) => (res.ok ? parseTurn((await readJson(res) as { turn?: unknown })?.turn) : null))
+        void fetch(generalApiUrl(`turns/${encodeURIComponent(id)}`, page.person), { cache: 'no-store' })
+          .then(async (res) => {
+            const body = await readJson(res);
+            // Another person's answer never applies: the page leaves instead (p13s7codex4 M3).
+            return page.accept(res.status, body) && res.ok ? parseTurn((body as { turn?: unknown })?.turn) : null;
+          })
           .then((turn) => { if (turn) applyTurn(turn); })
           .catch(() => undefined);
       }
     }, TURN_POLL_MS);
     return () => clearInterval(timer);
-  }, [pending, gate, applyTurn]);
+  }, [pending, gate, applyTurn, page]);
 
   // An answered turn: read its text once from the conversation.
   useEffect(() => {
@@ -317,11 +317,11 @@ export function GeneralPage() {
    * `auto` (the voice outbox): an unknown outcome stays "sending" and is repeated by the caller.
    */
   const submit = useCallback(async (
-    entry: Pick<ChatEntry, 'key' | 'text' | 'voice' | 'surface'>, auto = false, person: string | null = ownerRef.current,
+    entry: Pick<ChatEntry, 'key' | 'text' | 'voice' | 'surface'>, auto = false, person: string | null = page.person,
   ): Promise<DeliverResult> => {
-    // Sent for the person the entry belongs to; the daemon refuses it once another one is signed in
-    // (p13s7codex3 H2), so a tab of the previous account never writes under the new session.
-    if (!person) return auto ? 'retry' : 'refused';
+    // Sent for the page's person; the daemon refuses it once another one is signed in (p13s7codex3 H2),
+    // so a tab of the previous account never writes under the new session.
+    if (!person || page.leaving) return auto ? 'retry' : 'refused';
     // The first try's surface goes out again with every retry: the daemon fingerprints it (p13s7codex1 M6).
     const surface = entrySurface(entry, currentSurface());
     patchEntry(entry.key, { sending: true, sendError: null, unconfirmed: false, surface });
@@ -333,12 +333,10 @@ export function GeneralPage() {
       });
       const body = await readJson(res);
       const outcome = submitOutcome(res, body, auto, person);
-      if (outcome.kind === 'person_changed') {
-        // The state names the person signed in now; the page switches to them. A spoken entry stays in its outbox.
-        void loadState();
-        if (auto) { patchEntry(entry.key, { sending: true, retrying: true }); return 'retry'; }
-        patchEntry(entry.key, { sending: false, retrying: false, sendError: t('apiErrors.general_person_changed') });
-        return 'refused';
+      if (outcome.kind === 'person_changed' || outcome.kind === 'signed_out') {
+        // The page leaves (reload or login); a spoken entry stays in its person's outbox (p13s7codex4 M5).
+        page.leaveNow(outcome.kind === 'signed_out' ? 'login' : 'reload');
+        return deliverResultOf(outcome, auto);
       }
       if (outcome.kind === 'retry') {
         patchEntry(entry.key, { sending: true, retrying: true });
@@ -350,6 +348,7 @@ export function GeneralPage() {
         return 'retry';
       }
       if (outcome.kind === 'refused') {
+        if (!page.accept(res.status, body)) return 'refused';
         const g = generalGate(res.status, body);
         if (g) setGate(g);
         patchEntry(entry.key, { sending: false, retrying: false, sendError: apiErrorMessage(body, { status: res.status }) });
@@ -367,7 +366,7 @@ export function GeneralPage() {
       patchEntry(entry.key, { sending: false, sendError: t('generalPage.unreachable') });
       return 'refused';
     }
-  }, [patchEntry, loadState]);
+  }, [patchEntry, page]);
 
   const send = useCallback((text: string) => {
     const entry: ChatEntry = {
@@ -498,7 +497,7 @@ export function GeneralPage() {
               onBack={() => openPlan(null)}
               onReload={() => { void loadPlan(selected); void loadPlans(); }}
               personId={owner}
-              onPersonChanged={() => void loadState()}
+              accept={(status, body) => page.accept(status, body)}
             />
           ) : (
             <PlanList plans={plans} error={plansError} onOpen={openPlan} onRefresh={() => void loadPlans()} />
@@ -513,18 +512,19 @@ export function GeneralPage() {
  * The person's General stream: on every (re)connect it buffers, reads the state, then applies
  * the buffered events above the state's cursor. A lost connection reconnects with a growing
  * pause, and at once when the page becomes visible or the device comes back online. It is opened
- * for `person` only: another person starts a new stream, and the daemon refuses an old one once
- * someone else is signed in (p13s7codex3 H2).
+ * for `person` only: the daemon refuses it, and ends an open one, once someone else is signed in
+ * (p13s7codex3 H2, p13s7codex4 H2); its hello names the person.
  */
 function useGeneralStream(
   enabled: boolean,
   person: string | null,
   loadState: () => Promise<number | null>,
   onEvent: (event: GeneralStreamEvent) => void,
+  onHello: (payload: unknown) => boolean,
   setLive: (live: boolean) => void,
 ): () => void {
-  const handlers = useRef({ loadState, onEvent, setLive });
-  handlers.current = { loadState, onEvent, setLive };
+  const handlers = useRef({ loadState, onEvent, onHello, setLive });
+  handlers.current = { loadState, onEvent, onHello, setLive };
   const fallback = useCallback(() => { void handlers.current.loadState(); }, []);
   const retryRef = useRef<() => void>(fallback);
 
@@ -565,6 +565,16 @@ function useGeneralStream(
       };
       for (const kind of GENERAL_STREAM_KINDS) es.addEventListener(kind, onFrame as EventListener);
       es.addEventListener(GENERAL_RESET_KIND, () => { sync.resync(false); void resync(); });
+      // Whose stream this is: another person's stream is closed at once, the page leaves (p13s7codex4 H2).
+      es.addEventListener(GENERAL_HELLO_KIND, ((message: MessageEvent<string>) => {
+        let payload: unknown = null;
+        try { payload = JSON.parse(message.data); } catch { payload = null; }
+        if (handlers.current.onHello(payload)) return;
+        stopped = true;
+        es.close();
+        if (source === es) source = null;
+        handlers.current.setLive(false);
+      }) as EventListener);
       es.onopen = () => {
         pause = 3000;
         handlers.current.setLive(true);
@@ -886,10 +896,11 @@ function PlanStateBadge({ state }: { state: string }) {
   return <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-medium', tone)}>{t(planStateKey(state))}</span>;
 }
 
-function PlanView({ detail, error, mode, onBack, onReload, personId, onPersonChanged }: {
+function PlanView({ detail, error, mode, onBack, onReload, personId, accept }: {
   detail: PlanDetail | null;
   personId: string | null;
-  onPersonChanged: () => void;
+  /** The page's check of an answer: false when it names another person or the page leaves. */
+  accept: (status: number, body: unknown) => boolean;
   error: string | null;
   mode: GeneralState['mode'] | null;
   onBack: () => void;
@@ -932,7 +943,7 @@ function PlanView({ detail, error, mode, onBack, onReload, personId, onPersonCha
             {canDecide(detail) && (
               <DecideCard
                 key={`${plan.id}:${plan.version}`} detail={detail} mode={mode} onReload={onReload} onRefused={setRefusal}
-                personId={personId} onPersonChanged={onPersonChanged}
+                personId={personId} accept={accept}
               />
             )}
             {detail.decision && detail.decision.planVersion === plan.version && (
@@ -1072,11 +1083,11 @@ function WouldCreateList({ items }: { items: { stepId: string; agentName: string
 }
 
 /** The approval card of one researched version: the keys are made once per decision and kept for every retry. */
-function DecideCard({ detail, mode, onReload, onRefused, personId, onPersonChanged }: {
+function DecideCard({ detail, mode, onReload, onRefused, personId, accept }: {
   detail: PlanDetail;
   /** The person this card was loaded for: the daemon refuses the decision once another one is signed in. */
   personId: string | null;
-  onPersonChanged: () => void;
+  accept: (status: number, body: unknown) => boolean;
   mode: GeneralState['mode'] | null;
   onReload: () => void;
   onRefused: (message: string | null) => void;
@@ -1103,12 +1114,8 @@ function DecideCard({ detail, mode, onReload, onRefused, personId, onPersonChang
         }),
       });
       const body = await readJson(res);
-      if (isPersonChanged(res.status, body)) {
-        // Another account is signed in now: the page switches to it, this card goes with the old person.
-        onRefused(t('apiErrors.general_person_changed'));
-        onPersonChanged();
-        return;
-      }
+      // Another account is signed in now, or signed out: the page leaves, this card with it (p13s7codex4).
+      if (!accept(res.status, body)) return;
       const view = decideView(res.status, body, decision);
       setResult(view);
       if (view.kind === 'refused') {

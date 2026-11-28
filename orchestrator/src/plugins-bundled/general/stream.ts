@@ -9,11 +9,23 @@
  * Resume: `?after=<id>` or the `Last-Event-ID` header replays the person's events after that id;
  * without either the stream is live only. Pruned events (or too many waiting) answer one
  * `general_reset` frame: the client reloads the state and reconnects with its new cursor.
+ *
+ * The session is asked again (p13s7codex4 H2): before each delivery and on every heartbeat. Once
+ * it is gone or names another person the stream ends, and logout closes it at once. The first
+ * frame, `general_hello`, names the person, so a page showing someone else reloads.
  */
 import type { Request, Response } from 'express';
 import { generalStore } from '../../db.js';
 import { trackDeviceConnection } from '../../users/device-connections.js';
 import { apiError } from '../../api-error.js';
+import { trackSessionConnection } from '../../users/session-connections.js';
+
+export interface GeneralStreamOptions {
+  /** Who the request's credential names now; the stream ends once that is not its owner. */
+  currentUser: () => string | null;
+  /** The session's token hash: its logout closes the stream at once. */
+  sessionHash?: string | null;
+}
 
 function envInt(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -42,7 +54,7 @@ function resumeFrom(req: Request): number | null {
   return Number(raw);
 }
 
-export function generalStreamHandler(req: Request, res: Response, ownerUserId: string): void {
+export function generalStreamHandler(req: Request, res: Response, ownerUserId: string, opts: GeneralStreamOptions): void {
   if (activeClients >= maxClients()) {
     res.set('Retry-After', '5');
     res.status(503).json(apiError('general_stream_full', 'too many General streams'));
@@ -60,6 +72,7 @@ export function generalStreamHandler(req: Request, res: Response, ownerUserId: s
   let closed = false;
   let ping: ReturnType<typeof setInterval> | null = null;
   let untrackDevice: (() => void) | null = null;
+  let untrackSession: (() => void) | null = null;
   let unlisten: (() => void) | null = null;
   const cleanup = (): void => {
     if (closed) return;
@@ -68,8 +81,18 @@ export function generalStreamHandler(req: Request, res: Response, ownerUserId: s
     if (ping) clearInterval(ping);
     unlisten?.();
     untrackDevice?.();
+    untrackSession?.();
   };
   const evict = (): void => { cleanup(); res.destroy(); };
+  /** Still this owner's session; otherwise the stream ends here. */
+  const stillOwner = (): boolean => {
+    if (closed) return false;
+    let current: string | null = null;
+    try { current = opts.currentUser(); } catch { current = null; }
+    if (current === ownerUserId) return true;
+    evict();
+    return false;
+  };
 
   const write = (chunk: string): boolean => {
     if (closed) return false;
@@ -93,6 +116,7 @@ export function generalStreamHandler(req: Request, res: Response, ownerUserId: s
   const flush = (): void => {
     if (closed || last === null) return;
     for (;;) {
+      if (!stillOwner()) return;
       const { events, gap } = generalStore.eventsAfter(ownerUserId, last, replayLimit());
       if (gap) { reset(); return; }
       if (events.length === 0) return;
@@ -108,12 +132,14 @@ export function generalStreamHandler(req: Request, res: Response, ownerUserId: s
   if (req.auth?.kind === 'device' && req.auth.deviceId) {
     untrackDevice = trackDeviceConnection(req.auth.deviceId, 'events', evict);
   }
+  if (opts.sessionHash) untrackSession = trackSessionConnection(opts.sessionHash, evict);
   if (last === null) last = generalStore.eventCursor(ownerUserId); // live only
   else flush();
   // `retry` keeps EventSource's reconnect calm; the comment opens the body for proxies.
   write(': open\nretry: 3000\n\n');
+  write(`event: general_hello\ndata: ${JSON.stringify({ kind: 'general_hello', personId: ownerUserId })}\n\n`);
   if (closed) return;
-  ping = setInterval(() => { write(': ping\n\n'); }, pingMs());
+  ping = setInterval(() => { if (stillOwner()) write(': ping\n\n'); }, pingMs());
   ping.unref?.();
 
   req.on('close', cleanup);

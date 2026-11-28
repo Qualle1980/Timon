@@ -8,7 +8,7 @@ import { decideAsPerson, type DecideFailure } from '../../general-approve.js';
 import { generalStore } from '../../db.js';
 import { percentFor } from '../../general/progress.js';
 import type { Evidence, Plan } from '../../general/types.js';
-import { expectedPersonOk, personOf } from './routes.js';
+import { expectedPersonOk, personOf, queryPersonOk } from './routes.js';
 
 /** Each code a literal, so the app's message catalog check sees it. */
 function sendDecideFailure(res: import('express').Response, r: DecideFailure): void {
@@ -57,18 +57,21 @@ export function registerGeneralPlanRoutes(app: Router): void {
   app.get('/api/general/plans', (req, res) => {
     const userId = personOf(req, res);
     if (!userId) return;
+    if (!queryPersonOk(req, userId, res)) return;
     const instance = generalStore.getInstanceByOwner(userId);
-    res.json({ plans: instance ? generalStore.listPlans(instance.id, 100).map(planSummary) : [] });
+    res.json({ personId: userId, plans: instance ? generalStore.listPlans(instance.id, 100).map(planSummary) : [] });
   });
 
   app.get('/api/general/plans/:id', (req, res) => {
     const userId = personOf(req, res);
     if (!userId) return;
+    if (!queryPersonOk(req, userId, res)) return;
     const plan = ownPlan(userId, String(req.params.id));
     if (!plan) { res.status(404).json(apiError('general_plan_not_found', 'no such plan of your General')); return; }
     const evidence: Evidence[] = [];
     for (let v = 1; v <= plan.version; v++) evidence.push(...generalStore.listEvidence(plan.id, v));
     res.json({
+      personId: userId,
       plan: { ...planSummary(plan), scope: plan.scope, steps: plan.steps },
       transitions: generalStore.listTransitions(plan.id),
       evidence: evidence.map((e) => ({
@@ -88,6 +91,6 @@ export function registerGeneralPlanRoutes(app: Router): void {
     if (!expectedPersonOk(expectedPersonId, userId, res)) return;
     const r = await decideAsPerson(req, userId, String(req.params.id), decision);
     if (!r.ok) { sendDecideFailure(res, r); return; }
-    res.json(r);
+    res.json({ ...r, personId: userId });
   });
 }

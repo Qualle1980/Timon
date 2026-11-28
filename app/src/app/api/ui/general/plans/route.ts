@@ -1,8 +1,10 @@
 import { proxyJson } from '@/lib/ui/proxy';
+import { personQuery } from '@/lib/general-view';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export async function GET(): Promise<Response> {
-  return proxyJson('GET', '/api/general/plans');
+// `?person=`: the person the page shows; the daemon answers 409 once another one is signed in.
+export async function GET(req: Request): Promise<Response> {
+  return proxyJson('GET', `/api/general/plans${personQuery(req.url)}`);
 }

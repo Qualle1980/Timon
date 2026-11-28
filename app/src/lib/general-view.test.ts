@@ -311,3 +311,55 @@ test('p13s7codex3 H2: a submit for the previous person is neither a receipt nor 
   assert.equal(generalStreamUrl(null, 'u 1'), '/api/ui/general/stream?person=u%201');
   assert.equal(generalStreamUrl(11, 'alice'), '/api/ui/general/stream?after=11&person=alice');
 });
+
+test('p13s7codex4 H1/M3/M4: the page stays with the person it started with; any other one reloads it', async () => {
+  const { PagePerson } = await import('./general-view');
+  const left: string[] = [];
+  const page = new PagePerson((how) => left.push(how));
+  assert.equal(page.person, null);
+  assert.equal(page.accept(200, { personId: 'alice' }), true, 'the first verified person is adopted');
+  assert.equal(page.person, 'alice');
+  assert.equal(page.accept(200, { personId: 'alice', plans: [] }), true);
+  assert.equal(page.accept(200, { plans: [] }), false, 'an answer that names no person is not applied');
+  assert.deepEqual(left, []);
+  assert.equal(page.accept(200, { personId: 'bob', plans: [{ id: 'p-bob' }] }), false,
+    "wrong: Bob's plans are shown on Alice's page");
+  assert.deepEqual(left, ['reload']);
+  assert.equal(page.accept(200, { personId: 'alice' }), false, 'nothing applies once the page is leaving');
+  assert.deepEqual(left, ['reload'], 'it leaves once');
+
+  const errors = (status: number, body: unknown): { ok: boolean; left: string[] } => {
+    const out: string[] = [];
+    const p = new PagePerson((how) => out.push(how));
+    p.accept(200, { personId: 'alice' });
+    return { ok: p.accept(status, body), left: out };
+  };
+  assert.deepEqual(errors(409, { code: 'general_person_changed' }), { ok: false, left: ['reload'] });
+  assert.deepEqual(errors(401, { error: 'unauthorized' }), { ok: false, left: ['login'] }, 'signed out: the login');
+  assert.deepEqual(errors(403, { code: 'general_not_person' }), { ok: false, left: ['reload'] });
+  assert.deepEqual(errors(503, { code: 'general_busy' }), { ok: true, left: [] }, 'an ordinary error is left to the caller');
+  const fresh: string[] = [];
+  const first = new PagePerson((how) => fresh.push(how));
+  assert.equal(first.accept(403, { code: 'general_not_person' }), true, 'before any person: the gate shows');
+  assert.deepEqual(fresh, []);
+  assert.equal(first.hello({ personId: 'alice' }), true);
+  assert.equal(first.hello({ personId: 'bob' }), false, "wrong: Bob's stream feeds Alice's page");
+  assert.deepEqual(fresh, ['reload']);
+});
+
+test('p13s7codex4 M4: every read names the person the page shows', async () => {
+  const { generalApiUrl } = await import('./general-view');
+  assert.equal(generalApiUrl('plans', 'u 1'), '/api/ui/general/plans?person=u%201');
+  assert.equal(generalApiUrl('state', null), '/api/ui/general/state', 'before a person is known');
+  assert.equal(generalApiUrl(`turns/${encodeURIComponent('t/1')}`, 'alice'), '/api/ui/general/turns/t%2F1?person=alice');
+});
+
+test('p13s7codex4 M5: signed out is no final refusal for the voice outbox; the utterance stays', async () => {
+  const { submitOutcome, deliverResultOf } = await import('./general-view');
+  const out = submitOutcome({ ok: false, status: 401 }, { error: 'unauthorized' }, true, 'alice');
+  assert.equal(out.kind, 'signed_out');
+  assert.equal(deliverResultOf(out, true), 'retry', "wrong: the outbox drops Alice's words on a 401");
+  assert.equal(deliverResultOf({ kind: 'person_changed' }, true), 'retry');
+  assert.equal(deliverResultOf(out, false), 'refused', 'a typed message shows its error');
+  assert.equal(deliverResultOf({ kind: 'refused' }, true), 'refused');
+});

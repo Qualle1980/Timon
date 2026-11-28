@@ -13,6 +13,7 @@ import { generalMode, submit, turnOf, type SubmitResult } from '../../general-po
 import { turnView } from '../../general/store.js';
 import type { Surface } from '../../general/types.js';
 import { isPersonAuth } from '../../users/identity.js';
+import { liveAuthCheck, sessionHashOf, type LiveAuthCheck } from '../../users/live-auth.js';
 import { generalStreamHandler } from './stream.js';
 
 const SURFACES: ReadonlySet<Surface> = new Set<Surface>(['desktop', 'mobile', 'voice', 'cli', 'telegram']);
@@ -49,6 +50,20 @@ export function expectedPersonOk(raw: unknown, userId: string, res: Response): b
   return true;
 }
 
+/**
+ * `?person=` of a read (p13s7codex4 H1, M3, M4): the person the page shows. An answer for the person
+ * signed in now never reaches a page of another one; it reloads instead. Absent: no check.
+ */
+export function queryPersonOk(req: Request, userId: string, res: Response): boolean {
+  const raw = req.query?.person;
+  return expectedPersonOk(raw === undefined ? undefined : typeof raw === 'string' ? raw : '', userId, res);
+}
+
+export interface GeneralRouteDeps {
+  /** How the stream asks again who the request's credential names (tests replace it). */
+  streamAuth?: (req: Request) => LiveAuthCheck;
+}
+
 function sendFailure(res: Response, r: Extract<SubmitResult, { ok: false }>): void {
   switch (r.code) {
     case 'general_off': res.status(404).json(apiError('general_off', r.message)); return;
@@ -61,7 +76,8 @@ function sendFailure(res: Response, r: Extract<SubmitResult, { ok: false }>): vo
   }
 }
 
-export function registerGeneralRoutes(app: Router): void {
+export function registerGeneralRoutes(app: Router, deps: GeneralRouteDeps = {}): void {
+  const streamAuth = deps.streamAuth ?? liveAuthCheck;
   app.post('/api/general/submit', async (req, res) => {
     const userId = personOf(req, res);
     if (!userId) return;
@@ -90,14 +106,16 @@ export function registerGeneralRoutes(app: Router): void {
   app.get('/api/general/turns/:id', (req, res) => {
     const userId = personOf(req, res);
     if (!userId) return;
+    if (!queryPersonOk(req, userId, res)) return;
     const t = turnOf(userId, req.params.id);
     if (!t) { res.status(404).json(apiError('general_turn_not_found', 'no such turn')); return; }
-    res.json({ turn: turnView(t) });
+    res.json({ personId: userId, turn: turnView(t) });
   });
 
   app.get('/api/general/state', (req, res) => {
     const userId = personOf(req, res);
     if (!userId) return;
+    if (!queryPersonOk(req, userId, res)) return;
     // Read the cursor first: an event written while the rest is read is replayed, never lost (2.3).
     const cursor = generalStore.eventCursor(userId);
     const instance = generalStore.getInstanceByOwner(userId);
@@ -118,8 +136,10 @@ export function registerGeneralRoutes(app: Router): void {
   app.get('/api/general/stream', (req, res) => {
     const userId = personOf(req, res);
     if (!userId) return;
-    const expected = typeof req.query?.person === 'string' ? req.query.person : undefined;
-    if (!expectedPersonOk(expected, userId, res)) return;
-    generalStreamHandler(req, res, userId);
+    if (!queryPersonOk(req, userId, res)) return;
+    generalStreamHandler(req, res, userId, {
+      currentUser: streamAuth(req),
+      sessionHash: req.auth?.kind === 'session' ? sessionHashOf(req) : null,
+    });
   });
 }

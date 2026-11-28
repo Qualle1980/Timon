@@ -26,14 +26,15 @@ type Who = { kind: 'session' | 'device' | 'api-token' | 'daemon-token'; userId: 
 const servers: Server[] = [];
 after(() => { for (const s of servers) s.close(); });
 
-async function serve(who: Who): Promise<string> {
+/** `current`: who the request's session names now (the stream asks again); by default the same person. */
+async function serve(who: Who, current: () => string | null = () => who.userId): Promise<string> {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
     (req as unknown as { auth: unknown }).auth = { kind: who.kind, user: { id: who.userId, email: `${who.userId}@x`, role: 'admin' }, isSuperadmin: false };
     next();
   });
-  registerGeneralRoutes(app);
+  registerGeneralRoutes(app, { streamAuth: () => current });
   const server = app.listen(0, '127.0.0.1');
   servers.push(server);
   await once(server, 'listening');
@@ -49,6 +50,8 @@ async function openStream(base: string, query = '', headers: Record<string, stri
   const frames: Frame[] = [];
   const waiters: (() => void)[] = [];
   let buf = '';
+  let hello: Record<string, unknown> | null = null;
+  let ended = false;
   if (res.ok && res.body) {
     void (async () => {
       const dec = new TextDecoder();
@@ -66,16 +69,31 @@ async function openStream(base: string, query = '', headers: Record<string, stri
               else if (line.startsWith('data: ')) data += line.slice(6);
             }
             if (!data) continue; // comments, retry
+            if (event === 'general_hello') { hello = JSON.parse(data) as Record<string, unknown>; continue; }
             frames.push({ id, event, data: JSON.parse(data) as Record<string, unknown> });
             waiters.splice(0).forEach((w) => w());
           }
         }
       } catch { /* aborted */ }
+      ended = true;
+      waiters.splice(0).forEach((w) => w());
     })();
   }
   let read = 0;
   return {
     status: res.status,
+    get hello() { return hello; },
+    get ended() { return ended; },
+    /** Waits until the daemon ended the stream (true) or the time ran out (false). */
+    async closedWithin(ms = 2000): Promise<boolean> {
+      const deadline = Date.now() + ms;
+      while (!ended) {
+        const left = deadline - Date.now();
+        if (left <= 0) return false;
+        await new Promise<void>((r) => { waiters.push(r); setTimeout(r, Math.min(left, 50)); });
+      }
+      return true;
+    },
     async next(ms = 2000): Promise<Frame | null> {
       const deadline = Date.now() + ms;
       while (read >= frames.length) {
@@ -287,4 +305,90 @@ test('p13s7codex3 H2: a stream opened for another expected person is 409 general
   const s = await openStream(base, `?person=${encodeURIComponent(me.userId)}`);
   assert.equal(s.status, 200, 'the own person opens the stream');
   s.close();
+});
+
+test('p13s7codex4 H2: the stream says whose it is when it opens', async () => {
+  mode('on');
+  const me = person();
+  const s = await openStream(await serve({ kind: 'session', userId: me.userId }), `?person=${encodeURIComponent(me.userId)}`);
+  assert.equal(s.status, 200);
+  for (let i = 0; i < 20 && !s.hello; i++) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(s.hello?.personId, me.userId, 'wrong: the page cannot tell whose stream it reads');
+  s.close();
+});
+
+test('p13s7codex4 H2: an event is not delivered once the session is gone or names another person; the stream ends', async () => {
+  mode('on');
+  const me = person();
+  let current: string | null = me.userId;
+  const s = await openStream(await serve({ kind: 'session', userId: me.userId }, () => current));
+  assert.equal(s.status, 200);
+  reserve(me, 'before the logout');
+  assert.ok(await s.next(), 'delivered while the session lives');
+  current = null; // logged out: the session row is gone
+  reserve(me, 'after the logout');
+  assert.equal(await s.next(500), null, "wrong: the previous person's event reaches the browser after the logout");
+  assert.ok(await s.closedWithin(), 'the stream is closed');
+  const other = person();
+  let who: string | null = me.userId;
+  const s2 = await openStream(await serve({ kind: 'session', userId: me.userId }, () => who));
+  who = other.userId; // the cookie now names Bob
+  reserve(me, 'for alice');
+  assert.equal(await s2.next(500), null, 'nothing of Alice under Bob');
+  assert.ok(await s2.closedWithin(), 'closed');
+});
+
+test('p13s7codex4 H2: without any event, the heartbeat closes a stream whose session ended', async () => {
+  mode('on');
+  const me = person();
+  let current: string | null = me.userId;
+  process.env.TIMON_GENERAL_STREAM_PING_MS = '60';
+  try {
+    const s = await openStream(await serve({ kind: 'session', userId: me.userId }, () => current));
+    assert.equal(s.status, 200);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(s.ended, false, 'a live session keeps its stream');
+    current = null;
+    assert.ok(await s.closedWithin(1500), 'wrong: an idle stream outlives the logout');
+  } finally { delete process.env.TIMON_GENERAL_STREAM_PING_MS; }
+});
+
+test('p13s7codex4 H2: the real check follows the session row; logout closes the streams of the session at once', async () => {
+  mode('on');
+  const { dbApi } = await import('./db.js');
+  const { hashSessionToken, SESSION_COOKIE } = await import('./users/session.js');
+  const { liveAuthCheck } = await import('./users/live-auth.js');
+  const { closeSessionConnections } = await import('./users/session-connections.js');
+  const { createTestAccount } = await import('../tests/helpers/accounts.js');
+  // The first superadmin: served without a licence or the Multi-user plugin.
+  const account = createTestAccount(dbApi, { email: `s-${randomUUID().slice(0, 8)}@example.com`, name: 'S', passwordHash: 'x', isSuperadmin: true });
+  const me = { userId: account.id, generalId: `g-${randomUUID().slice(0, 8)}` };
+  generalStore.ensureInstance({ id: me.generalId, ownerUserId: me.userId, agentName: 'witness', now: Date.now() });
+  const open = async (raw: string) => {
+    const hash = hashSessionToken(raw);
+    dbApi.createSession({ tokenHash: hash, userId: me.userId, expiresAt: Date.now() + 3_600_000 });
+    const app = express();
+    app.use((req, _res, next) => {
+      (req as unknown as { auth: unknown }).auth = { kind: 'session', user: { id: me.userId }, isSuperadmin: false };
+      next();
+    });
+    registerGeneralRoutes(app, { streamAuth: liveAuthCheck });
+    const server = app.listen(0, '127.0.0.1');
+    servers.push(server);
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    return { hash, s: await openStream(base, '', { cookie: `${SESSION_COOKIE}=${raw}` }) };
+  };
+  const a = await open(`raw-${randomUUID()}`);
+  assert.equal(a.s.status, 200);
+  reserve(me, 'while signed in');
+  assert.ok(await a.s.next(), 'the real check lets the live session read');
+  dbApi.deleteSession(a.hash);
+  reserve(me, 'after the row is gone');
+  assert.equal(await a.s.next(500), null, 'wrong: a deleted session still reads');
+  assert.ok(await a.s.closedWithin());
+  const b = await open(`raw-${randomUUID()}`);
+  assert.equal(b.s.status, 200);
+  assert.ok(closeSessionConnections(b.hash) >= 1, 'the logout hook knows the stream');
+  assert.ok(await b.s.closedWithin(), 'wrong: logout leaves the stream open');
 });

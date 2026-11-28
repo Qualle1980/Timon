@@ -108,6 +108,8 @@ export interface GeneralStreamEvent {
 /** Event names the daemon writes today, plus those the design announces (2.3); each needs its own listener. */
 export const GENERAL_STREAM_KINDS = ['general_turn', 'general_progress', 'general_brief', 'general_attention'] as const;
 export const GENERAL_RESET_KIND = 'general_reset';
+/** The stream's first frame: whose stream it is (p13s7codex4 H2). */
+export const GENERAL_HELLO_KIND = 'general_hello';
 
 const TERMINAL: ReadonlySet<TurnState> = new Set(['answered', 'cancelled', 'failed', 'merged', 'uncertain']);
 
@@ -579,8 +581,10 @@ export type SubmitOutcome =
   | { kind: 'retry' }
   | { kind: 'unconfirmed' }
   | { kind: 'refused' }
-  /** Another account is signed in now (p13s7codex3 H2): the page reloads its person; nothing is dropped. */
-  | { kind: 'person_changed' };
+  /** Another account is signed in now (p13s7codex3 H2): the page reloads; nothing is dropped. */
+  | { kind: 'person_changed' }
+  /** Signed out (401): the page goes to the login; a spoken entry stays in its outbox (p13s7codex4 M5). */
+  | { kind: 'signed_out' };
 
 /** The daemon's answer to a write or stream for a person who is no longer the signed-in one. */
 export function isPersonChanged(status: number, body: unknown): boolean {
@@ -590,12 +594,99 @@ export function isPersonChanged(status: number, body: unknown): boolean {
 /** `expected`: the person the page sent for; a receipt naming another one is a switch, not an ack. */
 export function submitOutcome(res: { ok: boolean; status: number }, body: unknown, auto: boolean, expected?: string | null): SubmitOutcome {
   if (isPersonChanged(res.status, body)) return { kind: 'person_changed' };
+  if (res.status === 401) return { kind: 'signed_out' };
   if (!res.ok) return auto && isRetryableStatus(res.status) ? { kind: 'retry' } : { kind: 'refused' };
   const named = asRecord(body)?.personId;
   if (expected && typeof named === 'string' && named !== expected) return { kind: 'person_changed' };
   const turn = parseTurn(asRecord(body)?.turn);
   if (turn) return { kind: 'ack', turn };
   return auto ? { kind: 'retry' } : { kind: 'unconfirmed' };
+}
+
+/**
+ * What the caller of `submit` hears for an outcome that leaves the page (another person, signed out):
+ * the voice outbox keeps the utterance under its person and repeats it after the next sign-in
+ * (p13s7codex4 M5); a typed message is refused.
+ */
+export function deliverResultOf(outcome: SubmitOutcome, auto: boolean): 'ack' | 'retry' | 'refused' {
+  switch (outcome.kind) {
+    case 'ack': return 'ack';
+    case 'retry': case 'unconfirmed': return 'retry';
+    case 'person_changed': case 'signed_out': return auto ? 'retry' : 'refused';
+    case 'refused': return 'refused';
+  }
+}
+
+/** A General read of the app for the person the page shows (p13s7codex4 M4): the daemon answers 409 for another one. */
+export function generalApiUrl(path: string, personId: string | null): string {
+  const base = `/api/ui/general/${path}`;
+  return personId ? `${base}?person=${encodeURIComponent(personId)}` : base;
+}
+
+/** The `?person=` of an app route's request, to forward to the daemon ('' when absent or malformed). */
+export function personQuery(requestUrl: string): string {
+  const person = new URL(requestUrl, 'http://local').searchParams.get('person');
+  return person !== null && person !== '' && person.length <= 200 ? `?person=${encodeURIComponent(person)}` : '';
+}
+
+/** How the page leaves: a plain reload (another person or not a person any more), or the login (signed out). */
+export type PageLeave = 'reload' | 'login';
+
+/**
+ * The person a `/general` page shows, for its whole life (p13s7codex4, a hard cut): the first verified
+ * person is adopted; any answer naming another one, a 409 `general_person_changed`, a 401 or "not a
+ * person" after a person was shown makes the page leave (reload or login) instead of resetting in
+ * place, so nothing of one person (draft, buffered events, answers in flight) reaches another's view.
+ */
+export class PagePerson {
+  private started: string | null = null;
+  private left = false;
+
+  constructor(private readonly leave: (how: PageLeave) => void) {}
+
+  get person(): string | null {
+    return this.started;
+  }
+
+  get leaving(): boolean {
+    return this.left;
+  }
+
+  /** Leaves the page now (once): another person, or signed out. */
+  leaveNow(how: PageLeave): false {
+    if (!this.left) {
+      this.left = true;
+      this.leave(how);
+    }
+    return false;
+  }
+
+  /** A person named by the daemon (an answer's `personId`, the stream hello): true when it is this page's. */
+  named(personId: unknown): boolean {
+    if (this.left) return false;
+    const id = typeof personId === 'string' && personId.trim() ? personId : null;
+    if (id === null) return false;
+    if (this.started === null) { this.started = id; return true; }
+    return id === this.started || this.leaveNow('reload');
+  }
+
+  /** The stream's first frame. */
+  hello(payload: unknown): boolean {
+    return this.named(asRecord(payload)?.personId);
+  }
+
+  /**
+   * One General answer: true when the caller may go on with it, a success of this page's person or
+   * an ordinary error (shown as such). False when it is to be dropped; the page may be leaving.
+   */
+  accept(status: number, body: unknown): boolean {
+    if (this.left) return false;
+    if (status === 401) return this.leaveNow('login');
+    if (isPersonChanged(status, body)) return this.leaveNow('reload');
+    if (status === 403 && asRecord(body)?.code === 'general_not_person') return this.started === null ? true : this.leaveNow('reload');
+    if (status < 200 || status >= 300) return true;
+    return this.named(asRecord(body)?.personId);
+  }
 }
 
 /** The stream of one person: the daemon refuses it once another one is signed in (p13s7codex3 H2). */

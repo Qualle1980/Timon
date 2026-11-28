@@ -315,8 +315,27 @@ test('p13s7codex3 H2: a decision for another expected person is 409 general_pers
   assert.equal(r.status, 409, 'wrong: a card of the previous account decides under the new session');
   assert.equal(r.body.code, 'general_person_changed');
   assert.equal(generalStore.getDecision(card.planId, card.version), null, 'nothing recorded');
+  // Shadow mode writes an approval to the shadow log, not the decision slot (p13s7codex4 L6).
+  assert.equal(generalStore.listShadowDecisions(card.planId).length, 0, 'wrong: a shadow approval was logged before the 409');
   const own = await post(`/api/general/plans/${card.planId}/decide`, {
     decision: 'approve', version: card.version, evidenceSetId: card.evidenceSetId, idemKey: randomUUID(), expectedPersonId: dev.id,
   }, { person: 'dev' });
   assert.equal(own.status, 200, `the own person decides: ${JSON.stringify(own.body)}`);
+  assert.equal(own.body.personId, dev.id, 'the answer names the verified person (p13s7codex4)');
+});
+
+test('p13s7codex4 M4: the plan list and a plan are bound to the expected person (409) and name the verified one', async () => {
+  const card = await researchedPlan();
+  const get = async (path: string) => {
+    const r = await fetch(base + path, { headers: { 'x-test-person': 'dev' } });
+    return { status: r.status, body: await r.json() as Record<string, any> };
+  };
+  for (const path of ['/api/general/plans', `/api/general/plans/${card.planId}`]) {
+    const foreign = await get(`${path}?person=${encodeURIComponent(other.id)}`);
+    assert.equal(foreign.status, 409, `wrong: ${path} gives the new session's data to a page of the previous account`);
+    assert.equal(foreign.body.code, 'general_person_changed');
+    const own = await get(`${path}?person=${encodeURIComponent(dev.id)}`);
+    assert.equal(own.status, 200, path);
+    assert.equal(own.body.personId, dev.id, `${path} names the verified person`);
+  }
 });
