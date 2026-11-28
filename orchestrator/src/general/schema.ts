@@ -30,7 +30,7 @@ export const GENERAL_TABLES = [
   'general_step_checks',
   'general_events',
   'general_event_floor',
-  'general_own_sessions',
+  'general_session_owners',
 ] as const;
 
 export const GENERAL_SCHEMA_SQL = `
@@ -204,9 +204,11 @@ CREATE TABLE IF NOT EXISTS general_event_floor (
   owner_user_id TEXT PRIMARY KEY,
   pruned_through INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS general_own_sessions (
-  mission_id TEXT PRIMARY KEY,
-  marked_at INTEGER NOT NULL
+CREATE TABLE IF NOT EXISTS general_session_owners (
+  mission_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  marked_at INTEGER NOT NULL,
+  PRIMARY KEY (mission_id, session_id)
 );
 `;
 

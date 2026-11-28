@@ -440,6 +440,9 @@ export type RunningAgent = {
   reportedCost?: number | null;
   /** Thread identity for this launch, independent of later mission switches. */
   usageThread?: { id: string | null; fresh: boolean; reported?: boolean };
+  /** A General mission's launch, fresh or on a session it began (`resumableSession`): every
+   *  session it reports is the mission's own (`general_session_owners`). */
+  ownsReportedSessions?: boolean;
   /** The last `result` was a failure: a clean process exit must not say otherwise. */
   lastTurnFailed?: boolean;
   /** The session broke and the process is being stopped: nobody may write to it. */
@@ -1787,6 +1790,11 @@ function resumeSessionIfSameBackend(
   if (!owner) return null;
   const targetOwner = ownerUserId ?? dbApi.getMission(missionId)?.owner_user_id ?? null;
   if (owner.ownerUserId !== targetOwner) return null;
+  // Explicit ids too: a General resumes only a session it began, an ordinary mission never a General's.
+  if (resumableSession(missionId, sessionId) === null) {
+    console.warn(`[resume] session ${sessionId.slice(0, 8)} crosses the General boundary for mission ${missionId.slice(0, 8)} — fresh conversation`);
+    return null;
+  }
   // A memory rule this session saw was removed or rewritten since it began:
   // its history still carries the rule, so the new mission starts fresh
   // (memory-session-fence.ts). Checked here, where every new mission's resume
@@ -2367,9 +2375,14 @@ async function spawnTurn(args: {
   seed?: { readonly seed: SessionSeed; readonly fallback: string };
 }): Promise<void> {
   assertLicensedExecution(licenseState());
-  const { missionId, agentName, message, images, resumeSession, logUser, origin, reattach } = args;
-  // A General mission launched without a session begins its own: later relaunches may resume it.
-  if (resumeSession === null && !reattach && generalStore.isGeneralMission(missionId)) generalStore.markOwnSession(missionId);
+  const { missionId, agentName, message, images, logUser, origin, reattach } = args;
+  // Every launch passes here, whatever relaunched it (send, wake, permission level, steer, boot).
+  const resumeSession = resumableSession(missionId, args.resumeSession);
+  if (resumeSession !== args.resumeSession) {
+    if (reattach) throw new Error('its session crosses the General boundary (a session the mission did not begin)');
+    console.warn(`[resume] mission ${missionId.slice(0, 8)}: session ${args.resumeSession!.slice(0, 8)} crosses the General boundary — fresh conversation`);
+  }
+  const ownsReportedSessions = generalStore.isGeneralMission(missionId);
   const cfg = loadConfig(agentName);
   // Per-mission overrides take precedence over agent config — that's how
   // a fork can keep the same agent identity (skills, MCP, cwd, system
@@ -2610,6 +2623,7 @@ async function spawnTurn(args: {
   const agent: RunningAgent = {
     missionId, agentName, proc, handle, backend, startedAt: Date.now(),
     usageThread: { id: resumeSession, fresh: resumeSession === null },
+    ...(ownsReportedSessions ? { ownsReportedSessions: true } : {}),
     // A fresh spawn always begins a turn — there's a user message
     // primed into the args/stdin that claude is about to process. A
     // reattached session is mid-turn only if its `result` never came back;
@@ -3192,8 +3206,20 @@ export async function sendToAgent(
  * without one and continues from its recorded thread.
  */
 function withOwnSession<M extends { id: string; session_id: string | null }>(m: M | undefined): M | undefined {
-  if (!m?.session_id || !generalStore.isGeneralMission(m.id) || generalStore.ownsSession(m.id)) return m;
+  if (!m?.session_id || resumableSession(m.id, m.session_id) !== null) return m;
   return { ...m, session_id: null };
+}
+
+/**
+ * `sessionId` if `missionId` may resume it, else null. The boundary between the General and
+ * ordinary missions holds for every resume: a General mission resumes only a session one of its
+ * own launches reported (`general_session_owners`), an ordinary mission never one a General
+ * mission holds or began (its transcript carries General turns and plans).
+ */
+function resumableSession(missionId: string, sessionId: string | null): string | null {
+  if (!sessionId) return null;
+  if (generalStore.isGeneralMission(missionId)) return generalStore.ownsSession(missionId, sessionId) ? sessionId : null;
+  return dbApi.isGeneralSession(sessionId) ? null : sessionId;
 }
 
 /**
@@ -3227,7 +3253,7 @@ function announceSessionlessTurn(missionId: string, backend: string, model: stri
  *  relaunch would start a blank thread: the level then waits for the next
  *  launch, and the message goes to the live CLI. */
 function permissionModeStale(live: RunningAgent): boolean {
-  const m = dbApi.getMission(live.missionId);
+  const m = withOwnSession(dbApi.getMission(live.missionId));
   const stored = m?.permission_mode_override ?? null;
   // Compared as the backend runs it: a mode it resolves to the live one changes nothing.
   const wanted = stored === null ? null : resolvedPermissionModeFor(live.backend.name, stored) ?? stored;
@@ -3255,7 +3281,7 @@ async function relaunchWithPermissionMode(
   general?: GeneralTurnKey,
 ): Promise<SendOutcome> {
   const missionId = live.missionId;
-  const m = dbApi.getMission(missionId);
+  const m = withOwnSession(dbApi.getMission(missionId));
   if (!m?.session_id) return 'no_live_process';
   // The caller asked for this launch before its process is ended; a veto after that
   // would fail the mission. Whatever replays or recovers the turn later is asked again.
@@ -4616,7 +4642,7 @@ async function restartTurnWith(
   general?: GeneralTurnKey,
 ): Promise<SteerResult> {
   const missionId = live.missionId;
-  const m = dbApi.getMission(missionId);
+  const m = withOwnSession(dbApi.getMission(missionId));
   // No thread yet (the CLI has not said which one it opened): a new process
   // would start blank, and the instruction would replace the request.
   if (!m?.session_id) return { outcome: 'unsupported' };
@@ -7183,8 +7209,10 @@ export function productionExposureLifecycle(agent: RunningAgent): {
  * during start(), before the exposure row exists). Exported so F4 tests bind
  * through this call site — removing noteExposureSession here must go red.
  */
-export function onProviderSessionId(missionId: string, sid: string): void {
+export function onProviderSessionId(missionId: string, sid: string, ownSession = false): void {
   try { dbApi.setMissionSession(missionId, sid); } catch { /* best effort */ }
+  // Marked only once the provider names the session: a launch that fails first marks nothing.
+  if (ownSession) try { generalStore.markOwnSession(missionId, sid); } catch { /* best effort */ }
   noteExposureSession(missionId, sid);
 }
 
@@ -7609,7 +7637,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     if (thread && thread.id !== sid) {
       agent.usageThread = { id: sid, fresh: thread.fresh && thread.id === null };
     }
-    onProviderSessionId(agent.missionId, sid);
+    onProviderSessionId(agent.missionId, sid, agent.ownsReportedSessions === true);
   }
   bus.publish({
     kind: 'event',

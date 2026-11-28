@@ -7348,6 +7348,12 @@ export const dbApi = {
   /** Mission a provider session belongs to (the most recent if several share it,
    *  which happens when a mission is resumed in place). Returns enough to recover
    *  its effective backend. */
+  /** A General mission holds or began `sessionId`: its transcript carries General turns and plans. */
+  isGeneralSession(sessionId: string): boolean {
+    return generalStore.sessionOwned(sessionId) || !!db.prepare(
+      `SELECT 1 FROM missions WHERE session_id = ? AND id IN (SELECT mission_id FROM general_missions) LIMIT 1`,
+    ).get(sessionId);
+  },
   getMissionBySessionId(
     sessionId: string,
   ): { id: string; agentName: string; backendOverride: string | null; ownerUserId: string | null } | null {

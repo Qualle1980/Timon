@@ -559,8 +559,11 @@ export function createGeneralStore(db: GeneralDb) {
       `INSERT OR IGNORE INTO general_missions (mission_id, general_id, created_at) VALUES (?, ?, ?)`,
     ),
     isGeneralMission: db.prepare(`SELECT 1 FROM general_missions WHERE mission_id = ?`),
-    markOwnSession: db.prepare(`INSERT OR IGNORE INTO general_own_sessions (mission_id, marked_at) VALUES (?, ?)`),
-    ownsSession: db.prepare(`SELECT 1 FROM general_own_sessions WHERE mission_id = ?`),
+    markOwnSession: db.prepare(
+      `INSERT OR IGNORE INTO general_session_owners (mission_id, session_id, marked_at) VALUES (?, ?, ?)`,
+    ),
+    ownsSession: db.prepare(`SELECT 1 FROM general_session_owners WHERE mission_id = ? AND session_id = ?`),
+    sessionOwned: db.prepare(`SELECT 1 FROM general_session_owners WHERE session_id = ?`),
     conversationOf: db.prepare(`SELECT 1 FROM general_instances WHERE conversation_mission_id = ?`),
     generalOfMission: db.prepare(`SELECT general_id FROM general_missions WHERE mission_id = ?`),
     turnById: db.prepare(`SELECT * FROM general_turns WHERE id = ?`),
@@ -995,13 +998,17 @@ export function createGeneralStore(db: GeneralDb) {
     isGeneralMission(missionId: string): boolean {
       return q.isGeneralMission.get(missionId) !== undefined;
     },
-    /** The General mission launched without resuming anything: every session it holds from now on is its own. */
-    markOwnSession(missionId: string, now: number = Date.now()): void {
-      q.markOwnSession.run(missionId, now);
+    /** A launch of the General mission, fresh or on a session of its own, reported `sessionId`. */
+    markOwnSession(missionId: string, sessionId: string, now: number = Date.now()): void {
+      q.markOwnSession.run(missionId, sessionId, now);
     },
-    /** False for a General conversation that carried on another mission's session (begun before fresh starts). */
-    ownsSession(missionId: string): boolean {
-      return q.ownsSession.get(missionId) !== undefined;
+    /** False for a session the General mission did not begin (an ordinary chat's it carried on before fresh starts). */
+    ownsSession(missionId: string, sessionId: string): boolean {
+      return q.ownsSession.get(missionId, sessionId) !== undefined;
+    },
+    /** Some General mission began `sessionId`. */
+    sessionOwned(sessionId: string): boolean {
+      return q.sessionOwned.get(sessionId) !== undefined;
     },
     /** The General a mission belongs to (S2a: a system receipt is queued on its instance). */
     generalOfMission(missionId: string): string | null {

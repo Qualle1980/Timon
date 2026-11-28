@@ -27,11 +27,11 @@ const { turnEndOf, durableTurnEnd, receiptOf } = await import('./general-turn.js
 const { reduceTurn } = await import('./general/turn-state.js');
 type BusEvent = import('./bus.js').BusEvent;
 
-type Fake = { written: string[]; line: (event: unknown) => void; exit: (code: number) => void; err: (text: string) => void };
+type Fake = { args: string[]; written: string[]; line: (event: unknown) => void; exit: (code: number) => void; err: (text: string) => void };
 const children: Fake[] = [];
 let onSpawn: (() => void) | null = null;
 const host = getHost();
-host.spawn = (() => {
+host.spawn = ((_cmd: string, args: string[]) => {
   onSpawn?.();
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;
   child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
@@ -42,7 +42,7 @@ host.spawn = (() => {
   child.stdin.resume();
   const exit = (code: number) => { child.exitCode = code; child.emit('exit', code); child.emit('close', code); };
   child.kill = (() => { setImmediate(() => exit(143)); return true; }) as typeof child.kill;
-  children.push({ written, exit, err: (text) => { child.stderr.emit('data', Buffer.from(text)); }, line: (event) => { child.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`)); } });
+  children.push({ args: [...(args ?? [])], written, exit, err: (text) => { child.stderr.emit('data', Buffer.from(text)); }, line: (event) => { child.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`)); } });
   return child;
 }) as typeof host.spawn;
 
@@ -218,6 +218,24 @@ test('a mission NOT in general_missions keeps the old send (no receipt, no gener
   assert.equal(evs.length, 2);
   assert.equal(evs[1]!.payload.general, undefined);
   assert.equal(systemTurns().length, queuedBefore);
+});
+
+test('a permission change on an idle legacy General never relaunches it on an inherited session (wrong: the stored id goes straight to spawnTurn)', async () => {
+  // A General conversation begun before fresh starts: it carries on an ordinary chat's session.
+  const inherited = `sess-inh-${randomUUID().slice(0, 6)}`;
+  const missionId = await spawnAgent(AGENT, 'old chat', undefined, { explicitResume: null });
+  missions.push(missionId);
+  const fake = children.at(-1)!;
+  fake.line({ type: 'system', subtype: 'init', session_id: inherited });
+  fake.line(SUCCESS);
+  await waitUntil(() => dbApi.getMission(missionId)?.session_id === inherited, 'inherited session stored');
+  generalStore.linkGeneralMission({ generalId: GENERAL_ID, missionId, now: now() });
+  dbApi.setMissionPermissionModeOverride(missionId, 'plan');
+  const turn = reserve('in plan now');
+  link(turn, missionId);
+  const spawned = children.length;
+  assert.equal(await sendToAgent(missionId, 'in plan now', undefined, undefined, undefined, undefined, { general: key(turn) }), 'delivered');
+  assert.equal(children.slice(spawned).some((c) => c.args.includes(inherited)), false, 'the inherited session is not resumed');
 });
 
 // --- step 9: end of a turn ---

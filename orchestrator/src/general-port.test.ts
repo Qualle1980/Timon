@@ -24,7 +24,7 @@ import { waitUntil } from '../tests/helpers/wait-until.js';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 const { getHost } = await import('./host/index.js');
-const { upsertAgent, sendToAgent, killAgent, spawnAgent } = await import('./agent.js');
+const { upsertAgent, sendToAgent, killAgent, spawnAgent, resolveSpawnResume } = await import('./agent.js');
 const { dbApi, generalStore } = await import('./db.js');
 const { setSetting, invalidateSettingsCache } = await import('./settings.js');
 const { submit, turnOf, startGeneralQueue, recoverGeneral } = await import('./general-port.js');
@@ -216,6 +216,99 @@ test('an ordinary mission never resumes a General session (wrong: the latest ses
   missions.push(chatId);
   assert.equal(children.length, spawned + 1);
   assert.equal(children.at(-1)!.args.includes(generalSession), false, 'the General transcript is not inherited');
+});
+
+/** An ordinary chat of AGENT for `userId` that reported `session`. */
+async function chatWithSession(userId: string, session: string): Promise<string> {
+  const chatId = randomUUID();
+  await spawnAgent(AGENT, 'old chat', undefined, { missionId: chatId, ownerUserId: userId, explicitResume: null });
+  missions.push(chatId);
+  children.at(-1)!.line({ type: 'system', subtype: 'init', session_id: session });
+  await waitUntil(() => dbApi.getMission(chatId)?.session_id === session, 'chat session stored');
+  children.at(-1)!.line(SUCCESS);
+  return chatId;
+}
+
+/** A General conversation begun through the port that reported `session` and answered. */
+async function generalWithSession(userId: string, session: string): Promise<string> {
+  const g = await say(userId, 'General question');
+  assert.ok(g.ok);
+  if (!g.ok) throw new Error('not submitted');
+  missions.push(g.missionId!);
+  await waitUntil(() => state(g.turnId) === 'delivered', 'delivered');
+  children.at(-1)!.line({ type: 'system', subtype: 'init', session_id: session });
+  await waitUntil(() => dbApi.getMission(g.missionId!)?.session_id === session, 'General session stored');
+  children.at(-1)!.line(SUCCESS);
+  await waitUntil(() => state(g.turnId) === 'answered', 'answered');
+  return g.missionId!;
+}
+
+test('an explicit resume id never takes a General session into an ordinary mission (wrong: an explicit id skips the boundary)', async () => {
+  mode('on');
+  const { userId } = person();
+  const generalSession = `sess-gx-${randomUUID().slice(0, 6)}`;
+  await generalWithSession(userId, generalSession);
+  assert.equal(resolveSpawnResume(AGENT, randomUUID(), generalSession, undefined, userId), null, 'resolver');
+  const spawned = children.length;
+  const chatId = randomUUID();
+  await spawnAgent(AGENT, 'ordinary chat', undefined, { missionId: chatId, ownerUserId: userId, explicitResume: generalSession });
+  missions.push(chatId);
+  assert.equal(children.length, spawned + 1);
+  assert.equal(children.at(-1)!.args.includes(generalSession), false, 'the General transcript is not loaded');
+});
+
+test('an explicit resume id never takes an ordinary session into a General mission (wrong: only the implicit lookup is blocked)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const chatSession = `sess-cx-${randomUUID().slice(0, 6)}`;
+  await chatWithSession(userId, chatSession);
+  const generalMission = randomUUID();
+  generalStore.linkGeneralMission({ generalId, missionId: generalMission, now: Date.now() });
+  assert.equal(resolveSpawnResume(AGENT, generalMission, chatSession, undefined, userId), null);
+  // Control: the same id is resumable by an ordinary mission.
+  assert.equal(resolveSpawnResume(AGENT, randomUUID(), chatSession, undefined, userId), chatSession);
+});
+
+test('resolveSpawnResume: a General mission without a resume choice never takes the latest session (wrong: only the port passes null)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const chatSession = `sess-lx-${randomUUID().slice(0, 6)}`;
+  await chatWithSession(userId, chatSession);
+  // Control: an ordinary mission without a choice takes it.
+  assert.equal(resolveSpawnResume(AGENT, randomUUID(), undefined, undefined, userId), chatSession);
+  const generalMission = randomUUID();
+  generalStore.linkGeneralMission({ generalId, missionId: generalMission, now: Date.now() });
+  assert.equal(resolveSpawnResume(AGENT, generalMission, undefined, undefined, userId), null);
+});
+
+test('a failed fresh launch leaves an inherited session unowned: the next relaunch does not resume it (wrong: marked before the launch)', async () => {
+  mode('on');
+  const { userId, generalId } = person();
+  const oldSession = `sess-fx-${randomUUID().slice(0, 6)}`;
+  await chatWithSession(userId, oldSession);
+  const legacyId = randomUUID();
+  await spawnAgent(AGENT, 'legacy General', undefined, { missionId: legacyId, ownerUserId: userId, explicitResume: oldSession });
+  missions.push(legacyId);
+  generalStore.linkGeneralMission({ generalId, missionId: legacyId, now: Date.now() });
+  const legacy = children.at(-1)!;
+  legacy.line({ type: 'system', subtype: 'init', session_id: oldSession });
+  await waitUntil(() => dbApi.getMission(legacyId)?.session_id === oldSession, 'inherited session stored');
+  legacy.line(SUCCESS);
+  legacy.exit(1);
+  await waitUntil(() => dbApi.getMission(legacyId)?.status !== 'running', 'the process ended (a restart)');
+  // The fresh relaunch fails before the provider reports anything.
+  spawnProbe = () => { spawnProbe = null; throw new Error('provider failed to start'); };
+  const a = await say(userId, 'first after restart');
+  spawnProbe = null;
+  if (a.ok) await waitUntil(() => !['reserved', 'linked', 'delivered'].includes(state(a.turnId)), 'the failed launch ends its turn');
+  assert.equal(generalStore.ownsSession(legacyId, oldSession), false, 'the inherited session is not owned');
+  const spawned = children.length;
+  const b = await say(userId, 'second after restart');
+  assert.ok(b.ok);
+  if (!b.ok) return;
+  await waitUntil(() => children.length > spawned, 'a new process');
+  assert.equal(generalStore.getTurn(b.turnId)!.missionId, legacyId, 'same conversation');
+  assert.equal(children.at(-1)!.args.includes(oldSession), false, 'the inherited session is not resumed');
 });
 
 test('one turn in work: B waits while A runs, then goes to the same mission; A is answered with its result event', async () => {
