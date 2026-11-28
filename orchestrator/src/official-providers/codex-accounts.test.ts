@@ -47,6 +47,9 @@ test('codex measures an account on its own directory, never the host\'s sign-in 
   // A host sign-in is there; the account directory is empty.
   mkdirSync(process.env.CODEX_AUTH_DIR!, { recursive: true });
   writeFileSync(join(process.env.CODEX_AUTH_DIR!, 'auth.json'), JSON.stringify({ tokens: { access_token: 'host', account_id: 'host' } }));
+  // Never start the developer's installed Codex from a test: no CLI on PATH (restored by isolate()).
+  process.env.PATH = join(TIMON_HOME, `no-cli-${randomUUID()}`);
+  process.env.Path = process.env.PATH;
   const dialect = getDialect('codex') as import('../backends/types.js').Dialect;
   // The probe asks `codex app-server` with the account's own CODEX_HOME (asserted in
   // codex-usage.test.ts). Here, without a Codex CLI, it answers "not signed in" or

@@ -21,6 +21,8 @@ const CACHE_TTL_MS = 60_000;
 const PROBE_TIMEOUT_MS = 30_000;
 /** The probe queue waits at most this long past a probe's deadline. */
 const QUEUE_GRACE_MS = 2_000;
+/** Probes at once; the broker allows four conversations in total. */
+const PROBE_CONCURRENCY = 2;
 
 /**
  * `probe`, or a rejection once `ms` have passed since this call: the caller
@@ -364,22 +366,44 @@ export function createCodexUsage(services) {
     /** One slot per account directory: the first account answered must never
      *  become every account's figure. */
     const accountSlots = new Map();
-    /** Probes run one at a time: a bulk refresh of many accounts must not
-     *  fill the broker's conversation slots or race its slot check. */
-    let probeQueue = Promise.resolve();
+    /** At most PROBE_CONCURRENCY probes at once: a bulk refresh of many accounts
+     *  must not fill the broker's conversation slots (four) or race its slot
+     *  check, yet two accounts are measured side by side. */
+    let active = 0;
+    /** @type {Array<() => void>} */
+    const waiting = [];
+
+    function acquire() {
+        if (active < PROBE_CONCURRENCY) {
+            active += 1;
+            return Promise.resolve();
+        }
+        return new Promise((resolveTurn) => waiting.push(resolveTurn));
+    }
+
+    function release() {
+        const next = waiting.shift();
+        if (next)
+            next();
+        else
+            active -= 1;
+    }
 
     /**
      * @param {string | undefined} configDir
      * @param {{ force?: boolean; timeoutMs?: number; now?: number; codexCommand?: readonly [string, ...string[]] }} opts
      */
-    function load(configDir, opts) {
+    async function load(configDir, opts) {
+        await acquire();
         // The cap starts when this probe starts (not when it was queued) and
-        // bounds both the queue and the caller: a child that never emits `exit`
+        // bounds both the slot and the caller: a child that never emits `exit`
         // (stuck I/O) answers "unavailable" after its deadline plus a grace.
-        const run = probeQueue.then(() =>
-            capProbe(loadNow(configDir, opts), probeTimeoutMs(opts) + QUEUE_GRACE_MS));
-        probeQueue = run.then(() => undefined, () => undefined);
-        return run;
+        try {
+            return await capProbe(loadNow(configDir, opts), probeTimeoutMs(opts) + QUEUE_GRACE_MS);
+        }
+        finally {
+            release();
+        }
     }
 
     /**

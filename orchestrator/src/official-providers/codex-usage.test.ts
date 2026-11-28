@@ -410,7 +410,7 @@ test('an account probe uses that account directory as CODEX_HOME', async () => {
   assert.equal(seen.CODEX_HOME, dir);
 });
 
-test('probes of several accounts run one after another (wrong: a bulk refresh starts one app-server per account at once)', async () => {
+test('probes of several accounts run two at a time (wrong: one per account at once, or strictly one after another)', async () => {
   const { getCodexAccountUsage, getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
   resetCodexUsageCache();
   const startLog = join(mkdtempSync(join(tmpdir(), 'timon-codex-starts-')), 'starts');
@@ -424,9 +424,12 @@ test('probes of several accounts run one after another (wrong: a bulk refresh st
   for (const usage of results) assert.equal(usage.windows.five_hour?.utilization, 11, 'every account answered');
   const starts = readFileSync(startLog, 'utf8').trim().split('\n').map(Number).sort((a, b) => a - b);
   assert.equal(starts.length, 6, 'one app-server per account');
-  // Serial: the next start waits for the previous answer (>= delayMs). Parallel starts land within a few ms.
-  const gaps = starts.slice(1).map((t, i) => t - starts[i]);
-  assert.ok(Math.min(...gaps) >= delayMs - 20, `start gaps (ms): ${gaps.join(',')}`);
+  // Two at a time: a third start waits for an answer (>= delayMs after the start two places back),
+  // and some pair starts together (strict one-by-one would space every start by delayMs).
+  const third = starts.slice(2).map((t, i) => t - starts[i]);
+  assert.ok(Math.min(...third) >= delayMs - 20, `starts two apart (ms): ${third.join(',')}`);
+  const next = starts.slice(1).map((t, i) => t - starts[i]);
+  assert.ok(Math.min(...next) < delayMs / 2, `some probes run side by side (ms): ${next.join(',')}`);
 });
 
 test('two simultaneous probes share one app-server start', async () => {
