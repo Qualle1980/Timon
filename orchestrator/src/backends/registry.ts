@@ -779,6 +779,10 @@ function assertProfileCredentialDirs(profile: Pick<BackendProfile, 'id' | 'crede
 function addProfile(
   owner: string, profile: BackendProfile, resolver?: EnvResolver, deferDialect = false, userFile = false, trusted = false,
 ): () => void {
+  // The registry keeps its own frozen copy: the object a plugin handed over (or one a host plugin
+  // imports from an official provider's module) cannot rename the dialect a stored profile runs on,
+  // which the trust rules read (`backendRunsOnlyMissionMcp`, Codex p13s4codex4 Nr. 1).
+  profile = Object.freeze({ ...profile });
   assertFreeProfileId(profile.id, owner, trusted);
   assertCapabilitiesShape(`profile \`${profile.id}\``, profile.capabilities);
   assertDeclaredRanking(profile);

@@ -218,18 +218,39 @@ function homeEnv(value, platform) {
     return Object.fromEntries(homeEnvKeys(platform).map((key) => [key, value]));
 }
 /**
+ * Windows' per-user configuration folders (`%APPDATA%`, `%LOCALAPPDATA%`), relative to a home: a
+ * program that looks there instead of `~` would otherwise still read the host's own config
+ * (Codex p13s4codex4 Nr. 2).
+ */
+const WINDOWS_APPDATA_DIRS = Object.freeze({ APPDATA: join('AppData', 'Roaming'), LOCALAPPDATA: join('AppData', 'Local') });
+/**
  * The grok process's own home: the mission's empty folder, so that `~/.claude` names nothing
- * (see 7. above). Only the CLI sees it; `realHomeEnv` gives the user's back to its children.
+ * (see 7. above), and on Windows its per-user config folders inside it. Only the CLI sees it;
+ * `realHomeEnv` gives the user's back to its children.
  *
  * @param {string} privateHome
  * @param {NodeJS.Platform} [platform]
  */
 function privateHomeEnv(privateHome, platform = process.platform) {
-    return homeEnv(privateHome, platform);
+    const appData = platform === 'win32'
+        ? Object.fromEntries(Object.entries(WINDOWS_APPDATA_DIRS).map(([key, dir]) => [key, join(privateHome, dir)]))
+        : {};
+    return { ...homeEnv(privateHome, platform), ...appData };
 }
-/** The user's real home, for everything grok starts. @param {NodeJS.Platform} [platform] */
+/**
+ * The user's real home, for everything grok starts: on Windows also the real per-user config
+ * folders, where the daemon has them. @param {NodeJS.Platform} [platform]
+ */
 function realHomeEnv(platform = process.platform) {
-    return homeEnv(homedir(), platform);
+    /** @type {Record<string, string>} */
+    const appData = {};
+    if (platform === 'win32') {
+        for (const key of Object.keys(WINDOWS_APPDATA_DIRS)) {
+            const value = process.env[key];
+            if (value) appData[key] = value;
+        }
+    }
+    return { ...homeEnv(homedir(), platform), ...appData };
 }
 /** A value as a POSIX shell single-quoted word: nothing inside is expanded. @param {string} value */
 function shellQuote(value) {
@@ -419,6 +440,11 @@ export function createGrokProvider(services, log) {
         // user's home can move between two turns (a daemon restarted with another HOME).
         for (const [name, content] of Object.entries(relayRcFiles(homedir())))
             scratch.writeFile(join(PRIVATE_HOME_DIR, name), content);
+        // The private per-user config folders exist, empty, for a program that expects them.
+        if (process.platform === 'win32') {
+            for (const dir of Object.values(WINDOWS_APPDATA_DIRS))
+                scratch.writeFile(join(PRIVATE_HOME_DIR, dir, '.timon-private'), '');
+        }
         // System prompt: `$GROK_HOME/rules/` is always scanned, across all projects.
         // A single file, rewritten on every turn.
         scratch.writeFile('rules/timon.md', opts.systemPrompt);

@@ -54,6 +54,9 @@ for (const mode of ['plan', 'read-only']) {
   });
 }
 
+/** The servers a General mission of this test may be handed: Timon's own (no index, no browser here). */
+const TIMON_SERVERS = ['timon', 'timon_ask'];
+
 const OWNER = 'u-general-mcp';
 const GENERAL_ID = 'g-general-mcp';
 generalStore.ensureInstance({ id: GENERAL_ID, ownerUserId: OWNER, agentName: 'claude.general', now: Date.now() });
@@ -181,6 +184,13 @@ test('a General mission on kimi starts the claude CLI with --strict-mcp-config a
   // kimi's own sign-in folder, never the host's `~/.claude`.
   assert.ok(run.env.CLAUDE_CONFIG_DIR, 'a config dir of its own');
   assert.notEqual(resolve(run.env.CLAUDE_CONFIG_DIR!), resolve(homedir(), '.claude'));
+  // The payload itself, not only the flag (Codex p13s4codex4 Nr. 2): Timon's servers and nothing else.
+  const at = run.args.indexOf('--mcp-config');
+  const value = run.args[at + 1]!;
+  const payload = JSON.parse(value.trimStart().startsWith('{') ? value : readFileSync(value, 'utf8')) as { mcpServers: Record<string, unknown> };
+  const servers = Object.keys(payload.mcpServers).sort();
+  assert.ok(servers.includes('timon'), 'the Timon bridge is supplied');
+  assert.deepEqual(servers.filter((name) => !TIMON_SERVERS.includes(name)), []);
 });
 
 /** The `[mcp_servers.<name>]` tables of a config.toml. */
@@ -197,7 +207,7 @@ test('a General mission on codex starts on a CODEX_HOME of its own that lists on
   assert.notEqual(resolve(home!), resolve(homedir(), '.codex'));
   const servers = tomlServers(join(home!, 'config.toml'));
   assert.ok(servers.includes('timon'));
-  assert.deepEqual(servers.filter((name) => !['timon', 'timon_ask'].includes(name)), []);
+  assert.deepEqual(servers.filter((name) => !TIMON_SERVERS.includes(name)), []);
   const second = await launch('codex.general', true);
   assert.equal(second.error, undefined);
   assert.notEqual(resolve(second.env.CODEX_HOME!), resolve(home!), 'one home per mission');
@@ -213,10 +223,59 @@ test('a General mission on grok starts on a GROK_HOME and a HOME of its own that
   assert.ok(first.env.HOME && resolve(first.env.HOME) !== resolve(homedir()), 'a private HOME');
   const servers = tomlServers(join(grokHome!, 'config.toml'));
   assert.ok(servers.includes('timon'));
-  assert.deepEqual(servers.filter((name) => !['timon', 'timon_ask'].includes(name)), []);
+  assert.deepEqual(servers.filter((name) => !TIMON_SERVERS.includes(name)), []);
   const second = await launch('grok.general', true);
   assert.equal(second.error, undefined);
   assert.notEqual(resolve(second.env.GROK_HOME!), resolve(grokHome!), 'one home per mission');
+  // Codex p13s4codex4 Nr. 2: the private HOME is per mission too, and on Windows every variable a
+  // program reads its home or its per-user config from leaves the host's folders.
+  assert.ok(second.env.HOME && resolve(second.env.HOME) !== resolve(homedir()), 'a private HOME');
+  assert.notEqual(resolve(second.env.HOME!), resolve(first.env.HOME!), 'one private HOME per mission');
+  if (process.platform === 'win32') {
+    for (const run of [first, second]) {
+      assert.ok(run.env.USERPROFILE, 'USERPROFILE is set');
+      assert.equal(resolve(run.env.USERPROFILE!), resolve(run.env.HOME!), 'USERPROFILE is the private HOME');
+      for (const key of ['APPDATA', 'LOCALAPPDATA']) {
+        const value = run.env[key];
+        // Under the private HOME (which itself may sit in the host's temp folder, inside its profile).
+        assert.ok(value, `${key} is set`);
+        assert.ok(resolve(value).toLowerCase().startsWith(`${resolve(run.env.HOME!).toLowerCase()}\\`), `${key} lies in the private HOME`);
+      }
+    }
+  }
+});
+
+test('the backend declarations are frozen all the way down: a plugin cannot declare onlyMissionMcp for a dialect', async () => {
+  // Codex p13s4codex4 Nr. 1: a host plugin in the daemon's process imports the same module.
+  const opencode = BUILTIN_DECLARATIONS.opencode as Record<string, unknown>;
+  assert.ok(opencode, 'opencode is a product backend');
+  assert.ok(Object.isFrozen(opencode));
+  assert.throws(() => { opencode.onlyMissionMcp = true; }, TypeError);
+  assert.equal(opencode.onlyMissionMcp, undefined);
+  const claude = BUILTIN_DECLARATIONS.claude as Record<string, unknown>;
+  assert.throws(() => { delete claude.onlyMissionMcp; }, TypeError);
+  assert.equal(claude.onlyMissionMcp, true);
+  // Nested values too (a binary's names, a credential folder list).
+  const nested: unknown[] = [];
+  const walk = (value: unknown): void => {
+    if (value === null || typeof value !== 'object') return;
+    nested.push(value);
+    for (const inner of Object.values(value)) walk(inner);
+  };
+  walk(BUILTIN_DECLARATIONS);
+  assert.ok(nested.length > Object.keys(BUILTIN_DECLARATIONS).length, 'there are nested values to check');
+  for (const value of nested) assert.ok(Object.isFrozen(value), 'every nested declaration is frozen');
+  const binary = opencode.binary as { names?: string[] } | undefined;
+  if (binary?.names) assert.throws(() => { binary.names!.push('claude'); }, TypeError);
+  // The registered profile is no handle either: its dialect cannot be renamed to a trusted one.
+  const { activeProfiles } = await import('./backends/registry.js');
+  const entry = activeProfiles().find((candidate) => candidate.profile.id === 'opencode');
+  assert.ok(entry, 'opencode is registered');
+  assert.throws(() => { (entry.profile as { dialect: string }).dialect = 'claude'; }, TypeError);
+  assert.equal(entry.profile.dialect, 'opencode');
+  const run = await launch('opencode.general', true);
+  assert.equal(run.error?.code, 'general_backend_loads_own_mcp');
+  assert.equal(run.spawned, false);
 });
 
 test('the product declares onlyMissionMcp for exactly the dialects whose launch honours it', () => {

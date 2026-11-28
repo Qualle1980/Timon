@@ -303,16 +303,29 @@ function readProductBackends(): ProductBackend[] {
         console.warn(`[backends] ${join(dir, 'package.json')}: \`${entry.id}\` ignored — ${overlap}`);
         continue;
       }
-      found.push(Object.freeze(entry));
+      found.push(entry);
     }
   }
   return found.sort((a, b) => a.rank - b.rank);
 }
 
-const PRODUCT_BACKENDS: readonly ProductBackend[] = Object.freeze(readProductBackends());
+/**
+ * Freezes `value` and everything it holds. The declarations are read for security decisions
+ * (`onlyMissionMcp`, `readOnlyTools`) by a daemon whose host plugins share its process and can import
+ * this module: a shallow freeze would leave each backend's own object writable (Codex p13s4codex4 Nr. 1).
+ */
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const inner of Object.values(value)) deepFreeze(inner);
+  }
+  return value;
+}
 
-/** What each backend of the product declares, by id, in the order the product lists them. */
-export const BUILTIN_DECLARATIONS: Readonly<Record<string, BuiltinDeclarations>> = Object.freeze(Object.fromEntries(
+const PRODUCT_BACKENDS: readonly ProductBackend[] = deepFreeze(readProductBackends());
+
+/** What each backend of the product declares, by id, in the order the product lists them. Frozen all the way down. */
+export const BUILTIN_DECLARATIONS: Readonly<Record<string, BuiltinDeclarations>> = deepFreeze(Object.fromEntries(
   PRODUCT_BACKENDS.map(({ id, rank: _rank, ...declared }) => [id, declared] as const)));
 
 /**
