@@ -871,6 +871,51 @@ export type RemoteSessionHost = SessionHost & {
    * profile. Ignored once the session is over.
    */
   saveResume(state: RemoteResumeState | null): void;
+  /**
+   * P14 S0 (`TIMON_CONTEXT_MODE=shadow`): one call per request the driver sent,
+   * after its outcome is known. Absent = do not measure. Content-free by
+   * contract: sizes, counts and hashes only. The driver never changes a request
+   * to measure it and ignores a throw.
+   */
+  measureRequest?(measure: RemoteRequestMeasure): void;
+};
+
+/** What a remote driver reports of one request (`RemoteSessionHost.measureRequest`).
+ *  Bytes are UTF-8 bytes of the JSON the driver sent. */
+export type RemoteRequestMeasure = {
+  /** The driver's own session id (`SessionInfo.sessionId`). */
+  readonly sessionId: string;
+  /** 1-based count of `prompt` calls in this session. */
+  readonly turn: number;
+  /** 0-based request index inside the turn (the tool loop's round). */
+  readonly round: number;
+  readonly outcome: 'ok' | 'error' | 'cancelled';
+  readonly requestBytes: number;
+  /** The invariant instructions (developer message). */
+  readonly instructionsBytes: number;
+  readonly toolsBytes: number;
+  readonly toolCount: number;
+  /** Items of earlier turns. */
+  readonly historyBytes: number;
+  readonly historyItems: number;
+  /** This turn's user message. */
+  readonly inputBytes: number;
+  /** This turn's tool-loop items so far (calls, outputs, interim text). */
+  readonly turnItemsBytes: number;
+  readonly turnItems: number;
+  /** Short hex hash over model, instructions and tools. */
+  readonly prefixHash: string;
+  /** Unchanged leading part against the previous request of the session
+   *  (tools, then input items); null for the first request. */
+  readonly sharedPrefixBytes: number | null;
+  readonly sharedPrefixItems: number | null;
+  /** Usage of THIS request as the provider reported it; null = none (failed or cancelled). */
+  readonly usage: {
+    readonly inputTokens: number | null;
+    readonly cachedInputTokens: number | null;
+    readonly outputTokens: number | null;
+    readonly reasoningTokens: number | null;
+  } | null;
 };
 
 /** The resume state of a remote session: opaque to the daemon, plain JSON,

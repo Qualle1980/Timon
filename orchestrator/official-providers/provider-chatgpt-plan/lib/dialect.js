@@ -24,6 +24,7 @@ import { parseSse } from './sse.js';
 import { CHATGPT_PLAN_MODELS } from './profile.js';
 import { isHostToolPort, toHostToolCall } from './contract.js';
 import { schemaViolation, toResponsesTools, TOOL_NAMESPACE } from './tools.js';
+import { createRequestMeter } from './measure.js';
 
 export { TOOL_NAMESPACE };
 
@@ -216,6 +217,11 @@ export function createChatgptPlanDialect(runtime, options) {
     /** @type {AbortController | null} */
     let running = null;
     const developer = typeof spawn.systemPrompt === 'string' ? spawn.systemPrompt : '';
+    // P14 S0: measure each request only when the host asks for it (shadow mode).
+    // The meter reads the body and never changes it.
+    const measureHook = typeof host.measureRequest === 'function' ? host.measureRequest.bind(host) : null;
+    const meter = measureHook ? createRequestMeter() : null;
+    let turnSeq = 0;
 
     const cancelledResult = () => {
       const base = events.resultSuccessEvent();
@@ -321,9 +327,47 @@ export function createChatgptPlanDialect(runtime, options) {
         }
 
         const turnStart = messages.length;
+        turnSeq += 1;
+        const turnNo = turnSeq;
+        /** @type {{ round: number; snap: import('./measure.js').RequestSnapshot } | null} */
+        let pending = null;
+        /**
+         * Hand the measurement of the request in flight to the host, once.
+         * Content-free; a failing host never fails the turn.
+         * @param {'ok' | 'error' | 'cancelled'} outcome
+         * @param {import('./errors.js').UsageFigures | null} figures
+         */
+        const settle = (outcome, figures) => {
+          if (!pending || !measureHook) return;
+          const { round, snap } = pending;
+          pending = null;
+          try {
+            const r = /** @type {unknown} */ (measureHook({
+              sessionId: info?.sessionId ?? '',
+              turn: turnNo,
+              round,
+              outcome,
+              ...snap,
+              usage: figures
+                ? {
+                  inputTokens: figures.input_tokens,
+                  cachedInputTokens: figures.cached_input_tokens,
+                  outputTokens: figures.output_tokens,
+                  reasoningTokens: figures.reasoning_tokens,
+                }
+                : null,
+            }));
+            if (r && typeof (/** @type {{ catch?: unknown }} */ (r)).catch === 'function') {
+              /** @type {Promise<unknown>} */ (r).catch(() => {});
+            }
+          } catch {
+            // Measuring never fails a turn.
+          }
+        };
         // A failed or cancelled turn leaves no trace in the history.
         const rollback = () => { messages.length = turnStart; };
         const cancelled = () => {
+          settle('cancelled', null);
           rollback();
           host.emit(cancelledResult());
           return { stopReason: /** @type {const} */ ('cancelled') };
@@ -365,6 +409,7 @@ export function createChatgptPlanDialect(runtime, options) {
             });
             // SIWC guidance: serialize tool calls locally and say so.
             body.parallel_tool_calls = false;
+            if (meter) pending = { round, snap: meter.snapshot(body, { turnStart }) };
 
             const response = await postResponses(fetchImpl, RESPONSES_URL, body, access.accessToken, ctrl.signal);
             if (closed) throw new Error('the session was closed');
@@ -375,6 +420,7 @@ export function createChatgptPlanDialect(runtime, options) {
             if (ctrl.signal.aborted) return cancelled();
 
             if ('error' in outcome) {
+              settle('error', null);
               rollback();
               const classified = outcome.error;
               // not_eligible must never start a login loop.
@@ -401,7 +447,9 @@ export function createChatgptPlanDialect(runtime, options) {
               );
             }
 
-            usage = addUsage(usage, extractUsage(outcome.usageEvent));
+            const roundUsage = extractUsage(outcome.usageEvent);
+            settle('ok', roundUsage);
+            usage = addUsage(usage, roundUsage);
 
             if (outcome.calls.length === 0) {
               messages.push({ role: 'assistant', content: outcome.text });
@@ -444,6 +492,7 @@ export function createChatgptPlanDialect(runtime, options) {
             }
           }
         } catch (err) {
+          settle(ctrl.signal.aborted || (err instanceof Error && err.name === 'AbortError') ? 'cancelled' : 'error', null);
           rollback();
           if (closed) throw new Error('the session was closed');
           if (ctrl.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {

@@ -1347,6 +1347,7 @@ session's own mission, and a request with any other field is refused.
   and credential files are never touched, and a path that leaves the mission's
   folder is refused (`path_escape`).
 - `host.unattended` (any switch state) is `true` when nobody watches the mission (a routine, a task, a sub-mission) and `false` for a chat a person follows; absent means unknown, so treat the turn as unattended.
+- `host.measureRequest` is present only when the operator set `TIMON_CONTEXT_MODE=shadow`. Call it once per request you sent, after its outcome (`ok`, `error`, `cancelled`), with a `RemoteRequestMeasure`: byte sizes of the request and its parts (instructions, tools, earlier turns, this turn's input, this turn's tool items), a short hex hash over model, instructions and tools, the unchanged leading part against your previous request, and that request's own usage (`null` when there is none). Sizes, counts and hashes only — never a text, an argument, an output, a tool name or a path. Never change a request to measure it, and ignore a throw.
 
 
 ## Pitfalls

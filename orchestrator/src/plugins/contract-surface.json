@@ -2411,7 +2411,8 @@
         "callTool?": "((request: HostToolCallRequest, signal?: AbortSignal) => Promise<HostToolResult>) | undefined",
         "unattended?": "boolean | undefined",
         "end": "(outcome: SessionEnd) => void",
-        "saveResume": "(state: RemoteResumeState | null) => void"
+        "saveResume": "(state: RemoteResumeState | null) => void",
+        "measureRequest?": "((measure: RemoteRequestMeasure) => void) | undefined"
       }
     },
     "SessionEnd": {

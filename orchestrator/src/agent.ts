@@ -67,7 +67,7 @@ import {
   getBackend, backendMetadata, assertBackendEnabled, backendForModel, catalogBackend, catalogClaimsModel, asBackendName,
   ASSISTANT_DELTA, PROVIDER_RETRY, backendCapabilities, backendNames, canReadSkillOnDemand, defaultBackendName, implicitBackendName,
   type Backend, type BackendCapabilities, type BackendName, type BuildSpawnOpts, type ImageAttachment, type NormalizedEvent, type SpawnResult,
-  type RemoteSessionHost, type RemoteSessionResume, type SessionDriver, type SessionEnd,
+  type RemoteRequestMeasure, type RemoteSessionHost, type RemoteSessionResume, type SessionDriver, type SessionEnd,
   type PermissionModel,
   type SpanState,
 } from './backends/index.js';
@@ -106,6 +106,8 @@ import { resolvedPermissionModeFor } from './backends/catalog.js';
 import { reportInertShellPreallow } from './auto-mode-preallow.js';
 import { nestedSandboxOf } from './backends/capabilities.js';
 import { settingBool, settingNum } from './settings.js';
+import { contextMode } from './context/mode.js';
+import { createContextMeasureStore, type ContextMeasureStore } from './context/measure-store.js';
 import { missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { getHost, type Host } from './host/index.js';
 import {
@@ -6734,6 +6736,8 @@ function openMissionSession(
       if (!remote || remote.closing() || running.get(missionId) !== agent) return;
       dbApi.setMissionRemoteResume(missionId, json);
     },
+    // P14 S0: shadow mode measures each request, content-free; off offers nothing.
+    ...(contextMode() === 'shadow' ? { measureRequest: (m) => recordContextMeasure(agent, m) } : {}),
   };
   const driver = open(host);
   const exposureLife = productionExposureLifecycle(agent);
@@ -6802,6 +6806,24 @@ function fallbackRejectedChat(agent: RunningAgent): void {
 /** The guard of a turn as its session asks it: the launch is counted already. */
 function turnGuard(beforeLaunch: BeforeLaunch | undefined, refusalEnds = false, replay?: object): TurnGuard | undefined {
   return beforeLaunch && { ask: () => beforeLaunch({ checkOnly: true }), refusalEnds, beforeLaunch, replay };
+}
+
+let contextMeasureStore: ContextMeasureStore | null = null;
+
+/** P14 S0: one shadow measurement of a remote request, under the mission's logical turn. Never throws. */
+function recordContextMeasure(agent: RunningAgent, m: RemoteRequestMeasure): void {
+  try {
+    contextMeasureStore ??= createContextMeasureStore(db);
+    contextMeasureStore.record({
+      ...m,
+      missionId: agent.missionId,
+      backend: baseBackendId(agent.backend.name),
+      turnKey: agent.openUsageTurnKey ?? openUsageTurnByMission.get(agent.missionId) ?? null,
+      ts: Date.now(),
+    });
+  } catch (e) {
+    console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: measurement not recorded: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 /**

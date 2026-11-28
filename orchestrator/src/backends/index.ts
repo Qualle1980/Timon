@@ -23,7 +23,7 @@ export type {
   AnyDialect, BackendLaunchContext, Dialect, ImageAttachment,
   EnvResolver, EnvValue, NormalizedEvent, OpenSpan, PermissionDecision, PermissionModel, PermissionRequest, PermissionWait,
   ProfileRuntime, ProviderConfig, ProviderRetryKind, ProviderRetryPayload, RateLimitReporting, RemoteDialect, RemoteResumeState,
-  RemoteSessionHost, RemoteSessionOpenArgs,
+  RemoteRequestMeasure, RemoteSessionHost, RemoteSessionOpenArgs,
   RemoteSessionResume, SecretRef, SessionAnswer, SessionAskOutcome, SessionAskRequest, SessionCapabilities, SessionDriver, SessionEnd, SessionHost,
   SessionInfo, SessionOpenArgs, SessionQuestion, SessionQuestionOption, SessionStdio,
   SpanOp, SpanState, SpawnResult, TurnOutcome, UsageProbeOptions, UsageWindow,
@@ -255,6 +255,8 @@ function remoteBackendFromProfile(
           ...(args.host.callTool ? { callTool: args.host.callTool.bind(args.host) } : {}),
           // Whether nobody watches the mission: a driver may gate background use on it.
           ...(typeof args.host.unattended === 'boolean' ? { unattended: args.host.unattended } : {}),
+          // P14 S0: per-request measurement, only in shadow mode (content-free).
+          ...(args.host.measureRequest ? { measureRequest: args.host.measureRequest.bind(args.host) } : {}),
           end: (outcome) => args.host.end(outcome),
           // The credential check needs the env, which only this layer sees.
           saveResume: (state) => {
