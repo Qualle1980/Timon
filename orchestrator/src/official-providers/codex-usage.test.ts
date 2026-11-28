@@ -13,8 +13,11 @@ import {
   normalizeCodexUsage,
   windowsByDuration,
   createCodexUsage,
+  readRateLimitsFromConversation,
+  codexProbeHome,
 } from '../../official-providers/provider-codex/lib/usage.js';
 import { providerRuntime } from '../backends/provider-runtime.js';
+import { homedir } from 'node:os';
 
 const FIVE_HOUR = 1_786_636_800;
 const WEEKLY = 1_787_221_536;
@@ -103,13 +106,20 @@ if (mode === 'hang') {
     catch { return {}; }
   };
   const rl = readline.createInterface({ input: process.stdin });
+  let initializeOk = false;
+  let initializedNotify = false;
   rl.on('line', (line) => {
     let m;
     try { m = JSON.parse(line); } catch { return; }
     if (m.method === 'initialize' && m.id != null) {
       process.stdout.write(JSON.stringify({ id: m.id, result: { ok: true } }) + '\\n');
+      initializeOk = true;
+    } else if (m.method === 'initialized') {
+      if (initializeOk) initializedNotify = true;
     } else if (m.method === 'account/rateLimits/read' && m.id != null) {
-      if (mode === 'error') {
+      if (!initializeOk || !initializedNotify) {
+        process.stdout.write(JSON.stringify({ id: m.id, error: { code: -32002, message: 'not initialized' } }) + '\\n');
+      } else if (mode === 'error') {
         process.stdout.write(JSON.stringify({ id: m.id, error: { code: -32000, message: 'boom' } }) + '\\n');
       } else {
         process.stdout.write(JSON.stringify({ id: m.id, result: answer() }) + '\\n');
@@ -331,4 +341,225 @@ test('an outage is cached briefly, and force asks again', async () => {
   const usage = await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(42, 6) }, () =>
     getCodexUsage(probeOpts()));
   assert.equal(usage.windows.five_hour?.utilization, 42);
+});
+
+test('timeout ends the grandchild too (wrong: only the launcher dies)', {
+  skip: process.platform === 'win32'
+    ? 'POSIX process-group kill; Windows already ends the tree with taskkill /T'
+    : false,
+}, async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const dir = mkdtempSync(join(tmpdir(), 'timon-codex-grandchild-'));
+  const grandchildPidFile = join(dir, 'grandchild.pid');
+  const launcher = join(dir, 'launcher.mjs');
+  writeFileSync(launcher, `#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const grandchildPidFile = process.env.GRANDCHILD_PID_FILE;
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+  stdio: 'ignore',
+  env: process.env,
+});
+writeFileSync(grandchildPidFile, String(child.pid));
+setInterval(() => {}, 60_000);
+`);
+  try {
+    chmodSync(launcher, 0o755);
+  } catch { /* Windows */ }
+
+  const previousGrandchild = process.env.GRANDCHILD_PID_FILE;
+  process.env.GRANDCHILD_PID_FILE = grandchildPidFile;
+  try {
+    await assert.rejects(
+      getCodexUsage({
+        force: true,
+        timeoutMs: 400,
+        codexCommand: [NODE, launcher] as [string, ...string[]],
+      }),
+      (error: Error) => error.message === 'Codex usage unavailable',
+    );
+  } finally {
+    if (previousGrandchild === undefined) delete process.env.GRANDCHILD_PID_FILE;
+    else process.env.GRANDCHILD_PID_FILE = previousGrandchild;
+  }
+
+  const grandchildPid = Number(readFileSync(grandchildPidFile, 'utf8'));
+  assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0, `grandchild pid: ${grandchildPid}`);
+  const deadline = Date.now() + 3_000;
+  while (alive(grandchildPid) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(alive(grandchildPid), false, `grandchild pid ${grandchildPid} must be gone after timeout`);
+});
+
+test('host probe uses CODEX_AUTH_DIR or ~/.codex (wrong: falls back to CODEX_HOME)', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const fakeHome = mkdtempSync(join(tmpdir(), 'timon-codex-sign-in-home-'));
+  const otherHome = mkdtempSync(join(tmpdir(), 'timon-codex-other-home-'));
+  const envFile = join(FIXTURES, `home-env-${Date.now()}.json`);
+  const previous = {
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    CODEX_HOME: process.env.CODEX_HOME,
+    CODEX_AUTH_DIR: process.env.CODEX_AUTH_DIR,
+  };
+  process.env.HOME = fakeHome;
+  process.env.USERPROFILE = fakeHome;
+  process.env.CODEX_HOME = otherHome;
+  delete process.env.CODEX_AUTH_DIR;
+  try {
+    assert.equal(
+      codexProbeHome(undefined),
+      join(homedir(), '.codex'),
+      'probe home must match mission auth (CODEX_AUTH_DIR else ~/.codex)',
+    );
+    assert.notEqual(codexProbeHome(undefined), otherHome, 'CODEX_HOME alone must not win');
+    await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(9, 1), FAKE_ENV_FILE: envFile }, () =>
+      getCodexUsage(probeOpts()));
+    const seen = JSON.parse(readFileSync(envFile, 'utf8')) as { CODEX_HOME: string };
+    assert.equal(seen.CODEX_HOME, join(homedir(), '.codex'));
+    assert.notEqual(seen.CODEX_HOME, otherHome);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('successful cache lasts 60s (wrong: 5 min lifetime)', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const countFile = join(FIXTURES, `ttl-${Date.now()}`);
+  writeFileSync(countFile, '');
+  const t0 = 1_700_000_000_000;
+  await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(15, 2), FAKE_COUNT_FILE: countFile }, async () => {
+    const base = { codexCommand: [NODE, FAKE_SCRIPT] as [string, ...string[]] };
+    const first = await getCodexUsage({ ...base, now: t0 }) as { read_at?: string };
+    const at59 = await getCodexUsage({ ...base, now: t0 + 59_000 }) as { read_at?: string };
+    assert.equal(at59.read_at, first.read_at, 'reused at 59 s');
+    assert.equal(readFileSync(countFile, 'utf8').length, 1, 'still one start at 59 s');
+    const at61 = await getCodexUsage({ ...base, now: t0 + 61_000 }) as { read_at?: string };
+    assert.notEqual(at61.read_at, first.read_at, 'refreshed at 61 s');
+    assert.equal(readFileSync(countFile, 'utf8').length, 2, 'second start at 61 s');
+  });
+});
+
+/** Broken handshake against the stand-in: expect refusal, never a rateLimits result. */
+async function expectFakeRefusesRateLimits(
+  script: string,
+  sequence: Array<Record<string, unknown>>,
+): Promise<void> {
+  const { spawnAppServerConversation } = await import('../../official-providers/provider-codex/lib/usage.js');
+  const conversation = spawnAppServerConversation(NODE, [script, 'app-server'], {
+    ...process.env,
+    FAKE_MODE: 'ok',
+    FAKE_RATE_LIMITS: rateLimitsJson(3, 1),
+  }, 2_000);
+  try {
+    const pending = new Promise<never>((_resolve, reject) => {
+      let buffer = '';
+      const off = conversation.onData((chunk) => {
+        buffer += Buffer.from(chunk).toString('utf8');
+        let nl;
+        while ((nl = buffer.indexOf('\n')) !== -1) {
+          const line = buffer.slice(0, nl);
+          buffer = buffer.slice(nl + 1);
+          let msg: { id?: number; result?: unknown; error?: { message?: string } };
+          try { msg = JSON.parse(line); } catch { continue; }
+          if (msg.id === 2) {
+            off();
+            if (msg.error) {
+              reject(new Error(msg.error.message ?? 'not initialized'));
+              return;
+            }
+            reject(new Error('fake answered rateLimits without a complete handshake (wrong)'));
+          }
+        }
+      });
+      for (const message of sequence) conversation.write(`${JSON.stringify(message)}\n`);
+      void conversation.exited.then(() => reject(new Error('Codex usage unavailable')));
+      setTimeout(() => reject(new Error('Codex usage unavailable')), 1_500).unref();
+    });
+    await assert.rejects(pending, (error: Error) => {
+      assert.match(error.message, /not initialized|Codex usage unavailable/i);
+      return true;
+    });
+  } finally {
+    await conversation.stop();
+  }
+}
+
+test('a reader that skips initialize fails (wrong: fake answers rateLimits without handshake)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'timon-codex-hs-'));
+  await expectFakeRefusesRateLimits(writeFakeAppServer(dir), [{
+    method: 'account/rateLimits/read',
+    id: 2,
+    params: { excludeResetCreditDetails: true },
+  }]);
+});
+
+test('a reader that skips initialized fails (wrong: fake answers before initialized notification)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'timon-codex-hs2-'));
+  await expectFakeRefusesRateLimits(writeFakeAppServer(dir), [
+    {
+      method: 'initialize',
+      id: 1,
+      params: { clientInfo: { name: 'timon', title: 'TIMON', version: '0' } },
+    },
+    {
+      method: 'account/rateLimits/read',
+      id: 2,
+      params: { excludeResetCreditDetails: true },
+    },
+  ]);
+});
+
+test('production reader waits for initialize before initialized+read (wrong: pipelined handshake)', async () => {
+  const order: string[] = [];
+  const listeners = new Set<(chunk: Uint8Array) => void>();
+  let initReplied = false;
+  let exitResolve: (value: unknown) => void = () => {};
+  const conversation = {
+    write(data: string | Uint8Array) {
+      const text = typeof data === 'string' ? data : Buffer.from(data).toString('utf8');
+      for (const line of text.split('\n').filter(Boolean)) {
+        const msg = JSON.parse(line) as { method?: string; id?: number };
+        if (msg.method === 'initialized' || msg.method === 'account/rateLimits/read') {
+          assert.equal(initReplied, true, 'must not pipeline: wait for the initialize reply');
+        }
+        order.push(msg.method ?? `id:${msg.id}`);
+        if (msg.method === 'initialize' && msg.id != null) {
+          const initId = msg.id;
+          setImmediate(() => {
+            initReplied = true;
+            const reply = Buffer.from(JSON.stringify({ id: initId, result: { ok: true } }) + '\n');
+            for (const listener of [...listeners]) listener(reply);
+          });
+        } else if (msg.method === 'account/rateLimits/read' && msg.id != null) {
+          const reply = Buffer.from(`${JSON.stringify({
+            id: msg.id,
+            result: {
+              rateLimits: {
+                primary: { usedPercent: 4, windowDurationMins: 300, resetsAt: FIVE_HOUR },
+                secondary: { usedPercent: 5, windowDurationMins: 10_080, resetsAt: WEEKLY },
+              },
+            },
+          })}\n`);
+          for (const listener of [...listeners]) listener(reply);
+        }
+      }
+    },
+    onData(listener: (chunk: Uint8Array) => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    async stop() { exitResolve({ code: 0, signal: null }); },
+    exited: new Promise((resolve) => { exitResolve = resolve; }),
+  };
+  const result = await readRateLimitsFromConversation(conversation);
+  assert.ok(result);
+  assert.deepEqual(order, ['initialize', 'initialized', 'account/rateLimits/read']);
 });

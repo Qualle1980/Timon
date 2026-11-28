@@ -15,8 +15,8 @@ import { join, resolve } from 'node:path';
 const require = createRequire(import.meta.url);
 const PACKAGE_VERSION = String(require('../package.json').version || '0.1.0');
 
-/** One app-server start answers for five minutes; the chat polls more often. */
-const CACHE_TTL_MS = 5 * 60_000;
+/** One app-server start answers for one minute; the chat polls more often. */
+const CACHE_TTL_MS = 60_000;
 /** Past this, the probe kills the process and reports unknown. */
 const PROBE_TIMEOUT_MS = 30_000;
 /** 5 h and weekly windows, keyed by `windowDurationMins` from the app-server. */
@@ -40,11 +40,11 @@ function finite(value) {
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-/** Home directory the CLI should use for this probe (host or account). */
+/** Home directory the CLI should use for this probe (host or account). Same rule as mission auth. */
 export function codexProbeHome(configDir) {
     if (configDir)
         return resolve(configDir);
-    return resolve(process.env.CODEX_AUTH_DIR || process.env.CODEX_HOME || join(homedir(), '.codex'));
+    return resolve(process.env.CODEX_AUTH_DIR || join(homedir(), '.codex'));
 }
 
 /** Environment for the app-server: ChatGPT login under `CODEX_HOME`, no API keys. */
@@ -133,6 +133,8 @@ export async function readRateLimitsFromConversation(conversation) {
     return new Promise((resolvePromise, reject) => {
         let settled = false;
         let buffer = '';
+        /** `init` until the initialize reply arrives; then `read`. */
+        let phase = 'init';
         const finish = (err, result) => {
             if (settled)
                 return;
@@ -145,6 +147,9 @@ export async function readRateLimitsFromConversation(conversation) {
                     resolvePromise(result);
             });
         };
+        const send = (message) => {
+            conversation.write(`${JSON.stringify(message)}\n`);
+        };
         const off = conversation.onData((chunk) => {
             buffer += Buffer.from(chunk).toString('utf8');
             let nl;
@@ -156,7 +161,19 @@ export async function readRateLimitsFromConversation(conversation) {
                 const msg = lineMessage(line);
                 if (!msg)
                     continue;
-                if (msg.id === 2) {
+                if (phase === 'init' && msg.id === 1) {
+                    if (msg.error || !asRecord(msg.result))
+                        return finish(new Error('Codex usage unavailable'));
+                    phase = 'read';
+                    send({ method: 'initialized' });
+                    send({
+                        method: 'account/rateLimits/read',
+                        id: 2,
+                        params: { excludeResetCreditDetails: true },
+                    });
+                    continue;
+                }
+                if (phase === 'read' && msg.id === 2) {
                     const result = msg.result;
                     if (asRecord(result))
                         return finish(null, result);
@@ -165,19 +182,10 @@ export async function readRateLimitsFromConversation(conversation) {
             }
         });
         void conversation.exited.then(() => finish(new Error('Codex usage unavailable')));
-        const send = (message) => {
-            conversation.write(`${JSON.stringify(message)}\n`);
-        };
         send({
             method: 'initialize',
             id: 1,
             params: { clientInfo: { ...CLIENT_INFO } },
-        });
-        send({ method: 'initialized' });
-        send({
-            method: 'account/rateLimits/read',
-            id: 2,
-            params: { excludeResetCreditDetails: true },
         });
     });
 }
@@ -192,10 +200,14 @@ export async function readRateLimitsFromConversation(conversation) {
  * @param {number} timeoutMs
  */
 export function spawnAppServerConversation(command, args, env, timeoutMs) {
+    // POSIX: own process group so a timeout ends launcher and grandchildren together.
+    // Windows: unchanged (no detached console window); tree kill stays elsewhere.
+    const grouped = process.platform !== 'win32';
     const child = spawn(command, [...args], {
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
+        detached: grouped,
     });
     let exited = false;
     const exitedPromise = new Promise((resolveExit) => {
@@ -217,6 +229,20 @@ export function spawnAppServerConversation(command, args, env, timeoutMs) {
     // Drain stderr so a chatty CLI cannot fill the pipe.
     child.stderr?.on('data', () => { /* discarded */ });
     child.stdin?.on('error', () => { /* reported by exited */ });
+    const endTree = (signal) => {
+        const pid = child.pid;
+        if (grouped && pid !== undefined && pid > 1) {
+            try {
+                process.kill(-pid, signal);
+                return;
+            }
+            catch { /* already gone, or no group */ }
+        }
+        try {
+            child.kill(signal);
+        }
+        catch { /* gone */ }
+    };
     const deadline = setTimeout(() => {
         void conversation.stop();
     }, timeoutMs);
@@ -242,16 +268,10 @@ export function spawnAppServerConversation(command, args, env, timeoutMs) {
                 child.stdin?.end();
             }
             catch { /* already closed */ }
-            try {
-                child.kill();
-            }
-            catch { /* gone */ }
-            // Hard kill if the soft one is ignored (hanging stand-in).
+            endTree('SIGTERM');
+            // Hard kill if the soft one is ignored (hanging stand-in / grandchild).
             const hard = setTimeout(() => {
-                try {
-                    child.kill('SIGKILL');
-                }
-                catch { /* gone */ }
+                endTree('SIGKILL');
             }, 1_000);
             hard.unref();
             await exitedPromise;
@@ -283,7 +303,7 @@ export function createCodexUsage(services) {
 
     /**
      * @param {string | undefined} configDir
-     * @param {{ force?: boolean; timeoutMs?: number; codexCommand?: readonly [string, ...string[]] }} opts
+     * @param {{ force?: boolean; timeoutMs?: number; now?: number; codexCommand?: readonly [string, ...string[]] }} opts
      */
     async function load(configDir, opts) {
         const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
@@ -321,7 +341,7 @@ export function createCodexUsage(services) {
     }
 
     async function getCodexUsage(opts = {}) {
-        return cachedProbe(hostSlot, opts.force, () => load(undefined, opts));
+        return cachedProbe(hostSlot, opts.force, () => load(undefined, opts), opts.now);
     }
 
     /**
@@ -334,7 +354,7 @@ export function createCodexUsage(services) {
             slot = { cache: null };
             accountSlots.set(key, slot);
         }
-        return cachedProbe(slot, opts.force, () => load(key, opts));
+        return cachedProbe(slot, opts.force, () => load(key, opts), opts.now);
     }
 
     /** Drop every cached probe, so a test or a later sign-in starts fresh. */
@@ -349,10 +369,10 @@ export function createCodexUsage(services) {
      * (the codex entry and an entry sharing its pool, polled together) join it.
      * A forced caller joins too — the reading in flight is already a fresh one.
      */
-    function cachedProbe(slot, force, loadFn) {
+    function cachedProbe(slot, force, loadFn, nowMs) {
         if (slot.inflight)
             return slot.inflight;
-        const run = readSlot(slot, force, loadFn);
+        const run = readSlot(slot, force, loadFn, nowMs);
         slot.inflight = run;
         const settle = () => {
             if (slot.inflight === run)
@@ -362,8 +382,8 @@ export function createCodexUsage(services) {
         return run;
     }
 
-    async function readSlot(slot, force, loadFn) {
-        const now = Date.now();
+    async function readSlot(slot, force, loadFn, nowMs) {
+        const now = Number.isFinite(nowMs) ? nowMs : Date.now();
         const cache = slot.cache;
         if (!force && cache && now - cache.at < CACHE_TTL_MS) {
             if ('err' in cache)
@@ -371,7 +391,7 @@ export function createCodexUsage(services) {
             return cache.data;
         }
         try {
-            const data = { ...(await loadFn()), read_at: new Date().toISOString() };
+            const data = { ...(await loadFn()), read_at: new Date(now).toISOString() };
             slot.cache = { at: now, data };
             return data;
         }

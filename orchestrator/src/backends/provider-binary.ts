@@ -25,7 +25,7 @@
 
 import type { ChildProcess } from 'node:child_process';
 import { getHost } from '../host/index.js';
-import { killProcessTree } from '../host/kill-tree.js';
+import { forceEndProcessTree, killProcessTree, stopProcessGroup } from '../host/kill-tree.js';
 import { assertProviderExecAllowed } from '../plugins/policy.js';
 import { assertDeclaredIdentity } from './binary-identity.js';
 import { deniedBackendError, deniedBackendIds } from './denied-backends.js';
@@ -137,8 +137,11 @@ export function createProviderBinary(scope: ProviderBinaryScope): { api: Provide
     await identified(name, resolved);
     // NODE_DEBUG would write traces onto the stdout that carries the protocol.
     const { NODE_DEBUG: _debug, ...env } = childEnv(options.env);
+    // POSIX: own process group so stop/timeout ends grandchildren (e.g. a Codex
+    // launcher's native app-server). Windows: unchanged — taskkill /T via killProcessTree.
+    const grouped = getHost().platform !== 'win32';
     const child: ChildProcess = getHost().spawn(resolved, [...args], {
-      env, cwd: TIMON_HOME, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+      env, cwd: TIMON_HOME, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: grouped,
     });
     let tail = '';
     let exited = false;
@@ -169,6 +172,14 @@ export function createProviderBinary(scope: ProviderBinaryScope): { api: Provide
         conversations.delete(conversation);
         if (exited) return;
         try { child.stdin?.end(); } catch { /* already closed */ }
+        if (grouped) {
+          stopProcessGroup(child, 'SIGTERM');
+          const timer = setTimeout(() => { forceEndProcessTree(child); }, STOP_GRACE_MS);
+          timer.unref();
+          await exitedPromise;
+          clearTimeout(timer);
+          return;
+        }
         // A `.cmd` shim on Windows: `kill()` alone would leave the CLI running.
         killProcessTree(child);
         const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } }, STOP_GRACE_MS);
