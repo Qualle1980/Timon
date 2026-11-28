@@ -25,7 +25,8 @@ const { killAgent, upsertAgent } = await import('../agent.js');
 const { registerDialect, registerProfile } = await import('../backends/registry.js');
 const { registerAdmissionSource, pendingStartCount } = await import('../admission.js');
 const { launchDeferralOf } = await import('../launch-deferrals.js');
-const { startWorkflowRun, completeWorkflowTurn, advance, cancelRun, reconcile } = await import('./engine.js');
+const { startWorkflowRun, completeWorkflowTurn, advance, cancelRun, reconcile, earlyBufferedMissions } = await import('./engine.js');
+const { createServer } = await import('node:http');
 const { workflowBusEvent } = await import('../plugins-bundled/workflows/index.js');
 const { db } = await import('../db.js');
 
@@ -348,5 +349,58 @@ test('what a mission says while its own launch still returns is kept for its att
     await until(() => docsRows(run.id)[0]!.status === 'error', 'node ended by its own mission');
     assert.equal(docsRows(run.id)[0]!.error, 'mission failed');
     assert.equal(docsRows(run.id)[0]!.mission_id, gates[0]!.missionId);
+  } finally { for (const gate of gates) gate.release(); gates.length = 0; endMissions(runId); }
+});
+
+test('a sibling that fails in the batch of a held-back agent stops the run before any refill (wrong: the freed slot starts a third node into a failing run, r5 M1)', async () => {
+  const hits: string[] = [];
+  const server = createServer((req, res) => { hits.push(req.url ?? ''); res.statusCode = req.url === '/boom' ? 500 : 200; res.end(req.url === '/boom' ? 'kaput' : 'ok'); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
+  const { row } = seed('witness-child', {}, { schemaVersion: 1, nodes: [
+    { id: 'start', type: 'trigger.manual', config: {} },
+    agentNode('docs', 'witness-child'),
+    { id: 'boom', type: 'http', config: { url: `${base}/boom`, allowPrivateNetwork: true } },
+    { id: 'third', type: 'http', config: { url: `${base}/third`, method: 'POST', body: '{}', allowPrivateNetwork: true } },
+  ], edges: [
+    { id: 'a', from: 'start', fromPort: 'out', to: 'docs' },
+    { id: 'b', from: 'start', fromPort: 'out', to: 'boom' },
+    { id: 'c', from: 'start', fromPort: 'out', to: 'third' },
+  ], variables: [], settings: { maxParallel: 2 } });
+  const hold = holdAfter(1); // the pilot starts, the agent node is held back
+  let runId = '';
+  try {
+    const run = startWorkflowRun(row.id, { trigger: { kind: 'api' }, draft: true });
+    runId = run.id;
+    await until(() => dbApi.getWorkflowRun(run.id)?.status === 'failed', 'run failed on the sibling');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(hits, ['/boom'], 'no further node was started into the failing run');
+    const third = dbApi.listWorkflowRunNodes(run.id).filter((item) => item.node_id === 'third').at(-1)!;
+    assert.equal(third.status, 'skipped');
+  } finally { hold.release(); endMissions(runId); await new Promise<void>((resolve) => server.close(() => resolve())); }
+});
+
+test('a late event of an attached, superseded attempt is never buffered while the retry prepares (wrong: kept in the early map for the daemon lifetime, r5 M2)', async () => {
+  const { row } = seed('gate', { retries: 1, timeoutMs: 60_000 });
+  gates.length = 0;
+  let runId = '';
+  try {
+    const run = startWorkflowRun(row.id, { trigger: { kind: 'api' }, draft: true });
+    runId = run.id;
+    await until(() => gates.length === 1, 'attempt 1 preparing');
+    gates[0]!.release();
+    await until(() => !!docsRows(run.id)[0]?.mission_id, 'attempt 1 attached');
+    const first = docsRows(run.id)[0]!.mission_id!;
+    // Its deadline passed: the reconciler ends attempt 1 and attempt 2 starts preparing.
+    dbApi.updateWorkflowRunNode(run.id, 'docs', { started_at: Date.now() - 120_000 });
+    void reconcile();
+    await until(() => gates.length === 2, 'attempt 2 preparing');
+    const before = earlyBufferedMissions();
+    workflowBusEvent({ kind: 'event', type: 'result', missionId: first, payload: { subtype: 'success', is_error: false, result: 'Late.' } } as never);
+    workflowBusEvent({ kind: 'mission_complete', missionId: first, status: 'failed', exitCode: 1, reason: 'late' } as never);
+    assert.equal(earlyBufferedMissions(), before, 'nothing of the superseded mission is buffered');
+    const rows = docsRows(run.id);
+    assert.equal(rows.length, 2);
+    assert.deepEqual([rows[1]!.status, rows[1]!.error], ['running', null], 'attempt 2 is untouched');
   } finally { for (const gate of gates) gate.release(); gates.length = 0; endMissions(runId); }
 });

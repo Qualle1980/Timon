@@ -409,6 +409,11 @@ export async function advance(runId: string): Promise<void> {
     }));
     outcomes.push(...batch);
     if (!batch.includes('deferred') || !['running', 'waiting'].includes(dbApi.getWorkflowRun(runId)?.status ?? '')) break;
+    // A sibling that failed in this batch stops the run (below) before any
+    // refill: a held-back slot must not start a further node into a run that
+    // `onError: fail` is about to end.
+    if (definition.settings.onError !== 'continue'
+      && latestNodes(dbApi.listWorkflowRunNodes(runId)).some((row) => ['error', 'timeout'].includes(row.status))) break;
   }
   // A node the admission held back is `pending` again and waits for the next
   // tick (`reconcile`, or a sibling that ends): another pass for it now would
@@ -654,6 +659,8 @@ export function cancelRun(runId: string, kill: (missionId: string) => unknown = 
 /** What a mission said while its own launch was still returning, before its
  *  attempt carried its id: replayed once it is attached, dropped if it never is. */
 const early = new Map<string, Array<() => void>>();
+/** Missions with buffered events (a witness for tests: it must not grow). */
+export const earlyBufferedMissions = (): number => early.size;
 
 /** The attempt a mission may end: the latest one of its node, still active,
  *  and carrying this mission's id. The node id stored on the mission is not
@@ -662,6 +669,11 @@ const early = new Map<string, Array<() => void>>();
 function ownedAttempt(missionId: string, runId: string, replay?: () => void): WorkflowRunNodeRow | undefined {
   const owned = latestNodes(dbApi.listWorkflowRunNodes(runId)).find((row) => row.mission_id === missionId && ['running', 'waiting'].includes(row.status));
   if (owned || !replay) return owned;
+  // Only a mission whose own launch is still returning is buffered: one that was
+  // ever attached to an attempt (now superseded) never will be again, and its
+  // late events must not be kept for the daemon's lifetime.
+  const rows = dbApi.listWorkflowRunNodes(runId);
+  if (rows.some((row) => row.mission_id === missionId)) return undefined;
   const nodeId = dbApi.getMission(missionId)?.workflow_node_id;
   if (nodeId && [...launching].some((key) => key.startsWith(`${runId}:${nodeId}:`))) early.set(missionId, [...(early.get(missionId) ?? []), replay]);
   return undefined;
