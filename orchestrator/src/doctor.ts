@@ -608,7 +608,8 @@ export function formatDoctor(r: DoctorReport): string {
     for (const p of browserProblems) lines.push(`  - built-in browser: ${p.message}${p.fix ? `  →  ${p.fix}` : ''}`);
   }
   if (r.secretKey?.state === 'insecure') {
-    lines.push('', 'WARNING:', `  - secret key file ${r.secretKey.detail}: the vault refuses it until its permissions are reset (then \`timon secret rekey\`)`);
+    const effect = r.secretKey.refused === false ? 'the vault still uses it, reset its permissions' : 'the vault refuses it until its permissions are reset';
+    lines.push('', 'WARNING:', `  - secret key file ${r.secretKey.detail}: ${effect} (then \`timon secret rekey\`)`);
   }
   if (r.blockers.length) {
     lines.push('', 'BLOCKING:');

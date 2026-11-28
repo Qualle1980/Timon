@@ -3456,6 +3456,9 @@ const countBlindQuotaDeathStmt = db.prepare(
 );
 // Holds a requeued task back without ever bringing it forward, like the backoff
 // of `requeueInterruptedStmt`.
+const setTaskQuotaResetsAtStmt = db.prepare(
+  `UPDATE tasks SET quota_resets_at = ? WHERE id = ? AND status = 'BLOCKED'`,
+);
 const deferTaskStmt = db.prepare(
   `UPDATE tasks SET scheduled_at = max(COALESCE(scheduled_at, 0), ?), updated_at = ? WHERE id = ?`,
 );
@@ -6584,6 +6587,10 @@ export const dbApi = {
   },
   /** Postpones dispatch until `until` at the earliest, never earlier than a
    *  date already set. */
+  /** Moves the announced reopening of a BLOCKED task (a later exact reset); `updated_at` is kept, the backoff counts from the block. */
+  setTaskQuotaResetsAt(id: string, at: number): void {
+    setTaskQuotaResetsAtStmt.run(at, id);
+  },
   deferTask(id: string, until: number): void {
     deferTaskStmt.run(until, Date.now(), id);
   },

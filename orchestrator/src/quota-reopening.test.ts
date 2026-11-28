@@ -304,7 +304,10 @@ test('a later reset the provider announced keeps the task until that one', () =>
   const later = night('06:00');
   dbApi.setBackendCooldown('grok', later, 'seven_day', true, 'rate_limit');
 
-  noSpawnBetween(taskId, leaves(taskId), later);
+  // Codex p22s0codex1 #5: the task's own jitter had elapsed long before 06:00,
+  // so at 06:00 every such task left on the same tick. The spread counts from
+  // the later reset too.
+  noSpawnBetween(taskId, leaves(taskId), leaves(taskId, later));
   setClock(leaves(taskId, later));
   assert.equal(requeueBackendBlockedTasks(), 1);
 });

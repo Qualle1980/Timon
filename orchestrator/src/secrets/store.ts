@@ -30,6 +30,7 @@ import {
   readMasterKey,
   readPendingKey,
   resolveMasterKey,
+  SecretKeyError,
   writePendingKey,
   type MasterKeyOptions,
 } from './key.js';
@@ -628,6 +629,19 @@ export function rekeyVault(opts: RekeyOptions = {}): { rotated: number } {
     return { ...row, envelope: seal(open(row.envelope, oldKey, identity), newKey, identity) };
   });
   writePendingKey(newKey);
+  try {
+    // The staged file must pass the same permission check promotion and
+    // recovery will apply, BEFORE the rows move: a staged key that inherited a
+    // wider ACL would otherwise strand every secret under a key the vault
+    // refuses to read (Codex p22s0codex1 #1).
+    const staged = readPendingKey();
+    if (!staged || !staged.equals(newKey)) {
+      throw new SecretKeyError('write-failed', 'the staged key did not read back as written');
+    }
+  } catch (e) {
+    clearPendingKey();
+    throw e;
+  }
   try {
     // One commit for every envelope, whatever table holds it.
     db.transaction(() => {

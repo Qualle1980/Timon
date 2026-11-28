@@ -35,7 +35,7 @@ import { randomBytes } from 'node:crypto';
 import { PENDING_SECRET_KEY_FILE, SECRET_KEY_FILE, SECRET_KEY_LOCATION_FILE, TIMON_HOME } from '../paths.js';
 import { getHost } from '../host/index.js';
 import type { Keyring } from '../host/types.js';
-import { foreignTrustees, hasForeignAce, isServiceAccountSid, readPathAcl } from '../host/owner-only.js';
+import { isServiceAccountSid, parseDacl, readPathAcl } from '../host/owner-only.js';
 import { MASTER_KEY_BYTES } from './box.js';
 
 /** Account name under the `timon` service (SECRETS-VAULT §4.2). */
@@ -362,13 +362,20 @@ export type KeyFileAcl = { sid: string; sddl: string | null } | { error: string 
 export type KeyAclProbe = (file: string) => KeyFileAcl | null;
 
 /**
- * The real probe: one PowerShell read of the file's SDDL (`host/owner-only.ts`).
- * Under `node --test` it answers `null` (not probed) unless a test injects its
- * own, like the keyring (`host/linux.ts`): a test home lives in %TEMP%, whose
- * inherited ACL names Administrators and other accounts, and a suite must not
- * spawn PowerShell for every key it reads.
+ * Test bootstrap only (`test-home.ts`): a suite-wide replacement of the probe,
+ * set as a process global by test code. Deliberately NOT an environment
+ * variable (Codex p22s0codex1 #3): an inherited `NODE_TEST_CONTEXT` must not
+ * switch the check off in a real daemon. A test home lives in %TEMP%, whose
+ * inherited ACL names other accounts, and a suite must not spawn PowerShell
+ * for every key it reads.
  */
-const realKeyAclProbe: KeyAclProbe = (file) => (process.env.NODE_TEST_CONTEXT ? null : readPathAcl(file));
+export const KEY_ACL_TEST_PROBE = Symbol.for('timon.test.keyAclProbe');
+
+/** The real probe: one PowerShell read of the file's SDDL (`host/owner-only.ts`). */
+const realKeyAclProbe: KeyAclProbe = (file) => {
+  const suite = (globalThis as Record<symbol, unknown>)[KEY_ACL_TEST_PROBE];
+  return typeof suite === 'function' ? (suite as KeyAclProbe)(file) : readPathAcl(file);
+};
 let keyAclProbe: KeyAclProbe = realKeyAclProbe;
 let keyAclPlatform: NodeJS.Platform | null = null;
 const warnedUnverified = new Set<string>();
@@ -386,11 +393,24 @@ function platformNow(): NodeJS.Platform {
 
 type AclVerdict =
   | { state: 'ok'; detail: string }
+  /** A plain allow entry for another account: the one case that refuses. */
   | { state: 'insecure'; detail: string; trustees: string[] }
+  /** A NULL DACL: open to everyone, but no entry to name. Warned, not refused. */
+  | { state: 'open'; detail: string }
   | { state: 'unverified'; detail: string }
   | { state: 'skipped' };
 
-/** Pure judgement of one probe answer. Same rule as the boot hardening (`hasForeignAce`). */
+const OWN_TRUSTEES = new Set(['SY', 'S-1-5-18']);
+/** Deny entries expose nothing. */
+const DENY_TYPES = new Set(['D', 'OD', 'XD']);
+
+/**
+ * Pure judgement of one probe answer (Codex p22s0codex1 #2). Only an entry
+ * that is clearly an allow for another account refuses; anything the parser
+ * cannot read, or an allow of a kind it does not model (object, callback,
+ * conditional), is UNVERIFIED and warned: a key its owner can still read must
+ * never be locked out on a guess. Inherit-only entries do not apply to the file.
+ */
 function judgeKeyAcl(acl: KeyFileAcl | null): AclVerdict {
   if (acl === null) return { state: 'skipped' };
   if ('error' in acl) return { state: 'unverified', detail: `cannot verify who can read it (${acl.error})` };
@@ -398,9 +418,26 @@ function judgeKeyAcl(acl: KeyFileAcl | null): AclVerdict {
     return { state: 'unverified', detail: `cannot verify who can read it: the process runs as a service account (${acl.sid})` };
   }
   if (acl.sddl === null) return { state: 'unverified', detail: 'cannot verify who can read it: its ACL is not readable' };
-  if (!hasForeignAce(acl.sddl, acl.sid)) return { state: 'ok', detail: 'owner and SYSTEM only' };
-  const trustees = foreignTrustees(acl.sddl, acl.sid);
-  return { state: 'insecure', detail: `also open to ${trustees.join(', ')}`, trustees };
+  if (/D:[A-Z_]*NO_ACCESS_CONTROL/.test(acl.sddl)) {
+    return { state: 'open', detail: 'NULL DACL: open to everyone, reset its permissions' };
+  }
+  const dacl = parseDacl(acl.sddl);
+  if (!dacl) return { state: 'unverified', detail: 'cannot verify who can read it: its ACL could not be parsed' };
+  const me = acl.sid.toUpperCase();
+  const foreign = new Set<string>();
+  let ambiguous = false;
+  for (const ace of dacl.aces) {
+    if (ace.trustee === me || OWN_TRUSTEES.has(ace.trustee)) continue;
+    if (DENY_TYPES.has(ace.type) || ace.flags.includes('IO')) continue;
+    if (ace.type === 'A') foreign.add(ace.trustee);
+    else ambiguous = true;
+  }
+  if (foreign.size > 0) {
+    const trustees = [...foreign];
+    return { state: 'insecure', detail: `also open to ${trustees.join(', ')}`, trustees };
+  }
+  if (ambiguous) return { state: 'unverified', detail: 'cannot verify who can read it: its ACL holds entries of a kind not checked' };
+  return { state: 'ok', detail: 'owner and SYSTEM only' };
 }
 
 /**
@@ -418,7 +455,7 @@ function judgeKeyAcl(acl: KeyFileAcl | null): AclVerdict {
 function assertWindowsOwnerOnly(file: string): void {
   const verdict = judgeKeyAcl(keyAclProbe(file));
   if (verdict.state === 'ok' || verdict.state === 'skipped') return;
-  if (verdict.state === 'unverified') {
+  if (verdict.state === 'unverified' || verdict.state === 'open') {
     if (!warnedUnverified.has(file)) {
       warnedUnverified.add(file);
       console.warn(`[secrets] ${file}: ${verdict.detail}. The key is used anyway; check its permissions (\`timon doctor\`).`);
@@ -439,6 +476,8 @@ export type SecretKeyFileReport = {
   state: 'ok' | 'insecure' | 'unverified' | 'absent' | 'not-checked';
   path: string;
   detail: string;
+  /** `insecure` only: whether the vault refuses the key (a foreign allow entry) or only warns (NULL DACL, POSIX doctor view). */
+  refused?: boolean;
 };
 
 /** The key file as `timon doctor` reports it. Never throws, never reads the key's bytes. */
@@ -453,10 +492,12 @@ export function checkSecretKeyFile(file: string = SECRET_KEY_FILE): SecretKeyFil
     const shown = mode.toString(8).padStart(4, '0');
     return (mode & 0o077) === 0
       ? { state: 'ok', path: file, detail: `mode ${shown}` }
-      : { state: 'insecure', path: file, detail: `mode ${shown}: readable beyond its owner` };
+      : { state: 'insecure', path: file, detail: `mode ${shown}: readable beyond its owner`, refused: true };
   }
   const verdict = judgeKeyAcl(keyAclProbe(file));
   if (verdict.state === 'skipped') return { state: 'not-checked', path: file, detail: 'ACL not probed in this process' };
+  if (verdict.state === 'open') return { state: 'insecure', path: file, detail: verdict.detail, refused: false };
+  if (verdict.state === 'insecure') return { state: 'insecure', path: file, detail: verdict.detail, refused: true };
   return { state: verdict.state, path: file, detail: verdict.detail };
 }
 
