@@ -32,7 +32,7 @@ let turnEventSeq = 50_000;
 function seedMission(
   id: string,
   taskId: string,
-  opts: { startedAt: number; endedAt: number; tokensIn?: number | null; tokensOut?: number | null; turns?: number } = {
+  opts: { startedAt: number; endedAt: number; tokensIn?: number | null; tokensOut?: number | null; turns?: number; replayedTurns?: number } = {
     startedAt: now,
     endedAt: now + 60_000,
   },
@@ -53,7 +53,22 @@ function seedMission(
        ) VALUES (?, ?, ?, ?, ?, 'reported', ?, ?, 0, 0)`,
     ).run(`${id}-turn-${i}`, id, `t${i}`, ++turnEventSeq, opts.startedAt + i, 10, 5);
   }
+  for (let i = 0; i < (opts.replayedTurns ?? 0); i++) {
+    db.prepare(
+      `INSERT INTO turn_usage (
+         id, mission_id, turn_key, event_id, ts, status,
+         input_tokens, output_tokens, thread_tokens, replayed
+       ) VALUES (?, ?, ?, ?, ?, 'reported', ?, ?, 0, 1)`,
+    ).run(`${id}-replay-${i}`, id, `r${i}`, ++turnEventSeq, opts.startedAt + 100 + i, 10, 5);
+  }
 }
+
+test('spentForRoot counts finished turns only, not replayed attempts (wrong: a retried turn counts 3x)', () => {
+  const root = `root-${Math.random().toString(16).slice(2, 10)}`;
+  dbApi.createTask(root, 'root work', 'coder', { type: 'code' });
+  seedMission(`${root}-m1`, root, { startedAt: now, endedAt: now + 1_000, turns: 1, replayedTurns: 2 });
+  assert.equal(spentForRoot(db, root).turns, 1);
+});
 
 test('spentForRoot sums root + review + iteration + requeue missions', () => {
   // Catches counting only the root task's missions (review/iteration/requeue left out).

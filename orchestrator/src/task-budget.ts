@@ -152,7 +152,7 @@ export function spentForRoot(db: Database.Database, rootTaskId: string, at: numb
     const turnPlaceholders = missionIds.map(() => '?').join(',');
     turns = (
       db.prepare(
-        `SELECT COUNT(*) AS n FROM turn_usage WHERE mission_id IN (${turnPlaceholders})`,
+        `SELECT COUNT(*) AS n FROM turn_usage WHERE replayed = 0 AND mission_id IN (${turnPlaceholders})`,
       ).get(...missionIds) as { n: number }
     ).n;
   }

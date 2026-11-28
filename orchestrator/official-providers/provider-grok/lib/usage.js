@@ -154,7 +154,8 @@ export function createGrokUsage(runtime) {
       const billing = parseGrokUsage(await response.json());
       if (!billing)
           throw new Error('Grok billing returned no current weekly quota');
-      // Null usedPercent = unknown gauge (never invent 0 %); keep period via null window.
+      // Null usedPercent = unknown gauge (never invent 0 %): the whole window is null, its reset
+      // date goes with it (a UsageWindow needs a utilization; account-usage.ts rejects one without).
       return {
           windows: {
               weekly: billing.usedPercent === null

@@ -110,3 +110,13 @@ test('spentSince: never negative within one window', () => {
 test('isFresh: edge at QUOTA_MAX_AGE_MS is still fresh', () => {
   assert.equal(isFresh(reading({ observedAt: NOW - QUOTA_MAX_AGE_MS }), NOW), true);
 });
+
+test('spentSince: another provider or account is not comparable -> null (wrong: 80 - 40 charged)', () => {
+  assert.equal(spentSince(reading({ usedPercent: 40 }), reading({ usedPercent: 80, account: 'other' })), null);
+  assert.equal(spentSince(reading({ usedPercent: 40 }), reading({ usedPercent: 80, provider: 'other' })), null);
+});
+
+test('spentSince: unknown window end on either side -> null (wrong: treated as a reset)', () => {
+  assert.equal(spentSince(reading({ usedPercent: 40, periodEnd: null }), reading({ usedPercent: 55 })), null);
+  assert.equal(spentSince(reading({ usedPercent: 40 }), reading({ usedPercent: 55, periodEnd: null })), null);
+});
