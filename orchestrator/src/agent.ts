@@ -115,7 +115,7 @@ import {
 import { copyRequestMeasure, createContextMeasureQueue, createContextMeasureStore, type ContextMeasureQueue } from './context/measure-store.js';
 import { config } from './config/load.js';
 import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './mission-autonomy.js';
-import { reviewIndependenceRefusal } from './review-independence-chain.js';
+import { missionReviewIndependenceRefusal, reviewIndependenceRefusal } from './review-independence-chain.js';
 import { hostFenceStatus, missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { decideLaunchHere, gateTurn, refuseLaunch } from './launch-gate.js';
 import type { LaunchDecision, LaunchRefusal } from './launch-boundary.js';
@@ -2166,7 +2166,7 @@ export async function spawnAgent(
  * relaunch and the steer restart, so none of them reads it as a crash.
  */
 function launchFailureCause(err: unknown): InterruptionReason | null {
-  return err instanceof CwdUnusableError || err instanceof BackgroundCallWithdrawnError ? null : 'crash';
+  return err instanceof CwdUnusableError || err instanceof ReviewNotIndependentError || err instanceof BackgroundCallWithdrawnError ? null : 'crash';
 }
 
 /**
@@ -2599,6 +2599,10 @@ async function spawnTurn(args: {
       cfg.backend = launch.backend as AgentConfig['backend'];
     }
   }
+  // REVIEW INDEPENDENCE (P15). Asked again on every turn, on the backend and model this turn
+  // really runs: the agent's model can be repointed between two turns, and a continued review
+  // would then judge the code on its builder's own vendor. Refused before anything starts.
+  refuseDependentReview(missionId, missionRow?.task_id, cfg.backend ?? defaultBackendName(), cfg.model ?? null);
   // WORKING DIRECTORY (TIM-0148). Checked before the quota guard and anything
   // else that depends on the backend: a folder that is gone fails every backend
   // the same way, so it must never read as a dry backend to switch away from.
@@ -5026,6 +5030,35 @@ function isRemoteBackend(name: BackendName | undefined | null): boolean {
  * `spawn <binary> ENOENT`: the `spawn_failed` notice then blamed an installed
  * CLI, and the mission died as a `crash` that the dispatcher replayed.
  */
+/**
+ * A turn of a review mission that would run on the vendor of the code it judges (P15). Its own
+ * type: no system failed, so it costs no requeue budget (`launchFailureCause`), and the
+ * dispatcher blocks the task for a person instead of replaying it into the same refusal.
+ */
+export class ReviewNotIndependentError extends Error {
+  readonly code = 'review_not_independent';
+  constructor(readonly backend: string, reason: string) {
+    super(reason);
+    this.name = 'ReviewNotIndependentError';
+  }
+}
+
+/** Throws `ReviewNotIndependentError`, with the reason on the thread, when this turn breaks P15. */
+function refuseDependentReview(missionId: string, taskId: string | null | undefined, backendName: string, model: string | null): void {
+  const reason = missionReviewIndependenceRefusal(taskId, backendName, model);
+  if (!reason) return;
+  process.stderr.write(`[${backendName}:${missionId.slice(0, 8)}] launch refused: ${reason}
+`);
+  const body = { type: 'spawn_failed', backend: backendName, binary: null, cause: 'review_not_independent', model, reason };
+  try {
+    const row = dbApi.insertEvent(missionId, 'spawn_failed', body);
+    bus.publish({ kind: 'event', missionId, type: 'spawn_failed', timestamp: row.timestamp, payload: body });
+  } catch (insertErr) {
+    console.warn(`[agent] could not record the refused launch: ${(insertErr as Error).message}`);
+  }
+  throw new ReviewNotIndependentError(backendName, reason);
+}
+
 function refuseUnusableCwd(missionId: string, backendName: string, cwd: string): void {
   try {
     assertUsableCwd(cwd);
