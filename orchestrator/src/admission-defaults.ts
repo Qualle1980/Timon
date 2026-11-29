@@ -13,6 +13,8 @@ export type AdmissionLimits = {
   resumeCpuPct: number;
   minHoldMs: number;
   reserveMb: number;
+  /** An idle machine still takes one worker only when this much RAM stays free after its need. */
+  minHeadroomAfterStartMb: number;
   perWorkerMbDefault: number;
   maxParallel: number;
   /** Window of the CPU median. */
@@ -27,7 +29,9 @@ export type AdmissionLimits = {
  * pushed free RAM below 0.8 GB. CPU stayed below 50 % throughout. Hence: chat
  * plus at most 3 workers (`maxParallel`), a further worker only while
  * `reserveMb` stays free after its need, new starts wait under `minFreeRamMb`
- * and resume `hysteresisMb` above it. Commit and CPU limits are unchanged.
+ * and resume `hysteresisMb` above it. With nothing running, one worker still
+ * starts only while `minHeadroomAfterStartMb` stays free after its need.
+ * Commit and CPU limits are unchanged.
  */
 export const DEFAULT_ADMISSION_LIMITS: AdmissionLimits = {
   minFreeRamMb: 1000,
@@ -38,6 +42,7 @@ export const DEFAULT_ADMISSION_LIMITS: AdmissionLimits = {
   resumeCpuPct: 75,
   minHoldMs: 20_000,
   reserveMb: 1000,
+  minHeadroomAfterStartMb: 500,
   perWorkerMbDefault: 700,
   maxParallel: 3,
   cpuWindowMs: 45_000,

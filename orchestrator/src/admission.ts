@@ -168,6 +168,11 @@ export function decideAdmission(
   };
 
   const reserved = Math.max(0, sample.reserved ?? 0);
+  // "Never below one" has a limit: an idle machine takes its one worker only
+  // while some RAM stays free after its need. Decided per sample, no hold
+  // state: once memory frees up, the next tick lets the start go ahead.
+  const noHeadroom = ramOn && sample.running === 0 && reserved === 0
+    && sample.freeRamMb - need < limits.minHeadroomAfterStartMb;
   let result: AdmissionResult = { ok: true };
   if (ram.blocked) {
     result = {
@@ -176,6 +181,13 @@ export function decideAdmission(
         ? `Low memory: ${round(sample.freeRamMb)} MB of RAM free, below the ${floor} MB floor (new starts resume from ${floor + limits.hysteresisMb} MB).`
         // Hysteresis: back above the floor, but not yet recovered far enough.
         : `Low memory: ${round(sample.freeRamMb)} MB of RAM free, recovering after a drop below the ${floor} MB floor (new starts resume from ${floor + limits.hysteresisMb} MB).`,
+      nextStep: memoryNextStep('floor', null),
+    };
+    info.heldForMemory = true;
+  } else if (noHeadroom) {
+    result = {
+      ok: false, code: 'low_memory',
+      reason: `Low memory: ${round(sample.freeRamMb)} MB of RAM free; a worker needs about ${round(need)} MB, which would leave less than ${limits.minHeadroomAfterStartMb} MB free (new starts go ahead from ${round(need + limits.minHeadroomAfterStartMb)} MB).`,
       nextStep: memoryNextStep('floor', null),
     };
     info.heldForMemory = true;

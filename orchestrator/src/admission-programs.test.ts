@@ -18,6 +18,7 @@ import {
 import {
   PS_ARGS,
   TASKLIST_ARGS,
+  tasklistPath,
   createProgramLister,
   parsePs,
   parseTasklistCsv,
@@ -157,7 +158,7 @@ test('program lister: one fixed command, cached 30 s, short timeout, null on fai
   await lister.refreshing();
   assert.deepEqual(lister.read()?.map((p) => p.name), ['chrome']);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.name, 'tasklist');
+  assert.equal(calls[0]!.name, tasklistPath());
   assert.deepEqual(calls[0]!.args, [...TASKLIST_ARGS]);
   assert.equal(calls[0]!.opts.windowsHide, true);
   assert.ok(Number(calls[0]!.opts.timeout) > 0 && Number(calls[0]!.opts.timeout) <= 3000);
@@ -174,4 +175,49 @@ test('program lister: one fixed command, cached 30 s, short timeout, null on fai
   unix.read(); await unix.refreshing();
   assert.deepEqual(ps[0], [...PS_ARGS]);
   assert.deepEqual(unix.read(), [{ name: 'foo', mb: 2000 }]);
+});
+
+test('an idle machine admits one worker only with 500 MB left after its need (wrong: "never below one" starts a worker into 400 MB)', () => {
+  const held = decide({ freeRamMb: 1100, running: 0 });
+  assert.equal(held.result.ok ? 'ok' : held.result.code, 'low_memory');
+  const reason = held.result.ok ? '' : held.result.reason ?? '';
+  assert.match(reason, /1100 MB/);
+  assert.match(reason, /700 MB/);
+  assert.equal(held.info.heldForMemory, true);
+  assert.equal(decide({ freeRamMb: 1300, running: 0 }).result.ok, true);
+  // Re-evaluated per sample, no hold state: memory back, the start goes ahead.
+  const again = decideAdmission({ ...BASE, at: 1000, freeRamMb: 1300 }, DEFAULT_ADMISSION_LIMITS, held.state);
+  assert.equal(again.result.ok, true);
+  assert.equal(DEFAULT_ADMISSION_LIMITS.minHeadroomAfterStartMb, 500);
+  // The RAM signal off (minFreeRamMb null) turns this rule off too.
+  assert.equal(decideAdmission({ ...BASE, freeRamMb: 1 }, { ...DEFAULT_ADMISSION_LIMITS, minFreeRamMb: null }, initialAdmissionState()).result.ok, true);
+});
+
+test('the headroom hold names the programs to close (wrong: the bare rule)', () => {
+  const r = currentAdmission(win(1100, { topPrograms: () => LISTING }), 0);
+  assert.equal(!r.ok && r.code, 'low_memory');
+  assert.match(!r.ok ? r.nextStep ?? '' : '', /Close a program you do not need: chrome 2\.2 GB, Code 2\.1 GB, Discord 1\.1 GB\./);
+  assert.equal(currentAdmission(win(1300, { topPrograms: () => LISTING }), 0).ok, true);
+});
+
+test('the Windows listing runs tasklist by its absolute System32 path, never through the host adapter or a PATH lookup (wrong: a stale PATH share freezes the event loop)', async () => {
+  const names: string[] = [];
+  const lister = createProgramLister({
+    platform: 'win32', now: () => 0, env: { SystemRoot: 'C:\\Win' },
+    exec: async (name) => { names.push(name); return { code: 0, stdout: '', stderr: '' }; },
+  });
+  lister.read(); await lister.refreshing();
+  assert.deepEqual(names, ['C:\\Win\\System32\\tasklist.exe']);
+  const fallback: string[] = [];
+  const noRoot = createProgramLister({ platform: 'win32', now: () => 0, env: {}, exec: async (name) => { fallback.push(name); return { code: 0, stdout: '', stderr: '' }; } });
+  noRoot.read(); await noRoot.refreshing();
+  assert.deepEqual(fallback, ['C:\\Windows\\System32\\tasklist.exe']);
+  const unix: string[] = [];
+  const ps = createProgramLister({ platform: 'linux', now: () => 0, exec: async (name) => { unix.push(name); return { code: 0, stdout: '', stderr: '' }; } });
+  ps.read(); await ps.refreshing();
+  assert.deepEqual(unix, ['/bin/ps']);
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('./host/top-programs.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /from '\.\/index\.js'|getHost|binary-path|resolveBinary|execSync|spawnSync/);
+  assert.match(src, /execFile\(/);
 });

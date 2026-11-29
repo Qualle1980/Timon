@@ -5,13 +5,17 @@
  *
  * ONE fixed command per OS (Windows `tasklist /FO CSV /NH`, others
  * `ps -axo pid=,rss=,comm=`), without a window, with a short timeout, cached.
+ * The program is named by its ABSOLUTE path and started with `execFile`
+ * directly, not through the host adapter: its binary resolver walks PATH
+ * synchronously, and a stale network share in PATH would freeze the event
+ * loop before the timeout even starts. Nothing on this path is synchronous.
  * A caller reads the cache synchronously; a stale cache starts a refresh in
  * the background. The admission reads it only while a start is held back for
  * memory, never per sample. Any failure is "no list" (null), never a throw:
  * the message then simply names no programs.
  */
+import { execFile } from 'node:child_process';
 import { basename } from 'node:path';
-import { getHost } from './index.js';
 import type { ExecOpts, ExecResult } from './types.js';
 
 export type ProgramRam = { name: string; mb: number };
@@ -19,6 +23,36 @@ export type ProgramRam = { name: string; mb: number };
 /** The only commands this module runs (launch inventory class S: fixed arguments). */
 export const TASKLIST_ARGS = ['/FO', 'CSV', '/NH'] as const;
 export const PS_ARGS = ['-axo', 'pid=,rss=,comm='] as const;
+export const PS_PATH = '/bin/ps';
+
+/** `%SystemRoot%\System32\tasklist.exe`, never a PATH lookup. */
+export function tasklistPath(env: NodeJS.ProcessEnv = process.env): string {
+  const root = env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows';
+  return `${root.replace(/[\\/]+$/, '')}\\System32\\tasklist.exe`;
+}
+
+const PROGRAMS_MAX_BUFFER = 4 * 1024 * 1024;
+
+/** `execFile` on an absolute path, bounded, never throwing: the one way this module starts a program. */
+export function execProgramListing(file: string, args: string[], opts: ExecOpts): Promise<ExecResult> {
+  return new Promise((resolve) => {
+    try {
+      execFile(file, args, {
+        timeout: opts.timeout ?? PROGRAMS_TIMEOUT_MS, windowsHide: true, maxBuffer: opts.maxBuffer ?? PROGRAMS_MAX_BUFFER, encoding: 'utf8', shell: false,
+      }, (err, stdout, stderr) => {
+        const e = err as (Error & { code?: unknown; killed?: boolean; signal?: string | null }) | null;
+        resolve({
+          code: e ? (typeof e.code === 'number' ? e.code : 1) : 0,
+          stdout: String(stdout ?? ''), stderr: String(stderr ?? ''),
+          timedOut: Boolean(e?.killed),
+          outputCapped: e?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+        });
+      });
+    } catch {
+      resolve({ code: 1, stdout: '', stderr: '' });
+    }
+  });
+}
 
 export const PROGRAMS_CACHE_MS = 30_000;
 const PROGRAMS_TIMEOUT_MS = 3_000;
@@ -103,6 +137,8 @@ export function createProgramLister(deps: {
   intervalMs?: number;
   /** Processes not to suggest (the daemon itself). */
   excludePids?: () => ReadonlySet<number>;
+  /** Where `SystemRoot` is read from (tests). */
+  env?: NodeJS.ProcessEnv;
 }): ProgramLister {
   const now = deps.now ?? Date.now;
   const interval = deps.intervalMs ?? PROGRAMS_CACHE_MS;
@@ -113,10 +149,10 @@ export function createProgramLister(deps: {
   const refresh = (): void => {
     lastAttempt = now();
     const win = deps.platform === 'win32';
-    const opts: ExecOpts = { timeout: PROGRAMS_TIMEOUT_MS, windowsHide: true, maxBuffer: 4 * 1024 * 1024 };
+    const opts: ExecOpts = { timeout: PROGRAMS_TIMEOUT_MS, windowsHide: true, maxBuffer: PROGRAMS_MAX_BUFFER };
     let started: Promise<ExecResult>;
     try {
-      started = win ? deps.exec('tasklist', [...TASKLIST_ARGS], opts) : deps.exec('ps', [...PS_ARGS], opts);
+      started = win ? deps.exec(tasklistPath(deps.env), [...TASKLIST_ARGS], opts) : deps.exec(PS_PATH, [...PS_ARGS], opts);
     } catch {
       value = null;
       return;
@@ -154,7 +190,7 @@ export function topProgramsByRam(): ProgramRam[] | null {
   try {
     shared ??= createProgramLister({
       platform: process.platform,
-      exec: (name, args, opts) => getHost().execAsync(name, args, opts),
+      exec: execProgramListing,
       excludePids: () => new Set([process.pid]),
     });
     return shared.read();

@@ -45,7 +45,7 @@ test('defaults match the owner measurement of the 15 GiB laptop (2026-11-29) (wr
     {
       minFreeRamMb: 1000, hysteresisMb: 400, maxCommitPct: 88, resumeCommitPct: 82,
       maxCpuPct: 90, resumeCpuPct: 75, minHoldMs: 20_000, reserveMb: 1000,
-      perWorkerMbDefault: 700, maxParallel: 3, cpuWindowMs: undefined,
+      minHeadroomAfterStartMb: 500, perWorkerMbDefault: 700, maxParallel: 3, cpuWindowMs: undefined,
     },
   );
   // null in the config means "the default", not "off".

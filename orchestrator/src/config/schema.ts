@@ -208,6 +208,7 @@ export const HostResourcesSchema = z.object({
   resumeCpuPct: admissionPct("Smoothed CPU share (%) at which new starts resume; null uses the default (75)."),
   minHoldMs: admissionNumber("Minimum time (ms) a block holds before new starts resume; null uses the default (20000)."),
   reserveMb: admissionNumber("RAM (MiB) kept free when computing how many workers fit; null uses the default (1000)."),
+  minHeadroomAfterStartMb: admissionNumber("With no worker running, RAM (MiB) that must stay free after one worker's need before it starts; null uses the default (500)."),
   perWorkerMbDefault: z.number().positive().nullable().default(null).describe("Assumed RAM need of one worker (MiB) until one is measured; null uses the default (700)."),
   maxParallel: z.number().int().min(1).nullable().default(null)
     .describe("Upper bound of workers admission allows at once (at least 1); null uses the default (3)."),
