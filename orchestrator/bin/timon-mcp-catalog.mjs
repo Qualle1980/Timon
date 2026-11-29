@@ -1426,7 +1426,9 @@ for (const m of EXTRA_MODULES) TOOLS.push(...m.tools);
  */
 function profileToolNames(profile) {
   if (!profile) return null;
-  if (profile === 'general') return new Set([...generalTools.tools.map((t) => t.name), ...generalTools.GENERAL_READ_TOOLS]);
+  if (profile === 'general') {
+    return new Set([...generalTools.tools.map((t) => t.name), ...generalTools.GENERAL_READ_TOOLS, ...generalTools.GENERAL_PROPOSAL_TOOLS]);
+  }
   return new Set();
 }
 

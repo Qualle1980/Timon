@@ -24,7 +24,7 @@ const catalog = await import(pathToFileURL(fileURLToPath(new URL('../bin/timon-m
   runTool(name: string, args: Record<string, unknown>, ctx: unknown): Promise<unknown>;
 };
 const general = await import(pathToFileURL(fileURLToPath(new URL('../bin/mcp-tools-general.mjs', import.meta.url))).href) as {
-  tools: Array<{ name: string }>; GENERAL_READ_TOOLS: readonly string[];
+  tools: Array<{ name: string }>; GENERAL_READ_TOOLS: readonly string[]; GENERAL_PROPOSAL_TOOLS: readonly string[];
 };
 
 const hits: string[] = [];
@@ -72,7 +72,7 @@ const listOf = async (script: string, env: Record<string, string>) => (await ses
 test('General profile: tools/list holds only the General tools and the closed read list; bytes before/after (wrong: the whole catalog)', async () => {
   const full = await listOf(MCP, {});
   const slim = await listOf(MCP, { TIMON_MCP_PROFILE: 'general' });
-  const expected = [...general.tools.map((t) => t.name), ...general.GENERAL_READ_TOOLS].sort();
+  const expected = [...general.tools.map((t) => t.name), ...general.GENERAL_READ_TOOLS, ...general.GENERAL_PROPOSAL_TOOLS].sort();
   assert.deepEqual(slim.map((t) => t.name).sort(), expected);
   assert.equal(full.length, catalog.TOOLS.length);
   const askFull = await listOf(ASK, { TIMON_ASK_FORMS_ONLY: '1' });
@@ -106,7 +106,7 @@ test('General profile: a tool outside the list is refused before the daemon; a G
 });
 
 test('every tool of the read list only sends requests guard.ts lets a General mission send (wrong: list a write tool)', async () => {
-  for (const name of general.GENERAL_READ_TOOLS) {
+  for (const name of [...general.GENERAL_READ_TOOLS, ...general.GENERAL_PROPOSAL_TOOLS]) {
     assert.ok(catalog.TOOLS.some((t) => t.name === name), `${name} is in the catalog`);
     const sent: string[] = [];
     const call = async (method: string, path: string) => { sent.push(`${method} ${path}`); return {}; };
