@@ -11,6 +11,12 @@ const { createGenericHost, unresolvedBinaryPath, execFileOutcome } = await impor
 
 const host = createGenericHost(TimonConfigSchema.parse({}));
 
+test('sync exec never reports a process killed by a signal as successful', { skip: process.platform === 'win32' }, () => {
+  const result = host.exec(process.execPath, ['-e', 'process.kill(process.pid, "SIGKILL")']);
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /SIGKILL/);
+});
+
 test('generic confine keeps the command and its arguments', () => {
   assert.deepEqual(host.confine('/bin/echo', ['ok'], 'unit'), { cmd: '/bin/echo', args: ['ok'] });
 });
@@ -56,6 +62,13 @@ test('p13s4codex2 M2: a real child that ends by a signal is flagged (POSIX: Wind
   const r = await host.execAsync(process.execPath, ['-e', 'process.kill(process.pid, "SIGKILL")'], { timeout: 60_000 });
   assert.equal(r.signalled, true);
   assert.equal(r.timedOut, undefined);
+});
+
+test('generic capabilities: traefik is never reported without containers', () => {
+  const noDocker = createGenericHost(TimonConfigSchema.parse({ host: { docker: 'disabled', traefik: true } }));
+  const caps = noDocker.capabilities();
+  assert.equal(caps.includes('containers'), false);
+  assert.equal(caps.includes('traefik'), false);
 });
 
 test('generic bin finds git in the PATH', () => {

@@ -306,6 +306,7 @@
         "broker": "Chama APIs sob identidades do cofre sem ver suas chaves, apenas as que lhe foram concedidas pelo nome.",
         "brokerNoHttp": "Ele não declara http:outbound, então suas chamadas de API intermediadas serão recusadas.",
         "network": "Seu acesso à rede é limitado aos hosts abertos em timon.config.json, a todos os plugins (pluginPolicy.http.allow) ou somente a este (pluginPolicy.http.byPlugin), e aos endereços das conexões aprovadas.",
+        "publicImages": "Pode buscar imagens em qualquer host público sem uma entrada em timon.config.json: só voltam imagens verificadas, nunca da sua rede local nem desta máquina. pluginPolicy.publicImages desativa isso.",
         "secretsLead": "Segredos que ele cita. Um segredo marcado é concedido somente a este plugin; desmarcar nunca revoga uma concessão (isso é feito em Segredos).",
         "hostsLead": "Hosts que ele acessa. Um host marcado é aberto somente a este plugin.",
         "hostOwn": "Já aberto a este plugin. Desmarque para fechá-lo: seus hosts são substituídos pelos marcados aqui.",
@@ -357,6 +358,7 @@
         "npm-missing": "O npm não está disponível na máquina que executa o Timon. Instale o Node.js e tente novamente.",
         "install-failed": "A instalação falhou. O log do Timon tem os detalhes.",
         "name-taken": "Outro pacote já usa este nome na pasta de plugins.",
+        "already-installed": "Esta versão do plugin já está instalada. Para instalá-la novamente, remova-a primeiro.",
         "generic": "O daemon recusou (HTTP {status}).",
         "unreadable": "O Timon não tem permissão para ler este local. No macOS, permita-o em Ajustes do Sistema › Privacidade e Segurança, ou mova o plugin para outro lugar.",
         "mismatch": "O que este plugin solicita (um programa, um segredo ou um host) mudou desde que foi exibido.",
@@ -430,6 +432,7 @@
       "archive": "O arquivo foi recusado por ser inseguro.",
       "command-missing": "O programa indicado pelo registro não está no arquivo.",
       "definition-refused": "O Timon recusou este agente: a descrição dele se contradiz.",
+      "withReason": "{sentence} ({reason})",
       "authorize-failed": "Não foi possível autorizar o programa. O log do Timon tem os detalhes.",
       "failed": "A operação falhou. O log do Timon tem os detalhes."
     }
@@ -437,7 +440,7 @@
   "binariesSettings": {
     "brokenPin": "O caminho fixado não pode ser executado: {path}",
     "pathLabel": "Caminho do binário {name}",
-    "placeholder": "Caminho completo, por exemplo /usr/local/bin/claude ou C:\\Users\\you\\AppData\\Roaming\\npm\\claude.cmd",
+    "placeholder": "Caminho completo, por exemplo {example}",
     "browse": "Procurar…",
     "save": "Salvar caminho",
     "clear": "Remover fixação",
@@ -450,8 +453,13 @@
       "path_missing": "Não existe nada neste caminho.",
       "path_not_file": "Isto é uma pasta. Escolha o próprio arquivo do programa.",
       "path_not_executable": "Este arquivo não pode ser executado: não é executável.",
+      "wrong_program": "Este arquivo não é a CLI do {name}.",
+      "no_answer": "Este programa não respondeu a `--version`: falhou, demorou demais ou escreveu demais.",
+      "unsupported_program": "No Windows, escolha o .exe do programa ou o arquivo .cmd que o npm instalou para ele.",
       "no_config": "Conclua a configuração primeiro.",
       "config_unreadable": "Não é possível ler timon.config.json. Corrija-o ou restaure-o e verifique novamente.",
+      "pin_write_failed": "Não foi possível gravar timon.config.json. Verifique se o Timon pode gravar na pasta dele e tente novamente.",
+      "probe_setup_failed": "Não foi possível verificar este arquivo: a pasta da verificação não pôde ser preparada. Tente novamente.",
       "invalid_body": "Este caminho não pode ser salvo.",
       "browse": "Não foi possível abrir o seletor de arquivos.",
       "generic": "A alteração falhou (erro {status})."

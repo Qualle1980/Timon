@@ -975,6 +975,12 @@
   },
   "appearance": {
     "title": "外観",
+    "zoomTitle": "インターフェースのサイズ",
+    "zoomHint": "このコンピューター上のすべての Timon ウィンドウで、文字と操作部品を拡大または縮小します。ショートカット: Ctrl と +、Ctrl と −、Ctrl と 0 でリセット（macOS では 3 つとも Ctrl の代わりに Cmd）。Windows と Linux では Ctrl とマウスホイールも使えます。",
+    "zoomIn": "大きく",
+    "zoomOut": "小さく",
+    "zoomReset": "リセット",
+    "zoomError": "インターフェースのサイズを変更できませんでした。",
     "theme": "テーマ",
     "layout": "レイアウト",
     "themeHint": "このアカウントに適用する色トークン。",
@@ -1006,7 +1012,9 @@
     "glassTintReset": "表面の色",
     "glassTuningReset": "既定のぼかしと透明度",
     "glassTuningTitle": "ガラスの調整",
-    "glassTuningHint": "ガラスのぼかし、透明度、色を、まとめて、またはゾーンごとに調整します。",
+    "glassTuningAdjust": "調整",
+    "glassTuningClose": "完了",
+    "glassTuningStatus": "ぼかし {blur} px · 透明度 {transparency} %",
     "glassZones": {
       "general": "全般",
       "chrome": "外枠",
@@ -1014,18 +1022,10 @@
       "widgets": "ウィジェット",
       "bubbles": "吹き出し"
     },
-    "glassZoneOwn": "個別に調整",
-    "glassZoneHints": {
-      "general": "個別に調整しない限り、すべてのゾーンで使われる設定。",
-      "chrome": "上部バー、サイドメニュー、アイランド間の隙間。",
-      "islands": "各アイランドのすりガラス面。外枠とは別にぼかします。",
-      "widgets": "ウィジェットカード、チャットの閲覧列、ポップアップ。",
-      "bubbles": "チャットのメッセージ。"
-    },
     "glassZoneFollow": "全般の調整に従う",
+    "glassZoneFollows": "全般の設定に従う",
     "glassFloor": "可読性の下限",
     "glassFloorOff": "オフ",
-    "glassFloorHint": "透明度にかかわらず、アイランド、ウィジェット、吹き出しの最小不透明度。明るい壁紙の上でも文字が読めるようにします。",
     "glassProfiles": {
       "title": "ガラスのプロファイル",
       "hint": "ガラスの見た目全体を名前を付けて保存します: スイッチ、範囲、各ゾーンの調整、可読性の下限。保存したプロファイルは「インターフェースをカスタマイズ」メニューにも表示されます。",
@@ -1784,8 +1784,12 @@
     "interruptionUnknown": "ミッション強制終了: 原因不明 (有効なシグナルなし)",
     "interruptionDefault": "ミッション中断",
     "runBy": {
-      "label": "実行: {agent}",
+      "assigned": "担当: {named}",
       "title": "担当 {named}、実行 {agent}: {reason}",
+      "titlePlanned": "担当 {named}、実行予定 {agent}: {reason}",
+      "detail": "実行: {agent}",
+      "detailPlanned": "実行予定: {agent}",
+      "on": "{agent}（{model}）",
       "reasonPinned": "プロジェクトがこのロールを {agent} に固定しています (roles.json)",
       "reasonMissing": "{named} は存在しません",
       "reasonOtherProject": "{named} はタスクのプロジェクトに属していません",
@@ -1842,7 +1846,12 @@
       "openMission": "ミッションを開く",
       "stop": "ミッションを停止",
       "stopConfirm": "このタスクのミッションを停止しますか？",
-      "stopFailed": "ミッションを停止できません (HTTP {status})。"
+      "stopFailed": "ミッションを停止できません (HTTP {status})。",
+      "underMinute": "1分未満",
+      "pendingPermission": "{age}前から権限 ({tool}) を待っています",
+      "pendingQuestion": "{age}前から回答を待っています",
+      "pendingDeadline": "{left}後に自動拒否",
+      "pendingOthers": "{count, plural, other {ほかに#件のカードが待機中}}"
     }
   },
   "agentsPage": {
@@ -2569,9 +2578,17 @@
       "title": "ファイル",
       "description": "プロジェクトの作業フォルダーのファイルを閲覧・編集します。"
     },
-    "git": {
-      "title": "Git",
-      "description": "プロジェクトのブランチ、コミットグラフ、公開: ブランチの切り替え、履歴とワークツリーの確認、プッシュ。"
+    "gitBranches": {
+      "title": "ブランチ",
+      "description": "リポジトリの作業ツリーとブランチ: 変更の確認、ブランチの切り替え。"
+    },
+    "gitGraph": {
+      "title": "グラフ",
+      "description": "リポジトリのコミットグラフとブランチ、ワークツリー。"
+    },
+    "gitPublish": {
+      "title": "公開",
+      "description": "リポジトリの公開状況: リモート、プッシュ待ちのコミット、プッシュとフェッチ。"
     },
     "agentTasks": {
       "title": "エージェントのタスクリスト",
@@ -2818,6 +2835,7 @@
     "notInLicence": "ライセンスに含まれていません",
     "coreLocked": "コアモジュール — これがないとデーモンは動作しません。",
     "themeLocked": "すべての色トークンを持っています — オフにするとアプリにパレットがなくなります。テーマは「外観」で変更してください。",
+    "layoutLocked": "インターフェース全体を描画します — オフにするとアプリが空白になります。レイアウトは「外観」で変更してください。",
     "toggleFailed": "「{plugin}」を変更できませんでした",
     "toggleFailedStatus": "デーモンが変更を拒否しました (HTTP {status})。",
     "toggleForbidden": "あなたのアカウントではこのプラグインを変更できません。",

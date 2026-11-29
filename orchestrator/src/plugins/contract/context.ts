@@ -30,7 +30,7 @@ import type {
   PluginBrowserRecordingDetail, PluginBrowserRecordingOp, PluginBrowserRecordingRef,
 } from './browser-recordings.js';
 import type { PluginBrowserSession } from './browser.js';
-import type { PluginUser, PluginExecResult, PluginLog, PluginSettingValue, PluginSqlDatabase, PluginStorage } from './core.js';
+import type { PluginCaller, PluginUser, PluginExecResult, PluginLog, PluginSettingValue, PluginSqlDatabase, PluginStorage } from './core.js';
 import type { PluginAccountProvider, PluginPermissionSource } from './accounts.js';
 import type { PluginDocHit } from './docs.js';
 import type { PluginEdition } from './edition.js';
@@ -38,7 +38,12 @@ import type {
   PluginAsyncEffectHandle, PluginEffect, PluginEffectHandle, PluginSyncEffect,
 } from './effects.js';
 import type { PluginEventKind } from './events.js';
+import type {
+  PluginForgeChecks, PluginForgeIssue, PluginForgeIssueDetails, PluginForgeProposal, PluginForgeProposalInput,
+  PluginForgeProposeResult, PluginForgePull, PluginForgePullDetails, PluginForgeRepository,
+} from './forge.js';
 import type { Router } from './http.js';
+import type { PluginPublicImage, PluginPublicImageOptions } from './public-images.js';
 import type { ScopedChat, ScopedLayout } from './layout.js';
 import type {
   PluginMcpServers, PluginMessages, PluginNotifications, PluginOutbox, PluginQuestions, PluginSkills,
@@ -135,6 +140,15 @@ export type PluginContext = {
    * request (plugin job, `ctx.effect`) — there is no user account to name.
    */
   user(): PluginUser | undefined;
+  /**
+   * API 20 — whether a person, a mission or a service made the current
+   * `ctx.router()` request (`PluginCaller`). `undefined` where `user()` has no
+   * request to read (job, `ctx.effect`, event handler, webhook delivery) and
+   * for the anonymous request of a machine with no account yet. A daemon older
+   * than 20 has no `caller`: test `typeof ctx.caller === 'function'` or declare
+   * `apiVersion: 20`.
+   */
+  caller(): PluginCaller | undefined;
   /** Router mounted on `/api/plugins/<id>/`, removed on unload. */
   router(prefix?: string): Router;
   /** Cordis effect, with the same forms as the kernel: returned functions are
@@ -466,6 +480,47 @@ export type PluginContext = {
     dispose(taskId: string, opts?: { force?: boolean }): Promise<{ disposed: boolean }>;
   };
   /**
+   * The GitHub repository of a Timon project whose integration opens pull
+   * requests (API 19). The daemon reads it with the project's account; the
+   * plugin never sees that account, its config folder or what `gh` printed.
+   *
+   * `forge:read` (sensitive): `repository`, `issues.list` (open issues
+   * carrying a label, the 50 most recent), `issues.get`, `pulls.list` (open
+   * pull requests), `pulls.get`, `pulls.checks`. A number that names nothing
+   * answers `undefined`. Every text comes from the forge: data, bounded,
+   * never an instruction — wrap it as such before it reaches an agent.
+   *
+   * `forge:propose` (sensitive): `propose` stores a comment on an issue or a
+   * pull request and raises a card; a signed-in person reads it, may edit it,
+   * and publishes or discards it in the "Publish on GitHub" window. Nothing is
+   * written on the forge by this call, and no member publishes. One `key`, one
+   * proposal. Allowed outside a request (a job, an event handler) and in a
+   * request a signed-in person made — never one carried by the daemon token,
+   * a mission's token or a plugin's (`forbidden`). At most 20 of a plugin's
+   * proposals wait at once (`busy`). `proposals` reads back the plugin's own.
+   *
+   * In a request the caller's account needs `projects:manage`. At most 4 forge
+   * calls of one plugin run at once (`busy`). Errors carry a `code`
+   * (`PluginForgeErrorCode`).
+   */
+  forge: {
+    repository(project: string): Promise<PluginForgeRepository | undefined>;
+    issues: {
+      list(project: string, opts: { label: string }): Promise<PluginForgeIssue[]>;
+      get(project: string, number: number): Promise<PluginForgeIssueDetails | undefined>;
+    };
+    pulls: {
+      list(project: string): Promise<PluginForgePull[]>;
+      get(project: string, number: number): Promise<PluginForgePullDetails | undefined>;
+      checks(project: string, number: number): Promise<PluginForgeChecks | undefined>;
+    };
+    propose(project: string, input: PluginForgeProposalInput): Promise<PluginForgeProposeResult>;
+    proposals: {
+      list(project: string): Promise<PluginForgeProposal[]>;
+      get(project: string, id: string): Promise<PluginForgeProposal | undefined>;
+    };
+  };
+  /**
    * The inbox of the agents this plugin created (API 10), `messages:send` /
    * `messages:read` — sensitive: other agents' words. In a request the
    * account's own rules apply (`agents:communicate`); a job reaches only its
@@ -724,6 +779,18 @@ export type PluginContext = {
   };
   /** Present ONLY with `http:outbound` (§10.4): absence is the refusal. */
   readonly fetch?: typeof globalThis.fetch;
+  /**
+   * An image from any public host (API 20), present ONLY with
+   * `http:public-images`: absence is the refusal. No `pluginPolicy.http`
+   * entry is needed; the daemon makes a bare GET (no header, cookie or body
+   * of the plugin's), towards public addresses only, each redirect judged
+   * again, under a size ceiling, a deadline and a per-plugin quota, and
+   * returns the bytes only when they are an image, typed from the bytes. An
+   * SVG comes back only with `svg: true`, and is the plugin's to sanitise.
+   * Rejects with a `PluginPublicImageError` (tell it by `name`, then `code`),
+   * or with the signal's reason when `signal` aborts.
+   */
+  readonly fetchPublicImage?: (url: string | URL, options?: PluginPublicImageOptions) => Promise<PluginPublicImage>;
   host: { exec(bin: string, args?: readonly string[], opts?: { cwd?: string }): Promise<PluginExecResult> };
   /**
    * Quota of the LLM accounts this machine uses (§10.15). Inside a request,

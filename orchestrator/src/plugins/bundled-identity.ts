@@ -152,7 +152,8 @@ export const BUNDLED_IDENTITY: Readonly<Record<string, BundledIdentity>> = Objec
     route: '/agents',
     // `agent.mascot`: the meerkat, default occupant of the boot slot.
     // `agent.lookstyler`: its configurator, same footing.
-    slots: ['nav.item', 'cockpit.widget', 'settings.agenttrash', 'agent.mascot', 'agent.lookstyler'],
+    // `agent.folders`: an agent's or a project's extra folders, same footing.
+    slots: ['nav.item', 'cockpit.widget', 'settings.agenttrash', 'agent.mascot', 'agent.lookstyler', 'agent.folders'],
   }),
   '@timon/company': page('/company', ['page', 'agents.view']),
   '@timon/agents-projects': page('/agents?view=projects', ['agents.view']),
@@ -169,7 +170,7 @@ export const BUNDLED_IDENTITY: Readonly<Record<string, BundledIdentity>> = Objec
   // The official connectors: a section at the head of the MCP tab, and the
   // `apps.card` slot its cards are painted by. `/apps` is gone (it redirects).
   '@timon/mcp-apps': identity('behavior', { slots: ['mcp.featured', 'apps.card'] }),
-  '@timon/missions': identity(['page', 'widget'], { route: '/missions', slots: ['nav.item', 'cockpit.widget', 'chat.media'] }),
+  '@timon/missions': identity(['page', 'widget'], { route: '/missions', slots: ['nav.item', 'cockpit.widget', 'chat.media', 'chat.fence'] }),
   '@timon/projects': identity(['page', 'widget'], { route: '/projects', slots: ['nav.item', 'cockpit.widget'] }),
   // The General's own slim view (P13): a nav entry and the `/general` page; its routes answer only the owner.
   '@timon/general': page('/general'),
@@ -183,7 +184,7 @@ export const BUNDLED_IDENTITY: Readonly<Record<string, BundledIdentity>> = Objec
   // `kind`, and `cockpit.widget` among its sockets.
   '@timon/kanban': identity(['page', 'widget'], {
     route: '/kanban',
-    slots: ['nav.item', 'kanban.column', 'cockpit.widget', 'task.form', 'kanban.card', 'todo.form'],
+    slots: ['nav.item', 'kanban.column', 'cockpit.widget', 'task.form', 'kanban.card', 'todo.form', 'kanban.todo.landing', 'kanban.job.dialog', 'forge.publish.dialog', 'forge.conflict.dialog', 'kanban.pull.dialog', 'project.settings'],
   }),
   // Occupies the TO DO detail of the Kanban with the outcome block, nothing else.
   '@timon/todo-outcomes': identity('behavior', { slots: ['kanban.todo.detail'] }),
@@ -211,6 +212,7 @@ export const BUNDLED_IDENTITY: Readonly<Record<string, BundledIdentity>> = Objec
   '@timon/browser-recording': identity('behavior', { slots: ['browser.toolbar', 'browser.drawer'] }),
   // The ✎ button and its pill, the annotation drawer, and the layer that points and highlights on the PWA's picture.
   '@timon/browser-annotations': identity('behavior', { slots: ['browser.toolbar', 'browser.drawer', 'browser.surface'] }),
+  '@timon/computer-use': identity('behavior'),
   '@timon/terminal-native': identity('behavior'),
   '@timon/terminal-web': identity('behavior'),
   // The chat card arrives with volet 3 of MCPUI: until then, routes and the ui_render tool only.

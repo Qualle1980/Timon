@@ -55,6 +55,10 @@ const INVENTORY: Record<string, Cls> = {
   'src/tailscale-setup.ts': 'O',
   'src/tailnet-publish.ts': 'O',
   'src/web-access.ts': 'O',
+  // A stdio MCP server a person declared with variables: the daemon starts it outside the mission's
+  // tree, so it is not behind the mission's fence (upstream #1071; see TICKETS.md, P16a follow-up).
+  'src/mcp-stdio-bridge.ts': 'O',
+  'src/mcp-stdio-bridges.ts': 'O',
   // ── P: plugin code, allowlist, never an agent CLI ─────────────────────
   'src/plugins/context.ts': 'P',
   'src/plugins/install.ts': 'P',
@@ -81,6 +85,21 @@ const INVENTORY: Record<string, Cls> = {
   'src/merge-integrity.ts': 'S',
   'src/mission-handle.ts': 'S', // type import, process handle of a mission agent.ts launched
   'src/project-repos.ts': 'S',
+  'src/built-in-browser.ts': 'S', // fixed probes of the browser's own requirements
+  'src/host/browser-host-launcher.ts': 'S', // Timon's own executable with --browser-host
+  'src/host/forge-pull-view.ts': 'S', // gh, fixed arguments
+  'src/host/forge-scratch.ts': 'S', // git and ssh probes, fixed arguments
+  'src/integration-cleanup-fixture.ts': 'S',
+  'src/integration-cleanup.ts': 'S', // git plumbing on the daemon's own refs
+  'src/integration-land.ts': 'S',
+  'src/integration-poller.ts': 'S',
+  'src/integration-preview.ts': 'S',
+  'src/landing-branch-delete.ts': 'S',
+  'src/repo-branches.ts': 'S',
+  'src/routines.ts': 'S', // the backup worker, Timon's own module
+  'src/series-integration.ts': 'S',
+  'src/worktree-build-cache.ts': 'S',
+  'src/worktree-fixture.ts': 'S',
   'src/provider-cli-versions.ts': 'S',
   'src/verification-loop.ts': 'S',
   'src/worktree-gc.ts': 'S',

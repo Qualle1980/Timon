@@ -2,9 +2,19 @@
   "desktop": {
     "menu": {
       "newWindow": "Nuova finestra",
+      "view": "Vista",
+      "zoomReset": "Dimensioni reali",
+      "zoomIn": "Ingrandisci",
+      "zoomOut": "Riduci",
       "open": "Apri {appName}",
       "daemon": "Daemon: {state, select, running {attivo} other {irraggiungibile}} ({origin})",
       "quit": "Esci"
+    },
+    "contextMenu": {
+      "cut": "Taglia",
+      "copy": "Copia",
+      "paste": "Incolla",
+      "selectAll": "Seleziona tutto"
     },
     "tray": {
       "iconMissing": "Impossibile caricare l’icona dell’area di notifica.",

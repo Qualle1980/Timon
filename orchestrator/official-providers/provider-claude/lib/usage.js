@@ -28,6 +28,12 @@ const STALE_MAX_MS = 30 * 60_000;
 const hostProbe = { cache: null, request: null, last: null, blockedUntil: 0, blockedErr: null };
 
 const accountProbes = new Map();
+/**
+ * macOS: the access token a launch read in an account's keychain entry it could not move (no
+ * fence, another process on the account, a refused delete), by folder. In memory only, never the
+ * refresh token: the gauge cannot read that entry itself outside a launch.
+ */
+const keychainAccess = new Map();
 
 function resetClaudeUsageCache() {
     hostProbe.cache = null;
@@ -36,6 +42,7 @@ function resetClaudeUsageCache() {
     hostProbe.blockedUntil = 0;
     hostProbe.blockedErr = null;
     accountProbes.clear();
+    keychainAccess.clear();
 }
 const refreshSlot = { current: null };
 function credentialsPath() {
@@ -271,27 +278,73 @@ async function cachedProbe(slot, force, load) {
 /** One refresh at a time per account, as for the host (`refreshSlot`). */
 const accountRefreshSlots = new Map();
 
-async function readAccountToken(configDir, fetchImpl, platform = process.platform) {
+/**
+ * The access token an account's gauge asks with, read from the account's folder. On macOS that
+ * file is where the daemon moves the CLI's keychain entry before a fenced launch
+ * (`account-keychain.js`), and where a fenced CLI writes a renewed pair: it is read there, never
+ * renewed, and the keychain entry itself is left alone (only a launch may touch it). An entry a
+ * launch had to leave in the keychain (no fence on the Mac) is measured on the access token that
+ * launch read in it (`rememberAccountKeychain`).
+ * `fallbackToken`: the long-lived token Timon keeps for the host, for the host's kept sign-in only.
+ */
+async function readAccountToken(configDir, fetchImpl, platform = process.platform, fallbackToken) {
     const file = join(configDir, '.credentials.json');
     const credentials = readCredentialsAt(file);
     const oauth = credentials?.claudeAiOauth;
     const accessToken = typeof oauth?.accessToken === 'string' ? oauth.accessToken : '';
-    if (!accessToken)
-        throw new UsageNotSignedInError('This subscription account is not signed in; sign it in from the settings');
-    if (!isExpired(expiryMs(oauth?.expiresAt)))
-        return accessToken;
+    // A sign-out clears `.claude.json`: what a launch read before it no longer measures anything.
+    const remembered = platform === 'darwin' && signedInAt(configDir) ? liveAccess(keychainAccess.get(configDir)) : null;
+    const live = [liveAccess(oauth), remembered]
+        .filter((candidate) => candidate !== null)
+        .sort((a, b) => b.expiresAt - a.expiresAt);
+    if (live.length)
+        return live[0].accessToken;
     // Renewed like the host's file, which the CLI of the account reads the same way: a gauge left
     // "stale" until a mission happened to run on the account told nothing. Never on macOS, where
     // the CLI keeps its session in the keychain and a rotated token would sign it out.
-    if (platform === 'darwin' || typeof oauth.refreshToken !== 'string' || !oauth.refreshToken) {
+    const renewable = accessToken && platform !== 'darwin' && typeof oauth.refreshToken === 'string' && oauth.refreshToken;
+    if (renewable) {
+        let slot = accountRefreshSlots.get(configDir);
+        if (!slot) {
+            slot = { current: null };
+            accountRefreshSlots.set(configDir, slot);
+        }
+        return refreshStored(file, slot, credentials, fetchImpl);
+    }
+    // The missions of the host's kept sign-in run on this token when one is kept: so does its gauge.
+    const longLived = fallbackToken ? await fallbackToken() : null;
+    if (longLived)
+        return longLived;
+    if (accessToken)
         throw new Error('The session of this subscription account expired; the next mission on it renews it');
+    // Signed in, but the CLI still keeps the session in the login keychain, under an entry only a
+    // launch moves: a gap until then, not a sign-out the person would be sent to redo.
+    if (platform === 'darwin' && signedInAt(configDir))
+        throw new Error('This sign-in is still in the macOS keychain; its usage shows once a mission has run on it');
+    throw new UsageNotSignedInError('This subscription account is not signed in; sign it in from the settings');
+}
+
+/**
+ * What a launch read in the account's keychain entry, left there (`raw`, the CLI's JSON or null):
+ * its access token while it is valid, for the gauge. A gauge that failed on the gap asks again.
+ */
+function rememberAccountKeychain(configDir, raw) {
+    const key = resolve(configDir);
+    const live = liveAccess(keychainOauth(raw));
+    if (!live) {
+        keychainAccess.delete(key);
+        return;
     }
-    let slot = accountRefreshSlots.get(configDir);
-    if (!slot) {
-        slot = { current: null };
-        accountRefreshSlots.set(configDir, slot);
-    }
-    return refreshStored(file, slot, credentials, fetchImpl);
+    keychainAccess.set(key, live);
+    const slot = accountProbes.get(key);
+    if (slot?.cache && 'err' in slot.cache)
+        slot.cache = null;
+}
+
+/** The CLI records who it is signed in as in `.claude.json` (no secret), and forgets it on sign-out. */
+function signedInAt(configDir) {
+    const account = readCredentialsAt(join(configDir, '.claude.json'))?.oauthAccount;
+    return !!account && typeof account === 'object';
 }
 
 async function getClaudeAccountUsage(configDir, opts = {}) {
@@ -302,7 +355,7 @@ async function getClaudeAccountUsage(configDir, opts = {}) {
         accountProbes.set(key, slot);
     }
     const fetchImpl = opts.fetchImpl ?? fetch;
-    const raw = await cachedProbe(slot, opts.force, async () => requestUsage(await readAccountToken(key, fetchImpl, opts.platform), fetchImpl));
+    const raw = await cachedProbe(slot, opts.force, async () => requestUsage(await readAccountToken(key, fetchImpl, opts.platform, opts.fallbackToken), fetchImpl));
     return {
         windows: { five_hour: raw.five_hour, seven_day: raw.seven_day },
         extra: raw.extra_usage,
@@ -343,7 +396,7 @@ async function claudeAuthStatus(env = {}) {
     return { ok: false, detail: 'Claude Code is not signed in: run `claude`, then `/login`', signInCommand: 'claude', path: file };
 }
 
-const api = { getClaudeUsage, getClaudeAccountUsage, resetClaudeUsageCache, claudeAuthStatus };
+const api = { getClaudeUsage, getClaudeAccountUsage, rememberAccountKeychain, resetClaudeUsageCache, claudeAuthStatus };
 instances.set(services, api);
 return api;
 }

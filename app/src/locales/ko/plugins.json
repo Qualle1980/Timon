@@ -306,6 +306,7 @@
         "broker": "이름으로 부여된 것에 한해, 키를 보지 않고 볼트 ID로 API를 호출합니다.",
         "brokerNoHttp": "http:outbound를 선언하지 않아 브로커를 통한 API 호출이 거부됩니다.",
         "network": "네트워크 접근은 timon.config.json에서 모든 플러그인(pluginPolicy.http.allow) 또는 이 플러그인에만(pluginPolicy.http.byPlugin) 연 호스트와 승인된 연결의 주소로 제한됩니다.",
+        "publicImages": "timon.config.json에 항목이 없어도 모든 공개 호스트에서 이미지를 가져올 수 있습니다. 검증된 이미지만 돌아오며, 로컬 네트워크나 이 컴퓨터에서는 가져오지 않습니다. pluginPolicy.publicImages로 끌 수 있습니다.",
         "secretsLead": "지정된 시크릿. 선택한 시크릿은 이 플러그인에만 부여됩니다. 선택을 해제해도 부여가 취소되지는 않습니다 (취소는 시크릿에서).",
         "hostsLead": "접속하는 호스트. 선택한 호스트는 이 플러그인에만 열립니다.",
         "hostOwn": "이미 이 플러그인에 열려 있습니다. 선택을 해제하면 닫힙니다: 호스트는 여기서 선택한 것으로 바뀝니다.",
@@ -357,6 +358,7 @@
         "npm-missing": "Timon을 실행하는 컴퓨터에서 npm을 사용할 수 없습니다. Node.js를 설치한 뒤 다시 시도하세요.",
         "install-failed": "설치에 실패했습니다. 자세한 내용은 Timon 로그에 있습니다.",
         "name-taken": "플러그인 폴더에서 다른 패키지가 이미 이 이름을 사용합니다.",
+        "already-installed": "이 버전의 플러그인은 이미 설치되어 있습니다. 다시 설치하려면 먼저 제거하세요.",
         "generic": "데몬이 거부했습니다 (HTTP {status}).",
         "unreadable": "Timon에 이 위치를 읽을 권한이 없습니다. macOS에서는 시스템 설정 › 개인정보 보호 및 보안에서 허용하거나, 플러그인을 다른 곳으로 옮기세요.",
         "mismatch": "이 플러그인이 요청하는 것(프로그램, 시크릿 또는 호스트)이 표시된 뒤 바뀌었습니다.",
@@ -430,6 +432,7 @@
       "archive": "아카이브가 안전하지 않아 거부되었습니다.",
       "command-missing": "레지스트리가 지정한 프로그램이 아카이브에 없습니다.",
       "definition-refused": "Timon이 이 에이전트를 거부했습니다: 설명 내용이 서로 모순됩니다.",
+      "withReason": "{sentence} ({reason})",
       "authorize-failed": "프로그램을 승인할 수 없습니다. 자세한 내용은 Timon 로그에 있습니다.",
       "failed": "작업에 실패했습니다. 자세한 내용은 Timon 로그에 있습니다."
     }
@@ -437,7 +440,7 @@
   "binariesSettings": {
     "brokenPin": "고정된 경로를 실행할 수 없습니다: {path}",
     "pathLabel": "{name} 바이너리 경로",
-    "placeholder": "전체 경로, 예: /usr/local/bin/claude 또는 C:\\Users\\you\\AppData\\Roaming\\npm\\claude.cmd",
+    "placeholder": "전체 경로, 예: {example}",
     "browse": "찾아보기…",
     "save": "경로 저장",
     "clear": "고정 해제",
@@ -450,8 +453,13 @@
       "path_missing": "이 경로에 아무것도 없습니다.",
       "path_not_file": "폴더입니다. 프로그램 파일 자체를 선택하세요.",
       "path_not_executable": "이 파일은 실행 가능하지 않아 실행할 수 없습니다.",
+      "wrong_program": "이 파일은 {name} CLI가 아닙니다.",
+      "no_answer": "이 프로그램이 `--version`에 응답하지 않았습니다. 실패했거나, 너무 오래 걸렸거나, 출력이 너무 많았습니다.",
+      "unsupported_program": "Windows에서는 프로그램의 .exe 파일이나 npm이 설치한 .cmd 파일을 선택하세요.",
       "no_config": "먼저 설정을 마치세요.",
       "config_unreadable": "timon.config.json을 읽을 수 없습니다. 고치거나 복원한 뒤 다시 확인하세요.",
+      "pin_write_failed": "timon.config.json을 쓸 수 없습니다. Timon이 해당 폴더에 쓸 수 있는지 확인한 뒤 다시 시도하세요.",
+      "probe_setup_failed": "이 파일을 확인할 수 없습니다. 확인에 쓰는 폴더를 준비하지 못했습니다. 다시 시도하세요.",
       "invalid_body": "이 경로는 저장할 수 없습니다.",
       "browse": "파일 선택 창을 열 수 없습니다.",
       "generic": "변경에 실패했습니다 (오류 {status})."

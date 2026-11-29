@@ -26,7 +26,7 @@ For a source installation, create the directory and write the following JSON, re
 }
 ```
 
-Use `profile: "macos"` and `supervisor: "launchd"` on macOS, or `"windows"` for both on Windows. Use `linux-server` for a Linux server. For Docker features, change `host.docker` as needed; do not enable both app serving modes.
+Use `profile: "macos"` and `supervisor: "launchd"` on macOS, or `"windows"` for both on Windows. Use `linux-server` for a Linux server. Without a `profile` key, Timon uses the profile of the operating system it runs on (`linux-desktop` on Linux); `host.traefik` defaults to `true` on Linux only, and Traefik is only used together with Docker. For Docker features, change `host.docker` as needed; do not enable both app serving modes.
 
 ## Where Timon keeps its files
 
@@ -58,6 +58,14 @@ Setup does not ask for a working folder. The main orchestrator and the agents cr
 The loader merges the edition preset with your file, then applies schema defaults and supported environment overrides. Your file wins over the preset. Arrays are replaced, not concatenated.
 
 Registry settings resolve in this order: **environment → `settings` in the file → saved UI setting → default**. The UI shows the source, so a value controlled by the environment or file cannot be changed by saving another UI value.
+
+In the file, a registry setting goes under `settings`, by its name. For example, to keep a Linux server from installing the service that runs the built-in browser ([Run Timon on a headless server](headless-server.md#6-the-built-in-browser-on-a-server)), then run `timon service install`:
+
+```json
+{
+  "settings": { "TIMON_BROWSER_HOST_SERVICE": false }
+}
+```
 
 `modules` controls bundled modules; `plugins` controls third-party plugins by manifest ID. Values can be `true`, `false`, `"auto"` or an options object with `enabled`. Plugin toggles recompose the loader without a daemon restart. Changes to daemon addresses, host configuration or process environment require an operator-managed restart.
 

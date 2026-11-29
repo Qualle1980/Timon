@@ -14,7 +14,7 @@ import type { PluginPermission } from './permissions.js';
  * to the daemon's own constant by `plugins/manifest-contract-guards.ts`: bump
  * both together (the history of each version is beside the daemon's).
  */
-export const PLUGIN_API_VERSION = 18;
+export const PLUGIN_API_VERSION = 20;
 
 /**
  * What a plugin is; spelled out from `PLUGIN_KINDS`. Not exported by the SDK:
@@ -69,6 +69,10 @@ export type PluginProviderDecl = {
     account?: string | undefined;
   }[];
   oauthSession: boolean;
+  /**
+   * Folders of the home (relative, no `..`, never the user's own key stores) the provider's CLI keeps its
+   * sign-in in. At most 16 for the whole plugin; more than 4 needs `apiVersion: 20`.
+   */
   credentialDirs: string[];
   backends?: unknown[] | undefined;
 };

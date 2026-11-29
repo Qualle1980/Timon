@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { claudeThinking } from './thinking.js';
-import { claudeAccountEnv } from './token.js';
-import { adoptSession, needsOwnConfigDir } from './profile-config.js';
+import { CLAUDE_TOKEN_ENV, claudeAccountEnv } from './token.js';
+import { adoptSession, folderAt, needsOwnConfigDir } from './profile-config.js';
 import { claudeLoginDriver } from './login.js';
+import { claudeTokenDriver } from './setup-token.js';
 import { claudeAccountKeychainService, settleAccountKeychain } from './account-keychain.js';
 import { manifestBackend } from './manifest.js';
 
@@ -47,6 +48,28 @@ export const LEAN_DENIED_READS = Object.freeze([
 ]);
 export const LEAN_ENV = Object.freeze({ CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
 
+/**
+ * The agent's extra folders (`opts.extraDirs`, checked by the daemon) as Claude reads them:
+ * `--add-dir` for each, so its tools reach the folder without a card, and for a `read` one an
+ * `Edit` rule refused on it (Claude's `Edit` rules cover every tool that edits a file), so
+ * `acceptEdits` does not let the CLI write there. The fence is what really keeps a `read`
+ * folder read-only, a shell command included. With no fence at all (Windows), a `read` folder
+ * gets no `--add-dir`: an edit there stays a question for the permission classifier. A path
+ * the comma- or space-separated `--disallowedTools` cannot carry gets no rule, only the fence.
+ */
+export function extraDirArgs(extraDirs, platform = process.platform) {
+    const args = [];
+    const denied = [];
+    for (const dir of extraDirs ?? []) {
+        if (dir.mode === 'read' && platform === 'win32')
+            continue;
+        args.push('--add-dir', dir.path);
+        if (dir.mode === 'read' && dir.path.startsWith('/') && !/[\s,()]/.test(dir.path))
+            denied.push(`Edit(/${dir.path.replace(/\/+$/, '')}/**)`);
+    }
+    return { args, denied };
+}
+
 /** What the core reads about this provider (C1, C2); why its values are what they are: `profile.js`. */
 const CLAUDE = manifestBackend('claude');
 
@@ -59,8 +82,8 @@ export function createClaudeProvider(services, token, usage, options = {}) {
  const { streamJsonUser, partialTextDelta } = runtime.streamJson;
  const { extractInitSessionId, providerRetryEvent } = runtime.events;
  const { streamJsonSpans } = runtime.spans;
- const { getClaudeUsage, getClaudeAccountUsage, claudeAuthStatus } = usage;
- const { claudeSpawnEnv } = token;
+ const { getClaudeUsage, getClaudeAccountUsage, rememberAccountKeychain, claudeAuthStatus } = usage;
+ const { claudeSpawnEnv, readClaudeToken } = token;
 const CONTROL_TIMEOUT_MS = 10_000;
 const pendingControl = new Map();
 function settleControl(requestId, ok) {
@@ -86,7 +109,7 @@ async function buildArgs(opts, thinkingArgs) {
  const plan = await services.mcp(opts, { permissionPrompt: prompts });
  args.push('--allowedTools', [...new Set([...(cfg.allowed_tools ?? []), ...plan.preApprovedTools])].join(','));
  // MCP children inherit the mission token. It must never enter argv; user secrets live in a private file.
- const roles = ['user', 'forms', 'timon', 'grepai', 'browser'];
+ const roles = ['user', 'forms', 'timon', 'grepai', 'browser', 'computer'];
  const servers = [...plan.servers].sort((a, b) => roles.indexOf(a.role) - roles.indexOf(b.role)).map((server) => {
    if (server.role === 'user' || server.type !== 'stdio') return server;
    const env = { ...server.env };
@@ -112,6 +135,7 @@ async function buildArgs(opts, thinkingArgs) {
    ...(cfg.disallowed_tools ?? []),
    'AskUserQuestion', 'Task', 'Agent', 'advisor',
    'ListAgents', 'SendMessage', 'RemoteTrigger', 'PushNotification',
+   ...extraDirArgs(opts.extraDirs, platform).denied,
  ]);
  for (const name of plan.excludedServers ?? []) {
    const slug = name.replace(/[.\s]+/g, '_').replace(/[^A-Za-z0-9_-]/g, '');
@@ -163,11 +187,10 @@ const legacy = {
         const force = options?.force === true;
         const account = services.account.of(profile);
         if (account) {
-
-
-            if (process.platform === 'darwin')
-                return null;
-            return getClaudeAccountUsage(account.configDir, { force });
+            // The base profile on an account is the host's sign-in kept by Timon: its long-lived
+            // token, when one is kept, runs its missions (`buildSpawn`), so it measures it too.
+            const hostKept = !profile.id.includes('@');
+            return getClaudeAccountUsage(account.configDir, { force, platform, ...(hostKept ? { fallbackToken: readClaudeToken } : {}) });
         }
         if (Object.keys(profile.env).length > 0)
             return null;
@@ -180,6 +203,7 @@ const legacy = {
             args.push('--resume', opts.resumeSession);
         if (opts.memoryDir)
             args.push('--add-dir', opts.memoryDir);
+        args.push(...extraDirArgs(opts.extraDirs, platform).args);
         const account = services.account.of(profile);
         // macOS keeps an account's sign-in in the keychain, which the fence lets the CLI read but
         // not update: for a fenced launch it moves into the account's folder first (`account-keychain.js`).
@@ -190,8 +214,19 @@ const legacy = {
             if (outcome !== 'none' && outcome !== 'moved' && outcome !== 'unfenced') {
                 log?.warn(`[provider-claude] the sign-in of account ${account.id} stays in the macOS keychain (${outcome}): a fenced mission may fail to renew it`);
             }
+            // The gauge reads the account's folder and cannot ask the keychain outside a launch: an
+            // entry left there (no fence on this Mac) would keep it on "still in the keychain" for good.
+            if (entry && outcome !== 'none' && outcome !== 'moved') rememberAccountKeychain(account.configDir, await entry.read());
         }
         let env = account ? claudeAccountEnv(account.configDir) : claudeSpawnEnv(profile.env);
+        // The base profile on an account is the host's own sign-in, kept by Timon in a folder of its
+        // own: a long-lived token, when one is kept, still runs it, and a session the CLI kept in
+        // `~/.claude` before the switch is brought along for `--resume`.
+        if (account && !profile.id.includes('@')) {
+            const value = readClaudeToken();
+            if (value) env = { ...env, [CLAUDE_TOKEN_ENV]: value };
+            if (opts.resumeSession) adoptSession({ dir: folderAt(account.configDir), cwd: opts.cfg.cwd, sessionId: opts.resumeSession });
+        }
         // Never `~/.claude` for another profile than `claude`: the user's subscription sign-in is there.
         if (!account && needsOwnConfigDir(profile)) {
             const dir = services.scratch.profile(profile);
@@ -334,7 +369,7 @@ const legacy = {
   // The binary and the sign-in folder: the manifest's entry, the one place they are written (`manifest.js`).
   declares: { binary: CLAUDE.binary,
     credentialDirs: CLAUDE.credentialDirs, hostedConnectors: true, spans: 'stream-json', localEnv: legacy.localEnv,
-    accounts: { login: claudeLoginDriver }, protocols: ['anthropic'], oneShot: { model: 'sonnet' },
+    accounts: { login: claudeLoginDriver, host: { token: claudeTokenDriver(token, usage) } }, protocols: ['anthropic'], oneShot: { model: 'sonnet' },
     // Async: on macOS the sign-in lives in the keychain.
     authStatus: claudeAuthStatus },
  };

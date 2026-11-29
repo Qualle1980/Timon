@@ -25,7 +25,7 @@
  * have. The previous version folder is kept one generation.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { readAuthMethods, type AcpAuthMethodInfo } from '../../backends/acp/auth.js';
 import { acpTransportOver } from '../../backends/acp/conversation-transport.js';
@@ -351,6 +351,25 @@ export class AcpRegistryService {
       throw new AcpRegistryError('already-installed', `${agent.name} ${agent.version} is already installed and intact`, 409);
     }
 
+    try {
+      return await this.fetchAndCommit(agent, support, state);
+    } catch (err) {
+      // The route answers a refusal without logging it: this line is the only trace support can read afterwards.
+      // 4xx refusals are the expected answers to a request, not a failure to investigate.
+      if (err instanceof AcpRegistryError && err.status >= 500) {
+        // One line, whatever the registry's text holds (an agent name may carry a line break).
+        const reason = err.message.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ');
+        console.warn(`[acp-registry] install ${agent.id}@${agent.version} failed (${err.code}): ${reason}`);
+      }
+      throw err;
+    }
+  }
+
+  /** The download, the checks and the swap of one accepted install; `state` is what was recorded before it. */
+  private async fetchAndCommit(
+    agent: RegistryAgent, support: Extract<AgentSupport, { supported: true }>, state: Record<string, InstalledAgent>,
+  ): Promise<AgentView> {
+    const current = state[agent.id];
     mkdirSync(this.paths.tmp, { recursive: true, mode: 0o700 });
     const work = join(this.paths.tmp, randomBytes(8).toString('hex'));
     const final = this.paths.versionDir(agent.id, agent.version);
@@ -425,14 +444,13 @@ export class AcpRegistryService {
       const iconFile = this.paths.iconFile(agent.id);
       const iconSvg = icon.kind === 'svg' ? icon.svg : icon.kind === 'unreachable' ? readIcon(iconFile) : null;
       try {
-        this.swapIn(next, program, iconSvg);
+        this.commit(state, next, program, iconSvg);
       } catch (err) {
         // Nothing points at the new folder: do not leave it behind.
         if (current?.version !== agent.version) rmSync(final, { recursive: true, force: true });
         throw err;
       }
       this.health.set(agent.id, 'ok');
-      writeState(this.paths, { ...state, [agent.id]: next });
       try {
         if (icon.kind === 'svg') writeIcon(iconFile, icon.svg);
         else if (icon.kind !== 'unreachable') rmSync(iconFile, { force: true });
@@ -477,8 +495,7 @@ export class AcpRegistryService {
       }
       if (JSON.stringify(methods) !== JSON.stringify(agent.authMethods ?? null)) {
         const next: InstalledAgent = { ...agent, authMethods: methods };
-        this.swapIn(next, program);
-        writeState(this.paths, { ...state, [agent.id]: next });
+        this.commit(state, next, program);
       }
       return { methods: authMethodViews(methods, program) };
     });
@@ -492,9 +509,19 @@ export class AcpRegistryService {
     }
     const root = resolve(dir);
     const absolute = resolve(root, ...parts);
-    if (!absolute.startsWith(root + sep) || !existsSync(absolute) || !statSync(absolute).isFile()) {
-      throw new AcpRegistryError('command-missing', 'the program named by the registry is not in the archive', 502);
+    // The archive may hold links (a macOS framework): what counts is the file the system really reaches, which must
+    // be a regular file inside the folder, since it is made executable and launched.
+    const missing = () => new AcpRegistryError('command-missing', 'the program named by the registry is not in the archive', 502);
+    if (!absolute.startsWith(root + sep)) throw missing();
+    let real: string;
+    let realRoot: string;
+    try {
+      real = realpathSync(absolute);
+      realRoot = realpathSync(root);
+    } catch {
+      throw missing();
     }
+    if (!real.startsWith(realRoot + sep) || !lstatSync(real).isFile()) throw missing();
     return { absolute, relative: parts.join('/') };
   }
 
@@ -510,6 +537,25 @@ export class AcpRegistryService {
       this.live.set(agent.id, this.register(agent, command, icon));
     } finally {
       end();
+    }
+  }
+
+  /**
+   * Records the agent, then makes it live. The record comes first: an agent registered but never written down would
+   * run until the next restart and then vanish, with a catalogue that disagrees with what missions can use. When the
+   * registration fails after the write, the previous record is put back.
+   */
+  private commit(state: Record<string, InstalledAgent>, agent: InstalledAgent, command: string, icon?: string | null): void {
+    writeState(this.paths, { ...state, [agent.id]: agent });
+    try {
+      this.swapIn(agent, command, icon);
+    } catch (err) {
+      try {
+        writeState(this.paths, state);
+      } catch {
+        console.warn(`[acp-registry] ${agent.id}: the previous record could not be put back`);
+      }
+      throw err;
     }
   }
 

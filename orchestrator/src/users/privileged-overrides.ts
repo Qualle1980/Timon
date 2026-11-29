@@ -21,13 +21,13 @@ import { existsSync, realpathSync } from 'node:fs';
 import { sep } from 'node:path';
 import { dbApi, type MissionRow } from '../db.js';
 import { auditRequest } from './audit-actor.js';
-import { requestHasPermission, forbidden, isMissionAuth } from './identity.js';
+import { isPersonAuth, requestHasPermission, forbidden, isMissionAuth } from './identity.js';
 import { isDeveloperAccount } from './agent-permissions.js';
 import { userAllows } from './permissions.js';
 import { catalogBackend, catalogClaimsModel, resolvedPermissionModeFor } from '../backends/catalog.js';
 import { implicitBackendName, defaultBackendName } from '../backends/index.js';
 import { accountInstanceRefusal } from '../backends/account-launch.js';
-import { loadConfig, type AgentConfig } from '../agent-config.js';
+import { loadConfig, storedComputerUseApps, storedComputerUseExcludedApps, type AgentConfig } from '../agent-config.js';
 import { delegationRefusal, effectiveOrchestration, tokenMission } from '../delegation-guard.js';
 import { getMcp } from '../mcp.js';
 import { isInjectedMcpServer } from '../injected-mcp.js';
@@ -516,12 +516,19 @@ export type WideningRequest = {
   allowed_tools?: unknown;
   mcp_servers?: unknown;
   disallowed_tools?: unknown;
+  computer_use?: unknown;
+  computer_use_apps?: unknown;
+  computer_use_mode?: unknown;
 };
 
 export type WideningGrant = {
   allowed_tools?: readonly string[] | null;
   mcp_servers?: readonly string[] | null;
   disallowed_tools?: readonly string[] | null;
+  computer_use?: boolean | null;
+  /** As stored: bare names or `{ app, mode }` objects. */
+  computer_use_apps?: readonly unknown[] | null;
+  computer_use_mode?: string | null;
 } | null;
 
 /**
@@ -553,6 +560,49 @@ export function agentWideningRefusal(
     return asStringArray(value) ?? 'invalid';
   };
 
+  // Controlling the host's mouse and keyboard: only a person grants it.
+  if (wanted.computer_use !== undefined && wanted.computer_use !== null) {
+    if (typeof wanted.computer_use !== 'boolean') return `${label('computer_use')} must be a boolean`;
+    if (wanted.computer_use && granted?.computer_use !== true) {
+      return `${label('computer_use')} turns on control of the host's mouse and keyboard: an agent's token cannot grant it, whatever its account holds. `
+        + 'A person turns it on from the Agents page of the app. Turning it off, or sending it unchanged, is accepted';
+    }
+  }
+
+  // The applications the agent may act in: an agent's token can keep or narrow the list, never add to it,
+  // and never move an application from background to foreground (foreground takes the user's screen).
+  const apps = wanted.computer_use_apps;
+  if (apps !== undefined && apps !== null) {
+    if (!Array.isArray(apps) || apps.some((entry) => typeof entry !== 'string' && !(entry && typeof entry === 'object' && typeof (entry as { app?: unknown }).app === 'string'))) {
+      return `${label('computer_use_apps')} must be an array of strings or { app, mode } objects`;
+    }
+    const grantedMode = granted?.computer_use_mode === 'background' ? 'background' : 'foreground';
+    const held = new Map(storedComputerUseApps({ computer_use_apps: granted?.computer_use_apps as never, computer_use_mode: grantedMode })
+      .map((entry) => [entry.app.toLowerCase(), entry.mode]));
+    // A bare name inherits the default mode, which an agent cannot change either.
+    for (const entry of storedComputerUseApps({ computer_use_apps: apps as never, computer_use_mode: grantedMode })) {
+      const mode = held.get(entry.app.toLowerCase());
+      if (mode === undefined) {
+        return `${label('computer_use_apps')} adds ${entry.app}: an agent's token cannot widen the applications an agent may control, whatever its account holds. `
+          + 'A person edits the list from the Agents page of the app. Removing entries, or sending the list unchanged, is accepted';
+      }
+      if (mode === 'background' && entry.mode === 'foreground') {
+        return `${label('computer_use_apps')} moves ${entry.app} from background to foreground: an agent's token cannot widen how an application is driven, whatever its account holds. `
+          + 'A person sets the mode from the Agents page of the app. Sending it unchanged, or moving it to background, is accepted';
+      }
+    }
+  }
+
+  // The mode decides whether the agent may take the user's screen, mouse and keyboard: only a person changes it.
+  if (wanted.computer_use_mode !== undefined && wanted.computer_use_mode !== null) {
+    if (wanted.computer_use_mode !== 'foreground' && wanted.computer_use_mode !== 'background') return `${label('computer_use_mode')} must be 'foreground' or 'background'`;
+    const current = granted?.computer_use_mode === 'background' ? 'background' : 'foreground';
+    if (wanted.computer_use_mode !== current) {
+      return `${label('computer_use_mode')} changes how the agent drives the screen: an agent's token cannot change it, whatever its account holds. `
+        + 'A person sets it from the Agents page of the app. Sending it unchanged is accepted';
+    }
+  }
+
   const tools = listOf('allowed_tools');
   if (tools === 'invalid') return `${label('allowed_tools')} must be an array of strings`;
   for (const tool of tools ?? []) {
@@ -580,6 +630,49 @@ export function agentWideningRefusal(
     }
   }
   return null;
+}
+
+/**
+ * "All applications" lets an agent drive every window of the machine but the excluded ones: a
+ * person turns it on, at the screen, never a token. An agent's or a mission's token, the daemon's
+ * (the CLI, the MCP servers, a script) and a plugin job are all refused, whatever their account holds,
+ * when they turn it on or take an application out of the exclusions. Turning it off, adding an
+ * exclusion or sending the stored values back narrows and passes.
+ *
+ * `granted` is the stored config (null for a new agent); `actor` says whether a person calls.
+ */
+export function personOnlyComputerRefusal(
+  wanted: { computer_use_all_apps?: unknown; computer_use_excluded_apps?: unknown },
+  granted: Pick<AgentConfig, 'computer_use_all_apps' | 'computer_use_excluded_apps'> | null,
+  actor: { person: boolean },
+): string | null {
+  if (actor.person) return null;
+  if (wanted.computer_use_all_apps === true && granted?.computer_use_all_apps !== true) {
+    return "computer_use_all_apps lets the agent drive every application of the machine: only a person turns it on, "
+      + "from the agent's Permissions in the app, never a token (an agent's, a mission's or the daemon's). Turning it off, or sending it unchanged, is accepted";
+  }
+  // null restores the defaults: judged as that list, so it cannot drop what a person added.
+  const excluded = wanted.computer_use_excluded_apps === null
+    ? storedComputerUseExcludedApps({})
+    : wanted.computer_use_excluded_apps;
+  if (Array.isArray(excluded)) {
+    const kept = new Set(excluded.filter((entry): entry is string => typeof entry === 'string').map((entry) => entry.trim().toLowerCase()));
+    for (const held of storedComputerUseExcludedApps(granted ?? {})) {
+      if (kept.has(held.toLowerCase())) continue;
+      return `computer_use_excluded_apps lifts ${held}: only a person takes an application out of the exclusions, `
+        + "from the agent's Permissions in the app, never a token. Adding exclusions, or sending the list unchanged, is accepted";
+    }
+  }
+  return null;
+}
+
+/** `personOnlyComputerRefusal` for a request: a session or a paired device is a person, any token is not. */
+export function personOnlyComputerDenied(
+  req: Pick<Request, 'auth'>,
+  wanted: { computer_use_all_apps?: unknown; computer_use_excluded_apps?: unknown },
+  granted: Pick<AgentConfig, 'computer_use_all_apps' | 'computer_use_excluded_apps'> | null,
+): string | null {
+  return personOnlyComputerRefusal(wanted, granted, { person: isPersonAuth(req.auth) });
 }
 
 /** `agentWideningRefusal` for a request: null for anyone but an agent's token. */

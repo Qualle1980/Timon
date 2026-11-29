@@ -2,9 +2,19 @@
   "desktop": {
     "menu": {
       "newWindow": "Nowe okno",
+      "view": "Widok",
+      "zoomReset": "Rzeczywisty rozmiar",
+      "zoomIn": "Powiększ",
+      "zoomOut": "Pomniejsz",
       "open": "Otwórz {appName}",
       "daemon": "Demon: {state, select, running {działa} other {nieosiągalny}} ({origin})",
       "quit": "Zakończ"
+    },
+    "contextMenu": {
+      "cut": "Wytnij",
+      "copy": "Kopiuj",
+      "paste": "Wklej",
+      "selectAll": "Zaznacz wszystko"
     },
     "tray": {
       "iconMissing": "Nie udało się wczytać ikony obszaru powiadomień.",

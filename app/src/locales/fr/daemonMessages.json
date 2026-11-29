@@ -8,6 +8,7 @@
     "backend_cannot_use_worktree": "Le backend `{backend}` ne travaille pas dans le dossier de Timon (pas de capacité `worktree`) : une task `{type}` ne peut pas y tourner. Confiez la task à un agent sur un backend local, ou posez un backend local sur la task (backend override) ou sur le rôle du projet.",
     "task_extras_widen": "La mission d’un agent a écrit cette task, et ses extras donneraient à l’agent « {agent} » plus que ce qu’il détient : {refusal}. Retirez ces extras de la task, ou accordez-les d’abord à « {agent} », puis relancez la task.",
     "task_cwd_unusable": "{cause, select, denied {Accès au dossier de travail refusé ({errno}) : {path}} other {{cause, select, not_a_directory {Le dossier de travail n’est pas un dossier : {path}} other {Dossier de travail introuvable : {path}}}}}. La mission n’a pas été lancée : restaurez ce dossier, ou changez le dossier de travail de l’agent ou de son projet, puis relancez la task.",
+    "task_fence_refused": "Mission non lancée : la clôture des missions ({mechanism}) ne laisse pas cette mission {access, select, write {écrire dans} other {lire}} {path}, dont sa CLI a besoin. {kind, select, timon_home {C’est un défaut de Timon, pas de votre configuration : signalez-le. Contournement : passez l’isolation des missions sur Désactivé dans {settingsPath}.} grantable {Pour l’autoriser, ajoutez le dossier aux exceptions en écriture de cet agent dans {settingsPath}.} other {La clôture tient toujours ce dossier hors de portée des missions (identifiants, ou chemin listé dans host.isolation.deny) ; voir {settingsPath}.}} Puis relancez la task.",
     "task_spawn_failed": "Échec du lancement ({attempts}×) : {error}. La mission n’a jamais démarré — ce n’est pas un blocage métier.{exhausted, plural, =0 {} other { Les relances automatiques sont épuisées (# morts système d’affilée) : Timon ne relancera plus cette task de lui-même. Une fois la cause réglée, relancez-la à la main : remettez-la en attente sur le tableau, ou lancez `timon task update {taskId} --status PENDING`.}}",
     "task_interrupted": "Mission interrompue : {reason, select, rate_limit {limite d’usage du compte atteinte{window, select, none { (fenêtre inconnue)} other { ({window})}}{reopens, select, none {, heure de réouverture non fournie par le backend} other {, le quota rouvre à {reopens}, la task repartira d’elle-même ensuite}}} exhausted {compte sans crédit (HTTP 402) — rien ne rouvre de soi-même, il faut le recharger. Le repli de la série prend le relais} backend_unavailable {backend indisponible — la CLI a signalé un échec d’authentification, ou plusieurs missions sont revenues aussitôt sans produire un seul tour (connexion expirée, plus de crédit, point d’accès mort). Le repli de la série prend le relais} overloaded {le fournisseur a signalé le modèle saturé — passager ; la task passe sur son backend de repli s’il en existe un, sinon elle est rejouée plus tard} permission_denied {permission refusée sur un outil (la CLI s’arrête net, la task n’est pas clôturée)} killed {process tué (ménage des missions inactives ou autre arrêt système)} stopped {tour arrêté à la main depuis le chat (la conversation reste reprenable)} user_stop {mission arrêtée à la main — le travail n’est pas rejoué} timeout {tour silencieux trop longtemps — aucune sortie de l’agent dans le délai de blocage} turn_budget {tour arrivé au bout de sa durée maximale alors qu’il travaillait encore} crash {arrêt inattendu du process ou de l’orchestrateur} other {cause indéterminée — le process est mort sans clôturer la task, et son flux n’a donné aucun signal exploitable}} — constaté à {observed}. Ce n’est PAS un blocage métier : l’agent n’a jamais clôturé la task.{lastError, select, none {} other { Dernière erreur : {lastError}}}{context, select, spawn_refused { Le tour a été refusé avant le lancement.} boot_orphan { Orpheline rattrapée au démarrage : la mission s’est terminée sans faire avancer la task.} other {}}{exhausted, plural, =0 {} other { Les relances automatiques sont épuisées (# morts système d’affilée) : Timon ne relancera plus cette task de lui-même. Une fois la cause réglée, relancez-la à la main : remettez-la en attente sur le tableau, ou lancez `timon task update {taskId} --status PENDING`.}}",
     "merge_held_changes_requested": "Merge retenu : la review {reviewId} porte le verdict « changes_requested ». Traitez le retour (nouvelle itération de code), puis relancez une review avant de merger.{finding, select, none {} other {\n\nConstat :\n{finding}}}",
@@ -31,6 +32,14 @@
     "integration_branch_unavailable": "La branche d’intégration {branch} est indisponible : {detail}. La task n’a pas été lancée, et la branche n’est jamais tirée de la base locale à la place de {baseRef}. Corrigez le remote ou le nom de la branche, puis relancez la task.",
     "task_base_missing": "La base {base} n’existe pas dans le dépôt. La task n’a pas été lancée : une task {type} ne démarre jamais sans sa base. Créez la branche ou changez la base de la task, puis relancez-la.",
     "task_worktree_unavailable": "Aucun worktree pour cette task {type} ({cause}). Elle n’a pas été lancée : dans le dossier de l’agent, elle écrirait dans le checkout que partagent tous les agents. Corrigez la cause, puis relancez la task.",
+    "dispatcher_disk_paused": {
+      "title": "Tasks en pause : le disque est presque plein",
+      "body": "Aucune task ne démarre tant qu’il ne reste que {free} de libre pour {dir}, sous le plancher de {min} (TIMON_DISK_MIN_FREE_MB). Chaque task ajoute un worktree et écrit dans la base ; un disque plein arrête Timon lui-même. Libérez de la place : la distribution reprend d’elle-même."
+    },
+    "dispatcher_disk_resumed": {
+      "title": "Tasks relancées : l’espace libre est revenu",
+      "body": "L’espace libre est repassé au-dessus du plancher (TIMON_DISK_MIN_FREE_MB) : les tasks en attente redémarrent."
+    },
     "review_verdict_unusable": {
       "title": "Review sans verdict exploitable : {title}",
       "body": "La review {taskId} s’est clôturée sans verdict JSON lisible : la chaîne code→review→merge ne peut pas continuer.\n\nLe relecteur a écrit : {excerpt, select, none {(vide)} other {{excerpt}}}\n\nRelancez la review ou tranchez à la main (merge / nouvelle itération de code)."
@@ -62,6 +71,10 @@
     "backend_breaker_tripped": {
       "title": "Backend {backend} : écarté par le disjoncteur",
       "body": "`{backend}` a rendu {failures} mission(s) d’affilée sans produire un seul tour ({signature}), en {seconds} s.\n\n**La cause est inconnue** — aucun message d’erreur exploitable. Cette signature correspond à une connexion cassée, un compte sans crédit ou un point d’accès mort. Vérifiez la CLI du backend à la main.{minutes, plural, =0 {} other {\n\nCe backend n’a terminé aucun tour depuis le démarrage du daemon : un problème de configuration est la cause la plus probable (connexion, version de la CLI, binaire introuvable). Il n’est écarté que # min : corrigez, puis renvoyez le message.}}\n\n- Backend écarté jusqu’au {until, date, medium} à {until, time, short}, ou jusqu’à ce qu’un tour y réussisse.\n- Les missions et les tasks qui en dépendent passent sur leur plan de repli."
+    },
+    "backend_breaker_fence": {
+      "title": "Backend {backend} : écarté par le disjoncteur, la clôture des missions a refusé un chemin",
+      "body": "`{backend}` a rendu {failures} mission(s) d’affilée sans produire un seul tour ({signature}), en {seconds} s.\n\n**Cause trouvée** — la clôture des missions ({mechanism}) ne laisse pas les missions {access, select, write {écrire dans} other {lire}} {path}, dont la CLI a besoin. {timonHome, plural, =1 {C’est un défaut de Timon, pas de votre configuration : signalez-le. Contournement : passez l’isolation des missions sur Désactivé dans {settingsPath}.} other {Voir l’isolation des missions dans {settingsPath}.}}{minutes, plural, =0 {} other {\n\nIl n’est écarté que # min : corrigez, puis renvoyez le message.}}\n\n- Backend écarté jusqu’au {until, date, medium} à {until, time, short}, ou jusqu’à ce qu’un tour y réussisse.\n- Les missions et les tasks qui en dépendent passent sur leur plan de repli."
     },
     "wake_backpressure_stalled": {
       "title": "Réveil bloqué par la contre-pression : {agent}",
@@ -151,6 +164,8 @@
       "title": "Pré-autorisation du shell non utilisée : {named}",
       "body": "La task {task} nomme {named}, qui pré-autorise {rules}, mais elle tourne sur {routed}, qui ne l'a pas ({why}). Ses commandes shell passent par le classifieur, et une commande qu'il ne sait pas juger attend une approbation. Donnez à {routed} les mêmes outils autorisés, ou laissez la task tourner sur {named}."
     },
+    "agent_shell_preallow_inert": "{agent} pré-autorise {rules} mais tourne en mode auto : le CLI claude y ignore une règle qui autorise toutes les commandes shell, et une commande que son classifieur ne sait pas juger attend une approbation (une mission autonome est refusée après le délai). Pour garder la règle, faites tourner l'agent en acceptEdits, ainsi que le rôle de son projet s'il en fixe un ; ou pré-autorisez des motifs plus étroits comme Bash(git:*).",
+    "agent_shell_preallow_mode_unset": "{agent} pré-autorise {rules} mais ne fixe aucun mode de permission : le CLI claude démarre alors dans le mode par défaut de ses propres réglages (permissions.defaultMode), et là où c'est auto, il ignore une règle qui autorise toutes les commandes shell. Pour garder la règle, passez l'agent en acceptEdits ; ou pré-autorisez des motifs plus étroits comme Bash(git:*).",
     "backend_no_credit": {
       "title": "Backend {backend} : plus de crédit",
       "body": "`{backend}` répond par une erreur de paiement (HTTP 402 / solde épuisé) : le compte n’a plus de crédit.\n\nContrairement à une limite d’usage, **cela ne se rouvre pas tout seul** — il faut recharger le compte.\n\n- {estimated, select, yes {Backend écarté jusqu’à ce que vous rechargiez le compte puis lui écriviez vous-même : Timon ne l’essaie pas de lui-même, et un tour qui y réussit lève l’exclusion.} other {Backend écarté jusqu’au {until, date, medium} {until, time, short} (ou jusqu’à ce qu’un tour y réussisse de nouveau).}}\n- Les missions et les tasks qui en dépendent basculent sur leur plan de repli."
@@ -322,8 +337,56 @@
       "body": "{why}. L'app web n'a pas pu rester lancée. Cherchez dans les journaux du daemon l'erreur de démarrage, le code de sortie et le signal. Une fois corrigé, `timon app restart` ou la réouverture de l'app desktop la relance."
     },
     "layout_proposal_to_review": {
-      "title": "{kind, select, widgets {Disposition de widgets} islands {Disposition d'îlots} island_arrangement {Agencement d'îlots} nav {Menu} navigate {Navigation} trigger {Déclencheur} other {Disposition}} à examiner : {agent}",
+      "title": "{kind, select, widgets {Disposition de widgets} islands {Disposition d'îlots} island_arrangement {Agencement d'îlots} nav {Menu} navigate {Navigation} trigger {Déclencheur} computer_use {Accès computer-use} other {Disposition}} à examiner : {agent}",
       "body": "{mission}{project, select, none {} other { ({project})}}{note, select, none {} other { — {note}}}"
+    },
+    "forge_proposal_pending": {
+      "title": "Un commentaire GitHub attend votre validation",
+      "body": "Lisez puis publiez, modifiez ou écartez le commentaire proposé sur {target}."
+    },
+    "forge_branch_update_pending": {
+      "title": "Une mise à jour de branche attend votre accord",
+      "body": "Publiez ou abandonnez la mise à jour de la branche de {target} sur GitHub."
+    },
+    "forge_conflict_push_pending": {
+      "title": "Une résolution de conflit attend votre accord",
+      "body": "Lisez la résolution préparée pour {target}, puis publiez-la ou abandonnez-la."
+    },
+    "forge_issue_close_pending": {
+      "title": "La fermeture d'une issue GitHub attend votre accord",
+      "body": "Fermez {target} sur GitHub, ou laissez-la ouverte."
+    },
+    "forge_branch_delete_pending": {
+      "title": "La suppression d'une branche fusionnée attend votre accord",
+      "body": "Supprimez la branche de {target} sur GitHub, maintenant fusionnée, ou gardez-la."
+    },
+    "landing_repair_pushed": {
+      "title": "Réparation poussée sur {pr}",
+      "body": "La réparation de {branch} a été poussée sur sa pull request {pr} ; GitHub relance ses contrôles."
+    },
+    "landing_repair_unchanged": {
+      "title": "La réparation de {pr} n'a rien changé",
+      "body": "La réparation de {branch} s'est terminée sans nouveau commit : rien n'a été poussé. Lisez le commentaire de clôture de sa task."
+    },
+    "landing_repair_failed": {
+      "title": "Réparation de {pr} non poussée",
+      "body": "La réparation de {branch} n'a pas été poussée : {reason}"
+    },
+    "integration_opened": {
+      "title": "Pull request ouverte : {branch}",
+      "body": "{branch} attend une relecture avant d'atterrir dans {target}. Fusionnez-la sur la forge : Timon le remarque de lui-même."
+    },
+    "integration_merged": {
+      "title": "{pr, select, none {Branche d'intégration fusionnée : {branch}} other {Pull request fusionnée : {branch}}}",
+      "body": "{branch} a atterri dans {target}. Ses idées TO DO et ses tâches de doc suivent d'elles-mêmes."
+    },
+    "integration_closed": {
+      "title": "{pr, select, none {Branche d'intégration fermée : {branch}} other {Pull request fermée : {branch}}}",
+      "body": "{branch} n'a pas atterri dans {target} : rien ne se ferme et les branches sont gardées. Son pilote décide de la suite."
+    },
+    "mcp_server_left_out": {
+      "title": "Serveur MCP `{serverId}` laissé de côté",
+      "body": "Timon n’a pas pu démarrer le serveur MCP `{serverId}` pour cette mission ({cause, select, vault {ses variables sont illisibles dans le coffre de secrets} mission_limit {cette mission fait déjà tourner {max} serveurs MCP relayés} daemon_limit {le daemon fait déjà tourner {max} serveurs MCP relayés} restarts {il a redémarré trop souvent} stopped {son pont a été arrêté} other {{detail}}}) : l’agent tourne sans lui. Ses variables n’ont pas été transmises à l’agent."
     }
   }
 }

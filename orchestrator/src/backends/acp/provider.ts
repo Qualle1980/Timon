@@ -23,6 +23,7 @@
 
 import type { NativeProviderDefinition } from '../engine/definition.js';
 import { serializeAcpMcpServers } from '../mcp-serialize.js';
+import { markStdioOnlyMcpCodec } from './stdio-only-mcp.js';
 import type { ProviderDeclarations, ProviderBinaryDeclaration } from '../provider-declarations.js';
 import type { ProviderMcpOptions, ProviderMcpPlan } from '../provider-services.js';
 import type { BuildSpawnOpts } from '../types.js';
@@ -186,7 +187,8 @@ export function defineProvider(services: AcpProviderServices, spec: AcpAgentSpec
     id: spec.id,
     // The agent is one process for the whole conversation; its exit ends the chat.
     transport: { kind: 'stdio-persistent' },
-    codec: {
+    // Marked: the registry then knows the daemon cannot count on this provider taking an HTTP MCP server (`stdio-only-mcp.ts`).
+    codec: markStdioOnlyMcpCodec({
       kind: 'driver',
       extractSessionId: extractAcpSessionId,
       openSession: ({ io, spawn, host, profileId }: Parameters<ProcessDriverCodec['openSession']>[0]) => {
@@ -200,9 +202,14 @@ export function defineProvider(services: AcpProviderServices, spec: AcpAgentSpec
           reasoningEffort: spawn.cfg.reasoningEffort ?? null,
           sessionMode: sessionModeFor(sessionModes, spawn.cfg.permission_mode),
           resumeSession: spawn.resumeSession,
-          // Only the stdio servers are declared: the HTTP shape of ACP was not verified on any agent, and a wrong one
-          // fails the whole `session/new`, not that server alone.
-          mcpServers: async () => serializeAcpMcpServers((await services.mcp(spawn)).servers).servers,
+          // The HTTP servers only to an agent that announced it takes them: a wrong entry fails the whole `session/new`.
+          mcpServers: async (agent) => {
+            const { servers, skipped } = serializeAcpMcpServers((await services.mcp(spawn)).servers, { http: agent.http });
+            if (skipped.length) {
+              console.warn(`[timon] mcp: ${profileId ?? spec.id} announces no HTTP MCP support, left out of the session: ${skipped.join(', ')}`);
+            }
+            return servers;
+          },
           permissionsByAgent,
           profileId: profileId ?? spec.id,
           ...(spec.signIn ? { signIn: spec.signIn } : {}),
@@ -216,7 +223,7 @@ export function defineProvider(services: AcpProviderServices, spec: AcpAgentSpec
         sessions.set(spawn.missionId, driver);
         return driver;
       },
-    },
+    }),
     launch: async (spawn, profile) => ({
       cmd: profile.cmd,
       args: [...spec.args],
