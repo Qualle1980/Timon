@@ -6,8 +6,9 @@
  * The project comes from the context when there is one: in an agent chat's
  * rail, it is the conversation's project (`useChatRail().slug`, derived from
  * the agent's project, else from the prefix of a `<project>.<role>` name).
- * Outside a chat, no page shows ONE project — the tile then asks the question
- * itself, with a picker whose choice is remembered per browser.
+ * On the `/general` board focused on a project, it is that one. Elsewhere no
+ * page shows ONE project — the tile then asks the question itself, with a
+ * picker whose choice is remembered per browser.
  *
  * What it never does: fall back to the whole notebook. A "Project TO DO" that
  * shows the ideas of other projects lies about its header; better a tile that
@@ -16,6 +17,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useChatRail } from '@/components/chat/chat-rails';
+import { effectiveProject, useBoardProject } from '@/lib/board-project';
 import { t } from '@/lib/i18n';
 import { sharedGet } from '@/lib/shared-read';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
@@ -44,8 +46,8 @@ export function ProjectTodoWidget(props: WidgetProps & { realtime: ClientRealtim
   useEffect(() => { setChoix(lireChoix()); }, []);
 
   // The context wins over the manual choice — in a chat, the conversation's
-  // project is the only right answer.
-  const contexte = chat?.slug ?? null;
+  // project is the only right answer. The focused board comes next.
+  const contexte = effectiveProject(chat?.slug, useBoardProject(), null);
   const slug = contexte ?? choix;
 
   useEffect(() => {

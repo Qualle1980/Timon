@@ -1893,8 +1893,9 @@ declare module '@timon/ui' {
 
   /**
    * The project a widget of the "Git" stack shows (client API 19): in a
-   * chat's rail, the conversation's project, and nothing is asked; elsewhere
-   * the one picked once for the whole stack (Branches, Pull requests, Jobs,
+   * chat's rail, the conversation's project, and nothing is asked; on the
+   * General's board focused on a project (`/general?focus=`), that project,
+   * nothing asked either; elsewhere the one picked once for the whole stack (Branches, Pull requests, Jobs,
    * yours), remembered per browser. `project` is `null` while none is picked.
    */
   export type GitStackProject = {
@@ -1906,7 +1907,8 @@ declare module '@timon/ui' {
   /**
    * The stack's project picker, for a widget's header (client API 19): a
    * select of the person's projects that sets what `useGitStackProject()`
-   * answers in every widget of the stack. Paints nothing in a chat's rail.
+   * answers in every widget of the stack. Paints nothing in a chat's rail,
+   * nor on the General's board focused on a project.
    * Props: `none` (label of the empty choice), `label` (its accessible name),
    * `className?`.
    */

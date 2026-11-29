@@ -15,6 +15,10 @@ test('/general registers the cockpit board, the former P13 page stays behind ?p1
   assert.match(cockpit, /<CockpitBoard \/>/);
   assert.match(cockpit, /get\('p13'\) === '1'/);
   assert.match(cockpit, /import\('\.\/general-page'\)/);
+  // The project picker sits outside the board, above its two swipe panes, so
+  // the phone shows it on both (the phone risk of the concept).
+  const picker = cockpit.indexOf('<BoardProjectPicker focus={focus} />');
+  assert.ok(picker > 0 && picker < cockpit.indexOf('<CockpitBoard />'), 'the picker comes before the board');
 
   // Kept as it was: `general-person-proxy.test.ts` reads its source.
   assert.ok(existsSync(join(dir, 'general', 'general-page.tsx')));

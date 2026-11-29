@@ -4,8 +4,9 @@
  * The project the "Git" stack's Kanban widgets (Pull requests, Jobs) talk
  * about, chosen once for both.
  *
- * In a chat's rail it is the conversation's project and nothing is asked.
- * Elsewhere a picker asks, and the choice is remembered per browser and per
+ * In a chat's rail it is the conversation's project and nothing is asked; on
+ * the `/general` board focused on a project it is that one, nothing asked
+ * either (`lib/board-project.ts`). Elsewhere a picker asks, and the choice is remembered per browser and per
  * machine: picking it in one widget shows it in the other, mounted or not.
  * The key the pull requests widget used before is still read, so a choice
  * made there is not lost.
@@ -14,6 +15,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore, type ChangeEvent } from 'react';
 import { useChatRail } from '@/components/chat/chat-rails';
 import { WIDGET_SELECT } from '@/components/widget-toolbar';
+import { effectiveProject, useBoardProject } from '@/lib/board-project';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
 import { sharedGet } from '@/lib/shared-read';
 import { cn } from '@/lib/utils';
@@ -53,7 +55,9 @@ type Project = { slug: string; name?: string | null };
 export type StackProject = {
   /** The chat's project, when the widget sits in a chat's rail. */
   context: string | null;
-  /** The project shown: the chat's, else the one picked; null = none. */
+  /** The `/general` board's project, when the board is focused on one. */
+  board: string | null;
+  /** The project shown: the chat's, else the board's, else the one picked; null = none. */
   slug: string | null;
   /** The projects to pick from; empty in a chat, where nothing is asked. */
   projects: Project[];
@@ -62,10 +66,13 @@ export type StackProject = {
 export function useStackProject(): StackProject {
   const chat = useChatRail();
   const context = chat?.slug ?? null;
+  const board = useBoardProject();
   const picked = useSyncExternalStore(subscribe, readPicked, () => null);
   const [projects, setProjects] = useState<Project[]>([]);
+  // Nothing to pick while the chat or the board decides.
+  const decided = context ?? board;
   useEffect(() => {
-    if (context) return;
+    if (decided) return;
     let alive = true;
     void (async () => {
       try {
@@ -77,11 +84,11 @@ export function useStackProject(): StackProject {
       }
     })();
     return () => { alive = false; };
-  }, [context]);
-  return { context, slug: context ?? picked, projects: context ? [] : projects };
+  }, [decided]);
+  return { context, board, slug: effectiveProject(context, board, picked), projects: decided ? [] : projects };
 }
 
-/** The picker, outside a chat only. `none` names the empty choice: "choose a
+/** The picker, outside a chat and off a focused board only. `none` names the empty choice: "choose a
  *  project" for a widget that needs one, "all projects" for one that does not. */
 export function StackProjectPicker({ project, none, label, className }: {
   project: StackProject;
@@ -90,7 +97,7 @@ export function StackProjectPicker({ project, none, label, className }: {
   className?: string;
 }) {
   const onChange = useCallback((e: ChangeEvent<HTMLSelectElement>) => pickStackProject(e.target.value || null), []);
-  if (project.context) return null;
+  if (project.context || project.board) return null;
   return (
     <select
       data-stack-project=""
@@ -108,7 +115,7 @@ export function StackProjectPicker({ project, none, label, className }: {
 
 /** What `useGitStackProject()` gives a plugin's widget of the "Git" stack (client API 19). */
 export type GitStackProject = {
-  /** The project shown: the chat's, else the one picked; null = none. */
+  /** The project shown: the chat's, else the board's, else the one picked; null = none. */
   project: string | null;
   /** True in a chat's rail, where the project is the conversation's and nothing is asked. */
   inChat: boolean;

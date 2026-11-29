@@ -16,7 +16,10 @@
       "resize": "Redimensionner {title}",
       "centerZone": "Centre du cockpit",
       "leftRail": "Rail gauche du cockpit",
-      "rightRail": "Rail droit du cockpit"
+      "rightRail": "Rail droit du cockpit",
+      "project": "Projet",
+      "allProjects": "Tous les projets",
+      "projectPicker": "Projet affiché sur ce tableau"
     }
   }
 }
