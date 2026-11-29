@@ -229,6 +229,16 @@ test('the plan never names Everyone, Users or Authenticated Users as a write ACE
   assert.ok(aclSteps.length > 0, 'plan must include set-acl steps');
 });
 
+test('a broad group handed in as the operator SID is refused, never planned as a write ACE (wrong: the guard is skipped or only the sample plan is checked)', () => {
+  for (const broad of FORBIDDEN_WRITE_ACE_SIDS) {
+    assert.throws(
+      () => planProvision(sampleProvisionConfig({ operatorSid: broad }), sampleFacts()),
+      /must not use forbidden SID/,
+      `operator SID ${broad} must abort the plan`,
+    );
+  }
+});
+
 test('zero Timon users aborts the plan (wrong: accounts are created before setup finishes, §4.3)', () => {
   assert.throws(
     () => planProvision(sampleProvisionConfig(), sampleFacts({ timonUserCount: 0 })),
