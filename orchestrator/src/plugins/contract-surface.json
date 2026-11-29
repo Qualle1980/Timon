@@ -1,5 +1,5 @@
 {
-  "apiVersion": 18,
+  "apiVersion": 20,
   "members": {
     "accountProvider": {
       "type": "object",
@@ -305,6 +305,11 @@
       "arity": 1,
       "since": 3
     },
+    "caller": {
+      "type": "function",
+      "arity": 0,
+      "since": 20
+    },
     "can": {
       "type": "function",
       "arity": 1,
@@ -418,6 +423,72 @@
       "type": "function",
       "arity": 2,
       "since": 1
+    },
+    "fetchPublicImage": {
+      "type": "function",
+      "arity": 2,
+      "since": 20
+    },
+    "forge": {
+      "type": "object",
+      "since": 19
+    },
+    "forge.issues": {
+      "type": "object",
+      "since": 19
+    },
+    "forge.issues.get": {
+      "type": "function",
+      "arity": 2,
+      "since": 19
+    },
+    "forge.issues.list": {
+      "type": "function",
+      "arity": 2,
+      "since": 19
+    },
+    "forge.proposals": {
+      "type": "object",
+      "since": 19
+    },
+    "forge.proposals.get": {
+      "type": "function",
+      "arity": 2,
+      "since": 19
+    },
+    "forge.proposals.list": {
+      "type": "function",
+      "arity": 1,
+      "since": 19
+    },
+    "forge.propose": {
+      "type": "function",
+      "arity": 2,
+      "since": 19
+    },
+    "forge.pulls": {
+      "type": "object",
+      "since": 19
+    },
+    "forge.pulls.checks": {
+      "type": "function",
+      "arity": 2,
+      "since": 19
+    },
+    "forge.pulls.get": {
+      "type": "function",
+      "arity": 2,
+      "since": 19
+    },
+    "forge.pulls.list": {
+      "type": "function",
+      "arity": 1,
+      "since": 19
+    },
+    "forge.repository": {
+      "type": "function",
+      "arity": 1,
+      "since": 19
     },
     "host": {
       "type": "object",
@@ -2156,7 +2227,7 @@
         "supportedPermissionModes?": "readonly string[] | undefined",
         "nestedSandbox?": "NestedSandboxDeclaration | undefined",
         "thinkingControls?": "readonly (\"levels\" | \"budget\" | \"toggle\")[] | undefined",
-        "nativeCompact?": "{ readonly command: string; } | undefined",
+        "nativeCompact?": "NativeCompact | undefined",
         "buildSpawn": "(opts: BuildSpawnOpts, profile: ProfileRuntime) => Promise<SpawnResult>",
         "writeUserInput": "(proc: ChildProcessWithoutNullStreams, text: string, images?: ImageAttachment[]) => void",
         "parseLine": "(line: string) => NormalizedEvent[]",
@@ -2207,7 +2278,8 @@
         "noBrowser?": "boolean | undefined",
         "agentCommand?": "boolean | undefined",
         "oneShot?": "boolean | undefined",
-        "leanLaunch?": "boolean | undefined"
+        "leanLaunch?": "boolean | undefined",
+        "extraDirs?": "readonly { path: string; mode: \"read\" | \"write\"; }[] | undefined"
       }
     },
     "SpawnResult": {
@@ -2382,7 +2454,7 @@
         "supportedPermissionModes?": "readonly string[] | undefined",
         "nestedSandbox?": "NestedSandboxDeclaration | undefined",
         "thinkingControls?": "readonly (\"levels\" | \"budget\" | \"toggle\")[] | undefined",
-        "nativeCompact?": "{ readonly command: string; } | undefined",
+        "nativeCompact?": "NativeCompact | undefined",
         "extractSessionId": "(ev: NormalizedEvent) => string | null",
         "spans?": "((ev: NormalizedEvent, state: SpanState, eventId: number) => SpanOp[]) | undefined",
         "dispose?": "((missionId: string) => void) | undefined",
@@ -2582,6 +2654,37 @@
       "members": {
         "label": "string",
         "description?": "string | undefined"
+      }
+    },
+    "NativeCompact": {
+      "since": 20,
+      "signature": "NativeCompact",
+      "members": {
+        "|0": "{ readonly command: string; }",
+        "|1": "{ readonly run: (ctx: NativeCompactContext) => Promise<NativeCompactResult | void>; }"
+      }
+    },
+    "NativeCompactContext": {
+      "since": 20,
+      "signature": "NativeCompactContext",
+      "members": {
+        "missionId": "string",
+        "sessionId": "string",
+        "cwd?": "string | undefined",
+        "model?": "string | undefined",
+        "scratch?": "string | undefined",
+        "profile?": "ProfileRuntime | undefined",
+        "launch?": "BackendLaunchContext | undefined",
+        "env?": "Readonly<Record<string, string>> | undefined",
+        "timeoutMs": "number",
+        "signal?": "AbortSignal | undefined"
+      }
+    },
+    "NativeCompactResult": {
+      "since": 20,
+      "signature": "NativeCompactResult",
+      "members": {
+        "metadata?": "Readonly<Record<string, unknown>> | undefined"
       }
     }
   },
@@ -3087,6 +3190,18 @@
         "bypassPermissions"
       ],
       "since": 15
+    },
+    "provider.NPM_NATIVE_TARGETS": {
+      "type": "array",
+      "value": [
+        "linux-x64",
+        "linux-arm64",
+        "darwin-x64",
+        "darwin-arm64",
+        "win32-x64",
+        "win32-arm64"
+      ],
+      "since": 20
     }
   },
   "kitTypes": {
@@ -3115,7 +3230,8 @@
         "isSessionNotFoundError?": "((stderr: string) => boolean) | undefined",
         "setModel?": "((proc: ChildProcessWithoutNullStreams, model: string) => Promise<boolean>) | undefined",
         "maxPromptBytes?": "number | undefined",
-        "nativeCompact?": "{ readonly command: string; } | undefined",
+        "nativeCompact?": "NativeCompact | undefined",
+        "runNativeCompact?": "((opts: RunNativeCompactOpts) => Promise<NativeCompactResult | void>) | undefined",
         "dispose?": "((missionId: string) => void) | undefined",
         "enrichEvent?": "((ev: NormalizedEvent, missionId: string) => NormalizedEvent) | undefined"
       }
@@ -3178,7 +3294,7 @@
         "notFound?": "((stderr: string) => boolean) | undefined",
         "maxPromptBytes?": "number | undefined",
         "setModel?": "((io: SessionStdio, model: string) => Promise<boolean>) | undefined",
-        "compact?": "{ readonly command: string; } | undefined"
+        "compact?": "NativeCompact | undefined"
       }
     },
     "PermissionStrategy": {
@@ -3618,7 +3734,8 @@
         "searchDirs?": "Readonly<Partial<Record<\"linux\" | \"darwin\" | \"win32\" | \"any\", readonly string[]>>> | undefined",
         "desktopBuilds?": "readonly ProviderDesktopBuild[] | undefined",
         "serviceNeeds?": "readonly (\"longLivedToken\" | \"graphicalSession\")[] | undefined",
-        "identity?": "ProviderBinaryIdentity | undefined"
+        "identity?": "ProviderBinaryIdentity | undefined",
+        "npmNative?": "ProviderNpmNative | undefined"
       }
     },
     "LaunchStrategy": {
@@ -3769,7 +3886,8 @@
       "since": 12,
       "signature": "ProviderAccountsDeclaration",
       "members": {
-        "login": "ProviderLoginDriver"
+        "login": "ProviderLoginDriver",
+        "host?": "ProviderHostSignInDeclaration | undefined"
       }
     },
     "ProviderLoginDriver": {
@@ -4034,6 +4152,69 @@
         "redirectPath": "string",
         "allowedJwksHost": "string",
         "allowedAlgorithms": "string[]"
+      }
+    },
+    "ProviderHostSignInDeclaration": {
+      "since": 18,
+      "signature": "ProviderHostSignInDeclaration",
+      "members": {
+        "token?": "ProviderTokenDriver | undefined"
+      }
+    },
+    "ProviderTokenDriver": {
+      "since": 18,
+      "signature": "ProviderTokenDriver",
+      "members": {
+        "args": "() => string[]",
+        "env": "(dir: string, base: Readonly<Record<string, string>>) => Record<string, string>",
+        "parse": "(output: string) => Extract<ProviderLoginPrompt, { kind: \"paste-code\"; }> | null",
+        "token": "(output: string) => string | null",
+        "rejected": "(output: string) => boolean",
+        "save": "(token: string) => void",
+        "stored": "() => boolean",
+        "ttlMs?": "number | undefined"
+      }
+    },
+    "NativeCompact": {
+      "since": 20,
+      "signature": "NativeCompact",
+      "members": {
+        "|0": "{ readonly command: string; }",
+        "|1": "{ readonly run: (ctx: NativeCompactContext) => Promise<NativeCompactResult | void>; }"
+      }
+    },
+    "NativeCompactContext": {
+      "since": 20,
+      "signature": "NativeCompactContext",
+      "members": {
+        "missionId": "string",
+        "sessionId": "string",
+        "cwd?": "string | undefined",
+        "model?": "string | undefined",
+        "scratch?": "string | undefined",
+        "profile?": "ProfileRuntime | undefined",
+        "launch?": "BackendLaunchContext | undefined",
+        "env?": "Readonly<Record<string, string>> | undefined",
+        "timeoutMs": "number",
+        "signal?": "AbortSignal | undefined"
+      }
+    },
+    "NativeCompactResult": {
+      "since": 20,
+      "signature": "NativeCompactResult",
+      "members": {
+        "metadata?": "Readonly<Record<string, unknown>> | undefined"
+      }
+    },
+    "ProviderNpmNative": {
+      "since": 20,
+      "signature": "ProviderNpmNative",
+      "members": {
+        "package": "string",
+        "platformPackage?": "string | undefined",
+        "executable": "Readonly<Partial<Record<\"linux-x64\" | \"linux-arm64\" | \"darwin-x64\" | \"darwin-arm64\" | \"win32-x64\" | \"win32-arm64\", readonly string[]>>>",
+        "extraPath?": "readonly string[] | undefined",
+        "env?": "Readonly<Record<string, string>> | undefined"
       }
     }
   },

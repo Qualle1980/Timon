@@ -12,6 +12,7 @@ import {
   effectiveMergeSha,
   inspectGitBranch,
   mergeCloseRefusal,
+  pullRequestCloseRefusal,
   taskRepo,
 } from './code-gate.js';
 import { loadConfig } from './agent-config.js';
@@ -122,7 +123,8 @@ const WAY_OUT =
  * evidence from the run.
  */
 export function autoCloseEvidence(task: TaskRow, missionId: string): AutoCloseEvidence {
-  const gate = mergeCloseRefusal(task, effectiveMergeSha(task, null, null)) ?? codeCloseRefusal(task);
+  const gate = pullRequestCloseRefusal(task)
+    ?? mergeCloseRefusal(task, effectiveMergeSha(task, null, null)) ?? codeCloseRefusal(task);
   if (gate) {
     return {
       refusal:

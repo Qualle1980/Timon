@@ -190,6 +190,10 @@
         "label": "Annotations du navigateur",
         "description": "Désignez un élément du navigateur intégré, dites quoi changer et envoyez-le à un agent."
       },
+      "@timon/computer-use": {
+        "label": "Contrôle de l'ordinateur",
+        "description": "Laisse un agent autorisé piloter la souris et le clavier de cette machine via l'application de bureau. Désactivé pour chaque agent tant qu'une personne ne l'active pas."
+      },
       "@timon/terminal-native": {
         "label": "Terminal hôte",
         "description": "Ouvre le terminal ou le gestionnaire de fichiers de la machine dans une fenêtre du bureau. Demande une session graphique."
@@ -336,6 +340,7 @@
         "broker": "Appelle des API sous des identités du coffre sans voir leurs clés, seulement celles qui lui sont accordées nommément.",
         "brokerNoHttp": "Il ne déclare pas http:outbound : ses appels d'API par le courtier seront refusés.",
         "network": "Son accès réseau se limite aux hôtes ouverts dans timon.config.json, à tous les plugins (pluginPolicy.http.allow) ou à lui seul (pluginPolicy.http.byPlugin), et aux adresses des connexions approuvées.",
+        "publicImages": "Il peut récupérer des images sur n'importe quel hôte public sans entrée dans timon.config.json : seules des images vérifiées reviennent, jamais depuis votre réseau local ni cette machine. pluginPolicy.publicImages permet de le couper.",
         "secretsLead": "Secrets qu'il nomme. Un secret coché est accordé à ce seul plugin ; décocher ne retire jamais un accord (cela se fait depuis Secrets).",
         "hostsLead": "Hôtes qu'il joint. Un hôte coché est ouvert à ce seul plugin.",
         "hostOwn": "Déjà ouvert à ce plugin. Décochez pour le fermer : ses hôtes sont remplacés par ceux cochés ici.",
@@ -387,6 +392,7 @@
         "npm-missing": "npm n'est pas disponible sur la machine qui fait tourner Timon. Installez Node.js, puis réessayez.",
         "install-failed": "L'installation a échoué. Le journal de Timon donne le détail.",
         "name-taken": "Un autre paquet utilise déjà ce nom dans le dossier des plugins.",
+        "already-installed": "Cette version du plugin est déjà installée. Pour la réinstaller, supprimez-la d'abord.",
         "generic": "Le daemon a refusé (HTTP {status}).",
         "unreadable": "Timon n'a pas le droit de lire cet emplacement. Sur macOS, autorisez-le dans Réglages Système › Confidentialité et sécurité, ou déplacez le plugin.",
         "mismatch": "Ce que demande ce plugin (un programme, un secret ou un hôte) a changé depuis son affichage.",
@@ -494,6 +500,7 @@
       "archive": "L'archive a été refusée comme dangereuse.",
       "command-missing": "Le programme nommé par le registre n'est pas dans l'archive.",
       "definition-refused": "Timon a refusé cet agent : sa description se contredit.",
+      "withReason": "{sentence} ({reason})",
       "authorize-failed": "Le programme n'a pas pu être autorisé. Le journal de Timon donne le détail.",
       "failed": "L'opération a échoué. Le journal de Timon donne le détail.",
       "not-ready": "Cet agent n'est pas prêt : réinstallez-le d'abord.",
@@ -503,7 +510,7 @@
   "binariesSettings": {
     "brokenPin": "Le chemin épinglé ne peut pas être lancé : {path}",
     "pathLabel": "Chemin du binaire {name}",
-    "placeholder": "Chemin complet, par exemple /usr/local/bin/claude ou C:\\Users\\vous\\AppData\\Roaming\\npm\\claude.cmd",
+    "placeholder": "Chemin complet, par exemple {example}",
     "browse": "Parcourir…",
     "save": "Enregistrer le chemin",
     "clear": "Retirer l'épingle",
@@ -516,8 +523,13 @@
       "path_missing": "Rien n'existe à ce chemin.",
       "path_not_file": "C'est un dossier. Choisissez le fichier du programme lui-même.",
       "path_not_executable": "Ce fichier ne peut pas être lancé : il n'est pas exécutable.",
+      "wrong_program": "Ce fichier n'est pas le CLI {name}.",
+      "no_answer": "Ce programme n'a pas répondu à `--version` : il a échoué, a mis trop longtemps ou a trop écrit.",
+      "unsupported_program": "Sous Windows, choisissez le .exe du programme, ou le fichier .cmd que npm a installé pour lui.",
       "no_config": "Terminez d'abord la configuration initiale.",
       "config_unreadable": "timon.config.json est illisible. Corrigez-le ou restaurez-le, puis vérifiez à nouveau.",
+      "pin_write_failed": "timon.config.json n'a pas pu être écrit. Vérifiez que Timon peut écrire dans son dossier, puis réessayez.",
+      "probe_setup_failed": "Ce fichier n'a pas pu être vérifié : le dossier où se fait la vérification n'a pas pu être préparé. Réessayez.",
       "invalid_body": "Ce chemin ne peut pas être enregistré.",
       "browse": "Le sélecteur de fichier n'a pas pu s'ouvrir.",
       "generic": "La modification a échoué (erreur {status})."
@@ -618,8 +630,8 @@
         "unsupported": "La version {version} n'est pas prise en charge"
       },
       "pin": {
-        "title": "Chemin imposé",
-        "description": "Si le programme se trouve là où Timon ne cherche pas, donnez son chemin complet. Il s'applique dès la prochaine mission, sans redémarrer Timon."
+        "title": "Chemin du CLI {name}",
+        "description": "Si le CLI {name} se trouve là où Timon ne cherche pas, donnez son chemin complet. Il s'applique dès la prochaine mission, sans redémarrer Timon."
       },
       "authorization": {
         "title": "Autorisation de sécurité",

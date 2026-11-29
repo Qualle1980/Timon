@@ -41,7 +41,8 @@ const CLIENT = resolve(fileURLToPath(new URL('.', import.meta.url)), '..', '..',
 const source = readFileSync(CLIENT, 'utf8');
 const platform = source
   .replace(/import React from 'react'\r?\n/, 'const React = globalThis.__quotaSharedReact\n')
-  .replace(/import \{([^}]*)\} from '@timon\/ui'\r?\n/, 'const {$1} = globalThis.__quotaSharedUi\n');
+  .replace(/import \{([^}]*)\} from '@timon\/ui'\r?\n/, 'const {$1} = globalThis.__quotaSharedUi\n')
+  .replace(/import \* as platform from '@timon\/ui'\r?\n/, 'const platform = globalThis.__quotaSharedUi\n');
 assert.notEqual(platform, source, 'the client still imports react and @timon/ui');
 Object.assign(globalThis, { __quotaSharedReact: React, __quotaSharedUi: ui });
 const dir = mkdtempSync(join(tmpdir(), 'quota-monitor-shared-'));

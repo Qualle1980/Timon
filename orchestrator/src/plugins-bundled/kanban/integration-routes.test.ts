@@ -30,6 +30,8 @@ app.use((req, _res, next) => {
   const who = req.header('x-test-who');
   if (who === 'manager') req.auth = { kind: 'api-token', user: null, isSuperadmin: false, permissions: ['projects:manage'] };
   else if (who === 'reader') req.auth = { kind: 'api-token', user: null, isSuperadmin: false, permissions: ['projects:read', 'kanban:write'] };
+  else if (who === 'viewer') req.auth = { kind: 'api-token', user: null, isSuperadmin: false, permissions: ['projects:read'] };
+  else if (who === 'bare') req.auth = { kind: 'api-token', user: null, isSuperadmin: false, permissions: [] };
   next();
 });
 registerIntegrationRoutes(app, {
@@ -41,7 +43,7 @@ await once(server, 'listening');
 after(() => server.close());
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-function call(method: string, path: string, who: 'anonymous' | 'reader' | 'manager', body?: unknown) {
+function call(method: string, path: string, who: 'anonymous' | 'bare' | 'viewer' | 'reader' | 'manager', body?: unknown) {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (who !== 'anonymous') headers['x-test-who'] = who;
   return fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -67,6 +69,32 @@ test('a caller without projects:manage is refused, reads included', async () => 
   assert.deepEqual(ghCalls, []);
 });
 
+test('the mode alone is read by any signed-in caller, never anonymously', async () => {
+  const MODE = `${URL_}/mode`;
+  assert.equal((await call('GET', MODE, 'anonymous')).status, 401);
+  for (const who of ['bare', 'viewer', 'reader'] as const) {
+    const res = await call('GET', MODE, who);
+    assert.equal(res.status, 200, who);
+    assert.deepEqual(await res.json(), { mode: 'local', configured: false, valid: true }, who);
+  }
+  // No write hides behind the read: the setting itself stays a manager's.
+  assert.equal((await call('PUT', MODE, 'viewer', { mode: 'pr' })).status, 404);
+  assert.equal((await call('GET', '/api/projects/nope/integration/mode', 'viewer')).status, 404);
+
+  assert.equal((await call('PUT', URL_, 'manager', { mode: 'pr', account: 'ai-bot', gh_config_dir: ghDir })).status, 200);
+  try {
+    const res = await call('GET', MODE, 'viewer');
+    const text = await res.text();
+    assert.deepEqual(JSON.parse(text), { mode: 'pr', configured: true, valid: true });
+    // The account and the folder are a manager's to read.
+    assert.ok(!text.includes('ai-bot') && !text.includes(ghDir), text);
+    dbApi.setProjectIntegration('acme', '{"mode":"sideways"}');
+    assert.deepEqual(await (await call('GET', MODE, 'bare')).json(), { mode: 'local', configured: true, valid: false });
+  } finally {
+    assert.equal((await call('DELETE', URL_, 'manager')).status, 200);
+  }
+});
+
 test('a manager reads the default, sets, reads back and resets the setting', async () => {
   const first = await (await call('GET', URL_, 'manager')).json() as { configured: boolean; integration: { mode: string } };
   assert.equal(first.configured, false);
@@ -77,7 +105,7 @@ test('a manager reads the default, sets, reads back and resets the setting', asy
   assert.equal(read.configured, true);
   assert.deepEqual(read.integration, {
     mode: 'pr', remote: 'origin', target: 'main', forge: 'github', account: 'ai-bot', gh_config_dir: ghDir, branch_prefix: 'sec/',
-    remote_url: null,
+    remote_url: null, contributor_conflicts: 'ask',
   });
   assert.ok(dbApi.listAuditLog(50).some((row) => row.action === 'project.integration_set' && row.target === 'acme:pr'));
   const cleared = await (await call('DELETE', URL_, 'manager')).json() as { configured: boolean };
@@ -98,6 +126,22 @@ test('bodies and paths that do not validate are refused before the database', as
     { gh_config_dir: home },
     { gh_config_dir: join(TIMON_HOME, 'gh') },
     { gh_config_dir: join(repo, '.gh') },
+    // git pushes these to evil.example, a URL parser reads github.com.
+    { remote_url: 'https://github.com\\@evil.example/acme/app.git' },
+    { remote_url: 'https://github.com%5C@evil.example/acme/app.git' },
+    { remote_url: 'https://github.com\\\\@evil.example/acme/app.git' },
+    { remote_url: 'https://a@b@evil.example/acme/app.git' },
+    { remote_url: 'https://@evil.example/acme/app.git' },
+    { remote_url: 'https://GitHub.com:443\\@evil.example/acme/app.git' },
+    { remote_url: 'https://[::1]\\@evil.example/acme/app.git' },
+    { remote_url: 'ssh://evil.example%2F@github.com/acme/app.git' },
+    { remote_url: 'ssh://git@evil.example@github.com/acme/app.git' },
+    // git's host_end() takes a bracket in the user for the host: ssh reaches evil.example.
+    { remote_url: 'ssh://[evil.example]@github.com/acme/app.git' },
+    { remote_url: 'git+ssh://[evil.example]@github.com/acme/app.git' },
+    { remote_url: 'ssh+git://[evil.example]@github.com:22/acme/app.git' },
+    { remote_url: 'ssh://[x]@github.com/acme/app.git' },
+    { remote_url: '[evil.example]@github.com:acme/app.git' },
   ]) {
     const res = await call('PUT', URL_, 'manager', body);
     assert.equal(res.status, 400, JSON.stringify(body));
@@ -128,4 +172,109 @@ test('the check asks gh with the configured folder and compares the login, case 
   const missing = await (await call('POST', `${URL_}/check`, 'manager')).json() as { ok: boolean; code: string };
   assert.deepEqual([missing.ok, missing.code], [false, 'gh_missing']);
   await call('DELETE', URL_, 'manager');
+});
+
+test('the check takes a draft account and folder, writes nothing, and holds them to the write rules', async () => {
+  ghCalls.length = 0;
+  ghAnswer = { ok: true, login: 'ai-bot' };
+  const res = await call('POST', `${URL_}/check`, 'manager', { account: 'AI-Bot', gh_config_dir: ghDir });
+  const body = await res.json() as { ok: boolean; matches: boolean; login: string; expected: string };
+  assert.deepEqual([res.status, body.ok, body.matches, body.login, body.expected], [200, true, true, 'ai-bot', 'AI-Bot']);
+  assert.deepEqual(ghCalls, [ghDir]);
+  assert.equal(dbApi.getProjectRow('acme')?.integration, null, 'a draft is never stored');
+
+  // Without its account, the draft still says which login gh answers.
+  const loginOnly = await (await call('POST', `${URL_}/check`, 'manager', { gh_config_dir: ghDir })).json() as { login: string; expected: null; matches: boolean };
+  assert.deepEqual([loginOnly.login, loginOnly.expected, loginOnly.matches], ['ai-bot', null, false]);
+
+  ghCalls.length = 0;
+  const outside = await call('POST', `${URL_}/check`, 'manager', { gh_config_dir: join(TIMON_HOME, 'gh') });
+  assert.equal(outside.status, 400);
+  assert.equal((await outside.json() as { code: string }).code, 'integration_invalid');
+  assert.equal((await call('POST', `${URL_}/check`, 'manager', { account: 'not a login' })).status, 400);
+  assert.equal((await call('POST', `${URL_}/check`, 'manager', { remote: 'upstream' })).status, 400, 'only the account and the folder are a draft');
+  assert.equal((await call('POST', `${URL_}/check`, 'reader', { account: 'ai-bot' })).status, 403);
+  assert.deepEqual(ghCalls, [], 'a refused draft never reaches gh');
+});
+
+/* The Kanban planner's branch field: the daemon is the only judge of the name. */
+const planRepo = join(home, 'code', 'plan');
+mkdirSync(planRepo, { recursive: true });
+dbApi.upsertProject('plan-pr', { cwd: planRepo });
+dbApi.upsertProject('plan-release', { cwd: planRepo });
+dbApi.upsertProject('plan-local', { cwd: planRepo });
+const { updateProjectIntegration } = await import('../../project-integration.js');
+updateProjectIntegration('plan-pr', { mode: 'pr', account: 'ai-bot' }, { home });
+updateProjectIntegration('plan-release', { mode: 'pr', account: 'ai-bot', target: 'release/main', branch_prefix: 'release/' }, { home });
+const BRANCH = '/api/projects/plan-pr/integration/branch';
+
+test('the branch check refuses an anonymous caller (401) and one without kanban:write (403)', async () => {
+  assert.equal((await call('POST', BRANCH, 'anonymous', { branch: 'topic' })).status, 401);
+  assert.equal((await call('POST', BRANCH, 'viewer', { branch: 'topic' })).status, 403);
+});
+
+test('the branch check accepts a topic, adds the prefix once, and numbers a taken name', async () => {
+  const plain = await call('POST', BRANCH, 'reader', { branch: 'kanban-branch-field' });
+  assert.equal(plain.status, 200);
+  assert.deepEqual(await plain.json(), { ok: true, branch: 'feat/kanban-branch-field' });
+  const prefixed = await (await call('POST', BRANCH, 'reader', { branch: 'feat/kanban-branch-field' })).json();
+  assert.deepEqual(prefixed, { ok: true, branch: 'feat/kanban-branch-field' });
+  dbApi.recordIntegration({ repo: planRepo, branch: 'feat/taken', remote: 'origin', target: 'main', mode: 'pr', project: 'plan-pr' });
+  assert.deepEqual(await (await call('POST', BRANCH, 'reader', { branch: 'taken' })).json(), { ok: true, branch: 'feat/taken-2' });
+});
+
+test('the branch check refuses an id, timon/, the target and an invalid ref with a reason', async () => {
+  const refused = async (slug: string, branch: string, reason: RegExp) => {
+    const res = await call('POST', `/api/projects/${slug}/integration/branch`, 'reader', { branch });
+    assert.equal(res.status, 400, branch);
+    const body = await res.json() as { ok: boolean; refusal: string; code: string };
+    assert.equal(body.ok, false);
+    assert.equal(body.code, 'plan_branch_refused');
+    assert.match(body.refusal, reason, branch);
+  };
+  await refused('plan-pr', 'fix-bfd1c111de16', /carries an id/);
+  await refused('plan-pr', 'timon/task/x', /reserved/);
+  await refused('plan-pr', 'two..dots', /not a valid branch name/);
+  await refused('plan-pr', '  ', /topic/);
+  await refused('plan-release', 'main', /targets release\/main/);
+});
+
+test('the branch check of a project that merges locally: a new branch or one the repository has', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const gitRepo = join(home, 'code', 'plan-git');
+  mkdirSync(gitRepo, { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', ['-C', gitRepo, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], { stdio: 'pipe' });
+  git('init', '-q', '-b', 'main');
+  git('commit', '-q', '--allow-empty', '-m', 'init');
+  git('branch', 'feat/ongoing');
+  dbApi.upsertProject('plan-git', { cwd: gitRepo });
+  const url = '/api/projects/plan-git/integration/branch';
+  assert.deepEqual(await (await call('POST', url, 'reader', { branch: 'topic' })).json(), { ok: true, branch: 'feat/topic' });
+  // A new branch skips a name the repository has; an existing one is taken as named.
+  assert.deepEqual(await (await call('POST', url, 'reader', { branch: 'ongoing' })).json(), { ok: true, branch: 'feat/ongoing-2' });
+  assert.deepEqual(await (await call('POST', url, 'reader', { branch: 'feat/ongoing', kind: 'existing' })).json(), { ok: true, branch: 'feat/ongoing' });
+  const missing = await call('POST', url, 'reader', { branch: 'feat/missing', kind: 'existing' });
+  assert.equal(missing.status, 400);
+  assert.match((await missing.json() as { refusal: string }).refusal, /does not exist in the repository/);
+  const target = await call('POST', url, 'reader', { branch: 'main', kind: 'existing' });
+  assert.match((await target.json() as { refusal: string }).refusal, /the job merges into main/);
+  // A folder git cannot read refuses an existing branch rather than guess.
+  const unread = await call('POST', '/api/projects/plan-local/integration/branch', 'reader', { branch: 'feat/x', kind: 'existing' });
+  assert.match((await unread.json() as { refusal: string }).refusal, /cannot be read/);
+  assert.equal((await call('POST', url, 'anonymous', { branch: 'topic' })).status, 401);
+  assert.equal((await call('POST', url, 'viewer', { branch: 'topic' })).status, 403);
+});
+
+test('the branch check of a project whose setting no longer validates is 409', async () => {
+  dbApi.upsertProject('plan-broken', { cwd: planRepo });
+  dbApi.setProjectIntegration('plan-broken', JSON.stringify({ mode: 'pr', remote: 'origin' }));
+  const res = await call('POST', '/api/projects/plan-broken/integration/branch', 'reader', { branch: 'topic' });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json() as { code: string }).code, 'plan_branch_unavailable');
+});
+
+test('the branch check takes a strict body', async () => {
+  assert.equal((await call('POST', BRANCH, 'reader', { branch: 'topic', extra: 1 })).status, 400);
+  assert.equal((await call('POST', BRANCH, 'reader', {})).status, 400);
+  assert.equal((await call('POST', BRANCH, 'reader', { branch: 'topic', kind: 'old' })).status, 400);
 });

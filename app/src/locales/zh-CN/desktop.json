@@ -2,9 +2,19 @@
   "desktop": {
     "menu": {
       "newWindow": "新建窗口",
+      "view": "显示",
+      "zoomReset": "实际大小",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
       "open": "打开 {appName}",
       "daemon": "守护进程：{state, select, running {运行中} other {无法连接}}（{origin}）",
       "quit": "退出"
+    },
+    "contextMenu": {
+      "cut": "剪切",
+      "copy": "复制",
+      "paste": "粘贴",
+      "selectAll": "全选"
     },
     "tray": {
       "iconMissing": "无法加载通知区域图标。",

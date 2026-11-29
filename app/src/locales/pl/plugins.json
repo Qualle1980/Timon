@@ -306,6 +306,7 @@
         "broker": "Wywołuje API w imieniu tożsamości z sejfu, nie widząc ich kluczy — tylko tych przyznanych jej z nazwy.",
         "brokerNoHttp": "Nie deklaruje http:outbound, więc jej wywołania API przez pośrednika zostaną odrzucone.",
         "network": "Jej dostęp do sieci jest ograniczony do hostów otwartych w timon.config.json — dla wszystkich wtyczek (pluginPolicy.http.allow) lub tylko dla tej (pluginPolicy.http.byPlugin) — oraz do adresów zatwierdzonych połączeń.",
+        "publicImages": "Może pobierać obrazy z dowolnego publicznego hosta bez wpisu w timon.config.json: wracają tylko sprawdzone obrazy, nigdy z sieci lokalnej ani z tego komputera. pluginPolicy.publicImages to wyłącza.",
         "secretsLead": "Sekrety, które wymienia. Zaznaczony sekret jest przyznawany tylko tej wtyczce; odznaczenie nigdy nie odbiera przyznania (to robi się w Sekretach).",
         "hostsLead": "Hosty, z którymi się łączy. Zaznaczony host jest otwierany tylko dla tej wtyczki.",
         "hostOwn": "Już otwarty dla tej wtyczki. Odznacz, aby go zamknąć: jej hosty zostaną zastąpione zaznaczonymi tutaj.",
@@ -357,6 +358,7 @@
         "npm-missing": "npm nie jest dostępny na maszynie, na której działa Timon. Zainstaluj Node.js i spróbuj ponownie.",
         "install-failed": "Instalacja nie powiodła się. Szczegóły są w dzienniku Timon.",
         "name-taken": "Inny pakiet używa już tej nazwy w folderze wtyczek.",
+        "already-installed": "Ta wersja wtyczki jest już zainstalowana. Aby zainstalować ją ponownie, najpierw ją usuń.",
         "generic": "Demon odmówił (HTTP {status}).",
         "unreadable": "Timon nie ma uprawnień do odczytu tej lokalizacji. Na macOS zezwól na to w Ustawieniach systemowych › Prywatność i ochrona albo przenieś wtyczkę w inne miejsce.",
         "mismatch": "To, o co prosi ta wtyczka (program, sekret lub host), zmieniło się od czasu wyświetlenia.",
@@ -430,6 +432,7 @@
       "archive": "Archiwum zostało odrzucone jako niebezpieczne.",
       "command-missing": "Programu wskazanego przez rejestr nie ma w archiwum.",
       "definition-refused": "Timon odrzucił tego agenta: jego opis jest wewnętrznie sprzeczny.",
+      "withReason": "{sentence} ({reason})",
       "authorize-failed": "Nie udało się autoryzować programu. Szczegóły są w dzienniku Timon.",
       "failed": "Operacja nie powiodła się. Szczegóły są w dzienniku Timon."
     }
@@ -437,7 +440,7 @@
   "binariesSettings": {
     "brokenPin": "Przypiętej ścieżki nie można uruchomić: {path}",
     "pathLabel": "Ścieżka do pliku binarnego {name}",
-    "placeholder": "Pełna ścieżka, np. /usr/local/bin/claude lub C:\\Users\\ty\\AppData\\Roaming\\npm\\claude.cmd",
+    "placeholder": "Pełna ścieżka, np. {example}",
     "browse": "Przeglądaj…",
     "save": "Zapisz ścieżkę",
     "clear": "Usuń przypięcie",
@@ -450,8 +453,13 @@
       "path_missing": "Pod tą ścieżką nic nie ma.",
       "path_not_file": "To folder. Wybierz sam plik programu.",
       "path_not_executable": "Tego pliku nie można uruchomić: nie jest wykonywalny.",
+      "wrong_program": "Ten plik nie jest interfejsem CLI {name}.",
+      "no_answer": "Ten program nie odpowiedział na `--version`: zakończył się błędem, trwał za długo lub wypisał za dużo.",
+      "unsupported_program": "W systemie Windows wybierz plik .exe programu lub plik .cmd zainstalowany dla niego przez npm.",
       "no_config": "Najpierw dokończ konfigurację.",
       "config_unreadable": "Nie można odczytać timon.config.json. Napraw go lub przywróć, a potem sprawdź ponownie.",
+      "pin_write_failed": "Nie udało się zapisać timon.config.json. Sprawdź, czy Timon może zapisywać w jego folderze, i spróbuj ponownie.",
+      "probe_setup_failed": "Nie udało się sprawdzić tego pliku: nie można było przygotować folderu sprawdzania. Spróbuj ponownie.",
       "invalid_body": "Tej ścieżki nie można zapisać.",
       "browse": "Nie udało się otworzyć wyboru pliku.",
       "generic": "Zmiana nie powiodła się (błąd {status})."

@@ -77,6 +77,8 @@ const DIRECT_WORK: readonly [string, string][] = [
   ['POST', '/API/general/plans/submit'],        // case: not the listed spelling
   ['POST', '/api/general/evidence/memory/extra'],
   ['POST', '/api/general/submit'],              // the person's entry, never the General's
+  ['POST', '/api/vault/proposals/p1/approve'],  // only a person decides a vault proposal
+  ['POST', '/api/vault/proposals/'],            // trailing slash: not the listed spelling
 ];
 
 test('a General mission token gets 403 general_no_direct_work on every unlisted write', async () => {
@@ -97,6 +99,7 @@ test('a General mission token still reads and reaches its evidence and plan rout
     ['POST', '/api/general/evidence/inventory'],
     ['POST', '/api/general/evidence/upstream-search'],
     ['POST', '/api/general/plans/submit'],
+    ['POST', '/api/vault/proposals'],          // vault_propose: a proposal, never a write
   ] as const) {
     const r = await call(generalToken, method, path, method === 'GET' || method === 'HEAD' ? undefined : {});
     assert.equal(r.status, 200, `${method} ${path}`);

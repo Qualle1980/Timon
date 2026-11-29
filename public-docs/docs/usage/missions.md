@@ -64,6 +64,12 @@ These choices are remembered for your account, except the role, which applies to
 
 `GET /api/missions?origin=user` (or `automated`, `task`, `routine`, `agent`, `system`) applies the same filter, and each mission carries its `origin`.
 
+### Reading the whole list through the API
+
+`GET /api/missions` returns the newest missions first, 100 by default. `limit` takes 1 to 1000; a value outside that range, or not a whole number, is refused with a 400 instead of being cut down. Next to `missions`, the response carries `has_more` and `next_cursor`: while `has_more` is `true`, pass `next_cursor` back as `before` to read the next page, until `next_cursor` is `null`. The pages follow each other without a mission twice or a mission skipped.
+
+`task_id` keeps the missions of one Kanban task, for example `GET /api/missions?task_id=<task id>`, and combines with `agent`, `project`, `status`, `origin` and `before`. Like every filter, it only returns the missions your account can see.
+
 ## The name of a mission
 
 The lists name a mission by its title: the one you typed (**Rename** in the chat list's right-click menu), the one its launcher gave it (a Kanban task's title, a workflow node, `timon spawn --title "Short name"` or the `title` of `mission_spawn`), or the one Timon generates at the end of the first reply of a conversation you opened. Without any, the first line of the message is shown. Which model writes the generated titles, and whether they are generated at all, is chosen in [Settings → Missions](settings.md#conversation-titles).
@@ -89,7 +95,13 @@ Codex turns show the change in input and output tokens since the previous report
 
 The same fields (`liveness`, `interrupted_reason`, `pending_messages`, `open_deliveries`) come back from `GET /api/missions` and `GET /api/missions/:id`, and `timon status` reads them from the mission.
 
+When the mission waits on a permission or a question, `GET /api/missions/:id` and `timon status` also carry `pending_permission`: the tool, when the request was raised, when it is refused automatically (`null` for a conversation, which waits for you), and how many requests wait. The command stays in the chat, on the request itself.
+
+A conversation left idle for a long time (an hour by default) has its process closed to free a slot; it stays in the list and keeps its session. Your next message, even one sent while that process is still shutting down, reopens the same mission with its context: the conversation never splits into a second mission on the same session.
+
 To cut the current turn without ending the conversation, use the chat stop control (`POST /api/missions/:id/interrupt`). To stop the mission itself use the mission's stop control, `timon kill MISSION_ID`, or a scope stop (`timon stop agent|project …`). A stop you ask for is recorded as **mission stopped by hand** and is never replayed on its own, including after Timon restarts. Messages and returns owed to that mission wait in its inbox until you write to it again. On Windows a stop also ends the processes the mission's CLI started; on Linux and macOS it ends the CLI, which ends its own. A process that outlived its parent is not reached. Interruption does not mean the requested work was completed: check files and task status before retrying.
+
+A tool call that had not finished when its turn ended (stopped, killed, or cut by a restart) is marked **interrupted** in the conversation, with a dashed outline in the compact view of tool calls. It is not running any more, even while the next turn is being prepared.
 
 If Timon itself restarts while a turn is running (a crash, an update, the background service restarted), the mission ends as **Interrupted** and its chat shows "turn interrupted: Timon restarted". The turn is not replayed on its own, since it may already have changed files or sent messages: check what it did, then send a message to carry on. When the backend can resume its session, the conversation picks up with its context.
 
@@ -193,7 +205,7 @@ An agent shows a picture or a video with its `chat_show_media` tool. It appears 
 
 The agent can show:
 
-- **a file of the mission**, by its absolute path inside the mission's working folder. Images: PNG, JPEG, GIF, WebP, AVIF. Videos: MP4, WebM, MOV, Ogg;
+- **a file of the mission**, by its absolute path inside the mission's working folder, outside any hidden folder (a name starting with `.`, such as `.git`). Images: PNG, JPEG, GIF, WebP, AVIF. Videos: MP4, WebM, MOV, Ogg. A refused path tells the agent why (`path_outside_roots`, `path_hidden_segment` or `not_found`), so it can move the file. A symlink that leads outside the working folder or into a hidden folder answers `not_found`, like a missing file;
 - **an `https://` address on a public site**, for instance the result of an image or video API. Timon downloads it itself and checks it is really an image or a video; your browser never contacts that site. The card says where it came from;
 - **an inline image** (`data:image/…;base64`), up to 10 MB.
 
@@ -382,7 +394,7 @@ The ring beside the send button, under the message box, shows how full the model
 
 **Compact** works in one click, on the same model:
 
-- **Claude** and **Grok** compact the conversation in place: it goes on in the same chat with a shorter context, and the gauge drops at once.
+- **Claude**, **Codex** and **Grok** compact the conversation in place: it goes on in the same chat with a shorter context, and the gauge drops at once.
 - Other backends summarise the conversation and continue in a **new conversation** on the same model, which opens by itself when it is ready; the old one stays in your conversations. The button then reads **Compact into a new conversation**.
 
 The steps show in the panel (summarising, opening the new conversation, compacting) and the ring turns while it runs, even with the panel closed; a reload picks the progress back up. An in-place compaction waits for the agent to finish its reply. If the compaction fails, the panel and a notice say why.

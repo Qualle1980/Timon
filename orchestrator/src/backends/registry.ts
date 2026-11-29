@@ -46,10 +46,12 @@ import { MODEL_TIERS } from './catalog-model.js';
 import { setDeclaredBinariesSource } from '../host/declared-binaries.js';
 import { setDeclaredCredentialDirsSource } from '../host/isolation.js';
 import { BUILTIN_DECLARATIONS, type BuiltinDeclarations } from './builtin-declarations.js';
+import { isStdioOnlyMcpCodec } from './acp/stdio-only-mcp.js';
 import { ProfileEnvError, probeProfileEnv, probeResolver, resolveProfileEnv } from './credentials.js';
 import { localEnvNames, localEnvReason } from './local-env.js';
 import { accountConfigDir, accountInstance, listBackendAccounts, onBackendAccountsChanged, type BackendAccountRow } from './accounts.js';
-import { baseBackendId, isAccountInstanceId } from './instance-id.js';
+import { getHostSignIn, hostSignInDir, hostSignInId } from './host-sign-in.js';
+import { ACCOUNT_ID_RE, baseBackendId, isAccountInstanceId } from './instance-id.js';
 import { runReadOnlyQuotaProbe } from './quota-probe-scope.js';
 import {
   DENIED_BACKEND_REASON, denialReasonForProfile, deniedBackendError, deniedBackendIds,
@@ -515,14 +517,49 @@ function takesAccounts(resolved: ResolvedProfile): boolean {
 }
 
 /**
+ * The base profile of a backend whose provider lets Timon keep the host's sign-in
+ * (`accounts.host`): while one is kept (`host-sign-in.ts`), its launches carry it as
+ * their account, read at each launch so that a sign-in or a sign-out applies to
+ * the next one without a registry change.
+ */
+function keepsHostSignIn(resolved: ResolvedProfile): boolean {
+  return profileAccountsDeclaration(resolved)?.host !== undefined && ACCOUNT_ID_RE.test(`host${resolved.profile.id}`);
+}
+
+function withHostSignIn(base: ResolvedProfile): ResolvedProfile {
+  const id = base.profile.id;
+  return {
+    ...base,
+    runtimeFor: async (target) => {
+      const built = await base.runtimeFor(target);
+      if (!getHostSignIn(id)) return built;
+      return {
+        runtime: Object.assign({ ...built.runtime }, { account: { id: hostSignInId(id), name: base.profile.label, configDir: hostSignInDir(id) } }),
+        injected: built.injected,
+      };
+    },
+  };
+}
+
+/**
+ * The host's sign-in of `id` is kept by Timon and its provider still offers it:
+ * the CLI's own check would read the wrong folder (`authStatus`).
+ */
+export function hostSignInKept(id: string): boolean {
+  const entry = activeProfiles().find((candidate) => candidate.profile.id === id && !candidate.account);
+  return !!entry && takesAccounts(entry) && keepsHostSignIn(entry) && getHostSignIn(id) !== undefined;
+}
+
+/**
  * One instance per account, right after its backend. An account whose backend
  * is inactive (disabled, binary missing) is absent like its backend: the launch
  * then refuses it by name instead of running it elsewhere.
  */
 function withAccountInstances(resolved: ResolvedProfile[], accounts: readonly BackendAccountRow[]): ResolvedProfile[] {
-  if (!accounts.length) return resolved;
-  return resolved.flatMap((base) => {
-    if (!takesAccounts(base)) return [base];
+  return resolved.flatMap((profile) => {
+    if (!takesAccounts(profile)) return [profile];
+    const base = keepsHostSignIn(profile) ? withHostSignIn(profile) : profile;
+    if (!accounts.length) return [base];
     const instances = accounts.filter((row) => row.backend === base.profile.id).map((row): ResolvedProfile => {
       const id = accountInstance(row);
       return {
@@ -1015,7 +1052,8 @@ export function replaceDialect(
  * or replaced one is not mistaken for the live one. The core reads these instead
  * of asking a provider's name; a dialect registered the old way has none.
  */
-const declarationEntries = new Map<string, { owner: string; declares: ProviderDeclarations; token: symbol }>();
+/** `stdioOnlyMcp`: the provider's codec declares no HTTP MCP server to its agent (`acp/stdio-only-mcp.ts`). */
+const declarationEntries = new Map<string, { owner: string; declares: ProviderDeclarations; token: symbol; stdioOnlyMcp: boolean }>();
 
 /** A native definition that contradicts itself, or whose declarations the manifest did not authorize. */
 export class ProviderDefinitionError extends Error {
@@ -1064,7 +1102,7 @@ function checkedDialect(def: NativeProviderDefinition, { authorizedBinaries, aut
 
 function holdDeclarations(owner: string, def: NativeProviderDefinition): () => void {
   const token = Symbol(def.id);
-  declarationEntries.set(def.id, { owner, declares: def.declares ?? {}, token });
+  declarationEntries.set(def.id, { owner, declares: def.declares ?? {}, token, stdioOnlyMcp: isStdioOnlyMcpCodec(def.codec) });
   invalidate();
   return () => releaseOrDefer(owner, () => {
     if (declarationEntries.get(def.id)?.token !== token) return;
@@ -1114,6 +1152,19 @@ export function profileDeclarations(id: string): ProviderDeclarations | undefine
   const base = baseBackendId(id);
   const profile = profiles.find((p) => p.id === base);
   return profile ? dialectDeclarations(profile.dialect) ?? builtinDeclarations(base) : undefined;
+}
+
+/**
+ * Whether the agent of backend `id` can be handed an MCP server over HTTP (an account instance
+ * reads its backend's). False for a provider whose codec is the daemon's ACP driver, which
+ * declares an HTTP server only to an agent that announces it at `initialize`, too late for this
+ * choice: the daemon then leaves a stdio server with variables to the agent instead of running it
+ * behind the relay, where an agent that takes no HTTP server would never see it.
+ * True for anything else, an unknown id included.
+ */
+export function backendTakesHttpMcp(id: string): boolean {
+  const profile = profiles.find((p) => p.id === baseBackendId(id));
+  return !(profile && declarationEntries.get(profile.dialect)?.stdioOnlyMcp === true);
 }
 
 // The host adapter asks the registry, through these two seams, for what providers declared.
@@ -1174,8 +1225,35 @@ export function oneShotProviderIds(): string[] {
 }
 
 /** C4 — is the user signed in to this provider, as the provider says it? `null` when it declared no way to tell. */
+/** What the provider's own check would miss: the sign-in sits in Timon's folder, not the CLI's. */
+function keptStatus(id: string): ProviderAuthStatus | null {
+  return hostSignInKept(id) ? { ok: true, detail: 'Signed in through Timon', signInCommand: null, source: 'file' } : null;
+}
+
+/**
+ * C4 of the provider behind profile `id`, when its answer speaks for that profile. The check
+ * reads the session of the dialect's CLI on this computer. A profile another plugin, a pack or
+ * the user's own file puts on that CLI with a key and an endpoint of its own (Z.ai and Kimi on
+ * `claude`, Ollama Cloud on `codex`) never runs on that session: the CLI being signed in says
+ * nothing about its key, and borrowing the verdict showed it connected with no key at all.
+ */
+function profileAuthCheck(id: string): ProviderDeclarations['authStatus'] {
+  const base = baseBackendId(id);
+  const profile = profiles.find((p) => p.id === base);
+  if (!profile) return undefined;
+  const ownCredentials = !!profile.custom || !!profile.providerConfig || !!profile.requiredEnv?.length;
+  if (ownCredentials) {
+    // The dialect's own plugin may still answer for a keyed profile of its own: its check knows that key.
+    const dialectOwner = declarationEntries.get(profile.dialect)?.owner;
+    if (dialectOwner === undefined || dialectOwner !== profileOwners.get(profile.id)) return undefined;
+  }
+  return profileDeclarations(id)?.authStatus;
+}
+
 export async function providerAuthStatus(id: string, env: Readonly<Record<string, string>> = {}): Promise<ProviderAuthStatus | null> {
-  const authStatus = profileDeclarations(id)?.authStatus;
+  const kept = keptStatus(id);
+  if (kept) return kept;
+  const authStatus = profileAuthCheck(id);
   return authStatus ? authStatus(env) : null;
 }
 
@@ -1209,7 +1287,9 @@ export function protocolOfDialect(dialectId: string): ProviderProtocol | null {
  * `null` when the provider declared no way to tell, or only an asynchronous one.
  */
 export function authStatusNow(id: string, env: Readonly<Record<string, string>> = {}): ProviderAuthStatus | null {
-  const authStatus = profileDeclarations(id)?.authStatus;
+  const kept = keptStatus(id);
+  if (kept) return kept;
+  const authStatus = profileAuthCheck(id);
   if (!authStatus) return null;
   const status = authStatus(env);
   return status instanceof Promise ? null : status;

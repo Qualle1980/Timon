@@ -975,6 +975,12 @@
   },
   "appearance": {
     "title": "Wygląd",
+    "zoomTitle": "Rozmiar interfejsu",
+    "zoomHint": "Powiększa lub pomniejsza tekst i elementy sterujące we wszystkich oknach Timon na tym komputerze. Skróty: Ctrl i +, Ctrl i − oraz Ctrl i 0, aby przywrócić; w macOS we wszystkich trzech Cmd zamiast Ctrl. W systemach Windows i Linux także Ctrl i kółko myszy.",
+    "zoomIn": "Większy",
+    "zoomOut": "Mniejszy",
+    "zoomReset": "Przywróć",
+    "zoomError": "Nie udało się zmienić rozmiaru interfejsu.",
     "theme": "Motyw",
     "layout": "Układ",
     "themeHint": "Tokeny kolorów stosowane dla tego konta.",
@@ -1006,7 +1012,9 @@
     "glassTintReset": "Kolor powierzchni",
     "glassTuningReset": "Domyślne rozmycie i przezroczystość",
     "glassTuningTitle": "Dostrajanie szkła",
-    "glassTuningHint": "Rozmycie, przezroczystość i kolor szkła — dla wszystkiego naraz lub strefa po strefie.",
+    "glassTuningAdjust": "Dostosuj",
+    "glassTuningClose": "Gotowe",
+    "glassTuningStatus": "Rozmycie {blur} px · przezroczystość {transparency} %",
     "glassZones": {
       "general": "Ogólne",
       "chrome": "Ramka",
@@ -1014,18 +1022,10 @@
       "widgets": "Widżety",
       "bubbles": "Dymki"
     },
-    "glassZoneOwn": "Dostrojone osobno",
-    "glassZoneHints": {
-      "general": "Czego używa każda strefa, jeśli nie jest dostrojona osobno.",
-      "chrome": "Górny pasek, menu boczne i odstępy między wyspami.",
-      "islands": "Matowa płyta każdej wyspy, rozmyta niezależnie od ramki.",
-      "widgets": "Karty widżetów, kolumna czytania czatu i okna wyskakujące.",
-      "bubbles": "Wiadomości czatu."
-    },
     "glassZoneFollow": "Podążaj za ustawieniem ogólnym",
+    "glassZoneFollows": "Zgodnie z ustawieniem ogólnym",
     "glassFloor": "Próg czytelności",
     "glassFloorOff": "Wył.",
-    "glassFloorHint": "Minimalna nieprzezroczystość wysp, widżetów i dymków, niezależnie od ich przezroczystości, by tekst pozostał czytelny na jasnej tapecie.",
     "glassProfiles": {
       "title": "Profile szkła",
       "hint": "Cały wygląd szkła pod jedną nazwą: przełączniki, zakres, dostrojenie każdej strefy i próg czytelności. Zapisane profile są też dostępne w menu Dostosuj interfejs.",
@@ -1784,8 +1784,12 @@
     "interruptionUnknown": "misja zabita: nieustalona przyczyna (brak użytecznego sygnału)",
     "interruptionDefault": "misja przerwana",
     "runBy": {
-      "label": "wykonuje {agent}",
+      "assigned": "przypisane do {named}",
       "title": "Przypisane do {named}, wykonuje {agent}: {reason}",
+      "titlePlanned": "Przypisane do {named}, wykona {agent}: {reason}",
+      "detail": "Wykonuje {agent}",
+      "detailPlanned": "Wykona {agent}",
+      "on": "{agent} na {model}",
       "reasonPinned": "projekt przypina tę rolę do {agent} (roles.json)",
       "reasonMissing": "{named} nie istnieje",
       "reasonOtherProject": "{named} nie należy do projektu zadania",
@@ -1842,7 +1846,12 @@
       "openMission": "Otwórz misję",
       "stop": "Zatrzymaj misję",
       "stopConfirm": "Zatrzymać misję tego zadania?",
-      "stopFailed": "Nie udało się zatrzymać misji (HTTP {status})."
+      "stopFailed": "Nie udało się zatrzymać misji (HTTP {status}).",
+      "underMinute": "< 1 min",
+      "pendingPermission": "Czeka na uprawnienie ({tool}) od {age}",
+      "pendingQuestion": "Czeka na odpowiedź od {age}",
+      "pendingDeadline": "automatyczna odmowa za {left}",
+      "pendingOthers": "{count, plural, one {jeszcze # karta czeka} few {jeszcze # karty czekają} many {jeszcze # kart czeka} other {jeszcze # karty czeka}}"
     }
   },
   "agentsPage": {
@@ -2569,9 +2578,17 @@
       "title": "Pliki",
       "description": "Przeglądaj i edytuj pliki folderu roboczego projektu."
     },
-    "git": {
-      "title": "Git",
-      "description": "Gałęzie projektu, graf commitów i publikacja: przełączaj gałęzie, przeglądaj historię i worktree, wypychaj."
+    "gitBranches": {
+      "title": "Gałęzie",
+      "description": "Drzewo robocze i gałęzie repozytorium: zobacz zmiany, przełącz gałąź."
+    },
+    "gitGraph": {
+      "title": "Graf",
+      "description": "Graf commitów repozytorium wraz z gałęziami i worktree."
+    },
+    "gitPublish": {
+      "title": "Publikuj",
+      "description": "Stan publikacji repozytorium: zdalne, commity do wypchnięcia, push i fetch."
     },
     "agentTasks": {
       "title": "Lista zadań agenta",
@@ -2818,6 +2835,7 @@
     "notInLicence": "Nie obejmuje tego twoja licencja",
     "coreLocked": "Moduł rdzenia — demon bez niego nie działa.",
     "themeLocked": "Zawiera wszystkie tokeny kolorów — wyłączenie go zostawiłoby aplikację bez palety. Zmień motyw w sekcji Wygląd.",
+    "layoutLocked": "Rysuje cały interfejs — wyłączenie go zostawiłoby pustą aplikację. Zmień układ w sekcji Wygląd.",
     "toggleFailed": "Nie udało się zmienić „{plugin}”",
     "toggleFailedStatus": "Demon odrzucił zmianę (HTTP {status}).",
     "toggleForbidden": "Twoje konto nie może zmieniać tej wtyczki.",

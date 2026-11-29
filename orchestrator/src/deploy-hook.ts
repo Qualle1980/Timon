@@ -89,6 +89,8 @@ const sha256 = (data: string | Buffer): string => createHash('sha256').update(da
  * The restart line of THIS machine's daemon: the unit, label or task it really
  * runs under (a package's own unit on Linux, launchd, the scheduled task), not
  * the source checkout's systemd unit, which does nothing on any other install.
+ * The desktop's embedded daemon has no line: the app runs it, so the app is
+ * quit and reopened.
  */
 function restartLine(): string {
   return restartStatus().command ?? 'quit and reopen Timon';
@@ -1056,7 +1058,9 @@ export async function defaultAskPerson(ctx: {
 }
 
 const defaultPorts: DeployHookPorts = {
-  isEnabled: () => settingBool('TIMON_DEPLOY_HOOK_ENABLED'),
+  // A witness daemon (temporary home, test runner, TIMON_NO_CONTAINERS) has no
+  // `containers` capability and must not rebuild the real installation's containers (#1169).
+  isEnabled: () => Boolean(getHost().containers) && settingBool('TIMON_DEPLOY_HOOK_ENABLED'),
   askPerson: defaultAskPerson,
   changedFiles: gitChangedFiles,
   checkoutIsAt,

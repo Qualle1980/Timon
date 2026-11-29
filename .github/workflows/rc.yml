@@ -170,7 +170,9 @@ jobs:
         # (docs/internal/scripts/build-all.mjs builds one mac package, for the
         # host's architecture).
         include:
-          - { os: linux, runner: ubuntu-latest }
+          # Pinned: Ubuntu 26.04 builds its musl for x86-64-v3, and the fence
+          # launcher must run on a baseline x86-64 CPU (24.04 musl is baseline).
+          - { os: linux, runner: ubuntu-24.04 }
           # macOS builds run on the project's own Mac (org runner group
           # `release-mac`, open to this workflow on main only): hosted
           # macOS arm64 runners were not acquired under capacity limits.
@@ -195,6 +197,42 @@ jobs:
       - name: Throwaway signing keys
         shell: bash
         run: node src/scripts/release/throwaway-keys.mjs "$RUNNER_TEMP"
+
+      # The fence launcher is a static binary: built against the runner's glibc it
+      # carries that libc's AVX code paths and dies with SIGILL on CPUs without
+      # AVX2. musl targets the x86-64 baseline; its compiler only needs the
+      # kernel's headers (Landlock, seccomp) made visible.
+      - name: Install a baseline C library for the fence launcher
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools linux-libc-dev binutils
+          musl_include=/usr/include/x86_64-linux-musl
+          sudo ln -sfn /usr/include/linux "$musl_include/linux"
+          sudo ln -sfn /usr/include/asm-generic "$musl_include/asm-generic"
+          sudo ln -sfn /usr/include/x86_64-linux-gnu/asm "$musl_include/asm"
+          x86_64-linux-musl-gcc --version | head -n 1
+
+      # What the Linux build calls by name, checked before an hour of build:
+      # objdump for the baseline check of the fence launcher, the compilers,
+      # docker for the native modules rebuilt in the manylinux image. A runner
+      # image that drops one fails here, in a second. Same step as
+      # build-packages.yml, which release.yml and nightly.yml use.
+      - name: Check the Linux build tools
+        if: matrix.os == 'linux'
+        run: for tool in objdump gcc x86_64-linux-musl-gcc docker; do command -v "$tool" >/dev/null || { echo "::error::$tool is missing on this runner"; exit 1; }; done
+
+      # A self-hosted runner (the Mac) keeps its workspace between runs, and the
+      # build never overwrites installers: a run started again for the same
+      # version would stop on the output of the one before. Hosted runners
+      # start empty. Only this version and this system are cleared.
+      - name: Clear what an earlier run left on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          OS: ${{ matrix.os }}
+        run: rm -rf "rc-output/$VERSION/$OS" "rc-output/$VERSION/.work-$OS"
 
       - name: Build the package
         shell: bash

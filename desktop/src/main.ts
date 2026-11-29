@@ -62,6 +62,10 @@ import { StartupView, probeUi } from './startup-view.js';
 import { DaemonRevival, giveUpBox, recordingExec, requestAppRearm, serviceProgram, type GiveUpVerdict, type RelaunchOutcome } from './app-rearm.js';
 import { reportDesktopOpened } from './telemetry-ping.js';
 import { reloadShortcut } from './reload-shortcuts.js';
+import {
+  DEFAULT_UI_ZOOM, UI_ZOOM_CHANNELS, UI_ZOOM_STEPS, parseUiZoomSetRequest, parseUiZoomStepRequest, readUiZoom, stepUiZoom,
+  writeUiZoom, zoomShortcut, type UiZoomFactor,
+} from './ui-zoom.js';
 import { externalUrl, navigationAction } from './external-links.js';
 import { keepDictionariesLocal } from './spellcheck.js';
 import {
@@ -88,7 +92,8 @@ import { NativeBrowserEngine } from './native-browser.js';
 import { sessionAnnotationRoutes } from './native-browser-bubble.js';
 import { startRendererDiagnostic } from './renderer-diagnostic.js';
 import { NativeBrowserMedia } from './native-browser-media.js';
-import { startNativeBrowserServer } from './native-browser-server.js';
+import { providerCommand, startNativeBrowserServer } from './native-browser-server.js';
+import { startComputerUse } from './computer-use-electron.js';
 import { APP_INFO_CHANNEL, canReadAppInfo } from './app-info.js';
 import { SETUP_TOKEN_CHANNEL, readSetupToken, setupTokenCallerAllowed } from './setup-token.js';
 import { machineForDetachedWindow, OPEN_WINDOW_CHANNEL, parseOpenWindowRequest } from './window-open.js';
@@ -101,6 +106,9 @@ import { canUninstall, cleanupCopy, cleanupPlan, uninstallRequest, removalInstru
 import { performUninstall, prepareCleanup, stopInstalledService, verifyStopped } from './uninstall-controller.js';
 import { runUninstallHelper } from './uninstall-helper.js';
 import { runWindowsServiceShell, WINDOWS_SERVICE_FLAG } from './windows-service-shell.js';
+import { BROWSER_HOST_EXIT, browserHostRequested, launchedByBrowserHost, takeHomeFromBrowserHost } from './browser-host.js';
+import { runBrowserHost } from './browser-host-shell.js';
+import { electronBrowserHostSeams } from './browser-host-electron.js';
 import { BROWSER_ATTACH_CHANNEL, BROWSER_DETACH_CHANNEL, trustedBrowserSender } from './native-browser-protocol.js';
 
 import { DaemonStartTimeoutError, updateOffer, finishUpdate, finishUpdateDeps, updateCopy, updateFailureDialog, unmanagedDaemon, type UpdateOffer, type UpdateStage } from './data-update.js';
@@ -110,10 +118,11 @@ import { UpdateDownloader } from './update-download.js';
 import { UPDATE_CHANNELS, UpdateController, localDaemonGet, registerUpdateIpc } from './update-ipc.js';
 import { checkLocalUpdatesIfStale } from './update-freshness.js';
 import { missionsAtStake, previousAppImage, readMissionCount, removeAppImageBackup, rollBackAppImage } from './update-install.js';
-import { nodeInstallerSystem, silentInstall, takeWindowsInstallFailure } from './update-installer.js';
+import { nodeInstallerSystem, silentInstall, takeWindowsInstallFailure, windowHandle } from './update-installer.js';
 import { aboutCopy, readThirdPartyNotices, registerAboutIpc, thirdPartyNoticesPath } from './about.js';
 import { showAboutWindow } from './about-window.js';
 import { appMenuTemplate, newWindowCopy, newWindowShortcut } from './app-menu.js';
+import { contextMenuTemplate } from './context-menu.js';
 import { launchedOtherBuild, shellBuild, staleShellCopy, type LaunchData } from './shell-build.js';
 import { shellLocalesDir, shellText, useShellLocales } from './shell-i18n.js';
 import { LOCALE_COOKIE, ShellLocale } from './shell-locale.js';
@@ -157,6 +166,8 @@ let updateApproved = false;
 /** What the failure dialog of an approved update may claim happened. */
 let updateStage: UpdateStage = 'none';
 let desktopHome = '';
+/** The size of the interface on this screen, every page of every window alike; read from `ui-zoom.json` at launch. */
+let currentUiZoom: UiZoomFactor = DEFAULT_UI_ZOOM;
 /**
  * A packaged install without `timon.config.json`: the onboarding comes next.
  * The windows then wait in its look rather than with the startup diagnostic.
@@ -223,6 +234,7 @@ let uninstallReadyToQuit = false;
 let nativeBrowser: NativeBrowserEngine | null = null;
 let browserMedia: NativeBrowserMedia | null = null;
 let stopBrowserProvider: (() => Promise<void>) | null = null;
+let stopComputerUse: (() => Promise<void>) | null = null;
 /** Until the installed release is verified, no other window opens (TODO #439). */
 let releasePending = false;
 let releaseCheckWindow: BrowserWindow | null = null;
@@ -398,6 +410,30 @@ function watchDisplays(): void {
   screen.on('display-metrics-changed', () => { for (const record of liveWindows()) layoutPages(record); });
 }
 
+/**
+ * Sizes every interface page of every window at `factor`; the native browser
+ * panel and its overlays are other views, and keep the site's own size.
+ * Every page hears the factor before any page changes: Chromium keeps one
+ * zoom per host, so zooming one page can resize another window's page of the
+ * same host before it was told. The size it already has (a wheel tick held at
+ * an end, Ctrl+0 at 100 %) changes nothing, sends nothing and writes nothing.
+ */
+function applyUiZoom(factor: UiZoomFactor, persist: boolean): UiZoomFactor {
+  if (factor === currentUiZoom) return currentUiZoom;
+  currentUiZoom = factor;
+  if (persist && !writeUiZoom(desktopHome, factor)) console.warn('[desktop] Could not save the interface size.');
+  const pages: Electron.WebContents[] = [];
+  for (const record of liveWindows()) {
+    for (const page of record.pages.list()) {
+      const contents = contentsOf(page);
+      if (!contents.isDestroyed()) pages.push(contents);
+    }
+  }
+  for (const contents of pages) contents.send(UI_ZOOM_CHANNELS.changed, { factor });
+  for (const contents of pages) contents.setZoomFactor(factor);
+  return factor;
+}
+
 /** Every page of a window covers its whole content area; Electron sizes views in DIPs, so a change of display density needs nothing more. */
 function layoutPages(record: AppWindow): void {
   if (record.window.isDestroyed()) return;
@@ -558,6 +594,8 @@ function createPage(record: AppWindow, machineId: string | null, url: string): P
       sandbox: true,
       nodeIntegration: false,
       contextIsolation: true,
+      // The first paint is at the interface size, not at 100 % then resized.
+      zoomFactor: currentUiZoom,
     },
   });
   view.setBackgroundColor(windowBackground(scheme));
@@ -581,14 +619,37 @@ function createPage(record: AppWindow, machineId: string | null, url: string): P
   if (process.env.TIMON_RENDERER_DIAGNOSTICS === '1') {
     startRendererDiagnostic(contents.debugger, (line) => console.log(line));
   }
+  // Chromium keeps a zoom per origin: going from the waiting page to the
+  // interface lands on the interface's, so the size is set again on each
+  // commit, a cross-origin one included, and on each load.
+  contents.setZoomFactor(currentUiZoom);
+  contents.on('did-navigate', () => { contents.setZoomFactor(currentUiZoom); });
+  contents.on('dom-ready', () => { contents.setZoomFactor(currentUiZoom); });
+  contents.on('did-finish-load', () => {
+    contents.setZoomFactor(currentUiZoom);
+    contents.send(UI_ZOOM_CHANNELS.changed, { factor: currentUiZoom });
+  });
+  // Ctrl+wheel: one stop at a time, for every page. A canvas or terminal
+  // that takes the wheel for itself prevents it first.
+  contents.on('zoom-changed', (_event, zoomDirection) => {
+    applyUiZoom(stepUiZoom(currentUiZoom, zoomDirection === 'in' ? 'in' : 'out'), true);
+  });
   // No menu bar carries the reload keys: the page handles them itself.
   contents.on('before-input-event', (event, input) => {
     if (newWindowShortcut(input, process.platform)) { event.preventDefault(); openNewWindow(); return; }
+    // Prevented here so the key does not also reach the page.
+    const zoom = zoomShortcut(input, process.platform);
+    if (zoom) { event.preventDefault(); applyUiZoom(stepUiZoom(currentUiZoom, zoom), true); return; }
     const reload = reloadShortcut(input, process.platform);
     if (!reload) return;
     event.preventDefault();
     if (reload === 'force') contents.reloadIgnoringCache();
     else contents.reload();
+  });
+  // Electron has no right-click menu of its own: without this one, a field cannot be pasted into with the mouse.
+  contents.on('context-menu', (_event, params) => {
+    const items = contextMenuTemplate(params, contents, uiLocale());
+    if (items.length > 0) Menu.buildFromTemplate(items).popup({ window: w });
   });
   // A document with unsaved changes holds the page (TIM-0128). Electron would
   // refuse the close, the reload or the quit without a word: ask instead.
@@ -974,10 +1035,11 @@ function openAbout(): void {
   });
 }
 
-/** macOS: "About Timon" in the menu bar leads to the same window (TODO #641). */
+/** The menu bar: on macOS "About Timon" leads to the same window (TODO #641); everywhere, View sizes the interface. */
 function installAppMenu(): void {
   const template = appMenuTemplate({
     platform: process.platform, appName: app.name, locale: uiLocale(), onAbout: openAbout, onNewWindow: () => openNewWindow(),
+    onZoom: (direction) => { applyUiZoom(stepUiZoom(currentUiZoom, direction), true); },
   });
   if (template) Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   // macOS never sends a second launch to a running app: the Dock menu is where "New window" is looked for.
@@ -1436,6 +1498,12 @@ function paintPageScheme(caller: Caller, scheme: Scheme): void {
   if (caller.record.pages.isActive(caller.page.contentsId)) caller.record.window.setBackgroundColor(windowBackground(scheme));
 }
 
+/** Throws unless the IPC call comes from the main frame of a page of an interface window, on its own origin. */
+function zoomCaller(event: Electron.IpcMainInvokeEvent): void {
+  const caller = senderPage(event);
+  if (!caller || !canReadAppInfo(senderOf(event), caller.record.origin)) throw new Error('Only a Timon window sizes its interface.');
+}
+
 /** The interface window an IPC call came from, whichever of its pages sent it. */
 function senderWindow(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): AppWindow | null {
   return senderPage(event)?.record ?? null;
@@ -1594,12 +1662,19 @@ async function main(): Promise<void> {
     locale: () => uiLocale(),
   });
   browserMedia = new NativeBrowserMedia(desktopHome, profileId => nativeBrowser!.mediaSource(profileId));
-  const browserProvider = await startNativeBrowserServer(desktopHome, (body) => {
-    if (typeof body.action === 'string' && body.action.startsWith('media')) return browserMedia!.command(body);
-    if (body.action === 'stop' && typeof body.profileId === 'string') browserMedia!.closeProfile(body.profileId);
-    return nativeBrowser!.command(body);
-  });
+  const browserProvider = await startNativeBrowserServer(desktopHome, providerCommand(() => ({ browser: nativeBrowser!, media: browserMedia! })));
   stopBrowserProvider = browserProvider.close;
+  // The computer-native service never blocks startup: the daemon answers `computer_unavailable` without it.
+  try {
+    stopComputerUse = (await startComputerUse(desktopHome, (key, vars) => shellText(uiLocale())(key, vars), () => {
+      // Screen Recording only takes effect in a new process: same relaunch as after an update.
+      const options = relaunchOptions(process.platform, process.env, process.argv);
+      if (options.execPath) queueAppImageRelaunch(options.execPath, options.args, desktopHome); else app.relaunch(options);
+      app.quit();
+    })).close;
+  } catch (error) {
+    console.error('[computer-use] The computer-native service did not start.', error);
+  }
   const restoreId = await offerDataRestore(cfg.home);
   // Asked before anything reads the revision file: a task deleted outside
   // Timon leaves it behind, and everything below would believe in a service.
@@ -1822,6 +1897,10 @@ if (process.platform === 'win32' && process.argv.includes(WINDOWS_SERVICE_FLAG))
   void runWindowsServiceShell(app, process.argv).catch(() => app.exit(1));
 } else if (process.argv.includes(UNINSTALL_HELPER_FLAG)) {
   void runUninstallHelper().catch(error => { dialog.showErrorBox(DISPLAY_NAME, String(error)); app.exit(1); });
+} else if (browserHostRequested(process.argv)) {
+  // The built-in browser alone, for a Linux machine with no Timon window (`browser-host.ts`).
+  void runBrowserHost(electronBrowserHostSeams())
+    .catch((error: unknown) => { console.error('[browser-host] failed', error); app.exit(BROWSER_HOST_EXIT.failed); });
 } else {
 // Before any window: the class the dock matches its launcher against (`linux-desktop.ts`).
 const devName = devShellName(process.platform, app.isPackaged);
@@ -1836,6 +1915,7 @@ if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId(WINDOW
 const requestedHome = resolve(resolveTimonHome());
 mkdirSync(requestedHome, { recursive: true });
 desktopHome = realpathSync(requestedHome);
+currentUiZoom = readUiZoom(desktopHome);
 installDesktopLog(desktopHome);
 console.log(`[desktop] Timon ${app.getVersion()} starting on ${process.platform} (packaged: ${app.isPackaged}), home ${desktopHome}`);
 const configuredAtLaunch = existsSync(join(desktopHome, 'timon.config.json'));
@@ -1851,9 +1931,19 @@ layoutKeeper = new WindowLayoutKeeper(readWindowLayout(desktopHome), {
 const ownBuild = shellBuild({ packaged: app.isPackaged, version: app.getVersion(), mainModifiedMs: mainModifiedMs() });
 
 // A second launch opens a window in this shell (`second-instance`), never a second shell.
-if (!app.requestSingleInstanceLock({ build: ownBuild } satisfies LaunchData)) {
-  app.quit();
-} else {
+const ownLaunch = { build: ownBuild } satisfies LaunchData;
+if (app.requestSingleInstanceLock(ownLaunch)) startShell();
+else {
+  // A browser host holding this home steps aside for the app with a screen (`browser-host.ts`).
+  void takeHomeFromBrowserHost({
+    home: desktopHome, pid: process.pid, request: () => app.requestSingleInstanceLock(ownLaunch), log: (line) => console.log(line),
+  }).then((taken) => { if (taken) startShell(); else app.quit(); }, (error: unknown) => {
+    console.error('[desktop] could not take the home from the browser host', error);
+    app.quit();
+  });
+}
+
+function startShell(): void {
   const restartAfterSetup = setupRestarter({
     validate: () => {
       if (!existsSync(join(desktopHome, 'timon.config.json'))) {
@@ -2089,7 +2179,8 @@ if (!app.requestSingleInstanceLock({ build: ownBuild } satisfies LaunchData)) {
       appImage: process.platform === 'linux' ? process.env.APPIMAGE ?? null : null,
       relaunchAppImage: (appImage) => queueAppImageRelaunch(appImage, relaunchOptions(process.platform, process.env, process.argv).args, desktopHome),
       quit: () => app.quit(),
-      silentInstall: (input) => silentInstall(input, nodeInstallerSystem(process.execPath)),
+      // The window the person clicked "Update" in owns the Windows permission prompt, which then shows in front.
+      silentInstall: (input) => silentInstall(input, nodeInstallerSystem(process.execPath, process.env, process.platform, () => windowHandle(BrowserWindow.getFocusedWindow()?.getNativeWindowHandle()))),
       adminPrompt: (version) => shellText(uiLocale())('update.adminPrompt', { version }),
       relaunch: () => { app.relaunch({ args: relaunchOptions(process.platform, process.env, process.argv).args }); },
       consent: {
@@ -2212,6 +2303,7 @@ if (!app.requestSingleInstanceLock({ build: ownBuild } satisfies LaunchData)) {
         stopService: () => stopInstalledService(cfg, shellDaemonRuntime(), process.resourcesPath, app.getVersion()),
         stopBrowser: async () => {
           await stopBrowserProvider?.(); stopBrowserProvider = null;
+          await stopComputerUse?.(); stopComputerUse = null;
           browserMedia?.close(); browserMedia = null;
           await nativeBrowser?.close(); nativeBrowser = null;
         },
@@ -2274,6 +2366,8 @@ if (!app.requestSingleInstanceLock({ build: ownBuild } satisfies LaunchData)) {
   // three windows, each on its machine. While the interface is failing or a
   // check or update window is up, it is the gesture that brings them back.
   app.on('second-instance', (_event, _argv, _cwd, launch: unknown) => {
+    // A browser host waiting for this home asks for the lock every few seconds: not a launch.
+    if (launchedByBrowserHost(launch)) return;
     const cfg = loadDesktopConfig(desktopHome, { packaged: app.isPackaged });
     const url = originOf(cfg.app.listen);
     // Another build launched: its pages would ask for bridges this main process does not have.
@@ -2338,6 +2432,25 @@ if (!app.requestSingleInstanceLock({ build: ownBuild } satisfies LaunchData)) {
     return { icon };
   });
 
+  // The interface size: a preference of this screen, not of a machine, so a
+  // page of another machine reads and changes it like a local one.
+  ipcMain.handle(UI_ZOOM_CHANNELS.get, (event) => {
+    zoomCaller(event);
+    return { factor: currentUiZoom, steps: [...UI_ZOOM_STEPS] };
+  });
+  ipcMain.handle(UI_ZOOM_CHANNELS.set, (event, input: unknown) => {
+    zoomCaller(event);
+    const factor = parseUiZoomSetRequest(input);
+    if (factor === null) throw new Error('An interface size is a factor between 0.5 and 3.');
+    return { factor: applyUiZoom(factor, true) };
+  });
+  ipcMain.handle(UI_ZOOM_CHANNELS.step, (event, input: unknown) => {
+    zoomCaller(event);
+    const direction = parseUiZoomStepRequest(input);
+    if (!direction) throw new Error('An interface size steps in, out or back to 100 %.');
+    return { factor: applyUiZoom(stepUiZoom(currentUiZoom, direction), true) };
+  });
+
   // A page opens one of its routes in a new window (V5): a route and the
   // machine it shows, never a URL; the address is the caller's own origin.
   ipcMain.handle(OPEN_WINDOW_CHANNEL, (event, input: unknown) => {
@@ -2353,6 +2466,8 @@ if (!app.requestSingleInstanceLock({ build: ownBuild } satisfies LaunchData)) {
 
   // Every session, before any page loads: no spell-check dictionary from Google.
   app.on('session-created', (created) => keepDictionariesLocal(created, process.platform));
+  // Taken from a browser host after Electron was ready: the default session was created before the listener.
+  if (app.isReady()) keepDictionariesLocal(session.defaultSession, process.platform);
   app.whenReady().then(main).catch(async (e: unknown) => {
     console.error('[desktop] startup failed', e);
     // Quit only once the box is closed: on Linux the copied report would go with the app.
@@ -2391,18 +2506,21 @@ if (!app.requestSingleInstanceLock({ build: ownBuild } satisfies LaunchData)) {
     if (windowsHoldQuit()) { event.preventDefault(); return; }
     speech?.dispose();
     speech = null;
-    if (quittingAfterEmbeddedStop || (!stopEmbedded && !stopBrowserProvider && !nativeBrowser)) return;
+    if (quittingAfterEmbeddedStop || (!stopEmbedded && !stopBrowserProvider && !stopComputerUse && !nativeBrowser)) return;
     event.preventDefault();
     quittingAfterEmbeddedStop = true;
     const stop = stopEmbedded;
     const stopProvider = stopBrowserProvider;
+    const stopComputer = stopComputerUse;
     const browser = nativeBrowser;
     const media = browserMedia;
     stopEmbedded = null;
     stopBrowserProvider = null;
+    stopComputerUse = null;
     nativeBrowser = null;
     browserMedia = null;
     void (async () => {
+      await stopComputer?.().catch((error: unknown) => console.error('[computer-use] stop failed', error));
       await stopProvider?.();
       media?.close();
       const stopped = await Promise.allSettled([browser?.close(), stop?.()]);

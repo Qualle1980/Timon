@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import * as React from 'react';
 import { clientContext } from './plugin-host/loader';
 import { UI_KIT } from './plugin-host/ui-kit';
 import * as dialog from '../components/ui/dialog';
@@ -24,8 +25,18 @@ import { useAgentMenuItem } from '../plugins-client/bots/agent-menu-slot';
 import { useProviderPage } from '../components/provider-page/provider-page-context';
 import { ProviderSection, ProviderSettingRow } from '../components/provider-page/provider-section';
 import { useProviderRow } from '../components/provider-list/provider-row-context';
+import { useAgentFolders } from '../components/agent-folders/agent-folders-context';
 import { ProviderRow } from '../components/provider-list/provider-row';
-import { platformModuleExports } from './plugin-host/platform-modules';
+import { useJobDialog } from '../plugins-client/kanban/job-dialog-context';
+import { usePublishDialog } from '../plugins-client/kanban/publish-dialog-context';
+import { usePullRequestDialog } from '../plugins-client/kanban/pull-request-dialog-context';
+import { GitStackProjectPicker, useGitStackProject } from '../plugins-client/kanban/git-stack-project';
+import { useTodoOpener } from '../plugins-client/kanban/todo-opener';
+import { useFenceGrant } from '../components/chat/fence-grant-card';
+import { useProjectSettings } from '../components/project-settings-slot';
+import { useWidgetAttention, useWidgetCount, useWidgetInFront, useWidgetMenu } from '../components/widget-host/widget-self';
+import { onAccountSwitch } from './account-change';
+import { PLATFORM_MODULE_SOURCES, platformModuleExports } from './plugin-host/platform-modules';
 import { PLATFORM_MODULES } from './plugin-host/modules';
 
 type Entry = { type: string; arity?: number; since: number };
@@ -198,13 +209,114 @@ test('UI_KIT hands a provider row its provider, and the host that paints one', (
 test('the notice cards and the update window open wave 17, after 0.1.8 shipped API 16', () => {
   // A plugin that imports them must declare 17, or a 0.1.8 host would load it
   // and its browser half would die on the missing export.
-  assert.equal(snapshot.apiVersion, 17);
+  assert.ok(snapshot.apiVersion >= 17);
   for (const name of ['useNotices', 'useNotice', 'useUpdateDialog']) {
     assert.equal(snapshot.modules['ui.js']?.[name]?.since, 17, name);
   }
   for (const path of ['notices', 'notices.push', 'notices.remove']) {
     assert.equal(snapshot.clientContext[path]?.since, 17, path);
   }
+});
+
+test('the job and Publish on GitHub dialogs join wave 19, still unreleased', () => {
+  // 0.1.9 shipped API 17 and 18 is the provider profile folder: a plugin
+  // importing these hooks must declare 19.
+  const declarations = readFileSync(join(process.cwd(), '../packages/sdk/src/ui.d.ts'), 'utf8');
+  assert.ok(snapshot.apiVersion >= 19);
+  assert.equal(UI_KIT.useJobDialog, useJobDialog);
+  assert.equal(UI_KIT.usePublishDialog, usePublishDialog);
+  for (const name of ['useJobDialog', 'usePublishDialog']) {
+    assert.ok(platformModuleExports('ui.js').includes(name), name);
+    assert.equal(snapshot.modules['ui.js']?.[name]?.since, 19, name);
+  }
+  assert.ok(declarations.includes('export function useJobDialog(): JobDialogValue | null;'));
+  assert.ok(declarations.includes('export function usePublishDialog(): PublishDialogValue | null;'));
+});
+
+test('the Git stack\'s project, the TO DO opener and the project settings row join wave 19, still unreleased', () => {
+  // A host 18 exports none of them: the github-issues plugin's browser half,
+  // which reads all four, declares 19.
+  const declarations = readFileSync(join(process.cwd(), '../packages/sdk/src/ui.d.ts'), 'utf8');
+  assert.ok(snapshot.apiVersion >= 19);
+  assert.equal(UI_KIT.useGitStackProject, useGitStackProject);
+  assert.equal(UI_KIT.GitStackProjectPicker, GitStackProjectPicker);
+  assert.equal(UI_KIT.useTodoOpener, useTodoOpener);
+  assert.equal(UI_KIT.useProjectSettings, useProjectSettings);
+  for (const name of ['useGitStackProject', 'GitStackProjectPicker', 'useTodoOpener', 'useProjectSettings']) {
+    assert.ok(platformModuleExports('ui.js').includes(name), name);
+    assert.equal(snapshot.modules['ui.js']?.[name]?.since, 19, name);
+  }
+  assert.ok(declarations.includes('export function useGitStackProject(): GitStackProject;'));
+  assert.ok(declarations.includes('export const GitStackProjectPicker: PlatformComponent;'));
+  assert.ok(declarations.includes('export function useTodoOpener(): TodoOpener;'));
+  assert.ok(declarations.includes('export function useProjectSettings(): ProjectSettingsValue | null;'));
+});
+
+test('a widget\'s tab count, dot, menu and front state join wave 19, still unreleased', () => {
+  // The Issues tab of the Git stack is a third party's (github-issues): its
+  // count and its reload button need the hooks the product's own tabs read.
+  assert.equal(UI_KIT.useWidgetCount, useWidgetCount);
+  assert.equal(UI_KIT.useWidgetAttention, useWidgetAttention);
+  assert.equal(UI_KIT.useWidgetMenu, useWidgetMenu);
+  assert.equal(UI_KIT.useWidgetInFront, useWidgetInFront);
+  for (const name of ['useWidgetCount', 'useWidgetAttention', 'useWidgetMenu', 'useWidgetInFront']) {
+    assert.ok(platformModuleExports('ui.js').includes(name), name);
+    assert.equal(snapshot.modules['ui.js']?.[name]?.since, 19, name);
+  }
+  const declarations = readFileSync(join(process.cwd(), '../packages/sdk/src/ui.d.ts'), 'utf8');
+  assert.ok(declarations.includes('export function useWidgetCount(count: number | null | undefined): boolean;'));
+  assert.ok(declarations.includes('export function useWidgetAttention(label: string | null | undefined): boolean;'));
+  assert.ok(declarations.includes('export function useWidgetMenu(items: readonly WidgetMenuItem[]): boolean;'));
+  assert.ok(declarations.includes('export function useWidgetInFront(): boolean;'));
+});
+
+test('the fence card belongs to wave 19', () => {
+  // A host 17 paints no `chat.fence` card: a plugin that redraws it declares 19,
+  // which `SLOT_API_VERSIONS` enforces on the daemon side (`plugins/manifest.ts`).
+  assert.equal(UI_KIT.useFenceGrant, useFenceGrant);
+  assert.ok(platformModuleExports('ui.js').includes('useFenceGrant'));
+  assert.equal(snapshot.modules['ui.js']?.useFenceGrant?.since, 19);
+  const declarations = readFileSync(join(process.cwd(), '../packages/sdk/src/ui.d.ts'), 'utf8');
+  assert.ok(declarations.includes('export function useFenceGrant(): FenceGrantValue | null;'));
+});
+
+test('"Allow for the project" joins the fence card in wave 20, optional for a host 19', () => {
+  // 0.1.11 shipped API 19 without it: the member is optional in the SDK, so a
+  // plugin tests it before drawing the answer instead of calling undefined.
+  assert.ok(snapshot.apiVersion >= 20);
+  const declarations = readFileSync(join(process.cwd(), '../packages/sdk/src/ui.d.ts'), 'utf8');
+  assert.ok(declarations.includes('allowProject?: (() => Promise<boolean>) | null;'));
+  assert.ok(declarations.includes('project?: string | null;'));
+  assert.ok(declarations.includes('requeued?: boolean | null;'));
+});
+
+test('the signal of a change of account opens in wave 20, with no id for the plugin', () => {
+  // 0.1.11 shipped API 19 without it: a plugin importing it by name declares 20.
+  assert.ok(snapshot.apiVersion >= 20);
+  assert.equal(UI_KIT.onAccountChange, onAccountSwitch);
+  assert.ok(platformModuleExports('ui.js').includes('onAccountChange'));
+  assert.equal(snapshot.modules['ui.js']?.onAccountChange?.since, 20);
+  const declarations = readFileSync(join(process.cwd(), '../packages/sdk/src/ui.d.ts'), 'utf8');
+  assert.ok(declarations.includes('export function onAccountChange(listener: () => void): () => void;'));
+});
+
+test('the platform `react` module hands out the app\'s own React, and its React 19 names open wave 20', () => {
+  // 0.1.10 shipped API 19 without them: a plugin that imports one declares 20,
+  // or a 0.1.10 host loads it and its browser half dies on the missing import.
+  assert.ok(snapshot.apiVersion >= 20);
+  const names = platformModuleExports('react.js').filter((name) => name !== 'default');
+  for (const name of names) {
+    assert.notEqual((React as Record<string, unknown>)[name], undefined, `React 19 has no \`${name}\``);
+  }
+  for (const name of ['use', 'useActionState', 'useOptimistic', 'useTransition', 'useDeferredValue',
+    'startTransition', 'forwardRef', 'useImperativeHandle', 'Children', 'isValidElement']) {
+    assert.ok(names.includes(name), name);
+    assert.equal(snapshot.modules['react.js']?.[name]?.since, 20, name);
+  }
+  // The automatic JSX runtime is not part of the contract: serving it would
+  // widen it for good, and nobody decided that.
+  assert.equal(PLATFORM_MODULE_SOURCES['jsx-runtime.js'], undefined);
+  assert.equal((PLATFORM_MODULES as Record<string, string>)['react/jsx-runtime'], undefined);
 });
 
 /** Platform names a client bundle imports, per module file (`ui.js`, …). */
@@ -257,4 +369,29 @@ test('an example plugin declares at least the apiVersion of every platform expor
     checked.push(dir);
   }
   assert.ok(checked.includes('plugin-quota-monitor'), 'the quota monitor is checked');
+});
+
+test('the agent folders open in wave 20, with their slot', () => {
+  // 0.1.11 shipped API 19 without them: a plugin naming `agent.folders`
+  // declares 20, which `SLOT_API_VERSIONS` enforces on the daemon side.
+  assert.ok(snapshot.apiVersion >= 20);
+  assert.equal(UI_KIT.useAgentFolders, useAgentFolders);
+  assert.ok(platformModuleExports('ui.js').includes('useAgentFolders'));
+  assert.equal(snapshot.modules['ui.js']?.useAgentFolders?.since, 20);
+  const declarations = readFileSync(join(process.cwd(), '../packages/sdk/src/ui.d.ts'), 'utf8');
+  assert.ok(declarations.includes('export function useAgentFolders(): AgentFoldersValue | null;'));
+  assert.ok(declarations.includes('browse(current: string): Promise<string | null>;'));
+});
+
+test('the pull request window opens in wave 20, with its slot', () => {
+  // 0.1.10 and 0.1.11 shipped API 19 with the slot but not the hook, so only a
+  // bundled occupant could take it: a plugin naming `kanban.pull.dialog`
+  // declares 20, which `SLOT_API_VERSIONS` enforces on the daemon side.
+  assert.ok(snapshot.apiVersion >= 20);
+  assert.equal(UI_KIT.usePullRequestDialog, usePullRequestDialog);
+  assert.ok(platformModuleExports('ui.js').includes('usePullRequestDialog'));
+  assert.equal(snapshot.modules['ui.js']?.usePullRequestDialog?.since, 20);
+  const declarations = readFileSync(join(process.cwd(), '../packages/sdk/src/ui.d.ts'), 'utf8');
+  assert.ok(declarations.includes('export function usePullRequestDialog(): PullRequestDialogValue | null;'));
+  assert.ok(declarations.includes('run(id: PullRequestActionId): void;'));
 });

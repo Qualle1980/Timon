@@ -2,9 +2,19 @@
   "desktop": {
     "menu": {
       "newWindow": "Nieuw venster",
+      "view": "Weergave",
+      "zoomReset": "Ware grootte",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom uit",
       "open": "{appName} openen",
       "daemon": "Daemon: {state, select, running {actief} other {onbereikbaar}} ({origin})",
       "quit": "Afsluiten"
+    },
+    "contextMenu": {
+      "cut": "Knippen",
+      "copy": "Kopiëren",
+      "paste": "Plakken",
+      "selectAll": "Alles selecteren"
     },
     "tray": {
       "iconMissing": "Het pictogram in het systeemvak kon niet worden geladen.",

@@ -61,6 +61,7 @@ import { ensureChatAttachmentsDir } from './chat-attachments.js';
 import { pluginPackageDirs, removeAgentPackageCache, worktreeGitDirs } from './mission-fence-target.js';
 import { BackgroundCallWithdrawnError, type BeforeLaunch } from './background-model-calls.js';
 import { forgetMissionFence, missionFenced, prepareMissionLaunch, recordMissionFence } from './mission-fence-state.js';
+import { credentialAccountOf } from './backends/host-sign-in.js';
 import { setAcpFenceSource } from './backends/acp/provider.js';
 import type { FenceTarget } from './host/isolation.js';
 import { journalDirectSkillReads } from './skill-reads.js';
@@ -115,7 +116,15 @@ import { copyRequestMeasure, createContextMeasureQueue, createContextMeasureStor
 import { config } from './config/load.js';
 import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './mission-autonomy.js';
 import { missionReviewIndependenceRefusal, reviewIndependenceRefusal } from './review-independence-chain.js';
-import { hostFenceStatus, missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
+import { appendCappedLine } from './agent-log.js';
+import {
+  hostFenceStatus, MissionFenceBlockedError, missionFenceExpected, profileLimits, releaseFencePolicy, watchFencedLaunch, wrapMissionLaunch,
+  type MissionFenceOutcome,
+} from './resources.js';
+import {
+  fencePreflight, fenceRefusal, fenceRefusalInOutput, fenceRefusalMessage, fenceSuspicionMessage, launchFenceNeeds,
+  pathlessRefusalIn, toolResultTexts, FENCE_SETTING, type FenceRefusal, type FenceSuspicion,
+} from './fence-refusal.js';
 import { decideLaunchHere, gateTurn, refuseLaunch } from './launch-gate.js';
 import { AdmissionDeferredError, admissionRefusal, currentAdmission, pendingStartCount, reserveStart, type AdmissionDeps } from './admission.js';
 import { clearLaunchDeferral, recordLaunchDeferral } from './launch-deferrals.js';
@@ -138,7 +147,8 @@ import { backendAppliesLeanLaunch, backendCallsHostTools, backendOwnerPlugin, ba
 import { DEFAULT_BACKEND_CAPABILITIES } from './backends/types.js';
 import { BUILTIN_DECLARATIONS } from './backends/builtin-declarations.js';
 import { deniedBackendIds, isBackendDenied } from './backends/denied-backends.js';
-import { withLaunchPath } from './host/launch-path.js';
+import { checkDaemonNode, chooseLaunchNode, launchInterpreter, NoTrustedNodeError, withLaunchPath, type DaemonNodeCheck } from './host/launch-path.js';
+import { withNpmNativeEnv } from './host/binary-path.js';
 import { missionProcessDir, trackMissionProcess } from './host/mission-processes.js';
 import { closeLaunchSeal, openLaunchSeal } from './backends/launch-seal.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
@@ -146,6 +156,9 @@ import { parkProviderScratch } from './backends/provider-scratch.js';
 import { packageCacheEnv } from './backends/package-cache-env.js';
 import { launchBackendName, launchForMission, replaceMissionLaunch, resolveLaunchBackend } from './backends/account-launch.js';
 import { servedIconUrl } from './uploads.js';
+import { storedExtraDirs, type AgentExtraDir } from './agent-extra-dirs.js';
+import { missionExtraDirs } from './project-extra-dirs.js';
+import { withFenceGrantOffer } from './fence-grant.js';
 import {
   systemEnv, secretsEnvFor, inheritEnvEnabled,
   injectedSecretsFor, journalInjectedSecrets,
@@ -313,6 +326,12 @@ import {
   loadSystemPrompt,
   isValidAgentName,
   validName,
+  storedComputerUseAllApps,
+  storedComputerUseApps,
+  storedComputerUseExcludedApps,
+  storedComputerUseMode,
+  type ComputerUseApp,
+  type ComputerUseMode,
 } from './agent-config.js';
 
 // The ACP runtime is shared with the published SDK, so it learns from the daemon which missions are fenced.
@@ -422,6 +441,12 @@ export type RunningAgent = {
   /** Last bytes the backend wrote on stderr: the only explanation a CLI gives
    *  when it dies without a `result` (auth refusal, policy denial, crash). */
   stderrTail?: string;
+  /** What the fence of this process applies; null for an unfenced or remote launch. */
+  fence?: MissionFenceOutcome | null;
+  /** Fence refusals already recorded for this process, by path (`noteFenceRefusalIn`). */
+  fenceRefusals?: Map<string, FenceRefusal>;
+  /** A refusal naming no path was already said for this process (`noteFenceSuspicionIn`). */
+  fenceSuspected?: boolean;
   /** Model requested DURING an active turn, to apply at `result`. A hot
    *  switch during a turn would only take effect on the next CLI turn,
    *  while mixing both models in `result.modelUsage` would muddy the trace.
@@ -1067,6 +1092,7 @@ confuse them** with your CLI's own todo tools (\`TaskCreate\`, \`TaskList\`…),
 | Delegate to an isolated sub-agent     | \`mission_spawn\` (or \`timon spawn\`)            |
 | Search past missions / read a trace   | \`mission_search\` / \`trace_get\`                |
 | Rearrange the user's widgets          | \`widgets_get\`, then \`widgets_propose\` (a card they apply) |
+| Ask the user to let an agent use the computer | \`computer_use_propose\` (a card they allow or refuse) |
 | Split the user's screen into islands  | \`islands_get\`, then \`islands_propose\` (a card they apply) |
 | Keep an island layout under a name    | \`islands_arrangements_list\`, then \`islands_arrangement_save\` |
 | Lay a named arrangement on a view     | \`islands_propose\` with \`arrangement: <id>\` (a card they apply) |
@@ -1147,6 +1173,12 @@ user can then pick models per group, the general settings staying the default �
 It returns \`{plan, commands, note?}\`: run \`commands\` as they are, filling the \`<...>\` templates;
 read \`note\`, it can contradict the ticked boxes. Models and fallbacks are set before the first
 task and apply to the series only, including the tasks the dispatcher creates itself.
+In a project that lands through pull requests it also returns \`integration\`: every task starts from
+its \`branch\` (\`--base\`), the last command creates the \`--landing pr\` task that opens the pull
+request, and you never merge the job into the target branch yourself: a person merges the pull request.
+A sequential job there starts with \`timon pr branch <branch>\`: code and commit only in the
+\`worktree\` it returns (never in the shared checkout), move the branch by reference after each
+commit, and end with that same \`--landing pr\` task; \`integration.note\` gives the exact gestures.
 
 | \`plan.mode\` | what you do |
 |---------------|-------------|
@@ -1164,11 +1196,18 @@ another agent or runs a Kanban task, your brief is the scope: code here, no form
 `;
 }
 
+/** The headings every `Fehler/` note of the user's vault already uses. */
+const VAULT_NOTE_SECTIONS = 'Symptom, Ursache, Lösung, Geprüft durch'; // french-ok: the vault's own German note headings
+
 /** Optional: only when the user selected a vault (`TIMON_BRAIN_VAULT`). */
 function vaultSection(vault: string): string {
   return `- **Knowledge vault**: \`${vault}\` (markdown notes: decisions, project history, known pitfalls).
-  Search it before improvising on a subject. Prefer a vault search tool if you have one (for example
-  \`semantic_search\`), \`grep\` for an exact term, \`Read\` only on notes already identified.
+  Search it before improvising on a subject. Prefer a vault search tool if you have one
+  (\`vault_search\` with 2–4 exact words such as an error text or a file name; every word must match),
+  \`grep\` for an exact term, \`Read\` only on notes already identified. Never read the vault whole.
+  Once a fix is verified (test, CI, merge), keep the lesson: \`vault_propose\` ONE note under
+  \`Fehler/<3-7-search-words>.md\` with a first line \`Kurz: … Stichworte: …\` and the sections
+  ${VAULT_NOTE_SECTIONS}. A person approves it; no secrets in it.
 `;
 }
 
@@ -1838,13 +1877,26 @@ export function buildEffectivePrompt(
   return prompt;
 }
 
+/** Agents whose archive could not be written, warned once each: a full disk would log every event. */
+const agentLogFailures = new Set<string>();
+
 function appendAgentLog(agentName: string, entry: unknown): void {
-  mkdirSync(agentMemoryDir(agentName), { recursive: true });
-  // Output redaction (SECRETS-VAULT.md §7): `log.jsonl` is an archive that
-  // outlives the mission and travels — memory synthesis reads it, and it is the
-  // one agent file kept by `timon export` (AGENT_ARCHIVE_FILES). A token landing
-  // there is a leak with a long shelf life.
-  appendFileSync(agentLog(agentName), JSON.stringify(redactDeep(entry)) + '\n');
+  try {
+    mkdirSync(agentMemoryDir(agentName), { recursive: true });
+    // Output redaction (SECRETS-VAULT.md §7): `log.jsonl` is an archive that
+    // outlives the mission and travels — memory synthesis reads it, and it is the
+    // one agent file kept by `timon export` (AGENT_ARCHIVE_FILES). A token landing
+    // there is a leak with a long shelf life.
+    const maxBytes = Math.max(0, settingNum('TIMON_AGENT_LOG_MAX_MB')) * 1024 * 1024;
+    appendCappedLine(agentLog(agentName), JSON.stringify(redactDeep(entry)), maxBytes);
+    agentLogFailures.delete(agentName);
+  } catch (err) {
+    // An archive nothing reads back is never worth a mission's end handler,
+    // which runs right after this call (a full disk threw ENOSPC here).
+    if (agentLogFailures.has(agentName)) return;
+    agentLogFailures.add(agentName);
+    console.warn(`[memory] ${agentName}: log.jsonl not written: ${(err as Error).message}`);
+  }
 }
 
 export type SpawnOptions = {
@@ -2247,7 +2299,12 @@ async function spawnAgentNow(
  * relaunch and the steer restart, so none of them reads it as a crash.
  */
 function launchFailureCause(err: unknown): InterruptionReason | null {
-  return err instanceof CwdUnusableError || err instanceof ReviewNotIndependentError || err instanceof BackgroundCallWithdrawnError ? null : 'crash';
+  // Same for a path the fence refuses (`fencePreflight`): the thread's `fence_refused` names it.
+  // And for an `env node` CLI with no Node the host vouches for: a replay meets the same machine.
+  return err instanceof CwdUnusableError || err instanceof ReviewNotIndependentError || err instanceof BackgroundCallWithdrawnError
+    || err instanceof MissionFenceBlockedError || err instanceof NoTrustedNodeError
+    ? null
+    : 'crash';
 }
 
 /**
@@ -2298,7 +2355,13 @@ export class BackendExhaustedError extends Error {
  *  none) before giving the conversation back to the backend it was leaving. */
 const HANDOVER_START_TIMEOUT_MS = 120_000;
 
-type MissionLaunch = { spec: SpawnResult; proc: ChildProcessWithoutNullStreams; procEnv: NodeJS.ProcessEnv; missionToken: string };
+type MissionLaunch = {
+  spec: SpawnResult;
+  proc: ChildProcessWithoutNullStreams;
+  procEnv: NodeJS.ProcessEnv;
+  missionToken: string;
+  fence: MissionFenceOutcome | null;
+};
 
 /** The mission's attachments folder, made if missing; `null` when the home refuses it, the fence then leaving it closed. */
 function chatAttachmentsFolder(missionId: string): string | null {
@@ -2346,7 +2409,8 @@ export function missionFenceTarget(input: {
     // `workspace` exception of the fence.
     agentCwd: configuredAgentCwd(input.agentName),
     project: input.project || undefined,
-    account: instance.accountId ?? undefined,
+    // An account's folder, or the host's sign-in kept by Timon (`host-sign-in.ts`).
+    account: credentialAccountOf(input.backend) ?? undefined,
     providerPlugin: backendOwnerPlugin(input.backend) ?? undefined,
     // The folder `ctx.provider.scratch.profile` keeps for a profile without an account. An
     // account's mission keeps its sign-in in the account's own folder: its owner is a person,
@@ -2355,7 +2419,17 @@ export function missionFenceTarget(input: {
     gitDirs: git.dirs,
     pluginDirs: pluginPackageDirs(commandLines, TIMON_HOME),
     timonRead: attachments ? [attachments] : [],
+    // Read again from the agent's config file and the project's row, like
+    // `agentCwd`: the folders a person gave the agent or its project, each
+    // checked again at this launch.
+    extraDirs: missionExtraDirs(input.agentName, input.project || null),
   };
+}
+
+/** The agent's and its project's extra folders for `BuildSpawnOpts`, each checked again; nothing when there are none. */
+function extraDirsOpt(agentName: string, project: string | null, missionId: string): Pick<BuildSpawnOpts, 'extraDirs'> {
+  const dirs = missionExtraDirs(agentName, project, (message) => console.warn(`[agent] mission ${missionId.slice(0, 8)}: ${message}`));
+  return dirs.length > 0 ? { extraDirs: dirs } : {};
 }
 
 /** Builds the backend's command and spawns it, confined and with the
@@ -2380,7 +2454,7 @@ async function launchMissionProcess(
   const seal = trust === 'core' ? null : openLaunchSeal(missionId, backend.name, spawnOpts, () => missionApiToken(missionId));
   // Before `buildSpawn`: a provider may move the account's keychain entry there, which only
   // a fenced launch needs (`mission-fence-state.ts`). Released however the launch ends.
-  const account = splitBackendInstance(backend.name).accountId;
+  const account = credentialAccountOf(backend.name);
   const project = cfg.project ?? projectFromCwd(cfg.cwd) ?? undefined;
   const fenced = account !== null && missionFenceExpected({ agent: agentName, ...(project ? { project } : {}) });
   const prepared = prepareMissionLaunch(missionId, { account, fenced });
@@ -2394,6 +2468,13 @@ async function launchMissionProcess(
   } finally {
     prepared();
   }
+}
+
+/** How the daemon's runtime is checked before a launch; replaced by a test to simulate a runtime that fails. */
+let daemonNodeCheck: () => DaemonNodeCheck = () => checkDaemonNode();
+
+export function setDaemonNodeCheckForTest(check: (() => DaemonNodeCheck) | null): void {
+  daemonNodeCheck = check ?? (() => checkDaemonNode());
 }
 
 async function spawnMissionProcess(
@@ -2438,6 +2519,19 @@ async function spawnMissionProcess(
   // a deny list must never swallow. Inert on the current scope launcher —
   // `host/isolation.ts` says why, at length.
   const backendBin = resolveBackendBin(host, spec.cmd);
+  // Chosen on the host, never from the PATH the mission sets (#1102): the machine's own `node`,
+  // else the daemon's runtime once checked, which the fence already opens to the mission. An npm
+  // CLI (`#!/usr/bin/env node`) is started with it, so no PATH entry decides what runs the CLI.
+  const node = chooseLaunchNode({
+    platform: host.platform,
+    findNode: () => host.bin('node'),
+    // Only Electron's binary is no `node`: a daemon run from sources IS on the right one.
+    selfExecutable: process.versions.electron ? process.execPath : undefined,
+    runtime: daemonNodeCheck,
+  });
+  // No `node` chosen: an `env node` CLI is refused rather than left to its line, which
+  // would take the first `node` of the mission's PATH (#1102, iteration 4).
+  const interpreter = launchInterpreter(backendBin, node, host.platform, backend.name);
   const project = cfg.project ?? projectFromCwd(cwd) ?? '';
   // The fence (`resources.ts`) is the innermost wrapper: what it needs beyond
   // the working directory is the mission's identity, from which it reopens
@@ -2449,6 +2543,7 @@ async function spawnMissionProcess(
     backend: backend.name,
     timonHome: TIMON_HOME,
     nestedSandbox: nestedSandboxOf(backend.name),
+    interpreter,
     ...missionFenceTarget({ missionId, agentName, project, backend: backend.name, cwd: cwd ?? null, mcpServers: cfg.mcp_servers ?? [] }),
   });
   // Vault slice computed HERE so the inject journal (§8 / §12.8) records the
@@ -2468,7 +2563,7 @@ async function spawnMissionProcess(
   // under nvm or `%APPDATA%\npm` runs `env node`, and the CLI starts Timon's MCP servers
   // as `node <script>` — with the service's PATH, neither found one (tester report, macOS).
   // From the resolved binary, never `launch.cmd`: under the resource guard that is the wrapper.
-  const procEnv = withLaunchPath(missionEnv({
+  const launchEnv = withLaunchPath(missionEnv({
     missionId,
     agentName,
     specEnv: spec.env,
@@ -2482,10 +2577,11 @@ async function spawnMissionProcess(
   }), {
     platform: host.platform,
     binary: backendBin,
-    findNode: () => { try { return host.bin('node'); } catch { return null; } },
-    // Only Electron's binary is no `node`: a daemon run from sources IS on the right one.
-    selfExecutable: process.versions.electron ? process.execPath : undefined,
+    // The same `node` the CLI is started with, for the MCP servers it starts as `node <script>`.
+    node,
   });
+  // A native build started in place of its npm launcher (C1 `npmNative`) gets what the launcher gave it.
+  const procEnv = withNpmNativeEnv(launchEnv, backendBin) ?? launchEnv;
   if (launch.fence?.state === 'fenced') {
     // A `mktemp` lands in the mission's own folder, not in a /tmp every other
     // mission shares. And a CLI that updates itself writes where the fence
@@ -2503,10 +2599,26 @@ async function spawnMissionProcess(
     // to the MCP servers it starts (claude, grok), or the names to pass
     // (codex, `serializeCodexMcpToml`).
     if (launch.fence.packageCacheDir) Object.assign(procEnv, packageCacheEnv(launch.fence.packageCacheDir));
+    // A path of the Timon home the CLI is told to use and the fence keeps from it would only
+    // come back as `Operation not permitted`, turn after turn, until the breaker sidelines the
+    // backend (TIM-0159). Refused here instead, naming the fence, the path and the setting.
+    const needs = launchFenceNeeds({ cmd: backendBin, args: spec.args, env: spec.env, cwd, workspace: launch.fence.workspace }, TIMON_HOME);
+    const missing = fencePreflight(launch.fence.policy, needs);
+    if (missing) {
+      releaseFencePolicy(launch.fence);
+      const refusal = fenceRefusal({
+        path: missing.path, access: missing.access, stage: 'launch', policy: launch.fence.policy,
+        mechanism: launch.fence.mechanism, missionId, agent: agentName, backend: backend.name,
+        timonHome: TIMON_HOME, dropped: missing.dropped,
+      });
+      logFenceRefused(missionId, refusal, missing.why);
+      throw new MissionFenceBlockedError(refusal);
+    }
   }
   // Issued once: a second call would revoke the row the first one handed out.
   const missionToken = seal ? seal.token() : procEnv.TIMON_API_TOKEN ?? '';
-  // Nothing awaited since: a third party's program is still the file checked for this launch.
+  // Nothing awaited since: a pinned program (a third party's, or one whose identity was checked) is
+  // still the file checked for this launch.
   assertSpawnPinned(spec);
   beforeLaunch?.();
   // The fence decision above saw the person; the child's own events (exit, the wake it
@@ -2536,7 +2648,7 @@ async function spawnMissionProcess(
   // The move of an account's keychain entry too: recorded in the tick of the spawn, so a process that
   // may write the entry is seen by any delete that comes after it (`mission-fence-state.ts`).
   recordMissionFence(missionId, proc, launch.fence?.state === 'fenced', {
-    account: splitBackendInstance(backend.name).accountId,
+    account: credentialAccountOf(backend.name),
     credentialStoreWritable: launch.fence?.state === 'fenced' && launch.fence.credentialStoreWritable,
   });
   // P16a: an unattended run without a fence (Windows `warn`) says UNFENCED in its thread.
@@ -2556,7 +2668,7 @@ async function spawnMissionProcess(
       proc.once('error', reject);
     });
   }
-  return { spec, proc, procEnv, missionToken };
+  return { spec, proc, procEnv, missionToken, fence: launch.fence };
 }
 
 /**
@@ -2856,6 +2968,8 @@ async function spawnTurn(args: {
     cfg,
     missionId,
     memoryDir,
+    // A mission that reads no file is handed no folder either.
+    ...(readOnlyTools ? {} : extraDirsOpt(agentName, cfg.project ?? projectFromCwd(cfg.cwd) ?? null, missionId)),
     // A backend that cannot use Timon's MCP servers is not handed them.
     ...(backendCapabilities(backend.name).timonMcp ? {} : { timonMcp: false }),
     ...(readOnlyTools ? { readOnlyTools: true } : {}),
@@ -2907,6 +3021,7 @@ async function spawnTurn(args: {
     spans: loadSpanState(missionId),
     permissionMode: cfg.permission_mode,
     beforeLaunch: args.beforeLaunch,
+    fence: launched?.fence ?? null,
   };
   running.set(missionId, agent);
   // The start is live: it counts as running from here, no longer as reserved.
@@ -3113,11 +3228,14 @@ async function spawnTurn(args: {
     // the provider bouncing.
     if (failed && agent.turnActive && !agent.interruptedBy
         && !agent.terminationIntent && !agent.sessionNotFound) {
+      // A path the fence refused, named in what the CLI wrote: the thread says so, and the breaker's line too.
+      const fenced = noteFenceRefusalIn(agent, agent.stderrTail ?? '');
+      if (!fenced) noteFenceSuspicionIn(agent, agent.stderrTail ?? '');
       const signature = sterileExitSignature(Date.now() - agent.turnSince);
       const trip = signature ? noteSterileTurn(agent.backend.name, signature) : null;
       if (trip) {
         agent.interruptedBy = 'backend_unavailable';
-        noteBackendUnavailable(trip);
+        noteBackendUnavailable(fenced ? { ...trip, fence: fenced } : trip);
       }
     }
     // A backend the breaker just sidelined must NOT go through the pause below:
@@ -3328,6 +3446,23 @@ async function spawnTurn(args: {
 }
 
 /**
+ * Waits out a process we already asked to stop (idle reaper, STOP, bounce,
+ * hung turn). Its entry stays in `running` until it exits: writing to it loses
+ * the message, and refusing because it is "still alive" made the chat spawn a
+ * twin mission on the same session (TIM-0167). Such an entry counts as dead,
+ * so the caller resumes the mission in place once it is gone. Returns the
+ * entry a message may use, or `stopping` when one still stands after the wait:
+ * a relaunch owns it (`switching`), or the process outlived the kill.
+ */
+async function outliveStoppingProcess(live: RunningAgent): Promise<RunningAgent | 'stopping' | undefined> {
+  if (live.switching) return 'stopping';
+  await stopProcessAndWait(live);
+  const next = running.get(live.missionId);
+  // Another message may have resumed the mission meanwhile: that process is the one to use.
+  return next?.terminationIntent ? 'stopping' : next;
+}
+
+/**
  * Outcome of a `sendToAgent`. The three cases used to be flattened into a
  * single `false`, and the HTTP caller translated it into a 404 "mission
  * not found": the chat deduced a dead conversation and restarted on a
@@ -3340,6 +3475,18 @@ async function spawnTurn(args: {
  *                       may attempt `respawnWithResume`.
  */
 export type SendOutcome = 'delivered' | 'turn_in_flight' | 'no_live_process';
+
+export type CompactionHook = {
+  isActive: (missionId: string) => boolean;
+  abort: (missionId: string, reason?: string) => boolean;
+};
+
+let compactionHook: CompactionHook | null = null;
+
+/** Registers the mission-compaction guard without creating a circular import at init time. */
+export function registerCompactionHook(hook: CompactionHook | null): void {
+  compactionHook = hook;
+}
 
 export async function sendToAgent(
   missionId: string,
@@ -3359,12 +3506,18 @@ export async function sendToAgent(
   // P13 §2 step 10: on a General mission only the turn module opens a turn; any other input is
   // stored as a system receipt and counts as accepted (callers never fall back to another path).
   if (generalGate(missionId, turn.general, input.replace(/\n+$/, ''), origin?.turn_retry !== undefined, origin) === 'queued') return 'delivered';
-  if (backendSwitches.has(missionId)) return 'turn_in_flight';
+  if (backendSwitches.has(missionId) || compactionHook?.isActive(missionId)) return 'turn_in_flight';
   // A new input starts a new turn: a replay still waiting would answer a
   // request nobody is asking any more.
   if (origin?.turn_retry === undefined) cancelTurnRetry(missionId);
   const cleaned = input.replace(/\n+$/, '');
-  const live = running.get(missionId);
+  let live = running.get(missionId);
+  // Only then: a turn that starts with no wait keeps its preparation synchronous.
+  if (live?.terminationIntent) {
+    const settled = await outliveStoppingProcess(live);
+    if (settled === 'stopping') return 'turn_in_flight';
+    live = settled;
+  }
   if (live) {
     if (live.backend.persistentProcess) {
       // Pool-aware via backendStillDry (ChatGPT pool-wide; other providers exact).
@@ -3665,7 +3818,9 @@ export async function respawnWithResume(
 ): Promise<boolean> {
   // P13 §2 step 10 (cf. `sendToAgent`): queued as a system receipt = accepted, nothing launched.
   if (generalGate(missionId, turn.general, message, origin?.turn_retry !== undefined, origin) === 'queued') return true;
-  if (running.get(missionId)) return false; // still alive → sendToAgent
+  if (backendSwitches.has(missionId) || compactionHook?.isActive(missionId)) return false;
+  const live = running.get(missionId);
+  if (live && (!live.terminationIntent || await outliveStoppingProcess(live))) return false; // still alive → sendToAgent
   const m = withOwnSession(dbApi.getMission(missionId));
   if (!m || (!m.session_id && !turn.replayContext)) return false;
   if (origin?.turn_retry === undefined) cancelTurnRetry(missionId);
@@ -4721,10 +4876,11 @@ export function describeKillOrigin(origin: KillOrigin): string {
  */
 export function killAgent(missionId: string, origin: KillOrigin): 'killed' | 'closed' | 'not_found' {
   cancelTurnRetry(missionId);
+  const abortedCompaction = compactionHook?.abort(missionId, 'mission killed') === true;
   const agent = running.get(missionId);
   if (!agent) {
     const m = dbApi.getMission(missionId);
-    if (!m || m.status !== 'running') return 'not_found';
+    if (!m || m.status !== 'running') return abortedCompaction ? 'killed' : 'not_found';
     // Write the reason before anything is killed so a daemon that dies
     // mid-stop does not restart a person's stop as a system death.
     if (origin.reason) dbApi.setMissionInterrupted(missionId, origin.reason);
@@ -4732,7 +4888,7 @@ export function killAgent(missionId: string, origin: KillOrigin): 'killed' | 'cl
     publishMissionComplete({ kind: 'mission_complete', missionId, status: 'terminated', exitCode: 0, reason });
     notifyParentOnComplete(missionId, 'terminated');
     console.warn(`[kill] mission ${missionId.slice(0, 8)} (${m.agent_name}) had no process — row closed, ${describeKillOrigin(origin)}`);
-    return 'closed';
+    return abortedCompaction ? 'killed' : 'closed';
   }
   // DB first: a crash between this write and the tree stop must still leave
   // the cause (for `user_stop`, never requeued — including after a restart).
@@ -5232,6 +5388,80 @@ function logBackendFailed(missionId: string, backendName: string, exitCode: numb
   }
 }
 
+/**
+ * Persisted trace of a path the mission fence refused, rendered as a notice in the
+ * thread: the event's payload is the structured `FenceRefusal`, the contract a card
+ * offering to open the folder reads. `why` says where the launch named the path.
+ */
+function logFenceRefused(missionId: string, refusal: FenceRefusal, why: string | null = null): void {
+  console.warn(`[fence] mission ${missionId.slice(0, 8)}: ${fenceRefusalMessage(refusal)}${why ? ` (${why})` : ''}`);
+  // The id and the offer of "Allow for this agent" (TODO #1162): the card reads them, the answer names the id.
+  withFenceGrantOffer(refusal);
+  const body = { type: 'fence_refused', ...refusal };
+  try {
+    const row = dbApi.insertEvent(missionId, 'fence_refused', body);
+    bus.publish({ kind: 'event', missionId, type: 'fence_refused', timestamp: row.timestamp, payload: body });
+  } catch (insertErr) {
+    console.warn(`[agent] could not record the fence refusal: ${(insertErr as Error).message}`);
+  }
+}
+
+/**
+ * The fence refusal a bounced turn's output names, recorded once per path and
+ * process. Null when the launch was not fenced, or when nothing in the output
+ * is a path the fence refuses and the daemon may reach (`fenceRefusalInOutput`).
+ */
+function noteFenceRefusalIn(agent: RunningAgent, output: string): FenceRefusal | null {
+  const fence = agent.fence;
+  if (fence?.state !== 'fenced') return null;
+  const found = fenceRefusalInOutput(output, fence.policy);
+  if (!found) return null;
+  const seen = agent.fenceRefusals ?? new Map<string, FenceRefusal>();
+  agent.fenceRefusals = seen;
+  const known = seen.get(found.path);
+  if (known) return known;
+  // A mission that walks the home (`find ~`) meets a refused folder at every step: a few notices
+  // say it, a hundred would bury the thread.
+  if (seen.size >= FENCE_REFUSALS_PER_PROCESS) return null;
+  const refusal = fenceRefusal({
+    ...found, stage: 'run', policy: fence.policy, mechanism: fence.mechanism, missionId: agent.missionId,
+    agent: agent.agentName, backend: agent.backend.name, timonHome: TIMON_HOME,
+  });
+  seen.set(found.path, refusal);
+  logFenceRefused(agent.missionId, refusal);
+  return refusal;
+}
+
+/** At most this many paths refused by the fence are said per process (`noteFenceRefusalIn`). */
+const FENCE_REFUSALS_PER_PROCESS = 5;
+
+/**
+ * A bounced turn whose output says "not permitted" without naming a path (codex:
+ * `Operation not permitted (os error 1)`), inside the fence: the thread names the
+ * fence and its setting once per process, as a suspicion (`fence_suspected`).
+ * Outside the launch's pre-flight nothing else would: no path, no refusal to check.
+ */
+function noteFenceSuspicionIn(agent: RunningAgent, output: string): FenceSuspicion | null {
+  const fence = agent.fence;
+  if (fence?.state !== 'fenced' || agent.fenceSuspected) return null;
+  const said = pathlessRefusalIn(output);
+  if (!said) return null;
+  agent.fenceSuspected = true;
+  const suspicion: FenceSuspicion = {
+    missionId: agent.missionId, agent: agent.agentName, backend: agent.backend.name,
+    mechanism: fence.mechanism, stage: 'run', said, setting: FENCE_SETTING,
+  };
+  console.warn(`[fence] mission ${agent.missionId.slice(0, 8)}: ${fenceSuspicionMessage(suspicion)}`);
+  const body = { type: 'fence_suspected', ...suspicion };
+  try {
+    const row = dbApi.insertEvent(agent.missionId, 'fence_suspected', body);
+    bus.publish({ kind: 'event', missionId: agent.missionId, type: 'fence_suspected', timestamp: row.timestamp, payload: body });
+  } catch (insertErr) {
+    console.warn(`[agent] could not record the fence suspicion: ${(insertErr as Error).message}`);
+  }
+  return suspicion;
+}
+
 export function isRunning(missionId: string): boolean {
   return running.has(missionId);
 }
@@ -5290,6 +5520,31 @@ function notifyParentOnComplete(
  *
  * Returns the number of processes signalled.
  */
+/** How many processes of `agentName` run now, with the configuration they were launched with. */
+export function runningCountForAgent(agentName: string): number {
+  let n = 0;
+  for (const ra of running.values()) if (ra.agentName === agentName) n++;
+  return n;
+}
+
+/**
+ * Stops the process of one mission so that its next turn starts a new one,
+ * resuming the same conversation: the fence of a process is fixed when it
+ * starts, so a folder opened since only reaches a new process. Resolves once
+ * the process is gone (or after `waitMs`), true when there was one.
+ */
+export async function restartMissionProcess(missionId: string, waitMs = 10_000): Promise<boolean> {
+  const ra = running.get(missionId);
+  if (!ra) return false;
+  ra.terminationIntent = 'stopped'; // a relaunch, not an error
+  ra.handle.kill('SIGTERM');
+  const deadline = Date.now() + waitMs;
+  while (running.get(missionId) === ra && Date.now() < deadline) {
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  return true;
+}
+
 export function killRunningForAgent(agentName: string): number {
   let n = 0;
   for (const [missionId, ra] of running) {
@@ -5855,6 +6110,18 @@ export type AgentSummary = {
   reasoning_effort: string | null;
   /** `plugin:<id>` when a plugin created the agent, null otherwise. */
   created_by: string | null;
+  /** Folders outside `cwd` its missions may read or write (`agent-extra-dirs.ts`), as stored. */
+  extra_dirs: AgentExtraDir[];
+  /** Whether a person let this agent control the host's screen, mouse and keyboard. */
+  computer_use: boolean;
+  /** Applications the agent may control while computer use is on, each with the mode it is driven in. */
+  computer_use_apps: ComputerUseApp[];
+  /** 'background' = accessibility only, the user's screen, mouse and keyboard are never touched. */
+  computer_use_mode: ComputerUseMode;
+  /** Every application is allowed but the excluded ones; only a person turns it on. */
+  computer_use_all_apps: boolean;
+  /** Never driven while `computer_use_all_apps` is on; the defaults until a person edits them. */
+  computer_use_excluded_apps: string[];
 };
 
 export type AgentDetails = AgentSummary & { system_prompt: string };
@@ -5900,6 +6167,12 @@ export function getAgent(name: string): AgentDetails | null {
     directives: cfg.directives ?? null,
     reasoning_effort: cfg.reasoningEffort ?? null,
     created_by: cfg.created_by ?? null,
+    extra_dirs: storedExtraDirs(cfg),
+    computer_use: cfg.computer_use === true,
+    computer_use_apps: storedComputerUseApps(cfg),
+    computer_use_mode: storedComputerUseMode(cfg),
+    computer_use_all_apps: storedComputerUseAllApps(cfg),
+    computer_use_excluded_apps: storedComputerUseExcludedApps(cfg),
   };
 }
 
@@ -5945,7 +6218,7 @@ function changedConfigKeys(before: AgentConfig, after: AgentConfig): string[] {
     .sort();
 }
 
-function publishAgentUpdated(name: string, changed: readonly string[], previousName: string | null = null): void {
+export function publishAgentUpdated(name: string, changed: readonly string[], previousName: string | null = null): void {
   if (changed.length === 0) return;
   const agent = agentEventSnapshot(name);
   if (agent) bus.publish({ kind: 'agent_updated', agent, changed, previousName });
@@ -5987,7 +6260,7 @@ export function upsertAgent(input: {
     // them would take the delegation rights away without anyone asking.
     // The mascot look and the avatar mode are picked elsewhere too
     // (onboarding, the Avatar tab, `agent_update look`, `agent_set_look`).
-    for (const key of ['reports_to', 'team', 'orchestrator', 'orchestrates', 'directives', 'created_by', 'uid', 'look', 'avatar'] as const) {
+    for (const key of ['reports_to', 'team', 'orchestrator', 'orchestrates', 'directives', 'created_by', 'uid', 'look', 'avatar', 'extra_dirs', 'computer_use', 'computer_use_apps', 'computer_use_mode', 'computer_use_all_apps', 'computer_use_excluded_apps'] as const) {
       if (!(key in config) && current[key] !== undefined) (config as Record<string, unknown>)[key] = current[key];
     }
   }
@@ -6956,6 +7229,12 @@ export function listAgents(): AgentSummary[] {
       directives: cfg.directives ?? null,
       reasoning_effort: cfg.reasoningEffort ?? null,
       created_by: cfg.created_by ?? null,
+      extra_dirs: storedExtraDirs(cfg),
+      computer_use: cfg.computer_use === true,
+      computer_use_apps: storedComputerUseApps(cfg),
+      computer_use_mode: storedComputerUseMode(cfg),
+      computer_use_all_apps: storedComputerUseAllApps(cfg),
+      computer_use_excluded_apps: storedComputerUseExcludedApps(cfg),
     });
   }
   return out;
@@ -7797,12 +8076,15 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     } else if (sterile) {
       // The CLI said so itself: the next choice of a default or fallback backend skips it.
       if (agent.authFailed) noteProviderSignedOut(agent.backend.name);
+      const output = `${resultFailureText(payload)}\n${agent.stderrTail ?? ''}`;
+      const fenced = noteFenceRefusalIn(agent, output);
+      if (!fenced) noteFenceSuspicionIn(agent, output);
       const trip = noteSterileTurn(
         agent.backend.name, sterile, Date.now(), agent.authFailed ? 'auth' : 'burst',
       );
       if (trip) {
         agent.interruptedBy = 'backend_unavailable';
-        noteBackendUnavailable(trip);
+        noteBackendUnavailable(fenced ? { ...trip, fence: fenced } : trip);
       }
     } else if (transient) {
       // A turn the provider dropped got nowhere: it does not break the burst
@@ -7811,6 +8093,12 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       // A turn that got somewhere breaks the burst, and proves the sign-in.
       noteProductiveTurn(agent.backend.name);
       noteProviderSignedIn(agent.backend.name);
+    }
+    // A turn that failed after getting somewhere (codex's `turn.failed`, which is never sterile)
+    // still names what the fence refused, or suspects it of a refusal naming no path (TODO #1167).
+    if (!sterile && (payload as { is_error?: unknown } | null)?.is_error === true) {
+      const output = `${resultFailureText(payload)}\n${agent.stderrTail ?? ''}`;
+      if (!noteFenceRefusalIn(agent, output)) noteFenceSuspicionIn(agent, output);
     }
   }
   // A failed turn judged transient carries the verdict in its own `result`, and
@@ -7887,6 +8175,12 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // to fail it — `recordSpans` swallows everything (§12.1).
   recordSpans(agent.backend, agent.spans, stored === payload ? ev : { type, payload: stored }, row.id);
   if (type === 'assistant') journalDirectSkillReads(agent.missionId, payload);
+  // A path the fence refused, in what a tool printed: the turn goes on, but the thread names the fence
+  // right after the output that met it, instead of only when a turn bounces (TODO #1167). Outside a
+  // turn a tool output is history, not something this process just met.
+  if (type === 'user' && agent.turnActive && agent.fence?.state === 'fenced') {
+    for (const text of toolResultTexts(payload)) if (noteFenceRefusalIn(agent, text)) break;
+  }
   if (type === 'result') {
     // Every attempt of a logical turn shares the turn's end (max of attempts),
     // including across the hour boundary (10:59 → 11:01 → one entry).

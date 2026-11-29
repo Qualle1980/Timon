@@ -2,9 +2,19 @@
   "desktop": {
     "menu": {
       "newWindow": "Nouvelle fenêtre",
+      "view": "Présentation",
+      "zoomReset": "Taille réelle",
+      "zoomIn": "Zoom avant",
+      "zoomOut": "Zoom arrière",
       "open": "Ouvrir {appName}",
       "daemon": "Daemon : {state, select, running {en marche} other {injoignable}} ({origin})",
       "quit": "Quitter"
+    },
+    "contextMenu": {
+      "cut": "Couper",
+      "copy": "Copier",
+      "paste": "Coller",
+      "selectAll": "Tout sélectionner"
     },
     "tray": {
       "iconMissing": "L’icône de la zone de notification n’a pas pu être chargée.",

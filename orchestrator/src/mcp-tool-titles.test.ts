@@ -22,7 +22,7 @@ const TITLED = [
   'ui_routes', 'ui_navigate', 'nav_get', 'nav_propose',
   // mcp-tools-agents.mjs
   'agent_update', 'agent_delete', 'agent_trash_list', 'agent_trash_restore', 'agent_rename',
-  'agent_set_scope', 'agent_doc_list', 'agent_doc_get', 'agent_doc_put', 'agent_doc_rm', 'backends_list',
+  'agent_set_scope', 'agent_doc_list', 'agent_doc_get', 'agent_doc_put', 'agent_doc_rm', 'agent_extra_dirs', 'backends_list',
   'skill_list', 'skill_get', 'skill_attachment_list', 'skill_attach', 'skill_detach', 'skill_resolve', 'skill_reads',
   'skill_put', 'skill_rm', 'mcp_server_list', 'mcp_server_get', 'mcp_server_put', 'mcp_server_rm',
   // mcp-tools-general.mjs (P13 S3b)
@@ -34,7 +34,7 @@ const TITLED = [
   'mission_reindex', 'trace_backfill',
   // mcp-tools-kanban.mjs
   'kanban_get', 'kanban_attach_series', 'series_fallback_clear', 'series_role_clear', 'worktree_info', 'worktree_create',
-  'worktree_dispose', 'pr_open', 'pipeline_list', 'pipeline_get', 'pipeline_create', 'pipeline_run',
+  'worktree_dispose', 'pr_open', 'pr_land', 'pr_branch', 'pipeline_list', 'pipeline_get', 'pipeline_create', 'pipeline_run',
   'pipeline_run_status', 'pipeline_delete', 'routine_list', 'routine_create', 'routine_update',
   'routine_delete',
   // mcp-tools-projects.mjs
@@ -46,6 +46,8 @@ const TITLED = [
   'health', 'backup_status', 'backup_enable',
   // mcp-tools-widgets.mjs
   'widgets_get', 'widgets_propose', 'widgets_preset_save',
+  // mcp-tools-computer-use.mjs
+  'computer_use_propose',
   // mcp-tools-islands.mjs
   'islands_get', 'islands_propose', 'islands_preset_save', 'islands_arrangements_list', 'islands_arrangement_save',
   // mcp-tools-onboarding.mjs

@@ -1,5 +1,5 @@
 {
-  "apiVersion": 17,
+  "apiVersion": 20,
   "clientContext": {
     "api": {
       "type": "function",
@@ -175,6 +175,46 @@
       "useSyncExternalStore": {
         "type": "export",
         "since": 1
+      },
+      "Children": {
+        "type": "export",
+        "since": 20
+      },
+      "forwardRef": {
+        "type": "export",
+        "since": 20
+      },
+      "isValidElement": {
+        "type": "export",
+        "since": 20
+      },
+      "startTransition": {
+        "type": "export",
+        "since": 20
+      },
+      "use": {
+        "type": "export",
+        "since": 20
+      },
+      "useActionState": {
+        "type": "export",
+        "since": 20
+      },
+      "useDeferredValue": {
+        "type": "export",
+        "since": 20
+      },
+      "useImperativeHandle": {
+        "type": "export",
+        "since": 20
+      },
+      "useOptimistic": {
+        "type": "export",
+        "since": 20
+      },
+      "useTransition": {
+        "type": "export",
+        "since": 20
       }
     },
     "react-dom.js": {
@@ -679,6 +719,62 @@
       "useUpdateDialog": {
         "type": "export",
         "since": 17
+      },
+      "useJobDialog": {
+        "type": "export",
+        "since": 19
+      },
+      "usePublishDialog": {
+        "type": "export",
+        "since": 19
+      },
+      "useGitStackProject": {
+        "type": "export",
+        "since": 19
+      },
+      "GitStackProjectPicker": {
+        "type": "export",
+        "since": 19
+      },
+      "useTodoOpener": {
+        "type": "export",
+        "since": 19
+      },
+      "useProjectSettings": {
+        "type": "export",
+        "since": 19
+      },
+      "useWidgetCount": {
+        "type": "export",
+        "since": 19
+      },
+      "useWidgetAttention": {
+        "type": "export",
+        "since": 19
+      },
+      "useWidgetMenu": {
+        "type": "export",
+        "since": 19
+      },
+      "useWidgetInFront": {
+        "type": "export",
+        "since": 19
+      },
+      "useFenceGrant": {
+        "type": "export",
+        "since": 19
+      },
+      "onAccountChange": {
+        "type": "export",
+        "since": 20
+      },
+      "useAgentFolders": {
+        "type": "export",
+        "since": 20
+      },
+      "usePullRequestDialog": {
+        "type": "export",
+        "since": 20
       }
     },
     "api.js": {

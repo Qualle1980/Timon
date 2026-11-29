@@ -399,6 +399,7 @@ test('every production oneShotPrompt / librarian / closure caller is guarded or 
   const nonBackground = new Set([
     join(srcRoot, 'summary.ts'), // oneShotPrompt definition + summarizeMission / switch
     join(srcRoot, 'memory-backfill.ts'), // HTTP person backfill only
+    join(srcRoot, 'forge-conflicts.ts'), // POST .../forge-conflicts/:id/suggest, asked by a person
   ]);
 
   const backgroundFiles = new Set([

@@ -264,6 +264,11 @@
       "description": "Delay after a task closes before its worktree becomes a candidate. Gives the merger and the following doc task time to work in it.",
       "unit": "min"
     },
+    "TIMON_WORKTREE_ADD_STALL_MS": {
+      "label": "Worktree creation without progress",
+      "description": "2 min by default. Creating a task's worktree may take as long as git keeps reporting its checkout progress, as on a large repository or a disk slowed down by an antivirus. Past this delay without any progress, git and the processes it started are stopped, the half-made worktree is removed (its branch is kept) and the task is blocked with the reason.",
+      "unit": "ms"
+    },
     "TIMON_PERMISSION_AUTONOMOUS_TIMEOUT_MS": {
       "label": "Delay before auto-deny (autonomous missions)",
       "description": "SHORT delay, for an Allow / Deny card (forms have their own delay), applied when nobody could be notified on their phone (Web Push not configured, no subscription, send failed): the assumption \"nobody will click\" holds, and leaving a night agent hanging is pointless. Past this delay the request is denied with a message inviting the agent to pick an alternative. If the push was delivered, \"Delay before auto-deny (human notified)\" applies instead. Chat missions are NEVER auto-resolved.",
@@ -540,6 +545,10 @@
       "label": "MCP tools allowed without asking",
       "description": "Comma-separated tool names (mcp__server__tool) any agent may call without an Allow/Deny card. List read-only tools only: a write stays behind a decision."
     },
+    "TIMON_MCP_STDIO_BRIDGE": {
+      "label": "Run MCP servers with variables outside the agent",
+      "description": "On: a local (stdio) MCP server that has environment variables is started by Timon itself and reached by the agent through Timon, so its variables are never written into the agent's configuration; if it cannot start, the agent runs without it. Agents that cannot reach an MCP server through Timon yet, such as opencode and Hermes, start it themselves, with its variables, as when this is off. Off: the agent's tool starts it as before, its variables written in its configuration."
+    },
     "TIMON_CHROME_PATH": {
       "label": "Chrome used to sign in from the built-in browser",
       "description": "Empty = Google Chrome, then Microsoft Edge, then Chromium, found automatically. Full path of the Chrome, Edge or Chromium to open for Sign in with Chrome (the file must be named like one of them); needed only when yours is installed somewhere unusual or as a snap or flatpak."
@@ -547,6 +556,10 @@
     "TIMON_LOG_SYSTEM_PROMPT": {
       "label": "Log the full system prompt",
       "description": "Debug: very verbose. Written to prompts-<day>.log in the tmp folder of the Timon home, not to the daemon log."
+    },
+    "TIMON_BROWSER_HOST_SERVICE": {
+      "label": "Built-in browser service on a server",
+      "description": "Linux, installed package, no desktop session (a server): installing the background service also installs a second one that runs the built-in browser with no window, so agents can browse with the app closed. Off: it is not installed, and the next service install or update removes it. Never installed on a machine with a desktop, where the Timon app runs the browser."
     },
     "TIMON_ORCH_URL": {
       "label": "Orchestrator URL for agents",

@@ -53,6 +53,7 @@ import { createTranslator } from '@/lib/plugin-translator';
 import { UiDocumentFrame, useUiDocument } from '@/components/chat/ui-document-block';
 import { uiDocumentUrl } from '@/lib/ui-documents';
 import { useSecretRequest } from '@/components/chat/secret-request-card';
+import { useFenceGrant } from '@/components/chat/fence-grant-card';
 import { useUpdateStatus } from '@/components/updates/update-status-context';
 import { useNotice, useNotices } from '@/components/notices/notice-context';
 import { useUpdateDialog } from '@/components/updates/update-dialog-context';
@@ -68,6 +69,7 @@ import { usePageToc } from '@/components/page-toc/page-toc-context';
 import { useAgentMascot } from '@/components/mascot/agent-mascot-context';
 import { useEmailCode } from '@/components/email-code/email-code-context';
 import { useLookStyler } from '@/components/mascot/look-styler/look-styler-context';
+import { useAgentFolders } from '@/components/agent-folders/agent-folders-context';
 import { useProviderPage } from '@/components/provider-page/provider-page-context';
 import { ProviderSection, ProviderSettingRow } from '@/components/provider-page/provider-section';
 import { useProviderRow } from '@/components/provider-list/provider-row-context';
@@ -87,6 +89,14 @@ import { DetailFrame } from '@/components/detail-frame';
 import { NavLink } from '@/components/nav-link';
 import { useKanbanCard } from '@/plugins-client/kanban/kanban-card-context';
 import { useTodoForm } from '@/plugins-client/kanban/todo-form-context';
+import { useJobDialog } from '@/plugins-client/kanban/job-dialog-context';
+import { usePublishDialog } from '@/plugins-client/kanban/publish-dialog-context';
+import { usePullRequestDialog } from '@/plugins-client/kanban/pull-request-dialog-context';
+import { GitStackProjectPicker, useGitStackProject } from '@/plugins-client/kanban/git-stack-project';
+import { useTodoOpener } from '@/plugins-client/kanban/todo-opener';
+import { useProjectSettings } from '@/components/project-settings-slot';
+import { useWidgetAttention, useWidgetCount, useWidgetInFront, useWidgetMenu } from '@/components/widget-host/widget-self';
+import { onAccountSwitch } from '@/lib/account-change';
 
 /** What `@timon/ui` exposes. One object, so `platform-globals` and the served
  *  module cannot list different members. */
@@ -121,6 +131,9 @@ export const UI_KIT = {
   // A secret an agent asks its user for (client API 15): what a
   // `chat.secret` occupant renders, and its two gestures.
   useSecretRequest,
+  // A path the mission fence refused, with the folder offered to the agent (client API 19):
+  // what a `chat.fence` occupant renders, and its answers (`allowProject` since API 20).
+  useFenceGrant,
   // Deprecated since client API 17: the `updates.banner` slot is no longer
   // painted, so this answers `null`. Kept so an API 15 plugin still loads.
   useUpdateStatus,
@@ -189,6 +202,23 @@ export const UI_KIT = {
   // The TO DO idea form (client API 15, `todo.form`), the twin of `useTaskForm`: the idea,
   // and the gestures (save, hand off to the orchestrator, finish, close).
   useTodoForm,
+  // A Kanban job's window (client API 19, `kanban.job.dialog`): the job, its links, and the
+  // way to its ideas and pilot mission.
+  useJobDialog,
+  // The "Publish on GitHub" window (client API 19, `forge.publish.dialog`): the text, where it
+  // goes, as which account, and the host's gestures, which go through the person's session.
+  usePublishDialog,
+  // The project a widget of the "Git" stack shows (client API 19): the chat's in a chat's
+  // rail, else the one picked once for the whole stack, and the picker that picks it.
+  useGitStackProject, GitStackProjectPicker,
+  // Opens a TO DO idea by its number in the product's form (client API 19); the caller
+  // paints `todoModal` where it stays mounted.
+  useTodoOpener,
+  // The project a `project.settings` row is painted for (client API 19).
+  useProjectSettings,
+  // What a widget hands its tab in a stack (client API 19): a count, a dot while something waits
+  // for the person, its header actions moved to the widget's menu, and whether it is in view.
+  useWidgetCount, useWidgetAttention, useWidgetMenu, useWidgetInFront,
   // The table of contents of a list page (client API 15, `page.toc`): its headings, the one
   // in view, and the jump to one.
   usePageToc,
@@ -201,6 +231,13 @@ export const UI_KIT = {
   // The mascot configurator (client API 15, `agent.lookstyler`): the look being edited, the
   // change, the agent's name and role, the states to try, the closed lists and a random look.
   useLookStyler,
+  // An agent's or a project's extra folders (client API 20, `agent.folders`): the rows, whose
+  // lists a folder may join, and the gestures (add, access, remove, the folder browser).
+  useAgentFolders,
+  // A pull request's detail window (client API 20, `kanban.pull.dialog`): the row, GitHub's
+  // page read through the daemon, `refresh`, the placed gestures and `run`, the check log and
+  // the diff; the occupant draws the window, the reads and the gestures stay the host's.
+  usePullRequestDialog,
   // The page of one provider (client API 16, `settings.provider.section`): the provider on
   // screen, its status, `refresh` and `back`; the frame the product's sections use, and
   // its row (a title and a status at the left, one action and a "…" menu at the right).
@@ -214,6 +251,9 @@ export const UI_KIT = {
   // The update window (client API 17, `updates.dialog`): the version, its highlights and
   // changelog, the download and the gestures of the step it is at.
   useUpdateDialog,
+  // The signed-in account became another one (client API 20): a module cache of what a
+  // plugin read from the daemon empties itself, as the product's own stores do. No id given.
+  onAccountChange: onAccountSwitch,
 };
 
 /**
