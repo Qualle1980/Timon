@@ -66,7 +66,7 @@ function claimedRun(): string {
 
 const hold = () => registerAdmissionSource('test-hold', () => ({ ok: false, code: 'low_memory', reason: 'Low memory: 900 MB of RAM free.', nextStep: 'Running work continues; new starts wait.' }));
 const GiB = 1024 * 1024 * 1024;
-/** (2200 - 1500) / 700 = one adaptive slot. */
+/** (2200 - 1000) / 700 = one adaptive slot. */
 const oneSlot = () => canSpawnMission({ platform: 'win32', loadavg: () => [0, 0, 0], fence: { state: 'ready', binary: '/f', abi: 6, seccomp: true }, freemem: () => 2200 * 1024 * 1024, totalmem: () => 15 * GiB, cpuPct: () => 5, commitPct: () => 40 });
 const endAll = async (): Promise<void> => {
   for (const row of dbApi.listRunningMissions()) killAgent(row.id, { source: 'test' });

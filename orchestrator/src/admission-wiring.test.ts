@@ -23,14 +23,14 @@ const GiB = 1024 * 1024 * 1024;
 test('win32 low RAM goes through precedence row 6 and the dispatcher records a launch_deferrals row (wrong: the low_memory short path without a row, D6)', () => {
   const adm = canSpawnMission({
     platform: 'win32', loadavg: idle, fence: ready, windowsUnattended: 'warn',
-    freemem: () => 1 * GiB, totalmem: () => 15 * GiB, cpuPct: () => 5, commitPct: () => 40,
+    freemem: () => 0.75 * GiB, totalmem: () => 15 * GiB, cpuPct: () => 5, commitPct: () => 40,
   });
   assert.equal(adm.ok, false);
   assert.equal(adm.code, 'low_memory');
   assert.ok(adm.refusal, 'a refusal the dispatcher can record');
   assert.equal(adm.refusal!.code, 'low_memory');
   assert.match(adm.refusal!.reason, /low memory/i);
-  assert.match(adm.refusal!.reason, /1024 MB/);
+  assert.match(adm.refusal!.reason, /768 MB/);
 
   const taskId = randomUUID();
   dbApi.createTask(taskId, 'A routine under memory pressure', 'adm-agent', { type: 'chore' });
@@ -47,7 +47,7 @@ test('win32 low RAM goes through precedence row 6 and the dispatcher records a l
 test('win32 without a fence under warn still defers on low RAM (wrong: the UNFENCED label skips the memory rule)', () => {
   const adm = canSpawnMission({
     platform: 'win32', loadavg: idle, fence: none, windowsUnattended: 'warn',
-    freemem: () => 1 * GiB, totalmem: () => 15 * GiB, cpuPct: () => 5, commitPct: () => 40,
+    freemem: () => 0.75 * GiB, totalmem: () => 15 * GiB, cpuPct: () => 5, commitPct: () => 40,
   });
   assert.equal(adm.ok, false);
   assert.equal(adm.code, 'low_memory');
@@ -73,11 +73,11 @@ test('hysteresis state lives across calls: a block is not lifted at the floor (w
     platform: 'win32', loadavg: idle, fence: ready, now: () => now, admissionState: holder,
     freemem: () => freeMb * 1024 * 1024, totalmem: () => 15 * GiB, cpuPct: () => 5, commitPct: () => 40,
   });
-  assert.equal(at(1400).code, 'low_memory');
+  assert.equal(at(900).code, 'low_memory');
   now += 60_000;
-  assert.equal(at(1700).code, 'low_memory', 'above the floor, under floor + hysteresis');
+  assert.equal(at(1300).code, 'low_memory', 'above the floor, under floor + hysteresis');
   now += 60_000;
-  assert.equal(at(2300).ok, true);
+  assert.equal(at(1500).ok, true);
 });
 
 test('linux keeps its loadavg path: the Windows RAM rule does not apply (wrong: adaptive floor on every platform)', () => {

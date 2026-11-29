@@ -90,6 +90,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/license/fingerprint.ts': 'S',
   'src/host/binary-path.ts': 'S',
   'src/host/commit-charge.ts': 'S', // L1 admission: one fixed Get-CimInstance query, cached, no window
+  'src/host/top-programs.ts': 'S', // L1 admission: one fixed tasklist / ps listing, cached, no window, only while a start waits for memory
   'src/host/fence.ts': 'S',
   'src/host/forge.ts': 'S',
   'src/host/gh.ts': 'S',

@@ -39,36 +39,36 @@ function run(samples: Array<Partial<AdmissionSample>>, limits: AdmissionLimits =
 
 const codeOf = (d: ReturnType<typeof decideAdmission>) => (d.result.ok ? 'ok' : d.result.code);
 
-test('defaults match the 15 GiB laptop values of the brief (wrong: a guessed or zero floor)', () => {
+test('defaults match the owner measurement of the 15 GiB laptop (2026-11-29) (wrong: a guessed or zero floor)', () => {
   assert.deepEqual(
     { ...DEFAULT_ADMISSION_LIMITS, cpuWindowMs: undefined },
     {
-      minFreeRamMb: 1500, hysteresisMb: 700, maxCommitPct: 88, resumeCommitPct: 82,
-      maxCpuPct: 90, resumeCpuPct: 75, minHoldMs: 20_000, reserveMb: 1500,
-      perWorkerMbDefault: 700, maxParallel: 4, cpuWindowMs: undefined,
+      minFreeRamMb: 1000, hysteresisMb: 400, maxCommitPct: 88, resumeCommitPct: 82,
+      maxCpuPct: 90, resumeCpuPct: 75, minHoldMs: 20_000, reserveMb: 1000,
+      minHeadroomAfterStartMb: 500, perWorkerMbDefault: 700, maxParallel: 3, cpuWindowMs: undefined,
     },
   );
   // null in the config means "the default", not "off".
-  assert.equal(admissionLimits({ minFreeRamMb: null }).minFreeRamMb, 1500);
+  assert.equal(admissionLimits({ minFreeRamMb: null }).minFreeRamMb, 1000);
   assert.equal(admissionLimits({ minFreeRamMb: 3000 }).minFreeRamMb, 3000);
-  assert.equal(admissionLimits(undefined).maxParallel, 4);
+  assert.equal(admissionLimits(undefined).maxParallel, 3);
 });
 
 test('RAM: blocks under the floor and does not flip back at the floor itself (wrong: one threshold, flapping)', () => {
   const d = run([
-    { at: 0, freeRamMb: 1400 },
-    { at: 30_000, freeRamMb: 1600 }, // above the floor, below floor + hysteresis
-    { at: 60_000, freeRamMb: 2150 }, // still below 1500 + 700
-    { at: 90_000, freeRamMb: 2200 }, // resume point reached, hold long over
+    { at: 0, freeRamMb: 900 },
+    { at: 30_000, freeRamMb: 1100 }, // above the floor, below floor + hysteresis
+    { at: 60_000, freeRamMb: 1350 }, // still below 1000 + 400
+    { at: 90_000, freeRamMb: 1400 }, // resume point reached, hold long over
   ]);
   assert.deepEqual(d.map(codeOf), ['low_memory', 'low_memory', 'low_memory', 'ok']);
   assert.match(d[0]!.result.ok ? '' : d[0]!.result.reason ?? '', /low memory/i);
-  assert.match(d[0]!.result.ok ? '' : d[0]!.result.reason ?? '', /1400 MB/);
+  assert.match(d[0]!.result.ok ? '' : d[0]!.result.reason ?? '', /900 MB/);
 });
 
 test('RAM: the hold time keeps a fresh block even when memory comes back at once (wrong: no minimum hold)', () => {
   const d = run([
-    { at: 0, freeRamMb: 1000 },
+    { at: 0, freeRamMb: 800 },
     { at: 5_000, freeRamMb: 9000 },
     { at: 19_999, freeRamMb: 9000 },
     { at: 20_000, freeRamMb: 9000 },
@@ -123,15 +123,15 @@ test('CPU unknown (first sample, no delta yet) never blocks (wrong: null read as
 });
 
 test('capacity uses the default need until something is measured (wrong: fixed slot count)', () => {
-  // (5000 - 1500) / 700 = 5 -> clamp to maxParallel 4.
-  const [a] = run([{ freeRamMb: 5000, running: 3 }]);
-  assert.equal(a!.info.allowedParallel, 4);
+  // (5000 - 1000) / 700 = 5 -> clamp to maxParallel 3.
+  const [a] = run([{ freeRamMb: 5000, running: 2 }]);
+  assert.equal(a!.info.allowedParallel, 3);
   assert.equal(a!.info.perWorkerMb, 700);
   assert.equal(a!.result.ok, true);
-  const [b] = run([{ freeRamMb: 5000, running: 4 }]);
+  const [b] = run([{ freeRamMb: 5000, running: 3 }]);
   assert.equal(codeOf(b!), 'slot_busy');
   // Never below one: an idle machine with little headroom still starts one.
-  const [c] = run([{ freeRamMb: 1600, running: 0 }]);
+  const [c] = run([{ freeRamMb: 1500, running: 0 }]);
   assert.equal(c!.info.allowedParallel, 1);
   assert.equal(c!.result.ok, true);
 });
@@ -143,7 +143,7 @@ test('capacity follows the MEASURED need of the running workers (wrong: the defa
     { at: 30_000, freeRamMb: 6000, running: 2 },
   ]);
   assert.ok(d[1]!.info.perWorkerMb > 1000, `measured need ${d[1]!.info.perWorkerMb}`);
-  // (6000 - 1500) / ~1500 = 3 slots, not the 6 the default would give.
+  // (6000 - 1000) / ~1500 = 3 slots, not the 7 the default would give.
   assert.equal(d[1]!.info.allowedParallel, 3);
   // A sample can also carry the measured value itself (a source that knows it).
   const [m] = run([{ freeRamMb: 6000, running: 1, workerMb: 2250 }]);
@@ -244,7 +244,7 @@ test('maxParallel 0 never refuses an idle machine (wrong: allowedParallel 0)', (
 test('reservations: a start counts from the admission decision until it is released (wrong: two parallel starts both see the last slot)', async () => {
   const { reserveStart, pendingStartCount, currentAdmission } = await import('./admission.js');
   const deps = { platform: 'win32' as const, freemem: () => 2200 * 1024 * 1024, totalmem: () => 15_000 * 1024 * 1024, cpuPct: () => 5, commitPct: () => 40 };
-  // (2200 - 1500) / 700 = 1 slot.
+  // (2200 - 1000) / 700 = 1 slot.
   const base = pendingStartCount();
   const check = () => currentAdmission(deps, 0, { reserved: pendingStartCount() - base });
   assert.equal(check().ok, true);
@@ -267,7 +267,7 @@ test('a reservation takes a slot but is no measured worker (wrong: 1 worker + 1 
   ]);
   assert.equal(alone!.info.perWorkerMb, 2000);
   assert.equal(reserved!.info.perWorkerMb, 2000, 'the need is per LIVE worker');
-  // floor((8000 - 1500) / 2000) = 3 slots: 1 running + 1 reserved leaves one.
+  // floor((8000 - 1000) / 2000) = 3 slots: 1 running + 1 reserved leaves one.
   assert.equal(reserved!.info.allowedParallel, 3);
   assert.equal(reserved!.result.ok, true);
   const [full] = run([{ running: 1, reserved: 2, freeRamMb: 8000 }], L, reserved!.state);
