@@ -20,6 +20,7 @@ import { config } from './config/load.js';
 import { LaunchRefusedError, decideLaunch, type AdmissionResult, type LaunchRefusal } from './launch-boundary.js';
 import { commitChargePct } from './host/commit-charge.js';
 import { DEFAULT_ADMISSION_LIMITS, type AdmissionLimits } from './admission-defaults.js';
+import { programHint, topProgramsByRam, type ProgramRam } from './host/top-programs.js';
 
 const MB = 1024 * 1024;
 
@@ -82,6 +83,8 @@ export type AdmissionInfo = {
   perWorkerMb: number;
   allowedParallel: number;
   running: number;
+  /** The start is held back for memory: the RAM floor, or slots the free RAM limits below maxParallel. */
+  heldForMemory: boolean;
 };
 
 /** One signal with hysteresis: block at once, release only past `resume` AND after the hold. */
@@ -99,6 +102,18 @@ function median(values: number[]): number {
 
 const RUNNING_CONTINUES = 'Running work continues; new starts wait';
 const round = (n: number): string => n.toFixed(0);
+
+/**
+ * The next step of a start held back for memory. With `programs` (the biggest
+ * running programs, "chrome 2.2 GB, Code 2.1 GB") the owner knows what he
+ * could close; without, the sentence stays the same minus the list.
+ */
+function memoryNextStep(kind: 'floor' | 'slots', programs: string | null): string {
+  const close = programs ? `Close a program you do not need: ${programs}.` : 'Close a program you do not need, or lower host.resources.minFreeRamMb.';
+  return kind === 'floor'
+    ? `${RUNNING_CONTINUES} until memory frees up. ${close}`
+    : `${RUNNING_CONTINUES} until a running mission ends or memory frees up. ${programs ? `To make room, close a program you do not need: ${programs}.` : 'To make room, close a program you do not need.'}`;
+}
 
 export function decideAdmission(
   sample: AdmissionSample,
@@ -149,6 +164,7 @@ export function decideAdmission(
   const info: AdmissionInfo = {
     freeRamMb: sample.freeRamMb, cpuPct: cpuSmoothed, commitPct: sample.commitPct,
     commit: commitKnown ? 'known' : 'unknown', perWorkerMb: Math.round(need), allowedParallel, running: sample.running,
+    heldForMemory: false,
   };
 
   const reserved = Math.max(0, sample.reserved ?? 0);
@@ -160,8 +176,9 @@ export function decideAdmission(
         ? `Low memory: ${round(sample.freeRamMb)} MB of RAM free, below the ${floor} MB floor (new starts resume from ${floor + limits.hysteresisMb} MB).`
         // Hysteresis: back above the floor, but not yet recovered far enough.
         : `Low memory: ${round(sample.freeRamMb)} MB of RAM free, recovering after a drop below the ${floor} MB floor (new starts resume from ${floor + limits.hysteresisMb} MB).`,
-      nextStep: `${RUNNING_CONTINUES} until memory frees up; close other programs or lower host.resources.minFreeRamMb.`,
+      nextStep: memoryNextStep('floor', null),
     };
+    info.heldForMemory = true;
   } else if (commitKnown && commit.blocked) {
     result = {
       ok: false, code: 'low_commit',
@@ -175,11 +192,17 @@ export function decideAdmission(
       nextStep: `${RUNNING_CONTINUES} until the CPU calms down.`,
     };
   } else if (!sample.slotExempt && sample.running + reserved >= allowedParallel) {
+    // Below maxParallel only because the free RAM allows no more: closing a program helps.
+    const byMemory = allowedParallel < limits.maxParallel;
+    const busy = `${sample.running} running${reserved ? `, ${reserved} starting` : ''}`;
     result = {
       ok: false, code: 'slot_busy',
-      reason: `All ${allowedParallel} worker slot(s) the free memory allows are in use (${sample.running} running${reserved ? `, ${reserved} starting` : ''}, about ${round(need)} MB each, ${round(sample.freeRamMb)} MB free).`,
-      nextStep: `${RUNNING_CONTINUES} until a running mission ends.`,
+      reason: byMemory
+        ? `All ${allowedParallel} worker slot(s) the free memory allows are in use (${busy}, about ${round(need)} MB each, ${round(sample.freeRamMb)} MB free, ${limits.reserveMb} MB kept free).`
+        : `All ${allowedParallel} worker slot(s) are in use, the most host.resources.maxParallel allows (${busy}).`,
+      nextStep: byMemory ? memoryNextStep('slots', null) : `${RUNNING_CONTINUES} until a running mission ends.`,
     };
+    info.heldForMemory = byMemory;
   }
   return { result, state: next, info };
 }
@@ -256,6 +279,12 @@ export type AdmissionDeps = {
   resources?: Partial<AdmissionLimits>;
   /** A state of the caller's own; injected samples never touch the daemon's. */
   admissionState?: { current: AdmissionState };
+  /**
+   * The biggest running programs by RAM, read only while a start is held back
+   * for memory (default: this machine's cached listing; none with injected
+   * samples). A throw or null leaves the message without the list.
+   */
+  topPrograms?: () => readonly ProgramRam[] | null;
 };
 
 /**
@@ -272,7 +301,20 @@ const machineCpu = createCpuSampler();
 
 function injected(d: AdmissionDeps): boolean {
   return d.freemem !== undefined || d.totalmem !== undefined || d.cpuPct !== undefined || d.commitPct !== undefined
-    || d.minFreeRamMb !== undefined || d.resources !== undefined || d.admissionState !== undefined;
+    || d.minFreeRamMb !== undefined || d.resources !== undefined || d.admissionState !== undefined
+    || d.topPrograms !== undefined;
+}
+
+/** A memory hold with the programs the owner could close; any failure of the listing keeps the plain message. */
+function withProgramHint(result: Extract<AdmissionResult, { ok: false }>, list: (() => readonly ProgramRam[] | null) | undefined): AdmissionResult {
+  let programs: string | null = null;
+  try {
+    programs = list ? programHint(list()) : null;
+  } catch {
+    programs = null;
+  }
+  if (!programs) return result;
+  return { ...result, nextStep: memoryNextStep(result.code === 'low_memory' ? 'floor' : 'slots', programs) };
 }
 
 /**
@@ -300,7 +342,11 @@ export function currentAdmission(d: AdmissionDeps, running: number, slots: { res
     const holder = d.admissionState ?? (own ? { current: initialAdmissionState() } : machineState);
     const decided = decideAdmission(sample, limits, holder.current);
     holder.current = decided.state;
-    if (!decided.result.ok) return decided.result;
+    if (!decided.result.ok) {
+      return decided.info.heldForMemory
+        ? withProgramHint(decided.result, d.topPrograms ?? (own ? undefined : topProgramsByRam))
+        : decided.result;
+    }
   }
   return sourceAdmission();
 }

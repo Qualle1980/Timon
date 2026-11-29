@@ -189,28 +189,28 @@ export const IsolationSchema = z.object({
  * the measured need of the running workers. Applies on Windows (loadavg is 0
  * there). Running work is never stopped; only new starts wait.
  *
- * The values are PRELIMINARY defaults for a 15 GiB laptop and are to be set
- * from the L0 measurement (`tools/resmon`). A null value means "the default".
+ * The defaults (`admission-defaults.ts`) come from the owner's measurement of
+ * a 15 GiB laptop on 2026-11-29 (`tools/resmon`). A null value means "the default".
  */
 const admissionNumber = (description: string) => z.number().nonnegative().nullable().default(null).describe(description);
 const admissionPct = (description: string) => z.number().min(0).max(100).nullable().default(null).describe(description);
 export const HostResourcesSchema = z.object({
-  /** Minimum free physical RAM in MiB before admitting a new spawn; null = the default (1500). */
+  /** Minimum free physical RAM in MiB before admitting a new spawn; null = the default (1000). */
   minFreeRamMb: z.number().int().nonnegative().nullable().default(null)
-    .describe("Minimum free physical RAM (MiB) required to spawn a new mission on Windows; null uses the default (1500)."),
+    .describe("Minimum free physical RAM (MiB) required to spawn a new mission on Windows; null uses the default (1000)."),
   /** Commit-charge floor; reserved for P16d, unused (the commit share below is what admission reads). */
   minFreeCommitMb: z.number().int().nonnegative().nullable().default(null)
     .describe("Minimum free commit charge (MiB); reserved for P16d."),
-  hysteresisMb: admissionNumber("Free RAM above minFreeRamMb (MiB) needed before new starts resume; null uses the default (700)."),
+  hysteresisMb: admissionNumber("Free RAM above minFreeRamMb (MiB) needed before new starts resume; null uses the default (400)."),
   maxCommitPct: admissionPct("Commit share (%) at which new starts wait; null uses the default (88)."),
   resumeCommitPct: admissionPct("Commit share (%) at which new starts resume; null uses the default (82)."),
   maxCpuPct: admissionPct("Smoothed CPU share (%) at which new starts wait; null uses the default (90)."),
   resumeCpuPct: admissionPct("Smoothed CPU share (%) at which new starts resume; null uses the default (75)."),
   minHoldMs: admissionNumber("Minimum time (ms) a block holds before new starts resume; null uses the default (20000)."),
-  reserveMb: admissionNumber("RAM (MiB) kept free when computing how many workers fit; null uses the default (1500)."),
+  reserveMb: admissionNumber("RAM (MiB) kept free when computing how many workers fit; null uses the default (1000)."),
   perWorkerMbDefault: z.number().positive().nullable().default(null).describe("Assumed RAM need of one worker (MiB) until one is measured; null uses the default (700)."),
   maxParallel: z.number().int().min(1).nullable().default(null)
-    .describe("Upper bound of workers admission allows at once (at least 1); null uses the default (4)."),
+    .describe("Upper bound of workers admission allows at once (at least 1); null uses the default (3)."),
 }).strict().superRefine((v, ctx) => {
   // A resume line at or above its block line flips between allow and block
   // at every hold expiry: refused with the values it compared.
