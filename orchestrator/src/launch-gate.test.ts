@@ -182,7 +182,7 @@ test('queued tasks the dispatcher holds back for a missing fence are reported, a
   assert.equal(row!.code, 'fence_unavailable');
   assert.match(deferralSentence(row!), /^A queued task \(.{8}\) waits because .* Next step: /);
   assert.ok(listLaunchDeferrals(50).some((d) => d.subject_kind === 'task' && d.subject_id === taskId), 'doctor and the Security card read it');
-  // A cap or load refusal is not a launch deferral; admitted again, the row goes.
+  // A refusal that carries nothing to record leaves the row as it is; admitted again, the row goes.
   noteHeldBackTasks({ ok: false, reason: 'global cap reached' });
   assert.ok(launchDeferralOf('task', taskId));
   noteHeldBackTasks({ ok: true });

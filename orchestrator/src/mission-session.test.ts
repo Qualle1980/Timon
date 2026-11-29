@@ -137,6 +137,257 @@ test('cancel() reaches the driver, and never throws on a session that is gone', 
   await session.cancel();
 });
 
+test('a stop pressed while the handshake is still open reaches the driver right after the prompt (wrong: cancel to a driver with nothing running, then the turn runs to its end)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate, prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.begin('long');
+  await settle();
+  await session.cancel();
+  assert.deepEqual(driver.log, ['start'], 'nothing reaches the driver before its prompt');
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:long', 'cancel']);
+});
+
+test('a stop held for a turn the guard refuses does not stop the next turn (wrong: the second message is cancelled)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate });
+  const refused: string[] = [];
+  const session = new MissionSession(driver, { ...deps().d, onTurnRefused: (m: string) => { refused.push(m); } });
+  session.begin('first', undefined, { ask: () => { throw new Error('over budget'); } });
+  await settle();
+  await session.cancel();
+  release();
+  await settle();
+  session.send('second');
+  await settle();
+  assert.deepEqual(refused, ['over budget']);
+  assert.deepEqual(driver.log, ['start', 'prompt:second']);
+});
+
+test('reattach: a stop pressed before the driver reopened is sent once it has (wrong: the remote turn keeps running)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(true);
+  await session.cancel();
+  assert.deepEqual(driver.log, ['start']);
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'cancel']);
+  session.observeResult();
+  session.send('next');
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'cancel', 'prompt:next'], 'the stop is spent, the next turn runs');
+});
+
+test('reattach: a driver that ends the turn inside cancel() does not leave later turns stuck (wrong: the result goes by before the waiter is set)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate });
+  const session = new MissionSession(driver, deps().d);
+  driver.cancel = async () => { driver.log.push('cancel'); session.observeResult(); };
+  session.reattach(true);
+  await session.cancel();
+  release();
+  await settle();
+  session.send('next');
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'cancel', 'prompt:next']);
+});
+
+test('reattach without a running turn: a stop pressed for the message queued meanwhile stops that message (wrong: acknowledged, then the prompt runs)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate, prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(false);
+  session.send('queued');
+  await session.cancel();
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:queued', 'cancel']);
+});
+
+test('reattach: when the old turn\'s result is replayed during start, a stop for the message queued meanwhile stops that message (wrong: dropped, the message runs)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate, prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(true);
+  await settle(); // the handshake is now blocked inside start()
+  session.observeResult();
+  session.send('queued');
+  await session.cancel();
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:queued', 'cancel']);
+});
+
+test('reattach: a stop held for the old turn ends with that turn\'s replayed result and never cancels the message queued after it (wrong: B is cancelled)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate, prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(true);
+  await settle();
+  await session.cancel(); // meant for the old turn A
+  session.observeResult(); // A's result replays while start() is pending
+  session.send('B');
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:B']);
+});
+
+test('close() during reattach holds nothing: a later cancel reaches the driver path, not a latch', async () => {
+  const driver = fakeDriver({ start: () => new Promise<void>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(true);
+  session.close();
+  await session.cancel();
+  assert.deepEqual(driver.log.filter((l) => l === 'cancel'), ['cancel']);
+});
+
+test('a stop after the running turn\'s result but before the queued message started stops that message (wrong: cancel to an ended turn, the message runs)', async () => {
+  let finishA!: () => void;
+  const aDone = new Promise<TurnOutcome>((r) => { finishA = () => r({ stopReason: 'end_turn' }); });
+  const driver = fakeDriver({ prompt: (t) => (t === 'A' ? aDone : new Promise<TurnOutcome>(() => undefined)) });
+  const session = new MissionSession(driver, deps().d);
+  session.begin('A');
+  await settle();
+  session.send('B');
+  session.observeResult(); // A's result goes by, its prompt has not resolved yet
+  await session.cancel();
+  assert.deepEqual(driver.log, ['start', 'prompt:A'], 'nothing is sent to the ended turn');
+  finishA();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:A', 'prompt:B', 'cancel']);
+});
+
+test('a stop while a turn runs and another waits stops the running one, not the next (wrong: held for B)', async () => {
+  const driver = fakeDriver({ prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.begin('A');
+  await settle();
+  session.send('B');
+  await session.cancel();
+  assert.deepEqual(driver.log, ['start', 'prompt:A', 'cancel']);
+});
+
+test('a driver that emits the result inside prompt(): a stop pressed on that result stops the queued message, not the ended turn (wrong: spent on A, B runs)', async () => {
+  let session!: MissionSession;
+  const driver = fakeDriver({
+    prompt: (t) => {
+      if (t === 'A') { session.observeResult(); void session.cancel(); return Promise.resolve({ stopReason: 'end_turn' }); }
+      return new Promise<TurnOutcome>(() => undefined);
+    },
+  });
+  session = new MissionSession(driver, deps().d);
+  session.begin('A');
+  session.send('B');
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:A', 'prompt:B', 'cancel']);
+});
+
+test('a stop held during the handshake for A ends with A\'s result emitted inside prompt(), and never cancels the queued B (wrong: B is cancelled)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let session!: MissionSession;
+  const driver = fakeDriver({
+    start: () => gate,
+    prompt: (t) => {
+      if (t === 'A') { session.observeResult(); return Promise.resolve({ stopReason: 'end_turn' }); }
+      return new Promise<TurnOutcome>(() => undefined);
+    },
+  });
+  session = new MissionSession(driver, deps().d);
+  session.begin('A');
+  session.send('B');
+  await settle();
+  await session.cancel(); // meant for A, still in its handshake
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:A', 'prompt:B']);
+});
+
+test('a stop pressed on a result emitted inside prompt() with nothing queued is spent, even if a message is queued right after (wrong: B inherits it)', async () => {
+  let session!: MissionSession;
+  const driver = fakeDriver({
+    prompt: (t) => {
+      if (t === 'A') { session.observeResult(); void session.cancel(); session.send('B'); return Promise.resolve({ stopReason: 'end_turn' }); }
+      return new Promise<TurnOutcome>(() => undefined);
+    },
+  });
+  session = new MissionSession(driver, deps().d);
+  session.begin('A');
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:A', 'prompt:B']);
+});
+
+test('a stop pressed from a refusal\'s own event, with B queued, stops B (wrong: dropped with the refused turn)', async () => {
+  let session!: MissionSession;
+  const driver = fakeDriver({ prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  session = new MissionSession(driver, { ...deps().d, onTurnRefused: () => { void session.cancel(); } });
+  session.begin('A', undefined, { ask: () => { throw new Error('over budget'); } });
+  session.send('B');
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:B', 'cancel']);
+});
+
+test('reattach: a stop after the replayed result with nothing queued is spent, a message sent later runs (wrong: B inherits it)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate, prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(true);
+  await settle();
+  session.observeResult(); // A's result replays while start() is pending
+  await session.cancel(); // nothing queued: nothing to stop
+  await settle();
+  session.send('B');
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:B']);
+});
+
+test('busy: true from queue to result, also while a turn is starting with nothing queued (wrong: the interrupt route kills a starting turn)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate, prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  assert.equal(session.busy, false);
+  session.begin('A');
+  assert.equal(session.busy, true, 'queued');
+  await settle();
+  assert.equal(session.hasQueuedTurn, false);
+  assert.equal(session.busy, true, 'starting: left the queue, prompt not out');
+  release();
+  await settle();
+  assert.equal(session.busy, true, 'prompt out, no result yet');
+  session.observeResult();
+  assert.equal(session.busy, false, 'result seen, nothing queued');
+  session.close();
+  assert.equal(session.busy, false);
+});
+
+test('reattach without a running turn and nothing queued: a stop is spent, the next message runs (wrong: it is cancelled)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(false);
+  await session.cancel();
+  release();
+  await settle();
+  session.send('later');
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:later']);
+});
+
 test('permission bridge: allow and deny map through, a card without an id gets its own', async () => {
   const seen: Array<{ tool_use_id: string; tool_name: string; mission_id: string }> = [];
   const decide = permissionHost('m1', 'agent-a', async (input) => {

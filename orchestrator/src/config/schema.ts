@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isIP } from 'node:net';
+import { DEFAULT_ADMISSION_LIMITS } from '../admission-defaults.js';
 
 /**
  * Where this daemon is installed, inferred from the location of its own code.
@@ -182,15 +183,46 @@ export const IsolationSchema = z.object({
   egress: EgressSchema.prefault({}).describe("Outbound network proxy offered to missions."),
 }).strict();
 
-/** Physical-memory / commit admission for new mission spawns (P16a / P16d). */
+/**
+ * Adaptive admission of new mission spawns (L1, `admission.ts`): free RAM,
+ * commit share and a smoothed CPU value, each with hysteresis, plus slots from
+ * the measured need of the running workers. Applies on Windows (loadavg is 0
+ * there). Running work is never stopped; only new starts wait.
+ *
+ * The values are PRELIMINARY defaults for a 15 GiB laptop and are to be set
+ * from the L0 measurement (`tools/resmon`). A null value means "the default".
+ */
+const admissionNumber = (description: string) => z.number().nonnegative().nullable().default(null).describe(description);
+const admissionPct = (description: string) => z.number().min(0).max(100).nullable().default(null).describe(description);
 export const HostResourcesSchema = z.object({
-  /** Minimum free physical RAM in MiB before admitting a new spawn; null = no check. */
+  /** Minimum free physical RAM in MiB before admitting a new spawn; null = the default (1500). */
   minFreeRamMb: z.number().int().nonnegative().nullable().default(null)
-    .describe("Minimum free physical RAM (MiB) required to spawn a new mission on Windows; null disables the check."),
-  /** Commit-charge floor; reserved for P16d, unused in P16a. */
+    .describe("Minimum free physical RAM (MiB) required to spawn a new mission on Windows; null uses the default (1500)."),
+  /** Commit-charge floor; reserved for P16d, unused (the commit share below is what admission reads). */
   minFreeCommitMb: z.number().int().nonnegative().nullable().default(null)
     .describe("Minimum free commit charge (MiB); reserved for P16d."),
-}).strict();
+  hysteresisMb: admissionNumber("Free RAM above minFreeRamMb (MiB) needed before new starts resume; null uses the default (700)."),
+  maxCommitPct: admissionPct("Commit share (%) at which new starts wait; null uses the default (88)."),
+  resumeCommitPct: admissionPct("Commit share (%) at which new starts resume; null uses the default (82)."),
+  maxCpuPct: admissionPct("Smoothed CPU share (%) at which new starts wait; null uses the default (90)."),
+  resumeCpuPct: admissionPct("Smoothed CPU share (%) at which new starts resume; null uses the default (75)."),
+  minHoldMs: admissionNumber("Minimum time (ms) a block holds before new starts resume; null uses the default (20000)."),
+  reserveMb: admissionNumber("RAM (MiB) kept free when computing how many workers fit; null uses the default (1500)."),
+  perWorkerMbDefault: z.number().positive().nullable().default(null).describe("Assumed RAM need of one worker (MiB) until one is measured; null uses the default (700)."),
+  maxParallel: z.number().int().min(1).nullable().default(null)
+    .describe("Upper bound of workers admission allows at once (at least 1); null uses the default (4)."),
+}).strict().superRefine((v, ctx) => {
+  // A resume line at or above its block line flips between allow and block
+  // at every hold expiry: refused with the values it compared.
+  const pairs = [['resumeCommitPct', 'maxCommitPct'], ['resumeCpuPct', 'maxCpuPct']] as const;
+  for (const [resume, block] of pairs) {
+    const r = v[resume] ?? DEFAULT_ADMISSION_LIMITS[resume];
+    const b = v[block] ?? DEFAULT_ADMISSION_LIMITS[block];
+    if (r >= b) {
+      ctx.addIssue({ code: 'custom', path: [resume], message: `host.resources.${resume} must be below ${block} (${b}); it is ${r}` });
+    }
+  }
+});
 
 export const HostSchema = z.object({
   docker: z.enum(['auto', 'required', 'disabled']).default('auto').describe("Container capability policy."),

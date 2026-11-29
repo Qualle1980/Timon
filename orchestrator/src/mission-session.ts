@@ -18,7 +18,7 @@ import type { BeforeLaunch } from './background-model-calls.js';
 import { isLineSessionDriver } from './backends/engine/index.js';
 import type {
   ApprovalScope, ImageAttachment, NormalizedEvent, PermissionDecision as SessionDecision, PermissionRequest, PermissionWait,
-  SessionAskOutcome, SessionAskRequest, SessionDriver, SessionHost,
+  SessionAskOutcome, SessionAskRequest, SessionDriver, SessionHost, TurnOutcome,
 } from './backends/index.js';
 import { askRequestProblem, askUserInput, readSessionAnswers } from './backends/session-questions.js';
 
@@ -56,6 +56,19 @@ export class MissionSession {
   private resultSeen = false;
   /** Turns sent that have not reached the agent: they wait for the one running. */
   private queued = 0;
+  /** A turn is being started (handshake, guard) and its prompt is not sent yet. */
+  private starting = false;
+  /** A stop asked in that window: applied the moment the prompt is sent, never lost. */
+  private cancelPending = false;
+  /** A reattach follows a turn still running remotely, until its `result`. */
+  private followingTurn = false;
+  /** A turn's prompt is out (or a reattach follows one) and its `result` has not come. */
+  private turnRunning = false;
+  /** Inside the driver's prompt() call: a `result` now ends this very turn. */
+  private prompting = false;
+  /** The turn being started is already over (refused, or its `result` came
+   *  inside prompt()) while its start has not finished. */
+  private turnOver = false;
 
   constructor(
     readonly driver: SessionDriver,
@@ -87,17 +100,48 @@ export class MissionSession {
    *  No prompt is replayed: the agent already has it. */
   reattach(followTurn: boolean): void {
     this.resultSeen = false;
+    // The driver is not reopened yet: a stop now would reach no inner driver.
+    // It is held, for the remote turn still running or for the first message
+    // queued meanwhile, and sent once `start` is back.
+    this.starting = true;
+    this.followingTurn = followTurn;
+    this.turnRunning = followTurn;
     this.run(async () => {
-      await this.driver.start();
-      // The driver may replay a `result` the daemon missed while starting.
-      if (!followTurn || this.dead || this.resultSeen) return;
-      await new Promise<void>((resolve) => { this.resultWaiter = resolve; });
+      try {
+        await this.driver.start();
+      } finally {
+        this.starting = false;
+        this.turnOver = false;
+      }
+      const stop = this.cancelPending;
+      // No turn left running (none followed, or the driver replayed its
+      // `result` while starting): the stop belongs to the next queued message,
+      // whose own start sends it after its prompt; with none it is spent.
+      if (!followTurn || this.dead || this.resultSeen) {
+        if (this.queued === 0) this.cancelPending = false;
+        return;
+      }
+      this.cancelPending = false;
+      // The waiter goes in before the stop: a driver may end the turn with its
+      // `result` before `cancel` returns, and that result must not be missed.
+      const ended = new Promise<void>((resolve) => { this.resultWaiter = resolve; });
+      if (stop) void this.cancel();
+      await ended;
     }, 'reattach');
   }
 
   /** The runner saw a `result` go by. */
   observeResult(): void {
     this.resultSeen = true;
+    this.turnRunning = false;
+    // The reattached turn is over: a stop held for it has nothing left to
+    // stop and must not pass to a message queued after it. A stop pressed
+    // from now on is held for that message.
+    // The same holds for a result emitted from inside this turn's prompt().
+    // Until that start finishes, a stop is held only for a message queued at
+    // the moment it is pressed (`turnOver`), else spent.
+    if (this.prompting || (this.followingTurn && this.starting)) this.turnOver = true;
+    if (this.followingTurn || this.prompting) { this.followingTurn = false; this.cancelPending = false; }
     const waiter = this.resultWaiter;
     this.resultWaiter = null;
     waiter?.();
@@ -139,6 +183,12 @@ export class MissionSession {
     return this.queued > 0;
   }
 
+  /** A turn is queued, starting, or out and its `result` not come: a stop
+   *  now has a turn to reach (`cancel` sends or holds it). */
+  get busy(): boolean {
+    return !this.dead && (this.queued > 0 || this.starting || this.turnRunning);
+  }
+
   /** The driver can redirect a running turn (`SessionDriver.steer`). */
   get canSteer(): boolean {
     return typeof this.driver.steer === 'function';
@@ -161,6 +211,17 @@ export class MissionSession {
 
   /** Stops the running turn; it still ends with its own `result`. */
   async cancel(): Promise<void> {
+    // The starting turn is already over (refused, or its `result` came from
+    // inside prompt()): a stop now is for the message queued at this moment;
+    // with none queued it is spent, never inherited by a later message.
+    if (this.turnOver) { if (this.queued > 0) this.cancelPending = true; return; }
+    // The turn shows as active from its start, but its prompt is not out yet:
+    // a cancel now would reach a driver with nothing to stop, and the turn
+    // would then run to its end. It is kept and sent right after the prompt.
+    if (this.starting) { this.cancelPending = true; return; }
+    // The last turn already ended (its `result` went by) and the next message
+    // waits in the queue: the stop is for that message, held the same way.
+    if (!this.turnRunning && this.queued > 0) { this.cancelPending = true; return; }
     try {
       await this.driver.cancel();
     } catch {
@@ -170,6 +231,11 @@ export class MissionSession {
 
   close(): void {
     this.dead = true;
+    // A queued start may never run now: nothing is held for a closed session.
+    this.starting = false;
+    this.cancelPending = false;
+    this.followingTurn = false;
+    this.turnOver = false;
     this.driver.close();
     this.observeResult();
   }
@@ -178,17 +244,56 @@ export class MissionSession {
     this.queued += 1;
     this.run(async () => {
       this.queued -= 1;
-      await before();
-      if (this.dead) return;
+      this.starting = true;
+      let reply: Promise<TurnOutcome> | undefined;
+      let refused = false;
       try {
-        guard?.ask();
-      } catch (err) {
-        if (!guard || guard.refusalEnds) throw err;
-        this.deps.onTurnRefused?.(err instanceof Error ? err.message : String(err), guard);
-        return;
+        await before();
+        if (this.dead) return;
+        try {
+          guard?.ask();
+        } catch (err) {
+          if (!guard || guard.refusalEnds) throw err;
+          // A stop held so far was for this turn, which never runs. One pressed
+          // from the refusal's own events is for the message queued then.
+          refused = true;
+          this.cancelPending = false;
+          this.turnOver = true;
+          this.deps.onTurnRefused?.(err instanceof Error ? err.message : String(err), guard);
+          return;
+        }
+        this.deps.onTurnStart(guard);
+        this.resultSeen = false;
+        this.prompting = true;
+        try {
+          reply = this.driver.prompt(text, images);
+        } finally {
+          this.prompting = false;
+        }
+        // A driver may emit the turn's `result` from inside prompt(): then
+        // this turn is already over and is not running.
+        this.turnRunning = !this.resultSeen;
+      } finally {
+        this.starting = false;
+        this.turnOver = false;
+        // No prompt went out (session dead, start threw): the stop was meant
+        // for this turn and must not reach the next one. After a refusal only
+        // a stop pressed for the queued message is still held.
+        if (reply === undefined && (!refused || this.queued === 0)) this.cancelPending = false;
       }
-      this.deps.onTurnStart(guard);
-      const outcome = await this.driver.prompt(text, images);
+      if (reply === undefined) return;
+      if (this.cancelPending) {
+        // A stop held for a turn that already ended belongs to the next queued
+        // message (sent after its prompt); with none it is spent.
+        if (this.turnRunning) { this.cancelPending = false; void this.cancel(); }
+        else if (this.queued === 0) this.cancelPending = false;
+      }
+      let outcome: TurnOutcome;
+      try {
+        outcome = await reply;
+      } finally {
+        this.turnRunning = false;
+      }
       if (this.dead) return;
       // ACP resolves with stopReason 'error' when session/prompt was rejected
       // while the transport stayed alive — that is not a successful handoff.

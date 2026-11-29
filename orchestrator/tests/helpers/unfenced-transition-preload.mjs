@@ -12,3 +12,10 @@
  * the packaged daemon never loads this file.
  */
 globalThis[Symbol.for('timon.test.unattendedWithoutFence')] = true;
+
+/**
+ * L1 adaptive admission: the suites about something else than admission are
+ * not deferred by the real RAM, CPU or commit load of the machine running the
+ * suite (`admission.ts`). A suite that injects samples gets the real rule.
+ */
+globalThis[Symbol.for('timon.test.neutralAdmission')] = true;

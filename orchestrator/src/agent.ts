@@ -14,7 +14,7 @@ import { loadGlobalInstructions } from './global-instructions.js';
 import { configuredVaultMcpServer, configuredVaultRoot } from './vault-root.js';
 import { externalConnectorsToCut, missionMcpConfinement } from './mcp-least-privilege.js';
 import { join, sep } from 'node:path';
-import { loadavg, cpus, freemem, homedir } from 'node:os';
+import { loadavg, cpus, homedir } from 'node:os';
 import { agentTrashEnabled, restoreAgentDir, setTrashedAgentRefs, trashAgentDir, type AgentTrashRefs, type AgentTrashRestore } from './agent-trash.js';
 import {
   AGENTS_DIR, GLOBAL_MEMORY_DIR, TIMON_HOME,
@@ -118,6 +118,8 @@ import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './m
 import { missionReviewIndependenceRefusal, reviewIndependenceRefusal } from './review-independence-chain.js';
 import { hostFenceStatus, missionFenceExpected, profileLimits, watchFencedLaunch, wrapMissionLaunch } from './resources.js';
 import { decideLaunchHere, gateTurn, refuseLaunch } from './launch-gate.js';
+import { AdmissionDeferredError, admissionRefusal, currentAdmission, pendingStartCount, reserveStart, type AdmissionDeps } from './admission.js';
+import { clearLaunchDeferral, recordLaunchDeferral } from './launch-deferrals.js';
 import type { LaunchDecision, LaunchRefusal } from './launch-boundary.js';
 import type { FenceStatus } from './host/fence.js';
 import { getHost, type Host } from './host/index.js';
@@ -680,6 +682,28 @@ export function liveMissionCount(): number {
   return running.size;
 }
 
+/** Whether a mission is a workflow pilot (the coordinator of a run): a mission of a run that is no node's. */
+function isWorkflowPilot(missionId: string): boolean {
+  const row = dbApi.getMission(missionId);
+  return !!row && row.workflow_run_id != null && row.workflow_node_id == null;
+}
+
+/** Live missions that take an adaptive slot (`admission.ts`). A workflow pilot
+ *  takes none: it is mostly idle, and its own nodes need the slot. It still
+ *  counts for the global cap (`liveMissionCount`). Nor does any live session
+ *  between turns (a chat, a workflow node that is done or waits): the slot is
+ *  for work in progress, and an idle persistent process kept for an hour must
+ *  not hold new work back. The memory it keeps is still seen by the RAM and
+ *  commit checks, and the global cap still counts it. */
+export function liveWorkerCount(): number {
+  let workers = 0;
+  for (const [id, live] of running) if (live.turnActive && !isWorkflowPilot(id)) workers += 1;
+  return workers;
+}
+
+/** Slot reservations of starts under way, by mission: dropped where the mission becomes live, so a start counts once. */
+const startSlots = new Map<string, () => void>();
+
 /** Live missions inside a turn: the work an update of the service would cut
  *  short. An idle live session holds no work in progress and is not counted. */
 export function workingMissionCount(): number {
@@ -695,11 +719,7 @@ export function liveMissionBackends(): ReadonlySet<string> {
 }
 
 /** Optional injection for tests: never monkeypatch os.freemem / process.platform. */
-export type SpawnAdmissionDeps = {
-  platform?: NodeJS.Platform;
-  freemem?: () => number;
-  /** Overrides config host.resources.minFreeRamMb; null = no check. */
-  minFreeRamMb?: number | null;
+export type SpawnAdmissionDeps = AdmissionDeps & {
   loadavg?: () => number[];
   /** Overrides `TIMON_WINDOWS_UNATTENDED` (P16a transition). */
   windowsUnattended?: 'warn' | 'block';
@@ -718,11 +738,14 @@ export function loadStatus(deps: SpawnAdmissionDeps = {}): { high: boolean; load
 /** Admission decision for a NEW mission spawn. Called upstream by the
  *  autonomous spawners (dispatcher, wake) so they DEFER rather than launch
  *  when we are at the global cap or overheating. Returns ok=false + a
- *  human-readable reason. On Windows, loadavg is always 0, so a physical
- *  free-RAM floor (`host.resources.minFreeRamMb`) applies instead when set. */
+ *  human-readable reason. On Windows, loadavg is always 0, so the adaptive
+ *  admission (`admission.ts`: free RAM, commit share, smoothed CPU, slots from
+ *  the measured need, with hysteresis) applies instead. Its result goes through
+ *  the launch boundary (precedence row 6), so a held-back start is a
+ *  `launch_deferrals` row with the reason. Running work is never stopped. */
 export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
   ok: boolean; reason?: string; code?: string; label?: 'UNFENCED';
-  /** Set when the launch boundary (no fence, Windows `block`) holds the work back: what a deferral row records. */
+  /** Set on every refusal (launch boundary, admission, global cap, high load): what a deferral row records. */
   refusal?: { code: LaunchRefusal; reason: string; nextStep: string };
 } {
   const live = running.size;
@@ -733,33 +756,36 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
     // way on 2026-09-19 and stopped the dispatcher for good (#113). One of
     // them gives its slot back now; the caller's own retry takes it.
     const freed = evictIdleMission();
+    const cap = GLOBAL_MAX_LIVE();
     return {
       ok: false,
-      reason: `global cap reached (${live}/${GLOBAL_MAX_LIVE()} live missions)` +
+      code: 'slot_busy',
+      reason: `global cap reached (${live}/${cap} live missions)` +
         (freed ? ` — idle mission ${freed.slice(0, 8)} released, retrying shortly` : ''),
+      refusal: {
+        code: 'slot_busy',
+        reason: `The limit of live missions is reached: ${live} of ${cap} are running.`,
+        nextStep: 'Running work continues; new starts wait until a mission ends.',
+      },
     };
   }
   const ld = loadStatus(deps);
   if (ld.high) {
-    return { ok: false, reason: `high load (load1=${ld.load1.toFixed(2)} > threshold ${ld.threshold.toFixed(2)})` };
+    return {
+      ok: false,
+      code: 'slot_busy',
+      reason: `high load (load1=${ld.load1.toFixed(2)} > threshold ${ld.threshold.toFixed(2)})`,
+      refusal: {
+        code: 'slot_busy',
+        reason: `The machine is under high load: load average ${ld.load1.toFixed(2)}, above the threshold ${ld.threshold.toFixed(2)}.`,
+        nextStep: 'Running work continues; new starts wait until the load drops.',
+      },
+    };
   }
   const platform = deps.platform ?? process.platform;
-  if (platform === 'win32') {
-    const minMb = deps.minFreeRamMb !== undefined
-      ? deps.minFreeRamMb
-      : (config().host.resources?.minFreeRamMb ?? null);
-    if (minMb != null) {
-      const free = (deps.freemem ?? freemem)();
-      const freeMb = free / (1024 * 1024);
-      if (freeMb < minMb) {
-        return {
-          ok: false,
-          code: 'low_memory',
-          reason: `low memory (free RAM ${freeMb.toFixed(0)} MB < ${minMb} MB)`,
-        };
-      }
-    }
-  }
+  // Starts admitted but still preparing fill slots: two of them cannot take the
+  // same last slot. The pilot of a workflow takes none (`liveWorkerCount`).
+  const admission = currentAdmission(deps, liveWorkerCount(), { reserved: pendingStartCount() });
   // P16a-2: the callers (dispatcher, wake) start unattended work. The launch
   // boundary would refuse it anyway; asked here, the spawner defers instead of
   // creating a mission that cannot start.
@@ -768,6 +794,7 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
   const decision = decideLaunchHere({ attended: false, cause: 'dispatcher' }, {
     fence,
     filesystem: mode,
+    admission,
     // `platform` above simulates the memory rule; the fence is this host's unless a test hands one.
     ...(deps.fence ? { platform } : {}),
     ...(deps.windowsUnattended ? { windowsUnattended: deps.windowsUnattended } : {}),
@@ -777,6 +804,12 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
       ok: false, code: decision.code, reason: `${decision.reason} ${decision.nextStep}`,
       refusal: { code: decision.code, reason: decision.reason, nextStep: decision.nextStep },
     };
+  }
+  // Rows 2/3 admit an unfenced run under the Windows `warn` transition before
+  // row 6 is reached: the admission still holds back the new start.
+  if (!admission.ok) {
+    const refusal = admissionRefusal(admission);
+    return { ok: false, code: refusal.code, reason: `${refusal.reason} ${refusal.nextStep}`, refusal };
   }
   if (!decision.fenced) return { ok: true, label: decision.label };
   return { ok: true };
@@ -1816,6 +1849,10 @@ function appendAgentLog(agentName: string, entry: unknown): void {
 }
 
 export type SpawnOptions = {
+  /** The release of the adaptive slot the caller reserved for this start
+   *  (`reserveStart`): called when the mission is live, so the start counts
+   *  once. The caller still calls it itself when the start fails. */
+  admissionSlot?: () => void;
   /** Called right before the process (or remote session) of the first turn starts; throws to stop it. */
   beforeLaunch?: BeforeLaunch;
   /** Causal root supplied by the caller, otherwise the mission is its own root. */
@@ -2018,6 +2055,51 @@ export async function spawnAgent(
   mission: string,
   source?: Source,
   opts: SpawnOptions = {},
+): Promise<string> {
+  if (!opts.workflow) return spawnWithSlot(agentName, mission, source, opts);
+  // D7: a workflow start is unattended work like the dispatcher's, under the
+  // same admission (free RAM, commit, CPU, slots). It never waits here: held
+  // back, it gets its `launch_deferrals` row and a typed deferral BEFORE any
+  // launch preparation, and the engine keeps the node queued for a later tick.
+  // The pilot (no node) takes no slot: its own nodes need it.
+  assertLicensedExecution(licenseState());
+  assertBackendEnabled(opts.backendOverride ?? loadConfig(agentName).backend);
+  const { runId, nodeId } = opts.workflow;
+  const subjectId = nodeId ? `${runId}:${nodeId}` : runId;
+  const admission = currentAdmission({}, liveWorkerCount(), { reserved: pendingStartCount(), slotExempt: !nodeId });
+  if (!admission.ok) {
+    const refusal = admissionRefusal(admission);
+    recordLaunchDeferral({ subjectKind: 'mission', subjectId, ...refusal });
+    throw new AdmissionDeferredError(subjectId, refusal);
+  }
+  clearLaunchDeferral('mission', subjectId);
+  // Reserved in the same synchronous step as the check: nobody takes this slot in between.
+  const releaseSlot = nodeId ? reserveStart() : undefined;
+  try {
+    return await spawnWithSlot(agentName, mission, source, releaseSlot ? { ...opts, admissionSlot: releaseSlot } : opts);
+  } finally {
+    releaseSlot?.();
+  }
+}
+
+/** Ties the caller's slot reservation to the mission id, so it is dropped the moment that mission is live. */
+async function spawnWithSlot(agentName: string, mission: string, source: Source | undefined, opts: SpawnOptions): Promise<string> {
+  const slot = opts.admissionSlot;
+  if (!slot) return spawnAgentNow(agentName, mission, source, opts);
+  const missionId = opts.missionId ?? randomUUID();
+  startSlots.set(missionId, slot);
+  try {
+    return await spawnAgentNow(agentName, mission, source, { ...opts, missionId });
+  } finally {
+    startSlots.delete(missionId);
+  }
+}
+
+async function spawnAgentNow(
+  agentName: string,
+  mission: string,
+  source: Source | undefined,
+  opts: SpawnOptions,
 ): Promise<string> {
   assertLicensedExecution(licenseState());
   assertBackendEnabled(opts.backendOverride ?? loadConfig(agentName).backend);
@@ -2810,6 +2892,9 @@ async function spawnTurn(args: {
     beforeLaunch: args.beforeLaunch,
   };
   running.set(missionId, agent);
+  // The start is live: it counts as running from here, no longer as reserved.
+  startSlots.get(missionId)?.();
+  startSlots.delete(missionId);
   if (!reattach) bus.publish({ kind: 'turn_started', missionId, at: agent.turnSince });
   const logInput = (): void => {
     if (logUser) logUserInput(agent, args.logMessage ?? message, images, origin, args.presentation, args.general);
@@ -4934,7 +5019,10 @@ export function interruptAgent(missionId: string): InterruptOutcome {
   // same session. A TASK mission keeps the kill below — its `interrupted` death
   // is what makes the task BLOCKED instead of requeued, and an idle process
   // left behind would be reaped as a replayable `killed`.
-  if (live.session?.speaksProtocol && turnActive && !dbApi.getTaskByMission(missionId)) {
+  // A message queued or still starting counts as a turn: the previous turn's
+  // `result` set turnActive false before it began, and a kill would drop it
+  // with the session. The session holds the stop for it.
+  if (live.session?.speaksProtocol && (turnActive || live.session.busy) && !dbApi.getTaskByMission(missionId)) {
     logTurnInterrupted(missionId, { resumable, backend: backendName, turn_active: true });
     void live.session.cancel();
     console.log(
@@ -7081,8 +7169,12 @@ function openMissionSession(
     // A protocol handshake (or a fast CLI) may speak before its first prompt.
     // The handover notice must precede those events in SQL as well as SSE.
     if (!started) { pendingEvents.push(ev); return; }
-    processEvent(agent, enrich ? enrich(ev, missionId) : ev);
+    // The session learns of the turn's end first: a listener of the
+    // `turn_complete` that processEvent publishes may press Stop at once, and
+    // that stop must already be held for the queued message, not sent to the
+    // turn that just ended.
     if (ev.type === 'result') session?.observeResult();
+    processEvent(agent, enrich ? enrich(ev, missionId) : ev);
   };
   let failed = false;
   const fail = (message: string): void => {
