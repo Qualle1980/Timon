@@ -105,7 +105,10 @@ async function buildArgs(opts, thinkingArgs) {
  if (cfg.model) args.push('--model', cfg.model);
  args.push(...thinkingArgs);
  if (cfg.permission_mode) args.push('--permission-mode', cfg.permission_mode);
- const prompts = opts.timonMcp !== false && (cfg.permission_mode ?? 'auto') !== 'bypassPermissions';
+ // Bound in every mode, bypassPermissions included: Claude Code forces `default` when the
+ // environment asks it to (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB), and a question with no prompt tool
+ // is refused without a card for the person.
+ const prompts = opts.timonMcp !== false;
  const plan = await services.mcp(opts, { permissionPrompt: prompts });
  args.push('--allowedTools', [...new Set([...(cfg.allowed_tools ?? []), ...plan.preApprovedTools])].join(','));
  // MCP children inherit the mission token. It must never enter argv; user secrets live in a private file.
@@ -148,6 +151,10 @@ async function buildArgs(opts, thinkingArgs) {
  // account's own stay out, which an exclusion list of the servers Timon knows cannot promise.
  else if (opts.onlyMissionMcp) args.push(STRICT_MCP_ARG);
  // A `readOnlyTools` launch keeps its empty built-in set: the lean read tools are not added to it.
+ // The account owner's own Claude Code settings (hooks, env, permissions, their CLAUDE.md) stay out
+ // of a mission: Timon gives it its own instructions, tools and permission cards. A lean launch drops
+ // every source instead.
+ if (!opts.leanLaunch) args.push('--setting-sources=project,local');
  if (opts.leanLaunch) args.push(...LEAN_ARGS.filter((arg) => !(opts.readOnlyTools && (arg === LEAN_TOOLS_ARG || NO_TOOLS_ARGS.includes(arg)))));
  if (opts.leanLaunch && !opts.readOnlyTools) for (const rule of LEAN_DENIED_READS) disallowed.add(rule);
  args.push('--disallowedTools', [...disallowed].join(','));

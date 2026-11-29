@@ -48,6 +48,9 @@ export const PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   'mcp__timon__trigger_list',
   'mcp__timon__docs_search',
   'mcp__timon__docs_read',
+  // The person's knowledge vault, read only (bin/mcp-tools-vault.mjs): an agent consults it before
+  // improvising, without a card. `vault_propose` writes a proposal and stays behind a decision.
+  'mcp__timon__vault_search',
   // `project_todo_promote` is NOT pre-allowed: promoting CREATES a task
   // immediately eligible for dispatch — exactly the gesture we want to see
   // go through a decision, and the incident of 2026-09-11 in person.
