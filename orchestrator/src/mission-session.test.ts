@@ -213,6 +213,29 @@ test('reattach without a running turn: a stop pressed for the message queued mea
   assert.deepEqual(driver.log, ['start', 'prompt:queued', 'cancel']);
 });
 
+test('reattach: when the old turn\'s result is replayed during start, a stop for the message queued meanwhile stops that message (wrong: dropped, the message runs)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate, prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(true);
+  session.observeResult();
+  session.send('queued');
+  await session.cancel();
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:queued', 'cancel']);
+});
+
+test('close() during reattach holds nothing: a later cancel reaches the driver path, not a latch', async () => {
+  const driver = fakeDriver({ start: () => new Promise<void>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(true);
+  session.close();
+  await session.cancel();
+  assert.deepEqual(driver.log.filter((l) => l === 'cancel'), ['cancel']);
+});
+
 test('reattach without a running turn and nothing queued: a stop is spent, the next message runs (wrong: it is cancelled)', async () => {
   let release!: () => void;
   const gate = new Promise<void>((r) => { release = r; });

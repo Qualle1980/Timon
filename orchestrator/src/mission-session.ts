@@ -102,12 +102,14 @@ export class MissionSession {
         this.starting = false;
       }
       const stop = this.cancelPending;
-      // Without a running turn the stop belongs to the next queued message,
+      // No turn left running (none followed, or the driver replayed its
+      // `result` while starting): the stop belongs to the next queued message,
       // whose own start sends it after its prompt; with none it is spent.
-      if (!followTurn) { if (this.queued === 0) this.cancelPending = false; return; }
+      if (!followTurn || this.dead || this.resultSeen) {
+        if (this.queued === 0) this.cancelPending = false;
+        return;
+      }
       this.cancelPending = false;
-      // The driver may replay a `result` the daemon missed while starting.
-      if (this.dead || this.resultSeen) return;
       // The waiter goes in before the stop: a driver may end the turn with its
       // `result` before `cancel` returns, and that result must not be missed.
       const ended = new Promise<void>((resolve) => { this.resultWaiter = resolve; });
@@ -195,6 +197,9 @@ export class MissionSession {
 
   close(): void {
     this.dead = true;
+    // A queued start may never run now: nothing is held for a closed session.
+    this.starting = false;
+    this.cancelPending = false;
     this.driver.close();
     this.observeResult();
   }
