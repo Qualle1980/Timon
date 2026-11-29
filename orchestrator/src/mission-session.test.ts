@@ -185,6 +185,48 @@ test('reattach: a stop pressed before the driver reopened is sent once it has (w
   assert.deepEqual(driver.log, ['start', 'cancel', 'prompt:next'], 'the stop is spent, the next turn runs');
 });
 
+test('reattach: a driver that ends the turn inside cancel() does not leave later turns stuck (wrong: the result goes by before the waiter is set)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate });
+  const session = new MissionSession(driver, deps().d);
+  driver.cancel = async () => { driver.log.push('cancel'); session.observeResult(); };
+  session.reattach(true);
+  await session.cancel();
+  release();
+  await settle();
+  session.send('next');
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'cancel', 'prompt:next']);
+});
+
+test('reattach without a running turn: a stop pressed for the message queued meanwhile stops that message (wrong: acknowledged, then the prompt runs)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate, prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(false);
+  session.send('queued');
+  await session.cancel();
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:queued', 'cancel']);
+});
+
+test('reattach without a running turn and nothing queued: a stop is spent, the next message runs (wrong: it is cancelled)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(false);
+  await session.cancel();
+  release();
+  await settle();
+  session.send('later');
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:later']);
+});
+
 test('permission bridge: allow and deny map through, a card without an id gets its own', async () => {
   const seen: Array<{ tool_use_id: string; tool_name: string; mission_id: string }> = [];
   const decide = permissionHost('m1', 'agent-a', async (input) => {
