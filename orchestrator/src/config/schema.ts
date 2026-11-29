@@ -160,8 +160,8 @@ export const FenceExceptionSchema = z.object({
  */
 export const WindowsJobSchema = z.object({
   job: z.boolean().default(true).describe("Run each mission CLI on Windows in a job object, so a stop ends its whole process tree; `false` starts missions without it from the next launch on."),
-  /** MiB for the whole tree; null = a job without a memory limit. */
-  jobMemoryMb: z.number().int().positive().nullable().default(4096).describe("Memory (MiB) one mission's process tree may commit on Windows before the job ends it; null sets no memory limit."),
+  /** MiB for the whole tree; null = a job without a memory limit. 6144 leaves room for a `next build` (~3 GB) next to the CLI. */
+  jobMemoryMb: z.number().int().positive().nullable().default(6144).describe("Memory (MiB) one mission's process tree may commit on Windows before the job ends it; null sets no memory limit."),
   maxProcesses: z.number().int().min(1).max(1024).default(256).describe("Processes one mission's tree may run at once on Windows (1-1024)."),
 }).strict();
 

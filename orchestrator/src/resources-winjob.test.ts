@@ -249,10 +249,11 @@ test('a Windows host reports the job-object capability only while the launcher i
   assert.ok(!fakeHost('linux').capabilities().includes('job-object'));
 });
 
-test('the settings: job on, 4096 MiB, 256 processes by default; null memory accepted; a typo refused', () => {
-  // Wrong: the job is off by default, null is refused, or a misspelt key is silently dropped.
+test('the settings: job on, 6144 MiB, 256 processes by default; null memory accepted; a typo refused', () => {
+  // Wrong: the job is off by default, null is refused, a misspelt key is silently dropped, or the
+  // default is too tight for a mission that runs a `next build` (~3 GB) next to its CLI.
   const parsed = TimonConfigSchema.parse({});
-  assert.deepEqual(parsed.host.isolation.windows, { job: true, jobMemoryMb: 4096, maxProcesses: 256 });
+  assert.deepEqual(parsed.host.isolation.windows, { job: true, jobMemoryMb: 6144, maxProcesses: 256 });
   assert.equal(TimonConfigSchema.parse({ host: { isolation: { windows: { jobMemoryMb: null } } } }).host.isolation.windows.jobMemoryMb, null);
   assert.equal(TimonConfigSchema.safeParse({ host: { isolation: { windows: { jobMemoryMB: 10 } } } }).success, false);
   assert.equal(TimonConfigSchema.safeParse({ host: { isolation: { windows: { maxProcesses: 0 } } } }).success, false);
