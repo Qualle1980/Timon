@@ -111,6 +111,7 @@ export class MissionSession {
         await this.driver.start();
       } finally {
         this.starting = false;
+        this.turnOver = false;
       }
       const stop = this.cancelPending;
       // No turn left running (none followed, or the driver replayed its
@@ -137,8 +138,10 @@ export class MissionSession {
     // stop and must not pass to a message queued after it. A stop pressed
     // from now on is held for that message.
     // The same holds for a result emitted from inside this turn's prompt().
+    // Until that start finishes, a stop is held only for a message queued at
+    // the moment it is pressed (`turnOver`), else spent.
+    if (this.prompting || (this.followingTurn && this.starting)) this.turnOver = true;
     if (this.followingTurn || this.prompting) { this.followingTurn = false; this.cancelPending = false; }
-    if (this.prompting) this.turnOver = true;
     const waiter = this.resultWaiter;
     this.resultWaiter = null;
     waiter?.();

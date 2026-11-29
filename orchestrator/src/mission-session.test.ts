@@ -338,6 +338,22 @@ test('a stop pressed from a refusal\'s own event, with B queued, stops B (wrong:
   assert.deepEqual(driver.log, ['start', 'prompt:B', 'cancel']);
 });
 
+test('reattach: a stop after the replayed result with nothing queued is spent, a message sent later runs (wrong: B inherits it)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate, prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(true);
+  await settle();
+  session.observeResult(); // A's result replays while start() is pending
+  await session.cancel(); // nothing queued: nothing to stop
+  await settle();
+  session.send('B');
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:B']);
+});
+
 test('busy: true from queue to result, also while a turn is starting with nothing queued (wrong: the interrupt route kills a starting turn)', async () => {
   let release!: () => void;
   const gate = new Promise<void>((r) => { release = r; });
