@@ -72,6 +72,9 @@ test('plugin-quota-monitor: keeps the last measure when a probe fails', async ()
   ]), true);
   assert.equal(quotaShouldKeepPolling([{ state: 'unavailable' }]), true);
   assert.equal(quotaShouldKeepPolling([]), true);
+  // A gauge still measuring keeps the loop alive even beside a disconnected row
+  // (wrong: the Codex row stays "still measuring" until a manual refresh).
+  assert.equal(quotaShouldKeepPolling([{ state: 'disconnected' }, { state: 'measuring' }]), true);
 });
 
 test('plugin-quota-monitor: a shared entry whose source is gone keeps the other entries polling (wrong: "disconnected" stops every gauge)', async () => {
@@ -214,6 +217,14 @@ test('plugin-quota-monitor: the whole product fits in the SDK', { concurrency: f
       assert.equal(refreshed.status, 200);
       const forced = await refreshed.json() as { entries: { backend: string }[] };
       assert.deepEqual(forced.entries.map((entry) => entry.backend), all.entries.map((entry) => entry.backend));
+
+      // `/all` carries the history, so the widget needs no second, re-measuring
+      // request (wrong: ready gauges wait behind a slow probe twice).
+      const carried = await (await fetch(url('/api/plugins/quota-monitor/all'))).json() as {
+        history?: { retentionDays: number; points: unknown[] };
+      };
+      assert.equal(carried.history?.retentionDays, 90);
+      assert.ok(Array.isArray(carried.history?.points));
 
       // `storage`: the previous call wrote the history into the plugin KV.
       const history = await (await fetch(url('/api/plugins/quota-monitor/history'))).json() as {

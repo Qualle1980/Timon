@@ -87,6 +87,8 @@ function readTime(entry) {
  *  the same rule (it cannot import this file: the client is served as a
  *  single module). */
 export function quotaShouldKeepPolling(entries) {
+  // A gauge still measuring is about to have figures, whatever another row says.
+  if (entries.some((entry) => entry.state === 'measuring')) return true
   return !entries.some((entry) => entry.state === 'disconnected')
 }
 
@@ -156,8 +158,12 @@ export function apply(ctx) {
       await recordSnapshot(ctx, entries, collectedAt, settings.historyDays)
       const visible = entries.filter((entry) => !settings.hidden.includes(entry.backend))
       const riskiest = visible.filter((entry) => entry.risk !== null).sort((a, b) => b.risk - a.risk)[0]
+      // The history comes along: a second request would measure every backend
+      // again and hold the ready gauges back behind a slow one.
+      const history = { retentionDays: settings.historyDays, points: await readHistory(ctx, new Set(entries.map((entry) => entry.backend))) }
       response.json({
         collectedAt,
+        history,
         entries: visible,
         highestRisk: riskiest ? { backend: riskiest.backend, utilization: riskiest.risk } : null,
         thresholds: { warning: settings.warningAt, critical: settings.criticalAt },

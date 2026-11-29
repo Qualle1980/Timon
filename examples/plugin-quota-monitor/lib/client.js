@@ -188,6 +188,8 @@ function clockLabel(value) {
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" stroke-opacity=".35"/><path d="M12 4a8 8 0 0 1 7.2 11.5"/><path d="M12 8.5V12l2.5 1.5"/></svg>'
 const ACTIVE_REFRESH_MS = 2 * 60_000
 const BACKGROUND_REFRESH_MS = 5 * 60_000
+/** A gauge still measuring is asked again this soon: inside the probe cache's minute. */
+const MEASURING_REFRESH_MS = 6_000
 const h = React.createElement
 
 /* Small sizes go through `style`: an arbitrary Tailwind value (`text-[10px]`)
@@ -261,8 +263,14 @@ function createQuotaStore(ctx) {
           throw new Error(body && body.error ? body.error : `usage ${response.status}`)
         }
         const data = await response.json()
-        const historyResponse = await ctx.api('history')
-        const history = historyResponse.ok ? await historyResponse.json() : snapshot.history
+        // `/all` carries the history; an older daemon half does not, and then a
+        // failed history request keeps the gauges already read.
+        let history = data.history
+        if (!history) {
+          emit({ data, history: snapshot.history, loading: false, failed: null })
+          const historyResponse = await ctx.api('history').catch(() => null)
+          history = historyResponse && historyResponse.ok ? await historyResponse.json().catch(() => snapshot.history) : snapshot.history
+        }
         emit({ data, history, loading: false, failed: null })
       } catch (error) {
         emit({ loading: false, failed: error && error.message ? error.message : t('loadFailed') })
@@ -283,6 +291,12 @@ function createQuotaStore(ctx) {
     if (timer) clearTimeout(timer)
     if (!listeners.size) return
     const entries = (snapshot.data && snapshot.data.entries) || []
+    // A probe that outlasted the bulk wait fills its cache meanwhile: ask again
+    // soon, inside that cache's life, whatever another row says.
+    if (entries.some((entry) => entry.state === 'measuring')) {
+      timer = setTimeout(() => { void refresh() }, MEASURING_REFRESH_MS)
+      return
+    }
     // Same rule as quotaShouldKeepPolling in the host half: a missing CLI
     // session will not appear by retrying, even when another backend is
     // only unsupported. Manual refresh and tab focus still re-check.
