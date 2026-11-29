@@ -30,11 +30,15 @@ struct Req<'a> {
     args: Vec<String>,
     memory: u64,
     procs: u32,
+    /// false: the request names no variable at all (how Timon writes mode `job`).
+    env: bool,
+    /// Set on the launcher's own environment.
+    launcher_env: Option<(&'a str, &'a str)>,
 }
 
 impl Default for Req<'_> {
     fn default() -> Self {
-        Req { mode: "job", args: vec![], memory: 0, procs: 16 }
+        Req { mode: "job", args: vec![], memory: 0, procs: 16, env: true, launcher_env: None }
     }
 }
 
@@ -49,7 +53,9 @@ fn run(name: &str, req: Req) -> Output {
         fields.extend(["arg".into(), a.clone()]);
     }
     let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    fields.extend(["env".into(), format!("SystemRoot={system_root}")]);
+    if req.env {
+        fields.extend(["env".into(), format!("SystemRoot={system_root}")]);
+    }
     fields.extend(["rw".into(), cwd.clone()]);
     fields.extend(["ro".into(), bin_dir]);
     let cap = if req.mode == "job" { String::new() } else { "S-1-5-21-1-2-3-4".into() };
@@ -62,7 +68,12 @@ fn run(name: &str, req: Req) -> Output {
     }
     let file = dir.join("request.bin");
     std::fs::write(&file, bytes).unwrap();
-    let out = Command::new(EXE).args(["run", "--request"]).arg(&file).output().expect("launcher runs");
+    let mut command = Command::new(EXE);
+    command.args(["run", "--request"]).arg(&file);
+    if let Some((name, value)) = req.launcher_env {
+        command.env(name, value);
+    }
+    let out = command.output().expect("launcher runs");
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
@@ -98,6 +109,27 @@ fn n_j2_the_memory_limit_ends_the_job_even_when_the_child_catches_the_failure() 
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(75), "stderr: {stderr} stdout: {}", text(&out.stdout));
     assert!(stderr.contains("end reason=memory"), "{stderr}");
+    // Wrong: the mission's history shows only numbers, and nobody knows which setting to raise.
+    assert!(stderr.contains("host.isolation.windows.jobMemoryMb"), "{stderr}");
+}
+
+#[test]
+fn mode_job_without_variables_hands_the_child_the_launchers_environment() {
+    // Wrong: an empty environment block, so the mission CLI starts without USERPROFILE,
+    // APPDATA, TEMP and its own credentials (P16b slice 3 writes mode `job` without variables).
+    let out = run("inherit", Req { args: fixture(&["env", "TIMON_WINFENCE_PROBE_VAR"]), env: false,
+        launcher_env: Some(("TIMON_WINFENCE_PROBE_VAR", "from-the-launcher")), ..Default::default() });
+    assert_eq!(text(&out.stdout).trim(), "TIMON_WINFENCE_PROBE_VAR=from-the-launcher", "{}", text(&out.stderr));
+    let out = run("inherit-profile", Req { args: fixture(&["env", "USERPROFILE"]), env: false, ..Default::default() });
+    assert!(text(&out.stdout).trim().starts_with("USERPROFILE="), "{}", text(&out.stdout));
+}
+
+#[test]
+fn a_request_that_names_variables_gets_exactly_those() {
+    // Wrong: the launcher merges its own environment into one the request spelled out.
+    let out = run("explicit-env", Req { args: fixture(&["env", "TIMON_WINFENCE_PROBE_VAR"]),
+        launcher_env: Some(("TIMON_WINFENCE_PROBE_VAR", "from-the-launcher")), ..Default::default() });
+    assert_eq!(text(&out.stdout).trim(), "TIMON_WINFENCE_PROBE_VAR unset", "{}", text(&out.stderr));
 }
 
 #[test]

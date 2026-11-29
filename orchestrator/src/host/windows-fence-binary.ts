@@ -6,7 +6,7 @@
  * The launcher runs a program in an anonymous job object (kill on close, no
  * breakaway, a job memory limit, an active-process limit) and reads its
  * request in the `timon-winfence/1` wire format of windows-fence-contract.ts.
- * Nothing calls this module yet: the mission launch is wired in slice 3.
+ * The mission launch uses it through `host/windows-job.ts` (slice 3).
  *
  * As with the Linux fence (host/fence.ts), two causes of "no launcher" must
  * never read alike: a machine or checkout without one is `unsupported`; a

@@ -18,6 +18,8 @@ import { detectDesktopSession, type DesktopSession } from './desktop-session.js'
 import { opensAsFolder, revealInFileManager } from './reveal.js';
 import { windowsDirectLaunch, windowsShimLaunch } from './windows-shell.js';
 import { chooseLaunchNode } from './launch-path.js';
+import { winfenceStatus } from './windows-fence-binary.js';
+import { confineInWindowsJob, type WindowsJobDeps } from './windows-job.js';
 import {
   fixedGitConfig, gitmodulesScanArgs, gitScanArgs, gitToplevelArgs, neutralGitCall, neutralGitEnv, parseGitConfigList,
   parseSubmoduleNames, type GitConfigEntry,
@@ -129,6 +131,8 @@ export function createGenericHost(
   config: TimonConfig,
   binaryOptions: BinarySearchOptions = {},
   pins: BinaryPins = () => config.host.binaries,
+  /** Windows only: the mission job (`host/windows-job.ts`); `settings` defaults to `config`, tests replace the rest. */
+  windowsJob: Partial<WindowsJobDeps> = {},
 ): Host {
   const bin = (name: string) => resolveBin(pins, name, binaryOptions);
   // A test simulating another machine (`env`, `platform`) never gets this host's runtime.
@@ -310,8 +314,27 @@ export function createGenericHost(
     desktopSession: () => (session ??= detectDesktopSession(nativePlatform)),
   } : undefined;
 
+  // Windows: every mission CLI runs in a job object through timon-winfence. A
+  // resource guard, not a fence: the mission stays UNFENCED (`host/windows-job.ts`).
+  const windows = nativePlatform === 'win32';
+  const jobDeps: WindowsJobDeps = {
+    settings: () => config.host.isolation.windows,
+    status: () => winfenceStatus(),
+    timonHome: () => TIMON_HOME,
+    // What `spawn` would start: an npm shim becomes its runtime and script; one only
+    // `cmd.exe` can run (verbatim arguments) is not handed to the launcher.
+    resolve: (cmd, args) => {
+      let file: string;
+      try { file = bin(cmd); } catch { return null; }
+      const l = launch(file, args);
+      return 'windowsVerbatimArguments' in l.extra ? null : { file: l.file, args: l.args };
+    },
+    ...windowsJob,
+  };
+
   const capabilities = (): Capability[] => {
     const out: Capability[] = [];
+    if (windows && jobDeps.settings().job && jobDeps.status().state === 'ready') out.push('job-object');
     if (docker) out.push('containers');
     // Traefik is reached as a container: without Docker the flag claims nothing.
     if (docker && config.host.traefik) out.push('traefik');
@@ -330,7 +353,7 @@ export function createGenericHost(
     exec,
     execAsync,
     spawn,
-    confine: (cmd, args) => ({ cmd, args }),
+    confine: (cmd, args, unit, target) => (windows ? confineInWindowsJob(cmd, args, unit, target, jobDeps) : { cmd, args }),
     services: {
       start(unit, cmd, args, cwd) {
         mkdirSync(unitsDir, { recursive: true });

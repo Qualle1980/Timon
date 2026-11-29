@@ -153,6 +153,19 @@ export const FenceExceptionSchema = z.object({
 }).strict();
 
 /**
+ * The Windows job around every mission CLI (P16b slice 3, `host/windows-job.ts`).
+ * It ends the whole tree on a stop and caps its memory and process count; it
+ * guards no file, so the mission stays `UNFENCED`. Read at every launch:
+ * `job: false` applies to the next one, without a restart.
+ */
+export const WindowsJobSchema = z.object({
+  job: z.boolean().default(true).describe("Run each mission CLI on Windows in a job object, so a stop ends its whole process tree; `false` starts missions without it from the next launch on."),
+  /** MiB for the whole tree; null = a job without a memory limit. */
+  jobMemoryMb: z.number().int().positive().nullable().default(4096).describe("Memory (MiB) one mission's process tree may commit on Windows before the job ends it; null sets no memory limit."),
+  maxProcesses: z.number().int().min(1).max(1024).default(256).describe("Processes one mission's tree may run at once on Windows (1-1024)."),
+}).strict();
+
+/**
  * Filesystem confinement of a mission (audit finding #4, `host/isolation.ts`).
  *
  * Two policies read it. The masking (`resolveIsolation`, `deny`/`readOnly`/
@@ -195,6 +208,7 @@ export const IsolationSchema = z.object({
    */
   runAs: z.string().nullable().default(null).describe("Reserved OS-account isolation option; non-null values are currently refused by the runtime."),
   egress: EgressSchema.prefault({}).describe("Outbound network proxy offered to missions."),
+  windows: WindowsJobSchema.prefault({}).describe("The Windows job every mission CLI runs in (stop ends the whole tree, memory and process limits); not a file fence."),
 }).strict();
 
 /**
