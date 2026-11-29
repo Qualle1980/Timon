@@ -149,13 +149,15 @@ const OPERATOR_ROUTES: readonly OperatorRoute[] = [
   { category: 'vault-secrets-admin', method: 'GET', path: /^\/api\/secrets\/[^/]+\/access$/ },
   { category: 'vault-secrets-admin', method: 'POST', path: /^\/api\/secrets\/rekey$/ },
   { category: 'vault-secrets-admin', method: 'POST', path: /^\/api\/secrets\/import-env$/ },
-  { category: 'vault-secrets-admin', method: 'POST', path: /^\/api\/secrets\/broker\/http$/ },
-  { category: 'vault-secrets-admin', method: 'POST', path: /^\/api\/secrets\/broker\/git$/ },
+  // Not listed: POST /api/secrets/broker/http and /broker/git. A mission USES a credential
+  // through them (timon-mcp-catalog http tool, the `timon` git credential helper on push);
+  // the broker itself checks the grant. Blocking them breaks every mission with a credential.
   { category: 'vault-secrets-admin', method: 'POST', path: /^\/api\/secrets\/requests\/[^/]+\/provide$/ },
   { category: 'vault-secrets-admin', method: 'POST', path: /^\/api\/secrets\/requests\/[^/]+\/refuse$/ },
 
   // --- operator approvals (permission cards / approvals decided by the person) ---
-  { category: 'operator-approvals', method: 'POST', path: /^\/api\/permissions\/[^/]+\/resolve$/ },
+  // Not listed: POST /api/permissions/:id/resolve. A mission may withdraw (deny) its own card;
+  // the route itself refuses `allow`/`paste` from anyone but a person (mission-token-first-run.test.ts).
   { category: 'operator-approvals', method: 'GET', path: /^\/api\/permissions$/ },
   { category: 'operator-approvals', method: 'POST', path: /^\/api\/triggers\/[^/]+\/approve-script$/ },
   { category: 'operator-approvals', method: 'POST', path: /^\/api\/terminal\/web\/proposals\/[^/]+\/resolve$/ },

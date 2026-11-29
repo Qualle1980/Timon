@@ -78,7 +78,7 @@ const OPERATOR_SAMPLES: readonly { category: string; method: string; path: strin
   { category: 'users-invitations', method: 'GET', path: '/api/users' },
   { category: 'setup-onboarding', method: 'POST', path: '/api/setup' },
   { category: 'vault-secrets-admin', method: 'POST', path: '/api/vault/proposals/p1/approve' },
-  { category: 'operator-approvals', method: 'POST', path: '/api/permissions/card1/resolve' },
+  { category: 'operator-approvals', method: 'POST', path: '/api/triggers/t1/approve-script' },
   { category: 'host-tools-write', method: 'PUT', path: '/api/host/binaries/claude' },
 ];
 
@@ -123,6 +123,10 @@ test('mission token on a route missions need → not refused with mission_scope'
     ['GET', '/api/memory/search'],
     ['GET', '/api/vault/search'],
     ['POST', '/api/permissions/request'],
+    // Wrong: a mission can no longer withdraw its own card, or use a credential it was granted.
+    ['POST', '/api/permissions/card1/resolve'],
+    ['POST', '/api/secrets/broker/http'],
+    ['POST', '/api/secrets/broker/git'],
   ] as const) {
     const r = await call(missionToken, method, path, method === 'GET' ? undefined : {});
     assert.notEqual(r.body.code, 'mission_scope', `catches wrong refuse of ${method} ${path}`);
