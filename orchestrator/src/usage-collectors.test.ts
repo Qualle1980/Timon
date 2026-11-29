@@ -173,6 +173,59 @@ test('a collector slower than the join limit still shows its figures (wrong: eac
   }
 });
 
+test('a collector rejecting with null or a string fails its own row only (wrong: a TypeError turns /all into a 503 for every gauge)', async () => {
+  const removeNull = registerUsageCollector('acme-plugin', 'null-reject-llm', () => Promise.reject(null));
+  const removeText = registerUsageCollector('acme-plugin', 'text-reject-llm', () => Promise.reject('busy'));
+  try {
+    const nullRow = await collectUsageFor(pluginProvider('null-reject-llm'));
+    assert.equal(nullRow.available, false);
+    assert.equal(typeof nullRow.error, 'string');
+    const textRow = await collectUsageFor(pluginProvider('text-reject-llm'));
+    assert.equal(textRow.error, 'busy');
+    const removeOdd = registerUsageCollector('acme-plugin', 'odd-reject-llm', () => Promise.reject(Object.create(null)));
+    try {
+      const oddRow = await collectUsageFor(pluginProvider('odd-reject-llm'));
+      assert.equal(oddRow.error, 'usage probe failed', 'an object without toString is still a row error');
+      const weird = new Error('x');
+      Object.defineProperty(weird, 'message', { value: 10n });
+      const removeBig = registerUsageCollector('acme-plugin', 'big-reject-llm', () => Promise.reject(weird));
+      try {
+        assert.equal((await collectUsageFor(pluginProvider('big-reject-llm'))).error, 'usage probe failed', 'a non-text message stays a text error');
+      } finally {
+        removeBig();
+      }
+    } finally {
+      removeOdd();
+    }
+  } finally {
+    removeNull();
+    removeText();
+  }
+});
+
+test('an old "not signed in" never stands in for a running probe (wrong: after signing in the widget stops polling on the old answer)', async () => {
+  const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
+  resetBulkUsage();
+  const item = pluginProvider('signin-llm');
+  let signedIn = false;
+  const remove = registerUsageCollector('acme-plugin', 'signin-llm', async () => {
+    if (!signedIn) throw new Error('signed out');
+    await new Promise((r) => setTimeout(r, 200));
+    return { windows: { week: { utilization: 5, resets_at: null } }, extra: null };
+  });
+  const keepAlive = setInterval(() => undefined, 1_000);
+  try {
+    assert.equal((await bulkProbe(item, undefined, new Set(), 50)).error, 'signed out');
+    signedIn = true;
+    const next = await bulkProbe(item, undefined, new Set(), 50);
+    assert.equal(next.reason, USAGE_STILL_MEASURING, 'the old error does not stand in');
+  } finally {
+    remove();
+    resetBulkUsage();
+    clearInterval(keepAlive);
+  }
+});
+
 test('a hung collector does not hold back its replacement after an unload, nor a list after a minute (wrong: "still measuring" until restart)', async (t) => {
   const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
   resetBulkUsage();

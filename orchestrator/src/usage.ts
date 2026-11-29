@@ -208,7 +208,18 @@ async function sharedUsageFor(item: CatalogBackend, source: string, force: boole
     const readAt = report.usage.read_at ?? new Date().toISOString();
     return { ...base, available: true, usage: report.usage, connected: true, readAt };
   } catch (error) {
-    return { ...base, available: false, usage: null, error: (error as Error).message };
+    return { ...base, available: false, usage: null, error: errorText(error) };
+  }
+}
+
+/** The message of whatever a probe rejected with: a plugin may reject with
+ *  null or a string, and that must not throw again and fail the whole list. */
+function errorText(error: unknown): string {
+  try {
+    if (error instanceof Error) return typeof error.message === 'string' ? error.message : 'usage probe failed';
+    return error == null ? 'usage probe failed' : String(error);
+  } catch {
+    return 'usage probe failed'; // an object that cannot even be turned into text
   }
 }
 
@@ -265,7 +276,7 @@ export async function collectUsageFor(
     if (isUsageNotSignedInError(error)) {
       return { ...base, available: false, usage: null, connected: false, reason: error.code };
     }
-    return { ...base, available: false, usage: null, error: (error as Error).message };
+    return { ...base, available: false, usage: null, error: errorText(error) };
   }
 }
 
@@ -337,7 +348,10 @@ export function bulkProbe(
   const running = bulkInflight.get(key);
   let probe = running && Date.now() - running.at < BULK_JOIN_MAX_MS ? running.probe : undefined;
   if (!probe) {
-    const started = collectUsageFor(item, options, visible);
+    // Never rejects: whatever one probe throws stays an error on its own row,
+    // so the bulk list (and /all) always answers for every other gauge.
+    const started = collectUsageFor(item, options, visible)
+      .catch((error: unknown): UsageEntry => ({ ...entryOf(item), available: false, usage: null, error: errorText(error) }));
     const own = { probe: started, at: Date.now(), epoch: bulkEpoch.get(item.id) ?? 0 };
     probe = started;
     bulkInflight.set(key, own);
@@ -363,7 +377,9 @@ export function bulkProbe(
   // The reading's own time first (a collector answering from its cache), else
   // when its probe STARTED: the sample is at least that old, and a reading a
   // later probe stored meanwhile is newer.
-  const fallback = late
+  // Only figures stand in: an old "not signed in" or error would stop the
+  // widget polling right after the owner signed in; "still measuring" keeps it.
+  const fallback = late && late.entry.available
     ? { ...late.entry, readAt: late.entry.readAt ?? late.entry.usage?.read_at ?? new Date(late.startedAt).toISOString() }
     : undefined;
   return withinBulkWait(probe, item, waitMs, fallback);
