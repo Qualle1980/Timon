@@ -87,10 +87,12 @@ test('one-shot rechecks after prep (wrong: one-shot launches after a hold appear
   const { getBackend } = await import('./backends/index.js');
   const backend = getBackend('codex');
   const orig = backend.buildSpawn.bind(backend);
-  backend.buildSpawn = async (opts) => {
-    // Hold appears while preparation is awaited — the first check already passed.
+  // Hold appears while preparation is awaited — the first check already passed.
+  // No real preparation: on a machine without a Codex sign-in it would throw
+  // before the recheck this test is about.
+  backend.buildSpawn = async () => {
     dbApi.setBackendCooldown('chatgpt-plan', Date.now() + HOUR, '5h', false, 'rate_limit');
-    return orig(opts);
+    return { cmd: 'codex', args: [], initialStdin: null };
   };
   try {
     await assert.rejects(

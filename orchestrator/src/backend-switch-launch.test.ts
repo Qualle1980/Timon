@@ -268,7 +268,7 @@ test('the notice precedes the input and the first words of the new backend', asy
   await killAgent(id, { source: 'test' });
 });
 
-test('a dead pilot repointed by its series fallback leaves the frozen dry account', async () => {
+test('a dead pilot repointed by its series fallback leaves the frozen dry account, never for its own provider (R1)', async () => {
   const { switchSeriesToFallback } = await import('./backend-fallback.js');
   const { setBackendBinaryAvailabilityForTest } = await import('./backends/binary-check.js');
   setBackendBinaryAvailabilityForTest(() => true);
@@ -280,11 +280,18 @@ test('a dead pilot repointed by its series fallback leaves the frozen dry accoun
   dbApi.setBackendCooldown(accountBackend, Date.now() + 3600_000, 'five_hour', true, 'rate_limit');
   try {
     await switchSeriesToFallback(seriesId, { pilotMissionId: id, ruleScope: 'orchestrator', respawnDeadPilot: false });
-  } finally { setBackendBinaryAvailabilityForTest(null); }
-  assert.equal(dbApi.getMission(id)!.backend_override, 'claude');
-  assert.equal(missionAccountId(id), null, 'the next launch runs on the target, not on the old account');
-  assert.equal(launchForMission(id, 'claude', admin.id).backend, 'claude');
-  dbApi.clearBackendCooldown(accountBackend);
+    // The configured fallback `claude` draws on the same quota pool as the dry
+    // claude account: at a usage limit it is skipped (no account rotation, R1),
+    // and the pilot lands on another provider.
+    const target = dbApi.getMission(id)!.backend_override;
+    assert.ok(target && target !== 'claude' && !target.startsWith('claude@'), `repointed to ${target}`);
+    assert.equal(missionAccountId(id), null, 'the next launch runs on the target, not on the old account');
+    assert.equal(launchForMission(id, target, admin.id).backend, target);
+  } finally {
+    setBackendBinaryAvailabilityForTest(null);
+    // Always lift the hold: a leftover one refuses every later test on this account.
+    dbApi.clearBackendCooldown(accountBackend);
+  }
 });
 
 /** A live chat on the host's own claude, its turn over: what a switch may stop. */

@@ -549,6 +549,10 @@ async function runOneShot(
 
     proc.on('error', (err) => done(() => reject(err)));
 
+    // A CLI that exits before reading its input (a sign-in refused) closes the
+    // pipe: the write then fails with EPIPE, which must not crash the daemon.
+    // The `exit` handler above reports why the one-shot ended.
+    proc.stdin.on('error', () => {});
     if (spec.initialStdin != null) proc.stdin.write(spec.initialStdin);
     if (!backend.persistentProcess) proc.stdin.end();
   });

@@ -343,7 +343,7 @@ test('R3: a pilot stranded on an ESTIMATED ChatGPT-pool limit is never promised 
   // Round 5 nit: the way out is the one test request, not a reading that Plan does not have.
   assert.match(alert.body ?? '', /one single test request/);
   assert.doesNotMatch(alert.body ?? '', /usage reading/);
-  for (const [locale, probe] of [['en', /one single test request/], ['de', /genau eine Testanfrage/], ['fr', /une seule requête de test/]] as const) {
+  for (const [locale, probe] of [['en', /one single test request/], ['de', /genau eine Testanfrage/], ['fr', /une seule requête de test/]] as const) { // french-ok: the French locale under test
     const file = new URL(`../../app/src/locales/${locale}/daemonMessages.json`, import.meta.url);
     const text = (JSON.parse(readFileSync(file, 'utf8')) as { daemonMessages: { orchestrator_stranded_limit: { body: string } } }).daemonMessages.orchestrator_stranded_limit.body;
     assert.match(text, probe, `${locale}: names the test request`);
@@ -402,7 +402,7 @@ test('402 alert on the ChatGPT pool: an estimate is never shown as the end of th
   // The real way out: no usage reading lifts a 402 hold (wrong: "until a usage reading shows the account open").
   assert.doesNotMatch(alerts[0]!.body, /usage reading/);
   assert.match(alerts[0]!.body, /top up the account and then send to it yourself/);
-  for (const [locale, reading, send] of [['en', /usage reading/, /send to it yourself/], ['de', /Verbrauchsabfrage/, /selbst an es sendest/], ['fr', /lecture de l’usage/, /écriviez vous-même/]] as const) {
+  for (const [locale, reading, send] of [['en', /usage reading/, /send to it yourself/], ['de', /Verbrauchsabfrage/, /selbst an es sendest/], ['fr', /lecture de l’usage/, /écriviez vous-même/]] as const) { // french-ok: the French locale under test
     const file = new URL(`../../app/src/locales/${locale}/daemonMessages.json`, import.meta.url);
     const text = (JSON.parse(readFileSync(file, 'utf8')) as { daemonMessages: { backend_no_credit: { body: string } } }).daemonMessages.backend_no_credit.body;
     assert.doesNotMatch(text, reading, `${locale}: no usage reading promised for a 402`);
