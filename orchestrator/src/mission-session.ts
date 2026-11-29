@@ -242,8 +242,11 @@ export class MissionSession {
           return;
         }
         this.deps.onTurnStart(guard);
+        this.resultSeen = false;
         reply = this.driver.prompt(text, images);
-        this.turnRunning = true;
+        // A driver may emit the turn's `result` from inside prompt(): then
+        // this turn is already over and is not running.
+        this.turnRunning = !this.resultSeen;
       } finally {
         this.starting = false;
         // No prompt went out (session dead, turn refused, start threw): the
@@ -251,7 +254,12 @@ export class MissionSession {
         if (reply === undefined) this.cancelPending = false;
       }
       if (reply === undefined) return;
-      if (this.cancelPending) { this.cancelPending = false; void this.cancel(); }
+      if (this.cancelPending) {
+        // A stop held for a turn that already ended belongs to the next queued
+        // message (sent after its prompt); with none it is spent.
+        if (this.turnRunning) { this.cancelPending = false; void this.cancel(); }
+        else if (this.queued === 0) this.cancelPending = false;
+      }
       let outcome: TurnOutcome;
       try {
         outcome = await reply;
