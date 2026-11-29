@@ -64,6 +64,8 @@ export class MissionSession {
   private followingTurn = false;
   /** A turn's prompt is out (or a reattach follows one) and its `result` has not come. */
   private turnRunning = false;
+  /** Inside the driver's prompt() call: a `result` now ends this very turn. */
+  private prompting = false;
 
   constructor(
     readonly driver: SessionDriver,
@@ -131,7 +133,8 @@ export class MissionSession {
     // The reattached turn is over: a stop held for it has nothing left to
     // stop and must not pass to a message queued after it. A stop pressed
     // from now on is held for that message.
-    if (this.followingTurn) { this.followingTurn = false; this.cancelPending = false; }
+    // The same holds for a result emitted from inside this turn's prompt().
+    if (this.followingTurn || this.prompting) { this.followingTurn = false; this.cancelPending = false; }
     const waiter = this.resultWaiter;
     this.resultWaiter = null;
     waiter?.();
@@ -243,7 +246,12 @@ export class MissionSession {
         }
         this.deps.onTurnStart(guard);
         this.resultSeen = false;
-        reply = this.driver.prompt(text, images);
+        this.prompting = true;
+        try {
+          reply = this.driver.prompt(text, images);
+        } finally {
+          this.prompting = false;
+        }
         // A driver may emit the turn's `result` from inside prompt(): then
         // this turn is already over and is not running.
         this.turnRunning = !this.resultSeen;

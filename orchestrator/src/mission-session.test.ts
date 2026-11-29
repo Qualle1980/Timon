@@ -293,6 +293,27 @@ test('a driver that emits the result inside prompt(): a stop pressed on that res
   assert.deepEqual(driver.log, ['start', 'prompt:A', 'prompt:B', 'cancel']);
 });
 
+test('a stop held during the handshake for A ends with A\'s result emitted inside prompt(), and never cancels the queued B (wrong: B is cancelled)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let session!: MissionSession;
+  const driver = fakeDriver({
+    start: () => gate,
+    prompt: (t) => {
+      if (t === 'A') { session.observeResult(); return Promise.resolve({ stopReason: 'end_turn' }); }
+      return new Promise<TurnOutcome>(() => undefined);
+    },
+  });
+  session = new MissionSession(driver, deps().d);
+  session.begin('A');
+  session.send('B');
+  await settle();
+  await session.cancel(); // meant for A, still in its handshake
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:A', 'prompt:B']);
+});
+
 test('busy: true from queue to result, also while a turn is starting with nothing queued (wrong: the interrupt route kills a starting turn)', async () => {
   let release!: () => void;
   const gate = new Promise<void>((r) => { release = r; });
