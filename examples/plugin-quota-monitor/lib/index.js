@@ -41,11 +41,12 @@ export async function preserveLastUsage(ctx, entry, at) {
     // The provider's read time when it says one (a cached reading keeps the
     // time it was read): a stale entry later shows when the figures were
     // true, not when the monitor last collected them.
-    await ctx.storage.kv.set(key, { at: readTime(entry) ?? at, usage: entry.usage, risk })
+    // A storage failure never costs the reading just taken (nor the others in /all).
+    await ctx.storage.kv.set(key, { at: readTime(entry) ?? at, usage: entry.usage, risk }).catch(() => undefined)
     return { ...entry, risk, state: 'available', stale: false }
   }
   if (entry.error) {
-    const previous = await ctx.storage.kv.get(key)
+    const previous = await ctx.storage.kv.get(key).catch(() => undefined)
     if (previous && typeof previous.at === 'number' && previous.usage && typeof previous.risk === 'number') {
       return {
         ...entry,

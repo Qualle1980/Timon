@@ -82,6 +82,37 @@ test('a collector without a cache that always outlasts the bulk wait still shows
   }
 });
 
+test('a hung collector does not hold back its replacement after an unload, nor a list after a minute (wrong: "still measuring" until restart)', async (t) => {
+  const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
+  resetBulkUsage();
+  const item = pluginProvider('hung-llm');
+  const removeHung = registerUsageCollector('acme-plugin', 'hung-llm', () => new Promise(() => undefined));
+  assert.equal((await bulkProbe(item, undefined, new Set(), 30)).reason, USAGE_STILL_MEASURING);
+  removeHung();
+  const removeNew = registerUsageCollector('acme-plugin', 'hung-llm', async () => ({ windows: { week: { utilization: 12, resets_at: null } }, extra: null }));
+  try {
+    const replaced = await bulkProbe(item, undefined, new Set(), 30);
+    assert.equal(replaced.usage?.windows.week?.utilization, 12, 'the replacement runs, the hung probe is not joined');
+  } finally {
+    removeNew();
+  }
+  let calls = 0;
+  const removeSlow = registerUsageCollector('acme-plugin', 'hung-llm', () => { calls += 1; return new Promise(() => undefined); });
+  try {
+    await bulkProbe(item, undefined, new Set(), 30);
+    await bulkProbe(item, undefined, new Set(), 30);
+    assert.equal(calls, 1, 'joined while young');
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now + 61_000);
+    await bulkProbe(item, undefined, new Set(), 30);
+    assert.equal(calls, 2, 'a probe older than a minute is not joined');
+  } finally {
+    t.mock.restoreAll();
+    removeSlow();
+    resetBulkUsage();
+  }
+});
+
 test('a ↻ reaches the probe as `force`, at most once per floor, and only a literal true counts', async () => {
   resetForcedUsageProbes();
   const item = pluginProvider('refresh-llm');

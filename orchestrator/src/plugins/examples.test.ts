@@ -77,6 +77,20 @@ test('plugin-quota-monitor: keeps the last measure when a probe fails', async ()
   assert.equal(quotaShouldKeepPolling([{ state: 'disconnected' }, { state: 'measuring' }]), true);
 });
 
+test('plugin-quota-monitor: a failing latest-reading store never costs the gauge (wrong: /all answers 503 for every backend)', async () => {
+  const ctx = { storage: { kv: {
+    get: async () => { throw new SyntaxError('malformed stored reading'); },
+    set: async () => { throw new Error('disk full'); },
+  } } };
+  const usage = { windows: { five_hour: { utilization: 31, resets_at: '2026-09-04T18:00:00Z' } }, extra: null };
+  const read = await preserveLastUsage(ctx, { backend: 'provider-a', available: true, usage }, 1000);
+  assert.equal(read.state, 'available');
+  assert.equal(read.risk, 31);
+  const failed = await preserveLastUsage(ctx, { backend: 'provider-a', available: false, usage: null, error: 'rate limited' }, 2000);
+  assert.notEqual(failed.state, 'stale', 'no stored reading to fall back on, but no throw either');
+  assert.equal(failed.error, 'rate limited');
+});
+
 test('plugin-quota-monitor: a shared entry whose source is gone keeps the other entries polling (wrong: "disconnected" stops every gauge)', async () => {
   const values = new Map<string, unknown>();
   const ctx = { storage: { kv: {

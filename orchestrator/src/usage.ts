@@ -136,7 +136,10 @@ export function registerUsageCollector(owner: string, backend: string, collect: 
   }
   collectors.set(backend, { owner, collect });
   return () => {
-    if (collectors.get(backend)?.owner === owner) collectors.delete(backend);
+    if (collectors.get(backend)?.owner !== owner) return;
+    collectors.delete(backend);
+    // A probe of the unloaded collector (hung or not) never answers for its replacement.
+    resetBulkUsage();
   };
 }
 
@@ -308,7 +311,10 @@ const LATE_ENTRY_TTL_MS = 2 * 60_000;
  *  probe with no cache of its own (a plugin collector may have none) that
  *  always outlasts the wait still shows its figures: the next list serves the
  *  late answer. Keyed by what decides the answer: entry, source visibility, force. */
-const bulkInflight = new Map<string, Promise<UsageEntry>>();
+const bulkInflight = new Map<string, { probe: Promise<UsageEntry>; at: number }>();
+/** A probe running longer than this is not joined any more: one that never
+ *  settles must not hold every later list (and a replacement collector) back. */
+const BULK_JOIN_MAX_MS = 60_000;
 const lateEntries = new Map<string, { entry: UsageEntry; at: number }>();
 
 /** One entry of the bulk list (exported for the tests, which shorten `waitMs`). */
@@ -316,15 +322,17 @@ export function bulkProbe(
   item: CatalogBackend, options: UsageProbeOptions | undefined, visible: ReadonlySet<string>, waitMs = USAGE_BULK_WAIT_MS,
 ): Promise<UsageEntry> {
   const key = `${item.id}\0${item.usageFrom ? String(sourceVisible(item.usageFrom, visible)) : ''}\0${options?.force ? 'force' : ''}`;
-  let probe = bulkInflight.get(key);
+  const running = bulkInflight.get(key);
+  let probe = running && Date.now() - running.at < BULK_JOIN_MAX_MS ? running.probe : undefined;
   if (!probe) {
     const started = collectUsageFor(item, options, visible);
+    const own = { probe: started, at: Date.now() };
     probe = started;
-    bulkInflight.set(key, started);
+    bulkInflight.set(key, own);
     started.then(
-      (entry) => { lateEntries.set(key, { entry, at: Date.now() }); },
-      () => { lateEntries.delete(key); },
-    ).finally(() => { if (bulkInflight.get(key) === started) bulkInflight.delete(key); });
+      (entry) => { if (bulkInflight.get(key) === own) lateEntries.set(key, { entry, at: Date.now() }); },
+      () => { if (bulkInflight.get(key) === own) lateEntries.delete(key); },
+    ).finally(() => { if (bulkInflight.get(key) === own) bulkInflight.delete(key); });
   }
   const late = lateEntries.get(key);
   return withinBulkWait(probe, item, waitMs, late && Date.now() - late.at < LATE_ENTRY_TTL_MS ? late.entry : undefined);
