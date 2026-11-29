@@ -76,6 +76,19 @@ const STARTERS: Record<string, Record<string, Starter>> = {
     ...gitStack('chat.right.widget', 0),
     'plugin:@timon/docker-supervision:docker': { rail: 'chat.right.widget', rang: GIT_STACK.length, hauteur: 260, heightMode: 'fill', fillPercent: 34 },
   },
+  // The General's cockpit (general-cockpit-konzept §3): what waits on the
+  // person on the left, the main agent's chat in the centre as on `/`, and on
+  // the right what is up for review above the project's TO DO. The review
+  // stack has a group of its own: under `stack:git` a chat opened on this
+  // view would fold it into its Git stack.
+  '/general': {
+    'plugin:@timon/agents:notifications': { rail: 'gauche', rang: 0, hauteur: 420, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },
+    'plugin:@timon/agents:tasks': { rail: 'gauche', rang: 1, hauteur: 400, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },
+    [MAIN_AGENT_WIDGET_ID]: { rail: 'centre', rang: 0, hauteur: 520, heightMode: 'fill', borderless: true, transparent: true },
+    'plugin:@timon/kanban:pull-requests': { rail: 'droite', rang: 0, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review', activeTab: true },
+    'plugin:@timon/kanban:landings': { rail: 'droite', rang: 1, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review' },
+    'plugin:@timon/kanban:project-todo': { rail: 'droite', rang: 2, hauteur: 320, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },
+  },
 };
 
 /**

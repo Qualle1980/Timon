@@ -7,17 +7,17 @@ import { registerPage } from './page';
 import type { BundledClientPlugin } from './types';
 
 // Loaded on demand (docs/BUNDLE-SIZE.md): statically imported, every page of the app paid for it.
-const GeneralPage = dynamic(() => import('./general/general-page').then((m) => m.GeneralPage), { ssr: false });
+const GeneralCockpit = dynamic(() => import('./general/general-cockpit').then((m) => m.GeneralCockpit), { ssr: false });
 
 /**
- * The General's own slim view (P13 design 11.2): chat, plans with progress, the approval
- * card. The daemon module `@timon/general` answers only its owner; with `TIMON_GENERAL=off`
- * the page explains how to switch it on.
+ * The General's cockpit: the widget board of `/` with an arrangement of its own, the main
+ * agent's chat in the centre. The former P13 view (chat, plans, the approval card, answered
+ * by the daemon module `@timon/general`) stays reachable under `/general?p13=1`.
  */
 export const generalClient: BundledClientPlugin = {
   module: '@timon/general',
   apply(ctx) {
     registerNavItem(ctx, { href: '/general', labelKey: 'nav.general', icon: Compass, order: 25, zone: 'nav.general' });
-    registerPage(ctx, { route: '/general', Component: GeneralPage });
+    registerPage(ctx, { route: '/general', Component: GeneralCockpit });
   },
 };

@@ -358,3 +358,36 @@ test('a card split into several widgets hands its place to all of them, as one s
   const away = mergeWorkspaceWidgets([{ ...stored[0]!, removed: true }, stored[1]!], split, '/chat');
   assert.ok(parts.every((id) => away.find((w) => w.id === id)?.removed === true));
 });
+
+test('/general opens as the General\'s cockpit: the main agent in the centre, both rails filled, its own review stack', () => {
+  const board = mergeWorkspaceWidgets(null, constraints, '/general').filter(w => !w.removed);
+  const column = (rail: string) => board.filter(w => w.rail === rail).sort((a, b) => a.rang - b.rang);
+  assert.deepEqual(column('centre').map(w => w.id), [MAIN_AGENT_WIDGET_ID]);
+  assert.equal(column('centre')[0]?.heightMode, 'fill');
+  assert.deepEqual(column('gauche').map(w => w.id), ['plugin:@timon/agents:notifications', 'plugin:@timon/agents:tasks']);
+  assert.deepEqual(column('droite').map(w => w.id),
+    ['plugin:@timon/kanban:pull-requests', 'plugin:@timon/kanban:landings', 'plugin:@timon/kanban:project-todo']);
+  // Pull requests and Jobs open as one stack of two tabs, Pull requests in
+  // front, under a name of their own: a chat opened here must not fold them
+  // into its "Git" stack.
+  const stack = column('droite').filter(w => w.group);
+  assert.equal(stack.length, 2);
+  assert.equal(new Set(stack.map(w => w.group)).size, 1, 'one stack');
+  assert.notEqual(stack[0]?.group, 'stack:git');
+  assert.deepEqual(stack.filter(w => w.activeTab).map(w => w.id), ['plugin:@timon/kanban:pull-requests']);
+  assert.ok(!column('droite').at(-1)?.group, 'the project TO DO is a card of its own');
+
+  // A chat open on the view keeps the review stack under its own name.
+  const withChat = mergeWorkspaceWidgets(null, constraints, '/general', true).filter(w => !w.removed);
+  assert.ok(withChat.filter(w => w.id.endsWith(':pull-requests') || w.id.endsWith(':landings')).every(w => w.group === stack[0]?.group));
+
+  // A stored layout wins over the starter.
+  const saved = [{ id: MAIN_AGENT_WIDGET_ID, rail: 'droite', rang: 0, hauteur: 420 }];
+  const stored = mergeWorkspaceWidgets(saved, constraints, '/general');
+  assert.equal(stored.find(w => w.id === MAIN_AGENT_WIDGET_ID)?.rail, 'droite');
+  assert.ok(stored.filter(w => w.id !== MAIN_AGENT_WIDGET_ID).every(w => w.removed));
+
+  // The cockpit at `/` is not touched by the General's arrangement.
+  const home = mergeWorkspaceWidgets(null, constraints, '/').filter(w => !w.removed);
+  assert.ok(home.every(w => !w.id.endsWith(':project-todo')));
+});
