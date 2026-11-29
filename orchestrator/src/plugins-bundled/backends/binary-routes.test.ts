@@ -18,6 +18,8 @@ import { grantTestPermissions, postTestAccount } from '../../../tests/helpers/ac
 
 const HOME = mkdtempSync(join(tmpdir(), 'timon-binary-pins-'));
 process.env.TIMON_HOME = HOME;
+// The Codex pins below need Codex listed as a local backend; the fork denies it by default.
+process.env.TIMON_DENIED_BACKENDS = '';
 await import('../../../tests/helpers/paid-license.js');
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 
