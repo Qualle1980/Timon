@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Timon
+//
+// Runs one program in an anonymous job object and waits for the whole tree.
+//
+// The job: KILL_ON_JOB_CLOSE (the tree dies with this process, however it
+// ends), no BREAKAWAY_OK nor SILENT_BREAKAWAY_OK, JOB_MEMORY when the request
+// sets a limit, an ActiveProcessLimit, DIE_ON_UNHANDLED_EXCEPTION (no error
+// dialog keeps a dead tree alive). The child is created suspended and already
+// inside the job (PROC_THREAD_ATTRIBUTE_JOB_LIST: no instant where it runs
+// outside), inherits only the three stdio handles (HANDLE_LIST), is checked
+// with IsProcessInJob, and only then resumed. Every failure before the resume
+// ends the suspended child.
+//
+// The wait: job notifications on a completion port, and every poll interval
+// the job's PeakJobMemoryUsed. At the memory limit the job is ended (reason
+// `memory`), even when the program catches its failed allocations. When the
+// root process ends, the rest of the tree is ended with it, and this process
+// exits only once the job counts no active process.
+use crate::ffi::*;
+use crate::wire::{Mode, Run};
+use core::ffi::c_void;
+use core::mem::{size_of, zeroed};
+use core::ptr::{null, null_mut};
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+
+pub const EXIT_UNAVAILABLE: i32 = 69;
+pub const EXIT_OS_ERROR: i32 = 71;
+pub const EXIT_MEMORY: i32 = 75;
+pub const EXIT_LAUNCH_FAILED: i32 = 127;
+
+pub fn wide(text: &str) -> Vec<u16> {
+    OsStr::new(text).encode_wide().chain(Some(0)).collect()
+}
+
+/// One argument as the Microsoft C runtime splits a command line back.
+pub fn quote_arg(arg: &str, out: &mut String) {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\u{b}', '"']) {
+        out.push_str(arg);
+        return;
+    }
+    out.push('"');
+    let mut backslashes = 0usize;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat('\\').take(backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat('\\').take(backslashes));
+                out.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat('\\').take(backslashes * 2));
+    out.push('"');
+}
+
+pub fn command_line(program: &str, args: &[String]) -> String {
+    let mut line = String::new();
+    quote_arg(program, &mut line);
+    for a in args {
+        line.push(' ');
+        quote_arg(a, &mut line);
+    }
+    line
+}
+
+/// `NAME=value\0` per entry, sorted as the wire already is, then a final NUL.
+pub fn environment_block(env: &[(String, String)]) -> Vec<u16> {
+    let mut block = Vec::new();
+    for (k, v) in env {
+        block.extend(OsStr::new(&format!("{k}={v}")).encode_wide());
+        block.push(0);
+    }
+    if env.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+fn last_error(step: &str) -> String {
+    format!("{step} failed (Win32 error {})", unsafe { GetLastError() })
+}
+
+pub struct Job {
+    pub handle: HANDLE,
+    pub port: HANDLE,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.handle.is_null() {
+                CloseHandle(self.handle);
+            }
+            if !self.port.is_null() {
+                CloseHandle(self.port);
+            }
+        }
+    }
+}
+
+/// An anonymous job with every limit of the request; `job_memory` 0 = no memory limit.
+pub fn create_job(job_memory: u64, job_procs: u32) -> Result<Job, String> {
+    unsafe {
+        let handle = CreateJobObjectW(null_mut(), null());
+        if handle.is_null() {
+            return Err(last_error("CreateJobObjectW"));
+        }
+        let mut job = Job { handle, port: null_mut() };
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        info.BasicLimitInformation.ActiveProcessLimit = job_procs;
+        if job_memory > 0 {
+            info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            info.JobMemoryLimit = usize::try_from(job_memory).map_err(|_| "job-memory does not fit this machine".to_string())?;
+        }
+        if SetInformationJobObject(handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, &mut info as *mut _ as *mut c_void,
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) == FALSE
+        {
+            return Err(last_error("SetInformationJobObject(limits)"));
+        }
+        // Read back: a limit Windows silently dropped must not pass for set.
+        let set = query_limits(handle).ok_or_else(|| last_error("QueryInformationJobObject(limits)"))?;
+        let flags = set.BasicLimitInformation.LimitFlags;
+        if flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE == 0
+            || flags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK) != 0
+            || set.BasicLimitInformation.ActiveProcessLimit != job_procs
+            || (job_memory > 0 && set.JobMemoryLimit as u64 != job_memory)
+        {
+            return Err("the job object does not hold the requested limits".into());
+        }
+        let port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, null_mut(), 0, 1);
+        if port.is_null() {
+            return Err(last_error("CreateIoCompletionPort"));
+        }
+        job.port = port;
+        let mut assoc = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: null_mut(), CompletionPort: port };
+        if SetInformationJobObject(handle, JOB_OBJECT_ASSOCIATE_COMPLETION_PORT_INFORMATION, &mut assoc as *mut _ as *mut c_void,
+            size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32) == FALSE
+        {
+            return Err(last_error("SetInformationJobObject(completion port)"));
+        }
+        Ok(job)
+    }
+}
+
+fn query_limits(job: HANDLE) -> Option<JOBOBJECT_EXTENDED_LIMIT_INFORMATION> {
+    unsafe {
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
+        let ok = QueryInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, &mut info as *mut _ as *mut c_void,
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32, null_mut());
+        (ok != FALSE).then_some(info)
+    }
+}
+
+fn active_processes(job: HANDLE) -> Option<u32> {
+    unsafe {
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = zeroed();
+        let ok = QueryInformationJobObject(job, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, &mut info as *mut _ as *mut c_void,
+            size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, null_mut());
+        (ok != FALSE).then_some(info.ActiveProcesses)
+    }
+}
+
+/// True when this process already runs inside a job someone else made.
+pub fn in_outer_job() -> bool {
+    let mut inside: BOOL = FALSE;
+    unsafe { IsProcessInJob(GetCurrentProcess(), null_mut(), &mut inside) != FALSE && inside != FALSE }
+}
+
+/// The stdio handles worth passing, each once, made inheritable: the only ones the child gets.
+fn stdio_handles() -> [HANDLE; 3] {
+    let mut out = [null_mut(); 3];
+    for (slot, which) in out.iter_mut().zip([STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]) {
+        let h = unsafe { GetStdHandle(which) };
+        if h.is_null() || h == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        if unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } != FALSE {
+            *slot = h;
+        }
+    }
+    out
+}
+
+struct AttributeList {
+    buffer: Vec<u64>,
+}
+
+impl AttributeList {
+    fn new(count: u32) -> Result<Self, String> {
+        let mut size = 0usize;
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
+        if size == 0 {
+            return Err(last_error("InitializeProcThreadAttributeList(size)"));
+        }
+        let mut list = AttributeList { buffer: vec![0u64; size.div_ceil(8)] };
+        if unsafe { InitializeProcThreadAttributeList(list.ptr(), count, 0, &mut size) } == FALSE {
+            list.buffer.clear();
+            return Err(last_error("InitializeProcThreadAttributeList"));
+        }
+        Ok(list)
+    }
+    fn ptr(&mut self) -> *mut c_void {
+        self.buffer.as_mut_ptr() as *mut c_void
+    }
+    /// `value` must outlive CreateProcessW: the list keeps the pointer.
+    fn set(&mut self, attribute: usize, value: *mut c_void, size: usize) -> Result<(), String> {
+        if unsafe { UpdateProcThreadAttribute(self.ptr(), 0, attribute, value, size, null_mut(), null_mut()) } == FALSE {
+            return Err(last_error("UpdateProcThreadAttribute"));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for AttributeList {
+    fn drop(&mut self) {
+        if !self.buffer.is_empty() {
+            unsafe { DeleteProcThreadAttributeList(self.ptr()) };
+        }
+    }
+}
+
+pub struct Started {
+    pub process: HANDLE,
+}
+
+/// Creates the program suspended inside `job`, checks it is there, then resumes it.
+pub fn start_in_job(job: &Job, program: &str, args: &[String], cwd: &str, env: &[(String, String)], extra_flags: u32) -> Result<Started, (i32, String)> {
+    let stdio = stdio_handles();
+    let mut inherit: Vec<HANDLE> = Vec::new();
+    for h in stdio {
+        if !h.is_null() && !inherit.contains(&h) {
+            inherit.push(h);
+        }
+    }
+    let os = |m: String| (EXIT_OS_ERROR, m);
+    let mut attributes = AttributeList::new(if inherit.is_empty() { 1 } else { 2 }).map_err(os)?;
+    let mut jobs = [job.handle];
+    attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs.as_mut_ptr() as *mut c_void, size_of::<HANDLE>()).map_err(os)?;
+    if !inherit.is_empty() {
+        attributes
+            .set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.as_mut_ptr() as *mut c_void, inherit.len() * size_of::<HANDLE>())
+            .map_err(os)?;
+    }
+
+    let mut info: STARTUPINFOEXW = unsafe { zeroed() };
+    info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    info.lpAttributeList = attributes.ptr();
+    if !inherit.is_empty() {
+        info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        info.StartupInfo.hStdInput = stdio[0];
+        info.StartupInfo.hStdOutput = stdio[1];
+        info.StartupInfo.hStdError = stdio[2];
+    }
+    let application = wide(program);
+    let mut line = wide(&command_line(program, args));
+    let directory = wide(cwd);
+    let mut block = environment_block(env);
+    let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
+    let flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | extra_flags;
+    let created = unsafe {
+        CreateProcessW(application.as_ptr(), line.as_mut_ptr(), null_mut(), null_mut(), if inherit.is_empty() { FALSE } else { TRUE },
+            flags, block.as_mut_ptr() as *mut c_void, directory.as_ptr(), &mut info.StartupInfo, &mut pi)
+    };
+    if created == FALSE {
+        return Err((EXIT_LAUNCH_FAILED, last_error("CreateProcessW")));
+    }
+    drop(attributes);
+
+    // From here on, any failure ends the suspended child before it ran one instruction.
+    let abort = |message: String| unsafe {
+        TerminateProcess(pi.hProcess, EXIT_OS_ERROR as u32);
+        WaitForSingleObject(pi.hProcess, 5000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        Err((EXIT_OS_ERROR, message))
+    };
+    let mut inside: BOOL = FALSE;
+    if unsafe { IsProcessInJob(pi.hProcess, job.handle, &mut inside) } == FALSE {
+        return abort(last_error("IsProcessInJob"));
+    }
+    if inside == FALSE {
+        return abort("the child is not in the job".into());
+    }
+    if unsafe { ResumeThread(pi.hThread) } == u32::MAX {
+        return abort(last_error("ResumeThread"));
+    }
+    unsafe { CloseHandle(pi.hThread) };
+    Ok(Started { process: pi.hProcess })
+}
+
+pub enum End {
+    Exited(u32),
+    Memory { peak: u64, limit: u64 },
+}
+
+/// Waits for the root, ends the rest of the tree with it, and returns once the job is empty.
+pub fn wait(job: &Job, root: &Started, job_memory: u64, poll_ms: u32) -> End {
+    let mut memory_peak: Option<u64> = None;
+    let mut root_code: Option<u32> = None;
+    let mut terminated = false;
+    loop {
+        let (mut msg, mut key, mut overlapped) = (0u32, 0usize, null_mut::<c_void>());
+        let timeout = if terminated { 50 } else { poll_ms };
+        let got = unsafe { GetQueuedCompletionStatus(job.port, &mut msg, &mut key, &mut overlapped, timeout) } != FALSE;
+        let peak = query_limits(job.handle).map_or(0, |l| l.PeakJobMemoryUsed as u64);
+        if job_memory > 0 && memory_peak.is_none() && ((got && msg == JOB_OBJECT_MSG_JOB_MEMORY_LIMIT) || peak >= job_memory) {
+            memory_peak = Some(peak);
+        }
+        if memory_peak.is_some() && !terminated {
+            unsafe { TerminateJobObject(job.handle, EXIT_MEMORY as u32) };
+            terminated = true;
+        }
+        if root_code.is_none() && unsafe { WaitForSingleObject(root.process, 0) } == WAIT_OBJECT_0 {
+            let mut code = 0u32;
+            unsafe { GetExitCodeProcess(root.process, &mut code) };
+            root_code = Some(code);
+            if !terminated {
+                // The root is gone: what it left behind goes with it.
+                unsafe { TerminateJobObject(job.handle, code) };
+                terminated = true;
+            }
+        }
+        if terminated && root_code.is_some() && active_processes(job.handle) == Some(0) {
+            break;
+        }
+    }
+    unsafe { CloseHandle(root.process) };
+    match memory_peak {
+        Some(peak) => End::Memory { peak, limit: job_memory },
+        None => End::Exited(root_code.unwrap_or(0)),
+    }
+}
+
+/// `run --request <file>`: the whole launch. Returns the process exit code.
+pub fn run(request: &Run) -> i32 {
+    if request.mode == Mode::JobWriteGuard {
+        eprintln!("timon-winfence: mode job+write-guard is not built yet (P16b slice 4): refused");
+        return EXIT_UNAVAILABLE;
+    }
+    let job = match create_job(request.job_memory, request.job_procs) {
+        Ok(job) => job,
+        Err(message) => {
+            eprintln!("timon-winfence: {message}");
+            return EXIT_OS_ERROR;
+        }
+    };
+    if in_outer_job() {
+        eprintln!("timon-winfence: outer-job=yes (this launcher runs inside another job; the mission job nests in it)");
+    }
+    let root = match start_in_job(&job, &request.program, &request.args, &request.cwd, &request.env, 0) {
+        Ok(root) => root,
+        Err((code, message)) => {
+            eprintln!("timon-winfence: {message}");
+            return code;
+        }
+    };
+    match wait(&job, &root, request.job_memory, request.poll_ms) {
+        End::Exited(code) => code as i32,
+        End::Memory { peak, limit } => {
+            eprintln!("timon-winfence: end reason=memory peak={peak} limit={limit}");
+            EXIT_MEMORY
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quotes_like_the_c_runtime_splits() {
+        // Wrong: an argument with a space or a quote splits into two for the child.
+        let mut s = String::new();
+        quote_arg("plain", &mut s);
+        assert_eq!(s, "plain");
+        let cases = [("a b", "\"a b\""), ("", "\"\""), ("a\"b", "\"a\\\"b\""), ("C:\\dir\\", "C:\\dir\\"), ("C:\\a b\\", "\"C:\\a b\\\\\""), ("x\\\"y", "\"x\\\\\\\"y\"")];
+        for (arg, expected) in cases {
+            let mut s = String::new();
+            quote_arg(arg, &mut s);
+            assert_eq!(s, expected, "{arg}");
+        }
+    }
+
+    #[test]
+    fn the_environment_block_ends_with_two_nuls() {
+        // Wrong: CreateProcessW reads past the block into foreign memory.
+        assert_eq!(environment_block(&[]), vec![0, 0]);
+        let block = environment_block(&[("A".into(), "1".into())]);
+        assert_eq!(block, "A=1\0\0".encode_utf16().collect::<Vec<_>>());
+    }
+}

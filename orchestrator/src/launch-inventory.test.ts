@@ -125,6 +125,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/host/systemd.ts': 'S',
   'src/host/types.ts': 'S',
   'src/host/windows-service-launcher.ts': 'S',
+  'src/host/windows-fence-binary.ts': 'S', // --probe of the Windows fence launcher, fixed arguments, no window
   // ── R: refused for fenced missions ─────────────────────────────────────
   'src/host-tools/tools/git-run.ts': 'R', // refused for windows-account (P16d)
 };
