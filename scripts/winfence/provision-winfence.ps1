@@ -13,7 +13,7 @@
   written through Write-* cmdlets, Start-Transcript, or a file.
 
 .PARAMETER Apply
-  Perform the steps. Requires an elevated administrator console. Ahmad runs this.
+  Perform the steps. Requires an elevated administrator console. The operator runs this.
 
 .PARAMETER Throwaway
   Use the throwaway plan (test accounts + temp workers root).

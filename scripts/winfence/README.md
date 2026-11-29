@@ -8,7 +8,7 @@ They share one step list with `planProvision` in
 
 - **Default is preview.** Without `-Apply`, the scripts only print the plan.
   Nothing on the machine changes.
-- Ahmad runs `-Apply` himself in an elevated administrator console.
+- The operator runs `-Apply` in an elevated administrator console.
 - `-Throwaway` uses accounts `timon-test-w1` / `timon-test-w2` under a temp
   root (`%TEMP%\TimonFenceThrowaway`) and never touches `D:\TimonWorkers` or
   the operator profile.
