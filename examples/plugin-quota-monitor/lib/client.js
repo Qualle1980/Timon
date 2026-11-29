@@ -24,6 +24,7 @@ const t = createTranslator({
     unknown: 'unknown',
     unsupported: 'no probe for this provider',
     unavailable: 'probe temporarily unavailable',
+    measuring: 'still measuring, figures follow shortly',
     notSignedIn: 'Not signed in',
     connectClaude: 'Sign in to Claude Code from the CLI: run claude, then /login.',
     connectGrok: 'Sign in to Grok from the CLI: run grok login.',
@@ -72,6 +73,7 @@ const t = createTranslator({
     unknown: 'inconnu',
     unsupported: 'aucune sonde pour ce fournisseur',
     unavailable: 'sonde momentanément indisponible',
+    measuring: 'mesure en cours, les chiffres arrivent',
     notSignedIn: 'Non connecté',
     connectClaude: 'Connectez-vous à Claude Code depuis le CLI : lancez claude, puis /login.',
     connectGrok: 'Connectez-vous à Grok depuis le CLI : lancez grok login.',
@@ -116,6 +118,7 @@ const t = createTranslator({
     unknown: '未知',
     unsupported: '此提供商暂无用量探测功能',
     unavailable: '用量探测暂不可用',
+    measuring: '正在测量，稍后显示',
     notSignedIn: '未登录',
     connectClaude: '请在 CLI 中登录 Claude Code：运行 claude，然后输入 /login。',
     connectGrok: '请在 CLI 中登录 Grok：运行 grok login。',
@@ -185,6 +188,8 @@ function clockLabel(value) {
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" stroke-opacity=".35"/><path d="M12 4a8 8 0 0 1 7.2 11.5"/><path d="M12 8.5V12l2.5 1.5"/></svg>'
 const ACTIVE_REFRESH_MS = 2 * 60_000
 const BACKGROUND_REFRESH_MS = 5 * 60_000
+/** A gauge still measuring is asked again this soon: inside the probe cache's minute. */
+const MEASURING_REFRESH_MS = 6_000
 const h = React.createElement
 
 /* Small sizes go through `style`: an arbitrary Tailwind value (`text-[10px]`)
@@ -258,8 +263,14 @@ function createQuotaStore(ctx) {
           throw new Error(body && body.error ? body.error : `usage ${response.status}`)
         }
         const data = await response.json()
-        const historyResponse = await ctx.api('history')
-        const history = historyResponse.ok ? await historyResponse.json() : snapshot.history
+        // `/all` carries the history; an older daemon half does not, and then a
+        // failed history request keeps the gauges already read.
+        let history = data.history
+        if (!history) {
+          emit({ data, history: snapshot.history, loading: false, failed: null })
+          const historyResponse = await ctx.api('history').catch(() => null)
+          history = historyResponse && historyResponse.ok ? await historyResponse.json().catch(() => snapshot.history) : snapshot.history
+        }
         emit({ data, history, loading: false, failed: null })
       } catch (error) {
         emit({ loading: false, failed: error && error.message ? error.message : t('loadFailed') })
@@ -280,6 +291,12 @@ function createQuotaStore(ctx) {
     if (timer) clearTimeout(timer)
     if (!listeners.size) return
     const entries = (snapshot.data && snapshot.data.entries) || []
+    // A probe that outlasted the bulk wait fills its cache meanwhile: ask again
+    // soon, inside that cache's life, whatever another row says.
+    if (entries.some((entry) => entry.state === 'measuring')) {
+      timer = setTimeout(() => { void refresh() }, MEASURING_REFRESH_MS)
+      return
+    }
     // Same rule as quotaShouldKeepPolling in the host half: a missing CLI
     // session will not appear by retrying, even when another backend is
     // only unsupported. Manual refresh and tab focus still re-check.
@@ -467,7 +484,7 @@ export function QuotaRows({ entries, compact = false, warning = 70, critical = 9
               ? h('p', { role: 'status' }, t('sourceUnavailable', { name: sharedSource(entry.sharedWith).name }))
               : entry.state === 'disconnected'
                 ? h(SignInHint, { backend: entry.sharedWith || entry.backend })
-                : h('p', null, entry.state === 'unsupported' ? t('unsupported') : t('unavailable')),
+                : h('p', null, entry.state === 'unsupported' ? t('unsupported') : entry.state === 'measuring' ? t('measuring') : t('unavailable')),
             entry.error && entry.state !== 'disconnected'
               ? h('p', { className: 'mt-0.5 break-words text-destructive' },
                 t('errorDetail', { message: errorLabel(entry.error) }))

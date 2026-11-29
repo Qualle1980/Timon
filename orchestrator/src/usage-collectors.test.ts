@@ -55,6 +55,196 @@ test('a plugin probe covers a backend the product does not measure', async () =>
   assert.equal((await collectUsageFor(item)).available, false, 'probe removed, no figure any more');
 });
 
+test('a collector without a cache that always outlasts the bulk wait still shows its figures on the next list, and a running probe is joined, not restarted (wrong: "still measuring" forever)', async () => {
+  const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
+  resetBulkUsage();
+  const item = pluginProvider('slow-llm');
+  let calls = 0;
+  const remove = registerUsageCollector('acme-plugin', 'slow-llm', async () => {
+    calls += 1;
+    await new Promise((r) => setTimeout(r, 250));
+    return { windows: { week: { utilization: 37, resets_at: null } }, extra: null };
+  });
+  try {
+    const first = await bulkProbe(item, undefined, new Set(), 60);
+    assert.equal(first.reason, USAGE_STILL_MEASURING, 'the first list does not wait for it');
+    const joined = await bulkProbe(item, undefined, new Set(), 60);
+    assert.equal(calls, 1, 'the running probe is joined');
+    assert.equal(joined.reason, USAGE_STILL_MEASURING);
+    await new Promise((r) => setTimeout(r, 300)); // the probe answers after its list went out
+    const next = await bulkProbe(item, undefined, new Set(), 60);
+    assert.equal(next.available, true, 'the late answer stands in while the new probe runs');
+    assert.equal(next.usage?.windows.week?.utilization, 37);
+    assert.equal(typeof next.readAt, 'string', 'the stand-in says when it was read');
+    assert.equal(calls, 2);
+  } finally {
+    remove();
+    resetBulkUsage();
+  }
+});
+
+test("a stand-in keeps the reading's own time, not when the late answer arrived (wrong: an old cached reading looks newer)", async () => {
+  const { bulkProbe, resetBulkUsage } = await import('./usage.js');
+  resetBulkUsage();
+  const item = pluginProvider('cached-llm');
+  const readAt = '2026-11-29T05:00:00.000Z';
+  const remove = registerUsageCollector('acme-plugin', 'cached-llm', async () => {
+    await new Promise((r) => setTimeout(r, 120));
+    return { windows: { week: { utilization: 90, resets_at: null } }, extra: null, read_at: readAt };
+  });
+  try {
+    await bulkProbe(item, undefined, new Set(), 30);
+    await new Promise((r) => setTimeout(r, 200));
+    const standIn = await bulkProbe(item, undefined, new Set(), 30);
+    assert.equal(standIn.usage?.windows.week?.utilization, 90);
+    assert.equal(standIn.readAt, readAt);
+  } finally {
+    remove();
+    resetBulkUsage();
+  }
+});
+
+test('a stand-in without a time of its own is dated when its probe started, not when it answered (wrong: an old sample overwrites a newer stored one)', async () => {
+  const { bulkProbe, resetBulkUsage } = await import('./usage.js');
+  resetBulkUsage();
+  const item = pluginProvider('undated-llm');
+  const remove = registerUsageCollector('acme-plugin', 'undated-llm', async () => {
+    await new Promise((r) => setTimeout(r, 150));
+    return { windows: { week: { utilization: 90, resets_at: null } }, extra: null };
+  });
+  try {
+    const started = Date.now();
+    await bulkProbe(item, undefined, new Set(), 30);
+    await new Promise((r) => setTimeout(r, 250));
+    const standIn = await bulkProbe(item, undefined, new Set(), 30);
+    assert.equal(standIn.usage?.windows.week?.utilization, 90);
+    assert.ok(Date.parse(standIn.readAt!) - started < 100, `dated at the start, got +${Date.parse(standIn.readAt!) - started} ms`);
+  } finally {
+    remove();
+    resetBulkUsage();
+  }
+});
+
+test("one user never joins another user's probe (wrong: a collector measuring with the asker's credentials hands Alice's quota to Bob)", async () => {
+  const { bulkProbe, resetBulkUsage, USAGE_BULK_WAIT_MS } = await import('./usage.js');
+  resetBulkUsage();
+  const keepAlive = setInterval(() => undefined, 1_000);
+  let calls = 0;
+  const remove = registerUsageCollector('acme-plugin', 'per-user-llm', () => { calls += 1; return new Promise(() => undefined); });
+  try {
+    const item = pluginProvider('per-user-llm');
+    await bulkProbe(item, undefined, new Set(), 30, 'alice');
+    await bulkProbe(item, undefined, new Set(), 30, 'bob');
+    assert.equal(calls, 2, "Bob's list runs a probe of its own");
+    await bulkProbe(item, undefined, new Set(), 30, 'alice');
+    assert.equal(calls, 2, 'the same user still joins');
+    assert.equal(USAGE_BULK_WAIT_MS, 5_000);
+  } finally {
+    remove();
+    resetBulkUsage();
+    clearInterval(keepAlive);
+  }
+});
+
+test('a collector slower than the join limit still shows its figures (wrong: each replaced probe drops its answer, "still measuring" for ever)', async (t) => {
+  const { bulkProbe, resetBulkUsage } = await import('./usage.js');
+  resetBulkUsage();
+  const item = pluginProvider('very-slow-llm');
+  const pending: Array<() => void> = [];
+  const remove = registerUsageCollector('acme-plugin', 'very-slow-llm', () => new Promise((resolve) => {
+    pending.push(() => resolve({ windows: { week: { utilization: 44, resets_at: null } }, extra: null }));
+  }));
+  const keepAlive = setInterval(() => undefined, 1_000);
+  try {
+    const now = Date.now();
+    await bulkProbe(item, undefined, new Set(), 20);
+    t.mock.method(Date, 'now', () => now + 61_000);
+    await bulkProbe(item, undefined, new Set(), 20); // past the join limit: a second probe
+    assert.equal(pending.length, 2);
+    pending[0]!(); // the first probe answers after it was replaced
+    await new Promise((r) => setTimeout(r, 10));
+    const next = await bulkProbe(item, undefined, new Set(), 20);
+    assert.equal(next.usage?.windows.week?.utilization, 44, 'its answer stands in');
+  } finally {
+    t.mock.restoreAll();
+    remove();
+    resetBulkUsage();
+    clearInterval(keepAlive);
+  }
+});
+
+test('a hung collector does not hold back its replacement after an unload, nor a list after a minute (wrong: "still measuring" until restart)', async (t) => {
+  const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
+  resetBulkUsage();
+  // The bulk wait's timer is unref'd: a referenced one keeps the event loop
+  // alive while the hung probes are awaited.
+  const keepAlive = setInterval(() => undefined, 1_000);
+  const item = pluginProvider('hung-llm');
+  const removeHung = registerUsageCollector('acme-plugin', 'hung-llm', () => new Promise(() => undefined));
+  assert.equal((await bulkProbe(item, undefined, new Set(), 30)).reason, USAGE_STILL_MEASURING);
+  removeHung();
+  const removeNew = registerUsageCollector('acme-plugin', 'hung-llm', async () => ({ windows: { week: { utilization: 12, resets_at: null } }, extra: null }));
+  try {
+    const replaced = await bulkProbe(item, undefined, new Set(), 30);
+    assert.equal(replaced.usage?.windows.week?.utilization, 12, 'the replacement runs, the hung probe is not joined');
+  } finally {
+    removeNew();
+  }
+  let calls = 0;
+  const removeSlow = registerUsageCollector('acme-plugin', 'hung-llm', () => { calls += 1; return new Promise(() => undefined); });
+  try {
+    await bulkProbe(item, undefined, new Set(), 30);
+    await bulkProbe(item, undefined, new Set(), 30);
+    assert.equal(calls, 1, 'joined while young');
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now + 61_000);
+    await bulkProbe(item, undefined, new Set(), 30);
+    assert.equal(calls, 2, 'a probe older than a minute is not joined');
+  } finally {
+    t.mock.restoreAll();
+    removeSlow();
+    resetBulkUsage();
+    clearInterval(keepAlive);
+  }
+});
+
+test('a row re-registered under the same id for another account never joins the old probe (wrong: one viewer gets the figures of another account)', async () => {
+  const { bulkProbe, resetBulkUsage } = await import('./usage.js');
+  resetBulkUsage();
+  const keepAlive = setInterval(() => undefined, 1_000);
+  const base = pluginProvider('shared-llm');
+  let calls = 0;
+  const remove = registerUsageCollector('acme-plugin', 'shared-llm', () => { calls += 1; return new Promise(() => undefined); });
+  try {
+    await bulkProbe({ ...base, account: { id: 'acct-private' } } as never, undefined, new Set(['acct-private']), 30);
+    await bulkProbe({ ...base, account: { id: 'acct-public' } } as never, undefined, new Set(['acct-public']), 30);
+    assert.equal(calls, 2, 'a probe of another account is a probe of its own');
+  } finally {
+    remove();
+    resetBulkUsage();
+    clearInterval(keepAlive);
+  }
+});
+
+test('unloading one collector leaves the probes of the other backends alone (wrong: a running probe is started again and its answer lost)', async () => {
+  const { bulkProbe, resetBulkUsage } = await import('./usage.js');
+  resetBulkUsage();
+  const keepAlive = setInterval(() => undefined, 1_000);
+  let calls = 0;
+  const removeA = registerUsageCollector('acme-plugin', 'a-llm', async () => null);
+  const removeB = registerUsageCollector('acme-plugin', 'b-llm', () => { calls += 1; return new Promise(() => undefined); });
+  try {
+    await bulkProbe(pluginProvider('b-llm'), undefined, new Set(), 30);
+    removeA();
+    await bulkProbe(pluginProvider('b-llm'), undefined, new Set(), 30);
+    assert.equal(calls, 1, 'the running probe of b-llm is still joined');
+  } finally {
+    removeB();
+    resetBulkUsage();
+    clearInterval(keepAlive);
+  }
+});
+
 test('a ↻ reaches the probe as `force`, at most once per floor, and only a literal true counts', async () => {
   resetForcedUsageProbes();
   const item = pluginProvider('refresh-llm');

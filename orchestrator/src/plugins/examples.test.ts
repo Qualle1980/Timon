@@ -26,7 +26,7 @@ const { PluginLoader } = await import('./loader.js');
 const { daemonHost } = await import('./context.js');
 const { attachPluginLoader } = await import('./runtime.js');
 const { registerRoutes } = await import('../plugins-bundled/plugins/routes.js');
-const { preserveLastUsage, quotaShouldKeepPolling, readHistory } = await import('../../../examples/plugin-quota-monitor/lib/index.js');
+const { preserveLastUsage, quotaShouldKeepPolling, readHistory, historyRows } = await import('../../../examples/plugin-quota-monitor/lib/index.js');
 const { resetClaudeUsageCache } = await import('../../tests/helpers/claude-provider.js');
 
 const EXAMPLES = join(dirname(fileURLToPath(import.meta.url)), '../../../examples');
@@ -72,6 +72,49 @@ test('plugin-quota-monitor: keeps the last measure when a probe fails', async ()
   ]), true);
   assert.equal(quotaShouldKeepPolling([{ state: 'unavailable' }]), true);
   assert.equal(quotaShouldKeepPolling([]), true);
+  // A gauge still measuring keeps the loop alive even beside a disconnected row
+  // (wrong: the Codex row stays "still measuring" until a manual refresh).
+  assert.equal(quotaShouldKeepPolling([{ state: 'disconnected' }, { state: 'measuring' }]), true);
+});
+
+test('plugin-quota-monitor: a failing latest-reading store never costs the gauge (wrong: /all answers 503 for every backend)', async () => {
+  const ctx = { storage: { kv: {
+    get: async () => { throw new SyntaxError('malformed stored reading'); },
+    set: async () => { throw new Error('disk full'); },
+  } } };
+  const usage = { windows: { five_hour: { utilization: 31, resets_at: '2026-09-04T18:00:00Z' } }, extra: null };
+  const read = await preserveLastUsage(ctx, { backend: 'provider-a', available: true, usage }, 1000);
+  assert.equal(read.state, 'available');
+  assert.equal(read.risk, 31);
+  const failed = await preserveLastUsage(ctx, { backend: 'provider-a', available: false, usage: null, error: 'rate limited' }, 2000);
+  assert.notEqual(failed.state, 'stale', 'no stored reading to fall back on, but no throw either');
+  assert.equal(failed.error, 'rate limited');
+});
+
+test('plugin-quota-monitor: an older stand-in reading never overwrites a newer one (wrong: the last known reading jumps back to 90 %)', async () => {
+  const values = new Map<string, unknown>();
+  const ctx = { storage: { kv: {
+    get: async (key: string) => values.get(key),
+    set: async (key: string, value: unknown) => { values.set(key, value); },
+  } } };
+  const at = (u: number) => ({ windows: { five_hour: { utilization: u, resets_at: '2026-09-04T18:00:00Z' } }, extra: null });
+  await preserveLastUsage(ctx, { backend: 'provider-a', available: true, usage: at(10) }, 5000);
+  const standIn = await preserveLastUsage(ctx, { backend: 'provider-a', available: true, usage: at(90), readAt: new Date(1000).toISOString() }, 6000);
+  assert.equal(standIn.superseded, true, 'kept out of the trend');
+  const failed = await preserveLastUsage(ctx, { backend: 'provider-a', available: false, usage: null, error: 'rate limited' }, 7000);
+  assert.equal(failed.risk, 10);
+});
+
+test("plugin-quota-monitor: a shared row whose source the caller cannot see has no trend (wrong: another account's history)", () => {
+  const rows = historyRows([
+    { backend: 'chatgpt-plan', available: false, usage: null, reason: 'usage_source_unavailable', sharedWith: 'codex' },
+    // What the server really answers for a source the caller may not see (usage.ts collectUsageFor).
+    { backend: 'team-plan', available: false, usage: null },
+    { backend: 'claude', available: true, usage: null },
+    { backend: 'flaky', available: false, usage: null, error: 'rate limited' },
+    { backend: 'codex', available: false, usage: null, connected: false, reason: 'not_signed_in' },
+  ]);
+  assert.deepEqual([...rows], ['claude', 'flaky', 'codex']);
 });
 
 test('plugin-quota-monitor: a shared entry whose source is gone keeps the other entries polling (wrong: "disconnected" stops every gauge)', async () => {
@@ -214,6 +257,14 @@ test('plugin-quota-monitor: the whole product fits in the SDK', { concurrency: f
       assert.equal(refreshed.status, 200);
       const forced = await refreshed.json() as { entries: { backend: string }[] };
       assert.deepEqual(forced.entries.map((entry) => entry.backend), all.entries.map((entry) => entry.backend));
+
+      // `/all` carries the history, so the widget needs no second, re-measuring
+      // request (wrong: ready gauges wait behind a slow probe twice).
+      const carried = await (await fetch(url('/api/plugins/quota-monitor/all'))).json() as {
+        history?: { retentionDays: number; points: unknown[] };
+      };
+      assert.equal(carried.history?.retentionDays, 90);
+      assert.ok(Array.isArray(carried.history?.points));
 
       // `storage`: the previous call wrote the history into the plugin KV.
       const history = await (await fetch(url('/api/plugins/quota-monitor/history'))).json() as {

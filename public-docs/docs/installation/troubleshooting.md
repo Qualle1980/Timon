@@ -386,7 +386,8 @@ Start-ScheduledTask -TaskName TimonOrchestrator
 
 ## The LLM quotas widget says Codex is not signed in
 
-The Codex gauge reads the sign-in the Codex CLI saved on this machine (`~/.codex/auth.json`, or the folder `CODEX_AUTH_DIR` names) and never renews it itself. When that sign-in is missing, unreadable, expired or refused by OpenAI, the widget shows Codex as not signed in instead of an error.
+The Codex gauge asks the local Codex CLI for its limits: Timon starts `codex app-server` with the sign-in folder the Codex CLI uses (`~/.codex`, or the folder `CODEX_AUTH_DIR` names) and reads the answer. Timon itself never opens the sign-in file and never calls an OpenAI web address for this. The ChatGPT Plan gauge shows the same figures, because both share one ChatGPT quota. When the Codex CLI reports that no one is signed in, the widget shows Codex as not signed in instead of an error.
 
 - Run `codex login` in a terminal, as the user that runs Timon, then press ↻ on the widget. A Codex mission also renews an expired session on its own.
+- The gauge needs the Codex CLI to be allowed in Timon. If Codex is turned off (denied) for this installation, Timon does not start it for the gauge either, so the Codex and ChatGPT Plan gauges stay unavailable even with a valid sign-in. Allow Codex, or read the limits in the Codex CLI itself.
 - If your Codex configuration keeps the sign-in in the system keyring (`cli_auth_credentials_store = "keyring"` or `"auto"`), Timon cannot use it, for missions or for the gauge: sign in with `codex -c cli_auth_credentials_store=file login` instead.

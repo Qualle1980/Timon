@@ -50,6 +50,7 @@ import { ProfileEnvError, probeProfileEnv, probeResolver, resolveProfileEnv } fr
 import { localEnvNames, localEnvReason } from './local-env.js';
 import { accountConfigDir, accountInstance, listBackendAccounts, onBackendAccountsChanged, type BackendAccountRow } from './accounts.js';
 import { baseBackendId, isAccountInstanceId } from './instance-id.js';
+import { runReadOnlyQuotaProbe } from './quota-probe-scope.js';
 import {
   DENIED_BACKEND_REASON, denialReasonForProfile, deniedBackendError, deniedBackendIds,
 } from './denied-backends.js';
@@ -1259,10 +1260,21 @@ export function installedProfiles(): readonly BackendProfile[] {
 /**
  * Backends whose usage probe starts no process: it reads the sign-in file and
  * calls the provider over HTTPS. Only these are probed while denied. A probe
- * that starts the provider's CLI (Copilot) would run the very process the deny
- * list forbids, so a backend is added here only after its probe was read.
+ * that starts the provider's CLI (Copilot, Codex app-server) would run the very
+ * process the deny list forbids, so a backend is added here only after its
+ * probe was read. Codex left this set when its gauge moved to `codex app-server`.
  */
-const PROCESS_FREE_USAGE_PROBES: ReadonlySet<string> = new Set(['codex']);
+const PROCESS_FREE_USAGE_PROBES: ReadonlySet<string> = new Set();
+
+/**
+ * Backends whose usage probe does start the provider's CLI, but only to read
+ * the quota: the owner allowed this while the backend is denied for work
+ * (2026-11-29). Codex: `codex app-server` with `initialize` and
+ * `account/rateLimits/read` only (provider-codex/lib/usage.js), no thread, no
+ * turn, no model request; the same exchange as `tools/codex_limits.py`. A
+ * backend is added here only after its probe was read.
+ */
+const READ_ONLY_CLI_USAGE_PROBES: ReadonlySet<string> = new Set(['codex']);
 
 /**
  * Read-only usage probe of a profile that is installed but denied for work
@@ -1275,7 +1287,7 @@ const PROCESS_FREE_USAGE_PROBES: ReadonlySet<string> = new Set(['codex']);
  * gets null as well.
  */
 export function deniedUsageProbe(id: string): ((options?: UsageProbeOptions) => Promise<AccountUsage | null>) | null {
-  if (isAccountInstanceId(id) || !PROCESS_FREE_USAGE_PROBES.has(id)) return null;
+  if (isAccountInstanceId(id) || !(PROCESS_FREE_USAGE_PROBES.has(id) || READ_ONLY_CLI_USAGE_PROBES.has(id))) return null;
   if (inactiveProfiles().find((entry) => entry.id === id)?.reason !== DENIED_BACKEND_REASON) return null;
   const profile = profiles.find((candidate) => candidate.id === id);
   if (!profile || profile.custom) return null;
@@ -1286,7 +1298,9 @@ export function deniedUsageProbe(id: string): ((options?: UsageProbeOptions) => 
     const { env } = await resolveProfileEnv(profile, envResolvers.get(profile.id), {}, probeLaunchContext());
     const cmd = isRemoteDialect(dialect) ? '' : profile.cmd ?? dialect.defaultCmd;
     const runtime: ProfileRuntime = { id: profile.id, cmd, env, providerConfig: profile.providerConfig, minCliVersion: profile.minCliVersion };
-    return probe(runtime, options);
+    // A CLI probe runs inside the read-only scope: its quota command alone gets
+    // past the deny list (quota-probe-scope.ts), nothing else it might start.
+    return READ_ONLY_CLI_USAGE_PROBES.has(id) ? runReadOnlyQuotaProbe(id, () => probe(runtime, options)) : probe(runtime, options);
   };
 }
 

@@ -136,7 +136,11 @@ export function registerUsageCollector(owner: string, backend: string, collect: 
   }
   collectors.set(backend, { owner, collect });
   return () => {
-    if (collectors.get(backend)?.owner === owner) collectors.delete(backend);
+    if (collectors.get(backend)?.owner !== owner) return;
+    collectors.delete(backend);
+    // A probe of the unloaded collector (hung or not) never answers for its
+    // replacement; the probes of the other backends go on untouched.
+    dropBulkUsage(backend);
   };
 }
 
@@ -289,8 +293,105 @@ function visibleAccounts(viewer: DbViewer | null | undefined): Set<string> {
 export async function collectUsage(viewer: DbViewer | null = null, options?: UsageProbeOptions): Promise<UsageEntry[]> {
   const visible = visibleAccounts(viewer);
   const items = backendCatalog().filter((entry) => !entry.account || visible.has(entry.account.id));
-  const entries = await Promise.all(items.map((item) => collectUsageFor(item, options, visible)));
-  return entries.filter((entry, index) => !items[index]!.account || entry.available || entry.error !== undefined);
+  const entries = await Promise.all(items.map((item) => bulkProbe(item, options, visible, USAGE_BULK_WAIT_MS, viewer?.id ?? null)));
+  return entries.filter((entry, index) => !items[index]!.account || entry.available || entry.error !== undefined
+    || entry.reason === USAGE_STILL_MEASURING);
+}
+
+/** How long the bulk list waits for one slow probe. A probe still running then
+ *  answers `USAGE_STILL_MEASURING` and goes on filling its cache, so one slow
+ *  account never holds back the figures every other backend already has. */
+export const USAGE_BULK_WAIT_MS = 5_000;
+/** `UsageEntry.reason` of an entry whose probe outlasted `USAGE_BULK_WAIT_MS`. */
+export const USAGE_STILL_MEASURING = 'usage_still_measuring';
+
+/** How long a late answer stands in for a probe that outlasts the bulk wait again. */
+const LATE_ENTRY_TTL_MS = 2 * 60_000;
+/** Bulk probes still running, joined by the next bulk list instead of started
+ *  again; and the last answer each one gave after its list had gone out. A
+ *  probe with no cache of its own (a plugin collector may have none) that
+ *  always outlasts the wait still shows its figures: the next list serves the
+ *  late answer. Keyed by what decides the answer: entry, source visibility, force. */
+const bulkInflight = new Map<string, { probe: Promise<UsageEntry>; at: number }>();
+/** A probe running longer than this is not joined any more: one that never
+ *  settles must not hold every later list (and a replacement collector) back. */
+const BULK_JOIN_MAX_MS = 60_000;
+const lateEntries = new Map<string, { entry: UsageEntry; at: number; startedAt: number }>();
+/** Bumped when a backend's collector unloads: an answer of a probe started before never lands. */
+const bulkEpoch = new Map<string, number>();
+
+/** One entry of the bulk list (exported for the tests, which shorten `waitMs`). */
+export function bulkProbe(
+  item: CatalogBackend, options: UsageProbeOptions | undefined, visible: ReadonlySet<string>, waitMs = USAGE_BULK_WAIT_MS,
+  viewerId: string | null = null,
+): Promise<UsageEntry> {
+  // Everything that decides whose figures the answer carries is in the key: a
+  // row re-registered under the same id with another source or account never
+  // joins (or inherits the late answer of) a probe of the old one. The viewer
+  // too: a collector may measure with the credentials of whoever asked, so one
+  // user never joins (or inherits the late answer of) another user's probe.
+  const key = JSON.stringify([
+    item.id, viewerId, item.account?.id ?? null, item.usageFrom ?? null,
+    item.usageFrom ? sourceVisible(item.usageFrom, visible) : null, options?.force === true,
+  ]);
+  const running = bulkInflight.get(key);
+  let probe = running && Date.now() - running.at < BULK_JOIN_MAX_MS ? running.probe : undefined;
+  if (!probe) {
+    const started = collectUsageFor(item, options, visible);
+    const own = { probe: started, at: Date.now(), epoch: bulkEpoch.get(item.id) ?? 0 };
+    probe = started;
+    bulkInflight.set(key, own);
+    started.then(
+      // Kept even when a later probe replaced this one (it ran past the join
+      // limit): a probe that always takes longer than that still shows its
+      // figures. Never over the answer of a probe that started later.
+      (entry) => {
+        if ((bulkEpoch.get(item.id) ?? 0) !== own.epoch) return;
+        const kept = lateEntries.get(key);
+        if (!kept || kept.startedAt <= own.at) lateEntries.set(key, { entry, at: Date.now(), startedAt: own.at });
+      },
+      () => { if (bulkInflight.get(key) === own) lateEntries.delete(key); },
+    ).finally(() => { if (bulkInflight.get(key) === own) bulkInflight.delete(key); });
+  }
+  // An expired late answer is dropped, not kept: rows of deleted accounts
+  // never pile up in a long-running daemon.
+  const now = Date.now();
+  for (const [lateKey, value] of lateEntries) if (now - value.at >= LATE_ENTRY_TTL_MS) lateEntries.delete(lateKey);
+  const late = lateEntries.get(key);
+  // The stand-in says when it was read: a reader that stores the last reading
+  // never lets it overwrite a newer one taken meanwhile.
+  // The reading's own time first (a collector answering from its cache), else
+  // when its probe STARTED: the sample is at least that old, and a reading a
+  // later probe stored meanwhile is newer.
+  const fallback = late
+    ? { ...late.entry, readAt: late.entry.readAt ?? late.entry.usage?.read_at ?? new Date(late.startedAt).toISOString() }
+    : undefined;
+  return withinBulkWait(probe, item, waitMs, fallback);
+}
+
+/** Drops the bulk list's memory of one backend row. */
+function dropBulkUsage(backend: string): void {
+  bulkEpoch.set(backend, (bulkEpoch.get(backend) ?? 0) + 1);
+  for (const map of [bulkInflight, lateEntries]) {
+    for (const key of [...map.keys()]) if ((JSON.parse(key) as unknown[])[0] === backend) map.delete(key);
+  }
+}
+
+/** Drops the bulk list's memory (tests). */
+export function resetBulkUsage(): void {
+  bulkInflight.clear();
+  lateEntries.clear();
+}
+
+/** `probe`, or after `ms` the last late answer `fallback` when there is one,
+ *  else the entry `USAGE_STILL_MEASURING` (exported for the tests). */
+export function withinBulkWait(probe: Promise<UsageEntry>, item: CatalogBackend, ms = USAGE_BULK_WAIT_MS, fallback?: UsageEntry): Promise<UsageEntry> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pending = new Promise<UsageEntry>((resolve) => {
+    timer = setTimeout(() => resolve(fallback ?? { ...entryOf(item), available: false, usage: null, reason: USAGE_STILL_MEASURING }), ms);
+    timer.unref?.();
+  });
+  return Promise.race([probe, pending]).finally(() => clearTimeout(timer));
 }
 
 /** Usage of a single backend, or `null` when that backend does not exist for

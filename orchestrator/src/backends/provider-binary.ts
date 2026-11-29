@@ -29,6 +29,7 @@ import { killProcessTree } from '../host/kill-tree.js';
 import { assertProviderExecAllowed } from '../plugins/policy.js';
 import { assertDeclaredIdentity } from './binary-identity.js';
 import { deniedBackendError, deniedBackendIds } from './denied-backends.js';
+import { isAllowedQuotaCommand } from './quota-probe-scope.js';
 import { pluginRegex, type PluginRegex } from '../bounded-regex.js';
 import { systemEnv } from '../secrets/env.js';
 import { redactText } from '../secrets/redact.js';
@@ -132,7 +133,9 @@ export function createProviderBinary(scope: ProviderBinaryScope): { api: Provide
     if (servers.size + conversations.size >= MAX_SERVERS_PER_PLUGIN) {
       throw new ProviderBinaryError(`this plugin already runs ${MAX_SERVERS_PER_PLUGIN} servers and conversations: stop one first`);
     }
-    assertBinaryNotDenied(name);
+    // A denied backend's CLI starts only as its read-only quota command, inside
+    // the quota probe the registry runs for it (quota-probe-scope.ts).
+    if (!isAllowedQuotaCommand(name, args)) assertBinaryNotDenied(name);
     const resolved = program(name);
     await identified(name, resolved);
     // NODE_DEBUG would write traces onto the stdout that carries the protocol.

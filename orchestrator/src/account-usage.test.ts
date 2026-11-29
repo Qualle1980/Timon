@@ -27,9 +27,22 @@ const accounts = await import('./backends/accounts.js');
 const { getClaudeAccountUsage, resetClaudeUsageCache } = await import('../tests/helpers/claude-provider.js');
 const { providerRuntime } = await import('./backends/provider-runtime.js');
 const { createCodexUsage } = await import('../official-providers/provider-codex/lib/usage.js') as {
-  createCodexUsage(runtime: unknown): { getCodexAccountUsage(dir: string, opts?: { force?: boolean }): Promise<import('./backends/types.js').AccountUsage> };
+  createCodexUsage(services: unknown): {
+    getCodexAccountUsage(dir: string, opts?: { force?: boolean; codexCommand?: readonly [string, ...string[]]; timeoutMs?: number }): Promise<import('./backends/types.js').AccountUsage>;
+  };
 };
-const { getCodexAccountUsage } = createCodexUsage(providerRuntime);
+const { getCodexAccountUsage } = createCodexUsage({
+  runtime: providerRuntime,
+  binary: { async converse() { throw new Error('account-usage tests pass codexCommand'); } },
+});
+const {
+  writeFakeCodexAppServer,
+  fakeCodexCommand,
+  fakeRateLimitsJson,
+} = await import('../tests/helpers/fake-codex-app-server.js');
+const ACCOUNT_FAKE_DIR = mkdtempSync(join(tmpdir(), 'timon-account-codex-fake-'));
+const ACCOUNT_FAKE_SCRIPT = writeFakeCodexAppServer(ACCOUNT_FAKE_DIR);
+const ACCOUNT_CODEX_COMMAND = fakeCodexCommand(ACCOUNT_FAKE_SCRIPT);
 const { mountOfficialProviders } = await import('../tests/helpers/official-providers.js');
 await mountOfficialProviders();
 const { isUsageNotSignedInError } = await import('./backends/usage-error.js');
@@ -168,16 +181,28 @@ test('claude: an account whose expired token is renewed shows its figures again'
   assert.equal(probes.length, before + 1);
 });
 
-test('codex: an account reads its own auth.json and nothing else', async () => {
+test('codex: an account probe uses that account directory as CODEX_HOME', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'timon-codex-account-'));
-  await assert.rejects(getCodexAccountUsage(dir, { force: true }), (error) => isUsageNotSignedInError(error));
-  // A real ChatGPT access token is a JWT: the probe reads its expiry before asking.
-  const claims = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url');
-  const token = `e30.${claims}.sig`;
-  FIGURES[token] = 22;
-  writeFileSync(join(dir, 'auth.json'), JSON.stringify({ tokens: { access_token: token, account_id: 'acct' } }));
-  const usage = await getCodexAccountUsage(dir, { force: true });
-  assert.equal(usage.windows.five_hour?.utilization, 22);
+  const previous = {
+    FAKE_MODE: process.env.FAKE_MODE,
+    FAKE_RATE_LIMITS: process.env.FAKE_RATE_LIMITS,
+    FAKE_ENV_FILE: process.env.FAKE_ENV_FILE,
+  };
+  const envFile = join(ACCOUNT_FAKE_DIR, `account-env-${Date.now()}.json`);
+  process.env.FAKE_MODE = 'ok';
+  process.env.FAKE_RATE_LIMITS = fakeRateLimitsJson(22, 3);
+  process.env.FAKE_ENV_FILE = envFile;
+  try {
+    const usage = await getCodexAccountUsage(dir, { force: true, codexCommand: ACCOUNT_CODEX_COMMAND });
+    assert.equal(usage.windows.five_hour?.utilization, 22);
+    const seen = JSON.parse(readFileSync(envFile, 'utf8')) as { CODEX_HOME: string };
+    assert.equal(seen.CODEX_HOME, dir);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
 
 test('collectUsage lists the accounts the viewer may use, signed-in ones only', { concurrency: false }, () => measurable(async () => {
@@ -201,6 +226,25 @@ test('collectUsage lists the accounts the viewer may use, signed-in ones only', 
   assert.ok((await ids(adaViewer)).includes(bobInstance), 'a granted account is measured for its grantee');
   accounts.revokeBackendAccountGrant(bobAccount.id, ada.id);
 }));
+
+test('the bulk list does not wait on a slow probe: it answers "still measuring" for it, the others keep their figures (wrong: one hung account holds back every gauge)', async () => {
+  const { withinBulkWait, USAGE_STILL_MEASURING } = await import('./usage.js');
+  const { backendCatalog } = await import('./backends/index.js');
+  const item = backendCatalog().find((entry) => entry.id === 'claude')!;
+  const keepAlive = setInterval(() => {}, 50);
+  try {
+    const started = Date.now();
+    const slow = await withinBulkWait(new Promise(() => { /* a probe that never answers */ }), item, 150);
+    assert.ok(Date.now() - started < 1_500);
+    assert.equal(slow.backend, 'claude');
+    assert.equal(slow.available, false);
+    assert.equal(slow.reason, USAGE_STILL_MEASURING);
+    const fast = { backend: 'claude', label: 'x', vendor: 'x', brand: null, available: true, usage: null };
+    assert.equal(await withinBulkWait(Promise.resolve(fast), item, 150), fast);
+  } finally {
+    clearInterval(keepAlive);
+  }
+});
 
 test('collectUsage leaves out an account it cannot measure here (a Claude account on macOS)', { concurrency: false }, async () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;

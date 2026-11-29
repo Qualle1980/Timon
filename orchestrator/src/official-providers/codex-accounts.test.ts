@@ -39,6 +39,10 @@ function isolate(t: TestContext) {
   t.after(() => { config().secrets.inheritEnv = inherit; process.env = before; });
   process.env.CODEX_AUTH_DIR = join(TIMON_HOME, randomUUID());
   t.mock.method(getHost(), 'execAsync', () => { throw new Error('unexpected CLI check'); });
+  // Never start the developer's installed Codex: neither PATH nor the provider's
+  // declared install folders (%LOCALAPPDATA%\Programs\OpenAI\Codex\bin) resolve it.
+  t.mock.method(getHost(), 'bin', (name: string) => { throw new Error(`${name} is not installed in this test`); });
+  t.mock.method(getHost(), 'spawn', () => { throw new Error('unexpected spawn'); });
   t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected network'); });
 }
 
@@ -47,8 +51,15 @@ test('codex measures an account on its own directory, never the host\'s sign-in 
   // A host sign-in is there; the account directory is empty.
   mkdirSync(process.env.CODEX_AUTH_DIR!, { recursive: true });
   writeFileSync(join(process.env.CODEX_AUTH_DIR!, 'auth.json'), JSON.stringify({ tokens: { access_token: 'host', account_id: 'host' } }));
+  // Never start the developer's installed Codex from a test: no CLI on PATH (restored by isolate()).
+  process.env.PATH = join(TIMON_HOME, `no-cli-${randomUUID()}`);
+  process.env.Path = process.env.PATH;
   const dialect = getDialect('codex') as import('../backends/types.js').Dialect;
-  await assert.rejects(dialect.accountUsage!(account().profile), (error) => isUsageNotSignedInError(error));
+  // The probe asks `codex app-server` with the account's own CODEX_HOME (asserted in
+  // codex-usage.test.ts). Here, without a Codex CLI, it answers "not signed in" or
+  // "unavailable" — never the host's figures (wrong: the host sign-in stands in).
+  await assert.rejects(dialect.accountUsage!(account().profile), (error) =>
+    isUsageNotSignedInError(error) || /Codex usage unavailable/.test(String((error as Error)?.message)));
 });
 
 test('an account not signed in yet refuses the launch, even with a host login', async (t) => {
