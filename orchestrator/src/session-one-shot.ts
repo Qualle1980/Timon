@@ -52,6 +52,10 @@ export type SessionOneShotArgs = {
   readonly timeoutMs?: number;
   /** Called right before the process starts, and with `checkOnly` right before the prompt; throws to stop. */
   readonly beforeLaunch?: BeforeLaunch;
+  /** Asked after the session opened, right before the prompt is sent; throws to send nothing. */
+  readonly beforePrompt?: () => void;
+  /** Sees every normalized event of the session first (summary.ts records a usage limit from it). */
+  readonly onEvent?: (ev: NormalizedEvent) => void;
   /** Seal and scratch folder of the launch; called more than once, so idempotent. */
   release(): void;
 };
@@ -154,6 +158,11 @@ export async function runSessionOneShot(args: SessionOneShotArgs): Promise<strin
   let resultError: string | null = null;
   let resultText = '';
   const emit = (ev: NormalizedEvent): void => {
+    try {
+      args.onEvent?.(ev);
+    } catch (err) {
+      console.warn(`[summary] ${backend.name}: event hook failed: ${(err as Error).message}`);
+    }
     const payload = ev.payload as { message?: { content?: unknown }; is_error?: unknown; error?: unknown; result?: unknown } | null;
     if (ev.type === 'assistant') {
       const content = payload?.message?.content;
@@ -207,6 +216,7 @@ export async function runSessionOneShot(args: SessionOneShotArgs): Promise<strin
     }
     // Withdrawn while the session opened: nothing was sent.
     args.beforeLaunch?.({ checkOnly: true });
+    args.beforePrompt?.();
     const outcome = await Promise.race([
       orExit(driver.prompt(spawnOpts.message)),
       gone,

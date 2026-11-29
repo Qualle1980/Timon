@@ -97,12 +97,11 @@ import {
   noteBackendRateLimit,
   noteBackendUnavailable,
   clearBackendCooldown,
-  isBackendCoolingDown,
   interruptionForCooldown,
   cooldownReason,
   fallbackFor,
 } from './backend-fallback.js';
-import { backendStillDry } from './backend-recheck.js';
+import { backendStillDry, endHalfOpenProbe, holdNotedSince } from './backend-recheck.js';
 import { resolvedPermissionModeFor } from './backends/catalog.js';
 import { reportInertShellPreallow } from './auto-mode-preallow.js';
 import { nestedSandboxOf } from './backends/capabilities.js';
@@ -2710,6 +2709,7 @@ async function spawnTurn(args: {
   // goes through cleanly.
   // The registry only records the last failure: the backend is re-tested
   // before the refusal (backend-recheck.ts), never taken at its word.
+  const quotaCheckedAt = Date.now();
   if (await whileTurnPrepares(missionId, () => backendStillDry(cfg.backend, { claimTrial: true }))) {
     // The registry knows WHY this backend is sidelined (quota window, account
     // with no credit, circuit breaker): we record that cause rather than
@@ -2717,6 +2717,15 @@ async function spawnTurn(args: {
     dbApi.setMissionInterrupted(missionId, interruptionForCooldown(cfg.backend));
     throw new BackendExhaustedError(cfg.backend ?? 'unknown');
   }
+  // PR A round 5. The launch below awaits (`buildSealedSpawn`): a hold another
+  // turn records meanwhile (a 429 on another member of the ChatGPT pool) must
+  // stop this one right before it starts, as the summary path does. Only a hold
+  // noted after the check above: one that check let through (a trial) stays let through.
+  const refuseHoldNotedDuringPreparation = (): void => {
+    if (!holdNotedSince(cfg.backend, quotaCheckedAt)) return;
+    dbApi.setMissionInterrupted(missionId, interruptionForCooldown(cfg.backend));
+    throw new BackendExhaustedError(cfg.backend ?? 'unknown');
+  };
   // The mode the backend really honours: one that declares its supported modes
   // (`PermissionStrategy.supportedModes`) runs any other in `plan`, never higher.
   // Resolved here, where every launch path crosses, so the provider, the live
@@ -2864,9 +2873,17 @@ async function spawnTurn(args: {
   // P13 §2.2: before the launch — from here on the text may reach the backend (restart: uncertain).
   if (args.general) recordLaunchStarted(args.general);
   // A reattached turn is running already: only its replay is one more call.
-  if (remote && !reattach) args.beforeLaunch?.();
+  if (remote && !reattach) {
+    refuseHoldNotedDuringPreparation();
+    args.beforeLaunch?.();
+  }
+  // Asked right before the process starts, after everything the launch awaits.
+  const launchGuard: BeforeLaunch = (opts) => {
+    refuseHoldNotedDuringPreparation();
+    args.beforeLaunch?.(opts);
+  };
   const launched = remote ? null : await whileTurnPrepares(missionId, () =>
-    launchMissionProcess(backend, spawnOpts, cfg, missionId, agentName, !!args.onStarted, args.beforeLaunch));
+    launchMissionProcess(backend, spawnOpts, cfg, missionId, agentName, !!args.onStarted, launchGuard));
   const proc = launched?.proc;
   const handle = launched ? processHandle(launched.proc) : remote!;
 
@@ -3350,8 +3367,10 @@ export async function sendToAgent(
   const live = running.get(missionId);
   if (live) {
     if (live.backend.persistentProcess) {
-      if (isBackendCoolingDown(live.backend.name)
-        && await backendStillDry(live.backend.name, { claimTrial: !live.turnActive })) {
+      // Pool-aware via backendStillDry (ChatGPT pool-wide; other providers exact).
+      // Do not gate on isBackendCoolingDown: that is exact-name only and would
+      // miss a hold recorded on another member of the same ChatGPT pool.
+      if (await backendStillDry(live.backend.name, { claimTrial: !live.turnActive })) {
         if (live.turnActive) return 'turn_in_flight';
         dbApi.setMissionInterrupted(missionId, interruptionForCooldown(live.backend.name));
         throw new BackendExhaustedError(live.backend.name);
@@ -7221,6 +7240,9 @@ function openMissionSession(
     }),
     // An agent's own blocking question (an ACP extension request): the `question` card, same gate.
     ask: questionHost(missionId, agentName, sessionPermissionGate),
+    // PR A round 6: the launch guard's question again before each request of the turn: a
+    // limit another turn recorded since this one started (a 429 elsewhere in the pool) stops it.
+    usageLimitHeld: () => holdNotedSince(agent.backend.name, agent.turnSince),
     end: (outcome: SessionEnd) => {
       // Once a stop is under way, a driver whose connection we cut may still
       // report it as a failure: that is our gesture, not the agent's word.
@@ -7913,6 +7935,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     // 'running' but the agent is now idle. The strip uses this to
     // stop showing "thinking" until the user speaks again.
     agent.turnActive = false;
+    const turnStartedAt = agent.turnSince;
     agent.turnSince = Date.now();
     if (agent.turnOpenedByTimon) agent.budgetSince = agent.turnSince;
     agent.turnOpenedByTimon = false;
@@ -7926,10 +7949,21 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     // carrying no rate-limit signal.
     const failed = !steered && turnResultOutcome(stored) === 'failed';
     agent.lastTurnFailed = failed;
+    // A turn cut by a steer or a Stop (PR A round 6) proves nothing either: it may
+    // have sent no request at all (Stop while the token was awaited), or got no answer.
+    const cut = steered || (stored as Record<string, unknown>).subtype === 'cancelled';
+    const provedOpen = !agent.rateLimited && !sterile && !failed && !cut;
     if (!agent.rateLimited && !sterile) {
-      clearBackendCooldown(agent.backend.name);
+      // Only a limit noted before this turn started: one a parallel turn
+      // recorded meanwhile describes a later state of the account. And only a
+      // turn that SUCCEEDED proves anything (PR A round 5): a failed one (an
+      // HTTP 503 carries neither a sterile signature nor a limit) leaves the hold.
+      if (provedOpen) clearBackendCooldown(agent.backend.name, { notedBefore: turnStartedAt });
       dbApi.setMissionInterrupted(agent.missionId, null);
     }
+    // A half-open test request (backend-recheck.ts) ends with its turn, whatever the
+    // outcome; its success also lifts the pool's other estimated holds it tested.
+    endHalfOpenProbe(agent.backend.name, { succeeded: provedOpen });
     if (steered) {
       if (!agent.switching) agent.steerCancelled = false;
       publishTurnComplete({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' }, agent);

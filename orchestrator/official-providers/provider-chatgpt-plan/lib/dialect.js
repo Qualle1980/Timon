@@ -498,6 +498,16 @@ export function createChatgptPlanDialect(runtime, options) {
             }
             if (ctrl.signal.aborted) return cancelled();
 
+            // PR A round 6: a usage limit recorded on the pool since this turn started (a 429
+            // on a parallel Codex turn) stops the turn before its next request is sent.
+            if (typeof host.usageLimitHeld === 'function' && host.usageLimitHeld()) {
+              rollback();
+              return failTurn(
+                'subscription_sharing_usage_limit_exceeded',
+                `ChatGPT plan usage limit exceeded. See ${USAGE_SETTINGS_URL}`,
+                { apiErrorStatus: 429 },
+              );
+            }
             const body = buildResponsesBody({
               model,
               developer,

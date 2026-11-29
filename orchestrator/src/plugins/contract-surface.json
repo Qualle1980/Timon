@@ -2416,7 +2416,8 @@
         "end": "(outcome: SessionEnd) => void",
         "saveResume": "(state: RemoteResumeState | null) => void",
         "measureRequest?": "((measure: RemoteRequestMeasure) => void) | undefined",
-        "contextBudget?": "{ readonly maxRequestBytes: number; readonly maxRoundOutputBytes: number; } | undefined"
+        "contextBudget?": "{ readonly maxRequestBytes: number; readonly maxRoundOutputBytes: number; } | undefined",
+        "usageLimitHeld?": "(() => boolean) | undefined"
       }
     },
     "SessionEnd": {

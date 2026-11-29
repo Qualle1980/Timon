@@ -37,10 +37,13 @@ import { disposeProviderScratch } from './backends/provider-scratch.js';
 import { backendRunsReadOnlyTools, backendTrust } from './backends/registry.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
 import { runSessionOneShot } from './session-one-shot.js';
+import { findHeldUsageLimit } from './backends/quota-pool.js';
+import { bestRateLimit } from './rate-limit.js';
+import { noteBackendRateLimit } from './backend-fallback.js';
 import { recordOneShotProcess } from './mission-fence-state.js';
 import type { LaunchProvenance } from './launch-boundary.js';
 import { insidePersonRequest } from './mission-autonomy.js';
-import { fenceMissionCommand, launchPrecheck } from './resources.js';
+import { fenceMissionCommand, launchPrecheck, releaseFencePolicy, type MissionFenceOutcome } from './resources.js';
 import type { BuildSpawnOpts, SpawnResult } from './backends/types.js';
 
 const SUMMARY_SYSTEM_PROMPT = `You compress a conversation transcript so \
@@ -314,6 +317,29 @@ export function unknownModelFallback(backend: string, model: string | undefined,
   return fallback === model ? { retry: false } : { retry: true, model: fallback };
 }
 
+/** Thrown before anything starts when a one-shot targets a backend sidelined by a usage limit. */
+export class OneShotAtLimitError extends Error {
+  constructor(readonly backend: string) {
+    super(`backend ${backend} is at a usage limit: no one-shot request is sent to it until the limit is released`);
+    this.name = 'OneShotAtLimitError';
+  }
+}
+
+/** A usage limit met by a one-shot sidelines the backend for all of Timon, as a
+ *  mission turn does (agent.ts): a one-shot may be the first call to hit it,
+ *  and the next automatic request must see the hold. Both one-shot paths
+ *  (line-based CLI, session driver) read their events through this. */
+function noteOneShotLimit(name: string, ev: { type: string; payload: unknown }): void {
+  const limit = bestRateLimit([{ type: ev.type, payload: ev.payload }], { includePending: false });
+  if (limit) noteBackendRateLimit(name, limit);
+}
+
+function refuseOneShotAtLimit(name: string): void {
+  // ChatGPT pool only (codex, chatgpt-plan and @accounts): one shared quota.
+  // Every other backend is exact-name only (claude@A held leaves claude@B open).
+  if (findHeldUsageLimit(name, dbApi.listBackendCooldowns())) throw new OneShotAtLimitError(name);
+}
+
 async function runOneShot(
   agentName: string,
   agentCfg: AgentConfig,
@@ -325,6 +351,9 @@ async function runOneShot(
   timeoutMs: number | undefined,
   beforeLaunch: BeforeLaunch | undefined,
 ): Promise<string> {
+  // A one-shot is a model request like any turn: never on a backend held at a usage limit (R3).
+  // The summary of a backend switch then falls to the arriving backend or to the transcript tail.
+  refuseOneShotAtLimit(backend.name);
   const minimalCfg: AgentConfig = {
     backend: backend.name as AgentConfig['backend'],
     model,
@@ -375,20 +404,27 @@ async function runOneShot(
   // mission's is (`agent.ts`). The seal issues no token — there is no mission to
   // issue one for; a reference to it that reached the process would read empty.
   const seal = backendTrust(backend.name) === 'core' ? null : openLaunchSeal(missionId, backend.name, spawnOpts, () => '');
-  // The launch is throwaway: its references and its folder go with it, whatever ends it.
+  // The launch is throwaway: its references, its folder and the policy of its
+  // fence go with it, whatever ends it (a prompt refused after the handshake included).
+  let fenced: MissionFenceOutcome | null = null;
   const release = (): void => {
     if (seal) closeLaunchSeal(seal);
     disposeProviderScratch(missionId);
+    releaseFencePolicy(fenced);
+    fenced = null;
   };
   let spec: SpawnResult;
   try {
     spec = await buildSealedSpawn(backend, spawnOpts, seal);
+    // Recheck after the preparation awaited, before the fence writes its
+    // policy: a limit noted meanwhile refuses with nothing left behind.
+    refuseOneShotAtLimit(backend.name);
   } catch (err) {
     release();
     throw err;
   }
   // Unattended: wrapped by the fence (read-only workspace: a summary writes nothing), or refused.
-  let launch: { cmd: string; args: string[] };
+  let launch: { cmd: string; args: string[]; fence?: MissionFenceOutcome | null };
   try {
     launch = provenance.attended
       ? { cmd: spec.cmd, args: spec.args }
@@ -404,11 +440,17 @@ async function runOneShot(
     release();
     throw err;
   }
+  fenced = launch.fence ?? null;
   // A session-driven agent (ACP) answers nothing until a client writes the handshake: read as lines, it
   // waited for one until the timeout (TIM-0129). Its own driver runs the one-shot instead.
   if (backend.openSession) {
     return runSessionOneShot({
       backend, spawnOpts, spec, launch, release, timeoutMs, beforeLaunch,
+      // The handshake awaited: a limit noted meanwhile refuses before the prompt is sent.
+      beforePrompt: () => refuseOneShotAtLimit(backend.name),
+      // The normalized result of a refused prompt (429/402) records the hold
+      // exactly as the line-based path below does (PR A round 5).
+      onEvent: (ev) => noteOneShotLimit(backend.name, ev),
       env: { ...systemEnv(), ...(spec.env ?? {}) },
       openTimeoutMs: settingNum('TIMON_SESSION_ONE_SHOT_OPEN_MS'),
     });
@@ -468,6 +510,10 @@ async function runOneShot(
     proc.stdout.setEncoding('utf8');
     proc.stdout.on('data', createLineSplitter((line) => {
       for (const ev of backend.parseLine(line)) {
+        // A usage limit met by a one-shot sidelines the backend for all of Timon,
+        // as a mission turn does (agent.ts): a one-shot may be the first call to
+        // hit it, and the next automatic request must see the hold.
+        noteOneShotLimit(backend.name, ev);
         if (ev.type === 'assistant') {
           const blocks = (ev.payload as any)?.message?.content;
           const t = extractText(blocks);
@@ -503,6 +549,10 @@ async function runOneShot(
 
     proc.on('error', (err) => done(() => reject(err)));
 
+    // A CLI that exits before reading its input (a sign-in refused) closes the
+    // pipe: the write then fails with EPIPE, which must not crash the daemon.
+    // The `exit` handler above reports why the one-shot ended.
+    proc.stdin.on('error', () => {});
     if (spec.initialStdin != null) proc.stdin.write(spec.initialStdin);
     if (!backend.persistentProcess) proc.stdin.end();
   });

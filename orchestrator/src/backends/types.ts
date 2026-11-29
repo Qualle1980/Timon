@@ -900,6 +900,14 @@ export type RemoteSessionHost = SessionHost & {
    * Absent = no check.
    */
   readonly contextBudget?: { readonly maxRequestBytes: number; readonly maxRoundOutputBytes: number };
+  /**
+   * PR A round 6: true when a usage limit that refuses this backend was
+   * recorded after the running turn started (a 429 on another member of its
+   * ChatGPT pool). Asked before every request of the turn, each tool round
+   * included: a held turn sends nothing more and ends with the usage-limit
+   * outcome. Absent = no check.
+   */
+  usageLimitHeld?(): boolean;
 };
 
 /** P14 S2: one item of a history a driver is rebased on (`SessionDriver.rebase`). */

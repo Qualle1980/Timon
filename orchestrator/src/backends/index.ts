@@ -259,6 +259,8 @@ function remoteBackendFromProfile(
           ...(args.host.measureRequest ? { measureRequest: args.host.measureRequest.bind(args.host) } : {}),
           // P14 S2: the request budget, only in mode on.
           ...(args.host.contextBudget ? { contextBudget: args.host.contextBudget } : {}),
+          // PR A round 6: a usage limit recorded during the turn stops its next request.
+          ...(args.host.usageLimitHeld ? { usageLimitHeld: args.host.usageLimitHeld.bind(args.host) } : {}),
           end: (outcome) => args.host.end(outcome),
           // The credential check needs the env, which only this layer sees.
           saveResume: (state) => {
