@@ -44,7 +44,7 @@ import { asBackendName, getBackend, type BackendName } from './backends/index.js
 import type { AccountUsage } from './backends/types.js';
 import { getBackendUsage } from './usage.js';
 import { messageTime } from './message-dates.js';
-import { cooldownHeld, estimateLapsed, foreignPoolHolds, holdsArePoolWide, isUsageLimitKind, trialSpawnAllowedAfterLimit } from './backends/quota-pool.js';
+import { cooldownHeld, estimateLapsed, foreignPoolHolds, holdsArePoolWide, isUsageLimitKind, quotaPool, trialSpawnAllowedAfterLimit } from './backends/quota-pool.js';
 import { insidePersonRequest } from './mission-autonomy.js';
 
 /** Minimum gap between two real tests of the same sidelined backend. */
@@ -67,12 +67,23 @@ const inflight = new Map<string, Promise<UsageVerdict | null>>();
 const lastProbe = new Map<string, number>();
 
 /**
- * The half-open test request in flight per backend (PR A round 5): the row it
- * tests (`noted_at`) and when it was let through. While one runs, no second
- * one goes out. It ends with the turn (`endHalfOpenProbe`), or after
+ * The half-open test request in flight per quota POOL (PR A round 5, one per
+ * pool since round 6): the backend that carries it, the rows it tests and when
+ * it was let through. While one runs, no second one goes out on any member of
+ * the pool. It ends with the carrier's turn (`endHalfOpenProbe`), or after
  * `HALF_OPEN_LEASE_MS` if that turn never reports back.
  */
-const halfOpen = new Map<string, { notedAt: number; at: number }>();
+type TestedRow = { backend: string; noted_at: number };
+const halfOpen = new Map<string, { carrier: string; rows: TestedRow[]; at: number }>();
+
+/** Last half-open test request let through per pool: the next one, on any
+ *  member, waits `RECHECK_INTERVAL_MS`. */
+const lastPoolTest = new Map<string, number>();
+
+/** The key of `name`'s pool in `halfOpen`. */
+function poolKey(name: string): string {
+  return quotaPool(name) ?? name;
+}
 
 /** How long a half-open test request holds its slot if its turn never ends. */
 export const HALF_OPEN_LEASE_MS = 30 * 60_000;
@@ -148,13 +159,31 @@ export function setUsageProbeForTest(fn: Probe | null): void {
   lastProbe.clear();
   inflight.clear();
   halfOpen.clear();
+  lastPoolTest.clear();
 }
 
-/** The turn that carried a half-open test request on `backend` ended, however
- *  it ended: the slot is free again (the next one still waits `RECHECK_INTERVAL_MS`). */
-export function endHalfOpenProbe(backend: string | null | undefined): void {
+/**
+ * The turn that carried the pool's half-open test request on `backend` ended,
+ * however it ended: the slot is free again (the next one still waits
+ * `RECHECK_INTERVAL_MS`). `succeeded`: the turn proved the quota open, so the
+ * other ESTIMATED holds it tested go too (its own row is cleared by the turn,
+ * agent.ts); a row re-recorded meanwhile is a later state and stays. An exact
+ * provider time ends by its own clock.
+ */
+export function endHalfOpenProbe(backend: string | null | undefined, opts: { succeeded?: boolean } = {}): void {
   const name = asBackendName(backend);
-  if (name) halfOpen.delete(name);
+  if (!name) return;
+  const key = poolKey(name);
+  const slot = halfOpen.get(key);
+  if (!slot || slot.carrier !== name) return;
+  halfOpen.delete(key);
+  if (!opts.succeeded) return;
+  for (const tested of slot.rows) {
+    const row = dbApi.getBackendCooldown(tested.backend);
+    if (row && row.noted_at === tested.noted_at && row.exact !== 1 && isUsageLimitKind(row.kind)) {
+      dbApi.clearBackendCooldownRow(row);
+    }
+  }
 }
 
 /**
@@ -180,9 +209,72 @@ export async function backendStillDry(
   // only when no hold at all remains.
   // Only the ChatGPT pool has foreign holds: any other backend reads its own row alone.
   const poolWide = holdsArePoolWide(name);
-  const foreignHeld = (): boolean => poolWide && foreignPoolHolds(name, dbApi.listBackendCooldowns()).length > 0;
+  const foreignRows = () => (poolWide ? foreignPoolHolds(name, dbApi.listBackendCooldowns()) : []);
+  const foreignHeld = (): boolean => foreignRows().length > 0;
   const own = await ownRowStillDry(name, foreignHeld, opts);
-  return own || foreignHeld();
+  if (own === true) return true;
+  const foreign = foreignRows();
+  if (own === false && foreign.length === 0) return false;
+  // PR A round 6: what remains are usage limits of the ChatGPT pool that one
+  // test request for the WHOLE pool may settle (own lapsed estimate, foreign
+  // holds, a person sending again). Per backend, two estimated holds refused
+  // each other's test forever.
+  const ownRow = own === 'test' ? dbApi.getBackendCooldown(name) : undefined;
+  return poolTestRefused(name, ownRow ? [ownRow, ...foreign] : foreign, opts);
+}
+
+/**
+ * Whether the pool's single test request may NOT go out on `name` now (see
+ * `backendStillDry`). Unattended: every hold it would test must be an estimate
+ * that has passed (`estimateLapsed`), no other test runs on the pool and the
+ * last one is `RECHECK_INTERVAL_MS` old. A person sending again is always that
+ * test. Either way, past the re-check interval of the newest limit (a 429 a
+ * second old is not asked again). The spawn (`claimTrial`) takes the slot with the rows it tests.
+ */
+function poolTestRefused(
+  name: BackendName,
+  rows: readonly { backend: string; noted_at: number; until: number; exact: number; kind: string }[],
+  opts: { claimTrial: boolean },
+): boolean {
+  const now = Date.now();
+  const key = poolKey(name);
+  const person = insidePersonRequest();
+  for (const row of rows) {
+    if (now - row.noted_at < RECHECK_INTERVAL_MS || (!person && !estimateLapsed(row, now))) return true;
+  }
+  if (!person) {
+    const running = halfOpen.get(key);
+    if (running && now - running.at < HALF_OPEN_LEASE_MS) return true;
+    if (now - (lastPoolTest.get(key) ?? 0) < RECHECK_INTERVAL_MS) return true;
+  }
+  if (!opts.claimTrial) return false;
+  halfOpen.set(key, { carrier: name, rows: rows.map((row) => ({ backend: row.backend, noted_at: row.noted_at })), at: now });
+  lastPoolTest.set(key, now);
+  lastTrial.set(name, now);
+  console.log(`[fallback] backend ${name}: ${person ? 'a person sends again' : 'estimated usage limit passed, nothing measured'} — one test request for the pool goes out`);
+  return false;
+}
+
+/**
+ * Whether a task held on `backend` may leave now as the pool's half-open test
+ * request (PR A round 6): the answer the launch guard gives an unattended spawn
+ * (`poolTestRefused`), read without re-testing anything. The dispatcher asks it
+ * for a blocked task with nowhere else to go, which otherwise never reaches
+ * that guard (chatgpt-plan has no gauge for the sweep to read).
+ */
+export function halfOpenTestAvailable(backend: string | null | undefined): boolean {
+  const name = asBackendName(backend);
+  if (!name || !holdsArePoolWide(name)) return false;
+  const now = Date.now();
+  const row = dbApi.getBackendCooldown(name);
+  const own = row && cooldownHeld(row, now) ? row : undefined;
+  if (own && now - Math.max(own.noted_at, lastTrial.get(name) ?? 0) < RECHECK_INTERVAL_MS) return false;
+  const rows = [...(own ? [own] : []), ...foreignPoolHolds(name, dbApi.listBackendCooldowns(), now)];
+  if (rows.length === 0 || rows.some((held) => !estimateLapsed(held, now) || now - held.noted_at < RECHECK_INTERVAL_MS)) return false;
+  const key = poolKey(name);
+  const running = halfOpen.get(key);
+  if (running && now - running.at < HALF_OPEN_LEASE_MS) return false;
+  return now - (lastPoolTest.get(key) ?? 0) >= RECHECK_INTERVAL_MS;
 }
 
 /**
@@ -200,12 +292,13 @@ export function holdNotedSince(backend: string | null | undefined, since: number
 }
 
 /** The re-test of `name`'s OWN row (see `backendStillDry`). `foreignHeld`
- *  keeps a trial slot from being spent on a turn another hold refuses anyway. */
+ *  keeps a trial slot from being spent on a turn another hold refuses anyway.
+ *  `'test'`: a ChatGPT-pool usage limit only the pool's test request may settle. */
 async function ownRowStillDry(
   name: BackendName,
   foreignHeld: () => boolean,
   opts: { claimTrial: boolean },
-): Promise<boolean> {
+): Promise<boolean | 'test'> {
   const row = dbApi.getBackendCooldown(name);
   if (!row) return false;
   const now = Date.now();
@@ -243,11 +336,12 @@ async function ownRowStillDry(
 
   // R3: on the ChatGPT pool a usage limit is never tested by a model call the
   // daemon starts on its own. A person sending again is a gesture of their own.
-  if (isUsageLimitKind(row.kind) && !trialSpawnAllowedAfterLimit(name) && !insidePersonRequest()) {
+  if (isUsageLimitKind(row.kind) && !trialSpawnAllowedAfterLimit(name)) {
     // PR A round 5: past an estimate nothing could measure, ONE test request
-    // may go out (half-open). Its success lifts the hold (agent.ts), a new
-    // limit records it again with a doubled estimate (`nextEstimateMs`).
-    if (estimateLapsed(row)) return halfOpenStillDry(name, row, foreignHeld, opts);
+    // may go out (half-open), one for the whole pool (`poolTestRefused`). Its
+    // success lifts the hold (agent.ts), a new limit records it again with a
+    // doubled estimate (`nextEstimateMs`). A person sending again is that test too.
+    if (estimateLapsed(row) || insidePersonRequest()) return 'test';
     if (opts.claimTrial) {
       console.log(`[fallback] backend ${name}: usage limit and no usage reading — no trial spawn, waiting for the reset or a person`);
     }
@@ -258,30 +352,6 @@ async function ownRowStillDry(
     lastTrial.set(name, Date.now());
     console.log(`[fallback] backend ${name}: sidelined as ${row.kind}, nothing to ask — this spawn is the test`);
   }
-  return false;
-}
-
-/**
- * The half-open answer for a lapsed estimate (see `estimateLapsed`): refused
- * while another test request is in flight on this row or another hold of the
- * pool refuses the turn anyway; otherwise let through, the slot taken by the
- * spawn itself (`claimTrial`). A router (`claimTrial: false`) is told the
- * backend may start, and the spawn it leads to claims the slot or is refused.
- */
-function halfOpenStillDry(
-  name: BackendName,
-  row: { noted_at: number },
-  foreignHeld: () => boolean,
-  opts: { claimTrial: boolean },
-): boolean {
-  const now = Date.now();
-  const running = halfOpen.get(name);
-  if (running && running.notedAt === row.noted_at && now - running.at < HALF_OPEN_LEASE_MS) return true;
-  if (foreignHeld()) return true;
-  if (!opts.claimTrial) return false;
-  halfOpen.set(name, { notedAt: row.noted_at, at: now });
-  lastTrial.set(name, now);
-  console.log(`[fallback] backend ${name}: estimated usage limit passed, nothing measured — one test request goes out`);
   return false;
 }
 

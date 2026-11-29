@@ -550,6 +550,41 @@ test('redirectIfStillDry: an exclusion the probe disproves redirects nowhere', a
       assert.equal(dbApi.getBackendCooldown('chatgpt-plan'), undefined);
     } finally { Date.now = realNow; clean(); }
   });
+
+  test('round 6: two lapsed estimates on Plan and Codex leave ONE test request for the pool, and its success lifts both (wrong: each hold refuses the other\'s test forever)', async () => {
+    const { endHalfOpenProbe } = await import('./backend-recheck.js');
+    const { clearBackendCooldown } = await import('./backend-fallback.js');
+    // Concurrent reset-less 429s, the Codex gauge has no answer.
+    setUsageProbeForTest(async () => null);
+    try {
+      sideline('chatgpt-plan', 6 * HOUR);
+      sideline('codex', 6 * HOUR);
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), false, 'one test request for the pool');
+      assert.equal(await backendStillDry('codex', { claimTrial: true }), true, 'no second one on the other member');
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), true, 'nor on the same one');
+      // The test turn succeeded: agent.ts clears its own row, the slot clears the other estimate it tested.
+      clearBackendCooldown('chatgpt-plan');
+      endHalfOpenProbe('chatgpt-plan', { succeeded: true });
+      assert.equal(dbApi.getBackendCooldown('codex'), undefined, 'the codex estimate goes with it');
+      assert.equal(await backendStillDry('codex', { claimTrial: true }), false, 'the pool is open again');
+    } finally { clean(); setUsageProbeForTest(null); }
+  });
+
+  test('round 6: the owner sending again is always the pool\'s test, even against another member\'s hold (wrong: the foreign hold refuses a person\'s explicit resend)', async () => {
+    const { runAttendedByPerson } = await import('./mission-autonomy.js');
+    setUsageProbeForTest(async () => null);
+    try {
+      // Both estimates still running: unattended, nothing goes out.
+      sideline('chatgpt-plan', STALE);
+      sideline('codex', STALE);
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), true, 'unattended: refused');
+      assert.equal(await runAttendedByPerson('m-r6', () => backendStillDry('chatgpt-plan', { claimTrial: true })), false, 'a person\'s send goes out');
+      // A 429 a second old is not asked again, not even by a person.
+      clean();
+      sideline('codex', 1_000);
+      assert.equal(await runAttendedByPerson('m-r6b', () => backendStillDry('chatgpt-plan', { claimTrial: true })), true, 'a fresh limit still refuses it');
+    } finally { clean(); setUsageProbeForTest(null); }
+  });
 }
 
 test('only a ChatGPT-pool backend reads the other rows (wrong: a healthy claude send lists the whole cooldown table)', async () => {

@@ -7148,6 +7148,9 @@ function openMissionSession(
     }),
     // An agent's own blocking question (an ACP extension request): the `question` card, same gate.
     ask: questionHost(missionId, agentName, sessionPermissionGate),
+    // PR A round 6: the launch guard's question again before each request of the turn: a
+    // limit another turn recorded since this one started (a 429 elsewhere in the pool) stops it.
+    usageLimitHeld: () => holdNotedSince(agent.backend.name, agent.turnSince),
     end: (outcome: SessionEnd) => {
       // Once a stop is under way, a driver whose connection we cut may still
       // report it as a failure: that is our gesture, not the agent's word.
@@ -7854,16 +7857,21 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     // carrying no rate-limit signal.
     const failed = !steered && turnResultOutcome(stored) === 'failed';
     agent.lastTurnFailed = failed;
+    // A turn cut by a steer or a Stop (PR A round 6) proves nothing either: it may
+    // have sent no request at all (Stop while the token was awaited), or got no answer.
+    const cut = steered || (stored as Record<string, unknown>).subtype === 'cancelled';
+    const provedOpen = !agent.rateLimited && !sterile && !failed && !cut;
     if (!agent.rateLimited && !sterile) {
       // Only a limit noted before this turn started: one a parallel turn
       // recorded meanwhile describes a later state of the account. And only a
       // turn that SUCCEEDED proves anything (PR A round 5): a failed one (an
       // HTTP 503 carries neither a sterile signature nor a limit) leaves the hold.
-      if (!failed) clearBackendCooldown(agent.backend.name, { notedBefore: turnStartedAt });
+      if (provedOpen) clearBackendCooldown(agent.backend.name, { notedBefore: turnStartedAt });
       dbApi.setMissionInterrupted(agent.missionId, null);
     }
-    // A half-open test request (backend-recheck.ts) ends with its turn, whatever the outcome.
-    endHalfOpenProbe(agent.backend.name);
+    // A half-open test request (backend-recheck.ts) ends with its turn, whatever the
+    // outcome; its success also lifts the pool's other estimated holds it tested.
+    endHalfOpenProbe(agent.backend.name, { succeeded: provedOpen });
     if (steered) {
       if (!agent.switching) agent.steerCancelled = false;
       publishTurnComplete({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' }, agent);

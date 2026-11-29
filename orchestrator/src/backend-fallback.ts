@@ -48,7 +48,7 @@ import { cooldownHeld, estimateCannotRelease, estimateLapsed, heldUsageLimitFor,
 import type { RateLimitHit } from './rate-limit.js';
 import { hasProvenTurn, type BreakerTrip } from './backend-breaker.js';
 import { notifyUser } from './notify.js';
-import { backendStillDry } from './backend-recheck.js';
+import { backendStillDry, halfOpenTestAvailable } from './backend-recheck.js';
 import { backendBinaryAvailable } from './backends/binary-check.js';
 import { providerSignedOut } from './backends/sign-in-state.js';
 import { messageDateTime, messageTime } from './message-dates.js';
@@ -795,18 +795,24 @@ export async function redirectTaskSpawn(
  * reopening, is newer evidence and keeps its weight. The row stays: the spawn of
  * a task with no fallback re-tests it (`backendStillDry`), and its success is what
  * lifts it.
+ *
+ * `'test'` (PR A round 6): still sidelined, no fallback, but the ChatGPT pool's
+ * estimate has passed and no test request runs on it: the task may leave as that
+ * one test (`halfOpenTestAvailable`); the dispatcher lets one such task go per pool.
  */
 export function backendResumeRoute(
   backend: string | null | undefined,
   scope?: FallbackScopeArg,
   taskOverride?: TaskFallbackOverride | null,
   reopenedAt?: number | null,
-): 'reopened' | 'fallback' | null {
+): 'reopened' | 'fallback' | 'test' | null {
   const source = fallbackSource(backend, scope);
   if (!sidelinedForLaunch(source)) return 'reopened';
   // Before the estimate below: `redirectTaskSpawn` reads the same row, and a
   // workable fallback is where that spawn goes.
   if (fallbackFor(backend, scope, taskOverride)) return 'fallback';
+  // Nothing else would ever take it to the launch guard that grants the test.
+  if (halfOpenTestAvailable(source)) return 'test';
   if (reopenedAt != null) {
     const name = asBackendName(source);
     const row = name ? dbApi.getBackendCooldown(name) : undefined;

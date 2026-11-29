@@ -27,6 +27,10 @@ const { dbApi } = await import('./db.js');
 const { mountOfficialProviders, stubCliBinaries } = await import('../tests/helpers/official-providers.js');
 await stubCliBinaries('grok', 'codex');
 await mountOfficialProviders();
+{
+  const { mountFakeChatgptPlan } = await import('../tests/helpers/chatgpt-plan-fake.js');
+  await mountFakeChatgptPlan();
+}
 const { clearBackendCooldown } = await import('./backend-fallback.js');
 const { requeueBackendBlockedTasks, resetBackendRequeues } = await import('./dispatcher.js');
 const { REQUEUE_BACKOFF_BASE_MS } = await import('./interruption.js');
@@ -38,12 +42,13 @@ const HOUR = 3600_000;
 function blockedTask(
   reason: 'rate_limit' | 'exhausted' | 'backend_unavailable' = 'rate_limit',
   fallback: string = 'none',
+  backend: { name: string; model: string } = { name: 'grok', model: 'grok-4.6' },
 ): string {
   const id = randomUUID();
   dbApi.createTask(id, `task ${reason}`, 'p.coder', {
     type: 'code',
-    backendOverride: 'grok',
-    modelOverride: 'grok-4.6',
+    backendOverride: backend.name,
+    modelOverride: backend.model,
     fallbackBackendOverride: fallback,
   });
   dbApi.setTaskInterrupted(id, reason, `Mission interrupted (${reason})`);
@@ -58,6 +63,7 @@ function reset(): void {
   resetBackendRequeues();
   clearBackendCooldown('grok');
   clearBackendCooldown('codex');
+  clearBackendCooldown('chatgpt-plan');
   for (const t of dbApi.listTasks('BLOCKED')) dbApi.updateTaskStatus(t.id, 'DONE', {});
 }
 
@@ -185,4 +191,32 @@ test('a limit that left no exclusion behind is retried with a growing delay, not
   const again = dbApi.getTask(id)!.updated_at;
   assert.equal(requeueBackendBlockedTasks(again + REQUEUE_BACKOFF_BASE_MS), 0);
   assert.equal(requeueBackendBlockedTasks(again + 2 * REQUEUE_BACKOFF_BASE_MS), 1);
+});
+
+test('round 6: a Plan task with nowhere else to go leaves as the pool\'s one test request once the estimate lapsed (wrong: kept BLOCKED forever, Plan has no gauge)', async () => {
+  reset();
+  const { setUsageProbeForTest } = await import('./backend-recheck.js');
+  const { CHATGPT_PLAN_MODELS } = await import('../official-providers/provider-chatgpt-plan/lib/profile.js');
+  const plan = { name: 'chatgpt-plan', model: CHATGPT_PLAN_MODELS[0]! };
+  setUsageProbeForTest(async () => null);
+  try {
+    // Estimate still running: both wait.
+    dbApi.setBackendCooldown('chatgpt-plan', Date.now() + HOUR, null, false, 'rate_limit');
+    const first = blockedTask('rate_limit', 'none', plan);
+    const second = blockedTask('rate_limit', 'none', plan);
+    assert.equal(requeueBackendBlockedTasks(later()), 0, 'estimate running: nothing leaves');
+    // Estimate passed, nothing measured: ONE task leaves, as the test request.
+    const realNow = Date.now;
+    const at = realNow() - 6 * HOUR;
+    Date.now = () => at;
+    try { dbApi.setBackendCooldown('chatgpt-plan', at + 5 * HOUR, null, false, 'rate_limit'); } finally { Date.now = realNow; }
+    assert.equal(requeueBackendBlockedTasks(later()), 1, 'one task for the pool');
+    const statuses = [first, second].map((id) => dbApi.getTask(id)?.status).sort();
+    assert.deepEqual(statuses, ['BLOCKED', 'PENDING'], 'the other one waits for its answer');
+    assert.ok(dbApi.getBackendCooldown('chatgpt-plan'), 'the hold itself stays until the test succeeds');
+  } finally {
+    setUsageProbeForTest(null);
+    for (const t of dbApi.listTasks('PENDING')) dbApi.updateTaskStatus(t.id, 'DONE', {});
+    reset();
+  }
 });

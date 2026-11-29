@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 
 const { getHost } = await import('./host/index.js');
-const { spawnAgent, upsertAgent, sendToAgent, killAgent, getTurnState, BackendExhaustedError } = await import('./agent.js');
+const { spawnAgent, upsertAgent, sendToAgent, killAgent, getTurnState, interruptAgent, BackendExhaustedError } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
 const { registerDialect, registerProfile } = await import('./backends/registry.js');
 const { invalidateSettingsCache } = await import('./settings.js');
@@ -31,6 +31,8 @@ const disposers = [registerDialect(OWNER, 'memory-remote', memoryDialect)];
 disposers.push(registerProfile(OWNER, { id: 'memory-pool', dialect: 'memory-remote', label: 'pool', defaultModel: null, models: [], env: {}, usageFrom: 'codex' }));
 // An ordinary provider whose turn takes a moment.
 disposers.push(registerProfile(OWNER, { id: 'memory-slow', dialect: 'memory-remote', label: 'slow', defaultModel: null, models: [], env: { MEMORY_AGENT_DELAY_MS: '400' } }));
+// An ordinary provider whose turn takes long enough to be stopped.
+disposers.push(registerProfile(OWNER, { id: 'memory-stop', dialect: 'memory-remote', label: 'stop', defaultModel: null, models: [], env: { MEMORY_AGENT_DELAY_MS: '2000' } }));
 // An ordinary provider whose turn fails without a limit or a sterile signature (HTTP 502).
 disposers.push(registerProfile(OWNER, { id: 'memory-fail', dialect: 'memory-remote', label: 'fail', defaultModel: null, models: [], env: { MEMORY_AGENT_FAIL: 'prompt' } }));
 
@@ -111,6 +113,28 @@ test('turn end: a limit recorded before the turn started is lifted by its succes
     await until(() => idle(missionId), 'turn ends');
     assert.equal(dbApi.getBackendCooldown('memory-slow'), undefined);
   } finally {
+    killAgent(missionId, { source: 'test' });
+  }
+});
+
+test('turn end: a turn the owner STOPPED leaves an older hold in place (wrong: a cancelled turn, which may have sent nothing, clears it)', async () => {
+  const realNow = Date.now;
+  const at = realNow() - RECHECK_INTERVAL_MS - 1000;
+  Date.now = () => at;
+  try { dbApi.setBackendCooldown('memory-stop', at + HOUR, null, false, 'rate_limit'); } finally { Date.now = realNow; }
+  // Past the re-check interval: this spawn is let through as the test, then stopped.
+  const missionId = await spawnAgent(AGENT, 'slow hello', undefined, { explicitResume: null, backendOverride: 'memory-stop' });
+  try {
+    assert.equal(getTurnState(missionId)?.turnActive, true);
+    await new Promise((r) => setTimeout(r, 200));
+    const startedAt = Date.now();
+    assert.equal(interruptAgent(missionId).status, 'interrupted');
+    await until(() => getTurnState(missionId)?.turnActive !== true, 'the stopped turn ends');
+    assert.ok(Date.now() - startedAt < 1500, 'cut by the stop, not answered');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(dbApi.getBackendCooldown('memory-stop')?.kind, 'rate_limit', 'the hold stays');
+  } finally {
+    dbApi.clearBackendCooldown('memory-stop');
     killAgent(missionId, { source: 'test' });
   }
 });

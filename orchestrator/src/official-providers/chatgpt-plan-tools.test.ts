@@ -110,7 +110,7 @@ const okRead = (req: HostToolCallRequest): HostToolResult => ({ ok: true, callId
 function open(options: {
   fetchImpl: typeof fetch;
   session?: ReturnType<typeof fakeSession>;
-  host?: Partial<Pick<RemoteSessionHost, 'tools' | 'callTool' | 'unattended'>>;
+  host?: Partial<Pick<RemoteSessionHost, 'tools' | 'callTool' | 'unattended' | 'usageLimitHeld'>>;
   backgroundConsent?: boolean;
   productionAutonomy?: boolean;
 }) {
@@ -311,6 +311,26 @@ test('cancel between rounds stops the loop: no further request (wrong: finish th
   assert.equal((await driver.prompt('Go')).stopReason, 'cancelled');
   assert.equal(calls.length, 1);
   assert.equal(lastResult(emitted).subtype, 'cancelled');
+  driver.close();
+});
+
+test('a pool hold recorded during the turn stops the next tool round: no further request, usage-limit outcome (wrong: each round posts again)', async () => {
+  // PR A round 6: a parallel Codex turn meets a 429 while this turn runs its tool.
+  let held = false;
+  const tools = fakeTools(async (req) => { held = true; return okRead(req); });
+  const { calls, fetchImpl } = scriptedFetch([
+    () => toolRound([{ call_id: 'c1', namespace: TOOL_NAMESPACE, name: 'file_read', arguments: '{"path":"a"}' }]),
+    () => textRound('never'),
+  ]);
+  let asked = 0;
+  const { driver, emitted } = open({ fetchImpl, host: { ...tools, usageLimitHeld: () => { asked += 1; return held; } } });
+  await driver.start();
+  assert.equal((await driver.prompt('Go')).stopReason, 'error');
+  assert.equal(calls.length, 1, 'nothing posted after the hold');
+  assert.equal(asked, 2, 'asked before each request');
+  const result = lastResult(emitted);
+  assert.equal(result.api_error_status, 429, 'the usage-limit outcome');
+  assert.match(String(result.error), /usage limit/);
   driver.close();
 });
 
