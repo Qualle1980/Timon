@@ -60,6 +60,8 @@ export class MissionSession {
   private starting = false;
   /** A stop asked in that window: applied the moment the prompt is sent, never lost. */
   private cancelPending = false;
+  /** A reattach follows a turn still running remotely, until its `result`. */
+  private followingTurn = false;
 
   constructor(
     readonly driver: SessionDriver,
@@ -95,6 +97,7 @@ export class MissionSession {
     // It is held, for the remote turn still running or for the first message
     // queued meanwhile, and sent once `start` is back.
     this.starting = true;
+    this.followingTurn = followTurn;
     this.run(async () => {
       try {
         await this.driver.start();
@@ -121,6 +124,10 @@ export class MissionSession {
   /** The runner saw a `result` go by. */
   observeResult(): void {
     this.resultSeen = true;
+    // The reattached turn is over: a stop held for it has nothing left to
+    // stop and must not pass to a message queued after it. A stop pressed
+    // from now on is held for that message.
+    if (this.followingTurn) { this.followingTurn = false; this.cancelPending = false; }
     const waiter = this.resultWaiter;
     this.resultWaiter = null;
     waiter?.();
@@ -200,6 +207,7 @@ export class MissionSession {
     // A queued start may never run now: nothing is held for a closed session.
     this.starting = false;
     this.cancelPending = false;
+    this.followingTurn = false;
     this.driver.close();
     this.observeResult();
   }

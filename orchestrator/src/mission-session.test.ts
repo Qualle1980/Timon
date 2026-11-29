@@ -219,12 +219,28 @@ test('reattach: when the old turn\'s result is replayed during start, a stop for
   const driver = fakeDriver({ start: () => gate, prompt: () => new Promise<TurnOutcome>(() => undefined) });
   const session = new MissionSession(driver, deps().d);
   session.reattach(true);
+  await settle(); // the handshake is now blocked inside start()
   session.observeResult();
   session.send('queued');
   await session.cancel();
   release();
   await settle();
   assert.deepEqual(driver.log, ['start', 'prompt:queued', 'cancel']);
+});
+
+test('reattach: a stop held for the old turn ends with that turn\'s replayed result and never cancels the message queued after it (wrong: B is cancelled)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate, prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(true);
+  await settle();
+  await session.cancel(); // meant for the old turn A
+  session.observeResult(); // A's result replays while start() is pending
+  session.send('B');
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:B']);
 });
 
 test('close() during reattach holds nothing: a later cancel reaches the driver path, not a latch', async () => {
