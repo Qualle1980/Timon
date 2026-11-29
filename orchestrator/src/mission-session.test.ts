@@ -278,6 +278,26 @@ test('a stop while a turn runs and another waits stops the running one, not the 
   assert.deepEqual(driver.log, ['start', 'prompt:A', 'cancel']);
 });
 
+test('busy: true from queue to result, also while a turn is starting with nothing queued (wrong: the interrupt route kills a starting turn)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate, prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  assert.equal(session.busy, false);
+  session.begin('A');
+  assert.equal(session.busy, true, 'queued');
+  await settle();
+  assert.equal(session.hasQueuedTurn, false);
+  assert.equal(session.busy, true, 'starting: left the queue, prompt not out');
+  release();
+  await settle();
+  assert.equal(session.busy, true, 'prompt out, no result yet');
+  session.observeResult();
+  assert.equal(session.busy, false, 'result seen, nothing queued');
+  session.close();
+  assert.equal(session.busy, false);
+});
+
 test('reattach without a running turn and nothing queued: a stop is spent, the next message runs (wrong: it is cancelled)', async () => {
   let release!: () => void;
   const gate = new Promise<void>((r) => { release = r; });

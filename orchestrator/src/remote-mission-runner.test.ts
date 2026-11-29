@@ -67,6 +67,7 @@ disposers.push(registerProfile(OWNER, {
 }));
 const PLAIN = profile('memory-remote-probe');
 const SLOW = profile('memory-remote-slow', { MEMORY_AGENT_DELAY_MS: '60000' });
+const MID = profile('memory-remote-mid', { MEMORY_AGENT_DELAY_MS: '400' });
 const REFUSES = profile('memory-remote-refuses', { MEMORY_AGENT_FAIL: 'start' });
 const DROPS_TURN = profile('memory-remote-drops', { MEMORY_AGENT_FAIL: 'prompt' });
 const ENDS = profile('memory-remote-ends', { MEMORY_AGENT_END_AFTER: '1' });
@@ -170,6 +171,31 @@ test('the stop button cancels the remote turn and keeps the conversation', async
   assert.equal(results(missionId)[0]!.payload.subtype, 'cancelled');
   assert.equal(status(missionId), 'running');
   assert.ok(isRunning(missionId));
+  killAgent(missionId, { source: 'test' });
+  await until(() => ended(missionId), 'the kill');
+});
+
+test('a stop pressed as a turn completes, with the next message queued, stops that message and keeps the conversation (wrong: SIGTERM drops it, or the stop hits the ended turn)', async () => {
+  const missionId = await spawnOn(MID, 'first');
+  await until(() => getTurnState(missionId)?.turnActive === true
+    && events(missionId).some((e) => e.type === 'system'), 'the turn in flight');
+  assert.equal(await sendToAgent(missionId, 'second'), 'delivered');
+  let outcome: ReturnType<typeof interruptAgent> | undefined;
+  // Stop from inside the first turn's `turn_complete`: turnActive is already false, the second message still queued.
+  const onDone = (ev: BusEvent): void => {
+    if (outcome === undefined && ev.kind === 'turn_complete' && ev.missionId === missionId) outcome = interruptAgent(missionId);
+  };
+  bus.on('event', onDone);
+  try {
+    await until(() => results(missionId).length === 2 || ended(missionId), 'the second result');
+  } finally {
+    bus.off('event', onDone);
+  }
+  assert.equal(outcome?.status, 'interrupted');
+  assert.equal(status(missionId), 'running', 'the session survives the stop');
+  assert.ok(isRunning(missionId));
+  assert.notEqual(results(missionId)[0]!.payload.subtype, 'cancelled', 'the first turn ended by itself');
+  assert.equal(results(missionId)[1]!.payload.subtype, 'cancelled', 'the stop reached the queued message');
   killAgent(missionId, { source: 'test' });
   await until(() => ended(missionId), 'the kill');
 });

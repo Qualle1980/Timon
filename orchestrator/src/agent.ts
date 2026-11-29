@@ -5019,9 +5019,10 @@ export function interruptAgent(missionId: string): InterruptOutcome {
   // same session. A TASK mission keeps the kill below — its `interrupted` death
   // is what makes the task BLOCKED instead of requeued, and an idle process
   // left behind would be reaped as a replayable `killed`.
-  // A message still queued counts as a turn: the previous turn's `result` set
-  // turnActive false before it started, and a kill would drop it with the session.
-  if (live.session?.speaksProtocol && (turnActive || live.session.hasQueuedTurn) && !dbApi.getTaskByMission(missionId)) {
+  // A message queued or still starting counts as a turn: the previous turn's
+  // `result` set turnActive false before it began, and a kill would drop it
+  // with the session. The session holds the stop for it.
+  if (live.session?.speaksProtocol && (turnActive || live.session.busy) && !dbApi.getTaskByMission(missionId)) {
     logTurnInterrupted(missionId, { resumable, backend: backendName, turn_active: true });
     void live.session.cancel();
     console.log(
@@ -7168,8 +7169,12 @@ function openMissionSession(
     // A protocol handshake (or a fast CLI) may speak before its first prompt.
     // The handover notice must precede those events in SQL as well as SSE.
     if (!started) { pendingEvents.push(ev); return; }
-    processEvent(agent, enrich ? enrich(ev, missionId) : ev);
+    // The session learns of the turn's end first: a listener of the
+    // `turn_complete` that processEvent publishes may press Stop at once, and
+    // that stop must already be held for the queued message, not sent to the
+    // turn that just ended.
     if (ev.type === 'result') session?.observeResult();
+    processEvent(agent, enrich ? enrich(ev, missionId) : ev);
   };
   let failed = false;
   const fail = (message: string): void => {

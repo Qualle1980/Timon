@@ -173,6 +173,12 @@ export class MissionSession {
     return this.queued > 0;
   }
 
+  /** A turn is queued, starting, or out and its `result` not come: a stop
+   *  now has a turn to reach (`cancel` sends or holds it). */
+  get busy(): boolean {
+    return !this.dead && (this.queued > 0 || this.starting || this.turnRunning);
+  }
+
   /** The driver can redirect a running turn (`SessionDriver.steer`). */
   get canSteer(): boolean {
     return typeof this.driver.steer === 'function';
