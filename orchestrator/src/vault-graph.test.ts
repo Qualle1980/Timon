@@ -7,6 +7,7 @@
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { sep } from 'node:path';
 import { extractWikilinks, resolveWikilink } from './vault-graph.js';
 import type { NoteNode } from './vault-graph.js';
 
@@ -37,4 +38,18 @@ test('a link with a heading ref resolves to the target note', () => {
     resolveWikilink(extracted!, nodeMap, basenameIndex, 'journal/2026-08-04'),
     'wiki/topics/kanban',
   );
+});
+
+test('a link with a folder path resolves whichever separator it is written with', () => {
+  // Obsidian writes folder links with `/`; a note written on Windows may hold
+  // `\`. Node ids use the platform's separator, so both must reach the same
+  // note, also when the basename alone is ambiguous across folders.
+  const timon = node(['Projekte', 'timon', 'verlauf-2026-11'].join(sep));
+  const general = node(['Projekte', 'allgemein', 'verlauf-2026-11'].join(sep));
+  const nodeMap = new Map([[timon.id, timon], [general.id, general]]);
+  const basenameIndex = new Map([['verlauf-2026-11', [timon.id, general.id]]]);
+  const source = ['Projekte', 'allgemein', 'codegraph'].join(sep);
+
+  assert.equal(resolveWikilink('Projekte/timon/verlauf-2026-11', nodeMap, basenameIndex, source), timon.id);
+  assert.equal(resolveWikilink(String.raw`Projekte\timon\verlauf-2026-11`, nodeMap, basenameIndex, source), timon.id);
 });

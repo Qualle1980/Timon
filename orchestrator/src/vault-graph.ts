@@ -87,8 +87,11 @@ export function resolveWikilink(
   basenameIndex: Map<string, string[]>,
   sourceId: string,
 ): string | null {
-  // Exact match on relative path (e.g. "wiki/projects/timon/foo")
-  if (nodeMap.has(target)) return target;
+  // Exact match on relative path (e.g. "wiki/projects/timon/foo"). Node ids
+  // use the platform's separator; Obsidian writes `/`, a note written on
+  // Windows may hold `\`, so either one stands for it.
+  const native = target.replace(/[\\/]/g, sep);
+  if (nodeMap.has(native)) return native;
 
   // Basename match
   const bn = basename(target);
