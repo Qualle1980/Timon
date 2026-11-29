@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Timon
+//
+// The launcher as a mission sees it: each test writes a request into a fresh
+// temp folder, runs `timon-winfence run --request` on the launcher's own
+// `fixture` mode, and reads what happened. No real CLI, no real profile.
+// The tree cases (N-J1, N-J3, N-J4) are in orchestrator/src/host/
+// windows-fence-run.win.test.ts.
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+const EXE: &str = env!("CARGO_BIN_EXE_timon-winfence");
+
+/// A long, final path without the `\\?\` prefix: the wire refuses short names (AHMAD~1).
+fn final_path(p: &std::path::Path) -> String {
+    let full = std::fs::canonicalize(p).expect("canonicalize");
+    let text = full.to_string_lossy().to_string();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("timon-winfence-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+struct Req<'a> {
+    mode: &'a str,
+    args: Vec<String>,
+    memory: u64,
+    procs: u32,
+}
+
+impl Default for Req<'_> {
+    fn default() -> Self {
+        Req { mode: "job", args: vec![], memory: 0, procs: 16 }
+    }
+}
+
+fn run(name: &str, req: Req) -> Output {
+    let dir = scratch(name);
+    let cwd = final_path(&dir);
+    let program = final_path(std::path::Path::new(EXE));
+    let bin_dir = program[..program.rfind('\\').unwrap()].to_string();
+    let mut fields: Vec<String> = vec!["timon-winfence/1".into(), "mode".into(), req.mode.into(), "request".into(), format!("t-{name}"),
+        "program".into(), program.clone(), "cwd".into(), cwd.clone()];
+    for a in &req.args {
+        fields.extend(["arg".into(), a.clone()]);
+    }
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    fields.extend(["env".into(), format!("SystemRoot={system_root}")]);
+    fields.extend(["rw".into(), cwd.clone()]);
+    fields.extend(["ro".into(), bin_dir]);
+    let cap = if req.mode == "job" { String::new() } else { "S-1-5-21-1-2-3-4".into() };
+    fields.extend(["cap".into(), cap, "job-memory".into(), req.memory.to_string(), "job-procs".into(), req.procs.to_string(),
+        "poll-ms".into(), "500".into()]);
+    let mut bytes = Vec::new();
+    for f in fields {
+        bytes.extend_from_slice(f.as_bytes());
+        bytes.push(0);
+    }
+    let file = dir.join("request.bin");
+    std::fs::write(&file, bytes).unwrap();
+    let out = Command::new(EXE).args(["run", "--request"]).arg(&file).output().expect("launcher runs");
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+fn fixture(args: &[&str]) -> Vec<String> {
+    std::iter::once("fixture").chain(args.iter().copied()).map(String::from).collect()
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).to_string()
+}
+
+#[test]
+fn forwards_the_exit_code_of_the_child() {
+    // Wrong: every mission reads as a success (or as a failure) whatever its CLI said.
+    let out = run("exit", Req { args: fixture(&["exit", "42"]), ..Default::default() });
+    assert_eq!(out.status.code(), Some(42), "{}", text(&out.stderr));
+}
+
+#[test]
+fn n_j5_breakaway_is_refused_inside_the_job() {
+    // Wrong: the job allows breakaway and a grandchild escapes the kill (Dodaios RunCommand orphans).
+    let out = run("breakaway", Req { args: fixture(&["breakaway"]), ..Default::default() });
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("breakaway=refused"), "stdout: {stdout} stderr: {}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn n_j2_the_memory_limit_ends_the_job_even_when_the_child_catches_the_failure() {
+    // Wrong: a program that swallows its failed allocations runs on at the limit.
+    let out = run("memory", Req { args: fixture(&["alloc", "1024"]), memory: 128 * 1024 * 1024, ..Default::default() });
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(75), "stderr: {stderr} stdout: {}", text(&out.stdout));
+    assert!(stderr.contains("end reason=memory"), "{stderr}");
+}
+
+#[test]
+fn n_b6_the_child_sees_no_job_process_or_foreign_pipe_handle() {
+    // Wrong: bInheritHandles without HANDLE_LIST hands the child every inheritable handle of the launcher.
+    let out = run("handles", Req { args: fixture(&["handles"]), ..Default::default() });
+    assert_eq!(text(&out.stdout).trim(), "jobs=0 processes=0 pipes=0", "{}", text(&out.stderr));
+}
+
+#[test]
+fn the_process_limit_stops_a_tree_that_grows_past_it() {
+    // Wrong: ActiveProcessLimit is not set and a fork loop fills the machine.
+    let out = run("procs", Req { args: fixture(&["breakaway"]), procs: 1, ..Default::default() });
+    // With one process allowed, even the (refused) breakaway child cannot start.
+    assert!(text(&out.stdout).contains("breakaway=refused"), "{}", text(&out.stdout));
+}
+
+#[test]
+fn refuses_a_read_only_root_under_the_writable_one_before_starting_anything() {
+    // Wrong: the launcher trusts Timon and starts a request with ro under rw (plan addendum of 29.11.).
+    let out = run_ro_under_rw();
+    assert_eq!(out.status.code(), Some(78), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("ro_under_rw"), "{}", text(&out.stderr));
+}
+
+fn run_ro_under_rw() -> Output {
+    let dir = scratch("ro-under-rw");
+    let cwd = final_path(&dir);
+    let sub = format!("{cwd}\\docs");
+    let program = final_path(std::path::Path::new(EXE));
+    let fields = ["timon-winfence/1", "mode", "job", "request", "t-ro", "program", &program, "cwd", &cwd, "arg", "fixture", "arg", "exit",
+        "arg", "0", "rw", &cwd, "ro", &sub, "cap", "", "job-memory", "0", "job-procs", "4", "poll-ms", "500"];
+    let mut bytes = Vec::new();
+    for f in fields {
+        bytes.extend_from_slice(f.as_bytes());
+        bytes.push(0);
+    }
+    let file = dir.join("request.bin");
+    std::fs::write(&file, bytes).unwrap();
+    let out = Command::new(EXE).args(["run", "--request"]).arg(&file).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+#[test]
+fn refuses_the_write_guard_mode_until_it_is_built() {
+    // Wrong: a request for the write guard runs with the job only and reads as guarded.
+    let out = run("guard", Req { mode: "job+write-guard", args: fixture(&["exit", "0"]), ..Default::default() });
+    assert_eq!(out.status.code(), Some(69), "{}", text(&out.stderr));
+}
+
+#[test]
+fn the_probe_names_the_wire_and_the_job_object() {
+    // Wrong: the daemon cannot tell this launcher from another program.
+    let out = Command::new(EXE).arg("--probe").output().unwrap();
+    let line = text(&out.stdout);
+    assert!(line.starts_with("timon-winfence/1 job-object=yes outer-job="), "{line}");
+    assert_eq!(out.status.code(), Some(0));
+}

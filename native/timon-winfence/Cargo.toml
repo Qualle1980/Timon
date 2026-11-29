@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# timon-winfence: the Windows mission launcher. No crate dependency on purpose:
+# every Win32 call is declared in src/ffi.rs, the build runs offline and locked.
+[package]
+name = "timon-winfence"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
