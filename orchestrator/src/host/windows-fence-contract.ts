@@ -17,7 +17,7 @@ export const WINFENCE_MAX_REQUEST_BYTES = 64 * 1024;
 export type WinfenceContractCode =
   | 'path_relative' | 'path_unc' | 'path_device' | 'path_stream' | 'path_dotdot' | 'path_trailing'
   | 'path_short_name' | 'path_nul' | 'protected_exposed' | 'env_forbidden' | 'limits_invalid'
-  | 'sid_forbidden' | 'sid_malformed' | 'too_large' | 'wire_malformed' | 'ro_under_rw';
+  | 'sid_forbidden' | 'sid_malformed' | 'too_large' | 'wire_malformed' | 'ro_under_rw' | 'path_encoding';
 
 export class WinfenceContractError extends Error {
   readonly code: WinfenceContractCode;
@@ -54,7 +54,13 @@ const fail = (code: WinfenceContractCode, detail: string): never => {
 // Paths ----------------------------------------------------------------------
 
 const DRIVE_ROOT = /^[A-Za-z]:\\/;
-const RESERVED_DEVICE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\s*\..*)?$/i;
+// Windows also reserves COM/LPT with the superscript digits ¹ ² ³.
+const RESERVED_DEVICE = /^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(\s*\..*)?$/i;
+/** A lone UTF-16 surrogate: UTF-8 encoding would turn it into U+FFFD, so the
+ *  bytes on the wire would name another path than the one checked. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+/** At most this many rw and this many ro roots: the overlap checks compare pairs. */
+export const WINFENCE_MAX_ROOTS = 64;
 const SHORT_NAME = /~\d/;
 
 /** Backslashes, upper-case drive letter, no repeated or trailing separator except the root's. */
@@ -72,6 +78,7 @@ export function normalizeWinPath(path: string): string {
  */
 export function winfencePathProblem(path: string): WinfenceContractCode | null {
   if (path.includes('\0')) return 'path_nul';
+  if (LONE_SURROGATE.test(path)) return 'path_encoding';
   const slashed = path.replace(/\//g, win32.sep);
   if (/^\\\\[?.]\\/.test(slashed) || slashed.startsWith('\\??\\')) return 'path_device';
   if (slashed.startsWith('\\\\')) return 'path_unc';
@@ -124,6 +131,8 @@ function isNeverEnv(name: string): boolean {
 }
 
 const ENV_NAME = /^[^=\0]+$/;
+/** `__proto__` would be lost on a plain object, so decode could not give it back. */
+const envNameOk = (name: string): boolean => ENV_NAME.test(name) && name !== '__proto__';
 
 /**
  * The child's environment: allowlisted names and prefixes from `env`, then
@@ -141,7 +150,7 @@ export function winfenceEnv(
   const out = new Map<string, [string, string]>(); // upper-cased name -> [spelling, value]
   const dropped: string[] = [];
   const offer = (name: string, value: string): void => {
-    if (isNeverEnv(name) || !ENV_NAME.test(name) || value.includes('\0')) {
+    if (isNeverEnv(name) || !envNameOk(name) || value.includes('\0') || LONE_SURROGATE.test(name) || LONE_SURROGATE.test(value)) {
       dropped.push(name);
       return;
     }
@@ -166,14 +175,15 @@ export function winfenceEnv(
 
 // SIDs -----------------------------------------------------------------------
 
-const SID_SHAPE = /^S-1-(0|[1-9]\d{0,14})(-(0|[1-9]\d{0,9})){1,15}$/;
+/** Only the shape capabilitySidFor writes: S-1-5-21 and four sub-authorities.
+ *  Any other SID (INTERACTIVE S-1-5-4, a service or logon SID, a well-known
+ *  group) is an existing principal whose ACEs would satisfy the write check. */
+const SID_SHAPE = /^S-1-5-21(-(0|[1-9]\d{0,9})){4}$/;
 
 function sidProblem(sid: string): WinfenceContractCode | null {
-  if (!SID_SHAPE.test(sid)) return 'sid_malformed';
-  const parts = sid.split('-');
-  if (Number(parts[2]) > 0xffffffffffff) return 'sid_malformed';
-  if (parts.slice(3).some((p) => Number(p) > 0xffffffff)) return 'sid_malformed';
   if (isForbiddenRestrictingSid(sid)) return 'sid_forbidden';
+  if (!SID_SHAPE.test(sid)) return 'sid_malformed';
+  if (sid.split('-').slice(3).some((p) => Number(p) > 0xffffffff)) return 'sid_malformed';
   return null;
 }
 
@@ -237,6 +247,9 @@ function checkRun(run: WinfenceRun): void {
     const problem = sidProblem(run.capabilitySid);
     if (problem !== null) fail(problem, `capability SID ${run.capabilitySid}`);
   }
+  if (run.rw.length > WINFENCE_MAX_ROOTS || run.ro.length > WINFENCE_MAX_ROOTS) {
+    fail('too_large', `at most ${WINFENCE_MAX_ROOTS} rw and ${WINFENCE_MAX_ROOTS} ro roots`);
+  }
   checkPath('program', run.program);
   checkPath('cwd', run.cwd);
   for (const p of run.rw) checkPath('rw', p);
@@ -252,10 +265,13 @@ function checkRun(run: WinfenceRun): void {
     fail('wire_malformed', 'cwd lies under no rw or ro root');
   }
   for (const arg of run.args) if (arg.includes('\0')) fail('wire_malformed', 'an argument holds a NUL character');
+  for (const arg of run.args) if (LONE_SURROGATE.test(arg)) fail('wire_malformed', 'an argument holds a lone UTF-16 surrogate');
   const seen = new Set<string>();
   for (const [name, value] of Object.entries(run.env)) {
     if (isNeverEnv(name)) fail('env_forbidden', `${name} is never passed to a fenced child`);
-    if (!ENV_NAME.test(name) || typeof value !== 'string' || value.includes('\0')) fail('env_forbidden', `invalid variable ${JSON.stringify(name)}`);
+    if (!envNameOk(name) || typeof value !== 'string' || value.includes('\0') || LONE_SURROGATE.test(name) || LONE_SURROGATE.test(value)) {
+      fail('env_forbidden', `invalid variable ${JSON.stringify(name)}`);
+    }
     if (seen.has(name.toUpperCase())) fail('env_forbidden', `${name} appears twice (Windows names ignore case)`);
     seen.add(name.toUpperCase());
   }
@@ -341,6 +357,7 @@ export function decodeWinfenceRun(bytes: Uint8Array): WinfenceRun {
     const eq = pair.indexOf('=');
     if (eq <= 0) fail('wire_malformed', `env field ${JSON.stringify(pair)}`);
     const name = pair.slice(0, eq);
+    if (!envNameOk(name)) fail('env_forbidden', `invalid variable ${JSON.stringify(name)}`);
     if (Object.hasOwn(env, name)) fail('wire_malformed', `env ${name} twice`);
     env[name] = pair.slice(eq + 1);
     envNames.push(name);

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import {
   capabilitySidFor, decodeWinfenceRun, encodeWinfenceRun, isForbiddenRestrictingSid, isUnderWinPath, normalizeWinPath,
   protectedPathsExposed, winfenceEnv, winfencePathProblem, WinfenceContractError, WINFENCE_ENV_NEVER,
-  WINFENCE_MAX_REQUEST_BYTES, WINFENCE_WIRE_HEADER, type WinfenceContractCode, type WinfenceRun,
+  WINFENCE_MAX_REQUEST_BYTES, WINFENCE_MAX_ROOTS, WINFENCE_WIRE_HEADER, type WinfenceContractCode, type WinfenceRun,
 } from './windows-fence-contract.js';
 
 const GOLDEN = fileURLToPath(new URL('./__fixtures__/winfence-run-v1.bin', import.meta.url));
@@ -271,6 +271,51 @@ test('encode refuses a ro root equal to or under a rw root (wrong: the ro folder
   assert.deepEqual(decodeWinfenceRun(encodeWinfenceRun(nested, PROTECTED)).ro, ['C:\\TimonTest\\w1']);
 });
 
+test('encode refuses a lone surrogate anywhere (wrong: UTF-8 turns it into U+FFFD and a protected root crosses the wire as writable)', () => {
+  const lone = 'C:\\TimonTest\\w1\\repo\\\uD800x';
+  assert.equal(winfencePathProblem(lone), 'path_encoding');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), rw: [...fullRun().rw, lone] }, ['C:\\TimonTest\\w1\\repo\\\uFFFDx']), 'path_encoding');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), args: ['a\uDC00'] }, PROTECTED), 'wire_malformed');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), env: { LANG: 'x\uD83D' } }, PROTECTED), 'env_forbidden');
+  assert.equal(winfencePathProblem('C:\\TimonTest\\\uD83D\uDE00'), null, 'a proper pair (emoji) stays a valid path');
+});
+
+test('capability SID: only the S-1-5-21 four-part shape capabilitySidFor writes (wrong: INTERACTIVE S-1-5-4 satisfies the write check through existing ACEs)', () => {
+  for (const sid of ['S-1-5-4', 'S-1-5-6', 'S-1-5-19', 'S-1-5-80-1-2-3-4-5', 'S-1-5-21-1-2-3', 'S-1-5-21-1-2-3-4-5', 'S-1-15-3-1']) {
+    refusal(() => encodeWinfenceRun({ ...fullRun(), capabilitySid: sid }, PROTECTED), 'sid_malformed');
+  }
+  refusal(() => encodeWinfenceRun({ ...fullRun(), capabilitySid: 'S-1-5-21-1-2-3-4294967296' }, PROTECTED), 'sid_malformed');
+  const derived = capabilitySidFor('00'.repeat(16), 'scope');
+  assert.equal(decodeWinfenceRun(encodeWinfenceRun({ ...fullRun(), capabilitySid: derived }, PROTECTED)).capabilitySid, derived);
+});
+
+test('env "__proto__" is refused by encode, decode and winfenceEnv (wrong: decode drops it silently and re-encoding changes the bytes)', () => {
+  const env = JSON.parse('{"__proto__":"x","LANG":"C"}') as Record<string, string>;
+  refusal(() => encodeWinfenceRun({ ...fullRun(), env }, PROTECTED), 'env_forbidden');
+  const fields = [...GOLDEN_FIELDS];
+  fields.splice(fields.indexOf('env'), 0, 'env', '__proto__=x');
+  refusal(() => decodeWinfenceRun(wire(fields)), 'env_forbidden');
+  const out = winfenceEnv(env, { names: ['__proto__', 'LANG'], prefixes: [] }, {});
+  assert.deepEqual(Object.keys(out.env), ['LANG']);
+  assert.deepEqual(out.dropped, ['__proto__']);
+});
+
+test('COM and LPT with superscript digits are devices (wrong: C:\\x\\COM¹ crosses as an ordinary path)', () => {
+  for (const seg of ['COM\u00B9', 'com\u00B2.txt', 'LPT\u00B3', 'LPT\u00B9 .log']) {
+    assert.equal(winfencePathProblem(`C:\\TimonTest\\${seg}`), 'path_device', seg);
+  }
+  assert.equal(winfencePathProblem('C:\\TimonTest\\COM10'), null);
+});
+
+test('more than WINFENCE_MAX_ROOTS rw or ro roots is too_large in encode and decode (wrong: millions of pair checks inside the 64 KiB cap)', () => {
+  const many = (base: string) => Array.from({ length: WINFENCE_MAX_ROOTS + 1 }, (_, k) => `${base}\\d${k}`);
+  refusal(() => encodeWinfenceRun({ ...fullRun(), rw: ['C:\\TimonTest\\w1\\repo', ...many('C:\\TimonTest\\w1\\tmp')] }, PROTECTED), 'too_large');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), ro: many('C:\\TimonTest\\bin') }, PROTECTED), 'too_large');
+  const fields = [...GOLDEN_FIELDS];
+  fields.splice(fields.indexOf('cap'), 0, ...many('C:\\TimonTest\\bin').flatMap((p) => ['ro', p]));
+  refusal(() => decodeWinfenceRun(wire(fields)), 'too_large');
+});
+
 // 8. Decode refusals --------------------------------------------------------
 
 test('decode refuses a ro root under a rw root', () => {
@@ -333,8 +378,11 @@ test('limits: allowBreakaway forced to true through a cast is refused (wrong: th
 
 test('purity: the module imports no fs, child_process or os and reads no process.* (wrong: the contract starts touching the machine, launch-inventory needs an entry)', () => {
   const src = readFileSync(MODULE, 'utf8');
-  assert.doesNotMatch(src, /from\s+['"](node:)?(fs|fs\/promises|child_process|os)['"]/);
+  // Every module specifier the file names, side-effect imports included.
+  const specifiers = [...src.matchAll(/^\s*(?:import|export)\b[^'"]*['"]([^'"]+)['"]/gm)].map((m) => m[1]);
+  assert.ok(specifiers.length > 0);
+  for (const s of specifiers) assert.doesNotMatch(s!, /^(node:)?(fs|fs\/promises|child_process|os)$/, `imports ${s}`);
   assert.doesNotMatch(src, /require\(|import\(/);
   assert.doesNotMatch(src, /\bprocess\./);
-  assert.match(src, /from\s+'node:path'/); // win32 explicitly, not the host's path flavour
+  assert.match(src, /import\s*\{\s*win32\s*\}\s*from\s+'node:path'/); // win32 explicitly, not the host's path flavour
 });
