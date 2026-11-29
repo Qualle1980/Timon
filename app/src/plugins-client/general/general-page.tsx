@@ -30,6 +30,7 @@ import {
 } from '@/lib/general-view';
 import { parseBrief, type DeliverResult, type GeneralBrief, type VoiceUtterance } from '@/lib/gpt-live/general-voice';
 import { useGeneralVoice } from '@/lib/gpt-live/use-general-voice';
+import { useVoiceProvider } from '@/lib/gpt-live/status';
 
 const KEEP_ENTRIES = 40;
 const TURN_POLL_MS = 4000;
@@ -405,11 +406,14 @@ export function GeneralPage() {
 
   // The chat (and its Stop button) is hidden on a narrow screen showing the plans: the voice ends with it.
   const wide = useWideLayout();
+  // Gemini Live unless GPT-Live is selected and usable; an unusable Gemini reports its own error on start.
+  const voiceProvider = useVoiceProvider();
   const voice = useGeneralVoice({
     deliver: (u, person) => submit({ key: u.key, text: u.text, voice: true }, true, person),
     onUtterance: addUtterance,
     enabled: gate === null && (tab === 'chat' || wide),
     personId: owner,
+    provider: voiceProvider ?? 'gemini',
   });
   readBriefRef.current = voice.readBrief;
   const voiceActive = voice.state !== 'idle';

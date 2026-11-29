@@ -26,6 +26,10 @@ export type LiveHistoryMessage = { role: 'user' | 'assistant'; text: string };
  */
 export function sessionError(body: unknown, status: number): string {
   const code = body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined;
+  if (code === 'gemini_live_disabled') return t('geminiLive.errorDisabled', { settingsPath: settingsPath('interface', 'voice') });
+  if (code === 'gemini_live_no_key') return t('geminiLive.errorNoKey', { settingsPath: settingsPath('interface', 'voice') });
+  if (code === 'gemini_live_bad_key') return t('geminiLive.errorBadKey');
+  if (code === 'gemini_live_rate_limited') return t('geminiLive.errorRateLimited');
   if (code === 'gpt_live_disabled' || code === 'disabled') return t('gptLive.errorDisabled', { settingsPath: settingsPath('interface', 'voice') });
   if (code === 'gpt_live_no_key' || code === 'no-key') return t('gptLive.errorNoKey', { settingsPath: settingsPath('interface', 'voice') });
   if (code === 'gpt_live_bad_key' || code === 'bad-key') return t('gptLive.errorBadKey');
@@ -51,6 +55,8 @@ async function waitForIce(peer: RTCPeerConnection): Promise<void> {
 }
 
 export type LiveTransportOptions = {
+  /** `general`: the General's ear (and, with Gemini, its voice); `chat` by default. GPT-Live ignores it. */
+  mode?: 'chat' | 'general';
   /** Appended to the daemon's own instructions, after the interface language. */
   instructions?: string;
   /** Read right before the session request, after the microphone permission and ICE: an answer given meanwhile is in. */

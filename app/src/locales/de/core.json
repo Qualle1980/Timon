@@ -3586,7 +3586,23 @@
     "keyFailed": "Der Schlüssel konnte nicht gespeichert werden.",
     "keyForbidden": "Dein Konto kann nicht in den Geheimnistresor schreiben.",
     "toggleFailed": "Die Einstellung konnte nicht geändert werden.",
-    "needsKey": "Der Unterhaltungsmodus bleibt verborgen, bis ein Schlüssel gespeichert ist."
+    "needsKey": "Der Unterhaltungsmodus bleibt verborgen, bis ein Schlüssel gespeichert ist.",
+    "preferred": "GPT-Live statt Gemini Live verwenden",
+    "preferredDescription": "Die Sprachunterhaltung läuft standardmäßig über Gemini Live. Schalte dies ein, damit sie über GPT-Live läuft, mit Schalter und Schlüssel unten."
+  },
+  "geminiLiveSettings": {
+    "title": "Gemini-Live-Unterhaltung",
+    "description": "Sprich laut mit einer Mission oder dem General. Gemini Live ist nur die Stimme: Jede Anfrage geht an Timon, und Gemini liest Timons geschriebene Antwort Wort für Wort in deiner Sprache vor.",
+    "enable": "Gemini Live aktivieren",
+    "enableDescription": "Fügt neben dem Mikrofon im Chat eine Unterhaltungsschaltfläche hinzu und lässt den Bildschirm des Generals mit Geminis Stimme antworten. Google berechnet die Sprechzeit auf deinen Schlüssel.",
+    "key": "Google-Gemini-API-Schlüssel"
+  },
+  "geminiLive": {
+    "start": "Sprachunterhaltung starten (Gemini Live)",
+    "errorDisabled": "Gemini Live ist unter {settingsPath} deaktiviert.",
+    "errorNoKey": "Kein Gemini-API-Schlüssel im Tresor: Füge einen unter {settingsPath} hinzu.",
+    "errorBadKey": "Google hat den Gemini-API-Schlüssel abgelehnt.",
+    "errorRateLimited": "Google begrenzt Gemini-Live-Sitzungen gerade. Versuche es gleich erneut."
   },
   "gptLive": {
     "start": "Sprachunterhaltung starten (GPT-Live)",
@@ -3602,8 +3618,8 @@
     "errorDropped": "Die Sprachunterhaltung wurde unterbrochen.",
     "closing": "Sprachunterhaltung wird beendet…",
     "voiceTag": "Stimme",
-    "voiceUserHint": "Während einer GPT-Live-Unterhaltung gesprochen (Transkription)",
-    "voiceAgentHint": "Von GPT-Live laut gesagt"
+    "voiceUserHint": "Während einer Sprachunterhaltung gesprochen (Transkription)",
+    "voiceAgentHint": "Von der Stimme laut gesagt"
   },
   "routinesPage": {
     "edit": "Routine bearbeiten",

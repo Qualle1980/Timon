@@ -7,7 +7,8 @@ import {
   appendFragment, closeIdle, emptyTranscript, flushAll, isSpeaking, startRelay, takeDelegation,
   type Step, type VoiceSpeaker, type VoiceTranscript, type VoiceTurn,
 } from './bridge';
-import { LiveTransport, sessionError, type LiveHistoryMessage } from './transport';
+import { sessionError, type LiveHistoryMessage } from './transport';
+import { createVoiceTransport, type VoiceProvider, type VoiceTransport } from './voice-provider';
 
 export { sessionError, type LiveHistoryMessage };
 
@@ -18,7 +19,8 @@ type LiveEvent = {
   delta?: unknown;
   start_ms?: unknown;
   end_ms?: unknown;
-  delegation?: { id?: unknown; target?: unknown };
+  /** `request`: Gemini's `delegate` argument, used when no transcript was heard. */
+  delegation?: { id?: unknown; target?: unknown; request?: unknown };
   error?: { message?: unknown; code?: unknown };
 };
 
@@ -54,7 +56,8 @@ function newTurnId(): string {
 }
 
 /**
- * A GPT-Live voice session over WebRTC, in client delegation.
+ * A voice session in client delegation: GPT-Live over WebRTC, or Gemini Live
+ * over its WebSocket (the default, `provider`), behind the same events.
  *
  * Audio goes browser ↔ OpenAI directly; the daemon only trades the SDP offer
  * (it holds the key). Both transcripts are grouped into turns (`bridge.ts`):
@@ -70,6 +73,8 @@ export function useGptLive(opts: {
   onJournal: (turns: VoiceTurn[]) => void;
   /** Read once, when the session opens. */
   history?: () => LiveHistoryMessage[];
+  /** Read when a session starts; Gemini Live when absent. */
+  provider?: VoiceProvider;
 }): {
   state: GptLiveState;
   error: string;
@@ -86,7 +91,7 @@ export function useGptLive(opts: {
   const [error, setError] = useState('');
   const [turns, setTurns] = useState<LiveTurns>(NO_TURNS);
   const [streams, setStreams] = useState<{ mic: MediaStream | null; remote: MediaStream | null }>({ mic: null, remote: null });
-  const transport = useRef<LiveTransport | null>(null);
+  const transport = useRef<VoiceTransport | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
   const transcript = useRef<VoiceTranscript>(emptyTranscript());
   const idleTimer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -163,8 +168,11 @@ export function useGptLive(opts: {
         const delegation = takeDelegation(transcript.current);
         transcript.current = delegation.state;
         setTurns(liveTurns(delegation.state));
-        if (delegation.request) {
-          callbacks.current.onDelegation({ id, request: delegation.request, context: delegation.context, consumed: delegation.consumed });
+        // The person's own words win; Gemini's argument covers a transcript that never came.
+        const argument = typeof event.delegation?.request === 'string' ? event.delegation.request.trim() : '';
+        const request = delegation.request || argument;
+        if (request) {
+          callbacks.current.onDelegation({ id, request, context: delegation.context, consumed: delegation.consumed });
         } else {
           // Nothing was heard: let GPT-Live ask again rather than post an empty turn.
           send({ type: 'session.thinking.append', delegation_id: id, content: 'No request was transcribed. Ask the user to repeat.' });
@@ -189,7 +197,7 @@ export function useGptLive(opts: {
     setError('');
     setState('connecting');
     finalized.current = false;
-    const live = new LiveTransport();
+    const live = createVoiceTransport(callbacks.current.provider ?? 'gemini');
     transport.current = live;
     try {
       audio.current ??= new Audio();

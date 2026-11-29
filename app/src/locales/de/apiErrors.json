@@ -120,6 +120,14 @@
     "vault_content_too_large": "Die Notiz ist zu groß für einen Vorschlag.",
     "vault_no_change": "Der Vorschlag würde die Notiz nicht ändern.",
     "vault_rationale_required": "Sag, warum sich die Notiz ändern soll: Ein Vorschlag braucht einen Grund.",
-    "vault_secret_detected": "Die Notiz scheint ein Geheimnis zu enthalten und wurde nicht vorgeschlagen. Entferne es und versuche es erneut."
+    "vault_secret_detected": "Die Notiz scheint ein Geheimnis zu enthalten und wurde nicht vorgeschlagen. Entferne es und versuche es erneut.",
+    "gemini_live_token_invalid": "Die Anfrage nach einem Sprach-Token ist ungültig.",
+    "gemini_live_disabled": "Gemini Live ist ausgeschaltet.",
+    "gemini_live_no_key": "Gemini Live braucht einen Google-Schlüssel: Lege {secret} im Geheimnistresor ab.",
+    "gemini_live_unreachable": "Google ist nicht erreichbar.",
+    "gemini_live_bad_key": "Google hat den Schlüssel von Gemini Live abgelehnt.",
+    "gemini_live_rate_limited": "Google begrenzt gerade die Anfragen: Versuche es gleich erneut.",
+    "gemini_live_refused": "Google hat das Sprach-Token abgelehnt (HTTP {status}).",
+    "gemini_live_no_token": "Google hat kein Sprach-Token zurückgegeben."
   }
 }
