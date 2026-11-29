@@ -1,0 +1,453 @@
+{
+  "version": 1,
+  "default": {
+    "config": {
+      "protectedPaths": [
+        "D:\\TimonHome"
+      ],
+      "workersRoot": "D:\\TimonWorkers",
+      "launcherPath": "C:\\Program Files\\Timon\\winfence\\timon-winfence.exe",
+      "operatorSid": "$operator"
+    },
+    "facts": {
+      "timonUserCount": 1,
+      "windowsBuild": "export"
+    },
+    "steps": [
+      {
+        "id": "create-group",
+        "kind": "create-group",
+        "name": "timon-workers"
+      },
+      {
+        "id": "create-account-w1",
+        "kind": "create-account",
+        "slot": "w1",
+        "account": "timon-w1"
+      },
+      {
+        "id": "configure-account-w1",
+        "kind": "configure-account",
+        "slot": "w1",
+        "account": "timon-w1",
+        "passwordNeverExpires": true,
+        "localGroups": [
+          "timon-workers"
+        ]
+      },
+      {
+        "id": "show-one-time-password-w1",
+        "kind": "show-one-time-password",
+        "slot": "w1",
+        "account": "timon-w1"
+      },
+      {
+        "id": "create-account-w2",
+        "kind": "create-account",
+        "slot": "w2",
+        "account": "timon-w2"
+      },
+      {
+        "id": "configure-account-w2",
+        "kind": "configure-account",
+        "slot": "w2",
+        "account": "timon-w2",
+        "passwordNeverExpires": true,
+        "localGroups": [
+          "timon-workers"
+        ]
+      },
+      {
+        "id": "show-one-time-password-w2",
+        "kind": "show-one-time-password",
+        "slot": "w2",
+        "account": "timon-w2"
+      },
+      {
+        "id": "folder-w1-root",
+        "kind": "create-folder",
+        "path": "D:\\TimonWorkers\\w1",
+        "owner": "slot",
+        "slot": "w1"
+      },
+      {
+        "id": "folder-w1-repo",
+        "kind": "create-folder",
+        "path": "D:\\TimonWorkers\\w1\\repo",
+        "owner": "slot",
+        "slot": "w1"
+      },
+      {
+        "id": "folder-w1-tmp",
+        "kind": "create-folder",
+        "path": "D:\\TimonWorkers\\w1\\tmp",
+        "owner": "slot",
+        "slot": "w1"
+      },
+      {
+        "id": "folder-w1-cache",
+        "kind": "create-folder",
+        "path": "D:\\TimonWorkers\\w1\\cache",
+        "owner": "slot",
+        "slot": "w1"
+      },
+      {
+        "id": "folder-w1-missions",
+        "kind": "create-folder",
+        "path": "D:\\TimonWorkers\\w1\\missions",
+        "owner": "slot",
+        "slot": "w1"
+      },
+      {
+        "id": "folder-w2-root",
+        "kind": "create-folder",
+        "path": "D:\\TimonWorkers\\w2",
+        "owner": "slot",
+        "slot": "w2"
+      },
+      {
+        "id": "folder-w2-repo",
+        "kind": "create-folder",
+        "path": "D:\\TimonWorkers\\w2\\repo",
+        "owner": "slot",
+        "slot": "w2"
+      },
+      {
+        "id": "folder-w2-tmp",
+        "kind": "create-folder",
+        "path": "D:\\TimonWorkers\\w2\\tmp",
+        "owner": "slot",
+        "slot": "w2"
+      },
+      {
+        "id": "folder-w2-cache",
+        "kind": "create-folder",
+        "path": "D:\\TimonWorkers\\w2\\cache",
+        "owner": "slot",
+        "slot": "w2"
+      },
+      {
+        "id": "folder-w2-missions",
+        "kind": "create-folder",
+        "path": "D:\\TimonWorkers\\w2\\missions",
+        "owner": "slot",
+        "slot": "w2"
+      },
+      {
+        "id": "acl-w1-root",
+        "kind": "set-acl",
+        "path": "D:\\TimonWorkers\\w1",
+        "writeAces": [
+          {
+            "sid": "$slot:w1"
+          },
+          {
+            "sid": "$capability:w1"
+          },
+          {
+            "sid": "$operator"
+          }
+        ],
+        "denyAces": []
+      },
+      {
+        "id": "acl-w2-root",
+        "kind": "set-acl",
+        "path": "D:\\TimonWorkers\\w2",
+        "writeAces": [
+          {
+            "sid": "$slot:w2"
+          },
+          {
+            "sid": "$capability:w2"
+          },
+          {
+            "sid": "$operator"
+          }
+        ],
+        "denyAces": []
+      },
+      {
+        "id": "acl-protected-0",
+        "kind": "set-acl",
+        "path": "D:\\TimonHome",
+        "writeAces": [
+          {
+            "sid": "$operator"
+          }
+        ],
+        "denyAces": [
+          {
+            "sid": "$group"
+          }
+        ]
+      },
+      {
+        "id": "register-task-w1",
+        "kind": "register-task",
+        "slot": "w1",
+        "account": "timon-w1",
+        "logon": "Password",
+        "program": "C:\\Program Files\\Timon\\winfence\\timon-winfence.exe",
+        "taskXml": "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>S-1-5-21-0-0-0-1000</UserId>\n    </LogonTrigger>\n  </Triggers>\n  <Principals>\n    <Principal id=\"Author\">\n      <UserId>timon-w1</UserId>\n      <LogonType>Password</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <IdleSettings>\n      <StopOnIdleEnd>false</StopOnIdleEnd>\n    </IdleSettings>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>C:\\Program Files\\Timon\\winfence\\timon-winfence.exe</Command>\n      <Arguments>broker --slot w1</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n"
+      },
+      {
+        "id": "register-task-w2",
+        "kind": "register-task",
+        "slot": "w2",
+        "account": "timon-w2",
+        "logon": "Password",
+        "program": "C:\\Program Files\\Timon\\winfence\\timon-winfence.exe",
+        "taskXml": "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>S-1-5-21-0-0-0-1000</UserId>\n    </LogonTrigger>\n  </Triggers>\n  <Principals>\n    <Principal id=\"Author\">\n      <UserId>timon-w2</UserId>\n      <LogonType>Password</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <IdleSettings>\n      <StopOnIdleEnd>false</StopOnIdleEnd>\n    </IdleSettings>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>C:\\Program Files\\Timon\\winfence\\timon-winfence.exe</Command>\n      <Arguments>broker --slot w2</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n"
+      },
+      {
+        "id": "rotate-password-w1",
+        "kind": "rotate-password",
+        "slot": "w1",
+        "account": "timon-w1"
+      },
+      {
+        "id": "rotate-password-w2",
+        "kind": "rotate-password",
+        "slot": "w2",
+        "account": "timon-w2"
+      },
+      {
+        "id": "cli-login-w1",
+        "kind": "cli-login",
+        "slot": "w1",
+        "account": "timon-w1"
+      },
+      {
+        "id": "cli-login-w2",
+        "kind": "cli-login",
+        "slot": "w2",
+        "account": "timon-w2"
+      },
+      {
+        "id": "write-manifest",
+        "kind": "write-manifest",
+        "relativePath": "winfence/manifest.json"
+      }
+    ]
+  },
+  "throwaway": {
+    "config": {
+      "protectedPaths": [],
+      "workersRoot": "__THROWAWAY_ROOT__",
+      "accounts": {
+        "w1": "timon-test-w1",
+        "w2": "timon-test-w2"
+      },
+      "groupName": "timon-test-workers",
+      "launcherPath": "C:\\Program Files\\Timon\\winfence\\timon-winfence.exe",
+      "operatorSid": "$operator"
+    },
+    "facts": {
+      "timonUserCount": 1,
+      "windowsBuild": "export"
+    },
+    "steps": [
+      {
+        "id": "create-group",
+        "kind": "create-group",
+        "name": "timon-test-workers"
+      },
+      {
+        "id": "create-account-w1",
+        "kind": "create-account",
+        "slot": "w1",
+        "account": "timon-test-w1"
+      },
+      {
+        "id": "configure-account-w1",
+        "kind": "configure-account",
+        "slot": "w1",
+        "account": "timon-test-w1",
+        "passwordNeverExpires": true,
+        "localGroups": [
+          "timon-test-workers"
+        ]
+      },
+      {
+        "id": "show-one-time-password-w1",
+        "kind": "show-one-time-password",
+        "slot": "w1",
+        "account": "timon-test-w1"
+      },
+      {
+        "id": "create-account-w2",
+        "kind": "create-account",
+        "slot": "w2",
+        "account": "timon-test-w2"
+      },
+      {
+        "id": "configure-account-w2",
+        "kind": "configure-account",
+        "slot": "w2",
+        "account": "timon-test-w2",
+        "passwordNeverExpires": true,
+        "localGroups": [
+          "timon-test-workers"
+        ]
+      },
+      {
+        "id": "show-one-time-password-w2",
+        "kind": "show-one-time-password",
+        "slot": "w2",
+        "account": "timon-test-w2"
+      },
+      {
+        "id": "folder-w1-root",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w1",
+        "owner": "slot",
+        "slot": "w1"
+      },
+      {
+        "id": "folder-w1-repo",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w1\\repo",
+        "owner": "slot",
+        "slot": "w1"
+      },
+      {
+        "id": "folder-w1-tmp",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w1\\tmp",
+        "owner": "slot",
+        "slot": "w1"
+      },
+      {
+        "id": "folder-w1-cache",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w1\\cache",
+        "owner": "slot",
+        "slot": "w1"
+      },
+      {
+        "id": "folder-w1-missions",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w1\\missions",
+        "owner": "slot",
+        "slot": "w1"
+      },
+      {
+        "id": "folder-w2-root",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w2",
+        "owner": "slot",
+        "slot": "w2"
+      },
+      {
+        "id": "folder-w2-repo",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w2\\repo",
+        "owner": "slot",
+        "slot": "w2"
+      },
+      {
+        "id": "folder-w2-tmp",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w2\\tmp",
+        "owner": "slot",
+        "slot": "w2"
+      },
+      {
+        "id": "folder-w2-cache",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w2\\cache",
+        "owner": "slot",
+        "slot": "w2"
+      },
+      {
+        "id": "folder-w2-missions",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w2\\missions",
+        "owner": "slot",
+        "slot": "w2"
+      },
+      {
+        "id": "acl-w1-root",
+        "kind": "set-acl",
+        "path": "__THROWAWAY_ROOT__\\w1",
+        "writeAces": [
+          {
+            "sid": "$slot:w1"
+          },
+          {
+            "sid": "$capability:w1"
+          },
+          {
+            "sid": "$operator"
+          }
+        ],
+        "denyAces": []
+      },
+      {
+        "id": "acl-w2-root",
+        "kind": "set-acl",
+        "path": "__THROWAWAY_ROOT__\\w2",
+        "writeAces": [
+          {
+            "sid": "$slot:w2"
+          },
+          {
+            "sid": "$capability:w2"
+          },
+          {
+            "sid": "$operator"
+          }
+        ],
+        "denyAces": []
+      },
+      {
+        "id": "register-task-w1",
+        "kind": "register-task",
+        "slot": "w1",
+        "account": "timon-test-w1",
+        "logon": "Password",
+        "program": "C:\\Program Files\\Timon\\winfence\\timon-winfence.exe",
+        "taskXml": "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>S-1-5-21-0-0-0-1000</UserId>\n    </LogonTrigger>\n  </Triggers>\n  <Principals>\n    <Principal id=\"Author\">\n      <UserId>timon-test-w1</UserId>\n      <LogonType>Password</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <IdleSettings>\n      <StopOnIdleEnd>false</StopOnIdleEnd>\n    </IdleSettings>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>C:\\Program Files\\Timon\\winfence\\timon-winfence.exe</Command>\n      <Arguments>broker --slot w1</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n"
+      },
+      {
+        "id": "register-task-w2",
+        "kind": "register-task",
+        "slot": "w2",
+        "account": "timon-test-w2",
+        "logon": "Password",
+        "program": "C:\\Program Files\\Timon\\winfence\\timon-winfence.exe",
+        "taskXml": "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>S-1-5-21-0-0-0-1000</UserId>\n    </LogonTrigger>\n  </Triggers>\n  <Principals>\n    <Principal id=\"Author\">\n      <UserId>timon-test-w2</UserId>\n      <LogonType>Password</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <IdleSettings>\n      <StopOnIdleEnd>false</StopOnIdleEnd>\n    </IdleSettings>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>C:\\Program Files\\Timon\\winfence\\timon-winfence.exe</Command>\n      <Arguments>broker --slot w2</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n"
+      },
+      {
+        "id": "rotate-password-w1",
+        "kind": "rotate-password",
+        "slot": "w1",
+        "account": "timon-test-w1"
+      },
+      {
+        "id": "rotate-password-w2",
+        "kind": "rotate-password",
+        "slot": "w2",
+        "account": "timon-test-w2"
+      },
+      {
+        "id": "cli-login-w1",
+        "kind": "cli-login",
+        "slot": "w1",
+        "account": "timon-test-w1"
+      },
+      {
+        "id": "cli-login-w2",
+        "kind": "cli-login",
+        "slot": "w2",
+        "account": "timon-test-w2"
+      },
+      {
+        "id": "write-manifest",
+        "kind": "write-manifest",
+        "relativePath": "winfence/manifest.json"
+      }
+    ]
+  }
+}
