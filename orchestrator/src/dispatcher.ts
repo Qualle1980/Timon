@@ -26,6 +26,7 @@ import {
 } from './backends/index.js';
 import { installedProfiles, whenProvidersLoaded } from './backends/registry.js';
 import { resolveLaunchBackend } from './backends/account-launch.js';
+import { cooldownHeld, quotaPool } from './backends/quota-pool.js';
 import { catalogBackend } from './backends/catalog.js';
 import { independentReviewRoute, type ReviewRoute } from './review-independence.js';
 import { chainBuilders, providerFamily } from './review-independence-chain.js';
@@ -1980,7 +1981,7 @@ function qualifyMissionDeath(
     });
   }
   const row = backend ? dbApi.getBackendCooldown(backend) : undefined;
-  const sidelined = row?.kind === 'rate_limit' && row.until > Date.now();
+  const sidelined = row?.kind === 'rate_limit' && cooldownHeld(row);
   const requalifiable = sidelined && (guessed === 'killed' || guessed === 'timeout' || guessed === 'crash');
   if (requalifiable && !quota) {
     if ((task.blind_quota_deaths ?? 0) >= MAX_BLIND_QUOTA_DEATHS) {
@@ -2447,6 +2448,8 @@ export function resetBackendRequeues(): void {
  */
 export function requeueBackendBlockedTasks(now = Date.now()): number {
   let requeued = 0;
+  // PR A round 6: the pools that already sent one task out as their half-open test.
+  const testing = new Set<string>();
   for (const task of dbApi.listTasks('BLOCKED')) {
     const reason = toInterruptionReason(task.interrupted_reason);
     if (!reason || !triggersBackendFallback(reason) || isMirrorTask(task)) continue;
@@ -2455,12 +2458,15 @@ export function requeueBackendBlockedTasks(now = Date.now()): number {
     const reopened = reopensAt !== null && now >= reopensAt + QUOTA_REOPEN_MARGIN_MS;
     if (!reopened && now - task.updated_at < requeueBackoffMs(attempts + 1)) continue;
     let route: ReturnType<typeof backendResumeRoute>;
+    let pool: string | null = null;
     try {
       const agent = resolveTaskRouting(task).agent;
       const spec = resolveRoleSpec(task);
       const cfg = loadConfig(agent);
+      const planned = spec.backend ?? cfg.backend ?? defaultBackendName();
+      pool = quotaPool(planned);
       route = backendResumeRoute(
-        spec.backend ?? cfg.backend ?? defaultBackendName(),
+        planned,
         {
           seriesId: task.series_id,
           scope: task.type,
@@ -2481,6 +2487,14 @@ export function requeueBackendBlockedTasks(now = Date.now()): number {
       logBackendWait(task.id, `[${reason}]: its backend is still sidelined and no fallback can take it`);
       continue;
     }
+    if (route === 'test') {
+      // One test request per pool: the others wait for its answer.
+      if (pool !== null && testing.has(pool)) {
+        logBackendWait(task.id, `[${reason}]: another task carries the test request of its quota pool`);
+        continue;
+      }
+      if (pool !== null) testing.add(pool);
+    }
     if (route === 'reopened' && reopensAt !== null && !reopened && (now >= reopensAt || attempts > 0)) {
       logBackendWait(task.id, `[${reason}]: waiting for the announced reopening (${messageTime(reopensAt)}) plus its margin`);
       continue;
@@ -2491,7 +2505,9 @@ export function requeueBackendBlockedTasks(now = Date.now()): number {
     requeued++;
     console.warn(
       `[dispatcher] task ${task.id} → PENDING [${reason}]: ` +
-      (route === 'reopened' ? 'its backend is available again' : 'its backend is still sidelined, it leaves on its fallback'),
+      (route === 'reopened' ? 'its backend is available again'
+        : route === 'test' ? 'its estimated usage limit has passed, it leaves as the one test request'
+          : 'its backend is still sidelined, it leaves on its fallback'),
     );
   }
   for (const id of backendRequeues.keys()) {

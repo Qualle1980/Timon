@@ -44,10 +44,11 @@ import { defaultEquivalentFallback } from './backends/equivalence.js';
 import { isAccountInstanceId, splitBackendInstance } from './backends/instance-id.js';
 import { getBackendAccount, setBackendAccountStatus } from './backends/accounts.js';
 import { launchBackendName, ownConnections, replaceMissionLaunch } from './backends/account-launch.js';
+import { cooldownHeld, estimateCannotRelease, estimateLapsed, heldUsageLimitFor, nextEstimateMs, sameQuotaPool } from './backends/quota-pool.js';
 import type { RateLimitHit } from './rate-limit.js';
 import { hasProvenTurn, type BreakerTrip } from './backend-breaker.js';
 import { notifyUser } from './notify.js';
-import { backendStillDry } from './backend-recheck.js';
+import { backendStillDry, halfOpenTestAvailable } from './backend-recheck.js';
 import { backendBinaryAvailable } from './backends/binary-check.js';
 import { providerSignedOut } from './backends/sign-in-state.js';
 import { messageDateTime, messageTime } from './message-dates.js';
@@ -95,15 +96,20 @@ export function noteBackendRateLimit(backend: string | null | undefined, hit: Ra
   // afterwards: the 429 describes a quota that will reopen, the 402 describes
   // an account that will not. Without this, the first 429 after a 402 would
   // bring the backend back into rotation five hours later, into the wall.
-  if (known?.kind === 'exhausted' && known.until > Date.now()) return;
+  // Past a lapsed estimate (PR A round 5) the 429 is the answer to the one test
+  // request, and records the hold again.
+  if (known?.kind === 'exhausted' && cooldownHeld(known) && !estimateLapsed(known)) return;
   const exact = Boolean(hit.resetsAt && hit.resetsAt > Date.now());
+  // The test request of a lapsed estimate met the limit again: twice the estimate.
   const until = exact
     ? hit.resetsAt!
-    : Date.now() + Math.max(60_000, settingInt('TIMON_FALLBACK_COOLDOWN_MS'));
+    : Date.now() + nextEstimateMs(known, Math.max(60_000, settingInt('TIMON_FALLBACK_COOLDOWN_MS')));
   if (known) {
     // An estimate never touches an exact time already known, not even to push
     // it further out: the provider is the one who knows when its window reopens.
-    if (!exact && known.exact === 1) return;
+    // Only while that time still holds: past it, a 429 is a new limit, and the
+    // expired row must not discard it.
+    if (!exact && known.exact === 1 && cooldownHeld(known)) return;
     // Between two figures of equal quality we never shorten a running
     // cooldown: two successive hits on the same window would otherwise
     // announce an ever closer reopening.
@@ -136,15 +142,19 @@ export function noteBackendRateLimit(backend: string | null | undefined, hit: Ra
  */
 function noteBackendExhausted(
   name: BackendName,
-  known: { until: number; kind: string } | undefined,
+  known: { backend: string; until: number; exact: number; kind: string; noted_at: number } | undefined,
 ): void {
-  const until = Date.now() + Math.max(60_000, settingInt('TIMON_BACKEND_EXHAUSTED_COOLDOWN_MS'));
-  const alreadyKnown = known?.kind === 'exhausted' && known.until > Date.now();
+  const until = Date.now() + nextEstimateMs(known, Math.max(60_000, settingInt('TIMON_BACKEND_EXHAUSTED_COOLDOWN_MS')));
+  const alreadyKnown = known?.kind === 'exhausted' && cooldownHeld(known);
   if (alreadyKnown && known.until >= until) return;
   dbApi.setBackendCooldown(name, until, 'balance exhausted', false, 'exhausted');
+  // On the ChatGPT pool the estimate does not end the hold (R3), so no time is
+  // shown as its end. No usage reading lifts a 402 either (`backend-recheck.ts`
+  // probes `rate_limit` rows only): what does is a person's own send that succeeds.
+  const estimated = estimateCannotRelease({ backend: name, until, exact: 0, kind: 'exhausted' });
   console.warn(
     `[fallback] backend ${name} has NO CREDIT LEFT (402) ` +
-    `— sidelined until ${messageDateTime(until)}, top up the account`,
+    (estimated ? '— sidelined until the account is topped up' : `— sidelined until ${messageDateTime(until)}, top up the account`),
   );
   if (alreadyKnown) return;
   notifyUser(
@@ -154,10 +164,12 @@ function noteBackendExhausted(
       '',
       'Unlike a usage limit, **this does not reopen on its own** — the account has to be topped up.',
       '',
-      `- Backend sidelined until ${messageDateTime(until)} (or until a turn succeeds on it again).`,
+      estimated
+        ? '- Backend sidelined until you top up the account and then send to it yourself: Timon does not try it on its own, and a turn that succeeds on it lifts the hold.'
+        : `- Backend sidelined until ${messageDateTime(until)} (or until a turn succeeds on it again).`,
       '- Missions and tasks that depend on it switch onto their fallback plan.',
     ].join('\n'),
-    { message: daemonMessage('backend_no_credit', { backend: name, until }) },
+    { message: daemonMessage('backend_no_credit', { backend: name, until, estimated: estimated ? 'yes' : 'no' }) },
   );
 }
 
@@ -189,7 +201,7 @@ export function noteBackendUnavailable(trip: BreakerTrip): void {
   const { accountId } = splitBackendInstance(name);
   if (trip.cause === 'auth' && accountId) setBackendAccountStatus(accountId, 'reauth');
   const known = dbApi.getBackendCooldown(name);
-  const informed = known && known.kind !== 'unavailable' && known.until > Date.now();
+  const informed = known && known.kind !== 'unavailable' && cooldownHeld(known);
   // An unproven backend (no turn since boot) is sidelined briefly: the user
   // fixing their setup must be able to retry without waiting out a cooldown
   // sized for a provider outage, or resetting anything by hand (TIM-0009).
@@ -303,10 +315,20 @@ function notifyAccountSignedOut(backend: string, accountId: string): void {
 
 /** Quota reopened: we lift the exclusion. Called as soon as a turn succeeds on
  *  this backend — empirical proof wins over the announced time. */
-export function clearBackendCooldown(backend: string | null | undefined): void {
+export function clearBackendCooldown(
+  backend: string | null | undefined,
+  /** A turn's own success: only a limit noted BEFORE `notedBefore` (the turn's
+   *  start) is its to lift. One recorded meanwhile, by a turn running in
+   *  parallel, describes a later state of the account and stays. */
+  opts: { notedBefore?: number } = {},
+): void {
   const name = asBackendName(backend);
   if (!name || !dbApi.getBackendCooldown(name)) return;
-  dbApi.clearBackendCooldown(name);
+  if (opts.notedBefore !== undefined) {
+    if (!dbApi.clearBackendCooldownNotedBefore(name, opts.notedBefore)) return;
+  } else {
+    dbApi.clearBackendCooldown(name);
+  }
   console.log(`[fallback] backend ${name} available again`);
 }
 
@@ -354,7 +376,8 @@ export function cooldownCause(backend: string | null | undefined): 'quota' | 'au
 }
 
 /** True if the registry still records an exclusion for this backend. An expired
- *  cooldown is purged on read: nothing else runs to do it for us.
+ *  cooldown is purged on read: nothing else runs to do it for us. An estimated
+ *  limit on the ChatGPT pool never expires by the clock (`cooldownHeld`).
  *
  *  A RECORD, not a verdict: it serves display and the choice of a fallback
  *  target. Whether a spawn may start is `backendStillDry` (backend-recheck.ts),
@@ -364,7 +387,7 @@ export function isBackendCoolingDown(backend: string | null | undefined): boolea
   if (!name) return false;
   const row = dbApi.getBackendCooldown(name);
   if (!row) return false;
-  if (row.until <= Date.now()) {
+  if (!cooldownHeld(row)) {
     dbApi.clearBackendCooldown(name);
     return false;
   }
@@ -444,6 +467,15 @@ type FallbackScopeArg = {
  * model and a transcript the CLI reads natively), then 3 and 4. Never to
  * another user's account (`ownConnections`). A pilot that still finds nothing
  * stays stopped, and its owner gets one urgent alert saying what to do.
+ *
+ * USAGE LIMITS (OpenAI terms audit of 2026-11-28, R1). When `from` is out of
+ * quota (`rate_limit`) or of credit (`exhausted`), no level may land on the
+ * same quota pool (`sameQuotaPool`): another account of the same provider, or
+ * codex <-> chatgpt-plan, would be rotating accounts to get around a usage
+ * limit, which the providers' terms forbid. So level 2 bis is skipped, and a
+ * declared fallback onto that pool is passed over like any unworkable one.
+ * Another provider, or a stop, stays. A breaker outage (`unavailable`) is not
+ * a limit and keeps #701 as it was.
  */
 export function fallbackFor(
   stored: string | null | undefined,
@@ -452,6 +484,7 @@ export function fallbackFor(
 ): FallbackTarget | null {
   if (!settingBool('TIMON_FALLBACK_ENABLED')) return null;
   const from = fallbackSource(stored, scope);
+  const atUsageLimit = usageLimited(from);
 
   /** The target we keep, or null if it is not workable — in which case the
    *  caller drops one level. With no explicit model, the arrival backend's
@@ -461,7 +494,10 @@ export function fallbackFor(
   const usable = (backend: string | null | undefined, model: string | null | undefined) => {
     const target = asBackendName(backend);
     if (!target || target === asBackendName(from)) return null;
-    if (isBackendCoolingDown(target)) return null;
+    if (atUsageLimit && sameQuotaPool(target, from)) return null;
+    // The launch guard's own lookup, not the exact name: a target held by a
+    // usage limit on another member of its ChatGPT pool is refused at spawn.
+    if (sidelinedForLaunch(target)) return null;
     // A target whose CLI is not on this machine dies at spawn: switching onto
     // it turns a dry backend into a dead mission.
     if (!backendBinaryAvailable(target)) return null;
@@ -494,7 +530,9 @@ export function fallbackFor(
   if (isAccountInstanceId(from) && !pilot) return null;
 
   const owner = scope?.missionOwnerUserId !== undefined ? scope.missionOwnerUserId : scope?.ownerUserId;
-  if (pilot && from) {
+  // R1: at a usage limit the owner's other connections of this provider are
+  // never tried; the stranded alert says why (`alertPilotStrandedByLimit`).
+  if (pilot && from && !atUsageLimit) {
     if (owner !== undefined) {
       for (const connection of ownConnections(from, owner)) {
         // Same provider, same CLI: the slug means the same thing there.
@@ -508,7 +546,8 @@ export function fallbackFor(
   const equivalent = defaultEquivalentFallback(
     from,
     scope?.fromModel,
-    (b) => !isBackendCoolingDown(b) && backendBinaryAvailable(b) && !providerSignedOut(b),
+    (b) => !sidelinedForLaunch(b) && backendBinaryAvailable(b) && !providerSignedOut(b)
+      && !(atUsageLimit && sameQuotaPool(b, from)),
   );
   if (equivalent) return equivalent;
 
@@ -516,6 +555,21 @@ export function fallbackFor(
   if (global) return global;
   if (pilot && scope) alertPilotStranded(from, scope.seriesId, owner ?? null);
   return null;
+}
+
+/** Whether `from` is held at a usage limit (quota window or credit; on the
+ *  ChatGPT pool, one recorded on any member: `heldUsageLimitFor`), the
+ *  one case where its own quota pool is off limits (R1). */
+function usageLimited(from: string | null | undefined): boolean {
+  const name = asBackendName(from);
+  return !!name && heldUsageLimitFor(name, dbApi) !== undefined;
+}
+
+/** Whether a launch on `source` is refused now: its own exclusion, or a usage
+ *  limit held on its ChatGPT pool. The lookup of the launch guard
+ *  (`backendStillDry`), so routing and the guard cannot disagree. */
+function sidelinedForLaunch(source: string | null | undefined): boolean {
+  return isBackendCoolingDown(source) || usageLimited(source);
 }
 
 /** Last alert raised per dry backend, keyed to the end of its exclusion: one
@@ -538,6 +592,11 @@ function alertPilotStranded(from: string | null | undefined, seriesId: string | 
   const { backend } = splitBackendInstance(name);
   const series = seriesId ? ` --series ${seriesId}` : '';
   console.warn(`[fallback] pilot on ${name} stranded: no usable fallback, owner alerted`);
+  if (usageLimited(name)) {
+    const row = dbApi.getBackendCooldown(name);
+    alertPilotStrandedByLimit(name, backend, seriesId, series, ownerUserId, until, !!row && estimateCannotRelease(row));
+    return;
+  }
   void import('./notifications.js').then(({ createNotification }) => {
     createNotification({
       type: 'alert',
@@ -560,6 +619,52 @@ function alertPilotStranded(from: string | null | undefined, seriesId: string | 
         `- sign in another ${backend} account, or another provider, in Settings → Models → Subscription accounts;`,
         `- give the orchestrator a fallback that works: \`timon series fallback set${series} --scope orchestrator --backend <backend> --model <model>\`;`,
         `- or wait: it can resume once \`${name}\` is back (${messageDateTime(until)}).`,
+      ].join('\n'),
+    });
+  }).catch((err: unknown) => {
+    console.error(`[fallback] could not raise the stranded-pilot alert for ${name}: ${(err as Error).message}`);
+  });
+}
+
+/**
+ * The same alert when `name` reached a usage limit (R1): its other accounts are
+ * not offered, since moving onto them would get around the limit. The advice
+ * names another provider, a fallback on one, or the provider's reset.
+ */
+function alertPilotStrandedByLimit(
+  name: string,
+  provider: string,
+  seriesId: string | null,
+  seriesFlag: string,
+  ownerUserId: string | null,
+  until: number,
+  /** The provider gave no reset time and Timon's estimate cannot release it (R3): never shown as a reopening. */
+  estimated: boolean,
+): void {
+  void import('./notifications.js').then(({ createNotification }) => {
+    createNotification({
+      type: 'alert',
+      urgent: true,
+      ownerUserId,
+      title: `Orchestrator stopped: ${name} reached its usage limit`,
+      message: daemonMessage('orchestrator_stranded_limit', {
+        backend: name,
+        provider,
+        series: seriesId ? seriesId.slice(0, 8) : 'none',
+        seriesFlag,
+        until,
+        estimated: estimated ? 'yes' : 'no',
+      }),
+      body: [
+        `The orchestrator${seriesId ? ` of series \`${seriesId.slice(0, 8)}\`` : ''} runs on \`${name}\`, which reached its usage limit.`,
+        `Timon does not switch to another ${provider} account, or to another plan that shares its quota, to get around a usage limit: the provider's terms forbid it. No other provider is available either: it stays stopped, and the returns of its tasks wait.`,
+        '',
+        '**Action needed** (one is enough):',
+        '- sign in another provider in Settings → Models → Subscription accounts;',
+        `- give the orchestrator a fallback on another provider: \`timon series fallback set${seriesFlag} --scope orchestrator --backend <backend> --model <model>\`;`,
+        estimated
+          ? `- or wait: the provider gave no reset time (Timon's estimate: ${messageDateTime(until)}); once it has passed, Timon sends one single test request: if it succeeds the orchestrator resumes, if the limit answers again the estimate doubles (at most 24 h). Sending again yourself also releases it.`
+          : `- or wait: it can resume once \`${name}\` is back (${messageDateTime(until)}).`,
       ].join('\n'),
     });
   }).catch((err: unknown) => {
@@ -617,7 +722,7 @@ export function redirectIfExhausted(
   scope?: FallbackScopeArg,
   taskOverride?: TaskFallbackOverride | null,
 ): FallbackTarget | null {
-  if (!isBackendCoolingDown(fallbackSource(backend, scope))) return null;
+  if (!sidelinedForLaunch(fallbackSource(backend, scope))) return null;
   return fallbackFor(backend, scope, taskOverride);
 }
 
@@ -690,22 +795,29 @@ export async function redirectTaskSpawn(
  * reopening, is newer evidence and keeps its weight. The row stays: the spawn of
  * a task with no fallback re-tests it (`backendStillDry`), and its success is what
  * lifts it.
+ *
+ * `'test'` (PR A round 6): still sidelined, no fallback, but the ChatGPT pool's
+ * estimate has passed and no test request runs on it: the task may leave as that
+ * one test (`halfOpenTestAvailable`); the dispatcher lets one such task go per pool.
  */
 export function backendResumeRoute(
   backend: string | null | undefined,
   scope?: FallbackScopeArg,
   taskOverride?: TaskFallbackOverride | null,
   reopenedAt?: number | null,
-): 'reopened' | 'fallback' | null {
+): 'reopened' | 'fallback' | 'test' | null {
   const source = fallbackSource(backend, scope);
-  if (!isBackendCoolingDown(source)) return 'reopened';
+  if (!sidelinedForLaunch(source)) return 'reopened';
   // Before the estimate below: `redirectTaskSpawn` reads the same row, and a
   // workable fallback is where that spawn goes.
   if (fallbackFor(backend, scope, taskOverride)) return 'fallback';
+  // Nothing else would ever take it to the launch guard that grants the test.
+  if (halfOpenTestAvailable(source)) return 'test';
   if (reopenedAt != null) {
     const name = asBackendName(source);
     const row = name ? dbApi.getBackendCooldown(name) : undefined;
-    if (row?.kind === 'rate_limit' && row.exact !== 1 && row.noted_at <= reopenedAt) return 'reopened';
+    // An estimate of a ChatGPT-pool limit never releases it (R3): the task row stays blocked too.
+    if (row?.kind === 'rate_limit' && row.exact !== 1 && row.noted_at <= reopenedAt && !estimateCannotRelease(row)) return 'reopened';
   }
   return null;
 }
@@ -801,6 +913,8 @@ async function switchSeriesNow(seriesId: string, opts: SeriesSwitchOptions): Pro
   // of. Loading it at call time avoids wiring an import cycle at load time for
   // a path that only serves a quota outage.
   const { switchMissionBackend, loadConfig, logBackendSwitch } = await import('./agent.js');
+  // Lazy for the same reason: the dispatcher imports this module.
+  const { resolveTaskLlm } = await import('./dispatcher.js');
 
   /** The backend this agent actually uses today — the row's override if there
    *  is one, otherwise its config. Without this we would "switch over" an actor
@@ -962,6 +1076,7 @@ async function switchSeriesNow(seriesId: string, opts: SeriesSwitchOptions): Pro
     { seriesId, scope: t.type, ownerUserId: t.owner_user_id ?? null },
   ));
   const movesOfSeries = seriesMoves.get(seriesId) ?? new Map<string, string>();
+  const keptInPlace = new Set<string>();
   for (const [key, { type, planGroup }] of keys) {
     if (!governs(type, planGroup)) continue;
     const ofKey = tasks.filter((t) => t.type === type && (t.plan_group ?? null) === planGroup);
@@ -976,7 +1091,23 @@ async function switchSeriesNow(seriesId: string, opts: SeriesSwitchOptions): Pro
       { backend: sample.fallback_backend_override, model: sample.fallback_model_override },
     );
     if (!target) continue;
-    const n = dbApi.setSeriesLlmOverride(seriesId, type, target.backend, target.model, planGroup);
+    // R1 per task, not on the sample alone: a sibling at a usage limit on the
+    // target's own quota pool (claude@A when the target is claude@B) would be
+    // rotating accounts. It stays where it is, and stays blocked.
+    const open = ofKey.filter((t) => t.status === 'PENDING' || t.status === 'BLOCKED');
+    const rotates = (t: (typeof tasks)[number]): boolean => {
+      // The backend dispatch would launch it on: task override, series role,
+      // project role, agent config (`resolveTaskLlm`), not the first and last alone.
+      let stored: string | null;
+      try { stored = resolveTaskLlm(t).backend; } catch { stored = effective(t.backend_override, t.agent_name); }
+      const from = fallbackSource(stored, { seriesId, scope: t.type, ownerUserId: t.owner_user_id ?? null });
+      return usageLimited(from) && sameQuotaPool(target.backend, from);
+    };
+    const left = open.filter(rotates);
+    for (const t of left) keptInPlace.add(t.id);
+    const n = left.length === 0
+      ? dbApi.setSeriesLlmOverride(seriesId, type, target.backend, target.model, planGroup)
+      : dbApi.setTasksLlmOverride(open.filter((t) => !rotates(t)).map((t) => t.id), target.backend, target.model);
     if (n === 0) continue;
     changed += n;
     announceFallback(effective(sample.backend_override, sample.agent_name), target.backend);
@@ -995,7 +1126,7 @@ async function switchSeriesNow(seriesId: string, opts: SeriesSwitchOptions): Pro
   // dry itself) must stay BLOCKED. Unblocking it would send it back onto the
   // very backend that stopped it, which is the requeue turned against itself.
   const requeued = movedKeys.length > 0
-    ? dbApi.requeueRateLimitedTasks(seriesId, movedKeys)
+    ? dbApi.requeueRateLimitedTasks(seriesId, movedKeys, keptInPlace)
     : 0;
   if (!pilotSwitched && changed === 0) return null;
 

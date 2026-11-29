@@ -25,6 +25,7 @@ const { noteBackendUnavailable, isBackendCoolingDown, fallbackFor, redirectIfExh
 const { setBackendBinaryAvailabilityForTest } = await import('./backends/binary-check.js');
 setBackendBinaryAvailabilityForTest(() => true);
 const { BackendAccountError, resolveLaunchBackend } = await import('./backends/account-launch.js');
+const { quotaPool } = await import('./backends/quota-pool.js');
 
 const ada = createTestAccount(dbApi, { email: 'ada@example.com', name: 'Ada', passwordHash: 'x' });
 const perso = accounts.createBackendAccount({ backend: 'claude', name: 'Perso', ownerUserId: ada.id });
@@ -74,5 +75,12 @@ test('a task stored on the bare backend does not fall back when its owner\'s acc
   const scope = { seriesId: null, scope: 'code' as const, fromModel: null, ownerUserId: bea.id };
   assert.equal(redirectIfExhausted('codex', scope), null, 'no automatic move to another subscription');
   assert.ok(redirectIfExhausted('codex', scope, { backend: 'claude', model: null }), 'a declared fallback still applies');
-  assert.equal(redirectIfExhausted('codex', { ...scope, ownerUserId: ada.id }), null, 'the host sign-in is not dry');
+  // The ChatGPT pool is held as a whole: the launch guard refuses the host sign-in
+  // too (`backendStillDry`), so routing sends it to another provider, never back
+  // onto the pool (wrong: "not dry" by the exact name, then refused at launch).
+  const viaHost = redirectIfExhausted('codex', { ...scope, ownerUserId: ada.id });
+  assert.ok(viaHost, 'the host sign-in shares the held pool');
+  assert.equal(quotaPool(viaHost.backend) === quotaPool('codex'), false, 'never another member of the pool');
+  dbApi.clearBackendCooldown(beaId);
+  assert.equal(redirectIfExhausted('codex', { ...scope, ownerUserId: ada.id }), null, 'nothing held: no redirect');
 });

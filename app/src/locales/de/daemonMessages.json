@@ -144,7 +144,7 @@
     },
     "backend_no_credit": {
       "title": "Backend {backend}: kein Guthaben mehr",
-      "body": "`{backend}` antwortet mit einem Zahlungsfehler (HTTP 402 / Guthaben aufgebraucht): Das Konto hat kein Guthaben mehr.\n\nAnders als ein Nutzungslimit wird **dies nicht von selbst wieder verfügbar** — das Konto muss aufgeladen werden.\n\n- Backend bis {until, date, medium} {until, time, short} Uhr zurückgestellt (oder bis darauf wieder ein Turn erfolgreich ist).\n- Davon abhängige Missionen und Aufgaben wechseln zu ihrem Fallback-Plan."
+      "body": "`{backend}` antwortet mit einem Zahlungsfehler (HTTP 402 / Guthaben aufgebraucht): Das Konto hat kein Guthaben mehr.\n\nAnders als ein Nutzungslimit **öffnet sich das nicht von selbst**: Das Konto muss aufgeladen werden.\n\n- {estimated, select, yes {Backend zurückgestellt, bis du das Konto aufgeladen hast und danach selbst an es sendest: Timon probiert es nicht von sich aus, und ein Turn, der darauf gelingt, hebt die Sperre auf.} other {Backend zurückgestellt bis {until, date, medium} {until, time, short} (oder bis ein Turn darauf wieder gelingt).}}\n- Missionen und Tasks, die davon abhängen, wechseln auf ihren Fallback-Plan."
     },
     "series_fallback_applied": {
       "title": "{outcome, select, rule {Fallback-Regel angewendet — Serie verschoben (Bereich {scope})} switched {Kontingent aufgebraucht — Serie zum Fallback-Plan gewechselt} stuck {Kontingent aufgebraucht — Aufgaben gewechselt, Orchestrator NICHT verschoben} other {Kontingent aufgebraucht — Aufgaben zum Fallback-Plan gewechselt}}",
@@ -182,7 +182,9 @@
       "title": "Der Schlüssel von Backend `{backend}` wird weiterhin außerhalb davon geteilt",
       "body": "`{name}` wurde für Backend `{backend}` erstellt und ist jetzt für {scopes} freigegeben: Er gelangt weiterhin in diese Missionen, unabhängig von ihrem Backend. Um ihn nur auf diesem Backend und für dieselben Missionen zu behalten: `timon secret grant {name} --scope backend:{backend}`. Um ihn wie bisher zu teilen, ändere seine Notiz auf der Seite Geheimnisse: Dann gehört er dir und wird nicht mehr mit dem Backend entfernt."
     },
-    "plugin_failed": { "title": "Plugin {id} fehlgeschlagen" },
+    "plugin_failed": {
+      "title": "Plugin {id} fehlgeschlagen"
+    },
     "plugin_async_failure": {
       "title": "Plugin {pluginId}: Ein asynchroner Vorgang ist fehlgeschlagen",
       "body": "Timon läuft weiter. Das Plugin hat einen Fehler unbehandelt gelassen; das Daemon-Log enthält die Details. Aktualisiere oder deaktiviere das Plugin, falls dies erneut passiert."
@@ -195,9 +197,18 @@
       "title": "Kein Hauptorchestrator",
       "body": "Kein Agent hat den Platz des Hauptorchestrators: Zusammenfassungen und Benachrichtigungen haben keinen Empfänger. {candidates, select, none {Es gibt keinen projektlosen Orchestrator. Erstelle einen unter **Agenten**: Ist er der einzige, übernimmt er den Platz selbst.} other {Geeignete Orchestratoren: {candidates}. Öffne unter **Agenten** den Agent, mit dem du sprichst, und wähle **Als Hauptorchestrator festlegen** oder führe `timon agent set-main <name>` aus.}}"
     },
-    "trigger_script_not_run": { "title": "Skript nicht ausgeführt: {name}", "body": "{error}" },
-    "trigger_schedule_failed": { "title": "Geplanter Trigger fehlgeschlagen: {name}", "body": "{error}" },
-    "trigger_script_failed": { "title": "Skript fehlgeschlagen: {name}", "body": "{error}{output, select, none {} other {\n\n{output}}}" },
+    "trigger_script_not_run": {
+      "title": "Skript nicht ausgeführt: {name}",
+      "body": "{error}"
+    },
+    "trigger_schedule_failed": {
+      "title": "Geplanter Trigger fehlgeschlagen: {name}",
+      "body": "{error}"
+    },
+    "trigger_script_failed": {
+      "title": "Skript fehlgeschlagen: {name}",
+      "body": "{error}{output, select, none {} other {\n\n{output}}}"
+    },
     "trigger_switched_off": {
       "title": "Trigger ausgeschaltet: {name}",
       "body": "Sein Skript ist {times}-mal in Folge fehlgeschlagen. Behebe den Fehler und schalte den Trigger dann wieder ein."
@@ -214,7 +225,10 @@
       "title": "Nächtliche Sicherung {nights} Nächte in Folge fehlgeschlagen",
       "body": "Letzter Fehler: {error}. Seit dem ersten dieser Fehler wurde keine neue Sicherung geschrieben."
     },
-    "license_build_expired": { "title": "Dieser Timon-Beta-Build ist abgelaufen", "body": "Installiere den aktuellen Beta-Build, um weiterzuarbeiten. Deine Daten bleiben erhalten." },
+    "license_build_expired": {
+      "title": "Dieser Timon-Beta-Build ist abgelaufen",
+      "body": "Installiere den aktuellen Beta-Build, um weiterzuarbeiten. Deine Daten bleiben erhalten."
+    },
     "license_not_renewed": {
       "title": "Lizenz nicht erneuert",
       "body": "Timon konnte seine Lizenz nicht erneuern ({cause}); die von deiner Lizenz abgedeckten Module bleiben aus, bis es gelingt. Timon versucht es alle {minutes} Min. erneut."
@@ -223,25 +237,45 @@
       "title": "Lizenz ist nicht mehr gültig",
       "body": "{detail}. Diese Beta hat keine kostenlose Stufe: Timon bleibt gesperrt, bis eine gültige Lizenz aktiviert wird; alle Daten bleiben erhalten."
     },
-    "license_change_refused": { "title": "Lizenzänderung abgelehnt", "body": "{error}" },
+    "license_change_refused": {
+      "title": "Lizenzänderung abgelehnt",
+      "body": "{error}"
+    },
     "dreams_to_review": {
       "title": "Träumen: {total, plural, one {# Spur} other {# Spuren}} zu prüfen",
       "body": "{improve, plural, one {# Verbesserung} other {# Verbesserungen}} + {opportunity, plural, one {# Gelegenheit} other {# Gelegenheiten}}. Zum Bestätigen, Ablehnen oder Zurückstellen."
     },
-    "workflow_script_not_run": { "title": "Skript nicht ausgeführt: {name}" },
+    "workflow_script_not_run": {
+      "title": "Skript nicht ausgeführt: {name}"
+    },
     "permission_required": {
       "title": "Freigabe erforderlich: `{tool}`",
       "body": "Agent {agent} bittet um Freigabe für `{tool}`.{minutes, plural, =0 {} other { Autonome Mission: Ohne Antwort innerhalb von # Min. wird automatisch abgelehnt.}}"
     },
-    "device_paired": { "title": "Neues Gerät verbunden", "body": "\"{name}\" wurde mit deinem Konto gekoppelt. Falls du das nicht warst, widerrufe es unter {settingsPath}." },
+    "device_paired": {
+      "title": "Neues Gerät verbunden",
+      "body": "\"{name}\" wurde mit deinem Konto gekoppelt. Falls du das nicht warst, widerrufe es unter {settingsPath}."
+    },
     "accounts_suspended": {
       "title": "{count, plural, one {# Konto ist gesperrt} other {# Konten sind gesperrt}}",
       "body": "Konten nach dem ersten Superadmin benötigen eine Pro-Lizenz und das Multi-user-Plugin. Ihre Daten bleiben erhalten, und sie erhalten ihren Zugriff zurück, sobald beides vorhanden ist."
     },
-    "push_test": { "title": "Timon-Test-Push", "body": "Wenn du das auf deinem Smartphone lesen kannst, funktioniert der Kanal." },
-    "update_available": { "title": "Timon {version} ist verfügbar", "body": "Du verwendest {current}. Öffne Timon, um die Änderungen anzusehen und das Installationsprogramm herunterzuladen." },
-    "email_change_requested": { "title": "E-Mail-Änderung angefordert", "body": "{name} ({email}) möchte die Anmeldung zu {newEmail} verschieben. Bestätigung ausstehend." },
-    "email_change_confirmed": { "title": "E-Mail-Änderung bestätigt", "body": "{name} hat die Anmeldung von {previous} zu {newEmail} verschoben." },
+    "push_test": {
+      "title": "Timon-Test-Push",
+      "body": "Wenn du das auf deinem Smartphone lesen kannst, funktioniert der Kanal."
+    },
+    "update_available": {
+      "title": "Timon {version} ist verfügbar",
+      "body": "Du verwendest {current}. Öffne Timon, um die Änderungen anzusehen und das Installationsprogramm herunterzuladen."
+    },
+    "email_change_requested": {
+      "title": "E-Mail-Änderung angefordert",
+      "body": "{name} ({email}) möchte die Anmeldung zu {newEmail} verschieben. Bestätigung ausstehend."
+    },
+    "email_change_confirmed": {
+      "title": "E-Mail-Änderung bestätigt",
+      "body": "{name} hat die Anmeldung von {previous} zu {newEmail} verschoben."
+    },
     "memory_curated": {
       "title": "Gedächtnis kuratiert — {label}",
       "body": "+{added, plural, one {# Regel} other {# Regeln}}, {merged, plural, one {# Zusammenführung} other {# Zusammenführungen}}, {superseded} ersetzt, {rejected} abgelehnt. Du kannst unter /memory widersprechen."
@@ -250,9 +284,15 @@
       "title": "{count, plural, one {Neuer ausgehender Host} other {# neue ausgehende Hosts}} für {scopeKind, select, project {Projekt} other {Agent}} {scopeName}",
       "body": "Mission von {agent} hat {hosts}{more, plural, =0 {} other { und # weitere}} zum ersten Mal in diesem {scopeKind, select, project {Projekt} other {Bereich}} erreicht. Nichts wurde blockiert; die Verbindungen der Mission listet `timon mission egress {missionId}` auf."
     },
-    "ui_document_to_answer": { "title": "Zu beantwortendes Dokument: {origin}" },
-    "secret_requested": { "title": "Geheimnis angefordert: {agent}" },
-    "command_to_decide": { "title": "Zu entscheidender Befehl: {agent}" },
+    "ui_document_to_answer": {
+      "title": "Zu beantwortendes Dokument: {origin}"
+    },
+    "secret_requested": {
+      "title": "Geheimnis angefordert: {agent}"
+    },
+    "command_to_decide": {
+      "title": "Zu entscheidender Befehl: {agent}"
+    },
     "task_auto_close_refused": "Die Mission endete, ohne ihre Aufgabe abzuschließen, und der automatische Abschluss wurde abgelehnt. {refusal}",
     "task_auto_close_no_evidence": "Die Mission endete, ohne ihre Aufgabe abzuschließen, und nichts belegt ihre Arbeit: {missing, select, commit {Kein Commit dieses Durchlaufs gefunden} merge {Kein Merge-Commit gefunden} review {Ein Review benötigt das Urteil seines Agenten} artefact {Kein Anhang oder Dokument dieses Durchlaufs ist verzeichnet} other {Für diesen Aufgabentyp ist kein Nachweis definiert}}. Eine letzte Chatnachricht allein genügt nicht. Schließe die Aufgabe selbst mit einem Bericht (`timon task done`), markiere sie mit einer Begründung als fehlgeschlagen oder entsperre sie nach Prüfung der Arbeit von Hand.",
     "task_auto_close_error_turn": "Die Mission endete, ohne ihre Aufgabe abzuschließen, und ihr letzter Turn ist fehlgeschlagen. Schließe die Aufgabe selbst mit einem Bericht (`timon task done`), markiere sie mit einer Begründung als fehlgeschlagen oder entsperre sie nach Prüfung der Arbeit von Hand.",
@@ -275,6 +315,10 @@
     "layout_proposal_to_review": {
       "title": "{kind, select, widgets {Widget-Anordnung} islands {Insel-Layout} island_arrangement {Insel-Anordnung} nav {Menü} navigate {Navigation} trigger {Trigger} other {Anordnung}} zu prüfen: {agent}",
       "body": "{mission}{project, select, none {} other { ({project})}}{note, select, none {} other { — {note}}}"
+    },
+    "orchestrator_stranded_limit": {
+      "title": "Orchestrator gestoppt: {backend} hat sein Nutzungslimit erreicht",
+      "body": "Der Orchestrator{series, select, none {} other { der Serie `{series}`}} läuft auf `{backend}`, das sein Nutzungslimit erreicht hat. Timon wechselt nicht auf ein anderes {provider}-Konto und auch nicht auf ein anderes Abo mit demselben Kontingent, um ein Nutzungslimit zu umgehen: Die Bedingungen des Anbieters verbieten das. Ein anderer Anbieter ist ebenfalls nicht verfügbar: Er bleibt gestoppt, und die Rückmeldungen seiner Tasks warten.\n\n**Handlung nötig** (eine genügt):\n- einen anderen Anbieter unter den Abo-Konten in den Einstellungen anmelden;\n- dem Orchestrator einen Fallback bei einem anderen Anbieter geben: `timon series fallback set{seriesFlag} --scope orchestrator --backend <backend> --model <model>`;\n- oder warten: {estimated, select, yes {Der Anbieter hat keine Rücksetzzeit genannt (Schätzung von Timon: {until, date, medium} {until, time, short}); danach sendet Timon genau eine Testanfrage: Gelingt sie, macht der Orchestrator weiter, meldet sich das Limit erneut, verdoppelt sich die Schätzung (höchstens 24 h). Auch dein eigenes erneutes Senden gibt ihn frei} other {Er kann weitermachen, sobald `{backend}` wieder verfügbar ist ({until, date, medium} {until, time, short})}}."
     }
   }
 }
