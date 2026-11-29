@@ -2,9 +2,19 @@
   "desktop": {
     "menu": {
       "newWindow": "Nueva ventana",
+      "view": "Visualización",
+      "zoomReset": "Tamaño real",
+      "zoomIn": "Ampliar",
+      "zoomOut": "Reducir",
       "open": "Abrir {appName}",
       "daemon": "Daemon: {state, select, running {en ejecución} other {inaccesible}} ({origin})",
       "quit": "Salir"
+    },
+    "contextMenu": {
+      "cut": "Cortar",
+      "copy": "Copiar",
+      "paste": "Pegar",
+      "selectAll": "Seleccionar todo"
     },
     "tray": {
       "iconMissing": "No se pudo cargar el icono del área de notificación.",

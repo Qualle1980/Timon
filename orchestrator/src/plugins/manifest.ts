@@ -105,8 +105,72 @@ import { reservedRouteSegment } from './reserved-routes.js';
  * and settings), which only that profile's missions reach through the fence.
  * API 17 shipped in 0.1.9, so a new member opens a new wave
  * (docs/SDK-COMPAT.md §121).
+ *
+ * 19 — the Kanban to pull request wave. The `kanban.todo.landing` slot: the
+ * badge that says where the branch of a TO DO idea's jobs stands (pull
+ * request not created, open, merged, closed), read from
+ * `useTodoItem().landing`; `PluginTodo.landing` and the `landing` filter of
+ * `ctx.kanban.todos.list`. The `kanban.job.dialog` slot (a job's window,
+ * `useJobDialog`) and the `forge.publish.dialog` slot (the "Publish on
+ * GitHub" window, `usePublishDialog`, whose gestures go through the
+ * signed-in person's session). `ctx.forge`, the GitHub repository of a
+ * project whose integration opens pull requests, for a plugin that has
+ * neither `gh` nor the project's account: `forge:read` reads its issues, open
+ * pull requests and checks; `forge:propose` stores a proposed comment that a
+ * signed-in person publishes or discards in the "Publish on GitHub" window,
+ * never a write. Both sensitive. A manifest declaring either must declare 19.
+ * The same wave opens the `project.settings` slot (a plugin's row in a
+ * project's settings, `useProjectSettings`), gives a widget of the "Git"
+ * stack its project (`useGitStackProject`) and the way to a TO DO idea
+ * (`useTodoOpener`), which the browser half of the built-in `github-issues`
+ * plugin reads, and a stacked widget its tab name, count, dot and menu.
+ * These were numbered 18 and 19 while unreleased; `main` took 18 for the
+ * provider profile folder first, so they all moved to 19
+ * (docs/SDK-COMPAT.md §118-§120, §129).
+ *
+ * 20 — the platform `react` module re-exports React 19's named APIs (`use`,
+ * `useActionState`, `useOptimistic`, `useTransition`, `useDeferredValue`,
+ * `startTransition`, `forwardRef`, `useImperativeHandle`, `Children`,
+ * `isValidElement`), in the browser only. API 19 shipped in 0.1.10, so a new
+ * export opens a new wave: a plugin importing one of them declares 20, and a
+ * host 19 refuses it instead of loading a browser half that dies on the
+ * missing import (docs/SDK-COMPAT.md §131). The same wave adds
+ * `ctx.fetchPublicImage`, an image from any public host for a plugin that
+ * cannot know its hosts in advance (a mail's images and avatars), under the
+ * sensitive `http:public-images` permission and the operator's
+ * `pluginPolicy.publicImages`; a manifest declaring the permission must
+ * declare 20. It also opens the `agent.folders` slot, an agent's or a
+ * project's extra folders (`useAgentFolders`, docs/SDK-COMPAT.md §139): a
+ * manifest naming it must declare 20. And a provider manifest may list up to
+ * 16 `provider.credentialDirs` instead of 4; more than 4 must declare 20
+ * (docs/SDK-COMPAT.md §140). The `kanban.pull.dialog` slot, a pull request's
+ * detail window (`usePullRequestDialog`, docs/SDK-COMPAT.md §141), joins it:
+ * a manifest naming it must declare 20.
  */
-export const PLUGIN_API_VERSION = 18;
+export const PLUGIN_API_VERSION = 20;
+
+/** First contract that knows `ctx.fetchPublicImage` and the `http:public-images` permission. */
+export const PUBLIC_IMAGES_API_VERSION = 20;
+
+/** First contract that knows `ctx.forge` and the `forge:read` / `forge:propose` permissions. */
+export const FORGE_API_VERSION = 19;
+
+/**
+ * Bound on a provider manifest's `provider.credentialDirs`, for the WHOLE plugin. Every folder listed is
+ * linked, writable, into the missions of the plugin's backends and is shown to the operator on the install
+ * screen: the bound keeps that list short enough to be read before accepting it. 16 is four backends with
+ * the four folders the product grants one of its own (`backends/builtin-declarations.ts`): a plugin
+ * launches at most four programs (`provider.binaries`). The former bound, 4 for the whole plugin, stopped
+ * a multi-backend plugin at its first folders (`provider-acp`, TODO #1164); a manifest listing more than
+ * {@link PROVIDER_CREDENTIAL_DIRS_LEGACY_MAX} declares {@link PROVIDER_CREDENTIAL_DIRS_API_VERSION}.
+ */
+export const PROVIDER_CREDENTIAL_DIRS_MAX = 16;
+
+/** What a manifest could list before {@link PROVIDER_CREDENTIAL_DIRS_API_VERSION}; an older daemon refuses more. */
+export const PROVIDER_CREDENTIAL_DIRS_LEGACY_MAX = 4;
+
+/** First contract that admits more than {@link PROVIDER_CREDENTIAL_DIRS_LEGACY_MAX} `provider.credentialDirs`. */
+export const PROVIDER_CREDENTIAL_DIRS_API_VERSION = 20;
 
 /** First contract that knows `kind: dictation` and its manifest block. */
 export const DICTATION_API_VERSION = 14;
@@ -127,6 +191,13 @@ export const SLOT_API_VERSIONS: Readonly<Record<string, number>> = Object.freeze
   notices: 17,
   'notices.card': 17,
   'updates.dialog': 17,
+  'kanban.todo.landing': 19,
+  'kanban.job.dialog': 19,
+  'forge.publish.dialog': 19,
+  'project.settings': 19,
+  'chat.fence': 19,
+  'agent.folders': 20,
+  'kanban.pull.dialog': 20,
 });
 
 /** A public path relative to the plugin prefix: lowercase segments or `:name` parameters, never a wildcard. */
@@ -266,6 +337,11 @@ export const PLUGIN_PERMISSIONS = [
   'onboarding:read',
   // API 14 — a dictation engine hears the user's voice (TODO #484). Sensitive.
   'dictation:engine',
+  // API 19 — the GitHub repository of a project (`ctx.forge`). Both sensitive.
+  'forge:read',
+  'forge:propose',
+  // API 20 — images from any public host (`ctx.fetchPublicImage`). Sensitive.
+  'http:public-images',
 ] as const;
 export type PluginPermission = (typeof PLUGIN_PERMISSIONS)[number];
 
@@ -338,6 +414,9 @@ export const SENSITIVE_PLUGIN_PERMISSIONS = Object.freeze([
   'browser:annotations:read', // what the user pointed at in their browser, what they said about it and what the page showed
   'browser:annotations:write', // resolves, links and deletes those annotations
   'dictation:engine', // hears the user's voice and turns it into text, which may leave the window
+  'forge:read', // a project's issues and pull requests, read with the project's GitHub account, private repositories included
+  'forge:propose', // puts a public comment, to be published under the project's GitHub account, before a person
+  'http:public-images', // GETs any public host with no allowlist: the URL it asks for is seen by that host
 ] as const satisfies readonly PluginPermission[]);
 
 /**
@@ -578,7 +657,7 @@ const PluginProviderSchema = z.object({
     // Everything else (shape, the user's own key stores, a bare container) is refused at install.
     const why = credentialDirProblem(dir, Object.keys(BACKEND_HOME_DIRS));
     if (why) ctx.addIssue({ code: 'custom', message: why });
-  })).max(4).default([]),
+  })).max(PROVIDER_CREDENTIAL_DIRS_MAX, `at most ${PROVIDER_CREDENTIAL_DIRS_MAX} credential folders per plugin: the operator reads each one before accepting it`).default([]),
   /**
    * The backend ids a provider SHIPPED IN THE RELEASE brings, and what the product reads of each
    * before the plugin runs: the binary to look for, its sign-in folders, the first-run card, the
@@ -854,6 +933,10 @@ function kindMismatch(manifest: PluginManifest): string | null {
     if (!manifest.permissions.includes('backends:register')) {
       return '`kind: provider` needs the permission `backends:register` — a provider that cannot register a backend is not one.';
     }
+    const dirs = manifest.provider?.credentialDirs.length ?? 0;
+    if (dirs > PROVIDER_CREDENTIAL_DIRS_LEGACY_MAX && manifest.apiVersion < PROVIDER_CREDENTIAL_DIRS_API_VERSION) {
+      return `\`provider.credentialDirs\` lists ${dirs} folders; more than ${PROVIDER_CREDENTIAL_DIRS_LEGACY_MAX} needs \`apiVersion: ${PROVIDER_CREDENTIAL_DIRS_API_VERSION}\` or later.`;
+    }
   } else if (manifest.provider) {
     return '`provider` is read only for `kind: provider`.';
   }
@@ -1079,6 +1162,15 @@ export function readManifest(
   }
   if (manifest.webhooks?.length && !manifest.permissions.includes('webhooks:receive')) {
     return fail('manifest', '`webhooks` requires permission `webhooks:receive`');
+  }
+  // `ctx.forge` is contract 19: a manifest written for an older one cannot know it.
+  const forge = manifest.permissions.find((permission) => permission === 'forge:read' || permission === 'forge:propose');
+  if (forge && manifest.apiVersion < FORGE_API_VERSION) {
+    return fail('manifest', `permission \`${forge}\` needs \`apiVersion: ${FORGE_API_VERSION}\` or later`);
+  }
+  // `ctx.fetchPublicImage` is contract 20: a manifest written for an older one cannot know it.
+  if (manifest.permissions.includes('http:public-images') && manifest.apiVersion < PUBLIC_IMAGES_API_VERSION) {
+    return fail('manifest', `permission \`http:public-images\` needs \`apiVersion: ${PUBLIC_IMAGES_API_VERSION}\` or later`);
   }
   // A format other than `standard` is contract 8: a daemon that predates it
   // refuses the manifest on its apiVersion, with a message naming the cause.

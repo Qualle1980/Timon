@@ -976,6 +976,12 @@
   },
   "appearance": {
     "title": "Darstellung",
+    "zoomTitle": "Oberflächengröße",
+    "zoomHint": "Vergrößert oder verkleinert Text und Bedienelemente in allen Timon-Fenstern auf diesem Computer. Tastenkürzel: Strg und +, Strg und − sowie Strg und 0 zum Zurücksetzen; unter macOS bei allen dreien Cmd statt Strg. Unter Windows und Linux auch Strg und Mausrad.",
+    "zoomIn": "Größer",
+    "zoomOut": "Kleiner",
+    "zoomReset": "Zurücksetzen",
+    "zoomError": "Die Oberflächengröße konnte nicht geändert werden.",
     "theme": "Design",
     "layout": "Layout",
     "themeHint": "Farbtokens für dieses Konto.",
@@ -1007,7 +1013,9 @@
     "glassTintReset": "Flächenfarbe",
     "glassTuningReset": "Standard für Unschärfe und Transparenz",
     "glassTuningTitle": "Glas-Feinabstimmung",
-    "glassTuningHint": "Unschärfe, Transparenz und Farbe des Glases, für alles zugleich oder Zone für Zone.",
+    "glassTuningAdjust": "Anpassen",
+    "glassTuningClose": "Fertig",
+    "glassTuningStatus": "Unschärfe {blur} px · Transparenz {transparency} %",
     "glassZones": {
       "general": "Allgemein",
       "chrome": "Rahmen",
@@ -1015,18 +1023,10 @@
       "widgets": "Widgets",
       "bubbles": "Blasen"
     },
-    "glassZoneOwn": "Eigens abgestimmt",
-    "glassZoneHints": {
-      "general": "Was jede Zone nutzt, solange sie nicht eigens abgestimmt ist.",
-      "chrome": "Obere Leiste, Seitenmenü und die Abstände zwischen Inseln.",
-      "islands": "Die Milchglasplatte jeder Insel, getrennt vom Rahmen weichgezeichnet.",
-      "widgets": "Widget-Karten, die Lesespalte des Chats und Pop-ups.",
-      "bubbles": "Chatnachrichten."
-    },
     "glassZoneFollow": "Der allgemeinen Abstimmung folgen",
+    "glassZoneFollows": "Folgt „Allgemein“",
     "glassFloor": "Lesbarkeitsuntergrenze",
     "glassFloorOff": "Aus",
-    "glassFloorHint": "Die minimale Deckkraft von Inseln, Widgets und Blasen, unabhängig von ihrer Transparenz, damit Text auf hellem Hintergrundbild lesbar bleibt.",
     "glassProfiles": {
       "title": "Glasprofile",
       "hint": "Der ganze Glas-Look unter einem Namen: Schalter, Bereich, Abstimmung jeder Zone und Lesbarkeitsuntergrenze. Gespeicherte Profile erscheinen auch im Menü „Oberfläche anpassen“.",
@@ -1785,8 +1785,12 @@
     "interruptionUnknown": "Mission beendet: Ursache unbestimmt (kein verwertbares Signal)",
     "interruptionDefault": "Mission unterbrochen",
     "runBy": {
-      "label": "ausgeführt von {agent}",
+      "assigned": "zugewiesen an {named}",
       "title": "Zugewiesen an {named}, ausgeführt von {agent}: {reason}",
+      "titlePlanned": "Zugewiesen an {named}, wird ausgeführt von {agent}: {reason}",
+      "detail": "Ausgeführt von {agent}",
+      "detailPlanned": "Wird ausgeführt von {agent}",
+      "on": "{agent} mit {model}",
       "reasonPinned": "das Projekt heftet diese Rolle an {agent} (roles.json)",
       "reasonMissing": "{named} existiert nicht",
       "reasonOtherProject": "{named} gehört nicht zum Projekt der Aufgabe",
@@ -1843,7 +1847,12 @@
       "openMission": "Mission öffnen",
       "stop": "Mission stoppen",
       "stopConfirm": "Die Mission dieser Aufgabe stoppen?",
-      "stopFailed": "Die Mission konnte nicht gestoppt werden (HTTP {status})."
+      "stopFailed": "Die Mission konnte nicht gestoppt werden (HTTP {status}).",
+      "underMinute": "< 1 Min.",
+      "pendingPermission": "Wartet seit {age} auf eine Berechtigung ({tool})",
+      "pendingQuestion": "Wartet seit {age} auf eine Antwort",
+      "pendingDeadline": "automatische Ablehnung in {left}",
+      "pendingOthers": "{count, plural, one {# weitere Karte wartet} other {# weitere Karten warten}}"
     }
   },
   "agentsPage": {
@@ -2576,9 +2585,17 @@
       "title": "Dateien",
       "description": "Dateien im Arbeitsordner des Projekts durchsuchen und bearbeiten."
     },
-    "git": {
-      "title": "Git",
-      "description": "Branches, Commit-Graph und Veröffentlichung des Projekts: Branch wechseln, Verlauf und Worktrees ansehen, pushen."
+    "gitBranches": {
+      "title": "Branches",
+      "description": "Arbeitsverzeichnis und Branches des Repositorys: Änderungen ansehen, Branch wechseln."
+    },
+    "gitGraph": {
+      "title": "Graph",
+      "description": "Der Commit-Graph des Repositorys mit seinen Branches und Worktrees."
+    },
+    "gitPublish": {
+      "title": "Veröffentlichen",
+      "description": "Stand der Veröffentlichung des Repositorys: Remote, zu pushende Commits, Push und Fetch."
     },
     "agentTasks": {
       "title": "Aufgabenliste des Agenten",
@@ -2825,6 +2842,7 @@
     "notInLicence": "Nicht in deiner Lizenz enthalten",
     "coreLocked": "Kernmodul — der Daemon läuft nicht ohne es.",
     "themeLocked": "Trägt alle Farbtokens — ohne es hätte die App keine Palette. Ändere das Design unter Darstellung.",
+    "layoutLocked": "Zeichnet die gesamte Oberfläche — ohne es bliebe die App leer. Ändere das Layout unter Darstellung.",
     "toggleFailed": "„{plugin}“ konnte nicht geändert werden",
     "toggleFailedStatus": "Der Daemon hat die Änderung abgelehnt (HTTP {status}).",
     "toggleForbidden": "Dein Konto darf dieses Plugin nicht ändern.",
@@ -3102,8 +3120,8 @@
     "local_free": "Auf diesem Rechner ist keine Lizenz zu verwalten.",
     "client_upgrade_required": "Aktualisiere Timon auf eine unterstützte Version und versuche es dann erneut.",
     "plugin_composition_fixed": "Dieses Angebot hat eine feste Plugin-Zusammenstellung. Konfiguriere die enthaltenen Plugins oder steige um, um sie zu ändern.",
-    "single_superadmin_required": "Diese Lizenz erlaubt ein aktives Konto, und das muss ein Superadmin sein.",
-    "free_incompatible": "Diese Lizenz kann auf die aktuelle Installation nicht angewendet werden. Behalte einen aktiven Superadmin, deaktiviere die anderen Konten und versuche es erneut. Deine Daten und deine aktuelle Lizenz wurden behalten.",
+    "single_superadmin_required": "Diese Lizenz erlaubt nur ein aktives Konto, und es muss ein Superadmin sein.",
+    "free_incompatible": "Diese Lizenz kann auf die aktuelle Installation nicht angewendet werden. Behalte einen aktiven Superadmin, deaktiviere die anderen Konten und versuche es erneut. Deine Daten und deine aktuelle Lizenz bleiben erhalten.",
     "license_changed": "Die Lizenz hat sich während dieser Anfrage geändert. Lade neu und versuche es erneut.",
     "activation_key_missing": "Auf diesem Gerät ist kein Aktivierungsschlüssel gespeichert. Nutze dein Lizenzkonto oder wende dich an den Support, um ihn freizugeben.",
     "deactivate": "Diesen Rechner deaktivieren",

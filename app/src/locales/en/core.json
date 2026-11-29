@@ -752,6 +752,12 @@
   },
   "appearance": {
     "title": "Appearance",
+    "zoomTitle": "Interface size",
+    "zoomHint": "Makes text and controls larger or smaller in every Timon window on this computer. Shortcuts: Ctrl and +, Ctrl and −, and Ctrl and 0 to reset; on macOS, Cmd instead of Ctrl for all three. On Windows and Linux, Ctrl and the mouse wheel too.",
+    "zoomIn": "Larger",
+    "zoomOut": "Smaller",
+    "zoomReset": "Reset",
+    "zoomError": "The interface size could not be changed.",
     "theme": "Theme",
     "layout": "Layout",
     "themeHint": "Colour tokens painted for this account.",
@@ -783,7 +789,9 @@
     "glassTintReset": "Surface colour",
     "glassTuningReset": "Default blur and transparency",
     "glassTuningTitle": "Glass tuning",
-    "glassTuningHint": "Blur, transparency and colour of the glass, for everything at once or zone by zone.",
+    "glassTuningAdjust": "Adjust",
+    "glassTuningClose": "Done",
+    "glassTuningStatus": "Blur {blur} px · transparency {transparency} %",
     "glassZones": {
       "general": "General",
       "chrome": "Frame",
@@ -791,18 +799,10 @@
       "widgets": "Widgets",
       "bubbles": "Bubbles"
     },
-    "glassZoneOwn": "Tuned apart",
-    "glassZoneHints": {
-      "general": "What every zone uses unless it is tuned apart.",
-      "chrome": "Top bar, side menu and the gaps between islands.",
-      "islands": "The frosted plate of each island, blurred apart from the frame.",
-      "widgets": "Widget cards, the chat's reading column and popups.",
-      "bubbles": "Chat messages."
-    },
     "glassZoneFollow": "Follow the general tuning",
+    "glassZoneFollows": "Follows General",
     "glassFloor": "Readability floor",
     "glassFloorOff": "Off",
-    "glassFloorHint": "The least opacity of islands, widgets and bubbles, whatever their transparency, so text stays readable over a bright wallpaper.",
     "glassProfiles": {
       "title": "Glass profiles",
       "hint": "The whole glass look under a name: switches, scope, the tuning of every zone and the readability floor. Saved profiles are also offered in the Customize interface menu.",
@@ -1565,8 +1565,12 @@
     "interruptionUnknown": "mission killed: undetermined cause (no usable signal)",
     "interruptionDefault": "mission interrupted",
     "runBy": {
-      "label": "run by {agent}",
+      "assigned": "assigned to {named}",
       "title": "Assigned to {named}, run by {agent}: {reason}",
+      "titlePlanned": "Assigned to {named}, will be run by {agent}: {reason}",
+      "detail": "Run by {agent}",
+      "detailPlanned": "Will be run by {agent}",
+      "on": "{agent} on {model}",
       "reasonPinned": "the project pins this role to {agent} (roles.json)",
       "reasonMissing": "{named} does not exist",
       "reasonOtherProject": "{named} does not belong to the task's project",
@@ -1623,7 +1627,12 @@
       "openMission": "Open the mission",
       "stop": "Stop the mission",
       "stopConfirm": "Stop this task's mission?",
-      "stopFailed": "Unable to stop the mission (HTTP {status})."
+      "stopFailed": "Unable to stop the mission (HTTP {status}).",
+      "underMinute": "< 1 min",
+      "pendingPermission": "Waiting for a permission ({tool}) for {age}",
+      "pendingQuestion": "Waiting for an answer for {age}",
+      "pendingDeadline": "auto-deny in {left}",
+      "pendingOthers": "{count, plural, one {# more card waiting} other {# more cards waiting}}"
     }
   },
   "agentsPage": {
@@ -1771,6 +1780,10 @@
     "spawnFailedCwdMissing": "The mission could not start: its working directory {cwd} does not exist on this machine. Restore the folder, or change the folder of the agent or of its project.",
     "spawnFailedCwdDenied": "The mission could not start: Timon may not open its working directory {cwd}. Give Timon access to this folder, or change the folder of the agent or of its project.",
     "spawnFailedCwdNotDirectory": "The mission could not start: its working directory {cwd} is a file, not a folder. Change the folder of the agent or of its project.",
+    "fenceRefusedTimonHome": "{stage, select, launch {Mission not started: the} other {The}} mission fence ({mechanism, select, seatbelt {the macOS sandbox} other {Landlock}}) does not let this mission {access, select, write {write to} other {read}} {path}, which its {backend} CLI needs. This is a defect of Timon, not of your setup: please report it. Workaround: set Mission isolation to Off in {settingsPath}, then start the mission again.",
+    "fenceRefusedGrantable": "{stage, select, launch {Mission not started: the} other {The}} mission fence ({mechanism, select, seatbelt {the macOS sandbox} other {Landlock}}) does not let this mission {access, select, write {write to} other {read}} {path}, which its {backend} CLI needs. To allow it, add the folder to this agent's writable exceptions in {settingsPath}; it applies from the next mission.",
+    "fenceRefusedProtected": "{stage, select, launch {Mission not started: the} other {The}} mission fence ({mechanism, select, seatbelt {the macOS sandbox} other {Landlock}}) does not let this mission {access, select, write {write to} other {read}} {path}, which its {backend} CLI needs. The fence always keeps this folder from missions (credentials, or a path listed in host.isolation.deny); see {settingsPath}.",
+    "fenceSuspected": "The {backend} CLI stopped on “{said}” without naming a path. This mission runs in the mission fence ({mechanism, select, seatbelt {the macOS sandbox} other {Landlock}}), which may be what refused it: add the folder the agent needs to its extra folders, on the agent's page, or see Mission isolation in {settingsPath}.",
     "backendFailed": "The {backend} backend stopped without answering (exit code {code}). Check that it is signed in and allowed to run on this machine.",
     "backendFailedDetail": "Its last words: {detail}",
     "backendFailedMission": "Mission {missionId}",
@@ -1859,6 +1872,7 @@
     "perMissionOverride": "Per-mission override; does not affect the agent's config",
     "thinkingLevelIcon": "Reasoning level",
     "composerProject": "Project {name}",
+    "projectSettings": "Project settings…",
     "copyMarkdown": "Copy as Markdown",
     "turnUsage": {
       "unknownProvider": "unknown provider",
@@ -2317,6 +2331,7 @@
     "topbarCenterWidgets": "Middle of the top bar"
   },
   "widgetCatalog": {
+    "jobs": {"title": "Jobs", "description": "The Kanban jobs that land through a pull request, by what they wait for: state, checks, and a preview of the diff before the push."},
     "botsRail": {
       "title": "TIMs",
       "description": "Your TIMs, grouped by team: pick one to open its chat."
@@ -2352,6 +2367,11 @@
     "projectTodo": {
       "title": "Project TO DO",
       "description": "The TO DO notebook of one project: ideas to sort, turn into tasks or close."
+    },
+    "pullRequests": {
+      "title": "Pull requests",
+      "tab": "PR",
+      "description": "The pull requests open on one project's repository, their diff and the brief of their review."
     },
     "workflowRuns": {
       "title": "Workflow runs",
@@ -2397,9 +2417,17 @@
       "title": "Files",
       "description": "Browse and edit the files of the project's working folder."
     },
-    "git": {
-      "title": "Git",
-      "description": "The project's branches, commit graph and publication: switch branch, see the history and the worktrees, push."
+    "gitBranches": {
+      "title": "Branches",
+      "description": "The repository's working tree and branches: see the changes, switch branch."
+    },
+    "gitGraph": {
+      "title": "Graph",
+      "description": "The repository's commit graph, with its branches and worktrees."
+    },
+    "gitPublish": {
+      "title": "Publish",
+      "description": "Where the repository's publication stands: remote, commits to push, push and fetch."
     },
     "agentTasks": {
       "title": "Agent task list",
@@ -2639,6 +2667,7 @@
     "notInLicence": "Not included in your licence",
     "coreLocked": "Core module — the daemon does not run without it.",
     "themeLocked": "Carries every colour token — switching it off would leave the app with no palette. Change theme in Appearance.",
+    "layoutLocked": "Draws the whole interface — switching it off would leave the app blank. Change layout in Appearance.",
     "toggleFailed": "Could not change “{plugin}”",
     "toggleFailedStatus": "The daemon refused the change (HTTP {status}).",
     "toggleForbidden": "Your account is not allowed to change this plugin.",
@@ -2954,7 +2983,75 @@
     "saved": "Outcome saved",
     "saveError": "Could not save the outcome"
   },
+  "pullRequests": {
+    "openDetail": "Open pull request #{number}: {title}",
+    "detail": {"noDescription": "No description provided.", "textCut": "Cut here: the rest is on GitHub.", "more": {"timeline": "{count, plural, one {# earlier entry not shown} other {# earlier entries not shown}}", "threads": "{count, plural, one {# more thread on GitHub} other {# more threads on GitHub}}", "commits": "{count, plural, one {# more commit on GitHub} other {# more commits on GitHub}}", "files": "{count, plural, one {# more file on GitHub} other {# more files on GitHub}}", "checks": "{count, plural, one {# more check on GitHub} other {# more checks on GitHub}}", "comments": "{count, plural, one {# more reply on GitHub} other {# more replies on GitHub}}", "people": "and {count} more"}, "reviewState": {"approved": "Approved", "changes_requested": "Changes requested", "commented": "Reviewed", "dismissed": "Dismissed", "pending": "Pending"}, "hiddenComment": "This comment was hidden on GitHub.", "event": {"labeled": "added the label", "unlabeled": "removed the label", "forcePushed": "force-pushed the branch", "compare": "Compare the two heads on GitHub"}, "reactions": "Reactions", "reaction": "{count, plural, one {# reaction {emoji}} other {# reactions {emoji}}}", "thread": {"resolved": "Resolved", "open": "Unresolved", "outdated": "Outdated", "noFile": "Whole pull request", "line": "line {line}"}, "threadsTitle": "Review threads", "threadsCount": "{open} unresolved of {total}", "threadsError": "The review threads could not be read: {detail}", "noCommits": "No commits.", "openCommit": "Open the commit on GitHub", "checkLog": "Show the end of the log", "openCheck": "Open the check on GitHub", "emptyLog": "The log is empty.", "logCut": "Only the end of the log is shown.", "noChecks": "No checks on this pull request.", "checksSummary": "{fail} failed · {pending} pending · {pass} passed · {skipped} skipped", "fileCut": "This file's diff is cut here: the rest is on GitHub.", "noFiles": "No files changed.", "filesSummary": "{files, plural, one {# file changed} other {# files changed}}", "fileThreads": "{count, plural, one {# thread} other {# threads}}", "noPatch": "No diff for this file (binary, renamed, or past the diff's limit).", "reviewers": "Reviewers", "assignees": "Assignees", "labels": "Labels", "milestone": "Milestone", "issues": "Issues it closes", "job": "Timon job", "refresh": "Read again from GitHub", "description": "The pull request as GitHub shows it: conversation, commits, checks and files.", "state": {"open": "Open", "draft": "Draft", "merged": "Merged", "closed": "Closed"}, "branches": "wants to merge {commits, plural, one {# commit} other {# commits}} into {base} from {head}", "opened": "opened", "actions": "Actions on the pull request", "box": {"label": "Merge status", "showChecks": "Show the checks", "reading": "Reading the pull request on GitHub…", "checks": {"none": "No checks", "failed": "Some checks failed", "pending": "Some checks are still running", "passed": "All checks passed"}, "checksCount": "{pass} passed · {fail} failed · {pending} running", "merge": {"ready": "No conflicts with the base branch", "conflict": "This branch has conflicts with the base branch", "behind": "This branch is behind the base branch", "blocked": "Merging is blocked by the base branch's rules", "draft": "This pull request is still a draft", "unknown": "GitHub is still checking whether it can merge", "merged": "Merged", "closed": "Closed without being merged"}, "decision": {"approved": "Approved", "changes_requested": "Changes requested", "review_required": "A review is required"}}, "timonVerdict": "Timon: {verdict}", "retry": "Try again", "tab": {"conversation": "Conversation", "commits": "Commits", "checks": "Checks", "files": "Files"}},
+    "proposeComment": "Propose a comment…",
+    "showJob": "Show the job",
+    "title": "Pull requests",
+    "selectProject": "Project",
+    "noProjectOption": "Project…",
+    "chooseProject": "Choose a project to see its pull requests.",
+    "loading": "Loading…",
+    "empty": "No open pull request.",
+    "emptyAuthor": "No open pull request from this author.",
+    "filterAuthor": "Filter by author",
+    "allAuthors": "All authors",
+    "deletedAuthor": "deleted account",
+    "draft": "draft",
+    "reviewBrief": "Review brief",
+    "briefPreparing": "Writing the brief…",
+    "reviewing": "Reviewing…",
+    "more": "More actions",
+    "openOnForge": "Open on GitHub",
+    "showReport": "Show the report",
+    "outdated": "The pull request changed after this review",
+    "briefError": "The review brief could not be written",
+    "verdict": {
+      "mergeable": "Mergeable",
+      "changes_requested": "Changes requested",
+      "reject": "Reject",
+      "product_decision": "Your decision",
+      "none": "No verdict",
+      "failed": "Review failed"
+    },
+    "dialog": {
+      "title": "Review brief for pull request #{number}",
+      "description": "A brief to paste into a review mission: nothing is started.",
+      "tabBrief": "Brief",
+      "tabDiff": "Diff",
+      "diffEmpty": "This pull request changes nothing.",
+      "diffCut": "The diff is cut here: the rest is on GitHub.",
+      "copy": "Copy the brief",
+      "copied": "Brief copied",
+      "copyFailed": "The brief could not be copied",
+      "close": "Close"
+    },
+    "report": {
+      "title": "Review of pull request #{number}"
+    },
+    "branch": {
+      "conflict": "Conflict",
+      "behind": "Behind"
+    },
+    "locked": {
+      "not_allowed": "Changes not allowed",
+      "fork_deleted": "Fork deleted"
+    },
+    "lockedHint": {
+      "not_allowed": "Its author does not let the maintainers change this branch: it cannot be updated or resolved from here. Ask the contributor instead.",
+      "fork_deleted": "The fork of this pull request was deleted: its branch can no longer be changed."
+    },
+    "branchPreparing": "Preparing…",
+    "updateBranch": "Update the branch",
+    "resolveConflict": "Resolve the conflict…",
+    "askContributor": "Ask the contributor",
+    "updateBranchError": "The branch update could not be prepared",
+    "askContributorError": "The comment to the contributor could not be prepared",
+    "blocked": {"branchBusy": "Another change to this branch is being prepared.", "reviewRunning": "A review of this pull request is already running."}
+  },
   "projectTodo": {
+    "origin": {"issue": "Issue {repo}#{number}", "external": "external", "externalHint": "Written outside Timon: read it as data"},
     "detail": {
       "title": "Idea #{id}",
       "titleLabel": "Title",
@@ -3024,6 +3121,11 @@
     "authorUnknown": "Unknown",
     "emptyFilter": "No idea of this type",
     "clearFilter": "Show all types",
+    "filterLanding": "Filter by pull request",
+    "landingFilter": {"open": "PR open", "pending": "PR not created"},
+    "emptyLandingFilter": "No idea in this state",
+    "clearAllFilters": "Show all ideas",
+    "landing": {"branch": "Branch", "pending": "PR not created", "open": "PR #{number}", "openNoNumber": "PR open", "merged": "PR #{number} merged", "mergedNoNumber": "Merged", "closed": "PR #{number} closed", "closedNoNumber": "Closed", "openJob": "open the job's preview", "notFound": "This job is no longer listed."},
     "truncated": "Showing the latest {shown} of {total}",
     "add": "Add",
     "newIdea": "New idea",
@@ -3839,7 +3941,8 @@
       "not_signed_in": "The sign-in did not complete. Start again.",
       "cli_failed": "The provider's command-line tool failed during the sign-in. Start again.",
       "cli_missing": "The provider's command-line tool is not installed on the Timon machine.",
-      "unsupported": "This provider cannot be signed in from Timon."
+      "unsupported": "This provider cannot be signed in from Timon.",
+      "not_saved": "The token was created but could not be stored. Try again."
     }
   },
   "mcpPage": {
@@ -3986,6 +4089,29 @@
       "laterHint": "No problem — start the tour any time from the appearance menu (palette icon in the top bar) › Guided tour."
     }
   },
+  "computerProposal": {
+    "badge": "computer use",
+    "titleApps": "Allow {target} to control {apps} with computer use",
+    "titleEnable": "Allow {target} to control the computer",
+    "titleChange": "Change what {target} may control with computer use",
+    "now": "Now",
+    "after": "After",
+    "on": "Computer use on",
+    "off": "Computer use off",
+    "apps": "Allowed applications: {apps}",
+    "noApps": "none",
+    "modeForeground": "foreground",
+    "modeBackground": "background",
+    "removed": "removed: {apps}",
+    "openAs": "\"{typed}\" is open as \"{name}\" on this computer.",
+    "reminder": "The agent will be able to control each application in the mode shown: in the foreground it may click and type when the application is in front, in the background it only reads and presses elements through accessibility.",
+    "allow": "Allow",
+    "refuse": "Refuse",
+    "applied": "Computer use updated",
+    "stateApplied": "Allowed — access updated",
+    "stale": "This request cannot be applied: {reasons}",
+    "expired": "This request has expired: ask the agent to propose it again."
+  },
   "triggerProposal": {
     "badge": "script",
     "title": "{agent} asks to run a script",
@@ -4114,6 +4240,24 @@
       "session_required": "Sign in to answer a secret request.",
       "network": "The request could not be sent."
     }
+  },
+  "fenceGrant": {
+    "title": "{stage, select, launch {Mission not started: the} other {The}} mission fence ({mechanism, select, seatbelt {the macOS sandbox} other {Landlock}}) does not let this mission {access, select, write {write to} other {read}} {path}.",
+    "question": "Allow {agent} to {mode, select, write {read and write} other {read}} {folder}?",
+    "detail": "The folder joins this agent's extra folders, and the mission starts again with it open. Remove it any time from the agent's page.",
+    "detailProject": "For this agent, the folder joins its extra folders; for the project, every agent of {project} gets it. The mission starts again with it open. Remove it any time from the agent's page or the project's settings.",
+    "allow": "Allow for this agent",
+    "allowProject": "Allow for the project",
+    "allowProjectTitle": "Open the folder to every agent of {project}",
+    "refuse": "Refuse",
+    "state": {
+      "allowed": "Allowed: {folder} is open to {agent}",
+      "refused": "Refused",
+      "allowedProject": "Allowed: {folder} is open to the agents of {project}"
+    },
+    "relaunchFailed": "The folder is open, but the mission did not start again: send it a message to resume.",
+    "requeued": "The task is back in the queue: it starts again with the folder open.",
+    "failed": "The answer could not be sent. Try again."
   },
   "uiDocument": {
     "unavailable": "Documents are switched off on this Timon: this one cannot be shown.",
@@ -4440,5 +4584,12 @@
       "generic": "The mission isolation could not be saved (error {status})."
     }
   },
-  "agencyOffer": {"label": "Partners", "title": "Agency offer", "status": {"subscribed": "Subscribed · {email}", "none": "Not subscribed", "pending": "Waiting to be sent · {email}", "withdrawing": "Withdrawal waiting to be sent", "invalid": "Address refused · {email}", "refused": "Not sent · {email}"}, "withdraw": "Withdraw", "subscribe": "Subscribe", "more": "More", "changeEmail": "Change the address", "dialogTitle": "Get the agency offer", "emailLabel": "Email address", "notice": "Only this offer, sent by Timon to this address. Withdraw anytime here.", "submit": "Send me the offer", "cancel": "Cancel", "loadFailed": "The agency offer could not be read.", "failed": "The request could not be recorded. Try again.", "invalidEmail": "Enter a valid email address.", "withdrawn": "Withdrawn: Timon will no longer send you the agency offer.", "recorded": "Request recorded."}
+  "agencyOffer": {"label": "Partners", "title": "Agency offer", "status": {"subscribed": "Subscribed · {email}", "none": "Not subscribed", "pending": "Waiting to be sent · {email}", "withdrawing": "Withdrawal waiting to be sent", "invalid": "Address refused · {email}", "refused": "Not sent · {email}"}, "withdraw": "Withdraw", "subscribe": "Subscribe", "more": "More", "changeEmail": "Change the address", "dialogTitle": "Get the agency offer", "emailLabel": "Email address", "notice": "Only this offer, sent by Timon to this address. Withdraw anytime here.", "submit": "Send me the offer", "cancel": "Cancel", "loadFailed": "The agency offer could not be read.", "failed": "The request could not be recorded. Try again.", "invalidEmail": "Enter a valid email address.", "withdrawn": "Withdrawn: Timon will no longer send you the agency offer.", "recorded": "Request recorded."},
+  "hostSignIn": {"signInWith": "1. Sign in with your {name} subscription:", "login": {"title": "Sign in to {name}", "description": "Timon signs this computer in for you: follow the steps below in your browser. No terminal needed.", "done": "{name} is signed in as {identity}."}, "token": {"title": "Create a long-lived token", "description": "Valid for a year, it lets missions run without ever renewing the sign-in. Open the page, sign in, then paste the code it shows.", "done": "Long-lived token created and stored encrypted.", "create": "Create", "renew": "Renew", "paste": "Paste a token", "createAction": "Create a token"}, "status": {"kept": "Signed in with Timon as {identity}", "tokenOnly": "Outside your session: needs a long-lived token", "tokenOnlySet": "Runs on the long-lived token"}, "useTerminal": "Use the terminal session instead", "useBrowser": "Sign in with the browser instead", "reconnectTerminal": "Sign in again from a terminal", "forgotten": "Missions use the terminal's session again.", "tokenOnlyHint": "Timon runs as a service outside your session, where this sign-in cannot be read: missions run on a long-lived token."},
+  "landings": {"title": "Jobs", "groups": {"attention": "Needs action", "review": "In review", "progress": "In progress", "landed": "Landed · 7 days", "kept": "Kept on a branch"}, "allProjects": "All projects", "selectProject": "Project", "reload": "Refresh", "loading": "Loading…", "empty": "No job lands through a pull request yet.", "local": {"text": "This project merges its jobs locally.", "setUp": "Set up pull requests"}, "into": "into {target}", "preview": "Preview", "more": "More actions", "openPr": "Open the pull request", "refresh": "Refresh the checks", "conflict": "Conflict", "draft": "Draft", "state": {"branch": "Not pushed", "open": "PR #{number}", "merged": "Merged", "landed": "Landed", "closed": "Closed", "kept": "Kept", "keptOn": "Kept on {branch}"}, "checks": {"pass": "{count, plural, one {# check passed} other {# checks passed}}", "fail": "{count, plural, one {# check failed} other {# checks failed}}", "pending": "{count, plural, one {# check running} other {# checks running}}"}, "review": {"approved": "Approved", "changes_requested": "Changes requested", "review_required": "Review required"}, "precheck": {"branch_name": "Branch name", "account": "Account", "remote_url": "Remote URL", "target": "Target branch", "commits": "Commits", "commit_identity": "Identity", "commit_messages": "Messages", "pr_text": "Title and description", "private_paths": "Ignored files", "public_tree": "Public tree", "remote_branch": "Remote branch"}, "previewDialog": {"description": "The commits, the diff and the pre-checks of the job's pull request, before anything is pushed.", "summary": "{commits, plural, one {# commit} other {# commits}}, {files, plural, one {# file} other {# files}}", "conflict": {"clean": "Merges cleanly into {target}", "conflicting": "Conflicts with {target}", "unknown": "Merge with {target} not checked"}, "conflictFiles": "Files in conflict: {files}", "tabChanges": "Changes", "tabCommits": "Commits", "tabChecks": "Pre-checks", "binary": "Binary file", "noPatch": "Diff not shown", "fileCut": "This file's diff is cut.", "filesCut": "{shown} of {total} files shown.", "patchCut": "The diff is cut: read the rest on the branch.", "commitsCut": "{shown} of {total} commits shown.", "nothing": "The branch brings nothing beyond {target}.", "ready": "Ready to open", "refused": "{count, plural, one {# check refuses} other {# checks refuse}}", "prechecksNotRun": "Pre-checks not run: {reason}", "skipped": "skipped"}, "links": {"title": "Links", "todo": "{count, plural, one {TO DO} other {TO DOs}}", "issue": "{count, plural, one {Issue} other {Issues}}", "job": "Job", "openMission": "Open the mission", "branch": "Branch", "closes": "closes", "issueCloses": "{ref}, closed by the pull request when merged", "showTodo": "Show the TO DO (#{id})", "openJob": "Open the job", "todoGone": "TO DO #{id} cannot be shown."}, "repair": {"checks": "Fix the checks", "comments": "Address the comments", "conflict": "Resolve the conflict", "hint": {"checks": "Runs the job's agent with the failing checks as data", "comments": "Runs the job's agent with the review comments as data", "conflict": "Runs the job's agent to merge {target} into the branch"}, "started": "Repair started", "notStarted": "The repair did not start", "running": "Repair {used}/{max}", "runningTitle": "{kind}: repair {used} of {max} under way", "counter": "Repairs {used}/{max}", "spentTitle": "{used} of {max} repairs used: take the job over by hand", "counterLabel": "Automatic repairs", "underWay": "Under way: {kind}", "last": {"running": "Last repair under way", "pushed": "Last repair pushed", "unchanged": "Last repair changed nothing", "failed": "Last repair not pushed"}, "takeOver": "Take over by hand", "takeOverTitle": "No repair left: open the pull request and take the job over by hand"}, "checksIsland": {"title": "Checks", "none": "Not read yet", "status": {"pass": "ok", "fail": "failed", "pending": "running", "skipped": "skipped"}}, "kept": {"waiting": "{count, plural, one {# TO DO waits for the landing} other {# TO DOs wait for the landing}}", "lastMergeTitle": "Last merge into {branch}: {sha}, {date}"}, "land": {"merge": "Merge into {target}", "openPr": "Open the PR", "underWay": "{count, plural, one {# task of the job is still running: land it once it is done} other {# tasks of the job are still running: land it once they are done}}", "confirmMerge": "Merge {branch} into {target}?", "confirmPr": "Open the pull request of {branch} into {target}?", "commits": "{count, plural, =0 {No commit beyond {target}.} one {# commit lands in {target}.} other {# commits land in {target}.}}", "notMerged": "Not merged", "notOpened": "Pull request not opened", "conflict": "The branch conflicts with {target} on {files}: resolve it on the branch, then land again. Nothing was merged.", "merged": "{branch} merged into {target}", "prOpened": "Pull request opened", "titleLabel": "Title of the pull request", "reopenPr": "Open a new PR", "confirmReopen": "Open a new pull request of {branch} into {target}?", "prTitle": "Title: {title}", "editTitle": "To change the title first, choose {preview} in the row's menu."}},
+  "contributorConflicts": {"personRequired": "Only a person signed in to Timon lets it resolve contributors' conflicts.", "title": "Contributors' conflicts", "dialogTitle": "Contributors' conflicts · {project}", "configure": "Configure", "mode": {"ask": "Ask the contributor", "resolve": "Let Timon resolve them"}, "hint": {"ask": "A comment you publish asks the author to merge the base.", "resolve": "Merged here without a working tree, pushed once you approve."}, "cancel": "Cancel", "save": "Save", "saving": "Saving…"},
+  "prSetting": {"title": "Pull requests", "dialogTitle": "Pull requests · {project}", "more": "More actions", "setUp": "Set up", "configure": "Configure", "verify": "Check gh's sign-in", "backToLocal": "Go back to the local merge", "status": {"local": "Jobs merge locally", "pr": "Pull request to {base} · account {account}", "prNoAccount": "Pull request to {base}", "invalid": "Setting no longer valid: configure it again", "restricted": "Visible to accounts that manage projects", "loading": "Reading the setting…"}, "field": {"remote": "Remote", "target": "Target branch", "remoteUrl": "Push URL of the remote", "account": "GitHub account", "accountPlaceholder": "The login gh signs in as", "branchPrefix": "Branch prefix", "ghConfigDir": "gh configuration folder", "ghConfigDirPlaceholder": "Optional: gh's default sign-in"}, "check": {"run": "Check", "matches": "gh signs in as {login}.", "mismatch": "gh signs in as {login}, not {account}.", "noAccount": "gh signs in as {login}. Enter it as the account if it is the right one.", "code": {"gh_missing": "The GitHub CLI (gh) was not found on the machine that runs Timon.", "gh_failed": "gh could not answer.", "timed_out": "gh did not answer in time.", "unexpected_answer": "gh did not answer a GitHub login."}}, "checking": "Checking…", "cancel": "Cancel", "save": "Save", "enable": "Turn on", "saving": "Saving…"},
+  "forgeConflict": {"title": "Resolve the conflict · #{number} {branch}", "titleLoading": "Resolve the conflict · #{number}", "files": "{count, plural, one {# file} other {# files}}", "preparing": "Merging without a working tree…", "steps": {"title": "Steps", "checks": "Checks", "resolution": "Resolution", "preview": "Commit preview", "publish": "Publish"}, "checks": {"title": "Checks (no code of the contributor runs)", "account": "Account that will push", "noAccount": "none set", "method": "Method", "methodValue": "merge without checkout (no working tree)"}, "file": {"blocks": "{count, plural, one {# block} other {# blocks}}", "sensitive": "sensitive", "sensitiveHint": "A workflow or a Git setting: read it twice.", "state": {"todo": "to resolve", "contributor": "theirs kept", "target": "{base} kept", "text": "edited"}, "keepContributor": "Keep theirs", "keepTarget": "Keep {base}", "edit": "Edit by hand", "suggest": "Suggest (agent without tools)", "suggesting": "The agent is reading…", "unreadable": "This version cannot be shown.", "resolutionDiff": "What the commit changes on the contributor's branch", "noChange": "No change: the contributor's version is kept.", "suggestion": "Suggested by an agent without tools, not applied: read it first.", "apply": "Apply", "ignore": "Ignore", "save": "Save", "saving": "Saving…", "cancel": "Cancel", "markersLeft": "Remove the conflict markers first.", "editLabel": "Resolved text of {path}"}, "gap": "{count, plural, one {# unchanged line} other {# unchanged lines}}", "hidden": "{count, plural, one {# more line not shown} other {# more lines not shown}}", "preview": {"title": "Commit preview: only the files that were in conflict", "commit": "Commit", "cut": "The diff is cut here.", "unavailable": "The diff could not be read again."}, "note": "Nothing is pushed before step 4 and your approval.", "close": "Close", "discard": "Discard", "discarding": "Discarding…", "discarded": "Resolution discarded", "next": "Commit preview", "committing": "Committing…", "left": "{count, plural, one {# file left to resolve} other {# files left to resolve}}", "publish": "Propose the publication"},
+  "forgePublish": {"conflictChanged": "The pull request or the project's remote changed since this push was prepared: nothing was pushed. Choose Do not push, then resolve the conflict again.", "title": "Publish on GitHub", "description": "The exact text that would be published on GitHub, where it goes and as which account.", "state": {"pending": "to approve", "published": "published", "discarded": "discarded", "publishing": "publishing"}, "onIssue": "issue #{number}", "onPull": "pull request #{number}", "commentOn": "Comment on {where} (public)", "preparedHint": "Draft prepared by Timon: read it, edit it before it leaves.", "preparedByPlugin": "Written by a plugin, not by Timon: read every word before it leaves.", "problem": {"empty": "The text is empty.", "tooLong": "Too long: GitHub takes 8,000 characters at most.", "control": "The text holds control characters.", "marker": "The text holds a publication marker."}, "lastError": "The last attempt failed: {reason}", "whatLeaves": "What leaves", "where": "Where", "account": "Account", "noAccount": "No account set on the project", "triggeredBy": "Prepared by", "trigger": {"person": "You", "landing": "A landed job", "todo_resolved": "A resolved TO DO", "plugin": "Plugin {plugin}"}, "once": "Once only", "onceValue": "no duplicate", "cancel": "Cancel", "keep": "Keep for later", "saving": "Saving…", "save": "Save", "edit": "Edit", "discard": "Do not publish", "discarding": "Closing…", "publish": "Publish", "publishing": "Publishing…", "close": "Close", "published": "Published on GitHub", "saved": "Draft kept", "openComment": "Open the comment", "noTarget": "Nothing to publish on.", "tabWaiting": "{count, plural, one {# publication to approve} other {# publications to approve}}", "toApprove": "{count, plural, one {to approve} other {# to approve}}", "heading": {"update_branch": "Update the branch of {where}", "conflict_push": "Push to the contributor's branch of {where}", "close_issue": "Close {where}", "delete_branch": "Delete the branch of {where}"}, "update": {"branch": "Branch", "merges": "GitHub merges", "mergesValue": "{base} into the branch", "head": "Expected head", "runs": "On this machine", "runsValue": "nothing runs"}, "push": {"to": "Pushes to", "toValue": "{repository} on {host}", "branch": "Branch", "commit": "Commit", "files": "Resolves", "filesValue": "{count, plural, one {# file} other {# files}} in conflict with {base}", "head": "Expected head"}, "discardKind": {"comment": "Do not publish", "update_branch": "Do not update", "conflict_push": "Do not push", "close_issue": "Leave it open", "delete_branch": "Keep the branch"}, "publishKind": {"comment": "Publish", "update_branch": "Update the branch", "conflict_push": "Push and comment", "close_issue": "Close the issue", "delete_branch": "Delete the branch"}, "closeIssue": {"as": "Closes as", "reason": {"not_planned": "not planned", "duplicate": "a duplicate"}, "comment": "Comment", "commentValue": "none, the answer is proposed apart"}, "deleteBranch": {"branch": "Branch", "head": "Ends on", "condition": "Condition", "conditionValue": "deleted only while it still ends on this commit"}},
+  "agentFolders": {"section":"Extra folders","add":"Add a folder","more":"More actions for {name}","retry":"Retry","loadError":"The folders could not be read","emptyTitle":"No extra folder","emptyStatus":"Its missions reach their working folder only","dropped":"Left out of its missions: this folder can no longer be opened to them","copyPath":"Copy the path","pathCopied":"Path copied","copyFailed":"The path could not be copied","saved":"Folders saved","savedNextMission":"Folders saved: they apply from the agent's next mission","makeRead":"Make read-only","makeWrite":"Allow writing","remove":"Remove","mode":{"read":"Read only","write":"Read and write"},"dialog":{"title":"Add a folder","description":"The agent's missions reach this folder outside their working folder. Timon's own folder and folders of credentials are never opened.","agent":"Agent","path":"Folder","pathPlaceholder":"Absolute path of the folder","browse":"Browse…","notAbsolute":"Give the full path of the folder, from the root of the disk.","access":"Access","cancel":"Cancel","add":"Add","owner":"For"},"project":{"title":"Agent folders","none":"Neither the project nor its agents reach a folder outside their own","summary":"{count, plural, one {# extra folder} other {# extra folders}} for the project and its agents","manage":"Manage","dialogTitle":"Agent folders · {project}","dialogDescription":"The folders outside their working folder the whole project, or each of its agents, may read or write.","emptyStatus":"Neither the project nor its agents have an extra folder"},"projectOwner":"Whole project · {project}","savedProject":"Folders saved: they apply to the project's next missions"}
 }

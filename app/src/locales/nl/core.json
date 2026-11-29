@@ -975,6 +975,12 @@
   },
   "appearance": {
     "title": "Weergave",
+    "zoomTitle": "Interfacegrootte",
+    "zoomHint": "Maakt tekst en bedieningselementen groter of kleiner in alle Timon-vensters op deze computer. Sneltoetsen: Ctrl en +, Ctrl en −, en Ctrl en 0 om terug te zetten; op macOS Cmd in plaats van Ctrl bij alle drie. Op Windows en Linux ook Ctrl en het muiswiel.",
+    "zoomIn": "Groter",
+    "zoomOut": "Kleiner",
+    "zoomReset": "Herstellen",
+    "zoomError": "De interfacegrootte kon niet worden gewijzigd.",
     "theme": "Thema",
     "layout": "Indeling",
     "themeHint": "Kleurtokens voor dit account.",
@@ -1006,7 +1012,9 @@
     "glassTintReset": "Vlakkleur",
     "glassTuningReset": "Standaard vervaging en transparantie",
     "glassTuningTitle": "Glas afstellen",
-    "glassTuningHint": "Vervaging, transparantie en kleur van het glas, voor alles tegelijk of per zone.",
+    "glassTuningAdjust": "Aanpassen",
+    "glassTuningClose": "Klaar",
+    "glassTuningStatus": "Vervaging {blur} px · transparantie {transparency} %",
     "glassZones": {
       "general": "Algemeen",
       "chrome": "Omlijsting",
@@ -1014,18 +1022,10 @@
       "widgets": "Widgets",
       "bubbles": "Ballonnen"
     },
-    "glassZoneOwn": "Apart afgesteld",
-    "glassZoneHints": {
-      "general": "Wat elke zone gebruikt zolang ze niet apart is afgesteld.",
-      "chrome": "Bovenbalk, zijmenu en de ruimtes tussen eilanden.",
-      "islands": "De matglazen plaat van elk eiland, los van de omlijsting vervaagd.",
-      "widgets": "Widgetkaarten, de leeskolom van de chat en pop-ups.",
-      "bubbles": "Chatberichten."
-    },
     "glassZoneFollow": "Algemene afstelling volgen",
+    "glassZoneFollows": "Volgt Algemeen",
     "glassFloor": "Leesbaarheidsgrens",
     "glassFloorOff": "Uit",
-    "glassFloorHint": "De minimale dekking van eilanden, widgets en ballonnen, ongeacht hun transparantie, zodat tekst leesbaar blijft op een lichte achtergrond.",
     "glassProfiles": {
       "title": "Glasprofielen",
       "hint": "De hele glaslook onder een naam: schakelaars, bereik, de afstelling van elke zone en de leesbaarheidsgrens. Opgeslagen profielen verschijnen ook in het menu Interface aanpassen.",
@@ -1784,8 +1784,12 @@
     "interruptionUnknown": "missie beëindigd: oorzaak onbekend (geen bruikbaar signaal)",
     "interruptionDefault": "missie onderbroken",
     "runBy": {
-      "label": "uitgevoerd door {agent}",
+      "assigned": "toegewezen aan {named}",
       "title": "Toegewezen aan {named}, uitgevoerd door {agent}: {reason}",
+      "titlePlanned": "Toegewezen aan {named}, wordt uitgevoerd door {agent}: {reason}",
+      "detail": "Uitgevoerd door {agent}",
+      "detailPlanned": "Wordt uitgevoerd door {agent}",
+      "on": "{agent} met {model}",
       "reasonPinned": "het project zet deze rol vast op {agent} (roles.json)",
       "reasonMissing": "{named} bestaat niet",
       "reasonOtherProject": "{named} hoort niet bij het project van de taak",
@@ -1842,7 +1846,12 @@
       "openMission": "Missie openen",
       "stop": "Missie stoppen",
       "stopConfirm": "De missie van deze taak stoppen?",
-      "stopFailed": "Kan de missie niet stoppen (HTTP {status})."
+      "stopFailed": "Kan de missie niet stoppen (HTTP {status}).",
+      "underMinute": "< 1 min",
+      "pendingPermission": "Wacht al {age} op een toestemming ({tool})",
+      "pendingQuestion": "Wacht al {age} op een antwoord",
+      "pendingDeadline": "automatisch geweigerd over {left}",
+      "pendingOthers": "{count, plural, one {nog # kaart wacht} other {nog # kaarten wachten}}"
     }
   },
   "agentsPage": {
@@ -2569,9 +2578,17 @@
       "title": "Bestanden",
       "description": "De bestanden van de werkmap van het project doorbladeren en bewerken."
     },
-    "git": {
-      "title": "Git",
-      "description": "De branches, de commitgraaf en de publicatie van het project: van branch wisselen, de geschiedenis en worktrees bekijken, pushen."
+    "gitBranches": {
+      "title": "Branches",
+      "description": "De werkmap en de branches van de repository: wijzigingen bekijken, van branch wisselen."
+    },
+    "gitGraph": {
+      "title": "Graaf",
+      "description": "De commitgraaf van de repository, met zijn branches en worktrees."
+    },
+    "gitPublish": {
+      "title": "Publiceren",
+      "description": "Hoe de publicatie van de repository ervoor staat: remote, te pushen commits, push en fetch."
     },
     "agentTasks": {
       "title": "Takenlijst van de agent",
@@ -2818,6 +2835,7 @@
     "notInLicence": "Niet inbegrepen in je licentie",
     "coreLocked": "Kernmodule — de daemon draait niet zonder.",
     "themeLocked": "Bevat elk kleurtoken — uitzetten zou de app zonder palet laten. Wijzig het thema bij Weergave.",
+    "layoutLocked": "Tekent de hele interface — uitzetten zou de app leeg laten. Wijzig de indeling bij Weergave.",
     "toggleFailed": "Kan ‘{plugin}’ niet wijzigen",
     "toggleFailedStatus": "De daemon weigerde de wijziging (HTTP {status}).",
     "toggleForbidden": "Je account mag deze plug-in niet wijzigen.",

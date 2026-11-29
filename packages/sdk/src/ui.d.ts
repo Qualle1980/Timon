@@ -192,11 +192,21 @@ declare module '@timon/ui' {
     links?: { provider: string; ref: string; url: string | null; label: string | null; plugin_id: string | null; created_at: number }[];
     /** Files attached to the idea; absent from a host older than client API 15. */
     attachment_count?: number;
+    /** Where the branch of the idea's jobs stands, read-only; `null` when no
+     *  job has an integration branch. Absent from a host older than client API 19. */
+    landing?: TodoLanding | null;
   };
+  /** State of one job's branch: `branch` (embargo, no pull request expected),
+   *  `pending` (pull request not created), `open`, `merged`, `closed` (without a merge). */
+  export type TodoLandingState = 'branch' | 'pending' | 'open' | 'merged' | 'closed';
+  /** One job (integration branch) of an idea; `jobId` names it in `/api/kanban/landings/:id`, absent from an older host. */
+  export type TodoLandingJob = { jobId?: string; state: TodoLandingState; branch: string; prNumber: number | null; prUrl: string | null };
+  /** An idea's landing: its job furthest from landing on top, every job in `jobs`, oldest first. */
+  export type TodoLanding = TodoLandingJob & { jobs: TodoLandingJob[] };
   /**
-   * The idea a `kanban.todo.badge` occupant is rendered for; `null` outside
-   * that slot. Read it from here, never from props: the entry is registered
-   * once and rendered on every line.
+   * The idea a `kanban.todo.badge` or `kanban.todo.landing` (client API 19)
+   * occupant is rendered for; `null` outside those slots. Read it from here,
+   * never from props: the entry is registered once and rendered on every line.
    */
   export function useTodoItem(): TodoItem | null;
   /**
@@ -433,6 +443,64 @@ declare module '@timon/ui' {
     provide(value: string): Promise<boolean>;
     refuse(): Promise<boolean>;
   } | null;
+
+  /**
+   * A path the mission fence refused, with the folder Timon offers to open to
+   * the agent, as the `chat.fence` slot receives it (client API 19). Never the
+   * Timon home nor a credential folder: Timon offers no card for those.
+   */
+  export type FenceGrantView = {
+    /** The refusal's id, which the answer names. */
+    id: string;
+    missionId: string;
+    agent: string;
+    /** The refused path, with the home folded to `~`. */
+    display: string;
+    access: 'read' | 'write';
+    mechanism: 'landlock' | 'seatbelt';
+    /** `launch`: refused before the CLI ran. `run`: read from a turn that bounced. */
+    stage: 'launch' | 'run';
+    /** The folder an accord adds to the agent's extra folders, and the access it gives. */
+    folder: { path: string; display: string; mode: 'read' | 'write' };
+    status: 'pending' | 'allowed' | 'refused';
+    /** After an accord given in this window: whether the mission started again; `null` otherwise. */
+    relaunched: boolean | null;
+    /**
+     * The agent's project an accord may open the folder to; `null` when the
+     * card offers the agent alone (client API 20, absent on an older host).
+     */
+    project?: string | null;
+    /** Whose extra folders the accord joined; `null` while pending or refused (client API 20). */
+    scope?: 'agent' | 'project' | null;
+    /**
+     * `true` when the accord put back the Kanban task the refusal blocked,
+     * also after a reload of the thread; `null` when unknown (client API 20).
+     */
+    requeued?: boolean | null;
+  };
+  /** What a `chat.fence` occupant is rendered for, and its answers (client API 19). */
+  export type FenceGrantValue = {
+    grant: FenceGrantView;
+    busy: boolean;
+    highlighted: boolean;
+    /**
+     * Opens the folder to the agent and relaunches the mission, from the
+     * person's session; Timon checks the folder again first. Resolves `true`
+     * once recorded.
+     */
+    allow(): Promise<boolean>;
+    /**
+     * Opens the folder to every agent of `grant.project`, with the same checks
+     * and relaunch as `allow`; it also takes the person's right to manage
+     * projects. `null` when the card offers no project. Client API 20: absent
+     * on an older host, so test `typeof allowProject === 'function'`.
+     */
+    allowProject?: (() => Promise<boolean>) | null;
+    /** Closes the card; nothing is opened. */
+    refuse(): Promise<boolean>;
+  };
+  /** The card a `chat.fence` occupant is rendered for; `null` outside that slot (client API 19). */
+  export function useFenceGrant(): FenceGrantValue | null;
 
   /** One installer of a published Timon version (client API 15). `key` is `<os>-<arch>-<format>`. */
   export type UpdateArtifact = {
@@ -1594,6 +1662,332 @@ declare module '@timon/ui' {
     titleId: string;
   } | null;
 
+  /** An idea a Kanban job carries, as its links list it. Client API 19. */
+  export type KanbanJobTodo = {
+    id: number;
+    /** At most 300 characters. */
+    text: string;
+    status: string;
+    progress: string | null;
+    project: string | null;
+  };
+  /**
+   * An issue a Kanban job touches (client API 19). `closes`: the pull
+   * request's description says it closes it, which is its author's claim;
+   * otherwise one of the job's ideas is linked to it (`todo_id`).
+   */
+  export type KanbanJobIssue = { repo: string; number: number; url: string | null; todo_id: number | null; closes: boolean };
+  /** The way back from a job to its ideas, their issues and the mission piloting its series. Client API 19. */
+  export type KanbanJobLinks = {
+    todos: KanbanJobTodo[];
+    issues: KanbanJobIssue[];
+    series_id: string | null;
+    /** Only when the reader may open that mission. */
+    pilot_mission_id: string | null;
+  };
+  /**
+   * A Kanban job (client API 19): the integration branch of a series, and the
+   * pull request it lands through. `state` is `branch` (embargoed, no pull
+   * request expected), `open`, `merged` or `closed` (without a merge);
+   * `pr_number` stays `null` while the pull request is not created. `checks`
+   * is the last read of the pull request's checks and review, `null` before
+   * one.
+   */
+  export type KanbanJob = {
+    id: string;
+    project: string | null;
+    series_id: string | null;
+    branch: string;
+    remote: string;
+    target: string;
+    mode: string;
+    state: 'branch' | 'open' | 'merged' | 'closed';
+    pr_number: number | null;
+    pr_url: string | null;
+    pr_title: string | null;
+    head_sha: string | null;
+    merge_sha: string | null;
+    landed: boolean;
+    created_at: number;
+    updated_at: number;
+    checks: {
+      read_at: number;
+      draft: boolean;
+      mergeable: 'mergeable' | 'conflicting' | 'unknown';
+      review: 'approved' | 'changes_requested' | 'review_required' | null;
+      counts: Record<'pass' | 'fail' | 'pending' | 'skipped', number>;
+      items: Array<{ name: string; status: 'pass' | 'fail' | 'pending' | 'skipped'; url: string | null }>;
+      /** GitHub's `mergeStateStatus`, lower case (`clean`, `dirty`, `behind`…). Client API 19. */
+      merge_state?: string;
+      /** Review threads still open; `null` when they were not read. Client API 19. */
+      unresolved_threads?: number | null;
+    } | null;
+    conflict: boolean | null;
+    checks_running: boolean;
+    /** Absent from a daemon that does not compute them. */
+    links?: KanbanJobLinks;
+    /** Absent from a daemon that does not compute them. Client API 19. */
+    repairs?: KanbanJobRepairs;
+    /** What the planner chose for the job's end; absent from an older daemon. Client API 19. */
+    finish?: 'merge' | 'keep' | null;
+    /** The planner kept the job on its branch: it waits for a person to land it. Client API 19. */
+    kept?: boolean;
+    /** Tasks of a kept job still waiting or running: Timon refuses to land it meanwhile. Client API 19. */
+    under_way?: number;
+    /** The latest task of a kept job merged into its branch. Client API 19. */
+    last_merge?: { sha: string; at: number } | null;
+  };
+  /** What a repair of a Kanban job fixes (client API 19). */
+  export type KanbanJobRepairKind = 'checks' | 'comments' | 'conflict';
+  /**
+   * One repair of a Kanban job (client API 19): a `code` task on the job's
+   * branch, asked by a person. `pushed` once Timon pushed its work to the pull
+   * request, `unchanged` when it brought no commit, `failed` when it was not
+   * pushed (`error`, in English, says why).
+   */
+  export type KanbanJobRepair = {
+    id: string;
+    kind: KanbanJobRepairKind;
+    state: 'running' | 'pushed' | 'unchanged' | 'failed';
+    task_id: string;
+    head_after: string | null;
+    error: string | null;
+    created_at: number;
+    updated_at: number;
+  };
+  /**
+   * The repairs of a Kanban job (client API 19): `used` of `max`, whatever
+   * became of them; the one `running`, during which no other starts; the
+   * `last`; and what the forge last said `needs` a repair.
+   */
+  export type KanbanJobRepairs = {
+    used: number;
+    max: number;
+    running: KanbanJobRepair | null;
+    last: KanbanJobRepair | null;
+    needs: KanbanJobRepairKind[];
+  };
+  /**
+   * The job a `kanban.job.dialog` occupant paints (client API 19), opened from
+   * the Jobs widget, the Pull requests widget and the landing badge of a TO DO
+   * idea. The occupant draws the whole window (`Dialog` from this module) and
+   * calls `close()` when it is dismissed. `openTodo` and `openMission` close
+   * the window first; `openTodo` is `null` where the screen cannot show an
+   * idea. The job's diff, commits and pre-checks stay the product's; its
+   * gestures (client API 19) are Timon's: `refresh()` reads the checks again,
+   * `repair(kind)` asks for a repair on behalf of the signed-in person (call
+   * it only from a click), says how it went and resolves `true` once a task
+   * started. Both replace `landing` with the daemon's answer.
+   */
+  export type JobDialogValue = {
+    /** The job, its `links` and `repairs` included. */
+    landing: KanbanJob;
+    /** The gesture under way, if any. Client API 19. */
+    busy: 'refresh' | 'land' | KanbanJobRepairKind | null;
+    /** Client API 19. */
+    refresh(): Promise<void>;
+    /** Client API 19. */
+    repair(kind: KanbanJobRepairKind): Promise<boolean>;
+    /**
+     * Lands a job the planner kept on its branch, on a person's click only:
+     * merged into its local target, or its pull request opened (`title`
+     * required then). Timon asks for confirmation with `commits` (read again
+     * when absent), says how it went, and resolves `true` once it landed.
+     * `null` when the job is not kept. Client API 19.
+     */
+    land: ((request?: { title?: string; body?: string }, commits?: number | null) => Promise<boolean>) | null;
+    /** Why `land` cannot start now (a missing right, a task of the job still running), or null. Client API 19. */
+    landBlocked: string | null;
+    close(): void;
+    openTodo: ((id: number) => void) | null;
+    openMission(missionId: string): void;
+  };
+  /** The job a `kanban.job.dialog` occupant paints, and its gestures (client API 19); `null` outside the slot. */
+  export function useJobDialog(): JobDialogValue | null;
+
+  /**
+   * A text proposed for publication on a project's forge (client API 19): a
+   * comment on an issue or a pull request, waiting for a person. `draft` and
+   * `failed` wait; `publishing`, `published` and `discarded` are done.
+   * `trigger` says what prepared it: `person`, `landing` (a job landed),
+   * `todo_resolved`, or `plugin` (a plugin's `ctx.forge.propose`, daemon API
+   * 19, which names it in `plugin`). `account` and `url` are set once published.
+   */
+  export type ForgeProposal = {
+    id: string;
+    project: string;
+    repo: string;
+    /**
+     * `comment`; `update_branch`: GitHub merges the base into a pull
+     * request's branch (`body` is the host's summary, never edited);
+     * `conflict_push`: a resolution pushed to a contributor's branch, then
+     * `body` posted as a comment.
+     */
+    kind: 'comment' | 'update_branch' | 'conflict_push';
+    target: { type: 'issue' | 'pull'; number: number; url: string };
+    body: string;
+    state: 'draft' | 'publishing' | 'published' | 'failed' | 'discarded';
+    trigger: 'person' | 'landing' | 'todo_resolved' | 'plugin';
+    plugin?: string | null;
+    key: string;
+    source_ref: string | null;
+    /** What a branch update or a conflict push runs with, written by the host (branch, heads, commit, files); `null` for a comment. */
+    details?: Record<string, unknown> | null;
+    /** Whether `body` may change before publishing: false for a branch update. */
+    editable?: boolean;
+    account: string | null;
+    url: string | null;
+    error: { code: string; reason: string | null } | null;
+    created_at: number;
+    updated_at: number;
+    published_at: number | null;
+  };
+  /**
+   * The "Publish on GitHub" window a `forge.publish.dialog` occupant paints
+   * (client API 19): the exact text that would leave, where it goes and as
+   * which account. Opened from a job's or a pull request's row, a pull
+   * request's menu (`proposal` is then `null` until the new comment is saved
+   * or published) and a proposal's notification card. The occupant draws the
+   * whole window (`Dialog` from this module), lets the person edit `body`
+   * through `setBody`, and offers one main action, `publish()`.
+   *
+   * The occupant holds no access to the forge or to the daemon: `publish`,
+   * `save` and `discard` are the host's gestures. They go through the
+   * signed-in person's session, the daemon refuses them from anyone else and
+   * checks the account again before posting, and each resolves `true` once
+   * taken, `false` on a refusal (then read `error`). Nothing reaches the forge
+   * without a click on `publish`; a published or discarded proposal closes
+   * the window.
+   */
+  export type PublishDialogValue = {
+    project: string;
+    proposal: ForgeProposal | null;
+    /** True until the proposal and the project's account are read. */
+    loading: boolean;
+    /** `owner/name`, when known. */
+    repo: string | null;
+    target: { type: 'issue' | 'pull'; number: number; url: string | null };
+    /** The account the project publishes as; `null` when none is set, and `publish()` is then refused. */
+    account: string | null;
+    /** The text as it would leave, edits included. */
+    body: string;
+    setBody(body: string): void;
+    /** False for a branch update: its text is the host's, published as is (`problem` is then `null`). */
+    editable: boolean;
+    /** Why the daemon would refuse `body`, checked before it is sent (8,000 characters at most, no control character); `null` when it is fine. */
+    problem: 'empty' | 'tooLong' | 'control' | 'marker' | null;
+    /** The gesture in progress. */
+    busy: 'publish' | 'save' | 'discard' | null;
+    /** The last refusal, in the reader's language. */
+    error: string | null;
+    /** Posts `body` as it stands, as the project's account. */
+    publish(): Promise<boolean>;
+    /** Keeps the text for later, unpublished. */
+    save(): Promise<boolean>;
+    /** "Do not publish": the proposal closes and nothing reaches the forge. */
+    discard(): Promise<boolean>;
+    close(): void;
+  };
+  /** The text a `forge.publish.dialog` occupant paints, and the host's gestures (client API 19); `null` outside the slot. */
+  export function usePublishDialog(): PublishDialogValue | null;
+
+  /**
+   * The project a widget of the "Git" stack shows (client API 19): in a
+   * chat's rail, the conversation's project, and nothing is asked; elsewhere
+   * the one picked once for the whole stack (Branches, Pull requests, Jobs,
+   * yours), remembered per browser. `project` is `null` while none is picked.
+   */
+  export type GitStackProject = {
+    project: string | null;
+    inChat: boolean;
+  };
+  /** The project the "Git" stack shows; re-renders when it is picked again (client API 19). */
+  export function useGitStackProject(): GitStackProject;
+  /**
+   * The stack's project picker, for a widget's header (client API 19): a
+   * select of the person's projects that sets what `useGitStackProject()`
+   * answers in every widget of the stack. Paints nothing in a chat's rail.
+   * Props: `none` (label of the empty choice), `label` (its accessible name),
+   * `className?`.
+   */
+  export const GitStackProjectPicker: PlatformComponent;
+
+  /**
+   * Opens a TO DO idea by its number in the product's idea form (client API
+   * 19). The idea is read again from the daemon, which answers only what the
+   * reader may see; an idea out of reach says so in a toast. Paint `todoModal`
+   * where it stays mounted (not inside a dialog you close first).
+   */
+  export type TodoOpener = {
+    openTodo(id: number): void;
+    todoModal: unknown;
+  };
+  export function useTodoOpener(): TodoOpener;
+
+  /**
+   * The project a `project.settings` occupant is painted for (client API 19),
+   * in the project's window under "Integrations". Paint ONE row: a title and a
+   * status line on the left, one action on the right, the rest in a "…" menu;
+   * a form opens in a `Dialog`, never in the row.
+   */
+  export type ProjectSettingsValue = {
+    /** Slug of the project whose settings are open. */
+    project: string;
+  };
+  /** The project of a `project.settings` row (client API 19); `null` outside the slot. */
+  export function useProjectSettings(): ProjectSettingsValue | null;
+
+  /**
+   * What a widget hands its tab when it is one tab of a stack (client API 19).
+   * Register it with `widget.liveCount` so it stays mounted, hidden, behind
+   * the tab in front, and its tab stays true.
+   *
+   * Publishes the number shown on the widget's tab (nothing for `null` or 0).
+   * Returns whether the host shows it: when it does not (a card alone), paint
+   * it next to your own title.
+   */
+  export function useWidgetCount(count: number | null | undefined): boolean;
+  /**
+   * A dot on the widget's tab while something in it waits for the person;
+   * `label` names it in the tab's tooltip and for a screen reader ("2 to
+   * approve"), `null` clears it. Returns whether the host shows it.
+   */
+  export function useWidgetAttention(label: string | null | undefined): boolean;
+  /** One action a stacked widget hands to its menu (the gear, a right click on the tabs). */
+  export type WidgetMenuItem = {
+    key: string;
+    label: string;
+    /** A React element, 14 px. */
+    icon?: unknown;
+    onSelect(): void;
+  };
+  /**
+   * Hands header actions to the widget's menu while it is a tab of a stack:
+   * at 300 px the tab strip has no room left for them. Returns whether it
+   * did; when it did not (a card alone), keep them in your header.
+   */
+  export function useWidgetMenu(items: readonly WidgetMenuItem[]): boolean;
+  /**
+   * Whether the widget is in view: always for a card alone, only while its
+   * tab is in front for one kept mounted behind (`liveCount`). Wait for it
+   * before a costly read.
+   */
+  export function useWidgetInFront(): boolean;
+
+  /**
+   * Calls `listener` each time the person signed in on this page becomes
+   * another account, or signs out (client API 20). Never for the first
+   * account, nor when the same one signs in again, and the listener learns no
+   * id. Your plugin is not loaded again on a change of account: a value read
+   * from the daemon and kept at module level, or in `apply`'s closure, would
+   * be shown to the next person. Empty it here. Returns the unsubscribe: call
+   * it from the disposer `apply` returns.
+   *
+   * Absent on a Timon older than API 20: declare `apiVersion: 20`, or import
+   * the module as a namespace and test `typeof ui.onAccountChange === 'function'`.
+   */
+  export function onAccountChange(listener: () => void): () => void;
+
   /** A heading of a list page, as the `page.toc` occupant lists it. Client API 15. */
   export type PageTocEntry = {
     /** The heading's `id`, also its anchor. */
@@ -1745,6 +2139,252 @@ declare module '@timon/ui' {
     /** A whole look drawn at random from `choices`, packs included. */
     random(): AgentLook;
   } | null;
+
+  /** Whose extra folders a list holds: one agent's, or a whole project's (client API 20). */
+  export type AgentFolderOwner = { kind: 'agent'; name: string } | { kind: 'project'; slug: string };
+  /** One folder of an `agent.folders` section (client API 20). */
+  export type AgentFolderRow = {
+    owner: AgentFolderOwner;
+    /** The full path, as stored. Show it on demand (a title, a menu), not on the row. */
+    path: string;
+    /** Its last segment, the name a row shows. */
+    name: string;
+    mode: 'read' | 'write';
+    /** Why a launch leaves this stored folder out now (the daemon's reason, in English); `null` when applied. */
+    dropped: string | null;
+  };
+  /** The answer of a gesture of `useAgentFolders()`: recorded, or refused with the daemon's message. */
+  export type AgentFoldersResult = { ok: true } | { ok: false; message: string };
+  /** What an `agent.folders` occupant is painted for, and its gestures (client API 20). */
+  export type AgentFoldersValue = {
+    /** The agents whose folders are listed: one on an agent's page, every agent of a project in its settings. */
+    agents: readonly string[];
+    /** The project whose own folders are listed first, in its settings; `null` on an agent's page. */
+    project: string | null;
+    /** Name the owner on each row: the project's list mixes several. */
+    showAgent: boolean;
+    /** The screen's own words for an empty list; `null` for yours. */
+    emptyStatus: string | null;
+    /** To put on your root. */
+    className: string | undefined;
+    /** `loading` until the first read; `error` when it failed (`reload` tries again). */
+    status: 'loading' | 'ready' | 'error';
+    /** Every folder, the project's first, in each list's order. */
+    rows: readonly AgentFolderRow[];
+    /** Whose lists a folder may be added to; empty while nothing is loaded. */
+    owners: readonly AgentFolderOwner[];
+    /** A gesture is running. */
+    busy: boolean;
+    reload(): Promise<void>;
+    /**
+     * Adds a folder to `owner`'s list, or changes its access when the path is
+     * already there. Timon checks the path again (absolute, not the Timon
+     * home nor a credential folder) and says why it refuses.
+     */
+    add(owner: AgentFolderOwner, folder: { path: string; mode: 'read' | 'write' }): Promise<AgentFoldersResult>;
+    /** Changes the access of a folder of `owner`'s list. */
+    setMode(owner: AgentFolderOwner, path: string, mode: 'read' | 'write'): Promise<AgentFoldersResult>;
+    /** Takes a folder out of `owner`'s list. */
+    remove(owner: AgentFolderOwner, path: string): Promise<AgentFoldersResult>;
+    /**
+     * Opens the folder browser of the active machine at `current` and resolves
+     * the folder chosen, or `null` when it was closed (Timon already told the
+     * person when it could not open).
+     */
+    browse(current: string): Promise<string | null>;
+  };
+  /**
+   * An agent's or a project's extra folders, as the `agent.folders` slot
+   * receives them (client API 20): the Workspace tab of the agent's page, and
+   * the project's settings. `null` outside that slot. Timon announces each
+   * change once recorded; a refusal comes back to you in the result, to show
+   * where it fits. A change applies from the agent's next mission.
+   */
+  export function useAgentFolders(): AgentFoldersValue | null;
+
+  /** A label of a pull request, its colour as GitHub gives it (`rrggbb`), or `null` (client API 20). */
+  export type PullRequestLabel = { name: string; color: string | null };
+  /** How many people reacted to a text with one emoji (client API 20). */
+  export type PullRequestReaction = {
+    content: 'thumbs_up' | 'thumbs_down' | 'laugh' | 'hooray' | 'confused' | 'heart' | 'rocket' | 'eyes';
+    count: number;
+  };
+  /**
+   * One entry of a pull request's conversation (client API 20): a comment, a
+   * review, a label added or removed, or its branch rewritten. Every text was
+   * written by someone on GitHub: render it as text, or as markdown without
+   * raw HTML. `bodyTruncated` says Timon cut a long text; `reactions` is
+   * absent from an older daemon.
+   */
+  export type PullRequestTimelineItem =
+    | { kind: 'comment'; author: string | null; body: string; bodyTruncated: boolean; createdAt: string; url: string | null; hidden: boolean; reactions?: PullRequestReaction[] }
+    | { kind: 'review'; author: string | null; state: 'approved' | 'changes_requested' | 'commented' | 'dismissed' | 'pending'; body: string; bodyTruncated: boolean; createdAt: string; reactions?: PullRequestReaction[] }
+    | { kind: 'labeled' | 'unlabeled'; actor: string | null; createdAt: string; label: PullRequestLabel }
+    | { kind: 'force_pushed'; actor: string | null; createdAt: string; before: string | null; after: string | null; url: string | null };
+  /** A review thread on a line of the diff (client API 20); `commentsMore` counts the comments not read. */
+  export type PullRequestThread = {
+    path: string | null;
+    line: number | null;
+    resolved: boolean;
+    outdated: boolean;
+    comments: Array<{ author: string | null; body: string; bodyTruncated: boolean; createdAt: string; url: string | null; reactions?: PullRequestReaction[] }>;
+    commentsMore: number;
+  };
+  /** A check of the pull request's head (client API 20); `workflow` names the CI workflow of a job. */
+  export type PullRequestCheck = {
+    name: string;
+    status: 'pass' | 'fail' | 'pending' | 'skipped';
+    url: string | null;
+    workflow: string | null;
+    startedAt: string | null;
+    completedAt: string | null;
+  };
+  /**
+   * GitHub's page of a pull request, read through the daemon (client API 20).
+   * Dates are ISO strings. Each list is cut at the daemon's bound: its `…More`
+   * counts what was left out. `threadsError` says why the review threads
+   * could not be read (in English), the rest of the page standing.
+   */
+  export type PullRequestPage = {
+    number: number;
+    title: string;
+    url: string;
+    state: 'open' | 'closed' | 'merged';
+    isDraft: boolean;
+    author: string | null;
+    createdAt: string;
+    updatedAt: string;
+    mergedAt: string | null;
+    closedAt: string | null;
+    baseRef: string;
+    headRef: string;
+    headSha: string | null;
+    headOwner: string | null;
+    headRepository: string | null;
+    isCrossRepository: boolean;
+    maintainerCanModify: boolean;
+    mergeable: 'mergeable' | 'conflicting' | 'unknown';
+    /** GitHub's `mergeStateStatus`, lower case (`clean`, `dirty`, `behind`, `blocked`…). */
+    mergeStateStatus: string;
+    reviewDecision: 'approved' | 'changes_requested' | 'review_required' | null;
+    additions: number;
+    deletions: number;
+    changedFiles: number;
+    body: string;
+    bodyTruncated: boolean;
+    reactions?: PullRequestReaction[];
+    labels: PullRequestLabel[];
+    milestone: { title: string; url: string | null } | null;
+    assignees: string[];
+    assigneesMore: number;
+    reviewRequests: string[];
+    reviewRequestsMore: number;
+    /** The issues it closes once merged; `repo` is `null` for one of the same repository. */
+    closingIssues: Array<{ repo: string | null; number: number; url: string | null }>;
+    timeline: PullRequestTimelineItem[];
+    timelineMore: number;
+    commits: Array<{ sha: string; headline: string; author: string | null; date: string; url: string | null }>;
+    commitsMore: number;
+    files: Array<{ path: string; additions: number; deletions: number }>;
+    filesMore: number;
+    checks: PullRequestCheck[];
+    checksMore: number;
+    threads: PullRequestThread[];
+    threadsMore: number;
+    threadsError: string | null;
+  };
+  /**
+   * A row of the Pull requests widget (client API 20): what the list read,
+   * before the page. `review` is Timon's own review of it (a brief, a running
+   * review, its verdict), `null` when none was asked. `links`,
+   * `mergeStateStatus` and `gestures` are absent from an older daemon.
+   */
+  export type PullRequestRow = {
+    number: number;
+    title: string;
+    author: string | null;
+    url: string;
+    isDraft: boolean;
+    updatedAt: string;
+    headOwner: string | null;
+    /** Opened from a fork: Timon writes to its branch only as the contributor allows. */
+    external: boolean;
+    review: {
+      id: string;
+      number: number;
+      state: 'draft' | 'running' | 'done' | 'failed';
+      agent: string;
+      verdict: 'mergeable' | 'changes_requested' | 'reject' | 'product_decision' | null;
+      report: string | null;
+      mission_id: string | null;
+      /** The pull request's `updatedAt` the review read: an older one than the row's means the code moved since. */
+      pr_updated_at: string | null;
+      updated_at: number;
+    } | null;
+    /** Timon's job behind it and the ideas it carries, as far as the reader may see them. */
+    links?: KanbanJobLinks & { job_id: string | null };
+    mergeStateStatus?: string;
+    gestures?: { update_branch: boolean; ask_contributor: boolean; resolve_conflict: boolean; locked?: 'not_allowed' | 'fork_deleted' | null };
+  };
+  /**
+   * A gesture on a pull request (client API 20), the same from its row's menu
+   * and from its window: resolve a conflict, update the branch, prepare or
+   * read Timon's review, ask the contributor, comment, open it on GitHub.
+   */
+  export type PullRequestActionId = 'resolveConflict' | 'updateBranch' | 'review' | 'report' | 'askContributor' | 'comment' | 'forge';
+  /**
+   * One gesture as the host places it. `blocked`: show it greyed with its
+   * reason (`not_allowed`, `fork_deleted`: the branch cannot be written from
+   * here; `branch_busy`: another branch gesture runs; `review_running`), or
+   * `null`. `busy`: this very gesture is under way.
+   */
+  export type PullRequestAction = {
+    id: PullRequestActionId;
+    blocked: 'not_allowed' | 'fork_deleted' | 'branch_busy' | 'review_running' | null;
+    busy: boolean;
+  };
+  /** The gestures, placed: the one the state calls for (`primary`, or none), a few beside it, the rest in a "…" menu. */
+  export type PullRequestActions = { primary: PullRequestAction | null; secondary: PullRequestAction[]; overflow: PullRequestAction[] };
+  /** A read through the daemon: its value, or its refusal in the reader's language. */
+  export type PullRequestRead<T> = { ok: true; value: T } | { ok: false; message: string };
+  /**
+   * The pull request a `kanban.pull.dialog` occupant paints (client API 20),
+   * opened by a click on its row in the Pull requests widget. The occupant
+   * draws the whole window (`Dialog` from this module) and calls `close()`
+   * when it is dismissed.
+   *
+   * The reads and the gestures stay the host's: the occupant holds no access
+   * to GitHub or to the daemon. `run(id)` goes through the widget that opened
+   * the window, as from the row's menu, on a person's click only: Timon opens
+   * what it needs (a brief, the "Publish on GitHub" window, a conflict) and
+   * nothing reaches GitHub without that person's own confirmation there.
+   */
+  export type PullRequestDialogValue = {
+    project: string;
+    /** `owner/name` of the project's repository, when known. */
+    repo: string | null;
+    /** The row the window was opened from: its title shows before the page is read; its links and review come from the list. */
+    pull: PullRequestRow;
+    /** GitHub's page: being read, refused (`message` in the reader's language), or read. */
+    load: { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; page: PullRequestPage };
+    /** A fresh read asked by `refresh` is under way; `load` keeps the last page meanwhile. */
+    refreshing: boolean;
+    /** Reads the page again from GitHub, past the host's short cache. */
+    refresh(): Promise<void>;
+    actions: PullRequestActions;
+    run(id: PullRequestActionId): void;
+    /** The end of a failed check's log (`checkUrl`: a check's `url`), for a job of the repository's own CI. */
+    readCheckLog(checkUrl: string): Promise<PullRequestRead<{ tail: string; truncated: boolean }>>;
+    /** The pull request's whole diff, as text, cut past the daemon's bound. */
+    readDiff(): Promise<PullRequestRead<{ diff: string; truncated: boolean }>>;
+    close(): void;
+    /** Close the window, then open Timon's job behind the pull request (`links.job_id`). */
+    openJob(id: string): void;
+    /** Close the window, then open one of the TO DO ideas it carries (`links.todos`). */
+    openTodo(id: number): void;
+  };
+  /** The pull request a `kanban.pull.dialog` occupant paints, and the host's gestures (client API 20); `null` outside the slot. */
+  export function usePullRequestDialog(): PullRequestDialogValue | null;
 
   /**
    * A provider's one status line (client API 16), the same verdict on the list

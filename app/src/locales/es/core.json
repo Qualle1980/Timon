@@ -975,6 +975,12 @@
   },
   "appearance": {
     "title": "Apariencia",
+    "zoomTitle": "Tamaño de la interfaz",
+    "zoomHint": "Agranda o reduce el texto y los controles en todas las ventanas de Timon de este ordenador. Atajos: Ctrl y +, Ctrl y −, y Ctrl y 0 para restablecer; en macOS, Cmd en lugar de Ctrl en los tres. En Windows y Linux, también Ctrl y la rueda del ratón.",
+    "zoomIn": "Más grande",
+    "zoomOut": "Más pequeño",
+    "zoomReset": "Restablecer",
+    "zoomError": "No se pudo cambiar el tamaño de la interfaz.",
     "theme": "Tema",
     "layout": "Diseño",
     "themeHint": "Tokens de color aplicados a esta cuenta.",
@@ -1006,7 +1012,9 @@
     "glassTintReset": "Color de la superficie",
     "glassTuningReset": "Desenfoque y transparencia por defecto",
     "glassTuningTitle": "Ajuste del cristal",
-    "glassTuningHint": "Desenfoque, transparencia y color del cristal, para todo a la vez o zona por zona.",
+    "glassTuningAdjust": "Ajustar",
+    "glassTuningClose": "Listo",
+    "glassTuningStatus": "Desenfoque {blur} px · transparencia {transparency} %",
     "glassZones": {
       "general": "General",
       "chrome": "Marco",
@@ -1014,18 +1022,10 @@
       "widgets": "Widgets",
       "bubbles": "Burbujas"
     },
-    "glassZoneOwn": "Ajustada aparte",
-    "glassZoneHints": {
-      "general": "Lo que usa cada zona salvo que se ajuste aparte.",
-      "chrome": "Barra superior, menú lateral y los espacios entre islas.",
-      "islands": "La placa esmerilada de cada isla, desenfocada aparte del marco.",
-      "widgets": "Tarjetas de widgets, la columna de lectura del chat y las ventanas emergentes.",
-      "bubbles": "Mensajes del chat."
-    },
     "glassZoneFollow": "Seguir el ajuste general",
+    "glassZoneFollows": "Sigue el ajuste general",
     "glassFloor": "Mínimo de legibilidad",
     "glassFloorOff": "Desactivado",
-    "glassFloorHint": "La opacidad mínima de islas, widgets y burbujas, sea cual sea su transparencia, para que el texto siga siendo legible sobre un fondo de pantalla claro.",
     "glassProfiles": {
       "title": "Perfiles de cristal",
       "hint": "Todo el aspecto del cristal bajo un nombre: interruptores, alcance, el ajuste de cada zona y el mínimo de legibilidad. Los perfiles guardados también se ofrecen en el menú Personalizar interfaz.",
@@ -1784,8 +1784,12 @@
     "interruptionUnknown": "misión cancelada: causa indeterminada (sin señal utilizable)",
     "interruptionDefault": "misión interrumpida",
     "runBy": {
-      "label": "ejecutada por {agent}",
+      "assigned": "asignada a {named}",
       "title": "Asignada a {named}, ejecutada por {agent}: {reason}",
+      "titlePlanned": "Asignada a {named}, la ejecutará {agent}: {reason}",
+      "detail": "Ejecutada por {agent}",
+      "detailPlanned": "La ejecutará {agent}",
+      "on": "{agent} con {model}",
       "reasonPinned": "el proyecto fija este rol en {agent} (roles.json)",
       "reasonMissing": "{named} no existe",
       "reasonOtherProject": "{named} no pertenece al proyecto de la tarea",
@@ -1842,7 +1846,12 @@
       "openMission": "Abrir la misión",
       "stop": "Detener la misión",
       "stopConfirm": "¿Detener la misión de esta tarea?",
-      "stopFailed": "No se pudo detener la misión (HTTP {status})."
+      "stopFailed": "No se pudo detener la misión (HTTP {status}).",
+      "underMinute": "< 1 min",
+      "pendingPermission": "Espera un permiso ({tool}) desde hace {age}",
+      "pendingQuestion": "Espera una respuesta desde hace {age}",
+      "pendingDeadline": "rechazo automático en {left}",
+      "pendingOthers": "{count, plural, one {# tarjeta más en espera} other {# tarjetas más en espera}}"
     }
   },
   "agentsPage": {
@@ -2569,9 +2578,17 @@
       "title": "Archivos",
       "description": "Explora y edita los archivos de la carpeta de trabajo del proyecto."
     },
-    "git": {
-      "title": "Git",
-      "description": "Las ramas, el grafo de commits y la publicación del proyecto: cambia de rama, consulta el historial y los worktrees, haz push."
+    "gitBranches": {
+      "title": "Ramas",
+      "description": "El árbol de trabajo y las ramas del repositorio: ver los cambios, cambiar de rama."
+    },
+    "gitGraph": {
+      "title": "Grafo",
+      "description": "El grafo de commits del repositorio, con sus ramas y worktrees."
+    },
+    "gitPublish": {
+      "title": "Publicar",
+      "description": "El estado de publicación del repositorio: remoto, commits por enviar, push y fetch."
     },
     "agentTasks": {
       "title": "Lista de tareas del agente",
@@ -2818,6 +2835,7 @@
     "notInLicence": "No incluido en tu licencia",
     "coreLocked": "Módulo del núcleo: el daemon no funciona sin él.",
     "themeLocked": "Contiene todos los tokens de color: desactivarlo dejaría la aplicación sin paleta. Cambia el tema en Apariencia.",
+    "layoutLocked": "Dibuja toda la interfaz: desactivarlo dejaría la aplicación en blanco. Cambia el diseño en Apariencia.",
     "toggleFailed": "No se pudo cambiar «{plugin}»",
     "toggleFailedStatus": "El daemon rechazó el cambio (HTTP {status}).",
     "toggleForbidden": "Tu cuenta no tiene permiso para cambiar este plugin.",

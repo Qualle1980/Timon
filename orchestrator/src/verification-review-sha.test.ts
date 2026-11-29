@@ -43,7 +43,9 @@ const originalSpawn = host.spawn;
 const originalSetTaskWorktree = dbApi.setTaskWorktree;
 const children: ChildProcess[] = [];
 const worktrees: WorktreeInfo[] = [];
-host.spawn = (() => {
+host.spawn = ((name: string, ...rest: unknown[]) => {
+  // `git worktree add` runs through execTree, hence host.spawn: git stays real, only agents are witnesses.
+  if (name === 'git') return (originalSpawn as (...a: unknown[]) => ChildProcess).call(host, name, ...rest);
   const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'pipe', 'pipe'] });
   children.push(child);
   return child;

@@ -200,6 +200,10 @@
         "label": "Browser annotations",
         "description": "Point at an element of the built-in browser, say what to change, and send it to an agent."
       },
+      "@timon/computer-use": {
+        "label": "Computer use",
+        "description": "Lets an agent that has the right drive this machine's mouse and keyboard through the desktop app. Off for every agent until a person turns it on."
+      },
       "@timon/terminal-native": {
         "label": "Host terminal",
         "description": "Opens the machine's terminal or file manager in a desktop window. Needs a graphical session."
@@ -350,6 +354,7 @@
         "broker": "Calls APIs under vault identities without seeing their keys, only those granted to it by name.",
         "brokerNoHttp": "It does not declare http:outbound, so its brokered API calls will be refused.",
         "network": "Its network access is limited to the hosts opened in timon.config.json, to every plugin (pluginPolicy.http.allow) or to this one alone (pluginPolicy.http.byPlugin), and to the addresses of approved connections.",
+        "publicImages": "It can fetch images from any public host without an entry in timon.config.json: only checked images come back, never from your local network or this machine. pluginPolicy.publicImages turns this off.",
         "secretsLead": "Secrets it names. A ticked secret is granted to this plugin alone; unticking never revokes a grant (that is done from Secrets).",
         "hostsLead": "Hosts it reaches. A ticked host is opened to this plugin alone.",
         "hostOwn": "Already open to this plugin. Untick to close it: its hosts are replaced by the ones ticked here.",
@@ -401,6 +406,7 @@
         "npm-missing": "npm is not available on the machine running Timon. Install Node.js, then try again.",
         "install-failed": "The installation failed. The Timon log has the details.",
         "name-taken": "Another package already uses this name in the plugins folder.",
+        "already-installed": "This version of the plugin is already installed. To install it again, remove it first.",
         "generic": "The daemon refused (HTTP {status}).",
         "unreadable": "Timon is not allowed to read this location. On macOS, allow it in System Settings › Privacy & Security, or move the plugin elsewhere.",
         "mismatch": "What this plugin asks for (a program, a secret or a host) changed since it was shown.",
@@ -508,6 +514,7 @@
       "archive": "The archive was refused as unsafe.",
       "command-missing": "The program named by the registry is not in the archive.",
       "definition-refused": "Timon refused this agent: its description contradicts itself.",
+      "withReason": "{sentence} ({reason})",
       "authorize-failed": "The program could not be authorized. The Timon log has the details.",
       "failed": "The operation failed. The Timon log has the details.",
       "not-ready": "This agent is not ready to run: reinstall it first.",
@@ -517,7 +524,7 @@
   "binariesSettings": {
     "brokenPin": "The pinned path cannot be run: {path}",
     "pathLabel": "Path to the {name} binary",
-    "placeholder": "Full path, for example /usr/local/bin/claude or C:\\Users\\you\\AppData\\Roaming\\npm\\claude.cmd",
+    "placeholder": "Full path, for example {example}",
     "browse": "Browse…",
     "save": "Save path",
     "clear": "Remove pin",
@@ -530,8 +537,13 @@
       "path_missing": "Nothing exists at this path.",
       "path_not_file": "This is a folder. Pick the program file itself.",
       "path_not_executable": "This file cannot be run: it is not executable.",
+      "wrong_program": "This file is not the {name} CLI.",
+      "no_answer": "This program did not answer `--version`: it failed, took too long or printed too much.",
+      "unsupported_program": "On Windows, pick the program's .exe, or the .cmd file npm installed for it.",
       "no_config": "Finish the setup first.",
       "config_unreadable": "timon.config.json cannot be read. Fix or restore it, then check again.",
+      "pin_write_failed": "timon.config.json could not be written. Check that Timon may write to its folder, then try again.",
+      "probe_setup_failed": "This file could not be checked: the folder the check runs in could not be prepared. Try again.",
       "invalid_body": "This path cannot be saved.",
       "browse": "The file picker could not open.",
       "generic": "The change failed (error {status})."
@@ -632,8 +644,8 @@
         "unsupported": "Version {version} is not supported"
       },
       "pin": {
-        "title": "Set the path",
-        "description": "If the program is somewhere Timon does not look, give its full path. It applies to the next mission, without restarting Timon."
+        "title": "Path to the {name} CLI",
+        "description": "If the {name} CLI is somewhere Timon does not look, give its full path. It applies to the next mission, without restarting Timon."
       },
       "authorization": {
         "title": "Security authorization",

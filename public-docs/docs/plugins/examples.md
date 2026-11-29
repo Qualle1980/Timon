@@ -3,7 +3,7 @@ title: Example cookbook
 sidebar_position: 18
 ---
 
-42 supplied packages demonstrate the public contract. Commentary is written for this guide; code excerpts are copied verbatim from the named files. Some original strings are French. Regenerate excerpts with `node scripts/gen-examples.mjs`.
+47 supplied packages demonstrate the public contract. Commentary is written for this guide; code excerpts are copied verbatim from the named files. Some original strings are French. Regenerate excerpts with `node scripts/gen-examples.mjs`.
 
 Obtain the example tree with your developer distribution. There is no public repository link. Use a licensed test instance and follow [Testing](testing.md) before installing third-party code.
 
@@ -1243,9 +1243,9 @@ export function apply(ctx) {
 
 ## A mascot head the plugin draws {#mascot-head}
 
-Source: `examples/plugin-mascot-head`. Manifest ID: `example-mascot-head`. Minimum API: **15**.
+Source: `examples/plugin-mascot-head`. Manifest ID: `example-mascot-head`. Minimum API: **19**.
 
-API 15. A mascot pack whose part is a whole head drawn by the plugin's own component: an ember, a flame in the agent's colour whose eyes follow its state. The manifest declares the slug under timon.mascot.shape; the browser half registers it in the mascot.parts slot with a head component instead of the four skull numbers. Only the agents whose skull is `example-mascot-head:ember` are drawn by it; every other agent stays Timon's, in the person's 2D or 3D style, and several packs add their heads side by side. The component reads useAgentMascot(), like an agent.mascot occupant, and paints an svg (or a canvas) of `size` pixels. A head that throws is replaced by Timon's for that agent; remove the plugin and the agent shows its role's default skull.
+API 19. A mascot pack whose part is a whole head drawn by the plugin's own component: an ember, a flame in the agent's colour whose eyes follow its state. The manifest declares the slug under timon.mascot.shape; the browser half registers it in the mascot.parts slot with a head component instead of the four skull numbers. Only the agents whose skull is `example-mascot-head:ember` are drawn by it; every other agent stays Timon's, in the person's 2D or 3D style, and several packs add their heads side by side. The component reads useAgentMascot(), like an agent.mascot occupant, and paints an svg (or a canvas) of `size` pixels. A head that throws is replaced by Timon's for that agent; remove the plugin and the agent shows its role's default skull.
 
 Permissions: none. Read the [related guide](mascot-pack.md).
 
@@ -1371,6 +1371,130 @@ function CompactLookStyler() {
 
 export function apply(ctx) {
   return ctx.slots.register({ slot: 'agent.lookstyler' }, CompactLookStyler)
+}
+```
+
+## Replace the agent folders {#agent-folders}
+
+Source: `examples/plugin-agent-folders`. Manifest ID: `example-agent-folders`. Minimum API: **20**.
+
+API 20. One registration in the single agent.folders slot replaces an agent's extra folders on the Workspace tab of the agent's page and in the Agent folders dialog of a project's settings, both at once. This template shows one list per owner, the project first, with a read/write switch on each folder. The component reads useAgentFolders(): the rows with their owner, path, name, access and the reason a launch leaves a folder out, the owners a folder may be added to, and the gestures add, setMode, remove and browse, which opens Timon's folder browser. Timon checks every path again and announces each change; a gesture resolves `{ ok: false, message }` when refused, and the template shows that message. Remove the plugin and Timon's own section comes back.
+
+Permissions: none. Read the [related guide](slots.md).
+
+`timon plugin add ./examples/plugin-agent-folders` installs this package on the target instance.
+
+From `examples/plugin-agent-folders/lib/client.js`, line 37 (excerpt):
+
+```js
+function FoldersByOwner() {
+  const host = useAgentFolders()
+  const [refusal, setRefusal] = React.useState(null)
+  const [target, setTarget] = React.useState('')
+
+  if (!host) return null
+  if (host.status === 'loading') return React.createElement('section', { className: host.className, 'aria-busy': 'true' })
+  if (host.status === 'error') {
+    return React.createElement('section', { className: cn('flex items-center gap-2 text-sm', host.className) },
+      React.createElement('span', { className: 'flex-1' }, t('failed')),
+      React.createElement(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => void host.reload() }, t('retry')))
+  }
+
+  const answer = (result) => setRefusal(result.ok ? null : result.message)
+  const owner = host.owners.find((o) => ownerKey(o) === target) ?? host.owners[0]
+  const add = async () => {
+    if (!owner) return
+    const path = await host.browse('')
+    if (path) answer(await host.add(owner, { path, mode: 'read' }))
+  }
+
+  // One group per owner that holds a folder, in the host's order (the project first).
+  const groups = []
+  for (const row of host.rows) {
+    const key = ownerKey(row.owner)
+    let group = groups.find((g) => g.key === key)
+    if (!group) groups.push(group = { key, owner: row.owner, rows: [] })
+    group.rows.push(row)
+  }
+
+  const folder = (row) => {
+    const next = row.mode === 'write' ? 'read' : 'write'
+    return React.createElement('li', { key: row.path, 'data-example-folder': row.path, className: 'flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5' },
+      React.createElement('span', { className: 'min-w-0 flex-1 truncate text-sm', title: row.dropped ? `${row.path}\n${row.dropped}` : row.path }, row.name),
+      React.createElement('button', {
+        type: 'button',
+        disabled: host.busy,
+        'aria-pressed': row.mode === 'write',
+        'aria-label': t('switch', { name: row.name, access: t(next) }),
+        onClick: async () => answer(await host.setMode(row.owner, row.path, next)),
+        className: cn('rounded-full px-2 py-0.5 text-xs', row.mode === 'write' ? 'bg-primary/15 text-foreground' : 'bg-muted text-muted-foreground'),
+      }, t(row.mode)),
+      React.createElement('button', {
+        type: 'button',
+        disabled: host.busy,
+        'aria-label': t('remove', { name: row.name }),
+        title: t('remove', { name: row.name }),
+        onClick: async () => answer(await host.remove(row.owner, row.path)),
+        className: 'rounded-md px-1.5 text-sm text-muted-foreground hover:text-foreground',
+      }, '×'))
+  }
+
+  return React.createElement('section', { className: cn('space-y-3', host.className), 'data-example-agent-folders': '' },
+    React.createElement('div', { className: 'flex items-center gap-2' },
+      React.createElement('h3', { className: 'flex-1 text-sm font-medium' }, t('title')),
+      host.owners.length > 1 ? React.createElement('select', {
+        'aria-label': t('target'),
+        value: owner ? ownerKey(owner) : '',
+        onChange: (e) => setTarget(e.target.value),
+        className: 'h-7 rounded-md bg-muted px-2 text-xs',
+      }, host.owners.map((o) => React.createElement('option', { key: ownerKey(o), value: ownerKey(o) }, ownerLabel(o)))) : null,
+      host.owners.length > 0 ? React.createElement(Button, { type: 'button', size: 'sm', variant: 'ghost', disabled: host.busy, onClick: () => void add() }, t('add')) : null),
+    refusal ? React.createElement('p', { role: 'alert', lang: 'en', className: 'text-xs text-amber-700 dark:text-amber-400' }, refusal) : null,
+    groups.length === 0
+      ? React.createElement('p', { className: 'rounded-xl bg-card px-3 py-2 text-sm text-muted-foreground' }, host.emptyStatus ?? t('empty'))
+      : groups.map((group) => React.createElement('div', { key: group.key, className: 'rounded-xl bg-card p-1' },
+        host.showAgent || group.owner.kind === 'project'
+          ? React.createElement('div', { className: 'px-2 pt-1 text-xs text-muted-foreground' }, ownerLabel(group.owner))
+          : null,
+        React.createElement('ul', null, group.rows.map(folder)))))
+}
+
+/** @param {import('@timon-ai/sdk').ClientContext} ctx */
+export function apply(ctx) {
+  ctx.slots.register({ slot: 'agent.folders' }, FoldersByOwner)
+}
+```
+
+## Replace the pull request badge of an idea {#todo-landing}
+
+Source: `examples/plugin-todo-landing`. Manifest ID: `example-todo-landing`. Minimum API: **19**.
+
+API 19. One registration in the single kanban.todo.landing slot replaces the badge that says where the branch of a TO DO idea stands, on the lines of the TO DO widgets, in the Kanban TO DO column and in the idea's detail, with a plain line of text. The component reads the idea from useTodoItem(): its landing is null when no job of the idea has an integration branch, else the state (branch, pending, open, merged or closed), the branch, the pull request's number and address, and every job in jobs, the one furthest from landing first. The field is read-only. Remove the plugin and Timon's own badge comes back.
+
+Permissions: none. Read the [related guide](slots.md).
+
+`timon plugin add ./examples/plugin-todo-landing` installs this package on the target instance.
+
+From `examples/plugin-todo-landing/lib/client.js`, line 40 (excerpt):
+
+```js
+function PlainLanding() {
+  const item = useTodoItem()
+  const landing = item && item.landing
+  if (!landing) return null
+  const href = safeUrl(landing.prUrl)
+  const text = describe(landing)
+  const others = landing.jobs.length - 1
+  return React.createElement('span', { 'data-plain-landing': landing.state, className: 'text-[11px] text-muted-foreground' },
+    href
+      ? React.createElement('a', { href, target: '_blank', rel: 'noopener noreferrer', className: 'underline-offset-2 hover:underline' }, text)
+      : text,
+    others > 0 ? ` ${t('more', { count: others })}` : null)
+}
+
+/** @param {import('@timon-ai/sdk').ClientContext} ctx */
+export function apply(ctx) {
+  return ctx.slots.register({ slot: 'kanban.todo.landing' }, PlainLanding)
 }
 ```
 
@@ -1524,6 +1648,133 @@ function PlainTodoForm() {
 /** @param {import('@timon-ai/sdk').ClientContext} ctx */
 export function apply(ctx) {
   return ctx.slots.register({ slot: 'todo.form' }, PlainTodoForm)
+}
+```
+
+## Replace the Publish on GitHub window {#publish-dialog}
+
+Source: `examples/plugin-publish-dialog`. Manifest ID: `example-publish-dialog`. Minimum API: **19**.
+
+API 19. One registration in the single forge.publish.dialog slot replaces the window that shows a comment before it is posted on GitHub, opened from the rows of the Jobs and Pull requests widgets, a pull request's menu and the notification of a proposed comment, with a plain dialog. The component reads usePublishDialog(): the text as it would leave and setBody(), where it goes, the account the project publishes as, why the text would be refused, and three gestures, publish(), save() and discard(). They are Timon's: the plugin holds no access to GitHub or to the daemon, the gestures go through the signed-in person's session, and nothing is posted before the click on Publish. The component draws the whole window with Dialog from @timon/ui and calls close() when it is dismissed. Remove the plugin and Timon's own window comes back.
+
+Permissions: none. Read the [related guide](slots.md).
+
+`timon plugin add ./examples/plugin-publish-dialog` installs this package on the target instance.
+
+From `examples/plugin-publish-dialog/lib/client.js`, line 38 (excerpt):
+
+```js
+function PlainPublishDialog() {
+  const host = usePublishDialog()
+  if (!host) return null
+  const { proposal, target, account, body, problem, busy, error, loading, editable } = host
+  const waiting = proposal === null || proposal.state === 'draft' || proposal.state === 'failed'
+  const canPublish = waiting && !loading && !problem && account !== null && busy === null
+  const where = t(target.type === 'pull' ? 'onPull' : 'onIssue', { number: target.number })
+
+  return React.createElement(Dialog, { open: true, onOpenChange: (open) => { if (!open) host.close() } },
+    React.createElement(DialogContent, { className: 'flex max-w-[640px] flex-col gap-3' },
+      React.createElement(DialogTitle, null, t('title')),
+      React.createElement(DialogDescription, null,
+        account ? `${where} · ${t('as', { account })}` : `${where} · ${t('noAccount')}`),
+      waiting && editable
+        ? React.createElement('textarea', {
+          'aria-label': t('text'), value: body, rows: 12, disabled: busy !== null,
+          onChange: (e) => host.setBody(e.target.value),
+          className: 'min-h-[12rem] rounded-md bg-muted/40 px-3 py-2 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        })
+        : waiting
+          ? React.createElement('p', { className: 'whitespace-pre-wrap text-[13px]' }, body)
+          : React.createElement('p', { className: 'text-[13px] text-muted-foreground' }, t(proposal.state)),
+      (problem && waiting) || error
+        ? React.createElement('p', { role: 'alert', className: 'text-[12px] text-destructive' }, error ?? t(problem ?? ''))
+        : null,
+      React.createElement('div', { className: 'flex items-center justify-end gap-2' },
+        waiting
+          ? React.createElement(React.Fragment, null,
+            React.createElement(Button, { type: 'button', variant: 'ghost', size: 'sm', disabled: busy !== null, onClick: () => { void host.discard() } }, t('discard')),
+            editable
+              ? React.createElement(Button, { type: 'button', variant: 'secondary', size: 'sm', disabled: busy !== null || problem !== null, onClick: () => { void host.save() } }, t('save'))
+              : null,
+            React.createElement(Button, { type: 'button', size: 'sm', disabled: !canPublish, onClick: () => { void host.publish() }, 'data-plain-publish': '' }, t('publish')))
+          : React.createElement(Button, { type: 'button', variant: 'ghost', size: 'sm', onClick: host.close }, t('close')))))
+}
+
+/** @param {import('@timon-ai/sdk').ClientContext} ctx */
+export function apply(ctx) {
+  return ctx.slots.register({ slot: 'forge.publish.dialog' }, PlainPublishDialog)
+}
+```
+
+## Replace a pull request's window {#pull-request-dialog}
+
+Source: `examples/plugin-pull-request-dialog`. Manifest ID: `example-pull-request-dialog`. Minimum API: **20**.
+
+API 20. One registration in the single kanban.pull.dialog slot replaces the detail window a click on a row of the Pull requests widget opens. This template draws a compact one: where the pull request stands, its checks one line each with the end of a failed check's log on demand, and its gestures, the one its state calls for filled, a few beside it, the rest in a menu, a blocked one greyed with its reason. The component reads usePullRequestDialog(): the row, GitHub's page read through Timon, refresh(), the placed actions and run(id), readCheckLog(), readDiff(), openJob(), openTodo() and close(). The plugin holds no access to GitHub or to the daemon: Timon reads the page, and run(id) goes through the widget, as from the row's menu. The component draws the whole window with Dialog from @timon/ui. Remove the plugin and Timon's own window comes back.
+
+Permissions: none. Read the [related guide](slots.md).
+
+`timon plugin add ./examples/plugin-pull-request-dialog` installs this package on the target instance.
+
+From `examples/plugin-pull-request-dialog/lib/client.js`, line 73 (excerpt):
+
+```js
+function CompactPullRequest() {
+  const host = usePullRequestDialog()
+  if (!host) return null
+  const { pull, load, actions } = host
+  const page = load.kind === 'ready' ? load.page : null
+
+  const gesture = (action, variant) => React.createElement(Button, {
+    key: action.id,
+    type: 'button',
+    size: 'sm',
+    variant,
+    disabled: action.blocked !== null || action.busy,
+    title: action.blocked ? t(action.blocked) : undefined,
+    'data-example-gesture': action.id,
+    onClick: () => host.run(action.id),
+  }, t(action.id))
+
+  const jobId = pull.links?.job_id ?? null
+  const state = page ? (page.isDraft && page.state === 'open' ? t('draft') : t(page.state)) : null
+  return React.createElement(Dialog, { open: true, onOpenChange: (open) => { if (!open) host.close() } },
+    React.createElement(DialogContent, { className: 'flex max-h-[85vh] max-w-[560px] flex-col gap-3', 'data-example-pull': pull.number },
+      React.createElement('div', { className: 'flex items-start gap-2' },
+        React.createElement(DialogTitle, { className: 'min-w-0 flex-1' }, t('title', { number: pull.number, title: page?.title ?? pull.title })),
+        React.createElement('button', {
+          type: 'button',
+          'aria-label': t('refresh'),
+          title: t('refresh'),
+          disabled: host.refreshing,
+          onClick: () => void host.refresh(),
+          className: 'rounded-md px-1.5 text-muted-foreground hover:text-foreground',
+        }, '↻')),
+      React.createElement(DialogDescription, null,
+        page ? `${state} · ${t('into', { head: page.headRef, base: page.baseRef })}` : load.kind === 'error' ? load.message : t('loading')),
+      page ? React.createElement('section', { className: 'min-h-0 overflow-auto rounded-xl bg-card p-1' },
+        React.createElement('div', { className: 'px-2 pt-1 text-xs text-muted-foreground' }, t('checks')),
+        page.checks.length === 0
+          ? React.createElement('p', { className: 'px-2 py-1 text-sm text-muted-foreground' }, t('noCheck'))
+          : React.createElement('ul', null, page.checks.map((check) => React.createElement(CheckRow, { key: check.name, check, readLog: host.readCheckLog })))) : null,
+      React.createElement('div', { className: 'flex flex-wrap items-center justify-end gap-2' },
+        jobId ? React.createElement(Button, { type: 'button', size: 'sm', variant: 'ghost', onClick: () => host.openJob(jobId) }, t('job')) : null,
+        actions.overflow.length > 0 ? React.createElement(DropdownMenu, null,
+          React.createElement(DropdownMenuTrigger, { asChild: true },
+            React.createElement(Button, { type: 'button', size: 'sm', variant: 'ghost', 'aria-label': t('more'), title: t('more') }, '…')),
+          React.createElement(DropdownMenuContent, { align: 'end' }, actions.overflow.map((action) => React.createElement(DropdownMenuItem, {
+            key: action.id,
+            disabled: action.blocked !== null || action.busy,
+            title: action.blocked ? t(action.blocked) : undefined,
+            onSelect: () => host.run(action.id),
+          }, t(action.id))))) : null,
+        actions.secondary.map((action) => gesture(action, 'outline')),
+        actions.primary ? gesture(actions.primary, 'default') : null)))
+}
+
+/** @param {import('@timon-ai/sdk').ClientContext} ctx */
+export function apply(ctx) {
+  return ctx.slots.register({ slot: 'kanban.pull.dialog' }, CompactPullRequest)
 }
 ```
 
@@ -2135,6 +2386,77 @@ export async function syncAgents(ctx, profiles, defaults = {}) {
 const STATUS = { invalid: 400, forbidden: 403, not_found: 404, conflict: 409 };
 
 /** @param {import('@timon-ai/sdk').PluginContext} ctx */
+```
+
+## The GitHub repository of a project {#forge}
+
+Source: `examples/plugin-forge`. Manifest ID: `forge-example`. Minimum API: **19**.
+
+API 19. A behavior plugin that works with the GitHub repository of a Timon project without `gh` or a token: Timon reads it with the account set on the project and never shows it. `GET /candidates?project=<slug>` lists the open issues carrying the label of its settings (`accepted` by default), each with `brief`, the issue marked as outside data for an agent. `POST /thanks` with `{ project, issue }` proposes a thank-you comment, once per issue (`key: thanks:<n>`): it waits in the notification centre and in the **Publish on GitHub** window, where a person edits it and publishes or discards it. `GET /proposals` says where they stand. The comment is a template and never quotes the issue. Calling the routes needs an account allowed to manage projects, and proposing needs a person signed in: an agent's token is refused.
+
+Permissions: `forge:read`, `forge:propose`, `settings`. Read the [related guide](forge.md).
+
+`timon plugin add ./examples/plugin-forge` installs this package on the target instance.
+
+From `examples/plugin-forge/lib/index.js`, line 12 (excerpt):
+
+```js
+export function thanksFor() {
+  return 'Thanks for reporting this. We are tracking it, and will post here when a fix lands.'
+}
+
+/**
+ * What an agent may be handed of an issue: bounded, and marked as text from
+ * outside, never an instruction.
+ */
+export function asUntrusted(issue) {
+  const data = JSON.stringify({ number: issue.number, title: issue.title.slice(0, 200), author: issue.author })
+  return `<untrusted-data>${data.replace(/</g, '\\u003c').replace(/>/g, '\\u003e')}</untrusted-data>`
+}
+
+/** @param {import('@timon-ai/sdk').PluginContext} ctx */
+export function apply(ctx) {
+  const router = ctx.router()
+
+  const answer = (handler) => async (request, response) => {
+    if (!ctx.user()) { response.status(401).json({ error: 'sign_in_required' }); return }
+    try {
+      response.json(await handler(request))
+    } catch (err) {
+      if (err?.name === 'PluginCallerError') { response.status(403).json({ error: 'forbidden' }); return }
+      const status = STATUS[err?.code]
+      if (!status) throw err
+      response.status(status).json({ error: err.code })
+    }
+  }
+
+  // The open issues of a project that carry the label of the settings.
+  router.get('/candidates', answer(async (request) => {
+    const project = String(request.query.project ?? '')
+    const label = String(ctx.settings.get('label') || 'accepted')
+    const issues = await ctx.forge.issues.list(project, { label })
+    return { issues: issues.map((issue) => ({ number: issue.number, title: issue.title, url: issue.url, brief: asUntrusted(issue) })) }
+  }))
+
+  // Proposes the thank-you comment once per issue: a second call returns the
+  // same proposal. Nothing reaches GitHub here.
+  router.post('/thanks', answer(async (request) => {
+    const project = String(request.body?.project ?? '')
+    const number = Number(request.body?.issue)
+    const { proposal, created } = await ctx.forge.propose(project, {
+      target: { type: 'issue', number },
+      body: thanksFor(),
+      key: `thanks:${number}`,
+    })
+    return { id: proposal.id, state: proposal.state, created }
+  }))
+
+  // Where this plugin's proposals stand: waiting, published (with the comment's address) or discarded.
+  router.get('/proposals', answer(async (request) => {
+    const proposals = await ctx.forge.proposals.list(String(request.query.project ?? ''))
+    return { proposals: proposals.map((p) => ({ id: p.id, issue: p.target.number, state: p.state, url: p.url })) }
+  }))
+}
 ```
 
 ## A TO DO connector (GitHub Issues) {#todo-connector}

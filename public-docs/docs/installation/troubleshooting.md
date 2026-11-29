@@ -19,6 +19,9 @@ sidebar_position: 10
 | Windows installer ends with code -1073741819 | Whether it was started from a PowerShell window opened with **Run as administrator** | Run the command again in a normal PowerShell window, or open the installer from File Explorer; see [The installer ends with code -1073741819](#windows-the-installer-ends-with-code--1073741819) |
 | Windows installer says Timon cannot be closed | Whether you allowed the permission prompt when the installer opened | Choose **Quit and stop the background service** in the tray icon menu before installing; or, in an administrator PowerShell, run `schtasks /End /TN TimonOrchestrator; Stop-Process -Name Timon -Force`, then choose Retry |
 | Windows installer says Timon is still running in the background or that its check did not run, or Timon says the running daemon is not the installed version | Whether you allowed the permission prompt | Choose **Retry** and allow the prompt, or restart the computer and install again; see [Updating while the background service runs](#windows-updating-while-the-background-service-runs) |
+| Linux: Timon does not open after installing the `.deb`, or the built-in browser of a server stays stopped, with "No usable sandbox" or "The SUID sandbox helper binary was found, but is not configured correctly" | Whether the package's setup could install its AppArmor profile | See [Linux: no usable sandbox](#linux-no-usable-sandbox) |
+| The built-in browser does not open, or an agent says it is unavailable | Who runs the browser on that machine: `timon doctor --browser` | Follow the command it prints; see [The built-in browser does not answer](#the-built-in-browser-does-not-answer) |
+| Screenshots or the live view of the built-in browser show pages with no text (Linux server) | Whether any font is installed | Install fonts; see [The built-in browser does not answer](#the-built-in-browser-does-not-answer) |
 | Quota state unavailable | Whether the backend has a working usage probe | Treat unknown as unknown, not as zero usage |
 | Anything else, or you need help | The diagnostic report | **Copy diagnostic** and paste it in your support request; see below |
 
@@ -33,9 +36,52 @@ When something goes wrong, send the **diagnostic report** with your support requ
 - **The tray or menu bar icon**: **Support diagnostic…**.
 - **A terminal**: `timon doctor --report` prints it, `timon doctor --report --save report.txt` writes it to a file. It works while the daemon is stopped.
 
-**What it contains**: the versions of the app, the daemon and your data; the operating system and, on Windows, whether the computer is joined to a work domain or Microsoft Entra ID; how the daemon runs (background service or inside the app), what answers on its port; the state of the background service and its last run; the problems Timon recognises (a service installed without the app's marker, a Windows task that never ran, data last opened by an older version, a port held by another program, a Timon background service left behind for a data directory that no longer exists, with the commands that remove it); and the last 100 lines of each log, **newest first**, including on Windows what the last installers found running and ended (`timon-service-pause.log`). Tokens, keys, passwords and e-mail addresses are masked; read it before posting it publicly if you want to. Licence: only its edition and status.
+**What it contains**: the versions of the app, the daemon and your data; the operating system and, on Windows, whether the computer is joined to a work domain or Microsoft Entra ID; how the daemon runs (background service or inside the app), what answers on its port; the state of the background service and its last run; the problems Timon recognises (a service installed without the app's marker, a Windows task that never ran, data last opened by an older version, a port held by another program, a Timon background service left behind for a data directory that no longer exists, with the commands that remove it; what `timon doctor` reports as blocking, a built-in terminal that cannot start, and missions that run without the mission fence); and the last 100 lines of each log, **newest first**, including on Windows what the last installers found running and ended (`timon-service-pause.log`). Tokens, keys, passwords and e-mail addresses are masked; read it before posting it publicly if you want to. Licence: only its edition and status.
 
 **Logs**: one file per day in the `tmp` folder of the Timon data directory (`~/.timon/tmp/` on Linux and macOS, `%USERPROFILE%\.timon\tmp\` on Windows): `daemon-<date>.log` for the daemon, `desktop-<date>.log` for the desktop app. Every line starts with the local date and time. Inside a file, lines are in the order they were written, newest at the end; the report, the settings and `timon logs` show them newest first. Files older than 14 days are deleted, and the oldest go first past 200 MB in total: change it with the **Log retention** and **Log size ceiling** settings (type *log* in the settings search), or `TIMON_LOG_RETENTION_DAYS` and `TIMON_LOG_MAX_MB`. `timon logs` shows the last 100 daemon lines (`--desktop` for the app, `-n 300` for more).
+
+## The built-in terminal does not start (Linux, TIM-0162)
+
+The terminal opens on "node-pty unavailable", or the diagnostic report says *The built-in terminal cannot start*. Its native module did not load on this system. Packages built before the fix needed a recent glibc for it, newer than the 2.28 the [requirements](requirements.md) state, so the terminal failed on Debian 13 and older: update Timon. `ldd --version` prints the glibc of your system; the report and `timon doctor` name the library or version the module asked for (for example ``version `GLIBC_2.42' not found``). If your glibc is 2.28 or later and a current Timon still shows this, send the diagnostic report.
+
+## Linux: no usable sandbox
+
+Chromium, which draws Timon's windows and runs its built-in browser, isolates every page in a sandbox. Ubuntu 23.10 and later (24.04 included, desktop and server) allow that sandbox only to programs that have an AppArmor profile. The `.deb` package installs one, `/etc/apparmor.d/timon-desktop`, which grants Timon that single right; packages built before this fix did not, and Timon then refused to start, with "No usable sandbox" or "The SUID sandbox helper binary was found, but is not configured correctly" in the terminal or in `journalctl --user -u 'timon-browser-*'` on a server.
+
+Install a current package. If the message stays (AppArmor was not running during the installation, or the profile could not load), either load the profile or make the sandbox helper usable without it, then start Timon again (on a server: `systemctl --user restart <unit>`, with the `browser` unit named by `timon service status`):
+
+```bash
+sudo apparmor_parser -r /etc/apparmor.d/timon-desktop
+# or
+sudo chown root:root /opt/Timon/chrome-sandbox && sudo chmod 4755 /opt/Timon/chrome-sandbox
+```
+
+On a server, the built-in browser's service stops trying after this error instead of restarting every few minutes, and its log says the same.
+
+## The built-in browser does not answer
+
+The browser panel stays empty or shows an error, or an agent reports that the built-in browser is unavailable. Ask Timon who should run it on that machine, and why nobody does:
+
+```bash
+timon doctor --browser            # add --json for a script
+```
+
+It names who runs the browser (the Timon app, or the browser host of a server), then each problem with the command that repairs it. The same lines appear in `timon doctor` and the diagnostic report. On a computer with a desktop, the Timon app runs the browser: open it. On a Linux server, a background service does (see [The built-in browser on a server](headless-server.md#6-the-built-in-browser-on-a-server)), and the panel says *The built-in browser of this server is not running*, with the command to type:
+
+| `timon doctor --browser` says | What to do |
+| --- | --- |
+| the browser host service is stopped | `systemctl --user restart <unit>`; if it stops again, `journalctl --user -u <unit> -n 50` says why |
+| the browser host service is not installed | `timon service install` |
+| the browser host service is turned off | Turn **Built-in browser service on a server** back on in Settings, then `timon service install` |
+| Timon runs from an AppImage | Install the deb package (`curl -fsSL https://timon-ai.com/install.sh \| sh`): only it runs the browser on a server |
+| the browser host crashes at every start and systemd keeps restarting it | Read its log (`journalctl --user -u <unit> -n 50`): it gives the exit status and the cause. Exit status 127 is a library missing on the system: update or reinstall Timon (`curl -fsSL https://timon-ai.com/install.sh \| sh`), whose package installs it, or install the library the log names; then `systemctl --user restart <unit>` |
+| the browser host service runs but does not offer the browser yet | It is starting; if it lasts, read its log |
+| Chromium has no usable sandbox | See [Linux: no usable sandbox](#linux-no-usable-sandbox) |
+| no font is installed | `sudo apt-get install fonts-liberation fonts-noto-core fonts-noto-color-emoji` (and `fonts-noto-cjk` for Chinese, Japanese or Korean pages), then restart the browser |
+
+Without any font, pages still load and agents still read them, but screenshots and the live view show them with no text at all. A server image often has none; `install.sh` adds them when it installs Timon on such a server.
+
+**Sign in with Chrome** is refused on a server: it opens a Chrome window, which a machine with no screen cannot show. Sign in to the site directly in the built-in browser.
 
 ## Reading a 403 refusal
 
@@ -84,6 +130,16 @@ If Timon reports that its notification area icon could not be loaded, reinstall
 Timon to restore it. The window remains usable without the tray icon; closing
 it quits the desktop app. A daemon running as a service stays running, while
 a daemon running in portable mode stops with the app.
+
+## Text too small or blurry in the desktop app
+
+Use **Interface size** in **Settings › Interface › Appearance**, or **Ctrl** and **+** (**Cmd** and **+** on macOS): it enlarges Timon itself, sharply, in every window, and is remembered. See [Appearance and plugin settings](../usage/settings.md#appearance-and-plugin-settings).
+
+On Linux, text that looks blurry rather than small usually comes from display scaling:
+
+- **Wayland with fractional scaling** (125%, 150%): the desktop app runs as an X11 app by default, and the compositor stretches it. Start it with the environment variable `ELECTRON_OZONE_PLATFORM_HINT=auto` to run it as a Wayland app, drawn at the screen's own scale. Run that way, windows keep their size from one launch to the next but not their position: Wayland does not let an app place its own windows.
+- **KDE Plasma**: alternatively, in **System Settings › Display & Monitor**, set **Legacy applications (X11)** to **Apply scaling themselves**.
+- **A scale that is still wrong**, on X11 without a scale set for example: start Timon with `--force-device-scale-factor=1.2`, or the factor of your choice, added to the command or launcher that opens it.
 
 ## Forgot your password
 
@@ -234,10 +290,46 @@ does not contact the provider or verify whether a session has expired.
 
 ## Codex fails with "env: node: No such file or directory"
 
-Codex installed with npm runs on Node.js. Timon launches it with the folder it
-was found in and with the Node.js it finds on the machine (nvm, Volta,
-nvm-windows, Homebrew, `~/.local/bin`, the PATH). When none is found,
-`timon doctor` and the diagnostic report name the CLI: install Node.js.
+Codex installed with npm is a small Node.js launcher that only starts the native
+Codex program shipped in the same npm package (`@openai/codex-<os>-<arch>`).
+Timon starts that native program directly, for missions, sign-in, the version
+check and `timon doctor` alike, with the variables the launcher would have set
+(`CODEX_MANAGED_BY_NPM`, `CODEX_MANAGED_PACKAGE_ROOT`): such a Codex needs no
+Node.js. `timon doctor` and the provider page then show the native program's path,
+inside the npm package. When the native program is missing (an install made with
+`--omit=optional`, or an older Codex whose package is laid out differently), Timon
+runs the launcher, and what follows applies.
+
+Another CLI installed with npm runs on Node.js. Timon launches it with the folder it
+was found in and with the Node.js it finds on the machine: the PATH, then the
+places version managers keep it without telling a background service (nvm,
+fnm, mise, asdf, Volta, nvm-windows, Homebrew, `~/.local/bin`). When the
+machine has none, Timon lends the CLI the Node.js it runs on itself.
+
+A Node.js found under a version manager is skipped when another account could
+have replaced it: on Linux and macOS, the file or one of the folders above it,
+up to the version manager's own folder, belongs to another user or is writable
+by its group or by everyone (`chmod go-w` on that folder fixes it), except a
+group write bit on your own folder whose group is your private group (the one
+named after you, with no other member, as a `002` umask leaves fnm's folders on
+Ubuntu), which is accepted; on Windows,
+a version manager folder outside your user profile (`FNM_DIR` or `VOLTA_HOME`
+set to `D:\fnm`, say). The Node.js Timon runs on is lent only while it is the
+very file Timon started from, or a file only an administrator or Timon's own
+account could have put there (a package manager upgrade, say): after Node.js is
+removed, or replaced by another account, under a running Timon, restart Timon.
+
+When no Node.js passes these checks, a mission on such a CLI does not start and
+reports `no trusted Node.js to run codex` (or the CLI's name): Timon never lets
+the CLI pick the first `node` of the mission's own PATH instead. The same holds
+for a CLI whose first line hands `env` options, variables or quotes Timon cannot
+read with certainty (`#!/usr/bin/env -S "node --flag"`, say): without a trusted
+Node.js, it does not start either.
+
+If `timon doctor` or the diagnostic report still names the CLI, install Node.js
+system-wide (your package manager, or nodejs.org), or point Timon at yours: run
+`node -p process.execPath` in a terminal, put the path it prints under
+`host.binaries.node` in `timon.config.json`, then restart Timon.
 
 The same Node.js runs Timon's own tools inside a Claude session: without it,
 Claude reports that `mcp__timon_ask__request` was not found.
@@ -362,14 +454,14 @@ Do not change the task in Task Scheduler afterwards: switch with `timon service 
 
 ## Windows: updating while the background service runs
 
-The installer pauses the `TimonOrchestrator` task and ends its daemon before replacing the files, with the Windows permission prompt when it is granted and without it otherwise. If an older installer left Timon failing at launch (for example "ffmpeg.dll was not found"), close every `Timon.exe` from Task Manager, run the installer again, then start the task from Task Scheduler or reopen Timon.
+The installer pauses the `TimonOrchestrator` task and stops its daemon before replacing the files, with the Windows permission prompt when it is granted and without it otherwise. It first asks the daemon to stop on its own, through a `stop-request` file it leaves in `%USERPROFILE%\.timon\run`, and ends it by force only if it is still running a few seconds later (or if the installer itself runs as an administrator). If an older installer left Timon failing at launch (for example "ffmpeg.dll was not found"), close every `Timon.exe` from Task Manager, run the installer again, then start the task from Task Scheduler or reopen Timon.
 
 Before it replaces anything, the installer checks that nothing of Timon still runs: no program of the installation, and nothing listening on the daemon's port. When something does, it stops there:
 
-- **With its window**, it says "Timon is still running in the background and could not be stopped". Choose **Retry** and allow the Windows permission prompt; without that permission, a background service that keeps running when you are logged out cannot be ended. **Cancel** leaves the installed version as it is. Restarting the computer and running the installer again also works.
+- **With its window**, it says "Timon is still running in the background and could not be stopped". Choose **Retry** and allow the Windows permission prompt; without that permission, a background service that keeps running when you are logged out cannot be ended. It says the same when the daemon did stop but the task could not be paused without that permission: the task would start it again during the installation. If you cancel, the background service starts again by itself within five minutes. **Cancel** leaves the installed version as it is. Restarting the computer and running the installer again also works.
 - **From Timon's update window** (no installer window), Timon opens again on the current version and tells you the update was not installed. Install it again and allow the permission prompt.
 
-The installer stops the same way when it could not make that check at all: "The check that Timon is stopped in the background did not run: Windows PowerShell failed". It uses Windows PowerShell for it, and installs nothing over a Timon it could not look at. Choose **Retry**, or restart the computer and run the installer again. If the message comes back every time, Windows PowerShell (`powershell.exe`) or its scripts are blocked on this computer, usually by your organisation's policy: ask its administrator to allow the Timon installer, and send the diagnostic report.
+The installer stops the same way when it could not make that check at all: "The check that Timon is stopped in the background did not run: Windows PowerShell failed". It uses Windows PowerShell for it, and installs nothing over a Timon it could not look at. Choose **Retry**, or restart the computer and run the installer again. If the message comes back every time, Windows PowerShell (`powershell.exe`) or its scripts are blocked on this computer, usually by your organisation's policy: ask its administrator to allow the Timon installer, and send the diagnostic report. This also stops a new installation when an earlier Timon left its `timon-service.*` files in `%USERPROFILE%\.timon\run` on the computer: removing the `TimonOrchestrator` task with administrator rights, then those files, lets it through.
 
 What the installer found and ended is written to `%USERPROFILE%\.timon\tmp\timon-service-pause.log`, and the diagnostic report includes it.
 

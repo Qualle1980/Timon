@@ -85,6 +85,11 @@ export type AgentEventSnapshot = Readonly<{
   created_by: string | null;
 }>;
 
+/** What an `integration_changed` write touched. `checks` is the forge's stored
+ *  reading, compared without its read time; `scope` is a project or series
+ *  filled in on a job recorded without it. */
+export type IntegrationChange = 'created' | 'state' | 'pull_request' | 'checks' | 'landed' | 'scope';
+
 export type BusEvent =
   | { kind: 'plugin_realtime'; pluginId: string; topic: string; ownerUserId: string; payload: unknown }
   // `id`: the row of `events` the event was stored as, when the publisher has
@@ -216,6 +221,15 @@ export type BusEvent =
   // Emitted when a BLOCKED task becomes active again (PENDING/IN_PROGRESS/DONE).
   | { kind: 'task_unblocked'; taskId: string }
   /**
+   * A job's integration row moved (`integrations`, the landing of a Kanban
+   * job): created, its state, its pull request, its stored checks or its
+   * landing. Ids and the state only: a screen reads the job again through its
+   * scoped route. No `missionId`: the browser stream relays it on its own
+   * rule, the job's visibility (`integrationVisibleTo`).
+   */
+  | { kind: 'integration_changed'; integrationId: string; project: string | null; seriesId: string | null;
+      state: string; changed: readonly IntegrationChange[] }
+  /**
    * Kanban lifecycle, for the plugins that mirror the board elsewhere
    * (`plugins/task-events.ts`). None of them carries a `missionId`, so the
    * SSE stream drops them: ids and field names only, the row is re-read by
@@ -245,6 +259,10 @@ export type BusEvent =
   // `notificationId` is set only when the ping announces a creation (native
   // triggers listen for exactly that), never on a read or a dismiss.
   | { kind: 'notifications_changed'; ownerUserId?: string | null; notificationId?: string }
+  // A proposed write on a project's forge was created, edited, claimed,
+  // published, failed or discarded (`forge-proposals.ts`). Ids only: the
+  // screens read the proposal again behind its route (`projects:manage`).
+  | { kind: 'forge_proposals_changed'; project: string; proposalId: string }
   // Emitted by the daemon on each real recomposition of the plugin tree
   // (add / remove / enable / disable, or a bundle `rev` that changes).
   // Read-only: plugins do not emit (§10.4). The front uses it

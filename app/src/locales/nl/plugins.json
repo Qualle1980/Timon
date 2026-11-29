@@ -306,6 +306,7 @@
         "broker": "Roept API's aan onder kluisidentiteiten zonder hun sleutels te zien, alleen die hem bij naam zijn toegekend.",
         "brokerNoHttp": "Hij declareert http:outbound niet, dus zijn API-aanroepen via de broker worden geweigerd.",
         "network": "Zijn netwerktoegang is beperkt tot de hosts die in timon.config.json zijn geopend, voor elke plug-in (pluginPolicy.http.allow) of alleen voor deze (pluginPolicy.http.byPlugin), en tot de adressen van goedgekeurde verbindingen.",
+        "publicImages": "Het kan afbeeldingen ophalen van elke openbare host zonder vermelding in timon.config.json: alleen gecontroleerde afbeeldingen komen terug, nooit uit uw lokale netwerk of van deze computer. pluginPolicy.publicImages schakelt dit uit.",
         "secretsLead": "Geheimen die hij noemt. Een aangevinkt geheim wordt alleen aan deze plug-in toegekend; uitvinken trekt nooit een toekenning in (dat gebeurt via Geheimen).",
         "hostsLead": "Hosts die hij bereikt. Een aangevinkte host wordt alleen voor deze plug-in geopend.",
         "hostOwn": "Al open voor deze plug-in. Vink uit om hem te sluiten: zijn hosts worden vervangen door de hier aangevinkte.",
@@ -357,6 +358,7 @@
         "npm-missing": "npm is niet beschikbaar op de machine waarop Timon draait. Installeer Node.js en probeer het opnieuw.",
         "install-failed": "De installatie is mislukt. Het Timon-log bevat de details.",
         "name-taken": "Een ander pakket gebruikt deze naam al in de plug-inmap.",
+        "already-installed": "Deze versie van de plug-in is al geïnstalleerd. Verwijder hem eerst om hem opnieuw te installeren.",
         "generic": "De daemon weigerde (HTTP {status}).",
         "unreadable": "Timon mag deze locatie niet lezen. Sta het op macOS toe in Systeeminstellingen › Privacy en beveiliging, of verplaats de plug-in.",
         "mismatch": "Wat deze plug-in vraagt (een programma, een geheim of een host) is gewijzigd sinds het werd getoond.",
@@ -430,6 +432,7 @@
       "archive": "Het archief is als onveilig geweigerd.",
       "command-missing": "Het programma dat het register noemt, staat niet in het archief.",
       "definition-refused": "Timon heeft deze agent geweigerd: zijn beschrijving spreekt zichzelf tegen.",
+      "withReason": "{sentence} ({reason})",
       "authorize-failed": "Het programma kon niet worden geautoriseerd. Het Timon-log bevat de details.",
       "failed": "De bewerking is mislukt. Het Timon-log bevat de details."
     }
@@ -437,7 +440,7 @@
   "binariesSettings": {
     "brokenPin": "Het vastgezette pad kan niet worden uitgevoerd: {path}",
     "pathLabel": "Pad naar het programma {name}",
-    "placeholder": "Volledig pad, bijvoorbeeld /usr/local/bin/claude of C:\\Users\\jij\\AppData\\Roaming\\npm\\claude.cmd",
+    "placeholder": "Volledig pad, bijvoorbeeld {example}",
     "browse": "Bladeren…",
     "save": "Pad opslaan",
     "clear": "Vastzetting verwijderen",
@@ -450,8 +453,13 @@
       "path_missing": "Er bestaat niets op dit pad.",
       "path_not_file": "Dit is een map. Kies het programmabestand zelf.",
       "path_not_executable": "Dit bestand kan niet worden uitgevoerd: het is niet uitvoerbaar.",
+      "wrong_program": "Dit bestand is niet de {name}-CLI.",
+      "no_answer": "Dit programma antwoordde niet op `--version`: het mislukte, duurde te lang of schreef te veel.",
+      "unsupported_program": "Kies op Windows het .exe-bestand van het programma, of het .cmd-bestand dat npm ervoor installeerde.",
       "no_config": "Rond eerst de configuratie af.",
       "config_unreadable": "timon.config.json kan niet worden gelezen. Herstel het bestand en controleer opnieuw.",
+      "pin_write_failed": "timon.config.json kon niet worden geschreven. Controleer of Timon in de map mag schrijven en probeer het opnieuw.",
+      "probe_setup_failed": "Dit bestand kon niet worden gecontroleerd: de map voor de controle kon niet worden voorbereid. Probeer het opnieuw.",
       "invalid_body": "Dit pad kan niet worden opgeslagen.",
       "browse": "De bestandskiezer kon niet worden geopend.",
       "generic": "De wijziging is mislukt (fout {status})."

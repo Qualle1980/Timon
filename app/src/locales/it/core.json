@@ -975,6 +975,12 @@
   },
   "appearance": {
     "title": "Aspetto",
+    "zoomTitle": "Dimensione dell'interfaccia",
+    "zoomHint": "Ingrandisce o riduce testo e controlli in tutte le finestre di Timon su questo computer. Scorciatoie: Ctrl e +, Ctrl e −, e Ctrl e 0 per ripristinare; su macOS, Cmd al posto di Ctrl per tutte e tre. Su Windows e Linux, anche Ctrl e la rotellina del mouse.",
+    "zoomIn": "Più grande",
+    "zoomOut": "Più piccola",
+    "zoomReset": "Ripristina",
+    "zoomError": "Impossibile cambiare la dimensione dell'interfaccia.",
     "theme": "Tema",
     "layout": "Layout",
     "themeHint": "Token di colore applicati per questo account.",
@@ -1006,7 +1012,9 @@
     "glassTintReset": "Colore della superficie",
     "glassTuningReset": "Sfocatura e trasparenza predefinite",
     "glassTuningTitle": "Regolazione del vetro",
-    "glassTuningHint": "Sfocatura, trasparenza e colore del vetro, per tutto insieme o zona per zona.",
+    "glassTuningAdjust": "Regola",
+    "glassTuningClose": "Fatto",
+    "glassTuningStatus": "Sfocatura {blur} px · trasparenza {transparency} %",
     "glassZones": {
       "general": "Generale",
       "chrome": "Cornice",
@@ -1014,18 +1022,10 @@
       "widgets": "Widget",
       "bubbles": "Bolle"
     },
-    "glassZoneOwn": "Regolata a parte",
-    "glassZoneHints": {
-      "general": "Ciò che ogni zona usa, a meno che non sia regolata a parte.",
-      "chrome": "Barra superiore, menu laterale e spazi tra le isole.",
-      "islands": "La lastra smerigliata di ogni isola, sfocata separatamente dalla cornice.",
-      "widgets": "Schede dei widget, colonna di lettura della chat e popup.",
-      "bubbles": "Messaggi della chat."
-    },
     "glassZoneFollow": "Segui la regolazione generale",
+    "glassZoneFollows": "Segue l'impostazione generale",
     "glassFloor": "Soglia di leggibilità",
     "glassFloorOff": "Off",
-    "glassFloorHint": "L’opacità minima di isole, widget e bolle, qualunque sia la loro trasparenza, così il testo resta leggibile su uno sfondo luminoso.",
     "glassProfiles": {
       "title": "Profili del vetro",
       "hint": "L’intero aspetto del vetro sotto un nome: interruttori, ambito, regolazione di ogni zona e soglia di leggibilità. I profili salvati sono proposti anche nel menu Personalizza l’interfaccia.",
@@ -1784,8 +1784,12 @@
     "interruptionUnknown": "missione interrotta: causa indeterminata (nessun segnale utilizzabile)",
     "interruptionDefault": "missione interrotta",
     "runBy": {
-      "label": "eseguita da {agent}",
+      "assigned": "assegnata a {named}",
       "title": "Assegnata a {named}, eseguita da {agent}: {reason}",
+      "titlePlanned": "Assegnata a {named}, sarà eseguita da {agent}: {reason}",
+      "detail": "Eseguita da {agent}",
+      "detailPlanned": "Sarà eseguita da {agent}",
+      "on": "{agent} con {model}",
       "reasonPinned": "il progetto assegna questo ruolo a {agent} (roles.json)",
       "reasonMissing": "{named} non esiste",
       "reasonOtherProject": "{named} non appartiene al progetto dell’attività",
@@ -1842,7 +1846,12 @@
       "openMission": "Apri la missione",
       "stop": "Ferma la missione",
       "stopConfirm": "Fermare la missione di questa attività?",
-      "stopFailed": "Impossibile fermare la missione (HTTP {status})."
+      "stopFailed": "Impossibile fermare la missione (HTTP {status}).",
+      "underMinute": "< 1 min",
+      "pendingPermission": "In attesa di un permesso ({tool}) da {age}",
+      "pendingQuestion": "In attesa di una risposta da {age}",
+      "pendingDeadline": "rifiuto automatico tra {left}",
+      "pendingOthers": "{count, plural, one {# altra scheda in attesa} other {# altre schede in attesa}}"
     }
   },
   "agentsPage": {
@@ -2569,9 +2578,17 @@
       "title": "File",
       "description": "Sfoglia e modifica i file della cartella di lavoro del progetto."
     },
-    "git": {
-      "title": "Git",
-      "description": "I branch del progetto, il grafo dei commit e la pubblicazione: cambia branch, vedi la cronologia e i worktree, fai push."
+    "gitBranches": {
+      "title": "Branch",
+      "description": "L'albero di lavoro e i branch del repository: vedi le modifiche, cambia branch."
+    },
+    "gitGraph": {
+      "title": "Grafo",
+      "description": "Il grafo dei commit del repository, con i suoi branch e worktree."
+    },
+    "gitPublish": {
+      "title": "Pubblica",
+      "description": "Lo stato di pubblicazione del repository: remote, commit da inviare, push e fetch."
     },
     "agentTasks": {
       "title": "Elenco attività dell’agente",
@@ -2818,6 +2835,7 @@
     "notInLicence": "Non incluso nella tua licenza",
     "coreLocked": "Modulo di base: il daemon non funziona senza.",
     "themeLocked": "Contiene tutti i token di colore: disattivarlo lascerebbe l’app senza tavolozza. Cambia tema in Aspetto.",
+    "layoutLocked": "Disegna tutta l’interfaccia: disattivarlo lascerebbe l’app vuota. Cambia layout in Aspetto.",
     "toggleFailed": "Impossibile modificare “{plugin}”",
     "toggleFailedStatus": "Il daemon ha rifiutato la modifica (HTTP {status}).",
     "toggleForbidden": "Il tuo account non può modificare questo plugin.",

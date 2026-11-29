@@ -45,6 +45,14 @@
       "source": "official-providers/provider-chatgpt-plan"
     },
     {
+      "pkg": "@timon-ai/provider-qwen",
+      "source": "official-providers/provider-qwen"
+    },
+    {
+      "pkg": "@timon-ai/provider-zai",
+      "source": "official-providers/provider-zai"
+    },
+    {
       "pkg": "@timon-ai/plugin-hermes-gateway",
       "source": "../plugins/hermes-gateway",
       "enabledByDefault": false
@@ -56,6 +64,10 @@
     {
       "pkg": "@timon-ai/plugin-theme-timon",
       "source": "../plugins/theme-timon"
+    },
+    {
+      "pkg": "@timon-ai/plugin-github-issues",
+      "source": "../plugins/github-issues"
     }
   ]
 }

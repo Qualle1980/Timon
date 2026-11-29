@@ -1005,6 +1005,12 @@
   },
   "appearance": {
     "title": "外观",
+    "zoomTitle": "界面大小",
+    "zoomHint": "放大或缩小此电脑上所有 Timon 窗口中的文字和控件。快捷键：Ctrl 和 +、Ctrl 和 −、Ctrl 和 0 恢复默认（在 macOS 上，这三个快捷键均用 Cmd 代替 Ctrl）。在 Windows 和 Linux 上，也可以用 Ctrl 加鼠标滚轮。",
+    "zoomIn": "放大",
+    "zoomOut": "缩小",
+    "zoomReset": "重置",
+    "zoomError": "无法更改界面大小。",
     "theme": "主题",
     "layout": "布局",
     "themeHint": "此账号使用的界面配色。",
@@ -1036,7 +1042,9 @@
     "glassTintReset": "使用界面底色",
     "glassTuningReset": "恢复默认模糊度和透明度",
     "glassTuningTitle": "玻璃效果调节",
-    "glassTuningHint": "可统一设置或按区域分别调整玻璃的模糊度、透明度和颜色。",
+    "glassTuningAdjust": "调整",
+    "glassTuningClose": "完成",
+    "glassTuningStatus": "模糊 {blur} px · 透明度 {transparency} %",
     "glassZones": {
       "general": "全局",
       "chrome": "界面框架",
@@ -1044,18 +1052,10 @@
       "widgets": "小组件",
       "bubbles": "聊天气泡"
     },
-    "glassZoneOwn": "单独设置",
-    "glassZoneHints": {
-      "general": "未单独设置的区域使用此处的设置。",
-      "chrome": "顶部栏、侧边菜单以及面板之间的空隙。",
-      "islands": "各面板的磨砂底板，与界面框架分开模糊。",
-      "widgets": "小组件卡片、聊天阅读区和弹出窗口。",
-      "bubbles": "聊天消息。"
-    },
     "glassZoneFollow": "沿用全局设置",
+    "glassZoneFollows": "跟随常规设置",
     "glassFloor": "最低不透明度",
     "glassFloorOff": "关闭",
-    "glassFloorHint": "无论透明度如何设置，面板、小组件和气泡的不透明度都不会低于此值，确保亮色壁纸上的文字清晰可读。",
     "glassProfiles": {
       "title": "玻璃效果预设",
       "hint": "为整套玻璃效果命名并保存，包括开关、应用范围、各区域设置和最低不透明度。也可从“自定义界面”菜单应用已保存的预设。",
@@ -1814,8 +1814,12 @@
     "interruptionUnknown": "任务会话已终止：原因不明（无可用信号）",
     "interruptionDefault": "任务会话已中断",
     "runBy": {
-      "label": "由 {agent} 执行",
+      "assigned": "分配给 {named}",
       "title": "分配给 {named}，由 {agent} 执行：{reason}",
+      "titlePlanned": "分配给 {named}，将由 {agent} 执行：{reason}",
+      "detail": "由 {agent} 执行",
+      "detailPlanned": "将由 {agent} 执行",
+      "on": "{agent}（{model}）",
       "reasonPinned": "项目已将此角色固定分配给 {agent}（roles.json）",
       "reasonMissing": "{named} 不存在",
       "reasonOtherProject": "{named} 不属于此任务所在的项目",
@@ -1872,7 +1876,12 @@
       "openMission": "打开任务会话",
       "stop": "停止任务会话",
       "stopConfirm": "停止此任务的会话吗？",
-      "stopFailed": "无法停止任务会话（HTTP {status}）。"
+      "stopFailed": "无法停止任务会话（HTTP {status}）。",
+      "underMinute": "< 1 分钟",
+      "pendingPermission": "已等待权限 ({tool}) {age}",
+      "pendingQuestion": "已等待回答 {age}",
+      "pendingDeadline": "{left}后自动拒绝",
+      "pendingOthers": "{count, plural, other {另有 # 张卡片在等待}}"
     }
   },
   "agentsPage": {
@@ -2631,9 +2640,17 @@
       "title": "文件",
       "description": "浏览和编辑项目工作目录中的文件。"
     },
-    "git": {
-      "title": "Git",
-      "description": "查看项目的分支、提交关系图和发布状态；可切换分支、查看历史和工作树，以及推送更改。"
+    "gitBranches": {
+      "title": "分支",
+      "description": "仓库的工作区和分支：查看更改，切换分支。"
+    },
+    "gitGraph": {
+      "title": "提交图",
+      "description": "仓库的提交关系图，以及其分支和工作树。"
+    },
+    "gitPublish": {
+      "title": "发布",
+      "description": "仓库的发布状态：远程、待推送的提交、推送和拉取。"
     },
     "agentTasks": {
       "title": "智能体任务清单",
@@ -2880,6 +2897,7 @@
     "notInLicence": "不在你的许可证范围内",
     "coreLocked": "核心模块，守护进程必须依赖它才能运行。",
     "themeLocked": "此模块提供所有颜色变量，停用后应用将没有配色。请在「外观」中更换主题。",
+    "layoutLocked": "此模块绘制整个界面，停用后应用将一片空白。请在「外观」中更换布局。",
     "toggleFailed": "无法更改「{plugin}」",
     "toggleFailedStatus": "守护进程拒绝了更改（HTTP {status}）。",
     "toggleForbidden": "你的账户无权更改此插件。",

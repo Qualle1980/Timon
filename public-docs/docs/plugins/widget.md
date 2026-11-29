@@ -18,6 +18,8 @@ Declare `kind: "widget"` and a slot ending in `.widget`, then register the body 
 | `bar` | The widget also has a compact form: it may sit on the top bar's line (`topbar.widget`) and paints that form in the sidebars |
 | `placedByDefault` | Placed in `zone` on every page that has not placed or removed it yet, instead of waiting in the palette |
 | `formerKeys` | Keys the widget was registered under before (`''` for a keyless registration): a saved place is handed down |
+| `tabTitle` | Short name on the widget's tab when it is stacked ("PR" for "Pull requests"); the tooltip keeps `title` (API 19) |
+| `liveCount` | Kept mounted, hidden, behind the stack's front tab, so the count or dot it publishes stays true (API 19) |
 
 Without metadata, the title falls back to the registration key or plugin ID, the default height is 260px and the default cockpit placement is the left rail. The existing cockpit zone IDs are `gauche` and `droite`; they are placement identifiers, not translated UI text.
 
@@ -28,6 +30,26 @@ These defaults apply only on first placement. The user's saved layout takes prec
 Placement is identified by **plugin ID plus registration key**. Give each instance a stable, distinct key. Do not derive it from a mutable label or agent name. To change a registration title, dispose and re-register under the same key; its placement remains associated with that key.
 
 If instance configuration arrives asynchronously, clean up its subscription when the plugin unloads. Otherwise a disabled plugin can accidentally register its cards again.
+
+## In a stack of tabs
+
+The user can stack widgets into one card with a tab each, like the chat's **Git** stack. Your tab can say more than your title, through four hooks of the [UI kit](ui-kit.md) (manifest `"apiVersion": 19`):
+
+- `useWidgetCount(n)` puts a number on your tab ("Issues 2"); `null` or 0 shows none. It returns whether the tab shows it: when it does not (a card on its own), paint the number next to your own title.
+- `useWidgetAttention(label)` puts a dot on your tab while something in your widget waits for the person; `label` ("2 to approve") is said in the tab's tooltip and to a screen reader, `null` clears it.
+- `useWidgetMenu(items)` moves header actions (`{ key, label, icon?, onSelect }`) into the widget's menu, the gear or a right click on the tabs: at 300px the tab strip has no room left. It returns whether it did; when it did not, keep them in your header.
+- `useWidgetInFront()` tells whether your widget is in view.
+
+Without `liveCount`, a stacked widget is painted only while its tab is in front, and its count leaves with it. With `liveCount`, it stays mounted behind the front tab: keep it cheap there. Read `useWidgetInFront()` and wait for it before a costly read, or reuse what you read less than a minute ago; read again when your tab comes forward.
+
+```js
+import { Tile, useWidgetCount, useWidgetMenu } from '@timon/ui'
+
+const left = issues ? issues.length : null
+const onTab = useWidgetCount(left)
+const inMenu = useWidgetMenu([{ key: 'refresh', label: 'Refresh', onSelect: reload }])
+return h(Tile, { title: 'Issues', subtitle: onTab ? undefined : left, actions: inMenu ? handle : h(React.Fragment, null, refreshButton, handle), className }, rows)
+```
 
 ## In the chat's columns
 
@@ -66,7 +88,7 @@ ctx.slots.register(
 
 ## Naming your widget
 
-`widget.title` is the card's title. Add `widget.description`: one sentence, shown under the name in the widget window, saying what the widget shows or lets the user do. Name it for what it does, precisely enough that two widgets of yours never read alike. When the title is the user's own (one card per agent), set `widget.catalogTitle` to what the window should call it (« Agent chat »). Give it a picto with `widget.icon`: SVG markup (`<svg …>`) or the URL of an SVG, drawn on its card in the widget window in the theme's text colour — only the shape counts, so a single-colour 24×24 line drawing reads best.
+`widget.title` is the card's title. Add `widget.description`: one sentence, shown under the name in the widget window, saying what the widget shows or lets the user do. Name it for what it does, precisely enough that two widgets of yours never read alike. When the title is the user's own (one card per agent), set `widget.catalogTitle` to what the window should call it ("Agent chat"). Give it a picto with `widget.icon`: SVG markup (`<svg …>`) or the URL of an SVG, drawn on its card in the widget window in the theme's text colour — only the shape counts, so a single-colour 24×24 line drawing reads best.
 
 ## Supplying your own frame
 

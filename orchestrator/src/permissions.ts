@@ -41,11 +41,14 @@ import {
   validateSeriesPlanAnswer,
   seriesPlanCommands,
   planGroupNames,
+  planBranchChoice,
+  PIPELINE_BY_MODE,
   type SeriesPlanAnswer,
   type SeriesPlanRoleConfig,
   type SeriesPlanVolet,
 } from './series-plan.js';
 import { seriesPlanDefaults } from './series-plan-defaults.js';
+import { planBranchName, planLanding, planLandingForm } from './plan-landing.js';
 import type { ApprovalScope } from './backends/types.js';
 import { approvalMotif, canonicalJson, findApproval, motifLabel, rememberApproval, rememberableScopes, shellCommandOfTool } from './approval-rules.js';
 import { loadConfig } from './agent-config.js';
@@ -240,6 +243,69 @@ export function listPending(missionId?: string): PendingView[] {
     if (missionId && p.mission_id !== missionId) continue;
     out.push(viewOf(p));
   }
+  return out;
+}
+
+/**
+ * What a task or mission detail says of the card its mission waits on (TODO
+ * #1094): these routes are listed and polled, so they carry the tool and the
+ * clock only. The command, its input and its files stay on the card itself.
+ */
+export type PendingPermissionSummary = {
+  kind: 'permission' | 'question';
+  tool_name: string;
+  /** When the oldest card was raised (ms). */
+  since: number;
+  /** When it is auto-denied (ms), or null when it never is. */
+  expires_at: number | null;
+  /** Time left before that deny, as of the response; null with `expires_at`. */
+  remaining_ms: number | null;
+  /** Cards of the mission waiting, the oldest one included. */
+  count: number;
+};
+
+function summaryOf(oldest: Pending, count: number, now: number): PendingPermissionSummary {
+  const expiresAt = oldest.timeout_ms > 0 ? oldest.created_at + oldest.timeout_ms : null;
+  return {
+    kind: oldest.tool_name === 'ask_user' ? 'question' : 'permission',
+    tool_name: oldest.tool_name,
+    since: oldest.created_at,
+    expires_at: expiresAt,
+    remaining_ms: expiresAt === null ? null : Math.max(0, expiresAt - now),
+    count,
+  };
+}
+
+/** The oldest card a mission waits on, as a public summary; null when none. */
+export function pendingPermissionSummary(
+  missionId: string | null | undefined,
+  now: number = Date.now(),
+): PendingPermissionSummary | null {
+  if (!missionId) return null;
+  let oldest: Pending | null = null;
+  let count = 0;
+  for (const p of PENDING.values()) {
+    if (p.mission_id !== missionId) continue;
+    count += 1;
+    if (!oldest || p.created_at < oldest.created_at) oldest = p;
+  }
+  return oldest ? summaryOf(oldest, count, now) : null;
+}
+
+/**
+ * Every waiting mission's summary, in one pass over the cards: the task list
+ * looks up each running task here instead of scanning every card per task.
+ */
+export function pendingPermissionSummaries(now: number = Date.now()): Map<string, PendingPermissionSummary> {
+  const groups = new Map<string, { oldest: Pending; count: number }>();
+  for (const p of PENDING.values()) {
+    const group = groups.get(p.mission_id);
+    if (!group) { groups.set(p.mission_id, { oldest: p, count: 1 }); continue; }
+    group.count += 1;
+    if (p.created_at < group.oldest.created_at) group.oldest = p;
+  }
+  const out = new Map<string, PendingPermissionSummary>();
+  for (const [missionId, { oldest, count }] of groups) out.set(missionId, summaryOf(oldest, count, now));
   return out;
 }
 
@@ -663,10 +729,29 @@ function withSeriesPlanDefaults(input: RequestInput): unknown {
   if (!isRecord(form) || form.kind !== 'series_plan') return input.input;
   try {
     const defaults = seriesPlanDefaults(input.mission_id, input.agent);
-    return { ...(input.input as Record<string, unknown>), form: { ...form, defaults } };
+    return { ...(input.input as Record<string, unknown>), form: { ...form, defaults, ...formLanding(input, form) } };
   } catch (err) {
     console.error(`[permissions] series plan defaults unavailable: ${(err as Error).message}`);
     return input.input;
+  }
+}
+
+/**
+ * The branch field of the planner, for any project the job is for: the name a
+ * new branch would get, the prefix shown before it, the project's mode and
+ * target, whether the branch is already fixed, why the agent's proposal cannot
+ * be used, and the branches the job may start from instead. Nothing when the
+ * job has no project.
+ */
+function formLanding(input: RequestInput, form: Record<string, unknown>): { landing?: Record<string, unknown> } {
+  try {
+    const chantier = typeof form.chantier === 'string' ? form.chantier : '';
+    const proposed = typeof form.branch === 'string' ? form.branch : null;
+    const landing = planLandingForm(input.agent, chantier, proposed, input.mission_id);
+    return landing ? { landing } : {};
+  } catch (err) {
+    console.error(`[permissions] series plan branch unavailable: ${(err as Error).message}`);
+    return {};
   }
 }
 
@@ -1272,9 +1357,72 @@ function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision):
     };
   }
   const plan = updated.plan as SeriesPlanAnswer;
+  // A project that lands through pull requests: every task on the job's
+  // integration branch, and a last task that opens the pull request (or none,
+  // `finish: 'keep'`). A project that merges locally gets the same branch only
+  // when the answer chose one, with its kind. Nothing added otherwise, so the
+  // answer stays what it was.
+  const chantier = typeof form.chantier === 'string' ? form.chantier : '';
+  // The branch chosen in the form, else the agent's proposal: checked again
+  // here, the form's own check being a convenience, not the guard.
+  const proposed = plan.branch ?? (typeof form.branch === 'string' ? form.branch : null);
+  // A sequential job lands the same way: its pilot asks for the branch, codes
+  // on it, and ends on the same last task.
+  const landing = planLanding(p.agent, chantier, {
+    branch: proposed, finish: plan.finish, seriesId: p.mission_id, sequential: !PIPELINE_BY_MODE[plan.mode],
+  });
+  const chosen = planBranchChoice(plan.branch);
+  const chosenName = chosen && landing
+    ? (chosen.kind === 'existing' ? chosen.name.trim() : planBranchName(chosen.name, landing.prefix))
+    : null;
+  const branchDefect = landing?.refusal
+    ?? (landing?.locked && chosenName && chosen!.name.trim() !== '' && chosenName !== landing.branch
+      ? `the job already starts from ${landing.branch}; its name no longer changes`
+      : null);
+  if (branchDefect) {
+    console.log(`[permissions] series plan branch refused (mission ${p.mission_id.slice(0, 8)}) — ${branchDefect}`);
+    return {
+      behavior: 'deny',
+      message:
+        `The branch chosen in the Kanban planner was refused (${branchDefect}). Nothing was applied: `
+        + `call \`kanban_plan\` again, with another \`branch\` or none.`,
+    };
+  }
+  const commands = seriesPlanCommands(plan, volets, landing);
+  // Read again by the pull request's `Fixes`/`Refs` (`issue-closing.ts`).
+  if (landing && landing.projectMode === 'pr' && typeof plan.resolves_issues === 'boolean') {
+    try { dbApi.setSeriesResolvesIssues(p.mission_id, plan.resolves_issues); } catch (err) {
+      console.error(`[permissions] series plan issue closing not recorded: ${(err as Error).message}`);
+    }
+  }
+  // What the dispatcher and `timon pr branch` read to cut or find the branch.
+  // A branch named with its kind, a project that merges locally, or a job kept
+  // on its branch; the earlier bare name keeps the earlier path.
+  if (landing && (landing.explicit || landing.projectMode === 'local' || landing.finish === 'keep')) {
+    try {
+      dbApi.setSeriesPlanLanding(p.mission_id, {
+        project: landing.project, repo: landing.repo, branch: landing.branch,
+        branch_kind: landing.explicit ? landing.kind : null, mode: landing.mode, base_ref: landing.baseRef,
+        finish: landing.finish,
+      });
+    } catch (err) {
+      console.error(`[permissions] series plan branch not recorded: ${(err as Error).message}`);
+    }
+  }
   return {
     behavior: 'allow',
-    updatedInput: { ...updated, plan, commands: seriesPlanCommands(plan, volets) },
+    updatedInput: landing
+      ? {
+        ...updated, plan, commands,
+        integration: {
+          mode: landing.projectMode === 'local' ? 'branch' : 'pr',
+          branch: landing.branch, base_ref: landing.baseRef, note: landing.note,
+          ...(landing.explicit || landing.finish === 'keep' || landing.projectMode === 'local'
+            ? { kind: landing.kind, finish: landing.finish, target: landing.target }
+            : {}),
+        },
+      }
+      : { ...updated, plan, commands },
   };
 }
 
@@ -1411,7 +1559,10 @@ export function formatAskAnswer(a: unknown): string {
 export function buildContinuation(p: Omit<Pending, 'resolve'>, final: PermissionDecision): string {
   if (p.tool_name === 'ask_user' && final.behavior === 'allow') {
     const updated = final.updatedInput as
-      | { answers?: Record<string, unknown>; note?: string; plan?: SeriesPlanAnswer; commands?: string[] }
+      | {
+        answers?: Record<string, unknown>; note?: string; plan?: SeriesPlanAnswer; commands?: string[];
+        integration?: { note?: string; mode?: string };
+      }
       | undefined;
     // Typed form: the plan has no "questions" to replay, it has a mode and
     // commands. Rendering them as-is is better than the empty Q/A list the
@@ -1436,6 +1587,9 @@ export function buildContinuation(p: Omit<Pending, 'resolve'>, final: Permission
         `[series plan] The user chose mode \`${updated.plan.mode}\`.\n`
         + `${roles || '- (no explicit setting: everything inherits)'}\n`
         + (note ? `Note: ${note}\n` : '')
+        + (updated.integration?.note
+          ? `${updated.integration.mode === 'branch' ? 'Branch' : 'Pull request'}: ${updated.integration.note}\n`
+          : '')
         + (cmds ? `Commands to run, in this order:\n${cmds}\n` : '')
         + `Apply this plan as-is, then resume the project.`
       );

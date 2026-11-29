@@ -7,7 +7,7 @@
  *    a PATH shim, which only gets the system whitelist).
  */
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative } from 'node:path';
 
 /**
  * @param {string} dir
@@ -34,6 +34,12 @@ const answer = (name, fallback) => {
   const file = fromFile();
   return name in file ? file[name] : fallback;
 };
+
+// The daemon asks a provider's program who it is before it talks to it; not an app-server start.
+if (process.argv.includes('--version')) {
+  console.log('codex-cli 0.0.0');
+  process.exit(0);
+}
 
 if (process.env.FAKE_COUNT_FILE || fromFile().FAKE_COUNT_FILE) {
   appendFileSync(process.env.FAKE_COUNT_FILE || fromFile().FAKE_COUNT_FILE, 'x');
@@ -140,7 +146,13 @@ export function fakeRateLimitsJson(fiveHour = 42, weekly = 6) {
 export function installFakeCodexOnPath(dir, script) {
   const previous = process.env.PATH ?? '';
   if (process.platform === 'win32') {
-    writeFileSync(join(dir, 'codex.cmd'), `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+    // The shape of an npm shim: the only `.cmd` the daemon starts to check a provider's program
+    // (`resolveNpmShim`). A hand-written batch file is refused before the stand-in is reached.
+    const beside = relative(dir, script);
+    const body = beside && !beside.startsWith('..') && !isAbsolute(beside)
+      ? `@ECHO off\r\nnode "%~dp0\\${beside}" %*\r\n`
+      : `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`;
+    writeFileSync(join(dir, 'codex.cmd'), body);
     writeFileSync(join(dir, 'codex.bat'), `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
   } else {
     const shim = join(dir, 'codex');

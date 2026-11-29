@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { TriangleAlert, X } from 'lucide-react';
 import { ProjectBadge } from '@/components/project-badge';
 import { resolveRole } from '@/lib/roles';
 import { agentToOpen } from '@/lib/main-agent';
@@ -30,8 +30,14 @@ import { agentPermissionMode, PermissionModeField } from './permission-mode-fiel
 import { AgentApprovals } from '@/components/agent-editor/agent-approvals';
 import { BackendLimitsBadge } from '@/components/backend-limits-badge';
 import { t } from '@/lib/i18n';
+import { ComputerJournal, ComputerUseSetup } from './computer-use-setup';
+import { ComputerUseApps } from './computer-use-apps';
+import { ComputerUseAllApps } from './computer-use-all-apps';
+import { ComputerUseMode } from './computer-use-mode';
+import { excludedAppsToSave, normalizeAllowedApps, normalizeExcludedApps, type AllowedApp } from '@/lib/computer-use';
 import { isValidAgentName, normalizeAgentName } from '@/lib/agent-name-rule';
 import { renameFollowUps } from '@/lib/agent-rename';
+import { agentSaveWarnings } from '@/lib/agent-save-warnings';
 import { TRIGGERS_ROUTE } from '@/plugins-client/triggers/model';
 import { BRAND } from '@/lib/brand';
 import { IdentityDocs } from '@/components/agent-editor/identity-docs';
@@ -50,6 +56,7 @@ import { AgentAvatar, agentIdentity, avatarModeOf, lookOfAgent, type AgentAvatar
 import { defaultLookFor, type AgentLook } from '@/components/mascot/agent-look';
 import { AvatarTab, shownAvatarMode } from '@/components/agent-editor/avatar-tab';
 import { OrchestrationSection, type OrchestrationAgent } from '@/components/agent-editor/orchestration-section';
+import { AgentFoldersSection } from '@/components/agent-folders/agent-folders-section';
 import {
   useBackendCatalog,
   defaultModelFor,
@@ -97,6 +104,15 @@ type AgentSummary = {
   directives?: string | null;
   /** Injects the cross-project digest (hot projects + goals) at spawn. */
   global_context?: boolean;
+  /** Lets the agent drive the desktop's mouse and keyboard (absent = off). */
+  computer_use?: boolean;
+  /** The applications the agent may click and type in (absent or empty = none). */
+  computer_use_apps?: (string | { app: string; mode: 'foreground' | 'background' })[];
+  computer_use_mode?: 'foreground' | 'background';
+  /** Every application but the excluded ones (absent = off); only a person turns it on. */
+  computer_use_all_apps?: boolean;
+  /** Never driven while all applications are allowed; the daemon serves the defaults until a person edits them. */
+  computer_use_excluded_apps?: string[];
   /** Explicit manager (the canvas sets it) and team of bots (an id). */
   reports_to?: string | null;
   team?: string | null;
@@ -194,6 +210,11 @@ type Draft = {
   role: string;
   /** Injects the cross-project digest at spawn (business agents / _main). */
   globalContext: boolean;
+  computerUse: boolean;
+  computerUseApps: AllowedApp[];
+  computerUseMode: 'foreground' | 'background';
+  computerUseAllApps: boolean;
+  computerUseExcludedApps: string[];
 };
 
 /** Auto-derive project slug from a cwd. Mirrors orchestrator helper. */
@@ -308,6 +329,11 @@ function toDraft(a: AgentSummary, cat: BackendCatalog): Draft {
     look: lookOfAgent({ look: a.look, role: a.role }),
     role: a.role || '',
     globalContext: a.global_context ?? false,
+    computerUse: a.computer_use ?? false,
+    computerUseApps: normalizeAllowedApps(a.computer_use_apps, a.computer_use_mode === 'background' ? 'background' : 'foreground'),
+    computerUseMode: a.computer_use_mode === 'background' ? 'background' : 'foreground',
+    computerUseAllApps: a.computer_use_all_apps === true,
+    computerUseExcludedApps: normalizeExcludedApps(a.computer_use_excluded_apps),
   };
 }
 
@@ -408,6 +434,9 @@ export function AgentEditor({ agent, isNew, onClose, onDirtyChange, initialTab }
   // Which step of the form is on screen. The six sections used to be
   // stacked in one scroll — the tab bar is what made the page readable.
   const [tab, setTab] = useState<TabKey>(initialTab ?? 'identity');
+  // What the last save answered about this agent's permissions: kept on the
+  // Permissions tab until the next save, or until another agent is opened.
+  const [saveWarnings, setSaveWarnings] = useState<string[]>([]);
   // The agent picker replaces the sidebar that listed all agents.
   const [projectRoles, setProjectRoles] = useState<Record<string, RoleResolution> | null>(null);
   const docSaveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
@@ -655,6 +684,7 @@ export function AgentEditor({ agent, isNew, onClose, onDirtyChange, initialTab }
     const full = await fetchAgentDetails(a);
     setSelected(full);
     setDraft(toDraft(full, catalog));
+    setSaveWarnings([]);
     if (full.name) void loadSkillState(full.name);
     setDirty(false);
     setOrchestrationDirty(false);
@@ -873,6 +903,14 @@ export function AgentEditor({ agent, isNew, onClose, onDirtyChange, initialTab }
           role: draft.role || 'coder',
           reasoningEffort: draft.reasoningEffort || undefined,
           global_context: draft.globalContext || undefined,
+          // Always sent: an absent key keeps the stored value, so switching it off must say `false`.
+          computer_use: draft.computerUse,
+          // Always sent too: an empty list must say so, or the stored one is kept.
+          computer_use_apps: draft.computerUseApps,
+          computer_use_mode: draft.computerUseMode,
+          computer_use_all_apps: draft.computerUseAllApps,
+          // null while the list is the default one: the agent keeps following the product's defaults.
+          computer_use_excluded_apps: excludedAppsToSave(draft.computerUseExcludedApps),
         },
       };
       // Rename: if the name changed, RENAME the agent (moves the folder +
@@ -907,8 +945,19 @@ export function AgentEditor({ agent, isNew, onClose, onDirtyChange, initialTab }
         body: JSON.stringify(body),
       });
       if (!r.ok) throw new Error(await responseErrorMessage(r));
+      const warnings = agentSaveWarnings(await r.json().catch(() => null));
+      setSaveWarnings(warnings);
       await syncSkillAttachments(name, draft.skills);
-      toast.success(t('editPage.saved', { name }));
+      if (warnings.length) {
+        // Saved as sent: a warning, not a refusal. The detail stays on the tab
+        // that holds the mode and the allowed tools.
+        toast.warning(t('editPage.saveWarningsToast', { name, count: warnings.length }), {
+          duration: 20_000,
+          action: { label: t('editPage.saveWarningsOpen'), onClick: () => setTab('permissions') },
+        });
+      } else {
+        toast.success(t('editPage.saved', { name }));
+      }
       announceAgentsChanged();
       const list = await fetchAll();
       const row = list.find((a) => a.name === name);
@@ -1265,6 +1314,9 @@ export function AgentEditor({ agent, isNew, onClose, onDirtyChange, initialTab }
               <FormRow label={t('browserPanel.native.profile')} hint={t('browserPanel.native.profileHint')}>
                 <BrowserProfileSelect value={draft.browserProfileId} onChange={(value) => updateDraft('browserProfileId', value)} />
               </FormRow>
+              {/* Saved on their own, not with the draft: the daemon keeps them
+                  behind a door of their own, which a person opens. */}
+              {!wantsNew && selected?.name ? <AgentFoldersSection agents={[selected.name]} /> : null}
               <FormRow
                 label={t('editPage.projectTasks')}
                 hint={t('editPage.projectTasksHint')}
@@ -1368,6 +1420,19 @@ export function AgentEditor({ agent, isNew, onClose, onDirtyChange, initialTab }
               {permissionHint && !ownPermissions && (
                 <p className="mb-3 text-[12px] text-muted-foreground">{permissionHint}</p>
               )}
+              {saveWarnings.length > 0 && (
+                <div role="alert" data-agent-save-warnings className="mb-3 space-y-1.5">
+                  {saveWarnings.map((warning) => (
+                    <p
+                      key={warning}
+                      className="flex items-start gap-1.5 rounded-md bg-amber-500/10 px-2.5 py-2 text-[12px] text-amber-900 dark:text-amber-200"
+                    >
+                      <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                      <span>{warning}</span>
+                    </p>
+                  ))}
+                </div>
+              )}
               <FormRow label={t('editPage.permissionModeLabel')}>
                 <PermissionModeField
                   value={draft.mode}
@@ -1389,6 +1454,48 @@ export function AgentEditor({ agent, isNew, onClose, onDirtyChange, initialTab }
                   onChange={(v) => updateDraft('denied', v)}
                   tone="deny"
                 />
+              </FormRow>
+              <FormRow label={t('editPage.computerUse')} hint={t('editPage.computerUseNeedsDesktop')}>
+                <label className="flex items-start gap-3 rounded-lg bg-muted/30 px-3.5 py-3">
+                  <Switch
+                    checked={draft.computerUse}
+                    onCheckedChange={(v) => updateDraft('computerUse', v)}
+                    aria-label={t('editPage.computerUseToggle')}
+                    data-computer-use-switch
+                  />
+                  <div className="leading-tight">
+                    <div className="text-[13px] font-medium">{t('editPage.computerUseToggle')}</div>
+                    <div className="mt-0.5 text-[11.5px] text-muted-foreground">{t('editPage.computerUseHint')}</div>
+                    <ul className="mt-1.5 list-disc pl-4 text-[11.5px] text-muted-foreground">
+                      <li>{t('editPage.computerUseMac')}</li>
+                      <li>{t('editPage.computerUseLinux')}</li>
+                    </ul>
+                  </div>
+                </label>
+                {draft.computerUse && <ComputerUseSetup />}
+                {draft.computerUse && draft.name && <ComputerJournal agent={draft.name} />}
+                {draft.computerUse && <ComputerUseMode value={draft.computerUseMode} onChange={(next) => updateDraft('computerUseMode', next)} />}
+                {draft.computerUse && (
+                  <ComputerUseAllApps
+                    enabled={draft.computerUseAllApps}
+                    onEnabledChange={(next) => updateDraft('computerUseAllApps', next)}
+                    mode={draft.computerUseMode}
+                    onModeChange={(next) => updateDraft('computerUseMode', next)}
+                    excluded={draft.computerUseExcludedApps}
+                    onExcludedChange={(next) => updateDraft('computerUseExcludedApps', next)}
+                  />
+                )}
+                {draft.computerUse && <ComputerUseApps values={draft.computerUseApps} defaultMode={draft.computerUseMode} allApps={draft.computerUseAllApps} onChange={(next) => updateDraft('computerUseApps', next)} />}
+                {draft.computerUse && (
+                  <p
+                    role="note"
+                    data-computer-use-warning
+                    className="mt-2 flex items-start gap-1.5 rounded-md bg-amber-500/10 px-2.5 py-2 text-[12px] text-amber-900 dark:text-amber-200"
+                  >
+                    <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                    <span>{t('editPage.computerUseWarning')}</span>
+                  </p>
+                )}
               </FormRow>
               {selected?.name && (
                 <FormRow label={t('agentApprovals.title')} hint={t('agentApprovals.hint')}>

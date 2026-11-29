@@ -12,7 +12,7 @@ Generated from the configuration schema and the loader's environment override ta
 | Key | Type | Default | Description | Environment |
 | --- | --- | --- | --- | --- |
 | `version` | 1 | 1 | Configuration schema version. | — |
-| `profile` | "linux-desktop" &#124; "linux-server" &#124; "macos" &#124; "windows" | "linux-desktop" | Host platform profile. | — |
+| `profile` | "linux-desktop" &#124; "linux-server" &#124; "macos" &#124; "windows" | Profile of the running OS: "linux-desktop", "macos" or "windows" | Host platform profile; defaults to the profile of the running operating system. | — |
 | `edition` | "expert" &#124; "lite" | "expert" | Requested edition; the effective edition remains constrained by the licence. | — |
 | `workspacesRoot` | string | Not set | Working folder of the agents created during onboarding; when unset, they share the `home` folder inside the workspace folder of the Timon home. | — |
 | `daemon` | object | See child fields | Daemon process and listener configuration. | — |
@@ -28,7 +28,7 @@ Generated from the configuration schema and the loader's environment override ta
 | `daemon.behindTlsProxy` | boolean | false | Force secure session cookies when HTTPS terminates at a reverse proxy. | — |
 | `host` | object | See child fields | Host capabilities and binary configuration. | — |
 | `host.docker` | "auto" &#124; "required" &#124; "disabled" | "auto" | Container capability policy. | — |
-| `host.traefik` | boolean | true | Whether a Traefik deployment is available. | — |
+| `host.traefik` | boolean | true on Linux, false elsewhere | Whether a Traefik deployment is available; defaults to true on Linux only. | — |
 | `host.gui` | "auto" &#124; "disabled" | "auto" | Native graphical integration policy. | — |
 | `host.binaries` | object | {} | Binary names mapped to absolute paths; null uses PATH discovery. | — |
 | `host.isolation` | object | See child fields | Requested mission filesystem restrictions. | — |
@@ -71,6 +71,13 @@ Generated from the configuration schema and the loader's environment override ta
 | `pluginPolicy.http.allow` | string[] | [] | Operator allowlist; an empty list refuses access. | — |
 | `pluginPolicy.http.byPlugin` | object | {} | Plugin ID to the hostnames that plugin alone may reach, on top of the shared allowlist. | — |
 | `pluginPolicy.http.connectionApproval` | "admin" &#124; "owner" | "admin" | Who approves the destination of a user's plugin connection: an administrator, or its owner. | — |
+| `pluginPolicy.publicImages` | object | See child fields | Image fetches from public hosts for plugins that declare http:public-images; no host allowlist. | — |
+| `pluginPolicy.publicImages.enabled` | boolean | true | Whether plugins that declare http:public-images may fetch images from public hosts. | — |
+| `pluginPolicy.publicImages.denied` | string[] | [] | Plugin IDs refused public image fetches, even when enabled. | — |
+| `pluginPolicy.publicImages.maxBytes` | integer | 5242880 | Largest image one fetch may return, in bytes; a plugin may ask for less. | — |
+| `pluginPolicy.publicImages.timeoutMs` | integer | 15000 | Longest one fetch may take, redirects included, in milliseconds. | — |
+| `pluginPolicy.publicImages.max` | integer | 120 | Maximum image fetches one plugin may start in a window; zero denies them. | — |
+| `pluginPolicy.publicImages.windowMs` | integer | 60000 | Time window in milliseconds. | — |
 | `authThrottle` | object | See child fields | Credential endpoint back-off and lockout policy. | — |
 | `authThrottle.enabled` | boolean | true | Whether this feature is enabled. | — |
 | `authThrottle.maxAttempts` | integer | 5 | Failed credential attempts allowed before lockout. | — |
