@@ -26,7 +26,7 @@ const { PluginLoader } = await import('./loader.js');
 const { daemonHost } = await import('./context.js');
 const { attachPluginLoader } = await import('./runtime.js');
 const { registerRoutes } = await import('../plugins-bundled/plugins/routes.js');
-const { preserveLastUsage, quotaShouldKeepPolling, readHistory } = await import('../../../examples/plugin-quota-monitor/lib/index.js');
+const { preserveLastUsage, quotaShouldKeepPolling, readHistory, historyRows } = await import('../../../examples/plugin-quota-monitor/lib/index.js');
 const { resetClaudeUsageCache } = await import('../../tests/helpers/claude-provider.js');
 
 const EXAMPLES = join(dirname(fileURLToPath(import.meta.url)), '../../../examples');
@@ -89,6 +89,28 @@ test('plugin-quota-monitor: a failing latest-reading store never costs the gauge
   const failed = await preserveLastUsage(ctx, { backend: 'provider-a', available: false, usage: null, error: 'rate limited' }, 2000);
   assert.notEqual(failed.state, 'stale', 'no stored reading to fall back on, but no throw either');
   assert.equal(failed.error, 'rate limited');
+});
+
+test('plugin-quota-monitor: an older stand-in reading never overwrites a newer one (wrong: the last known reading jumps back to 90 %)', async () => {
+  const values = new Map<string, unknown>();
+  const ctx = { storage: { kv: {
+    get: async (key: string) => values.get(key),
+    set: async (key: string, value: unknown) => { values.set(key, value); },
+  } } };
+  const at = (u: number) => ({ windows: { five_hour: { utilization: u, resets_at: '2026-09-04T18:00:00Z' } }, extra: null });
+  await preserveLastUsage(ctx, { backend: 'provider-a', available: true, usage: at(10) }, 5000);
+  const standIn = await preserveLastUsage(ctx, { backend: 'provider-a', available: true, usage: at(90), readAt: new Date(1000).toISOString() }, 6000);
+  assert.equal(standIn.superseded, true, 'kept out of the trend');
+  const failed = await preserveLastUsage(ctx, { backend: 'provider-a', available: false, usage: null, error: 'rate limited' }, 7000);
+  assert.equal(failed.risk, 10);
+});
+
+test("plugin-quota-monitor: a shared row whose source the caller cannot see has no trend (wrong: another account's history)", () => {
+  const rows = historyRows([
+    { backend: 'chatgpt-plan', available: false, usage: null, reason: 'usage_source_unavailable', sharedWith: 'codex' },
+    { backend: 'claude', available: true, usage: null },
+  ]);
+  assert.deepEqual([...rows], ['claude']);
 });
 
 test('plugin-quota-monitor: a shared entry whose source is gone keeps the other entries polling (wrong: "disconnected" stops every gauge)', async () => {

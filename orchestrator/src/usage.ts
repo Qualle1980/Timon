@@ -341,8 +341,15 @@ export function bulkProbe(
       () => { if (bulkInflight.get(key) === own) lateEntries.delete(key); },
     ).finally(() => { if (bulkInflight.get(key) === own) bulkInflight.delete(key); });
   }
+  // An expired late answer is dropped, not kept: rows of deleted accounts
+  // never pile up in a long-running daemon.
+  const now = Date.now();
+  for (const [lateKey, value] of lateEntries) if (now - value.at >= LATE_ENTRY_TTL_MS) lateEntries.delete(lateKey);
   const late = lateEntries.get(key);
-  return withinBulkWait(probe, item, waitMs, late && Date.now() - late.at < LATE_ENTRY_TTL_MS ? late.entry : undefined);
+  // The stand-in says when it was read: a reader that stores the last reading
+  // never lets it overwrite a newer one taken meanwhile.
+  const fallback = late ? { ...late.entry, readAt: late.entry.readAt ?? new Date(late.at).toISOString() } : undefined;
+  return withinBulkWait(probe, item, waitMs, fallback);
 }
 
 /** Drops the bulk list's memory of one backend row. */

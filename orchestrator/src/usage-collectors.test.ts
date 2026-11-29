@@ -75,6 +75,7 @@ test('a collector without a cache that always outlasts the bulk wait still shows
     const next = await bulkProbe(item, undefined, new Set(), 60);
     assert.equal(next.available, true, 'the late answer stands in while the new probe runs');
     assert.equal(next.usage?.windows.week?.utilization, 37);
+    assert.equal(typeof next.readAt, 'string', 'the stand-in says when it was read');
     assert.equal(calls, 2);
   } finally {
     remove();

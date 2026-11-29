@@ -42,8 +42,13 @@ export async function preserveLastUsage(ctx, entry, at) {
     // time it was read): a stale entry later shows when the figures were
     // true, not when the monitor last collected them.
     // A storage failure never costs the reading just taken (nor the others in /all).
-    await ctx.storage.kv.set(key, { at: readTime(entry) ?? at, usage: entry.usage, risk }).catch(() => undefined)
-    return { ...entry, risk, state: 'available', stale: false }
+    // An older reading (the server's stand-in while a probe runs) never
+    // overwrites a newer one stored meanwhile, nor goes into the trend again.
+    const readAt = readTime(entry) ?? at
+    const previous = await ctx.storage.kv.get(key).catch(() => undefined)
+    const older = typeof previous?.at === 'number' && previous.at > readAt
+    if (!older) await ctx.storage.kv.set(key, { at: readAt, usage: entry.usage, risk }).catch(() => undefined)
+    return { ...entry, risk, state: 'available', stale: false, ...(older ? { superseded: true } : {}) }
   }
   if (entry.error) {
     const previous = await ctx.storage.kv.get(key).catch(() => undefined)
@@ -116,7 +121,7 @@ function readSettings(ctx) {
 async function recordSnapshot(ctx, entries, at, historyDays) {
   const bucket = Math.floor(at / BUCKET_MS) * BUCKET_MS
   for (const entry of entries) {
-    if (entry.risk === null) continue
+    if (entry.risk === null || entry.superseded) continue
     await ctx.storage.kv.set(`${HISTORY_PREFIX}${bucket}:${entry.backend}`, {
       at, backend: entry.backend, risk: entry.risk,
     })
@@ -131,6 +136,12 @@ async function recordSnapshot(ctx, entries, at, historyDays) {
 /** The storage is the plugin's, shared by every user: only the backends the
  *  caller can see right now come out of it, so one user's subscription
  *  accounts never show in another's trend. */
+export function historyRows(entries) {
+  // A shared row whose source the caller cannot see (`usage_source_unavailable`)
+  // has a trend that is someone else's account: it stays out.
+  return new Set(entries.filter((entry) => entry.reason !== 'usage_source_unavailable').map((entry) => entry.backend))
+}
+
 export async function readHistory(ctx, visible) {
   const points = []
   for (const row of await ctx.storage.kv.list(HISTORY_PREFIX)) {
@@ -165,7 +176,7 @@ export function apply(ctx) {
       // again and hold the ready gauges back behind a slow one.
       // A failed history read never costs the gauges already read: the answer
       // goes out without it (the widget keeps the trend it has).
-      const history = await readHistory(ctx, new Set(entries.map((entry) => entry.backend)))
+      const history = await readHistory(ctx, historyRows(entries))
         .then((points) => ({ retentionDays: settings.historyDays, points }), () => undefined)
       response.json({
         collectedAt,
@@ -181,8 +192,7 @@ export function apply(ctx) {
 
   router.get('/history', async (_request, response) => {
     const settings = readSettings(ctx)
-    const visible = new Set((await ctx.usage.list()).map((entry) => entry.backend))
-    response.json({ retentionDays: settings.historyDays, points: await readHistory(ctx, visible) })
+    response.json({ retentionDays: settings.historyDays, points: await readHistory(ctx, historyRows(await ctx.usage.list())) })
   })
 
   /** Providers to offer in the settings pane, with what is hidden today. */
