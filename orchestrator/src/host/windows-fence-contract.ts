@@ -147,6 +147,11 @@ function isNeverEnv(name: string): boolean {
 }
 
 const ENV_NAME = /^[^=\0]+$/;
+/** An env name as an error may show it: a plain short name, else only its
+ *  length. A misused key ("NAME=secret") must never reach a log. */
+const shownEnvName = (name: string): string =>
+  (/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name) ? name : `a variable name of ${name.length} characters`);
+
 /** `__proto__` would be lost on a plain object, so decode could not give it back. */
 const envNameOk = (name: string): boolean => ENV_NAME.test(name) && name !== '__proto__';
 
@@ -252,7 +257,7 @@ function checkPath(what: string, path: string): void {
 
 /** Everything but the protected paths and the size; shared by encode and decode. */
 function checkRun(run: WinfenceRun): void {
-  if (run.mode !== 'job' && run.mode !== 'job+write-guard') fail('wire_malformed', `unknown mode ${String(run.mode)}`);
+  if (run.mode !== 'job' && run.mode !== 'job+write-guard') fail('wire_malformed', 'unknown mode');
   if (!REQUEST_ID.test(run.requestId)) fail('wire_malformed', 'requestId must match [A-Za-z0-9:_-]{1,128}');
   checkLimits(run.limits);
   if (run.mode === 'job+write-guard') {
@@ -286,11 +291,11 @@ function checkRun(run: WinfenceRun): void {
   for (const arg of run.args) if (LONE_SURROGATE.test(arg)) fail('wire_malformed', 'an argument holds a lone UTF-16 surrogate');
   const seen = new Set<string>();
   for (const [name, value] of Object.entries(run.env)) {
-    if (isNeverEnv(name)) fail('env_forbidden', `${name} is never passed to a fenced child`);
+    if (isNeverEnv(name)) fail('env_forbidden', `${shownEnvName(name)} is never passed to a fenced child`);
     if (!envNameOk(name) || typeof value !== 'string' || value.includes('\0') || LONE_SURROGATE.test(name) || LONE_SURROGATE.test(value)) {
-      fail('env_forbidden', `invalid variable ${JSON.stringify(name)}`);
+      fail('env_forbidden', `invalid variable ${shownEnvName(name)}`);
     }
-    if (seen.has(winFold(name))) fail('env_forbidden', `${name} appears twice (Windows names ignore case)`);
+    if (seen.has(winFold(name))) fail('env_forbidden', `${shownEnvName(name)} appears twice (Windows names ignore case)`);
     seen.add(winFold(name));
   }
 }
@@ -352,7 +357,7 @@ export function decodeWinfenceRun(bytes: Uint8Array, protectedPaths: readonly st
     fail('wire_malformed', 'not valid UTF-8');
   }
   const fields = text.slice(0, -1).split('\0');
-  if (fields[0] !== WINFENCE_WIRE_HEADER) fail('wire_malformed', `header ${JSON.stringify(fields[0])}`);
+  if (fields[0] !== WINFENCE_WIRE_HEADER) fail('wire_malformed', `the header is not ${WINFENCE_WIRE_HEADER}`);
   if ((fields.length - 1) % 2 !== 0) fail('wire_malformed', 'a directive without a value');
   const values = new Map<string, string[]>();
   let i = 1;
@@ -365,13 +370,13 @@ export function decodeWinfenceRun(bytes: Uint8Array, protectedPaths: readonly st
     if (count === 'one' && got.length !== 1) fail('wire_malformed', `expected ${directive} at field ${i}`);
     values.set(directive, got);
   }
-  if (i !== fields.length) fail('wire_malformed', `unexpected ${JSON.stringify(fields[i])} at field ${i}`);
+  if (i !== fields.length) fail('wire_malformed', `unexpected field ${i}`);
   const one = (d: string): string => values.get(d)![0]!;
   const many = (d: string): string[] => values.get(d)!;
 
   const modeText = one('mode');
   const mode: WinfenceRun['mode'] = modeText === 'job' || modeText === 'job+write-guard'
-    ? modeText : fail('wire_malformed', `unknown mode ${modeText}`);
+    ? modeText : fail('wire_malformed', 'unknown mode');
   const paths = [one('program'), one('cwd'), ...many('rw'), ...many('ro')];
   for (const p of paths) if (winfencePathProblem(p) === null && normalizeWinPath(p) !== p) fail('wire_malformed', `path not normalized: ${p}`);
   const env: Record<string, string> = {};
@@ -381,8 +386,8 @@ export function decodeWinfenceRun(bytes: Uint8Array, protectedPaths: readonly st
     // Never the field itself: its value may be a credential.
     if (eq <= 0) fail('wire_malformed', `env field ${envIndex} has no name`);
     const name = pair.slice(0, eq);
-    if (!envNameOk(name)) fail('env_forbidden', `invalid variable ${JSON.stringify(name)}`);
-    if (Object.hasOwn(env, name)) fail('wire_malformed', `env ${name} twice`);
+    if (!envNameOk(name)) fail('env_forbidden', `invalid variable ${shownEnvName(name)}`);
+    if (Object.hasOwn(env, name)) fail('wire_malformed', `env ${shownEnvName(name)} twice`);
     env[name] = pair.slice(eq + 1);
     envNames.push(name);
   }
@@ -390,7 +395,7 @@ export function decodeWinfenceRun(bytes: Uint8Array, protectedPaths: readonly st
   for (let k = 1; k < upper.length; k++) if (!(upper[k - 1]! < upper[k]!)) fail('wire_malformed', 'env not sorted by upper-cased name');
   const num = (d: string): number => {
     const v = one(d);
-    if (!DECIMAL.test(v)) fail('wire_malformed', `${d} ${JSON.stringify(v)} is not a canonical number`);
+    if (!DECIMAL.test(v)) fail('wire_malformed', `${d} is not a canonical number`);
     return Number(v);
   };
   const memory = num('job-memory');

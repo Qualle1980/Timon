@@ -360,6 +360,24 @@ test('a malformed env field never puts its value into the error (wrong: a token 
   assert.doesNotMatch(`${err?.message} ${err?.detail}`, /sk-secret-token-value/);
 });
 
+test('no error carries wire text or a misused env key (wrong: an argument or "NAME=secret" lands in a log)', () => {
+  const SECRET = 'sk-secret-xyz';
+  const caught = (fn: () => unknown): string => { try { fn(); } catch (e) { const err = e as WinfenceContractError; return `${err.message} ${err.detail}`; } return 'no error'; };
+  const texts = [
+    caught(() => decodeP(Buffer.concat([readFileSync(GOLDEN), Buffer.from(`--token=${SECRET}\0arg\0`)]))),
+    caught(() => decodeP(wire([`x${SECRET}`, ...GOLDEN_FIELDS.slice(1)]))),
+    caught(() => decodeP(wire(GOLDEN_FIELDS.map((f) => (f === 'job+write-guard' ? SECRET : f))))),
+    caught(() => decodeP(wire(GOLDEN_FIELDS.map((f) => (f === '2000' ? `0${SECRET}` : f))))),
+    caught(() => encodeWinfenceRun({ ...fullRun(), env: { [`TIMON_VAULT_KEY=${SECRET}`]: '' } }, PROTECTED)),
+    caught(() => encodeWinfenceRun({ ...fullRun(), env: { [`API_TOKEN=${SECRET}`]: '' } }, PROTECTED)),
+    caught(() => encodeWinfenceRun({ ...fullRun(), mode: SECRET as WinfenceRun['mode'] }, PROTECTED)),
+  ];
+  for (const t of texts) {
+    assert.notEqual(t, 'no error');
+    assert.doesNotMatch(t, new RegExp(SECRET));
+  }
+});
+
 test('capabilitySidFor refuses a scope with a lone surrogate (wrong: work-\\uD800 and work-\\uFFFD share one SID)', () => {
   refusal(() => capabilitySidFor('00'.repeat(16), 'work-\uD800'), 'sid_malformed');
   assert.notEqual(capabilitySidFor('00'.repeat(16), 'work-\uFFFD'), capabilitySidFor('00'.repeat(16), 'work-x'));
