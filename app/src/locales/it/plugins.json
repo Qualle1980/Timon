@@ -306,6 +306,7 @@
         "broker": "Chiama le API con identità del vault senza vederne le chiavi, solo quelle che gli sono concesse per nome.",
         "brokerNoHttp": "Non dichiara http:outbound, quindi le sue chiamate API tramite broker saranno rifiutate.",
         "network": "Il suo accesso alla rete è limitato agli host aperti in timon.config.json, a ogni plugin (pluginPolicy.http.allow) o solo a questo (pluginPolicy.http.byPlugin), e agli indirizzi delle connessioni approvate.",
+        "publicImages": "Può scaricare immagini da qualsiasi host pubblico senza una voce in timon.config.json: tornano solo immagini verificate, mai dalla rete locale o da questo computer. pluginPolicy.publicImages lo disattiva.",
         "secretsLead": "Segreti che nomina. Un segreto selezionato è concesso solo a questo plugin; deselezionarlo non revoca mai una concessione (si fa da Segreti).",
         "hostsLead": "Host che raggiunge. Un host selezionato è aperto solo a questo plugin.",
         "hostOwn": "Già aperto a questo plugin. Deseleziona per chiuderlo: i suoi host vengono sostituiti da quelli selezionati qui.",
@@ -357,6 +358,7 @@
         "npm-missing": "npm non è disponibile sulla macchina che esegue Timon. Installa Node.js, poi riprova.",
         "install-failed": "L’installazione non è riuscita. Il log di Timon ha i dettagli.",
         "name-taken": "Un altro pacchetto usa già questo nome nella cartella dei plugin.",
+        "already-installed": "Questa versione del plugin è già installata. Per reinstallarla, rimuovila prima.",
         "generic": "Il daemon ha rifiutato (HTTP {status}).",
         "unreadable": "Timon non ha il permesso di leggere questa posizione. Su macOS, consentilo in Impostazioni di Sistema › Privacy e sicurezza, oppure sposta il plugin altrove.",
         "mismatch": "Ciò che questo plugin richiede (un programma, un segreto o un host) è cambiato da quando è stato mostrato.",
@@ -430,6 +432,7 @@
       "archive": "L’archivio è stato rifiutato perché non sicuro.",
       "command-missing": "Il programma indicato dal registro non è nell’archivio.",
       "definition-refused": "Timon ha rifiutato questo agente: la sua descrizione è contraddittoria.",
+      "withReason": "{sentence} ({reason})",
       "authorize-failed": "Impossibile autorizzare il programma. Il log di Timon ha i dettagli.",
       "failed": "L’operazione non è riuscita. Il log di Timon ha i dettagli."
     }
@@ -437,7 +440,7 @@
   "binariesSettings": {
     "brokenPin": "Il percorso fissato non può essere eseguito: {path}",
     "pathLabel": "Percorso del binario {name}",
-    "placeholder": "Percorso completo, per esempio /usr/local/bin/claude o C:\\Users\\you\\AppData\\Roaming\\npm\\claude.cmd",
+    "placeholder": "Percorso completo, per esempio {example}",
     "browse": "Sfoglia…",
     "save": "Salva il percorso",
     "clear": "Rimuovi il percorso fissato",
@@ -450,8 +453,13 @@
       "path_missing": "Non esiste nulla in questo percorso.",
       "path_not_file": "Questa è una cartella. Scegli il file del programma stesso.",
       "path_not_executable": "Questo file non può essere eseguito: non è eseguibile.",
+      "wrong_program": "Questo file non è la CLI di {name}.",
+      "no_answer": "Questo programma non ha risposto a `--version`: è fallito, ha impiegato troppo o ha scritto troppo.",
+      "unsupported_program": "Su Windows, scegli il file .exe del programma o il file .cmd che npm ha installato per esso.",
       "no_config": "Completa prima la configurazione.",
       "config_unreadable": "Impossibile leggere timon.config.json. Correggilo o ripristinalo, poi ricontrolla.",
+      "pin_write_failed": "Impossibile scrivere timon.config.json. Verifica che Timon possa scrivere nella sua cartella, poi riprova.",
+      "probe_setup_failed": "Impossibile verificare questo file: la cartella in cui avviene la verifica non è stata preparata. Riprova.",
       "invalid_body": "Questo percorso non può essere salvato.",
       "browse": "Impossibile aprire il selettore di file.",
       "generic": "La modifica non è riuscita (errore {status})."

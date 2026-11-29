@@ -2,9 +2,19 @@
   "desktop": {
     "menu": {
       "newWindow": "Neues Fenster",
+      "view": "Darstellung",
+      "zoomReset": "Originalgröße",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern",
       "open": "{appName} öffnen",
       "daemon": "Daemon: {state, select, running {läuft} other {nicht erreichbar}} ({origin})",
       "quit": "Beenden"
+    },
+    "contextMenu": {
+      "cut": "Ausschneiden",
+      "copy": "Kopieren",
+      "paste": "Einsetzen",
+      "selectAll": "Alles auswählen"
     },
     "tray": {
       "iconMissing": "Das Symbol im Infobereich konnte nicht geladen werden.",

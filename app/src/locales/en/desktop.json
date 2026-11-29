@@ -1,10 +1,25 @@
 {
   "desktop": {
+    "computerUse": {
+      "indicator": "Timon is controlling your computer",
+      "stop": "Stop",
+      "shortcutHint": "{shortcut} also stops it"
+    },
     "menu": {
       "newWindow": "New window",
+      "view": "View",
+      "zoomReset": "Actual Size",
+      "zoomIn": "Zoom In",
+      "zoomOut": "Zoom Out",
       "open": "Open {appName}",
       "daemon": "Daemon: {state, select, running {running} other {unreachable}} ({origin})",
       "quit": "Quit"
+    },
+    "contextMenu": {
+      "cut": "Cut",
+      "copy": "Copy",
+      "paste": "Paste",
+      "selectAll": "Select All"
     },
     "tray": {
       "iconMissing": "The notification area icon could not be loaded.",

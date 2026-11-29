@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { PACKAGED_DEFAULTS } from './config.js';
 
@@ -23,6 +24,21 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
   homepage?: string;
   author?: { email?: string };
 };
+
+/**
+ * electron-builder checks its configuration against its own schema only when
+ * a build starts, on each OS: a key its new major no longer knows (26 moved the
+ * Linux `desktop` keys under `entry`) failed the build, not a test.
+ */
+test('electron-builder.yml passes the schema of the installed electron-builder', async () => {
+  const require = createRequire(import.meta.url);
+  const yaml = require('js-yaml') as { load: (text: string) => unknown };
+  const { validateConfiguration } = require('app-builder-lib/out/util/config/config.js') as {
+    validateConfiguration: (config: unknown, logger: unknown) => Promise<void>;
+  };
+  const { DebugLogger } = require('builder-util') as { DebugLogger: new (enabled: boolean) => unknown };
+  await validateConfiguration(yaml.load(yml), new DebugLogger(false));
+});
 
 test('the daemon and the built app travel with the client', () => {
   for (const resource of [
@@ -104,8 +120,40 @@ test('the rebuild never touches the tree the local daemon runs on', () => {
   assert.match(script, /refusing to rebuild inside/);
   // The rebuild runs in the staged copy, BY the shipped Node, so the module's
   // install script targets that Node's ABI and not the build machine's.
-  assert.match(script, /execFileSync\(node, \[npmCli\(\), 'rebuild', moduleName/);
+  assert.match(script, /runOnRuntime\(\[cli, 'rebuild', moduleName/);
   assert.match(script, /cwd: staged/);
+  assert.match(script, /const node = bundledNodeExecutable\(\)/);
+});
+
+/**
+ * TIM-0162: the 0.1.9 Linux package carried a `pty.node` compiled on the
+ * build machine, which needed glibc 2.42: the terminal failed on Debian 13
+ * and older, with node-pty's message blaming a missing prebuild. A Linux x64
+ * package now rebuilds its natives in a glibc 2.28 image, refuses to pack
+ * without `pty.node`, and refuses any shipped binary above the floor the
+ * requirements page promises.
+ */
+test('TIM-0162: a Linux x64 package ships pty.node, built for the glibc it promises', async () => {
+  const script = readFileSync(join(root, 'scripts', 'prepare-daemon-deps.mjs'), 'utf8');
+  assert.match(script, /if \(LINUX\) assertContainerEngine\(\)/, 'no Linux package without the build image');
+  // Pruned on every platform, and only what survives is loaded: a macOS
+  // source build of better-sqlite3 left `test_extension.node` (0.1.12-rc.1).
+  assert.match(script, /for \(const artefact of pruneNativeBuild\(join\(staged, 'node_modules', moduleName\), moduleName\)\) loadUnderRuntime\(/);
+  assert.doesNotMatch(script, /if \(LINUX\) pruneNativeBuild/);
+  assert.match(script, /assertGlibcFloor\(binaries\)/, 'prepare:deps checks what it built');
+  const hooks = readFileSync(join(root, 'scripts', 'release-hooks.mjs'), 'utf8');
+  assert.match(hooks, /assertPackagedLinuxNatives\(app, resources, platform\)/, 'afterPack checks what electron-builder packed');
+
+  const native = await import(join(root, 'scripts', 'native-linux.mjs')) as {
+    GLIBC_FLOOR: string; LINUX_PACKAGE_NATIVES: readonly string[];
+  };
+  assert.ok(native.LINUX_PACKAGE_NATIVES.includes(join('orchestrator', 'node_modules', 'node-pty', 'build', 'Release', 'pty.node')));
+  const requirements = readFileSync(join(root, '..', 'public-docs', 'docs', 'installation', 'requirements.md'), 'utf8');
+  assert.ok(requirements.includes(`glibc ${native.GLIBC_FLOOR}`), 'the requirements page states the floor the build enforces');
+
+  // electron-builder must not filter the rebuilt `build/` out of the copy it ships.
+  assert.match(yml, /- from: build-resources\/orchestrator\/node_modules\n\s+to: orchestrator\/node_modules/);
+  assert.doesNotMatch(yml, /!\*\*\/build\b|!.*node-pty/);
 });
 
 /**
@@ -117,7 +165,10 @@ test('the shipped Node is pinned, hash-checked and required by the pack', () => 
   const spec = JSON.parse(readFileSync(join(root, 'scripts', 'node-runtime.json'), 'utf8')) as {
     version: string; abi: string; files: Record<string, { archive: string; sha256: string }>;
   };
-  assert.match(spec.version, /^22\./, 'Node 24 needs macOS 13.5: the interface runs from macOS 11');
+  assert.match(spec.version, /^24\./, 'Node 24, whose macOS binaries need 13.5: the floor of electron-builder.yml');
+  assert.equal(spec.abi, '137', 'the module ABI of Node 24: the natives are rebuilt for it');
+  const floor = /\nmac:\n(?:  .*\n)*  minimumSystemVersion: "([\d.]+)"\n/.exec(readFileSync(join(root, 'electron-builder.yml'), 'utf8'))?.[1];
+  assert.equal(floor, '13.5', 'a Node that needs a newer macOS than the pkg allows installs a daemon that cannot start');
   for (const key of ['linux-x64', 'darwin-x64', 'darwin-arm64', 'win32-x64']) {
     assert.match(spec.files[key]?.sha256 ?? '', /^[0-9a-f]{64}$/, key);
   }
@@ -167,8 +218,13 @@ test('the Windows node-pty prebuild ships its ConPTY', () => {
  * "already installed" over it. The shell decides those values on first launch
  * and the first-run screen registers the service once they exist.
  */
+test('the macOS app and its pkg declare the oldest macOS the shipped Node runs on', () => {
+  // Node 24's macOS binaries are built for 13.5 (LC_BUILD_VERSION minos), Electron 45 for 13.
+  assert.match(yml, /\nmac:\n(?:  .*\n)*  minimumSystemVersion: "13\.5"\n/);
+});
+
 test('an older installer can replace a newer version, to go back after a bad update', () => {
-  // NSIS (electron-builder 25.1.8) has no version check; the macOS .pkg has one, on by default.
+  // NSIS (electron-builder 26) has no version check; the macOS .pkg has one, on by default.
   assert.match(yml, /\npkg:\n(?:  .*\n)*  isVersionChecked: false\n/);
 });
 
@@ -561,7 +617,7 @@ test('the desktop sweeps the same processes as the uninstall', () => {
   const embedded = readFileSync(join(root, 'src', 'embedded.ts'), 'utf8');
   const host = body(service, 'installationProcessNeedles', 'winPath');
   assert.equal(body(embedded, 'orphanNeedles', 'win32'), host);
-  assert.ok(host.includes("'boot.js'") && host.includes("'browser-mcp.mjs'"));
+  assert.ok(host.includes("'boot.js'") && host.includes("'browser-mcp.mjs'") && host.includes("'computer-mcp.mjs'"));
 });
 
 test('the three targets of §5.5 are declared', () => {
@@ -770,4 +826,87 @@ test('the silent update flag of the shell is the one installer.nsh reads', async
   // `/S`, `--updated`, `--force-run`: electron-builder's own, the uninstaller keeps the service task under `--updated`.
   assert.deepEqual(NSIS_SILENT_ARGS.slice(0, 3), ['/S', '--updated', '--force-run']);
   assert.match(nsh, /\$\{If\} \$\{isUpdated\}\s+Goto timon_task_done/);
+});
+
+// The service pause ended the daemon with taskkill only, which runs no
+// handler: every update was read as an unknown exit at the next start. The
+// cooperative stop through the daemon token was refused for an elevated
+// script. The installer now asks through a file, written as the user, that
+// the daemon of the service watches (orchestrator/src/host/stop-request.ts).
+test('the installer asks the service daemon to stop through a file, with no token and no elevated write', async () => {
+  const nsh = readFileSync(join(root, 'build', 'installer.nsh'), 'utf8');
+  const ps1 = readFileSync(join(root, 'build', 'timon-service-pause.ps1'), 'utf8');
+  const daemon = await import(new URL('../../orchestrator/src/host/stop-request.ts', import.meta.url).href) as {
+    STOP_REQUEST_FILE: string; STOP_REQUEST_POLL_MS: number;
+  };
+  const shutdown = await import(new URL('../../orchestrator/src/daemon-shutdown.ts', import.meta.url).href) as { SHUTDOWN_GRACE_MS: number };
+
+  // One name on both sides.
+  const write = nsh.match(/!macro timonRequestStop\s+([\s\S]*?)!macroend/)?.[1] ?? '';
+  assert.ok(write.includes(`FileOpen $5 "$3\\run\\${daemon.STOP_REQUEST_FILE}" w`), 'the installer writes the name the daemon reads');
+  assert.ok(ps1.includes(`Join-Path $TimonHome 'run\\${daemon.STOP_REQUEST_FILE}'`), 'the pause looks at the same file');
+  // Written only by an installer that runs as the user, and only once its script runs.
+  assert.match(write, /^\s*\$\{If\} \$6 != ""/);
+  const pause = nsh.match(/!macro timonPauseService\s+([\s\S]*?)!macroend/)?.[1] ?? '';
+  assert.match(pause, /StrCpy \$6 ""\s+\$\{IfNot\} \$\{UAC_IsAdmin\}\s+StrCpy \$6 " -StopRequested"\s+\$\{EndIf\}\s+\$\{Do\}/);
+  assert.equal((pause.match(/-TimonHome "\$3"\$6'/g) ?? []).length, 2, 'both runs are told');
+  const written = [...pause.matchAll(/\$\{If\} \$1 == "ok"\s+!insertmacro timonRequestStop\s+\$\{StdUtils\.WaitForProcEx\} \$0 \$2/g)];
+  assert.equal(written.length, 2, 'after each start of the script, before waiting for it');
+  assert.match(pause, /Push \$5\s+Push \$6[\s\S]*Pop \$6\s+Pop \$5/, 'the register it borrows is given back');
+  // The script never writes there and never reads a token.
+  assert.doesNotMatch(ps1, /daemon-token|Authorization|Invoke-WebRequest|Invoke-RestMethod|TcpClient/);
+  const request = ps1.slice(ps1.indexOf("$request = Join-Path $TimonHome"), ps1.indexOf('Stop-ScheduledTask -TaskName'));
+  assert.ok(request.length > 0);
+  assert.doesNotMatch(request, /Set-Content|Add-Content|Out-File|New-Item|Remove-Item|Copy-Item|Move-Item/, 'only waits');
+  assert.match(request, /Test-Path -LiteralPath \$request -PathType Leaf/);
+
+  // The order: task disabled, daemon waited for, then the task stopped and the kills.
+  const disable = ps1.indexOf('Disable-ScheduledTask -TaskName');
+  const wait = ps1.indexOf('if ($StopRequested -and $TimonHome) {');
+  assert.ok(disable > 0 && disable < wait, 'a daemon that leaves is not started again by the trigger');
+  assert.ok(wait < ps1.indexOf('Stop-ScheduledTask -TaskName'), 'the launcher is not ended under its daemon');
+  assert.ok(wait < ps1.indexOf('taskkill.exe'), 'nothing is ended by force before the wait');
+  assert.ok(wait > ps1.indexOf('if ($Resume) {'), 'the stop phase only');
+
+  // The waits cover the daemon's: one look, then its own bounded stop.
+  const stopWait = Number(ps1.match(/^\$stopWait = (\d+)$/m)?.[1]);
+  const requestTaken = Number(ps1.match(/^\$requestTaken = (\d+)$/m)?.[1]);
+  assert.ok(stopWait * 1000 >= daemon.STOP_REQUEST_POLL_MS + shutdown.SHUTDOWN_GRACE_MS + 2000, `${stopWait} s covers a look and the grace`);
+  assert.ok(requestTaken * 1000 >= daemon.STOP_REQUEST_POLL_MS * 2, 'a daemon that reads it has removed it by then');
+  assert.ok(requestTaken < stopWait);
+  assert.match(ps1, /if \(@\(& \$daemonsOfAccount\)\.Count -eq 0\) \{ \$outcome = '[^']+'; break \}/, 'ends as soon as the daemon is gone');
+  assert.match(ps1, /\$_\.CommandLine\.ToLowerInvariant\(\)\.Contains\('\\dist\\boot\.js'\) -and \(& \$mine \$_\)/, 'only this account\'s daemon is waited for');
+  assert.match(ps1, /& \$note \("pause: stop request: \{0\} \(\{1:N1\} s\)" -f \$outcome/, 'the journal says how it ended');
+});
+
+// A daemon that left on the request under a refused elevation leaves an S4U
+// task enabled: its trigger would start it again from half-replaced files.
+test('the service pause never lets the installer go on while the task is still enabled', () => {
+  const ps1 = readFileSync(join(root, 'build', 'timon-service-pause.ps1'), 'utf8');
+  const check = ps1.indexOf('$taskNow = & $taskState');
+  assert.ok(check > ps1.lastIndexOf('MethodName Create'), 'after the resume is started: it enables the task again');
+  assert.ok(check < ps1.indexOf('# The net.'));
+  assert.match(ps1, /\$taskNow = & \$taskState\s+if \(@\('Ready', 'Running', 'Queued'\) -contains \$taskNow\) \{\s+& \$note [^\n]+\s+exit \$stillRunning\s+\}/);
+});
+
+/**
+ * A `depends` list replaces electron-builder's default, and the default left
+ * libasound to a desktop: on a bare Ubuntu Server 24.04 the browser host died
+ * at every start, status 127 (recipe of 27/11/2026). The default must stay in
+ * the list, and both names of libasound with it: `libasound2t64` (Ubuntu 24.04,
+ * Debian 13), `libasound2` (Ubuntu 22.04, Debian 12).
+ */
+test('the Linux packages depend on every library Electron links against, libasound included', () => {
+  const require = createRequire(import.meta.url);
+  const yaml = require('js-yaml') as { load: (text: string) => unknown };
+  const config = yaml.load(yml) as { deb?: { depends?: string[] }; rpm?: { depends?: string[] } };
+  const deb = config.deb?.depends ?? [];
+  for (const name of ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'libgbm1']) {
+    assert.ok(deb.includes(name), `deb depends on ${name}`);
+  }
+  assert.ok(deb.includes('libasound2t64 | libasound2'), 'deb depends on libasound under both names, the t64 one first');
+  const rpm = config.rpm?.depends ?? [];
+  for (const name of ['gtk3', 'nss', '(libXtst or libXtst6)', 'libasound.so.2()(64bit)', 'libgbm.so.1()(64bit)']) {
+    assert.ok(rpm.includes(name), `rpm depends on ${name}`);
+  }
 });

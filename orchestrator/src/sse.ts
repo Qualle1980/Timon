@@ -5,8 +5,9 @@ import { dbApi } from './db.js';
 import { viewerFromRequest } from './users/identity.js';
 import { viewerSeesAll } from './users/owned.js';
 import { scopedDb } from './users/scoped-db.js';
-import { filterGallery } from './users/surfaces.js';
+import { filterGallery, viewerAllows } from './users/surfaces.js';
 import { apiError } from './api-error.js';
+import { integrationVisibleTo } from './integration-visibility.js';
 
 // Defence in depth: if for some unforeseen reason `seen` grew
 // beyond the replay window, it is purged rather than left to leak.
@@ -101,10 +102,14 @@ export function turnDoneStamp(ev: object): number {
 /**
  * Permission cards travel in an `event` frame, which the agent views do not
  * parse: they listen for these names to refetch an agent's state at once,
- * instead of waiting for their next poll. Same body for every stream, so the
- * alias is cached on the bus event like the frame it echoes.
+ * instead of waiting for their next poll. A lengthened auto-deny delay is one
+ * of them: the Kanban board and a task's detail show that deadline. Same body
+ * for every stream, so the alias is cached on the bus event like the frame it
+ * echoes.
  */
-const PERMISSION_STATE_TYPES: ReadonlySet<string> = new Set(['permission_request', 'permission_resolved', 'permission_expired']);
+const PERMISSION_STATE_TYPES: ReadonlySet<string> = new Set([
+  'permission_request', 'permission_resolved', 'permission_expired', 'permission_timeout_adapted',
+]);
 const permissionAliases = new WeakMap<object, object>();
 function permissionAlias(ev: { type: string; missionId: string }): object {
   let alias = permissionAliases.get(ev);
@@ -306,6 +311,14 @@ export function sseHandler(req: Request, res: Response): void {
       writeEvent('notifications_changed', ev, true);
       return;
     }
+    // A proposal of a project's forge moved: global stream only, for a viewer
+    // who may read the proposals (`forge-proposal-routes.ts`). Ids only.
+    if (ev.kind === 'forge_proposals_changed') {
+      if (filter) return;
+      if (!viewer || !viewerAllows(viewer, 'projects:manage')) return;
+      writeEvent('forge_proposals_changed', { kind: ev.kind, project: ev.project, proposalId: ev.proposalId });
+      return;
+    }
     // plugins_changed has no missionId: the front listens to it on the
     // global stream to recompose the slots, not on a mission's chat.
     if (ev.kind === 'plugins_changed') {
@@ -342,6 +355,17 @@ export function sseHandler(req: Request, res: Response): void {
       if (filter) return;
       if (viewer && !viewerSeesAll(viewer, 'tasks') && !scope.getTask(ev.taskId)) return;
       writeEvent(ev.kind, { kind: ev.kind, taskId: ev.taskId });
+      return;
+    }
+    // A job's landing moved: global stream only, for a viewer who may read the
+    // job through its routes (same rule, re-read now: a job's series may have
+    // changed hands since the stream opened). The event carries ids and the
+    // state alone; the screens read the job again behind its scoped route.
+    if (ev.kind === 'integration_changed') {
+      if (filter) return;
+      const row = dbApi.getIntegrationById(ev.integrationId);
+      if (!row || !integrationVisibleTo(viewer, row)) return;
+      writeEvent('integration_changed', ev, true);
       return;
     }
     // A task's first start, for its opt-in sound and toast: the owner's own

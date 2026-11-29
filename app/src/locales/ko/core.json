@@ -975,6 +975,12 @@
   },
   "appearance": {
     "title": "모양",
+    "zoomTitle": "인터페이스 크기",
+    "zoomHint": "이 컴퓨터의 모든 Timon 창에서 글자와 컨트롤을 크게 또는 작게 표시합니다. 단축키: Ctrl과 +, Ctrl과 −, 재설정은 Ctrl과 0(macOS에서는 세 가지 모두 Ctrl 대신 Cmd). Windows와 Linux에서는 Ctrl과 마우스 휠도 사용할 수 있습니다.",
+    "zoomIn": "크게",
+    "zoomOut": "작게",
+    "zoomReset": "재설정",
+    "zoomError": "인터페이스 크기를 변경할 수 없습니다.",
     "theme": "테마",
     "layout": "레이아웃",
     "themeHint": "이 계정에 적용할 색상 토큰.",
@@ -1006,7 +1012,9 @@
     "glassTintReset": "표면 색상",
     "glassTuningReset": "기본 흐림 및 투명도",
     "glassTuningTitle": "유리 조정",
-    "glassTuningHint": "유리의 흐림, 투명도, 색상을 한꺼번에 또는 영역별로 조정합니다.",
+    "glassTuningAdjust": "조정",
+    "glassTuningClose": "완료",
+    "glassTuningStatus": "흐림 {blur} px · 투명도 {transparency} %",
     "glassZones": {
       "general": "일반",
       "chrome": "외곽",
@@ -1014,18 +1022,10 @@
       "widgets": "위젯",
       "bubbles": "말풍선"
     },
-    "glassZoneOwn": "별도 조정",
-    "glassZoneHints": {
-      "general": "별도로 조정하지 않는 한 모든 영역이 사용하는 설정입니다.",
-      "chrome": "상단 바, 측면 메뉴, 아일랜드 사이 간격.",
-      "islands": "각 아일랜드의 반투명 판으로, 외곽과 별도로 흐려집니다.",
-      "widgets": "위젯 카드, 채팅 읽기 열, 팝업.",
-      "bubbles": "채팅 메시지."
-    },
     "glassZoneFollow": "일반 조정 따르기",
+    "glassZoneFollows": "일반 설정을 따름",
     "glassFloor": "가독성 하한",
     "glassFloorOff": "끔",
-    "glassFloorHint": "투명도와 상관없이 아일랜드, 위젯, 말풍선의 최소 불투명도로, 밝은 배경화면 위에서도 텍스트를 읽을 수 있게 합니다.",
     "glassProfiles": {
       "title": "유리 프로필",
       "hint": "유리 모양 전체를 이름으로 저장합니다: 스위치, 범위, 각 영역의 조정, 가독성 하한. 저장된 프로필은 인터페이스 맞춤 설정 메뉴에도 표시됩니다.",
@@ -1784,8 +1784,12 @@
     "interruptionUnknown": "미션 강제 종료: 원인 불명 (사용할 수 있는 신호 없음)",
     "interruptionDefault": "미션 중단됨",
     "runBy": {
-      "label": "실행: {agent}",
+      "assigned": "담당: {named}",
       "title": "담당 {named}, 실행 {agent}: {reason}",
+      "titlePlanned": "담당 {named}, 실행 예정 {agent}: {reason}",
+      "detail": "실행: {agent}",
+      "detailPlanned": "실행 예정: {agent}",
+      "on": "{agent} ({model})",
       "reasonPinned": "프로젝트가 이 역할을 {agent}에게 고정했습니다 (roles.json)",
       "reasonMissing": "{named}이(가) 존재하지 않습니다",
       "reasonOtherProject": "{named}은(는) 작업의 프로젝트에 속하지 않습니다",
@@ -1842,7 +1846,12 @@
       "openMission": "미션 열기",
       "stop": "미션 중지",
       "stopConfirm": "이 작업의 미션을 중지하시겠습니까?",
-      "stopFailed": "미션을 중지할 수 없습니다 (HTTP {status})."
+      "stopFailed": "미션을 중지할 수 없습니다 (HTTP {status}).",
+      "underMinute": "1분 미만",
+      "pendingPermission": "{age} 전부터 권한 ({tool})을 기다리는 중",
+      "pendingQuestion": "{age} 전부터 답변을 기다리는 중",
+      "pendingDeadline": "{left} 후 자동 거부",
+      "pendingOthers": "{count, plural, other {대기 중인 카드 #개 더}}"
     }
   },
   "agentsPage": {
@@ -2569,9 +2578,17 @@
       "title": "파일",
       "description": "프로젝트 작업 폴더의 파일을 탐색하고 편집합니다."
     },
-    "git": {
-      "title": "Git",
-      "description": "프로젝트의 브랜치, 커밋 그래프, 게시: 브랜치 전환, 기록과 워크트리 보기, 푸시."
+    "gitBranches": {
+      "title": "브랜치",
+      "description": "저장소의 작업 트리와 브랜치: 변경 사항 보기, 브랜치 전환."
+    },
+    "gitGraph": {
+      "title": "그래프",
+      "description": "저장소의 커밋 그래프와 브랜치, 워크트리."
+    },
+    "gitPublish": {
+      "title": "게시",
+      "description": "저장소의 게시 상태: 원격, 푸시할 커밋, 푸시와 페치."
     },
     "agentTasks": {
       "title": "에이전트 작업 목록",
@@ -2818,6 +2835,7 @@
     "notInLicence": "라이선스에 포함되지 않음",
     "coreLocked": "핵심 모듈 — 이것 없이는 데몬이 실행되지 않습니다.",
     "themeLocked": "모든 색상 토큰을 담고 있습니다 — 끄면 앱에 팔레트가 없어집니다. 테마는 모양에서 바꾸세요.",
+    "layoutLocked": "인터페이스 전체를 그립니다 — 끄면 앱이 빈 화면이 됩니다. 레이아웃은 모양에서 바꾸세요.",
     "toggleFailed": "“{plugin}”을(를) 변경할 수 없습니다",
     "toggleFailedStatus": "데몬이 변경을 거부했습니다 (HTTP {status}).",
     "toggleForbidden": "계정으로 이 플러그인을 변경할 수 없습니다.",

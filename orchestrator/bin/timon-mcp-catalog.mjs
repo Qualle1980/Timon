@@ -24,6 +24,7 @@ import * as kanbanTools from './mcp-tools-kanban.mjs';
 import * as projectTools from './mcp-tools-projects.mjs';
 import * as systemTools from './mcp-tools-system.mjs';
 import * as widgetTools from './mcp-tools-widgets.mjs';
+import * as computerUseTools from './mcp-tools-computer-use.mjs';
 import * as islandTools from './mcp-tools-islands.mjs';
 import * as navigateTools from './mcp-tools-navigate.mjs';
 import * as onboardingTools from './mcp-tools-onboarding.mjs';
@@ -117,6 +118,12 @@ async function call(method, path, body) {
   return httpCaller(ORCH, headers)(method, path, body);
 }
 
+/** `kanban_list` bounds: short rows, or whole tasks with `full`. */
+const KANBAN_LIST_DEFAULT = 100;
+const KANBAN_LIST_MAX = 500;
+const KANBAN_LIST_FULL_DEFAULT = 20;
+const KANBAN_LIST_FULL_MAX = 50;
+
 const TOOLS = [
   {
     name: 'agent_list',
@@ -139,7 +146,13 @@ const TOOLS = [
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Short task title.' },
-        agent_name: { type: 'string', description: 'Name of the agent who will run the task.' },
+        agent_name: {
+          type: 'string',
+          description:
+            'Name of the agent who will run the task. For a code/review/merge/research/chore task the ' +
+            'project\'s role system may hand it to the agent holding the type\'s role instead: the reply ' +
+            'then carries `warnings` naming who will run it (the task is still created).',
+        },
         description: { type: 'string', description: 'Optional context/details.' },
         priority: { type: 'number', minimum: 1, maximum: 5, description: '1 (someday) to 5 (urgent), default 3.' },
         deps: { type: 'array', items: { type: 'string' }, description: 'IDs of blocking tasks.' },
@@ -241,6 +254,16 @@ const TOOLS = [
             'Leave unset on a `code` task and the worktree inherits whatever branch the ' +
             'shared repo happens to be on — possibly another agent\'s. Set it (usually ' +
             '"main") whenever several tasks run on the same repo.',
+        },
+        landing: {
+          type: 'string',
+          enum: ['pr', 'local'],
+          description:
+            'Only on the final `merge` task of a job on a branch of its own (the `commands` ' +
+            'of `kanban_plan` say when): "pr" makes it publish the job\'s integration branch ' +
+            'with `pr_open` instead of merging a task branch into it; "local" makes it merge ' +
+            'that branch into the project\'s local target on this machine. Leave unset on ' +
+            'every other task.',
         },
         project: {
           type: 'string',
@@ -398,7 +421,13 @@ const TOOLS = [
   {
     name: 'kanban_list',
     title: 'List Kanban tasks',
-    description: 'Lists TIMON Kanban tasks, optionally filtered by status.',
+    description:
+      'Lists TIMON Kanban tasks as short rows (id, title, status, type, agent, project, ' +
+      'priority, deps…), without their description or closing comment: read one task in ' +
+      'full with `kanban_get`. By default: the tasks of your own project, unfinished ones ' +
+      'first, then the most recently closed, at most 100. Returns the array of rows; when ' +
+      'more tasks match than the limit, returns `{ truncated: true, shown, total, hint, items }` ' +
+      'instead: narrow with `status` or `project`, or raise `limit`.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -406,6 +435,20 @@ const TOOLS = [
           type: 'string',
           enum: ['PENDING', 'IN_PROGRESS', 'DONE', 'BLOCKED', 'TODO'],
           description: 'Task status. TODO is a DEPRECATED alias of PENDING, accepted on input only.',
+        },
+        project: {
+          type: 'string',
+          description: 'Project slug. Defaults to your own project; `*` lists every project.',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: KANBAN_LIST_MAX,
+          description: `Most tasks returned (default ${KANBAN_LIST_DEFAULT}, at most ${KANBAN_LIST_MAX}; with full, default ${KANBAN_LIST_FULL_DEFAULT}, at most ${KANBAN_LIST_FULL_MAX}).`,
+        },
+        full: {
+          type: 'boolean',
+          description: 'Return every column with the complete description and closing comment. Heavy: prefer `kanban_get` on one task.',
         },
       },
     },
@@ -1064,7 +1107,10 @@ const TOOLS = [
     description:
       'Shows an image or a video in the chat of YOUR mission, as a media card (preview, '
       + 'enlarge, download). `src` is one of: an absolute path of a file under your working '
-      + 'directory (PNG, JPEG, GIF, WebP, AVIF, MP4, WebM, MOV, Ogg); an https:// address on a '
+      + 'directory (PNG, JPEG, GIF, WebP, AVIF, MP4, WebM, MOV, Ogg), never inside a hidden folder (a name '
+      + 'starting with ".", like .git or .timon) — a path written there answers path_hidden_segment or '
+      + 'path_outside_roots; a missing file, or a symlink that leaves your working directory or leads into a '
+      + 'hidden folder, answers not_found; an https:// address on a '
       + 'public host name, which Timon downloads itself (never the browser); a data:image/png|jpeg|gif|webp;base64 '
       + 'URL. Refused: http:, file:, javascript:, blob:, SVG, IP addresses, localhost, custom ports, '
       + 'user:password@ in the address. Never put a secret or a piece of the conversation in the address. '
@@ -1073,7 +1119,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        src: { type: 'string', description: 'Absolute file path, https:// address, or raster data: URL.' },
+        src: { type: 'string', description: 'Absolute file path (under your working directory, outside hidden folders), https:// address, or raster data: URL.' },
         caption: { type: 'string', description: 'Plain text shown under the media (max 300 characters).' },
       },
       required: ['src'],
@@ -1370,7 +1416,7 @@ const DEPRECATED_TOOL_ALIASES = {
   todo_later_delete: 'project_todo_delete',
 };
 
-const EXTRA_MODULES = [agentTools, missionTools, kanbanTools, projectTools, systemTools, widgetTools, islandTools, navigateTools, onboardingTools, setupTools, uiDocumentTools, generalTools, vaultTools];
+const EXTRA_MODULES = [agentTools, missionTools, kanbanTools, projectTools, systemTools, widgetTools, computerUseTools, islandTools, navigateTools, onboardingTools, setupTools, uiDocumentTools, generalTools, vaultTools];
 const EXTRA_HANDLERS = Object.assign({}, ...EXTRA_MODULES.map((m) => m.handlers));
 for (const m of EXTRA_MODULES) TOOLS.push(...m.tools);
 
@@ -1382,6 +1428,33 @@ function profileToolNames(profile) {
   if (!profile) return null;
   if (profile === 'general') return new Set([...generalTools.tools.map((t) => t.name), ...generalTools.GENERAL_READ_TOOLS]);
   return new Set();
+}
+
+/** Columns of a `kanban_list` row: enough to pick a task, never its long texts. */
+const KANBAN_LIST_COLUMNS = [
+  'id', 'title', 'status', 'type', 'agent_name', 'project', 'priority', 'group_id',
+  'pipeline', 'todo_id', 'mission_id', 'scheduled_at', 'created_at', 'updated_at',
+  'awaiting_merge',
+];
+
+function kanbanListRow(task) {
+  const row = {};
+  for (const key of KANBAN_LIST_COLUMNS) {
+    if (task[key] !== undefined && task[key] !== null) row[key] = task[key];
+  }
+  if (typeof task.deps === 'string') {
+    try {
+      const deps = JSON.parse(task.deps);
+      if (Array.isArray(deps) && deps.length) row.deps = deps;
+    } catch { /* an unreadable deps column lists none */ }
+  }
+  // Why a task stopped, cut short: the full reason is on `kanban_get`.
+  if (task.status === 'BLOCKED' && task.blocked_reason) {
+    row.blocked_reason = task.blocked_reason.length > 200
+      ? `${task.blocked_reason.slice(0, 200).trimEnd()}…`
+      : task.blocked_reason;
+  }
+  return row;
 }
 
 /** Context of the agent running inside this process (the stdio server). */
@@ -1429,11 +1502,13 @@ async function runTool(rawName, args, ctx) {
       if (args.group_id !== undefined) body.group_id = args.group_id;
       if (args.plan_group !== undefined) body.plan_group = args.plan_group;
       if (args.base !== undefined) body.base = args.base;
+      if (args.landing !== undefined) body.landing = args.landing;
       if (args.project !== undefined) body.project = args.project;
       if (args.todo_id !== undefined) body.todo_id = args.todo_id;
       if (env.traceId) body.trace_id = env.traceId;
       const r = await call('POST', '/api/tasks', body);
-      return r.task;
+      // A task another agent will run, or a schedule far out: said, not refused.
+      return r.warnings?.length ? { ...r.task, warnings: r.warnings } : r.task;
     }
     case 'series_fallback_set': {
       const id = args.series_id ?? 'current';
@@ -1483,10 +1558,28 @@ async function runTool(rawName, args, ctx) {
       return r.task;
     }
     case 'kanban_list': {
-      // full=1: an agent has no other MCP read of a task's description.
-      const q = args.status ? `&status=${encodeURIComponent(args.status)}` : '';
-      const r = await call('GET', `/api/tasks?full=1${q}`);
-      return r.tasks;
+      // Short rows by default: the full list of a busy home ran to several MB
+      // and no backend could read it. `kanban_get` serves one task in full.
+      const full = args.full === true;
+      const max = full ? KANBAN_LIST_FULL_MAX : KANBAN_LIST_MAX;
+      const asked = Number.isInteger(args.limit) && args.limit > 0 ? args.limit : null;
+      const limit = Math.min(asked ?? (full ? KANBAN_LIST_FULL_DEFAULT : KANBAN_LIST_DEFAULT), max);
+      const project = args.project === '*' ? null : (args.project || env.project || null);
+      const qs = [`limit=${limit}`];
+      if (full) qs.push('full=1');
+      if (args.status) qs.push(`status=${encodeURIComponent(args.status)}`);
+      if (project) qs.push(`project=${encodeURIComponent(project)}`);
+      const r = await call('GET', `/api/tasks?${qs.join('&')}`);
+      const items = full ? r.tasks : r.tasks.map(kanbanListRow);
+      if (!r.truncated) return items;
+      // Said out loud: an agent handed 100 tasks would take them for the whole board.
+      return {
+        truncated: true,
+        shown: items.length,
+        total: r.total,
+        hint: `More tasks match than were returned. Narrow with status or project, or raise limit (at most ${max}).`,
+        items,
+      };
     }
     case 'project_todo_list': {
       const qs = [];

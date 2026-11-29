@@ -67,6 +67,13 @@ test('a refusal reaches the user as a sentence, with the daemon code kept', asyn
   assert.equal(installErrorMessage(500, { error: 'weird', message: 'daemon says' }), 'daemon says');
 });
 
+test('the same release installed again reads as a sentence of the locale, not the words of the daemon (#133)', () => {
+  const message = '@acme/foo@1.0.0 is already installed';
+  const shown = installErrorMessage(409, { error: 'already-installed', message });
+  assert.notEqual(shown, message);
+  assert.notEqual(shown, 'pluginsPage.install.errors.already-installed');
+});
+
 test('a binary identity refusal keeps the words of the daemon: only they quote what the program printed (TODO #588)', () => {
   const message = '`/usr/bin/agent` is not the program provider `acme` runs: `--version` printed "other 1.0".';
   assert.equal(installErrorMessage(409, { error: 'binary-identity', message }), message);
@@ -109,6 +116,8 @@ test('the sheet says what the vault and network permissions open, and flags a br
   assert.deepEqual(keys(['secrets:broker']), ['broker', 'brokerNoHttp!']);
   assert.deepEqual(keys(['secrets:broker', 'http:outbound', 'secrets:read']), ['read', 'broker', 'network']);
   assert.deepEqual(keys(['http:outbound']), ['network']);
+  assert.deepEqual(keys(['http:public-images']), ['publicImages']);
+  assert.deepEqual(keys(['http:outbound', 'http:public-images']), ['network', 'publicImages']);
 });
 
 test('a permission keeps its line unless the manifest names what it uses (TODO #692)', async () => {

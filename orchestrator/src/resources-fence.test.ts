@@ -12,16 +12,16 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TimonConfigSchema } from './config/schema.js';
 import { findFenceBinary, probeFence, runFenceWitness } from './host/fence.js';
-import { createLandlockFence } from './host/landlock.js';
+import { createLandlockFence, LANDLOCK_FS, type LandlockRenderDeps } from './host/landlock.js';
 import { createSeatbeltFence } from './host/darwin.js';
 import { SANDBOX_EXEC } from './host/seatbelt.js';
 import { createLinuxHost } from './host/linux.js';
 import { hasSystemd } from './host/systemd.js';
-import type { FencePolicy } from './host/isolation.js';
+import { systemWritableFolders, type FencePolicy } from './host/isolation.js';
 import { TIMON_HOME, WORKSPACE_DIR, agentDir } from './paths.js';
 import { configuredAgentCwd } from './agent-config.js';
 import type { HostFence, HostFenceProbe, HostFenceWitness } from './host/types.js';
@@ -66,7 +66,7 @@ function fakeFence(
 }
 
 /** A fenced launch the test ends by hand: what its CLI wrote on stderr, then its exit code. */
-async function endLaunch(outcome: MissionFenceOutcome, fence: HostFence | undefined, stderrText: string, code: number | null): Promise<string> {
+async function endLaunch(outcome: MissionFenceOutcome, fence: HostFence | undefined, stderrText: string, code: number | null, signal: NodeJS.Signals | null = null): Promise<string> {
   const stderr = new PassThrough();
   const proc = Object.assign(new EventEmitter(), { stderr });
   const settled = watchFencedLaunch(proc, outcome, { fence });
@@ -74,16 +74,19 @@ async function endLaunch(outcome: MissionFenceOutcome, fence: HostFence | undefi
   stderr.on('data', (chunk: Buffer) => { read += chunk.toString(); }); // the mission's own reader
   stderr.write(stderrText);
   await new Promise((resolve) => setImmediate(resolve));
-  proc.emit('close', code);
+  proc.emit('close', code, signal);
   await settled;
   return read;
 }
+
+/** A launch outcome's policy where none is read. */
+const FENCE_OFF: FencePolicy = { mode: 'off', enabled: false, ro: [], rw: [], exec: [], deny: [], denyUnderTimonHome: [], unixSockets: 'allow', ignored: [] };
 
 function fencedOutcome(name: string, mechanism: 'landlock' | 'seatbelt' = 'landlock'): MissionFenceOutcome & { state: 'fenced' } {
   const policyFile = join(TH, 'run', 'fence', `${name}.policy`);
   mkdirSync(join(TH, 'run', 'fence'), { recursive: true });
   writeFileSync(policyFile, 'x');
-  return { state: 'fenced', mechanism, policyFile, tmpDir: null, workspace: 'rw', packageCacheDir: null, credentialStoreWritable: false };
+  return { state: 'fenced', mechanism, policyFile, tmpDir: null, workspace: 'rw', packageCacheDir: null, credentialStoreWritable: false, policy: FENCE_OFF };
 }
 
 test('a fence that answers wraps the CLI, with the policy under the folder no mission reaches', () => {
@@ -95,7 +98,11 @@ test('a fence that answers wraps the CLI, with the policy under the folder no mi
   assert.deepEqual(launch, {
     cmd: '/opt/timon/timon-fence',
     args: ['--policy', policyFile, '--', '/usr/bin/claude', '-p'],
-    fence: { state: 'fenced', mechanism: 'landlock', policyFile, tmpDir: join(TH, 'tmp', 'missions', MISSION), workspace: 'rw', packageCacheDir: null, credentialStoreWritable: false },
+    fence: {
+      state: 'fenced', mechanism: 'landlock', policyFile, tmpDir: join(TH, 'tmp', 'missions', MISSION), workspace: 'rw', packageCacheDir: null, credentialStoreWritable: false,
+      // The very policy the launcher got: what a refusal is checked against.
+      policy: fence.policies[0],
+    },
   });
   assert.equal(fence.policies[0]?.enabled, true);
   assert.ok(fence.policies[0]?.rw.includes(TARGET.cwd), 'the policy is the daemon\'s own projection of the target');
@@ -144,6 +151,29 @@ test('unfenced, the launch keeps the CLI\'s own sandbox exactly as the provider 
   const broken = fakeFence({ available: true, abi: 6 }, () => { throw new Error('unrenderable'); });
   const fallback = fenceMissionCommand('/usr/bin/codex', args, 'unit-n4', TARGET, { mode: 'auto', fence: broken, warn: () => {}, nestedSandbox: NESTED });
   assert.deepEqual([fallback.cmd, fallback.args], ['/usr/bin/codex', args]);
+});
+
+test('#1102 review: an npm CLI runs through the chosen node, its own arguments kept its own', () => {
+  const interpreter = { file: '/usr/local/bin/node', args: ['--no-warnings'] };
+  const script = '/usr/lib/node_modules/@openai/codex/bin/codex.js';
+  // What the fence adds to the CLI's arguments goes after the script, never to the interpreter.
+  const offArgs = { offArgs: ['--dangerously-bypass-sandbox'] };
+  const fenced = fenceMissionCommand(script, ['exec', '-'], 'unit-i1', TARGET, {
+    mode: 'auto', fence: fakeFence({ available: true, abi: 6 }), warn: () => {}, nestedSandbox: offArgs, interpreter,
+  });
+  assert.deepEqual(fenced.args.slice(fenced.args.indexOf('--') + 1),
+    ['/usr/local/bin/node', '--no-warnings', script, '--dangerously-bypass-sandbox', 'exec', '-']);
+  const unfenced = fenceMissionCommand(script, ['exec', '-'], 'unit-i2', TARGET, {
+    mode: 'off', fence: fakeFence({ available: true, abi: 6 }), warn: () => {}, nestedSandbox: offArgs, interpreter,
+  });
+  assert.deepEqual([unfenced.cmd, unfenced.args], ['/usr/local/bin/node', ['--no-warnings', script, 'exec', '-']]);
+  // No Timon home named: no fence layer, the interpreter still leads.
+  // The resource guard's scope, when this machine has one, wraps the whole: the command it ends on is what counts.
+  const argv = (launch: { cmd: string; args: string[] }) => [launch.cmd, ...launch.args];
+  assert.deepEqual(argv(wrapMissionLaunch(script, ['exec'], MISSION, { interpreter })).slice(-4), ['/usr/local/bin/node', '--no-warnings', script, 'exec']);
+  const plain = argv(wrapMissionLaunch(script, ['exec'], MISSION, { interpreter: null }));
+  assert.deepEqual(plain.slice(-2), [script, 'exec']);
+  assert.ok(!plain.includes('/usr/local/bin/node'));
 });
 
 test('fenced, a declared level missing from the launch is said, and the arguments are left alone', () => {
@@ -640,6 +670,45 @@ test('a CLI that fails on its own leaves the fence on, without asking the launch
   assert.equal(hostFenceStatus(fence).state, 'ready');
 });
 
+test('a launch ended by SIGILL asks the launcher, and only its own SIGILL turns the fence off', async () => {
+  const original = console.error;
+  console.error = () => {};
+  try {
+    // The CLI itself died on an instruction this CPU lacks: the launcher runs fine.
+    const cliOnly = fakeFence({ available: true, abi: 6 });
+    await endLaunch(fencedOutcome('sigill-cli'), cliOnly, '', null, 'SIGILL');
+    assert.equal(cliOnly.witnessed.length, 1, 'a SIGILL is enough to ask the launcher');
+    assert.equal(hostFenceStatus(cliOnly).state, 'ready');
+
+    const launcher = fakeFence({ available: true, abi: 6 }, undefined, { ran: true, status: null, signal: 'SIGILL', stderr: '' });
+    await endLaunch(fencedOutcome('sigill-launcher'), launcher, '', null, 'SIGILL');
+    const status = hostFenceStatus(launcher);
+    assert.equal(status.state, 'unsupported');
+    assert.match(status.state === 'unsupported' ? status.reason : '', /not compatible with this processor.*not altered/);
+    assert.throws(
+      () => fenceMissionCommand('/usr/bin/claude', [], 'unit-sigill', TARGET, { mode: 'enforce', fence: launcher, warn: () => {} }),
+      (err: unknown) => err instanceof MissionFenceRefusedError && /not compatible with this processor/.test(err.message),
+    );
+    const warnings: string[] = [];
+    const auto = fenceMissionCommand('/usr/bin/claude', [], 'unit-sigill', TARGET, { mode: 'auto', fence: launcher, warn: (l) => warnings.push(l) });
+    assert.ok(auto.fence?.state === 'unfenced' && !auto.fence.tampered);
+    assert.match(warnings.join('\n'), /launched unfenced: .*not compatible with this processor/);
+  } finally {
+    console.error = original;
+    resetFenceLaunchFailureForTest();
+  }
+});
+
+test('a witness run names the signal that ended the launcher', { skip: process.platform === 'win32' && 'a stand-in launcher is a shell script' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fence-sigill-'));
+  const launcher = join(dir, 'timon-fence');
+  writeFileSync(launcher, '#!/bin/sh\nkill -ILL $$\n');
+  chmodSync(launcher, 0o755);
+  const witness = await runFenceWitness(launcher, []);
+  assert.ok(witness.ran && witness.status === null && witness.signal === 'SIGILL', JSON.stringify(witness));
+  assert.match(fenceWitnessFailure('landlock', witness) ?? '', /not compatible with this processor/);
+});
+
 test('what a witness run proves', () => {
   assert.equal(fenceWitnessFailure('landlock', { ran: true, status: 0, stderr: '' }), null);
   assert.equal(fenceWitnessFailure('landlock', { ran: true, status: 127, stderr: 'timon-fence: cannot execute /bin/true: No such file or directory' }), null,
@@ -655,6 +724,9 @@ test('what a witness run proves', () => {
   assert.equal(fenceWitnessFailure('seatbelt', { ran: true, status: null, stderr: '' }), null, 'a signal comes from outside sandbox-exec');
   assert.equal(fenceWitnessFailure('seatbelt', { ran: true, status: null, stderr: 'sandbox-exec: sandbox_apply: Operation not permitted\n' }), null);
   assert.equal(fenceWitnessFailure('landlock', { ran: true, status: null, stderr: '' }), null);
+  assert.match(fenceWitnessFailure('landlock', { ran: true, status: null, signal: 'SIGILL', stderr: '' }) ?? '', /not compatible with this processor/);
+  assert.equal(fenceWitnessFailure('landlock', { ran: true, status: null, signal: 'SIGKILL', stderr: '' }), null, 'killed from outside');
+  assert.equal(fenceWitnessFailure('seatbelt', { ran: true, status: null, signal: 'SIGILL', stderr: '' }), null, 'sandbox-exec is the OS\'s own binary');
   for (const code of ['ENOENT', 'EACCES', 'ENOEXEC', 'EPERM']) {
     assert.equal(fenceWitnessFailure('seatbelt', { ran: false, reason: `spawn /usr/bin/sandbox-exec ${code}`, timedOut: false, code }),
       `the fence launcher cannot run (spawn /usr/bin/sandbox-exec ${code})`, code);
@@ -700,6 +772,34 @@ const realSkip = !REAL ? 'no timon-fence for this machine (Linux with a C compil
   : !REAL_PROBE?.available ? `no fence on this kernel: ${REAL_PROBE?.reason}`
   : !onPath('nice') || !onPath('ionice') ? 'nice or ionice missing' : false;
 
+/**
+ * A scratch root for a test that runs the real launcher, and the fence over
+ * it. The rendering lists every folder on the way to a refused path, so a
+ * Timon home inside the root brings each ancestor of the root into the
+ * policy: under a crowded `/tmp` (tens of thousands of entries on a working
+ * machine) the policy went past the rule ceiling on one machine and not on
+ * another. The root goes under the runtime folder when there is one, and the
+ * fence reads every folder between `/` and the root as holding the next one
+ * alone: fewer grants only narrow what these tests run under, and the rule
+ * count no longer depends on what else lives there.
+ */
+function realFenceRoot(prefix: string): { root: string; fence: HostFence } {
+  const runtime = process.env.XDG_RUNTIME_DIR;
+  const base = runtime && existsSync(runtime) ? runtime : tmpdir();
+  const root = realpathSync(mkdtempSync(join(base, prefix)));
+  const fs: LandlockRenderDeps = {
+    realpath: LANDLOCK_FS.realpath,
+    list: (dir) => {
+      const rel = posix.relative(dir, root);
+      if (dir === '/' || rel === '' || rel === '..' || rel.startsWith('../')) return LANDLOCK_FS.list(dir);
+      const next = rel.split('/')[0];
+      return LANDLOCK_FS.list(dir)?.filter((entry) => entry.name === next) ?? null;
+    },
+  };
+  const fence = createLandlockFence({ status: () => ({ state: 'ready', binary: REAL as string, abi: REAL_PROBE?.abi ?? 0, seccomp: true }), fs });
+  return { root, fence };
+}
+
 const CHAIN_SCRIPT = String.raw`
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const [TH] = process.argv.slice(1);
@@ -712,17 +812,13 @@ process.stdout.write(JSON.stringify(out));
 `;
 
 test('the real chain: nice, ionice and timon-fence exec down to the CLI, which keeps its pid and reads nothing private', { skip: realSkip }, async () => {
-  // Not under /tmp when avoidable: every mission writes it, so a home inside it is listed whole.
-  const runtime = process.env.XDG_RUNTIME_DIR;
-  const base = runtime && existsSync(runtime) ? runtime : tmpdir();
-  const root = realpathSync(mkdtempSync(join(base, 'fence-chain-')));
+  const { root, fence } = realFenceRoot('fence-chain-');
   try {
     const home = join(root, 'home');
     const th = join(home, '.timon');
     const cwd = join(th, 'worktrees', 'task-r');
     mkdirSync(cwd, { recursive: true });
     writeFileSync(join(th, 'daemon-token'), 'FAKE-TOKEN');
-    const fence = createLandlockFence({ status: () => ({ state: 'ready', binary: REAL as string, abi: REAL_PROBE?.abi ?? 0, seccomp: true }) });
     const launch = fenceMissionCommand(process.execPath, ['-e', CHAIN_SCRIPT, th], 'unit-real', {
       timonHome: th, home, cwd, missionId: MISSION, platform: 'linux',
     }, { mode: 'enforce', fence, warn: () => {} });
@@ -753,15 +849,12 @@ process.exit(71);
 `;
 
 test('the real launcher: a fenced CLI that imitates its failure does not turn the fence off', { skip: realSkip }, async () => {
-  const runtime = process.env.XDG_RUNTIME_DIR;
-  const base = runtime && existsSync(runtime) ? runtime : tmpdir();
-  const root = realpathSync(mkdtempSync(join(base, 'fence-forge-')));
+  const { root, fence } = realFenceRoot('fence-forge-');
   try {
     const home = join(root, 'home');
     const th = join(home, '.timon');
     const cwd = join(th, 'worktrees', 'task-f');
     mkdirSync(cwd, { recursive: true });
-    const fence = createLandlockFence({ status: () => ({ state: 'ready', binary: REAL as string, abi: REAL_PROBE?.abi ?? 0, seccomp: true }) });
     fence.probe();
     const target = { timonHome: th, home, cwd, missionId: MISSION, platform: 'linux' as const };
     const launch = fenceMissionCommand(process.execPath, ['-e', FORGING_CLI], 'unit-forge', target, { mode: 'enforce', fence, warn: () => {} });
@@ -786,14 +879,23 @@ test('the real launcher: a fenced CLI that imitates its failure does not turn th
 });
 
 test('the real launcher, run as a witness on a policy, answers 0 or 127 and nothing a failure is read from', { skip: realSkip }, async () => {
-  const fence = createLandlockFence({ status: () => ({ state: 'ready', binary: REAL as string, abi: REAL_PROBE?.abi ?? 0, seccomp: true }) });
-  fence.probe();
-  const launch = fenceMissionCommand('/bin/true', [], 'unit-witness', TARGET, { mode: 'enforce', fence, warn: () => {} });
-  assert.ok(launch.fence?.state === 'fenced');
-  const witness = await fence.witness(launch.fence.policyFile);
-  assert.ok(witness.ran && (witness.status === 0 || witness.status === 127), JSON.stringify(witness));
-  assert.equal(fenceWitnessFailure('landlock', witness), null);
-  rmSync(launch.fence.policyFile, { force: true });
+  const { root, fence } = realFenceRoot('fence-witness-real-');
+  try {
+    const home = join(root, 'home');
+    const th = join(home, '.timon');
+    const cwd = join(th, 'worktrees', 'task-w');
+    mkdirSync(cwd, { recursive: true });
+    fence.probe();
+    const launch = fenceMissionCommand('/bin/true', [], 'unit-witness', {
+      timonHome: th, home, cwd, missionId: MISSION, platform: 'linux',
+    }, { mode: 'enforce', fence, warn: () => {} });
+    assert.ok(launch.fence?.state === 'fenced');
+    const witness = await fence.witness(launch.fence.policyFile);
+    assert.ok(witness.ran && (witness.status === 0 || witness.status === 127), JSON.stringify(witness));
+    assert.equal(fenceWitnessFailure('landlock', witness), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 /**
@@ -814,17 +916,19 @@ t('writeOutside', () => fs.writeFileSync(path.join(home, 'elsewhere', 'f'), 'x')
 process.stdout.write(JSON.stringify(out));
 `;
 
-test('the real fence applies the level of the CLI sandbox it replaces: a writing level writes only its working tree, a read-only one nothing', { skip: realSkip }, async () => {
-  const runtime = process.env.XDG_RUNTIME_DIR;
-  const base = runtime && existsSync(runtime) ? runtime : tmpdir();
-  const root = realpathSync(mkdtempSync(join(base, 'fence-nested-')));
+test('the real fence applies the level of the CLI sandbox it replaces: a writing level writes only its working tree, a read-only one nothing', { skip: realSkip }, async (t) => {
+  const { root, fence } = realFenceRoot('fence-nested-');
   try {
+    // Every mission writes `/tmp`: a home inside it is writable by design, so a refused write there proves nothing.
+    if (systemWritableFolders('linux').some((dir) => root.startsWith(`${dir}/`))) {
+      t.skip(`no runtime folder: the scratch home is under a folder every mission writes (${root})`);
+      return;
+    }
     const home = join(root, 'home');
     const th = join(home, '.timon');
     const cwd = join(th, 'worktrees', 'task-n');
     mkdirSync(cwd, { recursive: true });
     mkdirSync(join(home, 'elsewhere'), { recursive: true });
-    const fence = createLandlockFence({ status: () => ({ state: 'ready', binary: REAL as string, abi: REAL_PROBE?.abi ?? 0, seccomp: true }) });
     const run = async (level: string): Promise<Record<string, string>> => {
       const launch = fenceMissionCommand(process.execPath, ['-e', NESTED_SCRIPT, '--', '--sandbox', level, cwd, home], `unit-nested-${level}`, {
         timonHome: th, home, cwd, missionId: MISSION, platform: 'linux',
@@ -919,4 +1023,23 @@ test('a launch is expected fenced against the keychain only with a ready fence a
   assert.equal(missionFenceExpected({ agent: 'coder' }, on(isolation('auto', { writable: ['~/'] }))), false, 'the whole home, globally');
   assert.equal(missionFenceExpected({ agent: 'coder' }, on(isolation('auto', { writable: ['~/Library/Caches'] }))), true, 'a sibling folder');
   assert.equal(missionFenceExpected({ agent: 'coder' }, { ...on(byAgent), platform: 'linux' }), true, 'no such store off macOS');
+});
+
+test('an exception on a folder that does not exist is said once, naming the setting', async () => {
+  const { config, setConfig } = await import('./config/load.js');
+  const previous = config();
+  const missing = join(tmpdir(), `timon-fence-missing-${process.pid}`, 'cache');
+  setConfig({ ...previous, host: { ...previous.host, isolation: { ...previous.host.isolation, writable: [missing] } } });
+  const warnings: string[] = [];
+  try {
+    for (const unit of ['unit-missing-1', 'unit-missing-2']) {
+      fenceMissionCommand('/usr/bin/claude', ['-p'], unit, TARGET, { mode: 'auto', fence: fakeFence({ available: true, abi: 6 }), warn: (l) => warnings.push(l) });
+    }
+  } finally {
+    setConfig(previous);
+  }
+  const said = warnings.filter((line) => line.includes(missing));
+  assert.equal(said.length, 1, 'once per path, not at every launch');
+  assert.match(said[0] ?? '', /opens nothing: the folder does not exist/);
+  assert.match(said[0] ?? '', /Settings › System › Security/);
 });

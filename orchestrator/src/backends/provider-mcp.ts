@@ -16,15 +16,17 @@
 import { apiBaseUrl } from '../api-url.js';
 import { TIMON_HOME } from '../paths.js';
 import { config } from '../config/load.js';
-import { settingStr } from '../settings.js';
+import { settingBool, settingStr } from '../settings.js';
 import { nodeRuntime, type NodeRuntime } from '../host/node-runtime.js';
 import { ASK_MCP_FORMS_ONLY_ENV, ASK_MCP_NO_PLAN_FORM_ENV, ASK_MCP_SERVER, CLAUDE_PERMISSION_PROMPT_TOOL, claudeAskToolNames } from '../ask-mcp.js';
 import { generalStore } from '../db.js';
 import { CHROME_DEVTOOLS_MCP_KEY, chromeDevtoolsMcpEntry, noteBrowserSessionSpawned } from '../browser-mcp.js';
-import { getMcp, grepaiMcpEntry, resolveLaunchServers, listMcp, isDiscoveredMcp } from '../mcp.js';
+import { getMcp, grepaiMcpEntry, resolveLaunchServers, listMcp, isDiscoveredMcp, isBridgedStdioMcp } from '../mcp.js';
 import { isInjectedMcpServer } from '../injected-mcp.js';
 import { mcpRelayLaunchTarget } from '../mcp-relay.js';
+import { startStdioBridge } from '../mcp-stdio-bridges.js';
 import { COMMAND_POLICY } from './command-policy.js';
+import { backendTakesHttpMcp } from './registry.js';
 import type { LaunchSeal } from './launch-seal.js';
 import { PRE_APPROVED_MCP_TOOLS, configuredPreApprovedMcpTools } from './mcp-preapproved.js';
 import type { McpLaunchServer } from './mcp-serialize.js';
@@ -34,6 +36,9 @@ import { resolve } from 'node:path';
 import { mcpScriptPaths } from './mcp-paths.js';
 /** P13 S8 (D47): the profile `timon-mcp.mjs` lists (`profileToolNames` in the catalog). */
 export const TIMON_MCP_PROFILE_ENV = 'TIMON_MCP_PROFILE';
+/** Key of the computer-use server in the MCP config (`mcp__timon-computer__*`). */
+export const COMPUTER_MCP_SERVER = 'timon-computer';
+const COMPUTER_MCP_PATH = process.env.TIMON_COMPUTER_MCP_PATH ?? resolve(import.meta.dirname, '..', '..', 'bin', 'computer-mcp.mjs');
 const { timon: TIMON_MCP_PATH, forms: PERMISSION_MCP_PATH } = mcpScriptPaths(resolve(import.meta.dirname, '..', '..'), { timon: process.env.TIMON_MCP_PATH, forms: process.env.TIMON_PERMISSION_MCP_PATH });
 
 /** The agent's own servers, minus the ones Timon injects itself: an entry of the agent's named like the project's index or browser would shadow the one bound to this project. */
@@ -121,13 +126,43 @@ export async function providerMcpPlan(input: {
     // this mission. A probe asks for the plan without launching anything.
     if (seal) noteBrowserSessionSpawned(cfg);
   }
+  // Screen, mouse and keyboard: only for an agent a person turned computer use on for,
+  // and never for a mission that must stay read-only. The daemon checks the flag again per call.
+  // `computer_use` is read through a local type: `ProviderAgentConfig` is the SDK's published contract and does not carry it.
+  if ((cfg as { computer_use?: boolean }).computer_use === true && !spawn.readOnlyTools && spawn.timonMcp !== false) {
+    const node = input.node ?? nodeRuntime(config());
+    servers.push({
+      role: 'computer', type: 'stdio', name: COMPUTER_MCP_SERVER, command: node.command, args: [COMPUTER_MCP_PATH],
+      env: { ...identityEnv, ...node.env },
+    });
+  }
   const ids = seal ? userServerIds(spawn) : [];
   if (seal && ids.length) {
     // An OAuth server becomes the daemon's relay, bound to this agent and this mission:
     // the CLI's configuration holds a relay token, never the bearer.
     const relay = (server: { id: string; url: string }) =>
       mcpRelayLaunchTarget(server, { agent: spawn.agentName, missionId: spawn.missionId });
-    for (const server of await resolveLaunchServers(ids, relay)) {
+    // A stdio server with variables is run by the daemon and reached through the same relay:
+    // its variables stay in the daemon. One that cannot start is left out, never written in clear.
+    // Only for an agent that can be handed an HTTP server: an ACP agent says so only once it runs
+    // (`mcpCapabilities.http`), so it keeps starting the server itself, as when the setting is off.
+    const bridgeOn = settingBool('TIMON_MCP_STDIO_BRIDGE');
+    const takesHttp = backendTakesHttpMcp(seal.backend);
+    const bridge = bridgeOn && takesHttp
+      ? async (server: { id: string; target: string }) => {
+        const target = relay({ id: server.id, url: server.target });
+        if (!target) {
+          console.warn(`[timon] mcp ${server.id} left out of the launch: the MCP relay is unavailable (secrets vault off)`);
+          return null;
+        }
+        return await startStdioBridge(spawn.missionId, spawn.agentName, server, cfg.cwd ?? null) ? target : null;
+      }
+      : undefined;
+    if (!bridgeOn) console.warn('[timon] mcp: TIMON_MCP_STDIO_BRIDGE is off, the variables of stdio servers are written into the agent\'s configuration');
+    else if (!takesHttp && ids.some(isBridgedStdioMcp)) {
+      console.warn(`[timon] mcp: backend ${seal.backend} takes no HTTP MCP server, the variables of its stdio servers are written into the agent's configuration`);
+    }
+    for (const server of await resolveLaunchServers(ids, relay, bridge)) {
       servers.push({ ...withoutSecrets(server, seal), role: 'user' });
     }
   }

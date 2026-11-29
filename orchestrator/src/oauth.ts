@@ -9,13 +9,20 @@
  *   - Authorization code flow with PKCE S256 (RFC 7636).
  *   - Refresh tokens.
  *
- * Pending PKCE state (code_verifier) lives in memory — the round-trip is
- * ~10s while the user clicks "Authorize" in their browser, so persisting
- * to disk would be over-engineering. If the orchestrator restarts mid-flow
- * the user just retries.
+ * A pending flow (its code_verifier is a secret) lives in memory and, sealed
+ * under the vault's master key, in the database (`mcp-oauth-pending.ts`): a
+ * restart between "Connect" and "Authorize" no longer loses it. Without a
+ * vault it stays in memory only, and the callback page then says to start
+ * again. A state that was used is remembered a while longer, so a callback the
+ * browser replays (a double navigation on the consent page) is told what
+ * already happened instead of "unknown state".
  */
 import { createHash, randomBytes } from 'node:crypto';
 import type { OAuthClient, OAuthMetadata, OAuthTokens } from './plugins/contract/mcp-servers.js';
+import {
+  clearPendingFlowsForTests, dropPendingFlow, forgetPendingFlows, pendingFlowHashes, pendingStateHash,
+  reapPendingFlows, savePendingFlow, takePendingFlow, type PendingFlowHeader,
+} from './mcp-oauth-pending.js';
 export type { OAuthClient, OAuthMetadata, OAuthTokens } from './plugins/contract/mcp-servers.js';
 
 export type PendingAuth = {
@@ -25,9 +32,8 @@ export type PendingAuth = {
   metadata: OAuthMetadata;
   client: OAuthClient;
   created_at: number;
-  /** Where to bounce the browser after a successful callback. Captured from
-   *  the user's Origin at /oauth/start so we don't force https on a user
-   *  who's browsing the app over http (or vice versa). */
+  /** The app origin the browser goes back to after the callback: one of the
+   *  origins the daemon knows its app under, checked at /oauth/start. */
   return_to?: string;
   /** The app page the browser goes back to (`OAUTH_RETURN_PATHS`), `/mcp` when absent. */
   return_path?: OAuthReturnPath;
@@ -59,25 +65,166 @@ export function oauthRedirectUri(publicApiUrl: string | null | undefined, port: 
 
 const PENDING = new Map<string, PendingAuth>();
 const PENDING_TTL_MS = 10 * 60 * 1000;
+/** Flows started and not answered yet: a person clicks a handful of buttons, not hundreds. */
+export const PENDING_MAX = 64;
+
+/** What became of a state once its callback arrived, or of a flow left unanswered. */
+export type UsedStateOutcome = 'in_progress' | 'ok' | 'failed' | 'expired';
+export type UsedState = OAuthReturn & { mcp_id: string; outcome: UsedStateOutcome; used_at: number };
+/** Where the browser goes back after a callback: the app origin and page. */
+export type OAuthReturn = { return_to?: string; return_path?: OAuthReturnPath };
+
+/**
+ * States this daemon issued whose flow is over: consumed by a callback, or
+ * expired unanswered. Only a state found here or in `PENDING` gives a callback
+ * the origin its flow started from: a state nobody issued gets nothing of it.
+ */
+const USED = new Map<string, UsedState>();
+/** How long a consumed state still answers a replayed callback. */
+export const USED_STATE_TTL_MS = 10 * 60 * 1000;
+export const USED_MAX = 256;
+
+/** Drop the oldest entries (a Map iterates in insertion order) beyond `max`. */
+function capOldest<V>(map: Map<string, V>, max: number): void {
+  for (const key of map.keys()) {
+    if (map.size <= max) return;
+    map.delete(key);
+  }
+}
+
+function remember(state: string, used: UsedState): void {
+  USED.delete(state);
+  USED.set(state, used);
+  capOldest(USED, USED_MAX);
+}
+
+function returnOf(p: OAuthReturn): OAuthReturn {
+  return {
+    ...(p.return_to ? { return_to: p.return_to } : {}),
+    ...(p.return_path ? { return_path: p.return_path } : {}),
+  };
+}
+
+/** The return of a stored row: its page only when it is one of `OAUTH_RETURN_PATHS`. */
+function returnOfHeader(h: PendingFlowHeader): OAuthReturn {
+  const path = oauthReturnPath(h.return_path);
+  return { ...(h.return_to ? { return_to: h.return_to } : {}), ...(path ? { return_path: path } : {}) };
+}
+
+/**
+ * States whose stored row expired before this process saw their callback,
+ * keyed by state hash: the row is gone, the state itself was never stored, so
+ * a late callback finds its server and app here by hashing what it brings.
+ */
+const EXPIRED_ROWS = new Map<string, UsedState>();
 
 function reapPending(): void {
   const now = Date.now();
+  const reapedHere = new Set<string>();
   for (const [k, v] of PENDING) {
-    if (now - v.created_at > PENDING_TTL_MS) PENDING.delete(k);
+    if (now - v.created_at <= PENDING_TTL_MS) continue;
+    PENDING.delete(k);
+    reapedHere.add(pendingStateHash(k));
+    // Kept a while as expired, so a late callback still links back to its app.
+    remember(k, { mcp_id: v.mcp_id, outcome: 'expired', used_at: v.created_at + PENDING_TTL_MS, ...returnOf(v) });
+  }
+  for (const { hash, header } of reapPendingFlows(now - PENDING_TTL_MS)) {
+    // Its state is already remembered above: same flow, same cutoff.
+    if (reapedHere.has(hash)) continue;
+    EXPIRED_ROWS.delete(hash);
+    EXPIRED_ROWS.set(hash, { mcp_id: header.mcp_id, outcome: 'expired', used_at: header.created_at + PENDING_TTL_MS, ...returnOfHeader(header) });
+  }
+  capOldest(EXPIRED_ROWS, USED_MAX);
+  for (const [k, v] of USED) {
+    if (now - v.used_at > USED_STATE_TTL_MS) USED.delete(k);
+  }
+  for (const [k, v] of EXPIRED_ROWS) {
+    if (now - v.used_at > USED_STATE_TTL_MS) EXPIRED_ROWS.delete(k);
   }
 }
 
 export function putPending(state: string, p: PendingAuth): void {
   reapPending();
   PENDING.set(state, p);
+  capOldest(PENDING, PENDING_MAX);
+  // Sealed in the database too, so a restart before the callback keeps it.
+  savePendingFlow(state, p, PENDING_MAX);
 }
 
+/** The pending flow of `state`, once: the state is then kept as used (`usedState`). */
 export function takePending(state: string): PendingAuth | null {
   reapPending();
-  const v = PENDING.get(state);
+  const v = PENDING.get(state) ?? fromStore(state);
   if (!v) return null;
   PENDING.delete(state);
+  dropPendingFlow(state);
+  remember(state, { mcp_id: v.mcp_id, outcome: 'in_progress', used_at: Date.now(), ...returnOf(v) });
   return v;
+}
+
+/** The flow a previous process stored for `state`; a row the vault cannot open counts as expired. */
+function fromStore(state: string): PendingAuth | null {
+  const taken = takePendingFlow(state);
+  if (!taken) return null;
+  if (taken.kind === 'unreadable') {
+    remember(state, { mcp_id: taken.header.mcp_id, outcome: 'expired', used_at: Date.now(), ...returnOfHeader(taken.header) });
+    return null;
+  }
+  const { return_path, ...flow } = taken.flow;
+  const path = oauthReturnPath(return_path);
+  return { ...flow, ...(path ? { return_path: path } : {}) };
+}
+
+/** Record how the exchange of a used state ended, for a replayed callback. */
+export function settleState(state: string, outcome: Exclude<UsedStateOutcome, 'in_progress' | 'expired'>): void {
+  const used = USED.get(state);
+  if (used) USED.set(state, { ...used, outcome });
+}
+
+/** A state this daemon issued whose flow is over, within `USED_STATE_TTL_MS`. */
+export function usedState(state: string): UsedState | null {
+  reapPending();
+  return USED.get(state) ?? EXPIRED_ROWS.get(pendingStateHash(state)) ?? null;
+}
+
+/**
+ * Separates the random part of a state from the MCP id it carries. The id is
+ * not a secret (the publisher sees the server it authorizes), and it is never
+ * read back: a callback learns its server from the flow its state names.
+ */
+const STATE_ID_SEPARATOR = '~';
+
+/** A fresh state for an authorization of `mcpId`. */
+export function oauthState(mcpId: string): string {
+  return `${randomState()}${STATE_ID_SEPARATOR}${mcpId}`;
+}
+
+/** Forget every flow of a deleted server: none of its states answers any more. */
+export function forgetOAuthFlows(mcpId: string): void {
+  for (const [k, v] of PENDING) if (v.mcp_id === mcpId) PENDING.delete(k);
+  for (const [k, v] of USED) if (v.mcp_id === mcpId) USED.delete(k);
+  for (const [k, v] of EXPIRED_ROWS) if (v.mcp_id === mcpId) EXPIRED_ROWS.delete(k);
+  forgetPendingFlows(mcpId);
+}
+
+/** Test hook: how many flows each table holds, a flow both in memory and stored counting once. */
+export function oauthFlowCountsForTests(): { pending: number; used: number } {
+  const pending = new Set(pendingFlowHashes());
+  for (const state of PENDING.keys()) pending.add(pendingStateHash(state));
+  return { pending: pending.size, used: USED.size + EXPIRED_ROWS.size };
+}
+
+/** Test hook: forget every flow, stored ones included, as a fresh install has none. */
+export function resetOAuthFlowsForTests(): void {
+  restartOAuthFlowsForTests();
+  clearPendingFlowsForTests();
+}
+
+/** Test hook: forget what this process holds in memory, as a restart of the daemon does. */
+export function restartOAuthFlowsForTests(): void {
+  PENDING.clear();
+  USED.clear();
+  EXPIRED_ROWS.clear();
 }
 
 function b64url(buf: Buffer): string {
@@ -276,10 +423,53 @@ export async function exchangeCode(
     body: body.toString(),
   });
   if (!r.ok) {
-    const txt = await r.text().catch(() => '');
-    throw new Error(`token exchange failed: ${r.status} ${txt.slice(0, 200)}`);
+    // The status and the OAuth error code only: the provider's body may echo
+    // the code it refuses, and this message reaches the callback page and the log.
+    const errorCode = await r.json().then((j: unknown) => oauthErrorCode((j as { error?: unknown } | null)?.error)).catch(() => null);
+    throw new OAuthExchangeError(`token exchange failed: HTTP ${r.status}${errorCode ? ` (${errorCode})` : ''}`);
   }
-  return parseTokenResponse(await r.json());
+  return parseTokenResponse(await tokenResponseJson(r, 'token exchange failed'));
+}
+
+/**
+ * The error codes a publisher may send (RFC 6749 §4.1.2.1 and §5.2, plus
+ * `invalid_target` of RFC 8707, which MCP uses). A closed list: a free-form
+ * value can carry anything, the code verifier included, and the code reaches
+ * the page, its link and the log.
+ */
+export const OAUTH_ERROR_CODES = [
+  'invalid_request', 'unauthorized_client', 'access_denied', 'unsupported_response_type',
+  'invalid_scope', 'server_error', 'temporarily_unavailable',
+  'invalid_client', 'invalid_grant', 'unsupported_grant_type', 'invalid_target',
+] as const;
+export type OAuthErrorCode = typeof OAUTH_ERROR_CODES[number] | 'unknown_error';
+
+/** A known OAuth error code, else `unknown_error`: never the value itself. */
+export function oauthErrorCode(value: unknown): OAuthErrorCode {
+  return (OAUTH_ERROR_CODES as readonly unknown[]).includes(value) ? value as OAuthErrorCode : 'unknown_error';
+}
+
+/**
+ * A failed token exchange, worded for the callback page and the log: a
+ * status and a known error code at most, never the publisher's body.
+ */
+export class OAuthExchangeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OAuthExchangeError';
+  }
+}
+
+/**
+ * The JSON body of a token response. The parser's own error quotes the start
+ * of what it could not read, which may be a token: it is replaced.
+ */
+async function tokenResponseJson(r: Response, what: string): Promise<unknown> {
+  try {
+    return await r.json();
+  } catch {
+    throw new OAuthExchangeError(`${what}: the token response is not valid JSON`);
+  }
 }
 
 /**
@@ -313,7 +503,7 @@ export async function refreshTokens(
     await r.body?.cancel().catch(() => undefined);
     throw new OAuthRefreshError(r.status);
   }
-  const next = parseTokenResponse(await r.json());
+  const next = parseTokenResponse(await tokenResponseJson(r, 'refresh failed'));
   // Servers may omit refresh_token on refresh → keep the old one.
   if (!next.refresh_token) next.refresh_token = refreshToken;
   return next;
@@ -322,7 +512,7 @@ export async function refreshTokens(
 function parseTokenResponse(j: unknown): OAuthTokens {
   const o = (j ?? {}) as Record<string, unknown>;
   const access_token = o.access_token;
-  if (typeof access_token !== 'string') throw new Error('token response missing access_token');
+  if (typeof access_token !== 'string') throw new OAuthExchangeError('token response missing access_token');
   const expires_in = typeof o.expires_in === 'number' ? o.expires_in : undefined;
   return {
     access_token,

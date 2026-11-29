@@ -30,10 +30,11 @@
  * the mission's private folder, the account a launch runs on, the git folders a sandbox must open, the
  * base environment, the program's version and the pictures the CLI generated all come from the daemon.
  */
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { codexApiKey, codexAuthPath, inspectCodexAuth } from './auth.js';
+import { compactCodexThread } from './compact.js';
 import { codexContextSnapshot } from './context.js';
 import { mapCodexEvent } from './events.js';
 import { codexAccountLevels, codexAccountSlugs } from './models-cache.js';
@@ -120,21 +121,14 @@ function sandboxToml(gitRoots) {
  *  root (a pitfall lived through — the key landed in
  *  `[mcp_servers.timon.env]` and codex refused to load the config).
  *
- *  `experimental_use_freeform_apply_patch = false` on third-party providers:
- *  otherwise codex exposes `apply_patch` as a `{"type":"custom"}` (freeform)
- *  tool, a type specific to the OpenAI API. The backends serving some models
- *  behind Ollama Cloud reject it — `invalid tool type: custom`, which becomes
- *  `function name is empty` as soon as there are other tools in the request.
- *  The mission dies on the first turn, 0 tokens, before even having read its
- *  brief (observed 3 times out of 3 on minimax-m3, bench of 2026-08-04; the
- *  same model answers normally once the flag is set). Left active for codex
- *  agents on OpenAI, where freeform is the optimal path. */
+ *  No `experimental_use_freeform_apply_patch` here: codex 0.131 removed that
+ *  setting and reports it as unrecognized on every turn, an error the chat
+ *  shows above each answer. Every accepted codex (`minCliVersion`) ignores it. */
 function providerRootToml(provider) {
     if (!provider)
         return '';
     return [
         `model_provider = ${toml(provider.id)}`,
-        'experimental_use_freeform_apply_patch = false',
         '',
     ].join('\n');
 }
@@ -177,6 +171,14 @@ export function workspaceWriteRoots(gitRoots, platform = process.platform) {
     return platform === 'win32' ? [] : gitRoots;
 }
 
+/** The agent's extra folders (`opts.extraDirs`, checked by the daemon) its `workspace-write`
+ *  sandbox must let it write: the `write` ones. A `read` one needs nothing, the sandbox reads the
+ *  whole disk, and must stay out of the list, which is the only thing codex makes writable. Not
+ *  filtered on Windows like the git roots: an extra folder sits under no `.git` carve-out of codex. */
+export function extraWriteRoots(extraDirs) {
+    return (extraDirs ?? []).filter((dir) => dir.mode === 'write').map((dir) => dir.path);
+}
+
 /** `[model_providers.<id>]` table of a custom provider.
  *
  *  Two constraints verified empirically on codex-cli 0.130 (see
@@ -215,8 +217,11 @@ function withoutToken(plan) {
         : server);
 }
 
-/** The servers that ask codex for the mission's token, by name: Timon's own and the project's browser. */
-const TOKEN_ASKERS = new Set(['timon', 'forms', 'browser']);
+/**
+ * The servers that ask codex for the mission's token, by name: Timon's own, the project's browser and
+ * computer use. A server left out starts without a token, and the daemon refuses every call it makes.
+ */
+const TOKEN_ASKERS = new Set(['timon', 'forms', 'browser', 'computer']);
 
 /** MIME → file extension for attached images. Codex infers the format from the
  *  content, but a correct extension avoids ambiguity. */
@@ -366,7 +371,7 @@ export function createCodexProvider(services, log) {
         scratch.writeFile('config.toml', [
             providerRootToml(profile.providerConfig),
             windowsSandboxToml(),
-            sandboxToml(gitRoots),
+            sandboxToml([...gitRoots, ...extraWriteRoots(opts.extraDirs)]),
             servers ?? '',
             providerTableToml(profile.providerConfig),
         ].join('\n'));
@@ -416,11 +421,14 @@ export function createCodexProvider(services, log) {
             const env = { ...base, ...profile.env };
             let apiKey;
             // A subscription account (TODO #52) runs on its own sign-in only: no key
-            // from the environment may stand in for it, nor the host's login.
+            // from the environment may stand in for it, nor the host's login. The base
+            // profile carries an account too when Timon keeps the host's sign-in.
             const account = services.account.of(profile);
             const accountAuth = account ? join(account.configDir, 'auth.json') : undefined;
             if (account && !existsSync(accountAuth)) {
-                throw new Error(`The codex account "${account.name}" is not signed in yet: sign it in before running missions on it.`);
+                throw new Error(profile.id.includes('@')
+                    ? `The codex account "${account.name}" is not signed in yet: sign it in before running missions on it.`
+                    : 'The Codex sign-in kept by Timon is missing: sign in again from the Codex page (Settings, Providers).');
             }
             // A missing local login is a configuration error before any CLI starts,
             // not a provider bounce: it must not trip the shared backend breaker.
@@ -497,6 +505,70 @@ export function createCodexProvider(services, log) {
              *  `thread/resume failed: no rollout found for thread id <id> (code -32600)`. */
             notFound(stderr) {
                 return /no rollout found for thread id/i.test(stderr);
+            },
+            compact: {
+                async run(ctx) {
+                    if (!ctx?.scratch) {
+                        throw new Error('codex native compaction requires a mission scratch directory');
+                    }
+                    const profile = ctx.profile;
+                    const env = { ...(ctx.env ?? {}), ...(profile?.env ?? {}) };
+                    let apiKey;
+                    const account = profile ? services.account.of(profile) : undefined;
+                    const accountAuth = account ? join(account.configDir, 'auth.json') : undefined;
+                    if (account && !existsSync(accountAuth)) {
+                        throw new Error(`The codex account "${account.name}" is not signed in yet: sign it in before running missions on it.`);
+                    }
+                    if (!profile?.providerConfig && !account) {
+                        const auth = inspectCodexAuth(env);
+                        if (!auth.ok)
+                            throw new Error(auth.detail);
+                        if (auth.source === 'environment')
+                            apiKey = codexApiKey(env);
+                    }
+                    const useAuthFile = !apiKey && !profile?.providerConfig;
+                    const authSrc = accountAuth ?? codexAuthPath(env);
+                    if (useAuthFile && existsSync(authSrc)) {
+                        const source = realpathSync(authSrc);
+                        const marker = join(ctx.scratch, '.timon-auth-source');
+                        const dest = join(ctx.scratch, 'auth.json');
+                        let previousSource;
+                        try { previousSource = readFileSync(marker, 'utf8'); } catch { /* first refresh */ }
+                        let staleCopy = false;
+                        if (existsSync(dest)) {
+                            try {
+                                const destStat = lstatSync(dest);
+                                const srcStat = statSync(authSrc);
+                                if (!destStat.isSymbolicLink() && destStat.ino !== srcStat.ino && srcStat.mtimeMs > destStat.mtimeMs) {
+                                    staleCopy = true;
+                                }
+                            } catch { /* re-link below if unreadable */ }
+                        }
+                        if (previousSource !== source || linksElsewhere(dest, authSrc) || staleCopy) {
+                            try { unlinkSync(dest); } catch { /* absent */ }
+                        }
+                        if (!existsSync(dest)) {
+                            let method;
+                            try { symlinkSync(authSrc, dest); method = 'symlink'; }
+                            catch {
+                                try { linkSync(authSrc, dest); method = 'hardlink'; }
+                                catch { copyFileSync(authSrc, dest); method = 'copy'; }
+                            }
+                            if (method === 'copy') {
+                                log.warn('codex: auth.json copied into the mission home (no link possible): a login refresh on the host will not reach running missions');
+                            }
+                        }
+                        writeFileSync(marker, source, 'utf8');
+                    }
+                    const spawnEnv = {
+                        ...(ctx.env ?? {}),
+                        CODEX_HOME: ctx.scratch,
+                        ...(profile?.env ?? {}),
+                        ...(apiKey ? { CODEX_API_KEY: apiKey } : {}),
+                        ...(account ? { CODEX_API_KEY: '' } : {}),
+                    };
+                    return compactCodexThread(services.binary, { ...ctx, env: spawnEnv }, profile?.cmd ?? CODEX.binary.names[0]);
+                },
             },
         },
         // `codex exec` is one-way: no approval round trip during the turn. Rights are
@@ -605,7 +677,10 @@ export function createCodexProvider(services, log) {
             },
             // The models the CLI lists for the signed-in account, read from the file it keeps beside its login.
             modelCache: { slugs: codexAccountSlugs, levels: codexAccountLevels },
-            accounts: { login: codexLoginDriver },
+            // The host's own sign-in can be kept by Timon too (`accounts.host`): signed in from the browser with
+            // the accounts' driver, into a folder of Timon's, whose `auth.json` the base profile's missions then
+            // link instead of `~/.codex`'s. No long-lived token: the ChatGPT sign-in refreshes itself.
+            accounts: { login: codexLoginDriver, host: {} },
             // An endpoint that speaks the OpenAI Responses API is reached through this CLI.
             protocols: ['openai-responses'],
         },

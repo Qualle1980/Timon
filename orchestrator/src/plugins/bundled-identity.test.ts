@@ -40,7 +40,7 @@ test('Agent chat is a widget, Settings a page, the kernel a backend', () => {
   // Part 4/4: the notebook took over a tile, so the Kanban is ALSO a
   // widget: two `kind`s, like dreams.
   assert.deepEqual(bundledIdentity('@timon/kanban').kind, ['page', 'widget']);
-  assert.deepEqual(bundledIdentity('@timon/kanban').slots, ['nav.item', 'kanban.column', 'cockpit.widget', 'task.form', 'kanban.card', 'todo.form']);
+  assert.deepEqual(bundledIdentity('@timon/kanban').slots, ['nav.item', 'kanban.column', 'cockpit.widget', 'task.form', 'kanban.card', 'todo.form', 'kanban.todo.landing', 'kanban.job.dialog', 'forge.publish.dialog', 'forge.conflict.dialog', 'kanban.pull.dialog', 'project.settings']);
   // TODO #311: the code pipeline paints nothing any more. TODO #356, #357:
   // the chat's Files, Skills and MCP cards are widgets of their own, so the
   // agents module leaves both chat rails.
@@ -53,7 +53,7 @@ test('Agent chat is a widget, Settings a page, the kernel a backend', () => {
     assert.deepEqual(bundledIdentity(id).slots, ['chat.right.widget'], id);
     assert.equal(bundledIdentity(id).route, null, id);
   }
-  assert.deepEqual(bundledIdentity('@timon/agents').slots, ['nav.item', 'cockpit.widget', 'settings.agenttrash', 'agent.mascot', 'agent.lookstyler']);
+  assert.deepEqual(bundledIdentity('@timon/agents').slots, ['nav.item', 'cockpit.widget', 'settings.agenttrash', 'agent.mascot', 'agent.lookstyler', 'agent.folders']);
   // A host module that also occupies the browser's chrome (TODO #461): still `behavior`, its slots named.
   assert.deepEqual(bundledIdentity('@timon/browser-recording').kind, ['behavior']);
   assert.deepEqual(bundledIdentity('@timon/browser-recording').slots, ['browser.toolbar', 'browser.drawer']);

@@ -31,7 +31,16 @@ export type ExecResult = {
    *  so `code` is not its answer: a signalled `git grep` with no output is no "no match". */
   signalled?: boolean;
 };
-export type SpawnOpts = SpawnOptions;
+export type SpawnOpts = SpawnOptions & {
+  /**
+   * Linux with a user systemd manager: the name of a transient scope
+   * (`systemd-run --user --scope`) to start the command in. Everything it
+   * starts stays in that cgroup, `setsid` included, so the caller can end it
+   * all at once (`kill-tree.ts`). Only for a caller that checked the manager
+   * accepts scopes: elsewhere it is ignored.
+   */
+  scope?: string;
+};
 
 /**
  * OS keyring, under a single service name (`timon`). Optional on purpose: the
@@ -95,7 +104,8 @@ export interface HostFence {
 
 /** One witness run of the fence launcher (`HostFence.witness`). */
 export type HostFenceWitness =
-  | { readonly ran: true; readonly status: number | null; readonly stderr: string }
+  /** `signal` names the signal that ended the launcher when `status` is null. */
+  | { readonly ran: true; readonly status: number | null; readonly stderr: string; readonly signal?: string }
   /**
    * The launcher could not be started, or gave no answer in time. `code` is
    * the spawn error's errno code (`ENOENT`, `EAGAIN`…) when there was one: it

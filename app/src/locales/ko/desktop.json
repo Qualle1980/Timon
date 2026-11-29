@@ -2,9 +2,19 @@
   "desktop": {
     "menu": {
       "newWindow": "새 창",
+      "view": "보기",
+      "zoomReset": "실제 크기",
+      "zoomIn": "확대",
+      "zoomOut": "축소",
       "open": "{appName} 열기",
       "daemon": "데몬: {state, select, running {실행 중} other {연결할 수 없음}} ({origin})",
       "quit": "종료"
+    },
+    "contextMenu": {
+      "cut": "잘라내기",
+      "copy": "복사",
+      "paste": "붙여넣기",
+      "selectAll": "모두 선택"
     },
     "tray": {
       "iconMissing": "알림 영역 아이콘을 불러올 수 없습니다.",

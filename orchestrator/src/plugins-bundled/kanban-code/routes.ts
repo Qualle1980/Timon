@@ -16,7 +16,7 @@ import { scopedDb } from '../../users/scoped-db.js';
 import { createTaskWorktree, detachTaskWorktree, disposeTaskWorktree, WorktreeServiceError } from '../../worktree-service.js';
 import { isMissionAuth, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { isOwnMissionTask } from '../kanban/own-task.js';
-import { mergeCloseRefusal } from '../kanban/routes.js';
+import { mergeCloseRefusal, pullRequestCloseRefusal } from '../kanban/routes.js';
 import { parseEmptyBody, parseMergedShaBody, parseWorktreeCreateBody } from '../kanban/task-write-bodies.js';
 import { apiError } from '../../api-error.js';
 import { hookRefusal, missionActorOf, observe, runFieldsOf } from '../../supervision/hooks.js';
@@ -46,15 +46,16 @@ export function registerRoutes(app: Router): void {
   app.delete('/api/tasks/:id/worktree', async (req, res) => {
     if (!requireAuth(req, res)) return;
     // A merger disposes of its own worktree as part of closing (the
-    // `timon-worktree` skill runs `timon worktree dispose` before or after
-    // `timon task done`): its own task needs no `kanban:write`, like the close.
+    // `timon-worktree` skill runs `timon worktree dispose` after
+    // `timon task done`: the removal refuses a task that is not DONE): its own
+    // task needs no `kanban:write`, like the close.
     if (!isOwnMissionTask(req, req.params.id) && rejectIfDenied(req, res, 'kanban:write')) return;
     const task = scopedDb(viewerFromRequest(req)).getTask(req.params.id);
     if (!task) { res.status(404).json(apiError('not_found', 'not found')); return; }
-    const force = req.query.force === '1' || req.query.force === 'true';
     try {
-      // Idempotent: no worktree to dispose is fine (`disposed: false`).
-      res.json({ ok: true, ...(await disposeTaskWorktree(task, force)) });
+      // Idempotent: no worktree to dispose is fine (`disposed: false`). A
+      // `force` query from an older client is ignored: nothing is forced.
+      res.json({ ok: true, ...(await disposeTaskWorktree(task)) });
     } catch (err) { answer(res, err); }
   });
 
@@ -88,6 +89,9 @@ export function registerRoutes(app: Router): void {
     }
     // `timon task done --merged-sha` records here first: a merge that is not
     // proven is refused before a wrong sha lands on the task (TODO #1012).
+    // The sha of a PR task is the tip it published: none before `pr open`.
+    const prRefusal = pullRequestCloseRefusal(task);
+    if (prRefusal) { res.status(409).json(apiError('pr_not_opened', prRefusal, { detail: prRefusal })); return; }
     const refusal = mergeCloseRefusal(task, sha);
     if (refusal) {
       if (isMissionAuth(req.auth)) {

@@ -310,6 +310,7 @@
         "broker": "Ruft APIs unter Tresor-Identitäten auf, ohne ihre Schlüssel zu sehen, nur jene, die ihm namentlich gewährt wurden.",
         "brokerNoHttp": "Es deklariert http:outbound nicht, daher werden seine API-Aufrufe über den Broker abgelehnt.",
         "network": "Sein Netzwerkzugriff ist auf die in timon.config.json geöffneten Hosts begrenzt, für alle Plugins (pluginPolicy.http.allow) oder nur für dieses (pluginPolicy.http.byPlugin), sowie auf die Adressen freigegebener Verbindungen.",
+        "publicImages": "Es kann Bilder von jedem öffentlichen Host abrufen, ohne Eintrag in timon.config.json: Zurück kommen nur geprüfte Bilder, nie aus Ihrem lokalen Netzwerk oder von diesem Rechner. pluginPolicy.publicImages schaltet das ab.",
         "secretsLead": "Geheimnisse, die es nennt. Ein angekreuztes Geheimnis wird nur diesem Plugin gewährt; das Abwählen widerruft nie eine Gewährung (das geschieht unter Geheimnisse).",
         "hostsLead": "Hosts, die es erreicht. Ein angekreuzter Host wird nur für dieses Plugin geöffnet.",
         "hostOwn": "Für dieses Plugin bereits geöffnet. Abwählen schließt ihn: Seine Hosts werden durch die hier angekreuzten ersetzt.",
@@ -361,6 +362,7 @@
         "npm-missing": "npm ist auf dem Rechner, auf dem Timon läuft, nicht verfügbar. Installiere Node.js und versuche es erneut.",
         "install-failed": "Die Installation ist fehlgeschlagen. Das Timon-Log enthält die Details.",
         "name-taken": "Ein anderes Paket nutzt diesen Namen bereits im Plugin-Ordner.",
+        "already-installed": "Diese Version des Plugins ist bereits installiert. Um sie erneut zu installieren, entfernen Sie sie zuerst.",
         "generic": "Der Daemon hat abgelehnt (HTTP {status}).",
         "unreadable": "Timon darf diesen Ort nicht lesen. Unter macOS erlaube es in Systemeinstellungen › Datenschutz & Sicherheit oder verschiebe das Plugin woanders hin.",
         "mismatch": "Was dieses Plugin anfordert (ein Programm, ein Geheimnis oder ein Host), hat sich seit der Anzeige geändert.",
@@ -434,6 +436,7 @@
       "archive": "Das Archiv wurde als unsicher abgelehnt.",
       "command-missing": "Das von der Registry genannte Programm ist nicht im Archiv.",
       "definition-refused": "Timon hat diesen Agenten abgelehnt: Seine Beschreibung widerspricht sich.",
+      "withReason": "{sentence} ({reason})",
       "authorize-failed": "Das Programm konnte nicht autorisiert werden. Das Timon-Log enthält die Details.",
       "failed": "Der Vorgang ist fehlgeschlagen. Das Timon-Log enthält die Details."
     }
@@ -441,7 +444,7 @@
   "binariesSettings": {
     "brokenPin": "Der angeheftete Pfad lässt sich nicht ausführen: {path}",
     "pathLabel": "Pfad zum Programm {name}",
-    "placeholder": "Vollständiger Pfad, zum Beispiel /usr/local/bin/claude oder C:\\Users\\du\\AppData\\Roaming\\npm\\claude.cmd",
+    "placeholder": "Vollständiger Pfad, zum Beispiel {example}",
     "browse": "Durchsuchen…",
     "save": "Pfad speichern",
     "clear": "Anheftung entfernen",
@@ -454,8 +457,13 @@
       "path_missing": "Unter diesem Pfad existiert nichts.",
       "path_not_file": "Das ist ein Ordner. Wähle die Programmdatei selbst.",
       "path_not_executable": "Diese Datei kann nicht ausgeführt werden: Sie ist nicht ausführbar.",
+      "wrong_program": "Diese Datei ist nicht die {name}-CLI.",
+      "no_answer": "Dieses Programm hat nicht auf `--version` geantwortet: Es ist fehlgeschlagen, hat zu lange gebraucht oder zu viel ausgegeben.",
+      "unsupported_program": "Wähle unter Windows die .exe des Programms oder die .cmd-Datei, die npm dafür installiert hat.",
       "no_config": "Schließe zuerst die Einrichtung ab.",
       "config_unreadable": "timon.config.json kann nicht gelesen werden. Repariere oder stelle sie wieder her und prüfe dann erneut.",
+      "pin_write_failed": "timon.config.json konnte nicht geschrieben werden. Prüfe, ob Timon in seinen Ordner schreiben darf, und versuche es erneut.",
+      "probe_setup_failed": "Diese Datei konnte nicht geprüft werden: Der Ordner für die Prüfung konnte nicht vorbereitet werden. Versuche es erneut.",
       "invalid_body": "Dieser Pfad kann nicht gespeichert werden.",
       "browse": "Die Dateiauswahl konnte nicht geöffnet werden.",
       "generic": "Die Änderung ist fehlgeschlagen (Fehler {status})."

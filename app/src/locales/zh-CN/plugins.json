@@ -316,6 +316,7 @@
         "broker": "插件可通过保管库身份调用 API，而无法看到密钥。只可使用已按名称授予它的身份。",
         "brokerNoHttp": "插件未声明 http:outbound，无法通过代理调用 API。",
         "network": "插件仅可访问 timon.config.json 中向所有插件开放的主机（pluginPolicy.http.allow）、仅向此插件开放的主机（pluginPolicy.http.byPlugin）以及已批准连接的地址。",
+        "publicImages": "无需在 timon.config.json 中添加条目，即可从任意公共主机获取图片：只返回经过校验的图片，绝不访问本地网络或本机。可通过 pluginPolicy.publicImages 关闭。",
         "secretsLead": "插件指定的机密。勾选后，仅向此插件授权；取消勾选不会撤销现有授权，如需撤销请前往“机密”页面。",
         "hostsLead": "插件访问的主机。勾选后，仅向此插件开放相应主机。",
         "hostOwn": "已向此插件开放。取消勾选可关闭访问；此插件的主机列表将以此处勾选的主机为准。",
@@ -367,6 +368,7 @@
         "npm-missing": "运行 Timon 的设备上没有可用的 npm。请安装 Node.js 后重试。",
         "install-failed": "安装失败。详情请查看 Timon 日志。",
         "name-taken": "插件文件夹中已有另一个插件包使用此名称。",
+        "already-installed": "此版本的插件已安装。如需重新安装，请先将其移除。",
         "generic": "守护进程拒绝了请求（HTTP {status}）。",
         "unreadable": "Timon 无权读取此位置。在 macOS 上，请前往“系统设置 › 隐私与安全性”授权，或将插件移到其他位置。",
         "mismatch": "此插件请求的程序、机密或主机与上次显示的内容不一致。",
@@ -440,6 +442,7 @@
       "archive": "压缩包存在安全风险，已被拒绝。",
       "command-missing": "压缩包中没有注册表指定的程序。",
       "definition-refused": "Timon 拒绝了此智能体：其描述内容相互矛盾。",
+      "withReason": "{sentence}（{reason}）",
       "authorize-failed": "无法授权此程序。详情请查看 Timon 日志。",
       "failed": "操作失败。详情请查看 Timon 日志。"
     }
@@ -447,7 +450,7 @@
   "binariesSettings": {
     "brokenPin": "无法运行指定路径下的文件：{path}",
     "pathLabel": "{name} 可执行文件的路径",
-    "placeholder": "完整路径，例如 /usr/local/bin/claude 或 C:\\Users\\you\\AppData\\Roaming\\npm\\claude.cmd",
+    "placeholder": "完整路径，例如 {example}",
     "browse": "浏览…",
     "save": "保存路径",
     "clear": "取消指定路径",
@@ -460,8 +463,13 @@
       "path_missing": "此路径不存在。",
       "path_not_file": "这是一个文件夹，请选择程序文件本身。",
       "path_not_executable": "此文件不是可执行文件，无法运行。",
+      "wrong_program": "此文件不是 {name} CLI。",
+      "no_answer": "此程序没有响应 `--version`：它失败了、耗时过长或输出过多。",
+      "unsupported_program": "在 Windows 上，请选择程序的 .exe，或 npm 为它安装的 .cmd 文件。",
       "no_config": "请先完成设置。",
       "config_unreadable": "无法读取 timon.config.json。请修复或还原该文件后重新检查。",
+      "pin_write_failed": "无法写入 timon.config.json。请确认 Timon 可以写入其所在文件夹，然后重试。",
+      "probe_setup_failed": "无法检查此文件：无法准备用于检查的文件夹。请重试。",
       "invalid_body": "无法保存此路径。",
       "browse": "无法打开文件选择器。",
       "generic": "更改失败（错误 {status}）。"

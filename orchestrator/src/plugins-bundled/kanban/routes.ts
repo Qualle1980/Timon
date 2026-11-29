@@ -10,14 +10,14 @@ import { z } from 'zod';
 import { AgentConfig, killAgent, listAgents } from '../../agent.js';
 import { backendIdForModel, catalogClaimsModel } from '../../backends/catalog.js';
 import { asBackendName } from '../../backends/index.js';
-import { codeCloseRefusal, effectiveMergeSha, evaluateCodeDone, inspectGitBranch, mergeCloseRefusal, shaInBase, taskRepo } from '../../code-gate.js';
-export { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal } from '../../code-gate.js';
+import { codeCloseRefusal, effectiveMergeSha, evaluateCodeDone, inspectGitBranch, mergeCloseRefusal, pullRequestCloseRefusal, shaInBase, taskRepo } from '../../code-gate.js';
+export { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal } from '../../code-gate.js';
 import { config } from '../../config/load.js';
-import { CRASH_LOOP_HARD_CEILING, FALLBACK_SCOPES, TASK_TYPES, db, dbApi, isCodeOnlyPipeline, isFallbackScope, isTaskType, normalizeTaskStatusInput, rowVisible, type TaskDeleteOutcome, type TaskDeleteResult, type TaskRow, type TaskType } from '../../db.js';
+import { CRASH_LOOP_HARD_CEILING, FALLBACK_SCOPES, TASK_TYPES, db, dbApi, isCodeOnlyPipeline, isFallbackScope, isTaskType, normalizeTaskStatusInput, rowVisible, type MissionRunnerRow, type TaskDeleteOutcome, type TaskDeleteResult, type TaskRow, type TaskType } from '../../db.js';
 import { hookOutcome, hookRefusal, missionActorOf, observe, runFieldsOf } from '../../supervision/hooks.js';
 import { forbidden, forbiddenBody, isMissionAuth, isPersonAuth, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb } from '../../users/scoped-db.js';
-import { resolveTaskLlm, type SeriesLlmChoice } from '../../dispatcher.js';
+import { describeRouting, missionLlm, previewTaskRouting, resolveTaskLlm, type SeriesLlmChoice, type TaskLlmCache, type TaskRouting } from '../../dispatcher.js';
 import {
   clearSeriesFallbackRule, clearSeriesRoleChoice, listSeriesFallbackRules, listSeriesRoleChoices, parsePlanGroup, resolveSeriesId,
   SeriesParamSchema, seriesLlmChoice, SeriesServiceError, seriesVisibleTo, setSeriesFallbackRule, setSeriesRoleChoice,
@@ -30,8 +30,9 @@ import { readRoles, type RoleSpec, type TaskRole } from '../../projects.js';
 import { isTemplateBackend, llmOfMission, previewRoleAgent, roleForTaskType } from '../../agent-seed.js';
 import { taskProjectSlug } from '../../task-project.js';
 import { codeAwaitsMerge, findDepCycle } from '../../merge-gate.js';
-import { usesIntegrationBranch } from '../../git-integration.js';
-import { chainLanding } from '../../chain-landing.js';
+import { integrationTargetLabel, usesIntegrationBranch } from '../../git-integration.js';
+import { chainLanding, integrationOfTask } from '../../chain-landing.js';
+import { concludeMerged, type Notify } from '../../integration-poller.js';
 import { applyTodoClosure } from '../../todo-closure.js';
 import { checkScheduledAtPlausibility, validateScheduledAt } from '../../task-guards.js';
 import { delegatingAgent, delegationRefusal } from '../../delegation-guard.js';
@@ -47,7 +48,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitTaskRefusal, isPlausibleGitRef } from '../../task-git.js';
 import { taskOriginFromRequest, withTaskOrigin } from '../../task-origin.js';
-import { backendRefusal, pipelineRefusal, planGroupRefusal, projectRefusal } from './task-field-guards.js';
+import { backendRefusal, landingRefusal, pipelineRefusal, planGroupRefusal, projectRefusal } from './task-field-guards.js';
 import { isClosingOnly, parseTaskUpdateBody } from './task-update-body.js';
 import { parseAttachSeriesBody, parseMarkMergedBody, parseTaskCloseBody } from './task-write-bodies.js';
 import { parsePipelineCreateBody, parsePipelineRunBody, parsePipelineUpdateBody } from './pipeline-body.js';
@@ -55,6 +56,8 @@ import { isOwnMissionTask, ownMissionTaskId } from './own-task.js';
 import { parseTaskCreateBody, type TaskCreateBody } from './task-create-body.js';
 import { countTaskAttachments, publicTaskAttachment, taskAttachmentsWithInherited } from '../../attachments.js';
 import { apiError, type ApiErrorBody } from '../../api-error.js';
+import { pendingPermissionSummaries, type PendingPermissionSummary } from '../../permissions.js';
+import { withLandingBranchLock } from '../../landing-lock.js';
 
 /** `:id` of a series route, resolved by the shared rule (`series-service.ts`). */
 function resolveSeriesParam(req: express.Request): string | null {
@@ -89,6 +92,40 @@ export function boardStatusRow<T extends TaskRow>(task: T): T {
   return BOARD_STATUSES.includes(task.status) ? task : { ...task, status: 'DONE' };
 }
 
+/**
+ * The cards the running tasks' missions wait on (TODO #1094), keyed by
+ * mission, kept only where the viewer may read the mission itself:
+ * `tasks:read:all` does not grant `missions:read:all`, so seeing a task does
+ * not tell whose mission waits on what. One pass over the cards and one
+ * query for the whole list.
+ */
+function readablePendingPermissions(
+  tasks: readonly TaskRow[],
+  scope: ReturnType<typeof scopedDb>,
+): Map<string, PendingPermissionSummary> {
+  const summaries = pendingPermissionSummaries();
+  if (summaries.size === 0) return summaries;
+  const waiting = tasks
+    .filter((t) => t.status === 'IN_PROGRESS' && t.mission_id && summaries.has(t.mission_id))
+    .map((t) => t.mission_id!);
+  const readable = scope.readableMissionIds(waiting);
+  const out = new Map<string, PendingPermissionSummary>();
+  for (const id of readable) out.set(id, summaries.get(id)!);
+  return out;
+}
+
+/**
+ * A running task's `pending_permission`: the summary, or null when there is
+ * no card or the viewer may not read the mission. Absent on any other status.
+ */
+function withPendingPermission(
+  task: TaskRow,
+  readable: ReadonlyMap<string, PendingPermissionSummary>,
+): { pending_permission?: PendingPermissionSummary | null } {
+  if (task.status !== 'IN_PROGRESS') return {};
+  return { pending_permission: (task.mission_id && readable.get(task.mission_id)) || null };
+}
+
 /** A task as the list sends it by default: every column, long texts cut. */
 export function boardTaskRow(task: TaskRow): TaskRow {
   return {
@@ -111,6 +148,8 @@ export type TaskRunner = {
   source: string | null;
   /** `pinned` | `missing` | `other_project` | `orchestrator` | `other_role`. */
   reason: string | null;
+  /** No mission ran it yet: the agent the dispatcher WILL hand it to (#1109). */
+  planned?: true;
 };
 
 export function taskRunner(
@@ -118,7 +157,13 @@ export function taskRunner(
   lookup: (missionId: string) => { agent_name: string; source_meta: string | null } | undefined = dbApi.getMissionRunner,
 ): TaskRunner | null {
   if (!task.mission_id) return null;
-  const mission = lookup(task.mission_id);
+  return missionRunner(task, lookup(task.mission_id));
+}
+
+function missionRunner(
+  task: Pick<TaskRow, 'agent_name'>,
+  mission: { agent_name: string; source_meta: string | null } | undefined,
+): TaskRunner | null {
   if (!mission || mission.agent_name === task.agent_name) return null;
   let meta: Record<string, unknown> = {};
   try {
@@ -127,6 +172,37 @@ export function taskRunner(
   } catch { /* an unreadable meta only loses the reason */ }
   const text = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
   return { agent: mission.agent_name, source: text(meta.routing), reason: text(meta.routing_reason) };
+}
+
+/** Memo of one board read: `taskExecution` over every task of the list. */
+export type TaskExecutionCache = TaskLlmCache & { routing?: Map<string, TaskRouting> };
+
+/**
+ * Who runs a task and on what, as the board shows it (#1109). Once a mission
+ * ran it, the mission says: its agent, and the backend and model frozen on it
+ * at dispatch. A task waiting for its turn (PENDING, even with an older
+ * mission behind it) shows what the dispatcher will do with it now: the agent
+ * the role system hands it to, and that agent's pair under the overrides,
+ * the series rules and the project role.
+ */
+export function taskExecution(
+  task: TaskRow,
+  cache?: TaskExecutionCache,
+  lookup: (missionId: string) => MissionRunnerRow | undefined = dbApi.getMissionRunner,
+): { backend: string; model: string | null; runner: TaskRunner | null } {
+  const mission = task.mission_id && task.status !== 'PENDING' ? lookup(task.mission_id) : undefined;
+  if (mission) return { ...missionLlm(mission, cache), runner: missionRunner(task, mission) };
+  const key = `${task.agent_name}\u0000${task.type}\u0000${task.project ?? ''}\u0000${task.creator_mission_id ?? ''}`;
+  let routing = cache?.routing?.get(key);
+  if (!routing) {
+    routing = previewTaskRouting(task);
+    cache?.routing?.set(key, routing);
+  }
+  const rerouted = routing.agent !== task.agent_name;
+  return {
+    ...resolveTaskLlm(task, cache, routing.agent),
+    runner: rerouted ? { agent: routing.agent, source: routing.source, reason: routing.refusal ?? null, planned: true } : null,
+  };
 }
 
 /** A task that keeps another one alive, as the board and the 409 show it. */
@@ -234,6 +310,24 @@ export function windowDoneTasks(
 
 /** A project slug as it travels in a URL (same shape `projects.ts` accepts). */
 const ProjectSlugSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
+
+/**
+ * The `limit` cut of the list: every unfinished task first, in the list's
+ * order, then the most recently closed ones. An agent asking for a few tasks
+ * wants the work in flight, not the oldest DONE rows the database order puts
+ * first. `total` is how many tasks matched before the cut.
+ */
+export function limitTaskList(
+  tasks: readonly TaskRow[],
+  limit: number,
+): { tasks: TaskRow[]; total: number } {
+  if (tasks.length <= limit) return { tasks: [...tasks], total: tasks.length };
+  const open = tasks.filter((t) => t.status !== 'DONE');
+  const done = tasks
+    .filter((t) => t.status === 'DONE')
+    .sort((a, b) => b.updated_at - a.updated_at);
+  return { tasks: [...open, ...done].slice(0, limit), total: tasks.length };
+}
 
 /**
  * Which DONE tasks the board's filters keep. A task's project is
@@ -388,6 +482,9 @@ function rejectUnprovenClose(
   task: TaskRow,
   sha: string | null,
 ): boolean {
+  // First: until its pull request is open, the PR task has nothing to prove.
+  const prRefusal = pullRequestCloseRefusal(task);
+  if (prRefusal) { res.status(409).json(apiError('pr_not_opened', prRefusal, { detail: prRefusal })); return true; }
   const mergeRefusal = mergeCloseRefusal(task, sha);
   if (mergeRefusal) {
     // GA-1 observe: mission-token merge refusals only (humans → nothing).
@@ -760,6 +857,8 @@ export function validateTaskBody(
     }
     type = body.type;
   }
+  const landing = landingRefusal(body.landing, type);
+  if (landing) return refused(400, { ...apiError('task_field_invalid', landing, { detail: landing }) });
   // Refused here rather than BLOCKED at dispatch: the caller learns at once
   // that this host cannot run it (TODO #275).
   const gitRefusal = gitTaskRefusal(type, { cwd: agentCwd(body.agent_name) });
@@ -849,18 +948,34 @@ export function createTaskFromBody(
     pipeline: body.pipeline ?? null,
     project: body.project || null,
     traceId: typeof body.trace_id === 'string' ? body.trace_id : null,
+    landing: body.landing || null,
   });
   if (base) dbApi.setTaskBaseBranch(id, base);
   if (todo.value) dbApi.setTaskTodoId(id, todo.value);
+  const created = scope.getTask(id);
+  const warnings = [schedWarning, created ? reroutingWarning(created) : null].filter((w): w is string => !!w);
   // `warnings` only if there are any: a client that ignores it keeps exactly
   // the previous contract.
   return {
     status: 201,
     json: {
-      task: scope.getTask(id),
-      ...(schedWarning ? { warnings: [schedWarning] } : {}),
+      task: created,
+      ...(warnings.length ? { warnings } : {}),
     },
   };
+}
+
+/**
+ * Said to whoever creates a task its named agent will not run (#1109): the
+ * task is kept as asked, the dispatcher hands it to the role's agent. Without
+ * it a pilot believes its own choice of agent, and of model, holds.
+ */
+export function reroutingWarning(task: TaskRow): string | null {
+  let routing: TaskRouting;
+  try { routing = previewTaskRouting(task); } catch { return null; }
+  if (routing.agent === task.agent_name) return null;
+  return `task ${task.id.slice(0, 8)} will be run by ${routing.agent}, not ${task.agent_name}: ` +
+    `${describeRouting(task.agent_name, routing)} (backend and model follow ${routing.agent})`;
 }
 
 /**
@@ -888,7 +1003,79 @@ function rejectReadOnlyPipeline(req: express.Request, res: express.Response, p: 
   return true;
 }
 
-export function registerRoutes(app: Router): void {
+export type KanbanRouteDeps = {
+  /** How a landing reaches the series pilot; the wake loop by default. */
+  notifyLanding?: Notify;
+};
+
+/**
+ * `mark-merged` for a chain whose base is an integration branch (`pr`, or
+ * `branch` under embargo or in a project that merges locally): the sha is the
+ * commit of the target that brought the branch in, so it is checked against
+ * `<remote>/<target>` (the local target when there is no remote), and the whole
+ * job lands through the same gate as the poller's (`concludeMerged`). The
+ * task itself closes like a local one when it was BLOCKED or had no sha.
+ */
+async function markIntegrationMerged(
+  req: express.Request, res: express.Response, task: TaskRow, sha: string, comment: string | undefined,
+  deps: KanbanRouteDeps,
+): Promise<void> {
+  // A PENDING or running task still belongs to its agent.
+  if (task.status !== 'BLOCKED' && task.status !== 'DONE') {
+    res.status(409).json(apiError('task_still_running', 'The task is still running: wait for it to finish before marking it merged.'));
+    return;
+  }
+  // Keyed by the agent's repository, as the dispatcher recorded it: never the
+  // task's worktree.
+  const row = integrationOfTask(task);
+  if (!row) {
+    const branch = task.base_branch ?? '';
+    res.status(409).json(apiError('integration_not_found', `Timon has no record of the integration branch ${branch}: dispatch the job first.`, { branch }));
+    return;
+  }
+  if (row.state === 'merged') {
+    res.status(409).json(apiError('integration_already_landed', `${row.branch} has already landed.`, { branch: row.branch }));
+    return;
+  }
+  // `origin/main`, or the local `main` of a job that merges locally.
+  const target = integrationTargetLabel(row);
+  const found = shaInBase(row.repo, target, sha);
+  if (found === 'not_contained') {
+    res.status(409).json(apiError('sha_not_in_base', `Commit ${sha} is not in ${target} of this repository. Check the sha of the merge.`, { sha, base: target }));
+    return;
+  }
+  await concludeMerged(row.id, sha, deps.notifyLanding);
+  const note = found === 'contained'
+    ? `Marked as merged outside Timon: ${row.branch} landed as ${sha} (found in ${target}).`
+    : `Marked as merged outside Timon: ${row.branch} landed as ${sha} (not found in the local ${target}: not verified, fetch to check).`;
+  const trimmed = comment?.trim();
+  const report = trimmed ? `${note}\n\n${trimmed}` : note;
+  const scope = scopedDb(viewerFromRequest(req));
+  if (task.status === 'BLOCKED') {
+    dbApi.setTaskMergedSha(task.id, sha);
+    task.merged_commit_sha = sha;
+    closeTask(task.id, task, 'DONE', { doneComment: report });
+  } else {
+    // A DONE task keeps the sha of its merge into the integration branch;
+    // one without any gets the target's, as in a local chain.
+    if (!task.merged_commit_sha) dbApi.setTaskMergedSha(task.id, sha);
+    dbApi.appendTaskDoneComment(task.id, report);
+    try {
+      applyTodoClosure(scope.getTask(task.id) ?? task);
+    } catch (err) {
+      console.error(`[kanban] TO DO closure failed for ${task.id}: ${(err as Error).message}`);
+    }
+  }
+  auditRequest(req, 'task.mark_merged', `${task.id} ${sha} ${row.branch}`);
+  const landed = dbApi.getIntegrationById(row.id);
+  res.json({
+    task: scope.getTask(task.id),
+    verified: found === 'contained',
+    integration: { id: row.id, branch: row.branch, state: landed?.state ?? row.state, merge_sha: landed?.merge_sha ?? sha },
+  });
+}
+
+export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
   // The writer of every task write below, for the `origin` that the lifecycle
   // events carry: without it a change made from the board would read as the
   // daemon's, and a sync plugin could not tell it from its own echo.
@@ -1045,10 +1232,32 @@ export function registerRoutes(app: Router): void {
       }
       todoId = parsed.data;
     }
-    const listed = scopedDb(viewerFromRequest(req))
+    // `project` and `limit` scope the whole list (an agent's `kanban_list`);
+    // without them the list is every task, as the board and the CLI read it.
+    let project: string | null = null;
+    if (req.query.project !== undefined && req.query.project !== '') {
+      const parsed = ProjectSlugSchema.safeParse(req.query.project);
+      if (!parsed.success) {
+        res.status(400).json(apiError('project_invalid', 'project must be a project slug'));
+        return;
+      }
+      project = parsed.data;
+    }
+    let limit: number | null = null;
+    if (req.query.limit !== undefined && req.query.limit !== '') {
+      limit = parseDoneLimit(req.query.limit);
+      if (limit === null) {
+        res.status(400).json(apiError('limit_invalid', 'limit must be a positive integer'));
+        return;
+      }
+    }
+    const scope = scopedDb(viewerFromRequest(req));
+    const listed = scope
       .listTasks(status as Parameters<typeof dbApi.listTasks>[0])
       .map(boardStatusRow);
-    const all = todoId === null ? listed : listed.filter((t) => t.todo_id === todoId);
+    const inProject = project === null ? null : doneTaskFilter(null, project);
+    const all = listed.filter((t) =>
+      (todoId === null || t.todo_id === todoId) && (!inProject || inProject(t)));
     const doneLimit = parseDoneLimit(req.query.done_limit);
     const doneAgent = typeof req.query.done_agent === 'string' && req.query.done_agent ? req.query.done_agent : null;
     let doneProject: string | null = null;
@@ -1064,30 +1273,34 @@ export function registerRoutes(app: Router): void {
     const doneWindow = doneLimit === null
       ? null
       : windowDoneTasks(all, doneLimit, doneTaskFilter(doneAgent, doneProject, undefined, doneQuery || null));
-    const tasks = doneWindow?.tasks ?? all;
+    const cut = limit === null ? null : limitTaskList(doneWindow?.tasks ?? all, limit);
+    const tasks = cut?.tasks ?? doneWindow?.tasks ?? all;
     // Effective backend + model per task (override → role → config → default),
     // resolved on the server side because the client does not have the agent config. Cache shared
     // over the batch: the tasks reuse the same agents/projects.
-    const cache = {
+    const cache: TaskExecutionCache = {
       cfg: new Map<string, AgentConfig>(),
       roles: new Map<string, RoleSpec | undefined>(),
       series: new Map<string, SeriesLlmChoice | undefined>(),
       modelBackend: new Map<string, string | null>(),
+      routing: new Map<string, TaskRouting>(),
     };
     const listChain = (rootId: string) => dbApi.listVerificationChain(rootId);
     // Only the number: the card shows a paperclip, the dialog reads the list.
     const attachmentCounts = countTaskAttachments(tasks);
     // `listed`, not `all`: a todo_id filter must not hide a task's dependents.
-    const withLlm = withDependents(tasks, listed).map((t) => {
-      const { backend, model } = resolveTaskLlm(t, cache);
+    const rows = withDependents(tasks, listed);
+    const pending = readablePendingPermissions(rows, scope);
+    const withLlm = rows.map((t) => {
+      const { backend, model, runner } = taskExecution(t, cache);
       const row = full ? t : boardTaskRow(t);
-      const runner = taskRunner(t);
       return {
         ...row,
         effective_backend: backend,
         effective_model: model,
         attachment_count: attachmentCounts.get(t.id) ?? 0,
         ...(runner ? { run_by: runner } : {}),
+        ...withPendingPermission(t, pending),
         ...(codeAwaitsMerge(t, listChain) ? { awaiting_merge: true } : {}),
         // Only on a chain merged into an integration branch: 'integrated'
         // until that branch lands, then 'landed' (or 'closed').
@@ -1098,6 +1311,7 @@ export function registerRoutes(app: Router): void {
       tasks: withLlm,
       ...(full ? {} : { view: 'board' }),
       ...(doneWindow ? { done_total: doneWindow.doneTotal } : {}),
+      ...(cut ? { total: cut.total, truncated: cut.tasks.length < cut.total } : {}),
     });
   });
 
@@ -1298,8 +1512,11 @@ export function registerRoutes(app: Router): void {
    * A task already DONE without a sha (a `full` code task whose review or
    * merge never came, its PR merged elsewhere) only records the sha and a
    * note: it is not closed again, so its return and follow-ups do not replay.
+   *
+   * A chain on an integration branch (`integration_mode` 'pr' or 'branch')
+   * lands its whole job instead: `markIntegrationMerged`.
    */
-  app.post('/api/tasks/:id/mark-merged', (req, res) => {
+  app.post('/api/tasks/:id/mark-merged', async (req, res) => {
     if (!requireAuth(req, res)) return;
     // A human gesture of the board: no exception for a mission (TODO #787).
     if (rejectIfDenied(req, res, 'kanban:write')) return;
@@ -1317,6 +1534,16 @@ export function registerRoutes(app: Router): void {
     if (!task) { res.status(404).json(apiError('task_not_found', 'Task not found.')); return; }
     if (task.type !== 'code' && task.type !== 'merge') {
       res.status(400).json(apiError('task_not_mergeable', 'Only a code or merge task can be marked merged.'));
+      return;
+    }
+    if (usesIntegrationBranch(task.integration_mode)) {
+      try {
+        await markIntegrationMerged(req, res, task, rawSha.toLowerCase(), parsed.value.comment, deps);
+      } catch (err) {
+        // Not echoed: an unexpected failure may quote a path of this machine.
+        console.error(`[kanban] marking ${task.id} merged failed: ${(err as Error).message}`);
+        if (!res.headersSent) res.status(500).json(apiError('task_mark_merged_failed', 'The task could not be marked merged.'));
+      }
       return;
     }
     // A PENDING or running task still belongs to its agent.
@@ -1415,16 +1642,20 @@ export function registerRoutes(app: Router): void {
   });
 
   app.get('/api/tasks/:id', (req, res) => {
-    const task = scopedDb(viewerFromRequest(req)).getTask(req.params.id);
+    const scope = scopedDb(viewerFromRequest(req));
+    const task = scope.getTask(req.params.id);
     if (!task) { res.status(404).json(apiError('not_found', 'not found')); return; }
-    const { backend, model } = resolveTaskLlm(task);
-    const runner = taskRunner(task);
+    const { backend, model, runner } = taskExecution(task);
     // Inherited ones included: an iteration works with its root's files.
     const attachments = taskAttachmentsWithInherited(task).map(publicTaskAttachment);
-    res.json({ task: { ...task, effective_backend: backend, effective_model: model, attachments, ...(runner ? { run_by: runner } : {}) } });
+    res.json({ task: {
+      ...task, effective_backend: backend, effective_model: model, attachments,
+      ...(runner ? { run_by: runner } : {}),
+      ...withPendingPermission(task, readablePendingPermissions([task], scope)),
+    } });
   });
 
-  app.put('/api/tasks/:id', (req, res) => {
+  app.put('/api/tasks/:id', (req, res, next) => {
     // Identity, then the right, then the shape (TODO #752): a caller refused
     // learns nothing of the body's shape nor of the task's existence.
     if (!requireAuth(req, res)) return;
@@ -1525,81 +1756,96 @@ export function registerRoutes(app: Router): void {
     const schedWarning = checkScheduledAtPlausibility(sched.value, Date.now());
     if (schedWarning) console.warn(`[tasks] ${schedWarning}`);
 
-    // ── Writes: every refusal of the request is above. ──
-    // The merge sha goes BEFORE any status transition: the merge guard
-    // (dbApi.updateTaskStatus) refuses DONE on a type='merge' task without
-    // merged_commit_sha. Lets the direct API/MCP paths close in one call.
-    if (sha !== null) {
-      dbApi.setTaskMergedSha(req.params.id, sha);
-      // The gate receives this snapshot, loaded before the SHA was persisted.
-      task.merged_commit_sha = sha;
-    }
-    // Written before the status: a task linked and closed in the same call must
-    // already carry its idea when `task_done` fires.
-    if (todo.value !== undefined) dbApi.setTaskTodoId(req.params.id, todo.value);
-    const nextStatus = normalizeTaskStatusInput(body.status);
-    if (nextStatus && nextStatus !== task.status) {
-      // Terminal status: exactly the same path as `POST /api/tasks/close`
-      // (code gate, transition, process stop). The non-terminal statuses
-      // have neither a gate nor a process to stop.
-      if (nextStatus === 'DONE' || nextStatus === 'BLOCKED') {
-        closeTask(req.params.id, task, nextStatus, {
-          doneComment: body.done_comment ?? undefined,
-          blockedReason: body.blocked_reason ?? undefined,
-          summary: parseSummary(body.done_summary),
-          // Only a browser session: an agent, the CLI or a plugin blocking a
-          // task still hands it to the pilot.
-          byPerson: isPersonAuth(req.auth),
-        });
-      } else {
-        dbApi.updateTaskStatus(req.params.id, nextStatus as Parameters<typeof dbApi.updateTaskStatus>[1], {
-          blockedReason: body.blocked_reason,
-          doneComment: body.done_comment,
+    const writes = (): void => {
+      // ── Writes: every refusal of the request is above. ──
+      // The merge sha goes BEFORE any status transition: the merge guard
+      // (dbApi.updateTaskStatus) refuses DONE on a type='merge' task without
+      // merged_commit_sha. Lets the direct API/MCP paths close in one call.
+      if (sha !== null) {
+        dbApi.setTaskMergedSha(req.params.id, sha);
+        // The gate receives this snapshot, loaded before the SHA was persisted.
+        task.merged_commit_sha = sha;
+      }
+      // Written before the status: a task linked and closed in the same call must
+      // already carry its idea when `task_done` fires.
+      if (todo.value !== undefined) dbApi.setTaskTodoId(req.params.id, todo.value);
+      const nextStatus = normalizeTaskStatusInput(body.status);
+      if (nextStatus && nextStatus !== task.status) {
+        // Terminal status: exactly the same path as `POST /api/tasks/close`
+        // (code gate, transition, process stop). The non-terminal statuses
+        // have neither a gate nor a process to stop.
+        if (nextStatus === 'DONE' || nextStatus === 'BLOCKED') {
+          closeTask(req.params.id, task, nextStatus, {
+            doneComment: body.done_comment ?? undefined,
+            blockedReason: body.blocked_reason ?? undefined,
+            summary: parseSummary(body.done_summary),
+            // Only a browser session: an agent, the CLI or a plugin blocking a
+            // task still hands it to the pilot.
+            byPerson: isPersonAuth(req.auth),
+          });
+        } else {
+          dbApi.updateTaskStatus(req.params.id, nextStatus as Parameters<typeof dbApi.updateTaskStatus>[1], {
+            blockedReason: body.blocked_reason,
+            doneComment: body.done_comment,
+          });
+        }
+      }
+      if (body.title || body.description !== undefined || body.agent_name ||
+          body.priority !== undefined || body.deps !== undefined || 'scheduled_at' in body ||
+          body.clear_scheduled_at === true ||
+          body.clear_fallback === true || body.clear_permission_mode === true ||
+          body.extra_skills !== undefined || body.extra_mcp_servers !== undefined ||
+          body.extra_allowed_tools !== undefined || type !== undefined ||
+          'backend_override' in body || 'model_override' in body || 'permission_mode_override' in body ||
+          'fallback_backend_override' in body || 'fallback_model_override' in body) {
+        dbApi.updateTask(req.params.id, {
+          title: body.title,
+          description: body.description,
+          agentName: body.agent_name,
+          priority: body.priority,
+          deps: body.deps,
+          scheduledAt: sched.value ?? null,
+          clearScheduledAt: body.clear_scheduled_at === true,
+          extraSkills: body.extra_skills,
+          extraMcpServers: body.extra_mcp_servers,
+          extraAllowedTools: body.extra_allowed_tools,
+          type,
+          backendOverride: body.backend_override,
+          modelOverride: body.model_override,
+          fallbackBackendOverride: body.fallback_backend_override,
+          fallbackModelOverride: body.fallback_model_override,
+          clearFallback: body.clear_fallback === true,
+          permissionModeOverride: body.permission_mode_override,
+          clearPermissionMode: body.clear_permission_mode === true,
         });
       }
-    }
-    if (body.title || body.description !== undefined || body.agent_name ||
-        body.priority !== undefined || body.deps !== undefined || 'scheduled_at' in body ||
-        body.clear_scheduled_at === true ||
-        body.clear_fallback === true || body.clear_permission_mode === true ||
-        body.extra_skills !== undefined || body.extra_mcp_servers !== undefined ||
-        body.extra_allowed_tools !== undefined || type !== undefined ||
-        'backend_override' in body || 'model_override' in body || 'permission_mode_override' in body ||
-        'fallback_backend_override' in body || 'fallback_model_override' in body) {
-      dbApi.updateTask(req.params.id, {
-        title: body.title,
-        description: body.description,
-        agentName: body.agent_name,
-        priority: body.priority,
-        deps: body.deps,
-        scheduledAt: sched.value ?? null,
-        clearScheduledAt: body.clear_scheduled_at === true,
-        extraSkills: body.extra_skills,
-        extraMcpServers: body.extra_mcp_servers,
-        extraAllowedTools: body.extra_allowed_tools,
-        type,
-        backendOverride: body.backend_override,
-        modelOverride: body.model_override,
-        fallbackBackendOverride: body.fallback_backend_override,
-        fallbackModelOverride: body.fallback_model_override,
-        clearFallback: body.clear_fallback === true,
-        permissionModeOverride: body.permission_mode_override,
-        clearPermissionMode: body.clear_permission_mode === true,
+      // After `updateTask`, so a `scheduled_at` in the same body cannot bring an
+      // agent's requeue forward past its backoff.
+      if (requeue) {
+        if (requeuer === null) dbApi.resetTaskRequeues(req.params.id);
+        else {
+          const delay = agentRequeueDelayMs(task);
+          if (delay > 0) dbApi.deferTask(req.params.id, Date.now() + delay);
+        }
+      }
+    };
+    // A task based on a landed branch, reopened, waits for a cleanup deleting
+    // that branch to finish (`landing-lock.ts`), or the cleanup reads it
+    // reopened and keeps the branch.
+    const nextStatusForLock = normalizeTaskStatusInput(body.status);
+    const reopens = !!task.base_branch && task.status === 'DONE' && !!nextStatusForLock && nextStatusForLock !== 'DONE';
+    const answer = (): void => {
+      res.json({
+        task: scope.getTask(req.params.id),
+        ...(schedWarning ? { warnings: [schedWarning] } : {}),
       });
+    };
+    if (reopens) {
+      withLandingBranchLock(task.base_branch!, writes).then(answer, next);
+      return;
     }
-    // After `updateTask`, so a `scheduled_at` in the same body cannot bring an
-    // agent's requeue forward past its backoff.
-    if (requeue) {
-      if (requeuer === null) dbApi.resetTaskRequeues(req.params.id);
-      else {
-        const delay = agentRequeueDelayMs(task);
-        if (delay > 0) dbApi.deferTask(req.params.id, Date.now() + delay);
-      }
-    }
-    res.json({
-      task: scope.getTask(req.params.id),
-      ...(schedWarning ? { warnings: [schedWarning] } : {}),
-    });
+    writes();
+    answer();
   });
 
   app.delete('/api/tasks/:id', (req, res) => {
