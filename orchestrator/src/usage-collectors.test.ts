@@ -186,6 +186,14 @@ test('a collector rejecting with null or a string fails its own row only (wrong:
     try {
       const oddRow = await collectUsageFor(pluginProvider('odd-reject-llm'));
       assert.equal(oddRow.error, 'usage probe failed', 'an object without toString is still a row error');
+      const weird = new Error('x');
+      Object.defineProperty(weird, 'message', { value: 10n });
+      const removeBig = registerUsageCollector('acme-plugin', 'big-reject-llm', () => Promise.reject(weird));
+      try {
+        assert.equal((await collectUsageFor(pluginProvider('big-reject-llm'))).error, 'usage probe failed', 'a non-text message stays a text error');
+      } finally {
+        removeBig();
+      }
     } finally {
       removeOdd();
     }
