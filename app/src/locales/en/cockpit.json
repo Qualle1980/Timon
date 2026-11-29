@@ -20,6 +20,14 @@
       "project": "Project",
       "allProjects": "All projects",
       "projectPicker": "Project shown on this board"
+    },
+    "pendingApprovals": {
+      "title": "Waiting on you",
+      "none": "Nothing is waiting on you",
+      "open": "Open the conversation at its card",
+      "waitingFor": "Waiting for",
+      "unknownTool": "Permission",
+      "toolMore": "{tool} and {count, plural, one {# more card} other {# more cards}}"
     }
   }
 }

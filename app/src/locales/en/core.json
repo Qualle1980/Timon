@@ -2356,6 +2356,10 @@
       "title": "Delegated missions",
       "description": "The missions launched from this conversation that have not reported back yet."
     },
+    "pendingApprovals": {
+      "title": "Waiting on you",
+      "description": "The missions whose permission card waits on your answer, the longest wait first; a click opens the conversation at the card."
+    },
     "missionNetwork": {
       "title": "Mission network",
       "description": "The hosts the open mission contacted, and its recent outbound connections."

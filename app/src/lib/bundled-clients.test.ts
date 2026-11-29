@@ -153,6 +153,9 @@ test('the cockpit cards keep their placement id, title, rail and heights', () =>
       // The open mission's outbound connections (TODO #590): a chat-rail card,
       // waiting in the palette; the alert opens its island content instead.
       ['plugin:@timon/missions:egress', 'Mission network', 'chat.right.widget', 320, 160],
+      // The missions whose permission card waits on the person: the General's
+      // board places it, every other view finds it in the palette.
+      ['plugin:@timon/missions:pending-approvals', 'Waiting on you', 'gauche', 260, 120],
       ['plugin:@timon/projects:overview', 'Projects overview', 'gauche', 300, 150],
       // The notebook has TWO surfaces since part 4/4: the "TO DO" column of the
       // board, and this tile — a widget in its own right, not the alternative

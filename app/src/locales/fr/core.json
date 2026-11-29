@@ -2356,6 +2356,10 @@
       "title": "Missions déléguées",
       "description": "Les missions lancées depuis cette conversation qui n'ont pas encore rendu leur retour."
     },
+    "pendingApprovals": {
+      "title": "En attente de vous",
+      "description": "Les missions dont la carte d’autorisation attend votre réponse, la plus longue attente d’abord ; un clic ouvre la conversation sur la carte."
+    },
     "missionNetwork": {
       "title": "Réseau de la mission",
       "description": "Les hôtes contactés par la mission ouverte, et ses connexions sortantes récentes."

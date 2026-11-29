@@ -13,6 +13,7 @@ export const WIDGET_PICTOS: Readonly<Record<string, string>> = Object.freeze({
   vault: '<path d="M12 5.5a3 3 0 0 0-5.5-1A3 3 0 0 0 4 9a3 3 0 0 0 0 5 3 3 0 0 0 2.5 4.5A3 3 0 0 0 12 19.5z"/><path d="M12 5.5a3 3 0 0 1 5.5-1A3 3 0 0 1 20 9a3 3 0 0 1 0 5 3 3 0 0 1-2.5 4.5A3 3 0 0 1 12 19.5z"/><path d="M12 5.5v14"/><path d="M8 10.5c1 0 2 .7 2 2M16 10.5c-1 0-2 .7-2 2"/>',
   recentMissions: '<path d="M12 3c3 2 4.5 5.2 4.5 9l-2 4h-5l-2-4C7.5 8.2 9 5 12 3z"/><circle cx="12" cy="9.5" r="1.6"/><path d="M7.5 12L5 14v3l3.5-1M16.5 12l2.5 2v3l-3.5-1M10.5 19l1.5 2 1.5-2"/>',
   delegations: '<circle cx="7" cy="8" r="2.6"/><path d="M2.8 18.5c.5-2.6 2.1-4.2 4.2-4.2s3.7 1.6 4.2 4.2"/><path d="M13.5 11.5h7M17.5 8.5l3 3-3 3"/>',
+  pendingApprovals: '<path d="M12 3.5l7 2.8v5.2c0 4.3-2.9 7.8-7 9-4.1-1.2-7-4.7-7-9V6.3z"/><path d="M12 8.5v4l2.5 1.5"/>',
   missionNetwork: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/><path d="M12 3.5c2.4 2.3 3.6 5.1 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.1-3.6-8.5S9.6 5.8 12 3.5z"/>',
   allTodo: '<path d="M3.8 6.5l1.5 1.5 2.7-2.8M3.8 12.5l1.5 1.5 2.7-2.8M3.8 18.5l1.5 1.5 2.7-2.8"/><path d="M11 7h9M11 13h9M11 19h9"/>',
   projectTodo: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M9 13.3l2.2 2.2 4-4.2"/>',
