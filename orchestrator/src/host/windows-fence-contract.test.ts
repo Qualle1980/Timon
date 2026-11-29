@@ -347,6 +347,19 @@ test('env allowlist folds like Windows (wrong: SEßION passes an allowlist of SE
   assert.deepEqual(pre.env, {});
 });
 
+test('a device stem with an extension holding U+2028 is still a device (wrong: NUL.x\\u2028y crosses as a file)', () => {
+  assert.equal(winfencePathProblem('C:\\TimonTest\\NUL.x\u2028y'), 'path_device');
+  assert.equal(winfencePathProblem('C:\\TimonTest\\com1.\ny'), 'path_device');
+});
+
+test('a malformed env field never puts its value into the error (wrong: a token lands in a log)', () => {
+  const fields = [...GOLDEN_FIELDS];
+  fields.splice(fields.indexOf('env'), 0, 'env', '=sk-secret-token-value');
+  const err = (() => { try { decodeP(wire(fields)); } catch (e) { return e as WinfenceContractError; } return null; })();
+  assert.equal(err?.code, 'wire_malformed');
+  assert.doesNotMatch(`${err?.message} ${err?.detail}`, /sk-secret-token-value/);
+});
+
 test('capabilitySidFor refuses a scope with a lone surrogate (wrong: work-\\uD800 and work-\\uFFFD share one SID)', () => {
   refusal(() => capabilitySidFor('00'.repeat(16), 'work-\uD800'), 'sid_malformed');
   assert.notEqual(capabilitySidFor('00'.repeat(16), 'work-\uFFFD'), capabilitySidFor('00'.repeat(16), 'work-x'));

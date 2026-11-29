@@ -60,7 +60,7 @@ const fail = (code: WinfenceContractCode, detail: string): never => {
 
 const DRIVE_ROOT = /^[A-Za-z]:\\/;
 // Windows also reserves COM/LPT with the superscript digits ¹ ² ³.
-const RESERVED_DEVICE = /^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(\s*\..*)?$/i;
+const RESERVED_DEVICE = /^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(\s*\..*)?$/is; // s: an extension with U+2028 is still an extension
 /** A lone UTF-16 surrogate: UTF-8 encoding would turn it into U+FFFD, so the
  *  bytes on the wire would name another path than the one checked. */
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -376,9 +376,10 @@ export function decodeWinfenceRun(bytes: Uint8Array, protectedPaths: readonly st
   for (const p of paths) if (winfencePathProblem(p) === null && normalizeWinPath(p) !== p) fail('wire_malformed', `path not normalized: ${p}`);
   const env: Record<string, string> = {};
   const envNames: string[] = [];
-  for (const pair of many('env')) {
+  for (const [envIndex, pair] of many('env').entries()) {
     const eq = pair.indexOf('=');
-    if (eq <= 0) fail('wire_malformed', `env field ${JSON.stringify(pair)}`);
+    // Never the field itself: its value may be a credential.
+    if (eq <= 0) fail('wire_malformed', `env field ${envIndex} has no name`);
     const name = pair.slice(0, eq);
     if (!envNameOk(name)) fail('env_forbidden', `invalid variable ${JSON.stringify(name)}`);
     if (Object.hasOwn(env, name)) fail('wire_malformed', `env ${name} twice`);
