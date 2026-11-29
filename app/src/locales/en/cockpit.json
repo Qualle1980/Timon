@@ -16,7 +16,10 @@
       "resize": "Resize {title}",
       "centerZone": "Cockpit center",
       "leftRail": "Left cockpit rail",
-      "rightRail": "Right cockpit rail"
+      "rightRail": "Right cockpit rail",
+      "project": "Project",
+      "allProjects": "All projects",
+      "projectPicker": "Project shown on this board"
     }
   }
 }

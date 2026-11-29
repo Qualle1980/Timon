@@ -20,7 +20,10 @@
       "resize": "Größe von {title} ändern",
       "centerZone": "Cockpit-Mitte",
       "leftRail": "Linke Cockpit-Leiste",
-      "rightRail": "Rechte Cockpit-Leiste"
+      "rightRail": "Rechte Cockpit-Leiste",
+      "project": "Projekt",
+      "allProjects": "Alle Projekte",
+      "projectPicker": "Projekt, das dieses Board zeigt"
     }
   }
 }

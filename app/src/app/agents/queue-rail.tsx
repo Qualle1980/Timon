@@ -7,6 +7,7 @@ import { useChatRail } from '@/components/chat/chat-rails';
 import { t } from '@/lib/i18n';
 import { chatHref } from '@/lib/chat-island-params';
 import { ALL_FILTER } from '@/lib/kanban-filters';
+import { effectiveProject, useBoardProject } from '@/lib/board-project';
 import { filterQueueByProject, readQueueRailProject, writeQueueRailProject } from '@/lib/queue-rail-filter';
 import { sharedGet } from '@/lib/shared-read';
 import { useEffect, useMemo, useState } from 'react';
@@ -63,9 +64,12 @@ export function QueueRail({ handle, className }: WidgetProps) {
 
   // In a chat, the conversation's project decides; elsewhere (the Agents page,
   // the cockpit) no single project is in context, so the rail lists them all
-  // unless the user picks one. Same split as the Project TO DO widget.
+  // unless the user picks one. Same split as the Project TO DO widget. The
+  // `/general` board focused on a project decides between the two.
   const chatSlug = useChatRail()?.slug ?? null;
-  const slug = chatSlug ?? choice;
+  const boardSlug = useBoardProject();
+  const slug = effectiveProject(chatSlug, boardSlug, choice);
+  const decided = chatSlug ?? boardSlug;
 
   // Read after mount: `localStorage` does not exist during server rendering.
   useEffect(() => { setChoice(readQueueRailProject(machineScopedStorage(window.localStorage))); }, []);
@@ -76,7 +80,7 @@ export function QueueRail({ handle, className }: WidgetProps) {
       try {
         const [ar, pr] = await Promise.all([
           sharedGet('/api/ui/agents'),
-          chatSlug ? Promise.resolve(null) : sharedGet('/api/ui/projects'),
+          decided ? Promise.resolve(null) : sharedGet('/api/ui/projects'),
         ]);
         if (ar.ok) {
           const aj = (await ar.json()) as { agents?: { name: string; project?: string | null }[] };
@@ -89,7 +93,7 @@ export function QueueRail({ handle, className }: WidgetProps) {
       } catch { /* no mapping: only the unfiltered view works */ }
     })();
     return () => { alive = false; };
-  }, [chatSlug]);
+  }, [decided]);
 
   useEffect(() => {
     let cancelled = false;
@@ -145,7 +149,7 @@ export function QueueRail({ handle, className }: WidgetProps) {
   // The browser's own arrow is hidden and drawn with the same chevron as the
   // Kanban and Missions filters: the native one looked like an unstyled form
   // field beside them, light mode especially.
-  const picker = chatSlug ? null : (
+  const picker = decided ? null : (
     <div className="pointer-events-auto relative">
       <select
         value={choice}
