@@ -250,14 +250,17 @@ test('a codex denied for work does not start app-server for the shared gauge (wr
 // ── Codex review p12qcodex2 ──────────────────────────────────────────────────
 const { deniedUsageProbe, inactiveProfiles } = await import('./backends/index.js');
 
-test('a denied backend whose usage probe starts its CLI is never probed (wrong: a quota refresh starts a denied process)', () => {
+test('a denied backend whose usage probe starts its CLI is not probed, except a read-only quota probe the owner allowed (wrong: a quota refresh starts a denied process / the ChatGPT Plan gauge stays empty while Codex is denied)', () => {
   const previous = process.env.TIMON_DENIED_BACKENDS;
   process.env.TIMON_DENIED_BACKENDS = 'copilot,codex';
   invalidateSettingsCache();
   try {
     assert.ok(inactiveProfiles().some((entry) => entry.id === 'copilot' && /denied/.test(entry.reason)), 'copilot is installed and denied here');
     assert.equal(deniedUsageProbe('copilot'), null, 'the Copilot probe is a process start');
-    assert.equal(deniedUsageProbe('codex'), null, 'the Codex probe starts app-server; denied means no probe');
+    // Codex: app-server with initialize + account/rateLimits/read only, allowed by the owner (2026-11-29).
+    const codexDenied = inactiveProfiles().some((entry) => entry.id === 'codex' && /denied/.test(entry.reason));
+    if (codexDenied) assert.equal(typeof deniedUsageProbe('codex'), 'function', 'the read-only Codex quota probe runs while denied');
+    assert.equal(deniedUsageProbe('codex@0123456789'), null, 'an account instance of a denied backend stays unreadable');
   } finally {
     if (previous === undefined) delete process.env.TIMON_DENIED_BACKENDS;
     else process.env.TIMON_DENIED_BACKENDS = previous;

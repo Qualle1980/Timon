@@ -1266,6 +1266,16 @@ export function installedProfiles(): readonly BackendProfile[] {
 const PROCESS_FREE_USAGE_PROBES: ReadonlySet<string> = new Set();
 
 /**
+ * Backends whose usage probe does start the provider's CLI, but only to read
+ * the quota: the owner allowed this while the backend is denied for work
+ * (2026-11-29). Codex: `codex app-server` with `initialize` and
+ * `account/rateLimits/read` only (provider-codex/lib/usage.js), no thread, no
+ * turn, no model request; the same exchange as `tools/codex_limits.py`. A
+ * backend is added here only after its probe was read.
+ */
+const READ_ONLY_CLI_USAGE_PROBES: ReadonlySet<string> = new Set(['codex']);
+
+/**
  * Read-only usage probe of a profile that is installed but denied for work
  * (`TIMON_DENIED_BACKENDS`), or null. A denied backend stays out of the
  * registry, so no mission, task or spawn can reach it; another entry that
@@ -1276,7 +1286,7 @@ const PROCESS_FREE_USAGE_PROBES: ReadonlySet<string> = new Set();
  * gets null as well.
  */
 export function deniedUsageProbe(id: string): ((options?: UsageProbeOptions) => Promise<AccountUsage | null>) | null {
-  if (isAccountInstanceId(id) || !PROCESS_FREE_USAGE_PROBES.has(id)) return null;
+  if (isAccountInstanceId(id) || !(PROCESS_FREE_USAGE_PROBES.has(id) || READ_ONLY_CLI_USAGE_PROBES.has(id))) return null;
   if (inactiveProfiles().find((entry) => entry.id === id)?.reason !== DENIED_BACKEND_REASON) return null;
   const profile = profiles.find((candidate) => candidate.id === id);
   if (!profile || profile.custom) return null;
