@@ -77,14 +77,15 @@ const STARTERS: Record<string, Record<string, Starter>> = {
     'plugin:@timon/docker-supervision:docker': { rail: 'chat.right.widget', rang: GIT_STACK.length, hauteur: 260, heightMode: 'fill', fillPercent: 34 },
   },
   // The General's cockpit (general-cockpit-konzept §3): what waits on the
-  // person on the left (the open permission cards first), the main agent's chat in the centre as on `/`, and on
+  // person on the left (the open permission cards, then the blocked tasks), the main agent's chat in the centre as on `/`, and on
   // the right what is up for review above the project's TO DO. The review
   // stack has a group of its own: under `stack:git` a chat opened on this
   // view would fold it into its Git stack.
   '/general': {
-    'plugin:@timon/missions:pending-approvals': { rail: 'gauche', rang: 0, hauteur: 260, heightMode: 'fill', fillPercent: 30, borderless: true, transparent: true },
-    'plugin:@timon/agents:notifications': { rail: 'gauche', rang: 1, hauteur: 420, heightMode: 'fill', fillPercent: 35, borderless: true, transparent: true },
-    'plugin:@timon/agents:tasks': { rail: 'gauche', rang: 2, hauteur: 400, heightMode: 'fill', fillPercent: 35, borderless: true, transparent: true },
+    'plugin:@timon/missions:pending-approvals': { rail: 'gauche', rang: 0, hauteur: 260, heightMode: 'fill', fillPercent: 22, borderless: true, transparent: true },
+    'plugin:@timon/kanban:blockers': { rail: 'gauche', rang: 1, hauteur: 240, heightMode: 'fill', fillPercent: 22, borderless: true, transparent: true },
+    'plugin:@timon/agents:notifications': { rail: 'gauche', rang: 2, hauteur: 420, heightMode: 'fill', fillPercent: 28, borderless: true, transparent: true },
+    'plugin:@timon/agents:tasks': { rail: 'gauche', rang: 3, hauteur: 400, heightMode: 'fill', fillPercent: 28, borderless: true, transparent: true },
     [MAIN_AGENT_WIDGET_ID]: { rail: 'centre', rang: 0, hauteur: 520, heightMode: 'fill', borderless: true, transparent: true },
     'plugin:@timon/kanban:pull-requests': { rail: 'droite', rang: 0, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review', activeTab: true },
     'plugin:@timon/kanban:landings': { rail: 'droite', rang: 1, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review' },

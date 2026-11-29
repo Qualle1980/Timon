@@ -2533,6 +2533,10 @@
       "title": "Wartet auf dich",
       "description": "Die Missionen, deren Freigabekarte auf deine Antwort wartet, die längste Wartezeit zuerst; ein Klick öffnet das Gespräch bei der Karte."
     },
+    "blockers": {
+      "title": "Blocker",
+      "description": "Die Kanban-Tasks, die ein Agent blockiert hat, mit seinem Grund, die älteste Blockade zuerst; ein Klick öffnet den Task auf dem Board."
+    },
     "missionNetwork": {
       "title": "Missionsnetzwerk",
       "description": "Die Hosts, die die geöffnete Mission kontaktiert hat, und ihre letzten ausgehenden Verbindungen."

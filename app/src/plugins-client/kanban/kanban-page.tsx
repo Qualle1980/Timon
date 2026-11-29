@@ -48,6 +48,8 @@ import type { ProjectTodo } from './project-todo-types';
 import { movesTodoLanding, useLandingChanges } from './landing-events';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 import { subscribeMissionsPermissionChanges } from '@/lib/pending-permission-events';
+import { taskIdFromSearch } from '@/lib/blockers';
+import { useSearchParams } from 'next/navigation';
 
 /** `tint`: the theme token (an HSL triple) the column's corner wash is drawn with. */
 type ColumnDef = { key: TaskStatus; labelKey: string; emptyKey: string; dot: string; tint: string };
@@ -251,6 +253,15 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
     if (body?.task) setEditTask(body.task);
     else toast.error(i18n('kanbanPage.openFailed'));
   }
+
+  // `/kanban?task=<id>`, the link of the missions and pipelines pages and of
+  // the Blocked widget, opens that task's window, as a click on its card does.
+  const linkedTask = taskIdFromSearch(useSearchParams()?.toString() ?? '');
+  useEffect(() => {
+    if (linkedTask) void openEditor(linkedTask);
+    // openEditor only reads the task and sets the window's state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedTask]);
 
   async function stopMission(missionId: string) {
     if (!(await confirmAction({ title: i18n('kanbanPage.card.stopConfirm'), confirmLabel: i18n('confirmDialog.stop'), destructive: true }))) return;

@@ -28,6 +28,13 @@
       "waitingFor": "En attente depuis",
       "unknownTool": "Autorisation",
       "toolMore": "{tool} et {count, plural, one {# autre carte} other {# autres cartes}}"
+    },
+    "blockers": {
+      "title": "Bloquées",
+      "none": "Aucune tâche n’est bloquée",
+      "open": "Ouvrir la tâche sur le tableau",
+      "blockedFor": "Bloquée depuis",
+      "noReason": "Aucune raison donnée"
     }
   }
 }

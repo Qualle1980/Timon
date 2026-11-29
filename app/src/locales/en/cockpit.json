@@ -28,6 +28,13 @@
       "waitingFor": "Waiting for",
       "unknownTool": "Permission",
       "toolMore": "{tool} and {count, plural, one {# more card} other {# more cards}}"
+    },
+    "blockers": {
+      "title": "Blocked",
+      "none": "No task is blocked",
+      "open": "Open the task on the board",
+      "blockedFor": "Blocked for",
+      "noReason": "No reason given"
     }
   }
 }
