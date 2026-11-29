@@ -137,6 +137,54 @@ test('cancel() reaches the driver, and never throws on a session that is gone', 
   await session.cancel();
 });
 
+test('a stop pressed while the handshake is still open reaches the driver right after the prompt (wrong: cancel to a driver with nothing running, then the turn runs to its end)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate, prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.begin('long');
+  await settle();
+  await session.cancel();
+  assert.deepEqual(driver.log, ['start'], 'nothing reaches the driver before its prompt');
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:long', 'cancel']);
+});
+
+test('a stop held for a turn the guard refuses does not stop the next turn (wrong: the second message is cancelled)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate });
+  const refused: string[] = [];
+  const session = new MissionSession(driver, { ...deps().d, onTurnRefused: (m: string) => { refused.push(m); } });
+  session.begin('first', undefined, { ask: () => { throw new Error('over budget'); } });
+  await settle();
+  await session.cancel();
+  release();
+  await settle();
+  session.send('second');
+  await settle();
+  assert.deepEqual(refused, ['over budget']);
+  assert.deepEqual(driver.log, ['start', 'prompt:second']);
+});
+
+test('reattach: a stop pressed before the driver reopened is sent once it has (wrong: the remote turn keeps running)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const driver = fakeDriver({ start: () => gate });
+  const session = new MissionSession(driver, deps().d);
+  session.reattach(true);
+  await session.cancel();
+  assert.deepEqual(driver.log, ['start']);
+  release();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'cancel']);
+  session.observeResult();
+  session.send('next');
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'cancel', 'prompt:next'], 'the stop is spent, the next turn runs');
+});
+
 test('permission bridge: allow and deny map through, a card without an id gets its own', async () => {
   const seen: Array<{ tool_use_id: string; tool_name: string; mission_id: string }> = [];
   const decide = permissionHost('m1', 'agent-a', async (input) => {

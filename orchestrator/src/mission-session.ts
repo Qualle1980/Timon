@@ -91,10 +91,20 @@ export class MissionSession {
    *  No prompt is replayed: the agent already has it. */
   reattach(followTurn: boolean): void {
     this.resultSeen = false;
+    // The turn still runs remotely but the driver is not reopened yet: a stop
+    // now would reach no inner driver. It is held and sent once `start` is back.
+    if (followTurn) this.starting = true;
     this.run(async () => {
-      await this.driver.start();
+      try {
+        await this.driver.start();
+      } finally {
+        this.starting = false;
+      }
+      const stop = this.cancelPending;
+      this.cancelPending = false;
       // The driver may replay a `result` the daemon missed while starting.
       if (!followTurn || this.dead || this.resultSeen) return;
+      if (stop) void this.cancel();
       await new Promise<void>((resolve) => { this.resultWaiter = resolve; });
     }, 'reattach');
   }
@@ -187,7 +197,7 @@ export class MissionSession {
     this.run(async () => {
       this.queued -= 1;
       this.starting = true;
-      let reply: Promise<TurnOutcome>;
+      let reply: Promise<TurnOutcome> | undefined;
       try {
         await before();
         if (this.dead) return;
@@ -202,7 +212,11 @@ export class MissionSession {
         reply = this.driver.prompt(text, images);
       } finally {
         this.starting = false;
+        // No prompt went out (session dead, turn refused, start threw): the
+        // stop was meant for this turn and must not reach the next one.
+        if (reply === undefined) this.cancelPending = false;
       }
+      if (reply === undefined) return;
       if (this.cancelPending) { this.cancelPending = false; void this.cancel(); }
       const outcome = await reply;
       if (this.dead) return;
