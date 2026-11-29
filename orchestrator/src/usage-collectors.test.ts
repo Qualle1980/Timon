@@ -146,6 +146,33 @@ test("one user never joins another user's probe (wrong: a collector measuring wi
   }
 });
 
+test('a collector slower than the join limit still shows its figures (wrong: each replaced probe drops its answer, "still measuring" for ever)', async (t) => {
+  const { bulkProbe, resetBulkUsage } = await import('./usage.js');
+  resetBulkUsage();
+  const item = pluginProvider('very-slow-llm');
+  const pending: Array<() => void> = [];
+  const remove = registerUsageCollector('acme-plugin', 'very-slow-llm', () => new Promise((resolve) => {
+    pending.push(() => resolve({ windows: { week: { utilization: 44, resets_at: null } }, extra: null }));
+  }));
+  const keepAlive = setInterval(() => undefined, 1_000);
+  try {
+    const now = Date.now();
+    await bulkProbe(item, undefined, new Set(), 20);
+    t.mock.method(Date, 'now', () => now + 61_000);
+    await bulkProbe(item, undefined, new Set(), 20); // past the join limit: a second probe
+    assert.equal(pending.length, 2);
+    pending[0]!(); // the first probe answers after it was replaced
+    await new Promise((r) => setTimeout(r, 10));
+    const next = await bulkProbe(item, undefined, new Set(), 20);
+    assert.equal(next.usage?.windows.week?.utilization, 44, 'its answer stands in');
+  } finally {
+    t.mock.restoreAll();
+    remove();
+    resetBulkUsage();
+    clearInterval(keepAlive);
+  }
+});
+
 test('a hung collector does not hold back its replacement after an unload, nor a list after a minute (wrong: "still measuring" until restart)', async (t) => {
   const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
   resetBulkUsage();

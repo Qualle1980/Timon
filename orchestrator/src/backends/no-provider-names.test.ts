@@ -43,6 +43,7 @@ type Exemption = { reason: string; until: string };
 const EXEMPT: Record<string, Exemption> = {
   'orchestrator/src/plugins/policy.ts': { reason: 'E13 — EXEC_DENIED / isSubscriptionCli: a plugin may not run the subscription CLIs for its own account; a denylist read from manifests would shrink when one is missing or altered, so it is written here, fail-closed', until: 'stays (security policy, lists names on purpose)' },
   'app/src/components/brand-mark.tsx': { reason: 'the logo registry: keys are logo names (a brand can outlive or precede a provider), not providers', until: 'stays (logo assets)' },
+  'orchestrator/src/backends/quota-probe-scope.ts': { reason: 'the read-only quota command each denied backend may run inside its quota probe (codex app-server); the owner allowed it by name, a manifest flag would let any plugin claim it, fail-closed', until: 'stays (security allowlist, lists names on purpose)' },
   'orchestrator/src/backends/registry.ts': { reason: 'PROCESS_FREE_USAGE_PROBES and READ_ONLY_CLI_USAGE_PROBES: the backends whose usage probe was read and starts no process (or a CLI only to read the quota), so it may run while the backend is denied; a manifest flag would let any plugin claim it, so the allowlist is written here, fail-closed', until: 'stays (security allowlist, lists names on purpose)' },
   // TIMON_DENIED_BACKENDS: the shipped default must name the excluded provider even before
   // plugins load; reading it from manifests would open a hole when a plugin is missing.

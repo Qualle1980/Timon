@@ -50,6 +50,7 @@ import { ProfileEnvError, probeProfileEnv, probeResolver, resolveProfileEnv } fr
 import { localEnvNames, localEnvReason } from './local-env.js';
 import { accountConfigDir, accountInstance, listBackendAccounts, onBackendAccountsChanged, type BackendAccountRow } from './accounts.js';
 import { baseBackendId, isAccountInstanceId } from './instance-id.js';
+import { runReadOnlyQuotaProbe } from './quota-probe-scope.js';
 import {
   DENIED_BACKEND_REASON, denialReasonForProfile, deniedBackendError, deniedBackendIds,
 } from './denied-backends.js';
@@ -1297,7 +1298,9 @@ export function deniedUsageProbe(id: string): ((options?: UsageProbeOptions) => 
     const { env } = await resolveProfileEnv(profile, envResolvers.get(profile.id), {}, probeLaunchContext());
     const cmd = isRemoteDialect(dialect) ? '' : profile.cmd ?? dialect.defaultCmd;
     const runtime: ProfileRuntime = { id: profile.id, cmd, env, providerConfig: profile.providerConfig, minCliVersion: profile.minCliVersion };
-    return probe(runtime, options);
+    // A CLI probe runs inside the read-only scope: its quota command alone gets
+    // past the deny list (quota-probe-scope.ts), nothing else it might start.
+    return READ_ONLY_CLI_USAGE_PROBES.has(id) ? runReadOnlyQuotaProbe(id, () => probe(runtime, options)) : probe(runtime, options);
   };
 }
 

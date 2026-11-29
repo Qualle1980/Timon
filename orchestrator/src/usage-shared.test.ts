@@ -222,7 +222,7 @@ test('a forced refresh of codex then of the shared entry inside the floor starts
   }
 });
 
-test('a codex denied for work does not start app-server for the shared gauge (wrong: deny list bypassed)', async () => {
+test('a codex denied for work starts app-server only to read the quota for the shared gauge, and stays denied for work (wrong: the ChatGPT Plan gauge stays empty / the deny list opens for work)', async () => {
   const fake = withFakeCodex(55);
   const release = sharedWitness('codex');
   const previous = process.env.TIMON_DENIED_BACKENDS;
@@ -232,9 +232,9 @@ test('a codex denied for work does not start app-server for the shared gauge (wr
   try {
     assert.throws(() => getBackend('codex'), /denied by TIMON_DENIED_BACKENDS/, 'no mission can start on codex');
     const shared = await collectBackendUsage('shared-witness', null, { force: true });
-    assert.equal(shared?.available, false, 'denied Codex starts no app-server; shared gauge stays unavailable');
-    assert.equal(shared?.usage, null);
-    assert.equal(fake.starts(), 0, 'no process start while denied');
+    assert.equal(shared?.available, true, 'the read-only quota probe runs while Codex is denied');
+    assert.equal(shared?.usage?.windows.five_hour?.utilization, 55);
+    assert.equal(fake.starts(), 1, 'one app-server start, for the quota only');
     assert.equal(await collectBackendUsage('codex', null), null, 'the denied backend has no entry of its own');
     assert.throws(() => getBackend('codex'), /denied/, 'reading the gauge did not enable it');
   } finally {
@@ -301,4 +301,18 @@ test('a viewer who may not see the source does not use up its refresh floor (wro
     fake.restore();
     resetForcedUsageProbes();
   }
+});
+
+test('outside the quota probe, and for any other command, a denied backend stays denied (wrong: the exception opens the CLI for everything)', async () => {
+  const { isAllowedQuotaCommand, runReadOnlyQuotaProbe } = await import('./backends/quota-probe-scope.js');
+  assert.equal(isAllowedQuotaCommand('codex', ['app-server']), false, 'no scope, no exception');
+  await runReadOnlyQuotaProbe('codex', async () => {
+    assert.equal(isAllowedQuotaCommand('codex', ['app-server']), true, 'the quota command inside the probe');
+    assert.equal(isAllowedQuotaCommand('codex', ['exec', 'hi']), false, 'any other command stays denied');
+    assert.equal(isAllowedQuotaCommand('codex', ['app-server', '--listen']), false, 'no extra arguments');
+    assert.equal(isAllowedQuotaCommand('copilot', ['app-server']), false, 'only the scoped backend');
+  });
+  await runReadOnlyQuotaProbe('copilot', async () => {
+    assert.equal(isAllowedQuotaCommand('copilot', ['app-server']), false, 'a backend without a quota command gets nothing');
+  });
 });

@@ -317,6 +317,8 @@ const bulkInflight = new Map<string, { probe: Promise<UsageEntry>; at: number }>
  *  settles must not hold every later list (and a replacement collector) back. */
 const BULK_JOIN_MAX_MS = 60_000;
 const lateEntries = new Map<string, { entry: UsageEntry; at: number; startedAt: number }>();
+/** Bumped when a backend's collector unloads: an answer of a probe started before never lands. */
+const bulkEpoch = new Map<string, number>();
 
 /** One entry of the bulk list (exported for the tests, which shorten `waitMs`). */
 export function bulkProbe(
@@ -336,11 +338,18 @@ export function bulkProbe(
   let probe = running && Date.now() - running.at < BULK_JOIN_MAX_MS ? running.probe : undefined;
   if (!probe) {
     const started = collectUsageFor(item, options, visible);
-    const own = { probe: started, at: Date.now() };
+    const own = { probe: started, at: Date.now(), epoch: bulkEpoch.get(item.id) ?? 0 };
     probe = started;
     bulkInflight.set(key, own);
     started.then(
-      (entry) => { if (bulkInflight.get(key) === own) lateEntries.set(key, { entry, at: Date.now(), startedAt: own.at }); },
+      // Kept even when a later probe replaced this one (it ran past the join
+      // limit): a probe that always takes longer than that still shows its
+      // figures. Never over the answer of a probe that started later.
+      (entry) => {
+        if ((bulkEpoch.get(item.id) ?? 0) !== own.epoch) return;
+        const kept = lateEntries.get(key);
+        if (!kept || kept.startedAt <= own.at) lateEntries.set(key, { entry, at: Date.now(), startedAt: own.at });
+      },
       () => { if (bulkInflight.get(key) === own) lateEntries.delete(key); },
     ).finally(() => { if (bulkInflight.get(key) === own) bulkInflight.delete(key); });
   }
@@ -362,6 +371,7 @@ export function bulkProbe(
 
 /** Drops the bulk list's memory of one backend row. */
 function dropBulkUsage(backend: string): void {
+  bulkEpoch.set(backend, (bulkEpoch.get(backend) ?? 0) + 1);
   for (const map of [bulkInflight, lateEntries]) {
     for (const key of [...map.keys()]) if ((JSON.parse(key) as unknown[])[0] === backend) map.delete(key);
   }
