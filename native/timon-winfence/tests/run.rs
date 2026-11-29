@@ -175,13 +175,6 @@ fn run_ro_under_rw() -> Output {
 }
 
 #[test]
-fn refuses_the_write_guard_mode_until_it_is_built() {
-    // Wrong: a request for the write guard runs with the job only and reads as guarded.
-    let out = run("guard", Req { mode: "job+write-guard", args: fixture(&["exit", "0"]), ..Default::default() });
-    assert_eq!(out.status.code(), Some(69), "{}", text(&out.stderr));
-}
-
-#[test]
 fn the_probe_names_the_wire_and_the_job_object() {
     // Wrong: the daemon cannot tell this launcher from another program.
     let out = Command::new(EXE).arg("--probe").output().unwrap();

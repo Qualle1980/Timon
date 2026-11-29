@@ -197,7 +197,7 @@ fn is_forbidden_sid(sid: &str) -> bool {
     ["S-1-1-0", "S-1-5-11", "S-1-5-32-545", "S-1-5-18", "S-1-5-32-544"].contains(&s.as_str()) || s.starts_with("S-1-5-5-")
 }
 
-fn sid_problem(sid: &str) -> Option<&'static str> {
+pub fn sid_problem(sid: &str) -> Option<&'static str> {
     if is_forbidden_sid(sid) {
         return Some("sid_forbidden");
     }
@@ -340,11 +340,14 @@ pub fn decode(bytes: &[u8]) -> Result<Run, WireError> {
         check_path("ro", p)?;
     }
     // A read-only root stays read-only even beneath a writable one: on Windows
-    // a child folder inherits the parent's write ACE, and no explicit deny-write
-    // ACE is set yet, so this shape fails closed.
-    for r in &ro {
-        if let Some(parent) = rw.iter().find(|w| is_under(r, w)) {
-            return fail("ro_under_rw", format!("read-only root {r} lies under writable root {parent}"));
+    // a child folder inherits the parent's write ACE. Mode `job` guards no file
+    // and refuses this shape; under the write guard the launcher starts it only
+    // when the ro root holds the deny-write ACE `acl --apply` sets (job.rs).
+    if mode == Mode::Job {
+        for r in &ro {
+            if let Some(parent) = rw.iter().find(|w| is_under(r, w)) {
+                return fail("ro_under_rw", format!("read-only root {r} lies under writable root {parent}"));
+            }
         }
     }
     if !rw.iter().chain(ro.iter()).any(|root| is_under(&cwd, root)) {

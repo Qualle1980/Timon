@@ -17,8 +17,17 @@
 // `memory`), even when the program catches its failed allocations. When the
 // root process ends, the rest of the tree is ended with it, and this process
 // exits only once the job counts no active process.
+//
+// Mode `job+write-guard` (slice 4) first refuses a capability SID of the
+// launcher's own token, a root that is or crosses a reparse point, and a ro
+// root under a rw root without the deny-write ACE; then the child starts under
+// the restricted token of src/token.rs, with TEMP and TMP in a fresh folder
+// only the capability SID may write (removed when the job is empty), and this
+// process labels itself so the Low child cannot open it (token::harden_self).
 use crate::ffi::*;
+use crate::token::{self, SidSet, Token};
 use crate::wire::{Mode, Run};
+use crate::acl;
 use core::ffi::c_void;
 use core::mem::{size_of, zeroed};
 use core::ptr::{null, null_mut};
@@ -28,6 +37,7 @@ use std::os::windows::ffi::OsStrExt;
 pub const EXIT_UNAVAILABLE: i32 = 69;
 pub const EXIT_OS_ERROR: i32 = 71;
 pub const EXIT_MEMORY: i32 = 75;
+pub const EXIT_INVALID_REQUEST: i32 = 78;
 pub const EXIT_LAUNCH_FAILED: i32 = 127;
 
 pub fn wide(text: &str) -> Vec<u16> {
@@ -237,7 +247,9 @@ pub struct Started {
 
 /// Creates the program suspended inside `job`, checks it is there, then resumes it.
 /// `env` None: the child gets the launcher's own environment (mode `job` with no variable named).
-pub fn start_in_job(job: &Job, program: &str, args: &[String], cwd: &str, env: Option<&[(String, String)]>, extra_flags: u32) -> Result<Started, (i32, String)> {
+/// `token` Some: the child runs under that (restricted) primary token, through CreateProcessAsUserW.
+pub fn start_in_job(job: &Job, token: Option<HANDLE>, program: &str, args: &[String], cwd: &str, env: Option<&[(String, String)]>,
+    extra_flags: u32) -> Result<Started, (i32, String)> {
     let stdio = stdio_handles();
     let mut inherit: Vec<HANDLE> = Vec::new();
     for h in stdio {
@@ -270,12 +282,18 @@ pub fn start_in_job(job: &Job, program: &str, args: &[String], cwd: &str, env: O
     let mut block = env.map(environment_block);
     let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
     let flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | extra_flags;
+    let inherit_flag = if inherit.is_empty() { FALSE } else { TRUE };
+    let env_ptr = block.as_mut().map_or(null_mut(), |b| b.as_mut_ptr() as *mut c_void);
     let created = unsafe {
-        CreateProcessW(application.as_ptr(), line.as_mut_ptr(), null_mut(), null_mut(), if inherit.is_empty() { FALSE } else { TRUE },
-            flags, block.as_mut().map_or(null_mut(), |b| b.as_mut_ptr() as *mut c_void), directory.as_ptr(), &mut info.StartupInfo, &mut pi)
+        match token {
+            None => CreateProcessW(application.as_ptr(), line.as_mut_ptr(), null_mut(), null_mut(), inherit_flag, flags, env_ptr,
+                directory.as_ptr(), &mut info.StartupInfo, &mut pi),
+            Some(t) => CreateProcessAsUserW(t, application.as_ptr(), line.as_mut_ptr(), null_mut(), null_mut(), inherit_flag, flags,
+                env_ptr, directory.as_ptr(), &mut info.StartupInfo, &mut pi),
+        }
     };
     if created == FALSE {
-        return Err((EXIT_LAUNCH_FAILED, last_error("CreateProcessW")));
+        return Err((EXIT_LAUNCH_FAILED, last_error(if token.is_some() { "CreateProcessAsUserW" } else { "CreateProcessW" })));
     }
     drop(attributes);
 
@@ -345,11 +363,75 @@ pub fn wait(job: &Job, root: &Started, job_memory: u64, poll_ms: u32) -> End {
 }
 
 /// `run --request <file>`: the whole launch. Returns the process exit code.
-pub fn run(request: &Run) -> i32 {
-    if request.mode == Mode::JobWriteGuard {
-        eprintln!("timon-winfence: mode job+write-guard is not built yet (P16b slice 4): refused");
-        return EXIT_UNAVAILABLE;
+/// How the write guard builds the child token (`run --sids`, `--integrity`: measurement only).
+#[derive(Clone, Copy)]
+pub struct GuardOptions {
+    pub sids: SidSet,
+    pub low_integrity: bool,
+}
+
+pub fn run(request: &Run, options: GuardOptions) -> i32 {
+    let guard = match request.mode {
+        Mode::Job => None,
+        Mode::JobWriteGuard => match prepare_guard(request, options) {
+            Ok(guard) => Some(guard),
+            Err((code, message)) => {
+                eprintln!("timon-winfence: {}{message}", if code == EXIT_INVALID_REQUEST { "invalid request: " } else { "" });
+                return code;
+            }
+        },
+    };
+    let code = run_in_job(request, guard.as_ref());
+    if let Some(guard) = guard {
+        // The job is empty here: nothing of the child still writes into its TEMP.
+        if let Err(e) = std::fs::remove_dir_all(&guard.temp) {
+            eprintln!("timon-winfence: cannot remove the run's TEMP folder {:?}: {e}", guard.temp);
+        }
     }
+    code
+}
+
+/// What the write guard adds to a run: the child's token and its TEMP folder.
+pub struct Guard {
+    token: Token,
+    temp: std::path::PathBuf,
+    env: Vec<(String, String)>,
+}
+
+/// Every check before the restricted child exists; a refusal is exit 78.
+fn prepare_guard(request: &Run, options: GuardOptions) -> Result<Guard, (i32, String)> {
+    let refused = |m: String| (EXIT_INVALID_REQUEST, m);
+    let cap = request.cap.as_deref().ok_or_else(|| refused("sid_malformed: no capability SID".into()))?;
+    token::refuse_own_sid(cap).map_err(refused)?;
+    for root in request.rw.iter().chain(&request.ro) {
+        acl::resolve_root(root).map_err(refused)?;
+    }
+    let cap_sid = token::Sid::parse(cap).map_err(refused)?;
+    for ro in acl::ro_under_rw(&request.rw, &request.ro) {
+        match acl::denies_write(ro, &cap_sid) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(refused(format!(
+                    "ro_under_rw: read-only root {ro} lies under a writable root and holds no deny-write ACE for the capability SID \
+                     (timon-winfence acl --apply sets it)"
+                )))
+            }
+            Err(message) => return Err((EXIT_OS_ERROR, message)),
+        }
+    }
+    let token = token::restricted_token(cap, options.sids, options.low_integrity).map_err(|m| (EXIT_OS_ERROR, m))?;
+    token::harden_self().map_err(|m| (EXIT_OS_ERROR, m))?;
+    let temp = acl::run_temp(&request.request_id, &cap_sid).map_err(|m| (EXIT_OS_ERROR, m))?;
+    // TEMP and TMP never come from the request (the contract's NEVER list): the launcher sets them to the run's own folder.
+    let temp_text = temp.to_string_lossy().to_string();
+    let mut env = request.env.clone();
+    env.push(("TEMP".into(), temp_text.clone()));
+    env.push(("TMP".into(), temp_text));
+    env.sort_by_key(|(name, _)| crate::wire::win_fold(name).encode_utf16().collect::<Vec<u16>>());
+    Ok(Guard { token, temp, env })
+}
+
+fn run_in_job(request: &Run, guard: Option<&Guard>) -> i32 {
     let job = match create_job(request.job_memory, request.job_procs) {
         Ok(job) => job,
         Err(message) => {
@@ -363,8 +445,12 @@ pub fn run(request: &Run) -> i32 {
     // Mode `job` guards no file: a request that names no variable hands the
     // child the launcher's own environment, the one Timon gave the mission, so
     // its secrets never sit in a request file. Named variables replace it whole.
-    let env = if request.mode == Mode::Job && request.env.is_empty() { None } else { Some(request.env.as_slice()) };
-    let root = match start_in_job(&job, &request.program, &request.args, &request.cwd, env, 0) {
+    let env = match guard {
+        Some(g) => Some(g.env.as_slice()),
+        None if request.env.is_empty() => None,
+        None => Some(request.env.as_slice()),
+    };
+    let root = match start_in_job(&job, guard.map(|g| g.token.0), &request.program, &request.args, &request.cwd, env, 0) {
         Ok(root) => root,
         Err((code, message)) => {
             eprintln!("timon-winfence: {message}");
