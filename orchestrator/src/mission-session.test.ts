@@ -314,6 +314,30 @@ test('a stop held during the handshake for A ends with A\'s result emitted insid
   assert.deepEqual(driver.log, ['start', 'prompt:A', 'prompt:B']);
 });
 
+test('a stop pressed on a result emitted inside prompt() with nothing queued is spent, even if a message is queued right after (wrong: B inherits it)', async () => {
+  let session!: MissionSession;
+  const driver = fakeDriver({
+    prompt: (t) => {
+      if (t === 'A') { session.observeResult(); void session.cancel(); session.send('B'); return Promise.resolve({ stopReason: 'end_turn' }); }
+      return new Promise<TurnOutcome>(() => undefined);
+    },
+  });
+  session = new MissionSession(driver, deps().d);
+  session.begin('A');
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:A', 'prompt:B']);
+});
+
+test('a stop pressed from a refusal\'s own event, with B queued, stops B (wrong: dropped with the refused turn)', async () => {
+  let session!: MissionSession;
+  const driver = fakeDriver({ prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  session = new MissionSession(driver, { ...deps().d, onTurnRefused: () => { void session.cancel(); } });
+  session.begin('A', undefined, { ask: () => { throw new Error('over budget'); } });
+  session.send('B');
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:B', 'cancel']);
+});
+
 test('busy: true from queue to result, also while a turn is starting with nothing queued (wrong: the interrupt route kills a starting turn)', async () => {
   let release!: () => void;
   const gate = new Promise<void>((r) => { release = r; });

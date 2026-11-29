@@ -66,6 +66,9 @@ export class MissionSession {
   private turnRunning = false;
   /** Inside the driver's prompt() call: a `result` now ends this very turn. */
   private prompting = false;
+  /** The turn being started is already over (refused, or its `result` came
+   *  inside prompt()) while its start has not finished. */
+  private turnOver = false;
 
   constructor(
     readonly driver: SessionDriver,
@@ -135,6 +138,7 @@ export class MissionSession {
     // from now on is held for that message.
     // The same holds for a result emitted from inside this turn's prompt().
     if (this.followingTurn || this.prompting) { this.followingTurn = false; this.cancelPending = false; }
+    if (this.prompting) this.turnOver = true;
     const waiter = this.resultWaiter;
     this.resultWaiter = null;
     waiter?.();
@@ -204,6 +208,10 @@ export class MissionSession {
 
   /** Stops the running turn; it still ends with its own `result`. */
   async cancel(): Promise<void> {
+    // The starting turn is already over (refused, or its `result` came from
+    // inside prompt()): a stop now is for the message queued at this moment;
+    // with none queued it is spent, never inherited by a later message.
+    if (this.turnOver) { if (this.queued > 0) this.cancelPending = true; return; }
     // The turn shows as active from its start, but its prompt is not out yet:
     // a cancel now would reach a driver with nothing to stop, and the turn
     // would then run to its end. It is kept and sent right after the prompt.
@@ -224,6 +232,7 @@ export class MissionSession {
     this.starting = false;
     this.cancelPending = false;
     this.followingTurn = false;
+    this.turnOver = false;
     this.driver.close();
     this.observeResult();
   }
@@ -234,6 +243,7 @@ export class MissionSession {
       this.queued -= 1;
       this.starting = true;
       let reply: Promise<TurnOutcome> | undefined;
+      let refused = false;
       try {
         await before();
         if (this.dead) return;
@@ -241,6 +251,11 @@ export class MissionSession {
           guard?.ask();
         } catch (err) {
           if (!guard || guard.refusalEnds) throw err;
+          // A stop held so far was for this turn, which never runs. One pressed
+          // from the refusal's own events is for the message queued then.
+          refused = true;
+          this.cancelPending = false;
+          this.turnOver = true;
           this.deps.onTurnRefused?.(err instanceof Error ? err.message : String(err), guard);
           return;
         }
@@ -257,9 +272,11 @@ export class MissionSession {
         this.turnRunning = !this.resultSeen;
       } finally {
         this.starting = false;
-        // No prompt went out (session dead, turn refused, start threw): the
-        // stop was meant for this turn and must not reach the next one.
-        if (reply === undefined) this.cancelPending = false;
+        this.turnOver = false;
+        // No prompt went out (session dead, start threw): the stop was meant
+        // for this turn and must not reach the next one. After a refusal only
+        // a stop pressed for the queued message is still held.
+        if (reply === undefined && (!refused || this.queued === 0)) this.cancelPending = false;
       }
       if (reply === undefined) return;
       if (this.cancelPending) {
