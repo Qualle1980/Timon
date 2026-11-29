@@ -34,7 +34,8 @@ test('summarizeTranscript uses a single pass when under the threshold', async ()
       calls.push({ prompt, timeoutMs });
       return 'short summary';
     },
-    { timeoutMs: 30_000, singlePassMaxChars: 100 },
+    // A fixed clock: on the real one a millisecond between deadline and call made it 29999.
+    { timeoutMs: 30_000, singlePassMaxChars: 100, now: () => 1_000 },
   );
   assert.equal(out, 'short summary');
   assert.equal(calls.length, 1);
