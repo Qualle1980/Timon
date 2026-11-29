@@ -293,7 +293,7 @@ function visibleAccounts(viewer: DbViewer | null | undefined): Set<string> {
 export async function collectUsage(viewer: DbViewer | null = null, options?: UsageProbeOptions): Promise<UsageEntry[]> {
   const visible = visibleAccounts(viewer);
   const items = backendCatalog().filter((entry) => !entry.account || visible.has(entry.account.id));
-  const entries = await Promise.all(items.map((item) => bulkProbe(item, options, visible)));
+  const entries = await Promise.all(items.map((item) => bulkProbe(item, options, visible, USAGE_BULK_WAIT_MS, viewer?.id ?? null)));
   return entries.filter((entry, index) => !items[index]!.account || entry.available || entry.error !== undefined
     || entry.reason === USAGE_STILL_MEASURING);
 }
@@ -321,12 +321,15 @@ const lateEntries = new Map<string, { entry: UsageEntry; at: number; startedAt: 
 /** One entry of the bulk list (exported for the tests, which shorten `waitMs`). */
 export function bulkProbe(
   item: CatalogBackend, options: UsageProbeOptions | undefined, visible: ReadonlySet<string>, waitMs = USAGE_BULK_WAIT_MS,
+  viewerId: string | null = null,
 ): Promise<UsageEntry> {
   // Everything that decides whose figures the answer carries is in the key: a
   // row re-registered under the same id with another source or account never
-  // joins (or inherits the late answer of) a probe of the old one.
+  // joins (or inherits the late answer of) a probe of the old one. The viewer
+  // too: a collector may measure with the credentials of whoever asked, so one
+  // user never joins (or inherits the late answer of) another user's probe.
   const key = JSON.stringify([
-    item.id, item.account?.id ?? null, item.usageFrom ?? null,
+    item.id, viewerId, item.account?.id ?? null, item.usageFrom ?? null,
     item.usageFrom ? sourceVisible(item.usageFrom, visible) : null, options?.force === true,
   ]);
   const running = bulkInflight.get(key);

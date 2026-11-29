@@ -125,6 +125,27 @@ test('a stand-in without a time of its own is dated when its probe started, not 
   }
 });
 
+test("one user never joins another user's probe (wrong: a collector measuring with the asker's credentials hands Alice's quota to Bob)", async () => {
+  const { bulkProbe, resetBulkUsage, USAGE_BULK_WAIT_MS } = await import('./usage.js');
+  resetBulkUsage();
+  const keepAlive = setInterval(() => undefined, 1_000);
+  let calls = 0;
+  const remove = registerUsageCollector('acme-plugin', 'per-user-llm', () => { calls += 1; return new Promise(() => undefined); });
+  try {
+    const item = pluginProvider('per-user-llm');
+    await bulkProbe(item, undefined, new Set(), 30, 'alice');
+    await bulkProbe(item, undefined, new Set(), 30, 'bob');
+    assert.equal(calls, 2, "Bob's list runs a probe of its own");
+    await bulkProbe(item, undefined, new Set(), 30, 'alice');
+    assert.equal(calls, 2, 'the same user still joins');
+    assert.equal(USAGE_BULK_WAIT_MS, 5_000);
+  } finally {
+    remove();
+    resetBulkUsage();
+    clearInterval(keepAlive);
+  }
+});
+
 test('a hung collector does not hold back its replacement after an unload, nor a list after a minute (wrong: "still measuring" until restart)', async (t) => {
   const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
   resetBulkUsage();

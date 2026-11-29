@@ -33,10 +33,17 @@ export function usageRisk(usage) {
   return values.length ? Math.max(...values) : null
 }
 
+/** Where a row's readings are stored: a shared row under its source too, so a
+ *  row pointed at another account later starts afresh and never hands the old
+ *  account's last reading or trend to the new one's viewers. */
+export function storageRow(entry) {
+  return entry.sharedWith ? `${entry.backend}@${entry.sharedWith}` : entry.backend
+}
+
 /** A transient probe failure must not erase the last trustworthy reading. */
 export async function preserveLastUsage(ctx, entry, at) {
   const risk = usageRisk(entry.usage)
-  const key = `${LATEST_PREFIX}${entry.backend}`
+  const key = `${LATEST_PREFIX}${storageRow(entry)}`
   if (entry.available && risk !== null) {
     // The provider's read time when it says one (a cached reading keeps the
     // time it was read): a stale entry later shows when the figures were
@@ -122,8 +129,8 @@ async function recordSnapshot(ctx, entries, at, historyDays) {
   const bucket = Math.floor(at / BUCKET_MS) * BUCKET_MS
   for (const entry of entries) {
     if (entry.risk === null || entry.superseded) continue
-    await ctx.storage.kv.set(`${HISTORY_PREFIX}${bucket}:${entry.backend}`, {
-      at, backend: entry.backend, risk: entry.risk,
+    await ctx.storage.kv.set(`${HISTORY_PREFIX}${bucket}:${storageRow(entry)}`, {
+      at, backend: entry.backend, row: storageRow(entry), risk: entry.risk,
     })
   }
   const cutoff = at - historyDays * DAY_MS
@@ -144,7 +151,7 @@ export function historyRows(entries) {
   return new Set(entries
     .filter((entry) => entry.reason !== 'usage_source_unavailable'
       && (entry.available || entry.error !== undefined || entry.reason !== undefined))
-    .map((entry) => entry.backend))
+    .map(storageRow))
 }
 
 export async function readHistory(ctx, visible) {
@@ -152,7 +159,9 @@ export async function readHistory(ctx, visible) {
   for (const row of await ctx.storage.kv.list(HISTORY_PREFIX)) {
     const value = row.value
     if (value && typeof value.at === 'number' && typeof value.backend === 'string' && typeof value.risk === 'number'
-      && visible.has(value.backend)) {
+      // A point stored before rows carried their source has no `row`: a shared
+      // row's old trend no longer matches, and stays out.
+      && visible.has(typeof value.row === 'string' ? value.row : value.backend)) {
       points.push({ at: value.at, backend: value.backend, risk: value.risk })
     }
   }

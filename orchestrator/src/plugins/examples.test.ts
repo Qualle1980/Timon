@@ -117,6 +117,22 @@ test("plugin-quota-monitor: a shared row whose source the caller cannot see has 
   assert.deepEqual([...rows], ['claude', 'flaky', 'codex']);
 });
 
+test("plugin-quota-monitor: a shared row pointed at another account never shows the old account's reading or trend (wrong: Bob sees Alice's quota)", async () => {
+  const values = new Map<string, unknown>();
+  const ctx = { storage: { kv: {
+    get: async (key: string) => values.get(key),
+    set: async (key: string, value: unknown) => { values.set(key, value); },
+    list: async (prefix: string) => [...values].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+  } } };
+  const usage = { windows: { five_hour: { utilization: 77, resets_at: '2026-09-04T18:00:00Z' } }, extra: null };
+  await preserveLastUsage(ctx, { backend: 'team-plan', available: true, usage, sharedWith: 'acct-alice' }, 1000);
+  values.set('history:0:team-plan@acct-alice', { at: 1000, backend: 'team-plan', row: 'team-plan@acct-alice', risk: 77 });
+  const bob = await preserveLastUsage(ctx, { backend: 'team-plan', available: false, usage: null, error: 'rate limited', sharedWith: 'acct-bob' }, 2000);
+  assert.notEqual(bob.state, 'stale', "no fallback on Alice's reading");
+  const rows = historyRows([{ backend: 'team-plan', available: false, usage: null, error: 'rate limited', sharedWith: 'acct-bob' }]);
+  assert.deepEqual(await readHistory(ctx, rows), [], "no point of Alice's trend");
+});
+
 test('plugin-quota-monitor: a shared entry whose source is gone keeps the other entries polling (wrong: "disconnected" stops every gauge)', async () => {
   const values = new Map<string, unknown>();
   const ctx = { storage: { kv: {
