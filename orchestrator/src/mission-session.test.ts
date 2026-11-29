@@ -252,6 +252,32 @@ test('close() during reattach holds nothing: a later cancel reaches the driver p
   assert.deepEqual(driver.log.filter((l) => l === 'cancel'), ['cancel']);
 });
 
+test('a stop after the running turn\'s result but before the queued message started stops that message (wrong: cancel to an ended turn, the message runs)', async () => {
+  let finishA!: () => void;
+  const aDone = new Promise<TurnOutcome>((r) => { finishA = () => r({ stopReason: 'end_turn' }); });
+  const driver = fakeDriver({ prompt: (t) => (t === 'A' ? aDone : new Promise<TurnOutcome>(() => undefined)) });
+  const session = new MissionSession(driver, deps().d);
+  session.begin('A');
+  await settle();
+  session.send('B');
+  session.observeResult(); // A's result goes by, its prompt has not resolved yet
+  await session.cancel();
+  assert.deepEqual(driver.log, ['start', 'prompt:A'], 'nothing is sent to the ended turn');
+  finishA();
+  await settle();
+  assert.deepEqual(driver.log, ['start', 'prompt:A', 'prompt:B', 'cancel']);
+});
+
+test('a stop while a turn runs and another waits stops the running one, not the next (wrong: held for B)', async () => {
+  const driver = fakeDriver({ prompt: () => new Promise<TurnOutcome>(() => undefined) });
+  const session = new MissionSession(driver, deps().d);
+  session.begin('A');
+  await settle();
+  session.send('B');
+  await session.cancel();
+  assert.deepEqual(driver.log, ['start', 'prompt:A', 'cancel']);
+});
+
 test('reattach without a running turn and nothing queued: a stop is spent, the next message runs (wrong: it is cancelled)', async () => {
   let release!: () => void;
   const gate = new Promise<void>((r) => { release = r; });

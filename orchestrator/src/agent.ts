@@ -5019,7 +5019,9 @@ export function interruptAgent(missionId: string): InterruptOutcome {
   // same session. A TASK mission keeps the kill below — its `interrupted` death
   // is what makes the task BLOCKED instead of requeued, and an idle process
   // left behind would be reaped as a replayable `killed`.
-  if (live.session?.speaksProtocol && turnActive && !dbApi.getTaskByMission(missionId)) {
+  // A message still queued counts as a turn: the previous turn's `result` set
+  // turnActive false before it started, and a kill would drop it with the session.
+  if (live.session?.speaksProtocol && (turnActive || live.session.hasQueuedTurn) && !dbApi.getTaskByMission(missionId)) {
     logTurnInterrupted(missionId, { resumable, backend: backendName, turn_active: true });
     void live.session.cancel();
     console.log(

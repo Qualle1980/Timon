@@ -62,6 +62,8 @@ export class MissionSession {
   private cancelPending = false;
   /** A reattach follows a turn still running remotely, until its `result`. */
   private followingTurn = false;
+  /** A turn's prompt is out (or a reattach follows one) and its `result` has not come. */
+  private turnRunning = false;
 
   constructor(
     readonly driver: SessionDriver,
@@ -98,6 +100,7 @@ export class MissionSession {
     // queued meanwhile, and sent once `start` is back.
     this.starting = true;
     this.followingTurn = followTurn;
+    this.turnRunning = followTurn;
     this.run(async () => {
       try {
         await this.driver.start();
@@ -124,6 +127,7 @@ export class MissionSession {
   /** The runner saw a `result` go by. */
   observeResult(): void {
     this.resultSeen = true;
+    this.turnRunning = false;
     // The reattached turn is over: a stop held for it has nothing left to
     // stop and must not pass to a message queued after it. A stop pressed
     // from now on is held for that message.
@@ -195,6 +199,9 @@ export class MissionSession {
     // a cancel now would reach a driver with nothing to stop, and the turn
     // would then run to its end. It is kept and sent right after the prompt.
     if (this.starting) { this.cancelPending = true; return; }
+    // The last turn already ended (its `result` went by) and the next message
+    // waits in the queue: the stop is for that message, held the same way.
+    if (!this.turnRunning && this.queued > 0) { this.cancelPending = true; return; }
     try {
       await this.driver.cancel();
     } catch {
@@ -230,6 +237,7 @@ export class MissionSession {
         }
         this.deps.onTurnStart(guard);
         reply = this.driver.prompt(text, images);
+        this.turnRunning = true;
       } finally {
         this.starting = false;
         // No prompt went out (session dead, turn refused, start threw): the
@@ -238,7 +246,12 @@ export class MissionSession {
       }
       if (reply === undefined) return;
       if (this.cancelPending) { this.cancelPending = false; void this.cancel(); }
-      const outcome = await reply;
+      let outcome: TurnOutcome;
+      try {
+        outcome = await reply;
+      } finally {
+        this.turnRunning = false;
+      }
       if (this.dead) return;
       // ACP resolves with stopReason 'error' when session/prompt was rejected
       // while the transport stayed alive — that is not a successful handoff.
