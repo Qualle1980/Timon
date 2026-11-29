@@ -182,6 +182,13 @@ test('a collector rejecting with null or a string fails its own row only (wrong:
     assert.equal(typeof nullRow.error, 'string');
     const textRow = await collectUsageFor(pluginProvider('text-reject-llm'));
     assert.equal(textRow.error, 'busy');
+    const removeOdd = registerUsageCollector('acme-plugin', 'odd-reject-llm', () => Promise.reject(Object.create(null)));
+    try {
+      const oddRow = await collectUsageFor(pluginProvider('odd-reject-llm'));
+      assert.equal(oddRow.error, 'usage probe failed', 'an object without toString is still a row error');
+    } finally {
+      removeOdd();
+    }
   } finally {
     removeNull();
     removeText();
