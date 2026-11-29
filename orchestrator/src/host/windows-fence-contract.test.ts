@@ -224,7 +224,7 @@ test('encode refuses a path problem in program, cwd, rw and ro', () => {
 });
 
 test('encode refuses a writable root that exposes a protected path', () => {
-  refusal(() => encodeWinfenceRun({ ...fullRun(), rw: ['C:\\TimonTest'] }, PROTECTED), 'protected_exposed');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), rw: ['C:\\TimonTest'], ro: [] }, PROTECTED), 'protected_exposed');
 });
 
 test('encode refuses an env name from WINFENCE_ENV_NEVER, case-insensitively and by prefix', () => {
@@ -262,7 +262,21 @@ test('encode refuses a cwd under no rw or ro root', () => {
   refusal(() => encodeWinfenceRun({ ...fullRun(), cwd: 'C:\\TimonTest\\elsewhere' }, PROTECTED), 'wire_malformed');
 });
 
+test('encode refuses a ro root equal to or under a rw root (wrong: the ro folder inherits the write ACE and is writable)', () => {
+  refusal(() => encodeWinfenceRun({ ...fullRun(), ro: ['C:\\TimonTest\\w1\\repo\\docs'] }, PROTECTED), 'ro_under_rw');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), ro: ['c:/timontest/W1/tmp'] }, PROTECTED), 'ro_under_rw');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), mode: 'job', capabilitySid: null, ro: ['C:\\TimonTest\\w1\\repo\\docs'] }, PROTECTED), 'ro_under_rw');
+  // the other way round stays allowed: a rw root inside a ro root is writable by design
+  const nested = { ...fullRun(), ro: ['C:\\TimonTest\\w1'] };
+  assert.deepEqual(decodeWinfenceRun(encodeWinfenceRun(nested, PROTECTED)).ro, ['C:\\TimonTest\\w1']);
+});
+
 // 8. Decode refusals --------------------------------------------------------
+
+test('decode refuses a ro root under a rw root', () => {
+  const fields = GOLDEN_FIELDS.map((f) => (f === 'C:\\TimonTest\\bin' ? 'C:\\TimonTest\\w1\\repo\\docs' : f));
+  refusal(() => decodeWinfenceRun(wire(fields)), 'ro_under_rw');
+});
 
 test('decode refuses a truncated buffer (wrong: a cut-off request read as a shorter valid one)', () => {
   const bytes = encodeWinfenceRun(fullRun(), PROTECTED);

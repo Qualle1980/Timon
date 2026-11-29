@@ -17,7 +17,7 @@ export const WINFENCE_MAX_REQUEST_BYTES = 64 * 1024;
 export type WinfenceContractCode =
   | 'path_relative' | 'path_unc' | 'path_device' | 'path_stream' | 'path_dotdot' | 'path_trailing'
   | 'path_short_name' | 'path_nul' | 'protected_exposed' | 'env_forbidden' | 'limits_invalid'
-  | 'sid_forbidden' | 'sid_malformed' | 'too_large' | 'wire_malformed';
+  | 'sid_forbidden' | 'sid_malformed' | 'too_large' | 'wire_malformed' | 'ro_under_rw';
 
 export class WinfenceContractError extends Error {
   readonly code: WinfenceContractCode;
@@ -241,6 +241,13 @@ function checkRun(run: WinfenceRun): void {
   checkPath('cwd', run.cwd);
   for (const p of run.rw) checkPath('rw', p);
   for (const p of run.ro) checkPath('ro', p);
+  // A read-only root must stay read-only even beneath a writable one. On Windows
+  // a child folder inherits the parent's write ACE, and the helper sets no
+  // explicit deny-write ACE yet, so this shape fails closed until it does.
+  for (const ro of run.ro) {
+    const parent = run.rw.find((rw) => isUnderWinPath(ro, rw));
+    if (parent !== undefined) fail('ro_under_rw', `read-only root ${ro} lies under writable root ${parent}`);
+  }
   if (![...run.rw, ...run.ro].some((root) => isUnderWinPath(run.cwd, root))) {
     fail('wire_malformed', 'cwd lies under no rw or ro root');
   }
