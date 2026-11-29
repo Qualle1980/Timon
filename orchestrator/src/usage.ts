@@ -377,7 +377,9 @@ export function bulkProbe(
   // The reading's own time first (a collector answering from its cache), else
   // when its probe STARTED: the sample is at least that old, and a reading a
   // later probe stored meanwhile is newer.
-  const fallback = late
+  // Only figures stand in: an old "not signed in" or error would stop the
+  // widget polling right after the owner signed in; "still measuring" keeps it.
+  const fallback = late && late.entry.available
     ? { ...late.entry, readAt: late.entry.readAt ?? late.entry.usage?.read_at ?? new Date(late.startedAt).toISOString() }
     : undefined;
   return withinBulkWait(probe, item, waitMs, fallback);

@@ -203,6 +203,29 @@ test('a collector rejecting with null or a string fails its own row only (wrong:
   }
 });
 
+test('an old "not signed in" never stands in for a running probe (wrong: after signing in the widget stops polling on the old answer)', async () => {
+  const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
+  resetBulkUsage();
+  const item = pluginProvider('signin-llm');
+  let signedIn = false;
+  const remove = registerUsageCollector('acme-plugin', 'signin-llm', async () => {
+    if (!signedIn) throw new Error('signed out');
+    await new Promise((r) => setTimeout(r, 200));
+    return { windows: { week: { utilization: 5, resets_at: null } }, extra: null };
+  });
+  const keepAlive = setInterval(() => undefined, 1_000);
+  try {
+    assert.equal((await bulkProbe(item, undefined, new Set(), 50)).error, 'signed out');
+    signedIn = true;
+    const next = await bulkProbe(item, undefined, new Set(), 50);
+    assert.equal(next.reason, USAGE_STILL_MEASURING, 'the old error does not stand in');
+  } finally {
+    remove();
+    resetBulkUsage();
+    clearInterval(keepAlive);
+  }
+});
+
 test('a hung collector does not hold back its replacement after an unload, nor a list after a minute (wrong: "still measuring" until restart)', async (t) => {
   const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
   resetBulkUsage();
