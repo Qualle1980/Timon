@@ -283,11 +283,15 @@ function checkRun(run: WinfenceRun): void {
   for (const p of run.rw) checkPath('rw', p);
   for (const p of run.ro) checkPath('ro', p);
   // A read-only root must stay read-only even beneath a writable one. On Windows
-  // a child folder inherits the parent's write ACE, and the helper sets no
-  // explicit deny-write ACE yet, so this shape fails closed until it does.
-  for (const ro of run.ro) {
-    const parent = run.rw.find((rw) => isUnderWinPath(ro, rw));
-    if (parent !== undefined) fail('ro_under_rw', `read-only root ${ro} lies under writable root ${parent}`);
+  // a child folder inherits the parent's write ACE. Mode 'job' guards no file
+  // and refuses this shape; under 'job+write-guard' the launcher starts it only
+  // when the ro root holds the deny-write ACE `timon-winfence acl --apply` sets
+  // for the capability SID (native/timon-winfence/src/job.rs).
+  if (run.mode === 'job') {
+    for (const ro of run.ro) {
+      const parent = run.rw.find((rw) => isUnderWinPath(ro, rw));
+      if (parent !== undefined) fail('ro_under_rw', `read-only root ${ro} lies under writable root ${parent}`);
+    }
   }
   if (![...run.rw, ...run.ro].some((root) => isUnderWinPath(run.cwd, root))) {
     fail('wire_malformed', 'cwd lies under no rw or ro root');

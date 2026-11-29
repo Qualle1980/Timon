@@ -263,10 +263,14 @@ test('encode refuses a cwd under no rw or ro root', () => {
   refusal(() => encodeWinfenceRun({ ...fullRun(), cwd: 'C:\\TimonTest\\elsewhere' }, PROTECTED), 'wire_malformed');
 });
 
-test('encode refuses a ro root equal to or under a rw root (wrong: the ro folder inherits the write ACE and is writable)', () => {
-  refusal(() => encodeWinfenceRun({ ...fullRun(), ro: ['C:\\TimonTest\\w1\\repo\\docs'] }, PROTECTED), 'ro_under_rw');
-  refusal(() => encodeWinfenceRun({ ...fullRun(), ro: ['c:/timontest/W1/tmp'] }, PROTECTED), 'ro_under_rw');
-  refusal(() => encodeWinfenceRun({ ...fullRun(), mode: 'job', capabilitySid: null, ro: ['C:\\TimonTest\\w1\\repo\\docs'] }, PROTECTED), 'ro_under_rw');
+test('mode job refuses a ro root equal to or under a rw root (wrong: the ro folder inherits the write ACE and is writable)', () => {
+  const job = { ...fullRun(), mode: 'job' as const, capabilitySid: null };
+  refusal(() => encodeWinfenceRun({ ...job, ro: ['C:\\TimonTest\\w1\\repo\\docs'] }, PROTECTED), 'ro_under_rw');
+  refusal(() => encodeWinfenceRun({ ...job, ro: ['c:/timontest/W1/tmp'] }, PROTECTED), 'ro_under_rw');
+  // Under the write guard the shape crosses the wire: the launcher demands the
+  // deny-write ACE on the ro root before it starts anything (native tests/token.rs).
+  const guarded = { ...fullRun(), ro: ['C:\\TimonTest\\w1\\repo\\docs'] };
+  assert.deepEqual(decodeP(encodeWinfenceRun(guarded, PROTECTED)).ro, ['C:\\TimonTest\\w1\\repo\\docs']);
   // the other way round stays allowed: a rw root inside a ro root is writable by design
   const nested = { ...fullRun(), ro: ['C:\\TimonTest\\w1'] };
   assert.deepEqual(decodeP(encodeWinfenceRun(nested, PROTECTED)).ro, ['C:\\TimonTest\\w1']);
@@ -388,9 +392,11 @@ test('capabilitySidFor refuses a scope with a lone surrogate (wrong: work-\\uD80
 
 // 8. Decode refusals --------------------------------------------------------
 
-test('decode refuses a ro root under a rw root', () => {
+test('decode refuses a ro root under a rw root in mode job, and reads it under the write guard', () => {
   const fields = GOLDEN_FIELDS.map((f) => (f === 'C:\\TimonTest\\bin' ? 'C:\\TimonTest\\w1\\repo\\docs' : f));
-  refusal(() => decodeP(wire(fields)), 'ro_under_rw');
+  const job = fields.map((f) => (f === 'job+write-guard' ? 'job' : f === 'S-1-5-21-1-2-3-4' ? '' : f));
+  refusal(() => decodeP(wire(job)), 'ro_under_rw');
+  assert.deepEqual(decodeP(wire(fields)).ro, ['C:\\TimonTest\\w1\\repo\\docs']);
 });
 
 test('decode refuses a truncated buffer (wrong: a cut-off request read as a shorter valid one)', () => {

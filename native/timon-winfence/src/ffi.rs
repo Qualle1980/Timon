@@ -151,6 +151,7 @@ pub struct JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
 #[link(name = "kernel32")]
 extern "system" {
     pub fn GetLastError() -> DWORD;
+    pub fn SetLastError(code: DWORD);
     pub fn CloseHandle(h: HANDLE) -> BOOL;
     pub fn GetCurrentProcess() -> HANDLE;
     pub fn GetCurrentProcessId() -> DWORD;
@@ -200,6 +201,275 @@ extern "system" {
     pub fn TerminateProcess(process: HANDLE, code: u32) -> BOOL;
     pub fn WaitForSingleObject(h: HANDLE, ms: DWORD) -> DWORD;
     pub fn GetExitCodeProcess(process: HANDLE, code: *mut DWORD) -> BOOL;
+
+    pub fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    pub fn CreateFileW(name: *const u16, access: DWORD, share: DWORD, security: *mut c_void, disposition: DWORD, flags: DWORD,
+        template: HANDLE) -> HANDLE;
+    pub fn GetFileInformationByHandle(file: HANDLE, info: *mut BY_HANDLE_FILE_INFORMATION) -> BOOL;
+    pub fn GetFinalPathNameByHandleW(file: HANDLE, buf: *mut u16, size: DWORD, flags: DWORD) -> DWORD;
+    pub fn WriteFile(file: HANDLE, buf: *const u8, len: DWORD, written: *mut DWORD, overlapped: *mut c_void) -> BOOL;
+    pub fn DeleteFileW(name: *const u16) -> BOOL;
+    pub fn MoveFileExW(from: *const u16, to: *const u16, flags: DWORD) -> BOOL;
+    pub fn CreateHardLinkW(link: *const u16, existing: *const u16, security: *mut c_void) -> BOOL;
+    pub fn CreateDirectoryW(name: *const u16, security: *mut c_void) -> BOOL;
+    pub fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
+    pub fn CreateNamedPipeW(name: *const u16, open_mode: DWORD, pipe_mode: DWORD, instances: DWORD, out_size: DWORD, in_size: DWORD,
+        timeout: DWORD, security: *mut c_void) -> HANDLE;
+    pub fn CreateToolhelp32Snapshot(flags: DWORD, pid: DWORD) -> HANDLE;
+    pub fn Process32FirstW(snapshot: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
+    pub fn Process32NextW(snapshot: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
+}
+
+// Files, processes and tokens (slice 4: the write guard) ----------------------
+
+pub type PSID = *mut c_void;
+pub type HKEY = *mut c_void;
+
+pub const GENERIC_READ: DWORD = 0x8000_0000;
+pub const GENERIC_WRITE: DWORD = 0x4000_0000;
+pub const GENERIC_ALL: DWORD = 0x1000_0000;
+pub const DELETE: DWORD = 0x0001_0000;
+pub const READ_CONTROL: DWORD = 0x0002_0000;
+pub const WRITE_DAC: DWORD = 0x0004_0000;
+pub const WRITE_OWNER: DWORD = 0x0008_0000;
+pub const SYNCHRONIZE: DWORD = 0x0010_0000;
+
+pub const FILE_READ_DATA: DWORD = 0x0001;
+pub const FILE_WRITE_DATA: DWORD = 0x0002;
+pub const FILE_APPEND_DATA: DWORD = 0x0004;
+pub const FILE_WRITE_EA: DWORD = 0x0010;
+pub const FILE_DELETE_CHILD: DWORD = 0x0040;
+pub const FILE_READ_ATTRIBUTES: DWORD = 0x0080;
+pub const FILE_WRITE_ATTRIBUTES: DWORD = 0x0100;
+/// What icacls calls Modify (M): read, write, execute, delete; not DELETE_CHILD nor WRITE_DAC.
+pub const FILE_MODIFY: DWORD = 0x0013_01BF;
+/// Every right that changes a file or folder, its name, its security or its children.
+pub const FILE_ANY_WRITE: DWORD =
+    FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER;
+
+pub const FILE_SHARE_ALL: DWORD = 0x7;
+pub const CREATE_NEW: DWORD = 1;
+pub const OPEN_EXISTING: DWORD = 3;
+pub const FILE_FLAG_BACKUP_SEMANTICS: DWORD = 0x0200_0000;
+pub const FILE_FLAG_OPEN_REPARSE_POINT: DWORD = 0x0020_0000;
+pub const FILE_FLAG_DELETE_ON_CLOSE: DWORD = 0x0400_0000;
+pub const FILE_ATTRIBUTE_DIRECTORY: DWORD = 0x10;
+pub const FILE_ATTRIBUTE_REPARSE_POINT: DWORD = 0x400;
+pub const FILE_NAME_NORMALIZED: DWORD = 0x0;
+pub const MOVEFILE_REPLACE_EXISTING: DWORD = 0x1;
+
+pub const PROCESS_TERMINATE: DWORD = 0x0001;
+pub const PROCESS_CREATE_THREAD: DWORD = 0x0002;
+pub const PROCESS_VM_OPERATION: DWORD = 0x0008;
+pub const PROCESS_VM_READ: DWORD = 0x0010;
+pub const PROCESS_VM_WRITE: DWORD = 0x0020;
+pub const PROCESS_DUP_HANDLE: DWORD = 0x0040;
+pub const PROCESS_SET_INFORMATION: DWORD = 0x0200;
+pub const PROCESS_QUERY_INFORMATION: DWORD = 0x0400;
+pub const PROCESS_SUSPEND_RESUME: DWORD = 0x0800;
+pub const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
+pub const TH32CS_SNAPPROCESS: DWORD = 0x2;
+
+pub const TOKEN_ASSIGN_PRIMARY: DWORD = 0x0001;
+pub const TOKEN_DUPLICATE: DWORD = 0x0002;
+pub const TOKEN_IMPERSONATE: DWORD = 0x0004;
+pub const TOKEN_QUERY: DWORD = 0x0008;
+pub const TOKEN_ADJUST_PRIVILEGES: DWORD = 0x0020;
+pub const TOKEN_ADJUST_GROUPS: DWORD = 0x0040;
+pub const TOKEN_ADJUST_DEFAULT: DWORD = 0x0080;
+
+pub const TOKEN_USER_CLASS: DWORD = 1;
+pub const TOKEN_GROUPS_CLASS: DWORD = 2;
+pub const TOKEN_DEFAULT_DACL_CLASS: DWORD = 6;
+pub const TOKEN_RESTRICTED_SIDS_CLASS: DWORD = 11;
+pub const SE_GROUP_LOGON_ID: DWORD = 0xC000_0000;
+
+pub const DISABLE_MAX_PRIVILEGE: DWORD = 0x1;
+pub const LUA_TOKEN: DWORD = 0x4;
+pub const WRITE_RESTRICTED: DWORD = 0x8;
+
+pub const TOKEN_INTEGRITY_LEVEL_CLASS: DWORD = 25;
+pub const SE_GROUP_INTEGRITY: DWORD = 0x20;
+pub const SECURITY_IMPERSONATION: DWORD = 2;
+pub const TOKEN_TYPE_IMPERSONATION: DWORD = 2;
+/// Low mandatory level.
+pub const LOW_INTEGRITY_SID: &str = "S-1-16-4096";
+/// A no-write-up Low label that files and folders below inherit.
+pub const LOW_LABEL_SDDL: &str = "S:(ML;OICI;NW;;;LW)";
+
+pub const SE_FILE_OBJECT: DWORD = 1;
+pub const SE_KERNEL_OBJECT: DWORD = 6;
+pub const PIPE_ACCESS_INBOUND: DWORD = 0x1;
+pub const FILE_FLAG_FIRST_PIPE_INSTANCE: DWORD = 0x0008_0000;
+pub const DACL_SECURITY_INFORMATION: DWORD = 0x4;
+pub const LABEL_SECURITY_INFORMATION: DWORD = 0x10;
+pub const PROTECTED_DACL_SECURITY_INFORMATION: DWORD = 0x8000_0000;
+pub const UNPROTECTED_DACL_SECURITY_INFORMATION: DWORD = 0x2000_0000;
+pub const SE_DACL_PROTECTED: u16 = 0x1000;
+pub const SDDL_REVISION_1: DWORD = 1;
+
+pub const GRANT_ACCESS: DWORD = 1;
+pub const DENY_ACCESS: DWORD = 3;
+pub const NO_INHERITANCE: DWORD = 0;
+pub const OBJECT_INHERIT_ACE: DWORD = 0x1;
+pub const CONTAINER_INHERIT_ACE: DWORD = 0x2;
+pub const INHERITED_ACE: u8 = 0x10;
+pub const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+pub const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+pub const TRUSTEE_IS_SID: DWORD = 0;
+
+pub const HKEY_CURRENT_USER: HKEY = 0x8000_0001u32 as i32 as isize as HKEY;
+pub const KEY_SET_VALUE: DWORD = 0x0002;
+pub const KEY_CREATE_SUB_KEY: DWORD = 0x0004;
+pub const REG_SZ: DWORD = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct BY_HANDLE_FILE_INFORMATION {
+    pub dwFileAttributes: DWORD,
+    pub ftCreationTime: [DWORD; 2],
+    pub ftLastAccessTime: [DWORD; 2],
+    pub ftLastWriteTime: [DWORD; 2],
+    pub dwVolumeSerialNumber: DWORD,
+    pub nFileSizeHigh: DWORD,
+    pub nFileSizeLow: DWORD,
+    pub nNumberOfLinks: DWORD,
+    pub nFileIndexHigh: DWORD,
+    pub nFileIndexLow: DWORD,
+}
+
+#[repr(C)]
+pub struct PROCESSENTRY32W {
+    pub dwSize: DWORD,
+    pub cntUsage: DWORD,
+    pub th32ProcessID: DWORD,
+    pub th32DefaultHeapID: usize,
+    pub th32ModuleID: DWORD,
+    pub cntThreads: DWORD,
+    pub th32ParentProcessID: DWORD,
+    pub pcPriClassBase: i32,
+    pub dwFlags: DWORD,
+    pub szExeFile: [u16; 260],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SID_AND_ATTRIBUTES {
+    pub Sid: PSID,
+    pub Attributes: DWORD,
+}
+
+#[repr(C)]
+pub struct TOKEN_MANDATORY_LABEL {
+    pub Label: SID_AND_ATTRIBUTES,
+}
+
+#[repr(C)]
+pub struct TOKEN_DEFAULT_DACL {
+    pub DefaultDacl: *mut ACL,
+}
+
+#[repr(C)]
+pub struct ACL {
+    pub AclRevision: u8,
+    pub Sbz1: u8,
+    pub AclSize: u16,
+    pub AceCount: u16,
+    pub Sbz2: u16,
+}
+
+/// ACCESS_ALLOWED_ACE and ACCESS_DENIED_ACE share this head; the SID starts at SidStart.
+#[repr(C)]
+pub struct ACCESS_ACE {
+    pub AceType: u8,
+    pub AceFlags: u8,
+    pub AceSize: u16,
+    pub Mask: DWORD,
+    pub SidStart: DWORD,
+}
+
+#[repr(C)]
+pub struct TRUSTEE_W {
+    pub pMultipleTrustee: *mut TRUSTEE_W,
+    pub MultipleTrusteeOperation: DWORD,
+    pub TrusteeForm: DWORD,
+    pub TrusteeType: DWORD,
+    pub ptstrName: *mut u16,
+}
+
+#[repr(C)]
+pub struct EXPLICIT_ACCESS_W {
+    pub grfAccessPermissions: DWORD,
+    pub grfAccessMode: DWORD,
+    pub grfInheritance: DWORD,
+    pub Trustee: TRUSTEE_W,
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    pub fn OpenProcessToken(process: HANDLE, access: DWORD, token: *mut HANDLE) -> BOOL;
+    pub fn GetTokenInformation(token: HANDLE, class: DWORD, info: *mut c_void, len: DWORD, ret: *mut DWORD) -> BOOL;
+    pub fn SetTokenInformation(token: HANDLE, class: DWORD, info: *mut c_void, len: DWORD) -> BOOL;
+    pub fn CreateRestrictedToken(
+        existing: HANDLE,
+        flags: DWORD,
+        disable_count: DWORD,
+        disable: *const SID_AND_ATTRIBUTES,
+        delete_count: DWORD,
+        delete: *const c_void,
+        restrict_count: DWORD,
+        restrict: *const SID_AND_ATTRIBUTES,
+        new_token: *mut HANDLE,
+    ) -> BOOL;
+    pub fn ConvertStringSidToSidW(text: *const u16, sid: *mut PSID) -> BOOL;
+    pub fn ConvertSidToStringSidW(sid: PSID, text: *mut *mut u16) -> BOOL;
+    pub fn EqualSid(a: PSID, b: PSID) -> BOOL;
+    pub fn IsValidSid(sid: PSID) -> BOOL;
+    pub fn CreateProcessAsUserW(
+        token: HANDLE,
+        application: *const u16,
+        command_line: *mut u16,
+        process_attributes: *mut c_void,
+        thread_attributes: *mut c_void,
+        inherit_handles: BOOL,
+        flags: DWORD,
+        environment: *mut c_void,
+        current_directory: *const u16,
+        startup_info: *mut STARTUPINFOW,
+        process_information: *mut PROCESS_INFORMATION,
+    ) -> BOOL;
+    pub fn GetNamedSecurityInfoW(
+        name: *const u16,
+        kind: DWORD,
+        info: DWORD,
+        owner: *mut PSID,
+        group: *mut PSID,
+        dacl: *mut *mut ACL,
+        sacl: *mut *mut ACL,
+        descriptor: *mut *mut c_void,
+    ) -> DWORD;
+    pub fn SetNamedSecurityInfoW(name: *mut u16, kind: DWORD, info: DWORD, owner: PSID, group: PSID, dacl: *mut ACL, sacl: *mut ACL) -> DWORD;
+    pub fn SetEntriesInAclW(count: u32, entries: *const EXPLICIT_ACCESS_W, old: *mut ACL, new: *mut *mut ACL) -> DWORD;
+    pub fn ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor: *mut c_void, revision: DWORD, info: DWORD,
+        text: *mut *mut u16, len: *mut u32) -> BOOL;
+    pub fn ConvertStringSecurityDescriptorToSecurityDescriptorW(text: *const u16, revision: DWORD, descriptor: *mut *mut c_void,
+        len: *mut u32) -> BOOL;
+    pub fn GetSecurityDescriptorDacl(descriptor: *mut c_void, present: *mut BOOL, dacl: *mut *mut ACL, defaulted: *mut BOOL) -> BOOL;
+    pub fn GetSecurityDescriptorControl(descriptor: *mut c_void, control: *mut u16, revision: *mut DWORD) -> BOOL;
+    pub fn GetSecurityDescriptorSacl(descriptor: *mut c_void, present: *mut BOOL, sacl: *mut *mut ACL, defaulted: *mut BOOL) -> BOOL;
+    pub fn GetLengthSid(sid: PSID) -> DWORD;
+    pub fn GetSecurityInfo(handle: HANDLE, kind: DWORD, info: DWORD, owner: *mut PSID, group: *mut PSID, dacl: *mut *mut ACL,
+        sacl: *mut *mut ACL, descriptor: *mut *mut c_void) -> DWORD;
+    pub fn SetSecurityInfo(handle: HANDLE, kind: DWORD, info: DWORD, owner: PSID, group: PSID, dacl: *mut ACL, sacl: *mut ACL) -> DWORD;
+    pub fn DuplicateTokenEx(existing: HANDLE, access: DWORD, attributes: *mut c_void, level: DWORD, kind: DWORD, new_token: *mut HANDLE) -> BOOL;
+    pub fn SetThreadToken(thread: *mut HANDLE, token: HANDLE) -> BOOL;
+    pub fn RevertToSelf() -> BOOL;
+    pub fn GetAce(acl: *mut ACL, index: DWORD, ace: *mut *mut c_void) -> BOOL;
+    pub fn RegOpenKeyExW(key: HKEY, sub_key: *const u16, options: DWORD, sam: DWORD, result: *mut HKEY) -> i32;
+    pub fn RegCreateKeyExW(key: HKEY, sub_key: *const u16, reserved: DWORD, class: *mut u16, options: DWORD, sam: DWORD,
+        security: *mut c_void, result: *mut HKEY, disposition: *mut DWORD) -> i32;
+    pub fn RegSetValueExW(key: HKEY, name: *const u16, reserved: DWORD, kind: DWORD, data: *const u8, len: DWORD) -> i32;
+    pub fn RegCloseKey(key: HKEY) -> i32;
 }
 
 #[cfg(test)]
@@ -216,5 +486,11 @@ mod tests {
         assert_eq!(size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>(), 64);
         assert_eq!(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(), 144);
         assert_eq!(size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>(), 48);
+        assert_eq!(size_of::<BY_HANDLE_FILE_INFORMATION>(), 52);
+        assert_eq!(size_of::<PROCESSENTRY32W>(), 568);
+        assert_eq!(size_of::<SID_AND_ATTRIBUTES>(), 16);
+        assert_eq!(size_of::<ACL>(), 8);
+        assert_eq!(size_of::<TRUSTEE_W>(), 32);
+        assert_eq!(size_of::<EXPLICIT_ACCESS_W>(), 48);
     }
 }

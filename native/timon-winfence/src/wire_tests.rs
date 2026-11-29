@@ -79,12 +79,21 @@ fn writes_back_the_golden_bytes() {
 }
 
 #[test]
-fn refuses_a_read_only_root_under_a_writable_root() {
-    // Wrong: a ro folder inherits the write ACE of its rw parent (plan addendum of 29.11.).
-    assert_eq!(code(&with(|f| set(f, "ro", "C:\\TimonTest\\w1\\repo\\docs"))), "ro_under_rw");
-    assert_eq!(code(&with(|f| set(f, "ro", "C:\\TIMONTEST\\W1\\TMP"))), "ro_under_rw");
+fn refuses_a_read_only_root_under_a_writable_root_in_mode_job() {
+    // Wrong: a ro folder inherits the write ACE of its rw parent (plan addendum of 29.11.);
+    // mode `job` sets no deny ACE, so the shape stays refused there.
+    let job = |ro: &'static str| with(move |f| {
+        set(f, "mode", "job");
+        set(f, "cap", "");
+        set(f, "ro", ro);
+    });
+    assert_eq!(code(&job("C:\\TimonTest\\w1\\repo\\docs")), "ro_under_rw");
+    assert_eq!(code(&job("C:\\TIMONTEST\\W1\\TMP")), "ro_under_rw");
     // A sibling with the same prefix is not beneath it.
-    assert_eq!(code(&with(|f| set(f, "ro", "C:\\TimonTest\\w1\\repository"))), "ok");
+    assert_eq!(code(&job("C:\\TimonTest\\w1\\repository")), "ok");
+    // Under the write guard the reader lets it through: the launcher then
+    // demands the deny-write ACE before it starts anything (tests/token.rs).
+    assert_eq!(code(&with(|f| set(f, "ro", "C:\\TimonTest\\w1\\repo\\docs"))), "ok");
 }
 
 #[test]

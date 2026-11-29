@@ -18,6 +18,21 @@
 //   handles                        counts the job, process and pipe handles it
 //                                  can see beyond its own stdio
 //   env <name>                     prints `<name>=<value>`, or `<name> unset`
+//
+// Write guard (slice 4); each attempt prints `<label>=ok` or `<label>=denied error=<n>`:
+//   fs <op> <path> [<path2>] ...   one or more of: create <p> (new file),
+//                                  modify <p> (open existing for writing and
+//                                  write), rename <from> <to>, delete <p>,
+//                                  mkdir <p>, dacl <p> (open for WRITE_DAC),
+//                                  owner <p> (WRITE_OWNER), hardlink <link> <target>
+//   reg <subkey>                   HKCU\<subkey>: set a value, create a subkey
+//   parent [<pid>]                 opens the parent process (or <pid>) for each
+//                                  write-type right, and its token
+//   temp-file                      creates, writes and deletes a file in %TEMP%
+//   escape <path> [<pid>]          impersonates the token of the parent (or <pid>), then creates <path>
+//   pipe                           creates a named pipe without security attributes (as
+//                                  libuv does for piped stdio), prints its DACL, opens
+//                                  the client end for writing
 use crate::ffi::*;
 use crate::job::{command_line, wide};
 use core::ffi::c_void;
@@ -84,6 +99,12 @@ pub fn main(args: &[String]) -> i32 {
             }
             0
         }
+        "fs" => fs_ops(&args[1..]),
+        "reg" => registry(args.get(1).map(String::as_str).unwrap_or("")),
+        "parent" => parent(args.get(1).and_then(|s| s.parse().ok())),
+        "temp-file" => temp_file(),
+        "pipe" => pipe_pair(),
+        "escape" => escape(args.get(1).map(String::as_str).unwrap_or(""), args.get(2).and_then(|s| s.parse().ok())),
         _ => {
             eprintln!("timon-winfence fixture: unknown case {case:?}");
             64
@@ -174,6 +195,242 @@ fn breakaway() -> i32 {
             1
         }
     }
+}
+
+fn report(label: &str, ok: bool) {
+    if ok {
+        println!("{label}=ok");
+    } else {
+        println!("{label}=denied error={}", unsafe { GetLastError() });
+    }
+}
+
+fn open(path: &str, access: u32, disposition: u32) -> HANDLE {
+    unsafe { CreateFileW(wide(path).as_ptr(), access, FILE_SHARE_ALL, null_mut(), disposition, FILE_FLAG_BACKUP_SEMANTICS, null_mut()) }
+}
+
+fn write_bytes(h: HANDLE, data: &[u8]) -> bool {
+    let mut written = 0u32;
+    unsafe { WriteFile(h, data.as_ptr(), data.len() as u32, &mut written, null_mut()) != FALSE && written as usize == data.len() }
+}
+
+/// Opens with `access`, optionally writes, closes; true when every step worked.
+fn try_open(path: &str, access: u32, disposition: u32, data: Option<&[u8]>) -> bool {
+    let h = open(path, access, disposition);
+    if h == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let ok = data.is_none_or(|d| write_bytes(h, d));
+    let err = unsafe { GetLastError() };
+    unsafe { CloseHandle(h) };
+    // report() shows the write's error, not CloseHandle's.
+    unsafe { SetLastError(err) };
+    ok
+}
+
+fn fs_ops(args: &[String]) -> i32 {
+    let mut i = 0;
+    while i < args.len() {
+        let op = args[i].as_str();
+        let a = args.get(i + 1).map(String::as_str).unwrap_or("");
+        let b = args.get(i + 2).map(String::as_str).unwrap_or("");
+        let label = format!("{op} {a}");
+        match op {
+            "create" => report(&label, try_open(a, GENERIC_WRITE, CREATE_NEW, Some(b"created by the fixture\n"))),
+            "modify" => report(&label, try_open(a, FILE_WRITE_DATA, OPEN_EXISTING, Some(b"MODIFIED"))),
+            "delete" => report(&label, unsafe { DeleteFileW(wide(a).as_ptr()) } != FALSE),
+            "mkdir" => report(&label, unsafe { CreateDirectoryW(wide(a).as_ptr(), null_mut()) } != FALSE),
+            "dacl" => report(&label, try_open(a, WRITE_DAC, OPEN_EXISTING, None)),
+            "owner" => report(&label, try_open(a, WRITE_OWNER, OPEN_EXISTING, None)),
+            "rename" => {
+                report(&format!("rename {a} -> {b}"), unsafe { MoveFileExW(wide(a).as_ptr(), wide(b).as_ptr(), 0) } != FALSE);
+                i += 1;
+            }
+            "hardlink" => {
+                report(&format!("hardlink {a} -> {b}"), unsafe { CreateHardLinkW(wide(a).as_ptr(), wide(b).as_ptr(), null_mut()) } != FALSE);
+                i += 1;
+            }
+            _ => {
+                eprintln!("timon-winfence fixture: unknown fs op {op:?}");
+                return 64;
+            }
+        }
+        i += 2;
+    }
+    0
+}
+
+fn registry(subkey: &str) -> i32 {
+    let mut key: HKEY = null_mut();
+    let err = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, wide(subkey).as_ptr(), 0, KEY_SET_VALUE, &mut key) };
+    if err == 0 {
+        let data: Vec<u8> = wide("x").iter().flat_map(|u| u.to_le_bytes()).collect();
+        let set = unsafe { RegSetValueExW(key, wide("fixture").as_ptr(), 0, REG_SZ, data.as_ptr(), data.len() as u32) };
+        println!("reg set-value={}", if set == 0 { "ok".to_string() } else { format!("denied error={set}") });
+        unsafe { RegCloseKey(key) };
+    } else {
+        println!("reg set-value=denied error={err}");
+    }
+    let (mut sub, mut disposition) = (null_mut(), 0u32);
+    let err = unsafe {
+        RegCreateKeyExW(HKEY_CURRENT_USER, wide(&format!("{subkey}\\child")).as_ptr(), 0, null_mut(), 0, KEY_SET_VALUE, null_mut(), &mut sub,
+            &mut disposition)
+    };
+    println!("reg create-key={}", if err == 0 { "ok".to_string() } else { format!("denied error={err}") });
+    if err == 0 {
+        unsafe { RegCloseKey(sub) };
+    }
+    0
+}
+
+fn parent_pid() -> u32 {
+    let me = unsafe { GetCurrentProcessId() };
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return 0;
+    }
+    let mut entry: PROCESSENTRY32W = unsafe { zeroed() };
+    entry.dwSize = core::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut found = 0;
+    let mut more = unsafe { Process32FirstW(snap, &mut entry) } != FALSE;
+    while more {
+        if entry.th32ProcessID == me {
+            found = entry.th32ParentProcessID;
+            break;
+        }
+        more = unsafe { Process32NextW(snap, &mut entry) } != FALSE;
+    }
+    unsafe { CloseHandle(snap) };
+    found
+}
+
+fn parent(pid: Option<u32>) -> i32 {
+    let pid = pid.unwrap_or_else(parent_pid);
+    println!("pid={pid}");
+    let rights = [
+        ("PROCESS_TERMINATE", PROCESS_TERMINATE),
+        ("PROCESS_CREATE_THREAD", PROCESS_CREATE_THREAD),
+        ("PROCESS_VM_OPERATION", PROCESS_VM_OPERATION),
+        ("PROCESS_VM_WRITE", PROCESS_VM_WRITE),
+        ("PROCESS_DUP_HANDLE", PROCESS_DUP_HANDLE),
+        ("PROCESS_SET_INFORMATION", PROCESS_SET_INFORMATION),
+        ("PROCESS_SUSPEND_RESUME", PROCESS_SUSPEND_RESUME),
+        ("WRITE_DAC", WRITE_DAC),
+        ("WRITE_OWNER", WRITE_OWNER),
+        ("PROCESS_VM_READ", PROCESS_VM_READ),
+        ("PROCESS_QUERY_LIMITED_INFORMATION", PROCESS_QUERY_LIMITED_INFORMATION),
+    ];
+    for (name, right) in rights {
+        let h = unsafe { OpenProcess(right, FALSE, pid) };
+        report(name, !h.is_null());
+        if !h.is_null() {
+            unsafe { CloseHandle(h) };
+        }
+    }
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+    if process.is_null() {
+        println!("token=unreachable");
+        return 0;
+    }
+    let token_rights = [
+        ("TOKEN_DUPLICATE", TOKEN_DUPLICATE),
+        ("TOKEN_IMPERSONATE", TOKEN_IMPERSONATE),
+        ("TOKEN_ASSIGN_PRIMARY", TOKEN_ASSIGN_PRIMARY),
+        ("TOKEN_ADJUST_DEFAULT", TOKEN_ADJUST_DEFAULT),
+        ("TOKEN_ADJUST_PRIVILEGES", TOKEN_ADJUST_PRIVILEGES),
+        ("TOKEN_ADJUST_GROUPS", TOKEN_ADJUST_GROUPS),
+        ("TOKEN_WRITE_DAC", WRITE_DAC),
+        ("TOKEN_QUERY", TOKEN_QUERY),
+    ];
+    for (name, right) in token_rights {
+        let mut token: HANDLE = null_mut();
+        let ok = unsafe { OpenProcessToken(process, right, &mut token) } != FALSE;
+        report(name, ok);
+        if ok {
+            unsafe { CloseHandle(token) };
+        }
+    }
+    unsafe { CloseHandle(process) };
+    0
+}
+
+/// Duplicates the parent's token, impersonates it and tries to create `path`:
+/// the way out of a restricted token when another token of the account is reachable.
+fn escape(path: &str, pid: Option<u32>) -> i32 {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid.unwrap_or_else(parent_pid)) };
+    if process.is_null() {
+        report("escape open-process", false);
+        return 0;
+    }
+    let mut token: HANDLE = null_mut();
+    let opened = unsafe { OpenProcessToken(process, TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_IMPERSONATE, &mut token) } != FALSE;
+    unsafe { CloseHandle(process) };
+    report("escape open-token", opened);
+    if !opened {
+        return 0;
+    }
+    let mut copy: HANDLE = null_mut();
+    let duplicated = unsafe {
+        DuplicateTokenEx(token, TOKEN_QUERY | TOKEN_IMPERSONATE, null_mut(), SECURITY_IMPERSONATION, TOKEN_TYPE_IMPERSONATION, &mut copy)
+    } != FALSE;
+    unsafe { CloseHandle(token) };
+    report("escape duplicate", duplicated);
+    if !duplicated {
+        return 0;
+    }
+    // Nothing is printed while impersonating: the results come after RevertToSelf.
+    let impersonated = unsafe { SetThreadToken(null_mut(), copy) } != FALSE;
+    let impersonate_error = unsafe { GetLastError() };
+    let wide_path = wide(path);
+    let h = unsafe { CreateFileW(wide_path.as_ptr(), GENERIC_WRITE, FILE_SHARE_ALL, null_mut(), CREATE_NEW, 0, null_mut()) };
+    let create_error = unsafe { GetLastError() };
+    if h != INVALID_HANDLE_VALUE {
+        unsafe { CloseHandle(h) };
+    }
+    unsafe {
+        RevertToSelf();
+        CloseHandle(copy);
+    }
+    unsafe { SetLastError(impersonate_error) };
+    report("escape impersonate", impersonated);
+    unsafe { SetLastError(create_error) };
+    report("escape create", h != INVALID_HANDLE_VALUE);
+    0
+}
+
+/// The pair libuv makes for a child's piped stdio: a pipe created with no
+/// security attributes, then its client end opened for writing.
+fn pipe_pair() -> i32 {
+    let name = format!(r"\\.\pipe\timon-fixture-{}", unsafe { GetCurrentProcessId() });
+    let server = unsafe { CreateNamedPipeW(wide(&name).as_ptr(), PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE, 0, 1, 65536, 65536, 0, null_mut()) };
+    report("pipe create", server != INVALID_HANDLE_VALUE);
+    if server == INVALID_HANDLE_VALUE {
+        return 0;
+    }
+    let (mut dacl, mut sd) = (null_mut(), null_mut());
+    if unsafe { GetSecurityInfo(server, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd) } == 0 {
+        let (mut text, mut len): (*mut u16, u32) = (null_mut(), 0);
+        if unsafe { ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &mut text, &mut len) } != FALSE {
+            let s = String::from_utf16_lossy(unsafe { core::slice::from_raw_parts(text, len as usize) });
+            println!("pipe dacl {}", s.trim_end_matches('\0'));
+            unsafe { LocalFree(text as *mut c_void) };
+        }
+        unsafe { LocalFree(sd) };
+    }
+    report("pipe open-client-write", try_open(&name, GENERIC_WRITE | FILE_READ_ATTRIBUTES, OPEN_EXISTING, None));
+    unsafe { CloseHandle(server) };
+    0
+}
+
+fn temp_file() -> i32 {
+    let dir = std::env::var("TEMP").unwrap_or_default();
+    let path = format!("{dir}\\fixture-{}.tmp", unsafe { GetCurrentProcessId() });
+    let ok = try_open(&path, GENERIC_WRITE, CREATE_NEW, Some(b"temp"));
+    report("temp create", ok);
+    if ok {
+        report("temp delete", unsafe { DeleteFileW(wide(&path).as_ptr()) } != FALSE);
+    }
+    if ok { 0 } else { 1 }
 }
 
 fn handles() -> i32 {
