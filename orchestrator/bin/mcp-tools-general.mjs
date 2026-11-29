@@ -155,7 +155,16 @@ export const GENERAL_READ_TOOLS = Object.freeze([
   'agent_list', 'backends_list', 'docs_read', 'docs_search', 'kanban_get', 'kanban_list',
   'memory_overview', 'memory_rule_list', 'memory_search', 'mission_search', 'mission_status',
   'project_list', 'project_roles', 'project_todo_list', 'skill_list', 'workspace_list',
+  // The person's knowledge vault: search it (a GET) before planning on a problem.
+  'vault_search',
 ]);
+
+/**
+ * The one write next to the read list: `vault_propose` stores a PROPOSAL for one vault note
+ * (a diff; nothing is written until a person approves it). The General uses it to keep a verified
+ * lesson. Listed apart because it is no read; `src/general/guard.ts` allows exactly its route.
+ */
+export const GENERAL_PROPOSAL_TOOLS = Object.freeze(['vault_propose']);
 
 /** Only the arguments a route takes: an unknown key would be refused by the daemon anyway. */
 function pick(args, keys) {

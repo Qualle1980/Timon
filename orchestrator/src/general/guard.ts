@@ -18,6 +18,9 @@ const GENERAL_WRITE_ROUTES: readonly { method: string; path: RegExp }[] = [
   { method: 'POST', path: /^\/api\/general\/plans\/submit$/ },
   // `question`, and the harness's own Allow/Deny cards; a typed form is refused (`generalFormRefusal`).
   { method: 'POST', path: /^\/api\/permissions\/request$/ },
+  // vault_propose: a proposal for one note of the person's vault; nothing is written until a
+  // person approves it (`approveVaultProposal`, signed in with memory:write).
+  { method: 'POST', path: /^\/api\/vault\/proposals$/ },
 ];
 
 export const GENERAL_NO_DIRECT_WORK = 'general_no_direct_work';

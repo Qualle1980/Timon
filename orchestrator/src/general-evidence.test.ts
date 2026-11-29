@@ -329,6 +329,35 @@ test('p13s3codex1 M6: memory evidence reads the scope\'s projects only, not anot
   assert.deepEqual(r.body.summary, [{ query: 'zebracrossing', project: 'evrepo', count: 1 }]);
 });
 
+test('the memory check also searches the person\'s vault: a few short hits per query come back, the paths are kept as evidence (wrong: the vault is never consulted)', async () => {
+  const vault = mkdtempSync(join(tmpdir(), 'timon-general-evidence-vault-'));
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(join(vault, 'Fehler'));
+  writeFileSync(join(vault, 'Fehler', 'epipe-stdin-cli-beendet.md'), 'Kurz: write EPIPE when a CLI exits before reading stdin. Stichworte: epipe stdin one-shot\n');
+  for (let i = 0; i < 5; i += 1) writeFileSync(join(vault, 'Fehler', `stdin-note-${i}.md`), 'Kurz: something about epipe and stdin\n');
+  setSetting('TIMON_VAULT_PATH', vault); invalidateSettingsCache();
+  try {
+    const first = await post('/api/general/plans/submit', PLAN);
+    const planId = first.body.plan.id as string;
+    const r = await post('/api/general/evidence/memory', { planId, queries: ['epipe stdin'] });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const hit = r.body.summary.find((s: { source?: string }) => s.source === 'vault');
+    assert.ok(hit, JSON.stringify(r.body.summary));
+    assert.equal(hit.hits.length, 3, 'at most three hits per query: the General never reads the vault whole');
+    assert.equal(hit.hits[0].path, 'Fehler/epipe-stdin-cli-beendet.md', 'the path weighs most');
+    assert.ok(hit.hits[0].snippet.length <= 240);
+  } finally {
+    setSetting('TIMON_VAULT_PATH', ''); invalidateSettingsCache();
+  }
+});
+
+test('without a vault the memory check answers exactly as before', async () => {
+  const first = await post('/api/general/plans/submit', PLAN);
+  const r = await post('/api/general/evidence/memory', { planId: first.body.plan.id, queries: ['nothing-in-a-vault'] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.ok(r.body.summary.every((s: { source?: string }) => s.source !== 'vault'));
+});
+
 // ── Codex p13s4codex1 ──────────────────────────────────────────────────────
 
 test('p13s4codex1 M2: a timeout, an output overflow or a refused git call is no empty search', async () => {
