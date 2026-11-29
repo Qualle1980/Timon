@@ -173,6 +173,21 @@ test('a collector slower than the join limit still shows its figures (wrong: eac
   }
 });
 
+test('a collector rejecting with null or a string fails its own row only (wrong: a TypeError turns /all into a 503 for every gauge)', async () => {
+  const removeNull = registerUsageCollector('acme-plugin', 'null-reject-llm', () => Promise.reject(null));
+  const removeText = registerUsageCollector('acme-plugin', 'text-reject-llm', () => Promise.reject('busy'));
+  try {
+    const nullRow = await collectUsageFor(pluginProvider('null-reject-llm'));
+    assert.equal(nullRow.available, false);
+    assert.equal(typeof nullRow.error, 'string');
+    const textRow = await collectUsageFor(pluginProvider('text-reject-llm'));
+    assert.equal(textRow.error, 'busy');
+  } finally {
+    removeNull();
+    removeText();
+  }
+});
+
 test('a hung collector does not hold back its replacement after an unload, nor a list after a minute (wrong: "still measuring" until restart)', async (t) => {
   const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
   resetBulkUsage();

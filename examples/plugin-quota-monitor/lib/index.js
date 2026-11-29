@@ -137,14 +137,11 @@ async function recordSnapshot(ctx, entries, at, historyDays) {
  *  caller can see right now come out of it, so one user's subscription
  *  accounts never show in another's trend. */
 export function historyRows(entries) {
-  // Only a row the caller can measure has a trend for them. A shared row whose
-  // source they may not see comes back with no figure, no error and no reason
-  // (the server names nothing of it), and one whose source is gone with
-  // `usage_source_unavailable`: either trend is someone else's account.
-  return new Set(entries
-    .filter((entry) => entry.reason !== 'usage_source_unavailable'
-      && (entry.available || entry.error !== undefined || entry.reason !== undefined))
-    .map((entry) => entry.backend))
+  // Every row the caller's list carries keeps its trend, a row that cannot be
+  // measured right now included: TIMON runs for one owner and their own
+  // accounts, so the stored trend is theirs (the row list itself is already
+  // filtered by what the caller may see).
+  return new Set(entries.map((entry) => entry.backend))
 }
 
 export async function readHistory(ctx, visible) {

@@ -208,8 +208,15 @@ async function sharedUsageFor(item: CatalogBackend, source: string, force: boole
     const readAt = report.usage.read_at ?? new Date().toISOString();
     return { ...base, available: true, usage: report.usage, connected: true, readAt };
   } catch (error) {
-    return { ...base, available: false, usage: null, error: (error as Error).message };
+    return { ...base, available: false, usage: null, error: errorText(error) };
   }
+}
+
+/** The message of whatever a probe rejected with: a plugin may reject with
+ *  null or a string, and that must not throw again and fail the whole list. */
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return error == null ? 'usage probe failed' : String(error);
 }
 
 /** `UsageEntry.reason` of a shared entry whose source backend is not active. */
@@ -265,7 +272,7 @@ export async function collectUsageFor(
     if (isUsageNotSignedInError(error)) {
       return { ...base, available: false, usage: null, connected: false, reason: error.code };
     }
-    return { ...base, available: false, usage: null, error: (error as Error).message };
+    return { ...base, available: false, usage: null, error: errorText(error) };
   }
 }
 
