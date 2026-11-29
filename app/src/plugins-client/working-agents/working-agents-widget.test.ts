@@ -33,7 +33,10 @@ type Mounted = {
   until: (condition: () => boolean, what: string) => Promise<void>;
 };
 
-async function mount(props: Record<string, unknown>, stored: Row | null, run: (m: Mounted) => Promise<void>, feed: readonly unknown[] = FEED) {
+/** Where the widget is mounted: a view, its query string, and whether a tab is expected at all. */
+type At = { path?: string; search?: string; tabs?: boolean };
+
+async function mount(props: Record<string, unknown>, stored: Row | null, run: (m: Mounted) => Promise<void>, feed: readonly unknown[] = FEED, at: At = {}) {
   const { JSDOM } = await import('jsdom');
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/', pretendToBeVisual: true });
   const globals = globalThis as Record<string, unknown>;
@@ -48,10 +51,12 @@ async function mount(props: Record<string, unknown>, stored: Row | null, run: (m
   }
   install('IS_REACT_ACT_ENVIRONMENT', true);
   const writes: Row[] = [];
+  const fetched = new Set<string>();
   let row: Row | null = stored;
   let version = 1;
   install('fetch', async (input: string, init?: RequestInit) => {
     const url = String(input);
+    fetched.add(url);
     if (url === '/api/ui/auth/me') return Response.json({ user: { id: 'owner' } });
     if (url.startsWith('/api/ui/layout?scope=')) {
       if (init?.method === 'PUT') {
@@ -79,13 +84,17 @@ async function mount(props: Record<string, unknown>, stored: Row | null, run: (m
   const until = (condition: () => boolean, what: string) => waitUntil(React.act, condition, what);
   try {
     await React.act(async () => {
-      root.render(React.createElement(PathnameContext.Provider, { value: '/' },
-        React.createElement(SearchParamsContext.Provider, { value: new URLSearchParams() },
+      root.render(React.createElement(PathnameContext.Provider, { value: at.path ?? '/' },
+        React.createElement(SearchParamsContext.Provider, { value: new URLSearchParams(at.search ?? '') },
           React.createElement(WorkspaceLayoutProvider, null,
             React.createElement(WorkingAgentsWidget, { handle: null, ...props })))));
     });
     // The feed, then the stored row (its pins come first once read).
-    await until(() => host.querySelectorAll('[data-agent-tab], [data-project-tab]').length > 0, 'the tabs to be painted');
+    if (at.tabs === false) {
+      // Nothing to paint: wait for both feeds to have been asked, then one more turn for their answers.
+      await until(() => fetched.has('/api/ui/agents/active') && fetched.has('/api/ui/agents'), 'the feeds to be asked');
+      await React.act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    } else await until(() => host.querySelectorAll('[data-agent-tab], [data-project-tab]').length > 0, 'the tabs to be painted');
     if (stored?.pinned?.length) await until(() => !!host.querySelector('[data-pinned]'), 'the stored pins to be read');
     await run({ host, writes, React, window: dom.window as unknown as Window & typeof globalThis, until });
   } finally {
@@ -334,4 +343,22 @@ test('the tab menu moves a pinned tab one step, the keyboard and touch form of t
     await until(() => writes.length > 0, 'the new order to be written');
     assert.deepEqual(writes.at(-1)!.pinned, ['blog.coder', 'shop.coder']);
   });
+});
+
+test("on /general focused on a project, only that project's agents; elsewhere and unfocused, all of them", async () => {
+  const strip = { orientation: 'horizontal', compact: true };
+  await mount(strip, null, async ({ host, until }) => {
+    await until(() => !tabNames(host).includes('blog.coder'), "the other project's agent to leave");
+    assert.deepEqual(tabNames(host), ['shop.coder', 'shop.orchestrator']);
+  }, FEED, { path: '/general', search: 'focus=shop' });
+  await mount(strip, null, async ({ host }) => {
+    assert.deepEqual(tabNames(host), ['shop.coder', 'shop.orchestrator', 'blog.coder'], 'no focus: as everywhere');
+  }, FEED, { path: '/general' });
+  await mount(strip, null, async ({ host }) => {
+    assert.deepEqual(tabNames(host), ['shop.coder', 'shop.orchestrator', 'blog.coder'], '?focus= means nothing off /general');
+  }, FEED, { path: '/agents', search: 'focus=shop' });
+  await mount({ orientation: 'vertical', compact: false }, null, async ({ host }) => {
+    assert.equal(tabNames(host).length, 0);
+    assert.match(host.textContent ?? '', /No agent at work/i, "the widget's own empty state");
+  }, FEED, { path: '/general', search: 'focus=docs', tabs: false });
 });
