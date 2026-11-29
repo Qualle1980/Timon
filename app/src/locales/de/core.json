@@ -2529,6 +2529,10 @@
       "title": "Delegierte Missionen",
       "description": "Die aus dieser Unterhaltung gestarteten Missionen, die sich noch nicht zurückgemeldet haben."
     },
+    "pendingApprovals": {
+      "title": "Wartet auf dich",
+      "description": "Die Missionen, deren Freigabekarte auf deine Antwort wartet, die längste Wartezeit zuerst; ein Klick öffnet das Gespräch bei der Karte."
+    },
     "missionNetwork": {
       "title": "Missionsnetzwerk",
       "description": "Die Hosts, die die geöffnete Mission kontaktiert hat, und ihre letzten ausgehenden Verbindungen."

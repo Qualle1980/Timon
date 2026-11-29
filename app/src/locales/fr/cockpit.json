@@ -20,6 +20,14 @@
       "project": "Projet",
       "allProjects": "Tous les projets",
       "projectPicker": "Projet affiché sur ce tableau"
+    },
+    "pendingApprovals": {
+      "title": "En attente de vous",
+      "none": "Rien ne vous attend",
+      "open": "Ouvrir la conversation sur sa carte",
+      "waitingFor": "En attente depuis",
+      "unknownTool": "Autorisation",
+      "toolMore": "{tool} et {count, plural, one {# autre carte} other {# autres cartes}}"
     }
   }
 }

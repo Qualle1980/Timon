@@ -24,6 +24,14 @@
       "project": "Projekt",
       "allProjects": "Alle Projekte",
       "projectPicker": "Projekt, das dieses Board zeigt"
+    },
+    "pendingApprovals": {
+      "title": "Wartet auf dich",
+      "none": "Nichts wartet auf dich",
+      "open": "Gespräch bei der Karte öffnen",
+      "waitingFor": "Wartet seit",
+      "unknownTool": "Freigabe",
+      "toolMore": "{tool} und {count, plural, one {# weitere Karte} other {# weitere Karten}}"
     }
   }
 }

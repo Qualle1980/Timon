@@ -28,6 +28,7 @@ const DelegationsWidget = dynamic(() => import('./missions/delegations-widget').
 // Framed by the host (`frame` left to `tile`): the props it is typed with never reach it.
 const EgressWidget = dynamic<WidgetProps>(() => import('./missions/egress-view').then((m) => m.EgressWidget), { ssr: false });
 const EgressIsland = dynamic(() => import('./missions/egress-view').then((m) => m.EgressIsland), { ssr: false });
+const PendingApprovalsWidget = dynamic(() => import('./missions/pending-approvals-widget').then((m) => m.PendingApprovalsWidget), { ssr: false });
 const MissionTitleModelSettings = dynamic(() => import('./missions/title-model-settings').then((m) => m.MissionTitleModelSettings), { ssr: false });
 
 const TAB_SURFACE: Readonly<Record<ActivityTabId, { href: string; zone?: string }>> = {
@@ -54,6 +55,10 @@ export const coreMissionsClient: BundledClientPlugin = {
     // The open mission's outbound connections (TODO #590): a card of the chat
     // rails, waiting in the palette like any new card.
     registerWidget(ctx, { key: 'egress', widget: { title: t('widgetCatalog.missionNetwork.title'), icon: widgetPicto('missionNetwork'), description: t('widgetCatalog.missionNetwork.description'), zone: 'chat.right.widget', height: 320, minHeight: 160 }, Component: EgressWidget });
+    // The missions whose permission card waits on the person (general-cockpit
+    // §4): a row opens the mission's chat, where the card is answered. Placed
+    // by the General's board; waiting in the palette everywhere else.
+    registerWidget(ctx, { key: 'pending-approvals', widget: { title: t('widgetCatalog.pendingApprovals.title'), icon: widgetPicto('pendingApprovals'), description: t('widgetCatalog.pendingApprovals.description'), zone: 'gauche', height: 260, minHeight: 120, frame: 'none' }, Component: PendingApprovalsWidget });
     // The same view for a named mission, beside any page: what the new-host
     // alert opens (`lib/egress-deep-link.ts`).
     ctx.register({
