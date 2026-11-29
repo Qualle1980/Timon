@@ -216,7 +216,7 @@ async function sharedUsageFor(item: CatalogBackend, source: string, force: boole
  *  null or a string, and that must not throw again and fail the whole list. */
 function errorText(error: unknown): string {
   try {
-    if (error instanceof Error) return error.message;
+    if (error instanceof Error) return typeof error.message === 'string' ? error.message : 'usage probe failed';
     return error == null ? 'usage probe failed' : String(error);
   } catch {
     return 'usage probe failed'; // an object that cannot even be turned into text
