@@ -7,6 +7,11 @@
  * read with `win32` from node:path, so the answers are the same on Linux CI
  * and on Windows. The launcher checks again; this module makes sure Timon
  * never asks it for something that opens the fence.
+ *
+ * Paths are compared as strings. The caller hands in final paths (junctions,
+ * symlinks and mount points already resolved); the launcher must resolve each
+ * root again with the final-path API and refuse a root that is or crosses a
+ * reparse point, since string checks here cannot see one.
  */
 import { createHmac } from 'node:crypto';
 import { win32 } from 'node:path';
@@ -95,7 +100,11 @@ export function winfencePathProblem(path: string): WinfenceContractCode | null {
 }
 
 /** Windows compares names case-insensitively, using its upper-case table. */
-const winKey = (path: string): string => normalizeWinPath(path).toUpperCase();
+// One character at a time, like the NTFS upcase table: a character whose
+// upper case is longer (ß -> SS) stays as it is, so C:\Straße and C:\STRASSE
+// stay two directories.
+const winKey = (path: string): string => [...normalizeWinPath(path)]
+  .map((c) => { const u = c.toUpperCase(); return u.length === c.length ? u : c; }).join('');
 
 /** True when `child` is `parent` or beneath it. A path with a problem is beneath nothing. */
 export function isUnderWinPath(child: string, parent: string): boolean {
@@ -204,6 +213,8 @@ export function isForbiddenRestrictingSid(sid: string): boolean {
  */
 export function capabilitySidFor(installSecretHex: string, scope: string): string {
   if (!/^(?:[0-9a-fA-F]{2}){16,}$/.test(installSecretHex)) fail('sid_malformed', 'the install secret must be at least 16 bytes of hex');
+  // Two scopes that UTF-8 encodes alike would share one SID and each other's ACEs.
+  if (LONE_SURROGATE.test(scope)) fail('sid_malformed', 'the scope holds a lone UTF-16 surrogate');
   const digest = createHmac('sha256', Buffer.from(installSecretHex, 'hex')).update(`timon-winfence/capability\0${scope}`).digest();
   const subs = [0, 4, 8, 12].map((offset) => digest.readUInt32BE(offset));
   return `S-1-5-21-${subs.join('-')}`;
@@ -277,7 +288,13 @@ function checkRun(run: WinfenceRun): void {
   }
 }
 
-const envSorted = (env: Readonly<Record<string, string>>): Array<[string, string]> =>
+/** The same protected-path rule on both sides of the wire. */
+function checkExposure(run: WinfenceRun, protectedPaths: readonly string[]): void {
+  const exposed = protectedPathsExposed(run.rw, protectedPaths);
+  if (exposed.length > 0) fail('protected_exposed', `writable roots expose a protected path: ${exposed.join(', ')}`);
+}
+
+const envSorted =(env: Readonly<Record<string, string>>): Array<[string, string]> =>
   Object.entries(env).sort(([a], [b]) => {
     const ka = a.toUpperCase();
     const kb = b.toUpperCase();
@@ -293,8 +310,7 @@ const envSorted = (env: Readonly<Record<string, string>>): Array<[string, string
  */
 export function encodeWinfenceRun(run: WinfenceRun, protectedPaths: readonly string[]): Buffer {
   checkRun(run);
-  const exposed = protectedPathsExposed(run.rw, protectedPaths);
-  if (exposed.length > 0) fail('protected_exposed', `writable roots expose a protected path: ${exposed.join(', ')}`);
+  checkExposure(run, protectedPaths);
   const fields: string[] = [WINFENCE_WIRE_HEADER,
     'mode', run.mode, 'request', run.requestId, 'program', normalizeWinPath(run.program), 'cwd', normalizeWinPath(run.cwd)];
   for (const arg of run.args) fields.push('arg', arg);
@@ -319,7 +335,7 @@ const WIRE_ORDER: ReadonlyArray<readonly [string, 'one' | 'many']> = [
 const DECIMAL = /^(0|[1-9]\d{0,15})$/;
 
 /** The inverse of encodeWinfenceRun; refuses any byte sequence encode would not write. */
-export function decodeWinfenceRun(bytes: Uint8Array): WinfenceRun {
+export function decodeWinfenceRun(bytes: Uint8Array, protectedPaths: readonly string[]): WinfenceRun {
   if (bytes.length > WINFENCE_MAX_REQUEST_BYTES) fail('too_large', `${bytes.length} bytes, limit ${WINFENCE_MAX_REQUEST_BYTES}`);
   if (bytes.length === 0 || bytes[bytes.length - 1] !== 0) fail('wire_malformed', 'the last field has no terminator');
   let text = '';
@@ -378,5 +394,6 @@ export function decodeWinfenceRun(bytes: Uint8Array): WinfenceRun {
       killOnClose: true, allowBreakaway: false, killAtMemoryLimit: true, pollMs: num('poll-ms') },
   };
   checkRun(run);
+  checkExposure(run, protectedPaths);
   return run;
 }

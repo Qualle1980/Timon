@@ -26,6 +26,7 @@ function refusal(fn: () => unknown, code: WinfenceContractCode): void {
 }
 
 const PROTECTED = ['C:\\TimonTest\\main\\.git'] as const;
+const decodeP = (bytes: Uint8Array): WinfenceRun => decodeWinfenceRun(bytes, PROTECTED);
 
 /** The full request of the golden file. */
 function fullRun(): WinfenceRun {
@@ -196,10 +197,10 @@ test('capabilitySidFor refuses a secret that is not hex or too short (wrong: an 
 
 test('encode/decode round trip of a full request (wrong: a field lost or reordered across the wire)', () => {
   const run = fullRun();
-  const back = decodeWinfenceRun(encodeWinfenceRun(run, PROTECTED));
+  const back = decodeP(encodeWinfenceRun(run, PROTECTED));
   assert.deepEqual(back, { ...run, env: { LANG: 'C.UTF-8', PATH: 'C:\\TimonTest\\bin', TIMON_MISSION_ID: 'm-42' } });
   const job: WinfenceRun = { ...run, mode: 'job', capabilitySid: null, limits: { ...run.limits, jobMemoryBytes: null } };
-  assert.deepEqual(decodeWinfenceRun(encodeWinfenceRun(job, PROTECTED)), { ...job, env: back.env });
+  assert.deepEqual(decodeP(encodeWinfenceRun(job, PROTECTED)), { ...job, env: back.env });
 });
 
 test('the encoded bytes equal the golden file byte for byte (wrong: TypeScript writer and Rust reader drift apart)', () => {
@@ -268,7 +269,7 @@ test('encode refuses a ro root equal to or under a rw root (wrong: the ro folder
   refusal(() => encodeWinfenceRun({ ...fullRun(), mode: 'job', capabilitySid: null, ro: ['C:\\TimonTest\\w1\\repo\\docs'] }, PROTECTED), 'ro_under_rw');
   // the other way round stays allowed: a rw root inside a ro root is writable by design
   const nested = { ...fullRun(), ro: ['C:\\TimonTest\\w1'] };
-  assert.deepEqual(decodeWinfenceRun(encodeWinfenceRun(nested, PROTECTED)).ro, ['C:\\TimonTest\\w1']);
+  assert.deepEqual(decodeP(encodeWinfenceRun(nested, PROTECTED)).ro, ['C:\\TimonTest\\w1']);
 });
 
 test('encode refuses a lone surrogate anywhere (wrong: UTF-8 turns it into U+FFFD and a protected root crosses the wire as writable)', () => {
@@ -286,7 +287,7 @@ test('capability SID: only the S-1-5-21 four-part shape capabilitySidFor writes 
   }
   refusal(() => encodeWinfenceRun({ ...fullRun(), capabilitySid: 'S-1-5-21-1-2-3-4294967296' }, PROTECTED), 'sid_malformed');
   const derived = capabilitySidFor('00'.repeat(16), 'scope');
-  assert.equal(decodeWinfenceRun(encodeWinfenceRun({ ...fullRun(), capabilitySid: derived }, PROTECTED)).capabilitySid, derived);
+  assert.equal(decodeP(encodeWinfenceRun({ ...fullRun(), capabilitySid: derived }, PROTECTED)).capabilitySid, derived);
 });
 
 test('env "__proto__" is refused by encode, decode and winfenceEnv (wrong: decode drops it silently and re-encoding changes the bytes)', () => {
@@ -294,7 +295,7 @@ test('env "__proto__" is refused by encode, decode and winfenceEnv (wrong: decod
   refusal(() => encodeWinfenceRun({ ...fullRun(), env }, PROTECTED), 'env_forbidden');
   const fields = [...GOLDEN_FIELDS];
   fields.splice(fields.indexOf('env'), 0, 'env', '__proto__=x');
-  refusal(() => decodeWinfenceRun(wire(fields)), 'env_forbidden');
+  refusal(() => decodeP(wire(fields)), 'env_forbidden');
   const out = winfenceEnv(env, { names: ['__proto__', 'LANG'], prefixes: [] }, {});
   assert.deepEqual(Object.keys(out.env), ['LANG']);
   assert.deepEqual(out.dropped, ['__proto__']);
@@ -308,60 +309,82 @@ test('COM and LPT with superscript digits are devices (wrong: C:\\x\\COM¹ cross
 });
 
 test('more than WINFENCE_MAX_ROOTS rw or ro roots is too_large in encode and decode (wrong: millions of pair checks inside the 64 KiB cap)', () => {
-  const many = (base: string) => Array.from({ length: WINFENCE_MAX_ROOTS + 1 }, (_, k) => `${base}\\d${k}`);
-  refusal(() => encodeWinfenceRun({ ...fullRun(), rw: ['C:\\TimonTest\\w1\\repo', ...many('C:\\TimonTest\\w1\\tmp')] }, PROTECTED), 'too_large');
-  refusal(() => encodeWinfenceRun({ ...fullRun(), ro: many('C:\\TimonTest\\bin') }, PROTECTED), 'too_large');
-  const fields = [...GOLDEN_FIELDS];
-  fields.splice(fields.indexOf('cap'), 0, ...many('C:\\TimonTest\\bin').flatMap((p) => ['ro', p]));
-  refusal(() => decodeWinfenceRun(wire(fields)), 'too_large');
+  const many = (base: string, n: number) => Array.from({ length: n }, (_, k) => `${base}\\d${k}`);
+  const rwAt = (n: number) => ({ ...fullRun(), rw: ['C:\\TimonTest\\w1\\repo', ...many('C:\\TimonTest\\w1\\tmp', n - 1)] });
+  encodeWinfenceRun(rwAt(WINFENCE_MAX_ROOTS), PROTECTED); // exactly the cap passes
+  refusal(() => encodeWinfenceRun(rwAt(WINFENCE_MAX_ROOTS + 1), PROTECTED), 'too_large');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), ro: many('C:\\TimonTest\\bin', WINFENCE_MAX_ROOTS + 1) }, PROTECTED), 'too_large');
+  const roFields = [...GOLDEN_FIELDS];
+  roFields.splice(roFields.indexOf('cap'), 0, ...many('C:\\TimonTest\\bin', WINFENCE_MAX_ROOTS).flatMap((p) => ['ro', p]));
+  refusal(() => decodeP(wire(roFields)), 'too_large');
+  const rwFields = [...GOLDEN_FIELDS];
+  rwFields.splice(rwFields.indexOf('ro'), 0, ...many('C:\\TimonTest\\w1\\tmp', WINFENCE_MAX_ROOTS - 1).flatMap((p) => ['rw', p]));
+  refusal(() => decodeP(wire(rwFields)), 'too_large');
+});
+
+test('decode applies the protected paths too (wrong: bytes the encoder refuses for rw C:\\TimonTest are accepted)', () => {
+  const bytes = encodeWinfenceRun({ ...fullRun(), rw: ['C:\\TimonTest'], ro: [] }, []);
+  refusal(() => decodeP(bytes), 'protected_exposed');
+  assert.equal(decodeWinfenceRun(bytes, []).rw[0], 'C:\\TimonTest', 'without that policy the same bytes decode');
+});
+
+test('case folding is one character at a time (wrong: C:\\Straße counts as inside rw C:\\STRASSE)', () => {
+  assert.equal(isUnderWinPath('C:\\Straße\\x', 'C:\\STRASSE'), false);
+  assert.equal(isUnderWinPath('C:\\straße\\x', 'C:\\STRAßE'), true);
+  refusal(() => encodeWinfenceRun({ ...fullRun(), rw: ['C:\\STRASSE'], ro: [], cwd: 'C:\\Straße' }, PROTECTED), 'wire_malformed');
+});
+
+test('capabilitySidFor refuses a scope with a lone surrogate (wrong: work-\\uD800 and work-\\uFFFD share one SID)', () => {
+  refusal(() => capabilitySidFor('00'.repeat(16), 'work-\uD800'), 'sid_malformed');
+  assert.notEqual(capabilitySidFor('00'.repeat(16), 'work-\uFFFD'), capabilitySidFor('00'.repeat(16), 'work-x'));
 });
 
 // 8. Decode refusals --------------------------------------------------------
 
 test('decode refuses a ro root under a rw root', () => {
   const fields = GOLDEN_FIELDS.map((f) => (f === 'C:\\TimonTest\\bin' ? 'C:\\TimonTest\\w1\\repo\\docs' : f));
-  refusal(() => decodeWinfenceRun(wire(fields)), 'ro_under_rw');
+  refusal(() => decodeP(wire(fields)), 'ro_under_rw');
 });
 
 test('decode refuses a truncated buffer (wrong: a cut-off request read as a shorter valid one)', () => {
   const bytes = encodeWinfenceRun(fullRun(), PROTECTED);
-  refusal(() => decodeWinfenceRun(bytes.subarray(0, bytes.length - 1)), 'wire_malformed'); // missing terminator
-  refusal(() => decodeWinfenceRun(wire(GOLDEN_FIELDS.slice(0, -2))), 'wire_malformed'); // missing poll-ms
+  refusal(() => decodeP(bytes.subarray(0, bytes.length - 1)), 'wire_malformed'); // missing terminator
+  refusal(() => decodeP(wire(GOLDEN_FIELDS.slice(0, -2))), 'wire_malformed'); // missing poll-ms
 });
 
 test('decode refuses an unknown directive (wrong: a field the reader ignores but a later reader honours)', () => {
   const fields = [...GOLDEN_FIELDS];
   fields.splice(fields.indexOf('ro'), 0, 'deny', 'C:\\TimonTest\\x');
-  refusal(() => decodeWinfenceRun(wire(fields)), 'wire_malformed');
+  refusal(() => decodeP(wire(fields)), 'wire_malformed');
 });
 
 test('decode refuses a repeated "mode" (wrong: first and last value read by different readers)', () => {
   const fields = [...GOLDEN_FIELDS];
   fields.splice(3, 0, 'mode', 'job');
-  refusal(() => decodeWinfenceRun(wire(fields)), 'wire_malformed');
+  refusal(() => decodeP(wire(fields)), 'wire_malformed');
 });
 
 test('decode refuses bytes after the last field (wrong: a smuggled second request)', () => {
-  refusal(() => decodeWinfenceRun(Buffer.concat([readFileSync(GOLDEN), Buffer.from('rw\0C:\\\0')])), 'wire_malformed');
-  refusal(() => decodeWinfenceRun(Buffer.concat([readFileSync(GOLDEN), Buffer.from('x')])), 'wire_malformed');
+  refusal(() => decodeP(Buffer.concat([readFileSync(GOLDEN), Buffer.from('rw\0C:\\\0')])), 'wire_malformed');
+  refusal(() => decodeP(Buffer.concat([readFileSync(GOLDEN), Buffer.from('x')])), 'wire_malformed');
 });
 
 test('decode refuses a header of version 2 (wrong: a newer format read with old rules)', () => {
-  refusal(() => decodeWinfenceRun(wire(['timon-winfence/2', ...GOLDEN_FIELDS.slice(1)])), 'wire_malformed');
+  refusal(() => decodeP(wire(['timon-winfence/2', ...GOLDEN_FIELDS.slice(1)])), 'wire_malformed');
 });
 
 test('decode refuses a buffer of WINFENCE_MAX_REQUEST_BYTES + 1 (wrong: unbounded read before any check)', () => {
-  refusal(() => decodeWinfenceRun(new Uint8Array(WINFENCE_MAX_REQUEST_BYTES + 1)), 'too_large');
+  refusal(() => decodeP(new Uint8Array(WINFENCE_MAX_REQUEST_BYTES + 1)), 'too_large');
 });
 
 test('decode refuses a value the encoder would never write (wrong: two encodings of one request)', () => {
   const swap = (from: string, to: string) => GOLDEN_FIELDS.map((f) => (f === from ? to : f));
-  refusal(() => decodeWinfenceRun(wire(swap('C:\\TimonTest\\bin', 'c:\\TimonTest\\bin'))), 'wire_malformed'); // not normalized
-  refusal(() => decodeWinfenceRun(wire(swap('64', '064'))), 'wire_malformed'); // not canonical decimal
+  refusal(() => decodeP(wire(swap('C:\\TimonTest\\bin', 'c:\\TimonTest\\bin'))), 'wire_malformed'); // not normalized
+  refusal(() => decodeP(wire(swap('64', '064'))), 'wire_malformed'); // not canonical decimal
   const env = [...GOLDEN_FIELDS];
   [env[14], env[16]] = [env[16]!, env[14]!]; // env out of sorted order
-  refusal(() => decodeWinfenceRun(wire(env)), 'wire_malformed');
-  refusal(() => decodeWinfenceRun(wire(swap('2000', '1'))), 'limits_invalid'); // decoded limits checked too
+  refusal(() => decodeP(wire(env)), 'wire_malformed');
+  refusal(() => decodeP(wire(swap('2000', '1'))), 'limits_invalid'); // decoded limits checked too
 });
 
 // 9. Limits through a cast --------------------------------------------------
