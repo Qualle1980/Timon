@@ -55,6 +55,33 @@ test('a plugin probe covers a backend the product does not measure', async () =>
   assert.equal((await collectUsageFor(item)).available, false, 'probe removed, no figure any more');
 });
 
+test('a collector without a cache that always outlasts the bulk wait still shows its figures on the next list, and a running probe is joined, not restarted (wrong: "still measuring" forever)', async () => {
+  const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
+  resetBulkUsage();
+  const item = pluginProvider('slow-llm');
+  let calls = 0;
+  const remove = registerUsageCollector('acme-plugin', 'slow-llm', async () => {
+    calls += 1;
+    await new Promise((r) => setTimeout(r, 250));
+    return { windows: { week: { utilization: 37, resets_at: null } }, extra: null };
+  });
+  try {
+    const first = await bulkProbe(item, undefined, new Set(), 60);
+    assert.equal(first.reason, USAGE_STILL_MEASURING, 'the first list does not wait for it');
+    const joined = await bulkProbe(item, undefined, new Set(), 60);
+    assert.equal(calls, 1, 'the running probe is joined');
+    assert.equal(joined.reason, USAGE_STILL_MEASURING);
+    await new Promise((r) => setTimeout(r, 300)); // the probe answers after its list went out
+    const next = await bulkProbe(item, undefined, new Set(), 60);
+    assert.equal(next.available, true, 'the late answer stands in while the new probe runs');
+    assert.equal(next.usage?.windows.week?.utilization, 37);
+    assert.equal(calls, 2);
+  } finally {
+    remove();
+    resetBulkUsage();
+  }
+});
+
 test('a ↻ reaches the probe as `force`, at most once per floor, and only a literal true counts', async () => {
   resetForcedUsageProbes();
   const item = pluginProvider('refresh-llm');

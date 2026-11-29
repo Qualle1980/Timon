@@ -289,7 +289,7 @@ function visibleAccounts(viewer: DbViewer | null | undefined): Set<string> {
 export async function collectUsage(viewer: DbViewer | null = null, options?: UsageProbeOptions): Promise<UsageEntry[]> {
   const visible = visibleAccounts(viewer);
   const items = backendCatalog().filter((entry) => !entry.account || visible.has(entry.account.id));
-  const entries = await Promise.all(items.map((item) => withinBulkWait(collectUsageFor(item, options, visible), item)));
+  const entries = await Promise.all(items.map((item) => bulkProbe(item, options, visible)));
   return entries.filter((entry, index) => !items[index]!.account || entry.available || entry.error !== undefined
     || entry.reason === USAGE_STILL_MEASURING);
 }
@@ -301,11 +301,47 @@ export const USAGE_BULK_WAIT_MS = 5_000;
 /** `UsageEntry.reason` of an entry whose probe outlasted `USAGE_BULK_WAIT_MS`. */
 export const USAGE_STILL_MEASURING = 'usage_still_measuring';
 
-/** `probe`, or after `ms` the entry `USAGE_STILL_MEASURING` (exported for the tests). */
-export function withinBulkWait(probe: Promise<UsageEntry>, item: CatalogBackend, ms = USAGE_BULK_WAIT_MS): Promise<UsageEntry> {
+/** How long a late answer stands in for a probe that outlasts the bulk wait again. */
+const LATE_ENTRY_TTL_MS = 2 * 60_000;
+/** Bulk probes still running, joined by the next bulk list instead of started
+ *  again; and the last answer each one gave after its list had gone out. A
+ *  probe with no cache of its own (a plugin collector may have none) that
+ *  always outlasts the wait still shows its figures: the next list serves the
+ *  late answer. Keyed by what decides the answer: entry, source visibility, force. */
+const bulkInflight = new Map<string, Promise<UsageEntry>>();
+const lateEntries = new Map<string, { entry: UsageEntry; at: number }>();
+
+/** One entry of the bulk list (exported for the tests, which shorten `waitMs`). */
+export function bulkProbe(
+  item: CatalogBackend, options: UsageProbeOptions | undefined, visible: ReadonlySet<string>, waitMs = USAGE_BULK_WAIT_MS,
+): Promise<UsageEntry> {
+  const key = `${item.id}\0${item.usageFrom ? String(sourceVisible(item.usageFrom, visible)) : ''}\0${options?.force ? 'force' : ''}`;
+  let probe = bulkInflight.get(key);
+  if (!probe) {
+    const started = collectUsageFor(item, options, visible);
+    probe = started;
+    bulkInflight.set(key, started);
+    started.then(
+      (entry) => { lateEntries.set(key, { entry, at: Date.now() }); },
+      () => { lateEntries.delete(key); },
+    ).finally(() => { if (bulkInflight.get(key) === started) bulkInflight.delete(key); });
+  }
+  const late = lateEntries.get(key);
+  return withinBulkWait(probe, item, waitMs, late && Date.now() - late.at < LATE_ENTRY_TTL_MS ? late.entry : undefined);
+}
+
+/** Drops the bulk list's memory (tests). */
+export function resetBulkUsage(): void {
+  bulkInflight.clear();
+  lateEntries.clear();
+}
+
+/** `probe`, or after `ms` the last late answer `fallback` when there is one,
+ *  else the entry `USAGE_STILL_MEASURING` (exported for the tests). */
+export function withinBulkWait(probe: Promise<UsageEntry>, item: CatalogBackend, ms = USAGE_BULK_WAIT_MS, fallback?: UsageEntry): Promise<UsageEntry> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const pending = new Promise<UsageEntry>((resolve) => {
-    timer = setTimeout(() => resolve({ ...entryOf(item), available: false, usage: null, reason: USAGE_STILL_MEASURING }), ms);
+    timer = setTimeout(() => resolve(fallback ?? { ...entryOf(item), available: false, usage: null, reason: USAGE_STILL_MEASURING }), ms);
     timer.unref?.();
   });
   return Promise.race([probe, pending]).finally(() => clearTimeout(timer));

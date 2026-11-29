@@ -155,7 +155,9 @@ export function apply(ctx) {
       const force = request.query?.refresh === '1'
       const entries = await Promise.all((await ctx.usage.list(force ? { force: true } : undefined))
         .map((entry) => preserveLastUsage(ctx, entry, collectedAt)))
-      await recordSnapshot(ctx, entries, collectedAt, settings.historyDays)
+      // The trend is a side matter: a storage failure (a malformed stored point
+      // included) never costs the gauges just read.
+      await recordSnapshot(ctx, entries, collectedAt, settings.historyDays).catch(() => undefined)
       const visible = entries.filter((entry) => !settings.hidden.includes(entry.backend))
       const riskiest = visible.filter((entry) => entry.risk !== null).sort((a, b) => b.risk - a.risk)[0]
       // The history comes along: a second request would measure every backend
