@@ -30,7 +30,10 @@ const { setBackendBinaryAvailabilityForTest } = await import('./backends/binary-
 const { systemMissionId } = await import('./notify.js');
 const { quietWindow, waitUntil } = await import('../tests/helpers/wait-until.js');
 {
-  const { mountOfficialProviders } = await import('../tests/helpers/official-providers.js');
+  const { mountOfficialProviders, stubCliBinaries } = await import('../tests/helpers/official-providers.js');
+  // A profile exists only when its CLI is found: without these stand-ins `grok`
+  // is no backend on a machine without the Grok CLI (CI), and every grok case fails.
+  await stubCliBinaries('claude', 'codex', 'grok');
   await mountOfficialProviders();
   const { mountFakeChatgptPlan } = await import('../tests/helpers/chatgpt-plan-fake.js');
   await mountFakeChatgptPlan();
