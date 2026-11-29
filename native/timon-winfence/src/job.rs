@@ -236,7 +236,8 @@ pub struct Started {
 }
 
 /// Creates the program suspended inside `job`, checks it is there, then resumes it.
-pub fn start_in_job(job: &Job, program: &str, args: &[String], cwd: &str, env: &[(String, String)], extra_flags: u32) -> Result<Started, (i32, String)> {
+/// `env` None: the child gets the launcher's own environment (mode `job` with no variable named).
+pub fn start_in_job(job: &Job, program: &str, args: &[String], cwd: &str, env: Option<&[(String, String)]>, extra_flags: u32) -> Result<Started, (i32, String)> {
     let stdio = stdio_handles();
     let mut inherit: Vec<HANDLE> = Vec::new();
     for h in stdio {
@@ -266,12 +267,12 @@ pub fn start_in_job(job: &Job, program: &str, args: &[String], cwd: &str, env: &
     let application = wide(program);
     let mut line = wide(&command_line(program, args));
     let directory = wide(cwd);
-    let mut block = environment_block(env);
+    let mut block = env.map(environment_block);
     let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
     let flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | extra_flags;
     let created = unsafe {
         CreateProcessW(application.as_ptr(), line.as_mut_ptr(), null_mut(), null_mut(), if inherit.is_empty() { FALSE } else { TRUE },
-            flags, block.as_mut_ptr() as *mut c_void, directory.as_ptr(), &mut info.StartupInfo, &mut pi)
+            flags, block.as_mut().map_or(null_mut(), |b| b.as_mut_ptr() as *mut c_void), directory.as_ptr(), &mut info.StartupInfo, &mut pi)
     };
     if created == FALSE {
         return Err((EXIT_LAUNCH_FAILED, last_error("CreateProcessW")));
@@ -359,7 +360,11 @@ pub fn run(request: &Run) -> i32 {
     if in_outer_job() {
         eprintln!("timon-winfence: outer-job=yes (this launcher runs inside another job; the mission job nests in it)");
     }
-    let root = match start_in_job(&job, &request.program, &request.args, &request.cwd, &request.env, 0) {
+    // Mode `job` guards no file: a request that names no variable hands the
+    // child the launcher's own environment, the one Timon gave the mission, so
+    // its secrets never sit in a request file. Named variables replace it whole.
+    let env = if request.mode == Mode::Job && request.env.is_empty() { None } else { Some(request.env.as_slice()) };
+    let root = match start_in_job(&job, &request.program, &request.args, &request.cwd, env, 0) {
         Ok(root) => root,
         Err((code, message)) => {
             eprintln!("timon-winfence: {message}");
@@ -369,7 +374,9 @@ pub fn run(request: &Run) -> i32 {
     match wait(&job, &root, request.job_memory, request.poll_ms) {
         End::Exited(code) => code as i32,
         End::Memory { peak, limit } => {
-            eprintln!("timon-winfence: end reason=memory peak={peak} limit={limit}");
+            eprintln!(
+                "timon-winfence: end reason=memory peak={peak} limit={limit}: the mission's processes used more memory than                  its Windows job allows and were all ended (setting host.isolation.windows.jobMemoryMb)"
+            );
             EXIT_MEMORY
         }
     }

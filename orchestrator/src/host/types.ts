@@ -8,7 +8,8 @@ import type { FencePolicy, IsolationTarget, LauncherKind } from './isolation.js'
 import type { ListenPortState } from './listen-port.js';
 import type { DesktopSession } from './desktop-session.js';
 
-export type Capability = 'systemd' | 'containers' | 'traefik' | 'gui' | 'git' | 'grepai' | 'uvx' | 'keyring';
+/** `job-object`: mission CLIs run in a Windows job (`host/windows-job.ts`); a resource guard, not a fence. */
+export type Capability = 'systemd' | 'containers' | 'traefik' | 'gui' | 'git' | 'grepai' | 'uvx' | 'keyring' | 'job-object';
 
 /** The lane a reveal actually took — what the UI can tell a user when nothing opened. */
 export type RevealVia = 'filemanager1' | 'xdg-open' | 'explorer' | 'finder';
@@ -122,14 +123,16 @@ export interface Host {
   execAsync(name: string, args: string[], opts?: ExecOpts): Promise<ExecResult>;
   spawn(name: string, args: string[], opts?: SpawnOpts): ChildProcess;
   /** Wraps a mission command in a resource-capped, optionally filesystem-masked
-   *  launcher. `target` says which paths must stay reachable (mission `cwd`,
-   *  backend credentials); omitting it only costs masking, never correctness. */
+   *  launcher: a systemd scope on Linux, a job object on Windows. `target` says
+   *  which paths must stay reachable (mission `cwd`, backend credentials);
+   *  omitting it only costs masking, never correctness. `release`, when
+   *  present, is called once the launched process is over. */
   confine(
     cmd: string,
     args: string[],
     unit: string,
     target?: IsolationTarget,
-  ): { cmd: string; args: string[] };
+  ): { cmd: string; args: string[]; release?: () => void };
   services: {
     start(unit: string, cmd: string, args: string[], cwd: string): void;
     stop(unit: string): void;

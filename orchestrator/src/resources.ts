@@ -76,6 +76,7 @@
  * disk priority goes through `ionice` on the process, not through the cgroup.
  */
 import { createHash } from 'node:crypto';
+import type { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, homedir, loadavg } from 'node:os';
 import { basename, join } from 'node:path';
@@ -89,7 +90,7 @@ import { LaunchRefusedError, type LaunchProvenance } from './launch-boundary.js'
 import { decideLaunchHere, launchAdmitted, refuseLaunch, unprotectedLabel } from './launch-gate.js';
 import type { DeferralSubject } from './launch-deferrals.js';
 import { launchProvenance } from './mission-autonomy.js';
-import { getHost } from './host/index.js';
+import { getHost, hostPlatform } from './host/index.js';
 import { TIMON_HOME } from './paths.js';
 import { nodeRuntime } from './host/node-runtime.js';
 import { daemonRuntimePaths } from './mission-fence-target.js';
@@ -452,7 +453,8 @@ export type MissionFenceOutcome =
   /** `warning` is null only when the configuration turned the fence off. */
   | { readonly state: 'unfenced'; readonly warning: string | null; readonly tampered: boolean; readonly label?: 'UNFENCED' };
 
-export type MissionLaunch = { cmd: string; args: string[]; fence: MissionFenceOutcome | null };
+/** `release`: called once the launched process is over (the Windows job request, `releaseMissionLaunchWhenOver`). */
+export type MissionLaunch = { cmd: string; args: string[]; fence: MissionFenceOutcome | null; release?: () => void };
 
 /** `host.isolation.filesystem` is `enforce` and this mission cannot be fenced. */
 export class MissionFenceRefusedError extends Error {
@@ -1046,6 +1048,12 @@ export type MissionLaunchTarget = IsolationTarget & Partial<FenceTarget> & {
  *  so `proc.kill()` and process tracking are unchanged (checked
  *  empirically, and by `resources-fence.test.ts`).
  *
+ *  On Windows the scope is a job object (`host/windows-job.ts`): the pid is
+ *  the launcher's, which stays until the last process of the job is gone, so
+ *  ending it (`taskkill /T`, kill on job close) ends the whole tree. The job
+ *  is no fence: the fence state stays `unfenced`. Its request file goes with
+ *  `release` (`releaseMissionLaunchWhenOver`).
+ *
  *  The confinement covers ALL the descendants: that is what catches the
  *  `ffmpeg` an agent launches three levels further down.
  *
@@ -1064,8 +1072,21 @@ export function wrapMissionLaunch(
       ...(target.interpreter ? { interpreter: target.interpreter } : {}),
     })
     : { ...throughInterpreter(cmd, args, target?.interpreter), fence: null };
-  if (!guardEnabled() || !hasSystemd() || wrapUsable === false) return fenced;
+  // A host that can confine: systemd on Linux, the job launcher on Windows (its
+  // `confine` starts the command unchanged, with a warning, when it cannot).
+  if (!guardEnabled() || !(hasSystemd() || hostPlatform() === 'win32') || wrapUsable === false) return fenced;
   return { ...getHost().confine(fenced.cmd, fenced.args, unit, target), fence: fenced.fence };
+}
+
+/**
+ * Calls the launch's `release` (the Windows job request, `host/windows-job.ts`)
+ * once its process is over, or never started (`error` without `close`).
+ */
+export function releaseMissionLaunchWhenOver(proc: Pick<EventEmitter, 'once'>, launch: Pick<MissionLaunch, 'release'>): void {
+  const release = launch.release;
+  if (!release) return;
+  proc.once('close', release);
+  proc.once('error', release);
 }
 
 /** Probes the wrapper at start by launching `true` through it.

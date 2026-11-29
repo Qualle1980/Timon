@@ -17,6 +17,7 @@
 //                                  whether Windows refused it
 //   handles                        counts the job, process and pipe handles it
 //                                  can see beyond its own stdio
+//   env <name>                     prints `<name>=<value>`, or `<name> unset`
 use crate::ffi::*;
 use crate::job::{command_line, wide};
 use core::ffi::c_void;
@@ -75,6 +76,14 @@ pub fn main(args: &[String]) -> i32 {
         "alloc" => alloc(number(args, 1)),
         "breakaway" => breakaway(),
         "handles" => handles(),
+        "env" => {
+            let name = args.get(1).map(String::as_str).unwrap_or("");
+            match std::env::var(name) {
+                Ok(value) => println!("{name}={value}"),
+                Err(_) => println!("{name} unset"),
+            }
+            0
+        }
         _ => {
             eprintln!("timon-winfence fixture: unknown case {case:?}");
             64

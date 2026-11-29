@@ -38,7 +38,8 @@ export function createHost(cfg: TimonConfig): Host {
       // has no resource scope, and the fence does not need one.
       : process.platform === 'linux'
         ? { ...createGenericHost(cfg, {}, pins), fence: createLandlockFence() }
-        : createGenericHost(cfg, {}, pins);
+        // Windows: `host.isolation.windows` read live, so `job: false` reaches the next launch.
+        : createGenericHost(cfg, {}, pins, { settings: () => config().host.isolation.windows });
   current = host;
   // On stderr, not stdout: `getHost()` is lazy, so this line also comes out
   // from the CLI (`timon doctor --json`, `timon module list --json`) where it would
@@ -46,6 +47,16 @@ export function createHost(cfg: TimonConfig): Host {
   // captures both streams, the daemon loses nothing.
   console.error(`[host] profile=${cfg.profile} capabilities=[${host.capabilities().join(', ')}]`);
   return host;
+}
+
+/** The platform of the host adapter, without creating one (`process.platform` until one exists). */
+export function hostPlatform(): Host['platform'] {
+  return current?.platform ?? (process.platform as Host['platform']);
+}
+
+/** Puts a made-up host in place of the singleton; null forgets it (the next `getHost()` creates the real one). */
+export function setHostForTest(host: Host | null): void {
+  current = host ?? undefined;
 }
 
 /** Singleton set by `createHost`. Lazy-init via `config()` so that the

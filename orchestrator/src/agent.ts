@@ -118,7 +118,8 @@ import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './m
 import { missionReviewIndependenceRefusal, reviewIndependenceRefusal } from './review-independence-chain.js';
 import { appendCappedLine } from './agent-log.js';
 import {
-  hostFenceStatus, MissionFenceBlockedError, missionFenceExpected, profileLimits, releaseFencePolicy, watchFencedLaunch, wrapMissionLaunch,
+  hostFenceStatus, MissionFenceBlockedError, missionFenceExpected, profileLimits, releaseFencePolicy, releaseMissionLaunchWhenOver, watchFencedLaunch,
+  wrapMissionLaunch,
   type MissionFenceOutcome,
 } from './resources.js';
 import {
@@ -2608,6 +2609,7 @@ async function spawnMissionProcess(
     const missing = fencePreflight(launch.fence.policy, needs);
     if (missing) {
       releaseFencePolicy(launch.fence);
+      launch.release?.();
       const refusal = fenceRefusal({
         path: missing.path, access: missing.access, stage: 'launch', policy: launch.fence.policy,
         mechanism: launch.fence.mechanism, missionId, agent: agentName, backend: backend.name,
@@ -2621,8 +2623,13 @@ async function spawnMissionProcess(
   const missionToken = seal ? seal.token() : procEnv.TIMON_API_TOKEN ?? '';
   // Nothing awaited since: a pinned program (a third party's, or one whose identity was checked) is
   // still the file checked for this launch.
-  assertSpawnPinned(spec);
-  beforeLaunch?.();
+  try {
+    assertSpawnPinned(spec);
+    beforeLaunch?.();
+  } catch (err) {
+    launch.release?.();
+    throw err;
+  }
   // The fence decision above saw the person; the child's own events (exit, the wake it
   // schedules) are automated work and must not inherit that attendance (p16a1codex5).
   const proc = outsidePersonRequest(() => host.spawn(launch.cmd, launch.args, {
@@ -2633,6 +2640,8 @@ async function spawnMissionProcess(
     // mission CLI (and for the cmd.exe shim some backends start through).
     windowsHide: true,
   })) as ChildProcessWithoutNullStreams;
+  // The Windows job request (`host/windows-job.ts`) goes once the process is over.
+  releaseMissionLaunchWhenOver(proc, launch);
   // A CLI that dies at launch (a shebang whose interpreter is missing: exit 127)
   // closes its stdin before the prompt is written. Unheard, the EPIPE of that
   // write — or of any later one (next message, model switch) — is an uncaught
