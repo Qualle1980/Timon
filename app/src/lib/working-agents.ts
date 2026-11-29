@@ -202,3 +202,18 @@ export function groupWorkingTabs(tabs: readonly ActiveAgent[], pinnedProjects: r
   }
   return [...head, ...entries];
 }
+
+/**
+ * The agents of the `/general` board's project (`?focus=`), by the configured
+ * agent's project, the rule the board's other widgets follow
+ * (`queue-rail-filter.ts`): an agent absent from the map belongs to no project
+ * and is hidden while a project is focused. No focus keeps everything.
+ */
+export function agentsOfBoardProject<A extends { name: string }>(
+  tabs: readonly A[],
+  slug: string | null,
+  projectByAgent: ReadonlyMap<string, string | null>,
+): A[] {
+  if (!slug) return [...tabs];
+  return tabs.filter((a) => (projectByAgent.get(a.name) ?? null) === slug);
+}

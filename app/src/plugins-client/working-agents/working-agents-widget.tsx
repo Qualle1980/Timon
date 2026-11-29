@@ -17,6 +17,7 @@ import { closeTab, reopenedTabs, updateClosedTabs, useClosedTabs, withoutTabs } 
 import { agentIdentity, useAgentIdentities, type AgentIdentity } from '@/components/agent-avatar';
 import { useProjectMeta } from '@/hooks/use-project-meta';
 import {
+  agentsOfBoardProject,
   groupWorkingTabs,
   isAgentWorking,
   parseWorkingAgentsOptions,
@@ -32,6 +33,7 @@ import { useIslandBus } from '@/lib/island-bus';
 import { canDragToIsland, startChatIslandDrag } from '@/lib/chat-island-drag';
 import { ProjectTab } from './project-tab';
 import { chatHref } from '@/lib/chat-island-params';
+import { useBoardProject } from '@/lib/board-project';
 import { WorkingAgentsOptionsMenu } from './working-agents-options';
 
 /** The drag of a tab along the strip, beside the island workspace's own type. */
@@ -133,7 +135,14 @@ export function WorkingAgentsWidget({ orientation = 'vertical', compact = false,
   const currentAgent = pathname === '/chat' ? params?.get('agent') || undefined : undefined;
   const currentMission = currentAgent ? params?.get('mission') || undefined : undefined;
 
-  const tabs = workingAgentTabs({ active, configured, pins, closed, currentAgent, currentMission, options, now });
+  // On `/general` focused on a project, only its agents; anywhere else, all of them.
+  const boardProject = useBoardProject();
+  const projectByAgent = new Map(configured.map((a) => [a.name, a.project ?? null] as const));
+  const tabs = agentsOfBoardProject(
+    workingAgentTabs({ active, configured, pins, closed, currentAgent, currentMission, options, now }),
+    boardProject,
+    projectByAgent,
+  );
 
   const horizontal = orientation === 'horizontal';
   const shape: TabShape = horizontal ? 'chip' : compact ? 'avatar' : 'row';

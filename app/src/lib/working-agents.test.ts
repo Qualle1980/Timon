@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { ActiveAgent } from './agent-state';
 import {
   DEFAULT_WORKING_AGENTS_OPTIONS,
+  agentsOfBoardProject,
   groupWorkingTabs,
   projectOrchestrator,
   isOrchestratorAgent,
@@ -142,4 +143,12 @@ test('a project\'s tab opens its orchestrator: the role first, else the flag', (
   assert.equal(projectOrchestrator(configured, 'shop'), 'shop.main');
   assert.equal(projectOrchestrator(configured, 'blog'), 'blog.lead');
   assert.equal(projectOrchestrator(configured, 'docs'), null);
+});
+
+test("the board's project keeps its agents only, by the configured agent's project", () => {
+  const tabs = [{ name: 'shop.coder' }, { name: 'blog.coder' }, { name: 'nova' }, { name: 'gone' }];
+  const byAgent = new Map<string, string | null>([['shop.coder', 'shop'], ['blog.coder', 'blog'], ['nova', null]]);
+  assert.deepEqual(agentsOfBoardProject(tabs, null, byAgent), tabs, 'no focus: everything');
+  assert.deepEqual(agentsOfBoardProject(tabs, 'shop', byAgent).map((a) => a.name), ['shop.coder']);
+  assert.deepEqual(agentsOfBoardProject(tabs, 'docs', byAgent), [], 'a project without agents: nothing');
 });
