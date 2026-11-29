@@ -39,6 +39,10 @@ function isolate(t: TestContext) {
   t.after(() => { config().secrets.inheritEnv = inherit; process.env = before; });
   process.env.CODEX_AUTH_DIR = join(TIMON_HOME, randomUUID());
   t.mock.method(getHost(), 'execAsync', () => { throw new Error('unexpected CLI check'); });
+  // Never start the developer's installed Codex: neither PATH nor the provider's
+  // declared install folders (%LOCALAPPDATA%\Programs\OpenAI\Codex\bin) resolve it.
+  t.mock.method(getHost(), 'bin', (name: string) => { throw new Error(`${name} is not installed in this test`); });
+  t.mock.method(getHost(), 'spawn', () => { throw new Error('unexpected spawn'); });
   t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected network'); });
 }
 

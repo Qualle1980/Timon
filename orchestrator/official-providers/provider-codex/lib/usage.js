@@ -373,12 +373,23 @@ export function createCodexUsage(services) {
     /** @type {Array<() => void>} */
     const waiting = [];
 
+    /** A slot, and a way to leave the queue before it comes. */
     function acquire() {
         if (active < PROBE_CONCURRENCY) {
             active += 1;
-            return Promise.resolve();
+            return { turn: Promise.resolve(), leave() { } };
         }
-        return new Promise((resolveTurn) => waiting.push(resolveTurn));
+        /** @type {() => void} */
+        let take = () => { };
+        const turn = new Promise((resolveTurn) => { take = resolveTurn; waiting.push(take); });
+        return {
+            turn,
+            leave() {
+                const at = waiting.indexOf(take);
+                if (at !== -1)
+                    waiting.splice(at, 1);
+            },
+        };
     }
 
     function release() {
@@ -394,15 +405,29 @@ export function createCodexUsage(services) {
      * @param {{ force?: boolean; timeoutMs?: number; now?: number; codexCommand?: readonly [string, ...string[]] }} opts
      */
     async function load(configDir, opts) {
-        await acquire();
-        // The cap starts when this probe starts (not when it was queued) and
-        // bounds both the slot and the caller: a child that never emits `exit`
-        // (stuck I/O) answers "unavailable" after its deadline plus a grace.
+        // One deadline from the caller's start, queue time included: a caller
+        // behind other accounts answers "unavailable" on time and leaves the queue.
+        const budget = probeTimeoutMs(opts) + QUEUE_GRACE_MS;
+        const deadline = Date.now() + budget;
+        const ticket = acquire();
+        const work = ticket.turn.then(async () => {
+            // The probe gets what is left, so the slot is never held past it either:
+            // a child that never emits `exit` (stuck I/O) is cut at the deadline.
+            const left = Math.max(1, deadline - Date.now());
+            try {
+                return await capProbe(loadNow(configDir, { ...opts, timeoutMs: Math.max(1, left - QUEUE_GRACE_MS) }), left);
+            }
+            finally {
+                release();
+            }
+        });
         try {
-            return await capProbe(loadNow(configDir, opts), probeTimeoutMs(opts) + QUEUE_GRACE_MS);
+            return await capProbe(work, budget);
         }
-        finally {
-            release();
+        catch (error) {
+            ticket.leave();
+            work.catch(() => { });
+            throw error;
         }
     }
 

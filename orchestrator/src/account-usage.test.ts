@@ -227,6 +227,25 @@ test('collectUsage lists the accounts the viewer may use, signed-in ones only', 
   accounts.revokeBackendAccountGrant(bobAccount.id, ada.id);
 }));
 
+test('the bulk list does not wait on a slow probe: it answers "still measuring" for it, the others keep their figures (wrong: one hung account holds back every gauge)', async () => {
+  const { withinBulkWait, USAGE_STILL_MEASURING } = await import('./usage.js');
+  const { backendCatalog } = await import('./backends/index.js');
+  const item = backendCatalog().find((entry) => entry.id === 'claude')!;
+  const keepAlive = setInterval(() => {}, 50);
+  try {
+    const started = Date.now();
+    const slow = await withinBulkWait(new Promise(() => { /* a probe that never answers */ }), item, 150);
+    assert.ok(Date.now() - started < 1_500);
+    assert.equal(slow.backend, 'claude');
+    assert.equal(slow.available, false);
+    assert.equal(slow.reason, USAGE_STILL_MEASURING);
+    const fast = { backend: 'claude', label: 'x', vendor: 'x', brand: null, available: true, usage: null };
+    assert.equal(await withinBulkWait(Promise.resolve(fast), item, 150), fast);
+  } finally {
+    clearInterval(keepAlive);
+  }
+});
+
 test('collectUsage leaves out an account it cannot measure here (a Claude account on macOS)', { concurrency: false }, async () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   Object.defineProperty(process, 'platform', { value: 'darwin' });

@@ -289,8 +289,26 @@ function visibleAccounts(viewer: DbViewer | null | undefined): Set<string> {
 export async function collectUsage(viewer: DbViewer | null = null, options?: UsageProbeOptions): Promise<UsageEntry[]> {
   const visible = visibleAccounts(viewer);
   const items = backendCatalog().filter((entry) => !entry.account || visible.has(entry.account.id));
-  const entries = await Promise.all(items.map((item) => collectUsageFor(item, options, visible)));
-  return entries.filter((entry, index) => !items[index]!.account || entry.available || entry.error !== undefined);
+  const entries = await Promise.all(items.map((item) => withinBulkWait(collectUsageFor(item, options, visible), item)));
+  return entries.filter((entry, index) => !items[index]!.account || entry.available || entry.error !== undefined
+    || entry.reason === USAGE_STILL_MEASURING);
+}
+
+/** How long the bulk list waits for one slow probe. A probe still running then
+ *  answers `USAGE_STILL_MEASURING` and goes on filling its cache, so one slow
+ *  account never holds back the figures every other backend already has. */
+export const USAGE_BULK_WAIT_MS = 5_000;
+/** `UsageEntry.reason` of an entry whose probe outlasted `USAGE_BULK_WAIT_MS`. */
+export const USAGE_STILL_MEASURING = 'usage_still_measuring';
+
+/** `probe`, or after `ms` the entry `USAGE_STILL_MEASURING` (exported for the tests). */
+export function withinBulkWait(probe: Promise<UsageEntry>, item: CatalogBackend, ms = USAGE_BULK_WAIT_MS): Promise<UsageEntry> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pending = new Promise<UsageEntry>((resolve) => {
+    timer = setTimeout(() => resolve({ ...entryOf(item), available: false, usage: null, reason: USAGE_STILL_MEASURING }), ms);
+    timer.unref?.();
+  });
+  return Promise.race([probe, pending]).finally(() => clearTimeout(timer));
 }
 
 /** Usage of a single backend, or `null` when that backend does not exist for

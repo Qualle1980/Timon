@@ -308,6 +308,33 @@ test('a timed-out probe does not leave the next queued account pending (wrong: t
   assert.equal((account as PromiseFulfilledResult<Awaited<ReturnType<typeof getCodexAccountUsage>>>).value.windows.five_hour?.utilization, 33);
 });
 
+test('a caller queued behind full slots answers within its own deadline, queue time included (wrong: it waits a wave per hung probe ahead)', async () => {
+  const { getCodexAccountUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const homes = [0, 1, 2].map((k) => {
+    const home = mkdtempSync(join(tmpdir(), `timon-codex-queue-${k}-`));
+    writeFileSync(join(home, 'fake-mode'), 'hang');
+    return home;
+  });
+  const keepAlive = setInterval(() => {}, 50);
+  try {
+    const started = Date.now();
+    let thirdTook = -1;
+    const [, , third] = await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(33, 1) }, () =>
+      Promise.allSettled([
+        // Two callers hold both slots for about 4 s.
+        getCodexAccountUsage(homes[0]!, probeOpts(4_000)),
+        getCodexAccountUsage(homes[1]!, probeOpts(4_000)),
+        // The third has 400 ms + 2 s grace from ITS start, and spends it in the queue.
+        getCodexAccountUsage(homes[2]!, probeOpts(400)).finally(() => { thirdTook = Date.now() - started; }),
+      ]));
+    assert.equal(third.status, 'rejected');
+    assert.ok(thirdTook >= 2_000 && thirdTook < 3_500, `the queued caller answered after ${thirdTook} ms`);
+  } finally {
+    clearInterval(keepAlive);
+  }
+});
+
 test('a probe that never settles answers unavailable after its cap, counted from its start (wrong: the caller waits forever / the cap runs from enqueue)', async () => {
   const never = new Promise<never>(() => { /* a child that never emits exit */ });
   // capProbe's timer is unref'd (it must not hold the daemon open); keep the loop alive here.

@@ -24,6 +24,7 @@ const t = createTranslator({
     unknown: 'unknown',
     unsupported: 'no probe for this provider',
     unavailable: 'probe temporarily unavailable',
+    measuring: 'still measuring, figures follow shortly',
     notSignedIn: 'Not signed in',
     connectClaude: 'Sign in to Claude Code from the CLI: run claude, then /login.',
     connectGrok: 'Sign in to Grok from the CLI: run grok login.',
@@ -72,6 +73,7 @@ const t = createTranslator({
     unknown: 'inconnu',
     unsupported: 'aucune sonde pour ce fournisseur',
     unavailable: 'sonde momentanément indisponible',
+    measuring: 'mesure en cours, les chiffres arrivent',
     notSignedIn: 'Non connecté',
     connectClaude: 'Connectez-vous à Claude Code depuis le CLI : lancez claude, puis /login.',
     connectGrok: 'Connectez-vous à Grok depuis le CLI : lancez grok login.',
@@ -116,6 +118,7 @@ const t = createTranslator({
     unknown: '未知',
     unsupported: '此提供商暂无用量探测功能',
     unavailable: '用量探测暂不可用',
+    measuring: '正在测量，稍后显示',
     notSignedIn: '未登录',
     connectClaude: '请在 CLI 中登录 Claude Code：运行 claude，然后输入 /login。',
     connectGrok: '请在 CLI 中登录 Grok：运行 grok login。',
@@ -467,7 +470,7 @@ export function QuotaRows({ entries, compact = false, warning = 70, critical = 9
               ? h('p', { role: 'status' }, t('sourceUnavailable', { name: sharedSource(entry.sharedWith).name }))
               : entry.state === 'disconnected'
                 ? h(SignInHint, { backend: entry.sharedWith || entry.backend })
-                : h('p', null, entry.state === 'unsupported' ? t('unsupported') : t('unavailable')),
+                : h('p', null, entry.state === 'unsupported' ? t('unsupported') : entry.state === 'measuring' ? t('measuring') : t('unavailable')),
             entry.error && entry.state !== 'disconnected'
               ? h('p', { className: 'mt-0.5 break-words text-destructive' },
                 t('errorDetail', { message: errorLabel(entry.error) }))

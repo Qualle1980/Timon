@@ -66,6 +66,9 @@ export async function preserveLastUsage(ctx, entry, at) {
       // "disconnected": no sign-in brings it back, and the polling of every
       // other entry must go on.
       : entry.reason === 'usage_source_unavailable' ? 'source_unavailable'
+      // The probe outlasted the bulk wait and is still filling its cache: the
+      // next poll has the figures. Not an outage.
+      : entry.reason === 'usage_still_measuring' ? 'measuring'
       : entry.error ? 'unavailable' : 'unsupported',
     stale: false,
   }
