@@ -215,8 +215,12 @@ async function sharedUsageFor(item: CatalogBackend, source: string, force: boole
 /** The message of whatever a probe rejected with: a plugin may reject with
  *  null or a string, and that must not throw again and fail the whole list. */
 function errorText(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return error == null ? 'usage probe failed' : String(error);
+  try {
+    if (error instanceof Error) return error.message;
+    return error == null ? 'usage probe failed' : String(error);
+  } catch {
+    return 'usage probe failed'; // an object that cannot even be turned into text
+  }
 }
 
 /** `UsageEntry.reason` of a shared entry whose source backend is not active. */
@@ -344,7 +348,10 @@ export function bulkProbe(
   const running = bulkInflight.get(key);
   let probe = running && Date.now() - running.at < BULK_JOIN_MAX_MS ? running.probe : undefined;
   if (!probe) {
-    const started = collectUsageFor(item, options, visible);
+    // Never rejects: whatever one probe throws stays an error on its own row,
+    // so the bulk list (and /all) always answers for every other gauge.
+    const started = collectUsageFor(item, options, visible)
+      .catch((error: unknown): UsageEntry => ({ ...entryOf(item), available: false, usage: null, error: errorText(error) }));
     const own = { probe: started, at: Date.now(), epoch: bulkEpoch.get(item.id) ?? 0 };
     probe = started;
     bulkInflight.set(key, own);
