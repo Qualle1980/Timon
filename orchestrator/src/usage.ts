@@ -348,7 +348,11 @@ export function bulkProbe(
   const late = lateEntries.get(key);
   // The stand-in says when it was read: a reader that stores the last reading
   // never lets it overwrite a newer one taken meanwhile.
-  const fallback = late ? { ...late.entry, readAt: late.entry.readAt ?? new Date(late.at).toISOString() } : undefined;
+  // The reading's own time first (a collector answering from its cache), the
+  // arrival of the late answer only when it states none.
+  const fallback = late
+    ? { ...late.entry, readAt: late.entry.readAt ?? late.entry.usage?.read_at ?? new Date(late.at).toISOString() }
+    : undefined;
   return withinBulkWait(probe, item, waitMs, fallback);
 }
 

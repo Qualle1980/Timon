@@ -108,9 +108,13 @@ test('plugin-quota-monitor: an older stand-in reading never overwrites a newer o
 test("plugin-quota-monitor: a shared row whose source the caller cannot see has no trend (wrong: another account's history)", () => {
   const rows = historyRows([
     { backend: 'chatgpt-plan', available: false, usage: null, reason: 'usage_source_unavailable', sharedWith: 'codex' },
+    // What the server really answers for a source the caller may not see (usage.ts collectUsageFor).
+    { backend: 'team-plan', available: false, usage: null },
     { backend: 'claude', available: true, usage: null },
+    { backend: 'flaky', available: false, usage: null, error: 'rate limited' },
+    { backend: 'codex', available: false, usage: null, connected: false, reason: 'not_signed_in' },
   ]);
-  assert.deepEqual([...rows], ['claude']);
+  assert.deepEqual([...rows], ['claude', 'flaky', 'codex']);
 });
 
 test('plugin-quota-monitor: a shared entry whose source is gone keeps the other entries polling (wrong: "disconnected" stops every gauge)', async () => {

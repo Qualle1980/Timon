@@ -83,6 +83,27 @@ test('a collector without a cache that always outlasts the bulk wait still shows
   }
 });
 
+test("a stand-in keeps the reading's own time, not when the late answer arrived (wrong: an old cached reading looks newer)", async () => {
+  const { bulkProbe, resetBulkUsage } = await import('./usage.js');
+  resetBulkUsage();
+  const item = pluginProvider('cached-llm');
+  const readAt = '2026-11-29T05:00:00.000Z';
+  const remove = registerUsageCollector('acme-plugin', 'cached-llm', async () => {
+    await new Promise((r) => setTimeout(r, 120));
+    return { windows: { week: { utilization: 90, resets_at: null } }, extra: null, read_at: readAt };
+  });
+  try {
+    await bulkProbe(item, undefined, new Set(), 30);
+    await new Promise((r) => setTimeout(r, 200));
+    const standIn = await bulkProbe(item, undefined, new Set(), 30);
+    assert.equal(standIn.usage?.windows.week?.utilization, 90);
+    assert.equal(standIn.readAt, readAt);
+  } finally {
+    remove();
+    resetBulkUsage();
+  }
+});
+
 test('a hung collector does not hold back its replacement after an unload, nor a list after a minute (wrong: "still measuring" until restart)', async (t) => {
   const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
   resetBulkUsage();
