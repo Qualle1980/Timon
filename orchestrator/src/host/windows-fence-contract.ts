@@ -99,12 +99,19 @@ export function winfencePathProblem(path: string): WinfenceContractCode | null {
   return null;
 }
 
-/** Windows compares names case-insensitively, using its upper-case table. */
-// One character at a time, like the NTFS upcase table: a character whose
-// upper case is longer (ß -> SS) stays as it is, so C:\Straße and C:\STRASSE
-// stay two directories.
-const winKey = (path: string): string => [...normalizeWinPath(path)]
-  .map((c) => { const u = c.toUpperCase(); return u.length === c.length ? u : c; }).join('');
+/**
+ * Windows compares names case-insensitively, one UTF-16 unit at a time with
+ * its upcase table (paths on NTFS, environment names alike). A character whose
+ * JavaScript upper case is longer (ß -> SS, ᾀ -> ἈΙ) gets its own key, NUL
+ * fenced, from that upper case: ᾀ and ᾈ (which NTFS maps together) match each
+ * other, but never the plain letters, so C:\Straße and C:\STRASSE, or SEßION
+ * and SESSION, stay apart. NUL never occurs in a valid name.
+ */
+export function winFold(text: string): string {
+  return [...text].map((c) => { const u = c.toUpperCase(); return u.length === c.length ? u : `\0${u}\0`; }).join('');
+}
+
+const winKey = (path: string): string => winFold(normalizeWinPath(path));
 
 /** True when `child` is `parent` or beneath it. A path with a problem is beneath nothing. */
 export function isUnderWinPath(child: string, parent: string): boolean {
@@ -135,7 +142,7 @@ export const WINFENCE_ENV_NEVER: readonly string[] = Object.freeze([
 ]);
 
 function isNeverEnv(name: string): boolean {
-  const upper = name.toUpperCase();
+  const upper = winFold(name);
   return WINFENCE_ENV_NEVER.some((entry) => (entry.endsWith('*') ? upper.startsWith(entry.slice(0, -1)) : upper === entry));
 }
 
@@ -154,8 +161,8 @@ export function winfenceEnv(
   allow: { names: readonly string[]; prefixes: readonly string[] },
   forced: Readonly<Record<string, string>>,
 ): { env: Record<string, string>; dropped: string[] } {
-  const names = new Set(allow.names.map((n) => n.toUpperCase()));
-  const prefixes = allow.prefixes.map((p) => p.toUpperCase());
+  const names = new Set(allow.names.map((n) => winFold(n)));
+  const prefixes = allow.prefixes.map((p) => winFold(p));
   const out = new Map<string, [string, string]>(); // upper-cased name -> [spelling, value]
   const dropped: string[] = [];
   const offer = (name: string, value: string): void => {
@@ -163,11 +170,11 @@ export function winfenceEnv(
       dropped.push(name);
       return;
     }
-    out.set(name.toUpperCase(), [name, value]);
+    out.set(winFold(name), [name, value]);
   };
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined) continue;
-    const upper = name.toUpperCase();
+    const upper = winFold(name);
     if (!names.has(upper) && !prefixes.some((p) => upper.startsWith(p))) continue;
     if (out.has(upper)) {
       dropped.push(name); // a second spelling of one Windows name: the first one stays
@@ -176,7 +183,7 @@ export function winfenceEnv(
     offer(name, value);
   }
   for (const [name, value] of Object.entries(forced)) {
-    out.delete(name.toUpperCase());
+    out.delete(winFold(name));
     offer(name, value);
   }
   return { env: Object.fromEntries([...out.values()]), dropped };
@@ -283,8 +290,8 @@ function checkRun(run: WinfenceRun): void {
     if (!envNameOk(name) || typeof value !== 'string' || value.includes('\0') || LONE_SURROGATE.test(name) || LONE_SURROGATE.test(value)) {
       fail('env_forbidden', `invalid variable ${JSON.stringify(name)}`);
     }
-    if (seen.has(name.toUpperCase())) fail('env_forbidden', `${name} appears twice (Windows names ignore case)`);
-    seen.add(name.toUpperCase());
+    if (seen.has(winFold(name))) fail('env_forbidden', `${name} appears twice (Windows names ignore case)`);
+    seen.add(winFold(name));
   }
 }
 
@@ -296,8 +303,8 @@ function checkExposure(run: WinfenceRun, protectedPaths: readonly string[]): voi
 
 const envSorted =(env: Readonly<Record<string, string>>): Array<[string, string]> =>
   Object.entries(env).sort(([a], [b]) => {
-    const ka = a.toUpperCase();
-    const kb = b.toUpperCase();
+    const ka = winFold(a);
+    const kb = winFold(b);
     return ka < kb ? -1 : ka > kb ? 1 : 0;
   });
 
@@ -378,7 +385,7 @@ export function decodeWinfenceRun(bytes: Uint8Array, protectedPaths: readonly st
     env[name] = pair.slice(eq + 1);
     envNames.push(name);
   }
-  const upper = envNames.map((n) => n.toUpperCase());
+  const upper = envNames.map((n) => winFold(n));
   for (let k = 1; k < upper.length; k++) if (!(upper[k - 1]! < upper[k]!)) fail('wire_malformed', 'env not sorted by upper-cased name');
   const num = (d: string): number => {
     const v = one(d);

@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   capabilitySidFor, decodeWinfenceRun, encodeWinfenceRun, isForbiddenRestrictingSid, isUnderWinPath, normalizeWinPath,
-  protectedPathsExposed, winfenceEnv, winfencePathProblem, WinfenceContractError, WINFENCE_ENV_NEVER,
+  protectedPathsExposed, winFold, winfenceEnv, winfencePathProblem, WinfenceContractError, WINFENCE_ENV_NEVER,
   WINFENCE_MAX_REQUEST_BYTES, WINFENCE_MAX_ROOTS, WINFENCE_WIRE_HEADER, type WinfenceContractCode, type WinfenceRun,
 } from './windows-fence-contract.js';
 
@@ -332,6 +332,19 @@ test('case folding is one character at a time (wrong: C:\\Straße counts as insi
   assert.equal(isUnderWinPath('C:\\Straße\\x', 'C:\\STRASSE'), false);
   assert.equal(isUnderWinPath('C:\\straße\\x', 'C:\\STRAßE'), true);
   refusal(() => encodeWinfenceRun({ ...fullRun(), rw: ['C:\\STRASSE'], ro: [], cwd: 'C:\\Straße' }, PROTECTED), 'wire_malformed');
+});
+
+test('case folding: characters NTFS maps together match (wrong: rw C:\\Work\\ᾀ misses protected C:\\Work\\ᾈ\\.git)', () => {
+  assert.deepEqual(protectedPathsExposed(['C:\\Work\\\u1F80'], ['C:\\Work\\\u1F88\\.git']), ['C:\\Work\\\u1F80']);
+  refusal(() => encodeWinfenceRun({ ...fullRun(), rw: ['C:\\Work\\\u1F80'], ro: [], cwd: 'C:\\Work\\\u1F80' }, ['C:\\Work\\\u1F88\\.git']), 'protected_exposed');
+  assert.equal(winFold('a\u00DF'), 'A\0SS\0');
+});
+
+test('env allowlist folds like Windows (wrong: SEßION passes an allowlist of SESSION)', () => {
+  const out = winfenceEnv({ 'SE\u00DFION': 'x', SESSION: 'y' }, { names: ['SESSION'], prefixes: [] }, {});
+  assert.deepEqual(out.env, { SESSION: 'y' });
+  const pre = winfenceEnv({ 'CLAUDE_\u00DF': 'x' }, { names: [], prefixes: ['CLAUDE_SS'] }, {});
+  assert.deepEqual(pre.env, {});
 });
 
 test('capabilitySidFor refuses a scope with a lone surrogate (wrong: work-\\uD800 and work-\\uFFFD share one SID)', () => {
