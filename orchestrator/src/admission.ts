@@ -101,6 +101,8 @@ function median(values: number[]): number {
 }
 
 const RUNNING_CONTINUES = 'Running work continues; new starts wait';
+/** A worker's estimated need never exceeds this multiple of the default need. */
+const PER_WORKER_ESTIMATE_CAP = 3;
 const round = (n: number): string => n.toFixed(0);
 
 /**
@@ -152,7 +154,11 @@ export function decideAdmission(
   } else if (sample.running === 0) {
     baselineUsedMb = usedMb;
   } else if (baselineUsedMb != null) {
-    const estimate = Math.max(100, (usedMb - baselineUsedMb) / sample.running);
+    // Capped: RAM other programs take while a worker runs (a browser, an
+    // editor) lands in this difference too, and must not make one worker look
+    // so big that no start ever fits again.
+    const estimate = Math.min(PER_WORKER_ESTIMATE_CAP * limits.perWorkerMbDefault,
+      Math.max(100, (usedMb - baselineUsedMb) / sample.running));
     perWorkerMb = perWorkerMb == null ? estimate : perWorkerMb * 0.7 + estimate * 0.3;
   }
   const need = perWorkerMb ?? limits.perWorkerMbDefault;
@@ -171,8 +177,12 @@ export function decideAdmission(
   // "Never below one" has a limit: an idle machine takes its one worker only
   // while some RAM stays free after its need. Decided per sample, no hold
   // state: once memory frees up, the next tick lets the start go ahead.
+  // The idle check uses the default need: with nothing running, an estimate
+  // carried over from an earlier worker (other programs' growth included) says
+  // nothing about the next one.
+  const idleNeed = limits.perWorkerMbDefault;
   const noHeadroom = ramOn && sample.running === 0 && reserved === 0
-    && sample.freeRamMb - need < limits.minHeadroomAfterStartMb;
+    && sample.freeRamMb - idleNeed < limits.minHeadroomAfterStartMb;
   let result: AdmissionResult = { ok: true };
   if (ram.blocked) {
     result = {
@@ -187,7 +197,7 @@ export function decideAdmission(
   } else if (noHeadroom) {
     result = {
       ok: false, code: 'low_memory',
-      reason: `Low memory: ${round(sample.freeRamMb)} MB of RAM free; a worker needs about ${round(need)} MB, which would leave less than ${limits.minHeadroomAfterStartMb} MB free (new starts go ahead from ${round(need + limits.minHeadroomAfterStartMb)} MB).`,
+      reason: `Low memory: ${round(sample.freeRamMb)} MB of RAM free; a worker needs about ${round(idleNeed)} MB, which would leave less than ${limits.minHeadroomAfterStartMb} MB free (new starts go ahead from ${round(idleNeed + limits.minHeadroomAfterStartMb)} MB).`,
       nextStep: memoryNextStep('floor', null),
     };
     info.heldForMemory = true;

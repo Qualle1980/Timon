@@ -221,3 +221,18 @@ test('the Windows listing runs tasklist by its absolute System32 path, never thr
   assert.doesNotMatch(src, /from '\.\/index\.js'|getHost|binary-path|resolveBinary|execSync|spawnSync/);
   assert.match(src, /execFile\(/);
 });
+
+test('apps growing while a worker runs never block every later start (wrong: the worker estimate swallows the browser, nothing fits again)', () => {
+  // Idle: 6500 MB free. A 700 MB worker runs while Chrome and VS Code take another 3300 MB.
+  let state = initialAdmissionState();
+  const total = BASE.totalRamMb;
+  state = decideAdmission({ ...BASE, at: 0, running: 0, freeRamMb: 6500 }, DEFAULT_ADMISSION_LIMITS, state).state;
+  for (let i = 1; i <= 20; i += 1) {
+    state = decideAdmission({ ...BASE, at: i * 1000, running: 1, freeRamMb: 2500 }, DEFAULT_ADMISSION_LIMITS, state).state;
+  }
+  assert.ok((state.perWorkerMb ?? 0) <= 3 * DEFAULT_ADMISSION_LIMITS.perWorkerMbDefault, `estimate capped, got ${state.perWorkerMb}`);
+  // The worker exits: 3200 MB free, nothing running.
+  const after = decideAdmission({ ...BASE, at: 30_000, running: 0, freeRamMb: 3200 }, DEFAULT_ADMISSION_LIMITS, state);
+  assert.equal(after.result.ok, true, 'the next start goes ahead');
+  assert.ok(total > 0);
+});
