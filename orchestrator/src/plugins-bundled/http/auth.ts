@@ -31,6 +31,7 @@ import { apiAuthRequired } from '../../users/setup-token.js';
 import { isDeviceToken, lookupDevice } from '../../users/devices.js';
 import { rejectConversionRoute } from '../../users/conversion-mission.js';
 import { rejectGeneralRoute } from '../../general-guard.js';
+import { rejectOperatorRouteForMission } from '../../mission-scope.js';
 import { auditDeadDeviceUse, deviceTransportAllowed, noteDeviceUse, sendDeviceRequiresTls } from '../../users/devices-http.js';
 import { apiError } from '../../api-error.js';
 import { daemonHostPolicy, hostAllowed, type HostPolicy } from '../../http-host.js';
@@ -291,6 +292,8 @@ export function createDaemonAuthMiddleware(opts: {
         if (rejectConversionRoute(req, res)) return;
         // The General mission plans and starts no work itself: a closed list, in every mode (P13 2.1).
         if (rejectGeneralRoute(req, res)) return;
+        // P16d-1: a mission token never reaches operator routes (terminal, sign-in, …).
+        if (rejectOperatorRouteForMission(req, res)) return;
         next();
         return;
       }
