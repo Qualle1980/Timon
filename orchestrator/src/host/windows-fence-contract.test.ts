@@ -371,6 +371,8 @@ test('no error carries wire text or a misused env key (wrong: an argument or "NA
     caught(() => encodeWinfenceRun({ ...fullRun(), env: { [`TIMON_VAULT_KEY=${SECRET}`]: '' } }, PROTECTED)),
     caught(() => encodeWinfenceRun({ ...fullRun(), env: { [`API_TOKEN=${SECRET}`]: '' } }, PROTECTED)),
     caught(() => encodeWinfenceRun({ ...fullRun(), mode: SECRET as WinfenceRun['mode'] }, PROTECTED)),
+    caught(() => encodeWinfenceRun({ ...fullRun(), capabilitySid: SECRET }, PROTECTED)),
+    caught(() => decodeP(wire(GOLDEN_FIELDS.map((f) => (f === 'S-1-5-21-1-2-3-4' ? SECRET : f))))),
   ];
   for (const t of texts) {
     assert.notEqual(t, 'no error');
