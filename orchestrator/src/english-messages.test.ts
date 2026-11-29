@@ -80,6 +80,11 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     fragment: "snippet(mission_search_fts, 0, '«', '»'",
     why: 'highlight markers of the mission search snippets, a contract with the app',
   },
+  {
+    file: 'agent.ts',
+    fragment: 'Symptom, Ursache, Lösung, Geprüft durch',
+    why: 'the German headings every Fehler/ note of the user\'s vault already uses; a proposed note keeps them',
+  },
   ...['«', '»'].map((quote) => ({
     file: '../bin/console-ascii.mjs',
     fragment: quote,
@@ -93,6 +98,7 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
  * `english-comments.test.ts`.
  */
 const FRENCH_ON_PURPOSE: Readonly<Record<string, string>> = {
+  'agent.ts': 'names the German headings of the vault\'s Fehler/ notes (see LITERAL_EXCEPTIONS)',
   'mission-titles.ts': 'strips the French quotes a model wraps a title in',
   'agent-roles.ts': 'rewrites a French sentence of reviewer briefs seeded before TODO #523 (see LITERAL_EXCEPTIONS)',
   'db.ts': 'the French quotes that mark the hits of mission search snippets (see LITERAL_EXCEPTIONS)',
