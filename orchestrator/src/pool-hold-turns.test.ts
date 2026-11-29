@@ -31,6 +31,8 @@ const disposers = [registerDialect(OWNER, 'memory-remote', memoryDialect)];
 disposers.push(registerProfile(OWNER, { id: 'memory-pool', dialect: 'memory-remote', label: 'pool', defaultModel: null, models: [], env: {}, usageFrom: 'codex' }));
 // An ordinary provider whose turn takes a moment.
 disposers.push(registerProfile(OWNER, { id: 'memory-slow', dialect: 'memory-remote', label: 'slow', defaultModel: null, models: [], env: { MEMORY_AGENT_DELAY_MS: '400' } }));
+// An ordinary provider whose turn fails without a limit or a sterile signature (HTTP 502).
+disposers.push(registerProfile(OWNER, { id: 'memory-fail', dialect: 'memory-remote', label: 'fail', defaultModel: null, models: [], env: { MEMORY_AGENT_FAIL: 'prompt' } }));
 
 upsertAgent({ name: AGENT, system_prompt: 'You are a witness.', config: { backend: 'memory-slow', cwd: tmpdir(), skills: [], mcp_servers: [], memory_scope: 'NONE' } });
 
@@ -78,6 +80,23 @@ test('turn end: a limit recorded after the turn started survives that turn\'s su
     assert.equal(dbApi.getBackendCooldown('memory-slow')?.kind, 'unavailable', 'the newer limit stays');
   } finally {
     dbApi.clearBackendCooldown('memory-slow');
+    killAgent(missionId, { source: 'test' });
+  }
+});
+
+test('turn end: a FAILED turn (HTTP 502, no limit, not sterile) leaves an older hold in place (wrong: any non-sterile end clears it)', async () => {
+  const realNow = Date.now;
+  const at = realNow() - RECHECK_INTERVAL_MS - 1000;
+  Date.now = () => at;
+  try { dbApi.setBackendCooldown('memory-fail', at + HOUR, null, false, 'rate_limit'); } finally { Date.now = realNow; }
+  // Past the re-check interval: this spawn is the trial of an ordinary provider.
+  const missionId = await spawnAgent(AGENT, 'hello', undefined, { explicitResume: null, backendOverride: 'memory-fail' });
+  try {
+    await until(() => getTurnState(missionId)?.turnActive !== true, 'the failed turn ends');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(dbApi.getBackendCooldown('memory-fail')?.kind, 'rate_limit', 'the hold stays');
+  } finally {
+    dbApi.clearBackendCooldown('memory-fail');
     killAgent(missionId, { source: 'test' });
   }
 });

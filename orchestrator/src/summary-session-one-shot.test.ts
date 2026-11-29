@@ -221,6 +221,26 @@ test('a fenced one-shot refused before its prompt leaves no fence policy behind 
   }
 });
 
+test('a session one-shot that gets the first 429 records the hold (wrong: only the error text is kept, the next summary sends again)', async () => {
+  const { dbApi } = await import('./db.js');
+  const { OneShotAtLimitError } = await import('./summary.js');
+  dbApi.clearBackendCooldown('opencode');
+  try {
+    const { out, launch } = await run('ratelimit');
+    await assert.rejects(out, /summary failed: .*usage limit/);
+    await stopped(launch().child);
+    const row = dbApi.getBackendCooldown('opencode');
+    assert.ok(row, 'the 429 of the session one-shot sidelines the backend');
+    assert.equal(row?.kind, 'rate_limit');
+    // The next automatic one-shot is refused before anything starts.
+    const before = launches.length;
+    await assert.rejects(oneShotPrompt('acme.summarizer', cfg, 'hello', 'Summarize.'), (err: unknown) => err instanceof OneShotAtLimitError);
+    assert.equal(launches.length, before, 'no second process');
+  } finally {
+    dbApi.clearBackendCooldown('opencode');
+  }
+});
+
 test('a tool use the agent asks for is refused', async () => {
   const { out, launch } = await run('perm');
   assert.equal(await out, 'selected:deny');

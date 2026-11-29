@@ -86,6 +86,34 @@ export function estimateCannotRelease(row: CooldownLike): boolean {
   return row.exact !== 1 && isUsageLimitKind(row.kind) && !trialSpawnAllowedAfterLimit(row.backend);
 }
 
+/**
+ * Whether `row` is an estimate that cannot release it (`estimateCannotRelease`)
+ * and whose estimate has passed: the half-open state of PR A round 5. One
+ * unattended test request may go out (`backendStillDry`); its success lifts the
+ * hold, a new limit records it again with a doubled estimate (`nextEstimateMs`).
+ */
+export function estimateLapsed(row: CooldownLike, now = Date.now()): boolean {
+  return estimateCannotRelease(row) && row.until <= now;
+}
+
+/** Upper bound of a doubled estimate (it never goes below the base duration). */
+export const MAX_DOUBLED_ESTIMATE_MS = 24 * 3_600_000;
+
+/**
+ * Length of the estimate a new limit records: `baseMs`, or, when the half-open
+ * test request of a lapsed estimate met the limit again, twice the previous
+ * estimate, capped at `MAX_DOUBLED_ESTIMATE_MS` (or `baseMs` if that is longer).
+ */
+export function nextEstimateMs(
+  known: (CooldownLike & { noted_at: number }) | undefined,
+  baseMs: number,
+  now = Date.now(),
+): number {
+  if (!known || !estimateLapsed(known, now)) return baseMs;
+  const previous = Math.max(0, known.until - known.noted_at);
+  return Math.min(Math.max(baseMs, 2 * previous), Math.max(baseMs, MAX_DOUBLED_ESTIMATE_MS));
+}
+
 /** Whether a cooldown row still sidelines its backend at `now`: before its
  *  `until`, or past an estimate that cannot release it. */
 export function cooldownHeld(row: CooldownLike, now = Date.now()): boolean {

@@ -179,7 +179,8 @@ test('402 and circuit breaker are not settled by a usage window: the spawn is th
 
   // TICKET 1 (R3 follow-up): on the ChatGPT pool a limit with no reset time
   // from the provider (`exact = 0`) does not end on Timon's own estimate. It
-  // stays until the usage reading says the quota is open, or a person sends.
+  // stays until the usage reading says the quota is open, or a person sends,
+  // or (round 5) the one half-open test request past the estimate succeeds.
   // An exact provider time still ends it, and other providers keep the estimate.
   const PAST_ESTIMATE = 6 * HOUR; // recorded 6 h ago with a 5 h estimate: over by 1 h
 
@@ -188,15 +189,18 @@ test('402 and circuit breaker are not settled by a usage window: the spawn is th
       sideline(name, PAST_ESTIMATE);
       countingProbe(null);
       assert.equal(isBackendCoolingDown(name), true, `${name}: still recorded past the estimate`);
-      assert.equal(await backendStillDry(name, { claimTrial: true }), true, `${name}: a spawn is refused`);
-      assert.equal(await backendStillDry(name, { claimTrial: false }), true, `${name}: a router is told it is dry`);
+      // Round 5: past the estimate with nothing measured, ONE test request (half-open), not more.
+      assert.equal(await backendStillDry(name, { claimTrial: true }), false, `${name}: one test request`);
+      assert.equal(await backendStillDry(name, { claimTrial: true }), true, `${name}: a second spawn is refused`);
+      assert.equal(await backendStillDry(name, { claimTrial: false }), true, `${name}: a router is told it is dry while it runs`);
       assert.ok(dbApi.getBackendCooldown(name), `${name}: the record is kept, with its estimate for display`);
       // The backend's OWN usage reading (no model call) is what releases it. chatgpt-plan has
       // none: the Codex gauge may read another ChatGPT account, so nothing read releases Plan.
-      countingProbe({ state: 'open' });
+      const gauge = countingProbe({ state: 'open' });
       if (name === 'chatgpt-plan') {
-        assert.equal(await backendStillDry(name, { claimTrial: true }), true, `${name}: no own gauge, no release`);
-        assert.ok(dbApi.getBackendCooldown(name), `${name}: the hold stays`);
+        await backendStillDry(name, { claimTrial: true });
+        assert.equal(gauge.calls(), 0, `${name}: no gauge asked`);
+        assert.ok(dbApi.getBackendCooldown(name), `${name}: no own gauge, no release: the hold stays`);
         dbApi.clearBackendCooldown(name);
       } else {
         assert.equal(await backendStillDry(name, { claimTrial: true }), false, `${name}: probe open releases`);
@@ -463,9 +467,88 @@ test('redirectIfStillDry: an exclusion the probe disproves redirects nowhere', a
       await sweepQuotaCooldowns();
       assert.deepEqual(asked, [], 'no gauge is asked for chatgpt-plan');
       assert.ok(dbApi.getBackendCooldown('chatgpt-plan'), 'the Plan hold stays');
-      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), true, 'and still refuses a start');
+      // Its estimate has passed: the one start let through is the half-open test
+      // request (round 5), never a release by the gauge.
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), false, 'one test request');
+      assert.ok(dbApi.getBackendCooldown('chatgpt-plan'), 'the gauge released nothing');
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), true, 'and a second start is still refused');
       assert.deepEqual(asked, [], 'the start check asks no foreign gauge either');
     } finally { clean(); setUsageProbeForTest(null); }
+  });
+
+  test('half-open: a lapsed Plan estimate lets exactly ONE unattended request through, never two at once (wrong: blocked forever, or every start goes out)', async () => {
+    const { endHalfOpenProbe, HALF_OPEN_LEASE_MS } = await import('./backend-recheck.js');
+    setUsageProbeForTest(async () => null);
+    const realNow = Date.now;
+    try {
+      // Estimate still ahead: no request at all.
+      sideline('chatgpt-plan', STALE);
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), true, 'estimate running: refused');
+      clean();
+      // Estimate passed, nothing measured: half-open.
+      sideline('chatgpt-plan', 6 * HOUR);
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: false }), false, 'a router is told the spawn may test it');
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), false, 'the spawn takes the test slot');
+      const parallel = await Promise.all([
+        backendStillDry('chatgpt-plan', { claimTrial: true }),
+        backendStillDry('chatgpt-plan', { claimTrial: true }),
+      ]);
+      assert.deepEqual(parallel, [true, true], 'no second test request while the first runs');
+      // The test turn ended without proof (the hold stays, cf. agent.ts): the slot is
+      // free again, but the next test still waits the re-check interval.
+      endHalfOpenProbe('chatgpt-plan');
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), true, 'not right after the last test');
+      const later = realNow() + RECHECK_INTERVAL_MS + 1_000;
+      Date.now = () => later;
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), false, 'the next test after the interval');
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), true, 'and again only one');
+      // A test turn that never reports back frees its slot after the lease.
+      const leaseOver = later + HALF_OPEN_LEASE_MS + 1_000;
+      Date.now = () => leaseOver;
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), false, 'after the lease');
+      // Another pool member's hold still refuses the test.
+      endHalfOpenProbe('chatgpt-plan');
+      Date.now = () => leaseOver + RECHECK_INTERVAL_MS + 1_000;
+      dbApi.setBackendCooldown('codex', Date.now() + HOUR, null, false, 'rate_limit');
+      assert.equal(await backendStillDry('chatgpt-plan', { claimTrial: true }), true, 'a codex hold refuses it');
+    } finally { Date.now = realNow; clean(); setUsageProbeForTest(null); }
+  });
+
+  test('half-open: a new 429 on the test request records the hold again with twice the estimate, at most 24 h (wrong: the same estimate, or the lapsed row ignores it)', async () => {
+    const { noteBackendRateLimit, clearBackendCooldown } = await import('./backend-fallback.js');
+    const { cooldownHeld } = await import('./backends/quota-pool.js');
+    const limit = { kind: 'rate_limit', pending: false, resetsAt: null, window: null, source: 'status' } as const;
+    const realNow = Date.now;
+    try {
+      // A 5 h estimate, passed an hour ago.
+      sideline('chatgpt-plan', 6 * HOUR);
+      noteBackendRateLimit('chatgpt-plan', limit);
+      let row = dbApi.getBackendCooldown('chatgpt-plan')!;
+      assert.ok(cooldownHeld(row) && row.until > Date.now(), 'held again, its end ahead');
+      assert.ok(Math.abs((row.until - row.noted_at) - 10 * HOUR) < 60_000, `doubled to 10 h (got ${(row.until - row.noted_at) / HOUR} h)`);
+      // A 20 h estimate passed: capped at 24 h.
+      clean();
+      const at = realNow() - 21 * HOUR;
+      Date.now = () => at;
+      try { dbApi.setBackendCooldown('chatgpt-plan', at + 20 * HOUR, null, false, 'rate_limit'); } finally { Date.now = realNow; }
+      noteBackendRateLimit('chatgpt-plan', limit);
+      row = dbApi.getBackendCooldown('chatgpt-plan')!;
+      assert.ok(Math.abs((row.until - row.noted_at) - 24 * HOUR) < 60_000, 'capped at 24 h');
+      // A lapsed 402 hold answered by a 429: recorded again, not discarded.
+      clean();
+      sideline('chatgpt-plan', 6 * HOUR, 'exhausted');
+      noteBackendRateLimit('chatgpt-plan', limit);
+      assert.ok(dbApi.getBackendCooldown('chatgpt-plan')!.until > Date.now(), 'the 429 of the test request records a hold ahead');
+      // A hold whose estimate is still running is not doubled by a further 429.
+      clean();
+      sideline('chatgpt-plan', HOUR);
+      noteBackendRateLimit('chatgpt-plan', limit);
+      row = dbApi.getBackendCooldown('chatgpt-plan')!;
+      assert.ok(row.until - Date.now() <= 5 * HOUR + 60_000, 'base estimate only');
+      // The test request succeeded: the hold is gone (agent.ts clears it on a turn that succeeded).
+      clearBackendCooldown('chatgpt-plan');
+      assert.equal(dbApi.getBackendCooldown('chatgpt-plan'), undefined);
+    } finally { Date.now = realNow; clean(); }
   });
 }
 

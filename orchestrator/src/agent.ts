@@ -101,7 +101,7 @@ import {
   cooldownReason,
   fallbackFor,
 } from './backend-fallback.js';
-import { backendStillDry } from './backend-recheck.js';
+import { backendStillDry, endHalfOpenProbe, holdNotedSince } from './backend-recheck.js';
 import { resolvedPermissionModeFor } from './backends/catalog.js';
 import { reportInertShellPreallow } from './auto-mode-preallow.js';
 import { nestedSandboxOf } from './backends/capabilities.js';
@@ -2627,6 +2627,7 @@ async function spawnTurn(args: {
   // goes through cleanly.
   // The registry only records the last failure: the backend is re-tested
   // before the refusal (backend-recheck.ts), never taken at its word.
+  const quotaCheckedAt = Date.now();
   if (await whileTurnPrepares(missionId, () => backendStillDry(cfg.backend, { claimTrial: true }))) {
     // The registry knows WHY this backend is sidelined (quota window, account
     // with no credit, circuit breaker): we record that cause rather than
@@ -2634,6 +2635,15 @@ async function spawnTurn(args: {
     dbApi.setMissionInterrupted(missionId, interruptionForCooldown(cfg.backend));
     throw new BackendExhaustedError(cfg.backend ?? 'unknown');
   }
+  // PR A round 5. The launch below awaits (`buildSealedSpawn`): a hold another
+  // turn records meanwhile (a 429 on another member of the ChatGPT pool) must
+  // stop this one right before it starts, as the summary path does. Only a hold
+  // noted after the check above: one that check let through (a trial) stays let through.
+  const refuseHoldNotedDuringPreparation = (): void => {
+    if (!holdNotedSince(cfg.backend, quotaCheckedAt)) return;
+    dbApi.setMissionInterrupted(missionId, interruptionForCooldown(cfg.backend));
+    throw new BackendExhaustedError(cfg.backend ?? 'unknown');
+  };
   // The mode the backend really honours: one that declares its supported modes
   // (`PermissionStrategy.supportedModes`) runs any other in `plan`, never higher.
   // Resolved here, where every launch path crosses, so the provider, the live
@@ -2781,9 +2791,17 @@ async function spawnTurn(args: {
   // P13 §2.2: before the launch — from here on the text may reach the backend (restart: uncertain).
   if (args.general) recordLaunchStarted(args.general);
   // A reattached turn is running already: only its replay is one more call.
-  if (remote && !reattach) args.beforeLaunch?.();
+  if (remote && !reattach) {
+    refuseHoldNotedDuringPreparation();
+    args.beforeLaunch?.();
+  }
+  // Asked right before the process starts, after everything the launch awaits.
+  const launchGuard: BeforeLaunch = (opts) => {
+    refuseHoldNotedDuringPreparation();
+    args.beforeLaunch?.(opts);
+  };
   const launched = remote ? null : await whileTurnPrepares(missionId, () =>
-    launchMissionProcess(backend, spawnOpts, cfg, missionId, agentName, !!args.onStarted, args.beforeLaunch));
+    launchMissionProcess(backend, spawnOpts, cfg, missionId, agentName, !!args.onStarted, launchGuard));
   const proc = launched?.proc;
   const handle = launched ? processHandle(launched.proc) : remote!;
 
@@ -7838,10 +7856,14 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     agent.lastTurnFailed = failed;
     if (!agent.rateLimited && !sterile) {
       // Only a limit noted before this turn started: one a parallel turn
-      // recorded meanwhile describes a later state of the account.
-      clearBackendCooldown(agent.backend.name, { notedBefore: turnStartedAt });
+      // recorded meanwhile describes a later state of the account. And only a
+      // turn that SUCCEEDED proves anything (PR A round 5): a failed one (an
+      // HTTP 503 carries neither a sterile signature nor a limit) leaves the hold.
+      if (!failed) clearBackendCooldown(agent.backend.name, { notedBefore: turnStartedAt });
       dbApi.setMissionInterrupted(agent.missionId, null);
     }
+    // A half-open test request (backend-recheck.ts) ends with its turn, whatever the outcome.
+    endHalfOpenProbe(agent.backend.name);
     if (steered) {
       if (!agent.switching) agent.steerCancelled = false;
       publishTurnComplete({ kind: 'turn_complete', missionId: agent.missionId, outcome: 'cancelled' }, agent);

@@ -325,6 +325,15 @@ export class OneShotAtLimitError extends Error {
   }
 }
 
+/** A usage limit met by a one-shot sidelines the backend for all of Timon, as a
+ *  mission turn does (agent.ts): a one-shot may be the first call to hit it,
+ *  and the next automatic request must see the hold. Both one-shot paths
+ *  (line-based CLI, session driver) read their events through this. */
+function noteOneShotLimit(name: string, ev: { type: string; payload: unknown }): void {
+  const limit = bestRateLimit([{ type: ev.type, payload: ev.payload }], { includePending: false });
+  if (limit) noteBackendRateLimit(name, limit);
+}
+
 function refuseOneShotAtLimit(name: string): void {
   // ChatGPT pool only (codex, chatgpt-plan and @accounts): one shared quota.
   // Every other backend is exact-name only (claude@A held leaves claude@B open).
@@ -439,6 +448,9 @@ async function runOneShot(
       backend, spawnOpts, spec, launch, release, timeoutMs, beforeLaunch,
       // The handshake awaited: a limit noted meanwhile refuses before the prompt is sent.
       beforePrompt: () => refuseOneShotAtLimit(backend.name),
+      // The normalized result of a refused prompt (429/402) records the hold
+      // exactly as the line-based path below does (PR A round 5).
+      onEvent: (ev) => noteOneShotLimit(backend.name, ev),
       env: { ...systemEnv(), ...(spec.env ?? {}) },
       openTimeoutMs: settingNum('TIMON_SESSION_ONE_SHOT_OPEN_MS'),
     });
@@ -501,8 +513,7 @@ async function runOneShot(
         // A usage limit met by a one-shot sidelines the backend for all of Timon,
         // as a mission turn does (agent.ts): a one-shot may be the first call to
         // hit it, and the next automatic request must see the hold.
-        const limit = bestRateLimit([{ type: ev.type, payload: ev.payload }], { includePending: false });
-        if (limit) noteBackendRateLimit(backend.name, limit);
+        noteOneShotLimit(backend.name, ev);
         if (ev.type === 'assistant') {
           const blocks = (ev.payload as any)?.message?.content;
           const t = extractText(blocks);

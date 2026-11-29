@@ -27,6 +27,11 @@
  *      their request) releases it. A 429 alone never yields a reset time, so
  *      an ESTIMATED `until` does not end it either (`cooldownHeld`): only an
  *      exact provider time does; the estimate is kept for display.
+ *      Once that estimate has passed with nothing measured (chatgpt-plan has
+ *      no gauge of its own), the hold goes half-open (PR A round 5): exactly
+ *      ONE unattended request may test it, never two at once. Its success
+ *      lifts the hold; a new 429/402 records it again with twice the estimate
+ *      (capped at 24 h, `nextEstimateMs`).
  *
  * The interval is also how long the failure that recorded the exclusion stays
  * the freshest evidence there is: probes cache their answer (up to 2 min for
@@ -39,7 +44,7 @@ import { asBackendName, getBackend, type BackendName } from './backends/index.js
 import type { AccountUsage } from './backends/types.js';
 import { getBackendUsage } from './usage.js';
 import { messageTime } from './message-dates.js';
-import { cooldownHeld, foreignPoolHolds, holdsArePoolWide, isUsageLimitKind, trialSpawnAllowedAfterLimit } from './backends/quota-pool.js';
+import { cooldownHeld, estimateLapsed, foreignPoolHolds, holdsArePoolWide, isUsageLimitKind, trialSpawnAllowedAfterLimit } from './backends/quota-pool.js';
 import { insidePersonRequest } from './mission-autonomy.js';
 
 /** Minimum gap between two real tests of the same sidelined backend. */
@@ -60,6 +65,17 @@ const inflight = new Map<string, Promise<UsageVerdict | null>>();
 /** Last probe started per backend, whoever asked. Only the sweep reads it: a
  *  spawn keeps its own rule (a probe with no answer leaves room for a trial). */
 const lastProbe = new Map<string, number>();
+
+/**
+ * The half-open test request in flight per backend (PR A round 5): the row it
+ * tests (`noted_at`) and when it was let through. While one runs, no second
+ * one goes out. It ends with the turn (`endHalfOpenProbe`), or after
+ * `HALF_OPEN_LEASE_MS` if that turn never reports back.
+ */
+const halfOpen = new Map<string, { notedAt: number; at: number }>();
+
+/** How long a half-open test request holds its slot if its turn never ends. */
+export const HALF_OPEN_LEASE_MS = 30 * 60_000;
 
 export type UsageVerdict =
   | { state: 'open' }
@@ -131,6 +147,14 @@ export function setUsageProbeForTest(fn: Probe | null): void {
   lastTrial.clear();
   lastProbe.clear();
   inflight.clear();
+  halfOpen.clear();
+}
+
+/** The turn that carried a half-open test request on `backend` ended, however
+ *  it ended: the slot is free again (the next one still waits `RECHECK_INTERVAL_MS`). */
+export function endHalfOpenProbe(backend: string | null | undefined): void {
+  const name = asBackendName(backend);
+  if (name) halfOpen.delete(name);
 }
 
 /**
@@ -159,6 +183,20 @@ export async function backendStillDry(
   const foreignHeld = (): boolean => poolWide && foreignPoolHolds(name, dbApi.listBackendCooldowns()).length > 0;
   const own = await ownRowStillDry(name, foreignHeld, opts);
   return own || foreignHeld();
+}
+
+/**
+ * Whether a hold that refuses `backend` was recorded after `since`: its own
+ * row (any kind), or a usage limit on another member of its ChatGPT pool. What
+ * a launch asks again once its preparation awaited (agent.ts): a hold the
+ * first check already saw, and let through as a trial, is not one.
+ */
+export function holdNotedSince(backend: string | null | undefined, since: number): boolean {
+  const name = asBackendName(backend);
+  if (!name) return false;
+  const own = dbApi.getBackendCooldown(name);
+  if (own && own.noted_at > since && cooldownHeld(own)) return true;
+  return holdsArePoolWide(name) && foreignPoolHolds(name, dbApi.listBackendCooldowns()).some((row) => row.noted_at > since);
 }
 
 /** The re-test of `name`'s OWN row (see `backendStillDry`). `foreignHeld`
@@ -206,6 +244,10 @@ async function ownRowStillDry(
   // R3: on the ChatGPT pool a usage limit is never tested by a model call the
   // daemon starts on its own. A person sending again is a gesture of their own.
   if (isUsageLimitKind(row.kind) && !trialSpawnAllowedAfterLimit(name) && !insidePersonRequest()) {
+    // PR A round 5: past an estimate nothing could measure, ONE test request
+    // may go out (half-open). Its success lifts the hold (agent.ts), a new
+    // limit records it again with a doubled estimate (`nextEstimateMs`).
+    if (estimateLapsed(row)) return halfOpenStillDry(name, row, foreignHeld, opts);
     if (opts.claimTrial) {
       console.log(`[fallback] backend ${name}: usage limit and no usage reading — no trial spawn, waiting for the reset or a person`);
     }
@@ -216,6 +258,30 @@ async function ownRowStillDry(
     lastTrial.set(name, Date.now());
     console.log(`[fallback] backend ${name}: sidelined as ${row.kind}, nothing to ask — this spawn is the test`);
   }
+  return false;
+}
+
+/**
+ * The half-open answer for a lapsed estimate (see `estimateLapsed`): refused
+ * while another test request is in flight on this row or another hold of the
+ * pool refuses the turn anyway; otherwise let through, the slot taken by the
+ * spawn itself (`claimTrial`). A router (`claimTrial: false`) is told the
+ * backend may start, and the spawn it leads to claims the slot or is refused.
+ */
+function halfOpenStillDry(
+  name: BackendName,
+  row: { noted_at: number },
+  foreignHeld: () => boolean,
+  opts: { claimTrial: boolean },
+): boolean {
+  const now = Date.now();
+  const running = halfOpen.get(name);
+  if (running && running.notedAt === row.noted_at && now - running.at < HALF_OPEN_LEASE_MS) return true;
+  if (foreignHeld()) return true;
+  if (!opts.claimTrial) return false;
+  halfOpen.set(name, { notedAt: row.noted_at, at: now });
+  lastTrial.set(name, now);
+  console.log(`[fallback] backend ${name}: estimated usage limit passed, nothing measured — one test request goes out`);
   return false;
 }
 

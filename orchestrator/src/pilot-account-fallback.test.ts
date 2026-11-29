@@ -340,6 +340,14 @@ test('R3: a pilot stranded on an ESTIMATED ChatGPT-pool limit is never promised 
   assert.match(alert.message_code ?? '', /"estimated":"yes"/);
   assert.match(alert.body ?? '', /gave no reset time/);
   assert.doesNotMatch(alert.body ?? '', /it can resume once/);
+  // Round 5 nit: the way out is the one test request, not a reading that Plan does not have.
+  assert.match(alert.body ?? '', /one single test request/);
+  assert.doesNotMatch(alert.body ?? '', /usage reading/);
+  for (const [locale, probe] of [['en', /one single test request/], ['de', /genau eine Testanfrage/], ['fr', /une seule requête de test/]] as const) {
+    const file = new URL(`../../app/src/locales/${locale}/daemonMessages.json`, import.meta.url);
+    const text = (JSON.parse(readFileSync(file, 'utf8')) as { daemonMessages: { orchestrator_stranded_limit: { body: string } } }).daemonMessages.orchestrator_stranded_limit.body;
+    assert.match(text, probe, `${locale}: names the test request`);
+  }
   reset();
 });
 
@@ -448,6 +456,26 @@ test('R1 cascade: a sibling that runs on limited claude@A through its SERIES ROL
     assert.equal(dbApi.getTask(grokTask)?.status, 'PENDING');
     assert.equal(dbApi.getTask(roleTask)?.backend_override ?? null, null, 'the series-role task is not rotated onto claude@B');
     assert.equal(dbApi.getTask(roleTask)?.status, 'BLOCKED', 'nor requeued');
+  } finally {
+    reset();
+  }
+});
+
+test('round 5 routing: a fallback onto codex is skipped while chatgpt-plan holds the pool, a lower one is taken (wrong: exact-name check picks codex, the launch guard refuses it)', async () => {
+  reset();
+  const seriesId = randomUUID();
+  const scope = { seriesId, scope: 'code' as const, fromModel: 'opus', ownerUserId: null };
+  try {
+    limited('claude', 'rate_limit');
+    // No row on codex itself: only its pool member is held.
+    limited('chatgpt-plan', 'rate_limit');
+    dbApi.setSeriesFallback(seriesId, 'code', 'grok', null);
+    assert.equal(fallbackFor('claude', scope, { backend: 'codex', model: null })?.backend, 'grok', 'declared codex skipped, the series rule taken');
+    // Equivalence and the global setting (codex here) skip it the same way.
+    assert.notEqual(fallbackFor('claude', { ...scope, seriesId: null })?.backend, 'codex', 'no equivalent or global fallback onto the held pool');
+    // A task waiting on claude with only codex declared is not "ready" through it.
+    limited('grok', 'rate_limit');
+    assert.equal(backendResumeRoute('claude', { ...scope, seriesId: null }, { backend: 'codex', model: null }), null, 'it keeps waiting');
   } finally {
     reset();
   }

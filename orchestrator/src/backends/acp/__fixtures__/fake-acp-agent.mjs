@@ -23,6 +23,7 @@
  *   permhyphen  asks permission with options that carry no `kind`, only the ids `allow-once`, `allow-always`, `reject-once` (Cursor's), reports the answer
  *   permshell   asks permission for a one-line shell command (`execute`), reports the answer
  *   preamble    text, a tool call it asks permission for, then `The summary (<answer>).`
+ *   ratelimit   answers the prompt with a JSON-RPC error saying the usage limit is reached (429)
  *   [permission] …  a message Timon relays after a turn: echoed like `echo`
  *
  * Outside the prompt, the method `test/hang` is never answered.
@@ -253,6 +254,8 @@ async function prompt(id, sessionId, text) {
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } }));
       // Only the end of the stream can flush a line with no newline.
       return setTimeout(() => process.exit(0), 20);
+    case 'ratelimit':
+      return out({ id, error: { code: -32000, message: 'Too many requests (429): usage limit reached' } });
     default:
       return out({ id, error: { code: -32602, message: `unknown scenario ${text}` } });
   }

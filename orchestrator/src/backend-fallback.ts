@@ -44,7 +44,7 @@ import { defaultEquivalentFallback } from './backends/equivalence.js';
 import { isAccountInstanceId, splitBackendInstance } from './backends/instance-id.js';
 import { getBackendAccount, setBackendAccountStatus } from './backends/accounts.js';
 import { launchBackendName, ownConnections, replaceMissionLaunch } from './backends/account-launch.js';
-import { cooldownHeld, estimateCannotRelease, heldUsageLimitFor, sameQuotaPool } from './backends/quota-pool.js';
+import { cooldownHeld, estimateCannotRelease, estimateLapsed, heldUsageLimitFor, nextEstimateMs, sameQuotaPool } from './backends/quota-pool.js';
 import type { RateLimitHit } from './rate-limit.js';
 import { hasProvenTurn, type BreakerTrip } from './backend-breaker.js';
 import { notifyUser } from './notify.js';
@@ -96,11 +96,14 @@ export function noteBackendRateLimit(backend: string | null | undefined, hit: Ra
   // afterwards: the 429 describes a quota that will reopen, the 402 describes
   // an account that will not. Without this, the first 429 after a 402 would
   // bring the backend back into rotation five hours later, into the wall.
-  if (known?.kind === 'exhausted' && cooldownHeld(known)) return;
+  // Past a lapsed estimate (PR A round 5) the 429 is the answer to the one test
+  // request, and records the hold again.
+  if (known?.kind === 'exhausted' && cooldownHeld(known) && !estimateLapsed(known)) return;
   const exact = Boolean(hit.resetsAt && hit.resetsAt > Date.now());
+  // The test request of a lapsed estimate met the limit again: twice the estimate.
   const until = exact
     ? hit.resetsAt!
-    : Date.now() + Math.max(60_000, settingInt('TIMON_FALLBACK_COOLDOWN_MS'));
+    : Date.now() + nextEstimateMs(known, Math.max(60_000, settingInt('TIMON_FALLBACK_COOLDOWN_MS')));
   if (known) {
     // An estimate never touches an exact time already known, not even to push
     // it further out: the provider is the one who knows when its window reopens.
@@ -139,9 +142,9 @@ export function noteBackendRateLimit(backend: string | null | undefined, hit: Ra
  */
 function noteBackendExhausted(
   name: BackendName,
-  known: { backend: string; until: number; exact: number; kind: string } | undefined,
+  known: { backend: string; until: number; exact: number; kind: string; noted_at: number } | undefined,
 ): void {
-  const until = Date.now() + Math.max(60_000, settingInt('TIMON_BACKEND_EXHAUSTED_COOLDOWN_MS'));
+  const until = Date.now() + nextEstimateMs(known, Math.max(60_000, settingInt('TIMON_BACKEND_EXHAUSTED_COOLDOWN_MS')));
   const alreadyKnown = known?.kind === 'exhausted' && cooldownHeld(known);
   if (alreadyKnown && known.until >= until) return;
   dbApi.setBackendCooldown(name, until, 'balance exhausted', false, 'exhausted');
@@ -492,7 +495,9 @@ export function fallbackFor(
     const target = asBackendName(backend);
     if (!target || target === asBackendName(from)) return null;
     if (atUsageLimit && sameQuotaPool(target, from)) return null;
-    if (isBackendCoolingDown(target)) return null;
+    // The launch guard's own lookup, not the exact name: a target held by a
+    // usage limit on another member of its ChatGPT pool is refused at spawn.
+    if (sidelinedForLaunch(target)) return null;
     // A target whose CLI is not on this machine dies at spawn: switching onto
     // it turns a dry backend into a dead mission.
     if (!backendBinaryAvailable(target)) return null;
@@ -541,7 +546,7 @@ export function fallbackFor(
   const equivalent = defaultEquivalentFallback(
     from,
     scope?.fromModel,
-    (b) => !isBackendCoolingDown(b) && backendBinaryAvailable(b) && !providerSignedOut(b)
+    (b) => !sidelinedForLaunch(b) && backendBinaryAvailable(b) && !providerSignedOut(b)
       && !(atUsageLimit && sameQuotaPool(b, from)),
   );
   if (equivalent) return equivalent;
@@ -658,7 +663,7 @@ function alertPilotStrandedByLimit(
         '- sign in another provider in Settings → Models → Subscription accounts;',
         `- give the orchestrator a fallback on another provider: \`timon series fallback set${seriesFlag} --scope orchestrator --backend <backend> --model <model>\`;`,
         estimated
-          ? `- or wait: the provider gave no reset time (Timon's estimate: ${messageDateTime(until)}); it resumes only once the usage reading shows the quota open again, or when you send again.`
+          ? `- or wait: the provider gave no reset time (Timon's estimate: ${messageDateTime(until)}); once it has passed, Timon sends one single test request: if it succeeds the orchestrator resumes, if the limit answers again the estimate doubles (at most 24 h). Sending again yourself also releases it.`
           : `- or wait: it can resume once \`${name}\` is back (${messageDateTime(until)}).`,
       ].join('\n'),
     });
