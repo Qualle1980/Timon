@@ -8,11 +8,38 @@ import { apiError } from '../../api-error.js';
 import { delegatingAgent } from '../../delegation-guard.js';
 import { forbidden, isPersonAuth, rejectUnlessAskedByPerson, requireAuth } from '../../users/identity.js';
 import { dbApi } from '../../db.js';
+import { daemonMessage } from '../../daemon-message.js';
+import { createNotification, resolveAnchor } from '../../notifications.js';
 import { userAllows } from '../../users/permissions.js';
 import {
   VaultError, approveVaultProposal, configuredVaultRoot, getVaultProposal, listVaultProposals,
-  proposeVaultChange, rejectVaultProposal, searchVault, type VaultProposalStatus,
+  proposeVaultChange, rejectVaultProposal, searchVault, type VaultProposal, type VaultProposalStatus,
 } from '../../vault.js';
+
+/**
+ * The anchor of a proposal's "Need you" card: a page anchor, so the bell and
+ * the push open the review surface over the vault graph as is, and the one
+ * the decision closes.
+ */
+export function vaultProposalAnchor(id: string): string {
+  return `/brain?vault-proposal=${encodeURIComponent(id)}`;
+}
+
+/**
+ * Tells the person a note waits for them. The card rings itself: no mission
+ * event carries a vault proposal, so the approval sound has no other way in.
+ */
+function announceProposal(p: VaultProposal): void {
+  const operation = p.baseSha === null ? 'create' : 'update';
+  createNotification({
+    type: 'action_required',
+    anchor: vaultProposalAnchor(p.id),
+    title: 'A vault note waits for your approval',
+    body: `${operation === 'create' ? 'New note' : 'Change to'} ${p.path}: approve or refuse it.`,
+    message: daemonMessage('vault_proposal_pending', { path: p.path, operation }),
+    sound: 'approval',
+  });
+}
 
 /** The wire code and status of every vault refusal, spelled out so each code has its message. */
 function vaultRefusal(code: string, message: string): { status: number; body: ReturnType<typeof apiError> } {
@@ -75,6 +102,7 @@ export function registerVaultRoutes(app: Router): void {
       const root = configuredVaultRoot();
       if (!root) throw new VaultError('vault_off', 'the Obsidian vault is not configured (setting TIMON_VAULT_PATH)');
       const p = proposeVaultChange(root, (req.body ?? {}) as Record<string, unknown> as { path: unknown }, proposer(req));
+      announceProposal(p);
       res.status(201).json({ proposal: p, note: 'proposed, waiting for a person; nothing was written' });
     } catch (err) { refuse(res, err); }
   });
@@ -99,14 +127,18 @@ export function registerVaultRoutes(app: Router): void {
       if (!root) throw new VaultError('vault_off', 'the Obsidian vault is not configured (setting TIMON_VAULT_PATH)');
       const auth = req.auth;
       const by = auth && isPersonAuth(auth) ? auth.user?.id ?? null : null;
-      res.json({ proposal: approveVaultProposal(root, req.params.id, by) });
+      const done = approveVaultProposal(root, req.params.id, by);
+      resolveAnchor(vaultProposalAnchor(done.id));
+      res.json({ proposal: done });
     } catch (err) { refuse(res, err); }
   });
 
   app.post('/api/vault/proposals/:id/reject', (req, res) => {
     if (rejectUnlessVaultApprover(req, res)) return;
     try {
-      res.json({ proposal: rejectVaultProposal(req.params.id, req.auth?.user?.id ?? null) });
+      const done = rejectVaultProposal(req.params.id, req.auth?.user?.id ?? null);
+      resolveAnchor(vaultProposalAnchor(done.id));
+      res.json({ proposal: done });
     } catch (err) { refuse(res, err); }
   });
 }

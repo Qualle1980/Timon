@@ -258,7 +258,9 @@ export type BusEvent =
   // (NULL = system / broadcast, visible only with `:all`).
   // `notificationId` is set only when the ping announces a creation (native
   // triggers listen for exactly that), never on a read or a dismiss.
-  | { kind: 'notifications_changed'; ownerUserId?: string | null; notificationId?: string }
+  // `sound`: the creation asks the open screens to play that sound (a card
+  // that waits on a person outside any mission, `createNotification`).
+  | { kind: 'notifications_changed'; ownerUserId?: string | null; notificationId?: string; sound?: 'approval' }
   // A proposed write on a project's forge was created, edited, claimed,
   // published, failed or discarded (`forge-proposals.ts`). Ids only: the
   // screens read the proposal again behind its route (`projects:manage`).

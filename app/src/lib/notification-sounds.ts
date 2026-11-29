@@ -158,6 +158,12 @@ export function soundTriggerOf(streamEvent: string, data: string): SoundTrigger 
     if (typeof body.missionId !== 'string' || !body.missionId || typeof body.at !== 'number') return null;
     return { event: 'missionDone', key: `mission_turn_done:${body.missionId}:${body.at}` };
   }
+  // A card waiting on a person outside any mission (a vault proposal): the
+  // daemon asks for the sound on the creation ping, never on a read or a dismiss.
+  if (streamEvent === 'notifications_changed') {
+    if (body.sound !== 'approval' || typeof body.notificationId !== 'string' || !body.notificationId) return null;
+    return { event: 'approval', key: `notification:${body.notificationId}` };
+  }
   // A `question` / `kanban_plan` card is a permission request too: one
   // event covers every card an agent waits on.
   if (streamEvent === 'event' && body.type === 'permission_request') {

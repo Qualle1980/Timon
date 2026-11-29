@@ -1200,7 +1200,7 @@ another agent or runs a Kanban task, your brief is the scope: code here, no form
 const VAULT_NOTE_SECTIONS = 'Symptom, Ursache, Lösung, Geprüft durch'; // french-ok: the vault's own German note headings
 
 /** Optional: only when the user selected a vault (`TIMON_BRAIN_VAULT`). */
-function vaultSection(vault: string): string {
+export function vaultSection(vault: string): string {
   return `- **Knowledge vault**: \`${vault}\` (markdown notes: decisions, project history, known pitfalls).
   Search it before improvising on a subject. Prefer a vault search tool if you have one
   (\`vault_search\` with 2–4 exact words such as an error text or a file name; every word must match),
@@ -1208,6 +1208,8 @@ function vaultSection(vault: string): string {
   Once a fix is verified (test, CI, merge), keep the lesson: \`vault_propose\` ONE note under
   \`Fehler/<3-7-search-words>.md\` with a first line \`Kurz: … Stichworte: …\` and the sections
   ${VAULT_NOTE_SECTIONS}. A person approves it; no secrets in it.
+  Link the note into the graph: name its project and its topic as \`[[...]]\` wikilinks, and only
+  to notes that already exist (find them with \`vault_search\` first); never invent a link target.
 `;
 }
 

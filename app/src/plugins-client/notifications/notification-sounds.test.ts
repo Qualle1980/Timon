@@ -76,6 +76,16 @@ test('each event plays its own sound at the global volume', async () => {
   t.stop();
 });
 
+test('a notification that asks to ring plays the approval sound (a vault proposal)', async () => {
+  const stream = fakeStream();
+  const t = tab(stream);
+  stream.emit('notifications_changed', { kind: 'notifications_changed', ownerUserId: null, notificationId: 'n1', sound: 'approval' });
+  stream.emit('notifications_changed', { kind: 'notifications_changed', ownerUserId: null });
+  await settle();
+  assert.deepEqual(t.played, [['rise', 60]]);
+  t.stop();
+});
+
 test('a disabled event, a muted volume or unknown settings play nothing', async () => {
   const stream = fakeStream();
   const off = tab(stream, { prefs: setEventSound(DEFAULT_NOTIFICATION_SOUND_PREFS, 'taskDone', { enabled: false }) });
@@ -133,7 +143,7 @@ test('a tab nobody has clicked yet never takes the sound from one that can play'
 test('stopping the behavior unsubscribes from the stream', () => {
   const stream = fakeStream();
   const t = tab(stream);
-  assert.equal(stream.count(), 5);
+  assert.equal(stream.count(), 6);
   t.stop();
   assert.equal(stream.count(), 0);
 });

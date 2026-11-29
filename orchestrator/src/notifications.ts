@@ -118,6 +118,12 @@ export function createNotification(opts: {
   /** See `PushSink.notify`: enables the Approve / Refuse buttons on the device. */
   pushPermissionId?: string | null;
   /**
+   * The sound the open screens play for this creation. A permission card rings
+   * through its mission event; a card that waits on a person outside any
+   * mission (a vault proposal) has only this ping to ring with.
+   */
+  sound?: 'approval' | null;
+  /**
    * Outcome of the Web Push fan-out, returned once the fan-out is over. The push stays
    * fire-and-forget (it must never make the creation fail), but its
    * OUTCOME matters to the caller: the permissions use it to grant
@@ -125,7 +131,7 @@ export function createNotification(opts: {
    */
   onPush?: (result: PushFanoutResult) => void;
 }): NotificationRow | null {
-  const { pushPermissionId, onPush, ...rest } = opts;
+  const { pushPermissionId, onPush, sound, ...rest } = opts;
   if (!notificationsEnabled()) {
     // Logged and not silent: without the centre, the log trace is the
     // only place where the alert survives.
@@ -134,7 +140,7 @@ export function createNotification(opts: {
   }
   const id = randomUUID();
   const row = dbApi.createNotification({ id, ...rest });
-  bus.publish({ kind: 'notifications_changed', ownerUserId: row.owner_user_id, notificationId: row.id });
+  bus.publish({ kind: 'notifications_changed', ownerUserId: row.owner_user_id, notificationId: row.id, ...(sound ? { sound } : {}) });
   console.log(`[notifications] ${opts.type}${opts.urgent ? ' (urgent)' : ''} created: ${id.slice(0, 8)} — ${opts.title}`);
   // Web Push sink: this chokepoint is the only place every
   // notification goes through, so the only one to hook. Fire-and-forget — a push that fails

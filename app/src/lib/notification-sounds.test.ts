@@ -76,6 +76,18 @@ test('stream messages map to an event and a cross-tab key', () => {
   assert.equal(soundTriggerOf('task_started', '{"kind":"task_started"}'), null);
 });
 
+test('a notification created to ring plays the approval sound once, keyed by the notification', () => {
+  assert.deepEqual(
+    soundTriggerOf('notifications_changed', '{"kind":"notifications_changed","ownerUserId":null,"notificationId":"n1","sound":"approval"}'),
+    { event: 'approval', key: 'notification:n1' },
+  );
+  // A read, a dismiss or a creation that does not ask to ring plays nothing.
+  assert.equal(soundTriggerOf('notifications_changed', '{"kind":"notifications_changed","ownerUserId":null}'), null);
+  assert.equal(soundTriggerOf('notifications_changed', '{"kind":"notifications_changed","notificationId":"n2"}'), null);
+  assert.equal(soundTriggerOf('notifications_changed', '{"kind":"notifications_changed","sound":"approval"}'), null);
+  assert.equal(soundTriggerOf('notifications_changed', '{"kind":"notifications_changed","notificationId":"n3","sound":"fanfare"}'), null);
+});
+
 test('anything else plays nothing', () => {
   assert.equal(soundTriggerOf('event', JSON.stringify({ kind: 'event', type: 'assistant', payload: { text: '"type":"permission_request"' } })), null);
   assert.equal(soundTriggerOf('event', JSON.stringify({ kind: 'event', type: 'permission_resolved', payload: { id: 'p9' } })), null);
