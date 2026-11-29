@@ -316,7 +316,7 @@ const bulkInflight = new Map<string, { probe: Promise<UsageEntry>; at: number }>
 /** A probe running longer than this is not joined any more: one that never
  *  settles must not hold every later list (and a replacement collector) back. */
 const BULK_JOIN_MAX_MS = 60_000;
-const lateEntries = new Map<string, { entry: UsageEntry; at: number }>();
+const lateEntries = new Map<string, { entry: UsageEntry; at: number; startedAt: number }>();
 
 /** One entry of the bulk list (exported for the tests, which shorten `waitMs`). */
 export function bulkProbe(
@@ -337,7 +337,7 @@ export function bulkProbe(
     probe = started;
     bulkInflight.set(key, own);
     started.then(
-      (entry) => { if (bulkInflight.get(key) === own) lateEntries.set(key, { entry, at: Date.now() }); },
+      (entry) => { if (bulkInflight.get(key) === own) lateEntries.set(key, { entry, at: Date.now(), startedAt: own.at }); },
       () => { if (bulkInflight.get(key) === own) lateEntries.delete(key); },
     ).finally(() => { if (bulkInflight.get(key) === own) bulkInflight.delete(key); });
   }
@@ -348,10 +348,11 @@ export function bulkProbe(
   const late = lateEntries.get(key);
   // The stand-in says when it was read: a reader that stores the last reading
   // never lets it overwrite a newer one taken meanwhile.
-  // The reading's own time first (a collector answering from its cache), the
-  // arrival of the late answer only when it states none.
+  // The reading's own time first (a collector answering from its cache), else
+  // when its probe STARTED: the sample is at least that old, and a reading a
+  // later probe stored meanwhile is newer.
   const fallback = late
-    ? { ...late.entry, readAt: late.entry.readAt ?? late.entry.usage?.read_at ?? new Date(late.at).toISOString() }
+    ? { ...late.entry, readAt: late.entry.readAt ?? late.entry.usage?.read_at ?? new Date(late.startedAt).toISOString() }
     : undefined;
   return withinBulkWait(probe, item, waitMs, fallback);
 }

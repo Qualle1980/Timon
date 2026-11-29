@@ -104,6 +104,27 @@ test("a stand-in keeps the reading's own time, not when the late answer arrived 
   }
 });
 
+test('a stand-in without a time of its own is dated when its probe started, not when it answered (wrong: an old sample overwrites a newer stored one)', async () => {
+  const { bulkProbe, resetBulkUsage } = await import('./usage.js');
+  resetBulkUsage();
+  const item = pluginProvider('undated-llm');
+  const remove = registerUsageCollector('acme-plugin', 'undated-llm', async () => {
+    await new Promise((r) => setTimeout(r, 150));
+    return { windows: { week: { utilization: 90, resets_at: null } }, extra: null };
+  });
+  try {
+    const started = Date.now();
+    await bulkProbe(item, undefined, new Set(), 30);
+    await new Promise((r) => setTimeout(r, 250));
+    const standIn = await bulkProbe(item, undefined, new Set(), 30);
+    assert.equal(standIn.usage?.windows.week?.utilization, 90);
+    assert.ok(Date.parse(standIn.readAt!) - started < 100, `dated at the start, got +${Date.parse(standIn.readAt!) - started} ms`);
+  } finally {
+    remove();
+    resetBulkUsage();
+  }
+});
+
 test('a hung collector does not hold back its replacement after an unload, nor a list after a minute (wrong: "still measuring" until restart)', async (t) => {
   const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
   resetBulkUsage();
