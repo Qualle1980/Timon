@@ -101,10 +101,11 @@ const OPERATOR_ROUTES: readonly OperatorRoute[] = [
   { category: 'config-settings', method: 'POST', path: /^\/api\/admin\/service\/session-mode$/ },
 
   // --- users and invitations ---
-  { category: 'users-invitations', method: 'GET', path: /^\/api\/users$/ },
+  // Not listed: GET/POST /api/users, POST /api/users/first-admin, /api/users/:id/reset-password.
+  // The users plugin already answers 404 to any mission token there (the account list is the
+  // operator's recovery, daemon token only; plugins-bundled/users/mission-token.test.ts), and
+  // that route stays invisible rather than turning into a 403.
   { category: 'users-invitations', method: 'GET', path: /^\/api\/users\/directory$/ },
-  { category: 'users-invitations', method: 'POST', path: /^\/api\/users\/first-admin$/ },
-  { category: 'users-invitations', method: 'POST', path: /^\/api\/users\/[^/]+\/reset-password$/ },
   { category: 'users-invitations', method: 'PUT', path: /^\/api\/users\/[^/]+\/groups$/ },
   { category: 'users-invitations', method: 'GET', path: /^\/api\/invitations$/ },
   { category: 'users-invitations', method: 'POST', path: /^\/api\/invitations$/ },

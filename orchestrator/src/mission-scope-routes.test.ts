@@ -20,7 +20,7 @@ const CATEGORY_SAMPLES: readonly { category: string; method: string; path: strin
   { category: 'plugin-installer', method: 'POST', path: '/api/plugins/-/install/confirm' },
   { category: 'deploy-hooks', method: 'POST', path: '/api/orchestrator/self/rebuild' },
   { category: 'config-settings', method: 'PUT', path: '/api/settings/host.tools' },
-  { category: 'users-invitations', method: 'GET', path: '/api/users' },
+  { category: 'users-invitations', method: 'GET', path: '/api/invitations' },
   { category: 'setup-onboarding', method: 'POST', path: '/api/setup' },
   { category: 'vault-secrets-admin', method: 'POST', path: '/api/vault/proposals/p1/approve' },
   { category: 'operator-approvals', method: 'POST', path: '/api/triggers/t1/approve-script' },
