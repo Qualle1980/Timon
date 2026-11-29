@@ -2360,6 +2360,10 @@
       "title": "Waiting on you",
       "description": "The missions whose permission card waits on your answer, the longest wait first; a click opens the conversation at the card."
     },
+    "blockers": {
+      "title": "Blocked",
+      "description": "The Kanban tasks an agent blocked, with its reason, the oldest block first; a click opens the task on the board."
+    },
     "missionNetwork": {
       "title": "Mission network",
       "description": "The hosts the open mission contacted, and its recent outbound connections."

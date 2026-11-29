@@ -20,6 +20,7 @@ const ProjectTodoTile = dynamic(() => import('./kanban/project-todo-tile').then(
 const ProjectTodoWidget = dynamic(() => import('./kanban/project-todo-project-widget').then((m) => m.ProjectTodoWidget), { ssr: false });
 const PullRequestsWidget = dynamic(() => import('./kanban/pull-requests-widget').then((m) => m.PullRequestsWidget), { ssr: false });
 const LandingWidget = dynamic(() => import('./kanban/landing-widget').then((m) => m.LandingWidget), { ssr: false });
+const BlockersWidget = dynamic(() => import('./kanban/blockers-widget').then((m) => m.BlockersWidget), { ssr: false });
 
 // Loaded on demand: statically imported, it weighed on every page of the app.
 const KanbanPage = dynamic(() => import('./kanban/page').then((m) => m.KanbanPage), { ssr: false });
@@ -165,6 +166,21 @@ export const kanbanClient: BundledClientPlugin = {
         frame: 'none',
       },
       Component: LandingWidget,
+    });
+
+    // The tasks an agent blocked, with its reason (general-cockpit §4): a row
+    // opens the task's window on the board. Placed by the General's board;
+    // waiting in the palette everywhere else.
+    registerWidget(ctx, {
+      key: 'blockers',
+      widget: {
+        title: t('widgetCatalog.blockers.title'), icon: widgetPicto('blockers'), description: t('widgetCatalog.blockers.description'),
+        zone: 'gauche',
+        height: 240,
+        minHeight: 120,
+        frame: 'none',
+      },
+      Component: BlockersWidget,
     });
   },
 };

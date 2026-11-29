@@ -32,6 +32,13 @@
       "waitingFor": "Wartet seit",
       "unknownTool": "Freigabe",
       "toolMore": "{tool} und {count, plural, one {# weitere Karte} other {# weitere Karten}}"
+    },
+    "blockers": {
+      "title": "Blocker",
+      "none": "Kein Task ist blockiert",
+      "open": "Task auf dem Board öffnen",
+      "blockedFor": "Blockiert seit",
+      "noReason": "Kein Grund angegeben"
     }
   }
 }

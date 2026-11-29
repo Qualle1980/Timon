@@ -10,7 +10,7 @@ import { ADD_WIDGET_IDS, isAddWidgetPlaceholder } from '../components/widget-hos
 const ids = [
   MAIN_AGENT_WIDGET_ID,
   'plugin:@timon/agents:notifications', 'plugin:@timon/agents:tasks', 'plugin:@timon/ui-layout:clock',
-  'plugin:@timon/missions:Missions', 'plugin:@timon/missions:pending-approvals', 'plugin:@timon/workflows:trace', 'plugin:@timon/files-widget:Files',
+  'plugin:@timon/missions:Missions', 'plugin:@timon/missions:pending-approvals', 'plugin:@timon/kanban:blockers', 'plugin:@timon/workflows:trace', 'plugin:@timon/files-widget:Files',
   'plugin:@timon/kanban:project-todo', 'plugin:@timon/kanban:todo',
   'plugin:@timon/git:branches', 'plugin:@timon/git:graph', 'plugin:@timon/git:publish',
   'plugin:@timon/kanban:pull-requests', 'plugin:@timon/kanban:landings', 'plugin:github-issues:issues',
@@ -364,10 +364,11 @@ test('/general opens as the General\'s cockpit: the main agent in the centre, bo
   const column = (rail: string) => board.filter(w => w.rail === rail).sort((a, b) => a.rang - b.rang);
   assert.deepEqual(column('centre').map(w => w.id), [MAIN_AGENT_WIDGET_ID]);
   assert.equal(column('centre')[0]?.heightMode, 'fill');
-  // What waits on the person opens the left rail: the open permission cards,
-  // then the notifications and the task queue.
+  // What waits on the person opens the left rail: the open permission cards
+  // and, directly below, the blocked tasks; then the notifications and the
+  // task queue.
   assert.deepEqual(column('gauche').map(w => w.id),
-    ['plugin:@timon/missions:pending-approvals', 'plugin:@timon/agents:notifications', 'plugin:@timon/agents:tasks']);
+    ['plugin:@timon/missions:pending-approvals', 'plugin:@timon/kanban:blockers', 'plugin:@timon/agents:notifications', 'plugin:@timon/agents:tasks']);
   assert.deepEqual(column('droite').map(w => w.id),
     ['plugin:@timon/kanban:pull-requests', 'plugin:@timon/kanban:landings', 'plugin:@timon/kanban:project-todo']);
   // Pull requests and Jobs open as one stack of two tabs, Pull requests in
@@ -392,5 +393,5 @@ test('/general opens as the General\'s cockpit: the main agent in the centre, bo
 
   // The cockpit at `/` is not touched by the General's arrangement.
   const home = mergeWorkspaceWidgets(null, constraints, '/').filter(w => !w.removed);
-  assert.ok(home.every(w => !w.id.endsWith(':project-todo') && !w.id.endsWith(':pending-approvals')));
+  assert.ok(home.every(w => !w.id.endsWith(':project-todo') && !w.id.endsWith(':pending-approvals') && !w.id.endsWith(':blockers')));
 });

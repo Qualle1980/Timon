@@ -2360,6 +2360,10 @@
       "title": "En attente de vous",
       "description": "Les missions dont la carte d’autorisation attend votre réponse, la plus longue attente d’abord ; un clic ouvre la conversation sur la carte."
     },
+    "blockers": {
+      "title": "Bloquées",
+      "description": "Les tâches du Kanban qu’un agent a bloquées, avec sa raison, le blocage le plus ancien d’abord ; un clic ouvre la tâche sur le tableau."
+    },
     "missionNetwork": {
       "title": "Réseau de la mission",
       "description": "Les hôtes contactés par la mission ouverte, et ses connexions sortantes récentes."
