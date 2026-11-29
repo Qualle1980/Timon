@@ -3497,7 +3497,23 @@
     "keyFailed": "The key could not be saved.",
     "keyForbidden": "Your account cannot write to the secrets vault.",
     "toggleFailed": "The setting could not be changed.",
-    "needsKey": "Conversation mode stays hidden until a key is stored."
+    "needsKey": "Conversation mode stays hidden until a key is stored.",
+    "preferred": "Use GPT-Live instead of Gemini Live",
+    "preferredDescription": "The voice conversation runs on Gemini Live by default. Turn this on to run it on GPT-Live, with the switch and key below."
+  },
+  "geminiLiveSettings": {
+    "title": "Gemini Live conversation",
+    "description": "Talk with a mission or the General out loud. Gemini Live is only the voice: every request goes to Timon, and Gemini reads Timon's written answer aloud, word for word, in your language.",
+    "enable": "Enable Gemini Live",
+    "enableDescription": "Adds a conversation button next to the mic in the chat, and lets the General's screen answer with Gemini's voice. Google bills the voice time on your key.",
+    "key": "Google Gemini API key"
+  },
+  "geminiLive": {
+    "start": "Start a voice conversation (Gemini Live)",
+    "errorDisabled": "Gemini Live is disabled in {settingsPath}.",
+    "errorNoKey": "No Gemini API key in the vault: add one in {settingsPath}.",
+    "errorBadKey": "Google rejected the Gemini API key.",
+    "errorRateLimited": "Google is limiting Gemini Live sessions right now. Try again shortly."
   },
   "gptLive": {
     "start": "Start a voice conversation (GPT-Live)",
@@ -3513,8 +3529,8 @@
     "errorDropped": "The voice conversation was interrupted.",
     "closing": "Ending the voice conversation\u2026",
     "voiceTag": "voice",
-    "voiceUserHint": "Spoken during a GPT-Live conversation (transcription)",
-    "voiceAgentHint": "Said aloud by GPT-Live"
+    "voiceUserHint": "Spoken during a voice conversation (transcription)",
+    "voiceAgentHint": "Said aloud by the voice"
   },
   "routinesPage": {
     "edit": "Edit routine",

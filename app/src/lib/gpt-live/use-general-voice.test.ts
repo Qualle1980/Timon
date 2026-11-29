@@ -26,7 +26,32 @@ class FakeChannel {
   }
 }
 
-type Options = { synth?: boolean; personId?: string | null; session?: Record<string, string> };
+type Options = { synth?: boolean; personId?: string | null; session?: Record<string, string>; provider?: 'gemini' | 'gpt-live' };
+
+/** The Live WebSocket, as far as the transport uses it. */
+class FakeSocket {
+  static OPEN = 1;
+  static CONNECTING = 0;
+  static last: FakeSocket | null = null;
+  readyState = 0;
+  binaryType = 'blob';
+  sent: Record<string, unknown>[] = [];
+  readonly url: string;
+  private listeners: Record<string, ((ev: Record<string, unknown>) => void)[]> = {};
+  constructor(url: string) {
+    this.url = url;
+    FakeSocket.last = this;
+    setTimeout(() => { this.readyState = 1; this.fire('open', {}); }, 0);
+  }
+  addEventListener(type: string, fn: (ev: Record<string, unknown>) => void): void { (this.listeners[type] ||= []).push(fn); }
+  send(raw: string): void { this.sent.push(JSON.parse(raw) as Record<string, unknown>); }
+  close(): void { this.readyState = 3; }
+  /** One server frame, binary as Google sends them. */
+  server(message: Record<string, unknown>): void {
+    this.fire('message', { data: new TextEncoder().encode(JSON.stringify(message)).buffer });
+  }
+  private fire(type: string, ev: Record<string, unknown>): void { for (const fn of this.listeners[type] ?? []) fn(ev); }
+}
 
 async function mount(ctx: TestContext, opts: Options = {}) {
   const { JSDOM } = await import('jsdom');
@@ -58,7 +83,13 @@ async function mount(ctx: TestContext, opts: Options = {}) {
   }
   install('IS_REACT_ACT_ENVIRONMENT', true);
   install('RTCPeerConnection', FakePeer);
-  install('fetch', async () => new Response(JSON.stringify({ sdp: 'answer' }), { status: 200, headers: { 'content-type': 'application/json' } }));
+  install('WebSocket', FakeSocket);
+  const requests: { url: string; body: Record<string, unknown> }[] = [];
+  install('fetch', async (url: string, init?: RequestInit) => {
+    requests.push({ url, body: init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {} });
+    const answer = String(url).includes('gemini-live') ? { token: 'auth_tokens/t1', model: 'gemini-3.8-live', setup: { model: 'models/gemini-3.8-live' } } : { sdp: 'answer' };
+    return new Response(JSON.stringify(answer), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
   const spoken: { text: string; onend?: () => void }[] = [];
   if (opts.synth) {
     class Utterance { text: string; lang = ''; onend?: () => void; onerror?: () => void; constructor(text: string) { this.text = text; } }
@@ -85,6 +116,7 @@ async function mount(ctx: TestContext, opts: Options = {}) {
       onUtterance: (u) => shown.push(u),
       enabled,
       personId,
+      provider: opts.provider ?? 'gpt-live',
     });
     return null;
   }
@@ -105,7 +137,7 @@ async function mount(ctx: TestContext, opts: Options = {}) {
   };
   await render();
   return {
-    track, delivered, deliveredFor, shown, spoken, flush, render, storage: dom.window.sessionStorage,
+    track, delivered, deliveredFor, shown, spoken, flush, render, requests, storage: dom.window.sessionStorage,
     get voice() { return voice!; },
     get channel() { return channel!; },
     /** One data channel event, inside React's act. */
@@ -126,7 +158,7 @@ const heard = (delta: string) => ({ type: 'session.input_transcript.delta', delt
 test('p13s7codex2 H1: switching the voice off (off notice, hidden chat) ends the session and frees the microphone', async (t) => {
   const w = await mount(t);
   await w.start();
-  assert.equal(w.voice.state, 'live');
+  assert.equal(w.voice.state, 'live', w.voice.error);
   assert.equal(w.track.stopped, false);
   await w.render(false);
   assert.equal(w.track.stopped, true, 'the microphone is released (wrong: the hook keeps running without a Stop button)');
@@ -215,4 +247,57 @@ test('p13s7codex3 H2: a person switch ends the session; what the old person said
   assert.deepEqual(w.shown, [], "and not shown in Bob's chat");
   assert.match(w.storage.getItem(voiceStorageKey('alice')!) ?? '', /Alice is talking/, 'kept in her own outbox');
   assert.equal(w.voice.pending, 0, "Bob's outbox view starts empty");
+});
+
+test("Gemini: the General's answer is read by Gemini's voice, not the device, and the token asks for the General's setup", async (t) => {
+  const { GEMINI_SPEAK_MARKER } = await import('./gemini-session');
+  const w = await mount(t, { provider: 'gemini', synth: true });
+  // Not awaited: connect() waits for the setup to complete.
+  await w.act(() => { void w.voice.start(); });
+  await w.flush();
+  const socket = FakeSocket.last!;
+  assert.match(socket.url, /BidiGenerateContentConstrained\?access_token=auth_tokens%2Ft1$/);
+  assert.deepEqual(socket.sent[0], { setup: { model: 'models/gemini-3.8-live' } });
+  const token = w.requests.find((r) => r.url.includes('/api/ui/gemini-live/token'))!;
+  assert.equal(token.body.mode, 'general');
+  assert.equal('instructions' in token.body, false);
+  await w.act(() => { socket.server({ setupComplete: {} }); });
+  await w.flush();
+  assert.equal(w.voice.state, 'live', w.voice.error);
+
+  await w.act(() => { w.voice.readAnswer('k1', 'Der Plan steht.'); });
+  const said = socket.sent.map((m) => (m as { realtimeInput?: { text?: string } }).realtimeInput?.text).filter(Boolean);
+  assert.equal(said.length, 1);
+  assert.ok(said[0]!.startsWith(GEMINI_SPEAK_MARKER) && said[0]!.endsWith('\nDer Plan steht.'));
+  assert.deepEqual(w.spoken, [], 'the device voice stays silent while Gemini reads');
+  assert.equal(w.track.enabled, false, 'the microphone pauses while Gemini reads');
+  // A server transcript of the person reaches the General as before.
+  await w.act(() => { w.voice.stopReading(); });
+  await w.act(() => { socket.server({ serverContent: { inputTranscription: { text: 'Danke' } } }); });
+  await w.flush();
+  assert.equal(w.voice.hearing, 'Danke');
+});
+
+test('Gemini: without an open session the device reads instead', async (t) => {
+  const w = await mount(t, { provider: 'gemini', synth: true });
+  // Not awaited: connect() waits for the setup to complete.
+  await w.act(() => { void w.voice.start(); });
+  await w.flush();
+  // The socket never completes its setup: Gemini cannot speak yet.
+  await w.act(() => { w.voice.readAnswer('k2', 'Hallo.'); });
+  assert.deepEqual(w.spoken.map((u) => u.text), ['Hallo.']);
+});
+
+test('Gemini: Stop closes the socket and the session ends', async (t) => {
+  const w = await mount(t, { provider: 'gemini' });
+  await w.act(() => { void w.voice.start(); });
+  await w.flush();
+  const socket = FakeSocket.last!;
+  await w.act(() => { socket.server({ setupComplete: {} }); });
+  await w.flush();
+  await w.act(() => { w.voice.stop(); });
+  await w.flush();
+  assert.equal(socket.readyState, 3);
+  assert.equal(w.voice.state, 'idle');
+  assert.equal(w.track.stopped, true);
 });

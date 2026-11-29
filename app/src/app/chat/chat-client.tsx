@@ -219,7 +219,7 @@ import {
 } from '@/lib/chat-history-page';
 import { spokenAnswer, turnText, type VoiceSpeaker, type VoiceTurn } from '@/lib/gpt-live/bridge';
 import { answerSince, relayStep, type UndelegatedWatch } from '@/lib/gpt-live/relay';
-import { useGptLiveStatus } from '@/lib/gpt-live/status';
+import { useVoiceProvider } from '@/lib/gpt-live/status';
 import { useGptLive, type LiveHistoryMessage } from '@/lib/gpt-live/use-gpt-live';
 import { GptLiveStage } from '@/components/chat/gpt-live-stage';
 import { openAgentEditor } from '@/components/agent-editor/agent-editor-modal';
@@ -5535,10 +5535,11 @@ export function ChatClient({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [recording, chatFocused, clearDictationTimers, stopAudioVisualiser, setInput]);
 
-  // ── GPT-Live: the voice carries the conversation, the mission does the work.
-  // Each delegation becomes an ordinary turn of this mission; its answer goes
-  // back to GPT-Live once the turn ends. Oldest delegation answered first.
-  const { status: gptLiveStatus } = useGptLiveStatus();
+  // ── Voice conversation (Gemini Live by default, GPT-Live when selected):
+  // the voice carries the conversation, the mission does the work. Each
+  // delegation becomes an ordinary turn of this mission; its answer goes back
+  // to the voice once the turn ends. Oldest delegation answered first.
+  const voiceProvider = useVoiceProvider();
   const liveDelegations = useRef<{ id: string; before: Set<string>; started: boolean }[]>([]);
   // A turn nobody delegated (typed message, ask_user answer, wake) whose
   // answer GPT-Live must still hear.
@@ -5643,6 +5644,7 @@ export function ChatClient({
       void flushJournal();
     },
     history: liveHistory,
+    provider: voiceProvider ?? 'gemini',
   });
   const { reply: gptLiveReply, inform: gptLiveInform, state: gptLiveState, start: gptLiveStart, stop: gptLiveStop, turns: gptLiveTurns } = gptLive;
   gptLiveStopRef.current = gptLiveStop;
@@ -5710,8 +5712,9 @@ export function ChatClient({
     void gptLiveStart();
   }, [gptLiveState, gptLiveStop, gptLiveStart]);
 
-  const composerGptLive = gptLiveStatus?.enabled && gptLiveStatus.hasKey
-    ? { state: gptLiveState, toggle: toggleGptLive }
+  // A running session keeps its button even if the settings change under it.
+  const composerGptLive = voiceProvider || gptLiveState !== 'idle'
+    ? { state: gptLiveState, toggle: toggleGptLive, provider: voiceProvider ?? undefined }
     : null;
 
   /** In-flight tools = tool_use whose tool_result hasn't arrived yet, in

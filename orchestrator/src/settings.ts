@@ -723,6 +723,12 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_GPT_LIVE_ENABLED', type: 'bool', default: false, group: 'Voice', owner: '@timon/gpt-live',
     label: 'GPT-Live conversation mode',
     description: "Adds a live voice conversation button to the chat composer. Uses the OPENAI_GPT_LIVE_API_KEY secret, billed per minute by OpenAI." },
+  { key: 'TIMON_VOICE_USE_GPT_LIVE', type: 'bool', default: false, group: 'Voice', owner: '@timon/gpt-live',
+    label: 'Use GPT-Live for the voice conversation',
+    description: "The voice conversation runs on Gemini Live by default. On: it runs on OpenAI GPT-Live instead, with its own switch and key." },
+  { key: 'TIMON_GEMINI_LIVE_ENABLED', type: 'bool', default: false, group: 'Voice', owner: '@timon/gemini-live',
+    label: 'Gemini Live conversation mode',
+    description: "Adds a live voice conversation button to the chat composer and lets the General's screen speak with Gemini's voice. Uses the GEMINI_API_KEY secret, billed by Google." },
 ];
 
 const BY_KEY = new Map(SETTINGS.map((d) => [d.key, d]));

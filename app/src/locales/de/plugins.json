@@ -208,6 +208,10 @@
         "label": "GPT-Live-Stimme",
         "description": "Live-Sprachunterhaltung mit einer Mission, angetrieben von OpenAI GPT-Live."
       },
+      "@timon/gemini-live": {
+        "label": "Gemini-Live-Stimme",
+        "description": "Gemini Live spricht Timons Antworten Wort für Wort aus, im Chat und auf dem Bildschirm des Generals."
+      },
       "@timon/video-factory": {
         "label": "Videofabrik",
         "description": "Rendert Videos aus einem Standbild und einem Prompt."

@@ -169,8 +169,8 @@ export type ChatComposerValue = {
   audioLevels: number[];
   visualizerActive: boolean;
   missionCwd: string | null;
-  /** GPT-Live conversation: null while the feature is off or has no key. */
-  gptLive: { state: GptLiveState; toggle: () => void } | null;
+  /** Voice conversation: null while no voice can run. `provider`: which voice carries it (Gemini Live when absent). */
+  gptLive: { state: GptLiveState; toggle: () => void; provider?: 'gemini' | 'gpt-live' } | null;
   thinking: boolean;
   stopping: boolean;
   turnResumable: boolean;
@@ -314,7 +314,7 @@ function ChatComposer() {
   // The sphere over the input no longer says what the session is doing: this
   // button, which ends it, is the one place that names its state.
   const gptLiveLabel = !gptLive || gptLive.state === 'idle'
-    ? i18n('gptLive.start')
+    ? (gptLive?.provider === 'gpt-live' ? i18n('gptLive.start') : i18n('geminiLive.start'))
     : gptLive.state === 'connecting'
       ? i18n('gptLive.connecting')
       : gptLive.state === 'closing'

@@ -8,11 +8,12 @@
  * - Each finished utterance goes through `deliver`, the same `submit` path
  *   with idempotency key as the typed chat, retried with the same key until
  *   a receipt is known (`general-voice.ts`).
- * - GPT-Live's voice is muted and its delegations ignored; the session is
- *   told never to answer.
- * - The General's answers and plan briefs are read by the device itself
- *   (`speechSynthesis`), word for word; the microphone pauses meanwhile, so
- *   the device does not hear itself.
+ * - The voice's own speech is muted and its delegations ignored; the session
+ *   is told never to answer.
+ * - The General's answers and plan briefs are read word for word: by Gemini
+ *   Live's voice when it carries the session (the default), otherwise by the
+ *   device itself (`speechSynthesis`). The microphone pauses meanwhile, so
+ *   the voice does not hear itself.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -24,7 +25,8 @@ import {
   GENERAL_VOICE_INSTRUCTIONS, GeneralVoiceCore, LEGACY_VOICE_STORAGE_KEY, VerbatimReader, voiceStorageKey,
   type DeliverResult, type DeviceVoice, type GeneralBrief, type ReadItem, type VoiceStore, type VoiceUtterance,
 } from './general-voice';
-import { LiveTransport } from './transport';
+import { GeminiLiveTransport } from './gemini-transport';
+import { createVoiceTransport, type VoiceProvider, type VoiceTransport } from './voice-provider';
 import type { GptLiveState } from './use-gpt-live';
 
 const TICK_MS = 300;
@@ -85,6 +87,25 @@ function browserVoice(onFailed: () => void): DeviceVoice {
   };
 }
 
+/**
+ * Gemini's voice while its session is open, the device's otherwise: a read-out
+ * started on one is also cancelled on it.
+ */
+function liveFirstVoice(live: () => GeminiLiveTransport | null, device: DeviceVoice): DeviceVoice {
+  return {
+    get available() { return (live()?.isOpen ?? false) || device.available; },
+    speak(chunks, done) {
+      const gemini = live();
+      if (gemini?.isOpen) gemini.speak(chunks.join(' '), done);
+      else device.speak(chunks, done);
+    },
+    cancel() {
+      live()?.cancelSpeech();
+      device.cancel();
+    },
+  };
+}
+
 export function useGeneralVoice(opts: {
   /** The page's `submit` with this key and surface `voice`, for `personId` (the person who spoke it). */
   deliver: (utterance: VoiceUtterance, personId: string) => Promise<DeliverResult>;
@@ -101,6 +122,8 @@ export function useGeneralVoice(opts: {
    * and what the previous person said stays in their own outbox, never sent under this session.
    */
   personId: string | null;
+  /** Read when a session starts; Gemini Live when absent. */
+  provider?: VoiceProvider;
 }): {
   state: GptLiveState;
   error: string;
@@ -128,7 +151,7 @@ export function useGeneralVoice(opts: {
   const [canRead, setCanRead] = useState(() => speechApi() !== null);
   const callbacks = useRef(opts);
   callbacks.current = opts;
-  const transport = useRef<LiveTransport | null>(null);
+  const transport = useRef<VoiceTransport | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const active = useRef(false);
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
@@ -152,7 +175,10 @@ export function useGeneralVoice(opts: {
       newKey: () => newIdemKey('voice'),
     });
     const reader: VerbatimReader = new VerbatimReader({
-      voice: browserVoice(() => setCanRead(false)),
+      voice: liveFirstVoice(
+        () => (transport.current instanceof GeminiLiveTransport ? transport.current : null),
+        browserVoice(() => setCanRead(false)),
+      ),
       versionPrefix: (version) => t('generalPage.voice.versionPrefix', { version }),
       codeNote: t('generalPage.voice.codeInApp'),
       onChange: () => {
@@ -199,11 +225,14 @@ export function useGeneralVoice(opts: {
     setState('connecting');
     active.current = true;
     core.open();
-    const live = new LiveTransport();
+    const provider = callbacks.current.provider ?? 'gemini';
+    const live = createVoiceTransport(provider);
     transport.current = live;
     try {
       const opened = await live.connect({
-        instructions: GENERAL_VOICE_INSTRUCTIONS,
+        // Gemini's General setup is the daemon's own (`mode`); GPT-Live is told here.
+        instructions: provider === 'gpt-live' ? GENERAL_VOICE_INSTRUCTIONS : undefined,
+        mode: 'general',
         muted: true,
         onMessage: (raw) => {
           if (transport.current !== live) return;
@@ -259,7 +288,9 @@ export function useGeneralVoice(opts: {
   const spokenText = useCallback((item: ReadItem) => reader.spokenText(item), [reader]);
 
   return {
-    state, error, hearing: core.hearing, pending: core.pending, reading: reader.reading, last: reader.last, canRead,
+    state, error, hearing: core.hearing, pending: core.pending, reading: reader.reading, last: reader.last,
+    // Gemini reads aloud even on a device without speech synthesis.
+    canRead: canRead || (state === 'live' && transport.current instanceof GeminiLiveTransport),
     spokenText, start, stop, readBrief, readAnswer, skipAnswers, stopReading,
   };
 }

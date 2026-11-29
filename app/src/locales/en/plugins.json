@@ -236,6 +236,10 @@
         "label": "GPT-Live voice",
         "description": "Live voice conversation with a mission, powered by OpenAI GPT-Live."
       },
+      "@timon/gemini-live": {
+        "label": "Gemini Live voice",
+        "description": "Gemini Live speaks Timon's answers aloud, word for word, in the chat and on the General's screen."
+      },
       "@timon/video-factory": {
         "label": "Video factory",
         "description": "Renders videos from a still and a prompt."

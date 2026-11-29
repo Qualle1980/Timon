@@ -222,6 +222,7 @@ export const BUNDLED_IDENTITY: Readonly<Record<string, BundledIdentity>> = Objec
   '@timon/telegram': identity('behavior'),
   '@timon/tts': identity('behavior'),
   '@timon/gpt-live': identity('behavior'),
+  '@timon/gemini-live': identity('behavior'),
   '@timon/video-factory': widget(['chat.right.widget']),
   // Its client half is a source of `notices`: a newer version and the end of this build, as one card;
   // and the default occupant of `updates.dialog`, the update window that card opens.

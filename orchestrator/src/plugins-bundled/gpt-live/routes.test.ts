@@ -241,3 +241,30 @@ test('a signed-in user without the right to talk to missions is refused and writ
   assert.ok(res.status === 403 || res.status === 404, `got ${res.status}`);
   assert.equal(dbApi.listEvents(missionId).length, 0);
 });
+
+test('a spoken turn of Gemini Live is journaled while GPT-Live itself is off', async () => {
+  const me = dbApi.getUserByEmail('admin@example.com')!;
+  const missionId = 'mission-voice-gemini';
+  dbApi.createMission(missionId, 'demo.agent', 'voice mission', undefined, me.id);
+  const url = `/api/missions/${missionId}/voice-transcript`;
+  assert.deepEqual(setSetting(GPT_LIVE_SETTING, '0'), { ok: true });
+  try {
+    assert.equal((await call('POST', url, { cookie: admin, body: { role: 'user', text: 'Hallo' } })).status, 409);
+    assert.deepEqual(setSetting('TIMON_GEMINI_LIVE_ENABLED', '1'), { ok: true });
+    assert.equal((await call('POST', url, { cookie: admin, body: { role: 'user', text: 'Hallo' } })).status, 201);
+    assert.equal(dbApi.listEvents(missionId).length, 1);
+  } finally {
+    setSetting(GPT_LIVE_SETTING, '1');
+    setSetting('TIMON_GEMINI_LIVE_ENABLED', null);
+  }
+});
+
+test('the status says whether GPT-Live is the chosen voice, Gemini being the default', async () => {
+  assert.equal((await call('GET', '/api/gpt-live/status', { cookie: admin })).json?.preferred, false);
+  assert.deepEqual(setSetting('TIMON_VOICE_USE_GPT_LIVE', '1'), { ok: true });
+  try {
+    assert.equal((await call('GET', '/api/gpt-live/status', { cookie: admin })).json?.preferred, true);
+  } finally {
+    setSetting('TIMON_VOICE_USE_GPT_LIVE', null);
+  }
+});

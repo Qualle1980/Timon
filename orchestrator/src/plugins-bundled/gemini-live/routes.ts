@@ -1,0 +1,228 @@
+/**
+ * `/api/gemini-live/*` — status of the voice layer, and the ephemeral token
+ * the browser opens its Gemini Live WebSocket with.
+ *
+ * Every route demands a real identity, even on a first-run install where the
+ * rest of the API is still open: a token spends money on the key held in the
+ * vault, and an anonymous caller must never be able to do that.
+ *
+ * The token is minted with `uses: 1`, a one-minute window to open the session
+ * and the WHOLE session setup locked in it (no field mask): model, AUDIO
+ * modality, transcription, the system instruction and the `delegate`
+ * function. The browser cannot widen what the key pays for.
+ */
+import type { Request, Response, Router } from 'express';
+import { z } from 'zod';
+import { dbApi } from '../../db.js';
+import { vaultEnabled } from '../../secrets/availability.js';
+import { readSecretValue } from '../../secrets/store.js';
+import { settingBool } from '../../settings.js';
+import { rejectIfDenied, requireAuth } from '../../users/identity.js';
+import { apiError } from '../../api-error.js';
+
+/** Vault entry the key is read from. Fixed: the settings UI writes it there. */
+export const GEMINI_LIVE_SECRET = 'GEMINI_API_KEY';
+export const GEMINI_LIVE_SETTING = 'TIMON_GEMINI_LIVE_ENABLED';
+/** The Live model with non-blocking function calls (docs, 2026-11). */
+export const GEMINI_LIVE_MODEL = 'gemini-3.8-live';
+const TOKENS_URL = 'https://generativelanguage.googleapis.com/v1beta/auth_tokens';
+/** Time to open the session with the token; Google's own default. */
+const NEW_SESSION_WINDOW_MS = 60_000;
+/** After this the session's messages are refused (Google's default). */
+const SESSION_WINDOW_MS = 30 * 60_000;
+
+/** Marks a text the voice reads aloud word for word (see `GEMINI_SPEAK_MARKER` in the app). */
+export const SPEAK_MARKER = '[TIMON-ANSWER]';
+/** Marks a text meant for the voice alone, never spoken nor delegated. */
+export const NOTE_MARKER = '[TIMON-NOTE]';
+
+/** The one function of the chat session: every request of the user goes through it. */
+export const DELEGATE_TOOL = {
+  name: 'delegate',
+  description: 'Hands the user\'s request to Timon, who does the work and writes the answer. Call it for every request, question or remark of the user.',
+  behavior: 'NON_BLOCKING',
+  parameters: {
+    type: 'OBJECT',
+    properties: {
+      request: { type: 'STRING', description: 'What the user said, in their own words and language.' },
+    },
+    required: ['request'],
+  },
+} as const;
+
+const READ_ALOUD = `Timon's answer arrives later as a text message that starts with ${SPEAK_MARKER}. Read the text after that marker aloud exactly as written, word for word, in its own language: add nothing, leave nothing out, do not comment, summarise or translate it.
+Messages that start with ${NOTE_MARKER} are instructions for you alone: follow them, never read them aloud.`;
+
+export const CHAT_INSTRUCTIONS = `You are the voice of Timon, a personal assistant. You are only the voice: you never answer, explain, decide or chat on your own, not even a greeting or a thank-you.
+For every request, question, remark or greeting of the user, call \`delegate\` at once with the user's words as \`request\`, then stay silent. Do not say that you are on it, do not guess the result, do not fill the silence.
+If you did not understand the user well, still call \`delegate\` with what you heard.
+${READ_ALOUD}
+Never call \`delegate\` for a ${SPEAK_MARKER} or ${NOTE_MARKER} message.
+Speak warmly and clearly, at an unhurried pace.`;
+
+export const GENERAL_INSTRUCTIONS = `You are the voice of the General, the coordinator of a personal assistant. On this screen you are only its microphone and its voice.
+Never answer, confirm, comment, ask back or speak on your own: the app forwards every utterance of the user to the General. Stay silent at all times, except for ${SPEAK_MARKER} messages.
+${READ_ALOUD}`;
+
+/** The voice's context budget for the chat history, in characters. */
+const MAX_HISTORY_MESSAGES = 40;
+const MAX_HISTORY_CHARS = 12_000;
+
+const HistoryMessage = z.object({
+  role: z.enum(['user', 'assistant']),
+  text: z.string().trim().min(1).max(4_000),
+});
+
+const TokenBody = z.object({
+  /** `chat`: the voice of a mission, with `delegate`. `general`: the General's ear and voice. */
+  mode: z.enum(['chat', 'general']).optional(),
+  /** Optional extra context from the screen. */
+  instructions: z.string().max(4_000).optional(),
+  /** The interface language, a BCP-47 tag. */
+  language: z.string().regex(/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/).optional(),
+  history: z.array(HistoryMessage).max(MAX_HISTORY_MESSAGES).optional(),
+});
+
+type TokenInput = z.infer<typeof TokenBody>;
+
+/** Newest messages kept whole until the budget runs out, oldest first. */
+function historyBlock(history: ReadonlyArray<z.infer<typeof HistoryMessage>>): string {
+  const kept: string[] = [];
+  let budget = MAX_HISTORY_CHARS;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const { role, text } = history[i]!;
+    if (text.length > budget) break;
+    budget -= text.length;
+    kept.unshift(`${role}: ${text}`);
+  }
+  if (kept.length === 0) return '';
+  return `Recent messages of the chat, oldest first. Context only: never read them aloud.\n${kept.join('\n')}`;
+}
+
+/** The session setup locked into the token, in the Live API's JSON shape. */
+export function buildSetup(input: TokenInput): {
+  model: string;
+  generationConfig: { responseModalities: ['AUDIO'] };
+  systemInstruction: { parts: Array<{ text: string }> };
+  tools?: Array<{ functionDeclarations: Array<typeof DELEGATE_TOOL> }>;
+  inputAudioTranscription: Record<string, never>;
+  outputAudioTranscription: Record<string, never>;
+  realtimeInputConfig: { automaticActivityDetection: { endOfSpeechSensitivity: 'END_SENSITIVITY_LOW' } };
+  contextWindowCompression: { slidingWindow: Record<string, never> };
+} {
+  const general = input.mode === 'general';
+  const text = [
+    general ? GENERAL_INSTRUCTIONS : CHAT_INSTRUCTIONS,
+    input.language ? `The user's interface language is ${input.language}: always speak that language.` : '',
+    input.instructions ?? '',
+    general ? '' : historyBlock(input.history ?? []),
+  ].filter(Boolean).join('\n\n');
+  return {
+    model: `models/${GEMINI_LIVE_MODEL}`,
+    generationConfig: { responseModalities: ['AUDIO'] },
+    systemInstruction: { parts: [{ text }] },
+    ...(general ? {} : { tools: [{ functionDeclarations: [DELEGATE_TOOL] }] }),
+    inputAudioTranscription: {},
+    outputAudioTranscription: {},
+    // The default reads an ordinary mid-sentence pause as the end of the turn.
+    realtimeInputConfig: { automaticActivityDetection: { endOfSpeechSensitivity: 'END_SENSITIVITY_LOW' } },
+    // Keeps a long conversation under the context ceiling instead of a GoAway.
+    contextWindowCompression: { slidingWindow: {} },
+  };
+}
+
+/** The key, or null when absent. A global row wins over scoped duplicates. */
+export function readGeminiLiveKey(): string | null {
+  if (!vaultEnabled()) return null;
+  const rows = dbApi.getSecretsByName(GEMINI_LIVE_SECRET);
+  if (rows.length === 0) return null;
+  const row = rows.find((r) => r.grants.some((g) => g.scope_kind === 'global')) ?? rows[0]!;
+  try {
+    const value = readSecretValue(row.id).trim();
+    return value || null;
+  } catch {
+    return null;
+  }
+}
+
+function status(): { enabled: boolean; hasKey: boolean; secretName: string; model: string } {
+  return {
+    enabled: settingBool(GEMINI_LIVE_SETTING),
+    hasKey: readGeminiLiveKey() !== null,
+    secretName: GEMINI_LIVE_SECRET,
+    model: GEMINI_LIVE_MODEL,
+  };
+}
+
+type GoogleError = { error?: { status?: unknown; details?: Array<{ reason?: unknown }> } };
+
+/** Only the machine-readable reason is looked at: the message may echo request details. */
+function isKeyRefusal(statusCode: number, body: GoogleError): boolean {
+  if (statusCode === 401 || statusCode === 403) return true;
+  if (statusCode !== 400) return false;
+  return (body.error?.details ?? []).some((d) => d?.reason === 'API_KEY_INVALID');
+}
+
+export type LiveFetch = (url: string, init: RequestInit) => Promise<globalThis.Response>;
+
+export function registerRoutes(router: Router, deps: { fetch?: LiveFetch; now?: () => number } = {}): void {
+  const doFetch: LiveFetch = deps.fetch ?? ((url, init) => fetch(url, init));
+  const now = deps.now ?? Date.now;
+
+  router.get('/api/gemini-live/status', (req: Request, res: Response) => {
+    if (!requireAuth(req, res)) return;
+    res.json(status());
+  });
+
+  router.post('/api/gemini-live/token', async (req: Request, res: Response) => {
+    if (!requireAuth(req, res)) return;
+    // Talking to a mission is sending it messages: same gate as spawning one.
+    if (rejectIfDenied(req, res, 'missions:spawn')) return;
+    const parsed = TokenBody.safeParse(req.body ?? {});
+    if (!parsed.success) { res.status(400).json(apiError('gemini_live_token_invalid', 'a mode of chat or general, a language tag and at most 40 history messages')); return; }
+    if (!settingBool(GEMINI_LIVE_SETTING)) { res.status(409).json(apiError('gemini_live_disabled', 'Gemini Live is disabled')); return; }
+    const key = readGeminiLiveKey();
+    if (!key) { res.status(409).json(apiError('gemini_live_no_key', `no ${GEMINI_LIVE_SECRET} in the secrets vault`, { secret: GEMINI_LIVE_SECRET })); return; }
+
+    const setup = buildSetup(parsed.data);
+    const at = now();
+    let upstream: globalThis.Response;
+    try {
+      upstream = await doFetch(TOKENS_URL, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          uses: 1,
+          expireTime: new Date(at + SESSION_WINDOW_MS).toISOString(),
+          newSessionExpireTime: new Date(at + NEW_SESSION_WINDOW_MS).toISOString(),
+          bidiGenerateContentSetup: setup,
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch {
+      res.status(502).json(apiError('gemini_live_unreachable', 'Google is unreachable'));
+      return;
+    }
+    const body = (await upstream.json().catch(() => ({}))) as GoogleError & { name?: unknown; expireTime?: unknown; newSessionExpireTime?: unknown };
+    if (!upstream.ok) {
+      // Status only: an upstream error body may echo request details.
+      console.warn(`[gemini-live] token creation failed: HTTP ${upstream.status}`);
+      const message = `Google refused the voice token (HTTP ${upstream.status})`;
+      const refusal = isKeyRefusal(upstream.status, body) ? apiError('gemini_live_bad_key', message)
+        : upstream.status === 429 ? apiError('gemini_live_rate_limited', message)
+          : apiError('gemini_live_refused', message, { status: upstream.status });
+      res.status(502).json({ ...refusal, upstreamStatus: upstream.status });
+      return;
+    }
+    const token = typeof body.name === 'string' && body.name ? body.name : null;
+    if (!token) { res.status(502).json(apiError('gemini_live_no_token', 'Google returned no voice token')); return; }
+    res.status(201).json({
+      token,
+      model: GEMINI_LIVE_MODEL,
+      expiresAt: typeof body.expireTime === 'string' ? body.expireTime : null,
+      newSessionExpiresAt: typeof body.newSessionExpireTime === 'string' ? body.newSessionExpireTime : null,
+      // Not a secret: the browser sends it as its setup message, already locked in the token.
+      setup,
+    });
+  });
+}

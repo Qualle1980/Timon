@@ -1,43 +1,56 @@
 'use client';
 
-import { useState, type ReactElement } from 'react';
+import { useState, type ReactElement, type ReactNode } from 'react';
 import { AudioLines, KeyRound } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { t } from '@/lib/i18n';
-import { notifyGptLiveChanged, useGptLiveStatus } from '@/lib/gpt-live/status';
+import {
+  notifyGptLiveChanged, useGeminiLiveStatus, useGptLiveStatus, type GeminiLiveStatus, type GptLiveStatus,
+} from '@/lib/gpt-live/status';
 
-const SETTING_KEY = 'TIMON_GPT_LIVE_ENABLED';
+const GPT_LIVE_SETTING = 'TIMON_GPT_LIVE_ENABLED';
+const GEMINI_LIVE_SETTING = 'TIMON_GEMINI_LIVE_ENABLED';
+const USE_GPT_LIVE_SETTING = 'TIMON_VOICE_USE_GPT_LIVE';
 
 type PublicSecretRow = { id: string; name: string };
 
+/** The sentences that differ between the two voices; the rest is shared. */
+type VoiceCopy = { title: string; description: string; enable: string; enableDescription: string; key: string; placeholder: string; note: string };
+
+async function putSetting(key: string, on: boolean): Promise<void> {
+  const res = await fetch('/api/ui/settings', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key, value: on ? '1' : '0' }),
+  });
+  if (!res.ok) throw new Error(String(res.status));
+}
+
 /**
- * GPT-Live in the Voice pane: the on/off switch and the API key it uses.
+ * One voice in the Voice pane: its on/off switch and the API key it uses.
  *
  * The key is written to the secrets vault with no grant, so no agent ever
  * receives it in its environment — only the daemon reads it to open a
  * session. Like every vault value, it is never shown again once stored.
  */
-export function GptLiveSettings(): ReactElement | null {
-  const { status, refresh } = useGptLiveStatus();
+function LiveVoiceSettings({ status, refresh, settingKey, copy, children }: {
+  status: GptLiveStatus | GeminiLiveStatus;
+  refresh: () => Promise<void>;
+  settingKey: string;
+  copy: VoiceCopy;
+  children?: ReactNode;
+}): ReactElement {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
 
-  // Module disabled, or a caller without access: the section simply isn't there.
-  if (!status) return null;
-
   const toggle = async (enabled: boolean) => {
     setBusy(true); setError(''); setSaved('');
     try {
-      const res = await fetch('/api/ui/settings', {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ key: SETTING_KEY, value: enabled ? '1' : '0' }),
-      });
-      if (!res.ok) throw new Error(String(res.status));
+      await putSetting(settingKey, enabled);
       await refresh();
       notifyGptLiveChanged();
     } catch {
@@ -65,7 +78,7 @@ export function GptLiveSettings(): ReactElement | null {
         : await fetch('/api/ui/secrets', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name: status.secretName, value, grants: [], note: 'GPT-Live voice (daemon only)' }),
+          body: JSON.stringify({ name: status.secretName, value, grants: [], note: copy.note }),
         });
       if (!res.ok) throw new Error(String(res.status));
       setDraft('');
@@ -84,18 +97,18 @@ export function GptLiveSettings(): ReactElement | null {
       <div>
         <h3 className="flex items-center gap-2 text-[13px] font-semibold tracking-[-0.01em]">
           <AudioLines className="size-4" aria-hidden />
-          {t('gptLiveSettings.title')}
+          {copy.title}
         </h3>
         <p className="mt-1 max-w-[65ch] text-[12px] leading-snug text-muted-foreground">
-          {t('gptLiveSettings.description')}
+          {copy.description}
         </p>
       </div>
 
       <label className="flex cursor-pointer items-start justify-between gap-6 rounded-lg border border-border p-4">
         <span>
-          <span className="block text-[13px] font-medium leading-snug">{t('gptLiveSettings.enable')}</span>
+          <span className="block text-[13px] font-medium leading-snug">{copy.enable}</span>
           <span className="mt-0.5 block max-w-[65ch] text-[12px] leading-snug text-muted-foreground">
-            {t('gptLiveSettings.enableDescription')}
+            {copy.enableDescription}
           </span>
         </span>
         <input
@@ -104,14 +117,16 @@ export function GptLiveSettings(): ReactElement | null {
           disabled={busy}
           onChange={(event) => { void toggle(event.target.checked); }}
           className="mt-1 size-4 shrink-0 accent-primary"
-          aria-label={t('gptLiveSettings.enable')}
+          aria-label={copy.enable}
         />
       </label>
+
+      {children}
 
       <div className="rounded-lg border border-border p-4">
         <p className="flex items-center gap-2 text-[13px] font-medium leading-snug">
           <KeyRound className="size-3.5" aria-hidden />
-          {t('gptLiveSettings.key')}
+          {copy.key}
           <span className={status.hasKey ? 'text-[12px] font-normal text-emerald-600' : 'text-[12px] font-normal text-muted-foreground'}>
             {status.hasKey ? t('gptLiveSettings.keyPresent') : t('gptLiveSettings.keyMissing')}
           </span>
@@ -128,8 +143,8 @@ export function GptLiveSettings(): ReactElement | null {
             autoComplete="off"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            placeholder={status.hasKey ? t('gptLiveSettings.keyReplacePlaceholder') : 'sk-…'}
-            aria-label={t('gptLiveSettings.key')}
+            placeholder={status.hasKey ? t('gptLiveSettings.keyReplacePlaceholder') : copy.placeholder}
+            aria-label={copy.key}
             className="h-7 max-w-xs text-[12px]"
           />
           <Button type="submit" variant="outline" size="sm" className="h-7 text-[12px]" disabled={busy || !draft.trim()}>
@@ -143,5 +158,84 @@ export function GptLiveSettings(): ReactElement | null {
         )}
       </div>
     </section>
+  );
+}
+
+/** Gemini Live, the default voice of the conversation (key in the vault as GEMINI_API_KEY). */
+export function GeminiLiveSettings(): ReactElement | null {
+  const { status, refresh } = useGeminiLiveStatus();
+  // Module disabled, or a caller without access: the section simply isn't there.
+  if (!status) return null;
+  return (
+    <LiveVoiceSettings
+      status={status}
+      refresh={refresh}
+      settingKey={GEMINI_LIVE_SETTING}
+      copy={{
+        title: t('geminiLiveSettings.title'),
+        description: t('geminiLiveSettings.description'),
+        enable: t('geminiLiveSettings.enable'),
+        enableDescription: t('geminiLiveSettings.enableDescription'),
+        key: t('geminiLiveSettings.key'),
+        placeholder: 'AIza…',
+        note: 'Gemini Live voice (daemon only)',
+      }}
+    />
+  );
+}
+
+/** GPT-Live: kept, used only when its own switch selects it over Gemini Live. */
+export function GptLiveSettings(): ReactElement | null {
+  const { status, refresh } = useGptLiveStatus();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (!status) return null;
+
+  const choose = async (on: boolean) => {
+    setBusy(true); setError('');
+    try {
+      await putSetting(USE_GPT_LIVE_SETTING, on);
+      await refresh();
+      notifyGptLiveChanged();
+    } catch {
+      setError(t('gptLiveSettings.toggleFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <LiveVoiceSettings
+      status={status}
+      refresh={refresh}
+      settingKey={GPT_LIVE_SETTING}
+      copy={{
+        title: t('gptLiveSettings.title'),
+        description: t('gptLiveSettings.description'),
+        enable: t('gptLiveSettings.enable'),
+        enableDescription: t('gptLiveSettings.enableDescription'),
+        key: t('gptLiveSettings.key'),
+        placeholder: 'sk-…',
+        note: 'GPT-Live voice (daemon only)',
+      }}
+    >
+      <label className="flex cursor-pointer items-start justify-between gap-6 rounded-lg border border-border p-4">
+        <span>
+          <span className="block text-[13px] font-medium leading-snug">{t('gptLiveSettings.preferred')}</span>
+          <span className="mt-0.5 block max-w-[65ch] text-[12px] leading-snug text-muted-foreground">
+            {t('gptLiveSettings.preferredDescription')}
+          </span>
+          {error && <span role="alert" className="mt-1 block text-[12px] text-destructive">{error}</span>}
+        </span>
+        <input
+          type="checkbox"
+          checked={!!status.preferred}
+          disabled={busy}
+          onChange={(event) => { void choose(event.target.checked); }}
+          className="mt-1 size-4 shrink-0 accent-primary"
+          aria-label={t('gptLiveSettings.preferred')}
+        />
+      </label>
+    </LiveVoiceSettings>
   );
 }

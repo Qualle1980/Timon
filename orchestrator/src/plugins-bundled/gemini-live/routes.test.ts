@@ -1,0 +1,223 @@
+/**
+ * `/api/gemini-live/*`: an anonymous caller is refused before anything else,
+ * the token route stays shut while the setting is off or the key is missing,
+ * and the key travels to Google only, never back to the browser nor into a
+ * log line. Isolated TIMON_HOME, witness on 127.0.0.1:0, Google replaced by a
+ * fake fetch: no network at all.
+ */
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+
+process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-gemini-live-'));
+await import('../../../tests/helpers/paid-license.js');
+process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+
+const { createDaemonAuthMiddleware } = await import('../http/auth.js');
+const { registerRoutes: registerUserRoutes } = await import('../users/routes.js');
+const { registerRoutes: registerSecretRoutes } = await import('../secrets-vault/routes.js');
+const {
+  registerRoutes, GEMINI_LIVE_SECRET, GEMINI_LIVE_SETTING, GEMINI_LIVE_MODEL, DELEGATE_TOOL, buildSetup,
+} = await import('./routes.js');
+const { setSetting } = await import('../../settings.js');
+const { SESSION_COOKIE } = await import('../../users/session.js');
+
+const TOKEN = 'witness-daemon-token';
+const KEY = 'AIza-gemini-key-must-not-leak';
+const NOW = Date.parse('2026-11-29T12:00:00.000Z');
+
+type Sent = { url: string; headers: Record<string, string>; body: Record<string, unknown> };
+const sent: Sent[] = [];
+let upstream: { status: number; body: unknown } = { status: 200, body: {} };
+
+// Every console line the routes write is kept, to prove the key is never in one.
+const logged: string[] = [];
+for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+  const original = console[level].bind(console);
+  console[level] = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); original(...args); };
+}
+
+const app = express();
+app.use(createDaemonAuthMiddleware({ token: TOKEN, required: true }));
+app.use(express.json());
+registerUserRoutes(app, { setupPolicy: 'free' });
+registerSecretRoutes(app);
+registerRoutes(app, {
+  now: () => NOW,
+  fetch: async (url, init) => {
+    sent.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+    return new Response(JSON.stringify(upstream.body), { status: upstream.status });
+  },
+});
+
+const server = app.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const { port } = server.address() as AddressInfo;
+const base = `http://127.0.0.1:${port}`;
+test.after(() => { server.close(); });
+
+async function call(method: string, path: string, opts: { body?: unknown; cookie?: string; bearer?: string } = {}) {
+  const headers: Record<string, string> = {};
+  if (opts.body !== undefined) headers['content-type'] = 'application/json';
+  if (opts.cookie) headers.cookie = `${SESSION_COOKIE}=${encodeURIComponent(opts.cookie)}`;
+  if (opts.bearer) headers.authorization = `Bearer ${opts.bearer}`;
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers,
+    ...(opts.body === undefined ? {} : { body: JSON.stringify(opts.body) }),
+  });
+  const text = await res.text();
+  return { status: res.status, text, json: text ? JSON.parse(text) as Record<string, unknown> : null, res };
+}
+
+function sessionCookie(res: Response): string {
+  const line = res.headers.getSetCookie().find((l) => l.startsWith(`${SESSION_COOKIE}=`));
+  assert.ok(line);
+  return decodeURIComponent(line.split(';')[0]!.slice(SESSION_COOKIE.length + 1));
+}
+
+const setup = await call('POST', '/api/auth/setup', {
+  body: { email: 'admin@example.com', name: 'Admin', password: 'admin-secret' },
+});
+assert.equal(setup.status, 201);
+const admin = sessionCookie(setup.res);
+
+test('an anonymous caller is refused on both routes', async () => {
+  assert.equal((await call('GET', '/api/gemini-live/status')).status, 401);
+  assert.equal((await call('POST', '/api/gemini-live/token', { body: {} })).status, 401);
+  assert.equal(sent.length, 0);
+});
+
+test('the token stays shut while the setting is off, then while the key is missing', async () => {
+  const off = await call('POST', '/api/gemini-live/token', { cookie: admin, body: {} });
+  assert.equal(off.status, 409);
+  assert.equal(off.json?.code, 'gemini_live_disabled');
+
+  assert.deepEqual(setSetting(GEMINI_LIVE_SETTING, '1'), { ok: true });
+  const status = await call('GET', '/api/gemini-live/status', { cookie: admin });
+  assert.deepEqual(status.json, { enabled: true, hasKey: false, secretName: 'GEMINI_API_KEY', model: 'gemini-3.8-live' });
+
+  const noKey = await call('POST', '/api/gemini-live/token', { cookie: admin, body: {} });
+  assert.equal(noKey.status, 409);
+  assert.equal(noKey.json?.code, 'gemini_live_no_key');
+  assert.deepEqual(noKey.json?.params, { secret: 'GEMINI_API_KEY' });
+  assert.equal(sent.length, 0);
+});
+
+test('an invalid body is a 400', async () => {
+  assert.equal((await call('POST', '/api/gemini-live/token', { cookie: admin, body: { mode: 'shout' } })).status, 400);
+  const tooMany = Array.from({ length: 41 }, () => ({ role: 'user', text: 'x' }));
+  assert.equal((await call('POST', '/api/gemini-live/token', { cookie: admin, body: { history: tooMany } })).status, 400);
+  assert.equal(sent.length, 0);
+});
+
+test('with the key in the vault, a one-use token is minted and only its name comes back', async () => {
+  const stored = await call('POST', '/api/secrets', { bearer: TOKEN, body: { name: GEMINI_LIVE_SECRET, value: KEY } });
+  assert.equal(stored.status, 201);
+  const status = await call('GET', '/api/gemini-live/status', { cookie: admin });
+  assert.equal(status.json?.hasKey, true);
+  assert.ok(!status.text.includes(KEY));
+
+  upstream = {
+    status: 200,
+    body: { name: 'auth_tokens/abc123', expireTime: '2026-11-29T12:30:00Z', newSessionExpireTime: '2026-11-29T12:01:00Z' },
+  };
+  const res = await call('POST', '/api/gemini-live/token', {
+    cookie: admin,
+    body: { language: 'de', history: [{ role: 'user', text: 'Hallo' }, { role: 'assistant', text: 'Hallo!' }] },
+  });
+  assert.equal(res.status, 201);
+  assert.equal(res.json?.token, 'auth_tokens/abc123');
+  assert.equal(res.json?.model, GEMINI_LIVE_MODEL);
+  assert.equal(res.json?.expiresAt, '2026-11-29T12:30:00Z');
+  assert.ok(!res.text.includes(KEY));
+
+  const last = sent.at(-1)!;
+  assert.equal(last.url, 'https://generativelanguage.googleapis.com/v1beta/auth_tokens');
+  assert.equal(last.headers['x-goog-api-key'], KEY);
+  assert.equal(last.body.uses, 1);
+  assert.equal(last.body.newSessionExpireTime, '2026-11-29T12:01:00.000Z');
+  assert.equal(last.body.expireTime, '2026-11-29T12:30:00.000Z');
+  const locked = last.body.bidiGenerateContentSetup as ReturnType<typeof buildSetup>;
+  assert.equal(locked.model, 'models/gemini-3.8-live');
+  assert.deepEqual(locked.generationConfig, { responseModalities: ['AUDIO'] });
+  assert.deepEqual(locked.inputAudioTranscription, {});
+  assert.deepEqual(locked.outputAudioTranscription, {});
+  // The whole setup is locked into the token: no field mask, the browser cannot widen it.
+  assert.equal('fieldMask' in last.body, false);
+  const instruction = locked.systemInstruction.parts[0]!.text;
+  assert.match(instruction, /interface language is de/);
+  assert.match(instruction, /user: Hallo/);
+  assert.deepEqual(locked.tools, [{ functionDeclarations: [DELEGATE_TOOL] }]);
+  // The browser gets the same setup to send as its first message.
+  assert.deepEqual(res.json?.setup, locked);
+  assert.ok(logged.every((line) => !line.includes(KEY)));
+});
+
+test('the chat setup delegates every request through one non-blocking function', () => {
+  assert.equal(DELEGATE_TOOL.name, 'delegate');
+  assert.equal(DELEGATE_TOOL.behavior, 'NON_BLOCKING');
+  const chat = buildSetup({ mode: 'chat' }).systemInstruction.parts[0]!.text;
+  assert.match(chat, /never answer/i);
+  assert.match(chat, /call `delegate`/);
+  assert.match(chat, /\[TIMON-ANSWER\]/);
+});
+
+test('the General setup has no function at all and stays silent', () => {
+  const general = buildSetup({ mode: 'general' });
+  assert.equal('tools' in general, false);
+  assert.match(general.systemInstruction.parts[0]!.text, /Stay silent/);
+  assert.match(general.systemInstruction.parts[0]!.text, /\[TIMON-ANSWER\]/);
+});
+
+test('an upstream refusal maps to a code, and neither its body nor the key reaches the browser or a log', async () => {
+  const cases: Array<[number, unknown, string]> = [
+    [400, { error: { status: 'INVALID_ARGUMENT', message: `API key not valid ${KEY}`, details: [{ reason: 'API_KEY_INVALID' }] } }, 'gemini_live_bad_key'],
+    [403, { error: { status: 'PERMISSION_DENIED', message: `denied ${KEY}` } }, 'gemini_live_bad_key'],
+    [429, { error: { status: 'RESOURCE_EXHAUSTED', message: 'quota' } }, 'gemini_live_rate_limited'],
+    [500, { error: { message: `boom ${KEY}` } }, 'gemini_live_refused'],
+    [400, { error: { status: 'INVALID_ARGUMENT', message: 'bad setup' } }, 'gemini_live_refused'],
+  ];
+  for (const [statusCode, body, code] of cases) {
+    upstream = { status: statusCode, body };
+    const res = await call('POST', '/api/gemini-live/token', { cookie: admin, body: {} });
+    assert.equal(res.status, 502, code);
+    assert.equal(res.json?.code, code);
+    assert.equal(res.json?.upstreamStatus, statusCode);
+    assert.ok(!res.text.includes(KEY));
+    assert.ok(!res.text.includes('boom'));
+  }
+  assert.ok(logged.every((line) => !line.includes(KEY)));
+});
+
+test('a token answer without a name is refused rather than half-used', async () => {
+  upstream = { status: 200, body: {} };
+  const res = await call('POST', '/api/gemini-live/token', { cookie: admin, body: {} });
+  assert.equal(res.status, 502);
+  assert.equal(res.json?.code, 'gemini_live_no_token');
+});
+
+test('an unreachable Google is a 502 of its own', async () => {
+  const lone = express();
+  lone.use(createDaemonAuthMiddleware({ token: TOKEN, required: true }));
+  lone.use(express.json());
+  registerRoutes(lone, { fetch: async () => { throw new Error(`socket hang up ${KEY}`); } });
+  const s = lone.listen(0, '127.0.0.1');
+  await once(s, 'listening');
+  try {
+    const res = await fetch(`http://127.0.0.1:${(s.address() as AddressInfo).port}/api/gemini-live/token`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: '{}',
+    });
+    const text = await res.text();
+    assert.equal(res.status, 502);
+    assert.equal((JSON.parse(text) as { code: string }).code, 'gemini_live_unreachable');
+    assert.ok(!text.includes(KEY));
+  } finally {
+    s.close();
+  }
+});

@@ -21,6 +21,10 @@ import { apiError } from '../../api-error.js';
 export const GPT_LIVE_SECRET = 'OPENAI_GPT_LIVE_API_KEY';
 export const GPT_LIVE_SETTING = 'TIMON_GPT_LIVE_ENABLED';
 export const GPT_LIVE_MODEL = 'gpt-live-1';
+/** On: the voice conversation runs on GPT-Live instead of Gemini Live (the default). */
+export const VOICE_USE_GPT_LIVE_SETTING = 'TIMON_VOICE_USE_GPT_LIVE';
+/** `@timon/gemini-live`'s switch: its spoken turns are journaled through the route below too. */
+const GEMINI_LIVE_SETTING = 'TIMON_GEMINI_LIVE_ENABLED';
 const OPENAI_LIVE_URL = 'https://api.openai.com/v1/live/sessions';
 /** Event type of a spoken turn in a mission's history. Its own type, not a
  *  fake `user` event: those feed resumes, backend switches and summaries as
@@ -114,7 +118,7 @@ export function toLiveInput(history: ReadonlyArray<z.infer<typeof HistoryMessage
 const TimelineMs = z.number().int().min(0).max(24 * 3_600_000);
 
 const VoiceTranscriptBody = z.object({
-  /** `voice` is what GPT-Live actually said aloud (its output transcript). */
+  /** `voice` is what the voice (GPT-Live or Gemini Live) actually said aloud (its output transcript). */
   role: z.enum(['user', 'voice']),
   text: z.string().trim().min(1).max(4_000),
   startMs: TimelineMs.optional(),
@@ -144,12 +148,13 @@ export function readGptLiveKey(): string | null {
   }
 }
 
-function status(): { enabled: boolean; hasKey: boolean; secretName: string; model: string } {
+function status(): { enabled: boolean; hasKey: boolean; secretName: string; model: string; preferred: boolean } {
   return {
     enabled: settingBool(GPT_LIVE_SETTING),
     hasKey: readGptLiveKey() !== null,
     secretName: GPT_LIVE_SECRET,
     model: GPT_LIVE_MODEL,
+    preferred: settingBool(VOICE_USE_GPT_LIVE_SETTING),
   };
 }
 
@@ -226,7 +231,8 @@ export function registerRoutes(router: Router, deps: { fetch?: LiveFetch } = {})
     if (!mission) { res.status(404).json(apiError('mission_not_found', 'mission not found')); return; }
     const parsed = VoiceTranscriptBody.safeParse(req.body ?? {});
     if (!parsed.success) { res.status(400).json(apiError('gpt_live_transcript_invalid', 'a role and a non-empty text (4000 characters max) are required')); return; }
-    if (!settingBool(GPT_LIVE_SETTING)) { res.status(409).json(apiError('gpt_live_disabled', 'GPT-Live is disabled')); return; }
+    // Either voice provider journals its spoken turns here.
+    if (!settingBool(GPT_LIVE_SETTING) && !settingBool(GEMINI_LIVE_SETTING)) { res.status(409).json(apiError('gpt_live_disabled', 'GPT-Live is disabled')); return; }
     const { role, text, startMs, endMs, clientId, relay } = parsed.data;
     const payload = {
       type: VOICE_TRANSCRIPT_EVENT,
