@@ -344,6 +344,10 @@
       "title": "Un commentaire GitHub attend votre validation",
       "body": "Lisez puis publiez, modifiez ou écartez le commentaire proposé sur {target}."
     },
+    "vault_proposal_pending": {
+      "title": "Une note du vault attend votre validation",
+      "body": "{operation, select, create {Nouvelle note} other {Modification de}} {path} : validez-la ou refusez-la."
+    },
     "forge_branch_update_pending": {
       "title": "Une mise à jour de branche attend votre accord",
       "body": "Publiez ou abandonnez la mise à jour de la branche de {target} sur GitHub."

@@ -344,6 +344,10 @@
       "title": "A GitHub comment waits for your approval",
       "body": "Read and publish, edit or discard the comment proposed on {target}."
     },
+    "vault_proposal_pending": {
+      "title": "A vault note waits for your approval",
+      "body": "{operation, select, create {New note} other {Change to}} {path}: approve or refuse it."
+    },
     "forge_branch_update_pending": {
       "title": "A branch update waits for your approval",
       "body": "Publish or discard the update of the branch of {target} on GitHub."
