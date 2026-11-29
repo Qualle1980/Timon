@@ -268,8 +268,12 @@ function checkRun(run: WinfenceRun): void {
   }
   if (run.capabilitySid !== null) {
     const problem = sidProblem(run.capabilitySid);
-    // A well-formed SID may be named; anything else is not repeated.
-    if (problem !== null) fail(problem, problem === 'sid_forbidden' ? `capability SID ${run.capabilitySid}` : 'the capability SID is not of the form S-1-5-21-a-b-c-d');
+    // The field is never repeated: whatever a caller put there stays out of logs.
+    if (problem !== null) {
+      fail(problem, problem === 'sid_forbidden'
+        ? 'the capability SID is a group nearly every token holds'
+        : 'the capability SID is not of the form S-1-5-21-a-b-c-d');
+    }
   }
   if (run.rw.length > WINFENCE_MAX_ROOTS || run.ro.length > WINFENCE_MAX_ROOTS) {
     fail('too_large', `at most ${WINFENCE_MAX_ROOTS} rw and ${WINFENCE_MAX_ROOTS} ro roots`);
