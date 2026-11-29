@@ -175,8 +175,18 @@ pub fn refuse_own_sid(cap: &str) -> Result<(), String> {
 /// A primary token for the child: restricted, write-restricted to `set`,
 /// with a default DACL for the user, SYSTEM and the restricting SIDs (never Everyone).
 pub fn restricted_token(cap: &str, set: SidSet, low_integrity: bool) -> Result<Token, String> {
-    let own = own_token(TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT)?;
-    let sids = TokenSids::of(own.0)?;
+    let own = own_token(OWN_TOKEN_ACCESS)?;
+    restricted_token_from(own.0, cap, set, low_integrity)
+}
+
+/// What the child token needs of the own token: CreateRestrictedToken hands
+/// the new token the same access, and its default DACL and label are set through it.
+pub const OWN_TOKEN_ACCESS: DWORD = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
+
+/// As restricted_token, from a token handle opened before (with OWN_TOKEN_ACCESS) (the broker keeps
+/// one, since its hardened token DACL refuses TOKEN_DUPLICATE afterwards).
+pub fn restricted_token_from(own: HANDLE, cap: &str, set: SidSet, low_integrity: bool) -> Result<Token, String> {
+    let sids = TokenSids::of(own)?;
     let cap = Sid::parse(cap)?;
     let everyone = Sid::parse("S-1-1-0")?;
     let restricted_code = Sid::parse("S-1-5-12")?;
@@ -198,7 +208,7 @@ pub fn restricted_token(cap: &str, set: SidSet, low_integrity: bool) -> Result<T
     }
     let mut child: HANDLE = null_mut();
     let ok = unsafe {
-        CreateRestrictedToken(own.0, DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED, 0, null(), 0, null(),
+        CreateRestrictedToken(own, DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED, 0, null(), 0, null(),
             restricting.len() as u32, restricting.as_ptr(), &mut child)
     };
     if ok == FALSE {

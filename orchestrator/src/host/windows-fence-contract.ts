@@ -22,7 +22,8 @@ export const WINFENCE_MAX_REQUEST_BYTES = 64 * 1024;
 export type WinfenceContractCode =
   | 'path_relative' | 'path_unc' | 'path_device' | 'path_stream' | 'path_dotdot' | 'path_trailing'
   | 'path_short_name' | 'path_nul' | 'protected_exposed' | 'env_forbidden' | 'limits_invalid'
-  | 'sid_forbidden' | 'sid_malformed' | 'too_large' | 'wire_malformed' | 'ro_under_rw' | 'path_encoding';
+  | 'sid_forbidden' | 'sid_malformed' | 'too_large' | 'wire_malformed' | 'ro_under_rw' | 'path_encoding'
+  | 'frame_truncated';
 
 export class WinfenceContractError extends Error {
   readonly code: WinfenceContractCode;
@@ -418,4 +419,280 @@ export function decodeWinfenceRun(bytes: Uint8Array, protectedPaths: readonly st
   checkRun(run);
   checkExposure(run, protectedPaths);
   return run;
+}
+
+// Broker wire (P16b slice 5) ---------------------------------------------------
+
+/**
+ * What the hull (`timon-winfence client`) and the broker say over the pipe;
+ * the same codec is native/timon-winfence/src/frame.rs, and both read
+ * `__fixtures__/winfence-broker-frames-v1.bin`.
+ *
+ *   frame = u32 little-endian body length (1..65536), then the body
+ *   body  = header NUL kind NUL (key NUL value NUL)* [ "data" NUL raw-bytes ]
+ *
+ * Each kind has a fixed key order and says whether raw data follows (a
+ * `timon-winfence/1` run for `launch`, stdio bytes for stdin/stdout/stderr).
+ * Nothing here is wired to a mission launch yet.
+ */
+export const WINFENCE_BROKER_HEADER = 'timon-winfence-broker/1';
+export const WINFENCE_MAX_FRAME_BYTES = 64 * 1024;
+/** Stdio bytes per frame the broker and the hull send. */
+export const WINFENCE_MAX_CHUNK_BYTES = 32 * 1024;
+const MAX_DETAIL_BYTES = 512;
+
+export type WinfenceFrameKind =
+  | 'probe' | 'launch' | 'resolve' | 'kill' | 'query' | 'reset' | 'stdin' | 'stdin-eof'
+  | 'status' | 'job' | 'jobs' | 'error' | 'stdout' | 'stderr' | 'exit';
+
+export type WinfenceFrame = {
+  readonly kind: WinfenceFrameKind;
+  readonly fields: ReadonlyArray<readonly [string, string]>;
+  readonly data: Buffer | null;
+};
+
+type FrameSpec = { readonly keys: ReadonlyArray<readonly [string, 'one' | 'many']>; readonly data: boolean };
+
+const FRAME_SPECS: Readonly<Record<WinfenceFrameKind, FrameSpec>> = {
+  probe: { keys: [], data: false },
+  launch: { keys: [['request', 'one']], data: true },
+  resolve: { keys: [['request', 'one']], data: false },
+  kill: { keys: [['request', 'one']], data: false },
+  query: { keys: [], data: false },
+  reset: { keys: [], data: false },
+  stdin: { keys: [], data: true },
+  'stdin-eof': { keys: [], data: false },
+  status: { keys: [['state', 'one'], ['running', 'one'], ['known', 'one'], ['write-guard', 'one']], data: false },
+  job: { keys: [['request', 'one'], ['state', 'one'], ['code', 'one'], ['fresh', 'one']], data: false },
+  jobs: { keys: [['job', 'many']], data: false },
+  error: { keys: [['code', 'one'], ['detail', 'one']], data: false },
+  stdout: { keys: [], data: true },
+  stderr: { keys: [], data: true },
+  exit: { keys: [['code', 'one']], data: false },
+};
+
+/** The codes an `error` frame may carry: the contract's own, then the broker's. */
+export const WINFENCE_BROKER_ERROR_CODES = Object.freeze([
+  'path_relative', 'path_unc', 'path_device', 'path_stream', 'path_dotdot', 'path_trailing', 'path_short_name', 'path_nul',
+  'protected_exposed', 'env_forbidden', 'limits_invalid', 'sid_forbidden', 'sid_malformed', 'too_large', 'wire_malformed',
+  'ro_under_rw', 'path_encoding', 'frame_truncated', 'peer_refused', 'out_of_job', 'busy', 'write_guard_off', 'launch_failed',
+  'not_attached', 'os_error',
+] as const);
+export type WinfenceBrokerErrorCode = (typeof WINFENCE_BROKER_ERROR_CODES)[number];
+
+/** Exit codes of the hull itself (native/timon-winfence/src/client.rs); any other code is the child's. */
+export const WINFENCE_CLIENT_EXIT = Object.freeze({
+  usage: 64, unavailable: 69, alreadyLaunched: 70, osError: 71, outcomeUnknown: 74, protocol: 76, refused: 77,
+  invalidRequest: 78, launchFailed: 127,
+});
+
+const JOB_STATES: readonly string[] = ['unknown', 'running', 'exited', 'killed', 'failed'];
+const U32_MAX = 0xffffffff;
+const decimalOk = (v: string, max: number): boolean => /^(0|[1-9]\d{0,9})$/.test(v) && Number(v) <= max;
+const CONTROL = /\p{Cc}/u;
+
+function jobLineOk(line: string): boolean {
+  const parts = line.split(' ');
+  return parts.length === 3 && REQUEST_ID.test(parts[0]!) && JOB_STATES.includes(parts[1]!) && parts[1] !== 'unknown'
+    && (parts[2] === '' || decimalOk(parts[2]!, U32_MAX));
+}
+
+function frameValueOk(kind: WinfenceFrameKind, key: string, v: string): boolean {
+  if (key === 'request') return REQUEST_ID.test(v);
+  switch (`${kind} ${key}`) {
+    case 'status state': return v === 'ready' || v === 'out_of_job';
+    case 'job state': return JOB_STATES.includes(v);
+    case 'status running': case 'status known': return decimalOk(v, 65535);
+    case 'status write-guard': return v === 'on' || v === 'off';
+    case 'job fresh': return v === 'yes' || v === 'no';
+    case 'job code': return v === '' || decimalOk(v, U32_MAX);
+    case 'exit code': return decimalOk(v, U32_MAX);
+    case 'error code': return (WINFENCE_BROKER_ERROR_CODES as readonly string[]).includes(v);
+    case 'error detail': return Buffer.byteLength(v, 'utf8') <= MAX_DETAIL_BYTES && !CONTROL.test(v);
+    case 'jobs job': return jobLineOk(v);
+    default: return false;
+  }
+}
+
+const isFrameKind = (k: string): k is WinfenceFrameKind => Object.hasOwn(FRAME_SPECS, k);
+
+/** The rules decode applies, for encode too. */
+function checkFrame(frame: WinfenceFrame): void {
+  if (!isFrameKind(frame.kind)) fail('wire_malformed', 'unknown kind');
+  const spec = FRAME_SPECS[frame.kind];
+  let i = 0;
+  for (const [key, count] of spec.keys) {
+    let got = 0;
+    while (i < frame.fields.length && frame.fields[i]![0] === key && (count === 'many' || got === 0)) {
+      if (!frameValueOk(frame.kind, key, frame.fields[i]![1])) fail('wire_malformed', `${frame.kind} ${key}: value refused`);
+      got++;
+      i++;
+    }
+    if (count === 'one' && got !== 1) fail('wire_malformed', `${frame.kind}: expected ${key}`);
+  }
+  if (i !== frame.fields.length) fail('wire_malformed', `${frame.kind}: unexpected field ${i}`);
+  if (spec.data && (frame.data === null || frame.data.length === 0)) fail('wire_malformed', `${frame.kind} needs data`);
+  if (!spec.data && frame.data !== null) fail('wire_malformed', `${frame.kind} takes no data`);
+}
+
+/** Length prefix and body, as the pipe carries it. */
+export function encodeWinfenceFrame(frame: WinfenceFrame): Buffer {
+  checkFrame(frame);
+  const head = [WINFENCE_BROKER_HEADER, frame.kind, ...frame.fields.flat()].map((x) => `${x}\0`).join('');
+  const parts: Uint8Array[] = [Buffer.from(head, 'utf8')];
+  if (frame.data !== null) parts.push(Buffer.from('data\0'), frame.data);
+  const bodyBytes = Buffer.concat(parts);
+  if (bodyBytes.length > WINFENCE_MAX_FRAME_BYTES) fail('too_large', `${bodyBytes.length} bytes, limit ${WINFENCE_MAX_FRAME_BYTES}`);
+  const prefix = Buffer.alloc(4);
+  prefix.writeUInt32LE(bodyBytes.length);
+  return Buffer.concat([prefix, bodyBytes]);
+}
+
+/** The inverse of encode for one body; refuses any byte sequence encode would not write. */
+export function decodeWinfenceFrameBody(bodyBytes: Uint8Array): WinfenceFrame {
+  if (bodyBytes.length > WINFENCE_MAX_FRAME_BYTES) fail('too_large', `${bodyBytes.length} bytes, limit ${WINFENCE_MAX_FRAME_BYTES}`);
+  const bytes = Buffer.from(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength);
+  const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let pos = 0;
+  const nextField = (): string => {
+    const end = bytes.indexOf(0, pos);
+    if (end === -1) fail('wire_malformed', 'a field has no terminator');
+    let text = '';
+    try {
+      text = utf8.decode(bytes.subarray(pos, end));
+    } catch {
+      fail('wire_malformed', 'not valid UTF-8');
+    }
+    pos = end + 1;
+    return text;
+  };
+  if (nextField() !== WINFENCE_BROKER_HEADER) fail('wire_malformed', `the header is not ${WINFENCE_BROKER_HEADER}`);
+  const kindText = nextField();
+  const kind: WinfenceFrameKind = isFrameKind(kindText) ? kindText : fail('wire_malformed', 'unknown kind');
+  const spec = FRAME_SPECS[kind];
+  const fields: Array<[string, string]> = [];
+  outer: for (const [key, count] of spec.keys) {
+    for (;;) {
+      if (pos >= bytes.length) break outer;
+      const save = pos;
+      const k = nextField();
+      if (k !== key || (count === 'one' && fields.some(([fk]) => fk === key))) {
+        pos = save;
+        break;
+      }
+      fields.push([k, nextField()]);
+      if (count === 'one') break;
+    }
+  }
+  let data: Buffer | null = null;
+  if (spec.data) {
+    if (nextField() !== 'data') fail('wire_malformed', `${kind} needs data`);
+    data = Buffer.from(bytes.subarray(pos));
+    pos = bytes.length;
+  }
+  if (pos !== bytes.length) fail('wire_malformed', 'bytes after the last field');
+  const frame: WinfenceFrame = { kind, fields, data };
+  checkFrame(frame);
+  return frame;
+}
+
+/** Whole frames from a stream; `used` bytes were consumed, the rest is an incomplete tail. */
+export function splitWinfenceFrames(stream: Uint8Array): { frames: WinfenceFrame[]; used: number } {
+  const bytes = Buffer.from(stream.buffer, stream.byteOffset, stream.byteLength);
+  const frames: WinfenceFrame[] = [];
+  let at = 0;
+  while (bytes.length - at >= 4) {
+    const n = bytes.readUInt32LE(at);
+    if (n === 0) fail('wire_malformed', 'an empty frame');
+    if (n > WINFENCE_MAX_FRAME_BYTES) fail('too_large', `${n} bytes announced, limit ${WINFENCE_MAX_FRAME_BYTES}`);
+    if (bytes.length - at - 4 < n) break;
+    frames.push(decodeWinfenceFrameBody(bytes.subarray(at + 4, at + 4 + n)));
+    at += 4 + n;
+  }
+  return { frames, used: at };
+}
+
+/** A whole stream that ended: a non-empty tail is frame_truncated. */
+export function splitAllWinfenceFrames(stream: Uint8Array): WinfenceFrame[] {
+  const { frames, used } = splitWinfenceFrames(stream);
+  if (used !== stream.length) fail('frame_truncated', `${stream.length - used} bytes after the last whole frame`);
+  return frames;
+}
+
+// The broker's ledger, mirrored (native/timon-winfence/src/ledger.rs) ----------
+
+export const WINFENCE_LEDGER_CAPACITY = 256;
+
+export type WinfenceJobState = 'running' | 'exited' | 'killed' | 'failed';
+export type WinfenceJobEntry = { readonly state: WinfenceJobState; readonly code: number | null };
+export type WinfenceLedgerBegin =
+  | { readonly kind: 'fresh' } | { readonly kind: 'known'; readonly entry: WinfenceJobEntry } | { readonly kind: 'busy' };
+
+/**
+ * What the broker remembers per request id: the reason `launch` is
+ * idempotent. An id seen before is never started again; a lost answer is
+ * resolved, never retried as a launch. A finished state never changes; when
+ * full, the oldest finished entry goes; when all still run, `busy`.
+ */
+export class WinfenceBrokerLedger {
+  private readonly entries = new Map<string, WinfenceJobEntry>(); // insertion order = oldest first
+
+  begin(id: string): WinfenceLedgerBegin {
+    const seen = this.entries.get(id);
+    if (seen !== undefined) return { kind: 'known', entry: seen };
+    if (this.entries.size >= WINFENCE_LEDGER_CAPACITY) {
+      const finished = [...this.entries].find(([, e]) => e.state !== 'running');
+      if (finished === undefined) return { kind: 'busy' };
+      this.entries.delete(finished[0]);
+    }
+    this.entries.set(id, { state: 'running', code: null });
+    return { kind: 'fresh' };
+  }
+
+  private finish(id: string, state: WinfenceJobState, code: number): void {
+    if (this.entries.get(id)?.state === 'running') this.entries.set(id, { state, code });
+  }
+
+  exited(id: string, code: number): void { this.finish(id, 'exited', code); }
+  killed(id: string, code: number): void { this.finish(id, 'killed', code); }
+  failed(id: string, code: number): void { this.finish(id, 'failed', code); }
+
+  /** null: the broker never saw the id (the launch never arrived; starting it is safe). */
+  resolve(id: string): WinfenceJobEntry | null { return this.entries.get(id) ?? null; }
+
+  get running(): number { return [...this.entries.values()].filter((e) => e.state === 'running').length; }
+  get known(): number { return this.entries.size; }
+}
+
+/** The hull's launch answer was lost, or is not an answer to this launch: ask `resolve(requestId)`. */
+export class LaunchOutcomeUnknownError extends Error {
+  readonly requestId: string;
+  constructor(requestId: string, detail: string) {
+    super(`the outcome of launch ${requestId} is unknown (${detail}): resolve it, never launch it again blindly`);
+    this.name = 'LaunchOutcomeUnknownError';
+    this.requestId = requestId;
+  }
+}
+
+export type WinfenceLaunchAnswer =
+  | { readonly kind: 'attached' }
+  | { readonly kind: 'known'; readonly entry: WinfenceJobEntry }
+  | { readonly kind: 'refused'; readonly code: WinfenceBrokerErrorCode; readonly detail: string };
+
+const fieldOf = (frame: WinfenceFrame, key: string): string => frame.fields.find(([k]) => k === key)?.[1] ?? '';
+
+/** Reads the broker's answer to `launch requestId`; no answer, or another one, is an unknown outcome. */
+export function readWinfenceLaunchAnswer(answer: WinfenceFrame | undefined, requestId: string): WinfenceLaunchAnswer {
+  if (answer === undefined) throw new LaunchOutcomeUnknownError(requestId, 'no answer');
+  if (answer.kind === 'error') {
+    return { kind: 'refused', code: fieldOf(answer, 'code') as WinfenceBrokerErrorCode, detail: fieldOf(answer, 'detail') };
+  }
+  if (answer.kind !== 'job' || fieldOf(answer, 'request') !== requestId) {
+    throw new LaunchOutcomeUnknownError(requestId, `answer ${answer.kind} for ${fieldOf(answer, 'request') || 'no request'}`);
+  }
+  if (fieldOf(answer, 'fresh') === 'yes') return { kind: 'attached' };
+  const state = fieldOf(answer, 'state');
+  if (state === 'unknown') throw new LaunchOutcomeUnknownError(requestId, 'the broker names no job');
+  const code = fieldOf(answer, 'code');
+  return { kind: 'known', entry: { state: state as WinfenceJobState, code: code === '' ? null : Number(code) } };
 }
