@@ -21,6 +21,8 @@ const CACHE_TTL_MS = 60_000;
 const PROBE_TIMEOUT_MS = 30_000;
 /** The probe queue waits at most this long past a probe's deadline. */
 const QUEUE_GRACE_MS = 2_000;
+/** How long a "not signed in" answer is reused: longer than the widget's 6 s re-poll. */
+const NOT_SIGNED_IN_TTL_MS = 15_000;
 /** Probes at once; the broker allows four conversations in total. */
 const PROBE_CONCURRENCY = 2;
 
@@ -524,6 +526,8 @@ export function createCodexUsage(services) {
         const startedAt = clock(nowMs);
         const cache = slot.cache;
         if (!force && cache && startedAt - cache.at < CACHE_TTL_MS) {
+            if ('notSignedIn' in cache)
+                throw cache.notSignedIn;
             if ('err' in cache)
                 throw new Error(cache.err);
             return cache.data;
@@ -536,9 +540,14 @@ export function createCodexUsage(services) {
             return data;
         }
         catch (error) {
-            if (isUsageNotSignedInError(error))
-                throw error;
             const completedAt = clock(nowMs);
+            if (isUsageNotSignedInError(error)) {
+                // Kept briefly: a slow "not signed in" must still reach the next
+                // poll (the bulk list may have answered "still measuring" first).
+                // Short, so a fresh sign-in shows soon; the ↻ (force) skips it.
+                slot.cache = { at: completedAt - (CACHE_TTL_MS - NOT_SIGNED_IN_TTL_MS), notSignedIn: error };
+                throw error;
+            }
             const message = error instanceof Error ? error.message : String(error);
             slot.cache = { at: completedAt - (CACHE_TTL_MS - 10_000), err: message };
             throw error instanceof Error ? error : new Error(message);

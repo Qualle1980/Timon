@@ -160,7 +160,10 @@ export function apply(ctx) {
       const riskiest = visible.filter((entry) => entry.risk !== null).sort((a, b) => b.risk - a.risk)[0]
       // The history comes along: a second request would measure every backend
       // again and hold the ready gauges back behind a slow one.
-      const history = { retentionDays: settings.historyDays, points: await readHistory(ctx, new Set(entries.map((entry) => entry.backend))) }
+      // A failed history read never costs the gauges already read: the answer
+      // goes out without it (the widget keeps the trend it has).
+      const history = await readHistory(ctx, new Set(entries.map((entry) => entry.backend)))
+        .then((points) => ({ retentionDays: settings.historyDays, points }), () => undefined)
       response.json({
         collectedAt,
         history,

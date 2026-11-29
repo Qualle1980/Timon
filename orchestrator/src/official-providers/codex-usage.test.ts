@@ -711,6 +711,24 @@ test('rate-limit RPC without a session is not_signed_in (wrong: generic unavaila
   );
 });
 
+test('a "not signed in" answer is reused for a short while, so the next poll shows the sign-in hint (wrong: every poll re-probes and the row stays "still measuring")', async () => {
+  const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
+  resetCodexUsageCache();
+  const t0 = 1_700_000_000_000;
+  const unforced = (now: number) => ({ ...probeOpts(), force: false, now });
+  const notSignedIn = (error: unknown) => isUsageNotSignedInError(error);
+  await assert.rejects(withFakeEnv({ FAKE_MODE: 'not_signed_in' }, () => getCodexUsage(unforced(t0))), notSignedIn);
+  // Signed in meanwhile; within the short window the answer is reused without a probe.
+  await assert.rejects(withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(10, 1) }, () => getCodexUsage(unforced(t0 + 10_000))), notSignedIn);
+  // After it, or forced (the ↻), the sign-in shows.
+  const later = await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(10, 1) }, () => getCodexUsage(unforced(t0 + 16_000)));
+  assert.equal(later.windows.five_hour?.utilization, 10);
+  resetCodexUsageCache();
+  await assert.rejects(withFakeEnv({ FAKE_MODE: 'not_signed_in' }, () => getCodexUsage(unforced(t0))), notSignedIn);
+  const forced = await withFakeEnv({ FAKE_MODE: 'ok', FAKE_RATE_LIMITS: rateLimitsJson(12, 1) }, () => getCodexUsage({ ...probeOpts(), now: t0 + 1_000 }));
+  assert.equal(forced.windows.five_hour?.utilization, 12);
+});
+
 test('cache time is the probe completion, not its start (wrong: TTL and read_at dated from start)', async () => {
   const { getCodexUsage, resetCodexUsageCache } = createCodexUsage(services());
   resetCodexUsageCache();
