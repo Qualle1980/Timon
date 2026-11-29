@@ -78,10 +78,18 @@ test('claude: one forms server, under the new name, and the permission prompt po
   assert.equal(mcp.mcpServers[ASK_MCP_SERVER]?.env?.[ASK_MCP_FORMS_ONLY_ENV], undefined);
 });
 
-test('claude: without a permission prompt, `request` is hidden from the model', async () => {
+test('claude: bypassPermissions still binds the permission prompt (the CLI may fall back to default)', async () => {
+  // Claude Code forces `default` when CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set; without the
+  // prompt tool every question was then refused with no card for the person.
   const { args, mcp } = await claudeSpawn({ permission_mode: 'bypassPermissions' });
-  assert.ok(!args.includes('--permission-prompt-tool'));
-  assert.equal(mcp.mcpServers[ASK_MCP_SERVER]?.env?.[ASK_MCP_FORMS_ONLY_ENV], '1');
+  assert.equal(argAfter(args, '--permission-prompt-tool'), 'mcp__timon_ask__request');
+  assert.equal(mcp.mcpServers[ASK_MCP_SERVER]?.env?.[ASK_MCP_FORMS_ONLY_ENV], undefined);
+});
+
+test('claude: a mission never loads the user-level settings (hooks, env, CLAUDE.md of the account owner)', async () => {
+  const { args } = await claudeSpawn();
+  const sources = args.filter((arg) => arg.startsWith('--setting-sources'));
+  assert.deepEqual(sources, ['--setting-sources=project,local']);
 });
 
 for (const backend of ['codex', 'grok'] as const) {
