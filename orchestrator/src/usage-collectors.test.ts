@@ -85,6 +85,9 @@ test('a collector without a cache that always outlasts the bulk wait still shows
 test('a hung collector does not hold back its replacement after an unload, nor a list after a minute (wrong: "still measuring" until restart)', async (t) => {
   const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
   resetBulkUsage();
+  // The bulk wait's timer is unref'd: a referenced one keeps the event loop
+  // alive while the hung probes are awaited.
+  const keepAlive = setInterval(() => undefined, 1_000);
   const item = pluginProvider('hung-llm');
   const removeHung = registerUsageCollector('acme-plugin', 'hung-llm', () => new Promise(() => undefined));
   assert.equal((await bulkProbe(item, undefined, new Set(), 30)).reason, USAGE_STILL_MEASURING);
@@ -110,6 +113,44 @@ test('a hung collector does not hold back its replacement after an unload, nor a
     t.mock.restoreAll();
     removeSlow();
     resetBulkUsage();
+    clearInterval(keepAlive);
+  }
+});
+
+test('a row re-registered under the same id for another account never joins the old probe (wrong: one viewer gets the figures of another account)', async () => {
+  const { bulkProbe, resetBulkUsage } = await import('./usage.js');
+  resetBulkUsage();
+  const keepAlive = setInterval(() => undefined, 1_000);
+  const base = pluginProvider('shared-llm');
+  let calls = 0;
+  const remove = registerUsageCollector('acme-plugin', 'shared-llm', () => { calls += 1; return new Promise(() => undefined); });
+  try {
+    await bulkProbe({ ...base, account: { id: 'acct-private' } } as never, undefined, new Set(['acct-private']), 30);
+    await bulkProbe({ ...base, account: { id: 'acct-public' } } as never, undefined, new Set(['acct-public']), 30);
+    assert.equal(calls, 2, 'a probe of another account is a probe of its own');
+  } finally {
+    remove();
+    resetBulkUsage();
+    clearInterval(keepAlive);
+  }
+});
+
+test('unloading one collector leaves the probes of the other backends alone (wrong: a running probe is started again and its answer lost)', async () => {
+  const { bulkProbe, resetBulkUsage } = await import('./usage.js');
+  resetBulkUsage();
+  const keepAlive = setInterval(() => undefined, 1_000);
+  let calls = 0;
+  const removeA = registerUsageCollector('acme-plugin', 'a-llm', async () => null);
+  const removeB = registerUsageCollector('acme-plugin', 'b-llm', () => { calls += 1; return new Promise(() => undefined); });
+  try {
+    await bulkProbe(pluginProvider('b-llm'), undefined, new Set(), 30);
+    removeA();
+    await bulkProbe(pluginProvider('b-llm'), undefined, new Set(), 30);
+    assert.equal(calls, 1, 'the running probe of b-llm is still joined');
+  } finally {
+    removeB();
+    resetBulkUsage();
+    clearInterval(keepAlive);
   }
 });
 

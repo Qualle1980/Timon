@@ -138,8 +138,9 @@ export function registerUsageCollector(owner: string, backend: string, collect: 
   return () => {
     if (collectors.get(backend)?.owner !== owner) return;
     collectors.delete(backend);
-    // A probe of the unloaded collector (hung or not) never answers for its replacement.
-    resetBulkUsage();
+    // A probe of the unloaded collector (hung or not) never answers for its
+    // replacement; the probes of the other backends go on untouched.
+    dropBulkUsage(backend);
   };
 }
 
@@ -321,7 +322,13 @@ const lateEntries = new Map<string, { entry: UsageEntry; at: number }>();
 export function bulkProbe(
   item: CatalogBackend, options: UsageProbeOptions | undefined, visible: ReadonlySet<string>, waitMs = USAGE_BULK_WAIT_MS,
 ): Promise<UsageEntry> {
-  const key = `${item.id}\0${item.usageFrom ? String(sourceVisible(item.usageFrom, visible)) : ''}\0${options?.force ? 'force' : ''}`;
+  // Everything that decides whose figures the answer carries is in the key: a
+  // row re-registered under the same id with another source or account never
+  // joins (or inherits the late answer of) a probe of the old one.
+  const key = JSON.stringify([
+    item.id, item.account?.id ?? null, item.usageFrom ?? null,
+    item.usageFrom ? sourceVisible(item.usageFrom, visible) : null, options?.force === true,
+  ]);
   const running = bulkInflight.get(key);
   let probe = running && Date.now() - running.at < BULK_JOIN_MAX_MS ? running.probe : undefined;
   if (!probe) {
@@ -336,6 +343,13 @@ export function bulkProbe(
   }
   const late = lateEntries.get(key);
   return withinBulkWait(probe, item, waitMs, late && Date.now() - late.at < LATE_ENTRY_TTL_MS ? late.entry : undefined);
+}
+
+/** Drops the bulk list's memory of one backend row. */
+function dropBulkUsage(backend: string): void {
+  for (const map of [bulkInflight, lateEntries]) {
+    for (const key of [...map.keys()]) if ((JSON.parse(key) as unknown[])[0] === backend) map.delete(key);
+  }
 }
 
 /** Drops the bulk list's memory (tests). */
