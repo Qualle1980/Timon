@@ -3,7 +3,8 @@
  * the rest of the app already shares, and plays one sound per event, in one
  * tab. No channel of its own: `task_done` / `task_blocked` are the daemon's
  * task closures, `task_started` a task's first dispatch, `permission_request`
- * the card an agent waits on (a `question` card included).
+ * the card an agent waits on (a `question` card included), and a
+ * `notifications_changed` creation the daemon asked to ring (a vault proposal).
  *
  * A task start may also show a toast. It has its own switch and its own
  * claim: it shows with the sound off or the volume at zero, and in a tab
@@ -32,7 +33,7 @@ export type SoundBehaviorDeps = {
   wait: (ms: number) => Promise<void>;
 };
 
-const STREAM_EVENTS = ['task_started', 'task_done', 'task_blocked', 'event', 'mission_turn_done'] as const;
+const STREAM_EVENTS = ['task_started', 'task_done', 'task_blocked', 'event', 'mission_turn_done', 'notifications_changed'] as const;
 
 export function startNotificationSounds(deps: SoundBehaviorDeps): () => void {
   let alive = true;
