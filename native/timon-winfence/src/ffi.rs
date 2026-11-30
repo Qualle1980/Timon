@@ -472,10 +472,111 @@ extern "system" {
     pub fn RegCloseKey(key: HKEY) -> i32;
 }
 
+// Broker and client (slice 5): the pipe, overlapped I/O, peer checks, SHA-256, the sweep.
+
+pub const PIPE_ACCESS_DUPLEX: DWORD = 0x3;
+pub const FILE_FLAG_OVERLAPPED: DWORD = 0x4000_0000;
+pub const PIPE_TYPE_BYTE: DWORD = 0x0;
+pub const PIPE_REJECT_REMOTE_CLIENTS: DWORD = 0x8;
+/// For a pipe this bit (FILE_APPEND_DATA) is the right to create another instance.
+pub const FILE_CREATE_PIPE_INSTANCE: DWORD = 0x0004;
+pub const SECURITY_SQOS_PRESENT: DWORD = 0x0010_0000;
+/// SecurityIdentification << 16, as CreateFileW wants it.
+pub const SECURITY_IDENTIFICATION: DWORD = 0x0001_0000;
+pub const ERROR_FILE_NOT_FOUND: DWORD = 2;
+pub const ERROR_ACCESS_DENIED: DWORD = 5;
+pub const ERROR_BROKEN_PIPE: DWORD = 109;
+pub const ERROR_PIPE_BUSY: DWORD = 231;
+pub const ERROR_PIPE_CONNECTED: DWORD = 535;
+pub const ERROR_OPERATION_ABORTED: DWORD = 995;
+pub const ERROR_IO_PENDING: DWORD = 997;
+pub const JOB_OBJECT_BASIC_PROCESS_ID_LIST: DWORD = 3;
+pub const WTS_ANY_SESSION: DWORD = 0xFFFF_FFFE;
+pub const WTS_TYPE_PROCESS_INFO_LEVEL1: i32 = 1;
+
+#[repr(C)]
+pub struct OVERLAPPED {
+    pub Internal: usize,
+    pub InternalHigh: usize,
+    pub Offset: DWORD,
+    pub OffsetHigh: DWORD,
+    pub hEvent: HANDLE,
+}
+
+#[repr(C)]
+pub struct SECURITY_ATTRIBUTES {
+    pub nLength: DWORD,
+    pub lpSecurityDescriptor: *mut c_void,
+    pub bInheritHandle: BOOL,
+}
+
+#[repr(C)]
+pub struct WTS_PROCESS_INFO_EXW {
+    pub SessionId: DWORD,
+    pub ProcessId: DWORD,
+    pub pProcessName: *mut u16,
+    pub pUserSid: PSID,
+    pub NumberOfThreads: DWORD,
+    pub HandleCount: DWORD,
+    pub PagefileUsage: DWORD,
+    pub PeakPagefileUsage: DWORD,
+    pub WorkingSetSize: DWORD,
+    pub PeakWorkingSetSize: DWORD,
+    pub UserTime: i64,
+    pub KernelTime: i64,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn ConnectNamedPipe(pipe: HANDLE, overlapped: *mut OVERLAPPED) -> BOOL;
+    pub fn DisconnectNamedPipe(pipe: HANDLE) -> BOOL;
+    pub fn GetNamedPipeServerProcessId(pipe: HANDLE, pid: *mut DWORD) -> BOOL;
+    pub fn ReadFile(file: HANDLE, buf: *mut u8, len: DWORD, read: *mut DWORD, overlapped: *mut OVERLAPPED) -> BOOL;
+    pub fn GetOverlappedResult(file: HANDLE, overlapped: *mut OVERLAPPED, bytes: *mut DWORD, wait: BOOL) -> BOOL;
+    pub fn CreateEventW(attributes: *mut c_void, manual_reset: BOOL, initial: BOOL, name: *const u16) -> HANDLE;
+    pub fn CancelIoEx(file: HANDLE, overlapped: *mut OVERLAPPED) -> BOOL;
+    pub fn CreatePipe(read: *mut HANDLE, write: *mut HANDLE, attributes: *mut SECURITY_ATTRIBUTES, size: DWORD) -> BOOL;
+    pub fn QueryFullProcessImageNameW(process: HANDLE, flags: DWORD, name: *mut u16, size: *mut DWORD) -> BOOL;
+    pub fn GetCurrentThread() -> HANDLE;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    pub fn ImpersonateNamedPipeClient(pipe: HANDLE) -> BOOL;
+    pub fn OpenThreadToken(thread: HANDLE, access: DWORD, open_as_self: BOOL, token: *mut HANDLE) -> BOOL;
+    pub fn IsTokenRestricted(token: HANDLE) -> BOOL;
+}
+
+#[link(name = "bcrypt")]
+extern "system" {
+    pub fn BCryptOpenAlgorithmProvider(algorithm: *mut HANDLE, id: *const u16, implementation: *const u16, flags: DWORD) -> i32;
+    pub fn BCryptCreateHash(algorithm: HANDLE, hash: *mut HANDLE, object: *mut u8, object_len: DWORD, secret: *mut u8, secret_len: DWORD,
+        flags: DWORD) -> i32;
+    pub fn BCryptHashData(hash: HANDLE, input: *const u8, len: DWORD, flags: DWORD) -> i32;
+    pub fn BCryptFinishHash(hash: HANDLE, output: *mut u8, len: DWORD, flags: DWORD) -> i32;
+    pub fn BCryptDestroyHash(hash: HANDLE) -> i32;
+    pub fn BCryptCloseAlgorithmProvider(algorithm: HANDLE, flags: DWORD) -> i32;
+}
+
+#[link(name = "wtsapi32")]
+extern "system" {
+    pub fn WTSEnumerateProcessesExW(server: HANDLE, level: *mut DWORD, session: DWORD, info: *mut *mut WTS_PROCESS_INFO_EXW,
+        count: *mut DWORD) -> BOOL;
+    pub fn WTSFreeMemoryExW(class: i32, memory: *mut c_void, count: DWORD) -> BOOL;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::mem::size_of;
+
+    #[test]
+    fn broker_layouts_match_the_x64_headers() {
+        // Wrong: a shifted hEvent makes every overlapped read wait on garbage.
+        assert_eq!(size_of::<OVERLAPPED>(), 32);
+        assert_eq!(size_of::<SECURITY_ATTRIBUTES>(), 24);
+        assert_eq!(size_of::<WTS_PROCESS_INFO_EXW>(), 64);
+    }
 
     #[test]
     fn layouts_match_the_x64_headers() {

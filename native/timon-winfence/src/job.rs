@@ -248,9 +248,10 @@ pub struct Started {
 /// Creates the program suspended inside `job`, checks it is there, then resumes it.
 /// `env` None: the child gets the launcher's own environment (mode `job` with no variable named).
 /// `token` Some: the child runs under that (restricted) primary token, through CreateProcessAsUserW.
+/// `stdio` None: the launcher's own stdio; Some: these inheritable handles (the broker's pipes to the child).
 pub fn start_in_job(job: &Job, token: Option<HANDLE>, program: &str, args: &[String], cwd: &str, env: Option<&[(String, String)]>,
-    extra_flags: u32) -> Result<Started, (i32, String)> {
-    let stdio = stdio_handles();
+    extra_flags: u32, stdio: Option<[HANDLE; 3]>) -> Result<Started, (i32, String)> {
+    let stdio = stdio.unwrap_or_else(stdio_handles);
     let mut inherit: Vec<HANDLE> = Vec::new();
     for h in stdio {
         if !h.is_null() && !inherit.contains(&h) {
@@ -362,13 +363,24 @@ pub fn wait(job: &Job, root: &Started, job_memory: u64, poll_ms: u32) -> End {
     }
 }
 
-/// `run --request <file>`: the whole launch. Returns the process exit code.
 /// How the write guard builds the child token (`run --sids`, `--integrity`: measurement only).
 #[derive(Clone, Copy)]
 pub struct GuardOptions {
     pub sids: SidSet,
     pub low_integrity: bool,
+    /// A token handle opened before (the broker's), or null: open the own token now.
+    pub own_token: HANDLE,
+    /// false: this process already carries the label harden_self sets (the broker, at its start).
+    pub harden: bool,
 }
+
+impl GuardOptions {
+    pub fn new() -> GuardOptions {
+        GuardOptions { sids: token::DEFAULT_SID_SET, low_integrity: token::DEFAULT_LOW_INTEGRITY, own_token: null_mut(), harden: true }
+    }
+}
+
+/// `run --request <file>`: the whole launch. Returns the process exit code.
 
 pub fn run(request: &Run, options: GuardOptions) -> i32 {
     let guard = match request.mode {
@@ -393,13 +405,13 @@ pub fn run(request: &Run, options: GuardOptions) -> i32 {
 
 /// What the write guard adds to a run: the child's token and its TEMP folder.
 pub struct Guard {
-    token: Token,
-    temp: std::path::PathBuf,
-    env: Vec<(String, String)>,
+    pub token: Token,
+    pub temp: std::path::PathBuf,
+    pub env: Vec<(String, String)>,
 }
 
 /// Every check before the restricted child exists; a refusal is exit 78.
-fn prepare_guard(request: &Run, options: GuardOptions) -> Result<Guard, (i32, String)> {
+pub fn prepare_guard(request: &Run, options: GuardOptions) -> Result<Guard, (i32, String)> {
     let refused = |m: String| (EXIT_INVALID_REQUEST, m);
     let cap = request.cap.as_deref().ok_or_else(|| refused("sid_malformed: no capability SID".into()))?;
     token::refuse_own_sid(cap).map_err(refused)?;
@@ -419,8 +431,15 @@ fn prepare_guard(request: &Run, options: GuardOptions) -> Result<Guard, (i32, St
             Err(message) => return Err((EXIT_OS_ERROR, message)),
         }
     }
-    let token = token::restricted_token(cap, options.sids, options.low_integrity).map_err(|m| (EXIT_OS_ERROR, m))?;
-    token::harden_self().map_err(|m| (EXIT_OS_ERROR, m))?;
+    let token = if options.own_token.is_null() {
+        token::restricted_token(cap, options.sids, options.low_integrity)
+    } else {
+        token::restricted_token_from(options.own_token, cap, options.sids, options.low_integrity)
+    }
+    .map_err(|m| (EXIT_OS_ERROR, m))?;
+    if options.harden {
+        token::harden_self().map_err(|m| (EXIT_OS_ERROR, m))?;
+    }
     let temp = acl::run_temp(&request.request_id, &cap_sid).map_err(|m| (EXIT_OS_ERROR, m))?;
     // TEMP and TMP never come from the request (the contract's NEVER list): the launcher sets them to the run's own folder.
     let temp_text = temp.to_string_lossy().to_string();
@@ -429,6 +448,17 @@ fn prepare_guard(request: &Run, options: GuardOptions) -> Result<Guard, (i32, St
     env.push(("TMP".into(), temp_text));
     env.sort_by_key(|(name, _)| crate::wire::win_fold(name).encode_utf16().collect::<Vec<u16>>());
     Ok(Guard { token, temp, env })
+}
+
+/// Mode `job` guards no file: a request that names no variable hands the
+/// child the launcher's own environment, the one Timon gave the mission, so
+/// its secrets never sit in a request file. Named variables replace it whole.
+pub fn child_env<'a>(request: &'a Run, guard: Option<&'a Guard>) -> Option<&'a [(String, String)]> {
+    match guard {
+        Some(g) => Some(g.env.as_slice()),
+        None if request.env.is_empty() => None,
+        None => Some(request.env.as_slice()),
+    }
 }
 
 fn run_in_job(request: &Run, guard: Option<&Guard>) -> i32 {
@@ -442,15 +472,8 @@ fn run_in_job(request: &Run, guard: Option<&Guard>) -> i32 {
     if in_outer_job() {
         eprintln!("timon-winfence: outer-job=yes (this launcher runs inside another job; the mission job nests in it)");
     }
-    // Mode `job` guards no file: a request that names no variable hands the
-    // child the launcher's own environment, the one Timon gave the mission, so
-    // its secrets never sit in a request file. Named variables replace it whole.
-    let env = match guard {
-        Some(g) => Some(g.env.as_slice()),
-        None if request.env.is_empty() => None,
-        None => Some(request.env.as_slice()),
-    };
-    let root = match start_in_job(&job, guard.map(|g| g.token.0), &request.program, &request.args, &request.cwd, env, 0) {
+    let root = match start_in_job(&job, guard.map(|g| g.token.0), &request.program, &request.args, &request.cwd, child_env(request, guard), 0,
+        None) {
         Ok(root) => root,
         Err((code, message)) => {
             eprintln!("timon-winfence: {message}");

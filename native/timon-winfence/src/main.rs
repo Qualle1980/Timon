@@ -13,6 +13,10 @@
 //   timon-winfence --probe                prints "timon-winfence/1 job-object=yes|no outer-job=yes|no"
 //   timon-winfence --version
 //   timon-winfence fixture <case> ...     test program (src/fixture.rs)
+//   timon-winfence broker --policy <file> the long-running broker (slice 5, src/broker.rs)
+//   timon-winfence client ...             the hull Timon starts; checks the broker,
+//                                         sends one request, pumps a launch's stdio
+//                                         (src/client.rs)
 //
 // The request is the `timon-winfence/1` wire format (src/wire.rs) Timon
 // writes after its own checks (orchestrator/src/host/windows-fence-contract.ts);
@@ -28,9 +32,16 @@
 // Any other code is the program's own.
 
 mod acl;
+mod broker;
+mod client;
 mod ffi;
 mod fixture;
+mod frame;
 mod job;
+mod ledger;
+mod peer;
+mod pipe;
+mod sweep;
 mod token;
 mod wire;
 
@@ -43,6 +54,8 @@ pub fn usage() -> i32 {
         "usage: timon-winfence run --request <file> [--sids a|b|c]\n       \
          timon-winfence acl --apply --sid <SID> --backup <file> [--rw <dir>]... [--ro <dir>]...\n       \
          timon-winfence acl --restore <file> | acl --show <dir>\n       \
+         timon-winfence broker --policy <file> [--exit-when-stdin-closes]\n       \
+         timon-winfence client --pipe <name> --broker-exe <path> --broker-sha256 <hex> --slot <SID> <request>\n       \
          timon-winfence --probe | --version"
     );
     EXIT_USAGE
@@ -65,7 +78,7 @@ fn read_request(path: &str) -> Result<wire::Run, String> {
 
 /// `run --request <file> [--sids a|b|c|r] [--integrity low|medium]`
 fn run(rest: &[&str]) -> i32 {
-    let mut options = job::GuardOptions { sids: token::DEFAULT_SID_SET, low_integrity: token::DEFAULT_LOW_INTEGRITY };
+    let mut options = job::GuardOptions::new();
     let mut path = None;
     for pair in rest.chunks(2) {
         match pair {
@@ -100,6 +113,8 @@ fn main() {
         ["run", rest @ ..] => run(rest),
         ["acl", ..] => acl::main(&args[1..]),
         ["fixture", ..] => fixture::main(&args[1..]),
+        ["broker", ..] => broker::main(&args[1..]),
+        ["client", ..] => client::main(&args[1..]),
         _ => usage(),
     };
     std::process::exit(code);

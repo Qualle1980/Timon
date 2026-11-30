@@ -33,6 +33,13 @@
 //   pipe                           creates a named pipe without security attributes (as
 //                                  libuv does for piped stdio), prints its DACL, opens
 //                                  the client end for writing
+//
+// Broker (slice 5):
+//   pipe-instance <name>           tries to add an instance to the broker's pipe
+//                                  `\\.\pipe\<name>` and to open it as a client
+//   squat <name>                   holds `\\.\pipe\<name>` (first instance, default
+//                                  security) until its stdin closes
+//   echo                           copies stdin to stdout, then writes `done` to stderr
 use crate::ffi::*;
 use crate::job::{command_line, wide};
 use core::ffi::c_void;
@@ -104,6 +111,9 @@ pub fn main(args: &[String]) -> i32 {
         "parent" => parent(args.get(1).and_then(|s| s.parse().ok())),
         "temp-file" => temp_file(),
         "pipe" => pipe_pair(),
+        "pipe-instance" => pipe_instance(args.get(1).map(String::as_str).unwrap_or("")),
+        "squat" => squat(args.get(1).map(String::as_str).unwrap_or("")),
+        "echo" => echo(),
         "escape" => escape(args.get(1).map(String::as_str).unwrap_or(""), args.get(2).and_then(|s| s.parse().ok())),
         _ => {
             eprintln!("timon-winfence fixture: unknown case {case:?}");
@@ -419,6 +429,47 @@ fn pipe_pair() -> i32 {
     }
     report("pipe open-client-write", try_open(&name, GENERIC_WRITE | FILE_READ_ATTRIBUTES, OPEN_EXISTING, None));
     unsafe { CloseHandle(server) };
+    0
+}
+
+fn pipe_instance(name: &str) -> i32 {
+    let full = crate::pipe::full_name(name);
+    let h = unsafe {
+        CreateNamedPipeW(wide(&full).as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+            crate::pipe::INSTANCES, 4096, 4096, 0, null_mut())
+    };
+    report("pipe-instance", h != INVALID_HANDLE_VALUE);
+    if h != INVALID_HANDLE_VALUE {
+        unsafe { CloseHandle(h) };
+    }
+    report("pipe-open", try_open(&full, FILE_READ_DATA | FILE_WRITE_DATA, OPEN_EXISTING, None));
+    0
+}
+
+fn squat(name: &str) -> i32 {
+    let full = crate::pipe::full_name(name);
+    let h = unsafe {
+        CreateNamedPipeW(wide(&full).as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE, crate::pipe::INSTANCES, 4096, 4096,
+            0, null_mut())
+    };
+    report("squat", h != INVALID_HANDLE_VALUE);
+    use std::io::{Read, Write};
+    let _ = std::io::stdout().flush();
+    let mut sink = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut sink);
+    if h != INVALID_HANDLE_VALUE {
+        unsafe { CloseHandle(h) };
+    }
+    0
+}
+
+fn echo() -> i32 {
+    use std::io::{Read, Write};
+    let mut all = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut all);
+    let _ = std::io::stdout().write_all(&all);
+    let _ = std::io::stdout().flush();
+    eprintln!("done");
     0
 }
 
