@@ -118,7 +118,7 @@ import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './m
 import { missionReviewIndependenceRefusal, reviewIndependenceRefusal } from './review-independence-chain.js';
 import { appendCappedLine } from './agent-log.js';
 import {
-  hostFenceStatus, MissionFenceBlockedError, missionFenceExpected, profileLimits, releaseFencePolicy, releaseMissionLaunchWhenOver, watchFencedLaunch,
+  bindFencedLaunch, hostFenceStatus, MissionFenceBlockedError, missionFenceExpected, profileLimits, releaseFencePolicy, releaseMissionLaunchWhenOver, watchFencedLaunch,
   wrapMissionLaunch,
   type MissionFenceOutcome,
 } from './resources.js';
@@ -2621,6 +2621,15 @@ async function spawnMissionProcess(
       });
       logFenceRefused(missionId, refusal, missing.why);
       throw new MissionFenceBlockedError(refusal);
+    }
+    // A fence that builds the child's environment itself (the Windows worker slot) gets the
+    // mission's own now: identity, token, and the files the launch names copied into the slot.
+    try {
+      bindFencedLaunch(launch.fence, { missionId, env: procEnv, providerEnv: spec.env ?? {} });
+    } catch (err) {
+      releaseFencePolicy(launch.fence);
+      launch.release?.();
+      throw err;
     }
   }
   // Issued once: a second call would revoke the row the first one handed out.

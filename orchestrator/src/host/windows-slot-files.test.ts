@@ -1,0 +1,316 @@
+/**
+ * P16d-9: a real mission inside its Windows worker slot (`host/windows-slot-files.ts`,
+ * `bind()` of the `windows-account` fence). A made-up Windows host: every path
+ * of the mission is spelled as a Windows path and the file system is a map, so
+ * these run the same on Linux CI. Only the request file is a real one, where
+ * the daemon writes it.
+ *
+ * Each test names the wrong variant it catches.
+ */
+import '../test-home.js';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { LaunchRefusedError } from '../launch-boundary.js';
+import { bindFencedLaunch, fenceMissionCommand, fencePolicyFile, type MissionFenceOutcome } from '../resources.js';
+import { decodeWinfenceRun, normalizeWinPath } from './windows-fence-contract.js';
+import { buildReadinessBinding, type WindowsFenceManifest } from './windows-fence-manifest.js';
+import { createWindowsAccountFence, type HullRun, type WindowsAccountSettings } from './windows-fence.js';
+import { clearSlotMirrors, slotCanRead, SlotLaunchRefusal, type SlotFs, type SlotReach } from './windows-slot-files.js';
+import { createWindowsSlots } from './windows-slots.js';
+
+/** Where the daemon writes its request files: a real folder of this machine. */
+const RUN_HOME = join(realpathSync.native(mkdtempSync(join(tmpdir(), 'winfence-slot-files-'))), '.timon');
+mkdirSync(join(RUN_HOME, 'worktrees', 'task-1'), { recursive: true });
+
+// The made-up Windows machine, as the brief measured the real one.
+const HOME = 'D:\\timon-live-home';
+const CODE = 'D:\\wt\\timon-live5\\orchestrator';
+const BIN = `${CODE}\\bin`;
+const OPERATOR = 'C:\\Users\\ahmad';
+const SLOT_ROOT = 'D:\\TimonWorkers\\w1';
+const SLOT_PROFILE = 'C:\\Users\\timon-w1';
+const HULL = 'C:\\Program Files\\Timon\\winfence\\timon-winfence.exe';
+const NODE = 'C:\\Program Files\\nodejs\\node.exe';
+const CLAUDE = `${OPERATOR}\\.local\\bin\\claude.exe`;
+const MISSION = 'eeeeeeee-0000-4000-8000-000000000009';
+const IN = `${SLOT_ROOT}\\missions\\${MISSION}\\in`;
+const SCRATCH = `${HOME}\\provider-runs\\provider-claude\\${MISSION}`;
+const PROMPT = `${SCRATCH}\\system-prompt.md`;
+const MEMORY = `${HOME}\\agents\\jarvis\\memory`;
+const TOKEN = 'timon-mission-token-0123456789abcdef';
+const PROTECTED = ['D:\\wt\\main', HOME];
+
+const MANIFEST: WindowsFenceManifest = {
+  version: 1, windowsBuild: '26100', group: { name: 'timon-fence-deny', sid: 'S-1-5-21-1-2-3-2000' },
+  slots: [
+    { id: 'w1', account: 'timon-w1', sid: 'S-1-5-21-1-2-3-1001', root: SLOT_ROOT, profile: SLOT_PROFILE, task: { name: 'TimonWinfence-w1', guid: '{1}' }, capabilitySid: 'S-1-5-21-10-20-30-41' },
+    { id: 'w2', account: 'timon-w2', sid: 'S-1-5-21-1-2-3-1002', root: 'D:\\TimonWorkers\\w2', profile: 'C:\\Users\\timon-w2', task: { name: 'TimonWinfence-w2', guid: '{2}' }, capabilitySid: 'S-1-5-21-10-20-30-42' },
+  ],
+  launcher: { path: HULL, sha256: 'a'.repeat(64) }, policy: { path: 'C:\\Program Files\\Timon\\winfence\\policy', sha256: 'b'.repeat(64) },
+  protectedPaths: PROTECTED, acls: [], createdAt: '2026-11-30T00:00:00.000Z',
+};
+const BINDING = buildReadinessBinding({ manifest: MANIFEST, configProtectedPaths: PROTECTED, taskXmlSha256: {}, acceptancePassedAt: '2026-11-30T01:00:00.000Z' });
+const SETTINGS: WindowsAccountSettings = { enabled: true, slots: ['w1'], job: true, jobMemoryMb: 4096, maxProcesses: 64 };
+
+const key = (path: string): string => normalizeWinPath(path).toUpperCase();
+
+/** A file system held in a map, keyed by Windows paths; `links` are junctions. */
+function fakeFs(files: Record<string, string>, links: readonly string[] = []): SlotFs & { files: Map<string, { path: string; data: Buffer }>; has(path: string): boolean; text(path: string): string } {
+  const store = new Map<string, { path: string; data: Buffer }>();
+  const dirs = new Map<string, string>();
+  const linked = new Map(links.map((l) => [key(l), normalizeWinPath(l)]));
+  for (const [path, data] of Object.entries(files)) store.set(key(path), { path: normalizeWinPath(path), data: Buffer.from(data) });
+  const entries = (): string[] => [...[...store.values()].map((f) => f.path), ...dirs.values(), ...linked.values()];
+  const kind: SlotFs['kind'] = (path) => {
+    const k = key(path);
+    if (linked.has(k)) return 'link';
+    if (store.has(k)) return 'file';
+    return dirs.has(k) || entries().some((e) => key(e).startsWith(`${k}\\`)) ? 'dir' : null;
+  };
+  return {
+    files: store,
+    has: (path) => store.has(key(path)),
+    text: (path) => store.get(key(path))!.data.toString('utf8'),
+    kind,
+    list: (dir) => {
+      const k = `${key(dir)}\\`;
+      return [...new Set(entries().filter((e) => key(e).startsWith(k)).map((e) => e.slice(k.length).split('\\')[0]!))];
+    },
+    read: (path) => {
+      const file = store.get(key(path));
+      if (!file) throw new Error(`ENOENT ${path}`);
+      return file.data;
+    },
+    write: (path, data) => { store.set(key(path), { path: normalizeWinPath(path), data: Buffer.from(data) }); },
+    copy: (from, to) => { store.set(key(to), { path: normalizeWinPath(to), data: store.get(key(from))!.data }); },
+    mkdir: (path) => { dirs.set(key(path), normalizeWinPath(path)); },
+    remove: (path) => {
+      const k = key(path);
+      for (const map of [store, dirs, linked]) for (const e of [...map.keys()]) if (e === k || e.startsWith(`${k}\\`)) map.delete(e);
+    },
+  };
+}
+
+const MCP_SCRIPTS = ['timon-mcp.mjs', 'timon-mcp-catalog.mjs', 'permission-mcp.mjs', 'mcp-tools-question.mjs'];
+const machine = (extra: Record<string, string> = {}, links: readonly string[] = []) => fakeFs({
+  [PROMPT]: 'System prompt witness.',
+  ...Object.fromEntries(MCP_SCRIPTS.map((name) => [`${BIN}\\${name}`, `// ${name}`])),
+  [`${BIN}\\timon`]: '#!/usr/bin/env node',
+  [`${MEMORY}\\notes.md`]: 'memory',
+  ...extra,
+}, links);
+
+const hull = (): HullRun => ({ status: 0, stdout: 'status state=ready running=0 known=0 write-guard=off\n', stderr: '' });
+
+function fenceOn(fs: SlotFs, over: { binDir?: string; warnings?: string[]; slots?: ReturnType<typeof createWindowsSlots> } = {}) {
+  return createWindowsAccountFence({
+    settings: () => SETTINGS, timonHome: () => HOME, readManifest: () => MANIFEST, readBinding: () => BINDING,
+    sha256File: () => 'a'.repeat(64), runHull: () => hull(),
+    env: () => ({ PATH: 'C:\\Windows\\System32;C:\\Program Files\\nodejs', SystemRoot: 'C:\\Windows', USERPROFILE: OPERATOR, TIMON_HOME: HOME }),
+    protectedPaths: () => PROTECTED, windowsBuild: () => '26100',
+    fileExists: (path) => path.startsWith(SLOT_PROFILE),
+    slotFs: fs, binDir: () => over.binDir ?? BIN, warn: (line) => { over.warnings?.push(line); },
+    ...(over.slots ? { slots: over.slots } : {}),
+  });
+}
+
+/** What the daemon spawns a claude mission with (`missionEnv` + the plugin's own variables). */
+const launchEnv = (): Record<string, string> => ({
+  PATH: 'C:\\Windows\\System32', TIMON_API_TOKEN: TOKEN, TIMON_MISSION_ID: MISSION, TIMON_AGENT: 'jarvis',
+  TIMON_API: 'http://localhost:3000', TIMON_ORCH_URL: 'http://localhost:3000', TIMON_PROJECT: 'home',
+  TIMON_HOME: HOME, TMPDIR: `${HOME}\\tmp\\m`, OPENAI_API_KEY: 'sk-vault-value', DISABLE_AUTOUPDATER: '1',
+});
+const CLAUDE_ENV = { CLAUDE_CONFIG_DIR: `${HOME}\\accounts\\claude`, CLAUDE_SECURESTORAGE_CONFIG_DIR: `${HOME}\\accounts\\claude`, CLAUDE_CODE_OAUTH_TOKEN: 'operator-long-lived', MAX_THINKING_TOKENS: '31999' };
+
+const mcpConfig = (extra: Record<string, unknown> = {}): string => JSON.stringify({ mcpServers: {
+  timon_ask: { command: 'node', args: [`${BIN}\\permission-mcp.mjs`], env: { TIMON_ORCH_URL: 'http://localhost:3000' } },
+  timon: { command: 'node', args: [`${BIN}\\timon-mcp.mjs`], env: { TIMON_ORCH_URL: 'http://localhost:3000', TIMON_HOME: HOME } },
+  ...extra,
+} });
+
+const reach = (): SlotReach => ({
+  slot: MANIFEST.slots[0]!, systemDrive: 'C:', timonHome: HOME, binDir: BIN,
+  closed: [OPERATOR, ...PROTECTED, 'D:\\TimonWorkers\\w2', 'C:\\Users\\timon-w2'],
+});
+
+let unitSeq = 0;
+const request = (): string => fencePolicyFile(RUN_HOME, `slot-files-${(unitSeq += 1)}`);
+const sent = (policyFile: string) => decodeWinfenceRun(readFileSync(policyFile), PROTECTED);
+
+test('what a slot account reads: its own folders and the system drive, never a data drive, the Timon home or another profile (wrong: a path it cannot open is handed over as it is)', () => {
+  const r = reach();
+  for (const open of [`${SLOT_ROOT}\\repo\\a.ts`, `${SLOT_PROFILE}\\.claude\\x`, NODE, 'C:\\Windows\\System32\\cmd.exe', 'c:/program files/git/bin/git.exe']) {
+    assert.equal(slotCanRead(open, r), true, open);
+  }
+  for (const closed of [PROMPT, `${BIN}\\timon-mcp.mjs`, 'D:\\Project-System\\codex\\codex.exe', `${OPERATOR}\\.ssh\\id_ed25519`, 'C:\\Users\\timon-w2\\.claude\\x',
+    'D:\\TimonWorkers\\w2\\repo', 'E:\\data', 'C:\\Users\\AHMAD_~1\\AppData\\Local\\Temp\\x', `${SLOT_ROOT}\\..\\w2`, 'relative\\path', '\\\\server\\share\\x']) {
+    assert.equal(slotCanRead(closed, r), false, closed);
+  }
+});
+
+test('the files a launch names under the Timon home are copied into the slot and the arguments point at the copies (wrong: the CLI is told to read D:\\timon-live-home and dies on EPERM)', () => {
+  const fs = machine({ [`${SLOT_ROOT}\\missions\\old-mission\\in\\system-prompt.md`]: 'left over', [`${SLOT_ROOT}\\missions\\other\\work\\keep.txt`]: 'kept' });
+  const warnings: string[] = [];
+  const fence = fenceOn(fs, { warnings });
+  const policyFile = request();
+  fence.wrap({} as never, CLAUDE, ['--append-system-prompt-file', PROMPT, '--verbose', '--add-dir', MEMORY, '--resume', 'session-old'], policyFile);
+  fence.bind(policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: CLAUDE_ENV });
+
+  const run = sent(policyFile);
+  assert.deepEqual(run.args, ['--append-system-prompt-file', `${IN}\\system-prompt.md`, '--verbose', '--resume', 'session-old']);
+  assert.equal(fs.text(`${IN}\\system-prompt.md`), 'System prompt witness.');
+  assert.equal(fs.text(PROMPT), 'System prompt witness.', 'the original is never changed');
+  assert.equal(run.program, `${SLOT_PROFILE}\\.local\\bin\\claude.exe`);
+  assert.equal(run.args.some((a) => a.toUpperCase().includes(HOME.toUpperCase())), false, 'no argument names the Timon home any more');
+  // A folder the account cannot enter is not opened to the tools: said, never copied (the agent would write into a copy).
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /memory is not opened to this launch/);
+  // Whatever an earlier launch left in the slot is swept, another mission's work is not.
+  assert.equal(fs.kind(`${SLOT_ROOT}\\missions\\old-mission`), null);
+  assert.equal(fs.has(`${SLOT_ROOT}\\missions\\other\\work\\keep.txt`), true);
+
+  // The launch is over: its copies go with the slot.
+  fence.release(policyFile);
+  assert.equal(fs.kind(`${SLOT_ROOT}\\missions\\${MISSION}`), null);
+  assert.equal(fs.has(PROMPT), true);
+});
+
+test('a link planted in the slot never steers the daemon\'s copies elsewhere (wrong: the mission folder is a junction and the prompt lands in a folder of the operator)', () => {
+  const fs = machine({}, [`${SLOT_ROOT}\\missions`]);
+  const fence = fenceOn(fs);
+  const policyFile = request();
+  fence.wrap({} as never, CLAUDE, ['--append-system-prompt-file', PROMPT], policyFile);
+  assert.throws(() => fence.bind(policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: {} }),
+    (err: unknown) => err instanceof SlotLaunchRefusal && /not a plain folder/.test(err.reason) && err.nextStep.length > 0);
+  assert.equal([...fs.files.keys()].some((k) => k.startsWith(key(`${SLOT_ROOT}\\missions\\`))), false, 'nothing was written through the link');
+  assert.equal(existsSync(policyFile), false, 'no request stays behind');
+  // clearSlotMirrors leaves a link alone too.
+  clearSlotMirrors(SLOT_ROOT, fs);
+  assert.equal(fs.kind(`${SLOT_ROOT}\\missions`), 'link');
+});
+
+test('Timon\'s MCP servers start from the slot and reach the daemon by URL and mission token, without TIMON_HOME (wrong: node is handed a script on D:\\ and a home it cannot read)', () => {
+  const fs = machine();
+  const warnings: string[] = [];
+  const fence = fenceOn(fs, { warnings });
+  const policyFile = request();
+  const browser = { browser: { command: 'node', args: ['C:\\Program Files\\chrome-mcp\\index.js', '--user-data-dir', `${HOME}\\browser\\home`] }, relay: { type: 'http', url: 'http://127.0.0.1:3000/mcp-relay/r/jarvis', headers: { 'x-timon-relay': 'r' } } };
+  fence.wrap({} as never, CLAUDE, ['--mcp-config', mcpConfig(browser), '--permission-prompt-tool', 'mcp__timon_ask__request', '--settings', '{"sandbox":{"enabled":false}}'], policyFile);
+  fence.bind(policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: CLAUDE_ENV });
+
+  const run = sent(policyFile);
+  const config = JSON.parse(run.args[1]!) as { mcpServers: Record<string, { command?: string; args?: string[]; env?: Record<string, string>; url?: string }> };
+  assert.deepEqual(config.mcpServers['timon']!.args, [`${IN}\\bin\\timon-mcp.mjs`]);
+  assert.deepEqual(config.mcpServers['timon_ask']!.args, [`${IN}\\bin\\permission-mcp.mjs`]);
+  assert.deepEqual(config.mcpServers['timon']!.env, { TIMON_ORCH_URL: 'http://localhost:3000' }, 'TIMON_HOME is not in the configuration');
+  // The scripts import each other: the whole set travels, from the daemon that launches. No other file of `bin`.
+  for (const name of MCP_SCRIPTS) assert.equal(fs.text(`${IN}\\bin\\${name}`), `// ${name}`);
+  assert.equal(fs.has(`${IN}\\bin\\timon`), false);
+  // A server of the user's whose files the slot cannot read is left out and named; the relay on loopback stays.
+  assert.equal(config.mcpServers['browser'], undefined);
+  assert.equal(config.mcpServers['relay']!.url, 'http://127.0.0.1:3000/mcp-relay/r/jarvis');
+  assert.match(warnings.join('\n'), /MCP server "browser" is left out/);
+  assert.equal(run.args[5], '{"sandbox":{"enabled":false}}', 'another JSON argument is untouched');
+
+  // The mission's identity and token are in the child's environment, and only there.
+  assert.equal(run.env['TIMON_API_TOKEN'], TOKEN);
+  assert.equal(run.env['TIMON_MISSION_ID'], MISSION);
+  assert.equal(run.env['TIMON_AGENT'], 'jarvis');
+  assert.equal(run.env['TIMON_ORCH_URL'], 'http://localhost:3000');
+  assert.equal(run.env['MAX_THINKING_TOKENS'], '31999', 'the backend\'s own setting crosses');
+  assert.equal(run.env['PATH'], 'C:\\Windows\\System32;C:\\Program Files\\nodejs', 'the system names still come from the daemon');
+  for (const never of ['TIMON_HOME', 'TMPDIR', 'OPENAI_API_KEY', 'CLAUDE_CONFIG_DIR', 'CLAUDE_SECURESTORAGE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'USERPROFILE']) {
+    assert.equal(never in run.env, false, `${never} stays with the operator`);
+  }
+  assert.equal(JSON.stringify(run).toUpperCase().includes(HOME.toUpperCase()), false, 'the Timon home is named nowhere in the request');
+  for (const file of fs.files.values()) assert.equal(file.data.includes(TOKEN), false, `${file.path} holds no token`);
+  assert.equal(warnings.join('\n').includes(TOKEN), false, 'the token is in no log line');
+});
+
+test('an MCP configuration written as a file is rewritten in its copy, and a daemon moved to another checkout copies its own scripts (wrong: the copy still names the old worktree or holds a token)', () => {
+  const live6 = 'D:\\wt\\timon-live6\\orchestrator\\bin';
+  const file = `${SCRATCH}\\mcp-config.json`;
+  const original = JSON.stringify({ mcpServers: {
+    timon: { command: 'node', args: [`${live6}\\timon-mcp.mjs`], env: { TIMON_HOME: HOME, TIMON_API_TOKEN: TOKEN, TIMON_ORCH_URL: 'http://localhost:3010' } },
+    notion: { command: 'npx', args: ['-y', 'notion-mcp'], env: { NOTION_KEY: 'user-secret' } },
+  } });
+  const fs = machine({ [file]: original, [`${live6}\\timon-mcp.mjs`]: '// live6', [`${live6}\\timon-mcp-catalog.mjs`]: '// live6 catalog' });
+  const fence = fenceOn(fs, { binDir: live6 });
+  const policyFile = request();
+  fence.wrap({} as never, CLAUDE, ['--mcp-config', file], policyFile);
+  fence.bind(policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: {} });
+
+  assert.deepEqual(sent(policyFile).args, ['--mcp-config', `${IN}\\mcp-config.json`]);
+  const copy = JSON.parse(fs.text(`${IN}\\mcp-config.json`)) as { mcpServers: Record<string, { args: string[]; env: Record<string, string> }> };
+  assert.deepEqual(copy.mcpServers['timon'], { command: 'node', args: [`${IN}\\bin\\timon-mcp.mjs`], env: { TIMON_ORCH_URL: 'http://localhost:3010' } });
+  assert.deepEqual(copy.mcpServers['notion']!.env, { NOTION_KEY: 'user-secret' }, 'the user\'s own server keeps its variables');
+  assert.equal(fs.text(`${IN}\\bin\\timon-mcp.mjs`), '// live6', 'the scripts of the daemon that launches, not of the checkout provisioning saw');
+  assert.equal(fs.text(file), original, 'the original is never changed');
+});
+
+test('a backend whose program the slot cannot read is refused before anything is written, to a person too (wrong: codex on D:\\ is started and dies in the broker, or runs as the operator instead)', () => {
+  const fs = machine();
+  const settings: WindowsAccountSettings = { ...SETTINGS, slots: ['w1', 'w2'] };
+  let fence: ReturnType<typeof createWindowsAccountFence> | null = null;
+  const slots = createWindowsSlots({ settings: () => settings, jobState: (slot, holder) => fence!.jobState(slot, holder) });
+  fence = fenceOn(fs, { slots });
+  const codex = 'D:\\Project-System\\codex\\codex.exe';
+  const policyFile = request();
+  assert.throws(() => fence!.wrap({} as never, codex, ['exec'], policyFile),
+    (err: unknown) => err instanceof SlotLaunchRefusal && /cannot run D:\\Project-System\\codex\\codex\.exe/.test(err.reason) && /C:\\Program Files/.test(err.nextStep));
+  assert.equal(existsSync(policyFile), false);
+  assert.equal(slots.snapshot().slots.every((s) => s.phase === 'free'), true, 'the slot is free again at once');
+
+  // Through the launch boundary: a refusal with its sentence, attended or not; never the unfenced path.
+  const target = { timonHome: RUN_HOME, cwd: join(RUN_HOME, 'worktrees', 'task-1'), missionId: MISSION };
+  for (const unattended of [false, true]) {
+    assert.throws(
+      () => fenceMissionCommand(codex, ['exec'], `slot-files-codex-${unattended}`, target, { mode: 'auto', fence: fence!, unattended, platform: 'win32', warn: () => {} }),
+      (err: unknown) => err instanceof LaunchRefusedError && err.code === 'fence_wrap_failed' && /codex\.exe/.test(err.reason) && /Program Files/.test(err.nextStep),
+      unattended ? 'unattended' : 'attended',
+    );
+  }
+});
+
+test('a launch the slot cannot serve is refused at bind with a sentence and the slot is freed (wrong: grok starts without its mission home, or a closed path reaches the CLI)', () => {
+  const fs = machine({ 'D:\\Projects\\notes\\brief.md': 'brief' });
+  const settings: WindowsAccountSettings = { ...SETTINGS, slots: ['w1', 'w2'] };
+  let fence: ReturnType<typeof createWindowsAccountFence> | null = null;
+  const slots = createWindowsSlots({ settings: () => settings, jobState: (slot, holder) => fence!.jobState(slot, holder) });
+  fence = fenceOn(fs, { slots });
+  const free = (): boolean => slots.snapshot().slots.every((s) => s.phase === 'free');
+
+  // grok keeps config, rules, sessions and sign-in in one per-mission folder of the Timon home.
+  const grokHome = `${HOME}\\provider-runs\\provider-grok\\${MISSION}`;
+  const grok = request();
+  fence.wrap({} as never, `${OPERATOR}\\.grok\\bin\\grok.exe`, ['--no-auto-update'], grok);
+  assert.equal(free(), false);
+  assert.throws(() => fence!.bind(grok, { missionId: MISSION, env: launchEnv(), providerEnv: { GROK_HOME: grokHome, HOME: `${grokHome}\\home`, USERPROFILE: `${grokHome}\\home` } }),
+    (err: unknown) => err instanceof SlotLaunchRefusal && /GROK_HOME/.test(err.reason) && /claude/.test(err.nextStep));
+  assert.equal(existsSync(grok), false, 'no request stays behind');
+  assert.equal(free(), true, 'nothing was launched: the slot is free at once');
+
+  // A file outside the Timon home on a data drive cannot be copied: refused, by name.
+  const closed = request();
+  fence.wrap({} as never, CLAUDE, ['--append-system-prompt-file', 'D:\\Projects\\notes\\brief.md'], closed);
+  assert.throws(() => fence!.bind(closed, { missionId: MISSION, env: launchEnv(), providerEnv: {} }),
+    (err: unknown) => err instanceof SlotLaunchRefusal && /D:\\Projects\\notes\\brief\.md/.test(err.reason));
+  assert.equal(free(), true);
+
+  // Timon's own MCP server on a Node the slot cannot read: the launch is refused, not started without its permission tool.
+  const node = request();
+  fence.wrap({} as never, CLAUDE, ['--mcp-config', JSON.stringify({ mcpServers: { timon: { command: `${OPERATOR}\\AppData\\Roaming\\nvm\\node.exe`, args: [`${BIN}\\timon-mcp.mjs`] } } })], node);
+  assert.throws(() => fence!.bind(node, { missionId: MISSION, env: launchEnv(), providerEnv: {} }),
+    (err: unknown) => err instanceof SlotLaunchRefusal && /Timon's MCP server "timon"/.test(err.reason) && /Node\.js machine-wide/.test(err.nextStep));
+
+  // The daemon's side: the refusal is the launch boundary's, recorded and not retried as is.
+  const viaDaemon = request();
+  fence.wrap({} as never, `${OPERATOR}\\.grok\\bin\\grok.exe`, [], viaDaemon);
+  const outcome = { state: 'fenced', mechanism: 'windows-account', policyFile: viaDaemon } as MissionFenceOutcome;
+  assert.throws(() => bindFencedLaunch(outcome, { missionId: MISSION, env: launchEnv(), providerEnv: { GROK_HOME: grokHome } }, fence!),
+    (err: unknown) => err instanceof LaunchRefusedError && err.code === 'fence_wrap_failed' && /GROK_HOME/.test(err.reason) && /claude/.test(err.nextStep));
+  assert.equal(free(), true);
+});

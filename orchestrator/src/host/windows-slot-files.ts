@@ -1,0 +1,373 @@
+/**
+ * What a mission launch needs inside its worker slot (P16d-9).
+ *
+ * A slot account reads its own slot folder, its own profile and the system
+ * drive's shared places (`C:\Program Files`, `C:\Windows`). It reads neither
+ * the Timon home, nor the operator's profile, nor any data drive. The daemon
+ * still names such paths in a launch: the system prompt file, the MCP
+ * configuration, Timon's own MCP scripts. This module is the one place that
+ * settles them, for every backend:
+ *
+ *  - a file of the Timon home the CLI must read is copied to
+ *    `<slot>\missions\<mission>\in\` and the argument is rewritten to the copy;
+ *  - Timon's own MCP scripts (`bin\*.mjs`, self-contained: Node built-ins and
+ *    each other) are copied to `in\bin\` from the daemon that launches, so a
+ *    daemon moved to another checkout needs no new provisioning;
+ *  - an MCP configuration (an argument or a copied file) loses `TIMON_HOME`
+ *    and any token of its servers' variables; the servers get URL, mission and
+ *    token from the child's environment;
+ *  - the child's environment gets the mission's identity and token and the
+ *    provider's own variables, never a path the slot cannot reach;
+ *  - what cannot be settled refuses the launch with a sentence and a next
+ *    step (`SlotLaunchRefusal`), before anything is started.
+ *
+ * `in\` is not read-only for the child: mode `job` of the wire contract
+ * refuses a read-only root under a writable one (`ro_under_rw`), and the write
+ * guard that would allow it needs the capability ACL an administrator applies.
+ * Nothing is read back from `in\`: it is written again from the originals at
+ * every launch and removed when the launch is over, so a child that edits its
+ * copy changes nothing but its own turn.
+ *
+ * Pure but for the injected `SlotFs`: every path is a Windows path whatever
+ * the machine the tests run on.
+ */
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { win32 } from 'node:path';
+import { normalizeWinPath, winfenceEnv, winfencePathProblem, winFold } from './windows-fence-contract.js';
+
+/** A launch that cannot run in a worker slot: one sentence and the next step (F2). Never retried as is. */
+export class SlotLaunchRefusal extends Error {
+  readonly reason: string;
+  readonly nextStep: string;
+  constructor(reason: string, nextStep: string) {
+    super(`${reason}. Next step: ${nextStep}`);
+    this.name = 'SlotLaunchRefusal';
+    this.reason = reason;
+    this.nextStep = nextStep;
+  }
+}
+
+/** The file system as this module needs it; tests hand a made-up one keyed by Windows paths. */
+export type SlotFs = {
+  /** `link`: a symbolic link or a junction, never followed. `null`: nothing there. */
+  kind(path: string): 'file' | 'dir' | 'link' | null;
+  list(dir: string): string[];
+  read(path: string): Buffer;
+  write(path: string, data: Buffer | string): void;
+  copy(from: string, to: string): void;
+  mkdir(path: string): void;
+  /** Recursive; a link is removed, not followed. */
+  remove(path: string): void;
+};
+
+export const nodeSlotFs: SlotFs = {
+  kind(path) {
+    try {
+      const stat = lstatSync(path);
+      return stat.isSymbolicLink() ? 'link' : stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : null;
+    } catch {
+      return null;
+    }
+  },
+  list: (dir) => readdirSync(dir),
+  read: (path) => readFileSync(path),
+  write: (path, data) => writeFileSync(path, data),
+  copy: (from, to) => copyFileSync(from, to),
+  mkdir: (path) => { mkdirSync(path, { recursive: true }); },
+  remove: (path) => rmSync(path, { recursive: true, force: true }),
+};
+
+/** What decides whether the slot account can read a path. */
+export type SlotReach = {
+  readonly slot: { readonly id: string; readonly account: string; readonly root: string; readonly profile: string };
+  /** `C:`: the drive whose shared folders every account reads. Every other drive is closed to the slot. */
+  readonly systemDrive: string;
+  readonly timonHome: string;
+  /** The running daemon's `bin` folder (Timon's MCP scripts). */
+  readonly binDir: string;
+  /** Closed even on the system drive: the operator's profile, the protected paths, the other slots. */
+  readonly closed: readonly string[];
+};
+
+/**
+ * The mission's own variables a fenced child gets from its launch, by name:
+ * who it is, where the daemon listens and its mission-scoped token (403 on
+ * operator routes). No path and no credential of the operator.
+ */
+export const WINDOWS_ACCOUNT_MISSION_ENV: readonly string[] = Object.freeze([
+  'TIMON_API_TOKEN', 'TIMON_MISSION_ID', 'TIMON_AGENT', 'TIMON_API', 'TIMON_ORCH_URL', 'TIMON_PROJECT',
+  'TIMON_TRACE_ID', 'TIMON_WORKFLOW_RUN_ID', 'TIMON_WORKFLOW_NODE_ID', 'DISABLE_AUTOUPDATER',
+]);
+
+/**
+ * Provider variables the slot answers itself: it runs its own copy of the CLI
+ * with its own sign-in in its own profile (`slotProgram`), so the operator's
+ * sign-in folder and long-lived token stay with the operator.
+ */
+const SLOT_OWN_SIGN_IN: ReadonlySet<string> = new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_SECURESTORAGE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN']);
+
+/** Never written into an MCP configuration in the slot: the servers read URL, mission and token from their environment. */
+const MCP_ENV_NEVER: ReadonlySet<string> = new Set(['TIMON_HOME', 'TIMON_API_TOKEN', 'TIMON_DAEMON_TOKEN']);
+
+/** Options that only open a folder to the CLI's tools; the folder is the next argument. */
+const FOLDER_GRANT_FLAGS: ReadonlySet<string> = new Set(['--add-dir']);
+
+/** A copied file larger than this is no prompt or configuration: refused rather than copied at every turn. */
+const MAX_MIRRORED_BYTES = 8 * 1024 * 1024;
+
+const MISSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const PATH_LIKE = /^[A-Za-z]:[\\/]/;
+
+const fold = (path: string): string => winFold(normalizeWinPath(path));
+
+function under(child: string, parent: string): boolean {
+  if (!PATH_LIKE.test(parent)) return false; // a home that is no Windows path (a test machine) holds nothing
+  const c = fold(child);
+  const p = fold(parent);
+  return c === p || c.startsWith(p.endsWith(win32.sep) ? p : p + win32.sep);
+}
+
+/**
+ * Whether the slot account can read `path`. Fails closed: a path the contract
+ * cannot judge (a short name, `..`, a device) is treated as out of reach.
+ */
+export function slotCanRead(path: string, reach: SlotReach): boolean {
+  if (!PATH_LIKE.test(path) || winfencePathProblem(path) !== null) return false;
+  if (under(path, reach.slot.root) || under(path, reach.slot.profile)) return true;
+  if (fold(path).slice(0, 2) !== fold(reach.systemDrive).slice(0, 2)) return false;
+  return ![reach.timonHome, ...reach.closed].some((closed) => under(path, closed));
+}
+
+/** `<slot>\missions\<mission>\in`. */
+export function slotMissionInDir(root: string, missionId: string): string {
+  return win32.join(normalizeWinPath(root), 'missions', missionId, 'in');
+}
+
+/**
+ * Removes the `in\` copies of every mission in the slot, and a mission folder
+ * left empty. A slot runs one launch at a time, so whatever is there when a
+ * launch takes the slot is left over. Best effort: a file a draining process
+ * still holds goes at the next launch.
+ */
+export function clearSlotMirrors(root: string, fs: SlotFs): void {
+  const missions = win32.join(normalizeWinPath(root), 'missions');
+  if (fs.kind(missions) !== 'dir') return;
+  let names: string[];
+  try { names = fs.list(missions); } catch { return; }
+  for (const name of names) {
+    const dir = win32.join(missions, name);
+    if (fs.kind(dir) !== 'dir') continue;
+    try {
+      if (fs.kind(win32.join(dir, 'in')) !== null) fs.remove(win32.join(dir, 'in'));
+      if (fs.list(dir).length === 0) fs.remove(dir);
+    } catch { /* held by a process that still drains: the next launch sweeps it */ }
+  }
+}
+
+export type SlotLaunchInput = {
+  readonly missionId: string;
+  readonly args: readonly string[];
+  /** The launch's whole environment: only `WINDOWS_ACCOUNT_MISSION_ENV` is read from it. */
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** What the backend itself set for its CLI (`SpawnResult.env`). */
+  readonly providerEnv: Readonly<Record<string, string | undefined>>;
+};
+
+export type SlotLaunchPlan = {
+  readonly args: string[];
+  /** To lay over the request's system variables. */
+  readonly env: Record<string, string>;
+  readonly inDir: string;
+};
+
+/**
+ * Settles one launch for its slot: copies, rewritten arguments and the
+ * mission's variables. Throws `SlotLaunchRefusal`; nothing was started then,
+ * and `in\` is swept by the next launch.
+ */
+export function prepareSlotLaunch(
+  input: SlotLaunchInput,
+  reach: SlotReach,
+  fs: SlotFs = nodeSlotFs,
+  warn: (line: string) => void = (line) => console.warn(line),
+): SlotLaunchPlan {
+  const { slot } = reach;
+  if (!MISSION_ID.test(input.missionId)) {
+    throw new SlotLaunchRefusal(`the mission id cannot name a folder in the worker slot ${slot.id}`, 'report this launch; it is a bug of the daemon');
+  }
+  const root = normalizeWinPath(slot.root);
+  const inDir = slotMissionInDir(root, input.missionId);
+  const binOut = win32.join(inDir, 'bin');
+
+  // The folders are made lazily, at the first copy: a launch that names nothing leaves no trace.
+  let opened = false;
+  const open = (): void => {
+    if (opened) return;
+    clearSlotMirrors(root, fs);
+    // The slot account writes its own folder: a link planted there must never steer the daemon's writes elsewhere.
+    for (const dir of [win32.join(root, 'missions'), win32.dirname(inDir), inDir]) {
+      const kind = fs.kind(dir);
+      if (kind !== null && kind !== 'dir') {
+        throw new SlotLaunchRefusal(
+          `${dir} in the worker slot ${slot.id} is not a plain folder, so the mission's files are not copied there`,
+          `remove it (as ${slot.account} or as administrator), then start the mission again`,
+        );
+      }
+    }
+    fs.mkdir(inDir);
+    opened = true;
+  };
+
+  const copies = new Map<string, string>(); // folded source -> copy
+  const taken = new Set<string>();
+  const copyName = (source: string): string => {
+    const base = win32.basename(source);
+    let name = base;
+    for (let n = 2; taken.has(winFold(name)); n += 1) name = `${n}-${base}`;
+    taken.add(winFold(name));
+    return win32.join(inDir, name);
+  };
+
+  let binCopied = false;
+  /** Timon's own MCP scripts, all of them: they import each other by relative path. */
+  const mirrorBin = (script: string): string => {
+    if (!binCopied) {
+      open();
+      fs.mkdir(binOut);
+      for (const name of fs.list(reach.binDir)) {
+        if (!name.toLowerCase().endsWith('.mjs') || fs.kind(win32.join(reach.binDir, name)) !== 'file') continue;
+        fs.copy(win32.join(reach.binDir, name), win32.join(binOut, name));
+      }
+      binCopied = true;
+    }
+    return win32.join(binOut, win32.basename(script));
+  };
+  const ownScript = (path: string): boolean =>
+    PATH_LIKE.test(path) && under(path, reach.binDir) && fold(win32.dirname(path)) === fold(reach.binDir) && fs.kind(normalizeWinPath(path)) === 'file';
+
+  /**
+   * An MCP configuration for the slot, or null when `text` is none. A server
+   * of Timon's that cannot start refuses the launch (the CLI would lose its
+   * permission tool); another one is left out and named in the log.
+   */
+  const mcpForSlot = (text: string): string | null => {
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch { return null; }
+    const servers = (parsed as { mcpServers?: unknown } | null)?.mcpServers;
+    if (typeof servers !== 'object' || servers === null || Array.isArray(servers)) return null;
+    const out: Record<string, unknown> = {};
+    for (const [name, raw] of Object.entries(servers as Record<string, unknown>)) {
+      const server = raw as { command?: unknown; args?: unknown; env?: unknown };
+      if (typeof server !== 'object' || server === null || typeof server.command !== 'string') {
+        out[name] = raw; // an HTTP server (the daemon's relay on loopback) is reached as it is
+        continue;
+      }
+      const args = Array.isArray(server.args) ? server.args.filter((a): a is string => typeof a === 'string') : [];
+      const own = args.some(ownScript);
+      const closed = [server.command, ...args].filter((a) => PATH_LIKE.test(a) && !slotCanRead(a, reach) && !ownScript(a));
+      if (closed.length > 0) {
+        if (own) {
+          throw new SlotLaunchRefusal(
+            `Timon's MCP server "${name}" cannot start in the worker slot ${slot.id}: ${closed[0]} is outside what ${slot.account} can read`,
+            'install Node.js machine-wide (C:\\Program Files\\nodejs), then start the mission again',
+          );
+        }
+        warn(`[winfence] MCP server "${name}" is left out of this launch: it names ${closed[0]}, which the worker slot ${slot.id} cannot read`);
+        continue;
+      }
+      const env = typeof server.env === 'object' && server.env !== null
+        ? Object.fromEntries(Object.entries(server.env as Record<string, unknown>).filter(([key]) => !MCP_ENV_NEVER.has(key.toUpperCase())))
+        : undefined;
+      out[name] = {
+        ...server,
+        args: args.map((a) => (ownScript(a) && !slotCanRead(a, reach) ? mirrorBin(a) : a)),
+        ...(env ? { env } : {}),
+      };
+    }
+    return JSON.stringify({ ...(parsed as object), mcpServers: out });
+  };
+
+  /** A file of the Timon home, copied (an MCP configuration rewritten on its way). */
+  const mirrorFile = (path: string): string => {
+    const source = normalizeWinPath(path);
+    const known = copies.get(fold(source));
+    if (known) return known;
+    const data = fs.read(source);
+    if (data.length > MAX_MIRRORED_BYTES) {
+      throw new SlotLaunchRefusal(
+        `${source} is too large to copy into the worker slot ${slot.id} at every launch (${data.length} bytes)`,
+        'pass this content another way, or run this agent outside the worker fence',
+      );
+    }
+    open();
+    const target = copyName(source);
+    const mcp = source.toLowerCase().endsWith('.json') ? mcpForSlot(data.toString('utf8')) : null;
+    fs.write(target, mcp ?? data);
+    copies.set(fold(source), target);
+    return target;
+  };
+
+  const refuseClosed = (path: string): never => {
+    throw new SlotLaunchRefusal(
+      `this launch names ${path}, which the worker slot ${slot.id} (${slot.account}) cannot read and Timon cannot copy into it`,
+      'move it into the Timon home or onto the system drive outside your profile, or run this agent on a backend that works in a worker slot',
+    );
+  };
+
+  /** One path of the command line, as the slot reads it; null: the argument is dropped. */
+  const settle = (path: string, grant: boolean): string | null => {
+    if (slotCanRead(path, reach)) return path;
+    const kind = winfencePathProblem(path) === null ? fs.kind(normalizeWinPath(path)) : null;
+    if (kind === 'file' && ownScript(path)) return mirrorBin(path);
+    if (kind === 'file' && under(path, reach.timonHome)) return mirrorFile(path);
+    if (grant) {
+      // Opening a folder the account cannot enter gives the CLI nothing: the mission runs without it.
+      warn(`[winfence] the folder ${path} is not opened to this launch: the worker slot ${slot.id} cannot read it`);
+      return null;
+    }
+    return refuseClosed(path);
+  };
+
+  const args: string[] = [];
+  for (let i = 0; i < input.args.length; i += 1) {
+    const arg = input.args[i]!;
+    const next = input.args[i + 1];
+    if (FOLDER_GRANT_FLAGS.has(arg) && next !== undefined && PATH_LIKE.test(next)) {
+      const settled = settle(next, true);
+      if (settled !== null) args.push(arg, settled);
+      i += 1;
+      continue;
+    }
+    if (PATH_LIKE.test(arg)) {
+      args.push(settle(arg, false)!);
+      continue;
+    }
+    const eq = arg.startsWith('--') ? arg.indexOf('=') : -1;
+    if (eq > 0 && PATH_LIKE.test(arg.slice(eq + 1))) {
+      args.push(`${arg.slice(0, eq + 1)}${settle(arg.slice(eq + 1), false)!}`);
+      continue;
+    }
+    args.push(arg.trimStart().startsWith('{') ? mcpForSlot(arg) ?? arg : arg);
+  }
+
+  // The provider's own variables: a folder of the operator's it points at cannot follow the CLI into the slot.
+  const provider: Record<string, string> = {};
+  for (const [name, value] of Object.entries(input.providerEnv)) {
+    if (value === undefined || SLOT_OWN_SIGN_IN.has(name.toUpperCase())) continue;
+    if (PATH_LIKE.test(value) && !slotCanRead(value, reach)) {
+      throw new SlotLaunchRefusal(
+        `this backend keeps its mission files in ${value} (${name}), which the worker slot ${slot.id} (${slot.account}) cannot read`,
+        'run this agent on a backend that works in a worker slot (claude) until this backend gets its mission folder inside the slot',
+      );
+    }
+    provider[name] = value;
+  }
+  const mission = Object.fromEntries(WINDOWS_ACCOUNT_MISSION_ENV.flatMap((name) => {
+    const value = input.env[name];
+    return value === undefined || value === '' ? [] : [[name, value] as const];
+  }));
+  // The contract's NEVER names (a private HOME's USERPROFILE, APPDATA) are dropped here, never sent.
+  const merged = { ...provider, ...mission };
+  const { env } = winfenceEnv(merged, { names: Object.keys(merged), prefixes: [] }, {});
+  return { args, env, inDir };
+}
