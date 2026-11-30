@@ -57,6 +57,7 @@ import { builtInBrowserLatest } from './built-in-browser.js';
 // `timon doctor` waits for it before `diagnose()`, as for the pinned programs.
 export { refreshBuiltInBrowser } from './built-in-browser.js';
 import { formatBuiltInBrowser } from './host/built-in-browser-status.js';
+import { checkSecretKeyFile } from './secrets/key.js';
 import type { DoctorReport, BinaryReport, BinaryProvider, ProviderAuthReport } from './plugins/contract/system.js';
 export type { DoctorReport, BinaryReport, BinaryProvider, ProviderAuthReport } from './plugins/contract/system.js';
 
@@ -223,6 +224,12 @@ export function doctorMainSeat(): DoctorReport['mainSeat'] {
   }
 }
 
+/** The `timon doctor` line of the vault's key file (P22 S7). */
+export function formatSecretKeyLine(r: NonNullable<DoctorReport['secretKey']>): string {
+  const word = r.state === 'insecure' ? 'INSECURE' : r.state;
+  return `secret key file   ${word} — ${r.path} (${r.detail})`;
+}
+
 /**
  * `refreshBrowser`: the caller asks for the state now (a route, the support report), so a stale
  * built-in browser report starts the shared probe for the next one. Off by default: the probe runs
@@ -311,6 +318,7 @@ export function diagnose(options: { refreshBrowser?: boolean } = {}): DoctorRepo
     edition: cfg.edition,
     timonHome: TIMON_HOME,
     configFile: { path: CONFIG_FILE, present: existsSync(CONFIG_FILE) },
+    secretKey: checkSecretKeyFile(),
     binaries,
     auth,
     apiKeyProviders: BUILTIN_API_KEY_PROVIDERS.map((entry) => {
@@ -567,6 +575,7 @@ export function formatDoctor(r: DoctorReport): string {
   );
   const masking = maskingLine(r.missionIsolation);
   if (masking) lines.push(`mission FS masking ${masking}`);
+  if (r.secretKey) lines.push(formatSecretKeyLine(r.secretKey));
   lines.push(
     `free disk space  ${r.storage.freeBytes === null ? 'unknown' : formatBytes(r.storage.freeBytes)}${r.storage.low ? ' — LOW: the database may fail to write' : ''}`,
     '',
@@ -597,6 +606,10 @@ export function formatDoctor(r: DoctorReport): string {
   if (browserProblems.length) {
     lines.push('', 'WARNING:');
     for (const p of browserProblems) lines.push(`  - built-in browser: ${p.message}${p.fix ? `  →  ${p.fix}` : ''}`);
+  }
+  if (r.secretKey?.state === 'insecure') {
+    const effect = r.secretKey.refused === false ? 'the vault still uses it, reset its permissions' : 'the vault refuses it until its permissions are reset';
+    lines.push('', 'WARNING:', `  - secret key file ${r.secretKey.detail}: ${effect} (then \`timon secret rekey\`)`);
   }
   if (r.blockers.length) {
     lines.push('', 'BLOCKING:');

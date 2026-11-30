@@ -28,3 +28,10 @@ import { join } from 'node:path';
 // `/var/...`, a link to `/private/var/...`, and Windows may hand out an 8.3
 // short name; a test comparing a path the product returned would see both.
 process.env.TIMON_HOME = realpathSync.native(mkdtempSync(join(tmpdir(), 'timon-test-home-')));
+
+// The vault's Windows ACL probe (P22 S7) is replaced for the whole suite: a
+// test home in %TEMP% inherits other accounts' entries, and one PowerShell per
+// key read would slow every suite. A process global set HERE, never an
+// environment variable a daemon could inherit (`secrets/key.ts`,
+// `KEY_ACL_TEST_PROBE`). Tests of the check itself inject their own probe.
+(globalThis as Record<symbol, unknown>)[Symbol.for('timon.test.keyAclProbe')] = () => null;

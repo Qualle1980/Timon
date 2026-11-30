@@ -35,7 +35,12 @@ import { randomBytes } from 'node:crypto';
 import { PENDING_SECRET_KEY_FILE, SECRET_KEY_FILE, SECRET_KEY_LOCATION_FILE, TIMON_HOME } from '../paths.js';
 import { getHost } from '../host/index.js';
 import type { Keyring } from '../host/types.js';
+import { isServiceAccountSid, parseDacl, readPathAcl } from '../host/owner-only.js';
 import { MASTER_KEY_BYTES } from './box.js';
+import { keyAclCheckOn } from './key-acl-gate.js';
+
+/** Off by default (`TIMON_SECRET_KEY_ACL_CHECK`): see `key-acl-gate.ts`. */
+export { setKeyAclCheckGate } from './key-acl-gate.js';
 
 /** Account name under the `timon` service (SECRETS-VAULT §4.2). */
 export const KEYRING_ACCOUNT = 'master-key';
@@ -47,6 +52,8 @@ export type SecretKeyErrorCode =
   | 'malformed'
   /** The key file is readable by someone other than its owner. */
   | 'insecure-mode'
+  /** Windows: the key file's ACL grants or denies an account other than its owner and SYSTEM. */
+  | 'insecure-acl'
   /** No key anywhere, and creating one would orphan existing encrypted secrets. */
   | 'would-orphan'
   /** No key anywhere and the caller asked for a read-only resolution. */
@@ -354,6 +361,152 @@ function decodeKey(raw: string): Buffer {
   return key;
 }
 
+/** What one read of a key file's ACL returned (Windows). `sddl: null` = not readable. */
+export type KeyFileAcl = { sid: string; sddl: string | null } | { error: string };
+export type KeyAclProbe = (file: string) => KeyFileAcl | null;
+
+/**
+ * Test bootstrap only (`test-home.ts`): a suite-wide replacement of the probe,
+ * set as a process global by test code. Deliberately NOT an environment
+ * variable (Codex p22s0codex1 #3): an inherited `NODE_TEST_CONTEXT` must not
+ * switch the check off in a real daemon. A test home lives in %TEMP%, whose
+ * inherited ACL names other accounts, and a suite must not spawn PowerShell
+ * for every key it reads.
+ */
+export const KEY_ACL_TEST_PROBE = Symbol.for('timon.test.keyAclProbe');
+
+/** The real probe: one PowerShell read of the file's SDDL (`host/owner-only.ts`). */
+const realKeyAclProbe: KeyAclProbe = (file) => {
+  const suite = (globalThis as Record<symbol, unknown>)[KEY_ACL_TEST_PROBE];
+  return typeof suite === 'function' ? (suite as KeyAclProbe)(file) : readPathAcl(file);
+};
+let keyAclProbe: KeyAclProbe = realKeyAclProbe;
+
+let keyAclPlatform: NodeJS.Platform | null = null;
+const warnedUnverified = new Set<string>();
+
+/** Tests only: inject the ACL read (and the platform it pretends to run on). `null` restores both. */
+export function setKeyAclProbeForTest(probe: KeyAclProbe | null, platform: NodeJS.Platform | null = null): void {
+  keyAclProbe = probe ?? realKeyAclProbe;
+  keyAclPlatform = probe ? platform : null;
+  warnedUnverified.clear();
+}
+
+function platformNow(): NodeJS.Platform {
+  return keyAclPlatform ?? process.platform;
+}
+
+type AclVerdict =
+  | { state: 'ok'; detail: string }
+  /** A plain allow entry for another account: the one case that refuses. */
+  | { state: 'insecure'; detail: string; trustees: string[] }
+  /** A NULL DACL: open to everyone, but no entry to name. Warned, not refused. */
+  | { state: 'open'; detail: string }
+  | { state: 'unverified'; detail: string }
+  | { state: 'skipped' };
+
+const OWN_TRUSTEES = new Set(['SY', 'S-1-5-18']);
+/** Deny entries expose nothing. */
+const DENY_TYPES = new Set(['D', 'OD', 'XD']);
+
+/**
+ * Pure judgement of one probe answer (Codex p22s0codex1 #2). Only an entry
+ * that is clearly an allow for another account refuses; anything the parser
+ * cannot read, or an allow of a kind it does not model (object, callback,
+ * conditional), is UNVERIFIED and warned: a key its owner can still read must
+ * never be locked out on a guess. Inherit-only entries do not apply to the file.
+ */
+function judgeKeyAcl(acl: KeyFileAcl | null): AclVerdict {
+  if (acl === null) return { state: 'skipped' };
+  if ('error' in acl) return { state: 'unverified', detail: `cannot verify who can read it (${acl.error})` };
+  if (isServiceAccountSid(acl.sid)) {
+    return { state: 'unverified', detail: `cannot verify who can read it: the process runs as a service account (${acl.sid})` };
+  }
+  if (acl.sddl === null) return { state: 'unverified', detail: 'cannot verify who can read it: its ACL is not readable' };
+  if (/D:[A-Z_]*NO_ACCESS_CONTROL/.test(acl.sddl)) {
+    return { state: 'open', detail: 'NULL DACL: open to everyone, reset its permissions' };
+  }
+  const dacl = parseDacl(acl.sddl);
+  if (!dacl) return { state: 'unverified', detail: 'cannot verify who can read it: its ACL could not be parsed' };
+  const me = acl.sid.toUpperCase();
+  const foreign = new Set<string>();
+  let ambiguous = false;
+  for (const ace of dacl.aces) {
+    if (ace.trustee === me || OWN_TRUSTEES.has(ace.trustee)) continue;
+    if (DENY_TYPES.has(ace.type) || ace.flags.includes('IO')) continue;
+    if (ace.type === 'A') foreign.add(ace.trustee);
+    else ambiguous = true;
+  }
+  if (foreign.size > 0) {
+    const trustees = [...foreign];
+    return { state: 'insecure', detail: `also open to ${trustees.join(', ')}`, trustees };
+  }
+  if (ambiguous) return { state: 'unverified', detail: 'cannot verify who can read it: its ACL holds entries of a kind not checked' };
+  return { state: 'ok', detail: 'owner and SYSTEM only' };
+}
+
+/**
+ * Windows half of the check (P22 S7). Only an ACL that names another account
+ * refuses: that is the exposure the POSIX mode check refuses too. An ACL that
+ * cannot be judged (PowerShell timed out, FAT drive, service account) is said
+ * once, loudly, and the key is still used: a transient read failure must
+ * never seal the vault (the rule of this module: unreadable never means "start
+ * over", and here it does not mean "lock out" either).
+ *
+ * The daemon start resets the key file to the home's owner-only ACL
+ * (`restrictHomeAclToOwner`) before anything reads the key, so a home that
+ * starts normally passes; a refusal means that reset could not apply.
+ */
+function assertWindowsOwnerOnly(file: string): void {
+  const verdict = judgeKeyAcl(keyAclProbe(file));
+  if (verdict.state === 'ok' || verdict.state === 'skipped') return;
+  if (verdict.state === 'unverified' || verdict.state === 'open') {
+    if (!warnedUnverified.has(file)) {
+      warnedUnverified.add(file);
+      console.warn(`[secrets] ${file}: ${verdict.detail}. The key is used anyway; check its permissions (\`timon doctor\`).`);
+    }
+    return;
+  }
+  throw new SecretKeyError(
+    'insecure-acl',
+    `${file} is readable beyond its owner: its ACL also names ${verdict.trustees.join(', ')}. `
+    + 'The master key opens every secret in the vault. Reset its permissions '
+    + `(\`icacls "${file}" /reset\`, then restart Timon, which restricts its home to you again) and, since it `
+    + 'may have been read, rotate it with `timon secret rekey`.',
+  );
+}
+
+/** One line of `timon doctor` about the key file (P22 S7). */
+export type SecretKeyFileReport = {
+  state: 'ok' | 'insecure' | 'unverified' | 'absent' | 'not-checked';
+  path: string;
+  detail: string;
+  /** `insecure` only: whether the vault refuses the key (a foreign allow entry) or only warns (NULL DACL, POSIX doctor view). */
+  refused?: boolean;
+};
+
+/** The key file as `timon doctor` reports it. Never throws, never reads the key's bytes. */
+export function checkSecretKeyFile(file: string = SECRET_KEY_FILE): SecretKeyFileReport {
+  let mode: number;
+  try {
+    mode = statSync(file).mode & 0o777;
+  } catch {
+    return { state: 'absent', path: file, detail: 'no key file (keyring, or no secret stored yet)' };
+  }
+  if (platformNow() !== 'win32') {
+    const shown = mode.toString(8).padStart(4, '0');
+    return (mode & 0o077) === 0
+      ? { state: 'ok', path: file, detail: `mode ${shown}` }
+      : { state: 'insecure', path: file, detail: `mode ${shown}: readable beyond its owner`, refused: true };
+  }
+  if (!keyAclCheckOn()) return { state: 'not-checked', path: file, detail: 'ACL check off (TIMON_SECRET_KEY_ACL_CHECK)' };
+  const verdict = judgeKeyAcl(keyAclProbe(file));
+  if (verdict.state === 'skipped') return { state: 'not-checked', path: file, detail: 'ACL not probed in this process' };
+  if (verdict.state === 'open') return { state: 'insecure', path: file, detail: verdict.detail, refused: false };
+  if (verdict.state === 'insecure') return { state: 'insecure', path: file, detail: verdict.detail, refused: true };
+  return { state: verdict.state, path: file, detail: verdict.detail };
+}
+
 /**
  * Refuse a key file any account but its owner can read, BEFORE its bytes are
  * used for anything (§4.2).
@@ -362,10 +515,14 @@ function decodeKey(raw: string): Buffer {
  * absorb the one signal that the key spent time exposed — a stray `umask 0`, a
  * restore from an archive that flattened modes, a copy onto a share. The
  * operator has to know, because the right answer is often to rotate, not to
- * tighten. Windows has no POSIX mode bits, so the check does not apply there.
+ * tighten. Windows has no POSIX mode bits: there the ACL is checked instead
+ * (P22 S7), once `TIMON_SECRET_KEY_ACL_CHECK` is on.
  */
 function assertOwnerOnly(file: string): void {
-  if (process.platform === 'win32') return;
+  if (platformNow() === 'win32') {
+    if (keyAclCheckOn()) assertWindowsOwnerOnly(file);
+    return;
+  }
   const mode = statSync(file).mode & 0o777;
   if ((mode & 0o077) === 0) return;
   throw new SecretKeyError(
