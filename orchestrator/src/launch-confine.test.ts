@@ -119,7 +119,8 @@ test('an unattended one-shot without a fence under warn runs in a job, still lab
 test('an attended one-shot stays unfenced, but runs in a job on Windows', () => {
   // Wrong: summaries a person asked for run without a job.
   setHostForTest(fakeHost('win32'));
-  const out = confineOneShot({ cmd: CLI, args: [], fence: null }, 'timon-oneshot-3');
+  // A cwd is given: without one the launcher takes process.cwd(), not a Windows path on Linux CI.
+  const out = confineOneShot({ cmd: CLI, args: [], fence: null }, 'timon-oneshot-3', { cwd: CWD });
   assert.equal(confined, 1);
   assert.equal(out.cmd, LAUNCHER);
   assert.equal(out.fence, null);
