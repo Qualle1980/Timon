@@ -9,7 +9,7 @@ import express from 'express';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { createRole, deleteRole, isSafeRoleIconSvg, listRoles, getRole, resetRoleDirectives, updateRole } from '../../agent-roles.js';
-import { canonicalAgentName, createEphemeralAgent, deleteAgent, getAgent, restoreAgent, setAgentOrchestrates, teamVisibleAgents, clientTurnState, getTurnState, isAutonomousMission, killRunningForAgent, listAgents, loadConfig, patchAgentConfig, renamedTriggerReason, spawnAgent, upsertAgent } from '../../agent.js';
+import { canonicalAgentName, createEphemeralAgent, deleteAgent, getAgent, restoreAgent, setAgentOrchestrates, teamVisibleAgents, clientTurnState, getTurnState, isAutonomousMission, listAgents, loadConfig, patchAgentConfig, reloadRunningForAgent, renamedTriggerReason, spawnAgent, upsertAgent } from '../../agent.js';
 import { config } from '../../config/load.js';
 import { dropTrashedAgentBrowserProfiles, resolveBrowserProfile } from '../../browser-profiles.js';
 import { resolveBrowserProject } from '../../browser-project.js';
@@ -20,7 +20,7 @@ import { agentAvatarSchema, applyAgentAvatar } from '../../agent-avatar.js';
 import { recordWriteOrigin } from '../../write-origin.js';
 import { GLOBAL_INSTRUCTIONS_FILE } from '../../paths.js';
 import { GLOBAL_INSTRUCTIONS_MAX_CHARS, readGlobalInstructions, writeGlobalInstructions } from '../../global-instructions.js';
-import { agentConfigRefusal, agentWideningDenied, canonicalizePermissionMode, isPrivilegedCaller, memoryHomeRefusal, overrideAuthority, personOnlyComputerDenied, PRIVILEGED_CONFIG_PERMISSION, promptRewriteRefusal, rejectOverride, skillWideningDenied } from '../../users/privileged-overrides.js';
+import { agentConfigNarrows, agentConfigRefusal, agentWideningDenied, canonicalizePermissionMode, isPrivilegedCaller, memoryHomeRefusal, overrideAuthority, personOnlyComputerDenied, PRIVILEGED_CONFIG_PERMISSION, promptRewriteRefusal, rejectOverride, skillWideningDenied } from '../../users/privileged-overrides.js';
 import { listSkillAttachments } from '../../skill-attachments.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { browseAgentFiles, deleteAgentPath, missionFilePolicy, mkdirAgentPath, moveAgentPath, openAgentFileRaw, openExternalFileRaw, readExternalFile, renameAgentPath, writeAgentFile, writeExternalFile } from '../../files.js';
@@ -436,6 +436,33 @@ function addedAgentSkills(name: string, skills: unknown): unknown {
   if (!Array.isArray(skills)) return skills;
   const held = new Set(listSkillAttachments({ scope: 'agent', target: name }).map((a) => a.skill));
   return skills.filter((id) => typeof id !== 'string' || !held.has(id.trim()));
+}
+
+/** The skills attached to agent `name` itself. */
+function heldAgentSkills(name: string): Set<string> {
+  return new Set(listSkillAttachments({ scope: 'agent', target: name }).map((a) => a.skill));
+}
+
+/**
+ * U07d (upstream #78): a saved config reaches the agent's running processes
+ * without cutting a turn. An idle process stops now and the next turn respawns
+ * with the new config (`--resume` keeps the conversation); a busy one stops
+ * right after its turn. A right taken away (`agentConfigNarrows`, or a skill
+ * detached, which may have pre-authorised tools) stops them at once, as does a
+ * config that cannot be compared. `_killed` counts the processes stopped now.
+ */
+function reloadAfterSave(
+  name: string,
+  before: import('../../agent.js').AgentConfig | null,
+  skillsBefore: ReadonlySet<string>,
+): { _killed: number; _reload_deferred: number } {
+  let after: import('../../agent.js').AgentConfig | null = null;
+  try { after = loadConfig(name); } catch { /* unreadable: judged at once */ }
+  const skillsAfter = heldAgentSkills(name);
+  const skillLost = [...skillsBefore].some((id) => !skillsAfter.has(id));
+  const immediate = before === null || after === null || skillLost || agentConfigNarrows(before, after);
+  const { stopped, deferred } = reloadRunningForAgent(name, { immediate });
+  return { _killed: stopped, _reload_deferred: deferred };
 }
 
 /** Why the computer-use fields of a config are malformed, or null: the save and the patch share it. */
@@ -1147,6 +1174,7 @@ export function registerRoutes(app: express.IRouter): void {
       //   - the caller didn't explicitly send excluded_mcp_servers
       //     (otherwise we override their explicit choice).
       const isFreshCreation = !existsSync(agentDir(body.name));
+      const skillsBefore = heldAgentSkills(body.name);
       const cfg = { ...(body.config ?? {}) } as import('../../agent.js').AgentConfig;
       if (isFreshCreation && !('excluded_mcp_servers' in (body.config ?? {}))) {
         cfg.excluded_mcp_servers = defaultExcludedMcpIds();
@@ -1157,17 +1185,15 @@ export function registerRoutes(app: express.IRouter): void {
         config: cfg,
       });
       journalAllAppsChange(body.name, existing, agent.computer_use_all_apps);
-      // After an explicit Save through the agent editor, kill any
-      // currently-running process for that agent so the next user turn
-      // re-spawns with the updated args (model, permission_mode, skills,
-      // MCP set, …). The session_id is preserved on the mission row, so
-      // --resume restores the conversation context against the new
-      // command line. PATCH /api/agents/:name/config already does this
-      // for partial updates; the POST path used to skip it which is why
-      // changing the model mid-chat didn't take effect.
-      const killed = killRunningForAgent(body.name);
+      // After an explicit Save through the agent editor, the agent's running
+      // processes take the updated args (model, permission_mode, skills, MCP
+      // set, …) from their next turn: an idle one is stopped now, a busy one
+      // after its turn, a right taken away at once (`reloadAfterSave`). The
+      // session_id is preserved on the mission row, so --resume restores the
+      // conversation context against the new command line.
+      const reload = reloadAfterSave(body.name, existing, skillsBefore);
       const notices = agentConfigNotices(body.name, agent);
-      res.json({ ...agent, _killed: killed, ...(notices.warnings.length ? notices : {}) });
+      res.json({ ...agent, ...reload, ...(notices.warnings.length ? notices : {}) });
     } catch (err) {
       res.status(400).json(apiError('agent_save_refused', (err as Error).message, { detail: (err as Error).message }));
     }
@@ -1424,13 +1450,15 @@ export function registerRoutes(app: express.IRouter): void {
           }
         }
       }
+      const skillsBefore = heldAgentSkills(req.params.name);
       const next = patchAgentConfig(req.params.name, patch);
       journalAllAppsChange(req.params.name, configured, next.computer_use_all_apps);
       // Skills, MCP servers and allowed_tools all affect how claude is spawned
       // (--append-system-prompt content, --mcp-config, --allowedTools). The
-      // running process was started with the old values, so kill it to force
-      // a respawn with the updated config on the next user turn. The claude
-      // session_id survives in the DB, so --resume preserves history.
+      // running process was started with the old values, so it is stopped to
+      // force a respawn with the updated config on its next turn: after the
+      // turn it is in, or at once for a right taken away (`reloadAfterSave`).
+      // The claude session_id survives in the DB, so --resume preserves history.
       const respawnTriggers = [
         'skills', 'mcp_servers', 'excluded_mcp_servers',
         'allowed_tools', 'disallowed_tools', 'model', 'permission_mode',
@@ -1438,10 +1466,11 @@ export function registerRoutes(app: express.IRouter): void {
         'computer_use_all_apps', 'computer_use_excluded_apps', 'memory_scope', 'reasoningEffort',
       ] as const;
       const needsRespawn = respawnTriggers.some((k) => k in patch);
-      let killed = 0;
-      if (needsRespawn) killed = killRunningForAgent(req.params.name);
+      const reload = needsRespawn
+        ? reloadAfterSave(req.params.name, configured, skillsBefore)
+        : { _killed: 0, _reload_deferred: 0 };
       const notices = agentConfigNotices(req.params.name, next);
-      res.json({ ...next, _killed: killed, ...(notices.warnings.length ? notices : {}) });
+      res.json({ ...next, ...reload, ...(notices.warnings.length ? notices : {}) });
     } catch (err) {
       const msg = (err as Error).message;
       if (msg.startsWith('agent not found')) {

@@ -463,6 +463,10 @@ export type RunningAgent = {
    *  mission (`switchMissionBackend`). Its exit must neither finish the mission
    *  nor publish `mission_complete`: the thread continues on another CLI. */
   switching?: boolean;
+  /** The agent's config was saved while this process worked (U07d): it is
+   *  stopped once its turn, and any message waiting behind it, has ended, so the
+   *  next turn respawns with the new config (`reloadRunningForAgent`). */
+  reloadAfterTurn?: boolean;
   /** A steer stopped the running turn to open the next one with its
    *  instruction (`steerMission`). The `result` that closes the stopped turn
    *  publishes `turn_complete` with `outcome: 'cancelled'` and clears it: the
@@ -5571,6 +5575,55 @@ export function killRunningForAgent(agentName: string): number {
   return n;
 }
 
+/** What `reloadRunningForAgent` did: processes stopped now, and processes that
+ *  finish their turn first. */
+export type AgentReload = { stopped: number; deferred: number };
+
+/** The process works: a turn is open, a message already sent waits behind it,
+ *  or its session holds one that has not started. */
+function processBusy(ra: RunningAgent): boolean {
+  return ra.turnActive || !!ra.followUpOwed || !!ra.session?.busy;
+}
+
+/**
+ * A saved config reaches the agent's running processes (U07d, upstream #78).
+ * A process at rest is stopped at once, as `killRunningForAgent` does: the next
+ * turn respawns with the new config and `--resume`. A process mid-turn keeps
+ * its turn and is stopped right after it (`stopIfReloadDue`): a save must not
+ * throw away the work of a running turn. `immediate` (a right taken away)
+ * stops every process now.
+ */
+export function reloadRunningForAgent(agentName: string, opts: { immediate?: boolean } = {}): AgentReload {
+  if (opts.immediate) return { stopped: killRunningForAgent(agentName), deferred: 0 };
+  let stopped = 0;
+  let deferred = 0;
+  for (const ra of running.values()) {
+    if (ra.agentName !== agentName) continue;
+    if (processBusy(ra) && !ra.terminationIntent) {
+      ra.reloadAfterTurn = true;
+      deferred++;
+      continue;
+    }
+    ra.terminationIntent = 'stopped'; // config reload, not an error
+    ra.handle.stop();
+    stopped++;
+  }
+  return { stopped, deferred };
+}
+
+/** At the end of a turn: a process whose agent was saved meanwhile is stopped
+ *  now, unless a message already waits for its turn (it would be lost with the
+ *  process); the end of that turn asks again. */
+function stopIfReloadDue(agent: RunningAgent): void {
+  if (!agent.reloadAfterTurn || agent.terminationIntent || agent.switching) return;
+  if (agent.turnActive || agent.followUpOwed || agent.session?.hasQueuedTurn) return;
+  if (agent.queuedGuards?.length || turnRetryPending(agent.missionId)) return;
+  if (running.get(agent.missionId) !== agent) return;
+  agent.reloadAfterTurn = false;
+  agent.terminationIntent = 'stopped'; // config reload, not an error
+  agent.handle.stop();
+}
+
 /* ────────────────────────────────────────────────────────────────────────────
    Reaper — finalizes/kills ghost missions to keep the live counter accurate
    ──────────────────────────────────────────────────────────────────────────── */
@@ -7986,6 +8039,8 @@ function endRefusedTurn(agent: RunningAgent, reason: string, replay: object | un
   if (retry && retry === replay && !retry.closed && !retry.timer) abandonTurnRetry(missionId, reason);
   // The replay of another turn still waits: that turn is not over.
   else if (open && !retry?.timer) publishTurnComplete({ kind: 'turn_complete', missionId, outcome: 'failed', ended: true, notSent: true });
+  // No turn runs now: a config saved during the refused one applies.
+  stopIfReloadDue(agent);
 }
 
 /** A turn begins on a live persistent process, whoever opened it. */
@@ -8328,6 +8383,8 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       agent.followUpOwed = !!agent.queuedGuards?.length || !!agent.session?.hasQueuedTurn;
       if (agent.queuedGuards?.length) agent.beforeLaunch = agent.queuedGuards.shift();
     }
+    // The turn is over and its result kept: a config saved meanwhile applies now.
+    stopIfReloadDue(agent);
   }
 }
 
