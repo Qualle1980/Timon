@@ -129,7 +129,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/host/windows-fence.ts': 'S', // the worker hull's probe/resolve with fixed arguments; a mission goes through fenceMissionCommand
   'src/host/windows-bundle.ts': 'S', // the daemon's own git (bundle create/verify/fetch) with the neutral -c, never mission code
   'src/host/windows-landing.ts': 'S', // the daemon's own git (fetch/update-ref/merge) with the neutral -c, never mission code
-  // windows-acceptance.ts: no process API yet (checks are injected); add here when default runners exec the hull
+  'src/host/windows-acceptance-live.ts': 'S', // the operator's acceptance: the hull with fixed arguments, canary commands it writes itself
 
   // ── R: refused for fenced missions ─────────────────────────────────────
   'src/host-tools/tools/git-run.ts': 'R', // refused for windows-account missions before any exec (P16d-7, fenceMechanism)

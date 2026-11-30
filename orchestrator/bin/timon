@@ -5928,6 +5928,17 @@ async function cmdAcceptWinfence(argv) {
     callerAllowed: () => !process.env.TIMON_MISSION_ID,
     runCProtocol: runC || null,
   };
+  // The real checks: through each slot's broker, as a mission launch goes (Lauf B).
+  // Data drives = fixed drives but the system drive, as provision-winfence.ps1 denies them.
+  let dataDrives = [];
+  try {
+    const listed = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { $_.DeviceID }"], { encoding: 'utf8', windowsHide: true });
+    const system = String(process.env.SystemDrive || 'C:').toUpperCase();
+    dataDrives = listed.split(/\r?\n/).map((l) => l.trim().toUpperCase()).filter((d) => /^[A-Z]:$/.test(d) && d !== system).map((d) => `${d}\\`);
+  } catch { /* no drive list: only the profile canaries run */ }
+  const { liveChecks } = await loadDist('host/windows-acceptance-live');
+  deps.runChecks = liveChecks({ timonHome: home, dataDrives });
   // Prefer carrying a build-only drift before a full accept rewrite.
   const carried = await carryBindingToNewBuild(deps);
   if (carried.carried) {

@@ -35,7 +35,7 @@ pub const EXIT_REFUSED: i32 = 77;
 
 fn usage() -> i32 {
     eprintln!(
-        "usage: timon-winfence client --pipe <name> --broker-exe <path> --broker-sha256 <hex> --slot <SID>\n       \
+        "usage: timon-winfence client --pipe <name> --broker-exe <path> --broker-sha256 <hex> --slot <SID> [--broker-parent task|any]\n       \
          probe | query | reset | resolve <requestId> | kill <requestId> | launch <request-file>"
     );
     crate::EXIT_USAGE
@@ -92,11 +92,13 @@ struct Args {
     exe: String,
     sha256: String,
     slot: String,
+    /// `--broker-parent any`: tests that start a broker themselves; default: the Task Scheduler.
+    task_parent: bool,
     op: Vec<String>,
 }
 
 fn parse(args: &[String]) -> Option<Args> {
-    let (mut pipe, mut exe, mut sha, mut slot) = (None, None, None, None);
+    let (mut pipe, mut exe, mut sha, mut slot, mut parent) = (None, None, None, None, None);
     let mut i = 0;
     while i + 1 < args.len() && args[i].starts_with("--") {
         let v = Some(args[i + 1].clone());
@@ -105,11 +107,17 @@ fn parse(args: &[String]) -> Option<Args> {
             "--broker-exe" if exe.is_none() => exe = v,
             "--broker-sha256" if sha.is_none() => sha = v,
             "--slot" if slot.is_none() => slot = v,
+            "--broker-parent" if parent.is_none() => parent = v,
             _ => return None,
         }
         i += 2;
     }
-    Some(Args { pipe: pipe?, exe: exe?, sha256: sha?, slot: slot?, op: args[i..].to_vec() })
+    let task_parent = match parent.as_deref() {
+        None | Some("task") => true,
+        Some("any") => false,
+        Some(_) => return None,
+    };
+    Some(Args { pipe: pipe?, exe: exe?, sha256: sha?, slot: slot?, task_parent, op: args[i..].to_vec() })
 }
 
 pub fn main(args: &[String]) -> i32 {
@@ -145,7 +153,7 @@ pub fn main(args: &[String]) -> i32 {
             return if e == crate::ffi::ERROR_ACCESS_DENIED { EXIT_REFUSED } else { EXIT_UNAVAILABLE };
         }
     };
-    if let Err(why) = peer::check_server(&conn, &Expected { exe: &a.exe, sha256: &a.sha256, slot: &slot }) {
+    if let Err(why) = peer::check_server(&conn, &Expected { exe: &a.exe, sha256: &a.sha256, slot: &slot, task_parent: a.task_parent }) {
         eprintln!("timon-winfence client: the broker failed the check: {why}");
         return EXIT_PROTOCOL;
     }

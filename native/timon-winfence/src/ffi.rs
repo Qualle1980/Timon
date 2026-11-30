@@ -547,6 +547,28 @@ extern "system" {
     pub fn ImpersonateNamedPipeClient(pipe: HANDLE) -> BOOL;
     pub fn OpenThreadToken(thread: HANDLE, access: DWORD, open_as_self: BOOL, token: *mut HANDLE) -> BOOL;
     pub fn IsTokenRestricted(token: HANDLE) -> BOOL;
+    pub fn OpenSCManagerW(machine: *const u16, database: *const u16, access: DWORD) -> HANDLE;
+    pub fn OpenServiceW(manager: HANDLE, name: *const u16, access: DWORD) -> HANDLE;
+    pub fn QueryServiceStatusEx(service: HANDLE, level: DWORD, buffer: *mut u8, size: DWORD, needed: *mut DWORD) -> BOOL;
+    pub fn CloseServiceHandle(handle: HANDLE) -> BOOL;
+}
+
+pub const SC_MANAGER_CONNECT: DWORD = 0x0001;
+pub const SERVICE_QUERY_STATUS: DWORD = 0x0004;
+pub const SC_STATUS_PROCESS_INFO: DWORD = 0;
+
+#[repr(C)]
+#[derive(Default)]
+pub struct SERVICE_STATUS_PROCESS {
+    pub dwServiceType: DWORD,
+    pub dwCurrentState: DWORD,
+    pub dwControlsAccepted: DWORD,
+    pub dwWin32ExitCode: DWORD,
+    pub dwServiceSpecificExitCode: DWORD,
+    pub dwCheckPoint: DWORD,
+    pub dwWaitHint: DWORD,
+    pub dwProcessId: DWORD,
+    pub dwServiceFlags: DWORD,
 }
 
 #[link(name = "bcrypt")]
