@@ -768,6 +768,7 @@
     "conflict_unresolved": "Einige Dateien sind noch nicht gelöst: {detail}",
     "conflict_outside_files": "Die Lösung ändert mehr als die Dateien im Konflikt: {detail}",
     "conflict_suggest_unavailable": "Kein Agent kann hier ohne Werkzeuge eine Lösung vorschlagen: {detail}",
-    "conflict_suggest_failed": "Der Vorschlag ist fehlgeschlagen: {detail}"
+    "conflict_suggest_failed": "Der Vorschlag ist fehlgeschlagen: {detail}",
+    "mission_export_failed": "Der Missions-Export ließ sich nicht sicher schwärzen, daher wurde nichts exportiert."
   }
 }
