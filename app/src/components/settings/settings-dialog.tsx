@@ -14,7 +14,7 @@ import { toast } from 'sonner';
 import { DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { DesktopUninstallSettings } from '@/components/desktop-uninstall-settings';
 import { SystemInstallationSettings } from '@/components/settings/system-installation-settings';
-import { FallbackSettings } from '@/components/fallback-settings';
+import { FallbackSettings, fallbackExtraRows } from '@/components/fallback-settings';
 import { GlobalInstructionsSettings } from '@/plugins-client/settings/global-instructions-settings';
 import { TimonPreambleSettings } from '@/plugins-client/settings/timon-preamble-settings';
 import { PluginSettingsPane } from '@/components/plugin-settings-sections';
@@ -578,7 +578,24 @@ function TabContent({
       case 'preamble':
         return <TimonPreambleSettings />;
       case 'fallback':
-        return <><FallbackSettings />{grafts}</>;
+        return (
+          <>
+            <FallbackSettings />
+            <div className="flex max-w-3xl flex-col">
+              {fallbackExtraRows(rows).map((s) => (
+                <SettingsRow
+                  key={s.key}
+                  setting={s}
+                  draft={drafts[s.key]}
+                  saving={saving === s.key}
+                  onDraft={onDraft}
+                  onSave={onSave}
+                />
+              ))}
+            </div>
+            {grafts}
+          </>
+        );
       case 'secrets':
         return <SecretsClient />;
       case 'connections':
