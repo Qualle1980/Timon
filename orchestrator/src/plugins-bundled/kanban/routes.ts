@@ -58,6 +58,9 @@ import { countTaskAttachments, publicTaskAttachment, taskAttachmentsWithInherite
 import { apiError, type ApiErrorBody } from '../../api-error.js';
 import { pendingPermissionSummaries, type PendingPermissionSummary } from '../../permissions.js';
 import { withLandingBranchLock } from '../../landing-lock.js';
+import { windowsFenceOn } from '../../fenced-landing.js';
+import { pumpLandings } from '../../landing-pump.js';
+import { landingOf, submitResult } from '../../task-landings.js';
 
 /** `:id` of a series route, resolved by the shared rule (`series-service.ts`). */
 function resolveSeriesParam(req: express.Request): string | null {
@@ -473,6 +476,40 @@ export function mergedShaRefusal(task: TaskRow, sha: string): string | null {
   if (task.type !== 'code' || isCodeOnlyPipeline(task.pipeline)) return null;
   if (shaInBase(taskRepo(task), task.base_branch, sha) !== 'not_contained') return null;
   return `Commit ${sha} is not in ${task.base_branch} of this repository. Check the sha of the merge.`;
+}
+
+/**
+ * P16d-5: a fenced code/merge task (its mission opened a landing row when it
+ * took a worker slot) never moves its base itself, so its sha is not in the
+ * base yet: `--merged-sha` is its submission, not a claim `mergedShaRefusal`
+ * checks. False for every other task, and for all while the fence is off.
+ */
+export function mergedShaSubmits(task: TaskRow): boolean {
+  if (!windowsFenceOn() || (task.type !== 'code' && task.type !== 'merge')) return false;
+  const row = landingOf(task.id);
+  return !!row && row.state !== 'landed';
+}
+
+const FULL_SHA_RE = /^[0-9a-f]{40}$/i;
+
+/**
+ * Records the submission and answers 202: the task stays IN_PROGRESS and no
+ * merged sha is written until `landing-pump.ts` has landed it. The mission is
+ * done, so it is stopped like a closed one; the pump starts at once.
+ */
+function answerSubmission(res: express.Response, task: TaskRow, sha: string): void {
+  if (!FULL_SHA_RE.test(sha)) {
+    res.status(400).json(apiError('sha_invalid', 'a fenced task submits the full sha of its result (40 hex chars)'));
+    return;
+  }
+  const submitted = submitResult(task.id, sha.toLowerCase());
+  if (!submitted?.result_sha) {
+    res.status(409).json(apiError('task_invalid', 'this task has no open landing to submit to'));
+    return;
+  }
+  res.status(202).json({ landing: 'result_submitted', sha: submitted.result_sha });
+  if (task.mission_id) stopClosedTaskMission(task.mission_id, `task ${task.id} result submitted`);
+  void pumpLandings().catch((err) => console.error(`[kanban] landing pump: ${(err as Error).message}`));
 }
 
 /** Answers 409 when a `merge` or `full` code task may not go DONE yet; true if it did. */
@@ -1481,6 +1518,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         res.status(400).json(apiError('sha_invalid', 'merged_sha must be 7-40 hex chars'));
         return;
       }
+      if (mergedShaSubmits(task)) { answerSubmission(res, task, body.merged_sha); return; }
       const shaRefusal = mergedShaRefusal(task, body.merged_sha);
       if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha: body.merged_sha, base: task.base_branch ?? '' })); return; }
     }
@@ -1725,6 +1763,8 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         res.status(400).json(apiError('sha_invalid', 'merged_commit_sha must be 7-40 hex chars'));
         return;
       }
+      // A submission writes nothing else of the body: the task stays as it is until it lands.
+      if (mergedShaSubmits(task)) { answerSubmission(res, task, sha); return; }
       const shaRefusal = mergedShaRefusal(task, sha);
       if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha, base: task.base_branch ?? '' })); return; }
     }

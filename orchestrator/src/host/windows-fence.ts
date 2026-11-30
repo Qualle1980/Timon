@@ -46,6 +46,7 @@ import {
   deriveWindowsFenceStatus, WindowsFenceManifestSchema, type ReadinessBinding, type WindowsFenceManifest, type WorkerSlotId,
 } from './windows-fence-manifest.js';
 import { windowsJobRun } from './windows-job.js';
+import { slotLaunchHook } from './windows-slot-launch.js';
 import type { JobEmptiness, WindowsSlots } from './windows-slots.js';
 
 export { LaunchOutcomeUnknownError } from './windows-fence-contract.js';
@@ -315,9 +316,12 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
       try {
         const settings = deps.settings();
         const root = normalizeWinPath(slot.root);
+        // The working folder comes with the request (P16d-5): a fenced code/merge
+        // mission works in its clone, `wN\repo`, once it made one; else the slot root.
+        const cwd = slotLaunchHook()?.({ policyFile, slot: slot.id, root }).cwd ?? root;
         const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, {});
         const run: WinfenceRun = {
-          ...windowsJobRun(cmd, args, root, basename(policyFile), settings),
+          ...windowsJobRun(cmd, args, cwd, basename(policyFile), settings),
           requestId,
           env: childEnv,
           rw: [root],

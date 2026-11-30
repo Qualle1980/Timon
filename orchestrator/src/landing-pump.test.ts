@@ -1,0 +1,239 @@
+/**
+ * P16d-5 Teil B: the landing pump and the slot hook, with real git in
+ * mkdtemp. Each test names the wrong variant it catches.
+ *
+ * `node --test --import tsx src/landing-pump.test.ts`
+ */
+import './test-home.js';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const ROOT = mkdtempSync(join(tmpdir(), 'timon-landing-pump-test-'));
+process.env.TIMON_HOME = join(ROOT, 'home');
+mkdirSync(process.env.TIMON_HOME, { recursive: true });
+const EMPTY_GLOBAL = join(ROOT, 'empty.gitconfig');
+writeFileSync(EMPTY_GLOBAL, '');
+process.env.GIT_CONFIG_GLOBAL = EMPTY_GLOBAL;
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+
+const { dbApi } = await import('./db.js');
+const { config, setConfig } = await import('./config/load.js');
+const { landingOf, moveLanding, openLanding, submitResult } = await import('./task-landings.js');
+const { pumpLandings, setLandingPumpDepsForTest, RESULT_BUNDLE_MAX_BYTES, RESULT_BUNDLE_REF } = await import('./landing-pump.js');
+const { fencedSlotLaunch, prepareFencedStart, winfenceGitDir } = await import('./fenced-landing.js');
+const { importResultBundle } = await import('./host/windows-bundle.js');
+
+function fence(on: boolean): void {
+  const cfg = config();
+  setConfig({ ...cfg, host: { ...cfg.host, isolation: { ...cfg.host.isolation, windows: { ...cfg.host.isolation.windows, enabled: on } } } });
+}
+
+function git(cwd: string, ...args: string[]): string {
+  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
+  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+function commit(repo: string, file: string, content: string): string {
+  writeFileSync(join(repo, file), content);
+  git(repo, 'add', file);
+  git(repo, 'commit', '-q', '-m', file);
+  return git(repo, 'rev-parse', 'HEAD');
+}
+
+let n = 0;
+/** The user's repository (main at A), a slot whose mission cloned it and bundled B on top. */
+function fixture(options: { checkedOut: boolean }) {
+  const dir = join(ROOT, `case-${++n}`);
+  const repo = join(dir, 'repo');
+  const slot = join(dir, 'w1');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(join(slot, 'out'), { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  const a = commit(repo, 'a.txt', 'a\n');
+  // Not checked out: the compare-and-swap path; checked out: the fast-forward in that copy.
+  if (!options.checkedOut) git(repo, 'checkout', '-q', '-b', 'side');
+  const clone = join(slot, 'repo');
+  git(dir, 'clone', '-q', '--branch', 'main', repo, clone);
+  const b = commit(clone, 'b.txt', 'b\n');
+  git(clone, 'bundle', 'create', '-q', join(slot, 'out', 'result.bundle'), 'HEAD');
+
+  const missionId = randomUUID();
+  const taskId = randomUUID();
+  dbApi.createMission(missionId, 'p.coder', 'brief');
+  dbApi.createTask(taskId, 'fenced code', 'p.coder', { type: 'code' });
+  dbApi.assignTaskMission(taskId, missionId);
+  openLanding({ task_id: taskId, mission_id: missionId, slot: 'w1', base_branch: 'main', base_sha: a });
+  submitResult(taskId, b);
+  return { repo, slot, clone, missionId, taskId, a, b };
+}
+
+type Fixture = ReturnType<typeof fixture>;
+const closes: string[] = [];
+
+/** The pump against one fixture; `close` counts and closes like the real one. */
+function pumpFor(f: Pick<Fixture, 'repo' | 'slot'>): void {
+  setLandingPumpDepsForTest({
+    enabled: () => config().host.isolation.windows.enabled === true,
+    slotRoot: () => f.slot,
+    repoOf: () => f.repo,
+    close: async (task, sha) => {
+      closes.push(task.id);
+      dbApi.setTaskMergedSha(task.id, sha);
+      dbApi.updateTaskStatus(task.id, 'DONE', { doneComment: `Taken over as ${sha}` });
+    },
+  });
+}
+
+test('submitted → imported → landed: base on the result, task DONE with the sha (Wrong: nothing lands, or DONE without a sha)', async () => {
+  fence(true);
+  const f = fixture({ checkedOut: false });
+  pumpFor(f);
+  await pumpLandings();
+  assert.equal(git(f.repo, 'rev-parse', 'main'), f.b);
+  const row = landingOf(f.taskId);
+  assert.equal(row?.state, 'landed');
+  assert.equal(row?.landed_sha, f.b);
+  const task = dbApi.getTask(f.taskId);
+  assert.equal(task?.status, 'DONE');
+  assert.equal(task?.merged_commit_sha, f.b);
+});
+
+test('restart between import and landing: lands exactly once (Wrong: a second fetch or a second landing)', async () => {
+  fence(true);
+  const f = fixture({ checkedOut: false });
+  // What the pass before the restart did: the staging ref holds B, the row says imported.
+  const imported = await importResultBundle({
+    source: join(f.slot, 'out', 'result.bundle'), missionId: f.missionId, expectedSha: f.b, baseSha: f.a,
+    branch: RESULT_BUNDLE_REF, maxBytes: RESULT_BUNDLE_MAX_BYTES,
+    quarantineDir: join(winfenceGitDir(), 'quarantine'), stagingRepo: join(winfenceGitDir(), 'staging.git'),
+  });
+  assert.ok(imported.ok);
+  assert.equal(moveLanding(f.taskId, 'result_submitted', 'imported'), true);
+  // The slot's bundle is gone: a second import would fail, so the landing must not need it.
+  rmSync(join(f.slot, 'out', 'result.bundle'));
+  pumpFor(f);
+  const before = closes.length;
+  await Promise.all([pumpLandings(), pumpLandings(), pumpLandings()]);
+  await pumpLandings();
+  assert.equal(git(f.repo, 'rev-parse', 'main'), f.b);
+  assert.equal(closes.length - before, 1);
+  assert.equal(closes.filter((id) => id === f.taskId).length, 1);
+  // One reflog entry for the creation, one for the landing.
+  assert.equal(git(f.repo, 'reflog', 'show', '--format=%H', 'refs/heads/main').split('\n').length, 2);
+  assert.equal(landingOf(f.taskId)?.state, 'landed');
+});
+
+test('base moved: back to result_submitted with its reason, task PENDING; the second move blocks it (Wrong: silent hang, or endless retries)', async () => {
+  fence(true);
+  const f = fixture({ checkedOut: false });
+  // Someone else lands on main between the start and the landing.
+  git(f.repo, 'checkout', '-q', 'main');
+  const c = commit(f.repo, 'c.txt', 'c\n');
+  git(f.repo, 'checkout', '-q', 'side');
+  pumpFor(f);
+  await pumpLandings();
+  assert.equal(git(f.repo, 'rev-parse', 'main'), c);
+  let row = landingOf(f.taskId);
+  assert.equal(row?.state, 'result_submitted');
+  assert.equal(row?.reason, 'base branch moved');
+  assert.equal(row?.result_sha, null);
+  assert.equal(row?.attempts, 1);
+  assert.equal(dbApi.getTask(f.taskId)?.status, 'PENDING');
+
+  // The new integration: a new mission from C, its result D, and main moves again.
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, 'p.coder', 'brief again');
+  dbApi.assignTaskMission(f.taskId, missionId);
+  openLanding({ task_id: f.taskId, mission_id: missionId, slot: 'w1', base_branch: 'main', base_sha: c });
+  git(f.clone, 'fetch', '-q', 'origin', 'main');
+  git(f.clone, 'reset', '-q', '--hard', 'origin/main');
+  const d = commit(f.clone, 'd.txt', 'd\n');
+  git(f.clone, 'bundle', 'create', '-q', join(f.slot, 'out', 'result.bundle'), 'HEAD');
+  submitResult(f.taskId, d);
+  git(f.repo, 'checkout', '-q', 'main');
+  const e = commit(f.repo, 'e.txt', 'e\n');
+  git(f.repo, 'checkout', '-q', 'side');
+  await pumpLandings();
+  assert.equal(git(f.repo, 'rev-parse', 'main'), e);
+  row = landingOf(f.taskId);
+  assert.equal(row?.attempts, 2);
+  assert.equal(row?.result_sha, null);
+  const task = dbApi.getTask(f.taskId);
+  assert.equal(task?.status, 'BLOCKED');
+  assert.match(task?.blocked_reason ?? '', /moved twice/);
+});
+
+test('dirty checkout of the base: landing_failed with the reason, still IN_PROGRESS, retried every pass (Wrong: landing over unsaved work, or BLOCKED)', async () => {
+  fence(true);
+  const f = fixture({ checkedOut: true });
+  writeFileSync(join(f.repo, 'a.txt'), 'unsaved work\n');
+  pumpFor(f);
+  await pumpLandings();
+  await pumpLandings();
+  let row = landingOf(f.taskId);
+  assert.equal(row?.state, 'landing_failed');
+  assert.match(row?.reason ?? '', /uncommitted changes/);
+  assert.equal(dbApi.getTask(f.taskId)?.status, 'IN_PROGRESS');
+  assert.equal(git(f.repo, 'rev-parse', 'main'), f.a);
+  assert.equal(git(f.repo, 'status', '--porcelain', '--untracked-files=no'), 'M a.txt');
+
+  // Saved elsewhere, the checkout is clean: the next pass lands, files and all.
+  git(f.repo, 'checkout', '--', 'a.txt');
+  await pumpLandings();
+  row = landingOf(f.taskId);
+  assert.equal(row?.state, 'landed');
+  assert.equal(git(f.repo, 'rev-parse', 'HEAD'), f.b);
+  assert.ok(existsSync(join(f.repo, 'b.txt')));
+  assert.equal(dbApi.getTask(f.taskId)?.status, 'DONE');
+});
+
+test('fence off: the pump reads nothing and lands nothing (Wrong: the switch does not gate the pump)', async () => {
+  fence(false);
+  const f = fixture({ checkedOut: false });
+  pumpFor(f);
+  await pumpLandings();
+  assert.equal(landingOf(f.taskId)?.state, 'result_submitted');
+  assert.equal(git(f.repo, 'rev-parse', 'main'), f.a);
+  assert.equal(dbApi.getTask(f.taskId)?.status, 'IN_PROGRESS');
+  fence(true);
+});
+
+test('slot hook: the first launch gets the base bundle and opens the row, later ones start in the clone (Wrong: a mission in a slot without its base, or a landing with no slot)', async () => {
+  const dir = join(ROOT, `hook-${++n}`);
+  const repo = join(dir, 'repo');
+  const slot = join(dir, 'w2');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(slot, { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  const a = commit(repo, 'a.txt', 'a\n');
+  const taskId = randomUUID();
+  const policyFile = (missionId: string, seq: string) => join(dir, `timon-x-mission-${missionId.slice(0, 8)}-${seq}.policy`);
+
+  fence(false);
+  const off = await prepareFencedStart({ id: taskId }, repo, 'main');
+  assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(off.missionId, '1'), slot: 'w2', root: slot }), {});
+  assert.equal(landingOf(taskId), null);
+  assert.equal(existsSync(join(slot, 'in', 'base.bundle')), false);
+
+  fence(true);
+  const start = await prepareFencedStart({ id: taskId }, repo, 'main');
+  assert.equal(start.baseSha, a);
+  assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(start.missionId, '1'), slot: 'w2', root: slot }), {});
+  assert.ok(existsSync(join(slot, 'in', 'base.bundle')));
+  const row = landingOf(taskId);
+  assert.equal(row?.mission_id, start.missionId);
+  assert.equal(row?.slot, 'w2');
+  assert.equal(row?.base_sha, a);
+  // The mission cloned its base: the next turn starts there.
+  git(dir, 'clone', '-q', '--branch', 'main', join(slot, 'in', 'base.bundle'), join(slot, 'repo'));
+  assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(start.missionId, '2'), slot: 'w2', root: slot }), { cwd: join(slot, 'repo') });
+  // Any other launch (no mission unit, an unknown mission) starts in the slot root.
+  assert.deepEqual(fencedSlotLaunch({ policyFile: join(dir, 'timon-script-abc.policy'), slot: 'w2', root: slot }), {});
+  assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(randomUUID(), '3'), slot: 'w2', root: slot }), {});
+});

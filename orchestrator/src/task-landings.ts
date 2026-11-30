@@ -5,7 +5,8 @@
  * dozens of places. This table lives beside the task: open at mission start,
  * submit on `task done --merged-sha`, resume through import → land. Created
  * here on first use (same pattern as operator-scripts), never in db.ts.
- * Not wired yet: the landing pump and kanban routes use it from Teil B on.
+ * The kanban routes submit, `landing-pump.ts` imports and lands, the
+ * dispatcher opens a row when a fenced mission takes its slot.
  */
 import { db } from './db.js';
 
@@ -70,7 +71,8 @@ export function openLanding(row: Pick<TaskLanding, 'task_id' | 'mission_id' | 's
       state = 'result_submitted',
       reason = NULL,
       landed_sha = NULL,
-      attempts = 0,
+      -- Kept: a start after a base move is its retry, and the second move blocks the task.
+      attempts = task_landings.attempts,
       updated_at = excluded.updated_at
   `).run(row.task_id, row.mission_id, row.slot, row.base_branch, row.base_sha, now);
 }
@@ -137,4 +139,20 @@ export function landingsToResume(): TaskLanding[] {
        OR (state = 'result_submitted' AND result_sha IS NOT NULL)
     ORDER BY updated_at ASC
   `).all() as Row[]).map(fromRow);
+}
+
+/**
+ * A submitted result the landing pump still owns: the task stays IN_PROGRESS
+ * while its mission is gone, and nothing else may close or requeue it.
+ */
+export function landingHolds(taskId: string): boolean {
+  const row = landingOf(taskId);
+  return !!row && row.result_sha !== null && row.state !== 'landed';
+}
+
+/** Rows whose mission id starts with `prefix` (a launch unit names 8 characters of it). */
+export function landingsOfMissionPrefix(prefix: string): TaskLanding[] {
+  ensure();
+  if (!/^[0-9a-f-]{1,64}$/i.test(prefix)) return [];
+  return (db.prepare('SELECT * FROM task_landings WHERE mission_id LIKE ?').all(`${prefix.toLowerCase()}%`) as Row[]).map(fromRow);
 }
