@@ -105,9 +105,10 @@ export interface WindowsAccountFence extends HostFence {
   resolve(requestId: string): WinfenceResolved;
   /**
    * Whether `slot`'s broker confirms the job of `requestId` empty: `exited`
-   * (recorded only after its wait saw `ActiveProcesses = 0`) and `failed` (a
-   * start that never resumed its child) are; a job it never saw had no
-   * process. `killed` is not: the broker records it before the job drains.
+   * / `failed`, or `killed` with `empty=yes` (set once wait saw
+   * `ActiveProcesses = 0`). A job it never saw had no process. `killed`
+   * without `empty=yes` still holds the slot: the broker records killed
+   * before the job drains.
    */
   jobState(slot: WorkerSlotId, requestId: string): JobEmptiness;
   /** The launch of `policyFile` is over: its slot goes back to the allocator. */
@@ -185,7 +186,7 @@ function hullLine(run: HullRun): string {
 }
 
 const STATUS_LINE = /^status state=(ready|out_of_job) running=\d+ known=\d+ write-guard=(on|off)\r?$/m;
-const JOB_LINE = /^job request=(\S+) state=(unknown|running|exited|killed|failed) code=(\d*) fresh=(yes|no)\r?$/m;
+const JOB_LINE = /^job request=(\S+) state=(unknown|running|exited|killed|failed) code=(\d*) fresh=(?:yes|no)(?: empty=(yes|no))?\r?$/m;
 
 /** `client probe`, read as the launcher probe `deriveWindowsFenceStatus` expects. */
 function parseHullProbe(run: HullRun): WinfenceProbe {
@@ -365,7 +366,11 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
       const resolved = resolveIn(slot, requestId);
       if (resolved.kind === 'unreachable') return 'unreachable';
       if (resolved.kind === 'never-seen') return 'empty';
-      return resolved.entry.state === 'exited' || resolved.entry.state === 'failed' ? 'empty' : 'running';
+      const { state, empty } = resolved.entry;
+      if (state === 'exited' || state === 'failed') return 'empty';
+      // Killed is recorded before the job drains; only empty=yes frees the slot.
+      if (state === 'killed' && empty === true) return 'empty';
+      return 'running';
     },
 
     release(policyFile) {
@@ -386,6 +391,15 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
     const match = run.status === 0 ? JOB_LINE.exec(run.stdout) : null;
     if (!match || match[1] !== requestId) return { kind: 'unreachable', reason: hullLine(run) };
     if (match[2] === 'unknown') return { kind: 'never-seen' };
-    return { kind: 'known', entry: { state: match[2] as WinfenceJobState, code: match[3] === '' ? null : Number(match[3]) } };
+    const emptyField = match[4];
+    const empty = emptyField === 'yes' ? true : emptyField === 'no' ? false : undefined;
+    return {
+      kind: 'known',
+      entry: {
+        state: match[2] as WinfenceJobState,
+        code: match[3] === '' ? null : Number(match[3]),
+        ...(empty === undefined ? {} : { empty }),
+      },
+    };
   }
 }

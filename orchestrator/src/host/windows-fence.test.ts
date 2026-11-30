@@ -343,3 +343,46 @@ test('a hull refusal reads as a fence failure, a lost answer and the child\'s ow
   assert.equal(fenceWitnessFailure('windows-account', { ran: true, status: 0, stderr: '' }), null);
   assert.equal(fenceWitnessFailure('windows-account', { ran: true, status: WINFENCE_CLIENT_EXIT.outcomeUnknown, stderr: line }), null);
 });
+
+test('jobState: killed with empty=yes is empty; killed with empty=no stays running (wrong: a stop frees the slot before the job drains)', () => {
+  // Wrong: state=killed alone frees the slot while descendants may still run.
+  hullAnswer = (args) => {
+    if (args.at(-2) !== 'resolve') return READY_STATUS;
+    const id = args.at(-1)!;
+    return {
+      status: 0,
+      stdout: `job request=${id} state=killed code=143 fresh=no empty=yes\n`,
+      stderr: '',
+    };
+  };
+  const fence = createWindowsAccountFence(deps());
+  assert.equal(fence.jobState('w1', 'm-stop:drained'), 'empty');
+
+  hullAnswer = (args) => {
+    if (args.at(-2) !== 'resolve') return READY_STATUS;
+    const id = args.at(-1)!;
+    return {
+      status: 0,
+      stdout: `job request=${id} state=killed code=143 fresh=no empty=no\n`,
+      stderr: '',
+    };
+  };
+  assert.equal(createWindowsAccountFence(deps()).jobState('w1', 'm-stop:draining'), 'running');
+});
+
+test('jobState: a line without empty= still parses (exited → empty, killed → running) (wrong: old brokers make resolve unreachable)', () => {
+  // Wrong: requiring empty= breaks resolve against an older hull line, and the slot fails.
+  hullAnswer = (args) => {
+    if (args.at(-2) !== 'resolve') return READY_STATUS;
+    const id = args.at(-1)!;
+    return { status: 0, stdout: `job request=${id} state=exited code=0 fresh=no\n`, stderr: '' };
+  };
+  assert.equal(createWindowsAccountFence(deps()).jobState('w1', 'm-old:exited'), 'empty');
+
+  hullAnswer = (args) => {
+    if (args.at(-2) !== 'resolve') return READY_STATUS;
+    const id = args.at(-1)!;
+    return { status: 0, stdout: `job request=${id} state=killed code=143 fresh=no\n`, stderr: '' };
+  };
+  assert.equal(createWindowsAccountFence(deps()).jobState('w1', 'm-old:killed'), 'running');
+});

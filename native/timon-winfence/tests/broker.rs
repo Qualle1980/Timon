@@ -246,7 +246,10 @@ impl Scratch {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let line = text(&self.client(&["resolve", id]).stdout);
-            if !line.contains("state=running") || Instant::now() > deadline {
+            // Killed is set before the job drains; wait for empty=yes (or a non-killed finish).
+            let still_holds = line.contains("state=running")
+                || (line.contains("state=killed") && !line.contains("empty=yes"));
+            if !still_holds || Instant::now() > deadline {
                 return line;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -390,12 +393,12 @@ fn a_lost_launch_answer_resolves_to_the_same_job() {
         // Closed here: the answer was never read.
     }
     let line = s.resolve_until_done("m-9:lost");
-    assert_eq!(line.trim(), "job request=m-9:lost state=killed code=143 fresh=no", "the broker did not end the job of the vanished client");
+    assert_eq!(line.trim(), "job request=m-9:lost state=killed code=143 fresh=no empty=yes", "the broker did not end the job of the vanished client");
     let again = s.client(&["launch", &req]);
     assert_eq!(again.status.code(), Some(70), "{}", text(&again.stderr));
     assert_eq!(text(&s.client(&["probe"]).stdout).trim(), "status state=ready running=0 known=1 write-guard=off");
     // An id the broker never saw: unknown, so starting it is safe.
-    assert_eq!(text(&s.client(&["resolve", "m-9:never"]).stdout).trim(), "job request=m-9:never state=unknown code= fresh=no");
+    assert_eq!(text(&s.client(&["resolve", "m-9:never"]).stdout).trim(), "job request=m-9:never state=unknown code= fresh=no empty=yes");
 }
 
 #[test]
@@ -413,7 +416,7 @@ fn when_the_hull_dies_the_broker_ends_the_job() {
     hull.kill().unwrap();
     hull.wait().unwrap();
     let line = s.resolve_until_done("m-3:hull");
-    assert_eq!(line.trim(), "job request=m-3:hull state=killed code=143 fresh=no");
+    assert_eq!(line.trim(), "job request=m-3:hull state=killed code=143 fresh=no empty=yes");
 }
 
 #[test]
@@ -429,7 +432,7 @@ fn kill_ends_a_running_job_and_its_hull_ends_with_the_kill_code() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let k = s.client(&["kill", "m-4:kill"]);
-    assert_eq!(text(&k.stdout).trim(), "job request=m-4:kill state=killed code=143 fresh=no", "{}", text(&k.stderr));
+    assert_eq!(text(&k.stdout).trim(), "job request=m-4:kill state=killed code=143 fresh=no empty=no", "{}", text(&k.stderr));
     let out = hull.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(143), "{}", text(&out.stderr));
 }
@@ -658,7 +661,7 @@ fn the_hull_checks_the_broker_before_it_says_a_word() {
         assert!(text(&out.stderr).contains("failed the check"), "{what}: {}", text(&out.stderr));
     }
     // None of them sent the launch.
-    assert_eq!(text(&s.client(&["resolve", "m-12:x"]).stdout).trim(), "job request=m-12:x state=unknown code= fresh=no");
+    assert_eq!(text(&s.client(&["resolve", "m-12:x"]).stdout).trim(), "job request=m-12:x state=unknown code= fresh=no empty=yes");
 }
 
 #[test]
