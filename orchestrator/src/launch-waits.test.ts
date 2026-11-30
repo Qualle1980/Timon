@@ -31,6 +31,29 @@ test('on Windows warn says UNFENCED with the next step, block says the runs wait
   assert.match(block, /^Unattended runs on Windows wait, because .*\. Next step: start them yourself from the app/);
 });
 
+test('stale binding → block sentence with reason and next step (wrong: drift opens the unprotected path)', () => {
+  const lines = launchWaitLines({
+    platform: 'win32',
+    windows: 'block',
+    deferrals: [],
+    fenceStale: {
+      reason: 'the Windows build changed (binding 26100, now 26200)',
+      nextStep: 'Run `timon doctor --accept-winfence` after the self-test passes, or re-run provision-winfence.ps1 if accounts changed',
+    },
+  });
+  assert.match(lines.unattended ?? '', /stale.*26100.*26200.*Next step: Run `timon doctor --accept-winfence`/s);
+});
+
+test('binding carried to a new build shows a doctor sentence', () => {
+  const lines = launchWaitLines({
+    platform: 'win32',
+    windows: 'block',
+    deferrals: [],
+    bindingCarried: 'The Windows fence readiness binding was carried to Windows build 26200 after a green self-test (was 26100). Next step: none; unattended runs stay blocked until the fence is ready.',
+  });
+  assert.match(lines.fenceNote ?? '', /carried to Windows build 26200/);
+});
+
 test('timon doctor prints the transition and every deferral under UNATTENDED WORK', () => {
   recordLaunchDeferral({ subjectKind: 'script', subjectId: 'trigger-xyz#0', code: 'fence_unavailable', reason: 'No fence here.', nextStep: 'Set it up.' });
   try {

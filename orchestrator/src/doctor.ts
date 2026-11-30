@@ -362,7 +362,9 @@ export function missionIsolationNow(cfg: TimonConfig = config()): ReturnType<typ
     launcher: host.isolation?.launcher ?? null,
     maskedPaths: configured === 'off' ? 0 : resolveIsolation(cfg, { timonHome: TIMON_HOME }).deny.length,
   });
-  const waits = launchWaitLines({ platform: process.platform, windows: windowsUnattendedMode(), deferrals: currentDeferrals() });
+  // P16d-8: the probe above (hostFenceStatus) left the fence's drift verdict; a stale binding gets its own sentence.
+  const stale = (host.fence as { staleBinding?: () => { reason: string; nextStep: string } | null } | null | undefined)?.staleBinding?.() ?? null;
+  const waits = launchWaitLines({ platform: process.platform, windows: windowsUnattendedMode(), deferrals: currentDeferrals(), fenceStale: stale });
   return { ...now, report: { ...now.report, ...waits } };
 }
 
@@ -372,20 +374,36 @@ function currentDeferrals(): LaunchDeferral[] {
 }
 
 /**
- * P16a (F2, "Entscheidung Uebergang"): what unattended work does on this
- * machine and what waits, one sentence each with the reason and the next
- * step, for `timon doctor` and the Security card. On Windows the transition
- * setting `TIMON_WINDOWS_UNATTENDED` is said in either value.
+ * P16a / P16d-8 (F2): what unattended work does on this machine and what
+ * waits, one sentence each with the reason and the next step, for
+ * `timon doctor` and the Security card. On Windows the transition setting
+ * `TIMON_WINDOWS_UNATTENDED` is said in either value; a stale binding gets
+ * its own sentence so drift never opens the unprotected path silently.
  */
 export function launchWaitLines(input: {
   platform: NodeJS.Platform;
   windows: WindowsUnattended;
   deferrals: readonly Pick<LaunchDeferral, 'subject_kind' | 'subject_id' | 'reason' | 'next_step'>[];
-}): { unattended: string | null; deferrals: string[] } {
-  const unattended = input.platform !== 'win32' ? null : input.windows === 'warn'
-    ? `${WINDOWS_UNPROTECTED_LABEL}: unattended runs on Windows start without a fence, because the Windows worker fence is not set up yet (TIMON_WINDOWS_UNATTENDED=warn). Next step: set TIMON_WINDOWS_UNATTENDED=block to hold them back until it is.`
-    : 'Unattended runs on Windows wait, because the Windows worker fence is not set up yet (TIMON_WINDOWS_UNATTENDED=block). Next step: start them yourself from the app, or set TIMON_WINDOWS_UNATTENDED=warn to let them run unprotected.';
-  return { unattended, deferrals: input.deferrals.map((d) => deferralSentence(d)) };
+  /** Present when deriveWindowsFenceStatus reports `fence_stale`. */
+  fenceStale?: { reason: string; nextStep: string } | null;
+  /** Set after carryBindingToNewBuild rewrote the binding for a new build. */
+  bindingCarried?: string | null;
+}): { unattended: string | null; deferrals: string[]; fenceNote: string | null } {
+  let unattended: string | null = null;
+  if (input.platform === 'win32') {
+    if (input.fenceStale) {
+      unattended = `Unattended runs on Windows wait, because the Windows worker fence binding is stale (${input.fenceStale.reason}). Next step: ${input.fenceStale.nextStep}`;
+    } else if (input.windows === 'warn') {
+      unattended = `${WINDOWS_UNPROTECTED_LABEL}: unattended runs on Windows start without a fence, because the Windows worker fence is not set up yet (TIMON_WINDOWS_UNATTENDED=warn). Next step: set TIMON_WINDOWS_UNATTENDED=block to hold them back until it is.`;
+    } else {
+      unattended = 'Unattended runs on Windows wait, because the Windows worker fence is not set up yet (TIMON_WINDOWS_UNATTENDED=block). Next step: start them yourself from the app, or set TIMON_WINDOWS_UNATTENDED=warn to let them run unprotected.';
+    }
+  }
+  return {
+    unattended,
+    deferrals: input.deferrals.map((d) => deferralSentence(d)),
+    fenceNote: input.bindingCarried ?? null,
+  };
 }
 
 /** What the missing capabilities cost, module by module (see `DoctorReport.modules`). */
@@ -590,8 +608,12 @@ export function formatDoctor(r: DoctorReport): string {
   if (!r.missionIsolation.enforced && r.missionIsolation.launch !== 'refused') {
     lines.push('', 'WARNING:', `  - mission isolation ${r.missionIsolation.message}`);
   }
-  // P16a: unattended work on this machine, and what waits, one sentence each.
-  const waits = [r.missionIsolation.unattended, ...(r.missionIsolation.deferrals ?? [])].filter((line): line is string => !!line);
+  // P16a / P16d-8: unattended work on this machine, and what waits, one sentence each.
+  const waits = [
+    r.missionIsolation.unattended,
+    r.missionIsolation.fenceNote,
+    ...(r.missionIsolation.deferrals ?? []),
+  ].filter((line): line is string => !!line);
   if (waits.length) {
     lines.push('', 'UNATTENDED WORK:');
     for (const line of waits) lines.push(`  - ${line}`);

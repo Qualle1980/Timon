@@ -9,6 +9,8 @@
  * and throw `LaunchRefusedError` before any effect. `launch-inventory.test.ts`
  * holds the list of every place the daemon runs a program.
  */
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { config } from './config/load.js';
 import { dbApi } from './db.js';
 import type { FenceStatus } from './host/fence.js';
@@ -20,15 +22,41 @@ import {
   type LaunchProvenance,
 } from './launch-boundary.js';
 import { accountsFellBackToNone, clearLaunchDeferral, recordLaunchDeferral, type DeferralSubject } from './launch-deferrals.js';
-import { settingStr } from './settings.js';
+import { TIMON_HOME } from './paths.js';
+import { resolve } from './settings.js';
 import { apiAuthRequired } from './users/setup-token.js';
 
 export type WindowsUnattended = 'warn' | 'block';
 
-/** `TIMON_WINDOWS_UNATTENDED`; anything but `block` reads as the default `warn`. */
-export function windowsUnattendedMode(): WindowsUnattended {
+/**
+ * Whether `TIMON_HOME\winfence\binding.json` is present and parseable.
+ * A stale binding still counts: otherwise a Windows update silently opens
+ * the unprotected path (P16d-8).
+ */
+export function defaultBindingPresent(home: string = TIMON_HOME): boolean {
   try {
-    return settingStr('TIMON_WINDOWS_UNATTENDED')?.trim().toLowerCase() === 'block' ? 'block' : 'warn';
+    const file = join(home, 'winfence', 'binding.json');
+    if (!existsSync(file)) return false;
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { brokerSha256?: unknown; windowsBuild?: unknown };
+    return typeof parsed?.brokerSha256 === 'string' && typeof parsed?.windowsBuild === 'string';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `TIMON_WINDOWS_UNATTENDED`: explicit `block` → block; explicit `warn` → warn;
+ * setting empty (registry default): a binding file present → block, else warn.
+ */
+export function windowsUnattendedMode(binding?: () => boolean): WindowsUnattended {
+  try {
+    const resolved = resolve('TIMON_WINDOWS_UNATTENDED');
+    const raw = String(resolved?.value ?? 'warn').trim().toLowerCase();
+    if (resolved && resolved.source !== 'default') {
+      if (raw === 'block') return 'block';
+      if (raw === 'warn') return 'warn';
+    }
+    return (binding ?? (() => defaultBindingPresent()))() ? 'block' : 'warn';
   } catch {
     return 'warn';
   }

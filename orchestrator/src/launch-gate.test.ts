@@ -304,3 +304,40 @@ test('row 1 holds unattended work back once accounts fell back to none, not befo
   accountsFellBackToNone(1);
   assert.equal(accountsFellBackToNone(0), true, 'the last account went away');
 });
+
+// ── P16d-8: default block once a binding exists ─────────────────────────
+
+test('no setting, no binding → warn (wrong: after the merge everything stalls for Ahmad)', async () => {
+  const { windowsUnattendedMode } = await import('./launch-gate.js');
+  const { invalidateSettingsCache } = await import('./settings.js');
+  setSetting('TIMON_WINDOWS_UNATTENDED', null);
+  invalidateSettingsCache();
+  assert.equal(windowsUnattendedMode(() => false), 'warn');
+});
+
+test('no setting, valid binding → block (wrong: fence drops and unattended runs keep starting unprotected)', async () => {
+  const { windowsUnattendedMode } = await import('./launch-gate.js');
+  const { invalidateSettingsCache } = await import('./settings.js');
+  setSetting('TIMON_WINDOWS_UNATTENDED', null);
+  invalidateSettingsCache();
+  assert.equal(windowsUnattendedMode(() => true), 'block');
+});
+
+test('no setting, stale binding → block (wrong: drift opens the unprotected path)', async () => {
+  const { windowsUnattendedMode } = await import('./launch-gate.js');
+  const { invalidateSettingsCache } = await import('./settings.js');
+  setSetting('TIMON_WINDOWS_UNATTENDED', null);
+  invalidateSettingsCache();
+  // A stale binding still counts as "binding present".
+  assert.equal(windowsUnattendedMode(() => true), 'block');
+});
+
+test('explicit setting warn with a valid binding → warn (wrong: Ahmad\'s choice is overwritten)', async () => {
+  const { windowsUnattendedMode } = await import('./launch-gate.js');
+  assert.deepEqual(setSetting('TIMON_WINDOWS_UNATTENDED', 'warn'), { ok: true });
+  try {
+    assert.equal(windowsUnattendedMode(() => true), 'warn');
+  } finally {
+    setSetting('TIMON_WINDOWS_UNATTENDED', null);
+  }
+});

@@ -27,7 +27,8 @@
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { homedir, hostname, userInfo } from 'node:os';
+import { createHash } from 'node:crypto';
+import { homedir, hostname, release as osRelease, userInfo } from 'node:os';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { isLocalDaemonUrl, resolveApiUrl } from './cli-api.mjs';
 import { isBundledNode, packagedLauncher } from './cli-runtime.mjs';
@@ -1207,6 +1208,8 @@ Resources (anti-saturation guard for the machine):
   timon backup status [--json]               state, next run, archives under backups/
   timon doctor [--json]                      binaries, host capabilities, config
   timon doctor --report [--save F]           diagnostic report to paste in a support request
+  timon doctor --accept-winfence [--run-c F] write the Windows fence readiness binding after a green
+                                             self-test (requires Lauf C protocol file; local CLI only)
   timon doctor --browser [--wait S] [--json] does the built-in browser answer? if not, why and the
                                              command that repairs it; waits up to S seconds (exit 1: no)
   timon logs [--desktop|--prompts|--supervisor] [-n N]
@@ -5814,6 +5817,7 @@ async function applyPackagedUpdate({ allowOlder = false } = {}) {
 async function cmdDoctor(argv) {
   if (argv.includes('--report')) return cmdDoctorReport(argv);
   if (argv.includes('--browser')) return cmdDoctorBrowser(argv);
+  if (argv.includes('--accept-winfence')) return cmdAcceptWinfence(argv);
   // A packaged CLI refuses to open data an unapproved update would migrate
   // (db.ts, TODO #535): the findings below, built without the database, still say what to do.
   let doctor;
@@ -5879,6 +5883,65 @@ async function markPackagedForDoctor() {
     const { TIMON_HOME } = await loadDist('paths');
     markPackagedCli(process.env, process.versions, timonVersion(), TIMON_HOME);
   } catch { /* An older build: the report reads the service as a source checkout. */ }
+}
+
+/**
+ * `timon doctor --accept-winfence [--run-c <protocol>]`: run the Windows fence
+ * self-test and write `TIMON_HOME\winfence\binding.json` only when green and a
+ * Lauf C protocol is given. Local CLI under the operator only — never a mission.
+ */
+async function cmdAcceptWinfence(argv) {
+  if (process.env.TIMON_MISSION_ID) {
+    process.stderr.write('timon doctor --accept-winfence: refused from inside a mission (mission token)\n');
+    process.exit(2);
+  }
+  const runC = takeFlag(argv.slice(), 'run-c');
+  let accept;
+  try {
+    accept = await loadDist('host/windows-acceptance');
+  } catch (e) {
+    process.stderr.write(`timon doctor --accept-winfence: ${e.message}\n`);
+    process.exit(1);
+  }
+  const { acceptWinfence, formatAcceptanceProtocol, carryBindingToNewBuild } = accept;
+  const { TIMON_HOME: home } = await loadDist('paths');
+  const { join } = await import('node:path');
+  const manifestPath = join(home, 'winfence', 'manifest.json');
+  const bindingPath = join(home, 'winfence', 'binding.json');
+  const readJson = (file) => {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+  };
+  const deps = {
+    timonHome: () => home,
+    readManifest: () => readJson(manifestPath),
+    readBinding: () => readJson(bindingPath),
+    windowsBuild: () => {
+      const rel = String(osRelease());
+      return rel.split('.')[2] || rel;
+    },
+    protectedPaths: () => [home],
+    sha256File: (path) => {
+      try {
+        return createHash('sha256').update(fs.readFileSync(path)).digest('hex');
+      } catch { return null; }
+    },
+    callerAllowed: () => !process.env.TIMON_MISSION_ID,
+    runCProtocol: runC || null,
+  };
+  // Prefer carrying a build-only drift before a full accept rewrite.
+  const carried = await carryBindingToNewBuild(deps);
+  if (carried.carried) {
+    process.stdout.write(`${carried.reason}\n`);
+    if (carried.doctorLine) process.stdout.write(`${carried.doctorLine}\n`);
+    return;
+  }
+  const result = await acceptWinfence(deps);
+  process.stdout.write(formatAcceptanceProtocol(result.report));
+  if (!result.written) {
+    process.stderr.write(`timon doctor --accept-winfence: ${result.reason || 'binding not written'}\n`);
+    process.exit(1);
+  }
+  process.stdout.write(`binding written: ${bindingPath}\n`);
 }
 
 /**
