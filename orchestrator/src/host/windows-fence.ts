@@ -30,7 +30,7 @@
  */
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { release as osRelease } from 'node:os';
 import { basename, dirname, join, win32 } from 'node:path';
 import { z } from 'zod';
@@ -97,6 +97,8 @@ export interface WindowsAccountFenceDeps {
   /** The Windows build the binding was accepted on (`CurrentBuild`). */
   windowsBuild?(): string;
   systemRoot?(): string;
+  /** Whether a file exists (default: `existsSync`); finds the slot's own copy of a CLI. */
+  fileExists?(path: string): boolean;
   /**
    * The slot allocator (P16d-3, `host/windows-slots.ts`): each launch takes a
    * free slot and `release` gives it back once its broker confirms the job
@@ -298,6 +300,30 @@ export function settleUnknownLaunch(
   return { relaunched: true };
 }
 
+/**
+ * The program a slot runs. A CLI installed in the operator's profile (claude in
+ * `~\.local\bin`, grok in `~\.grok\bin`) is out of the slot's reach by design;
+ * the slot runs its own copy at the same place in its own profile, where its
+ * own login lives. Any other program is left as is.
+ */
+export function slotProgram(
+  cmd: string,
+  operatorProfile: string | undefined,
+  slot: { readonly id: string; readonly account: string; readonly profile: string },
+  fileExists: (path: string) => boolean,
+): string {
+  if (!operatorProfile) return cmd;
+  const own = normalizeWinPath(operatorProfile);
+  const program = normalizeWinPath(cmd);
+  if (!program.toLowerCase().startsWith(`${own.toLowerCase()}${win32.sep}`)) return cmd;
+  const mapped = normalizeWinPath(win32.join(slot.profile, program.slice(own.length + 1)));
+  if (!fileExists(mapped)) {
+    throw new Error(`the worker slot ${slot.id} has no own copy of ${basename(program)} at ${mapped}. `
+      + `Next step: copy it there and log in once as ${slot.account} (runas /user:${slot.account} powershell)`);
+  }
+  return mapped;
+}
+
 /** A request id per launch: the unit, then random, inside the wire's `[A-Za-z0-9:_-]{1,128}`. */
 function requestIdFor(policyFile: string): string {
   const unit = basename(policyFile).replace(/\.[^.]*$/, '').replace(/[^A-Za-z0-9:_-]/g, '_').slice(0, 110) || 'mission';
@@ -326,6 +352,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
   const protectedPaths = deps.protectedPaths ?? (() => [timonHome()]);
   const windowsBuild = deps.windowsBuild ?? defaultWindowsBuild;
   const systemRoot = deps.systemRoot ?? (() => process.env['SystemRoot'] ?? 'C:\\Windows');
+  const fileExists = deps.fileExists ?? existsSync;
 
   /** The manifest and `id`'s slot (default: the first configured slot it provisions), or why there is none. */
   const located = (id?: WorkerSlotId | null): { manifest: WindowsFenceManifest; slot: WindowsFenceManifest['slots'][number] } | string => {
@@ -487,8 +514,9 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         // mission works in its clone, `wN\repo`, once it made one; else the slot root.
         const cwd = slotLaunchHook()?.({ policyFile, slot: slot.id, root }).cwd ?? root;
         const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, {});
+        const program = slotProgram(cmd, env()['USERPROFILE'], slot, fileExists);
         const run: WinfenceRun = {
-          ...windowsJobRun(cmd, args, cwd, basename(policyFile), settings),
+          ...windowsJobRun(program, args, cwd, basename(policyFile), settings),
           requestId,
           env: childEnv,
           rw: [root],

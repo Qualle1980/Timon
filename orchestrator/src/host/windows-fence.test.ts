@@ -195,6 +195,24 @@ test('wrap returns the hull with a request file under run/, which the hull launc
   assert.equal(existsSync(fencePolicyFile(TH, 'unit-shim')), false);
 });
 
+test('a CLI from the operator profile runs as the slot\'s own copy, a missing copy refuses before any request (wrong: the slot is handed a program it cannot read)', () => {
+  const OWN = 'C:\\Users\\timon-w1\\.local\\bin\\claude.exe';
+  const present = new Set([OWN]);
+  const fence = createWindowsAccountFence(deps({ fileExists: (p) => present.has(p) }));
+  const policyFile = fencePolicyFile(TH, 'unit-own-cli');
+  fence.wrap({} as never, 'C:\\Users\\Ahmad\\.local\\bin\\claude.exe', ['-p'], policyFile);
+  assert.equal(decodeWinfenceRun(readFileSync(policyFile), PROTECTED).program, OWN, 'same place in the slot profile, any case of the operator path');
+  // A program outside the operator profile is left as it is.
+  const outside = fencePolicyFile(TH, 'unit-outside');
+  fence.wrap({} as never, CLI, [], outside);
+  assert.equal(decodeWinfenceRun(readFileSync(outside), PROTECTED).program, CLI);
+  // No copy in the slot: a sentence with the next step, no request file.
+  const missing = fencePolicyFile(TH, 'unit-no-copy');
+  assert.throws(() => fence.wrap({} as never, 'C:\\Users\\ahmad\\.grok\\bin\\grok.exe', [], missing),
+    /timon-w1.*\.grok\\bin\\grok\.exe.*runas \/user:timon-w1/s);
+  assert.equal(existsSync(missing), false);
+});
+
 test('the child environment holds no forbidden name and no vault value (wrong: TIMON_HOME, the daemon token or a secret reaches the slot account)', () => {
   const fence = createWindowsAccountFence(deps());
   const policyFile = fencePolicyFile(TH, 'unit-env');
