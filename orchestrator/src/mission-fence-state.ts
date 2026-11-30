@@ -28,10 +28,13 @@
  * when the move happens.
  */
 import { credentialAccountOf } from './backends/host-sign-in.js';
+import type { FenceMechanism } from './host/types.js';
 
 type Live = {
   readonly missionId: string;
   readonly fenced: boolean;
+  /** The fence it runs in; null when unfenced or unknown. */
+  readonly mechanism: FenceMechanism | null;
   readonly account: string | null;
   /** It may write its account's entry in the OS credential store whenever it renews its sign-in. */
   readonly writesAccountCredential: boolean;
@@ -52,6 +55,11 @@ export type MissionFenceAccount = {
   readonly account?: string | null;
   /** A fenced process whose fence leaves the OS credential store writable (`fenceWritesCredentialStore`). */
   readonly credentialStoreWritable?: boolean;
+  /**
+   * The fence's mechanism, for a fenced process (P16d-7): the git host tools
+   * refuse a mission whose clone belongs to a Windows worker account.
+   */
+  readonly mechanism?: FenceMechanism | null;
 };
 
 /** Records how `owner`, the process just launched for `missionId`, was launched. */
@@ -59,6 +67,7 @@ export function recordMissionFence(missionId: string, owner: object, fenced: boo
   const account = on.account ?? null;
   processes.set(owner, {
     missionId, fenced, account,
+    mechanism: fenced ? on.mechanism ?? null : null,
     writesAccountCredential: account !== null && (!fenced || on.credentialStoreWritable === true),
   });
   latest.set(missionId, owner);
@@ -74,6 +83,12 @@ export function forgetMissionFence(missionId: string, owner: object): void {
 export function missionFenced(missionId: string): boolean {
   const owner = latest.get(missionId);
   return owner ? processes.get(owner)?.fenced === true : false;
+}
+
+/** The fence mechanism of the mission's current process; null when unfenced or unknown. */
+export function missionFenceMechanism(missionId: string): FenceMechanism | null {
+  const owner = latest.get(missionId);
+  return owner ? processes.get(owner)?.mechanism ?? null : null;
 }
 
 /**
@@ -111,12 +126,29 @@ export function accountCredentialHold(account: string, missionId: string): 'unfe
   return null;
 }
 
+/** What a one-shot launch learnt about the fence (`MissionFenceOutcome`, kept structural here). */
+export type OneShotFence =
+  | { readonly state: 'fenced'; readonly mechanism: FenceMechanism; readonly credentialStoreWritable: boolean }
+  | { readonly state: 'unfenced' }
+  | null;
+
 /**
- * A one-shot prompt's process (`summary.ts`, `session-one-shot.ts`): never fenced, recorded
- * with its account in the tick of its spawn and forgotten when it closes.
+ * A one-shot prompt's process (`summary.ts`, `session-one-shot.ts`), recorded with its
+ * account in the tick of its spawn and forgotten when it closes. Fenced when unattended
+ * and a fence was ready; unfenced when attended or under the Windows `warn`
+ * transition, and then it may write the account's keychain entry.
  */
-export function recordOneShotProcess(missionId: string, backendName: string, proc: { once(event: 'close', listener: () => void): unknown }): void {
-  recordMissionFence(missionId, proc, false, { account: credentialAccountOf(backendName) });
+export function recordOneShotProcess(
+  missionId: string,
+  backendName: string,
+  proc: { once(event: 'close', listener: () => void): unknown },
+  fence: OneShotFence = null,
+): void {
+  const fenced = fence?.state === 'fenced';
+  recordMissionFence(missionId, proc, fenced, {
+    account: credentialAccountOf(backendName),
+    ...(fence?.state === 'fenced' ? { credentialStoreWritable: fence.credentialStoreWritable, mechanism: fence.mechanism } : {}),
+  });
   proc.once('close', () => forgetMissionFence(missionId, proc));
 }
 

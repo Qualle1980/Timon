@@ -31,6 +31,7 @@ import { killProcessTree } from './host/kill-tree.js';
 import { stderrExcerpt } from './agent.js';
 import { redactText } from './secrets/redact.js';
 import { recordOneShotProcess } from './mission-fence-state.js';
+import type { MissionFenceOutcome } from './resources.js';
 
 /** How long a stopped agent gets to exit on SIGTERM before SIGKILL. */
 const STOP_GRACE_MS = 2_000;
@@ -43,8 +44,12 @@ export type SessionOneShotArgs = {
   readonly spawnOpts: BuildSpawnOpts;
   /** What `buildSealedSpawn` returned for this launch. */
   readonly spec: SpawnResult;
-  /** What actually starts (P16a-2): the command `fenceMissionCommand` wrapped in summary.ts, or `spec` itself. */
-  readonly launch?: { readonly cmd: string; readonly args: readonly string[] };
+  /**
+   * What actually starts (P16a-2, P16d-7): the command `fenceMissionCommand` wrapped in summary.ts,
+   * in a Windows job unless the worker hull carries one (`confineOneShot`), or `spec` itself.
+   * `fence` is what the fence made of it: the record of the process says whether it is fenced.
+   */
+  readonly launch?: { readonly cmd: string; readonly args: readonly string[]; readonly fence?: MissionFenceOutcome | null };
   readonly env: NodeJS.ProcessEnv;
   /** Handshake + `session/new` + model, from the spawn. */
   readonly openTimeoutMs: number;
@@ -56,7 +61,7 @@ export type SessionOneShotArgs = {
   readonly beforePrompt?: () => void;
   /** Sees every normalized event of the session first (summary.ts records a usage limit from it). */
   readonly onEvent?: (ev: NormalizedEvent) => void;
-  /** Seal and scratch folder of the launch; called more than once, so idempotent. */
+  /** Seal, scratch folder, Windows job and fence slot of the launch; called more than once, so idempotent. */
   release(): void;
 };
 
@@ -113,8 +118,9 @@ export async function runSessionOneShot(args: SessionOneShotArgs): Promise<strin
     args.release();
     throw err;
   }
-  // Never fenced: on an account, it may rewrite the account's keychain entry, which no move may then delete.
-  recordOneShotProcess(spawnOpts.missionId, backend.name, proc);
+  // Recorded as launched (`launch.fence`): unfenced, on an account, it may rewrite the account's
+  // keychain entry, which no move may then delete.
+  recordOneShotProcess(spawnOpts.missionId, backend.name, proc, args.launch?.fence ?? null);
   // Again once the streams are closed: an agent stopped mid-write may still have
   // been writing in its folder when the first release removed it.
   proc.once('close', () => args.release());

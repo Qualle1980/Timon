@@ -31,6 +31,7 @@ import { bus } from '../bus.js';
 import { contextResultsEnabled } from '../context/mode.js';
 import { createContextResultStore, createResultSnapshotQueue, type ContextResultStore, type ResultSnapshotQueue } from '../context/result-store.js';
 import { db, dbApi } from '../db.js';
+import { missionFenceMechanism } from '../mission-fence-state.js';
 import { TIMON_HOME, WORKSPACE_DIR } from '../paths.js';
 import { systemEnv } from '../secrets/env.js';
 import { redactText } from '../secrets/redact.js';
@@ -242,10 +243,15 @@ export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTool
     };
   };
 
+  // P16d-7: a mission fenced in a Windows worker account gets no git tool (git-run.ts).
+  const workerAccount = (missionId: string) =>
+    (missionFenceMechanism(missionId) === 'windows-account' ? { fenceMechanism: 'windows-account' as const } : {});
+
   const gitCtx = (missionId: string) => {
     const m = missionContext(missionId);
     return {
       env,
+      ...workerAccount(missionId),
       ...(m.taskWorktree ? {
         taskWorktree: true as const,
         timonHome: realOrSelf(TIMON_HOME),
@@ -274,8 +280,9 @@ export function missionHostTools(opts: MissionHostToolsOptions): MissionHostTool
     protectedBranches: (id) => missionContext(id).protectedBranches ?? [],
     forMission: (id) => {
       const m = missionContext(id);
-      if (!m.taskWorktree) return {};
+      if (!m.taskWorktree) return workerAccount(id);
       return {
+        ...workerAccount(id),
         taskWorktree: true,
         timonHome: realOrSelf(TIMON_HOME),
         ...(m.taskSourceRepo ? { taskSourceRepo: m.taskSourceRepo } : {}),

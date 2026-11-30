@@ -2665,6 +2665,7 @@ async function spawnMissionProcess(
   recordMissionFence(missionId, proc, launch.fence?.state === 'fenced', {
     account: credentialAccountOf(backend.name),
     credentialStoreWritable: launch.fence?.state === 'fenced' && launch.fence.credentialStoreWritable,
+    mechanism: launch.fence?.state === 'fenced' ? launch.fence.mechanism : null,
   });
   // P16a: an unattended run without a fence (Windows `warn`) says UNFENCED in its thread.
   noteUnprotectedLaunch(missionId, launch.fence);

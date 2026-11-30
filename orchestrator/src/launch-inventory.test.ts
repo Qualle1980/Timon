@@ -30,9 +30,9 @@ const INVENTORY: Record<string, Cls> = {
   // ── Z: agent processes and programs an agent may have written ──────────
   'src/agent.ts': 'Z', // mission CLI (wrapMissionLaunch), turns (gateTurn)
   'src/resources.ts': 'Z', // fenceMissionCommand itself, probe of the scope wrapper
-  'src/summary.ts': 'Z', // one-shot CLI (memory jobs, titles, summaries)
-  'src/session-one-shot.ts': 'Z', // one-shot through a session driver, launched by summary.ts
-  'src/pr-open.ts': 'Z', // the repository's own check-public-tree script (repo-script)
+  'src/summary.ts': 'Z', // one-shot CLI (memory jobs, titles, summaries); Windows job + slot release via launch-confine.ts
+  'src/session-one-shot.ts': 'Z', // one-shot through a session driver, launched (fenced, job, release) by summary.ts
+  'src/pr-open.ts': 'Z', // the repository's own check-public-tree script (repo-script); job + slot release via launch-confine.ts
   'src/triggers/script-run.ts': 'Z', // approved trigger scripts (F1)
   'src/workflows/engine.ts': 'Z', // workflow script nodes (F1)
   // ── O: operator paths, a person's own session ──────────────────────────
@@ -129,7 +129,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/host/windows-fence.ts': 'S', // the worker hull's probe/resolve with fixed arguments; a mission goes through fenceMissionCommand
   'src/host/windows-bundle.ts': 'S', // the daemon's own git (bundle create/verify/fetch) with the neutral -c, never mission code
   // ── R: refused for fenced missions ─────────────────────────────────────
-  'src/host-tools/tools/git-run.ts': 'R', // refused for windows-account (P16d)
+  'src/host-tools/tools/git-run.ts': 'R', // refused for windows-account missions before any exec (P16d-7, fenceMechanism)
 };
 
 const SRC = fileURLToPath(new URL('.', import.meta.url));
