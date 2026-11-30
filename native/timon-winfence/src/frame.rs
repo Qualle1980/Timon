@@ -25,6 +25,8 @@ const MAX_DETAIL_BYTES: usize = 512;
 enum Count {
     One,
     Many,
+    /// Absent on older writers; at most one when present.
+    Optional,
 }
 
 /// kind, keys in order, raw data follows
@@ -42,7 +44,8 @@ const KINDS: &[Spec] = &[
     ("stdin-eof", &[], false),
     // broker -> client
     ("status", &[("state", Count::One), ("running", Count::One), ("known", Count::One), ("write-guard", Count::One)], false),
-    ("job", &[("request", Count::One), ("state", Count::One), ("code", Count::One), ("fresh", Count::One)], false),
+    // `empty` is optional so the golden fixture and older brokers still decode.
+    ("job", &[("request", Count::One), ("state", Count::One), ("code", Count::One), ("fresh", Count::One), ("empty", Count::Optional)], false),
     ("jobs", &[("job", Count::Many)], false),
     ("error", &[("code", Count::One), ("detail", Count::One)], false),
     ("stdout", &[], true),
@@ -130,7 +133,7 @@ fn value_ok(kind: &str, key: &str, v: &str) -> bool {
         ("job", "state") => JOB_STATES.contains(&v),
         ("status", "running") | ("status", "known") => decimal_ok(v, 65535),
         ("status", "write-guard") => v == "on" || v == "off",
-        ("job", "fresh") => v == "yes" || v == "no",
+        ("job", "fresh") | ("job", "empty") => v == "yes" || v == "no",
         ("job", "code") => v.is_empty() || decimal_ok(v, u32::MAX as u64),
         ("exit", "code") => decimal_ok(v, u32::MAX as u64),
         ("error", "code") => ERROR_CODES.contains(&v),
@@ -159,6 +162,9 @@ fn check(frame: &Frame) -> Result<(), FrameError> {
         }
         if *count == Count::One && got != 1 {
             return fail("wire_malformed", format!("{}: expected {key}", frame.kind));
+        }
+        if *count == Count::Optional && got > 1 {
+            return fail("wire_malformed", format!("{}: repeated {key}", frame.kind));
         }
     }
     if i != frame.fields.len() {
@@ -243,13 +249,16 @@ pub fn decode_body(body: &[u8]) -> Result<Frame, FrameError> {
             }
             let save = pos;
             let k = next_field(&mut pos)?;
-            if k != *key || (*count == Count::One && frame.fields.iter().any(|(fk, _)| fk == key)) {
+            if k != *key
+                || ((*count == Count::One || *count == Count::Optional)
+                    && frame.fields.iter().any(|(fk, _)| fk == key))
+            {
                 pos = save;
                 break;
             }
             let v = next_field(&mut pos)?;
             frame.fields.push((k, v));
-            if *count == Count::One {
+            if *count == Count::One || *count == Count::Optional {
                 break;
             }
         }

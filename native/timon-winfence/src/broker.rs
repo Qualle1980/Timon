@@ -114,6 +114,8 @@ pub fn decode_policy(bytes: &[u8]) -> Result<Policy, String> {
 }
 
 /// `ready` or `out_of_job` as the state file says; anything unreadable is out_of_job.
+/// The ledger is never persisted: no job survives a broker restart, so a fresh
+/// ledger answers `unknown` (empty) for every job of the previous run.
 pub fn decode_state(bytes: &[u8]) -> bool {
     if bytes.is_empty() {
         return false;
@@ -174,11 +176,20 @@ fn status(b: &Broker, s: &Shared) -> Frame {
 }
 
 fn job_frame(id: &str, entry: Option<Entry>, fresh: bool) -> Frame {
-    let (state, code) = match entry {
-        None => ("unknown", String::new()),
-        Some(e) => (e.state.name(), e.code.map(|c| c.to_string()).unwrap_or_default()),
+    let (state, code, empty) = match entry {
+        None => ("unknown", String::new(), "yes"),
+        Some(e) => (
+            e.state.name(),
+            e.code.map(|c| c.to_string()).unwrap_or_default(),
+            if e.drained { "yes" } else { "no" },
+        ),
     };
-    Frame::new("job").with("request", id).with("state", state).with("code", code).with("fresh", if fresh { "yes" } else { "no" })
+    Frame::new("job")
+        .with("request", id)
+        .with("state", state)
+        .with("code", code)
+        .with("fresh", if fresh { "yes" } else { "no" })
+        .with("empty", empty)
 }
 
 /// The error code of a failed start: the launcher's own refusal code when it names one.
@@ -483,7 +494,10 @@ impl Broker {
                 };
                 let final_code = {
                     let mut s = self.lock();
+                    // job::wait returns only once ActiveProcesses=0; mark empty even when
+                    // state is already killed (exited() alone would leave drained false).
                     s.ledger.exited(id, code);
+                    s.ledger.drained(id);
                     s.jobs.retain(|(k, _)| k != id);
                     s.ledger.resolve(id).and_then(|e| e.code).unwrap_or(code)
                 };

@@ -63,7 +63,14 @@ fn print_answer(f: &Frame) -> i32 {
     match f.kind.as_str() {
         "status" => println!("status state={} running={} known={} write-guard={}", f.get("state"), f.get("running"), f.get("known"),
             f.get("write-guard")),
-        "job" => println!("job request={} state={} code={} fresh={}", f.get("request"), f.get("state"), f.get("code"), f.get("fresh")),
+        "job" => println!(
+            "job request={} state={} code={} fresh={} empty={}",
+            f.get("request"),
+            f.get("state"),
+            f.get("code"),
+            f.get("fresh"),
+            f.get("empty")
+        ),
         "jobs" => {
             let all = f.all("job");
             println!("jobs {}", all.len());

@@ -451,7 +451,7 @@ export type WinfenceFrame = {
   readonly data: Buffer | null;
 };
 
-type FrameSpec = { readonly keys: ReadonlyArray<readonly [string, 'one' | 'many']>; readonly data: boolean };
+type FrameSpec = { readonly keys: ReadonlyArray<readonly [string, 'one' | 'many' | 'optional']>; readonly data: boolean };
 
 const FRAME_SPECS: Readonly<Record<WinfenceFrameKind, FrameSpec>> = {
   probe: { keys: [], data: false },
@@ -463,7 +463,8 @@ const FRAME_SPECS: Readonly<Record<WinfenceFrameKind, FrameSpec>> = {
   stdin: { keys: [], data: true },
   'stdin-eof': { keys: [], data: false },
   status: { keys: [['state', 'one'], ['running', 'one'], ['known', 'one'], ['write-guard', 'one']], data: false },
-  job: { keys: [['request', 'one'], ['state', 'one'], ['code', 'one'], ['fresh', 'one']], data: false },
+  // `empty` is optional so older brokers and the golden fixture still decode.
+  job: { keys: [['request', 'one'], ['state', 'one'], ['code', 'one'], ['fresh', 'one'], ['empty', 'optional']], data: false },
   jobs: { keys: [['job', 'many']], data: false },
   error: { keys: [['code', 'one'], ['detail', 'one']], data: false },
   stdout: { keys: [], data: true },
@@ -504,7 +505,7 @@ function frameValueOk(kind: WinfenceFrameKind, key: string, v: string): boolean 
     case 'job state': return JOB_STATES.includes(v);
     case 'status running': case 'status known': return decimalOk(v, 65535);
     case 'status write-guard': return v === 'on' || v === 'off';
-    case 'job fresh': return v === 'yes' || v === 'no';
+    case 'job fresh': case 'job empty': return v === 'yes' || v === 'no';
     case 'job code': return v === '' || decimalOk(v, U32_MAX);
     case 'exit code': return decimalOk(v, U32_MAX);
     case 'error code': return (WINFENCE_BROKER_ERROR_CODES as readonly string[]).includes(v);
@@ -529,6 +530,7 @@ function checkFrame(frame: WinfenceFrame): void {
       i++;
     }
     if (count === 'one' && got !== 1) fail('wire_malformed', `${frame.kind}: expected ${key}`);
+    if (count === 'optional' && got > 1) fail('wire_malformed', `${frame.kind}: repeated ${key}`);
   }
   if (i !== frame.fields.length) fail('wire_malformed', `${frame.kind}: unexpected field ${i}`);
   if (spec.data && (frame.data === null || frame.data.length === 0)) fail('wire_malformed', `${frame.kind} needs data`);
@@ -576,12 +578,12 @@ export function decodeWinfenceFrameBody(bodyBytes: Uint8Array): WinfenceFrame {
       if (pos >= bytes.length) break outer;
       const save = pos;
       const k = nextField();
-      if (k !== key || (count === 'one' && fields.some(([fk]) => fk === key))) {
+      if (k !== key || ((count === 'one' || count === 'optional') && fields.some(([fk]) => fk === key))) {
         pos = save;
         break;
       }
       fields.push([k, nextField()]);
-      if (count === 'one') break;
+      if (count === 'one' || count === 'optional') break;
     }
   }
   let data: Buffer | null = null;
@@ -624,7 +626,12 @@ export function splitAllWinfenceFrames(stream: Uint8Array): WinfenceFrame[] {
 export const WINFENCE_LEDGER_CAPACITY = 256;
 
 export type WinfenceJobState = 'running' | 'exited' | 'killed' | 'failed';
-export type WinfenceJobEntry = { readonly state: WinfenceJobState; readonly code: number | null };
+export type WinfenceJobEntry = {
+  readonly state: WinfenceJobState;
+  readonly code: number | null;
+  /** Present when the broker reports job emptiness (`empty=yes|no` on the hull line). */
+  readonly empty?: boolean;
+};
 export type WinfenceLedgerBegin =
   | { readonly kind: 'fresh' } | { readonly kind: 'known'; readonly entry: WinfenceJobEntry } | { readonly kind: 'busy' };
 
