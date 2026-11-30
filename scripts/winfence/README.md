@@ -24,6 +24,7 @@ They share one step list with `planProvision` in
 | `provision-winfence.ps1` | Create group, accounts, folders, ACLs, tasks, manifest |
 | `rotate-winfence-password.ps1` | New passwords + re-register both tasks |
 | `uninstall-winfence.ps1` | Reverse every provision step; refuse on manifest drift |
+| `winfence-slot-cli.ps1` | Copy the agent CLIs into the slot profiles, list their hashes; run again to update |
 
 ## Preview (safe)
 
@@ -46,6 +47,60 @@ Production (real accounts `timon-w1` / `timon-w2`, root `D:\TimonWorkers`):
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\winfence\provision-winfence.ps1 -Apply
 ```
+
+## Slot CLIs (P16d-10)
+
+A slot account reads neither the operator's profile nor a data drive, so each
+slot runs its own copy of every agent CLI from its own profile. Timon maps the
+operator's program onto the copy at launch (`slotProgram`) and refuses with a
+sentence when a slot has none.
+
+| CLI | Operator's program | Copy in the slot profile |
+| --- | --- | --- |
+| claude | `<profile>\.local\bin\claude.exe` | `.local\bin\claude.exe` |
+| grok | `<profile>\.grok\bin\grok.exe` | `.grok\bin\grok.exe` |
+| codex | the native build inside the npm package (`…\vendor\<target>`) | `.local\codex\` (whole folder: `bin\codex.exe`, `codex-path\rg.exe`, `codex-resources`) |
+
+The codex copy is the native build, not the npm launcher: the worker broker
+starts no `.cmd`, and the build needs no Node.
+
+```powershell
+# Preview: lists every file with its SHA-256 and what would happen (copy / update / unchanged).
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\winfence\winfence-slot-cli.ps1
+# Copy or update (admin, operator-run). Also run by provision-winfence.ps1 -Apply.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\winfence\winfence-slot-cli.ps1 -Apply
+```
+
+`-Apply` writes the list to `TIMON_HOME\winfence\slot-cli.json`. After a CLI
+update on the operator's side, run it again: only files whose hash changed are
+replaced.
+
+### Slot sign-in
+
+No sign-in is ever copied into a slot, and Timon never links the operator's own
+sign-in file there. Each slot account signs in once per CLI, with a device code
+confirmed in the browser; `winfence-slot-cli.ps1` prints the exact commands and
+runs none of them:
+
+```text
+runas /user:timon-w1 "C:\Users\timon-w1\.local\bin\claude.exe auth login"
+runas /user:timon-w1 "C:\Users\timon-w1\.grok\bin\grok.exe login --device-auth"
+runas /user:timon-w1 "C:\Users\timon-w1\.local\codex\bin\codex.exe -c cli_auth_credentials_store=\"file\" login --device-auth"
+```
+
+Without the account's password, start the same program and arguments through
+the slot's broker, the way Timon starts a mission (`timon-winfence.exe client
+… launch <request>`); the device code is printed on its output.
+
+codex must keep its sign-in in a file (`cli_auth_credentials_store="file"`,
+`<slot profile>\.codex\auth.json`), grok keeps it in `<slot profile>\.grok\auth.json`.
+A mission of these two gets its own CLI folder inside the slot
+(`<slot>\missions\<mission>\home\<plugin>`), and Timon links the slot's sign-in
+file into it, so a token the CLI refreshes is written to the one file every
+mission of the slot shares. Making that link needs the right to create symbolic
+links (Windows Developer Mode, or an elevated daemon); without it the file is
+copied and the log says so. A slot that never signed in refuses the mission
+with the command above.
 
 ## Shared plan JSON
 

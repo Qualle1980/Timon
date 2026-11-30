@@ -258,8 +258,12 @@ export function exposeSlotSignIn(
 /** One stdio server of a launch, in the neutral shape the daemon composes (`ProviderMcpServer`). */
 export type SlotMcpStdio = { readonly type: 'stdio'; readonly name: string; readonly command: string; readonly args: readonly string[]; readonly env: Readonly<Record<string, string>> };
 
-/** Never written into a configuration in the slot: the servers get the daemon's URL, the mission and its token from their environment. */
-const MCP_ENV_NEVER: ReadonlySet<string> = new Set(['TIMON_HOME', 'TIMON_DAEMON_TOKEN']);
+/**
+ * Never written into a configuration in the slot. `TIMON_HOME` names a folder the slot cannot open;
+ * the mission's token (here: the reference a provider is handed for it) reaches the servers through
+ * the CLI's own environment, so no provider can write it into a file the slot account keeps.
+ */
+const MCP_ENV_NEVER: ReadonlySet<string> = new Set(['TIMON_HOME', 'TIMON_DAEMON_TOKEN', 'TIMON_API_TOKEN']);
 
 const PATH_LIKE = /^[A-Za-z]:[\\/]/;
 
