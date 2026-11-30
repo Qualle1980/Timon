@@ -77,6 +77,8 @@ import {
 } from './backend-fallback.js';
 import { seriesLlmChoice } from './series-service.js';
 import { autoCloseEvidence } from './task-close-evidence.js';
+import { fencedDirective, fencedStartApplies, forgetFencedStart, prepareFencedStart, windowsFenceOn, type FencedStart } from './fenced-landing.js';
+import { landingHolds } from './task-landings.js';
 
 /** Max number of Kanban tasks dispatched IN PARALLEL (bound on
  *  countInProgress, dispatched tasks only). Configurable via
@@ -700,6 +702,32 @@ const worktreeFailures = new Map<string, string>();
 function worktreeFailure(err: unknown): string {
   const e = err as Error & { stderr?: string };
   return ((e.stderr ?? '').trim() || e.message || 'git worktree add failed').slice(-300);
+}
+
+/**
+ * A worker-account start of a code/merge task (P16d-5): the base bundle in
+ * Timon's folder and a pending start for the slot. Same base as a worktree
+ * would take. `none` when the agent works in no repository (no worktree
+ * either, as today); `blocked` (the task blocked with the cause) when the
+ * bundle cannot be made.
+ */
+async function prepareFencedTaskStart(task: TaskRow): Promise<FencedStart | 'none' | 'blocked'> {
+  const cfg = loadConfig(task.agent_name);
+  if (!cfg.cwd || !(await isGitRepo(cfg.cwd))) return 'none';
+  const base = task.base_branch
+    ?? (task.type === 'merge' ? inheritedBase(task) : null)
+    ?? (await currentBranch(cfg.cwd))
+    ?? 'main';
+  let cause: string;
+  try {
+    return await prepareFencedStart(task, cfg.cwd, base);
+  } catch (err) {
+    cause = (err as Error).message.slice(0, 300);
+  }
+  const reason = `No worktree for this ${task.type} task (${cause}). It was not started: in the agent's own `
+    + 'folder it would write to the checkout every agent shares. Fix the cause, then retry the task.';
+  blockTask(task, reason, daemonMessage('task_worktree_unavailable', { type: task.type, cause }));
+  return 'blocked';
 }
 
 export async function resolveWorktree(task: TaskRow): Promise<WorktreeInfo | null> {
@@ -1738,6 +1766,8 @@ async function dispatch(): Promise<void> {
     const rerouted = effectiveAgentName !== task.agent_name;
     const claim = randomUUID();
     let spawnedMission: string | null = null;
+    /** A worker-account start (P16d-5): its mission id and base, decided before the spawn. */
+    let fenced: FencedStart | null = null;
     let claimed = false;
     // Reserved in the same synchronous run as the check above (nothing awaited
     // in between), and only after the routing is resolved: what throws before
@@ -1835,16 +1865,23 @@ async function dispatch(): Promise<void> {
       // types, we resolve the worktree to use. If the agent runs in a
       // worktree, we also inject the timon-worktree skill so it knows
       // where it is and how to commit/cleanup properly.
-      const wt = await resolveWorktree(task);
+      // A worker-account start (P16d-5) gets no worktree of the shared repository:
+      // a bundle of its base, cloned inside its slot, and a landing of its result.
+      if (fencedStartApplies(task)) {
+        const start = await prepareFencedTaskStart(task);
+        if (start === 'blocked') continue;
+        if (start !== 'none') fenced = start;
+      }
+      const wt = fenced ? fenced.worktree : await resolveWorktree(task);
       // A git task the dispatcher could not give a worktree would start in the
       // agent's own folder: the shared checkout every other agent writes to.
       if (await blockIfSharedCheckout(task, wt, effectiveAgentName)) continue;
       // Only the tasks that move a base read it: a detached HEAD reads as null.
-      const activeBranch = wt && (task.type === 'merge' || (task.type === 'code' && task.pipeline === 'code-self'))
+      const activeBranch = wt && !fenced && (task.type === 'merge' || (task.type === 'code' && task.pipeline === 'code-self'))
         ? await currentBranch(wt.sourceRepo)
         : null;
       const baseSkills = ['timon-task', ...taskExtraSkills];
-      if (wt) baseSkills.push('timon-worktree');
+      if (wt && !fenced) baseSkills.push('timon-worktree');
 
       // Night guard: a `code` task scheduled 10pm–8am in a mode that
       // routes prompts to the human UI card (default/acceptEdits/plan)
@@ -1872,8 +1909,10 @@ async function dispatch(): Promise<void> {
         taskId,
         brief,
         attachments,
-        pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
-          worktreeDirective(task, wt, activeBranch, reviewBind?.sha),
+        fenced
+          ? pipelineDirective(task, undefined) + fencedDirective(fenced.worktree.base, fenced.baseSha)
+          : pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
+            worktreeDirective(task, wt, activeBranch, reviewBind?.sha),
       );
       // The gate was read before the worktree was prepared: a commit that
       // landed on the approved branch meanwhile holds the merge here. The close
@@ -1938,6 +1977,8 @@ async function dispatch(): Promise<void> {
           permissionModeOverride: permissionMode,
           explicitResume: null,
           ownerUserId: task.owner_user_id ?? null,
+          // Decided here for a worker-account start: its launch finds its pending base by it.
+          ...(fenced ? { missionId: fenced.missionId } : {}),
           // The task names its mission (`preset`): the list reads the title
           // without the join, and no one-shot is ever asked for it.
           title: task.title,
@@ -1981,6 +2022,7 @@ async function dispatch(): Promise<void> {
       spawned++;
     } catch (err) {
       const msg = (err as Error).message;
+      if (fenced && !spawnedMission) forgetFencedStart(fenced.missionId);
       // The mission runs: what failed is the bookkeeping after it. Handing the
       // task back would start a second one; reconciliation links this one.
       if (spawnedMission) {
@@ -2538,6 +2580,8 @@ export function watchMissionComplete(): () => void {
     // The status set by the agent is authoritative: we only transition
     // non-terminal tasks.
     if (task.status === 'DONE' || task.status === 'BLOCKED') return;
+    // A submitted result waits for its landing (P16d-5): the pump closes the task.
+    if (windowsFenceOn() && landingHolds(task.id)) return;
     // At this point, the mission died WITHOUT the agent closing its task.
     // If it died passively, we qualify the cause instead of posting a
     // silent BLOCKED (indistinguishable from a business block — incident
@@ -2660,6 +2704,8 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
     const m = dbApi.getMission(t.mission_id);
     if (graceMs > 0 && (m?.ended_at ?? 0) > cutoff) continue;
     if (!m) continue;
+    // A submitted result waits for its landing (P16d-5): the pump closes the task.
+    if (windowsFenceOn() && landingHolds(t.id)) continue;
     // A `completed` mission that carries a qualified death cause is a quota
     // death that exited 0 (`finishMission` persisted the cause): the live path
     // blocks it (`ev.reason`), so must this one — DONE would lie.

@@ -22,6 +22,7 @@ import { attachWindowsFence } from './index.js';
 import type { Host } from './types.js';
 import { buildReadinessBinding, type WindowsFenceManifest, type WorkerSlotId } from './windows-fence-manifest.js';
 import { createWindowsAccountFence, type HullRun, type WindowsAccountSettings } from './windows-fence.js';
+import { setSlotChoiceHook } from './windows-slot-launch.js';
 import {
   createWindowsSlots, requiresClone, SLOT_DRAIN_LIMIT_MS, slotWorkspace, windowsSlotsSource,
   type JobEmptiness, type WindowsSlotsDeps, type WindowsSlotsSettings,
@@ -260,6 +261,53 @@ test('the fence launches each mission in the slot the allocator gives, and frees
   slots.settle();
   assert.equal(slots.snapshot().slots.find((s) => s.id === 'w1')?.phase, 'free');
   assert.equal(pipe(fence.wrap({} as never, 'C:\\Tools\\node.exe', [], c).args), 'timon-winfence-w1');
+});
+
+test('the slot choice hook binds a mission to its slot and keeps new missions off bound slots (wrong: a later turn lands in another slot, or a new mission deletes a live clone)', () => {
+  const settings: WindowsAccountSettings = { enabled: true, job: true, jobMemoryMb: 4096, maxProcesses: 64 };
+  const binding = buildReadinessBinding({ manifest: MANIFEST, configProtectedPaths: PROTECTED, taskXmlSha256: {}, acceptancePassedAt: '2026-11-30T01:00:00.000Z' });
+  let fence: ReturnType<typeof createWindowsAccountFence> | null = null;
+  const slots = createWindowsSlots({ settings: () => settings, jobState: (slot, holder) => fence!.jobState(slot, holder) });
+  fence = createWindowsAccountFence({
+    settings: () => settings, timonHome: () => TH, readManifest: () => MANIFEST, readBinding: () => binding,
+    sha256File: () => 'a'.repeat(64), runHull: () => ({ status: 0, stdout: 'status state=ready running=0 known=0 write-guard=off\n', stderr: '' }),
+    env: () => ({ PATH: 'C:\\Windows' }), protectedPaths: () => PROTECTED, windowsBuild: () => '26100', slots,
+  });
+  const pipe = (args: readonly string[]) => args[args.indexOf('--pipe') + 1];
+  const bound = fencePolicyFile(TH, 'choice-bound');
+  const fresh = fencePolicyFile(TH, 'choice-fresh');
+  const other = fencePolicyFile(TH, 'choice-other');
+  setSlotChoiceHook((file) => file === bound ? { only: 'w2' } : file === fresh ? { avoid: ['w1'] } : {});
+  try {
+    assert.equal(pipe(fence.wrap({} as never, 'C:\\Tools\\node.exe', [], bound).args), 'timon-winfence-w2', 'the bound mission takes its own slot, not the first free one');
+    assert.throws(() => fence!.wrap({} as never, 'C:\\Tools\\node.exe', [], fresh), /Windows worker slot/, 'w1 is bound elsewhere, w2 is taken: the new mission waits');
+    assert.equal(existsSync(fresh), false);
+    assert.equal(pipe(fence.wrap({} as never, 'C:\\Tools\\node.exe', [], other).args), 'timon-winfence-w1', 'an unbound launch may still use w1');
+  } finally {
+    setSlotChoiceHook(null);
+  }
+});
+
+test('a bound mission whose slot is taken is refused, not moved (wrong: its turn starts without its clone)', () => {
+  const settings: WindowsAccountSettings = { enabled: true, job: true, jobMemoryMb: 4096, maxProcesses: 64 };
+  const binding = buildReadinessBinding({ manifest: MANIFEST, configProtectedPaths: PROTECTED, taskXmlSha256: {}, acceptancePassedAt: '2026-11-30T01:00:00.000Z' });
+  let fence: ReturnType<typeof createWindowsAccountFence> | null = null;
+  const slots = createWindowsSlots({ settings: () => settings, jobState: (slot, holder) => fence!.jobState(slot, holder) });
+  fence = createWindowsAccountFence({
+    settings: () => settings, timonHome: () => TH, readManifest: () => MANIFEST, readBinding: () => binding,
+    sha256File: () => 'a'.repeat(64), runHull: () => ({ status: 0, stdout: 'status state=ready running=0 known=0 write-guard=off\n', stderr: '' }),
+    env: () => ({ PATH: 'C:\\Windows' }), protectedPaths: () => PROTECTED, windowsBuild: () => '26100', slots,
+  });
+  const first = fencePolicyFile(TH, 'taken-first');
+  const bound = fencePolicyFile(TH, 'taken-bound');
+  setSlotChoiceHook((file) => file === bound ? { only: 'w1' } : {});
+  try {
+    fence.wrap({} as never, 'C:\\Tools\\node.exe', [], first);
+    assert.throws(() => fence!.wrap({} as never, 'C:\\Tools\\node.exe', [], bound), /clone is in w1/);
+    assert.equal(existsSync(bound), false);
+  } finally {
+    setSlotChoiceHook(null);
+  }
 });
 
 test('default off: without host.isolation.windows.enabled the host gets no fence and no admission source (wrong: an install that never opted in has its starts held back by slots)', () => {

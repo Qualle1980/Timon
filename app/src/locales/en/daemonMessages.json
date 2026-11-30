@@ -15,6 +15,11 @@
     "task_deps_unreadable": "The dependencies of this task are unreadable, so nothing proves they are done. Set them again (an empty list if there are none), then unblock this task.",
     "task_dep_missing": "Dependency {depId} does not exist. Remove it from the dependencies of this task, then unblock it.",
     "task_dep_cycle": "The dependencies form a cycle ({path}): none of these tasks can start. Remove one link, then unblock this task.",
+    "task_landing_base_moved": "The base branch {base} moved twice while this result waited to land. Timon stopped integrating it again: update the task's work onto {base}, then move the task back to Pending.",
+    "task_result_taken_over": {
+      "title": "Result taken over as {sha}",
+      "body": "Timon landed the submitted result of task \"{title}\" on {base}."
+    },
     "merge_held_no_verdict": "Merge held: review {reviewId} is DONE but its done_comment carries NO usable verdict (expected a first line `verdict: pass` or `verdict: changes_requested`). Without an explicit verdict there is no merge. Have the review closed again with a verdict, or unblock it by hand after reading the diff.",
     "merge_held_not_approved": "Merge held: review {reviewId} has not approved this code (it is {status}, with no `pass` verdict standing). Wait for it, or address its feedback and run it again.",
     "merge_held_no_branch": "Merge held: no code branch is known for review {reviewId}, so its approval cannot be tied to a commit. Make it depend on the code task it reviews and run it again; if the work is in the base already, mark the merge as merged.",

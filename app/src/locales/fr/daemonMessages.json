@@ -15,6 +15,11 @@
     "task_deps_unreadable": "Les dépendances de cette tâche sont illisibles : rien ne prouve qu’elles sont terminées. Redéfinissez-les (liste vide s’il n’y en a pas), puis débloquez cette tâche.",
     "task_dep_missing": "La dépendance {depId} n’existe pas. Retirez-la des dépendances de cette tâche, puis débloquez-la.",
     "task_dep_cycle": "Les dépendances forment un cycle ({path}) : aucune de ces tâches ne peut démarrer. Retirez un lien, puis débloquez cette tâche.",
+    "task_landing_base_moved": "La branche de base {base} a bougé deux fois pendant que ce résultat attendait son intégration. Timon ne le réintègre plus : remets le travail de la tâche à jour sur {base}, puis repasse la tâche en Pending.",
+    "task_result_taken_over": {
+      "title": "repris sous {sha}",
+      "body": "Timon a intégré le résultat soumis de la tâche « {title} » sur {base}."
+    },
     "merge_held_no_verdict": "Merge retenu : la review {reviewId} est DONE mais son done_comment ne porte AUCUN verdict exploitable (attendu : une première ligne `verdict: pass` ou `verdict: changes_requested`). Sans verdict explicite, pas de merge. Faites clôturer de nouveau la review avec un verdict, ou débloquez la task à la main après avoir lu le diff.",
     "merge_held_not_approved": "Merge retenu : la review {reviewId} n’a pas approuvé ce code (elle est {status}, sans verdict `pass` en vigueur). Attendez-la, ou traitez son retour puis relancez-la.",
     "merge_held_no_branch": "Merge retenu : aucune branche de code n’est connue pour la review {reviewId}, son approbation ne peut donc être liée à aucun commit. Faites-la dépendre de la task de code qu’elle examine puis relancez-la ; si le travail est déjà dans la base, marquez le merge comme mergé.",

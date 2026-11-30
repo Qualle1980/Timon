@@ -45,6 +45,7 @@
 import { reconcileOrphanedTasks, auditMergedTasksWithoutSha } from './dispatcher.js';
 import { reconcileLandedIntegrations, reconcileUnchainedTasks } from './task-chain.js';
 import { reconcileStaleWorktrees } from './worktree-gc.js';
+import { pumpLandings } from './landing-pump.js';
 
 /**
  * When a rule runs.
@@ -127,6 +128,15 @@ const RULES: ReconcileRule[] = [
     // Making it periodic would send the same notification in a loop.
     cadence: 'boot',
     run: auditMergedTasksWithoutSha,
+  },
+  {
+    name: 'fenced-landings',
+    invariant: 'Every result a fenced task submitted is landed, or its task shows why not yet.',
+    // `both`: at boot it resumes a landing a stop cut between import and land;
+    // periodically it retries one that failed (a dirty checkout of the base).
+    // Nothing to do, and nothing read, while the Windows worker fence is off.
+    cadence: 'both',
+    run: pumpLandings,
   },
 ];
 

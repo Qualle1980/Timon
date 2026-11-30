@@ -15,6 +15,11 @@
     "task_deps_unreadable": "Die Abhängigkeiten dieser Aufgabe sind nicht lesbar; daher ist nicht belegt, dass sie erledigt sind. Lege sie erneut fest (eine leere Liste, falls es keine gibt) und entsperre dann diese Aufgabe.",
     "task_dep_missing": "Abhängigkeit {depId} existiert nicht. Entferne sie aus den Abhängigkeiten dieser Aufgabe und entsperre die Aufgabe dann.",
     "task_dep_cycle": "Die Abhängigkeiten bilden einen Zyklus ({path}): Keine dieser Aufgaben kann starten. Entferne eine Verknüpfung und entsperre dann diese Aufgabe.",
+    "task_landing_base_moved": "Der Basis-Branch {base} hat sich zweimal bewegt, während dieses Ergebnis auf das Landen wartete. Timon integriert es nicht noch einmal: Bringe die Arbeit der Aufgabe auf den Stand von {base} und verschiebe die Aufgabe dann zurück nach Pending.",
+    "task_result_taken_over": {
+      "title": "übernommen {sha}",
+      "body": "Timon hat das eingereichte Ergebnis der Aufgabe „{title}“ auf {base} übernommen."
+    },
     "merge_held_no_verdict": "Merge angehalten: Review {reviewId} ist DONE, aber sein done_comment enthält KEIN verwertbares Urteil (erwartet wird in der ersten Zeile `verdict: pass` oder `verdict: changes_requested`). Ohne ausdrückliches Urteil wird nicht gemergt. Lass das Review erneut mit einem Urteil abschließen oder entsperre es nach Prüfung des Diffs von Hand.",
     "merge_held_not_approved": "Merge angehalten: Review {reviewId} hat diesen Code nicht freigegeben (Status {status}, ohne gültiges `pass`-Urteil). Warte darauf oder setze das Feedback um und führe es erneut aus.",
     "merge_held_no_branch": "Merge angehalten: Für Review {reviewId} ist kein Code-Branch bekannt, daher kann seine Freigabe keinem Commit zugeordnet werden. Mache das Review von der geprüften Code-Aufgabe abhängig und führe es erneut aus; ist die Arbeit bereits in der Basis, markiere den Merge als gemergt.",

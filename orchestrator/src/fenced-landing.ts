@@ -1,0 +1,147 @@
+/**
+ * The start of a fenced code/merge mission (P16 §2.5, P16d-5).
+ *
+ * A task that runs as a worker account never gets a worktree of the user's
+ * repository: Timon writes a bundle of its base, the mission clones it inside
+ * its slot, and hands its result back as `out\result.bundle` with
+ * `timon task done --merged-sha` (a submission, `landing-pump.ts` lands it).
+ *
+ * The slot is only known inside the fence's `wrap()`, at the launch itself:
+ * the dispatcher decides the mission id, writes the base bundle into Timon's
+ * own folder and leaves a pending start here; the slot hook (set on import)
+ * copies the bundle into `<slot>\in\` and opens the landing row when the
+ * launch of that mission takes its slot. Every later launch of the mission
+ * starts in its clone, `<slot>\repo`, once it exists.
+ *
+ * Everything here hangs on `host.isolation.windows.enabled`: off, no start is
+ * fenced, no row is opened and the hook answers nothing.
+ */
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { config } from './config/load.js';
+import type { TaskRow } from './db.js';
+import { getHost } from './host/index.js';
+import { createBaseBundle } from './host/windows-bundle.js';
+import { setSlotChoiceHook, setSlotLaunchHook, type SlotChoice, type SlotLaunch } from './host/windows-slot-launch.js';
+import { requiresClone } from './host/windows-slots.js';
+import { TIMON_HOME } from './paths.js';
+import { boundSlotsOfLiveMissions, landingsOfMissionPrefix, openLanding } from './task-landings.js';
+import { WORKTREES_ROOT, type WorktreeInfo } from './worktree.js';
+
+/** `host.isolation.windows.enabled`, read live. */
+export function windowsFenceOn(): boolean {
+  return config().host.isolation.windows.enabled === true;
+}
+
+/** Timon's own folder for the fence's git: base bundles, quarantine, staging repository. */
+export function winfenceGitDir(): string {
+  return join(TIMON_HOME, 'winfence');
+}
+
+/** Timon's own copy of a task's base bundle (`createBaseBundle` writes `base.bundle` there). */
+export function baseBundleDir(taskId: string): string {
+  return join(winfenceGitDir(), 'base', taskId);
+}
+
+/** Whether this task's next start runs as a worker account and so goes through a landing. */
+export function fencedStartApplies(task: Pick<TaskRow, 'type'>): boolean {
+  if (!windowsFenceOn() || !requiresClone(task.type)) return false;
+  if (config().host.isolation.filesystem === 'off') return false;
+  return getHost().fence?.mechanism === 'windows-account';
+}
+
+type PendingStart = { taskId: string; baseBranch: string; baseSha: string; bundle: string };
+
+/** Starts the dispatcher prepared, by mission id, until their launch takes a slot. */
+const pending = new Map<string, PendingStart>();
+
+export type FencedStart = { missionId: string; baseSha: string; worktree: WorktreeInfo };
+
+/**
+ * Writes the base bundle of `base` from `repo` into Timon's own folder and
+ * leaves the start pending for the mission id it returns (to pass to the
+ * spawn). The worktree it returns is an empty folder of Timon's: the daemon's
+ * side of the launch works there, the mission itself in its slot.
+ */
+export async function prepareFencedStart(task: Pick<TaskRow, 'id'>, repo: string, base: string): Promise<FencedStart> {
+  const missionId = randomUUID();
+  const { path: bundle, baseSha } = await createBaseBundle({ repo, baseRef: base, inDir: baseBundleDir(task.id), missionId });
+  const stage = join(WORKTREES_ROOT, `winfence-${task.id}`);
+  mkdirSync(stage, { recursive: true });
+  pending.set(missionId, { taskId: task.id, baseBranch: base, baseSha, bundle });
+  return { missionId, baseSha, worktree: { taskId: task.id, path: stage, branch: base, base, sourceRepo: repo } };
+}
+
+/** A spawn that failed before its launch: its pending start goes. */
+export function forgetFencedStart(missionId: string): void {
+  pending.delete(missionId);
+}
+
+/** `<instance>-mission-<8 chars of the id>-<seq>.policy` (`missionScopeUnit`). */
+const MISSION_UNIT = /-mission-([0-9a-f-]{8})-[0-9a-z]+\.policy$/i;
+
+/**
+ * The slot hook: binds a pending start to the slot its first launch got, and
+ * names the clone as working folder for the later launches. Throws (the
+ * launch is refused, the slot freed) when the base cannot reach the slot.
+ */
+export function fencedSlotLaunch(launch: SlotLaunch): { cwd?: string } {
+  if (!windowsFenceOn()) return {};
+  const unit = MISSION_UNIT.exec(basename(launch.policyFile));
+  if (!unit) return {};
+  const prefix = unit[1]!.toLowerCase();
+  const waiting = [...pending].filter(([id]) => id.toLowerCase().startsWith(prefix));
+  if (waiting.length > 1) throw new Error(`two fenced starts share the mission prefix ${prefix}; the launch is refused, retry it`);
+  if (waiting.length === 1) {
+    const [missionId, start] = waiting[0]!;
+    const inDir = join(launch.root, 'in');
+    mkdirSync(inDir, { recursive: true });
+    copyFileSync(start.bundle, join(inDir, 'base.bundle'));
+    openLanding({ task_id: start.taskId, mission_id: missionId, slot: launch.slot, base_branch: start.baseBranch, base_sha: start.baseSha });
+    pending.delete(missionId);
+    // First launch: the slot root, where the mission clones `repo`.
+    return {};
+  }
+  const rows = landingsOfMissionPrefix(prefix);
+  if (rows.length !== 1) return {};
+  if (rows[0]!.slot !== launch.slot) {
+    console.warn(`[fenced-landing] mission ${rows[0]!.mission_id.slice(0, 8)} cloned in ${rows[0]!.slot} but this launch got ${launch.slot}: it starts in the slot root`);
+    return {};
+  }
+  const clone = join(launch.root, 'repo');
+  return existsSync(clone) ? { cwd: clone } : {};
+}
+
+setSlotLaunchHook(fencedSlotLaunch);
+
+/**
+ * The slot choice hook: a mission with a landing row keeps its slot (its
+ * clone is there); a new fenced start avoids slots whose clone belongs to
+ * another live mission (its brief would delete that `repo`).
+ */
+export function fencedSlotChoice(policyFile: string): SlotChoice {
+  if (!windowsFenceOn()) return {};
+  const unit = MISSION_UNIT.exec(basename(policyFile));
+  if (!unit) return {};
+  const prefix = unit[1]!.toLowerCase();
+  const rows = landingsOfMissionPrefix(prefix);
+  if (rows.length === 1 && rows[0]!.result_sha === null) return { only: rows[0]!.slot };
+  if ([...pending.keys()].some((id) => id.toLowerCase().startsWith(prefix))) {
+    return { avoid: boundSlotsOfLiveMissions() };
+  }
+  return {};
+}
+
+setSlotChoiceHook(fencedSlotChoice);
+
+/** What a fenced mission's brief says instead of the worktree directive. */
+export function fencedDirective(base: string, baseSha: string): string {
+  return '\n\n## Worker slot: base bundle in, result bundle out\n\n'
+    + 'You run as a separate Windows worker account in your own slot folder; the user\'s repository is out of reach, and there is no remote.\n'
+    + `1. On your first turn you start in the slot root. If a \`repo\` folder is left from an earlier mission, delete it. Then run \`git clone --branch ${base} in\\base.bundle repo\` and work in \`repo\` (later turns start there).\n`
+    + `2. Commit your work in \`repo\` on top of ${base} (it was ${baseSha} when this task started). Do not merge into another branch and do not push.\n`
+    + '3. Deliver from `repo`: `git bundle create ..\\out\\result.bundle HEAD`, then '
+    + '`timon task done <TASK_ID> --comment "..." --merged-sha <the FULL sha of HEAD>`.\n'
+    + `Timon imports the bundle, lands it on ${base} and closes the task itself; until then it stays in progress.\n`;
+}
