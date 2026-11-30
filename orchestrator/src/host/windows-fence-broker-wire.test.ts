@@ -58,6 +58,17 @@ test('golden: the file holds exactly the hand-written frames, and encode writes 
   assert.equal(first.subarray(4).toString('utf8'), [WINFENCE_BROKER_HEADER, 'exit', 'code', '0', ''].join('\0'));
 });
 
+test('a status may name who was outside its job, and reads the same without (wrong: the new field breaks every ready broker\'s status, or a second line rides in a value)', () => {
+  const plain = f('status', [['state', 'ready'], ['running', '0'], ['known', '0'], ['write-guard', 'off']]);
+  assert.deepEqual(splitAllWinfenceFrames(encodeWinfenceFrame(plain)), [plain]);
+  const line = 'at=2026-11-30T12:00:00Z pid=4242 created=2026-11-30T11:59:58Z parent=7 session=0 image=C:\\Windows\\System32\\conhost.exe';
+  const named = f('status', [['state', 'out_of_job'], ['running', '0'], ['known', '0'], ['write-guard', 'off'], ['outside', line]]);
+  assert.deepEqual(splitAllWinfenceFrames(encodeWinfenceFrame(named)), [named]);
+  refusal(() => encodeWinfenceFrame(f('status', [...named.fields, ['outside', line]])), 'wire_malformed');
+  refusal(() => encodeWinfenceFrame(f('status', [...plain.fields, ['outside', 'a\nb']])), 'wire_malformed');
+  refusal(() => encodeWinfenceFrame(f('status', [...plain.fields, ['outside', 'x'.repeat(513)]])), 'wire_malformed');
+});
+
 test('size: a frame past 64 KiB is refused when written and when announced (wrong: a 4 GiB prefix makes the reader allocate it)', () => {
   const tooMany = f('jobs', Array.from({ length: 3000 }, (_, i): [string, string] => ['job', `${'x'.repeat(20)}-${i} exited 0`]));
   refusal(() => encodeWinfenceFrame(tooMany), 'too_large');

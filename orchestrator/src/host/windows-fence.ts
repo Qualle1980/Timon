@@ -308,12 +308,36 @@ function parseHullProbe(run: HullRun): WinfenceProbe {
   const match = run.status === 0 ? STATUS_LINE.exec(run.stdout) : null;
   if (!match) return { available: false, answered: false, wire: 0, outerJob: false, reason: `the worker broker did not answer its probe: ${hullLine(run)}` };
   if (match[1] === 'out_of_job') {
+    const who = describeOutside(run.stdout);
     return {
       available: false, answered: true, wire: 1, outerJob: false,
-      reason: 'the worker broker saw a slot process outside its job and refuses launches until the operator resets it',
+      reason: `the worker broker saw a slot process outside its job and refuses launches until the operator resets it${who ? ` (${who})` : ''}`,
     };
   }
   return { available: true, answered: true, wire: 1, outerJob: false };
+}
+
+const OUTSIDE_LINE = /^outside at=(\S+) pid=(\d+) created=(\S+) parent=(\S+) session=(\d+) image=(.+?)\r?$/m;
+const OUTSIDE_FAILED_LINE = /^outside at=(\S+) sweep-failed error=(.+?)\r?$/m;
+const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+/**
+ * The broker's last out-of-job record (P16d-11, native `outside_log.rs`), as a
+ * person reads it in doctor and in the refusal of a launch. The record is
+ * written by the slot account's broker and names a program the slot account
+ * chose: it is shown as data, cut short, and never as the sentence itself.
+ * Null when the broker named none (an older broker, or the record is gone).
+ */
+export function describeOutside(probeOutput: string): string | null {
+  const shown = (text: string, max: number): string => text.replace(/[^\x20-\x7e -￿]|["`]/g, '?').slice(0, max);
+  const time = (text: string): string => (UTC_TIME.test(text) ? text : 'an unknown time');
+  const failed = OUTSIDE_FAILED_LINE.exec(probeOutput);
+  if (failed) return `its look at the slot's processes failed at ${time(failed[1]!)}: "${shown(failed[2]!, 160)}"`;
+  const match = OUTSIDE_LINE.exec(probeOutput);
+  if (!match) return null;
+  const [, at, pid, created, parent, session, image] = match as unknown as [string, string, string, string, string, string, string];
+  const parentText = /^\d+$/.test(parent) ? `parent pid ${parent}` : 'parent unknown';
+  return `last seen at ${time(at)}: "${shown(image, 200)}", pid ${pid}, started ${time(created)}, ${parentText}, session ${session}`;
 }
 
 /** Throws `LaunchOutcomeUnknownError` when the hull's exit code says the launch answer was lost. */

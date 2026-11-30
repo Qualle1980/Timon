@@ -513,6 +513,12 @@ pub struct SECURITY_ATTRIBUTES {
 }
 
 #[repr(C)]
+pub struct FILETIME {
+    pub dwLowDateTime: DWORD,
+    pub dwHighDateTime: DWORD,
+}
+
+#[repr(C)]
 pub struct WTS_PROCESS_INFO_EXW {
     pub SessionId: DWORD,
     pub ProcessId: DWORD,
@@ -540,6 +546,7 @@ extern "system" {
     pub fn CreatePipe(read: *mut HANDLE, write: *mut HANDLE, attributes: *mut SECURITY_ATTRIBUTES, size: DWORD) -> BOOL;
     pub fn QueryFullProcessImageNameW(process: HANDLE, flags: DWORD, name: *mut u16, size: *mut DWORD) -> BOOL;
     pub fn GetCurrentThread() -> HANDLE;
+    pub fn GetProcessTimes(process: HANDLE, creation: *mut FILETIME, exit: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL;
 }
 
 #[link(name = "advapi32")]

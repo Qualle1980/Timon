@@ -40,7 +40,7 @@ use crate::ledger::{Begin, Entry, Ledger, State};
 use crate::pipe::{self, Pipe, ReadError};
 use crate::token::{Sid, Token};
 use crate::wire::{self, Mode, Run};
-use crate::{peer, sweep, token};
+use crate::{outside_log, peer, sweep, token};
 use core::ptr::null_mut;
 use std::io::{Read, Seek, Write};
 use std::os::windows::fs::OpenOptionsExt;
@@ -53,6 +53,8 @@ pub const EXIT_PIPE_TAKEN: i32 = 73;
 pub const EXIT_KILLED: u32 = 143;
 const FILE_SHARE_READ: u32 = 1;
 const LINGER_MS: u32 = 2000;
+/// Processes already written to the out-of-job log (pid and creation time), so each is written once.
+const MAX_LOGGED: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
@@ -151,6 +153,9 @@ struct Shared {
     jobs: Vec<(String, Arc<SendJob>)>,
     out_of_job: bool,
     state_file: std::fs::File,
+    /// The last line of the out-of-job log (src/outside_log.rs), for the operator's `status`.
+    last_outside: Option<String>,
+    logged: Vec<(u32, Option<u64>)>,
 }
 
 pub struct Broker {
@@ -158,6 +163,8 @@ pub struct Broker {
     operator: Sid,
     slot: Sid,
     own_token: Token,
+    /// Where the state file and the out-of-job log live.
+    state_dir: String,
     /// Executable, policy file, state folder: no writable root may reach them.
     protected: Vec<String>,
     shared: Mutex<Shared>,
@@ -168,11 +175,16 @@ unsafe impl Send for Broker {}
 unsafe impl Sync for Broker {}
 
 fn status(b: &Broker, s: &Shared) -> Frame {
-    Frame::new("status")
+    let frame = Frame::new("status")
         .with("state", if s.out_of_job { "out_of_job" } else { "ready" })
         .with("running", s.ledger.running().to_string())
         .with("known", s.ledger.known().to_string())
-        .with("write-guard", if b.policy.write_guard { "on" } else { "off" })
+        .with("write-guard", if b.policy.write_guard { "on" } else { "off" });
+    // Who made the slot out_of_job, when the broker knows: the operator does not read the state folder.
+    match (&s.last_outside, s.out_of_job) {
+        (Some(line), true) if !line.is_empty() => frame.with("outside", outside_log::fit(line)),
+        _ => frame,
+    }
 }
 
 fn job_frame(id: &str, entry: Option<Entry>, fresh: bool) -> Frame {
@@ -288,17 +300,34 @@ impl Broker {
         }
         let allowed: Vec<u32> = s.jobs.iter().flat_map(|(_, j)| sweep::job_pids(j.0.handle)).collect();
         let found = sweep::outside(&self.slot, &allowed);
-        let bad = match &found {
-            Ok(pids) if pids.is_empty() => false,
-            Ok(pids) => {
+        let now = outside_log::now_unix();
+        let (bad, lines) = match &found {
+            Ok(list) if list.is_empty() => (false, Vec::new()),
+            Ok(list) => {
+                let pids: Vec<u32> = list.iter().map(|f| f.pid).collect();
                 eprintln!("timon-winfence broker: out_of_job: processes of the slot run outside its jobs: {pids:?}");
-                true
+                // Each process once: a slot that stays out_of_job is swept at every probe.
+                let fresh: Vec<outside_log::Record> = list.iter().map(outside_log::describe)
+                    .filter(|r| !s.logged.contains(&(r.pid, r.created))).take(outside_log::MAX_RECORDS_PER_SWEEP).collect();
+                s.logged.extend(fresh.iter().map(|r| (r.pid, r.created)));
+                if s.logged.len() > MAX_LOGGED {
+                    let extra = s.logged.len() - MAX_LOGGED;
+                    s.logged.drain(..extra);
+                }
+                (true, fresh.iter().map(|r| outside_log::line(now, r)).collect())
             }
             Err(e) => {
                 eprintln!("timon-winfence broker: out_of_job: the sweep failed: {e}");
-                true
+                // Once per stored state: a sweep that keeps failing would write the same line at every probe.
+                (true, if s.out_of_job { Vec::new() } else { vec![outside_log::failure_line(now, e)] })
             }
         };
+        if let Some(latest) = lines.last() {
+            s.last_outside = Some(latest.clone());
+            if let Err(e) = outside_log::append(&self.state_dir, &lines) {
+                eprintln!("timon-winfence broker: cannot write {}: {e}", outside_log::LOG_NAME);
+            }
+        }
         if bad && !s.out_of_job {
             s.out_of_job = true;
             Self::persist(s);
@@ -338,6 +367,8 @@ impl Broker {
                 if s.out_of_job {
                     eprintln!("timon-winfence broker: the operator reset out_of_job");
                     s.out_of_job = false;
+                    s.last_outside = None;
+                    s.logged.clear();
                     Self::persist(&mut s);
                 }
                 status(self, &s)
@@ -647,6 +678,8 @@ fn start(policy_arg: &str, watch_stdin: bool) -> Result<i32, (i32, String)> {
     let mut state = Vec::new();
     state_file.read_to_end(&mut state).map_err(|e| os(format!("cannot read the state file: {e}")))?;
     let out_of_job = decode_state(&state);
+    // A broker started after the fact still names who it was.
+    let last_outside = if out_of_job { outside_log::last(&state_dir) } else { None };
     let operator = Sid::parse(&policy.operator).map_err(invalid)?;
     let slot = Sid::parse(&policy.slot).map_err(invalid)?;
 
@@ -665,8 +698,9 @@ fn start(policy_arg: &str, watch_stdin: bool) -> Result<i32, (i32, String)> {
         operator,
         slot,
         own_token,
+        state_dir: state_dir.clone(),
         protected: vec![exe, policy_path, state_dir],
-        shared: Mutex::new(Shared { ledger: Ledger::new(), jobs: Vec::new(), out_of_job, state_file }),
+        shared: Mutex::new(Shared { ledger: Ledger::new(), jobs: Vec::new(), out_of_job, state_file, last_outside, logged: Vec::new() }),
     });
     {
         let mut s = broker.lock();

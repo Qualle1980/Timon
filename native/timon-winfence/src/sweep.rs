@@ -16,8 +16,28 @@ use crate::token::Sid;
 use core::ffi::c_void;
 use core::ptr::null_mut;
 
-/// Process ids of the slot account outside `allowed` (the broker and its jobs' members).
-pub fn outside(slot: &Sid, allowed: &[u32]) -> Result<Vec<u32>, String> {
+/// A process of the slot account outside every job, as the process list names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub pid: u32,
+    pub session: u32,
+    /// The bare image name (no folder): all the list gives without opening the process.
+    pub name: String,
+}
+
+fn list_name(name: *const u16) -> String {
+    if name.is_null() {
+        return String::new();
+    }
+    let mut len = 0;
+    while len < 260 && unsafe { *name.add(len) } != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(unsafe { core::slice::from_raw_parts(name, len) })
+}
+
+/// The processes of the slot account outside `allowed` (the broker and its jobs' members).
+pub fn outside(slot: &Sid, allowed: &[u32]) -> Result<Vec<Found>, String> {
     let mut level = 1u32;
     let mut info: *mut WTS_PROCESS_INFO_EXW = null_mut();
     let mut count = 0u32;
@@ -32,7 +52,7 @@ pub fn outside(slot: &Sid, allowed: &[u32]) -> Result<Vec<u32>, String> {
             continue;
         }
         if slot.equals(p.pUserSid) {
-            found.push(p.ProcessId);
+            found.push(Found { pid: p.ProcessId, session: p.SessionId, name: list_name(p.pProcessName) });
         }
     }
     unsafe { WTSFreeMemoryExW(WTS_TYPE_PROCESS_INFO_LEVEL1, info as *mut c_void, count) };
@@ -67,10 +87,12 @@ mod tests {
         let sid = Sid::parse(&me).unwrap();
         let mut child = std::process::Command::new("ping.exe").args(["-n", "5", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
         let found = outside(&sid, &[]).unwrap();
-        let skipped = outside(&sid, &[child.id()]).unwrap();
+        let skipped: Vec<u32> = outside(&sid, &[child.id()]).unwrap().iter().map(|f| f.pid).collect();
         let _ = child.kill();
         let _ = child.wait();
-        assert!(found.contains(&child.id()), "{found:?}");
+        let hit = found.iter().find(|f| f.pid == child.id()).unwrap_or_else(|| panic!("{found:?}"));
+        // Wrong: the record loses the name the list gave, and a process that cannot be opened stays nameless.
+        assert!(hit.name.eq_ignore_ascii_case("ping.exe"), "{hit:?}");
         assert!(!skipped.contains(&child.id()));
         // Wrong: a foreign SID matches anything.
         assert!(outside(&Sid::parse("S-1-5-21-1-2-3-4").unwrap(), &[]).unwrap().is_empty());

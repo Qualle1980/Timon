@@ -61,8 +61,13 @@ fn say_error(f: &Frame) -> i32 {
 /// Prints an answer as one line per item; an `error` answer goes to stderr.
 fn print_answer(f: &Frame) -> i32 {
     match f.kind.as_str() {
-        "status" => println!("status state={} running={} known={} write-guard={}", f.get("state"), f.get("running"), f.get("known"),
-            f.get("write-guard")),
+        "status" => {
+            println!("status state={} running={} known={} write-guard={}", f.get("state"), f.get("running"), f.get("known"), f.get("write-guard"));
+            // A second line, so a reader of the first one alone (an older Timon) is not disturbed.
+            if !f.get("outside").is_empty() {
+                println!("outside {}", f.get("outside"));
+            }
+        }
         "job" => println!(
             "job request={} state={} code={} fresh={} empty={}",
             f.get("request"),
