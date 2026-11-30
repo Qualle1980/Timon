@@ -42,9 +42,8 @@ type Ran = { code: number | null; out: string };
 
 /**
  * cmd.exe parses its own command line, and the hull passes it on with every `"`
- * escaped as `\"`: a quoted path reaches cmd as a bad file name ("Die Syntax für
- * den Dateinamen ... ist falsch"), which a canary counted as refused (measured
- * 30.11.). A slot line therefore carries bare paths only; a path that would need
+ * escaped as `\"`: a quoted path reaches cmd as a bad file name (a syntax error
+ * on the file name), which a canary counted as refused (measured 30.11.). A slot line therefore carries bare paths only; a path that would need
  * quoting yields `null`, and the check is not tested (red), never quoted.
  */
 const BARE_PATH = /^[A-Za-z0-9:\\._~-]+$/;
