@@ -175,6 +175,12 @@ export const WindowsJobSchema = z.object({
   /** Worker slots the fence may use, in order (absent: w1, w2); each needs its account from provision-winfence.ps1. */
   slots: z.array(z.enum(['w1', 'w2'])).min(1).max(2).refine((s) => new Set(s).size === s.length, 'each slot once')
     .optional().describe("Worker slots (accounts) the Windows worker fence may run missions in."),
+  /**
+   * The budget for the sum of the worker jobs' commit limits (`jobMemoryMb`
+   * each), read by the admission through the `windows-slots` source (P16d-3).
+   * Optional, no default: absent, the commitments are reported but not capped.
+   */
+  totalJobMemoryMb: z.number().int().positive().nullable().optional().describe("Memory (MiB) all Windows worker jobs together may commit; a new start waits while one more job would pass it. Absent: not capped."),
 }).strict();
 
 /**

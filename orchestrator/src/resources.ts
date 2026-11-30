@@ -90,7 +90,7 @@ import { LaunchRefusedError, type LaunchProvenance } from './launch-boundary.js'
 import { decideLaunchHere, launchAdmitted, refuseLaunch, unprotectedLabel } from './launch-gate.js';
 import type { DeferralSubject } from './launch-deferrals.js';
 import { launchProvenance } from './mission-autonomy.js';
-import { getHost, hostPlatform } from './host/index.js';
+import { currentHost, getHost, hostPlatform } from './host/index.js';
 import { TIMON_HOME } from './paths.js';
 import { nodeRuntime } from './host/node-runtime.js';
 import { daemonRuntimePaths } from './mission-fence-target.js';
@@ -580,6 +580,14 @@ export function releaseFencePolicy(outcome: MissionFenceOutcome | null): void {
   try {
     rmSync(outcome.policyFile, { force: true });
   } catch { /* swept at the next daemon start */ }
+  // A fence holding something per launch (the Windows worker slot) gets it back.
+  try {
+    // Never creates a host: a launch that was fenced had one.
+    const fence = currentHost()?.fence;
+    if (fence?.mechanism === outcome.mechanism) fence.release?.(outcome.policyFile);
+  } catch (err) {
+    console.warn(`[resources] the fence did not take back the launch of ${basename(outcome.policyFile)}: ${(err as Error).message}`);
+  }
 }
 
 /** Last fence state told to the log: a working fence is said once, not at every turn. */
