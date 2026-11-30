@@ -66,7 +66,8 @@ export function OperatorScriptDialog({ trigger, index, onClose, onChanged }: {
     setBusy(true);
     // The script shown here is the one allowed: the daemon refuses if it changed meanwhile.
     const res = await requestJson<{ state: OperatorScriptState }>('POST', triggerApi(trigger.id, `operator-scripts/${index}`), {
-      password, expect: operatorScriptExpect(script), kind,
+      // `once` is the server's default: only a standing approval names its kind.
+      password, expect: operatorScriptExpect(script), ...(kind === 'schedule' ? { kind } : {}),
     });
     setBusy(false);
     setPassword('');
