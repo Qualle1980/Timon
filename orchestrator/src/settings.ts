@@ -192,6 +192,29 @@ export const SETTINGS: SettingDef[] = [
       + "summariser timeout.",
     advanced: true },
 
+  // ── Task budget (P22 S1; 0 = off) ─────────────────────────────────────
+  { key: 'TIMON_TASK_BUDGET_MAX_MISSIONS', type: 'int', default: 0, group: 'Missions',
+    label: 'Task budget: max missions',
+    description: "Ceiling of missions for one root task (including review, iteration and requeue). "
+      + "0 = off. Unattended runs may raise this; a person can raise it further.",
+    advanced: true, min: 0 },
+  { key: 'TIMON_TASK_BUDGET_MAX_WALL_MS', type: 'int', default: 0, group: 'Missions', unit: 'ms',
+    label: 'Task budget: max wall time',
+    description: "Ceiling of wall-clock time summed over every mission of a root task. 0 = off.",
+    advanced: true, min: 0 },
+  { key: 'TIMON_TASK_BUDGET_MAX_TURNS', type: 'int', default: 0, group: 'Missions',
+    label: 'Task budget: max turns',
+    description: "Ceiling of finished turns across every mission of a root task. 0 = off.",
+    advanced: true, min: 0 },
+  { key: 'TIMON_TASK_BUDGET_MAX_CHILDREN_PER_MISSION', type: 'int', default: 0, group: 'Missions',
+    label: 'Task budget: max children per mission',
+    description: "Ceiling of child missions one parent mission may spawn. 0 = off.",
+    advanced: true, min: 0 },
+  { key: 'TIMON_TASK_BUDGET_MAX_TOKENS', type: 'int', default: 0, group: 'Missions', unit: 'tokens',
+    label: 'Task budget: max tokens',
+    description: "Optional ceiling of input+output tokens for a root task. 0 = off. Unknown "
+      + "token usage never counts as 0 and never blocks.",
+    advanced: true, min: 0 },
   // ── P22, off by default ───────────────────────────────────────────────
   { key: 'TIMON_RETRY_JITTER', type: 'bool', default: false, group: 'Missions',
     label: 'Spread retry waits',

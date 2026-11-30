@@ -40,6 +40,15 @@ function numberInRange(value, min, max) {
         ? value
         : null;
 }
+/**
+ * Current weekly Grok subscription pool from a billing payload.
+ * Missing `creditUsagePercent` is unknown (`usedPercent: null`), never 0 %.
+ * Malformed percent (out of range / non-number) rejects the whole reading.
+ *
+ * @param {unknown} payload
+ * @param {number} [now]
+ * @returns {{ usedPercent: number | null, periodEnd: string } | null}
+ */
 export function parseGrokUsage(payload, now = Date.now()) {
     if (!payload || typeof payload !== 'object')
         return null;
@@ -57,12 +66,14 @@ export function parseGrokUsage(payload, now = Date.now()) {
     const end = Date.parse(period.end);
     if (!Number.isFinite(start) || !Number.isFinite(end) || now < start || now >= end)
         return null;
-    const usedPercent = config.creditUsagePercent === undefined
-        ? 0
-        : numberInRange(config.creditUsagePercent, 0, 100);
+    const periodEnd = new Date(end).toISOString();
+    // Absent percent = unknown (keep periodEnd). Present-but-invalid = reject.
+    if (config.creditUsagePercent === undefined)
+        return { usedPercent: null, periodEnd };
+    const usedPercent = numberInRange(config.creditUsagePercent, 0, 100);
     if (usedPercent === null)
         return null;
-    return { usedPercent, periodEnd: new Date(end).toISOString() };
+    return { usedPercent, periodEnd };
 }
 
 /**
@@ -143,9 +154,13 @@ export function createGrokUsage(runtime) {
       const billing = parseGrokUsage(await response.json());
       if (!billing)
           throw new Error('Grok billing returned no current weekly quota');
+      // Null usedPercent = unknown gauge (never invent 0 %): the whole window is null, its reset
+      // date goes with it (a UsageWindow needs a utilization; account-usage.ts rejects one without).
       return {
           windows: {
-              weekly: { utilization: billing.usedPercent, resets_at: billing.periodEnd },
+              weekly: billing.usedPercent === null
+                  ? null
+                  : { utilization: billing.usedPercent, resets_at: billing.periodEnd },
           },
           extra: null,
       };

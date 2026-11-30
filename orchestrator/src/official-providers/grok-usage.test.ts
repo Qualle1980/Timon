@@ -42,6 +42,19 @@ test('rejects stale periods and malformed percentages', () => {
   } }, now), null);
 });
 
+test('missing creditUsagePercent is unknown (null), not 0 %', () => {
+  // Catches: F9 — absent percent drawn as an empty pool.
+  assert.deepEqual(parseGrokUsage({
+    config: {
+      currentPeriod: {
+        type: 'USAGE_PERIOD_TYPE_WEEKLY',
+        start: '2026-09-01T00:00:00Z',
+        end: '2026-09-08T00:00:00Z',
+      },
+    },
+  }, now), { usedPercent: null, periodEnd: '2026-09-08T00:00:00.000Z' });
+});
+
 test('refreshes an expired OIDC token and preserves the Grok auth store', { concurrency: false }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'timon-grok-usage-'));
   const path = join(dir, 'auth.json');

@@ -391,6 +391,7 @@
     "mcp_server_left_out": {
       "title": "MCP-Server `{serverId}` ausgelassen",
       "body": "Timon konnte den MCP-Server `{serverId}` für diese Mission nicht starten ({cause, select, vault {seine Variablen lassen sich nicht aus dem Geheimnistresor lesen} mission_limit {diese Mission betreibt bereits {max} überbrückte MCP-Server} daemon_limit {der Daemon betreibt bereits {max} überbrückte MCP-Server} restarts {er wurde zu oft neu gestartet} stopped {seine Brücke wurde gestoppt} other {{detail}}}), daher läuft der Agent ohne ihn. Seine Variablen wurden dem Agenten nicht übergeben."
-    }
+    },
+    "task_budget_exceeded": "Auftragsbudget überschritten: {limit} verbraucht {used} von höchstens {max}. {reason}"
   }
 }
