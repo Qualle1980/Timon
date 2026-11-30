@@ -25,6 +25,8 @@ const SCRIPT_NAMES = [
   'provision-winfence.ps1',
   'rotate-winfence-password.ps1',
   'uninstall-winfence.ps1',
+  // P16d-11: moves an existing fence to the worker drive; the same rules as the other operator scripts.
+  'move-winfence-slot-root.ps1',
 ];
 
 function readScripts() {
@@ -266,7 +268,7 @@ test('README documents preview default, throwaway, and -Apply (wrong: operators 
 
 test('expected script files exist next to the plan JSON', () => {
   const names = new Set(readdirSync(HERE));
-  for (const name of [...SCRIPT_NAMES, 'plan-steps.json', 'README.md', 'export-plan.mjs', 'scripts.test.mjs']) {
+  for (const name of [...SCRIPT_NAMES, 'winfence-rights.ps1', 'plan-steps.json', 'README.md', 'export-plan.mjs', 'scripts.test.mjs', 'worker-root.test.mjs']) {
     assert.ok(names.has(name), `missing ${name}`);
   }
 });

@@ -5,7 +5,7 @@
       "protectedPaths": [
         "__TIMON_HOME__"
       ],
-      "workersRoot": "D:\\TimonWorkers",
+      "workersRoot": "__WORKER_ROOT__",
       "launcherPath": "C:\\Program Files\\Timon\\winfence\\timon-winfence.exe",
       "operatorSid": "$operator"
     },
@@ -66,77 +66,100 @@
       {
         "id": "folder-w1-root",
         "kind": "create-folder",
-        "path": "D:\\TimonWorkers\\w1",
+        "path": "__WORKER_ROOT__\\w1",
         "owner": "slot",
         "slot": "w1"
       },
       {
         "id": "folder-w1-repo",
         "kind": "create-folder",
-        "path": "D:\\TimonWorkers\\w1\\repo",
+        "path": "__WORKER_ROOT__\\w1\\repo",
         "owner": "slot",
         "slot": "w1"
       },
       {
         "id": "folder-w1-tmp",
         "kind": "create-folder",
-        "path": "D:\\TimonWorkers\\w1\\tmp",
+        "path": "__WORKER_ROOT__\\w1\\tmp",
         "owner": "slot",
         "slot": "w1"
       },
       {
         "id": "folder-w1-cache",
         "kind": "create-folder",
-        "path": "D:\\TimonWorkers\\w1\\cache",
+        "path": "__WORKER_ROOT__\\w1\\cache",
         "owner": "slot",
         "slot": "w1"
       },
       {
         "id": "folder-w1-missions",
         "kind": "create-folder",
-        "path": "D:\\TimonWorkers\\w1\\missions",
+        "path": "__WORKER_ROOT__\\w1\\missions",
         "owner": "slot",
         "slot": "w1"
       },
       {
         "id": "folder-w2-root",
         "kind": "create-folder",
-        "path": "D:\\TimonWorkers\\w2",
+        "path": "__WORKER_ROOT__\\w2",
         "owner": "slot",
         "slot": "w2"
       },
       {
         "id": "folder-w2-repo",
         "kind": "create-folder",
-        "path": "D:\\TimonWorkers\\w2\\repo",
+        "path": "__WORKER_ROOT__\\w2\\repo",
         "owner": "slot",
         "slot": "w2"
       },
       {
         "id": "folder-w2-tmp",
         "kind": "create-folder",
-        "path": "D:\\TimonWorkers\\w2\\tmp",
+        "path": "__WORKER_ROOT__\\w2\\tmp",
         "owner": "slot",
         "slot": "w2"
       },
       {
         "id": "folder-w2-cache",
         "kind": "create-folder",
-        "path": "D:\\TimonWorkers\\w2\\cache",
+        "path": "__WORKER_ROOT__\\w2\\cache",
         "owner": "slot",
         "slot": "w2"
       },
       {
         "id": "folder-w2-missions",
         "kind": "create-folder",
-        "path": "D:\\TimonWorkers\\w2\\missions",
+        "path": "__WORKER_ROOT__\\w2\\missions",
         "owner": "slot",
         "slot": "w2"
       },
       {
+        "id": "folder-runtime",
+        "kind": "create-folder",
+        "path": "__WORKER_ROOT__\\runtime",
+        "owner": "operator"
+      },
+      {
+        "id": "acl-workers-root",
+        "kind": "set-acl",
+        "path": "__WORKER_ROOT__",
+        "writeAces": [],
+        "readAces": [
+          {
+            "sid": "$operator"
+          }
+        ],
+        "statAces": [
+          {
+            "sid": "$group"
+          }
+        ],
+        "denyAces": []
+      },
+      {
         "id": "acl-w1-root",
         "kind": "set-acl",
-        "path": "D:\\TimonWorkers\\w1",
+        "path": "__WORKER_ROOT__\\w1",
         "writeAces": [
           {
             "sid": "$slot:w1"
@@ -153,7 +176,7 @@
       {
         "id": "acl-w2-root",
         "kind": "set-acl",
-        "path": "D:\\TimonWorkers\\w2",
+        "path": "__WORKER_ROOT__\\w2",
         "writeAces": [
           {
             "sid": "$slot:w2"
@@ -163,6 +186,22 @@
           },
           {
             "sid": "$operator"
+          }
+        ],
+        "denyAces": []
+      },
+      {
+        "id": "acl-runtime",
+        "kind": "set-acl",
+        "path": "__WORKER_ROOT__\\runtime",
+        "writeAces": [
+          {
+            "sid": "$operator"
+          }
+        ],
+        "readAces": [
+          {
+            "sid": "$group"
           }
         ],
         "denyAces": []
@@ -368,6 +407,29 @@
         "slot": "w2"
       },
       {
+        "id": "folder-runtime",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\runtime",
+        "owner": "operator"
+      },
+      {
+        "id": "acl-workers-root",
+        "kind": "set-acl",
+        "path": "__THROWAWAY_ROOT__",
+        "writeAces": [],
+        "readAces": [
+          {
+            "sid": "$operator"
+          }
+        ],
+        "statAces": [
+          {
+            "sid": "$group"
+          }
+        ],
+        "denyAces": []
+      },
+      {
         "id": "acl-w1-root",
         "kind": "set-acl",
         "path": "__THROWAWAY_ROOT__\\w1",
@@ -397,6 +459,22 @@
           },
           {
             "sid": "$operator"
+          }
+        ],
+        "denyAces": []
+      },
+      {
+        "id": "acl-runtime",
+        "kind": "set-acl",
+        "path": "__THROWAWAY_ROOT__\\runtime",
+        "writeAces": [
+          {
+            "sid": "$operator"
+          }
+        ],
+        "readAces": [
+          {
+            "sid": "$group"
           }
         ],
         "denyAces": []

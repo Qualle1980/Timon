@@ -48,7 +48,9 @@ function Get-ThrowawayRoot {
 
 function Expand-PlanPath([string]$Path, [string]$ThrowawayRoot) {
   if ([string]::IsNullOrEmpty($Path)) { return $Path }
-  return $Path.Replace($ThrowawayRootMarker, $ThrowawayRoot).Replace($TimonHomeMarker, $TimonHome)
+  $expanded = $Path.Replace($ThrowawayRootMarker, $ThrowawayRoot).Replace($TimonHomeMarker, $TimonHome)
+  # The workers root is the one the manifest's slots lie in (P16d-11): what was provisioned is what goes.
+  return (Expand-FenceWorkerRoot $expanded $script:ResolvedWorkerRoot)
 }
 
 function Test-IsAdministrator {
@@ -152,9 +154,8 @@ function Invoke-ReverseStep {
         $record = @($Manifest.acls) | Where-Object { $_.path -eq $path } | Select-Object -First 1
       }
       if ($record -and $record.sddlBefore -and (Test-Path -LiteralPath $path)) {
-        $acl = Get-Acl -LiteralPath $path
-        $acl.SetSecurityDescriptorSddlForm($record.sddlBefore)
-        Set-Acl -LiteralPath $path -AclObject $acl
+        # The DACL only: the owner was never changed, and a drive root's owner cannot be set again by Set-Acl.
+        Restore-FenceDacl -Path $path -Sddl ([string]$record.sddlBefore)
         Write-Host "Restored SDDL for $path"
       } else {
         Write-Host "set-acl reverse for ${path}: no sddlBefore in manifest (skipped)"
@@ -224,6 +225,12 @@ if (Test-Path -LiteralPath $manifestPath) {
   $manifest = (Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8) | ConvertFrom-Json
 }
 
+# Where the slots of this setup lie: the folder above the manifest's slot roots. Without a manifest only
+# the preview runs, on the root a provisioning of today would take.
+$script:ResolvedWorkerRoot = if ($Throwaway) { $throwawayRoot }
+  elseif ($manifest -and @($manifest.slots).Count -gt 0) { Format-FenceRoot (Split-Path -Parent ([string]@($manifest.slots)[0].root)) }
+  else { Resolve-FenceWorkerRoot -WorkerRoot '' }
+
 $reverseSteps = @($bundle.steps)
 [array]::Reverse($reverseSteps)
 
@@ -273,7 +280,7 @@ if (Get-LocalGroup -Name $FenceDenyGroup -ErrorAction SilentlyContinue) {
   if ($left.Count -eq 0 -and $KeepDriveDeny) {
     Write-Host "$FenceDenyGroup is empty; -KeepDriveDeny: the group and the drive deny stay"
   } elseif ($left.Count -eq 0) {
-    Set-FenceDriveDeny -Remove
+    Set-FenceDriveDeny -Remove -WorkerRoots @($script:ResolvedWorkerRoot)
     Remove-LocalGroup -Name $FenceDenyGroup
     Write-Host "Removed local group $FenceDenyGroup"
   } else {
