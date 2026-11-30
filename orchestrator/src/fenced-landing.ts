@@ -23,10 +23,10 @@ import { config } from './config/load.js';
 import type { TaskRow } from './db.js';
 import { getHost } from './host/index.js';
 import { createBaseBundle } from './host/windows-bundle.js';
-import { setSlotLaunchHook, type SlotLaunch } from './host/windows-slot-launch.js';
+import { setSlotChoiceHook, setSlotLaunchHook, type SlotChoice, type SlotLaunch } from './host/windows-slot-launch.js';
 import { requiresClone } from './host/windows-slots.js';
 import { TIMON_HOME } from './paths.js';
-import { landingsOfMissionPrefix, openLanding } from './task-landings.js';
+import { boundSlotsOfLiveMissions, landingsOfMissionPrefix, openLanding } from './task-landings.js';
 import { WORKTREES_ROOT, type WorktreeInfo } from './worktree.js';
 
 /** `host.isolation.windows.enabled`, read live. */
@@ -114,6 +114,26 @@ export function fencedSlotLaunch(launch: SlotLaunch): { cwd?: string } {
 }
 
 setSlotLaunchHook(fencedSlotLaunch);
+
+/**
+ * The slot choice hook: a mission with a landing row keeps its slot (its
+ * clone is there); a new fenced start avoids slots whose clone belongs to
+ * another live mission (its brief would delete that `repo`).
+ */
+export function fencedSlotChoice(policyFile: string): SlotChoice {
+  if (!windowsFenceOn()) return {};
+  const unit = MISSION_UNIT.exec(basename(policyFile));
+  if (!unit) return {};
+  const prefix = unit[1]!.toLowerCase();
+  const rows = landingsOfMissionPrefix(prefix);
+  if (rows.length === 1 && rows[0]!.result_sha === null) return { only: rows[0]!.slot };
+  if ([...pending.keys()].some((id) => id.toLowerCase().startsWith(prefix))) {
+    return { avoid: boundSlotsOfLiveMissions() };
+  }
+  return {};
+}
+
+setSlotChoiceHook(fencedSlotChoice);
 
 /** What a fenced mission's brief says instead of the worktree directive. */
 export function fencedDirective(base: string, baseSha: string): string {

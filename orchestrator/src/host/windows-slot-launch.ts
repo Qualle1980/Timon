@@ -32,3 +32,23 @@ export function setSlotLaunchHook(next: SlotLaunchHook | null): void {
 export function slotLaunchHook(): SlotLaunchHook | null {
   return hook;
 }
+
+/**
+ * Which slots a launch may take, asked before the allocator hands one out.
+ * `only`: the launch belongs to a mission bound to that slot (its clone lives
+ * there): no other slot, refused when it is taken. `avoid`: slots bound to
+ * other live missions; a new mission must not take one, its brief would have
+ * it delete that mission's clone.
+ */
+export type SlotChoice = { readonly only?: WorkerSlotId; readonly avoid?: readonly WorkerSlotId[] };
+export type SlotChoiceHook = (policyFile: string) => SlotChoice;
+
+let choiceHook: SlotChoiceHook | null = null;
+
+export function setSlotChoiceHook(next: SlotChoiceHook | null): void {
+  choiceHook = next;
+}
+
+export function slotChoiceHook(): SlotChoiceHook | null {
+  return choiceHook;
+}

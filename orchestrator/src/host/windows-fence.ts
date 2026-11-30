@@ -46,7 +46,7 @@ import {
   deriveWindowsFenceStatus, WindowsFenceManifestSchema, type ReadinessBinding, type WindowsFenceManifest, type WorkerSlotId,
 } from './windows-fence-manifest.js';
 import { windowsJobRun } from './windows-job.js';
-import { slotLaunchHook } from './windows-slot-launch.js';
+import { slotChoiceHook, slotLaunchHook } from './windows-slot-launch.js';
 import type { JobEmptiness, WindowsSlots } from './windows-slots.js';
 
 export { LaunchOutcomeUnknownError } from './windows-fence-contract.js';
@@ -308,8 +308,15 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
       let where = first;
       if (deps.slots) {
         const provisioned = first.manifest.slots.map((s) => s.id);
-        const grant = deps.slots.acquire(requestId, (id) => provisioned.includes(id));
-        if (!grant.ok) throw new Error(`${grant.reason} ${grant.nextStep}`);
+        // A fenced code/merge mission keeps the slot of its clone; a new one leaves bound slots alone (P16d-5).
+        const choice = slotChoiceHook()?.(policyFile) ?? {};
+        const usable = (id: WorkerSlotId): boolean => provisioned.includes(id)
+          && (choice.only ? id === choice.only : !(choice.avoid ?? []).includes(id));
+        const grant = deps.slots.acquire(requestId, usable);
+        if (!grant.ok) {
+          const bound = choice.only ? ` This mission's clone is in ${choice.only}; it waits for that slot.` : '';
+          throw new Error(`${grant.reason}${bound} ${grant.nextStep}`);
+        }
         where = { manifest: first.manifest, slot: first.manifest.slots.find((s) => s.id === grant.slot)! };
       }
       const { manifest, slot } = where;

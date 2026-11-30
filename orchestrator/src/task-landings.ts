@@ -156,3 +156,16 @@ export function landingsOfMissionPrefix(prefix: string): TaskLanding[] {
   if (!/^[0-9a-f-]{1,64}$/i.test(prefix)) return [];
   return (db.prepare('SELECT * FROM task_landings WHERE mission_id LIKE ?').all(`${prefix.toLowerCase()}%`) as Row[]).map(fromRow);
 }
+
+/**
+ * Slots holding the clone of a mission still running: its row is open (no
+ * result yet) and its mission has not ended. A requeued task's dead row binds nothing.
+ */
+export function boundSlotsOfLiveMissions(): Array<TaskLanding['slot']> {
+  ensure();
+  return (db.prepare(`
+    SELECT DISTINCT l.slot AS slot FROM task_landings l
+      JOIN missions m ON m.id = l.mission_id
+     WHERE l.result_sha IS NULL AND l.state = 'result_submitted' AND m.status = 'running'
+  `).all() as Array<{ slot: TaskLanding['slot'] }>).map((r) => r.slot);
+}

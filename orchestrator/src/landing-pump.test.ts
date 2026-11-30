@@ -25,7 +25,7 @@ const { dbApi } = await import('./db.js');
 const { config, setConfig } = await import('./config/load.js');
 const { landingOf, moveLanding, openLanding, submitResult } = await import('./task-landings.js');
 const { pumpLandings, setLandingPumpDepsForTest, RESULT_BUNDLE_MAX_BYTES, RESULT_BUNDLE_REF } = await import('./landing-pump.js');
-const { fencedSlotLaunch, prepareFencedStart, winfenceGitDir } = await import('./fenced-landing.js');
+const { fencedSlotChoice, fencedSlotLaunch, prepareFencedStart, winfenceGitDir } = await import('./fenced-landing.js');
 const { importResultBundle } = await import('./host/windows-bundle.js');
 
 function fence(on: boolean): void {
@@ -236,4 +236,32 @@ test('slot hook: the first launch gets the base bundle and opens the row, later 
   // Any other launch (no mission unit, an unknown mission) starts in the slot root.
   assert.deepEqual(fencedSlotLaunch({ policyFile: join(dir, 'timon-script-abc.policy'), slot: 'w2', root: slot }), {});
   assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(randomUUID(), '3'), slot: 'w2', root: slot }), {});
+});
+
+test('slot choice: a running mission keeps its slot, a new fenced start avoids it, an ended mission frees it (Wrong: a later turn starts in another slot, or a new mission deletes a live clone)', async () => {
+  fence(true);
+  const dir = join(ROOT, `choice-${++n}`);
+  const repo = join(dir, 'repo');
+  const slot = join(dir, 'w2');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(slot, { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  commit(repo, 'a.txt', 'a\n');
+  const policyFile = (missionId: string, seq: string) => join(dir, `timon-x-mission-${missionId.slice(0, 8)}-${seq}.policy`);
+
+  const first = await prepareFencedStart({ id: randomUUID() }, repo, 'main');
+  dbApi.createMission(first.missionId, '_main', 'fenced first');
+  // Other fixtures leave live missions bound to w1; w2 is the slot under test.
+  const avoids = (missionId: string) => fencedSlotChoice(policyFile(missionId, '1')).avoid ?? [];
+  assert.equal(avoids(first.missionId).includes('w2'), false);
+  fencedSlotLaunch({ policyFile: policyFile(first.missionId, '1'), slot: 'w2', root: slot });
+  assert.deepEqual(fencedSlotChoice(policyFile(first.missionId, '2')), { only: 'w2' });
+
+  const second = await prepareFencedStart({ id: randomUUID() }, repo, 'main');
+  assert.equal(avoids(second.missionId).includes('w2'), true);
+  // Not a fenced start, no row: free choice.
+  assert.deepEqual(fencedSlotChoice(policyFile(randomUUID(), '1')), {});
+
+  dbApi.finishMission(first.missionId, 'completed', 0);
+  assert.equal(avoids(second.missionId).includes('w2'), false);
 });
