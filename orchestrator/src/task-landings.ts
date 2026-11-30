@@ -1,0 +1,140 @@
+/**
+ * Per-task landing rows for fenced Windows code/merge missions (P16 §2.5, P16d-5).
+ *
+ * A fifth TaskStatus would touch the dispatcher, pipeline rules and the UI in
+ * dozens of places. This table lives beside the task: open at mission start,
+ * submit on `task done --merged-sha`, resume through import → land. Created
+ * here on first use (same pattern as operator-scripts), never in db.ts.
+ * Not wired yet: the landing pump and kanban routes use it from Teil B on.
+ */
+import { db } from './db.js';
+
+export type LandingState = 'result_submitted' | 'imported' | 'landed' | 'landing_failed';
+
+export type TaskLanding = {
+  task_id: string;
+  mission_id: string;
+  slot: 'w1' | 'w2';
+  base_branch: string;
+  base_sha: string;
+  result_sha: string | null;
+  state: LandingState;
+  reason: string | null;
+  landed_sha: string | null;
+  attempts: number;
+  updated_at: number;
+};
+
+const TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS task_landings (
+  task_id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL,
+  slot TEXT NOT NULL CHECK (slot IN ('w1', 'w2')),
+  base_branch TEXT NOT NULL,
+  base_sha TEXT NOT NULL,
+  result_sha TEXT,
+  state TEXT NOT NULL CHECK (state IN ('result_submitted', 'imported', 'landed', 'landing_failed')),
+  reason TEXT,
+  landed_sha TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+`;
+
+let ready = false;
+function ensure(): void {
+  if (ready) return;
+  db.exec(TABLE_SQL);
+  ready = true;
+}
+
+type Row = TaskLanding;
+
+function fromRow(row: Row): TaskLanding {
+  return { ...row };
+}
+
+/** Opens a landing row when a fenced code/merge mission starts (Teil B). */
+export function openLanding(row: Pick<TaskLanding, 'task_id' | 'mission_id' | 'slot' | 'base_branch' | 'base_sha'>): void {
+  ensure();
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO task_landings (task_id, mission_id, slot, base_branch, base_sha, result_sha, state, reason, landed_sha, attempts, updated_at)
+    VALUES (?, ?, ?, ?, ?, NULL, 'result_submitted', NULL, NULL, 0, ?)
+    ON CONFLICT(task_id) DO UPDATE SET
+      mission_id = excluded.mission_id,
+      slot = excluded.slot,
+      base_branch = excluded.base_branch,
+      base_sha = excluded.base_sha,
+      result_sha = NULL,
+      state = 'result_submitted',
+      reason = NULL,
+      landed_sha = NULL,
+      attempts = 0,
+      updated_at = excluded.updated_at
+  `).run(row.task_id, row.mission_id, row.slot, row.base_branch, row.base_sha, now);
+}
+
+export function landingOf(taskId: string): TaskLanding | null {
+  ensure();
+  const row = db.prepare('SELECT * FROM task_landings WHERE task_id = ?').get(taskId) as Row | undefined;
+  return row ? fromRow(row) : null;
+}
+
+/**
+ * Records a submitted result SHA. Null when the task was never opened (not fenced).
+ */
+export function submitResult(taskId: string, sha: string): TaskLanding | null {
+  ensure();
+  const existing = landingOf(taskId);
+  if (!existing) return null;
+  const now = Date.now();
+  db.prepare(`
+    UPDATE task_landings
+    SET result_sha = ?, state = 'result_submitted', reason = NULL, updated_at = ?
+    WHERE task_id = ?
+  `).run(sha, now, taskId);
+  return landingOf(taskId);
+}
+
+/**
+ * Conditional state move: UPDATE … WHERE state = from. False when the row is
+ * missing or already past `from` (two pumps must not land the same task).
+ */
+export function moveLanding(
+  taskId: string,
+  from: LandingState,
+  to: LandingState,
+  patch?: Partial<TaskLanding>,
+): boolean {
+  ensure();
+  const now = Date.now();
+  const sets: string[] = ['state = ?', 'updated_at = ?'];
+  const values: unknown[] = [to, now];
+  if (patch) {
+    if (patch.result_sha !== undefined) { sets.push('result_sha = ?'); values.push(patch.result_sha); }
+    if (patch.reason !== undefined) { sets.push('reason = ?'); values.push(patch.reason); }
+    if (patch.landed_sha !== undefined) { sets.push('landed_sha = ?'); values.push(patch.landed_sha); }
+    if (patch.attempts !== undefined) { sets.push('attempts = ?'); values.push(patch.attempts); }
+    if (patch.base_sha !== undefined) { sets.push('base_sha = ?'); values.push(patch.base_sha); }
+    if (patch.base_branch !== undefined) { sets.push('base_branch = ?'); values.push(patch.base_branch); }
+    if (patch.mission_id !== undefined) { sets.push('mission_id = ?'); values.push(patch.mission_id); }
+    if (patch.slot !== undefined) { sets.push('slot = ?'); values.push(patch.slot); }
+  }
+  values.push(taskId, from);
+  const result = db.prepare(
+    `UPDATE task_landings SET ${sets.join(', ')} WHERE task_id = ? AND state = ?`,
+  ).run(...values);
+  return result.changes > 0;
+}
+
+/** Rows the landing pump may resume: submitted, imported, or a failed attempt. */
+export function landingsToResume(): TaskLanding[] {
+  ensure();
+  return (db.prepare(`
+    SELECT * FROM task_landings
+    WHERE state IN ('imported', 'landing_failed')
+       OR (state = 'result_submitted' AND result_sha IS NOT NULL)
+    ORDER BY updated_at ASC
+  `).all() as Row[]).map(fromRow);
+}
