@@ -133,7 +133,7 @@ export type DoctorReport = {
     /** `host.isolation.filesystem`, verbatim. */
     configured: 'auto' | 'enforce' | 'off';
     /** The mechanism that fences a mission launched now; `none` when missions run unfenced. */
-    mechanism: 'landlock' | 'seatbelt' | 'none';
+    mechanism: 'landlock' | 'seatbelt' | 'windows-account' | 'none';
     /** Landlock ABI of the kernel, 0 when unknown, absent or not Landlock. */
     abi: number;
     /** `true` only when a mission launched now runs inside the fence. */

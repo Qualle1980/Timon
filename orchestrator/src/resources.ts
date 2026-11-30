@@ -95,6 +95,7 @@ import { TIMON_HOME } from './paths.js';
 import { nodeRuntime } from './host/node-runtime.js';
 import { daemonRuntimePaths } from './mission-fence-target.js';
 import { FENCE_EXIT, fenceLaunchDecision, launcherCpuIncompatible, type FenceStatus } from './host/fence.js';
+import { WINFENCE_CLIENT_EXIT } from './host/windows-fence-contract.js';
 import {
   agentPackageCacheDir, fenceConfigWritesCredentialStore, fenceWritesCredentialStore, isFenceAgent, isFenceSegment, missionTmpDir, resolveFence,
   type FenceMode, type FencePolicy, type FenceTarget, type IsolationTarget,
@@ -534,13 +535,19 @@ export function resetFenceLaunchFailureForTest(): void {
   fenceBrokenAtLaunch = null;
 }
 
-/** The host's fence as the launch decision reads it (`host/fence.ts`). */
+/**
+ * The host's fence as the launch decision reads it (`host/fence.ts`). On
+ * Windows the `windows-account` fence (`host/windows-fence.ts`) answers the
+ * same shape: `ready` only with an accepted binding and a broker that answers,
+ * `tampered` for a launcher that is not the file the manifest names.
+ */
 export function hostFenceStatus(fence: HostFence | undefined): FenceStatus {
   if (!fence) return { state: 'unsupported', reason: 'no mission fence on this OS', abi: 0 };
   if (fenceBrokenAtLaunch) return { state: 'unsupported', reason: fenceBrokenAtLaunch, abi: 0 };
   const probe = fence.probe();
   const abi = probe.abi ?? 0;
-  if (probe.available) return { state: 'ready', binary: fence.mechanism, abi, seccomp: true };
+  // The worker account has no seccomp filter: the account boundary is the fence.
+  if (probe.available) return { state: 'ready', binary: fence.mechanism, abi, seccomp: fence.mechanism !== 'windows-account' };
   const reason = probe.reason ?? `the ${fence.mechanism} fence is unavailable`;
   return probe.tampered ? { state: 'tampered', reason, abi } : { state: 'unsupported', reason, abi };
 }
@@ -883,13 +890,30 @@ export function fenceMissionCommand(
  * (`confirmFenceLaunchFailure`).
  */
 export function fenceLaunchFailure(mechanism: FenceMechanism, code: number | null, stderr: string): string | null {
-  const prefix = mechanism === 'landlock' ? 'timon-fence: ' : 'sandbox-exec: ';
+  const prefix = FENCE_LAUNCHER_PREFIX[mechanism];
   const line = stderr.split('\n').find((l) => l.startsWith(prefix));
   if (!line) return null;
+  if (mechanism === 'windows-account') return WINDOWS_HULL_FAILURES.has(code ?? -1) ? line.trim() : null;
   if (mechanism === 'landlock' && code !== FENCE_EXIT.unavailable && code !== FENCE_EXIT.osError) return null;
   if (mechanism === 'seatbelt' && (code === 0 || code === null)) return null;
   return line.trim();
 }
+
+/** How each fence launcher starts its own lines on stderr. */
+const FENCE_LAUNCHER_PREFIX: Readonly<Record<FenceMechanism, string>> = {
+  landlock: 'timon-fence: ',
+  seatbelt: 'sandbox-exec: ',
+  'windows-account': 'timon-winfence client: ',
+};
+
+/**
+ * The hull's own codes for "cannot fence here": no broker, an OS error in it,
+ * a broker that failed the check, a refusal. Not 74 (the answer was lost: the
+ * launch is resolved, the fence is not broken) and never a code of the child.
+ */
+const WINDOWS_HULL_FAILURES: ReadonlySet<number> = new Set([
+  WINFENCE_CLIENT_EXIT.unavailable, WINFENCE_CLIENT_EXIT.osError, WINFENCE_CLIENT_EXIT.protocol, WINFENCE_CLIENT_EXIT.refused,
+]);
 
 /** The launcher's own line, kept short: it ends up in the log and in refusals. */
 function launcherLine(stderr: string, prefix: string): string | null {
@@ -928,6 +952,10 @@ export function fenceWitnessFailure(mechanism: FenceMechanism, witness: HostFenc
     if (witness.signal === 'SIGILL') return launcherCpuIncompatible();
     if (witness.status !== FENCE_EXIT.unavailable && witness.status !== FENCE_EXIT.osError) return null;
     return launcherLine(witness.stderr, 'timon-fence: ') ?? `timon-fence exited with ${witness.status}`;
+  }
+  if (mechanism === 'windows-account') {
+    if (witness.status === null || !WINDOWS_HULL_FAILURES.has(witness.status)) return null;
+    return launcherLine(witness.stderr, FENCE_LAUNCHER_PREFIX[mechanism]) ?? `timon-winfence client exited with ${witness.status}`;
   }
   if (witness.status === 0 || witness.status === null) return null;
   return launcherLine(witness.stderr, 'sandbox-exec: ') ?? `sandbox-exec exited with ${witness.status}`;

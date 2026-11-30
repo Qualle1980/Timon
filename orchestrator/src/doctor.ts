@@ -427,7 +427,7 @@ function noFenceReason(platform: NodeJS.Platform, status: FenceStatus): string {
  * What the fence leaves open, one line each. Only meaningful while missions
  * are fenced: an unfenced mission reaches everything and the warning says so.
  */
-function fenceGaps(input: MissionIsolationInput, mechanism: 'landlock' | 'seatbelt', abi: number): string[] {
+function fenceGaps(input: MissionIsolationInput, mechanism: FenceMechanism, abi: number): string[] {
   const gaps: string[] = [];
   if (mechanism === 'landlock' && abi === 2) gaps.push('partial: kernel ABI 2 — a mission can truncate files it cannot read.');
   if (mechanism === 'landlock' && abi < LANDLOCK_SIGNAL_SCOPE_ABI) {
@@ -488,7 +488,7 @@ export function missionIsolationReport(input: MissionIsolationInput): {
     const mechanism = input.mechanism;
     const how = mechanism === 'landlock'
       ? `landlock ABI ${status.abi}${input.isolation.unixSockets === 'deny' ? ' + unix-socket filter' : ''}`
-      : 'seatbelt';
+      : mechanism;
     return {
       report: {
         ...base, mechanism, abi: mechanism === 'landlock' ? status.abi : 0, enforced: true, state: 'ready', launch: 'fenced',

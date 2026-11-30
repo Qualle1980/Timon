@@ -4,6 +4,7 @@ import { createDarwinHost } from './darwin.js';
 import { createGenericHost } from './generic.js';
 import { createLandlockFence } from './landlock.js';
 import { createLinuxHost } from './linux.js';
+import { createWindowsAccountFence } from './windows-fence.js';
 import { hasSystemd } from './systemd.js';
 import { fenceWritableRoots, setFencedSystemFoldersSource, setMissionWritableRootsSource } from './mission-writable.js';
 import { systemWritableFolders } from './isolation.js';
@@ -22,6 +23,11 @@ export { hasSystemd, systemctlCallCount } from './systemd.js';
 
 let current: Host | undefined;
 
+function withWindowsFence(cfg: TimonConfig, host: Host): Host {
+  if (cfg.host.isolation.windows.enabled !== true) return host;
+  return { ...host, fence: createWindowsAccountFence({ settings: () => config().host.isolation.windows }) };
+}
+
 export function createHost(cfg: TimonConfig): Host {
   // Pins are read from the live config, not from `cfg`: the adapter lives as
   // long as the daemon, and `host.binaries` can change under it (TODO #413).
@@ -38,8 +44,9 @@ export function createHost(cfg: TimonConfig): Host {
       // has no resource scope, and the fence does not need one.
       : process.platform === 'linux'
         ? { ...createGenericHost(cfg, {}, pins), fence: createLandlockFence() }
-        // Windows: `host.isolation.windows` read live, so `job: false` reaches the next launch.
-        : createGenericHost(cfg, {}, pins, { settings: () => config().host.isolation.windows });
+        // Windows: `host.isolation.windows` read live, so `job: false` reaches the next launch. The
+        // worker-account fence only when enabled at start: off, the host is exactly the one before P16d.
+        : withWindowsFence(cfg, createGenericHost(cfg, {}, pins, { settings: () => config().host.isolation.windows }));
   current = host;
   // On stderr, not stdout: `getHost()` is lazy, so this line also comes out
   // from the CLI (`timon doctor --json`, `timon module list --json`) where it would

@@ -16,7 +16,8 @@ const { canSpawnMission } = await import('./agent.js');
 const { getHost } = await import('./host/index.js');
 const { hostFenceStatus } = await import('./resources.js');
 
-// Expected red until P16d: the Windows host declares no `windows-account` fence yet.
+// Expected red until the worker fence is on (`host.isolation.windows.enabled`, off by default since
+// P16d-2), provisioned and accepted on this machine: the default host declares no fence.
 test('P16 gap: Windows has no windows-account mission fence', { ...onWindows, todo: process.platform === 'win32' ? 'P16d: windows-account fence' : false }, () => {
   // host/index.ts: win32 falls through to createGenericHost, no fence.
   assert.equal(getHost().fence?.mechanism, 'windows-account', 'the Windows host declares no windows-account fence');

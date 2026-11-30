@@ -315,6 +315,7 @@ export function fenceRefusal(input: {
 const MECHANISM_NAMES: Readonly<Record<string, string>> = Object.freeze({
   landlock: 'Landlock',
   seatbelt: 'the macOS sandbox (Seatbelt)',
+  'windows-account': 'the Windows worker account',
 });
 
 /** The fence's name, as a person reads it. */
