@@ -1,0 +1,332 @@
+/**
+ * The `windows-account` mission fence (P16d slice 9): a mission CLI runs as a
+ * worker account (slot) through its broker, never as the operator.
+ *
+ * The daemon never talks to the broker itself. It starts the client hull
+ * (`timon-winfence client`, native/timon-winfence/src/client.rs) like any
+ * fence wrapper: `wrap()` returns the hull and a request file, the hull checks
+ * the broker (image, hash, slot SID), sends the request and pumps the child's
+ * stdio until it ends with the child's exit code. The hull stays the process
+ * the daemon sees for the whole launch (decisions D1, D5 of the plan), so
+ * `proc.kill()`, the job wrap around it and process tracking are unchanged.
+ *
+ * Off by default (`host.isolation.windows.enabled`). Even when on, `probe()`
+ * is never available without a readiness binding (`deriveWindowsFenceStatus`):
+ * provisioning alone fences nothing.
+ *
+ * The child's environment: `winfenceEnv` with a fixed allowlist of system
+ * names, so neither `TIMON_HOME`, the daemon token, a vault value nor the
+ * operator's profile variables (USERPROFILE, APPDATA, TEMP: the contract's
+ * NEVER list) cross the wire. Profile variables must come from the slot
+ * account's own profile, which only the broker has. Known gap (gates real
+ * enablement): today the broker REPLACES its environment with the request's
+ * when the request names any variable (job.rs `child_env`), so the child lacks
+ * USERPROFILE/APPDATA/TEMP; the broker has to merge the slot profile's block
+ * first. The P16b-3 job mode (`windows-job.ts`) is untouched: it names no
+ * variable and keeps inheriting the launcher's environment.
+ *
+ * Until the bundle slices (P16d-4) the child works in its slot root, never in
+ * a path of the operator: the slot account cannot write those anyway.
+ */
+import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { release as osRelease } from 'node:os';
+import { basename, dirname, join, win32 } from 'node:path';
+import { z } from 'zod';
+import { TIMON_HOME } from '../paths.js';
+import { runFenceWitness } from './fence.js';
+import type { HostFence, HostFenceProbe, HostFenceWitness } from './types.js';
+import {
+  decodeWinfenceRun, encodeWinfenceRun, LaunchOutcomeUnknownError, normalizeWinPath, WINFENCE_CLIENT_EXIT, winfenceEnv,
+  type WinfenceJobEntry, type WinfenceJobState, type WinfenceRun,
+} from './windows-fence-contract.js';
+import type { WinfenceProbe } from './windows-fence-binary.js';
+import {
+  deriveWindowsFenceStatus, WindowsFenceManifestSchema, type ReadinessBinding, type WindowsFenceManifest, type WorkerSlotId,
+} from './windows-fence-manifest.js';
+import { windowsJobRun } from './windows-job.js';
+
+export { LaunchOutcomeUnknownError } from './windows-fence-contract.js';
+
+/** `host.isolation.windows` (`config/schema.ts`), as this fence reads it. */
+export type WindowsAccountSettings = {
+  /** Absent: off. */
+  readonly enabled?: boolean | undefined;
+  /** Absent: `WINDOWS_ACCOUNT_DEFAULT_SLOTS`. */
+  readonly slots?: readonly WorkerSlotId[] | undefined;
+  readonly job: boolean;
+  readonly jobMemoryMb: number | null;
+  readonly maxProcesses: number;
+};
+
+/** What one run of the hull answered. `error`: it could not be started at all. */
+export type HullRun = { readonly status: number | null; readonly stdout: string; readonly stderr: string; readonly error?: string };
+
+export interface WindowsAccountFenceDeps {
+  /** Read at every call: `enabled: false` applies to the next launch. */
+  settings(): WindowsAccountSettings;
+  timonHome?(): string;
+  /** `TIMON_HOME\winfence\manifest.json`; null when absent or not of its schema. */
+  readManifest?(): WindowsFenceManifest | null;
+  /** `TIMON_HOME\winfence\binding.json` (written by the acceptance, P16d-8); null when absent or invalid. */
+  readBinding?(): ReadinessBinding | null;
+  /** SHA-256 of a file, null when it cannot be read. */
+  sha256File?(path: string): string | null;
+  /** Runs the hull once (probe, resolve), synchronously, with a short timeout. */
+  runHull?(file: string, args: readonly string[]): HullRun;
+  runWitness?(file: string, args: readonly string[]): Promise<HostFenceWitness>;
+  /** Where the child's allowlisted variables are read; the daemon's own environment by default. */
+  env?(): Readonly<Record<string, string | undefined>>;
+  /** The config side of the binding's ACL fingerprint. */
+  protectedPaths?(): readonly string[];
+  /** The Windows build the binding was accepted on (`CurrentBuild`). */
+  windowsBuild?(): string;
+  systemRoot?(): string;
+}
+
+export type WinfenceResolved =
+  /** The broker never saw the id: the launch never arrived, starting it (once, same id) is safe. */
+  | { readonly kind: 'never-seen' }
+  | { readonly kind: 'known'; readonly entry: WinfenceJobEntry }
+  /** The broker could not be asked: the outcome stays unknown. */
+  | { readonly kind: 'unreachable'; readonly reason: string };
+
+export interface WindowsAccountFence extends HostFence {
+  /** Asks the broker what became of a launch whose answer was lost (`LaunchOutcomeUnknownError`). */
+  resolve(requestId: string): WinfenceResolved;
+}
+
+/**
+ * Names a fenced child may receive from the daemon's environment: what Windows
+ * programs need to find the system, nothing of the operator's profile and no
+ * credential. Everything else is dropped (`winfenceEnv`).
+ */
+export const WINDOWS_ACCOUNT_ENV_ALLOW = Object.freeze({
+  names: [
+    'PATH', 'PATHEXT', 'SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'OS', 'NUMBER_OF_PROCESSORS',
+    'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432',
+    'CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432', 'ProgramData', 'LANG', 'TZ', 'NO_COLOR',
+  ] as readonly string[],
+  prefixes: [] as readonly string[],
+});
+
+export const WINDOWS_ACCOUNT_DEFAULT_SLOTS: readonly WorkerSlotId[] = Object.freeze(['w1', 'w2']);
+
+const OFF_REASON = 'the Windows worker fence is turned off (host.isolation.windows.enabled is not true)';
+const HULL_TIMEOUT_MS = 5_000;
+
+/** The pipe each slot's broker listens on (native pipe.rs `name_ok`: `timon-winfence-` and [A-Za-z0-9-]). */
+export function slotPipeName(slot: WorkerSlotId): string {
+  return `timon-winfence-${slot}`;
+}
+
+const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/i);
+const ReadinessBindingSchema = z.object({
+  slotSids: z.record(z.string(), z.string()),
+  aclFingerprint: Sha256Hex,
+  taskXmlSha256: z.record(z.string(), z.string()),
+  brokerSha256: Sha256Hex,
+  policySha256: Sha256Hex,
+  windowsBuild: z.string().min(1),
+  acceptancePassedAt: z.string().min(1),
+});
+
+function readJson<T>(file: string, schema: z.ZodType<T>): T | null {
+  try {
+    const parsed = schema.safeParse(JSON.parse(readFileSync(file, 'utf8')));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultSha256File(path: string): string | null {
+  try {
+    return createHash('sha256').update(readFileSync(path)).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+function defaultRunHull(file: string, args: readonly string[]): HullRun {
+  const r = spawnSync(file, [...args], { encoding: 'utf8', timeout: HULL_TIMEOUT_MS, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (r.error) return { status: null, stdout: '', stderr: '', error: r.error.message };
+  return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+
+/** `10.0.26100` → `26100`, the registry's `CurrentBuild` the manifest records. */
+function defaultWindowsBuild(): string {
+  return osRelease().split('.')[2] ?? osRelease();
+}
+
+/** The hull's own line on stderr, short: it ends up in reasons and the log. */
+function hullLine(run: HullRun): string {
+  if (run.error) return `the hull cannot run (${run.error})`;
+  const line = run.stderr.split('\n').map((l) => l.trim()).find((l) => l.startsWith('timon-winfence client: '));
+  return (line ?? `the hull exited with ${run.status}`).slice(0, 300);
+}
+
+const STATUS_LINE = /^status state=(ready|out_of_job) running=\d+ known=\d+ write-guard=(on|off)\r?$/m;
+const JOB_LINE = /^job request=(\S+) state=(unknown|running|exited|killed|failed) code=(\d*) fresh=(yes|no)\r?$/m;
+
+/** `client probe`, read as the launcher probe `deriveWindowsFenceStatus` expects. */
+function parseHullProbe(run: HullRun): WinfenceProbe {
+  const match = run.status === 0 ? STATUS_LINE.exec(run.stdout) : null;
+  if (!match) return { available: false, answered: false, wire: 0, outerJob: false, reason: `the worker broker did not answer its probe: ${hullLine(run)}` };
+  if (match[1] === 'out_of_job') {
+    return {
+      available: false, answered: true, wire: 1, outerJob: false,
+      reason: 'the worker broker saw a slot process outside its job and refuses launches until the operator resets it',
+    };
+  }
+  return { available: true, answered: true, wire: 1, outerJob: false };
+}
+
+/** Throws `LaunchOutcomeUnknownError` when the hull's exit code says the launch answer was lost. */
+export function hullLaunchExit(code: number | null, requestId: string): void {
+  if (code === WINFENCE_CLIENT_EXIT.outcomeUnknown) {
+    throw new LaunchOutcomeUnknownError(requestId, 'the hull lost the broker\'s answer');
+  }
+}
+
+/**
+ * What to do after a lost launch answer: ask the broker, never launch blindly.
+ * A job the broker knows is that launch (not started again); an id it never
+ * saw is launched once more with the same id, which the broker's ledger keeps
+ * idempotent; a broker that cannot be asked leaves the outcome unknown.
+ */
+export function settleUnknownLaunch(
+  err: LaunchOutcomeUnknownError,
+  fence: Pick<WindowsAccountFence, 'resolve'>,
+  relaunch: () => void,
+): { relaunched: boolean; entry?: WinfenceJobEntry } {
+  const resolved = fence.resolve(err.requestId);
+  if (resolved.kind === 'known') return { relaunched: false, entry: resolved.entry };
+  if (resolved.kind === 'unreachable') throw err;
+  relaunch();
+  return { relaunched: true };
+}
+
+/** A request id per launch: the unit, then random, inside the wire's `[A-Za-z0-9:_-]{1,128}`. */
+function requestIdFor(policyFile: string): string {
+  const unit = basename(policyFile).replace(/\.[^.]*$/, '').replace(/[^A-Za-z0-9:_-]/g, '_').slice(0, 110) || 'mission';
+  return `${unit}-${randomBytes(4).toString('hex')}`;
+}
+
+export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): WindowsAccountFence {
+  const timonHome = deps.timonHome ?? (() => TIMON_HOME);
+  const readManifest = deps.readManifest
+    ?? (() => readJson(join(timonHome(), 'winfence', 'manifest.json'), WindowsFenceManifestSchema));
+  const readBinding = deps.readBinding
+    ?? (() => readJson(join(timonHome(), 'winfence', 'binding.json'), ReadinessBindingSchema));
+  const sha256File = deps.sha256File ?? defaultSha256File;
+  const runHull = deps.runHull ?? defaultRunHull;
+  const runWitness = deps.runWitness ?? ((file: string, args: readonly string[]) => runFenceWitness(file, args));
+  const env = deps.env ?? (() => process.env);
+  const protectedPaths = deps.protectedPaths ?? (() => [timonHome()]);
+  const windowsBuild = deps.windowsBuild ?? defaultWindowsBuild;
+  const systemRoot = deps.systemRoot ?? (() => process.env['SystemRoot'] ?? 'C:\\Windows');
+
+  /** The manifest and the first configured slot it provisions, or why there is none. */
+  const located = (): { manifest: WindowsFenceManifest; slot: WindowsFenceManifest['slots'][number] } | string => {
+    const manifest = readManifest();
+    if (!manifest) return 'the Windows worker fence is not provisioned (no valid TIMON_HOME\\winfence\\manifest.json); run provision-winfence.ps1 as administrator';
+    const wanted = deps.settings().slots ?? WINDOWS_ACCOUNT_DEFAULT_SLOTS;
+    const slot = manifest.slots.find((s) => wanted.includes(s.id));
+    if (!slot) return `no slot of host.isolation.windows.slots (${wanted.join(', ')}) is provisioned in the manifest`;
+    return { manifest, slot };
+  };
+
+  const hullArgs = (manifest: WindowsFenceManifest, slot: { id: WorkerSlotId; sid: string }, op: readonly string[]): string[] => [
+    'client', '--pipe', slotPipeName(slot.id), '--broker-exe', manifest.launcher.path,
+    '--broker-sha256', manifest.launcher.sha256.toLowerCase(), '--slot', slot.sid, ...op,
+  ];
+
+  const writeRequest = (file: string, run: WinfenceRun, manifest: WindowsFenceManifest): void => {
+    const bytes = encodeWinfenceRun(run, manifest.protectedPaths);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, bytes, { mode: 0o600 });
+  };
+
+  return {
+    mechanism: 'windows-account',
+
+    // Not cached: an altered launcher or a stale binding shows at the next launch.
+    probe(): HostFenceProbe {
+      if (deps.settings().enabled !== true) return { available: false, reason: OFF_REASON };
+      const where = located();
+      if (typeof where === 'string') return { available: false, reason: where };
+      const { manifest, slot } = where;
+      const actual = sha256File(manifest.launcher.path);
+      if (actual === null) {
+        return { available: false, tampered: true, reason: `the Windows fence launcher the manifest names (${manifest.launcher.path}) is missing or unreadable` };
+      }
+      if (actual.toLowerCase() !== manifest.launcher.sha256.toLowerCase()) {
+        return { available: false, tampered: true, reason: `the Windows fence launcher (${manifest.launcher.path}) is no longer the file the manifest names` };
+      }
+      const hull = parseHullProbe(runHull(manifest.launcher.path, hullArgs(manifest, slot, ['probe'])));
+      const status = deriveWindowsFenceStatus(hull, manifest, readBinding(), {
+        protectedPaths: protectedPaths(), windowsBuild: windowsBuild(), brokerSha256: actual,
+      });
+      if (status.state === 'ready') return { available: true };
+      const reason = status.reason ?? 'the Windows worker fence is not ready';
+      return { available: false, reason: status.nextStep ? `${reason}. Next step: ${status.nextStep}` : reason };
+    },
+
+    wrap(_policy, cmd, args, policyFile) {
+      const where = located();
+      if (typeof where === 'string') throw new Error(where);
+      const { manifest, slot } = where;
+      if (/\.(cmd|bat)$/i.test(cmd)) throw new Error(`${cmd} starts only through cmd.exe, which the worker broker does not run`);
+      const settings = deps.settings();
+      const root = normalizeWinPath(slot.root);
+      const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, {});
+      const run: WinfenceRun = {
+        ...windowsJobRun(cmd, args, root, basename(policyFile), settings),
+        requestId: requestIdFor(policyFile),
+        env: childEnv,
+        rw: [root],
+        ro: [],
+      };
+      // The contract refuses a relative program, a NUL, a protected path exposed: thrown before any file is written.
+      writeRequest(policyFile, run, manifest);
+      return { cmd: manifest.launcher.path, args: hullArgs(manifest, slot, ['launch', policyFile]) };
+    },
+
+    /** The launch's own request with a program that prints nothing and exits 0, through the same broker. */
+    async witness(policyFile) {
+      const where = located();
+      if (typeof where === 'string') return { ran: false, reason: where, timedOut: false };
+      const { manifest, slot } = where;
+      const file = `${policyFile}.witness`;
+      try {
+        const run = decodeWinfenceRun(readFileSync(policyFile), manifest.protectedPaths);
+        writeRequest(file, {
+          ...run,
+          requestId: `${run.requestId.slice(0, 110)}-w${randomBytes(3).toString('hex')}`,
+          program: normalizeWinPath(win32.join(systemRoot(), 'System32', 'cmd.exe')),
+          args: ['/d', '/c', 'rem'],
+        }, manifest);
+      } catch (err) {
+        return { ran: false, reason: `the witness request cannot be written (${(err as Error).message})`, timedOut: false };
+      }
+      try {
+        return await runWitness(manifest.launcher.path, hullArgs(manifest, slot, ['launch', file]));
+      } finally {
+        try { rmSync(file, { force: true }); } catch { /* swept with run/fence at the next daemon start */ }
+      }
+    },
+
+    resolve(requestId) {
+      const where = located();
+      if (typeof where === 'string') return { kind: 'unreachable', reason: where };
+      const { manifest, slot } = where;
+      const run = runHull(manifest.launcher.path, hullArgs(manifest, slot, ['resolve', requestId]));
+      const match = run.status === 0 ? JOB_LINE.exec(run.stdout) : null;
+      if (!match || match[1] !== requestId) return { kind: 'unreachable', reason: hullLine(run) };
+      if (match[2] === 'unknown') return { kind: 'never-seen' };
+      return { kind: 'known', entry: { state: match[2] as WinfenceJobState, code: match[3] === '' ? null : Number(match[3]) } };
+    },
+  };
+}

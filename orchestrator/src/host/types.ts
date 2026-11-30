@@ -58,7 +58,8 @@ export interface Keyring {
   del(account: string): void;
 }
 
-export type FenceMechanism = 'seatbelt' | 'landlock';
+/** `windows-account`: the mission runs as a worker account through its broker (`host/windows-fence.ts`). */
+export type FenceMechanism = 'seatbelt' | 'landlock' | 'windows-account';
 
 export type HostFenceProbe = {
   available: boolean;
@@ -174,9 +175,10 @@ export interface Host {
   keyring?: Keyring;
   /**
    * The mission fence this OS can apply (`host/isolation.ts`, `resolveFence`):
-   * Seatbelt on macOS (`host/darwin.ts`), Landlock on Linux. Absent where the
-   * adapter has no mechanism at all (Windows); present but not `available`
-   * when the OS refuses it on this machine.
+   * Seatbelt on macOS (`host/darwin.ts`), Landlock on Linux, the worker
+   * account on Windows (`host/windows-fence.ts`, only when
+   * `host.isolation.windows.enabled` was on at start). Absent where the adapter
+   * has no mechanism; present but not `available` when it cannot fence now.
    */
   fence?: HostFence;
   /**

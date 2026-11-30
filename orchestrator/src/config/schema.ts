@@ -163,6 +163,18 @@ export const WindowsJobSchema = z.object({
   /** MiB for the whole tree; null = a job without a memory limit. 6144 leaves room for a `next build` (~3 GB) next to the CLI. */
   jobMemoryMb: z.number().int().positive().nullable().default(6144).describe("Memory (MiB) one mission's process tree may commit on Windows before the job ends it; null sets no memory limit."),
   maxProcesses: z.number().int().min(1).max(1024).default(256).describe("Processes one mission's tree may run at once on Windows (1-1024)."),
+  /**
+   * The `windows-account` fence (P16d, `host/windows-fence.ts`): missions run
+   * as a worker account through its broker. Off by default; even on, a mission
+   * is fenced only once the fence is provisioned and accepted (readiness
+   * binding). Turning it on takes effect at the next daemon start, turning it
+   * off at the next launch. Optional rather than defaulted: absent reads as off,
+   * and a config without it parses to the same object as before P16d.
+   */
+  enabled: z.boolean().optional().describe("Run missions on Windows as a separate worker account (the worker fence); needs the provisioned accounts and an accepted setup. Off by default."),
+  /** Worker slots the fence may use, in order (absent: w1, w2); each needs its account from provision-winfence.ps1. */
+  slots: z.array(z.enum(['w1', 'w2'])).min(1).max(2).refine((s) => new Set(s).size === s.length, 'each slot once')
+    .optional().describe("Worker slots (accounts) the Windows worker fence may run missions in."),
 }).strict();
 
 /**
