@@ -39,7 +39,7 @@ import { getHost } from './host/index.js';
 import type { FenceLaunchHome } from './host/types.js';
 import { normalizeWinPath } from './host/windows-fence-contract.js';
 import type { WindowsAccountFence, WinfenceMissionHome } from './host/windows-fence.js';
-import { SlotLaunchRefusal, slotMissionInDir } from './host/windows-slot-files.js';
+import { SlotLaunchRefusal } from './host/windows-slot-files.js';
 import { slotMcpServers, slotProfileText } from './host/windows-slot-home.js';
 import { hostFenceStatus } from './resources.js';
 
@@ -195,7 +195,7 @@ export function createSlotHomes(deps: SlotHomeDeps): SlotHomes {
     },
     script(missionId, path) {
       const home = launches.get(missionId);
-      return home ? win32.join(slotMissionInDir(home.slot.root, missionId), 'bin', win32.basename(normalizeWinPath(path))) : path;
+      return home ? win32.join(home.reach.runtime(), win32.basename(normalizeWinPath(path))) : path;
     },
   };
 }

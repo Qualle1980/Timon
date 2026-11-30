@@ -46,6 +46,11 @@ export const WindowsFenceManifestSchema = z.object({
   policy: z.object({ path: z.string().min(1), sha256: Sha256Hex }),
   protectedPaths: z.array(z.string().min(1)),
   acls: z.array(AclRecordSchema),
+  /**
+   * The folder Timon's MCP scripts are published in (P16d-11): on the worker drive, written by the
+   * operator, read by the worker group. Absent on a fence provisioned before it.
+   */
+  runtime: z.string().min(1).optional(),
   createdAt: z.string().min(1),
 });
 
