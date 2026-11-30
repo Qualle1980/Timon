@@ -140,6 +140,59 @@ pub struct Expected<'a> {
     pub exe: &'a str,
     pub sha256: &'a str,
     pub slot: &'a Sid,
+    /// The broker must be a child of the Task Scheduler service (its slot task).
+    /// Off only for tests that start a broker themselves.
+    pub task_parent: bool,
+}
+
+/// The parent process id of `pid`, from a process snapshot.
+fn parent_of(pid: u32) -> Result<u32, String> {
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return Err(last_error("CreateToolhelp32Snapshot"));
+    }
+    let snap = Handle(snap);
+    let mut entry: PROCESSENTRY32W = unsafe { core::mem::zeroed() };
+    entry.dwSize = core::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut more = unsafe { Process32FirstW(snap.0, &mut entry) } != FALSE;
+    while more {
+        if entry.th32ProcessID == pid {
+            return Ok(entry.th32ParentProcessID);
+        }
+        more = unsafe { Process32NextW(snap.0, &mut entry) } != FALSE;
+    }
+    Err(format!("process {pid} is not in the process list"))
+}
+
+struct Service(HANDLE);
+impl Drop for Service {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CloseServiceHandle(self.0) };
+        }
+    }
+}
+
+/// The process id of the Task Scheduler service (`Schedule`); any user may ask.
+fn schedule_pid() -> Result<u32, String> {
+    let manager = Service(unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT) });
+    if manager.0.is_null() {
+        return Err(last_error("OpenSCManagerW"));
+    }
+    let service = Service(unsafe { OpenServiceW(manager.0, wide("Schedule").as_ptr(), SERVICE_QUERY_STATUS) });
+    if service.0.is_null() {
+        return Err(last_error("OpenServiceW(Schedule)"));
+    }
+    let mut status = SERVICE_STATUS_PROCESS::default();
+    let mut needed = 0u32;
+    let size = core::mem::size_of::<SERVICE_STATUS_PROCESS>() as u32;
+    if unsafe { QueryServiceStatusEx(service.0, SC_STATUS_PROCESS_INFO, &mut status as *mut _ as *mut u8, size, &mut needed) } == FALSE {
+        return Err(last_error("QueryServiceStatusEx(Schedule)"));
+    }
+    if status.dwProcessId == 0 {
+        return Err("the Task Scheduler service is not running".into());
+    }
+    Ok(status.dwProcessId)
 }
 
 /// The client's check of the server end of `pipe`, before any message.
@@ -159,7 +212,21 @@ pub fn check_server(pipe: &crate::pipe::Pipe, expected: &Expected) -> Result<(),
         return Err(last_error("OpenProcessToken(broker)"));
     }
     let token = Token(token);
-    token_is(token.0, expected.slot, "the broker")
+    token_is(token.0, expected.slot, "the broker")?;
+    // Path, hash and account match a copy a slot child starts itself while the
+    // real broker is down (same file, same account). The slot task's broker is
+    // a child of the Task Scheduler service; a copy from a mission has a mission
+    // process as parent, and two live processes never share an id.
+    // (IsProcessInJob cannot tell them apart: Task Scheduler puts its tasks in
+    // a job too, measured in Lauf B.)
+    if expected.task_parent {
+        let parent = parent_of(pid)?;
+        let schedule = schedule_pid()?;
+        if parent != schedule {
+            return Err(format!("the broker (pid {pid}) was not started by the Task Scheduler (its parent is pid {parent})"));
+        }
+    }
+    Ok(())
 }
 
 /// The broker's check of the client at the other end of `pipe` (one message

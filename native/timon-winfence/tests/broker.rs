@@ -196,7 +196,7 @@ impl Scratch {
 
     fn client_cmd(&self, op: &[&str]) -> Command {
         let mut c = Command::new(EXE);
-        c.args(["client", "--pipe", &self.pipe, "--broker-exe", &self.exe, "--broker-sha256", &self.sha, "--slot", &self.me]);
+        c.args(["client", "--pipe", &self.pipe, "--broker-exe", &self.exe, "--broker-sha256", &self.sha, "--slot", &self.me, "--broker-parent", "any"]);
         c.args(op);
         c
     }
@@ -655,7 +655,7 @@ fn the_hull_checks_the_broker_before_it_says_a_word() {
     ];
     for (what, exe, sha, slot) in cases {
         let mut c = Command::new(EXE);
-        c.args(["client", "--pipe", &s.pipe, "--broker-exe", &exe, "--broker-sha256", &sha, "--slot", &slot, "launch", &req]);
+        c.args(["client", "--pipe", &s.pipe, "--broker-exe", &exe, "--broker-sha256", &sha, "--slot", &slot, "--broker-parent", "any", "launch", &req]);
         let out = output_within(c, b"");
         assert_eq!(out.status.code(), Some(76), "{what}: {}", text(&out.stderr));
         assert!(text(&out.stderr).contains("failed the check"), "{what}: {}", text(&out.stderr));
@@ -677,6 +677,21 @@ fn the_broker_serves_its_operator_only() {
     assert!(b.stderr().contains("client refused: the client runs as"), "{}", b.stderr());
     let out = s.client(&["probe"]);
     assert_eq!(out.status.code(), Some(76), "{}", text(&out.stderr));
+}
+
+#[test]
+fn the_client_refuses_a_broker_the_task_scheduler_did_not_start() {
+    // Wrong variant caught: a copy of the broker a slot child starts itself (same
+    // file, hash and account) passes the client while the real broker is down.
+    let s = Scratch::new("taskparent");
+    let _b = s.broker(Policy::default());
+    let mut c = Command::new(EXE);
+    c.args(["client", "--pipe", &s.pipe, "--broker-exe", &s.exe, "--broker-sha256", &s.sha, "--slot", &s.me, "probe"]);
+    let out = output_within(c, b"");
+    assert_eq!(out.status.code(), Some(76), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("was not started by the Task Scheduler"), "{}", text(&out.stderr));
+    // The same broker with the test switch answers: only the parent decided.
+    assert_eq!(s.client(&["probe"]).status.code(), Some(0));
 }
 
 // out_of_job ------------------------------------------------------------------------------
@@ -737,7 +752,7 @@ fn run_b() -> RunB {
 
 fn run_b_client(r: &RunB, op: &[&str]) -> Output {
     let mut c = Command::new(EXE);
-    c.args(["client", "--pipe", &r.pipe, "--broker-exe", &r.exe, "--broker-sha256", &r.sha, "--slot", &r.slot]).args(op);
+    c.args(["client", "--pipe", &r.pipe, "--broker-exe", &r.exe, "--broker-sha256", &r.sha, "--slot", &r.slot, "--broker-parent", "any"]).args(op);
     output_within(c, b"")
 }
 
