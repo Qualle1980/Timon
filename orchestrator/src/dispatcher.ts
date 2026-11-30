@@ -50,7 +50,7 @@ import { evaluateDeps, repairWaitStall, type DepGate } from './merge-gate.js';
 import {
   describeInterruption,
   interruptionMessage,
-  QUOTA_REOPEN_MARGIN_MS,
+  quotaReopenAt,
   requeueBackoffMs,
   toInterruptionReason,
   triggersBackendFallback,
@@ -70,9 +70,10 @@ import { integrationBaseRef, readProjectIntegration } from './project-integratio
 import { chainLanding } from './chain-landing.js';
 import { spawnWideningRefusal } from './users/privileged-overrides.js';
 import { isMirrorTask } from './task-mirror.js';
+import { retryJitterEnabled } from './retry-jitter.js';
 import { clearLaunchDeferralsExcept, recordLaunchDeferral } from './launch-deferrals.js';
 import {
-  backendResumeRoute, cooldownReason, fallbackFor, interruptionForCooldown, isBackendCoolingDown, noteBackendRateLimit, redirectTaskSpawn, switchSeriesToFallback,
+  backendResumeRoute, cooldownReason, exactCooldownUntil, fallbackFor, interruptionForCooldown, isBackendCoolingDown, noteBackendRateLimit, redirectTaskSpawn, switchSeriesToFallback,
 } from './backend-fallback.js';
 import { seriesLlmChoice } from './series-service.js';
 import { autoCloseEvidence } from './task-close-evidence.js';
@@ -2232,7 +2233,7 @@ function reportInterruptionOutcome(
     const attempt = (task.requeue_count ?? 0) + 1;
     console.warn(
       `[dispatcher] task ${task.id} → PENDING [${reason}] (${context}, retry ` +
-      `${attempt}/${MAX_SYSTEM_REQUEUES} in ${Math.round(requeueBackoffMs(attempt) / 1000)} s)`,
+      `${attempt}/${MAX_SYSTEM_REQUEUES} in ${Math.round(requeueBackoffMs(attempt, task.id) / 1000)} s)`,
     );
     return;
   }
@@ -2849,6 +2850,21 @@ export function resetBackendRequeues(): void {
  * earns one try, because observation beats the announced time; a task that already
  * got a try and hit a limit again waits for the announced time.
  */
+/** The registry's exact reset of the backend this task would launch on, when later than `known`. */
+function laterExactReset(task: TaskRow, known: number): number | null {
+  try {
+    const agent = resolveTaskRouting(task).agent;
+    const spec = resolveRoleSpec(task);
+    const cfg = loadConfig(agent);
+    const until = exactCooldownUntil(spec.backend ?? cfg.backend ?? defaultBackendName(), {
+      seriesId: task.series_id, scope: task.type, planGroup: task.plan_group, ownerUserId: task.owner_user_id ?? null,
+    });
+    return until !== null && until > known ? until : null;
+  } catch {
+    return null;
+  }
+}
+
 export function requeueBackendBlockedTasks(now = Date.now()): number {
   let requeued = 0;
   // PR A round 6: the pools that already sent one task out as their half-open test.
@@ -2857,9 +2873,21 @@ export function requeueBackendBlockedTasks(now = Date.now()): number {
     const reason = toInterruptionReason(task.interrupted_reason);
     if (!reason || !triggersBackendFallback(reason) || isMirrorTask(task)) continue;
     const attempts = backendRequeues.get(task.id) ?? 0;
-    const reopensAt = task.quota_resets_at ?? null;
-    const reopened = reopensAt !== null && now >= reopensAt + QUOTA_REOPEN_MARGIN_MS;
-    if (!reopened && now - task.updated_at < requeueBackoffMs(attempts + 1)) continue;
+    let reopensAt = task.quota_resets_at ?? null;
+    // A later exact reset the provider announced since (another window full)
+    // becomes the task's: without it the task's own spread elapses long before,
+    // and every such task leaves on the tick the exclusion ends (Codex
+    // p22s0codex1 #5).
+    // Part of the spread, so off with it (`TIMON_RETRY_JITTER`).
+    if (reopensAt !== null && retryJitterEnabled()) {
+      const later = laterExactReset(task, reopensAt);
+      if (later !== null) {
+        dbApi.setTaskQuotaResetsAt(task.id, later);
+        reopensAt = later;
+      }
+    }
+    const reopened = reopensAt !== null && now >= quotaReopenAt(reopensAt, task.id);
+    if (!reopened && now - task.updated_at < requeueBackoffMs(attempts + 1, task.id)) continue;
     let route: ReturnType<typeof backendResumeRoute>;
     let pool: string | null = null;
     try {
