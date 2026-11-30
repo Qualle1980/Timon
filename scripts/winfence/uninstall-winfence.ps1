@@ -252,6 +252,18 @@ foreach ($step in $reverseSteps) {
   Invoke-ReverseStep -Step $step -Manifest $manifest -ThrowawayRoot $throwawayRoot
 }
 
+# The drive deny stays while any worker account (test or real) is left in the group.
+if (Get-LocalGroup -Name $FenceDenyGroup -ErrorAction SilentlyContinue) {
+  $left = @(Get-LocalGroupMember -Group $FenceDenyGroup -ErrorAction SilentlyContinue | Where-Object { $_.ObjectClass -eq 'Benutzer' -or $_.ObjectClass -eq 'User' })
+  if ($left.Count -eq 0) {
+    Set-FenceDriveDeny -Remove
+    Remove-LocalGroup -Name $FenceDenyGroup
+    Write-Host "Removed local group $FenceDenyGroup"
+  } else {
+    Write-Host "$FenceDenyGroup still has $($left.Count) member(s): the drive deny stays"
+  }
+}
+
 # The broker policies and state, and the launcher the provision installed (tasks are gone by now).
 $brokerRoot = if ($Throwaway) { Join-Path $throwawayRoot '_broker' } else { 'C:\ProgramData\Timon\winfence' }
 if (Test-Path -LiteralPath $brokerRoot) {
