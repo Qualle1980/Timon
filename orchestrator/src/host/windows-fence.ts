@@ -54,6 +54,7 @@ import {
   tidySlotMissionHomes, type SlotMissionHome,
 } from './windows-slot-home.js';
 import { missionPrefixOfUnit, slotChoiceHook, slotLaunchHook } from './windows-slot-launch.js';
+import { createSlotRuntime, type RuntimeAcl } from './windows-slot-runtime.js';
 import type { JobEmptiness, WindowsSlots } from './windows-slots.js';
 
 export { LaunchOutcomeUnknownError } from './windows-fence-contract.js';
@@ -112,6 +113,13 @@ export interface WindowsAccountFenceDeps {
   /** The running daemon's `bin` folder, whose MCP scripts a mission starts. */
   binDir?(): string;
   warn?(line: string): void;
+  /**
+   * The security descriptor of the runtime folder and the SID the daemon runs as (`windows-slot-runtime.ts`);
+   * null when they cannot be read. Default: one PowerShell call, once per daemon and folder.
+   */
+  runtimeAcl?(path: string): RuntimeAcl | null;
+  /** Whether a process id is alive: a daemon that still uses an older set of MCP scripts (default: signal 0). */
+  pidAlive?(pid: number): boolean;
   /**
    * The slot allocator (P16d-3, `host/windows-slots.ts`): each launch takes a
    * free slot and `release` gives it back once its broker confirms the job
@@ -192,6 +200,16 @@ export const WINDOWS_ACCOUNT_ENV_ALLOW = Object.freeze({
   ] as readonly string[],
   prefixes: [] as readonly string[],
 });
+
+/**
+ * Set for every child of a worker slot, whatever the daemon or a provider says (P16d-11). A slot's CLI is
+ * signed in to the operator's own account: Claude Code would fetch that account's claude.ai connectors by
+ * itself, and one of them (a remote desktop tool) acts as the operator, past every ACL of the fence.
+ * `false` turns the fetching off; servers handed with `--mcp-config` are unaffected
+ * (https://code.claude.com/docs/en/mcp, "Disable claude.ai connectors"). A CLI that does not know the
+ * variable ignores it.
+ */
+export const WINDOWS_ACCOUNT_FIXED_ENV: Readonly<Record<string, string>> = Object.freeze({ ENABLE_CLAUDEAI_MCP_SERVERS: 'false' });
 
 export const WINDOWS_ACCOUNT_DEFAULT_SLOTS: readonly WorkerSlotId[] = Object.freeze(['w1', 'w2']);
 
@@ -288,6 +306,35 @@ function defaultRunHull(file: string, args: readonly string[]): HullRun {
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 
+/**
+ * The runtime folder's security descriptor and the SID this daemon runs as, in
+ * one PowerShell call (Node reads no ACL). Asked once per daemon and folder
+ * (`windows-slot-runtime.ts` keeps the answer), never on the probe path. The
+ * path travels in a variable, never in the command text.
+ */
+function defaultRuntimeAcl(path: string, systemRoot: string): RuntimeAcl | null {
+  const shell = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = '$ErrorActionPreference = \'Stop\'; '
+    + '[Console]::Out.Write([Security.Principal.WindowsIdentity]::GetCurrent().User.Value + \'|\' + (Get-Acl -LiteralPath $env:TIMON_WINFENCE_ACL_PATH).Sddl)';
+  const r = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8', timeout: 20_000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, TIMON_WINFENCE_ACL_PATH: path },
+  });
+  if (r.error || r.status !== 0) return null;
+  const [operatorSid, sddl] = (r.stdout ?? '').trim().split('|');
+  return operatorSid && sddl && /^S(-\d+)+$/.test(operatorSid) ? { operatorSid, sddl } : null;
+}
+
+/** Signal 0 only asks: a process that exists but is not ours to signal (EPERM) is alive too. */
+function defaultPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 /** `10.0.26100` → `26100`, the registry's `CurrentBuild` the manifest records. */
 function defaultWindowsBuild(): string {
   return osRelease().split('.')[2] ?? osRelease();
@@ -308,12 +355,36 @@ function parseHullProbe(run: HullRun): WinfenceProbe {
   const match = run.status === 0 ? STATUS_LINE.exec(run.stdout) : null;
   if (!match) return { available: false, answered: false, wire: 0, outerJob: false, reason: `the worker broker did not answer its probe: ${hullLine(run)}` };
   if (match[1] === 'out_of_job') {
+    const who = describeOutside(run.stdout);
     return {
       available: false, answered: true, wire: 1, outerJob: false,
-      reason: 'the worker broker saw a slot process outside its job and refuses launches until the operator resets it',
+      reason: `the worker broker saw a slot process outside its job and refuses launches until the operator resets it${who ? ` (${who})` : ''}`,
     };
   }
   return { available: true, answered: true, wire: 1, outerJob: false };
+}
+
+const OUTSIDE_LINE = /^outside at=(\S+) pid=(\d+) created=(\S+) parent=(\S+) session=(\d+) image=(.+?)\r?$/m;
+const OUTSIDE_FAILED_LINE = /^outside at=(\S+) sweep-failed error=(.+?)\r?$/m;
+const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+/**
+ * The broker's last out-of-job record (P16d-11, native `outside_log.rs`), as a
+ * person reads it in doctor and in the refusal of a launch. The record is
+ * written by the slot account's broker and names a program the slot account
+ * chose: it is shown as data, cut short, and never as the sentence itself.
+ * Null when the broker named none (an older broker, or the record is gone).
+ */
+export function describeOutside(probeOutput: string): string | null {
+  const shown = (text: string, max: number): string => text.replace(/[^\x20-\x7e]|["`]/g, '?').slice(0, max);
+  const time = (text: string): string => (UTC_TIME.test(text) ? text : 'an unknown time');
+  const failed = OUTSIDE_FAILED_LINE.exec(probeOutput);
+  if (failed) return `its look at the slot's processes failed at ${time(failed[1]!)}: "${shown(failed[2]!, 160)}"`;
+  const match = OUTSIDE_LINE.exec(probeOutput);
+  if (!match) return null;
+  const [, at, pid, created, parent, session, image] = match as unknown as [string, string, string, string, string, string, string];
+  const parentText = /^\d+$/.test(parent) ? `parent pid ${parent}` : 'parent unknown';
+  return `last seen at ${time(at)}: "${shown(image, 200)}", pid ${pid}, started ${time(created)}, ${parentText}, session ${session}`;
 }
 
 /** Throws `LaunchOutcomeUnknownError` when the hull's exit code says the launch answer was lost. */
@@ -430,9 +501,31 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
   const binDir = deps.binDir ?? (() => resolve(import.meta.dirname, '..', '..', 'bin'));
   const warn = deps.warn ?? ((line: string) => console.warn(line));
 
+  /** The slot and request id of each launch the allocator gave a slot, by its request file. */
+  const launches = new Map<string, { slot: WorkerSlotId; requestId: string; run: WinfenceRun; inDir?: string; runtimeId?: string }>();
+
+  // Timon's MCP scripts, where the slots read them and cannot change them (P16d-11).
+  const runtime = createSlotRuntime({
+    fs: slotFs,
+    acl: deps.runtimeAcl ?? ((path) => defaultRuntimeAcl(path, systemRoot())),
+    pid: process.pid,
+    pidAlive: deps.pidAlive ?? defaultPidAlive,
+    inUse: () => new Set([...launches.values()].flatMap((launch) => (launch.runtimeId ? [launch.runtimeId] : []))),
+  });
+
   /** What `slot`'s account reads: its own folders and the system drive, less every place kept from it. */
-  const reachOf = (manifest: WindowsFenceManifest, slot: WindowsFenceManifest['slots'][number]): SlotReach => ({
+  const reachOf = (
+    manifest: WindowsFenceManifest,
+    slot: WindowsFenceManifest['slots'][number],
+    published?: (dir: string) => void,
+  ): SlotReach => ({
     slot,
+    runtimeRoot: manifest.runtime ? normalizeWinPath(manifest.runtime) : null,
+    runtime() {
+      const dir = runtime.publish({ root: manifest.runtime, binDir: binDir(), groupSid: manifest.group.sid, slots: manifest.slots });
+      published?.(dir);
+      return dir;
+    },
     systemDrive: systemRoot().slice(0, 2),
     timonHome: timonHome(),
     binDir: binDir(),
@@ -485,9 +578,6 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
     const spared = new Set(slotsByMissionPrefix(manifest.slots, missionId, slotFs).others.map((s) => s.id));
     return pool.find((s) => free(s) && !spared.has(s.id)) ?? pool.find(free) ?? pool.find((s) => !spared.has(s.id)) ?? pool[0]!;
   };
-
-  /** The slot and request id of each launch the allocator gave a slot, by its request file. */
-  const launches = new Map<string, { slot: WorkerSlotId; requestId: string; run: WinfenceRun; inDir?: string }>();
 
   const hullArgs = (manifest: WindowsFenceManifest, slot: { id: WorkerSlotId; sid: string }, op: readonly string[]): string[] => [
     'client', '--pipe', slotPipeName(slot.id), '--broker-exe', manifest.launcher.path,
@@ -660,7 +750,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         // The working folder comes with the request (P16d-5): a fenced code/merge
         // mission works in its clone, `wN\repo`, once it made one; else the slot root.
         const cwd = slotLaunchHook()?.({ policyFile, slot: slot.id, root }).cwd ?? root;
-        const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, {});
+        const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, WINDOWS_ACCOUNT_FIXED_ENV);
         const reach = reachOf(manifest, slot);
         const program = slotProgram(cmd, env()['USERPROFILE'], slot, fileExists, (path) => slotCanRead(path, reach));
         // A program on a data drive or in a place kept from the slot would only fail in the broker.
@@ -734,7 +824,8 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
       try {
         if (typeof where === 'string') throw new Error(where);
         const { manifest, slot } = where;
-        const reach = reachOf(manifest, slot);
+        // The set of MCP scripts this launch starts from stays until it is over, whatever a later launch publishes.
+        const reach = reachOf(manifest, slot, (dir) => { launch.runtimeId = win32.basename(dir); });
         // The mission's own folder (P16d-10): it is in this slot or the launch does not run, and the
         // slot account's own sign-in is put where the mission's CLI reads it.
         const holders = slotsHoldingMission(manifest.slots, binding.missionId, slotFs);
@@ -757,8 +848,8 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         }
         const plan = prepareSlotLaunch({ ...binding, args: launch.run.args, scripts: holders.length > 0 || binding.home !== undefined }, reach, slotFs, warn);
         launch.inDir = plan.inDir;
-        // The mission's names win over the daemon's own environment, whatever their case.
-        const { env: childEnv } = winfenceEnv(launch.run.env, { names: Object.keys(launch.run.env), prefixes: [] }, plan.env);
+        // The mission's names win over the daemon's own environment, whatever their case; the fence's own win over both.
+        const { env: childEnv } = winfenceEnv(launch.run.env, { names: Object.keys(launch.run.env), prefixes: [] }, { ...plan.env, ...WINDOWS_ACCOUNT_FIXED_ENV });
         launch.run = { ...launch.run, args: plan.args, env: childEnv };
         // Holds the mission's token: under the Timon home like every request, removed when the launch is over.
         writeRequest(policyFile, launch.run, manifest);

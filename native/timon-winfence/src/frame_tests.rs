@@ -139,3 +139,20 @@ fn an_error_detail_is_cut_and_cleaned_never_refused() {
     assert!(back[0].get("detail").len() <= 512);
     assert!(!back[0].get("detail").contains('\n'));
 }
+
+#[test]
+fn a_status_may_name_who_was_outside_and_reads_the_same_without() {
+    // Wrong: the new field breaks the status of a broker that has nothing to name (every
+    // ready broker), or a line with a line break rides along into the hull's output.
+    let plain = Frame::new("status").with("state", "ready").with("running", "0").with("known", "0").with("write-guard", "off");
+    assert_eq!(split_all(&encode(&plain).unwrap()).unwrap()[0], plain);
+    let line = r"at=2026-11-30T12:00:00Z pid=4242 created=2026-11-30T11:59:58Z parent=7 session=0 image=C:\Windows\System32\conhost.exe";
+    let named = Frame::new("status").with("state", "out_of_job").with("running", "0").with("known", "0").with("write-guard", "off").with("outside", line);
+    assert_eq!(split_all(&encode(&named).unwrap()).unwrap()[0].get("outside"), line);
+    let twice = named.clone().with("outside", line);
+    assert_eq!(encode(&twice).unwrap_err().code, "wire_malformed");
+    let broken = plain.clone().with("outside", "a\nb");
+    assert_eq!(encode(&broken).unwrap_err().code, "wire_malformed");
+    let long = plain.with("outside", "x".repeat(513));
+    assert_eq!(encode(&long).unwrap_err().code, "wire_malformed");
+}

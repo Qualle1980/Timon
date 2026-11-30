@@ -46,6 +46,11 @@ export const WindowsFenceManifestSchema = z.object({
   policy: z.object({ path: z.string().min(1), sha256: Sha256Hex }),
   protectedPaths: z.array(z.string().min(1)),
   acls: z.array(AclRecordSchema),
+  /**
+   * The folder Timon's MCP scripts are published in (P16d-11): on the worker drive, written by the
+   * operator, read by the worker group. Absent on a fence provisioned before it.
+   */
+  runtime: z.string().min(1).optional(),
   createdAt: z.string().min(1),
 });
 
@@ -97,7 +102,13 @@ export type ProvisionStep =
   | { readonly id: string; readonly kind: 'configure-account'; readonly slot: WorkerSlotId; readonly account: string; readonly passwordNeverExpires: true; readonly localGroups: readonly string[] }
   | { readonly id: string; readonly kind: 'show-one-time-password'; readonly slot: WorkerSlotId; readonly account: string }
   | { readonly id: string; readonly kind: 'create-folder'; readonly path: string; readonly owner: 'slot' | 'operator'; readonly slot?: WorkerSlotId }
-  | { readonly id: string; readonly kind: 'set-acl'; readonly path: string; readonly writeAces: readonly AclAce[]; readonly denyAces: readonly AclAce[] }
+  /**
+   * `writeAces`: Modify on the folder and all below. `readAces` (P16d-11): read and run, the same way.
+   * `statAces`: read attributes and synchronize on this folder only, which lets a program ask a folder
+   * above its own for its attributes (Node's `realpath`) without listing it. SYSTEM and the administrators
+   * always get full control; nobody else keeps an entry (the DACL is protected), unless `denyAces` is set.
+   */
+  | { readonly id: string; readonly kind: 'set-acl'; readonly path: string; readonly writeAces: readonly AclAce[]; readonly denyAces: readonly AclAce[]; readonly readAces?: readonly AclAce[]; readonly statAces?: readonly AclAce[] }
   | { readonly id: string; readonly kind: 'register-task'; readonly slot: WorkerSlotId; readonly account: string; readonly logon: 'Password'; readonly program: string; readonly taskXml: string }
   | { readonly id: string; readonly kind: 'rotate-password'; readonly slot: WorkerSlotId; readonly account: string }
   | { readonly id: string; readonly kind: 'cli-login'; readonly slot: WorkerSlotId; readonly account: string }
@@ -131,6 +142,8 @@ export class ProvisionPlanAbort extends Error {
 const DEFAULT_ACCOUNTS: Readonly<Record<WorkerSlotId, string>> = { w1: 'timon-w1', w2: 'timon-w2' };
 const DEFAULT_GROUP = 'timon-workers';
 const DEFAULT_WORKERS_ROOT = 'D:\\TimonWorkers';
+/** The folder of Timon's MCP scripts under the workers root (`windows-slot-runtime.ts`). */
+export const WORKERS_RUNTIME_FOLDER = 'runtime';
 const DEFAULT_LAUNCHER = 'C:\\Program Files\\Timon\\winfence\\timon-winfence.exe';
 
 function pathKey(path: string): string {
@@ -306,6 +319,24 @@ export function planProvision(config: ProvisionConfig, facts: ProvisionFacts): P
     }
   }
 
+  const operatorAce: AclAce = { sid: operatorSid.startsWith('S-') ? operatorSid : '$operator' };
+  const runtimeDir = `${workersRoot}\\${WORKERS_RUNTIME_FOLDER}`;
+  steps.push({ id: 'folder-runtime', kind: 'create-folder', path: runtimeDir, owner: 'operator' });
+
+  // The workers root itself (P16d-11: a drive of its own, `W:\`). The operator looks into it; the worker
+  // accounts only ask it for its attributes: they neither list it nor create anything beside their slot.
+  // A drive root keeps its default entries for Users and Authenticated Users until they are taken away:
+  // the protected DACL of this step holds none of them.
+  steps.push({
+    id: 'acl-workers-root',
+    kind: 'set-acl',
+    path: /^[A-Za-z]:$/.test(workersRoot) ? `${workersRoot}\\` : workersRoot,
+    writeAces: [],
+    readAces: [operatorAce],
+    statAces: [{ sid: '$group' }],
+    denyAces: [],
+  });
+
   for (const slot of slots) {
     const root = `${workersRoot}\\${slot}`;
     const writeAces: AclAce[] = [
@@ -322,6 +353,10 @@ export function planProvision(config: ProvisionConfig, facts: ProvisionFacts): P
       denyAces: [],
     });
   }
+
+  // Timon's MCP scripts: the operator publishes them, the worker accounts read and run them and change nothing.
+  assertWriteAcesSafe([operatorAce], runtimeDir);
+  steps.push({ id: 'acl-runtime', kind: 'set-acl', path: runtimeDir, writeAces: [operatorAce], readAces: [{ sid: '$group' }], denyAces: [] });
 
   for (const [index, path] of config.protectedPaths.entries()) {
     const denyAces: AclAce[] = [{ sid: '$group' }];

@@ -25,7 +25,7 @@
  *    to that file, so a token the CLI refreshes is written to the one file
  *    every mission of the slot shares. A slot that never signed in refuses
  *    the launch with the command that signs it in;
- *  - Timon's MCP servers: named by their copy in `in\bin\`, without
+ *  - Timon's MCP servers: named by their copy in the protected runtime folder, without
  *    `TIMON_HOME` (`slotMcpServers`);
  *  - the operator's profile written into a configuration: the slot account's
  *    own stands in (`slotProfileText`).
@@ -35,7 +35,7 @@
  */
 import { win32 } from 'node:path';
 import { normalizeWinPath, winFold } from './windows-fence-contract.js';
-import { slotCanRead, SlotLaunchRefusal, slotMissionInDir, type SlotFs, type SlotReach } from './windows-slot-files.js';
+import { slotCanRead, SlotLaunchRefusal, type SlotFs, type SlotReach } from './windows-slot-files.js';
 
 /** A worker slot as the manifest names it. */
 export type SlotSite = { readonly id: string; readonly account: string; readonly root: string; readonly profile: string };
@@ -279,7 +279,7 @@ const PATH_LIKE = /^[A-Za-z]:[\\/]/;
 /**
  * The MCP servers of a launch as the slot can start them, before a provider
  * writes them into its CLI's configuration: one of Timon's own scripts is
- * named by its copy in `in\bin\` (made when the launch takes its slot), no
+ * named by its copy in the protected runtime folder (`windows-slot-runtime.ts`), no
  * server gets `TIMON_HOME`, a variable that names the operator's profile
  * names the slot account's. A server of the user's whose program or files the
  * slot cannot read is left out and named in the log; one of Timon's refuses
@@ -292,7 +292,9 @@ export function slotMcpServers<T extends { readonly type: string; readonly name:
 ): T[] {
   const { reach } = site;
   const { slot } = reach;
-  const binOut = win32.join(slotMissionInDir(slot.root, site.missionId), 'bin');
+  // Published at the first of Timon's servers: a launch without one needs no runtime folder.
+  let runtimeDir: string | null = null;
+  const published = (script: string): string => win32.join(runtimeDir ??= reach.runtime(), win32.basename(script));
   const bin = winFold(normalizeWinPath(reach.binDir));
   const own = (arg: string): boolean => PATH_LIKE.test(arg) && winFold(normalizeWinPath(win32.dirname(arg))) === bin && arg.toLowerCase().endsWith('.mjs');
   const out: T[] = [];
@@ -316,7 +318,7 @@ export function slotMcpServers<T extends { readonly type: string; readonly name:
       if (MCP_ENV_NEVER.has(key.toUpperCase())) continue;
       env[key] = slotProfilePath(value, site.operatorProfile, slot);
     }
-    out.push({ ...server, args: stdio.args.map((a) => (own(a) ? win32.join(binOut, win32.basename(a)) : a)), env } as T);
+    out.push({ ...server, args: stdio.args.map((a) => (own(a) ? published(a) : a)), env } as T);
   }
   return out;
 }

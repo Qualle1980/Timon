@@ -22,6 +22,7 @@ import { decodeWinfenceRun, normalizeWinPath } from './windows-fence-contract.js
 import { buildReadinessBinding, type WindowsFenceManifest } from './windows-fence-manifest.js';
 import { createWindowsAccountFence, slotProgram, type HullRun, type WindowsAccountFence, type WindowsAccountSettings } from './windows-fence.js';
 import { SlotLaunchRefusal, type SlotFs, type SlotReach } from './windows-slot-files.js';
+import { runtimeScripts } from './windows-slot-runtime.js';
 import { slotMcpServers, slotProfileText } from './windows-slot-home.js';
 import { createWindowsSlots } from './windows-slots.js';
 
@@ -35,6 +36,9 @@ const BIN = 'D:\\wt\\timon-live5\\orchestrator\\bin';
 const OPERATOR = 'C:\\Users\\ahmad';
 const W1 = 'D:\\TimonWorkers\\w1';
 const W2 = 'D:\\TimonWorkers\\w2';
+// P16d-11: Timon's MCP scripts lie on the worker drive, where the slots only read them.
+const RUNTIME = 'W:\\runtime';
+const RUNTIME_SDDL = 'D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;S-1-5-21-1-2-3-1000)(A;OICI;0x1200a9;;;S-1-5-21-1-2-3-2000)';
 const P1 = 'C:\\Users\\timon-w1';
 const P2 = 'C:\\Users\\timon-w2';
 const HULL = 'C:\\Program Files\\Timon\\winfence\\timon-winfence.exe';
@@ -60,7 +64,7 @@ const MANIFEST: WindowsFenceManifest = {
     { id: 'w2', account: 'timon-w2', sid: 'S-1-5-21-1-2-3-1002', root: W2, profile: P2, task: { name: 'TimonWinfence-w2', guid: '{2}' }, capabilitySid: 'S-1-5-21-10-20-30-42' },
   ],
   launcher: { path: HULL, sha256: 'a'.repeat(64) }, policy: { path: 'C:\\Program Files\\Timon\\winfence\\policy', sha256: 'b'.repeat(64) },
-  protectedPaths: PROTECTED, acls: [], createdAt: '2026-11-30T00:00:00.000Z',
+  protectedPaths: PROTECTED, acls: [], runtime: RUNTIME, createdAt: '2026-11-30T00:00:00.000Z',
 };
 const BINDING = buildReadinessBinding({ manifest: MANIFEST, configProtectedPaths: PROTECTED, taskXmlSha256: {}, acceptancePassedAt: '2026-11-30T01:00:00.000Z' });
 const SETTINGS: WindowsAccountSettings = { enabled: true, slots: ['w1', 'w2'], job: true, jobMemoryMb: 4096, maxProcesses: 64 };
@@ -138,6 +142,7 @@ const MCP_SCRIPTS = ['timon-mcp.mjs', 'timon-mcp-catalog.mjs', 'permission-mcp.m
 function machine(options: Parameters<typeof fakeFs>[1] & { without?: readonly string[]; extra?: Record<string, string> } = {}): FakeFs {
   const files: Record<string, string> = {
     ...Object.fromEntries(MCP_SCRIPTS.map((name) => [`${BIN}\\${name}`, `// ${name}`])),
+    [`${RUNTIME}\\.keep`]: '',
     [`${OPERATOR}\\.grok\\auth.json`]: OPERATOR_SIGN_IN,
     [`${OPERATOR}\\.codex\\auth.json`]: OPERATOR_SIGN_IN,
     ...Object.fromEntries([P1, P2].flatMap((profile, i) => [
@@ -153,6 +158,9 @@ function machine(options: Parameters<typeof fakeFs>[1] & { without?: readonly st
   return fakeFs(files, options);
 }
 
+/** Where the daemon of the made-up machine publishes its MCP scripts. */
+const published = (fs: SlotFs): string => `${RUNTIME}\\${runtimeScripts(BIN, fs).id}`;
+
 const hull = (): HullRun => ({ status: 0, stdout: 'status state=ready running=0 known=0 write-guard=off\n', stderr: '' });
 
 /** The fence of the made-up machine, with the slot allocator a daemon gives it. A job is empty as soon as its launch is released. */
@@ -165,6 +173,7 @@ function fenceOn(fs: FakeFs, warnings: string[] = []): { fence: WindowsAccountFe
     protectedPaths: () => PROTECTED, windowsBuild: () => '26100',
     fileExists: (path) => fs.kind(path) === 'file',
     slotFs: fs, binDir: () => BIN, warn: (line) => { warnings.push(line); }, slots,
+    runtimeAcl: () => ({ operatorSid: 'S-1-5-21-1-2-3-1000', sddl: RUNTIME_SDDL }), pidAlive: () => false,
   });
   return { fence, slots };
 }
@@ -225,8 +234,11 @@ test('a grok mission is built inside its slot: its folder, its configuration and
   fs.write(`${home.dir}\\rules\\timon.md`, 'System prompt witness.');
   fs.write(`${home.dir}\\prompt.txt`, 'Bitte lies C:\\Users\\ahmad\\notes.txt');
 
-  const inBin = `${W1}\\missions\\${MISSION}\\in\\bin`;
-  assert.match(config, /\[mcp_servers\.timon\]\ncommand = "node"\nargs = \["D:\\\\TimonWorkers\\\\w1\\\\missions\\\\aaaaaaaa-0000-4000-8000-00000000000a\\\\in\\\\bin\\\\timon-mcp\.mjs"\]/);
+  const inBin = published(fs);
+  assert.equal(config.includes(`[mcp_servers.timon]
+command = "node"
+args = [${JSON.stringify(`${inBin}\\timon-mcp.mjs`)}]`), true, config);
+  never(config, `\\\\in\\\\bin`, 'config.toml');
   assert.equal(config.includes(JSON.stringify(`${inBin}\\permission-mcp.mjs`)), true);
   never(config, 'timon-live-home', 'config.toml');
   never(config, 'TIMON_HOME', 'config.toml');
@@ -291,7 +303,7 @@ test('a codex mission runs on the slot\'s own copy of the npm build, with CODEX_
   never(config, TOKEN, 'config.toml');
   never(config, 'timon-seal', 'config.toml');
   assert.match(config, /env_vars = \["TIMON_API_TOKEN"/, 'the token is asked for by its name');
-  assert.equal(config.includes(JSON.stringify(`${W1}\\missions\\${MISSION}\\in\\bin\\timon-mcp.mjs`)), true);
+  assert.equal(config.includes(JSON.stringify(`${published(fs)}\\timon-mcp.mjs`)), true);
   assert.equal(config.includes(`command = ${JSON.stringify(NODE)}`), true, 'a machine-wide Node stays as it is');
 
   const image = `${home.dir}\\images\\turn.png`;
@@ -362,7 +374,10 @@ test('the second turn finds the same folder in the same slot, and what the CLI w
   assert.equal(phase('w1'), 'free', 'the mission did not take the first free slot');
   assert.equal(sent(turn2).program, SLOT_CODEX(P2));
   assert.equal(fs.text(rollout), '{"type":"session_meta"}', 'the session of the first turn is there for `resume`');
-  for (const name of MCP_SCRIPTS) assert.equal(fs.has(`${W2}\\missions\\${MISSION}\\in\\bin\\${name}`), true, `${name} is copied again for the turn`);
+  for (const name of MCP_SCRIPTS) {
+    assert.equal(fs.has(`${published(fs)}\\${name}`), true, `${name} is published for the turn`);
+    assert.equal(fs.has(`${W2}\\missions\\${MISSION}\\in\\bin\\${name}`), false, `${name} is not copied where the slot account writes`);
+  }
 
   fence.release(turn2);
 });
@@ -527,11 +542,12 @@ test('the end of the mission takes its folder out of the slot, which is then bou
 });
 
 test('what a provider wrote for the operator, as the slot reads it (wrong: a server of Timon\'s on a Node the slot cannot read starts without a word; `C:\\Users\\ahmadx` is taken for the operator\'s profile)', () => {
-  const reach: SlotReach = { slot: MANIFEST.slots[0]!, systemDrive: 'C:', timonHome: HOME, binDir: BIN, closed: [OPERATOR, ...PROTECTED, W2, P2] };
+  const set = `${RUNTIME}\\0123456789abcdef`;
+  const reach: SlotReach = { slot: MANIFEST.slots[0]!, systemDrive: 'C:', timonHome: HOME, binDir: BIN, runtimeRoot: RUNTIME, runtime: () => set, closed: [OPERATOR, ...PROTECTED, W2, P2] };
   const site = { missionId: MISSION, reach, operatorProfile: OPERATOR };
   const [timon] = slotMcpServers(planServers().slice(0, 1), site, () => {});
   assert.deepEqual(timon, {
-    role: 'timon', type: 'stdio', name: 'timon', command: 'node', args: [`${W1}\\missions\\${MISSION}\\in\\bin\\timon-mcp.mjs`],
+    role: 'timon', type: 'stdio', name: 'timon', command: 'node', args: [`${set}\\timon-mcp.mjs`],
     env: { TIMON_ORCH_URL: 'http://localhost:3000', TIMON_MISSION_ID: MISSION, TIMON_AGENT: 'jarvis' },
   }, 'neither TIMON_HOME nor the reference of the token is left for a provider to write into a file');
   // A variable that names the operator's profile names the slot account's; any other value is left alone.

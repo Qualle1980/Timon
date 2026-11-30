@@ -21,7 +21,9 @@ const W1 = 'D:\\TimonWorkers\\w1';
 const P1 = 'C:\\Users\\timon-w1';
 const MISSION = 'aaaaaaaa-0000-4000-8000-00000000000a';
 const SLOT = { id: 'w1' as const, account: 'timon-w1', sid: 'S-1-5-21-1-2-3-1001', root: W1, profile: P1, task: { name: 'TimonWinfence-w1', guid: '{1}' }, capabilitySid: 'S-1-5-21-10-20-30-41' };
-const REACH: SlotReach = { slot: SLOT, systemDrive: 'C:', timonHome: HOME, binDir: BIN, closed: [OPERATOR, HOME] };
+// P16d-11: Timon's MCP scripts are named where the slots only read them, never by a copy inside the slot.
+const SET = 'W:\\runtime\\0123456789abcdef';
+const REACH: SlotReach = { slot: SLOT, systemDrive: 'C:', timonHome: HOME, binDir: BIN, runtimeRoot: 'W:\\runtime', runtime: () => SET, closed: [OPERATOR, HOME] };
 const dirOf = (plugin: string, mission = MISSION): string => `${W1}\\missions\\${mission}\\home\\${plugin}`;
 
 /** A worker fence that makes every folder it is asked for in w1, and says what it was asked. */
@@ -43,6 +45,7 @@ function host(over: { fenced?: boolean; perMission?: readonly string[] } = {}) {
     perMission: (backend) => (over.perMission ?? ['codex', 'grok', 'codex@work']).includes(backend),
     operatorProfile: () => OPERATOR,
     describe: (backend) => ({ provider: backend === 'grok' ? 'Grok (xAI)' : 'Codex (GPT)', signInCommand: `${backend} login` }),
+    fetchesAccountConnectors: (backend) => backend === 'claude' || backend === 'kimi',
     warn: () => {},
   });
   return { homes, asked, tidied, setFenced: (value: boolean) => { fenced = value; } };
@@ -140,9 +143,21 @@ test('the MCP servers of a launch are composed for its slot whatever the provide
   const forSlot = homes.mcpServers(launchOf('provider-codex', 'codex'), servers);
   assert.deepEqual(asked, [[MISSION, 'provider-codex', 'open']], 'the plan opens the folder when the provider did not yet');
   assert.deepEqual(forSlot, [
-    { role: 'timon', type: 'stdio', name: 'timon', command: 'node', args: [`${W1}\\missions\\${MISSION}\\in\\bin\\timon-mcp.mjs`], env: { TIMON_ORCH_URL: 'http://localhost:3000' } },
+    { role: 'timon', type: 'stdio', name: 'timon', command: 'node', args: [`${SET}\\timon-mcp.mjs`], env: { TIMON_ORCH_URL: 'http://localhost:3000' } },
     servers[1],
   ]);
-  assert.equal(homes.script(MISSION, `${BIN}\\permission-mcp.mjs`), `${W1}\\missions\\${MISSION}\\in\\bin\\permission-mcp.mjs`);
+  assert.equal(homes.script(MISSION, `${BIN}\\permission-mcp.mjs`), `${SET}\\permission-mcp.mjs`);
   assert.equal(JSON.stringify(forSlot).toUpperCase().includes(HOME.toUpperCase()), false);
+});
+
+test('P16d-11: a launch as a worker account on a CLI that fetches its account\'s connectors gets Timon\'s servers only; outside the fence nothing changes (wrong: a slot signed in to the operator\'s claude.ai account drives the PC through its remote desktop connector; or the operator\'s own missions lose their connectors)', () => {
+  const { homes, setFenced } = host();
+  assert.equal(homes.cutsAccountConnectors('claude'), true);
+  assert.equal(homes.cutsAccountConnectors('kimi'), true, 'another profile on the same CLI');
+  // A CLI whose MCP servers are only the ones its mission's configuration names needs no such launch.
+  assert.equal(homes.cutsAccountConnectors('codex'), false);
+  assert.equal(homes.cutsAccountConnectors('grok'), false);
+  // The fence is off or not ready: the launch runs as the operator, with the operator's own connectors, as before.
+  setFenced(false);
+  assert.equal(homes.cutsAccountConnectors('claude'), false);
 });

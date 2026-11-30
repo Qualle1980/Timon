@@ -92,7 +92,7 @@ pub fn hex(bytes: &[u8]) -> String {
 
 // Processes and tokens -----------------------------------------------------------
 
-struct Handle(HANDLE);
+pub(crate) struct Handle(pub(crate) HANDLE);
 impl Drop for Handle {
     fn drop(&mut self) {
         if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
@@ -101,7 +101,7 @@ impl Drop for Handle {
     }
 }
 
-fn open_limited(pid: u32) -> Result<Handle, String> {
+pub(crate) fn open_limited(pid: u32) -> Result<Handle, String> {
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
     if h.is_null() {
         return Err(last_error("OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)"));
@@ -109,7 +109,7 @@ fn open_limited(pid: u32) -> Result<Handle, String> {
     Ok(Handle(h))
 }
 
-fn image_of(process: HANDLE) -> Result<String, String> {
+pub(crate) fn image_of(process: HANDLE) -> Result<String, String> {
     let mut buf = vec![0u16; 32768];
     let mut size = buf.len() as u32;
     if unsafe { QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut size) } == FALSE {
@@ -146,7 +146,7 @@ pub struct Expected<'a> {
 }
 
 /// The parent process id of `pid`, from a process snapshot.
-fn parent_of(pid: u32) -> Result<u32, String> {
+pub(crate) fn parent_of(pid: u32) -> Result<u32, String> {
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap == INVALID_HANDLE_VALUE {
         return Err(last_error("CreateToolhelp32Snapshot"));

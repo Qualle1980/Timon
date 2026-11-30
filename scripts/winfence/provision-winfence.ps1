@@ -24,6 +24,12 @@
 .PARAMETER PlanPath
   Path to plan-steps.json (defaults to the copy next to this script).
 
+.PARAMETER WorkerRoot
+  Where the slot roots and Timon's MCP runtime folder lie. Default: the worker
+  drive (a fixed NTFS volume labelled TimonWorkers, W: first), else the folder
+  D:\TimonWorkers as before. A whole drive is taken only when it carries that
+  label: its root DACL is replaced. Not used with -Throwaway.
+
 .PARAMETER LauncherSource
   The built timon-winfence.exe (cargo build --release). With -Apply it is
   copied to the launcher path of the plan; the manifest records its SHA-256.
@@ -34,7 +40,8 @@ param(
   [switch]$Throwaway,
   [string]$TimonHome = $(if ($env:TIMON_HOME) { $env:TIMON_HOME } else { Join-Path $env:USERPROFILE '.timon' }),
   [string]$PlanPath = '',
-  [string]$LauncherSource = ''
+  [string]$LauncherSource = '',
+  [string]$WorkerRoot = ''
 )
 
 Set-StrictMode -Version Latest
@@ -57,7 +64,9 @@ function Get-ThrowawayRoot {
 function Expand-PlanPath([string]$Path, [string]$ThrowawayRoot) {
   if ([string]::IsNullOrEmpty($Path)) { return $Path }
   # The plan names the Timon home by a marker: the real one is -TimonHome.
-  return $Path.Replace($ThrowawayRootMarker, $ThrowawayRoot).Replace($TimonHomeMarker, $TimonHome)
+  $expanded = $Path.Replace($ThrowawayRootMarker, $ThrowawayRoot).Replace($TimonHomeMarker, $TimonHome)
+  # The real plan names the workers root by a marker too (P16d-11): the worker drive of this PC.
+  return (Expand-FenceWorkerRoot $expanded $script:ResolvedWorkerRoot)
 }
 
 function Assert-WriteAcesSafe {
@@ -186,7 +195,10 @@ function Write-Preview {
     Write-Host "Throwaway workers root: $ThrowawayRoot"
     Write-Host "Accounts: timon-test-w1, timon-test-w2 (never D:\TimonWorkers)"
   } else {
-    Write-Host "Workers root: $($Bundle.config.workersRoot)"
+    $shownRoot = Expand-PlanPath ([string]$Bundle.config.workersRoot) $ThrowawayRoot
+    $whole = if (Get-FenceWorkerDrive $shownRoot) { ' (the worker drive: no deny entry is ever set on it)' } else { ' (a folder: no worker drive labelled TimonWorkers was found)' }
+    Write-Host "Workers root: $shownRoot$whole"
+    Write-Host "Drives the workers are denied on: $((Get-FenceDenyDrives -WorkerRoots @($shownRoot)) -join ', ')"
   }
   Write-Host ''
   Write-Host 'Steps:'
@@ -323,9 +335,26 @@ function Invoke-ProvisionApply {
           $sid = Resolve-PlanSid -Sid ([string]$ace.sid) -SlotState $slotState -OperatorSid $operatorSid -GroupSid $groupSid
           if ($sid) { $deny += [pscustomobject]@{ sid = $sid } }
         }
+        # P16d-11: who may read and run (Timon's runtime folder), and who may only ask the folder for its
+        # attributes (the worker accounts on the workers root: Node asks every folder above a script).
+        $readSids = @()
+        if ($step.PSObject.Properties['readAces']) {
+          foreach ($ace in @($step.readAces)) { $readSids += (Resolve-PlanSid -Sid ([string]$ace.sid) -SlotState $slotState -OperatorSid $operatorSid -GroupSid $groupSid) }
+        }
+        $statSids = @()
+        if ($step.PSObject.Properties['statAces']) {
+          foreach ($ace in @($step.statAces)) { $statSids += (Resolve-PlanSid -Sid ([string]$ace.sid) -SlotState $slotState -OperatorSid $operatorSid -GroupSid $groupSid) }
+        }
         if (-not (Test-Path -LiteralPath $path)) { throw "set-acl: $path does not exist" }
-        # A slot root gets a protected DACL; a protected path of the operator keeps its own and gains the deny.
-        if ($deny.Count -gt 0) { Set-FenceAcl -Path $path -Allow $allow -Deny $deny -Inherit } else { Set-FenceAcl -Path $path -Allow $allow }
+        # A slot root, the workers root and the runtime folder get a protected DACL that holds exactly the
+        # plan's entries: the defaults of a drive root (every signed-in user may write) are gone with it.
+        # A protected path of the operator keeps its own DACL and gains the deny.
+        if ($deny.Count -gt 0) { Set-FenceAcl -Path $path -Allow $allow -Deny $deny -Inherit }
+        else {
+          $entries = Get-FenceAclEntries -Write @($allow | ForEach-Object { $_.sid }) -Read $readSids -Stat $statSids
+          $did = Set-FenceProtectedAcl -Path $path -Entries $entries
+          Write-Host "ACL $path : $did"
+        }
         $after = Get-PathSddl -Path $path
         $aclRecords.Add([pscustomobject]@{
             path       = $path
@@ -418,7 +447,8 @@ function Invoke-ProvisionApply {
         foreach ($slotId in @('w1', 'w2')) {
           $st = $slotState[$slotId]
           if (-not $st) { continue }
-          $root = Expand-PlanPath (Join-Path $Bundle.config.workersRoot $slotId) $ThrowawayRoot
+          $workers = (Expand-PlanPath ([string]$Bundle.config.workersRoot) $ThrowawayRoot).TrimEnd([char]92)
+          $root = "$workers" + [char]92 + $slotId
           $slots += [pscustomobject]@{
             id            = $slotId
             account       = $st.account
@@ -449,6 +479,8 @@ function Invoke-ProvisionApply {
           protectedPaths = @($Bundle.config.protectedPaths | ForEach-Object { Expand-PlanPath ([string]$_) $ThrowawayRoot })
           # ToArray: @() over a generic List inside a hashtable literal throws in PowerShell 5.1.
           acls           = $aclRecords.ToArray()
+          # Where the daemon publishes Timon's MCP scripts: written by the operator, read by the worker group (P16d-11).
+          runtime        = (Expand-PlanPath ([string]$Bundle.config.workersRoot) $ThrowawayRoot).TrimEnd([char]92) + [char]92 + 'runtime'
           createdAt      = (Get-Date).ToUniversalTime().ToString('o')
         }
         if ($groupName) {
@@ -473,6 +505,9 @@ function Invoke-ProvisionApply {
 # --- main ---
 $bundle = Read-PlanBundle
 $throwawayRoot = Get-ThrowawayRoot
+if ($Throwaway -and $WorkerRoot) { throw '-WorkerRoot is not used with -Throwaway (the throwaway plan has its own root)' }
+# The workers root of the real plan; the throwaway plan names its own and never asks.
+$script:ResolvedWorkerRoot = if ($Throwaway) { $throwawayRoot } else { Resolve-FenceWorkerRoot -WorkerRoot $WorkerRoot }
 Write-Preview -Bundle $bundle -ThrowawayRoot $throwawayRoot
 
 if (-not $Apply) {
@@ -489,7 +524,8 @@ if ($Throwaway) {
 
 Invoke-ProvisionApply -Bundle $bundle -ThrowawayRoot $throwawayRoot
 # Before any broker starts: the workers lose the drives every user may write by default.
-Set-FenceDriveDeny
+# Never the worker drive: the slot roots lie there (P16d-11).
+Set-FenceDriveDeny -WorkerRoots @($script:ResolvedWorkerRoot)
 # The logon trigger fires at the next sign-in: start the brokers now.
 foreach ($slotId in @('w1', 'w2')) {
   $taskName = "TimonWinfence-$slotId"

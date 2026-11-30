@@ -39,6 +39,7 @@ mod fixture;
 mod frame;
 mod job;
 mod ledger;
+mod outside_log;
 mod peer;
 mod pipe;
 mod sweep;

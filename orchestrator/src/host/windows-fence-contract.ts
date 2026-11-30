@@ -462,7 +462,8 @@ const FRAME_SPECS: Readonly<Record<WinfenceFrameKind, FrameSpec>> = {
   reset: { keys: [], data: false },
   stdin: { keys: [], data: true },
   'stdin-eof': { keys: [], data: false },
-  status: { keys: [['state', 'one'], ['running', 'one'], ['known', 'one'], ['write-guard', 'one']], data: false },
+  // `outside` (P16d-11): the last line of the broker's out-of-job log; absent on older brokers and while ready.
+  status: { keys: [['state', 'one'], ['running', 'one'], ['known', 'one'], ['write-guard', 'one'], ['outside', 'optional']], data: false },
   // `empty` is optional so older brokers and the golden fixture still decode.
   job: { keys: [['request', 'one'], ['state', 'one'], ['code', 'one'], ['fresh', 'one'], ['empty', 'optional']], data: false },
   jobs: { keys: [['job', 'many']], data: false },
@@ -509,7 +510,7 @@ function frameValueOk(kind: WinfenceFrameKind, key: string, v: string): boolean 
     case 'job code': return v === '' || decimalOk(v, U32_MAX);
     case 'exit code': return decimalOk(v, U32_MAX);
     case 'error code': return (WINFENCE_BROKER_ERROR_CODES as readonly string[]).includes(v);
-    case 'error detail': return Buffer.byteLength(v, 'utf8') <= MAX_DETAIL_BYTES && !CONTROL.test(v);
+    case 'error detail': case 'status outside': return Buffer.byteLength(v, 'utf8') <= MAX_DETAIL_BYTES && !CONTROL.test(v);
     case 'jobs job': return jobLineOk(v);
     default: return false;
   }

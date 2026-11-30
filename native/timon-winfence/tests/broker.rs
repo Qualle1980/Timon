@@ -720,6 +720,79 @@ fn out_of_job_is_stored_refuses_launches_and_only_the_operator_resets_it() {
     assert_eq!(s.client(&["launch", &req]).status.code(), Some(5));
 }
 
+/// The fields of one out-of-job line, or why it is none.
+fn outside_fields(line: &str) -> Result<Vec<(String, String)>, String> {
+    let (head, image) = line.split_once(" image=").ok_or_else(|| format!("no image: {line}"))?;
+    let mut out = Vec::new();
+    for (want, part) in ["at", "pid", "created", "parent", "session"].iter().zip(head.split(' ')) {
+        let (key, value) = part.split_once('=').ok_or_else(|| format!("no value: {part}"))?;
+        if key != *want || value.is_empty() {
+            return Err(format!("expected {want}, got {part}"));
+        }
+        out.push((key.to_string(), value.to_string()));
+    }
+    if out.len() != 5 || head.split(' ').count() != 5 || image.is_empty() {
+        return Err(format!("not the five fields and an image: {line}"));
+    }
+    out.push(("image".into(), image.to_string()));
+    Ok(out)
+}
+
+#[test]
+fn out_of_job_names_the_processes_in_a_bounded_log_and_in_the_status() {
+    // Wrong: the slot is out_of_job and nobody can tell which process it was (the broker's
+    // stderr goes nowhere under its task); or the record holds a command line.
+    let s = Scratch::new("outsidelog");
+    let log = format!("{}\\out-of-job.log", s.state);
+    let named;
+    {
+        // The fixture runs with a marker on its command line, as a process of this account outside every job.
+        let marker = format!("secret-marker-{}", unique());
+        let mut stray = Command::new(EXE).args(["fixture", "sleep", "20000", &marker]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let _b = s.broker(Policy { sweep: true, ..Default::default() });
+        let probe = text(&s.client(&["probe"]).stdout);
+        let mut lines = probe.lines();
+        assert!(lines.next().unwrap_or("").starts_with("status state=out_of_job"), "{probe}");
+        let outside = lines.next().unwrap_or_else(|| panic!("no second line: {probe}"));
+        named = outside.strip_prefix("outside ").unwrap_or_else(|| panic!("{outside}")).to_string();
+        outside_fields(&named).unwrap();
+        // Every process of this account counts here, so one probe after another reaches the stray one.
+        let mut written = String::new();
+        for _ in 0..40 {
+            written = std::fs::read_to_string(&log).unwrap();
+            if written.contains(&format!(" pid={} ", stray.id())) {
+                break;
+            }
+            let _ = s.client(&["probe"]);
+        }
+        let _ = stray.kill();
+        let _ = stray.wait();
+        let mine = written.lines().find(|l| l.contains(&format!(" pid={} ", stray.id()))).unwrap_or_else(|| panic!("the stray process is not in the log:\n{written}"));
+        let fields = outside_fields(mine).unwrap();
+        let get = |key: &str| fields.iter().find(|(k, _)| k == key).unwrap().1.clone();
+        assert!(get("image").to_ascii_lowercase().ends_with("timon-winfence.exe") && get("image").contains(":\\"), "{mine}");
+        assert_eq!(get("parent"), std::process::id().to_string(), "{mine}");
+        assert!(get("created").ends_with('Z') && get("created").len() == 20 && get("at").len() == 20, "{mine}");
+        assert!(!written.contains(&marker) && !written.contains("sleep"), "a command line reached the log");
+        // Each process once, however often the slot is swept.
+        assert_eq!(written.lines().filter(|l| l.contains(&format!(" pid={} ", stray.id()))).count(), 1);
+        for l in written.lines() {
+            outside_fields(l).unwrap();
+        }
+        assert!(std::fs::metadata(&log).unwrap().len() <= 64 * 1024);
+    }
+    // A broker started after the fact names the last one it wrote down, and a reset forgets it.
+    let last = std::fs::read_to_string(&log).unwrap().lines().last().unwrap().to_string();
+    let _b = s.broker(Policy::default());
+    let probe = text(&s.client(&["probe"]).stdout);
+    assert_eq!(probe.lines().nth(1), Some(format!("outside {last}").as_str()), "{probe} (first named: {named})");
+    let reset = text(&s.client(&["reset"]).stdout);
+    assert!(reset.starts_with("status state=ready") && reset.lines().count() == 1, "{reset}");
+    assert_eq!(text(&s.client(&["probe"]).stdout).lines().count(), 1);
+    let req = s.request("m-13:b", &["exit", "5"], None, None);
+    assert_eq!(s.client(&["launch", &req]).status.code(), Some(5));
+}
+
 #[test]
 fn the_state_file_is_held_while_the_broker_runs() {
     // Wrong: while the broker runs, anyone of the account rewrites the state file to `ready`.

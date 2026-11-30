@@ -6,7 +6,7 @@
 import '../test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 const { mountOfficialProviders, buildUnderSeal } = await import('../../tests/helpers/official-providers.js');
 await mountOfficialProviders();
@@ -46,6 +46,24 @@ test('an ordinary claude launch keeps the default built-in set and its other MCP
     assert.deepEqual(toolsArgs(spawn.args), []);
     assert.equal(spawn.args.includes('--strict-mcp-config'), false);
   }
+});
+
+test('P16d-11: a claude launch with Timon\'s servers only still has its permission tool and Timon\'s own servers (wrong: --strict-mcp-config drops the server the permission cards come through, and the mission dies at its first tool)', async () => {
+  const strict = await buildUnderSeal('claude', {
+    agentName: 'reader', missionId: 'strict-slot', systemPrompt: 'Prompt.', message: 'Hello.', resumeSession: null,
+    cfg: { cwd, permission_mode: 'auto' }, onlyMissionMcp: true,
+  });
+  assert.equal(strict.args.filter((arg) => arg === '--strict-mcp-config').length, 1);
+  // Everything Timon starts goes with `--mcp-config`, the one source the flag keeps.
+  const value = strict.args[strict.args.indexOf('--mcp-config') + 1] ?? '';
+  const config = JSON.parse(value.trimStart().startsWith('{') ? value : readFileSync(value, 'utf8')) as { mcpServers: Record<string, unknown> };
+  const names = Object.keys(config.mcpServers);
+  assert.ok(names.includes('timon'), names.join(','));
+  const promptTool = strict.args[strict.args.indexOf('--permission-prompt-tool') + 1] ?? '';
+  const server = /^mcp__(.+)__[^_].*$/.exec(promptTool)?.[1];
+  assert.ok(server && names.includes(server), `the permission tool ${promptTool} is served by a server of --mcp-config (${names.join(',')})`);
+  // The built-in tools are untouched: this is no read-only launch.
+  assert.deepEqual(toolsArgs(strict.args), []);
 });
 
 test('the product declares readOnlyTools for the dialects that honour it, and for no other', () => {

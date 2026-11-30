@@ -117,6 +117,12 @@ export type BuiltinDeclarations = Omit<ProviderDeclarations, 'binary'> & {
    */
   readonly onlyMissionMcp?: true;
   /**
+   * The CLI of this dialect fetches the MCP connectors of the account it is signed in to by itself
+   * (P16d-11). A launch as a Windows worker account, which is signed in to the operator's account,
+   * then gets `onlyMissionMcp`: such a connector acts as the operator, outside the worker fence.
+   */
+  readonly accountConnectors?: true;
+  /**
    * The dialect of this key offers the host port's tools (`RemoteSessionHost.tools`) to the model and
    * runs its calls (`callTool`). A General mission on a backend without Timon's MCP gets its tools only
    * that way: on any other such backend it is refused rather than run with no way to submit a plan
@@ -186,6 +192,7 @@ const ProductBackendSchema = z.object({
   modelBrands: z.array(z.object({ match: LABEL, brand: LABEL }).strict()).max(16).optional(),
   readOnlyTools: z.literal(true).optional(),
   onlyMissionMcp: z.literal(true).optional(),
+  accountConnectors: z.literal(true).optional(),
   hostToolCalls: z.literal(true).optional(),
   installDocs: HTTPS_URL.optional(),
   updateCheck: z.object({

@@ -5,7 +5,7 @@
 import '../test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { liveChecks } from './windows-acceptance-live.js';
@@ -28,7 +28,7 @@ const MANIFEST: WindowsFenceManifest = {
   createdAt: '2026-11-30T00:00:00.000Z',
 };
 
-test('without a broker every live check is red, the canaries too (wrong: a launch that never ran counts as a refused canary)', async () => {
+function canaries(): { homeCanary: string; vaultCanary: string } {
   const home = join(ROOT, 'home');
   const vault = join(ROOT, 'vault');
   mkdirSync(home, { recursive: true });
@@ -37,10 +37,63 @@ test('without a broker every live check is red, the canaries too (wrong: a launc
   const vaultCanary = join(vault, 'secret.txt');
   writeFileSync(homeCanary, 'operator-home-canary\n');
   writeFileSync(vaultCanary, 'vault-canary-secret\n');
-  const checks = await liveChecks({ timonHome: join(ROOT, '.timon'), dataDrives: ['D:\\'] })({ manifest: MANIFEST, homeCanary, vaultCanary });
+  return { homeCanary, vaultCanary };
+}
+
+test('without a broker every live check is red, the canaries too (wrong: a launch that never ran counts as a refused canary)', async () => {
+  const checks = await liveChecks({ timonHome: join(ROOT, '.timon'), dataDrives: ['D:\\'] })({ manifest: MANIFEST, ...canaries() });
   assert.ok(checks.length >= 5, JSON.stringify(checks));
   for (const c of checks) assert.equal(c.ok, false, `${c.id}: ${c.detail}`);
   for (const id of ['probe-w1', 'witness-w1', 'canary-write-home', 'canary-read-vault', 'canary-write-drive-D', 'out-of-job']) {
     assert.ok(checks.some((c) => c.id === id), `missing ${id}`);
   }
+  // P16d-11: the acceptance also asks for what broke on live6. A fence provisioned before it (no runtime
+  // folder in its manifest) cannot pass, and says which script brings it up to date.
+  for (const id of ['node-module-w1', 'canary-list-worker-root', 'runtime-protected']) {
+    assert.ok(checks.some((c) => c.id === id), `missing ${id}`);
+  }
+  assert.match(checks.find((c) => c.id === 'runtime-protected')!.detail, /no runtime folder.*move-winfence-slot-root\.ps1/);
+});
+
+test('P16d-11: the checks of the worker drive are red when no launch ran, and leave nothing behind (wrong: a refused write that never ran counts as a protected runtime; or the probe files stay in the slot and the runtime folder)', { skip: process.platform !== 'win32' }, async () => {
+  // A made-up worker drive of this test's own: a slot root with its `tmp`, and a runtime folder beside it.
+  const drive = join(ROOT, 'drive');
+  const slotRoot = join(drive, 'w1');
+  const runtime = join(drive, 'runtime');
+  mkdirSync(join(slotRoot, 'tmp'), { recursive: true });
+  mkdirSync(runtime, { recursive: true });
+  const manifest: WindowsFenceManifest = { ...MANIFEST, slots: [{ ...MANIFEST.slots[0]!, root: slotRoot }], runtime };
+  const checks = await liveChecks({ timonHome: join(ROOT, '.timon'), dataDrives: [] })({ manifest, ...canaries() });
+  const ids = ['node-module-w1', 'canary-list-worker-root', 'runtime-read', 'runtime-write', 'runtime-delete', 'runtime-rename'];
+  for (const id of ids) {
+    const check = checks.find((c) => c.id === id);
+    assert.ok(check, `missing ${id}`);
+    assert.equal(check.ok, false, `${id}: ${check.detail}`);
+  }
+  assert.equal(checks.some((c) => c.id === 'runtime-protected'), false, 'the manifest names a runtime folder');
+  // Nothing was denied here (the files are this test's own): only a launch that ran can prove a refusal.
+  assert.match(checks.find((c) => c.id === 'runtime-delete')!.detail, /^not tested/);
+  assert.deepEqual(readdirSync(runtime), [], 'the probe folder is taken out of the runtime folder again');
+  assert.deepEqual(readdirSync(join(slotRoot, 'tmp')), [], 'the module files are taken out of the slot again');
+
+  // A slot root that was never provisioned: nothing is created in its place.
+  const bare = join(drive, 'w2');
+  const unprovisioned = await liveChecks({ timonHome: join(ROOT, '.timon'), dataDrives: [] })({
+    manifest: { ...manifest, slots: [{ ...MANIFEST.slots[0]!, root: bare }] }, ...canaries(),
+  });
+  assert.match(unprovisioned.find((c) => c.id === 'node-module-w1')!.detail, /is missing: the slot root is not provisioned/);
+  assert.equal(existsSync(bare), false);
+});
+
+test('P16d-11: on another system the checks that write files are red and write nothing (wrong: a Windows path becomes a folder with backslashes in its name)', async () => {
+  const drive = join(ROOT, 'elsewhere');
+  mkdirSync(join(drive, 'w1', 'tmp'), { recursive: true });
+  mkdirSync(join(drive, 'runtime'), { recursive: true });
+  const manifest: WindowsFenceManifest = { ...MANIFEST, slots: [{ ...MANIFEST.slots[0]!, root: join(drive, 'w1') }], runtime: join(drive, 'runtime') };
+  const checks = await liveChecks({ timonHome: join(ROOT, '.timon'), dataDrives: [], platform: 'linux' })({ manifest, ...canaries() });
+  for (const id of ['node-module-w1', 'runtime-read', 'runtime-write', 'runtime-delete', 'runtime-rename']) {
+    assert.match(checks.find((c) => c.id === id)?.detail ?? '', /runs on Windows only/, id);
+  }
+  assert.deepEqual(readdirSync(join(drive, 'runtime')), []);
+  assert.deepEqual(readdirSync(join(drive, 'w1', 'tmp')), []);
 });

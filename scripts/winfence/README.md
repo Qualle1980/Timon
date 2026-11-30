@@ -24,6 +24,7 @@ They share one step list with `planProvision` in
 | `provision-winfence.ps1` | Create group, accounts, folders, ACLs, tasks, manifest |
 | `rotate-winfence-password.ps1` | New passwords + re-register both tasks |
 | `uninstall-winfence.ps1` | Reverse every provision step; refuse on manifest drift |
+| `move-winfence-slot-root.ps1` | Move the slot roots of an existing fence to the worker drive (P16d-11) |
 | `winfence-slot-cli.ps1` | Copy the agent CLIs into the slot profiles, list their hashes; run again to update |
 
 ## Preview (safe)
@@ -42,11 +43,64 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\winfence\provision-w
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\winfence\uninstall-winfence.ps1 -Throwaway -Apply
 ```
 
-Production (real accounts `timon-w1` / `timon-w2`, root `D:\TimonWorkers`):
+Production (real accounts `timon-w1` / `timon-w2`; the workers root is the worker drive `W:` when it is mounted, see "The worker drive" below):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\winfence\provision-winfence.ps1 -Apply
 ```
+
+## The worker drive (P16d-11)
+
+The slot roots lie on a drive of their own, not in a folder of the operator's
+data drive. Node asks every folder above a script for its attributes
+(`realpathSync`), the deny for `timon-fence-deny` on `D:\` refuses that for
+`D:\` itself, and no MCP server of a mission started (`EPERM lstat 'D:\'`). A
+separate drive needs no exception on the private one.
+
+The worker drive is a fixed NTFS volume labelled `TimonWorkers` (a VHDX mounted
+as `W:\`). `provision-winfence.ps1` takes it as the workers root when it is
+there, else the folder `D:\TimonWorkers` as before; `-WorkerRoot <path>` names
+another one. A whole drive is accepted only with that label: the root's own
+DACL is replaced, which on any other drive would lock its owner's programs
+out. The deny of the data drives is never set on a worker drive
+(`Get-FenceDenyDrives`), and one found there is removed.
+
+| Folder | SYSTEM, Administrators | Operator | `timon-workers` | Slot account |
+| --- | --- | --- | --- | --- |
+| `W:\` | full | read | read attributes, this folder only (no listing) | (group) |
+| `W:\wN` | full | modify | none | modify (its own slot only) |
+| `W:\runtime` | full | modify | read and run | (group) |
+
+Every DACL is protected and holds exactly these entries: a drive root's
+defaults for every signed-in account are gone, and no worker account can
+create, delete or rename anything outside its own slot.
+
+`W:\runtime` holds Timon's MCP scripts (`<runtime>\<16 hex of their SHA-256>\`,
+published by the daemon, `orchestrator/src/host/windows-slot-runtime.ts`). They
+used to be copied into each mission's folder in the slot, where the agent
+could rewrite the permission tool it is asked through. The manifest names the
+folder (`runtime`); a launch that needs the scripts is refused with a sentence
+when it is missing, not writable for the daemon, or open to a worker account.
+
+### Move an existing fence
+
+```powershell
+# Preview: the new slot roots, each folder's entries, what stays untouched.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\winfence\move-winfence-slot-root.ps1 -TimonHome <TIMON_HOME>
+# Apply (admin, operator-run). Run again at any time: what is right is left as it is.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\winfence\move-winfence-slot-root.ps1 -TimonHome <TIMON_HOME> -Apply
+```
+
+It makes `W:\wN` (with `repo`, `tmp`, `cache`, `missions`) and `W:\runtime`,
+sets the three DACLs above, and rewrites the manifest: slot roots, `runtime`,
+and the ACL records (those of the old slot roots go; a copy of the manifest is
+kept beside it). Accounts, passwords, groups, tasks, the broker and its
+policies, the launcher, the binding and the deny on the data drives are not
+touched. The old slot folders stay where they are; a mission that kept its own
+folder there starts a fresh conversation. Then run the acceptance again
+(`timon doctor --accept-winfence`): it loads a Node module from each slot root,
+checks that the slot cannot list `W:\`, and that it reads the runtime folder
+and can neither create, delete nor rename anything in it.
 
 ## Slot CLIs (P16d-10)
 
@@ -168,9 +222,14 @@ node scripts/winfence/accept.mjs --home <throwaway-TIMON_HOME>
 ## Tests
 
 ```text
-node --test scripts/winfence/scripts.test.mjs
+node --test scripts/winfence/scripts.test.mjs scripts/winfence/worker-root.test.mjs scripts/winfence/slot-cli.test.mjs
 ```
 
-Static checks only (safe on Ubuntu): no `Invoke-Expression`, no download
+`scripts.test.mjs`: static checks only (safe on Ubuntu): no `Invoke-Expression`, no download
 helpers, no `Set-ExecutionPolicy`, no Defender exclusion, no forbidden write
 ACEs, no password logging, plan JSON freshness, uninstall reverse coverage.
+
+`worker-root.test.mjs` (P16d-11): the plan's ACL steps and the scripts' use of the
+workers root (static), and on Windows the shared functions themselves: which
+drives are denied, the protected DACLs on folders the test made, the manifest
+of a moved fence, and the move's preview. `-Apply` is never run by a test.

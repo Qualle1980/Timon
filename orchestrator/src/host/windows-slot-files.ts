@@ -11,8 +11,10 @@
  *  - a file of the Timon home the CLI must read is copied to
  *    `<slot>\missions\<mission>\in\` and the argument is rewritten to the copy;
  *  - Timon's own MCP scripts (`bin\*.mjs`, self-contained: Node built-ins and
- *    each other) are copied to `in\bin\` from the daemon that launches, so a
- *    daemon moved to another checkout needs no new provisioning;
+ *    each other) are named by their copy in the protected runtime folder of
+ *    the worker drive, which the slot accounts read and cannot change
+ *    (P16d-11, `windows-slot-runtime.ts`). They used to be copied into
+ *    `in\bin\`, where the agent itself could rewrite the permission tool;
  *  - an MCP configuration (an argument or a copied file) loses `TIMON_HOME`
  *    and any token of its servers' variables; the servers get URL, mission and
  *    token from the child's environment;
@@ -100,6 +102,17 @@ export type SlotReach = {
   readonly timonHome: string;
   /** The running daemon's `bin` folder (Timon's MCP scripts). */
   readonly binDir: string;
+  /**
+   * The folder on the worker drive the slot accounts read and never write
+   * (`manifest.runtime`); null on a fence provisioned before P16d-11.
+   */
+  readonly runtimeRoot: string | null;
+  /**
+   * Publishes Timon's MCP scripts under `runtimeRoot` and answers their folder
+   * (`windows-slot-runtime.ts`). Throws `SlotLaunchRefusal` when there is no
+   * such folder, or it is not safe to start a server from.
+   */
+  runtime(): string;
   /** Closed even on the system drive: the operator's profile, the protected paths, the other slots. */
   readonly closed: readonly string[];
 };
@@ -158,6 +171,7 @@ function under(child: string, parent: string): boolean {
 export function slotCanRead(path: string, reach: SlotReach): boolean {
   if (!PATH_LIKE.test(path) || winfencePathProblem(path) !== null) return false;
   if (under(path, reach.slot.root) || under(path, reach.slot.profile)) return true;
+  if (reach.runtimeRoot !== null && under(path, reach.runtimeRoot)) return true;
   if (fold(path).slice(0, 2) !== fold(reach.systemDrive).slice(0, 2)) return false;
   return ![reach.timonHome, ...reach.closed].some((closed) => under(path, closed));
 }
@@ -197,8 +211,8 @@ export type SlotLaunchInput = {
   readonly providerEnv: Readonly<Record<string, string | undefined>>;
   /**
    * The mission keeps its own folder in this slot (`windows-slot-home.ts`),
-   * whose configuration names Timon's MCP scripts by their copy in `in\bin\`:
-   * the scripts are copied even when no argument names one.
+   * whose configuration names Timon's MCP scripts in the runtime folder: they
+   * are published even when no argument names one.
    */
   readonly scripts?: boolean;
 };
@@ -227,7 +241,6 @@ export function prepareSlotLaunch(
   }
   const root = normalizeWinPath(slot.root);
   const inDir = slotMissionInDir(root, input.missionId);
-  const binOut = win32.join(inDir, 'bin');
 
   // The folders are made lazily, at the first copy: a launch that names nothing leaves no trace.
   let opened = false;
@@ -258,22 +271,14 @@ export function prepareSlotLaunch(
     return win32.join(inDir, name);
   };
 
-  let binCopied = false;
-  /** Timon's own MCP scripts, all of them: they import each other by relative path. */
-  const mirrorScripts = (): void => {
-    if (binCopied) return;
-    open();
-    fs.mkdir(binOut);
-    for (const name of fs.list(reach.binDir)) {
-      if (!name.toLowerCase().endsWith('.mjs') || fs.kind(win32.join(reach.binDir, name)) !== 'file') continue;
-      fs.copy(win32.join(reach.binDir, name), win32.join(binOut, name));
-    }
-    binCopied = true;
-  };
-  const mirrorBin = (script: string): string => {
-    mirrorScripts();
-    return win32.join(binOut, win32.basename(script));
-  };
+  let runtimeDir: string | null = null;
+  /**
+   * Timon's own MCP scripts, all of them (they import each other by relative
+   * path), where the slot only reads them. Never a copy inside the slot: the
+   * account that runs the agent writes there.
+   */
+  const mirrorScripts = (): string => (runtimeDir ??= reach.runtime());
+  const mirrorBin = (script: string): string => win32.join(mirrorScripts(), win32.basename(script));
   const ownScript = (path: string): boolean =>
     PATH_LIKE.test(path) && under(path, reach.binDir) && fold(win32.dirname(path)) === fold(reach.binDir) && fs.kind(normalizeWinPath(path)) === 'file';
 
@@ -382,7 +387,7 @@ export function prepareSlotLaunch(
     args.push(arg.trimStart().startsWith('{') ? mcpForSlot(arg) ?? arg : arg);
   }
 
-  // A mission that keeps its folder in the slot wrote its configuration there already, with the scripts' copies named.
+  // A mission that keeps its folder in the slot wrote its configuration there already, with the published scripts named.
   if (input.scripts) mirrorScripts();
 
   // The provider's own variables: a folder of the operator's it points at cannot follow the CLI into the slot.

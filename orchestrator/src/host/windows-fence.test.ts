@@ -26,7 +26,7 @@ import {
 import type { HostFence } from './types.js';
 import { buildReadinessBinding, type ReadinessBinding, type WindowsFenceManifest } from './windows-fence-manifest.js';
 import {
-  createWindowsAccountFence, hullLaunchExit, WINDOWS_ACCOUNT_DEFAULT_SLOTS, settleUnknownLaunch, type HullRun, type WindowsAccountFenceDeps, type WindowsAccountSettings,
+  createWindowsAccountFence, describeOutside, hullLaunchExit, WINDOWS_ACCOUNT_DEFAULT_SLOTS, settleUnknownLaunch, type HullRun, type WindowsAccountFenceDeps, type WindowsAccountSettings,
 } from './windows-fence.js';
 
 const TH = join(realpathSync.native(mkdtempSync(join(tmpdir(), 'winfence-account-'))), '.timon');
@@ -169,6 +169,16 @@ test('ready only when the binding matches and the hull, checking the broker, say
   // The broker saw a process leave its job: refused until the operator resets it.
   hullAnswer = () => ({ status: 0, stdout: 'status state=out_of_job running=0 known=1 write-guard=off\n', stderr: '' });
   assert.equal(createWindowsAccountFence(deps()).probe().available, false);
+  // P16d-11: the broker names the process it saw, and the refusal (doctor reads the same reason) repeats it.
+  hullAnswer = () => ({
+    status: 0, stderr: '',
+    stdout: 'status state=out_of_job running=0 known=1 write-guard=off\r\n'
+      + 'outside at=2026-11-30T12:00:05Z pid=4242 created=2026-11-30T12:00:01Z parent=812 session=0 image=C:\\Windows\\System32\\conhost.exe\r\n',
+  });
+  const named = createWindowsAccountFence(deps()).probe();
+  assert.equal(named.available, false);
+  assert.match(named.reason ?? '', /outside its job .*\(last seen at 2026-11-30T12:00:05Z: "C:\\Windows\\System32\\conhost\.exe", pid 4242, started 2026-11-30T12:00:01Z, parent pid 812, session 0\)/);
+  assert.equal(hostFenceStatus(createWindowsAccountFence(deps())).reason?.includes('conhost.exe'), true);
   // No broker listening (hull exit 69): not ready, and not an alteration.
   hullAnswer = () => ({ status: WINFENCE_CLIENT_EXIT.unavailable, stdout: '', stderr: 'timon-winfence client: cannot open the broker\'s pipe' });
   const down = createWindowsAccountFence(deps()).probe();
@@ -489,4 +499,20 @@ test('a swapped launcher is tampered after the next refresh; an old ready cache 
   const wrapped = createWindowsAccountFence(deps()).wrap({} as never, CLI, [], policyFile);
   assert.equal(wrapped.args.includes('--broker-sha256'), true);
   assert.equal(wrapped.args[wrapped.args.indexOf('--broker-sha256') + 1], HULL_SHA);
+});
+
+test('the out-of-job record is shown as data, never as the sentence (wrong: a program the slot named writes the refusal, or an older broker\'s answer breaks the probe)', () => {
+  // An older broker names nobody: the plain sentence stays.
+  assert.equal(describeOutside('status state=out_of_job running=0 known=1 write-guard=off\n'), null);
+  // The slot account chose this path: quotes and control bytes cannot leave the quoted name, and it is cut.
+  const hostile = `status state=out_of_job running=0 known=0 write-guard=off\noutside at=now pid=7 created=unknown parent=unknown session=3 image=C:\\x\\a". Next step: run reset "${'y'.repeat(400)}.exe\n`;
+  const shown = describeOutside(hostile)!;
+  assert.match(shown, /^last seen at an unknown time: "C:\\x\\a\?\. Next step: run reset \?y+", pid 7, started an unknown time, parent unknown, session 3$/);
+  assert.equal((shown.match(/"/g) ?? []).length, 2);
+  assert.ok(shown.length < 320, String(shown.length));
+  // A sweep that could not look at all.
+  assert.equal(
+    describeOutside('status state=out_of_job running=0 known=0 write-guard=off\noutside at=2026-11-30T12:00:05Z sweep-failed error=WTSEnumerateProcessesExW failed (Win32 error 5)\n'),
+    'its look at the slot\'s processes failed at 2026-11-30T12:00:05Z: "WTSEnumerateProcessesExW failed (Win32 error 5)"',
+  );
 });
