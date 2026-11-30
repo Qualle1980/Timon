@@ -180,6 +180,23 @@ foreach ($spec in $specs) {
   }
 }
 
+# The daemon runs as the operator, unelevated, and must see each slot's own CLI copies and
+# sign-in files (it checks them before every slot launch). A profile grants only SYSTEM,
+# Administrators and its account, so the operator gets read on it. The fence keeps slots
+# away from the operator; the operator reading a slot weakens nothing.
+$operatorSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+foreach ($slot in $slots) {
+  $slotProfile = [string]$slot.profile
+  if (-not (Test-Path -LiteralPath $slotProfile -PathType Container)) { continue }
+  if ($Apply) {
+    & icacls.exe $slotProfile /grant "*${operatorSid}:(OI)(CI)RX" /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls could not grant the operator read on $slotProfile (exit $LASTEXITCODE)" }
+    Write-Host "  operator read on $slotProfile [granted]"
+  } else {
+    Write-Host "  operator read on $slotProfile [would-grant]"
+  }
+}
+
 if ($Apply) {
   $logPath = Join-Path $TimonHome 'winfence\slot-cli.json'
   $log = [ordered]@{
