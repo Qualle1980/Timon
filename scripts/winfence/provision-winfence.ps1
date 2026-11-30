@@ -405,7 +405,7 @@ function Invoke-ProvisionApply {
       }
       'cli-login' {
         if ($Throwaway) { Write-Host "CLI login for $($step.account): skipped (throwaway accounts run no provider CLI)" }
-        else { Write-Host "CLI login for $($step.account): runas /user:$($step.account) cmd - then claude auth login / grok login --device-auth; close the console afterwards." }
+        else { Write-Host "CLI login for $($step.account): once per CLI, as that account; winfence-slot-cli.ps1 prints the exact commands (claude, grok, codex) after it copied them." }
       }
       'write-manifest' {
         $rel = [string]$step.relativePath
@@ -500,5 +500,10 @@ foreach ($slotId in @('w1', 'w2')) {
     Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
     Start-ScheduledTask -TaskName $taskName
   }
+}
+# The slots run their own copies of the agent CLIs (P16d-10). Run again alone to update them:
+# winfence-slot-cli.ps1 -Apply. Throwaway accounts run no provider CLI.
+if (-not $Throwaway) {
+  & (Join-Path $ScriptDir 'winfence-slot-cli.ps1') -Apply -TimonHome $TimonHome
 }
 Write-Host 'Provision apply finished.'

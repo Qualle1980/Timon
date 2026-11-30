@@ -71,6 +71,12 @@ export type ScratchDirOptions = {
   readonly linkRoots?: readonly string[];
   /** Test seam: the attempts `link` makes, in order. Default: symbolic link, hard link, copy. */
   readonly linkChain?: (real: string, target: string) => Array<[ScratchLinkMethod, () => void]>;
+  /**
+   * Takes `link` over for a folder that is not the operator's (a mission's folder inside a Windows
+   * worker slot): the operator's own credential file must never be linked or copied there. Called
+   * with the source the provider named and the checked relative name; nothing of the chain above runs.
+   */
+  readonly linkInstead?: (source: string, name: string) => ScratchLinkMethod;
 };
 
 function insideOf(parent: string, child: string): boolean {
@@ -137,6 +143,10 @@ export function createScratchDir(options: ScratchDirOptions): ProviderScratchDir
       return target;
     },
     link(source, name) {
+      if (options.linkInstead) {
+        resolveInside(name);
+        return options.linkInstead(source, name);
+      }
       let real: string;
       try { real = realpathSync(source); } catch { throw new ScratchPathError(`\`${source}\` does not exist`); }
       if (!linkRoots.some((allowed) => insideOf(allowed, real))) {

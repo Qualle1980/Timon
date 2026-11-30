@@ -896,7 +896,31 @@ export function fenceMissionCommand(
 
 /** A slot refusal as the launch boundary's own: recorded for its subject, never retried as is. */
 function refuseSlotLaunch(err: SlotLaunchRefusal, subject: { kind: DeferralSubject; id: string } | null): LaunchRefusedError {
-  return refuseLaunch({ ok: false, code: 'fence_wrap_failed', reason: `${err.reason}.`, nextStep: `${err.nextStep}.`, retryable: false }, subject);
+  // A slot that is only taken for now is no failed fence: the same launch works once it is free.
+  const code = err.busy ? 'slot_busy' as const : 'fence_wrap_failed' as const;
+  return refuseLaunch({ ok: false, code, reason: `${err.reason}.`, nextStep: `${err.nextStep}.`, retryable: err.busy }, subject);
+}
+
+/**
+ * A refusal the worker slot raised before the launch reached its fence (P16d-10: the mission's
+ * own folder could not be made in a slot while the provider built its command), as the launch
+ * boundary's own. Anything else is returned as it came.
+ */
+export function slotRefusalOf(err: unknown, missionId: string): unknown {
+  return err instanceof SlotLaunchRefusal ? refuseSlotLaunch(err, { kind: 'mission', id: missionId }) : err;
+}
+
+/**
+ * P16d-10: the launch's provider wrote the mission's configuration into a worker slot (`dir`),
+ * and the launch would run outside the worker fence after all (the fence went away meanwhile, or
+ * a person's launch fell back to unfenced). Refused: as the operator, the CLI would run on a
+ * folder made for a worker account, without the sign-in that lives in that account's profile.
+ */
+export function refuseLaunchOutsideSlot(missionId: string, dir: string): LaunchRefusedError {
+  return refuseSlotLaunch(new SlotLaunchRefusal(
+    `this mission keeps its own folder in a worker slot (${dir}), and this launch would run outside the worker fence`,
+    'check the worker fence (timon doctor), then start the mission again; it never runs as the operator on a folder made for a worker account',
+  ), { kind: 'mission', id: missionId });
 }
 
 /**

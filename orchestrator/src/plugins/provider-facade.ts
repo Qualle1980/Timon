@@ -38,6 +38,7 @@ import { accountSigningIn } from '../backends/account-signin.js';
 import { accountCredentialHold } from '../mission-fence-state.js';
 import { getHost } from '../host/index.js';
 import { ensurePrivateDir } from '../host/private-dir.js';
+import { slotMcpPlanServers, slotMcpScript } from '../slot-mission-home.js';
 import { runtimeAccount } from '../backends/instance-id.js';
 import { redactDeep, redactText } from '../secrets/redact.js';
 import { baseBackendId, isAccountInstanceId } from '../backends/instance-id.js';
@@ -189,7 +190,18 @@ export function providerServicesFor(scope: ProviderFacadeScope): ProviderService
       gate('mcp');
       const seal = launchOf(spawn.missionId);
       // Inside a launch the daemon answers its own question, not the one it was handed back.
-      return providerMcpPlan({ spawn: seal?.spawn ?? spawn, seal, ...(options ? { options } : {}) });
+      const plan = await providerMcpPlan({ spawn: seal?.spawn ?? spawn, seal, ...(options ? { options } : {}) });
+      if (!seal) return plan;
+      // A mission that keeps its folder in a Windows worker slot starts its servers from there (P16d-10):
+      // Timon's scripts by their copy in the slot, no `TIMON_HOME`, whatever the plugin writes them into.
+      const launch = { pluginId: scope.pluginId, missionId: spawn.missionId, backend: seal.backend, credentialDirs: ownerCredentialDirs(scope.pluginId) };
+      const servers = slotMcpPlanServers(launch, plan.servers);
+      if (servers === plan.servers) return plan;
+      return Object.freeze({
+        ...plan,
+        servers: Object.freeze([...servers]),
+        scripts: Object.freeze({ timon: slotMcpScript(spawn.missionId, plan.scripts.timon), forms: slotMcpScript(spawn.missionId, plan.scripts.forms) }),
+      });
     },
     scratch: {
       async mission(spawn) {
