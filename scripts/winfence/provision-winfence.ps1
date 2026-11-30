@@ -23,19 +23,25 @@
 
 .PARAMETER PlanPath
   Path to plan-steps.json (defaults to the copy next to this script).
+
+.PARAMETER LauncherSource
+  The built timon-winfence.exe (cargo build --release). With -Apply it is
+  copied to the launcher path of the plan; the manifest records its SHA-256.
 #>
 [CmdletBinding()]
 param(
   [switch]$Apply,
   [switch]$Throwaway,
   [string]$TimonHome = $(if ($env:TIMON_HOME) { $env:TIMON_HOME } else { Join-Path $env:USERPROFILE '.timon' }),
-  [string]$PlanPath = ''
+  [string]$PlanPath = '',
+  [string]$LauncherSource = ''
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $ScriptDir 'winfence-rights.ps1')
 if (-not $PlanPath) { $PlanPath = Join-Path $ScriptDir 'plan-steps.json' }
 
 $ForbiddenWriteAceSids = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545')
@@ -43,7 +49,8 @@ $ForbiddenWriteAceNames = @('Everyone', 'Authenticated Users', 'Users')
 $ThrowawayRootMarker = '__THROWAWAY_ROOT__'
 
 function Get-ThrowawayRoot {
-  return (Join-Path ([System.IO.Path]::GetTempPath().TrimEnd('\', '/')) 'TimonFenceThrowaway')
+  # Not under the operator's profile: the slot accounts cannot traverse it.
+  return 'C:\TimonFenceThrowaway'
 }
 
 function Expand-PlanPath([string]$Path, [string]$ThrowawayRoot) {
@@ -101,6 +108,64 @@ function Get-PathSddl {
   }
 }
 
+function Get-BrokerRoot([string]$ThrowawayRoot) {
+  if ($Throwaway) { return (Join-Path $ThrowawayRoot '_broker') }
+  return 'C:\ProgramData\Timon\winfence'
+}
+
+function Get-FileSha256([string]$Path) {
+  return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Write-Utf8NoBom([string]$Path, [string]$Text) {
+  [System.IO.File]::WriteAllText($Path, $Text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# A protected DACL: SYSTEM and Administrators full control, then the given allow/deny entries.
+# -Inherit keeps the existing DACL (a protected path of the operator) and only adds entries.
+function Set-FenceAcl {
+  param([string]$Path, [object[]]$Allow = @(), [object[]]$Deny = @(), [switch]$Inherit)
+  $acl = Get-Acl -LiteralPath $Path
+  $isDir = Test-Path -LiteralPath $Path -PathType Container
+  $flags = if ($isDir) { [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' } else { [Security.AccessControl.InheritanceFlags]::None }
+  $prop = [Security.AccessControl.PropagationFlags]::None
+  if (-not $Inherit) {
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRule($rule) }
+    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+      $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+        (New-Object Security.Principal.SecurityIdentifier($sid)), 'FullControl', $flags, $prop, 'Allow')))
+    }
+  }
+  foreach ($a in $Allow) {
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+      (New-Object Security.Principal.SecurityIdentifier([string]$a.sid)), [string]$a.rights, $flags, $prop, 'Allow')))
+  }
+  foreach ($d in $Deny) {
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+      (New-Object Security.Principal.SecurityIdentifier([string]$d.sid)), 'Write,Delete,DeleteSubdirectoriesAndFiles', $flags, $prop, 'Deny')))
+  }
+  Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+# Plan placeholders ($slot:w1, $operator, $group) to SIDs; $capability is unused while the write guard is off.
+function Resolve-PlanSid {
+  param([string]$Sid, $SlotState, [string]$OperatorSid, [string]$GroupSid)
+  if ($Sid -like 'S-*') { return $Sid }
+  if ($Sid -eq '$operator') { return $OperatorSid }
+  if ($Sid -eq '$group') { return $GroupSid }
+  if ($Sid -like '$slot:*') { return [string]$SlotState[$Sid.Substring(6)].sid }
+  return $null
+}
+
+# timon-winfence-policy/1: NUL-terminated key/value fields (native/timon-winfence/src/broker.rs).
+function Get-PolicyBytes {
+  param([string]$Slot, [string]$OperatorSid, [string]$SlotSid, [string]$StateDir)
+  $fields = @('timon-winfence-policy/1', 'pipe', "timon-winfence-$Slot", 'operator', $OperatorSid,
+    'slot', $SlotSid, 'state', $StateDir, 'write-guard', 'off', 'sweep', 'on')
+  return [System.Text.Encoding]::UTF8.GetBytes((($fields -join "`0") + "`0"))
+}
+
 function Read-PlanBundle {
   if (-not (Test-Path -LiteralPath $PlanPath)) {
     throw "plan-steps.json not found at $PlanPath - run: node scripts/winfence/export-plan.mjs"
@@ -142,7 +207,9 @@ function Write-Preview {
     Write-Host ("  {0,2}. [{1}] {2} - {3}" -f $i, $step.id, $step.kind, $detail)
   }
   Write-Host ''
-  Write-Host 'Each set-acl step records SDDL before/after in the manifest.'
+  Write-Host "Launcher: $($Bundle.config.launcherPath) (from -LauncherSource)"
+  Write-Host "Broker policies and state: $(Get-BrokerRoot $ThrowawayRoot)"
+  Write-Host 'Each set-acl step sets a protected DACL and records SDDL before/after in the manifest.'
   Write-Host 'One-time passwords are never written to Write-* streams, transcripts, or files.'
 }
 
@@ -166,6 +233,14 @@ function Invoke-ProvisionApply {
     throw "TimonHome $TimonHome does not exist - finish Timon setup (create the first user) before provisioning"
   }
 
+  if (-not $LauncherSource -or -not (Test-Path -LiteralPath $LauncherSource -PathType Leaf)) {
+    throw 'pass -LauncherSource <timon-winfence.exe> (cargo build --release in native/timon-winfence)'
+  }
+  $operatorSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $brokerRoot = Get-BrokerRoot $ThrowawayRoot
+  $policyDir = Join-Path $brokerRoot 'policy'
+  $launcherPath = [string]$Bundle.config.launcherPath
+
   $aclRecords = New-Object System.Collections.Generic.List[object]
   $slotState = @{}
   $groupName = $null
@@ -178,6 +253,8 @@ function Invoke-ProvisionApply {
         if (-not (Get-LocalGroup -Name $groupName -ErrorAction SilentlyContinue)) {
           New-LocalGroup -Name $groupName -Description 'Timon Windows fence worker group' | Out-Null
         }
+        # The slot brokers run as tasks with a stored password: the group needs the batch logon right.
+        Set-BatchLogonRight -Sid (Get-LocalGroup -Name $groupName).SID.Value
       }
       'create-account' {
         $account = [string]$step.account
@@ -185,6 +262,9 @@ function Invoke-ProvisionApply {
         $passwords[$account] = $secure
         if (-not (Get-LocalUser -Name $account -ErrorAction SilentlyContinue)) {
           New-LocalUser -Name $account -Password $secure -PasswordNeverExpires -UserMayNotChangePassword:$false -AccountNeverExpires | Out-Null
+        } else {
+          # A repeated run: the task registration below needs the password the account has.
+          Set-LocalUser -Name $account -Password $secure
         }
         $user = Get-LocalUser -Name $account
         $slotState[$step.slot] = @{
@@ -215,7 +295,8 @@ function Invoke-ProvisionApply {
           $passwords[$account] = ConvertTo-SecureString -String (New-FencePassword) -AsPlainText -Force
           Set-LocalUser -Name $account -Password $passwords[$account]
         }
-        Show-OneTimePasswordOnce -Account $account -SecurePassword $passwords[$account]
+        # Throwaway accounts never log in by hand: their password is not shown.
+        if (-not $Throwaway) { Show-OneTimePasswordOnce -Account $account -SecurePassword $passwords[$account] }
       }
       'create-folder' {
         $path = Expand-PlanPath ([string]$step.path) $ThrowawayRoot
@@ -227,10 +308,21 @@ function Invoke-ProvisionApply {
         $path = Expand-PlanPath ([string]$step.path) $ThrowawayRoot
         Assert-WriteAcesSafe -WriteAces @($step.writeAces) -PathLabel $path
         $before = Get-PathSddl -Path $path
-        # Apply a restrictive DACL from resolved principals (placeholders resolved where possible).
-        $acl = Get-Acl -LiteralPath $path
-        # Record only - full ACE construction is operator-reviewed; placeholders stay in the plan.
-        $after = $acl.Sddl
+        $groupSid = if ($groupName) { (Get-LocalGroup -Name $groupName).SID.Value } else { '' }
+        $allow = @()
+        foreach ($ace in @($step.writeAces)) {
+          $sid = Resolve-PlanSid -Sid ([string]$ace.sid) -SlotState $slotState -OperatorSid $operatorSid -GroupSid $groupSid
+          if ($sid) { $allow += [pscustomobject]@{ sid = $sid; rights = 'Modify' } }
+        }
+        $deny = @()
+        foreach ($ace in @($step.denyAces)) {
+          $sid = Resolve-PlanSid -Sid ([string]$ace.sid) -SlotState $slotState -OperatorSid $operatorSid -GroupSid $groupSid
+          if ($sid) { $deny += [pscustomobject]@{ sid = $sid } }
+        }
+        if (-not (Test-Path -LiteralPath $path)) { throw "set-acl: $path does not exist" }
+        # A slot root gets a protected DACL; a protected path of the operator keeps its own and gains the deny.
+        if ($deny.Count -gt 0) { Set-FenceAcl -Path $path -Allow $allow -Deny $deny -Inherit } else { Set-FenceAcl -Path $path -Allow $allow }
+        $after = Get-PathSddl -Path $path
         $aclRecords.Add([pscustomobject]@{
             path       = $path
             sddlBefore = $before
@@ -240,7 +332,30 @@ function Invoke-ProvisionApply {
       'register-task' {
         $account = [string]$step.account
         $taskName = "TimonWinfence-$($step.slot)"
-        $xml = [string]$step.taskXml
+        if (-not (Test-Path -LiteralPath $launcherPath)) {
+          # The launcher goes where only administrators write (Program Files inherits that).
+          New-Item -ItemType Directory -Path (Split-Path -Parent $launcherPath) -Force | Out-Null
+          Copy-Item -LiteralPath $LauncherSource -Destination $launcherPath -Force
+        } elseif ((Get-FileSha256 $launcherPath) -ne (Get-FileSha256 $LauncherSource)) {
+          Copy-Item -LiteralPath $LauncherSource -Destination $launcherPath -Force
+        }
+        # Policy (read-only for the slot) and state folder (the slot's broker writes it).
+        foreach ($dir in @($brokerRoot, $policyDir)) {
+          if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        }
+        $slotSid = [string]$slotState[$step.slot].sid
+        $groupSid = (Get-LocalGroup -Name $groupName).SID.Value
+        $readers = @(
+          [pscustomobject]@{ sid = $operatorSid; rights = 'ReadAndExecute' },
+          [pscustomobject]@{ sid = $groupSid; rights = 'ReadAndExecute' })
+        Set-FenceAcl -Path $brokerRoot -Allow $readers
+        Set-FenceAcl -Path $policyDir -Allow $readers
+        $stateDir = Join-Path $brokerRoot "state\$($step.slot)"
+        if (-not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Path $stateDir -Force | Out-Null }
+        Set-FenceAcl -Path $stateDir -Allow @([pscustomobject]@{ sid = $slotSid; rights = 'Modify' })
+        [System.IO.File]::WriteAllBytes((Join-Path $policyDir "$($step.slot).policy"),
+          (Get-PolicyBytes -Slot $step.slot -OperatorSid $operatorSid -SlotSid $slotSid -StateDir $stateDir))
+        $xml = ([string]$step.taskXml).Replace('__OPERATOR_SID__', $operatorSid).Replace('__POLICY_DIR__', "$policyDir\")
         $tmpXml = Join-Path ([System.IO.Path]::GetTempPath()) ("timon-winfence-task-$($step.slot).xml")
         # Task XML has no password; Register-ScheduledTask takes it separately.
         Set-Content -LiteralPath $tmpXml -Value $xml -Encoding Unicode
@@ -280,7 +395,8 @@ function Invoke-ProvisionApply {
         }
       }
       'cli-login' {
-        Write-Host "CLI login for $($step.account): runas /user:$($step.account) cmd - then claude auth login / grok login --device-auth; close the console afterwards."
+        if ($Throwaway) { Write-Host "CLI login for $($step.account): skipped (throwaway accounts run no provider CLI)" }
+        else { Write-Host "CLI login for $($step.account): runas /user:$($step.account) cmd - then claude auth login / grok login --device-auth; close the console afterwards." }
       }
       'write-manifest' {
         $rel = [string]$step.relativePath
@@ -301,19 +417,29 @@ function Invoke-ProvisionApply {
             root          = $root
             profile       = "C:\Users\$($st.account)"
             task          = @{ name = $(if ($st.taskName) { $st.taskName } else { "TimonWinfence-$slotId" }); guid = $(if ($st.taskGuid) { $st.taskGuid } else { [guid]::NewGuid().ToString('B') }) }
-            capabilitySid = 'S-1-5-21-0-0-0-0'
+            # The write guard is off: no capability SID is granted; the slot SID stands in.
+            capabilitySid = $st.sid
           }
         }
+        # One hash over the slot policies in slot order.
+        $policyBytes = New-Object System.Collections.Generic.List[byte]
+        foreach ($slotId in @('w1', 'w2')) {
+          $pf = Join-Path $policyDir "$slotId.policy"
+          if (Test-Path -LiteralPath $pf) { $policyBytes.AddRange([byte[]][System.IO.File]::ReadAllBytes($pf)) }
+        }
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $policySha = (($sha.ComputeHash($policyBytes.ToArray()) | ForEach-Object { $_.ToString('x2') }) -join '') } finally { $sha.Dispose() }
         $build = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild
         $manifest = [ordered]@{
           version        = 1
           windowsBuild   = [string]$build
           group          = @{ name = $(if ($groupName) { $groupName } else { $Bundle.config.groupName }); sid = '' }
           slots          = $slots
-          launcher       = @{ path = [string]$Bundle.config.launcherPath; sha256 = ('0' * 64) }
-          policy         = @{ path = ''; sha256 = ('0' * 64) }
+          launcher       = @{ path = $launcherPath; sha256 = (Get-FileSha256 $launcherPath) }
+          policy         = @{ path = $policyDir; sha256 = $policySha }
           protectedPaths = @($Bundle.config.protectedPaths)
-          acls           = @($aclRecords)
+          # ToArray: @() over a generic List inside a hashtable literal throws in PowerShell 5.1.
+          acls           = $aclRecords.ToArray()
           createdAt      = (Get-Date).ToUniversalTime().ToString('o')
         }
         if ($groupName) {
@@ -321,7 +447,7 @@ function Invoke-ProvisionApply {
           if ($g) { $manifest.group.sid = $g.SID.Value }
         }
         $json = $manifest | ConvertTo-Json -Depth 8
-        Set-Content -LiteralPath $manifestPath -Value $json -Encoding UTF8
+        Write-Utf8NoBom -Path $manifestPath -Text $json
         Write-Host "Wrote manifest $manifestPath"
       }
       default {
@@ -353,4 +479,9 @@ if ($Throwaway) {
 }
 
 Invoke-ProvisionApply -Bundle $bundle -ThrowawayRoot $throwawayRoot
+# The logon trigger fires at the next sign-in: start the brokers now.
+foreach ($slotId in @('w1', 'w2')) {
+  $taskName = "TimonWinfence-$slotId"
+  if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { Start-ScheduledTask -TaskName $taskName }
+}
 Write-Host 'Provision apply finished.'

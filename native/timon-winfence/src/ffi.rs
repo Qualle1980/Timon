@@ -152,6 +152,8 @@ pub struct JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
 extern "system" {
     pub fn GetLastError() -> DWORD;
     pub fn SetLastError(code: DWORD);
+    pub fn FreeConsole() -> BOOL;
+    pub fn SetStdHandle(which: DWORD, handle: HANDLE) -> BOOL;
     pub fn CloseHandle(h: HANDLE) -> BOOL;
     pub fn GetCurrentProcess() -> HANDLE;
     pub fn GetCurrentProcessId() -> DWORD;

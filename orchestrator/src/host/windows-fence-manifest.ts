@@ -191,6 +191,11 @@ export function slotTaskMeetsFenceShape(xml: string): { ok: true } | { ok: false
   return { ok: true };
 }
 
+/** Replaced by the provision script with the operator's SID (logon trigger). */
+export const TASK_OPERATOR_MARKER = '__OPERATOR_SID__';
+/** Replaced by the provision script with the folder of the broker policies (ends with a backslash). */
+export const TASK_POLICY_MARKER = '__POLICY_DIR__';
+
 /** Minimal task XML the provision plan registers per slot (Password, GUI program). */
 export function renderSlotTaskXml(opts: {
   readonly account: string;
@@ -335,11 +340,13 @@ export function planProvision(config: ProvisionConfig, facts: ProvisionFacts): P
 
   for (const slot of slots) {
     const account = accounts[slot];
+    // The script that applies the plan swaps both markers for the operator's
+    // SID and the policy file it writes (the broker reads only `--policy`).
     const taskXml = renderSlotTaskXml({
       account,
-      operatorSid: operatorSid.startsWith('S-') ? operatorSid : 'S-1-5-21-0-0-0-1000',
+      operatorSid: operatorSid.startsWith('S-') ? operatorSid : TASK_OPERATOR_MARKER,
       program: launcherPath,
-      arguments: `broker --slot ${slot}`,
+      arguments: `broker --policy "${TASK_POLICY_MARKER}${slot}.policy"`,
     });
     const shape = slotTaskMeetsFenceShape(taskXml);
     if (!shape.ok) throw new Error(`plan task XML for ${slot} is invalid: ${shape.reason}`);
