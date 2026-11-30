@@ -182,6 +182,26 @@ fn job_frame(id: &str, entry: Option<Entry>, fresh: bool) -> Frame {
 }
 
 /// The error code of a failed start: the launcher's own refusal code when it names one.
+/// Timon's own secrets: never handed on from the broker's environment, whatever the slot account holds.
+fn is_timon_secret(name: &str) -> bool {
+    let n = wire::win_fold(name);
+    n == "TIMON_HOME" || n == "TIMON_DAEMON_TOKEN" || n.starts_with("TIMON_VAULT_")
+}
+
+/// The child's environment in mode `job`: the broker's own (the slot account's profile:
+/// USERPROFILE, APPDATA, TEMP of that account) with the request's variables on top. A name
+/// the request sets wins, compared the Windows way; the result is sorted for CreateProcess.
+fn slot_child_env(own: impl Iterator<Item = (String, String)>, request: &[(String, String)]) -> Vec<(String, String)> {
+    let mut merged: std::collections::BTreeMap<Vec<u16>, (String, String)> = std::collections::BTreeMap::new();
+    for (k, v) in own.filter(|(k, _)| !is_timon_secret(k)) {
+        merged.insert(wire::win_fold(&k).encode_utf16().collect(), (k, v));
+    }
+    for (k, v) in request {
+        merged.insert(wire::win_fold(k).encode_utf16().collect(), (k.clone(), v.clone()));
+    }
+    merged.into_values().collect()
+}
+
 fn start_error(code: i32, message: &str) -> &'static str {
     if code == EXIT_INVALID_REQUEST {
         let head = message.split(':').next().unwrap_or("");
@@ -348,8 +368,15 @@ impl Broker {
         let job = Arc::new(SendJob(job::create_job(run.job_memory, run.job_procs).map_err(|m| cleanup((EXIT_OS_ERROR, m)))?));
         // Registered before the child exists: a sweep never takes it for a process outside the jobs.
         s.jobs.push((run.request_id.clone(), job.clone()));
+        // The broker runs as the slot account: a request that names variables adds them to
+        // that account's profile environment instead of replacing it (no USERPROFILE/TEMP otherwise).
+        let slot_env = match (&guard, run.env.is_empty()) {
+            (None, false) => Some(slot_child_env(std::env::vars(), &run.env)),
+            _ => None,
+        };
+        let env = slot_env.as_deref().or_else(|| job::child_env(run, guard.as_ref()));
         let started = job::start_in_job(&job.0, guard.as_ref().map(|g| g.token.0), &run.program, &run.args, &run.cwd,
-            job::child_env(run, guard.as_ref()), 0, Some(stdio.child));
+            env, 0, Some(stdio.child));
         stdio.close_child_ends();
         match started {
             Ok(root) => Ok(Launched { job, root, stdio, temp }),
@@ -698,6 +725,36 @@ mod tests {
         assert!(decode_state(&encode_state(true)));
         assert!(decode_state(b"ready"));
         assert!(decode_state(format!("{STATE_HEADER}\0state\0READY\0").as_bytes()));
+    }
+
+    #[test]
+    fn a_named_environment_lands_on_the_slot_profile_not_in_place_of_it() {
+        // Wrong: the request's variables replace the broker's whole environment, and the child
+        // runs without USERPROFILE/APPDATA/TEMP, so no real CLI starts.
+        let own = vec![
+            ("USERPROFILE".to_string(), r"C:\Users\timon-w1".to_string()),
+            ("TEMP".to_string(), r"C:\Users\timon-w1\AppData\Local\Temp".to_string()),
+            ("Path".to_string(), r"C:\Windows".to_string()),
+            ("TIMON_HOME".to_string(), r"C:\leak".to_string()),
+            ("timon_daemon_token".to_string(), "leak".to_string()),
+            ("TIMON_VAULT_X".to_string(), "leak".to_string()),
+        ];
+        let request = vec![("PATH".to_string(), r"C:\tools".to_string()), ("TIMON_MISSION_ID".to_string(), "m1".to_string())];
+        let env = slot_child_env(own.into_iter(), &request);
+        let get = |n: &str| env.iter().find(|(k, _)| wire::win_fold(k) == wire::win_fold(n)).map(|(_, v)| v.as_str());
+        assert_eq!(get("USERPROFILE"), Some(r"C:\Users\timon-w1"));
+        assert_eq!(get("TEMP"), Some(r"C:\Users\timon-w1\AppData\Local\Temp"));
+        // The request wins, case-insensitively, and names a variable once.
+        assert_eq!(get("PATH"), Some(r"C:\tools"));
+        assert_eq!(env.iter().filter(|(k, _)| wire::win_fold(k) == "PATH").count(), 1);
+        assert_eq!(get("TIMON_MISSION_ID"), Some("m1"));
+        // Timon's own secrets never come along, even if the slot account carried them.
+        assert_eq!(get("TIMON_HOME"), None);
+        assert_eq!(get("TIMON_DAEMON_TOKEN"), None);
+        assert_eq!(get("TIMON_VAULT_X"), None);
+        // Sorted the way CreateProcess expects the block.
+        let keys: Vec<Vec<u16>> = env.iter().map(|(k, _)| wire::win_fold(k).encode_utf16().collect()).collect();
+        assert!(keys.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]
