@@ -118,10 +118,11 @@ import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './m
 import { missionReviewIndependenceRefusal, reviewIndependenceRefusal } from './review-independence-chain.js';
 import { appendCappedLine } from './agent-log.js';
 import {
-  bindFencedLaunch, hostFenceStatus, MissionFenceBlockedError, missionFenceExpected, profileLimits, releaseFencePolicy, releaseMissionLaunchWhenOver, watchFencedLaunch,
-  wrapMissionLaunch,
+  bindFencedLaunch, hostFenceStatus, MissionFenceBlockedError, missionFenceExpected, profileLimits, refuseLaunchOutsideSlot, releaseFencePolicy, releaseMissionLaunchWhenOver,
+  slotRefusalOf, watchFencedLaunch, wrapMissionLaunch,
   type MissionFenceOutcome,
 } from './resources.js';
+import { beginSlotLaunch, slotLaunchHome } from './slot-mission-home.js';
 import {
   fencePreflight, fenceRefusal, fenceRefusalInOutput, fenceRefusalMessage, fenceSuspicionMessage, launchFenceNeeds,
   pathlessRefusalIn, toolResultTexts, FENCE_SETTING, type FenceRefusal, type FenceSuspicion,
@@ -2496,7 +2497,16 @@ async function spawnMissionProcess(
   beforeLaunch: BeforeLaunch | undefined,
 ): Promise<MissionLaunch> {
   const untrusted = trust === 'third-party';
-  const spec: SpawnResult = await buildSealedSpawn(backend, spawnOpts, seal);
+  // A backend that keeps its sessions in a folder per mission gets that folder inside the mission's
+  // Windows worker slot while it builds its command (P16d-10, `slot-mission-home.ts`). A folder
+  // that cannot be made there refuses the launch with its sentence, like any slot refusal.
+  beginSlotLaunch(missionId);
+  let spec: SpawnResult;
+  try {
+    spec = await buildSealedSpawn(backend, spawnOpts, seal);
+  } catch (err) {
+    throw slotRefusalOf(err, missionId);
+  }
 
   // child_process.spawn (not node-pty): the CLI must not detect a TTY on
   // stdin or it falls into interactive mode. Piped stdio gives us the
@@ -2553,6 +2563,13 @@ async function spawnMissionProcess(
     interpreter,
     ...missionFenceTarget({ missionId, agentName, project, backend: backend.name, cwd: cwd ?? null, mcpServers: cfg.mcp_servers ?? [] }),
   });
+  // What the provider wrote went into the mission's folder inside a worker slot: the launch runs
+  // in that slot or not at all, never as the operator on a folder made for a worker account.
+  const slotHome = slotLaunchHome(missionId);
+  if (slotHome && launch.fence?.state !== 'fenced') {
+    launch.release?.();
+    throw refuseLaunchOutsideSlot(missionId, slotHome.dir);
+  }
   // Vault slice computed HERE so the inject journal (§8 / §12.8) records the
   // identities without `missionEnv` writing to the database — that function
   // is called from tests that must not fill `secret_access`. inheritEnv
@@ -2625,7 +2642,7 @@ async function spawnMissionProcess(
     // A fence that builds the child's environment itself (the Windows worker slot) gets the
     // mission's own now: identity, token, and the files the launch names copied into the slot.
     try {
-      bindFencedLaunch(launch.fence, { missionId, env: procEnv, providerEnv: spec.env ?? {} });
+      bindFencedLaunch(launch.fence, { missionId, env: procEnv, providerEnv: spec.env ?? {}, ...(slotHome ? { home: slotHome } : {}) });
     } catch (err) {
       releaseFencePolicy(launch.fence);
       launch.release?.();

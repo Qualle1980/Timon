@@ -15,7 +15,7 @@
  * (`BackendLaunchContext.kind === 'probe'`).
  */
 
-import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { protectedHomeDirProblem } from './credential-home-dirs.js';
@@ -25,7 +25,7 @@ import { TIMON_HOME } from '../paths.js';
 import { PROVIDER_PROFILES } from '../host/isolation.js';
 import { holdsSealReference, type LaunchSeal } from './launch-seal.js';
 import { forgetProviderMediaRoots } from './provider-media.js';
-import { createScratchDir, type ProviderScratchDir } from './scratch-dir.js';
+import { createScratchDir, type ProviderScratchDir, type ScratchLinkMethod } from './scratch-dir.js';
 
 /**
  * The per-mission folders the product's providers kept before they became plugins, by the plugin that
@@ -56,7 +56,7 @@ export function existingMissionScratchPath(pluginId: string, missionId: string):
 /** Moves the mission's old folder to the plugin's, if the plugin has none yet. Best effort: a failed move leaves the CLI a fresh folder, as before this existed. */
 function adoptLegacyMissionDir(pluginId: string, missionId: string): void {
   const from = legacyMissionDir(pluginId, missionId);
-  const to = missionScratchPath(pluginId, missionId);
+  const to = homeScratchPath(pluginId, missionId);
   if (!from || existsSync(to) || !existsSync(from)) return;
   try {
     mkdirSync(join(to, '..'), { recursive: true, mode: 0o700 });
@@ -101,11 +101,11 @@ function inMission(missionDir: string, relativeDir: string): string {
  * takes a real one away once the mission is over. Best effort: a link that cannot be made leaves
  * the CLI its own folder, as before.
  */
-function shareMissionCaches(pluginId: string, missionDir: string): void {
+function shareMissionCaches(pluginId: string, missionDir: string, cacheDir: string = providerCacheDir()): void {
   for (const dir of sharedCacheDirs(pluginId)) {
     const at = inMission(missionDir, dir);
     try {
-      const shared = ensurePrivateDir(join(providerCacheDir(), pluginId, dir.split('/').join('-')));
+      const shared = ensurePrivateDir(join(cacheDir, pluginId, dir.split('/').join('-')));
       // A link left dangling (the shared folder was deleted by hand, the home moved) is made again.
       if (isDirectoryLink(at) && !existsSync(at)) removeDirectoryLink(at);
       if (existsSync(at) || isDirectoryLink(at)) continue;
@@ -137,9 +137,102 @@ export function providerRunsDir(): string {
   return join(TIMON_HOME, 'provider-runs');
 }
 
-/** Where `openMissionScratch` puts the folder of `missionId` for `pluginId` (nothing is created). */
-export function missionScratchPath(pluginId: string, missionId: string): string {
+/** The mission's folder under the Timon home, whatever the placement says (nothing is created). */
+function homeScratchPath(pluginId: string, missionId: string): string {
   return join(providerRunsDir(), segment('plugin id', pluginId), segment('mission id', missionId));
+}
+
+/**
+ * Where the folder of `missionId` for `pluginId` is (nothing is created): the one its last launch
+ * opened, else one that exists outside the Timon home (`MissionScratchPlacement`), else under
+ * `provider-runs/`. Every reader of a mission's folder (the pictures a turn adopts, what the agent
+ * may show, a compaction) goes through here, so it reads where the CLI wrote.
+ */
+export function missionScratchPath(pluginId: string, missionId: string): string {
+  const home = homeScratchPath(pluginId, missionId);
+  return opened.get(openedKey(pluginId, missionId)) ?? externalScratchPath(pluginId, missionId) ?? home;
+}
+
+/* ── A mission's folder outside the Timon home (P16d-10) ─────────────────── */
+
+/**
+ * A mission's folder that is not under `provider-runs/`: where it is, and how what a provider
+ * writes into it is settled for the account the mission runs as.
+ */
+export type MissionScratchSite = {
+  readonly path: string;
+  /** A configuration text (JSON, TOML) on its way into the folder: the operator's paths it names, as that account reads them. */
+  rewrite?(text: string): string;
+  /** `link` of the folder: that account has its own sign-in, the operator's is never linked or copied there. */
+  link(source: string, name: string): ScratchLinkMethod;
+  /** Where the missions of a plugin share their download caches from this folder; absent: each mission keeps its own. */
+  readonly cacheDir?: string;
+};
+
+/**
+ * Who decides that a mission's folder lies outside the Timon home. One answers today: a mission
+ * that runs as a Windows worker account cannot open the Timon home, so its folder is made inside
+ * its worker slot (`slot-mission-home.ts`). Absent, every folder is under `provider-runs/`.
+ */
+export type MissionScratchPlacement = {
+  /** The folder of `pluginId` for `missionId` when one exists outside the Timon home, else null. Creates nothing. */
+  existing(pluginId: string, missionId: string): string | null;
+  /**
+   * Asked at every launch, before the provider writes anything: where this mission's folder is.
+   * null: under the Timon home. Throws when the launch cannot have its folder where it must be.
+   */
+  open(input: { pluginId: string; missionId: string; backend: string; credentialDirs: readonly string[] }): MissionScratchSite | null;
+  /** Every plugin's folder of the mission outside the Timon home. */
+  foldersOf(missionId: string): Array<{ dir: string; pluginId: string }>;
+  /** Every such folder of every mission, for the retention purge. */
+  all(): Array<{ dir: string; pluginId: string; missionId: string }>;
+  /** The mission's plugin folders are gone: removes what held them, if it is empty. */
+  tidy(missionId: string): void;
+};
+
+let placement: MissionScratchPlacement | null = null;
+
+/** Sets (or, with null, removes) the placement; the daemon sets it once, at import (`slot-mission-home.ts`). */
+export function setMissionScratchPlacement(next: MissionScratchPlacement | null): void {
+  placement = next;
+  opened.clear();
+}
+
+/** The folder each mission's last launch opened, by plugin and mission: what its plugin was handed as `path`. */
+const opened = new Map<string, string>();
+const openedKey = (pluginId: string, missionId: string): string => `${pluginId}\0${missionId}`;
+
+function forgetOpened(missionId: string): void {
+  for (const key of [...opened.keys()]) if (key.endsWith(`\0${missionId}`)) opened.delete(key);
+}
+
+function externalScratchPath(pluginId: string, missionId: string): string | null {
+  try { return placement?.existing(pluginId, missionId) ?? null; } catch { return null; }
+}
+
+/** Whether the mission's folder for `pluginId` lies outside the Timon home (inside a Windows worker slot). */
+export function missionScratchIsExternal(pluginId: string, missionId: string): boolean {
+  if (!SAFE_SEGMENT.test(pluginId) || !SAFE_SEGMENT.test(missionId)) return false;
+  return missionScratchPath(pluginId, missionId) !== homeScratchPath(pluginId, missionId);
+}
+
+/** The plugin folders of a mission outside the Timon home, parked ones aside. */
+function externalFolders(missionId: string): Array<{ dir: string; pluginId: string }> {
+  try { return (placement?.foldersOf(missionId) ?? []).filter((entry) => !entry.dir.endsWith(PARKED_SUFFIX)); } catch { return []; }
+}
+
+/**
+ * Removes a folder an account other than the daemon's may have written into (a worker slot's):
+ * every link in it is removed as an entry and never entered, so a junction planted there cannot
+ * turn the removal against a folder of the operator.
+ */
+function removeForeignTree(path: string): void {
+  let stat;
+  try { stat = lstatSync(path); } catch { return; }
+  if (stat.isSymbolicLink()) { removeDirectoryLink(path); return; }
+  if (!stat.isDirectory()) { rmSync(path, { force: true }); return; }
+  for (const name of listDir(path)) removeForeignTree(join(path, name));
+  rmdirSync(path);
 }
 
 function segment(kind: string, value: string): string {
@@ -188,10 +281,28 @@ export function openMissionScratch(input: {
 }): ProviderScratchDir {
   if (!input.seal) throw new ScratchWithoutLaunchError();
   const { seal } = input;
+  const key = openedKey(segment('plugin id', input.pluginId), segment('mission id', input.missionId));
+  // A mission that runs as a worker account keeps its folder inside its slot: nothing of the
+  // operator's is linked into it, and no folder of an earlier launch under the Timon home is moved in.
+  const site = placement?.open({ pluginId: input.pluginId, missionId: input.missionId, backend: seal.backend, credentialDirs: input.credentialDirs }) ?? null;
+  if (site) {
+    const foreign = createScratchDir({
+      root: site.path,
+      swap: (text, escape) => {
+        const out = seal.swap(text, escape);
+        return escape === 'json' && site.rewrite ? site.rewrite(out) : out;
+      },
+      linkInstead: (source, name) => site.link(source, name),
+    });
+    if (site.cacheDir) shareMissionCaches(input.pluginId, foreign.path, site.cacheDir);
+    opened.set(key, foreign.path);
+    return foreign;
+  }
   adoptLegacyMissionDir(input.pluginId, input.missionId);
   const home = input.home ?? homedir();
+  opened.set(key, homeScratchPath(input.pluginId, input.missionId));
   const scratch = createScratchDir({
-    root: missionScratchPath(input.pluginId, input.missionId),
+    root: homeScratchPath(input.pluginId, input.missionId),
     swap: (text, escape) => seal.swap(text, escape),
     // Second lock: a folder registration would refuse is not a root even if it got into the list another way.
     linkRoots: [
@@ -237,6 +348,12 @@ export function openProfileScratch(pluginId: string, profileId: string): Provide
 export function disposeProviderScratch(missionId: string): void {
   if (!SAFE_SEGMENT.test(missionId)) return;
   forgetProviderMediaRoots(missionId);
+  forgetOpened(missionId);
+  // The folder a worker slot holds for the mission goes with it: the slot is then bound to nothing.
+  for (const { dir } of externalFolders(missionId)) {
+    try { removeForeignTree(dir); } catch { /* best effort: the retention purge comes back for it */ }
+  }
+  try { placement?.tidy(missionId); } catch { /* best effort */ }
   for (const pluginId of Object.keys(LEGACY_RUN_DIRS)) {
     const legacy = legacyMissionDir(pluginId, missionId);
     if (legacy) try { removeMissionDir(legacy, pluginId); } catch { /* best effort */ }
@@ -250,6 +367,7 @@ export function disposeProviderScratch(missionId: string): void {
 
 /** A parked folder stays a sibling of the live ones: named after no mission, the retention purge dates it by itself if a daemon dies before settling it. */
 const PARKED_SUFFIX = '.handover';
+const PARKED_PATTERN = /\.handover$/;
 
 export type ParkedProviderScratch = {
   /** The launch failed: drops what it wrote and puts the folders back. */
@@ -272,17 +390,22 @@ export function parkProviderScratch(missionId: string): ParkedProviderScratch {
   });
   const base = providerRunsDir();
   const parked: Array<{ dir: string; pluginId: string }> = [];
-  for (const entry of [...legacy, ...listDir(base).map((plugin) => ({ dir: join(base, plugin, missionId), pluginId: plugin }))]) {
+  // A folder inside a worker slot is parked like the others, and removed without entering a link.
+  const foreign = externalFolders(missionId);
+  const inSlot = new Set(foreign.map((entry) => entry.dir));
+  const remove = (dir: string, pluginId: string): void => (inSlot.has(dir.replace(PARKED_PATTERN, '')) ? removeForeignTree(dir) : removeMissionDir(dir, pluginId));
+  forgetOpened(missionId);
+  for (const entry of [...legacy, ...listDir(base).map((plugin) => ({ dir: join(base, plugin, missionId), pluginId: plugin })), ...foreign]) {
     const { dir, pluginId } = entry;
     if (!existsSync(dir)) continue;
     try {
-      removeMissionDir(`${dir}${PARKED_SUFFIX}`, pluginId);
+      remove(`${dir}${PARKED_SUFFIX}`, pluginId);
       renameSync(dir, `${dir}${PARKED_SUFFIX}`);
       parked.push(entry);
     } catch {
       // A folder that cannot move (a file still held on Windows) goes the way of
       // a dispose: the new CLI must not inherit it. This session is then lost.
-      try { removeMissionDir(dir, pluginId); } catch { /* best effort, like every dispose */ }
+      try { remove(dir, pluginId); } catch { /* best effort, like every dispose */ }
     }
   }
   return {
@@ -296,7 +419,7 @@ export function parkProviderScratch(missionId: string): ParkedProviderScratch {
     },
     drop() {
       for (const { dir, pluginId } of parked) {
-        try { removeMissionDir(`${dir}${PARKED_SUFFIX}`, pluginId); } catch { /* the retention purge takes it */ }
+        try { remove(`${dir}${PARKED_SUFFIX}`, pluginId); } catch { /* the retention purge takes it */ }
       }
     },
   };
@@ -344,6 +467,32 @@ export function purgeProviderScratch(
         console.warn(`[provider-scratch] could not purge ${dir}: ${(error as Error).message}`);
       }
     }
+  }
+  // The folders worker slots hold: the same rule, by the mission each is named after. A slot
+  // keeps a mission's folder exactly as long as the Timon home would have.
+  let foreign: Array<{ dir: string; pluginId: string; missionId: string }> = [];
+  try { foreign = placement?.all() ?? []; } catch { /* a slot that cannot be listed is purged at the next pass */ }
+  const emptied = new Set<string>();
+  for (const { dir, missionId } of foreign) {
+    let since: number | null;
+    try {
+      const life = lifetimeOf(missionId);
+      if (life?.live) { out.keptLive += 1; continue; }
+      since = life?.endedAt ?? statSync(dir).mtimeMs;
+    } catch { continue; }
+    if (now - since < ttlMs) { out.keptRecent += 1; continue; }
+    try {
+      removeForeignTree(dir);
+      emptied.add(missionId);
+    } catch (error) {
+      console.warn(`[provider-scratch] could not purge ${dir}: ${(error as Error).message}`);
+    }
+  }
+  for (const missionId of emptied) {
+    try { placement?.tidy(missionId); } catch { /* best effort */ }
+    forgetProviderMediaRoots(missionId);
+    forgetOpened(missionId);
+    if (!out.removed.includes(missionId)) out.removed.push(missionId);
   }
   return out;
 }

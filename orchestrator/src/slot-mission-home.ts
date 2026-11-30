@@ -1,0 +1,228 @@
+/**
+ * The daemon's side of a mission's own folder inside its Windows worker slot
+ * (P16d-10; the slot's side: `host/windows-slot-home.ts`).
+ *
+ * A backend whose CLI keeps its sessions in a folder per mission (its
+ * `sessionStore` is `per-mission`: the folder it hands the CLI as its home)
+ * cannot have that folder under the Timon home when the mission runs as a
+ * worker account. This module is the one place that says so, for every such
+ * backend: it places the folder in the slot (`setMissionScratchPlacement`,
+ * `backends/provider-scratch.ts`), so that
+ *
+ *  - the provider's plugin writes its configuration straight into the slot,
+ *    and reads the rollout and the pictures of a turn where the CLI wrote
+ *    them (`missionScratchPath` answers the same folder to every reader);
+ *  - the MCP servers the daemon composes for the launch name what the slot
+ *    can start (`slotMcpPlan`, asked by `ctx.provider.mcp`);
+ *  - the sign-in the plugin asks to link is the slot account's own, settled
+ *    when the launch takes its slot (`slotLaunchHome` → `HostFence.bind`).
+ *
+ * A backend that keeps no session there (claude: its sessions are in the slot
+ * account's own profile) is untouched: the few files it names are copied into
+ * `in\` at each launch (P16d-9).
+ *
+ * Decided before the provider builds its command, so before the launch has
+ * its slot: the folder is made in the slot the launch is about to take, and
+ * the mission runs there from then on. A launch that ends up outside that
+ * slot is refused (`agent.ts`), never run on a folder it cannot use.
+ */
+import { win32 } from 'node:path';
+import { backendMetadata } from './backends/index.js';
+import { baseBackendId, isAccountInstanceId } from './backends/instance-id.js';
+import {
+  setMissionScratchPlacement, type MissionScratchPlacement, type MissionScratchSite,
+} from './backends/provider-scratch.js';
+import { BUILTIN_DECLARATIONS } from './backends/builtin-declarations.js';
+import { installedProfiles } from './backends/registry.js';
+import { config } from './config/load.js';
+import { getHost } from './host/index.js';
+import type { FenceLaunchHome } from './host/types.js';
+import { normalizeWinPath } from './host/windows-fence-contract.js';
+import type { WindowsAccountFence, WinfenceMissionHome } from './host/windows-fence.js';
+import { SlotLaunchRefusal, slotMissionInDir } from './host/windows-slot-files.js';
+import { slotMcpServers, slotProfileText } from './host/windows-slot-home.js';
+import { hostFenceStatus } from './resources.js';
+
+type SignIn = FenceLaunchHome['signIns'][number];
+
+export type SlotHomeDeps = {
+  /** The worker fence of this host, or null when missions run as the operator. */
+  fence(): Pick<WindowsAccountFence, 'missionHome' | 'missionHomes' | 'tidyMissionHomes'> | null;
+  /** Whether the next launch will run as a worker account: the fence is on and ready. */
+  fenced(): boolean;
+  /** Whether the CLI of `backend` keeps its sessions in the mission's folder. */
+  perMission(backend: string): boolean;
+  /** The operator's profile, as the fence reads it. */
+  operatorProfile(): string | undefined;
+  /** The provider as a person knows it, and how its CLI is signed in. */
+  describe(backend: string): { provider: string; signInCommand?: string };
+  warn(line: string): void;
+};
+
+function workerFence(): WindowsAccountFence | null {
+  const fence = getHost().fence as Partial<WindowsAccountFence> | undefined;
+  return fence?.mechanism === 'windows-account' && typeof fence.missionHome === 'function' ? fence as WindowsAccountFence : null;
+}
+
+const daemonDeps: SlotHomeDeps = {
+  fence: workerFence,
+  fenced: () => config().host.isolation.filesystem !== 'off' && workerFence() !== null && hostFenceStatus(workerFence()!).state === 'ready',
+  perMission: (backend) => backendMetadata(backend).sessionStore === 'per-mission',
+  operatorProfile: () => process.env['USERPROFILE'],
+  describe(backend) {
+    const id = baseBackendId(backend);
+    const command = Object.hasOwn(BUILTIN_DECLARATIONS, id) ? BUILTIN_DECLARATIONS[id]?.signInCommand : undefined;
+    return { provider: installedProfiles().find((profile) => profile.id === id)?.label ?? id, ...(command ? { signInCommand: command } : {}) };
+  },
+  warn: (line) => console.warn(line),
+};
+
+export type SlotHomes = {
+  readonly placement: MissionScratchPlacement;
+  /** A launch of the mission begins: what an earlier launch opened no longer counts for this one. */
+  begin(missionId: string): void;
+  /** The folder this launch opened in a slot and the sign-ins to settle there, for `HostFence.bind`; undefined: none. */
+  launchHome(missionId: string): FenceLaunchHome | undefined;
+  /** The MCP servers of the launch as its slot can start them; as they are when the mission keeps no folder in a slot. */
+  mcpServers<T extends { readonly type: string; readonly name: string }>(
+    launch: { pluginId: string; missionId: string; backend: string; credentialDirs: readonly string[] },
+    servers: readonly T[],
+  ): readonly T[];
+  /** Timon's own script as the launch's slot names it; as it is when the mission keeps no folder in a slot. */
+  script(missionId: string, path: string): string;
+};
+
+export function createSlotHomes(deps: SlotHomeDeps): SlotHomes {
+  /**
+   * The missions whose launch goes through the mission launch path (`agent.ts`), which hands the
+   * fence what the launch opened. Any other launch that builds a provider's command (a one-shot
+   * summary, doctor's coverage check) keeps its folder under the Timon home: nothing would settle
+   * a folder in a slot for it.
+   */
+  const armed = new Set<string>();
+  /** What each mission's launch in progress opened: at most one folder, its plugin's. */
+  const launches = new Map<string, WinfenceMissionHome & { pluginId: string }>();
+  /** The sign-ins asked for in a folder, by folder: kept across launches, a provider asks once per folder. */
+  const signIns = new Map<string, SignIn[]>();
+
+  /** Where a sign-in file the provider named lies in a profile: as in the operator's, else in the provider's declared folder. */
+  const profilePathOf = (source: string, credentialDirs: readonly string[]): string | null => {
+    const own = deps.operatorProfile();
+    const path = normalizeWinPath(source);
+    if (own) {
+      const profile = normalizeWinPath(own);
+      if (path.toLowerCase().startsWith(`${profile.toLowerCase()}${win32.sep}`)) return path.slice(profile.length + 1);
+    }
+    // A sign-in Timon keeps for the host, or one an operator variable moved: the slot's own is in the provider's folder.
+    const dir = credentialDirs[0];
+    return dir ? win32.join(...dir.split('/'), win32.basename(path)) : null;
+  };
+
+  const open = (input: { pluginId: string; missionId: string; backend: string; credentialDirs: readonly string[] }): (WinfenceMissionHome & { pluginId: string }) | null => {
+    const known = launches.get(input.missionId);
+    if (known && known.pluginId === input.pluginId) return known;
+    const fence = deps.fence();
+    if (!armed.has(input.missionId) || !fence || !deps.fenced() || !deps.perMission(input.backend)) return null;
+    if (isAccountInstanceId(input.backend)) {
+      throw new SlotLaunchRefusal(
+        `the subscription account of ${input.backend} keeps its sign-in in the Timon home, which a worker slot cannot read`,
+        'run this agent on the provider\'s own sign-in (the backend without an account); each worker slot is signed in to that one',
+      );
+    }
+    const home = fence.missionHome(input.missionId, input.pluginId, 'open');
+    if (!home) return null;
+    const launch = { ...home, pluginId: input.pluginId };
+    launches.set(input.missionId, launch);
+    return launch;
+  };
+
+  const placement: MissionScratchPlacement = {
+    existing(pluginId, missionId) {
+      return deps.fence()?.missionHome(missionId, pluginId, 'find')?.dir ?? null;
+    },
+    open(input): MissionScratchSite | null {
+      const home = open(input);
+      if (!home) return null;
+      const { provider, signInCommand } = deps.describe(input.backend);
+      return {
+        path: home.dir,
+        cacheDir: home.cacheDir,
+        rewrite: (text) => slotProfileText(text, deps.operatorProfile(), home.slot),
+        // Recorded, not done: the slot account's own file is put there when the launch takes its slot.
+        link(source, name) {
+          const profilePath = profilePathOf(source, input.credentialDirs);
+          if (!profilePath) {
+            throw new SlotLaunchRefusal(
+              `${provider} declares no sign-in folder, so its sign-in cannot follow the mission into the worker slot ${home.slot.id}`,
+              'run this agent on a backend that works in a worker slot, or outside the worker fence',
+            );
+          }
+          const wanted = signIns.get(home.dir) ?? [];
+          signIns.set(home.dir, [...wanted.filter((entry) => entry.name !== name), { name, profilePath, provider, ...(signInCommand ? { signInCommand } : {}) }]);
+          return 'symlink';
+        },
+      };
+    },
+    foldersOf(missionId) {
+      return (deps.fence()?.missionHomes(missionId) ?? []).map(({ dir, pluginId }) => ({ dir, pluginId }));
+    },
+    all() {
+      return (deps.fence()?.missionHomes() ?? []).map(({ dir, pluginId, missionId }) => ({ dir, pluginId, missionId }));
+    },
+    tidy(missionId) {
+      const gone = launches.get(missionId);
+      if (gone) signIns.delete(gone.dir);
+      launches.delete(missionId);
+      armed.delete(missionId);
+      deps.fence()?.tidyMissionHomes(missionId);
+    },
+  };
+
+  return {
+    placement,
+    begin(missionId) {
+      launches.delete(missionId);
+      armed.add(missionId);
+    },
+    launchHome(missionId) {
+      const home = launches.get(missionId);
+      return home ? { dir: home.dir, signIns: signIns.get(home.dir) ?? [] } : undefined;
+    },
+    mcpServers(launch, servers) {
+      const home = open(launch);
+      if (!home) return servers;
+      return slotMcpServers(servers, { missionId: launch.missionId, reach: home.reach, operatorProfile: deps.operatorProfile() }, deps.warn);
+    },
+    script(missionId, path) {
+      const home = launches.get(missionId);
+      return home ? win32.join(slotMissionInDir(home.slot.root, missionId), 'bin', win32.basename(normalizeWinPath(path))) : path;
+    },
+  };
+}
+
+const slotHomes = createSlotHomes(daemonDeps);
+// Set once, at import: `agent.ts` imports this module, so every daemon that launches a mission has it.
+setMissionScratchPlacement(slotHomes.placement);
+
+/** A launch of the mission begins (`agent.ts`, before the provider builds its command). */
+export function beginSlotLaunch(missionId: string): void {
+  slotHomes.begin(missionId);
+}
+
+/** What the mission's launch in progress opened inside its worker slot, for the fence's `bind`. */
+export function slotLaunchHome(missionId: string): FenceLaunchHome | undefined {
+  return slotHomes.launchHome(missionId);
+}
+
+/** `ctx.provider.mcp`: the servers of the launch as its worker slot can start them. */
+export function slotMcpPlanServers<T extends { readonly type: string; readonly name: string }>(
+  launch: { pluginId: string; missionId: string; backend: string; credentialDirs: readonly string[] },
+  servers: readonly T[],
+): readonly T[] {
+  return slotHomes.mcpServers(launch, servers);
+}
+
+/** `ctx.provider.mcp`: one of Timon's own scripts as the launch's worker slot names it. */
+export function slotMcpScript(missionId: string, path: string): string {
+  return slotHomes.script(missionId, path);
+}

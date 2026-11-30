@@ -49,7 +49,11 @@ import { windowsJobRun } from './windows-job.js';
 import {
   clearSlotMirrors, nodeSlotFs, prepareSlotLaunch, slotCanRead, SlotLaunchRefusal, type SlotFs, type SlotReach,
 } from './windows-slot-files.js';
-import { slotChoiceHook, slotLaunchHook } from './windows-slot-launch.js';
+import {
+  exposeSlotSignIn, listSlotMissionHomes, openSlotMissionHome, slotMissionHomeDir, slotMissionHomeRoot, slotsByMissionPrefix, slotsHoldingMission,
+  tidySlotMissionHomes, type SlotMissionHome,
+} from './windows-slot-home.js';
+import { missionPrefixOfUnit, slotChoiceHook, slotLaunchHook } from './windows-slot-launch.js';
 import type { JobEmptiness, WindowsSlots } from './windows-slots.js';
 
 export { LaunchOutcomeUnknownError } from './windows-fence-contract.js';
@@ -144,6 +148,19 @@ export interface WindowsAccountFence extends HostFence {
    */
   bind(policyFile: string, launch: FenceLaunchBinding): void;
   /**
+   * The folder a mission's provider keeps for it inside a worker slot (P16d-10,
+   * `host/windows-slot-home.ts`). `find`: the one that exists, or null. `open`:
+   * that one, else a new one in the slot the mission's launch will take (a
+   * free one, sparing the slots that hold other missions' folders); the
+   * mission then runs in that slot. Throws `SlotLaunchRefusal` when the
+   * folder cannot be made; null when the fence is not provisioned.
+   */
+  missionHome(missionId: string, pluginId: string, mode: 'find' | 'open'): WinfenceMissionHome | null;
+  /** Every plugin's folder of every mission (or of `missionId`) that a worker slot holds. */
+  missionHomes(missionId?: string): SlotMissionHome[];
+  /** The mission's plugin folders are removed: what held them goes too, when it is empty. */
+  tidyMissionHomes(missionId: string): void;
+  /**
    * Refresh the async probe cache (daemon start, after `LaunchOutcomeUnknownError`
    * / hull error, or when the 30 s TTL is about to expire). Does not block.
    */
@@ -151,6 +168,16 @@ export interface WindowsAccountFence extends HostFence {
   /** The last probe's `fence_stale` reason and next step (doctor's sentence), null when not stale. */
   staleBinding(): { reason: string; nextStep: string } | null;
 }
+
+/** A mission's own folder in its worker slot, and what decides what the slot's account reads. */
+export type WinfenceMissionHome = {
+  readonly slot: WindowsFenceManifest['slots'][number];
+  /** `<slot>\missions\<mission>\home\<plugin>`. */
+  readonly dir: string;
+  readonly reach: SlotReach;
+  /** Where the missions of the slot share what their CLIs download again (`<slot>\cache\provider-cache`). */
+  readonly cacheDir: string;
+};
 
 /**
  * Names a fenced child may receive from the daemon's environment: what Windows
@@ -319,24 +346,54 @@ export function settleUnknownLaunch(
  * The program a slot runs. A CLI installed in the operator's profile (claude in
  * `~\.local\bin`, grok in `~\.grok\bin`) is out of the slot's reach by design;
  * the slot runs its own copy at the same place in its own profile, where its
- * own login lives. Any other program is left as is.
+ * own login lives.
+ *
+ * A CLI installed with npm (P16d-10) lies wherever the operator's npm prefix
+ * is, a data drive as a rule, and what the daemon starts is the native build
+ * inside its package (`…\node_modules\…\vendor\<target>\bin\<name>.exe`,
+ * `host/binary-path.ts`), not the `.cmd` launcher the broker could not run.
+ * The slot runs its own copy of that build, `<profile>\.local\<name>\bin\<name>.exe`
+ * (`scripts/winfence/winfence-slot-cli.ps1` copies the build's whole folder
+ * there). A slot without the copy refuses the launch and names the script.
+ *
+ * Any other program is left as is; `slotReads` (what the slot account can
+ * open) decides whether an npm program needs a copy at all.
  */
 export function slotProgram(
   cmd: string,
   operatorProfile: string | undefined,
   slot: { readonly id: string; readonly account: string; readonly profile: string },
   fileExists: (path: string) => boolean,
+  slotReads: (path: string) => boolean = () => true,
 ): string {
-  if (!operatorProfile) return cmd;
-  const own = normalizeWinPath(operatorProfile);
   const program = normalizeWinPath(cmd);
-  if (!program.toLowerCase().startsWith(`${own.toLowerCase()}${win32.sep}`)) return cmd;
-  const mapped = normalizeWinPath(win32.join(slot.profile, program.slice(own.length + 1)));
-  if (!fileExists(mapped)) {
-    throw new Error(`the worker slot ${slot.id} has no own copy of ${basename(program)} at ${mapped}. `
-      + `Next step: copy it there and log in once as ${slot.account} (runas /user:${slot.account} powershell)`);
+  const own = operatorProfile ? normalizeWinPath(operatorProfile) : null;
+  if (own && program.toLowerCase().startsWith(`${own.toLowerCase()}${win32.sep}`)) {
+    const mapped = normalizeWinPath(win32.join(slot.profile, program.slice(own.length + 1)));
+    if (!fileExists(mapped)) {
+      throw new Error(`the worker slot ${slot.id} has no own copy of ${basename(program)} at ${mapped}. `
+        + `Next step: copy it there and log in once as ${slot.account} (runas /user:${slot.account} powershell)`);
+    }
+    return mapped;
   }
-  return mapped;
+  const steps = program.split(win32.sep);
+  if (!slotReads(program) && steps.some((step) => step.toLowerCase() === 'node_modules')) {
+    const name = steps[steps.length - 1]!.replace(/\.[^.]+$/, '').toLowerCase();
+    const mapped = slotNpmProgram(slot.profile, name);
+    if (!fileExists(mapped)) {
+      throw new SlotLaunchRefusal(
+        `the worker slot ${slot.id} has no own copy of ${name} at ${mapped}`,
+        `copy the CLIs into the slot profiles (scripts\\winfence\\winfence-slot-cli.ps1 -Apply, as administrator), sign ${slot.account} in once, then start the mission again`,
+      );
+    }
+    return mapped;
+  }
+  return cmd;
+}
+
+/** Where a slot keeps its own copy of an npm CLI's native build: `<profile>\.local\<name>\bin\<name>.exe`. */
+export function slotNpmProgram(profile: string, name: string): string {
+  return normalizeWinPath(win32.join(profile, '.local', name, 'bin', `${name}.exe`));
 }
 
 /** A request id per launch: the unit, then random, inside the wire's `[A-Za-z0-9:_-]{1,128}`. */
@@ -398,6 +455,35 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
     const slot = manifest.slots.find((s) => wanted.includes(s.id));
     if (!slot) return `no slot of host.isolation.windows.slots (${wanted.join(', ')}) is provisioned in the manifest`;
     return { manifest, slot };
+  };
+
+  /** The slots this daemon is told to use that the manifest provisions. */
+  const usableSlots = (manifest: WindowsFenceManifest): WindowsFenceManifest['slots'] => {
+    const wanted = deps.settings().slots ?? WINDOWS_ACCOUNT_DEFAULT_SLOTS;
+    return manifest.slots.filter((s) => wanted.includes(s.id));
+  };
+
+  /**
+   * The slot a mission without a folder yet gets one in: where its launch is
+   * about to run. A free slot that holds no other mission's folder first, so
+   * that mission finds its slot free at its next turn; the choice the daemon
+   * makes for a code or merge mission (`slotChoiceHook`) is kept.
+   */
+  const slotForNewHome = (manifest: WindowsFenceManifest, missionId: string): WindowsFenceManifest['slots'][number] => {
+    const candidates = usableSlots(manifest);
+    if (candidates.length === 0) {
+      throw new SlotLaunchRefusal(
+        `no slot of host.isolation.windows.slots (${(deps.settings().slots ?? WINDOWS_ACCOUNT_DEFAULT_SLOTS).join(', ')}) is provisioned in the manifest`,
+        'run provision-winfence.ps1 as administrator, then start the mission again',
+      );
+    }
+    const choice = slotChoiceHook()?.(`timon-mission-${missionId.slice(0, 8)}-0.policy`) ?? {};
+    const allowed = candidates.filter((s) => (choice.only ? s.id === choice.only : !(choice.avoid ?? []).includes(s.id)));
+    const pool = allowed.length > 0 ? allowed : candidates;
+    const phases = new Map((deps.slots?.snapshot().slots ?? []).map((s) => [s.id, s.phase]));
+    const free = (s: { id: WorkerSlotId }): boolean => (phases.get(s.id) ?? 'free') === 'free';
+    const spared = new Set(slotsByMissionPrefix(manifest.slots, missionId, slotFs).others.map((s) => s.id));
+    return pool.find((s) => free(s) && !spared.has(s.id)) ?? pool.find(free) ?? pool.find((s) => !spared.has(s.id)) ?? pool[0]!;
   };
 
   /** The slot and request id of each launch the allocator gave a slot, by its request file. */
@@ -525,18 +611,46 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
       if (/\.(cmd|bat)$/i.test(cmd)) throw new Error(`${cmd} starts only through cmd.exe, which the worker broker does not run`);
       const requestId = requestIdFor(policyFile);
       let where = first;
+      // A fenced code/merge mission keeps the slot of its clone; a new one leaves bound slots alone (P16d-5).
+      const choice = slotChoiceHook()?.(policyFile) ?? {};
+      // A mission that keeps its own folder in a slot (its CLI's sessions) runs there, and nowhere else (P16d-10).
+      const homes = slotsByMissionPrefix(first.manifest.slots, missionPrefixOfUnit(policyFile) ?? '\0', slotFs);
+      if (homes.mine.length > 1) {
+        throw new SlotLaunchRefusal(
+          `the worker slots ${homes.mine.map((s) => s.id).join(' and ')} both hold a folder of this mission`,
+          'remove the one that is not this mission\'s (<slot>\\missions\\<mission>\\home), then start the mission again',
+        );
+      }
+      const home = homes.mine[0]?.id;
+      if (home && choice.only && choice.only !== home) {
+        throw new SlotLaunchRefusal(
+          `this mission's clone is in the worker slot ${choice.only}, but its own folder is in ${home}`,
+          `remove the folder in ${home} (<slot>\\missions\\<mission>\\home), then start the mission again; it starts a fresh conversation in ${choice.only}`,
+        );
+      }
+      const only = choice.only ?? home;
       if (deps.slots) {
         const provisioned = first.manifest.slots.map((s) => s.id);
-        // A fenced code/merge mission keeps the slot of its clone; a new one leaves bound slots alone (P16d-5).
-        const choice = slotChoiceHook()?.(policyFile) ?? {};
         const usable = (id: WorkerSlotId): boolean => provisioned.includes(id)
-          && (choice.only ? id === choice.only : !(choice.avoid ?? []).includes(id));
-        const grant = deps.slots.acquire(requestId, usable);
+          && (only ? id === only : !(choice.avoid ?? []).includes(id));
+        // A mission bound to no slot leaves the slots that hold other missions' folders to them while another is free.
+        const spared = new Set(only ? [] : homes.others.map((s) => s.id));
+        let grant = deps.slots.acquire(requestId, (id) => usable(id) && !spared.has(id));
+        if (!grant.ok && spared.size > 0) grant = deps.slots.acquire(requestId, usable);
         if (!grant.ok) {
+          if (home && grant.code === 'slot_busy') {
+            throw new SlotLaunchRefusal(
+              `the worker slot ${home} holds this mission's own folder (the sessions of its CLI) and is taken by other work`,
+              `send the message again once ${home} is free; the mission keeps its conversation`,
+              true,
+            );
+          }
           const bound = choice.only ? ` This mission's clone is in ${choice.only}; it waits for that slot.` : '';
           throw new Error(`${grant.reason}${bound} ${grant.nextStep}`);
         }
         where = { manifest: first.manifest, slot: first.manifest.slots.find((s) => s.id === grant.slot)! };
+      } else if (home) {
+        where = { manifest: first.manifest, slot: homes.mine[0]! };
       }
       const { manifest, slot } = where;
       let run: WinfenceRun;
@@ -547,9 +661,10 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         // mission works in its clone, `wN\repo`, once it made one; else the slot root.
         const cwd = slotLaunchHook()?.({ policyFile, slot: slot.id, root }).cwd ?? root;
         const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, {});
-        const program = slotProgram(cmd, env()['USERPROFILE'], slot, fileExists);
+        const reach = reachOf(manifest, slot);
+        const program = slotProgram(cmd, env()['USERPROFILE'], slot, fileExists, (path) => slotCanRead(path, reach));
         // A program on a data drive or in a place kept from the slot would only fail in the broker.
-        if (!slotCanRead(program, reachOf(manifest, slot))) {
+        if (!slotCanRead(program, reach)) {
           throw new SlotLaunchRefusal(
             `the worker slot ${slot.id} cannot run ${program}: it lies outside what ${slot.account} can read`,
             `install it machine-wide on the system drive (C:\\Program Files) or as ${slot.account}'s own copy in ${slot.profile}, or run this agent on a backend the slot has`,
@@ -619,7 +734,28 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
       try {
         if (typeof where === 'string') throw new Error(where);
         const { manifest, slot } = where;
-        const plan = prepareSlotLaunch({ ...binding, args: launch.run.args }, reachOf(manifest, slot), slotFs, warn);
+        const reach = reachOf(manifest, slot);
+        // The mission's own folder (P16d-10): it is in this slot or the launch does not run, and the
+        // slot account's own sign-in is put where the mission's CLI reads it.
+        const holders = slotsHoldingMission(manifest.slots, binding.missionId, slotFs);
+        const elsewhere = holders.find((holder) => holder.id !== slot.id);
+        if (elsewhere) {
+          throw new SlotLaunchRefusal(
+            `this mission keeps its own folder in the worker slot ${elsewhere.id}, and this launch got ${slot.id}`,
+            'start the mission again; it runs in the slot its folder is in',
+          );
+        }
+        if (binding.home) {
+          const own = normalizeWinPath(slotMissionHomeRoot(slot.root, binding.missionId)).toUpperCase();
+          if (!normalizeWinPath(binding.home.dir).toUpperCase().startsWith(`${own}${win32.sep}`)) {
+            throw new SlotLaunchRefusal(
+              `the folder this launch's configuration was written into (${binding.home.dir}) is not the mission's folder in the worker slot ${slot.id}`,
+              'start the mission again; its folder is made in the slot it runs in',
+            );
+          }
+          for (const signIn of binding.home.signIns) exposeSlotSignIn({ ...signIn, home: binding.home.dir }, reach, slotFs, fileExists, warn);
+        }
+        const plan = prepareSlotLaunch({ ...binding, args: launch.run.args, scripts: holders.length > 0 || binding.home !== undefined }, reach, slotFs, warn);
         launch.inDir = plan.inDir;
         // The mission's names win over the daemon's own environment, whatever their case.
         const { env: childEnv } = winfenceEnv(launch.run.env, { names: Object.keys(launch.run.env), prefixes: [] }, plan.env);
@@ -643,10 +779,43 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
       launches.delete(policyFile);
       if (launch.inDir) {
         const where = located(launch.slot);
+        // Only `in\`: the mission's own folder stays for its next turn (P16d-10).
         if (typeof where !== 'string') clearSlotMirrors(where.slot.root, slotFs);
       }
       // Refused while the job still drains: the admission source settles it later.
       deps.slots?.release(launch.slot, launch.requestId);
+    },
+
+    missionHome(missionId, pluginId, mode) {
+      const manifest = readManifest();
+      if (!manifest) return null;
+      const site = (slot: WindowsFenceManifest['slots'][number], dir: string): WinfenceMissionHome => ({
+        slot, dir, reach: reachOf(manifest, slot), cacheDir: win32.join(normalizeWinPath(slot.root), 'cache', 'provider-cache'),
+      });
+      const holders = slotsHoldingMission(manifest.slots, missionId, slotFs);
+      if (mode === 'find') {
+        if (holders.length !== 1) return null;
+        const dir = slotMissionHomeDir(holders[0]!.root, missionId, pluginId);
+        return slotFs.kind(dir) === 'dir' ? site(holders[0]!, dir) : null;
+      }
+      if (holders.length > 1) {
+        throw new SlotLaunchRefusal(
+          `the worker slots ${holders.map((s) => s.id).join(' and ')} both hold a folder of this mission`,
+          'remove the one that is not this mission\'s (<slot>\\missions\\<mission>\\home), then start the mission again',
+        );
+      }
+      const slot = holders[0] ?? slotForNewHome(manifest, missionId);
+      return site(slot, openSlotMissionHome(slot, missionId, pluginId, slotFs));
+    },
+
+    missionHomes(missionId) {
+      const manifest = readManifest();
+      return manifest ? listSlotMissionHomes(manifest.slots, slotFs, missionId) : [];
+    },
+
+    tidyMissionHomes(missionId) {
+      const manifest = readManifest();
+      if (manifest) tidySlotMissionHomes(manifest.slots, missionId, slotFs);
     },
   };
 

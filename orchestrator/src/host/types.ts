@@ -125,6 +125,31 @@ export type FenceLaunchBinding = {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** What the backend itself set for its CLI (`SpawnResult.env`). */
   readonly providerEnv: Readonly<Record<string, string | undefined>>;
+  /**
+   * The folder the mission's provider keeps for it inside its worker slot
+   * (P16d-10, `host/windows-slot-home.ts`), as its plugin was handed it at this
+   * launch. Absent: the launch opened no such folder.
+   */
+  readonly home?: FenceLaunchHome;
+};
+
+export type FenceLaunchHome = {
+  /** `<slot>\missions\<mission>\home\<plugin>`. */
+  readonly dir: string;
+  /**
+   * The sign-in files the provider asked to expose in the folder at this
+   * launch. Each is the slot account's own file, never the operator's.
+   */
+  readonly signIns: ReadonlyArray<{
+    /** Where the CLI looks for the file, relative to `dir` (`auth.json`). */
+    readonly name: string;
+    /** The file relative to a profile (`.codex\auth.json`). */
+    readonly profilePath: string;
+    /** The provider as a person knows it. */
+    readonly provider: string;
+    /** How a person signs its CLI in, when the provider declared it. */
+    readonly signInCommand?: string;
+  }>;
 };
 
 /** One witness run of the fence launcher (`HostFence.witness`). */

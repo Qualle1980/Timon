@@ -33,6 +33,18 @@ export function slotLaunchHook(): SlotLaunchHook | null {
   return hook;
 }
 
+/** `<instance>-mission-<8 chars of the id>-<seq>.policy` (`missionScopeUnit`). */
+const MISSION_UNIT = /-mission-([0-9a-f-]{8})-[0-9a-z]+\.policy$/i;
+
+/**
+ * The first characters of the mission id a launch's request file is named
+ * after, or null for a launch that is no mission's (a script). All `wrap()`
+ * knows of the mission: enough to find the folder it keeps in a slot.
+ */
+export function missionPrefixOfUnit(policyFile: string): string | null {
+  return MISSION_UNIT.exec(policyFile.replace(/\\/g, '/').split('/').pop() ?? '')?.[1]?.toLowerCase() ?? null;
+}
+
 /**
  * Which slots a launch may take, asked before the allocator hands one out.
  * `only`: the launch belongs to a mission bound to that slot (its clone lives

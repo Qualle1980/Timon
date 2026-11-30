@@ -32,7 +32,7 @@ import {
   type NativeCompact, type NativeCompactContext, type NativeCompactResult,
 } from './backends/index.js';
 import type { RunNativeCompactOpts } from './backends/types.js';
-import { existingMissionScratchPath } from './backends/provider-scratch.js';
+import { existingMissionScratchPath, missionScratchIsExternal } from './backends/provider-scratch.js';
 import { backendOwnerPlugin } from './backends/registry.js';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi } from './db.js';
@@ -444,6 +444,10 @@ export function defaultCompactDeps(): CompactDeps {
       const pluginId = backendOwnerPlugin(backendName);
       const scratch = pluginId ? existingMissionScratchPath(pluginId, missionId) : undefined;
       if (backend?.sessionStore === 'per-mission' && !scratch) return 'not_resumable';
+      // The thread is in the mission's folder inside a Windows worker slot (P16d-10): the native
+      // compaction runs the CLI as the operator, on the operator's sign-in, which never enters a
+      // slot. The mission compacts the way a backend without a native compaction does.
+      if (pluginId && scratch && missionScratchIsExternal(pluginId, missionId)) return 'not_resumable';
       let cfg: RunNativeCompactOpts['cfg'] = { cwd: '' };
       let agentModel: string | undefined;
       try {

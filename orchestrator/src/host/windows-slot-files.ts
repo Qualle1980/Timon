@@ -31,7 +31,7 @@
  * Pure but for the injected `SlotFs`: every path is a Windows path whatever
  * the machine the tests run on.
  */
-import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { win32 } from 'node:path';
 import { normalizeWinPath, winfenceEnv, winfencePathProblem, winFold } from './windows-fence-contract.js';
 
@@ -39,11 +39,14 @@ import { normalizeWinPath, winfenceEnv, winfencePathProblem, winFold } from './w
 export class SlotLaunchRefusal extends Error {
   readonly reason: string;
   readonly nextStep: string;
-  constructor(reason: string, nextStep: string) {
+  /** The slot the launch must run in is taken for now (P16d-10): the same launch works once it is free. */
+  readonly busy: boolean;
+  constructor(reason: string, nextStep: string, busy = false) {
     super(`${reason}. Next step: ${nextStep}`);
     this.name = 'SlotLaunchRefusal';
     this.reason = reason;
     this.nextStep = nextStep;
+    this.busy = busy;
   }
 }
 
@@ -58,6 +61,14 @@ export type SlotFs = {
   mkdir(path: string): void;
   /** Recursive; a link is removed, not followed. */
   remove(path: string): void;
+  /**
+   * Makes `path` a symbolic link to the file `target` (P16d-10: the slot's own
+   * sign-in in a mission's folder). Absent, or throwing where the account may
+   * make no links: the caller copies the file instead.
+   */
+  link?(target: string, path: string): void;
+  /** When a file was last written, in epoch ms; null when it cannot be told. */
+  modified?(path: string): number | null;
 };
 
 export const nodeSlotFs: SlotFs = {
@@ -75,6 +86,10 @@ export const nodeSlotFs: SlotFs = {
   copy: (from, to) => copyFileSync(from, to),
   mkdir: (path) => { mkdirSync(path, { recursive: true }); },
   remove: (path) => rmSync(path, { recursive: true, force: true }),
+  link: (target, path) => symlinkSync(target, path, 'file'),
+  modified(path) {
+    try { return statSync(path).mtimeMs; } catch { return null; }
+  },
 };
 
 /** What decides whether the slot account can read a path. */
@@ -105,6 +120,15 @@ export const WINDOWS_ACCOUNT_MISSION_ENV: readonly string[] = Object.freeze([
  * sign-in folder and long-lived token stay with the operator.
  */
 const SLOT_OWN_SIGN_IN: ReadonlySet<string> = new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_SECURESTORAGE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN']);
+
+/**
+ * The home a provider sets for its CLI (`HOME`, next to `USERPROFILE` and
+ * `APPDATA`, which the wire contract never sends): a private one keeps the
+ * operator's own `~\.claude` from a CLI that reads it uninvited. In a slot the
+ * account's profile is that private home already, and a `HOME` that disagrees
+ * with the profile the broker gives the child would only split its tools.
+ */
+const SLOT_OWN_HOME: ReadonlySet<string> = new Set(['HOME']);
 
 /** Never written into an MCP configuration in the slot: the servers read URL, mission and token from their environment. */
 const MCP_ENV_NEVER: ReadonlySet<string> = new Set(['TIMON_HOME', 'TIMON_API_TOKEN', 'TIMON_DAEMON_TOKEN']);
@@ -171,6 +195,12 @@ export type SlotLaunchInput = {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** What the backend itself set for its CLI (`SpawnResult.env`). */
   readonly providerEnv: Readonly<Record<string, string | undefined>>;
+  /**
+   * The mission keeps its own folder in this slot (`windows-slot-home.ts`),
+   * whose configuration names Timon's MCP scripts by their copy in `in\bin\`:
+   * the scripts are copied even when no argument names one.
+   */
+  readonly scripts?: boolean;
 };
 
 export type SlotLaunchPlan = {
@@ -230,16 +260,18 @@ export function prepareSlotLaunch(
 
   let binCopied = false;
   /** Timon's own MCP scripts, all of them: they import each other by relative path. */
-  const mirrorBin = (script: string): string => {
-    if (!binCopied) {
-      open();
-      fs.mkdir(binOut);
-      for (const name of fs.list(reach.binDir)) {
-        if (!name.toLowerCase().endsWith('.mjs') || fs.kind(win32.join(reach.binDir, name)) !== 'file') continue;
-        fs.copy(win32.join(reach.binDir, name), win32.join(binOut, name));
-      }
-      binCopied = true;
+  const mirrorScripts = (): void => {
+    if (binCopied) return;
+    open();
+    fs.mkdir(binOut);
+    for (const name of fs.list(reach.binDir)) {
+      if (!name.toLowerCase().endsWith('.mjs') || fs.kind(win32.join(reach.binDir, name)) !== 'file') continue;
+      fs.copy(win32.join(reach.binDir, name), win32.join(binOut, name));
     }
+    binCopied = true;
+  };
+  const mirrorBin = (script: string): string => {
+    mirrorScripts();
     return win32.join(binOut, win32.basename(script));
   };
   const ownScript = (path: string): boolean =>
@@ -350,14 +382,20 @@ export function prepareSlotLaunch(
     args.push(arg.trimStart().startsWith('{') ? mcpForSlot(arg) ?? arg : arg);
   }
 
+  // A mission that keeps its folder in the slot wrote its configuration there already, with the scripts' copies named.
+  if (input.scripts) mirrorScripts();
+
   // The provider's own variables: a folder of the operator's it points at cannot follow the CLI into the slot.
+  // A backend that keeps its sessions per mission has that folder inside the slot (`windows-slot-home.ts`), and
+  // its variables pass as they are; what is still refused is a folder that stayed under the Timon home.
   const provider: Record<string, string> = {};
   for (const [name, value] of Object.entries(input.providerEnv)) {
-    if (value === undefined || SLOT_OWN_SIGN_IN.has(name.toUpperCase())) continue;
+    if (value === undefined || SLOT_OWN_SIGN_IN.has(name.toUpperCase()) || SLOT_OWN_HOME.has(name.toUpperCase())) continue;
     if (PATH_LIKE.test(value) && !slotCanRead(value, reach)) {
       throw new SlotLaunchRefusal(
         `this backend keeps its mission files in ${value} (${name}), which the worker slot ${slot.id} (${slot.account}) cannot read`,
-        'run this agent on a backend that works in a worker slot (claude) until this backend gets its mission folder inside the slot',
+        'start the mission again so that its folder is made inside the slot; if it is refused again, run this agent on a backend that works in a worker slot '
+        + '(claude, or one that keeps its sessions in a folder per mission)',
       );
     }
     provider[name] = value;
