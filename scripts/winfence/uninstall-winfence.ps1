@@ -33,12 +33,14 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $ScriptDir 'winfence-rights.ps1')
 if (-not $PlanPath) { $PlanPath = Join-Path $ScriptDir 'plan-steps.json' }
 
 $ThrowawayRootMarker = '__THROWAWAY_ROOT__'
 
 function Get-ThrowawayRoot {
-  return (Join-Path ([System.IO.Path]::GetTempPath().TrimEnd('\', '/')) 'TimonFenceThrowaway')
+  # Same place as provision-winfence.ps1: not under the operator's profile.
+  return 'C:\TimonFenceThrowaway'
 }
 
 function Expand-PlanPath([string]$Path, [string]$ThrowawayRoot) {
@@ -111,7 +113,7 @@ function Invoke-ReverseStep {
         $raw = (Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8) | ConvertFrom-Json
         $raw | Add-Member -NotePropertyName removedAt -NotePropertyValue ((Get-Date).ToUniversalTime().ToString('o')) -Force
         $raw | Add-Member -NotePropertyName status -NotePropertyValue 'removed' -Force
-        Set-Content -LiteralPath $manifestPath -Value ($raw | ConvertTo-Json -Depth 8) -Encoding UTF8
+        [System.IO.File]::WriteAllText($manifestPath, ($raw | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
         Write-Host "Marked manifest removed: $manifestPath"
       }
     }
@@ -146,7 +148,7 @@ function Invoke-ReverseStep {
         Set-Acl -LiteralPath $path -AclObject $acl
         Write-Host "Restored SDDL for $path"
       } else {
-        Write-Host "set-acl reverse for $path: no sddlBefore in manifest (skipped)"
+        Write-Host "set-acl reverse for ${path}: no sddlBefore in manifest (skipped)"
       }
     }
     'create-folder' {
@@ -186,6 +188,8 @@ function Invoke-ReverseStep {
     'create-group' {
       $name = [string]$Step.name
       if (Get-LocalGroup -Name $name -ErrorAction SilentlyContinue) {
+        # The batch logon right names the group's SID: drop it before the group goes.
+        Set-BatchLogonRight -Sid (Get-LocalGroup -Name $name).SID.Value -Remove
         Remove-LocalGroup -Name $name
         Write-Host "Removed local group $name"
       }
@@ -246,6 +250,22 @@ Write-Host 'Set host.isolation.windows.enabled to false in Timon config, then dr
 
 foreach ($step in $reverseSteps) {
   Invoke-ReverseStep -Step $step -Manifest $manifest -ThrowawayRoot $throwawayRoot
+}
+
+# The broker policies and state, and the launcher the provision installed (tasks are gone by now).
+$brokerRoot = if ($Throwaway) { Join-Path $throwawayRoot '_broker' } else { 'C:\ProgramData\Timon\winfence' }
+if (Test-Path -LiteralPath $brokerRoot) {
+  Remove-Item -LiteralPath $brokerRoot -Recurse -Force
+  Write-Host "Removed broker folder $brokerRoot"
+}
+if ($Throwaway -and (Test-Path -LiteralPath $throwawayRoot)) {
+  Remove-Item -LiteralPath $throwawayRoot -Recurse -Force -ErrorAction SilentlyContinue
+  Write-Host "Removed throwaway root $throwawayRoot"
+}
+$launcher = if ($manifest -and $manifest.launcher) { [string]$manifest.launcher.path } else { '' }
+if ($launcher -and (Test-Path -LiteralPath $launcher)) {
+  Remove-Item -LiteralPath $launcher -Force
+  Write-Host "Removed launcher $launcher"
 }
 
 Write-Host 'Uninstall apply finished.'

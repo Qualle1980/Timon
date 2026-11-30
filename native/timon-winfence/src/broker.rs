@@ -605,6 +605,21 @@ pub fn main(args: &[String]) -> i32 {
         }
     }
     let Some(policy_arg) = policy_arg else { return usage() };
+    // Started by its slot task, the broker owns a console host (conhost.exe) of
+    // the slot account outside every job, and its own sweep would store
+    // `out_of_job` at once. It writes nothing to a console: detach, and Windows
+    // ends that conhost. A supervising parent (--exit-when-stdin-closes) keeps it.
+    // The old stdio handle values must go too: Windows hands the same values
+    // to the next files the broker opens (its state file), so a later print
+    // would write into it and a child would inherit it. Null stdio is a sink.
+    if !watch_stdin {
+        unsafe {
+            FreeConsole();
+            for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                SetStdHandle(which, null_mut());
+            }
+        }
+    }
     match start(&policy_arg, watch_stdin) {
         Ok(never) => never,
         Err((code, message)) => {
