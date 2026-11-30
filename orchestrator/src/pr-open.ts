@@ -27,10 +27,11 @@ import {
 } from './host/forge.js';
 import { getHost } from './host/index.js';
 import { nodeRuntime } from './host/node-runtime.js';
-import type { ExecResult } from './host/types.js';
+import type { ExecOpts, ExecResult } from './host/types.js';
 import { LaunchRefusedError } from './launch-boundary.js';
 import { TIMON_HOME } from './paths.js';
 import { fenceMissionCommand, type MissionLaunch } from './resources.js';
+import { confineOneShot, releaseOneShot } from './launch-confine.js';
 import { systemEnv } from './secrets/env.js';
 import { readProjectIntegration, type ProjectIntegration } from './project-integration.js';
 import { issueLines, jobIssueClosings, pullRequestBody } from './issue-closing.js';
@@ -310,8 +311,19 @@ async function checkPrivatePaths(repo: string, range3: string): Promise<PrCheck>
 
 const PUBLIC_TREE_SCRIPT = ['docs', 'oss', 'check-public-tree.mjs'] as const;
 
-/** Runs the repository's own public tree check, when it has one. */
-async function runPublicTree(repo: string, branch: string): Promise<PublicTreeOutcome> {
+/** How `runPublicTree` runs the script; the host's `execAsync` outside tests. */
+export type PublicTreeExec = (cmd: string, args: string[], opts: ExecOpts) => Promise<ExecResult>;
+
+/**
+ * Runs the repository's own public tree check, when it has one. Like a mission
+ * (P16d-7): in a Windows job unless the worker hull carries one, and the fence's
+ * policy with its worker slot goes back once the script is over, whatever ends it.
+ */
+export async function runPublicTree(
+  repo: string,
+  branch: string,
+  exec: PublicTreeExec = (cmd, args, opts) => getHost().execAsync(cmd, args, opts),
+): Promise<PublicTreeOutcome> {
   const script = join(repo, ...PUBLIC_TREE_SCRIPT);
   if (!existsSync(script)) return { ran: false };
   const runtime = nodeRuntime(config());
@@ -322,9 +334,10 @@ async function runPublicTree(repo: string, branch: string): Promise<PublicTreeOu
   let launch: MissionLaunch;
   const unit = `repocheck-${randomUUID().slice(0, 8)}`;
   try {
-    launch = fenceMissionCommand(runtime.command, [script, '--ref', branch], unit, {
+    const fenced = fenceMissionCommand(runtime.command, [script, '--ref', branch], unit, {
       timonHome: TIMON_HOME, cwd: repo, workspace: 'ro', missionId: unit,
     }, { provenance: { attended: false, cause: 'repo-script' }, deferral: { kind: 'repo-script', id: repo } });
+    launch = confineOneShot(fenced, unit, { cwd: repo });
   } catch (err) {
     if (err instanceof LaunchRefusedError) return { ran: true, ok: false, summary: `the check is held back: ${err.reason} Next step: ${err.nextStep}` };
     return { ran: true, ok: false, summary: `the check could not start: ${(err as Error).message}` };
@@ -332,7 +345,7 @@ async function runPublicTree(repo: string, branch: string): Promise<PublicTreeOu
   const tmp = launch.fence?.state === 'fenced' && launch.fence.tmpDir ? { TMPDIR: launch.fence.tmpDir } : {};
   let r: ExecResult;
   try {
-    r = await getHost().execAsync(launch.cmd, launch.args, {
+    r = await exec(launch.cmd, launch.args, {
       cwd: repo,
       env: { ...systemEnv(), ...runtime.env, ...tmp },
       timeout: 180_000,
@@ -341,6 +354,8 @@ async function runPublicTree(repo: string, branch: string): Promise<PublicTreeOu
     });
   } catch (err) {
     return { ran: true, ok: false, summary: `the check could not start: ${(err as Error).message}` };
+  } finally {
+    releaseOneShot(launch);
   }
   const blockers = /^Blockers:\s*(\d+)\s*$/m.exec(r.stdout);
   if (r.timedOut) return { ran: true, ok: false, summary: 'the check timed out' };

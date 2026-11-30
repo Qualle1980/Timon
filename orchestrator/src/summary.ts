@@ -43,7 +43,8 @@ import { noteBackendRateLimit } from './backend-fallback.js';
 import { recordOneShotProcess } from './mission-fence-state.js';
 import type { LaunchProvenance } from './launch-boundary.js';
 import { insidePersonRequest } from './mission-autonomy.js';
-import { fenceMissionCommand, launchPrecheck, releaseFencePolicy, type MissionFenceOutcome } from './resources.js';
+import { fenceMissionCommand, launchPrecheck, type MissionLaunch } from './resources.js';
+import { confineOneShot, releaseOneShot } from './launch-confine.js';
 import type { BuildSpawnOpts, SpawnResult } from './backends/types.js';
 
 const SUMMARY_SYSTEM_PROMPT = `You compress a conversation transcript so \
@@ -591,14 +592,15 @@ async function runOneShot(
   // mission's is (`agent.ts`). The seal issues no token — there is no mission to
   // issue one for; a reference to it that reached the process would read empty.
   const seal = backendTrust(backend.name) === 'core' ? null : openLaunchSeal(missionId, backend.name, spawnOpts, () => '');
-  // The launch is throwaway: its references, its folder and the policy of its
-  // fence go with it, whatever ends it (a prompt refused after the handshake included).
-  let fenced: MissionFenceOutcome | null = null;
+  // The launch is throwaway: its references, its folder, its Windows job and the
+  // policy of its fence (with the worker slot) go with it, whatever ends it (a
+  // prompt refused after the handshake included). Called more than once: the
+  // launch's own part goes back once (`releaseOneShot`).
+  let held: MissionLaunch | null = null;
   const release = (): void => {
     if (seal) closeLaunchSeal(seal);
     disposeProviderScratch(missionId);
-    releaseFencePolicy(fenced);
-    fenced = null;
+    if (held) releaseOneShot(held);
   };
   let spec: SpawnResult;
   try {
@@ -611,23 +613,28 @@ async function runOneShot(
     throw err;
   }
   // Unattended: wrapped by the fence (read-only workspace: a summary writes nothing), or refused.
-  let launch: { cmd: string; args: string[]; fence?: MissionFenceOutcome | null };
+  // Then, like a mission, in a Windows job (P16d-7): unless the worker hull carries one already.
+  const unit = `timon-oneshot-${missionId.slice(8)}`;
+  const launchCwd = spec.cwd ?? minimalCfg.cwd ?? undefined;
+  let launch: MissionLaunch;
   try {
-    launch = provenance.attended
-      ? { cmd: spec.cmd, args: spec.args }
-      : fenceMissionCommand(spec.cmd, spec.args, `timon-oneshot-${missionId.slice(8)}`, {
+    const fenced: MissionLaunch = provenance.attended
+      ? { cmd: spec.cmd, args: spec.args, fence: null }
+      : fenceMissionCommand(spec.cmd, spec.args, unit, {
         timonHome: TIMON_HOME,
-        cwd: spec.cwd ?? minimalCfg.cwd ?? undefined,
+        cwd: launchCwd,
         workspace: 'ro',
         backend: backend.name,
         agent: agentName,
         missionId,
       }, { provenance, deferral });
+    held = fenced;
+    launch = confineOneShot(fenced, unit, launchCwd ? { cwd: launchCwd } : undefined);
+    held = launch;
   } catch (err) {
     release();
     throw err;
   }
-  fenced = launch.fence ?? null;
   // A session-driven agent (ACP) answers nothing until a client writes the handshake: read as lines, it
   // waited for one until the timeout (TIM-0129). Its own driver runs the one-shot instead.
   if (backend.openSession) {
@@ -665,8 +672,9 @@ async function runOneShot(
       release();
       throw err;
     }
-    // Never fenced: on an account, it may rewrite the account's keychain entry, which no move may then delete.
-    recordOneShotProcess(missionId, backend.name, proc);
+    // Recorded as launched: unfenced (attended, or the Windows `warn` transition), it may rewrite the
+    // account's keychain entry, which no move may then delete.
+    recordOneShotProcess(missionId, backend.name, proc, launch.fence);
 
     let text = '';
     let resultSeen = false;

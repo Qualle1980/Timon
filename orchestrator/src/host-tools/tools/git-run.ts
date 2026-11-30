@@ -60,7 +60,17 @@ export interface GitRunContext {
    * must belong to this repo's `.git`.
    */
   readonly taskSourceRepo?: string;
+  /**
+   * The fence the mission's current process runs in (`missionFenceMechanism`).
+   * `windows-account`: the clone belongs to a Windows worker account, and git
+   * run as Ahmad would read that account's configuration and hooks there; every
+   * git tool is refused (P16d-7).
+   */
+  readonly fenceMechanism?: 'windows-account' | null;
 }
+
+/** Why a git tool refuses a mission fenced in a Windows worker account. */
+export const GIT_REFUSED_WORKER_ACCOUNT = 'git refused: this mission runs in a Windows worker account; use git inside the worker clone';
 
 export const defaultGitExec: GitExec = async (args, opts) => {
   try {
@@ -220,6 +230,8 @@ export async function runNeutralGit(
   ctx: GitRunContext,
   options: RunGitOptions = {},
 ): Promise<GitOutcome> {
+  // Before anything runs: the worker clone is the slot account's, never Ahmad's git.
+  if (ctx.fenceMechanism === 'windows-account') return { ok: false, error: GIT_REFUSED_WORKER_ACCOUNT };
   const exec = ctx.exec ?? defaultGitExec;
   const realRoot = realOrNull(root);
   if (realRoot === null) return { ok: false, error: 'git refused: the mission root does not exist' };
