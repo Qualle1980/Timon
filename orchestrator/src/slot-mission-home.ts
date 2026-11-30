@@ -45,12 +45,6 @@ import { hostFenceStatus } from './resources.js';
 
 type SignIn = FenceLaunchHome['signIns'][number];
 
-/**
- * The dialects whose CLI loads the connectors of its account without being asked (P16d-11). A worker slot is
- * signed in to the operator's claude.ai account, so its CLI showed "claude.ai Remote Desktop Commander" as
- * connected: a tool that drives the PC as the operator, past every ACL of the fence (a confused deputy).
- */
-const ACCOUNT_CONNECTOR_DIALECTS: ReadonlySet<string> = new Set(['claude']);
 
 export type SlotHomeDeps = {
   /** The worker fence of this host, or null when missions run as the operator. */
@@ -90,7 +84,10 @@ const daemonDeps: SlotHomeDeps = {
     // An account of the backend (`claude` signed in a second time) runs the same CLI.
     const ids = [backend, baseBackendId(backend)];
     const profile = activeProfiles().find((entry) => ids.includes(entry.profile.id))?.profile;
-    return profile !== undefined && ACCOUNT_CONNECTOR_DIALECTS.has(profile.dialect) && backendRunsOnlyMissionMcp(profile.id);
+    // A worker slot is signed in to the operator's account: its CLI showed a remote desktop connector as connected,
+    // a tool that drives the PC as the operator, past every ACL of the fence (a confused deputy).
+    return profile !== undefined && Object.hasOwn(BUILTIN_DECLARATIONS, profile.dialect)
+      && BUILTIN_DECLARATIONS[profile.dialect]?.accountConnectors === true && backendRunsOnlyMissionMcp(profile.id);
   },
   warn: (line) => console.warn(line),
 };

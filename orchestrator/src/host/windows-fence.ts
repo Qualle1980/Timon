@@ -376,7 +376,7 @@ const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
  * Null when the broker named none (an older broker, or the record is gone).
  */
 export function describeOutside(probeOutput: string): string | null {
-  const shown = (text: string, max: number): string => text.replace(/[^\x20-\x7e -￿]|["`]/g, '?').slice(0, max);
+  const shown = (text: string, max: number): string => text.replace(/[^\x20-\x7e]|["`]/g, '?').slice(0, max);
   const time = (text: string): string => (UTC_TIME.test(text) ? text : 'an unknown time');
   const failed = OUTSIDE_FAILED_LINE.exec(probeOutput);
   if (failed) return `its look at the slot's processes failed at ${time(failed[1]!)}: "${shown(failed[2]!, 160)}"`;

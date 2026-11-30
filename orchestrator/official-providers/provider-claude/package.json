@@ -33,6 +33,7 @@
           "id": "claude",
           "rank": 10,
           "onlyMissionMcp": true,
+          "accountConnectors": true,
           "binary": {
             "names": [
               "claude"

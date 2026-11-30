@@ -448,7 +448,7 @@ function Invoke-ProvisionApply {
           $st = $slotState[$slotId]
           if (-not $st) { continue }
           $workers = (Expand-PlanPath ([string]$Bundle.config.workersRoot) $ThrowawayRoot).TrimEnd([char]92)
-        $root = "$workers" + [char]92 + $slotId
+          $root = "$workers" + [char]92 + $slotId
           $slots += [pscustomobject]@{
             id            = $slotId
             account       = $st.account
