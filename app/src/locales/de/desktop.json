@@ -1,5 +1,10 @@
 {
   "desktop": {
+    "computerUse": {
+      "indicator": "Timon steuert deinen Computer",
+      "stop": "Stoppen",
+      "shortcutHint": "{shortcut} stoppt es ebenfalls"
+    },
     "menu": {
       "newWindow": "Neues Fenster",
       "view": "Darstellung",

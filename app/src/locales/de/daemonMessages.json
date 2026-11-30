@@ -8,6 +8,7 @@
     "backend_cannot_use_worktree": "Backend `{backend}` arbeitet nicht in Timons Ordner (keine `worktree`-Fähigkeit), daher kann dort keine Aufgabe vom Typ `{type}` laufen. Weise die Aufgabe einem Agent auf einem lokalen Backend zu oder lege für die Aufgabe (Backend-Überschreibung) beziehungsweise die Projektrolle ein lokales Backend fest.",
     "task_extras_widen": "Die Mission eines Agenten hat diese Aufgabe erstellt, und ihre Extras würden Agent \"{agent}\" mehr geben, als er besitzt: {refusal}. Entferne diese Extras aus der Aufgabe oder erteile sie zuerst \"{agent}\" und versuche es dann erneut.",
     "task_cwd_unusable": "{cause, select, denied {Zugriff auf Arbeitsverzeichnis verweigert ({errno}): {path}} other {{cause, select, not_a_directory {Arbeitsverzeichnis ist kein Verzeichnis: {path}} other {Arbeitsverzeichnis nicht gefunden: {path}}}}}. Die Mission wurde nicht gestartet: Stelle diesen Ordner wieder her oder ändere das Arbeitsverzeichnis des Agenten oder seines Projekts und versuche die Aufgabe erneut.",
+    "task_fence_refused": "Mission nicht gestartet: Der Missionszaun ({mechanism}) lässt diese Mission {path} nicht {access, select, write {beschreiben} other {lesen}}, was ihre CLI braucht. {kind, select, timon_home {Das ist ein Fehler von Timon, nicht deiner Einrichtung: Bitte melde ihn. Umgehung: Stelle die Missionsisolation unter {settingsPath} auf Aus.} grantable {Um es zu erlauben, füge den Ordner unter {settingsPath} zu den beschreibbaren Ausnahmen dieses Agenten hinzu.} other {Der Zaun hält diesen Ordner immer von Missionen fern (Zugangsdaten oder ein in host.isolation.deny aufgeführter Pfad); siehe {settingsPath}.}} Versuche den Task dann erneut.",
     "task_spawn_failed": "Start fehlgeschlagen ({attempts}×): {error}. Die Mission wurde nie gestartet — das ist keine fachliche Blockade.{exhausted, plural, =0 {} other { Die automatischen Versuche sind ausgeschöpft (# Systemabbrüche in Folge): Timon führt diese Aufgabe nicht mehr selbst erneut aus. Sobald die Ursache behoben ist, starte sie von Hand neu: Verschiebe sie auf dem Board zurück nach Pending oder führe `timon task update {taskId} --status PENDING` aus.}}",
     "task_interrupted": "Mission unterbrochen: {reason, select, rate_limit {Nutzungslimit des Kontos erreicht{window, select, none { (unbekanntes Zeitfenster)} other { ({window})}}{reopens, select, none {; das Backend hat keinen Zeitpunkt für die erneute Verfügbarkeit gemeldet} other {; das Kontingent ist ab {reopens} wieder verfügbar und die Aufgabe startet danach selbst neu}}} exhausted {Guthaben des Kontos aufgebraucht (HTTP 402) — es wird nicht von selbst erneuert und muss aufgeladen werden. Der Serien-Fallback übernimmt} backend_unavailable {Backend strukturell nicht verfügbar — die CLI meldete einen Authentifizierungsfehler oder mehrere Missionen endeten sofort, ohne einen einzigen Turn zu erzeugen (Anmeldung abgelaufen, kein Guthaben, Endpunkt ausgefallen). Der Serien-Fallback übernimmt} overloaded {der Anbieter meldete das Modell als ausgelastet (overloaded) — vorübergehend; die Aufgabe wechselt zu ihrem Fallback-Backend, sofern eines vorhanden ist, andernfalls wird sie später erneut ausgeführt} permission_denied {Freigabe für eine Tool-Nutzung verweigert (die CLI stoppt sofort, die Aufgabe wird nicht abgeschlossen)} killed {Prozess beendet (Bereinigung einer inaktiven Mission oder anderer Systemstopp)} stopped {Turn im Chat von Hand gestoppt (die Unterhaltung bleibt fortsetzbar)} user_stop {Mission von Hand gestoppt — die Arbeit wird nicht wiederholt} timeout {Turn zu lange ohne Ausgabe des Agenten — Schwelle für hängende Prozesse überschritten} turn_budget {Turn überschritt während der Ausführung sein Zeitbudget} crash {unerwarteter Stopp des Prozesses oder Orchestrators} other {Ursache unbestimmt — der Prozess starb, ohne die Aufgabe abzuschließen, und sein Stream lieferte kein verwertbares Signal}} — beobachtet um {observed}. Das ist KEINE fachliche Blockade: Der Agent hat die Aufgabe nie abgeschlossen.{lastError, select, none {} other { Letzter Fehler: {lastError}}}{context, select, spawn_refused { Der Turn wurde vor dem Start abgelehnt.} boot_orphan { Beim Start verwaiste Mission abgeglichen: Die Mission endete, ohne den Aufgabenstatus zu ändern.} other {}}{exhausted, plural, =0 {} other { Die automatischen Versuche sind ausgeschöpft (# Systemabbrüche in Folge): Timon führt diese Aufgabe nicht mehr selbst erneut aus. Sobald die Ursache behoben ist, starte sie von Hand neu: Verschiebe sie auf dem Board zurück nach Pending oder führe `timon task update {taskId} --status PENDING` aus.}}",
     "merge_held_changes_requested": "Merge angehalten: Review {reviewId} hat das Urteil \"changes_requested\". Setze das Feedback um (neuer Code-Durchlauf) und führe vor dem Mergen erneut ein Review aus.{finding, select, none {} other {\n\nFeststellung:\n{finding}}}",
@@ -23,6 +24,7 @@
     "code_no_work_return": "Die Mission endete, ohne dass der Agent seine Code-Aufgabe abschloss: keine Arbeitsrückgabe, also ist keine Änderung belegt. Führe die Aufgabe erneut aus oder setze sie selbst auf DONE, damit ihr Branch im aktuellen Zustand geprüft wird.",
     "code_no_reviewable_diff": "Kein Review möglich: {cause, select, empty {Der Branch enthält gegenüber seiner Basis keine Änderung} other {Der Branch-Diff konnte nicht gelesen werden}}. Führe die Aufgabe erneut aus, damit sie eine Änderung committet; ist keine nötig, markiere sie mit einem Commit der Basis als gemergt.",
     "code_no_reviewer": "Kein Review möglich: {project, select, none {Die Aufgabe hat kein Projekt, daher lässt sich keine Reviewer-Rolle bestimmen. Weise sie einem Projekt zu und setze sie dann erneut auf DONE} other {Für Projekt \"{project}\" lässt sich kein Reviewer für Agent {agent} bestimmen. Weise die Review-Rolle zu und setze die Aufgabe dann erneut auf DONE}}: Das Review startet, der Code wird nicht erneut ausgeführt.",
+    "review_not_independent": "Es kann kein unabhängiges Review laufen: {cause, select, unknown {Der Code wurde auf {builders} geschrieben, deren Modellanbieter sich nicht bestimmen lässt, also lässt sich für keinen Reviewer nachweisen, dass er ein anderer ist. Prüfe ihn selbst oder führe den Code-Task erneut auf einem Provider aus, dessen Anbieter bekannt ist} other {Der Code wurde von {builders} geschrieben, und kein Provider eines anderen Anbieters ist installiert, aktiviert und verfügbar. Aktiviere einen Provider eines anderen Anbieters (Claude oder Grok) oder melde dich dort an und setze das Review dann wieder auf TODO}}.",
     "verification_correction_unchanged": "Korrektur ohne neuen Commit: Der Branch hat seit dem Commit, den das Review in Durchlauf {iteration} abgelehnt hat, keinen eigenen Commit; derselbe Code würde erneut geprüft. Führe die Aufgabe erneut aus, damit sie die Korrektur committet.",
     "repair_wait_stalled": "Review {reviewId} von Code {codeId} hat Änderungen angefordert; Warten auf den Reparaturdurchlauf — seit {waited} Min. ist keiner erschienen (Grenze: {limit} Min.). Die Verifizierungsschleife hat keinen erstellt (Durchlaufgrenze erreicht, Kettenwurzel verschwunden oder Ereignis verloren). Erstelle den Reparaturdurchlauf von Hand oder führe das Review erneut aus und entsperre dann diese Aufgabe.",
     "git_missing_for_task": "git wurde auf diesem Rechner nicht gefunden: Code-, Review- und Merge-Aufgaben eines Git-Projekts benötigen git. Installiere git und starte Timon dann neu.",
@@ -30,6 +32,14 @@
     "integration_branch_unavailable": "Integrations-Branch {branch} ist nicht verfügbar: {detail}. Die Aufgabe wurde nicht gestartet, und der Branch wird niemals aus der lokalen Basis statt aus {baseRef} erstellt. Korrigiere das Remote oder den Branchnamen und versuche die Aufgabe erneut.",
     "task_base_missing": "Basis {base} existiert nicht im Repository. Die Aufgabe wurde nicht gestartet: Eine Aufgabe vom Typ {type} läuft nie ohne ihre Basis. Erstelle den Branch oder ändere die Basis der Aufgabe und versuche es erneut.",
     "task_worktree_unavailable": "Kein Worktree für diese Aufgabe vom Typ {type} ({cause}). Sie wurde nicht gestartet: Im eigenen Ordner des Agenten würde sie in den Checkout schreiben, den alle Agenten gemeinsam nutzen. Behebe die Ursache und versuche die Aufgabe erneut.",
+    "dispatcher_disk_paused": {
+      "title": "Tasks pausiert: Die Festplatte ist fast voll",
+      "body": "Kein Task startet, solange für {dir} nur {free} frei sind, unter der Untergrenze von {min} (TIMON_DISK_MIN_FREE_MB). Jeder Task legt einen Worktree an und schreibt in die Datenbank; eine volle Festplatte hält Timon selbst an. Schaffe etwas Platz: Die Verteilung setzt von selbst wieder ein."
+    },
+    "dispatcher_disk_resumed": {
+      "title": "Tasks fortgesetzt: Es ist wieder Platz frei",
+      "body": "Der freie Platz liegt wieder über der Untergrenze (TIMON_DISK_MIN_FREE_MB): Wartende Tasks starten wieder."
+    },
     "review_verdict_unusable": {
       "title": "Review ohne verwertbares Urteil: {title}",
       "body": "Review {taskId} wurde ohne parsebares JSON-Urteil geschlossen, daher kann die Code→Review→Merge-Kette nicht fortgesetzt werden.\n\nDer Reviewer schrieb: {excerpt, select, none {(leer)} other {{excerpt}}}\n\nStarte das Review erneut oder entscheide manuell (Merge / neuer Code-Durchlauf)."
@@ -61,6 +71,10 @@
     "backend_breaker_tripped": {
       "title": "Backend {backend}: vom Circuit Breaker zurückgestellt",
       "body": "`{backend}` hat innerhalb von {seconds} s {failures} Mission(en) in Folge beendet, ohne einen einzigen Turn zu erzeugen ({signature}).\n\n**Die Ursache ist unbekannt** — es gibt keine verwertbare Fehlermeldung. Dieses Muster passt zu einer defekten Anmeldung, einem Konto ohne Guthaben oder einem ausgefallenen Endpunkt. Es lohnt sich, die Backend-CLI von Hand zu prüfen.{minutes, plural, =0 {} other {\n\nDieses Backend hat seit dem Start des Daemons keinen einzigen Turn abgeschlossen; am wahrscheinlichsten ist daher ein Einrichtungsproblem (Anmeldung, CLI-Version, Programm nicht gefunden). Es wird nur # Min. zurückgestellt: Behebe den Fehler und sende die Nachricht erneut.}}\n\n- Backend bis {until, date, medium} {until, time, short} Uhr oder bis zu einem erfolgreichen Turn zurückgestellt.\n- Davon abhängige Missionen und Aufgaben wechseln zu ihrem Fallback-Plan."
+    },
+    "backend_breaker_fence": {
+      "title": "Backend {backend}: vom Schutzschalter zurückgestellt, der Missionszaun hat einen Pfad abgelehnt",
+      "body": "`{backend}` hat {failures} Mission(en) in Folge zurückgegeben, ohne einen einzigen Turn zu erzeugen ({signature}), innerhalb von {seconds} s.\n\n**Ursache gefunden** — Der Missionszaun ({mechanism}) lässt Missionen {path} nicht {access, select, write {beschreiben} other {lesen}}, was die CLI braucht. {timonHome, plural, =1 {Das ist ein Fehler von Timon, nicht deiner Einrichtung: Bitte melde ihn. Umgehung: Stelle die Missionsisolation unter {settingsPath} auf Aus.} other {Siehe Missionsisolation unter {settingsPath}.}}{minutes, plural, =0 {} other {\n\nEs ist nur für # min zurückgestellt: Behebe es und sende die Nachricht dann erneut.}}\n\n- Backend zurückgestellt bis {until, date, medium} {until, time, short} oder bis ein Turn darauf gelingt.\n- Missionen und Tasks, die davon abhängen, wechseln auf ihren Fallback-Plan."
     },
     "wake_backpressure_stalled": {
       "title": "Aufweckschleife durch Gegendruck blockiert: {agent}",
@@ -130,6 +144,10 @@
       "title": "Automatischer Neuaufbau fehlgeschlagen: {service}",
       "body": "Der Docker-Neuaufbau des Dienstes `{service}` nach Merge {sha} (\"{title}\") ist fehlgeschlagen.\n\n{output}{skipped, select, none {} other {\n\nÜbersprungen (nicht versucht): {skipped}.}}\n\nManueller Neuaufbau: `docker compose -p {project} up -d --build {service}` (in {dir})."
     },
+    "deploy_rebuild_not_verified": {
+      "title": "Deploy nicht geprüft: {service}",
+      "body": "Das Docker-Deploy des Dienstes `{service}` nach dem Merge {sha} („{title}“) ist hochgefahren, aber das laufende Image wurde nicht geprüft.\n\n{output}.{continuing, select, none {} other { Weiter mit: {continuing}.}}\n\nManueller Neubau: `docker compose -p {project} up -d --build {service}` (in {dir})."
+    },
     "deploy_rebuilt": {
       "title": "Automatische Bereitstellung: `{service}` neu aufgebaut ✅",
       "body": "Merge {sha} (\"{title}\") hat `{service}/` geändert → Container automatisch neu aufgebaut und gestartet. Die Änderung ist live."
@@ -146,6 +164,8 @@
       "title": "Shell-Vorabfreigabe nicht verwendet: {named}",
       "body": "Aufgabe {task} nennt {named}, das {rules} vorab freigibt, läuft aber auf {routed}, das dies nicht tut ({why}). Seine Shell-Befehle gehen an den Klassifizierer; ein nicht beurteilbarer Befehl wartet auf eine Freigabe. Gib {routed} dieselben erlaubten Tools oder lass die Aufgabe auf {named} laufen."
     },
+    "agent_shell_preallow_inert": "{agent} erlaubt {rules} vorab, läuft aber im Auto-Modus: Die claude-CLI ignoriert dort eine Regel, die jeden Shell-Befehl erlaubt, und ein Befehl, den ihr Klassifikator nicht beurteilen kann, wartet auf eine Freigabe (eine autonome Mission wird nach der Wartezeit abgelehnt). Um die Regel zu behalten, lass den Agenten in acceptEdits laufen, und auch seine Projektrolle, falls er eine setzt; oder erlaube engere Muster vorab, etwa Bash(git:*).",
+    "agent_shell_preallow_mode_unset": "{agent} erlaubt {rules} vorab, setzt aber keinen Berechtigungsmodus: Die claude-CLI startet dann im Standardmodus ihrer eigenen Einstellungen (permissions.defaultMode), und wo das auto ist, ignoriert sie eine Regel, die jeden Shell-Befehl erlaubt. Um die Regel zu behalten, setze den Modus des Agenten auf acceptEdits; oder erlaube engere Muster vorab, etwa Bash(git:*).",
     "backend_no_credit": {
       "title": "Backend {backend}: kein Guthaben mehr",
       "body": "`{backend}` antwortet mit einem Zahlungsfehler (HTTP 402 / Guthaben aufgebraucht): Das Konto hat kein Guthaben mehr.\n\nAnders als ein Nutzungslimit **öffnet sich das nicht von selbst**: Das Konto muss aufgeladen werden.\n\n- {estimated, select, yes {Backend zurückgestellt, bis du das Konto aufgeladen hast und danach selbst an es sendest: Timon probiert es nicht von sich aus, und ein Turn, der darauf gelingt, hebt die Sperre auf.} other {Backend zurückgestellt bis {until, date, medium} {until, time, short} (oder bis ein Turn darauf wieder gelingt).}}\n- Missionen und Tasks, die davon abhängen, wechseln auf ihren Fallback-Plan."
@@ -280,6 +300,10 @@
       "title": "E-Mail-Änderung bestätigt",
       "body": "{name} hat die Anmeldung von {previous} zu {newEmail} verschoben."
     },
+    "memory_proposals_waiting": {
+      "title": "Gedächtnisvorschläge — {label}",
+      "body": "{proposed, plural, one {# Vorschlag wartet} other {# Vorschläge warten}} auf einen Menschen ({rejected} vom Kurator abgelehnt). Prüfe sie unter /memory."
+    },
     "egress_new_hosts": {
       "title": "{count, plural, one {Neuer ausgehender Host} other {# neue ausgehende Hosts}} für {scopeKind, select, project {Projekt} other {Agent}} {scopeName}",
       "body": "Mission von {agent} hat {hosts}{more, plural, =0 {} other { und # weitere}} zum ersten Mal in diesem {scopeKind, select, project {Projekt} other {Bereich}} erreicht. Nichts wurde blockiert; die Verbindungen der Mission listet `timon mission egress {missionId}` auf."
@@ -316,13 +340,57 @@
       "title": "{kind, select, widgets {Widget-Anordnung} islands {Insel-Layout} island_arrangement {Insel-Anordnung} nav {Menü} navigate {Navigation} trigger {Trigger} other {Anordnung}} zu prüfen: {agent}",
       "body": "{mission}{project, select, none {} other { ({project})}}{note, select, none {} other { — {note}}}"
     },
+    "forge_proposal_pending": {
+      "title": "Ein GitHub-Kommentar wartet auf deine Freigabe",
+      "body": "Lies den für {target} vorgeschlagenen Kommentar und veröffentliche, bearbeite oder verwirf ihn."
+    },
     "vault_proposal_pending": {
       "title": "Eine Vault-Notiz wartet auf deine Freigabe",
       "body": "{operation, select, create {Neue Notiz} other {Änderung an}} {path}: freigeben oder ablehnen."
     },
-    "memory_curated": {
-      "title": "Gedächtnis kuratiert — {label}",
-      "body": "+{added, plural, one {# Regel} other {# Regeln}}, {merged, plural, one {# Zusammenführung} other {# Zusammenführungen}}, {superseded} ersetzt, {rejected} abgelehnt. Du kannst unter /memory widersprechen."
+    "forge_branch_update_pending": {
+      "title": "Eine Branch-Aktualisierung wartet auf deine Freigabe",
+      "body": "Veröffentliche oder verwirf die Aktualisierung des Branches von {target} auf GitHub."
+    },
+    "forge_conflict_push_pending": {
+      "title": "Eine Konfliktlösung wartet auf deine Freigabe",
+      "body": "Lies die für {target} vorbereitete Lösung und veröffentliche oder verwirf sie dann."
+    },
+    "forge_issue_close_pending": {
+      "title": "Das Schließen eines GitHub-Issues wartet auf deine Freigabe",
+      "body": "Schließe {target} auf GitHub oder lass es offen."
+    },
+    "forge_branch_delete_pending": {
+      "title": "Das Löschen eines gemergten Branches wartet auf deine Freigabe",
+      "body": "Lösche den inzwischen gemergten Branch von {target} auf GitHub oder behalte ihn."
+    },
+    "landing_repair_pushed": {
+      "title": "Reparatur zu {pr} gepusht",
+      "body": "Die Reparatur von {branch} wurde zu ihrem Pull Request {pr} gepusht; GitHub führt seine Prüfungen erneut aus."
+    },
+    "landing_repair_unchanged": {
+      "title": "Reparatur von {pr} hat nichts geändert",
+      "body": "Die Reparatur von {branch} endete ohne neuen Commit: Nichts wurde gepusht. Lies den abschließenden Kommentar ihres Tasks."
+    },
+    "landing_repair_failed": {
+      "title": "Reparatur von {pr} nicht gepusht",
+      "body": "Die Reparatur von {branch} wurde nicht gepusht: {reason}"
+    },
+    "integration_opened": {
+      "title": "Pull Request geöffnet: {branch}",
+      "body": "{branch} wartet auf ein Review, bevor es in {target} landet. Merge es auf der Forge: Timon bemerkt das von selbst."
+    },
+    "integration_merged": {
+      "title": "{pr, select, none {Integrations-Branch gemergt: {branch}} other {Pull Request gemergt: {branch}}}",
+      "body": "{branch} ist in {target} gelandet. Seine TO-DO-Ideen und Doku-Tasks folgen von selbst."
+    },
+    "integration_closed": {
+      "title": "{pr, select, none {Integrations-Branch geschlossen: {branch}} other {Pull Request geschlossen: {branch}}}",
+      "body": "{branch} ist nicht in {target} gelandet: Nichts wird geschlossen, und die Branches bleiben erhalten. Sein Pilot entscheidet, wie es weitergeht."
+    },
+    "mcp_server_left_out": {
+      "title": "MCP-Server `{serverId}` ausgelassen",
+      "body": "Timon konnte den MCP-Server `{serverId}` für diese Mission nicht starten ({cause, select, vault {seine Variablen lassen sich nicht aus dem Geheimnistresor lesen} mission_limit {diese Mission betreibt bereits {max} überbrückte MCP-Server} daemon_limit {der Daemon betreibt bereits {max} überbrückte MCP-Server} restarts {er wurde zu oft neu gestartet} stopped {seine Brücke wurde gestoppt} other {{detail}}}), daher läuft der Agent ohne ihn. Seine Variablen wurden dem Agenten nicht übergeben."
     }
   }
 }

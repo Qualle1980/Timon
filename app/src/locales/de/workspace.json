@@ -87,18 +87,28 @@
     "save": "Speichern",
     "deleting": "Wird gelöscht…",
     "dangerZone": "Gefahrenbereich",
-    "dangerZoneHint": "Das Löschen eines Projekts ist endgültig."
+    "dangerZoneHint": "Das Löschen eines Projekts ist endgültig.",
+    "integrations": "Integrationen"
   },
   "memoryPage": {
     "actionProposed": "Vorgeschlagen: {action}",
     "actionRejected": "Vorschlag abgelehnt: {action}",
     "targetToday": "Heute, {audience}: {text}",
     "alreadyDecided": "Über diesen Vorschlag wurde schon entschieden.",
-    "audienceProject": "Projekt {name}", "audienceRole": "Rolle {name}", "audienceAgent": "Agent {name}",
-    "audienceGlobal": "Alle", "core": "Kern", "changeNew": "Fügt eine Regel hinzu",
-    "changeMerge": "Formuliert die Regel neu", "changeSupport": "Bestätigt die Regel, Text unverändert", "changeSupersede": "Ersetzt die Regel",
-    "changeArchive": "Archiviert die Regel", "changeAbsorb": "Archiviert die Regel als Doppel dieser Regel", "changeAudience": "Ändert, für wen sie gilt: {audience}",
-    "changeTier": "Ändert die Stufe: {tier}", "proposalStale": "Die Regel oder ihr Projekt wurde seit diesem Vorschlag geändert, er kann nur noch abgelehnt werden.",
+    "audienceProject": "Projekt {name}",
+    "audienceRole": "Rolle {name}",
+    "audienceAgent": "Agent {name}",
+    "audienceGlobal": "Alle",
+    "core": "Kern",
+    "changeNew": "Fügt eine Regel hinzu",
+    "changeMerge": "Formuliert die Regel neu",
+    "changeSupport": "Bestätigt die Regel, Text unverändert",
+    "changeSupersede": "Ersetzt die Regel",
+    "changeArchive": "Archiviert die Regel",
+    "changeAbsorb": "Archiviert die Regel als Doppel dieser Regel",
+    "changeAudience": "Ändert, für wen sie gilt: {audience}",
+    "changeTier": "Ändert die Stufe: {tier}",
+    "proposalStale": "Die Regel oder ihr Projekt wurde seit diesem Vorschlag geändert, er kann nur noch abgelehnt werden.",
     "saveError": "{title} konnte nicht gespeichert werden: {error}",
     "title": "Gedächtnis",
     "dashboard": "Übersicht",
@@ -134,8 +144,6 @@
     "reject": "Ablehnen",
     "rejected": "Abgelehnt",
     "promoted": "Befördert → {target}",
-    
-    
     "noProjects": "Keine Projekte.",
     "noAgents": "Keine Agenten.",
     "chooseProject": "Wähle ein Projekt.",
@@ -151,11 +159,6 @@
     "browseByProject": "Nach Projekt durchsuchen"
   },
   "gitWidget": {
-    "tabs": {
-      "branches": "Branches",
-      "graph": "Graph",
-      "publish": "Veröffentlichen"
-    },
     "detached": "losgelöster HEAD",
     "noProject": "Dieser Agent hat kein Projekt: kein Repository anzuzeigen.",
     "repos": {
@@ -233,7 +236,8 @@
       "confirmUpstreamAbsent": "{branch} existiert noch nicht auf {remote} ({url}): Sein gesamter Verlauf wird dort veröffentlicht und {remote} wird zu seinem Upstream. Ein Push lässt sich nicht zurücknehmen.",
       "confirmUpstream": "Ziel: das Remote {remote} ({url}), der Upstream des Branches. Ein Push lässt sich nicht zurücknehmen.",
       "confirmPublishTitle": "{branch} auf {url} veröffentlichen?",
-      "confirmPushCountTitle": "{count, plural, one {# Commit} other {# Commits}} von {branch} zu {url} pushen?"
+      "confirmPushCountTitle": "{count, plural, one {# Commit} other {# Commits}} von {branch} zu {url} pushen?",
+      "destinationUnknown": "Die Adresse von {remote} ist unbekannt, oder es hat mehrere, daher lässt sie sich nicht bestätigen. Aktualisiere und versuche es erneut."
     },
     "graph": {
       "loading": "Verlauf wird gelesen…",

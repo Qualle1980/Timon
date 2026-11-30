@@ -71,6 +71,7 @@
       "trace": "Ablauf",
       "toolUse": "Tool-Aufruf ({name})",
       "resultCost": "Ergebnis · Kosten={cost}",
+      "resultUnknownCost": "Ergebnis · Kosten=—",
       "noTrace": "Noch kein Ablauf aufgezeichnet.",
       "noOutput": "Für diese Mission wurde keine Assistentenausgabe aufgezeichnet.",
       "noLogs": "Keine Roh-Logs aufgezeichnet."

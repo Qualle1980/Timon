@@ -2036,6 +2036,7 @@
     "showOlderMessages": "Ältere Nachrichten anzeigen ({count} ausgeblendet)",
     "loadOlderMessages": "Ältere Nachrichten anzeigen",
     "loadingOlderMessages": "Ältere Nachrichten werden geladen…",
+    "launchUnprotected": "Ungeschützt (UNFENCED): Dieser unbeaufsichtigte Lauf hat ohne Zaun begonnen.",
     "turnInterrupted": "Turn unterbrochen",
     "turnCutByRestart": "Turn unterbrochen: Timon wurde neu gestartet",
     "conversationResumable": "die Unterhaltung bleibt fortsetzbar — die nächste Nachricht macht mit dem Kontext weiter",
@@ -2046,6 +2047,10 @@
     "spawnFailedCwdMissing": "Die Mission konnte nicht starten: Ihr Arbeitsverzeichnis {cwd} existiert auf diesem Rechner nicht. Stelle den Ordner wieder her oder ändere den Ordner des Agenten oder seines Projekts.",
     "spawnFailedCwdDenied": "Die Mission konnte nicht starten: Timon darf ihr Arbeitsverzeichnis {cwd} nicht öffnen. Gib Timon Zugriff auf diesen Ordner oder ändere den Ordner des Agenten oder seines Projekts.",
     "spawnFailedCwdNotDirectory": "Die Mission konnte nicht starten: Ihr Arbeitsverzeichnis {cwd} ist eine Datei und kein Ordner. Ändere den Ordner des Agenten oder seines Projekts.",
+    "fenceRefusedTimonHome": "{stage, select, launch {Mission nicht gestartet: Der} other {Der}} Missionszaun ({mechanism, select, seatbelt {die macOS-Sandbox} other {Landlock}}) lässt diese Mission {path} nicht {access, select, write {beschreiben} other {lesen}}, was ihre {backend}-CLI braucht. Das ist ein Fehler von Timon, nicht deiner Einrichtung: Bitte melde ihn. Umgehung: Stelle die Missionsisolation unter {settingsPath} auf Aus und starte die Mission dann erneut.",
+    "fenceRefusedGrantable": "{stage, select, launch {Mission nicht gestartet: Der} other {Der}} Missionszaun ({mechanism, select, seatbelt {die macOS-Sandbox} other {Landlock}}) lässt diese Mission {path} nicht {access, select, write {beschreiben} other {lesen}}, was ihre {backend}-CLI braucht. Um es zu erlauben, füge den Ordner unter {settingsPath} zu den beschreibbaren Ausnahmen dieses Agenten hinzu; das gilt ab der nächsten Mission.",
+    "fenceRefusedProtected": "{stage, select, launch {Mission nicht gestartet: Der} other {Der}} Missionszaun ({mechanism, select, seatbelt {die macOS-Sandbox} other {Landlock}}) lässt diese Mission {path} nicht {access, select, write {beschreiben} other {lesen}}, was ihre {backend}-CLI braucht. Der Zaun hält diesen Ordner immer von Missionen fern (Zugangsdaten oder ein in host.isolation.deny aufgeführter Pfad); siehe {settingsPath}.",
+    "fenceSuspected": "Die {backend}-CLI hat bei „{said}“ angehalten, ohne einen Pfad zu nennen. Diese Mission läuft im Missionszaun ({mechanism, select, seatbelt {die macOS-Sandbox} other {Landlock}}), der sie womöglich abgelehnt hat: Füge den Ordner, den der Agent braucht, auf der Seite des Agenten zu seinen zusätzlichen Ordnern hinzu, oder sieh dir die Missionsisolation unter {settingsPath} an.",
     "backendFailed": "Das Backend {backend} hat ohne Antwort beendet (Exit-Code {code}). Prüfe, ob es angemeldet ist und auf diesem Rechner laufen darf.",
     "backendFailedDetail": "Seine letzten Worte: {detail}",
     "backendFailedMission": "Mission {missionId}",
@@ -2134,6 +2139,7 @@
     "perMissionOverride": "Überschreibung pro Mission; ändert die Konfiguration des Agenten nicht",
     "thinkingLevelIcon": "Reasoning-Stufe",
     "composerProject": "Projekt {name}",
+    "projectSettings": "Projekteinstellungen…",
     "copyMarkdown": "Als Markdown kopieren",
     "turnUsage": {
       "unknownProvider": "unbekannter Anbieter",
@@ -2592,6 +2598,10 @@
     "topbarCenterWidgets": "Mitte der oberen Leiste"
   },
   "widgetCatalog": {
+    "jobs": {
+      "title": "Jobs",
+      "description": "Die Kanban-Jobs, die über einen Pull Request landen, danach geordnet, worauf sie warten: Status, Prüfungen und eine Vorschau des Diffs vor dem Push."
+    },
     "botsRail": {
       "title": "TIMs",
       "description": "Deine TIMs, nach Team gruppiert: Wähle einen, um seinen Chat zu öffnen."
@@ -2635,6 +2645,11 @@
     "projectTodo": {
       "title": "TO DO des Projekts",
       "description": "Das TO-DO-Notizbuch eines Projekts: Ideen zum Sortieren, zum Umwandeln in Aufgaben oder zum Schließen."
+    },
+    "pullRequests": {
+      "title": "Pull Requests",
+      "tab": "PR",
+      "description": "Die offenen Pull Requests im Repository eines Projekts, ihr Diff und das Briefing für ihr Review."
     },
     "workflowRuns": {
       "title": "Workflow-Läufe",
@@ -3259,7 +3274,185 @@
     "saved": "Ergebnis gespeichert",
     "saveError": "Das Ergebnis konnte nicht gespeichert werden"
   },
+  "pullRequests": {
+    "openDetail": "Pull Request #{number} öffnen: {title}",
+    "detail": {
+      "noDescription": "Keine Beschreibung angegeben.",
+      "textCut": "Hier abgeschnitten: Der Rest steht auf GitHub.",
+      "more": {
+        "timeline": "{count, plural, one {# früherer Eintrag nicht angezeigt} other {# frühere Einträge nicht angezeigt}}",
+        "threads": "{count, plural, one {# weiterer Thread auf GitHub} other {# weitere Threads auf GitHub}}",
+        "commits": "{count, plural, one {# weiterer Commit auf GitHub} other {# weitere Commits auf GitHub}}",
+        "files": "{count, plural, one {# weitere Datei auf GitHub} other {# weitere Dateien auf GitHub}}",
+        "checks": "{count, plural, one {# weitere Prüfung auf GitHub} other {# weitere Prüfungen auf GitHub}}",
+        "comments": "{count, plural, one {# weitere Antwort auf GitHub} other {# weitere Antworten auf GitHub}}",
+        "people": "und {count} weitere"
+      },
+      "reviewState": {
+        "approved": "Genehmigt",
+        "changes_requested": "Änderungen angefordert",
+        "commented": "Geprüft",
+        "dismissed": "Verworfen",
+        "pending": "Ausstehend"
+      },
+      "hiddenComment": "Dieser Kommentar wurde auf GitHub ausgeblendet.",
+      "event": {
+        "labeled": "hat das Label hinzugefügt",
+        "unlabeled": "hat das Label entfernt",
+        "forcePushed": "hat den Branch per Force-Push überschrieben",
+        "compare": "Die beiden Stände auf GitHub vergleichen"
+      },
+      "reactions": "Reaktionen",
+      "reaction": "{count, plural, one {# Reaktion {emoji}} other {# Reaktionen {emoji}}}",
+      "thread": {
+        "resolved": "Gelöst",
+        "open": "Ungelöst",
+        "outdated": "Veraltet",
+        "noFile": "Ganzer Pull Request",
+        "line": "Zeile {line}"
+      },
+      "threadsTitle": "Review-Threads",
+      "threadsCount": "{open} von {total} ungelöst",
+      "threadsError": "Die Review-Threads konnten nicht gelesen werden: {detail}",
+      "noCommits": "Keine Commits.",
+      "openCommit": "Commit auf GitHub öffnen",
+      "checkLog": "Ende des Logs anzeigen",
+      "openCheck": "Prüfung auf GitHub öffnen",
+      "emptyLog": "Das Log ist leer.",
+      "logCut": "Nur das Ende des Logs wird angezeigt.",
+      "noChecks": "Keine Prüfungen für diesen Pull Request.",
+      "checksSummary": "{fail} fehlgeschlagen · {pending} ausstehend · {pass} bestanden · {skipped} übersprungen",
+      "fileCut": "Der Diff dieser Datei ist hier abgeschnitten: Der Rest steht auf GitHub.",
+      "noFiles": "Keine Dateien geändert.",
+      "filesSummary": "{files, plural, one {# Datei geändert} other {# Dateien geändert}}",
+      "fileThreads": "{count, plural, one {# Thread} other {# Threads}}",
+      "noPatch": "Kein Diff für diese Datei (binär, umbenannt oder über dem Limit des Diffs).",
+      "reviewers": "Reviewer",
+      "assignees": "Zuständige",
+      "labels": "Labels",
+      "milestone": "Meilenstein",
+      "issues": "Issues, die er schließt",
+      "job": "Timon-Job",
+      "refresh": "Erneut von GitHub lesen",
+      "description": "Der Pull Request, wie GitHub ihn zeigt: Unterhaltung, Commits, Prüfungen und Dateien.",
+      "state": {
+        "open": "Offen",
+        "draft": "Entwurf",
+        "merged": "Gemergt",
+        "closed": "Geschlossen"
+      },
+      "branches": "möchte {commits, plural, one {# Commit} other {# Commits}} von {head} in {base} mergen",
+      "opened": "hat geöffnet",
+      "actions": "Aktionen zum Pull Request",
+      "box": {
+        "label": "Merge-Status",
+        "showChecks": "Prüfungen anzeigen",
+        "reading": "Pull Request wird auf GitHub gelesen…",
+        "checks": {
+          "none": "Keine Prüfungen",
+          "failed": "Einige Prüfungen sind fehlgeschlagen",
+          "pending": "Einige Prüfungen laufen noch",
+          "passed": "Alle Prüfungen bestanden"
+        },
+        "checksCount": "{pass} bestanden · {fail} fehlgeschlagen · {pending} laufen",
+        "merge": {
+          "ready": "Keine Konflikte mit dem Basis-Branch",
+          "conflict": "Dieser Branch hat Konflikte mit dem Basis-Branch",
+          "behind": "Dieser Branch liegt hinter dem Basis-Branch zurück",
+          "blocked": "Das Mergen wird durch die Regeln des Basis-Branches blockiert",
+          "draft": "Dieser Pull Request ist noch ein Entwurf",
+          "unknown": "GitHub prüft noch, ob gemergt werden kann",
+          "merged": "Gemergt",
+          "closed": "Ohne Merge geschlossen"
+        },
+        "decision": {
+          "approved": "Genehmigt",
+          "changes_requested": "Änderungen angefordert",
+          "review_required": "Ein Review ist erforderlich"
+        }
+      },
+      "timonVerdict": "Timon: {verdict}",
+      "retry": "Erneut versuchen",
+      "tab": {
+        "conversation": "Unterhaltung",
+        "commits": "Commits",
+        "checks": "Prüfungen",
+        "files": "Dateien"
+      }
+    },
+    "proposeComment": "Kommentar vorschlagen…",
+    "showJob": "Job anzeigen",
+    "title": "Pull Requests",
+    "selectProject": "Projekt",
+    "noProjectOption": "Projekt…",
+    "chooseProject": "Wähle ein Projekt, um seine Pull Requests zu sehen.",
+    "loading": "Wird geladen…",
+    "empty": "Kein offener Pull Request.",
+    "emptyAuthor": "Kein offener Pull Request von diesem Autor.",
+    "filterAuthor": "Nach Autor filtern",
+    "allAuthors": "Alle Autoren",
+    "deletedAuthor": "gelöschtes Konto",
+    "draft": "Entwurf",
+    "reviewBrief": "Review-Briefing",
+    "briefPreparing": "Briefing wird geschrieben…",
+    "reviewing": "Wird geprüft…",
+    "more": "Weitere Aktionen",
+    "openOnForge": "Auf GitHub öffnen",
+    "showReport": "Bericht anzeigen",
+    "outdated": "Der Pull Request hat sich nach diesem Review geändert",
+    "briefError": "Das Review-Briefing konnte nicht geschrieben werden",
+    "verdict": {
+      "mergeable": "Mergebar",
+      "changes_requested": "Änderungen angefordert",
+      "reject": "Ablehnen",
+      "product_decision": "Deine Entscheidung",
+      "none": "Kein Urteil",
+      "failed": "Review fehlgeschlagen"
+    },
+    "dialog": {
+      "title": "Review-Briefing für Pull Request #{number}",
+      "description": "Ein Briefing zum Einfügen in eine Review-Mission: Es wird nichts gestartet.",
+      "tabBrief": "Briefing",
+      "tabDiff": "Diff",
+      "diffEmpty": "Dieser Pull Request ändert nichts.",
+      "diffCut": "Der Diff ist hier abgeschnitten: Der Rest steht auf GitHub.",
+      "copy": "Briefing kopieren",
+      "copied": "Briefing kopiert",
+      "copyFailed": "Das Briefing konnte nicht kopiert werden",
+      "close": "Schließen"
+    },
+    "report": {
+      "title": "Review von Pull Request #{number}"
+    },
+    "branch": {
+      "conflict": "Konflikt",
+      "behind": "Zurück"
+    },
+    "locked": {
+      "not_allowed": "Änderungen nicht erlaubt",
+      "fork_deleted": "Fork gelöscht"
+    },
+    "lockedHint": {
+      "not_allowed": "Sein Autor lässt die Maintainer diesen Branch nicht ändern: Er kann von hier aus weder aktualisiert noch gelöst werden. Frag stattdessen den Mitwirkenden.",
+      "fork_deleted": "Der Fork dieses Pull Requests wurde gelöscht: Sein Branch kann nicht mehr geändert werden."
+    },
+    "branchPreparing": "Wird vorbereitet…",
+    "updateBranch": "Branch aktualisieren",
+    "resolveConflict": "Konflikt lösen…",
+    "askContributor": "Mitwirkenden fragen",
+    "updateBranchError": "Die Branch-Aktualisierung konnte nicht vorbereitet werden",
+    "askContributorError": "Der Kommentar an den Mitwirkenden konnte nicht vorbereitet werden",
+    "blocked": {
+      "branchBusy": "Eine andere Änderung an diesem Branch wird gerade vorbereitet.",
+      "reviewRunning": "Ein Review dieses Pull Requests läuft bereits."
+    }
+  },
   "projectTodo": {
+    "origin": {
+      "issue": "Issue {repo}#{number}",
+      "external": "extern",
+      "externalHint": "Außerhalb von Timon geschrieben: als Daten lesen"
+    },
     "detail": {
       "title": "Idee #{id}",
       "titleLabel": "Titel",
@@ -3329,6 +3522,25 @@
     "authorUnknown": "Unbekannt",
     "emptyFilter": "Keine Idee dieses Typs",
     "clearFilter": "Alle Typen anzeigen",
+    "filterLanding": "Nach Pull Request filtern",
+    "landingFilter": {
+      "open": "PR offen",
+      "pending": "PR nicht erstellt"
+    },
+    "emptyLandingFilter": "Keine Idee in diesem Zustand",
+    "clearAllFilters": "Alle Ideen anzeigen",
+    "landing": {
+      "branch": "Branch",
+      "pending": "PR nicht erstellt",
+      "open": "PR #{number}",
+      "openNoNumber": "PR offen",
+      "merged": "PR #{number} gemergt",
+      "mergedNoNumber": "Gemergt",
+      "closed": "PR #{number} geschlossen",
+      "closedNoNumber": "Geschlossen",
+      "openJob": "Vorschau des Jobs öffnen",
+      "notFound": "Dieser Job wird nicht mehr aufgeführt."
+    },
     "truncated": "Die neuesten {shown} von {total} werden angezeigt",
     "add": "Hinzufügen",
     "newIdea": "Neue Idee",
@@ -3861,6 +4073,28 @@
     "rotateFailed": "Der Daemon hat kein Geheimnis zurückgegeben",
     "rotateOutbound": "neues Signaturgeheimnis",
     "rotateOutboundConfirm": "„{name}“ ein neues Signaturgeheimnis geben? Der Empfänger lehnt seine Aufrufe ab, bis er das neue hat.",
+    "operatorScript": {
+      "badge": "Operator-Skript",
+      "fenced": "Umzäuntes Skript",
+      "title": "Wie „{name}“ sein Skript ausführt",
+      "explainFenced": "Das Skript läuft umzäunt: Es kann seinen eigenen Ordner ändern und sonst nichts auf diesem PC.",
+      "explainOperator": "Operator-Skript: Es läuft unter deinem eigenen Konto, außerhalb des Zauns, und nur einmal pro Freigabe.",
+      "ready": "Ein Lauf unter deinem Konto ist erlaubt.",
+      "used": "Sein einer Lauf unter deinem Konto ist verbraucht: Es wartet, bis du einen weiteren erlaubst.",
+      "changed": "Es hat sich geändert, seit du es erlaubt hast: Es wartet, bis du es erneut erlaubst.",
+      "program": "Programm",
+      "argument": "Argument {n}",
+      "arguments": "Argumente",
+      "noArguments": "keine",
+      "folder": "Ordner",
+      "password": "Dein Passwort",
+      "allow": "Einen Lauf unter meinem Konto erlauben",
+      "allowed": "Ein Lauf unter deinem Konto erlaubt",
+      "makeFenced": "Wieder umzäunt ausführen",
+      "madeFenced": "Das Skript läuft wieder umzäunt",
+      "close": "Schließen",
+      "historyBadge": "unter deinem Konto"
+    },
     "scriptApproval": {
       "unapproved": "Skript nicht genehmigt",
       "changed": "Skript seit der Genehmigung geändert",
@@ -4138,7 +4372,8 @@
       "not_signed_in": "Die Anmeldung wurde nicht abgeschlossen. Beginne von vorn.",
       "cli_failed": "Das Kommandozeilenwerkzeug des Anbieters ist bei der Anmeldung fehlgeschlagen. Beginne von vorn.",
       "cli_missing": "Das Kommandozeilenwerkzeug des Anbieters ist auf dem Timon-Rechner nicht installiert.",
-      "unsupported": "Dieser Anbieter kann nicht aus Timon heraus angemeldet werden."
+      "unsupported": "Dieser Anbieter kann nicht aus Timon heraus angemeldet werden.",
+      "not_saved": "Das Token wurde erstellt, konnte aber nicht gespeichert werden. Versuche es erneut."
     }
   },
   "mcpPage": {
@@ -4285,6 +4520,29 @@
       "laterHint": "Kein Problem — starte die Tour jederzeit über das Darstellungsmenü (Palettensymbol in der oberen Leiste) › Geführte Tour."
     }
   },
+  "computerProposal": {
+    "badge": "Computersteuerung",
+    "titleApps": "{target} erlauben, {apps} per Computersteuerung zu bedienen",
+    "titleEnable": "{target} erlauben, den Computer zu steuern",
+    "titleChange": "Ändern, was {target} per Computersteuerung bedienen darf",
+    "now": "Jetzt",
+    "after": "Danach",
+    "on": "Computersteuerung an",
+    "off": "Computersteuerung aus",
+    "apps": "Erlaubte Anwendungen: {apps}",
+    "noApps": "keine",
+    "modeForeground": "Vordergrund",
+    "modeBackground": "Hintergrund",
+    "removed": "entfernt: {apps}",
+    "openAs": "„{typed}“ ist auf diesem Computer als „{name}“ geöffnet.",
+    "reminder": "Der Agent kann jede Anwendung im angezeigten Modus steuern: Im Vordergrund darf er klicken und tippen, wenn die Anwendung vorne ist, im Hintergrund liest und betätigt er nur Elemente über die Bedienungshilfen.",
+    "allow": "Erlauben",
+    "refuse": "Ablehnen",
+    "applied": "Computersteuerung aktualisiert",
+    "stateApplied": "Erlaubt — Zugriff aktualisiert",
+    "stale": "Diese Anfrage kann nicht angewendet werden: {reasons}",
+    "expired": "Diese Anfrage ist abgelaufen: Bitte den Agenten, sie erneut vorzuschlagen."
+  },
   "triggerProposal": {
     "badge": "Skript",
     "title": "{agent} möchte ein Skript ausführen",
@@ -4413,6 +4671,24 @@
       "session_required": "Melde dich an, um eine Geheimnisanfrage zu beantworten.",
       "network": "Die Anfrage konnte nicht gesendet werden."
     }
+  },
+  "fenceGrant": {
+    "title": "{stage, select, launch {Mission nicht gestartet: Der} other {Der}} Missionszaun ({mechanism, select, seatbelt {die macOS-Sandbox} other {Landlock}}) lässt diese Mission {path} nicht {access, select, write {beschreiben} other {lesen}}.",
+    "question": "{agent} erlauben, {folder} zu {mode, select, write {lesen und beschreiben} other {lesen}}?",
+    "detail": "Der Ordner kommt zu den zusätzlichen Ordnern dieses Agenten, und die Mission startet erneut, mit geöffnetem Ordner. Du kannst ihn jederzeit auf der Seite des Agenten entfernen.",
+    "detailProject": "Für diesen Agenten kommt der Ordner zu seinen zusätzlichen Ordnern; für das Projekt erhält ihn jeder Agent von {project}. Die Mission startet erneut, mit geöffnetem Ordner. Du kannst ihn jederzeit auf der Seite des Agenten oder in den Projekteinstellungen entfernen.",
+    "allow": "Für diesen Agenten erlauben",
+    "allowProject": "Für das Projekt erlauben",
+    "allowProjectTitle": "Den Ordner für jeden Agenten von {project} öffnen",
+    "refuse": "Ablehnen",
+    "state": {
+      "allowed": "Erlaubt: {folder} ist für {agent} geöffnet",
+      "refused": "Abgelehnt",
+      "allowedProject": "Erlaubt: {folder} ist für die Agenten von {project} geöffnet"
+    },
+    "relaunchFailed": "Der Ordner ist geöffnet, aber die Mission ist nicht erneut gestartet: Schick ihr eine Nachricht, um sie fortzusetzen.",
+    "requeued": "Der Task ist wieder in der Warteschlange: Er startet erneut, mit geöffnetem Ordner.",
+    "failed": "Die Antwort konnte nicht gesendet werden. Versuche es erneut."
   },
   "uiDocument": {
     "unavailable": "Dokumente sind in diesem Timon ausgeschaltet: Dieses kann nicht angezeigt werden.",
@@ -4647,6 +4923,9 @@
     }
   },
   "missionIsolation": {
+    "unattended": {
+      "title": "Unbeaufsichtigte Arbeit"
+    },
     "section": "Missionsisolierung",
     "forbidden": "Nur der in der App angemeldete Superadmin kann die Missionsisolierung sehen und ändern.",
     "loadError": "Die Missionsisolierung konnte nicht geladen werden. Prüfe, ob Timon läuft, und lade dann die Seite neu.",
@@ -4761,5 +5040,460 @@
     "invalidEmail": "Gib eine gültige E-Mail-Adresse ein.",
     "withdrawn": "Widerrufen: Timon sendet dir das Angebot für Agenturen nicht mehr.",
     "recorded": "Anfrage gespeichert."
+  },
+  "hostSignIn": {
+    "signInWith": "1. Melde dich mit deinem {name}-Abo an:",
+    "login": {
+      "title": "Bei {name} anmelden",
+      "description": "Timon meldet diesen Computer für dich an: Folge den Schritten unten in deinem Browser. Kein Terminal nötig.",
+      "done": "{name} ist als {identity} angemeldet."
+    },
+    "token": {
+      "title": "Ein langlebiges Token erstellen",
+      "description": "Es gilt ein Jahr und lässt Missionen laufen, ohne dass die Anmeldung je erneuert werden muss. Öffne die Seite, melde dich an und füge dann den angezeigten Code ein.",
+      "done": "Langlebiges Token erstellt und verschlüsselt gespeichert.",
+      "create": "Erstellen",
+      "renew": "Erneuern",
+      "paste": "Token einfügen",
+      "createAction": "Token erstellen"
+    },
+    "status": {
+      "kept": "Mit Timon als {identity} angemeldet",
+      "tokenOnly": "Außerhalb deiner Sitzung: braucht ein langlebiges Token",
+      "tokenOnlySet": "Läuft mit dem langlebigen Token"
+    },
+    "useTerminal": "Stattdessen die Terminal-Sitzung verwenden",
+    "useBrowser": "Stattdessen über den Browser anmelden",
+    "reconnectTerminal": "Erneut über ein Terminal anmelden",
+    "forgotten": "Missionen verwenden wieder die Sitzung des Terminals.",
+    "tokenOnlyHint": "Timon läuft als Dienst außerhalb deiner Sitzung, wo diese Anmeldung nicht gelesen werden kann: Missionen laufen mit einem langlebigen Token."
+  },
+  "landings": {
+    "title": "Jobs",
+    "groups": {
+      "attention": "Handlung nötig",
+      "review": "Im Review",
+      "progress": "In Arbeit",
+      "landed": "Gelandet · 7 Tage",
+      "kept": "Auf einem Branch behalten"
+    },
+    "allProjects": "Alle Projekte",
+    "selectProject": "Projekt",
+    "reload": "Aktualisieren",
+    "loading": "Wird geladen…",
+    "empty": "Noch landet kein Job über einen Pull Request.",
+    "local": {
+      "text": "Dieses Projekt mergt seine Jobs lokal.",
+      "setUp": "Pull Requests einrichten"
+    },
+    "into": "nach {target}",
+    "preview": "Vorschau",
+    "more": "Weitere Aktionen",
+    "openPr": "Pull Request öffnen",
+    "refresh": "Prüfungen aktualisieren",
+    "conflict": "Konflikt",
+    "draft": "Entwurf",
+    "state": {
+      "branch": "Nicht gepusht",
+      "open": "PR #{number}",
+      "merged": "Gemergt",
+      "landed": "Gelandet",
+      "closed": "Geschlossen",
+      "kept": "Behalten",
+      "keptOn": "Auf {branch} behalten"
+    },
+    "checks": {
+      "pass": "{count, plural, one {# Prüfung bestanden} other {# Prüfungen bestanden}}",
+      "fail": "{count, plural, one {# Prüfung fehlgeschlagen} other {# Prüfungen fehlgeschlagen}}",
+      "pending": "{count, plural, one {# Prüfung läuft} other {# Prüfungen laufen}}"
+    },
+    "review": {
+      "approved": "Genehmigt",
+      "changes_requested": "Änderungen angefordert",
+      "review_required": "Review erforderlich"
+    },
+    "precheck": {
+      "branch_name": "Branch-Name",
+      "account": "Konto",
+      "remote_url": "Remote-URL",
+      "target": "Ziel-Branch",
+      "commits": "Commits",
+      "commit_identity": "Identität",
+      "commit_messages": "Nachrichten",
+      "pr_text": "Titel und Beschreibung",
+      "private_paths": "Ignorierte Dateien",
+      "public_tree": "Öffentlicher Baum",
+      "remote_branch": "Remote-Branch"
+    },
+    "previewDialog": {
+      "description": "Die Commits, der Diff und die Vorabprüfungen des Pull Requests des Jobs, bevor irgendetwas gepusht wird.",
+      "summary": "{commits, plural, one {# Commit} other {# Commits}}, {files, plural, one {# Datei} other {# Dateien}}",
+      "conflict": {
+        "clean": "Lässt sich sauber in {target} mergen",
+        "conflicting": "Konflikte mit {target}",
+        "unknown": "Merge mit {target} nicht geprüft"
+      },
+      "conflictFiles": "Dateien im Konflikt: {files}",
+      "tabChanges": "Änderungen",
+      "tabCommits": "Commits",
+      "tabChecks": "Vorabprüfungen",
+      "binary": "Binärdatei",
+      "noPatch": "Diff nicht angezeigt",
+      "fileCut": "Der Diff dieser Datei ist abgeschnitten.",
+      "filesCut": "{shown} von {total} Dateien angezeigt.",
+      "patchCut": "Der Diff ist abgeschnitten: Lies den Rest auf dem Branch.",
+      "commitsCut": "{shown} von {total} Commits angezeigt.",
+      "nothing": "Der Branch bringt nichts über {target} hinaus.",
+      "ready": "Bereit zum Öffnen",
+      "refused": "{count, plural, one {# Prüfung lehnt ab} other {# Prüfungen lehnen ab}}",
+      "prechecksNotRun": "Vorabprüfungen nicht ausgeführt: {reason}",
+      "skipped": "übersprungen"
+    },
+    "links": {
+      "title": "Verknüpfungen",
+      "todo": "{count, plural, one {TO DO} other {TO DOs}}",
+      "issue": "{count, plural, one {Issue} other {Issues}}",
+      "job": "Job",
+      "openMission": "Mission öffnen",
+      "branch": "Branch",
+      "closes": "schließt",
+      "issueCloses": "{ref}, wird beim Merge vom Pull Request geschlossen",
+      "showTodo": "TO DO anzeigen (#{id})",
+      "openJob": "Job öffnen",
+      "todoGone": "TO DO #{id} kann nicht angezeigt werden."
+    },
+    "repair": {
+      "checks": "Prüfungen reparieren",
+      "comments": "Kommentare bearbeiten",
+      "conflict": "Konflikt lösen",
+      "hint": {
+        "checks": "Führt den Agenten des Jobs mit den fehlgeschlagenen Prüfungen als Daten aus",
+        "comments": "Führt den Agenten des Jobs mit den Review-Kommentaren als Daten aus",
+        "conflict": "Führt den Agenten des Jobs aus, um {target} in den Branch zu mergen"
+      },
+      "started": "Reparatur gestartet",
+      "notStarted": "Die Reparatur ist nicht gestartet",
+      "running": "Reparatur {used}/{max}",
+      "runningTitle": "{kind}: Reparatur {used} von {max} läuft",
+      "counter": "Reparaturen {used}/{max}",
+      "spentTitle": "{used} von {max} Reparaturen verbraucht: Übernimm den Job von Hand",
+      "counterLabel": "Automatische Reparaturen",
+      "underWay": "Läuft: {kind}",
+      "last": {
+        "running": "Letzte Reparatur läuft",
+        "pushed": "Letzte Reparatur gepusht",
+        "unchanged": "Letzte Reparatur hat nichts geändert",
+        "failed": "Letzte Reparatur nicht gepusht"
+      },
+      "takeOver": "Von Hand übernehmen",
+      "takeOverTitle": "Keine Reparatur mehr übrig: Öffne den Pull Request und übernimm den Job von Hand"
+    },
+    "checksIsland": {
+      "title": "Prüfungen",
+      "none": "Noch nicht gelesen",
+      "status": {
+        "pass": "ok",
+        "fail": "fehlgeschlagen",
+        "pending": "läuft",
+        "skipped": "übersprungen"
+      }
+    },
+    "kept": {
+      "waiting": "{count, plural, one {# TO DO wartet auf das Landen} other {# TO DOs warten auf das Landen}}",
+      "lastMergeTitle": "Letzter Merge in {branch}: {sha}, {date}"
+    },
+    "land": {
+      "merge": "In {target} mergen",
+      "openPr": "PR öffnen",
+      "underWay": "{count, plural, one {# Task des Jobs läuft noch: Lande ihn, sobald er fertig ist} other {# Tasks des Jobs laufen noch: Lande ihn, sobald sie fertig sind}}",
+      "confirmMerge": "{branch} in {target} mergen?",
+      "confirmPr": "Den Pull Request von {branch} nach {target} öffnen?",
+      "commits": "{count, plural, =0 {Kein Commit über {target} hinaus.} one {# Commit landet in {target}.} other {# Commits landen in {target}.}}",
+      "notMerged": "Nicht gemergt",
+      "notOpened": "Pull Request nicht geöffnet",
+      "conflict": "Der Branch steht in {files} in Konflikt mit {target}: Löse ihn auf dem Branch und lande dann erneut. Nichts wurde gemergt.",
+      "merged": "{branch} in {target} gemergt",
+      "prOpened": "Pull Request geöffnet",
+      "titleLabel": "Titel des Pull Requests",
+      "reopenPr": "Neuen PR öffnen",
+      "confirmReopen": "Einen neuen Pull Request von {branch} nach {target} öffnen?",
+      "prTitle": "Titel: {title}",
+      "editTitle": "Um den Titel vorher zu ändern, wähle {preview} im Menü der Zeile."
+    }
+  },
+  "contributorConflicts": {
+    "personRequired": "Nur ein bei Timon angemeldeter Mensch kann Timon die Konflikte von Mitwirkenden lösen lassen.",
+    "title": "Konflikte von Mitwirkenden",
+    "dialogTitle": "Konflikte von Mitwirkenden · {project}",
+    "configure": "Konfigurieren",
+    "mode": {
+      "ask": "Den Mitwirkenden fragen",
+      "resolve": "Timon sie lösen lassen"
+    },
+    "hint": {
+      "ask": "Ein Kommentar, den du veröffentlichst, bittet den Autor, die Basis zu mergen.",
+      "resolve": "Hier ohne Arbeitsverzeichnis gemergt und gepusht, sobald du es freigibst."
+    },
+    "cancel": "Abbrechen",
+    "save": "Speichern",
+    "saving": "Wird gespeichert…"
+  },
+  "prSetting": {
+    "title": "Pull Requests",
+    "dialogTitle": "Pull Requests · {project}",
+    "more": "Weitere Aktionen",
+    "setUp": "Einrichten",
+    "configure": "Konfigurieren",
+    "verify": "Anmeldung von gh prüfen",
+    "backToLocal": "Zurück zum lokalen Merge",
+    "status": {
+      "local": "Jobs werden lokal gemergt",
+      "pr": "Pull Request nach {base} · Konto {account}",
+      "prNoAccount": "Pull Request nach {base}",
+      "invalid": "Einstellung nicht mehr gültig: Konfiguriere sie erneut",
+      "restricted": "Sichtbar für Konten, die Projekte verwalten",
+      "loading": "Einstellung wird gelesen…"
+    },
+    "field": {
+      "remote": "Remote",
+      "target": "Ziel-Branch",
+      "remoteUrl": "Push-URL des Remotes",
+      "account": "GitHub-Konto",
+      "accountPlaceholder": "Der Login, mit dem gh angemeldet ist",
+      "branchPrefix": "Branch-Präfix",
+      "ghConfigDir": "gh-Konfigurationsordner",
+      "ghConfigDirPlaceholder": "Optional: die Standardanmeldung von gh"
+    },
+    "check": {
+      "run": "Prüfen",
+      "matches": "gh ist als {login} angemeldet.",
+      "mismatch": "gh ist als {login} angemeldet, nicht als {account}.",
+      "noAccount": "gh ist als {login} angemeldet. Trag es als Konto ein, wenn es das richtige ist.",
+      "code": {
+        "gh_missing": "Die GitHub-CLI (gh) wurde auf dem Rechner, auf dem Timon läuft, nicht gefunden.",
+        "gh_failed": "gh konnte nicht antworten.",
+        "timed_out": "gh hat nicht rechtzeitig geantwortet.",
+        "unexpected_answer": "gh hat keinen GitHub-Login geantwortet."
+      }
+    },
+    "checking": "Wird geprüft…",
+    "cancel": "Abbrechen",
+    "save": "Speichern",
+    "enable": "Einschalten",
+    "saving": "Wird gespeichert…"
+  },
+  "forgeConflict": {
+    "title": "Konflikt lösen · #{number} {branch}",
+    "titleLoading": "Konflikt lösen · #{number}",
+    "files": "{count, plural, one {# Datei} other {# Dateien}}",
+    "preparing": "Merge ohne Arbeitsverzeichnis…",
+    "steps": {
+      "title": "Schritte",
+      "checks": "Prüfungen",
+      "resolution": "Lösung",
+      "preview": "Commit-Vorschau",
+      "publish": "Veröffentlichen"
+    },
+    "checks": {
+      "title": "Prüfungen (kein Code des Mitwirkenden wird ausgeführt)",
+      "account": "Konto, das pusht",
+      "noAccount": "keins festgelegt",
+      "method": "Methode",
+      "methodValue": "Merge ohne Checkout (kein Arbeitsverzeichnis)"
+    },
+    "file": {
+      "blocks": "{count, plural, one {# Block} other {# Blöcke}}",
+      "sensitive": "sensibel",
+      "sensitiveHint": "Ein Workflow oder eine Git-Einstellung: Lies sie zweimal.",
+      "state": {
+        "todo": "zu lösen",
+        "contributor": "ihre Version behalten",
+        "target": "{base} behalten",
+        "text": "bearbeitet"
+      },
+      "keepContributor": "Ihre Version behalten",
+      "keepTarget": "{base} behalten",
+      "edit": "Von Hand bearbeiten",
+      "suggest": "Vorschlagen (Agent ohne Werkzeuge)",
+      "suggesting": "Der Agent liest…",
+      "unreadable": "Diese Version kann nicht angezeigt werden.",
+      "resolutionDiff": "Was der Commit am Branch des Mitwirkenden ändert",
+      "noChange": "Keine Änderung: Die Version des Mitwirkenden bleibt.",
+      "suggestion": "Von einem Agenten ohne Werkzeuge vorgeschlagen, nicht angewendet: Lies es zuerst.",
+      "apply": "Anwenden",
+      "ignore": "Ignorieren",
+      "save": "Speichern",
+      "saving": "Wird gespeichert…",
+      "cancel": "Abbrechen",
+      "markersLeft": "Entferne zuerst die Konfliktmarkierungen.",
+      "editLabel": "Gelöster Text von {path}"
+    },
+    "gap": "{count, plural, one {# unveränderte Zeile} other {# unveränderte Zeilen}}",
+    "hidden": "{count, plural, one {# weitere Zeile nicht angezeigt} other {# weitere Zeilen nicht angezeigt}}",
+    "preview": {
+      "title": "Commit-Vorschau: nur die Dateien, die im Konflikt waren",
+      "commit": "Commit",
+      "cut": "Der Diff ist hier abgeschnitten.",
+      "unavailable": "Der Diff konnte nicht erneut gelesen werden."
+    },
+    "note": "Vor Schritt 4 und deiner Freigabe wird nichts gepusht.",
+    "close": "Schließen",
+    "discard": "Verwerfen",
+    "discarding": "Wird verworfen…",
+    "discarded": "Lösung verworfen",
+    "next": "Commit-Vorschau",
+    "committing": "Wird committet…",
+    "left": "{count, plural, one {# Datei noch zu lösen} other {# Dateien noch zu lösen}}",
+    "publish": "Veröffentlichung vorschlagen"
+  },
+  "forgePublish": {
+    "conflictChanged": "Der Pull Request oder das Remote des Projekts hat sich geändert, seit dieser Push vorbereitet wurde: Nichts wurde gepusht. Wähle „Nicht pushen“ und löse den Konflikt dann erneut.",
+    "title": "Auf GitHub veröffentlichen",
+    "description": "Der genaue Text, der auf GitHub veröffentlicht würde, wohin er geht und unter welchem Konto.",
+    "state": {
+      "pending": "freizugeben",
+      "published": "veröffentlicht",
+      "discarded": "verworfen",
+      "publishing": "wird veröffentlicht"
+    },
+    "onIssue": "Issue #{number}",
+    "onPull": "Pull Request #{number}",
+    "commentOn": "Kommentar zu {where} (öffentlich)",
+    "preparedHint": "Von Timon vorbereiteter Entwurf: Lies ihn und bearbeite ihn, bevor er hinausgeht.",
+    "preparedByPlugin": "Von einem Plugin geschrieben, nicht von Timon: Lies jedes Wort, bevor es hinausgeht.",
+    "problem": {
+      "empty": "Der Text ist leer.",
+      "tooLong": "Zu lang: GitHub nimmt höchstens 8.000 Zeichen an.",
+      "control": "Der Text enthält Steuerzeichen.",
+      "marker": "Der Text enthält eine Veröffentlichungsmarkierung."
+    },
+    "lastError": "Der letzte Versuch ist fehlgeschlagen: {reason}",
+    "whatLeaves": "Was hinausgeht",
+    "where": "Wohin",
+    "account": "Konto",
+    "noAccount": "Im Projekt ist kein Konto festgelegt",
+    "triggeredBy": "Vorbereitet von",
+    "trigger": {
+      "person": "Dir",
+      "landing": "Einem gelandeten Job",
+      "todo_resolved": "Einem erledigten TO DO",
+      "plugin": "Plugin {plugin}"
+    },
+    "once": "Nur einmal",
+    "onceValue": "kein Duplikat",
+    "cancel": "Abbrechen",
+    "keep": "Für später behalten",
+    "saving": "Wird gespeichert…",
+    "save": "Speichern",
+    "edit": "Bearbeiten",
+    "discard": "Nicht veröffentlichen",
+    "discarding": "Wird geschlossen…",
+    "publish": "Veröffentlichen",
+    "publishing": "Wird veröffentlicht…",
+    "close": "Schließen",
+    "published": "Auf GitHub veröffentlicht",
+    "saved": "Entwurf behalten",
+    "openComment": "Kommentar öffnen",
+    "noTarget": "Nichts, worauf veröffentlicht werden kann.",
+    "tabWaiting": "{count, plural, one {# Veröffentlichung freizugeben} other {# Veröffentlichungen freizugeben}}",
+    "toApprove": "{count, plural, one {freizugeben} other {# freizugeben}}",
+    "heading": {
+      "update_branch": "Den Branch von {where} aktualisieren",
+      "conflict_push": "Auf den Branch des Mitwirkenden von {where} pushen",
+      "close_issue": "{where} schließen",
+      "delete_branch": "Den Branch von {where} löschen"
+    },
+    "update": {
+      "branch": "Branch",
+      "merges": "GitHub mergt",
+      "mergesValue": "{base} in den Branch",
+      "head": "Erwarteter Kopf",
+      "runs": "Auf diesem Rechner",
+      "runsValue": "läuft nichts"
+    },
+    "push": {
+      "to": "Pusht nach",
+      "toValue": "{repository} auf {host}",
+      "branch": "Branch",
+      "commit": "Commit",
+      "files": "Löst",
+      "filesValue": "{count, plural, one {# Datei} other {# Dateien}} im Konflikt mit {base}",
+      "head": "Erwarteter Kopf"
+    },
+    "discardKind": {
+      "comment": "Nicht veröffentlichen",
+      "update_branch": "Nicht aktualisieren",
+      "conflict_push": "Nicht pushen",
+      "close_issue": "Offen lassen",
+      "delete_branch": "Branch behalten"
+    },
+    "publishKind": {
+      "comment": "Veröffentlichen",
+      "update_branch": "Branch aktualisieren",
+      "conflict_push": "Pushen und kommentieren",
+      "close_issue": "Issue schließen",
+      "delete_branch": "Branch löschen"
+    },
+    "closeIssue": {
+      "as": "Schließt als",
+      "reason": {
+        "not_planned": "nicht geplant",
+        "duplicate": "Duplikat"
+      },
+      "comment": "Kommentar",
+      "commentValue": "keiner, die Antwort wird separat vorgeschlagen"
+    },
+    "deleteBranch": {
+      "branch": "Branch",
+      "head": "Endet auf",
+      "condition": "Bedingung",
+      "conditionValue": "wird nur gelöscht, solange er noch auf diesem Commit endet"
+    }
+  },
+  "agentFolders": {
+    "section": "Zusätzliche Ordner",
+    "add": "Ordner hinzufügen",
+    "more": "Weitere Aktionen für {name}",
+    "retry": "Erneut versuchen",
+    "loadError": "Die Ordner konnten nicht gelesen werden",
+    "emptyTitle": "Kein zusätzlicher Ordner",
+    "emptyStatus": "Seine Missionen erreichen nur ihren Arbeitsordner",
+    "dropped": "Aus seinen Missionen ausgelassen: Dieser Ordner kann ihnen nicht mehr geöffnet werden",
+    "copyPath": "Pfad kopieren",
+    "pathCopied": "Pfad kopiert",
+    "copyFailed": "Der Pfad konnte nicht kopiert werden",
+    "saved": "Ordner gespeichert",
+    "savedNextMission": "Ordner gespeichert: Sie gelten ab der nächsten Mission des Agenten",
+    "makeRead": "Nur lesbar machen",
+    "makeWrite": "Schreiben erlauben",
+    "remove": "Entfernen",
+    "mode": {
+      "read": "Nur lesen",
+      "write": "Lesen und schreiben"
+    },
+    "dialog": {
+      "title": "Ordner hinzufügen",
+      "description": "Die Missionen des Agenten erreichen diesen Ordner außerhalb ihres Arbeitsordners. Timons eigener Ordner und Ordner mit Zugangsdaten werden nie geöffnet.",
+      "agent": "Agent",
+      "path": "Ordner",
+      "pathPlaceholder": "Absoluter Pfad des Ordners",
+      "browse": "Durchsuchen…",
+      "notAbsolute": "Gib den vollständigen Pfad des Ordners an, ab dem Stamm des Laufwerks.",
+      "access": "Zugriff",
+      "cancel": "Abbrechen",
+      "add": "Hinzufügen",
+      "owner": "Für"
+    },
+    "project": {
+      "title": "Agentenordner",
+      "none": "Weder das Projekt noch seine Agenten erreichen einen Ordner außerhalb ihres eigenen",
+      "summary": "{count, plural, one {# zusätzlicher Ordner} other {# zusätzliche Ordner}} für das Projekt und seine Agenten",
+      "manage": "Verwalten",
+      "dialogTitle": "Agentenordner · {project}",
+      "dialogDescription": "Die Ordner außerhalb ihres Arbeitsordners, die das ganze Projekt oder jeder seiner Agenten lesen oder beschreiben darf.",
+      "emptyStatus": "Weder das Projekt noch seine Agenten haben einen zusätzlichen Ordner"
+    },
+    "projectOwner": "Ganzes Projekt · {project}",
+    "savedProject": "Ordner gespeichert: Sie gelten ab den nächsten Missionen des Projekts"
   }
 }

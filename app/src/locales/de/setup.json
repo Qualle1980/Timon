@@ -174,6 +174,7 @@
     "waitingHint": "Warte, bis der Daemon zurück ist. Das dauert meist ein paar Sekunden.",
     "manualTitle": "Selbst neu starten",
     "manualHint": "Führe diesen Befehl aus und komm dann zu diesem Bildschirm zurück — er erkennt den neuen Daemon selbst.",
+    "reopenHint": "Beende {brand} und öffne es erneut: Dieser Bildschirm erkennt den neuen Daemon von selbst.",
     "check": "Ich habe neu gestartet",
     "checking": "Wird geprüft…",
     "timedOut": "Der Daemon ist noch nicht zurück. Führe den Befehl oben aus oder sieh dir seine Logs an.",

@@ -4,6 +4,8 @@
     "mcpExternalToggle": "Deaktiviere den Server, um ihn mit --disallowedTools zu verbieten",
     "skillsEmpty": "Keine Skills installiert. Erstelle einen unter",
     "toolError": "Fehler",
+    "toolInterrupted": "unterbrochen",
+    "toolInterruptedLabel": "{label} (unterbrochen)",
     "thinking": "denkt nach"
   },
   "composerUsage": {

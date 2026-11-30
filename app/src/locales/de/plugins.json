@@ -200,6 +200,10 @@
         "label": "Browser-Annotationen",
         "description": "Auf ein Element des eingebauten Browsers zeigen, sagen, was sich ändern soll, und es an einen Agenten senden."
       },
+      "@timon/computer-use": {
+        "label": "Computersteuerung",
+        "description": "Lässt einen Agenten mit dem passenden Recht über die Desktop-App Maus und Tastatur dieses Rechners bedienen. Für jeden Agenten aus, bis ein Mensch es einschaltet."
+      },
       "@timon/terminal-native": {
         "label": "Host-Terminal",
         "description": "Öffnet das Terminal oder den Dateimanager des Rechners in einem Desktop-Fenster. Braucht eine grafische Sitzung."
@@ -644,8 +648,8 @@
         "unsupported": "Version {version} wird nicht unterstützt"
       },
       "pin": {
-        "title": "Pfad festlegen",
-        "description": "Wenn sich das Programm an einem Ort befindet, an dem Timon nicht sucht, gib den vollständigen Pfad an. Er gilt ab der nächsten Mission, ohne Timon neu zu starten."
+        "title": "Pfad zur {name}-CLI",
+        "description": "Wenn die {name}-CLI an einem Ort liegt, an dem Timon nicht sucht, gib ihren vollständigen Pfad an. Er gilt ab der nächsten Mission, ohne Timon neu zu starten."
       },
       "authorization": {
         "title": "Sicherheitsfreigabe",

@@ -82,9 +82,17 @@
       "label": "Bevorzugter Anbieter",
       "description": "Anbieter, auf dem ein neuer Agent, eine neue Mission oder ein neuer Chat läuft, wenn nichts anderes einen vorgibt, sofern er aktiv und angemeldet ist. Leer (Standard) = der erste aktive und angemeldete Anbieter."
     },
+    "TIMON_DEPLOY_HOOK_ENABLED": {
+      "label": "Docker-Dienste nach einem Merge neu bauen",
+      "description": "Standardmäßig aus. Wenn an, fragt dich ein abgeschlossener Merge, der app/, channels/ oder remote/ berührt hat, vor dem Neubau — ein Agent kann das weder einschalten noch den Neubau freigeben."
+    },
     "TIMON_DENIED_BACKENDS": {
       "label": "Gesperrte Anbieter",
       "description": "Kommagetrennte Anbieter-IDs, die nie ausgeführt werden dürfen (automatische Auswahl, Ausweichlösung, Initialisierung, Agent-Konfiguration oder ausdrückliche Überschreibung). Groß-/Kleinschreibung wird ignoriert, ebenso Leerzeichen um IDs. Wird codex gesperrt, gilt das auch für jeden Anbieter, der denselben Codex-Prozess startet (zum Beispiel Ollama Cloud). Standard: codex. Nur ein exakt leerer Wert hebt die Sperre auf; nur Leerzeichen/Kommas oder ein unlesbarer Wert behalten den Standard bei."
+    },
+    "TIMON_BACKGROUND_MODEL_CALLS": {
+      "label": "Modellaufrufe im Hintergrund",
+      "description": "Kommagetrennte Grund-IDs, die ein Modell aufrufen dürfen, ohne dass in diesem Moment ein Mensch, ein Task oder eine Mission danach fragt (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question). Leer (Standard) = keine. Ein unlesbarer Wert erlaubt nichts. Der eigene Schalter jeder Funktion gilt weiterhin. Nur ein angemeldeter Mensch darf diese Einstellung ändern."
     },
     "TIMON_FALLBACK_BACKEND": {
       "label": "Ausweich-Backend (letzte Möglichkeit)",
@@ -255,6 +263,11 @@
       "label": "Schonfrist vor der Bereinigung",
       "description": "Verzögerung nach dem Schließen einer Aufgabe, bevor ihr Worktree infrage kommt. Gibt dem Zusammenführer und der folgenden Dokumentationsaufgabe Zeit, darin zu arbeiten.",
       "unit": "min"
+    },
+    "TIMON_WORKTREE_ADD_STALL_MS": {
+      "label": "Worktree-Erstellung ohne Fortschritt",
+      "description": "Standardmäßig 2 min. Das Anlegen des Worktrees eines Tasks darf so lange dauern, wie git Fortschritt beim Auschecken meldet, etwa bei einem großen Repository oder einer von einem Virenscanner gebremsten Festplatte. Nach dieser Zeit ohne jeden Fortschritt werden git und die von ihm gestarteten Prozesse gestoppt, der halb angelegte Worktree wird entfernt (sein Branch bleibt erhalten) und der Task wird mit dem Grund blockiert.",
+      "unit": "ms"
     },
     "TIMON_PERMISSION_AUTONOMOUS_TIMEOUT_MS": {
       "label": "Frist bis zur automatischen Ablehnung (autonome Missionen)",
@@ -532,6 +545,10 @@
       "label": "Ohne Nachfrage erlaubte MCP-Werkzeuge",
       "description": "Kommagetrennte Werkzeugnamen (mcp__server__tool), die jeder Agent ohne Erlauben-/Ablehnen-Karte aufrufen darf. Nur schreibgeschützte Werkzeuge aufführen: Ein Schreibzugriff bleibt hinter einer Entscheidung."
     },
+    "TIMON_MCP_STDIO_BRIDGE": {
+      "label": "MCP-Server mit Variablen außerhalb des Agenten ausführen",
+      "description": "An: Ein lokaler (stdio-)MCP-Server mit Umgebungsvariablen wird von Timon selbst gestartet und vom Agenten über Timon erreicht, sodass seine Variablen nie in die Konfiguration des Agenten geschrieben werden; kann er nicht starten, läuft der Agent ohne ihn. Agenten, die einen MCP-Server noch nicht über Timon erreichen können, etwa opencode und Hermes, starten ihn selbst mit seinen Variablen, wie wenn dies aus ist. Aus: Das Werkzeug des Agenten startet ihn wie bisher, seine Variablen stehen in dessen Konfiguration."
+    },
     "TIMON_CHROME_PATH": {
       "label": "Chrome für die Anmeldung im integrierten Browser",
       "description": "Leer = Google Chrome, dann Microsoft Edge, dann Chromium, automatisch gefunden. Vollständiger Pfad zu Chrome, Edge oder Chromium für „Mit Chrome anmelden“ (die Datei muss wie eines davon benannt sein); nur nötig, wenn dein Browser an einem ungewöhnlichen Ort oder als snap oder flatpak installiert ist."
@@ -539,6 +556,10 @@
     "TIMON_LOG_SYSTEM_PROMPT": {
       "label": "Vollständigen System-Prompt protokollieren",
       "description": "Debugging: sehr ausführlich. Wird in prompts-<day>.log im tmp-Ordner des Timon-Arbeitsbereichs geschrieben, nicht in das Daemon-Protokoll."
+    },
+    "TIMON_BROWSER_HOST_SERVICE": {
+      "label": "Eingebauter Browser-Dienst auf einem Server",
+      "description": "Linux, installiertes Paket, keine Desktop-Sitzung (ein Server): Die Installation des Hintergrunddienstes installiert auch einen zweiten, der den eingebauten Browser ohne Fenster ausführt, sodass Agenten bei geschlossener App browsen können. Aus: Er wird nicht installiert, und die nächste Installation oder Aktualisierung des Dienstes entfernt ihn. Nie installiert auf einem Rechner mit Desktop, auf dem die Timon-App den Browser ausführt."
     },
     "TIMON_ORCH_URL": {
       "label": "Orchestrator-URL für Agenten",
