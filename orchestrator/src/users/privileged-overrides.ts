@@ -887,6 +887,63 @@ export function agentConfigRefusal(
   return null;
 }
 
+const MEMORY_SCOPE_RANK: ReadonlyMap<string, number> = new Map([['NONE', 0], ['SESSION', 1], ['AGENT', 2], ['GLOBAL', 3]]);
+
+/**
+ * U07d: whether `after` takes a right away that `before` gave, so that a save
+ * stops the agent's running processes at once instead of after their turn: a
+ * stricter permission level, a tool or an MCP server lost, a tool or an external
+ * MCP server newly denied, computer use turned off or narrowed, a narrower memory.
+ * The widening rules read the other way round (`agentWideningRefusal`,
+ * `personOnlyComputerRefusal`: does `before` hold what `after` no longer grants?).
+ * A comparison that cannot be made reads as a narrowing.
+ */
+export function agentConfigNarrows(before: AgentConfig | null, after: AgentConfig): boolean {
+  if (!before) return false;
+  try {
+    const backendBefore = before.backend ?? defaultBackendName();
+    const backendAfter = after.backend ?? defaultBackendName();
+    const was = levelOf(effectiveLevel(before.permission_mode, backendBefore));
+    const now = levelOf(effectiveLevel(after.permission_mode, backendAfter));
+    if (was === null || now === null) {
+      if ((before.permission_mode ?? null) !== (after.permission_mode ?? null) || backendBefore !== backendAfter) return true;
+    } else if (now < was) {
+      return true;
+    }
+    const lost = agentWideningRefusal(
+      {
+        allowed_tools: before.allowed_tools ?? [],
+        disallowed_tools: before.disallowed_tools ?? [],
+        computer_use: before.computer_use === true,
+        computer_use_apps: before.computer_use === true ? before.computer_use_apps ?? [] : [],
+      },
+      {
+        allowed_tools: after.allowed_tools ?? [],
+        disallowed_tools: after.disallowed_tools ?? [],
+        computer_use: after.computer_use === true,
+        computer_use_apps: after.computer_use_apps ?? [],
+        computer_use_mode: after.computer_use_mode ?? null,
+      },
+    ) ?? personOnlyComputerRefusal(
+      { computer_use_all_apps: before.computer_use_all_apps === true, computer_use_excluded_apps: before.computer_use_excluded_apps ?? null },
+      after,
+      { person: false },
+    );
+    if (lost) return true;
+    // Taken off the screen: background never takes the user's mouse and keyboard.
+    if (before.computer_use === true && before.computer_use_mode !== 'background' && after.computer_use_mode === 'background') return true;
+    // Listed, not judged attachable: removing an http server takes it away too.
+    if ((before.mcp_servers ?? []).some((id) => !(after.mcp_servers ?? []).includes(id))) return true;
+    if ((after.excluded_mcp_servers ?? []).some((id) => !(before.excluded_mcp_servers ?? []).includes(id))) return true;
+    const scopeBefore = MEMORY_SCOPE_RANK.get(before.memory_scope ?? 'NONE');
+    const scopeAfter = MEMORY_SCOPE_RANK.get(after.memory_scope ?? 'NONE');
+    if (scopeBefore === undefined || scopeAfter === undefined) return (before.memory_scope ?? 'NONE') !== (after.memory_scope ?? 'NONE');
+    return scopeAfter < scopeBefore;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * secu-4 (point 2 bis): rewriting an agent's prompt is rewriting how every
  * mission that runs with the agent's privileges will behave. The config guard
