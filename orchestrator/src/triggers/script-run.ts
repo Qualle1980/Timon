@@ -25,7 +25,7 @@
  *    trigger switched off after consecutive failures.
  */
 import { LaunchRefusedError } from '../launch-boundary.js';
-import { fenceScriptCommand, type MissionLaunch } from '../resources.js';
+import { fenceScriptCommand, releaseFencePolicy, type MissionLaunch } from '../resources.js';
 import { daemonMessage, type DaemonMessage } from '../daemon-message.js';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
@@ -42,7 +42,7 @@ import { scriptPreviews } from '../script-preview.js';
 import { projectFromRegisteredCwd } from '../task-project.js';
 import { SCRIPT_DEFAULT_TIMEOUT_S, type TriggerAction } from './schema.js';
 import { disableTriggerRow, getScriptPins, recordDelivery, type ScriptPin, type Trigger } from './store.js';
-import { consumeOperatorRun, operatorMatches, operatorScriptFor, type OperatorRun } from './operator-scripts.js';
+import { consumeOperatorRun, operatorMatches, operatorScriptFor, scheduleFingerprint, type OperatorRun } from './operator-scripts.js';
 
 export type ScriptAction = Extract<TriggerAction, { type: 'script' }>;
 
@@ -432,7 +432,8 @@ export function startScript(trigger: Trigger, action: ScriptAction, index: numbe
       // The approved fingerprint, just checked against the disk: an operator
       // approval given for other contents (rewritten and re-approved since) is void.
       const pin = pinFor(getScriptPins(trigger.id), action)!;
-      const run: OperatorRun = { ...action, content: contentOf(pin) };
+      // A standing approval also binds to the schedule as it is saved now.
+      const run: OperatorRun = { ...action, content: contentOf(pin), scheduleFp: scheduleFingerprint(trigger) };
       if (!consumeOperatorRun(trigger.id, index, run, runId)) {
         deferred(operatorMatches(operator, run) ? OPERATOR_USED : OPERATOR_CHANGED);
         return runId;
@@ -458,6 +459,8 @@ export function startScript(trigger: Trigger, action: ScriptAction, index: numbe
       detached: process.platform !== 'win32',
     });
   } catch (err) {
+    // The fence slot taken for this launch goes back (Windows worker fence).
+    releaseFencePolicy(launch.fence);
     empty(`could not start: ${(err as Error).message}`);
     return runId;
   }
@@ -496,6 +499,9 @@ export function startScript(trigger: Trigger, action: ScriptAction, index: numbe
     if (forced) clearTimeout(forced);
     busy.delete(key);
     running.delete(runId);
+    // Over (closed, failed to start, or given up after the time limit): the
+    // fence gets the launch back, or the Windows slot stays taken until the sweep.
+    releaseFencePolicy(launch.fence);
     const result: ScriptResult = {
       run_id: runId, code, signal, timed_out: timedOut, duration_ms: Date.now() - startedAt,
       // Scrubbed on the whole buffer, then cut: a value is never split by the cut.

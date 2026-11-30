@@ -10,7 +10,7 @@ import { isModuleOn, useCapabilities } from '@/lib/capabilities';
 import { fmtDate } from '../routines/routines-page';
 import { requestJson, triggerApi, TRIGGERS_API } from './api';
 import {
-  hookUrl, isOperatorScript, needsScriptApproval, type AuthScheme, type EventConfig, type ScheduleConfig, type TriggerPublic, type TriggerSource, type WebhookConfig,
+  hookUrl, isOperatorScript, isScheduledOperatorScript, needsScriptApproval, type AuthScheme, type EventConfig, type ScheduleConfig, type TriggerPublic, type TriggerSource, type WebhookConfig,
 } from './model';
 import { copyWithToast } from './modal';
 import { SecretDialog } from './secret-dialog';
@@ -237,7 +237,8 @@ export function TriggerList({ source, excludeRoutines = false }: { source: Trigg
               data-testid="trigger-script-kind"
               className={cn(CHIP, 'hover:border-primary hover:text-primary', isOperatorScript(trigger, index) && 'border-[hsl(var(--warning))] text-[hsl(var(--warning))]')}
             >
-              {isOperatorScript(trigger, index) ? t('triggersPage.operatorScript.badge') : t('triggersPage.operatorScript.fenced')}
+              {isScheduledOperatorScript(trigger, index) ? t('triggersPage.operatorScript.scheduleBadge')
+                : isOperatorScript(trigger, index) ? t('triggersPage.operatorScript.badge') : t('triggersPage.operatorScript.fenced')}
             </button>
           ) : (
             <span key={index} className={CHIP}>{t(`triggersPage.actions.${action.type}`)}</span>

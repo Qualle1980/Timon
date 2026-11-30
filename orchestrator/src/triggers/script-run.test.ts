@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import type { RequestAuth } from '../users/identity.js';
+import type { Host, HostFence } from '../host/types.js';
 
 const { db, dbApi } = await import('../db.js');
 const { createDaemonAuthMiddleware } = await import('../plugins-bundled/http/auth.js');
@@ -423,4 +424,66 @@ test('what cannot be fingerprinted is not approved: a file outside the project, 
   const plainId = String((plain.body.trigger as Json).id);
   assert.equal((plain.body.trigger as Json).script_approval, null);
   assert.equal((await api('POST', `/api/triggers/${plainId}/approve-script`, {})).status, 400);
+});
+
+// ── P16d-6: a fenced script under the Windows worker fence ─────────────────
+
+/**
+ * The real host with a made-up worker fence and a counted `spawn`: the fence
+ * either refuses to wrap or runs the program as is, and counts what it gets back.
+ */
+async function withFakeFence<T>(wrapThrows: boolean, fn: (seen: { spawns: number; releases: number }) => Promise<T>): Promise<T> {
+  const { getHost, setHostForTest } = await import('../host/index.js');
+  const real = getHost();
+  const seen = { spawns: 0, releases: 0 };
+  const fence: HostFence = {
+    mechanism: 'windows-account',
+    probe: () => ({ available: true, abi: 0 }),
+    wrap: (_policy, cmd, args) => {
+      if (wrapThrows) throw new Error('no worker slot free');
+      return { cmd, args: [...args] };
+    },
+    witness: async () => ({ ran: true, status: 0, stderr: '' }),
+    release: () => { seen.releases += 1; },
+  };
+  const fake: Host = Object.create(real) as Host;
+  Object.assign(fake, {
+    fence,
+    spawn: (...call: Parameters<Host['spawn']>) => { seen.spawns += 1; return real.spawn(...call); },
+  });
+  setHostForTest(fake);
+  try { return await fn(seen); } finally { setHostForTest(real); }
+}
+
+test('a fenced script whose fence refuses waits and starts no process (wrong: it fell back to the operator account)', async () => {
+  await withFakeFence(true, async (seen) => {
+    const created = await create([node('console.log("never")')]);
+    const id = String((created.body.trigger as Json).id);
+    await api('POST', `/api/triggers/${id}/test`, { execute: true });
+    const [row] = await waitFor(() => finished(id).length ? finished(id) : null);
+    assert.equal(row!.status, 'ignored', String(row!.reason));
+    assert.match(String(row!.reason), /^Script held back: /);
+    assert.equal(seen.spawns, 0, 'no child process');
+  });
+});
+
+test('a fenced script gives its fence slot back exactly once: after a run, a time limit and a start failure (wrong: the slot stayed taken)', async () => {
+  const cases: Array<{ what: string; action: Json; status: string }> = [
+    { what: 'a run', action: node('console.log("fenced")'), status: 'received' },
+    { what: 'a time limit', action: node('setTimeout(() => {}, 60000)', { timeout_s: 1 }), status: 'error' },
+    { what: 'a start failure', action: { type: 'script', command: join(projectDir, 'no-such-program.exe'), cwd: projectDir }, status: 'error' },
+  ];
+  for (const { what, action, status } of cases) {
+    await withFakeFence(false, async (seen) => {
+      const created = await create([action]);
+      assert.equal(created.status, 201, `${what}: ${JSON.stringify(created.body)}`);
+      const id = String((created.body.trigger as Json).id);
+      await api('POST', `/api/triggers/${id}/test`, { execute: true });
+      const [row] = await waitFor(() => finished(id).length ? finished(id) : null, 20_000);
+      assert.equal(row!.status, status, `${what}: ${row!.reason}`);
+      // Released before the journal entry is written: one, and never a second later.
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(seen.releases, 1, `${what}: releases`);
+    });
+  }
 });

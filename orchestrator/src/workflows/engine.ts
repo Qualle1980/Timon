@@ -1,5 +1,5 @@
 import { sumKnown } from '../turn-usage.js';
-import { fenceScriptCommand } from '../resources.js';
+import { fenceScriptCommand, releaseFencePolicy } from '../resources.js';
 import { daemonMessage } from '../daemon-message.js';
 import { randomUUID } from 'node:crypto';
 import { db, dbApi, type WorkflowRow, type WorkflowRunNodeRow } from '../db.js';
@@ -21,6 +21,7 @@ import { MemoryRuleError, checkMemoryRule } from '../memory-rule-add.js';
 import { addMemoryProposal } from '../memory-queries.js';
 import { isSkillId } from '../skill-attachments.js';
 import { getHost } from '../host/index.js';
+import type { ExecResult } from '../host/types.js';
 import { TIMON_HOME } from '../paths.js';
 import { secretsEnvFor, systemEnv } from '../secrets/env.js';
 import { redactDeep } from '../secrets/redact.js';
@@ -569,7 +570,14 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         // the node fails with it); never on Ahmad's account.
         const launch = fenceScriptCommand(cfg.bin, [...(cfg.args ?? [])], { cwd: cwd ?? process.cwd(), subjectId: `${runId}:${nodeId}`, cause: 'workflow' });
         const tmp = launch.fence?.state === 'fenced' && launch.fence.tmpDir ? { TMPDIR: launch.fence.tmpDir } : {};
-        const result = await getHost().execAsync(launch.cmd, launch.args, { cwd, env: { ...systemEnv(), TIMON_HOME, ...env, ...tmp }, timeout: cfg.timeoutMs ?? 30_000, maxBuffer: 1_048_576 });
+        // Over, however it ended (time limit, start failure): the fence gets the
+        // launch back, or the Windows slot stays taken until the sweep.
+        let result: ExecResult;
+        try {
+          result = await getHost().execAsync(launch.cmd, launch.args, { cwd, env: { ...systemEnv(), TIMON_HOME, ...env, ...tmp }, timeout: cfg.timeoutMs ?? 30_000, maxBuffer: 1_048_576 });
+        } finally {
+          releaseFencePolicy(launch.fence);
+        }
         if (result.code !== 0) throw new Error(String(redactDeep(`script failed (code ${result.code}): ${result.stderr}`)));
         try { output = JSON.parse(result.stdout); } catch { output = { text: result.stdout }; }
         output = redactDeep(output);

@@ -280,3 +280,120 @@ test('an approval binds to the file contents it was given for: a rewritten file 
   const ran = await tick(id);
   assert.match(String(ran.reason), /^operator script: exit code 0/);
 });
+
+// ── P16d-6: the standing approval `schedule` ────────────────────────────────
+
+const allowSchedule = async (id: string, as = 'admin') =>
+  api('POST', `/api/triggers/${id}/operator-scripts/0`, { password: PASSWORD, expect: await seenScript(id), kind: 'schedule' }, as);
+const rowsOf = (id: string) => (db.prepare('SELECT COUNT(*) AS n FROM trigger_operator_scripts WHERE trigger_id = ?').get(id) as { n: number }).n;
+
+/** A script that runs a file of the project: its contents are part of what is allowed. */
+function fileScript(): { file: string; action: Json } {
+  const file = join(projectDir, `job-${randomUUID().slice(0, 8)}.js`);
+  writeFileSync(file, 'console.log("scheduled job")\n');
+  return { file, action: { type: 'script', command: process.execPath, args: [file], cwd: projectDir } };
+}
+
+test('schedule: three ticks in a row all run on the operator account (wrong: the standing approval was used up like once)', async () => {
+  const id = await create([node('console.log("every tick")')]);
+  const granted = await allowSchedule(id);
+  assert.equal(granted.status, 200, JSON.stringify(granted.body));
+  assert.equal(granted.body.kind, 'schedule');
+  assert.equal(granted.body.state, 'scheduled');
+  assert.deepEqual((granted.body.trigger as Json).operator_schedule_actions, [0], 'its own badge');
+  for (let n = 1; n <= 3; n += 1) {
+    const row = await tick(id);
+    assert.equal(row.status, 'received', `tick ${n}: ${row.reason}`);
+    assert.match(String(row.reason), /^operator script: exit code 0/);
+    assert.equal((JSON.parse(row.result!) as Json).run_as, 'operator');
+  }
+  assert.equal(await stateOf(id), 'scheduled');
+});
+
+type ScriptOfTest = { file: string; action: Json };
+const CHANGES: Array<{ field: string; change: (id: string, script: ScriptOfTest) => Promise<void> }> = [
+  { field: 'cron', change: async (id) => { assert.equal((await api('PATCH', `/api/triggers/${id}`, { config: { cron: '*/10 7-22 * * *' } })).status, 200); } },
+  { field: 'time zone', change: async (id) => { assert.equal((await api('PATCH', `/api/triggers/${id}`, { config: { cron: '*/5 7-22 * * *', tz: 'Europe/Berlin' } })).status, 200); } },
+  {
+    field: 'script contents',
+    change: async (id, script) => {
+      writeFileSync(script.file, 'console.log("rewritten job")\n');
+      assert.equal((await api('POST', `/api/triggers/${id}/approve-script`, {})).status, 200);
+    },
+  },
+  { field: 'args', change: async (id, script) => { assert.equal((await api('PATCH', `/api/triggers/${id}`, { actions: [{ ...script.action, args: [script.file, '--more'] }] })).status, 200); } },
+  {
+    field: 'cwd',
+    change: async (id, script) => {
+      const sub = join(projectDir, `sub-${randomUUID().slice(0, 8)}`);
+      mkdirSync(sub, { recursive: true });
+      assert.equal((await api('PATCH', `/api/triggers/${id}`, { actions: [{ ...script.action, cwd: sub }] })).status, 200);
+    },
+  },
+  { field: 'command', change: async (id, script) => { assert.equal((await api('PATCH', `/api/triggers/${id}`, { actions: [{ ...script.action, command: 'node' }] })).status, 200); } },
+];
+
+for (const { field, change } of CHANGES) {
+  test(`schedule: a changed ${field} voids the standing approval, the next tick waits (wrong: the binding left out the ${field})`, async () => {
+    const script = fileScript();
+    const id = await create([script.action]);
+    assert.equal((await allowSchedule(id)).status, 200);
+    assert.equal((await tick(id)).status, 'received');
+    await change(id, script);
+    assert.equal(await stateOf(id), 'changed');
+    const row = await tick(id);
+    assert.equal(row.status, 'ignored', `must wait (${row.reason})`);
+    assert.match(String(row.reason), /changed since you allowed it/);
+  });
+}
+
+test('schedule: a run by hand never runs on the operator account (wrong: an API or token run used the standing approval)', async () => {
+  const id = await create([node('1')]);
+  assert.equal((await allowSchedule(id)).status, 200);
+  assert.equal((await api('POST', `/api/triggers/${id}/test`, { execute: true })).status, 200);
+  const row = await waitFor(() => journal(id)[0]);
+  assert.equal(row.status, 'ignored');
+  assert.match(String(row.reason), /not run by hand/);
+  assert.equal(await stateOf(id), 'scheduled');
+});
+
+test('schedule: an API token or a mission token cannot set it, and no row is written (wrong: a slot or an agent allowed itself)', async () => {
+  const id = await create([node('1')]);
+  for (const as of ['api-super', 'agent']) {
+    const res = await allowSchedule(id, as);
+    assert.ok(res.status === 401 || res.status === 403, `${as}: ${res.status}`);
+  }
+  assert.equal(rowsOf(id), 0);
+});
+
+test('schedule: refused on a webhook trigger, which is fired from outside (wrong: a standing approval for a webhook)', async () => {
+  const tag = randomUUID().slice(0, 8);
+  const created = await api('POST', '/api/triggers', {
+    source: 'webhook', name: `op sched hook ${tag}`, slug: `op-sched-hook-${tag}`, config: { auth: 'gitlab' }, actions: [node('1')],
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const id = String((created.body.trigger as Json).id);
+  const res = await allowSchedule(id);
+  assert.equal(res.status, 400);
+  assert.equal(res.body.code, 'trigger_operator_schedule_only');
+  assert.equal(rowsOf(id), 0);
+  assert.equal((await allow(id)).status, 200, 'one run can still be allowed');
+});
+
+test('a row from before the kind column reads as once (wrong: the migration turned old approvals into standing ones)', async () => {
+  const { resetOperatorTableForTest, operatorScriptFor, consumeOperatorRun } = await import('./operator-scripts.js');
+  db.exec('DROP TABLE trigger_operator_scripts');
+  db.exec(`CREATE TABLE trigger_operator_scripts (
+    trigger_id TEXT NOT NULL, action_index INTEGER NOT NULL, command TEXT NOT NULL, args TEXT NOT NULL, cwd TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '', granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL, runs_left INTEGER NOT NULL DEFAULT 0,
+    last_run_id TEXT, last_run_at INTEGER, PRIMARY KEY (trigger_id, action_index)) WITHOUT ROWID`);
+  db.prepare(`INSERT INTO trigger_operator_scripts (trigger_id, action_index, command, args, cwd, content, granted_by, granted_at, runs_left)
+    VALUES ('old-trigger', 0, 'prog', '[]', '/x', 'fp', 'u', 1, 1)`).run();
+  resetOperatorTableForTest();
+  const mark = operatorScriptFor('old-trigger', 0)!;
+  assert.equal(mark.kind, 'once');
+  assert.equal(mark.schedule_fp, '');
+  const run = { command: 'prog', args: [], cwd: '/x', content: 'fp', scheduleFp: 'anything' };
+  assert.equal(consumeOperatorRun('old-trigger', 0, run, 'r1'), true);
+  assert.equal(consumeOperatorRun('old-trigger', 0, run, 'r2'), false, 'used up, like any once');
+});
