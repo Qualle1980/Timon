@@ -76,6 +76,8 @@ function Assert-ManifestMatchesLive {
   foreach ($slot in $Manifest.slots) {
     $user = Get-LocalUser -Name $slot.account -ErrorAction SilentlyContinue
     if (-not $user) {
+      # A run that stopped half way marked the manifest removed first: the rest may continue.
+      if ($Manifest.PSObject.Properties['status'] -and $Manifest.status -eq 'removed') { continue }
       throw "uninstall refused: manifest account $($slot.account) is missing on the machine"
     }
     if ($slot.sid -and $user.SID.Value -ne $slot.sid) {
@@ -187,8 +189,14 @@ function Invoke-ReverseStep {
       if ($sid) {
         Get-CimInstance -ClassName Win32_UserProfile -Filter "SID='$sid'" -ErrorAction SilentlyContinue |
           ForEach-Object {
-            $_.Delete()
-            Write-Host "Removed profile for SID $sid"
+            # A CimInstance has no Delete(); Remove-CimInstance deletes the profile folder and hive.
+            # Windows keeps a batch logon's hive loaded for a while: then the profile goes after a restart.
+            try {
+              $_ | Remove-CimInstance -ErrorAction Stop
+              Write-Host "Removed profile for SID $sid"
+            } catch {
+              Write-Warning "Profile $($_.TargetObject.LocalPath) for SID $sid is still loaded - restart, then: Get-CimInstance Win32_UserProfile -Filter `"SID='$sid'`" | Remove-CimInstance"
+            }
           }
       }
     }
