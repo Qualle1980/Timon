@@ -1,5 +1,49 @@
 {
   "mascot": {
+    "shape": {
+      "squircle": "Klassisch",
+      "tri": "Birne",
+      "gem": "Ei",
+      "round": "Rund",
+      "bean": "Breit",
+      "cloud": "Hoch",
+      "hex": "Quadratisch"
+    },
+    "fur": {
+      "sand": "Sand",
+      "cinnamon": "Zimt",
+      "cream": "Creme",
+      "cocoa": "Kakao",
+      "caramel": "Karamell",
+      "taupe": "Taupe",
+      "honey": "Honig",
+      "bark": "Rinde",
+      "wheat": "Weizen",
+      "pink": "Rosa",
+      "blue": "Blau",
+      "green": "Grün",
+      "yellow": "Gelb",
+      "orange": "Orange",
+      "purple": "Lila",
+      "red": "Rot",
+      "teal": "Petrol",
+      "white": "Weiß",
+      "grey": "Grau",
+      "black": "Schwarz",
+      "custom": "Benutzerdefiniert"
+    },
+    "eyes": {
+      "pill": "Ruhig",
+      "big": "Weit offen",
+      "happy": "Fröhlich",
+      "wink": "Zwinkern",
+      "surprised": "Überrascht",
+      "squint": "Konzentriert",
+      "sleepy": "Schläfrig",
+      "heart": "Herzen",
+      "star": "Sterne",
+      "code": "Code"
+    },
     "acc": {
       "none": "Keines", "loupe": "Lupe", "pen": "Rotstift", "quill": "Schreibfeder", "hammer": "Hammer", "wrench": "Schraubenschlüssel",
       "baton": "Taktstock", "telescope": "Fernrohr", "envelope": "Briefumschlag", "calendar": "Kalender", "clipboard": "Klemmbrett", "hourglass": "Sanduhr",
@@ -7,6 +51,26 @@
       "shield": "Schild", "coffee": "Kaffeebecher", "whip": "Peitsche", "wizard": "Zauberer", "chef": "Koch", "crown": "Krone",
       "idea": "Idee", "rocket": "Rakete", "chemist": "Chemiker", "gamer": "Gamer", "photographer": "Fotograf", "gardener": "Gärtner",
       "musician": "Musiker"
+    },
+    "state": {
+      "idle": "Inaktiv",
+      "listening": "Hört zu",
+      "thinking": "Denkt nach",
+      "working": "Arbeitet",
+      "searching": "Sucht",
+      "waiting": "Wartet auf dich",
+      "done": "Fertig",
+      "error": "Fehler",
+      "sleeping": "Schläft",
+      "happy": "Fröhlich",
+      "celebrate": "Feiert",
+      "confused": "Verwirrt",
+      "surprised": "Überrascht",
+      "sad": "Traurig",
+      "angry": "Wütend",
+      "love": "Fan",
+      "shy": "Schüchtern",
+      "coding": "Programmiert"
     }
   }
 }

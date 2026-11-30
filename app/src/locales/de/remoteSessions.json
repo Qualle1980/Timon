@@ -1,0 +1,23 @@
+{
+  "remoteSessions": {
+    "title": "Remote-Sitzungen",
+    "introBefore": "Die ausgestellten Remote-API-Token, ob aktiv oder nicht. Widerrufe eines mit",
+    "introAfter": "und den Hauptzugangsdaten.",
+    "column": {
+      "client": "Client",
+      "id": "ID",
+      "issued": "Ausgestellt",
+      "expires": "Läuft ab",
+      "state": "Status",
+      "calls": "Aufrufe",
+      "lastCall": "Letzter Aufruf",
+      "recent": "Kürzlich"
+    },
+    "state": {
+      "active": "aktiv",
+      "expired": "abgelaufen",
+      "revoked": "widerrufen"
+    },
+    "empty": "Keine Token ausgestellt."
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "workflows": {
+    "builder": {
+      "variableName": "Name",
+      "onError": {
+        "fail": "Abbrechen",
+        "continue": "Fortfahren"
+      },
+      "overlap": {
+        "skip": "Überspringen",
+        "queue": "Einreihen",
+        "parallel": "Parallel ausführen"
+      },
+      "tokens": "{n} Tok.",
+      "undo": "Rückgängig (⌘Z)",
+      "redo": "Wiederholen (⇧⌘Z)"
+    }
+  }
+}
