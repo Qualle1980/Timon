@@ -1,0 +1,37 @@
+{
+  "chatCards": {
+    "mcpEmpty": "Keine MCP-Server vorhanden. Füge welche hinzu unter",
+    "mcpExternalToggle": "Deaktiviere den Server, um ihn mit --disallowedTools zu verbieten",
+    "skillsEmpty": "Keine Skills installiert. Erstelle einen unter",
+    "toolError": "Fehler",
+    "toolInterrupted": "unterbrochen",
+    "toolInterruptedLabel": "{label} (unterbrochen)",
+    "thinking": "denkt nach"
+  },
+  "composerUsage": {
+    "commandBadge": "cmd",
+    "now": "jetzt",
+    "days": "{d} T.",
+    "daysHours": "{d} T. {h} Std.",
+    "hours": "{h} Std.",
+    "hoursMinutes": "{h} Std. {m} Min.",
+    "minutes": "{m} Min.",
+    "status": {
+      "ok": "ok",
+      "nearLimit": "fast am Limit",
+      "blocked": "blockiert"
+    },
+    "cap": {
+      "fiveHour": "5-Std.-Limit",
+      "fiveHourTitle": "Rollierendes 5-Stunden-Abolimit",
+      "sevenDay": "7-Tage-Limit",
+      "sevenDayTitle": "Rollierendes 7-Tage-Abolimit",
+      "monthly": "Monatslimit",
+      "monthlyTitle": "Monatliches Kontingent für Premium-Anfragen"
+    },
+    "capLabel": "{cap}:",
+    "reset": "Zurücksetzung {when}",
+    "overage": "Mehrverbrauch:",
+    "overageTitle": "Diesen Monat verbrauchtes Zusatzkontingent: {used} von {limit} {currency}"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "computerIndicator": {
+    "title": "Ein Agent steuert deinen Computer",
+    "stoppedTitle": "Die Computersteuerung ist gestoppt",
+    "stop": "Stoppen",
+    "resume": "Fortsetzen",
+    "stopFailed": "Der Agent konnte nicht gestoppt werden. Nutze das Notfall-Tastenkürzel oder beende Timon.",
+    "resumeFailed": "Die Computersteuerung konnte nicht fortgesetzt werden."
+  }
+}

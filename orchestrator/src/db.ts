@@ -6090,12 +6090,19 @@ export const dbApi = {
       prev, status, opts.blockedReason ?? null, opts.doneComment ?? prev?.done_comment ?? null,
       opts.blockedReason ? opts.blockedReasonCode ?? null : null,
     );
+    // Absent keeps the report, null clears it (U03a, upstream #193: the review cap
+    // blocked a root without a comment and erased its first-round handoff). A fresh
+    // attempt starts without the old report, so no stale verdict or sha is read.
+    const freshAttempt = g.status === 'PENDING' || g.status === 'IN_PROGRESS';
+    const doneComment = opts.doneComment !== undefined
+      ? opts.doneComment
+      : freshAttempt ? null : prev?.done_comment ?? null;
     updateTaskStatusStmt.run(
       g.status,
       Date.now(),
       g.blockedReason,
       g.blockedReason ? encodeDaemonMessage(g.blockedReasonCode, redactText) : null,
-      opts.doneComment ?? null,
+      doneComment,
       0,
       id,
     );
