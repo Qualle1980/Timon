@@ -1,4 +1,5 @@
 import { configuredVaultMcpServer, configuredVaultRoot } from './vault-root.js';
+import { formatRule, readRulesStep, vaultLayout, writeTargets } from './vault-layout.js';
 import { listMcp } from './mcp.js';
 import { externalConnectorsToCut } from './mcp-least-privilege.js';
 import { initializeTeamOnboarding, readTeamState } from './onboarding-team-state.js';
@@ -85,6 +86,9 @@ function buildLibrarianInput(missionId: string, projectSlug: string | null): str
   const m = dbApi.getMission(missionId);
   const agent = m?.agent_name ?? '?';
   const task = m?.task_id ? dbApi.getTask(m.task_id) : null;
+  let cwd = VAULT_CWD;
+  try { cwd = loadConfig(LIBRARIAN_NAME).cwd || VAULT_CWD; } catch { /* not seeded: the configured vault */ }
+  const layout = vaultLayout(cwd);
   return [
     `# Post-mortem doc — mission ${missionId}`,
     ``,
@@ -94,19 +98,16 @@ function buildLibrarianInput(missionId: string, projectSlug: string | null): str
     task ? `**Task**: \`${task.id}\` (type \`${task.type}\` — ${task.title})` : `**Task**: (conversational chat)`,
     ``,
     `## What you must do`,
-    `1. Read \`vault/CLAUDE.md\` at the root of the vault (content rules, front matter, cross-linking).`,
+    `1. ${readRulesStep(layout)}`,
     `2. Get the mission details through the TIMON API:`,
     `   - \`GET /api/missions/${missionId}\` (conversation log, without the per-token lines) — use \`curl ${apiBaseUrl()}\` on the host, or the \`timon\` MCP tools.`,
     `3. Identify (a) decisions taken, (b) pitfalls met / bugs solved, (c) reusable patterns. **Ignore** anything derivable from \`git log\` or the code itself.`,
     `4. Write:`,
-    projectSlug
-      ? `   - If the lesson is specific to \`${projectSlug}\` → in \`wiki/projects/${projectSlug}/\` (update \`_index.md\` or create a dedicated note).`
-      : `   - No project slug — write only if the lesson is clearly cross-cutting (\`wiki/topics/\`).`,
-    `   - If the lesson is cross-cutting (a concept reusable outside the project) → \`wiki/topics/<topic>.md\` + a link from the project note where relevant.`,
+    ...writeTargets(layout, projectSlug),
     `5. **If you judge there is nothing useful to document** (trivial mission, already documented, nothing surprising), finish WITHOUT writing. Log your decision in the done_comment of your task (if you have one) or in your final answer.`,
     ``,
     `## Hard rules`,
-    `- Follow the vault/CLAUDE.md format (front matter, language, topic-first, \`[[name]]\` cross-linking).`,
+    formatRule(layout),
     `- Never write a code recap or an activity summary — that information lives in git + the TIMON events.`,
     `- Prefer 1 short, actionable note over a long dump.`,
     `- No speculative writing: if you have no concrete lesson to record, leave.`,
@@ -199,7 +200,7 @@ In both cases: extract the useful lessons into the vault, or write nothing if no
 - You **never** touch the application code of any project. You run no build, no tests, no git.
 
 ## Source of truth for the vault rules
-\`vault/CLAUDE.md\` (at the root of your cwd, in \`vault/\`). Read it at the start of **every** mission — the rules can change.
+The rules file your task names (usually \`vault/CLAUDE.md\`; a plain vault as cwd may use another one, or none). Read it at the start of **every** mission — the rules can change. The paths in your task describe the vault's real layout and win over this prompt.
 
 ## What to extract
 - **Decisions**: non-obvious choices made during the mission, with their motivation (\`Why:\`).
@@ -212,9 +213,9 @@ In both cases: extract the useful lessons into the vault, or write nothing if no
 - Hypotheses or guesses: only what was concretely observed.
 
 ## Format
-- Markdown note with a front matter that follows \`vault/CLAUDE.md\`.
-- Language: the one \`vault/CLAUDE.md\` prescribes (the user's vault).
-- Topic-first: before writing into \`wiki/projects/<slug>/\`, scan \`wiki/topics/\` for an existing cross-cutting concept — link rather than duplicate.
+- Markdown note with a front matter that follows the vault rules.
+- Language: the one the vault rules prescribe (the user's vault).
+- Topic-first: before writing a project note, scan the cross-cutting notes for an existing concept — link rather than duplicate.
 - Systematic cross-linking with \`[[name]]\`.
 
 ## Output
