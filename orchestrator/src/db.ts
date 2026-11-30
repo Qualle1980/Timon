@@ -3460,6 +3460,9 @@ const countBlindQuotaDeathStmt = db.prepare(
 );
 // Holds a requeued task back without ever bringing it forward, like the backoff
 // of `requeueInterruptedStmt`.
+const setTaskQuotaResetsAtStmt = db.prepare(
+  `UPDATE tasks SET quota_resets_at = ? WHERE id = ? AND status = 'BLOCKED'`,
+);
 const deferTaskStmt = db.prepare(
   `UPDATE tasks SET scheduled_at = max(COALESCE(scheduled_at, 0), ?), updated_at = ? WHERE id = ?`,
 );
@@ -6090,12 +6093,19 @@ export const dbApi = {
       prev, status, opts.blockedReason ?? null, opts.doneComment ?? prev?.done_comment ?? null,
       opts.blockedReason ? opts.blockedReasonCode ?? null : null,
     );
+    // Absent keeps the report, null clears it (U03a, upstream #193: the review cap
+    // blocked a root without a comment and erased its first-round handoff). A fresh
+    // attempt starts without the old report, so no stale verdict or sha is read.
+    const freshAttempt = g.status === 'PENDING' || g.status === 'IN_PROGRESS';
+    const doneComment = opts.doneComment !== undefined
+      ? opts.doneComment
+      : freshAttempt ? null : prev?.done_comment ?? null;
     updateTaskStatusStmt.run(
       g.status,
       Date.now(),
       g.blockedReason,
       g.blockedReason ? encodeDaemonMessage(g.blockedReasonCode, redactText) : null,
-      opts.doneComment ?? null,
+      doneComment,
       0,
       id,
     );
@@ -6554,7 +6564,7 @@ export const dbApi = {
       // Exponential backoff: replaying a task the instant its mission died
       // hammers a backend that fails in 300 ms (night of 2026-09-01, three
       // respawns in three minutes).
-      requeueInterruptedStmt.run(Date.now() + requeueBackoffMs(attempt), Date.now(), id);
+      requeueInterruptedStmt.run(Date.now() + requeueBackoffMs(attempt, id), Date.now(), id);
       publishTaskDiff(prev);
       return 'requeued';
     }
@@ -6588,6 +6598,10 @@ export const dbApi = {
   },
   /** Postpones dispatch until `until` at the earliest, never earlier than a
    *  date already set. */
+  /** Moves the announced reopening of a BLOCKED task (a later exact reset); `updated_at` is kept, the backoff counts from the block. */
+  setTaskQuotaResetsAt(id: string, at: number): void {
+    setTaskQuotaResetsAtStmt.run(at, id);
+  },
   deferTask(id: string, until: number): void {
     deferTaskStmt.run(until, Date.now(), id);
   },

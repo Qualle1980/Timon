@@ -87,6 +87,12 @@ export type DoctorReport = {
   edition: string;
   timonHome: string;
   configFile: { path: string; present: boolean };
+  /**
+   * The vault's master key file (P22 S7): POSIX mode, or on Windows its ACL.
+   * `not-checked` when this process did not probe it. Optional: older daemons
+   * do not send it.
+   */
+  secretKey?: { state: 'ok' | 'insecure' | 'unverified' | 'absent' | 'not-checked'; path: string; detail: string; refused?: boolean };
   binaries: BinaryReport[];
   /** Whether the user is signed in, for the providers that can tell (C4). */
   auth: ProviderAuthReport[];

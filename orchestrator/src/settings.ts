@@ -27,6 +27,8 @@ import { dbApi } from './db.js';
 import { config } from './config/load.js';
 import { memoryPresetSettings, resourceMemoryInfo } from './resource-memory-presets.js';
 import { BROWSER_HOST_SETTING } from './host/browser-host-service.js';
+import { setRetryJitterGate } from './retry-jitter.js';
+import { setKeyAclCheckGate } from './secrets/key-acl-gate.js';
 
 export type SettingType = 'bool' | 'int' | 'float' | 'string';
 
@@ -213,6 +215,19 @@ export const SETTINGS: SettingDef[] = [
     description: "Optional ceiling of input+output tokens for a root task. 0 = off. Unknown "
       + "token usage never counts as 0 and never blocks.",
     advanced: true, min: 0 },
+  // ── P22, off by default ───────────────────────────────────────────────
+  { key: 'TIMON_RETRY_JITTER', type: 'bool', default: false, group: 'Missions',
+    label: 'Spread retry waits',
+    description: "Stretches each task's requeue backoff, turn replay and quota reopening by a fixed "
+      + "per-task amount (up to +20 %, reopening up to +3 min), so tasks stopped together do not "
+      + "all come back on the same second. Never shortens a wait. Off: the exact waits as before.",
+    advanced: true },
+  { key: 'TIMON_SECRET_KEY_ACL_CHECK', type: 'bool', default: false, group: 'Permissions',
+    label: 'Check the secret key file ACL (Windows)',
+    description: "On Windows, reads the vault key file's ACL before using it and refuses the key "
+      + "when another account is allowed to read it (an unreadable ACL is only warned). "
+      + "Costs one PowerShell call per key read. Off: not checked, as before.",
+    advanced: true },
 
   // ── LLM fallback (exhausted quota) ────────────────────────────────────
   // A single fallback backend for all of TIMON: when a series of tasks runs
@@ -927,3 +942,8 @@ export function setSetting(key: string, raw: string | null): { ok: true } | { ok
 export function settingGroups(): string[] {
   return [...new Set(SETTINGS.filter((s) => !s.hidden).map((s) => s.group))];
 }
+
+// P22: the retry jitter and the key-file ACL check read their switch here, at
+// call time, so a value changed in the settings applies without a restart.
+setRetryJitterGate(() => settingBool('TIMON_RETRY_JITTER'));
+setKeyAclCheckGate(() => settingBool('TIMON_SECRET_KEY_ACL_CHECK'));

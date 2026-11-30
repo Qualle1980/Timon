@@ -19,7 +19,7 @@
 import { CRASH_LOOP_HARD_CEILING, MAX_SYSTEM_REQUEUES, type TaskRow } from './db.js';
 import { countsTowardCrashLoop, requeueBackoffMs, toInterruptionReason } from './interruption.js';
 
-type TaskState = Pick<TaskRow, 'status' | 'interrupted_reason' | 'requeue_count'>;
+type TaskState = Pick<TaskRow, 'id' | 'status' | 'interrupted_reason' | 'requeue_count'>;
 
 /** The fields of a task update that change what the next attempt runs on. */
 export type RequeueCorrection = {
@@ -68,5 +68,5 @@ export function agentRequeueRefusal(task: TaskState, correction: boolean): strin
 
 /** How long an agent's requeue of this task waits before dispatch. */
 export function agentRequeueDelayMs(task: TaskState): number {
-  return diedOfSystemCause(task) ? requeueBackoffMs(Math.max(1, task.requeue_count ?? 0)) : 0;
+  return diedOfSystemCause(task) ? requeueBackoffMs(Math.max(1, task.requeue_count ?? 0), task.id) : 0;
 }

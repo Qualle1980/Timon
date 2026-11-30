@@ -45,6 +45,7 @@
       "confirm": "Passwort bestätigen",
       "mismatch": "Die beiden Passwörter stimmen nicht überein.",
       "tooShort": "Mindestens {min} Zeichen.",
+      "offlineCommand": "Kein Internet? Erstelle das Konto in einem Terminal auf diesem Rechner:",
       "create": "Mein Konto erstellen",
       "privacy": "Dein Konto und dein Passwort bleiben auf diesem Computer. Deine E-Mail-Adresse und ihre Codes laufen über unseren Server, der sie dir per E-Mail schickt. Anonyme Nutzungsstatistiken werden nur geteilt, wenn das Teilen eingeschaltet wurde."
     },
@@ -71,7 +72,10 @@
       },
       "legal": "Wenn du fortfährst, akzeptierst du die {terms} und nimmst die {privacy} zur Kenntnis.",
       "terms": "Nutzungsbedingungen",
-      "privacy": "Datenschutzerklärung"
+      "privacy": "Datenschutzerklärung",
+      "telemetry": "Timon sendet anonyme Nutzungsstatistiken. {turnOff}",
+      "telemetryTurnOff": "Deaktivieren",
+      "telemetryOff": "Nutzungsstatistiken sind deaktiviert. Aktiviere sie wieder unter {settingsPath}."
     },
     "profile": {
       "title": "Was führt dich hierher?",

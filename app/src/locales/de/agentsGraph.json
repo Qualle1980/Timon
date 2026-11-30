@@ -1,0 +1,11 @@
+{
+  "agentsPage": {
+    "graph": {
+      "workspace": "Arbeitsbereich",
+      "readout": "{nodes, plural, one {# Knoten} other {# Knoten}} · {edges, plural, one {# Kante} other {# Kanten}} · {subagents, plural, one {# Sub-Agent} other {# Sub-Agenten}}",
+      "readoutIdle": "Knotengraph",
+      "newTask": "Neue Aufgabe",
+      "newAgent": "Neuer Agent"
+    }
+  }
+}
