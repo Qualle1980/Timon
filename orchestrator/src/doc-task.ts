@@ -27,6 +27,7 @@ import { taskProjectSlug } from './task-project.js';
 import { agentDir } from './paths.js';
 import { apiBaseUrl } from './api-url.js';
 import { pendingLanding } from './chain-landing.js';
+import { formatRule, readRulesStep, vaultLayout, writeTargets, type VaultLayout } from './vault-layout.js';
 
 /** The name the librarian used to be REQUIRED to carry. Kept as a last
  *  resort for installs whose librarian predates roles. */
@@ -80,7 +81,7 @@ function hasDocTask(taskId: string): boolean {
   return false;
 }
 
-function buildDocDescription(task: TaskRow, projectSlug: string | null): string {
+export function buildDocDescription(task: TaskRow, projectSlug: string | null, layout: VaultLayout): string {
   const lines: string[] = [
     `# Post-task documentation — ${task.title}`,
     ``,
@@ -94,22 +95,20 @@ function buildDocDescription(task: TaskRow, projectSlug: string | null): string 
   lines.push(
     ``,
     `## What you must do`,
-    `1. Read \`vault/CLAUDE.md\` (vault rules: front matter, cross-linking, language) and check with \`ls vault/\` that you are at the root of the vault repo.`,
+    `1. ${readRulesStep(layout)}`,
     `2. Get the details of the parent mission through the \`timon\` MCP tools or`,
     `   \`GET ${apiBaseUrl()}/api/tasks/${task.id}\` + related missions.`,
     `3. Identify: (a) non-obvious decisions, (b) pitfalls/bugs, (c) reusable patterns.`,
     `   **Ignore** anything derivable from \`git log\` or the source code.`,
     `   Note: for a \`chore\` or \`research\` task, it is normal that nothing deserves recording — leave cleanly without writing if so.`,
-    `4. Write into the vault — **every path is prefixed with \`vault/\`** (your cwd is the repo root,`,
-    `   the vault is in \`vault/\`; without that prefix you create a ghost tree outside the sync):`,
-    projectSlug
-      ? `   - Project-specific lessons → \`vault/wiki/projects/${projectSlug}/\` (update \`_index.md\` or create a dedicated note).`
-      : `   - No project slug — write only if the lesson is clearly cross-cutting (\`vault/wiki/topics/\`).`,
-    `   - Cross-cutting lessons → \`vault/wiki/topics/<topic>.md\` + a link from the project note where relevant.`,
+    layout.prefix
+      ? `4. Write into the vault — **every path is prefixed with \`${layout.prefix}\`** (your cwd is the repo root, the vault is in \`${layout.prefix}\`; without that prefix you create a ghost tree outside the sync):`
+      : `4. Write into the vault — your cwd IS the vault root:`,
+    ...writeTargets(layout, projectSlug),
     `5. **If nothing is useful** → finish without writing, and say why in your done_comment.`,
     ``,
     `## Hard rules`,
-    `- Follow the vault/CLAUDE.md format (front matter, language, topic-first, \`[[name]]\` cross-linking).`,
+    formatRule(layout),
     `- No code recap nor activity summary (git log + TIMON events do that).`,
     `- 1 short, actionable note > 3 vague notes.`,
     `- No speculative writing: if you have no concrete lesson, leave.`,
@@ -179,7 +178,10 @@ export async function maybeCreateDocTask(task: TaskRow): Promise<void> {
   }
 
   const docTaskId = randomUUID();
-  const description = buildDocDescription(task, projectSlug);
+  // The librarian writes in its own cwd: describe THAT vault's layout.
+  let librarianCwd: string | undefined;
+  try { librarianCwd = loadConfig(librarian).cwd; } catch { librarianCwd = undefined; }
+  const description = buildDocDescription(task, projectSlug, vaultLayout(librarianCwd));
 
   // timon-task is injected in extra_skills so that the librarian can
   // close its task with `timon task done`. The librarian agent does not have this
