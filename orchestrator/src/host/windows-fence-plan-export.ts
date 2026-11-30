@@ -12,6 +12,7 @@ import { planProvision, type ProvisionConfig, type ProvisionFacts, type Provisio
 
 /** Marker path: throwaway scripts replace it with a directory under the process temp root. */
 export const THROWAWAY_ROOT_MARKER = '__THROWAWAY_ROOT__';
+export const TIMON_HOME_MARKER = '__TIMON_HOME__';
 
 export const DEFAULT_PLAN_FACTS: ProvisionFacts = {
   timonUserCount: 1,
@@ -19,7 +20,8 @@ export const DEFAULT_PLAN_FACTS: ProvisionFacts = {
 };
 
 export const DEFAULT_PLAN_CONFIG: ProvisionConfig = {
-  protectedPaths: ['D:\\TimonHome'],
+  // The scripts replace the marker with -TimonHome (the real Timon home of this PC).
+  protectedPaths: [TIMON_HOME_MARKER],
   workersRoot: 'D:\\TimonWorkers',
   launcherPath: 'C:\\Program Files\\Timon\\winfence\\timon-winfence.exe',
   operatorSid: '$operator',

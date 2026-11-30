@@ -47,6 +47,7 @@ if (-not $PlanPath) { $PlanPath = Join-Path $ScriptDir 'plan-steps.json' }
 $ForbiddenWriteAceSids = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545')
 $ForbiddenWriteAceNames = @('Everyone', 'Authenticated Users', 'Users')
 $ThrowawayRootMarker = '__THROWAWAY_ROOT__'
+$TimonHomeMarker = '__TIMON_HOME__'
 
 function Get-ThrowawayRoot {
   # Not under the operator's profile: the slot accounts cannot traverse it.
@@ -55,7 +56,8 @@ function Get-ThrowawayRoot {
 
 function Expand-PlanPath([string]$Path, [string]$ThrowawayRoot) {
   if ([string]::IsNullOrEmpty($Path)) { return $Path }
-  return $Path.Replace($ThrowawayRootMarker, $ThrowawayRoot)
+  # The plan names the Timon home by a marker: the real one is -TimonHome.
+  return $Path.Replace($ThrowawayRootMarker, $ThrowawayRoot).Replace($TimonHomeMarker, $TimonHome)
 }
 
 function Assert-WriteAcesSafe {
@@ -334,6 +336,11 @@ function Invoke-ProvisionApply {
       'register-task' {
         $account = [string]$step.account
         $taskName = "TimonWinfence-$($step.slot)"
+        # Never take over a task of other accounts (the throwaway plan uses the same names).
+        $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        if ($existing -and ([string]$existing.Principal.UserId -split '\\')[-1] -ne $account) {
+          throw "task $taskName runs as $($existing.Principal.UserId), not $account - remove that setup first (uninstall-winfence.ps1)"
+        }
         if (-not (Test-Path -LiteralPath $launcherPath)) {
           # The launcher goes where only administrators write (Program Files inherits that).
           New-Item -ItemType Directory -Path (Split-Path -Parent $launcherPath) -Force | Out-Null
@@ -439,7 +446,7 @@ function Invoke-ProvisionApply {
           slots          = $slots
           launcher       = @{ path = $launcherPath; sha256 = (Get-FileSha256 $launcherPath) }
           policy         = @{ path = $policyDir; sha256 = $policySha }
-          protectedPaths = @($Bundle.config.protectedPaths)
+          protectedPaths = @($Bundle.config.protectedPaths | ForEach-Object { Expand-PlanPath ([string]$_) $ThrowawayRoot })
           # ToArray: @() over a generic List inside a hashtable literal throws in PowerShell 5.1.
           acls           = $aclRecords.ToArray()
           createdAt      = (Get-Date).ToUniversalTime().ToString('o')

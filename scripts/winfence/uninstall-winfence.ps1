@@ -26,7 +26,9 @@ param(
   [switch]$Apply,
   [switch]$Throwaway,
   [string]$TimonHome = $(if ($env:TIMON_HOME) { $env:TIMON_HOME } else { Join-Path $env:USERPROFILE '.timon' }),
-  [string]$PlanPath = ''
+  [string]$PlanPath = '',
+  # Keep the deny on the data drives even when the group empties (real slots follow; icacls on a full drive takes hours).
+  [switch]$KeepDriveDeny
 )
 
 Set-StrictMode -Version Latest
@@ -37,6 +39,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $PlanPath) { $PlanPath = Join-Path $ScriptDir 'plan-steps.json' }
 
 $ThrowawayRootMarker = '__THROWAWAY_ROOT__'
+$TimonHomeMarker = '__TIMON_HOME__'
 
 function Get-ThrowawayRoot {
   # Same place as provision-winfence.ps1: not under the operator's profile.
@@ -45,7 +48,7 @@ function Get-ThrowawayRoot {
 
 function Expand-PlanPath([string]$Path, [string]$ThrowawayRoot) {
   if ([string]::IsNullOrEmpty($Path)) { return $Path }
-  return $Path.Replace($ThrowawayRootMarker, $ThrowawayRoot)
+  return $Path.Replace($ThrowawayRootMarker, $ThrowawayRoot).Replace($TimonHomeMarker, $TimonHome)
 }
 
 function Test-IsAdministrator {
@@ -73,6 +76,8 @@ function Assert-ManifestMatchesLive {
   foreach ($slot in $Manifest.slots) {
     $user = Get-LocalUser -Name $slot.account -ErrorAction SilentlyContinue
     if (-not $user) {
+      # A run that stopped half way marked the manifest removed first: the rest may continue.
+      if ($Manifest.PSObject.Properties['status'] -and $Manifest.status -eq 'removed') { continue }
       throw "uninstall refused: manifest account $($slot.account) is missing on the machine"
     }
     if ($slot.sid -and $user.SID.Value -ne $slot.sid) {
@@ -129,7 +134,11 @@ function Invoke-ReverseStep {
       } else { $null }
       if (-not $taskName) { $taskName = "TimonWinfence-$($Step.slot)" }
       $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-      if ($task) {
+      # Throwaway and real slots share task names: only remove the task this plan's account owns.
+      $owner = if ($task) { [string]$task.Principal.UserId } else { '' }
+      if ($task -and ($owner -split '\\')[-1] -ne [string]$Step.account) {
+        Write-Host "Kept scheduled task $taskName (runs as $owner, not $($Step.account))"
+      } elseif ($task) {
         Disable-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
         Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
         Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
@@ -180,8 +189,14 @@ function Invoke-ReverseStep {
       if ($sid) {
         Get-CimInstance -ClassName Win32_UserProfile -Filter "SID='$sid'" -ErrorAction SilentlyContinue |
           ForEach-Object {
-            $_.Delete()
-            Write-Host "Removed profile for SID $sid"
+            # A CimInstance has no Delete(); Remove-CimInstance deletes the profile folder and hive.
+            # Windows keeps a batch logon's hive loaded for a while: then the profile goes after a restart.
+            try {
+              $_ | Remove-CimInstance -ErrorAction Stop
+              Write-Host "Removed profile for SID $sid"
+            } catch {
+              Write-Warning "Profile $($_.TargetObject.LocalPath) for SID $sid is still loaded - restart, then: Get-CimInstance Win32_UserProfile -Filter `"SID='$sid'`" | Remove-CimInstance"
+            }
           }
       }
     }
@@ -255,7 +270,9 @@ foreach ($step in $reverseSteps) {
 # The drive deny stays while any worker account (test or real) is left in the group.
 if (Get-LocalGroup -Name $FenceDenyGroup -ErrorAction SilentlyContinue) {
   $left = @(Get-LocalGroupMember -Group $FenceDenyGroup -ErrorAction SilentlyContinue | Where-Object { $_.ObjectClass -eq 'Benutzer' -or $_.ObjectClass -eq 'User' })
-  if ($left.Count -eq 0) {
+  if ($left.Count -eq 0 -and $KeepDriveDeny) {
+    Write-Host "$FenceDenyGroup is empty; -KeepDriveDeny: the group and the drive deny stay"
+  } elseif ($left.Count -eq 0) {
     Set-FenceDriveDeny -Remove
     Remove-LocalGroup -Name $FenceDenyGroup
     Write-Host "Removed local group $FenceDenyGroup"
@@ -275,7 +292,12 @@ if ($Throwaway -and (Test-Path -LiteralPath $throwawayRoot)) {
   Write-Host "Removed throwaway root $throwawayRoot"
 }
 $launcher = if ($manifest -and $manifest.launcher) { [string]$manifest.launcher.path } else { '' }
-if ($launcher -and (Test-Path -LiteralPath $launcher)) {
+# Throwaway and real slots share the launcher: keep it while another slot task still starts it.
+$users = @(Get-ScheduledTask -TaskName 'TimonWinfence-*' -ErrorAction SilentlyContinue |
+  Where-Object { @($_.Actions | Where-Object { "$($_.Execute)".Trim('"') -eq $launcher }).Count -gt 0 })
+if ($launcher -and $users.Count -gt 0) {
+  Write-Host "Kept launcher $launcher (still used by $(($users | ForEach-Object { $_.TaskName }) -join ', '))"
+} elseif ($launcher -and (Test-Path -LiteralPath $launcher)) {
   Remove-Item -LiteralPath $launcher -Force
   Write-Host "Removed launcher $launcher"
 }

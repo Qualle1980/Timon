@@ -3,7 +3,7 @@
   "default": {
     "config": {
       "protectedPaths": [
-        "D:\\TimonHome"
+        "__TIMON_HOME__"
       ],
       "workersRoot": "D:\\TimonWorkers",
       "launcherPath": "C:\\Program Files\\Timon\\winfence\\timon-winfence.exe",
@@ -170,7 +170,7 @@
       {
         "id": "acl-protected-0",
         "kind": "set-acl",
-        "path": "D:\\TimonHome",
+        "path": "__TIMON_HOME__",
         "writeAces": [
           {
             "sid": "$operator"
