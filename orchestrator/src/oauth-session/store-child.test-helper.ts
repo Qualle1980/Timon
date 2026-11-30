@@ -4,10 +4,12 @@
  *
  * Env: TIMON_HOME, OAUTH_SESSION_DB, OAUTH_SESSION_STORE, OAUTH_SESSION_KEY,
  * OAUTH_SESSION_HOLDER, OAUTH_SESSION_COUNTER, OAUTH_SESSION_TTL_MS,
- * OAUTH_SESSION_HOLD_MS (how long to hold the lease after a mocked "exchange").
+ * OAUTH_SESSION_HOLD_MS (how long to hold the lease after a mocked "exchange"),
+ * OAUTH_SESSION_GO (optional start barrier: writes `<go>.ready-<holder>`, then
+ * waits for the file `<go>` before it tries the lease).
  */
 import Database from 'better-sqlite3';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createOAuthSessionStore } from './store.js';
 import { resolveMasterKey } from '../secrets/key.js';
@@ -32,6 +34,22 @@ const identity: SecretIdentity = { secretId: 'oauth_session_test', name: 'record
 const db = new Database(dbPath);
 db.pragma('busy_timeout = 5000');
 const sessions = createOAuthSessionStore(db, identity);
+
+// Start barrier (optional): say "ready", then wait for the parent's "go", so two
+// children race for the lease at the same moment instead of one finishing its
+// whole hold before the other has even loaded (a slow tsx start on CI).
+const goPath = process.env.OAUTH_SESSION_GO;
+if (goPath) {
+  writeFileSync(`${goPath}.ready-${holder}`, '');
+  const deadline = Date.now() + 30_000;
+  while (!existsSync(goPath)) {
+    if (Date.now() > deadline) {
+      console.error('no go signal within 30 s');
+      process.exit(3);
+    }
+    await sleep(5);
+  }
+}
 
 const won = sessions.acquireLease(storeName, key, holder, ttlMs);
 if (won) {

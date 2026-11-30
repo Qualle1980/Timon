@@ -95,11 +95,23 @@ test('two real child processes: exactly one mocked exchange under the lease (wro
   // Release the parent connection before the children race on the same file.
   db.close();
 
+  // Both children wait at a barrier until both have loaded: started one after the
+  // other, a slow start let a finish its 300 ms hold before b tried, and b then
+  // won the free lease too (CI #103, exits [0, 0]).
+  const goPath = join(dirname(dbPath), 'race-go');
+  envBase.OAUTH_SESSION_GO = goPath;
   const a = startChild('holder-a');
   const b = startChild('holder-b');
   // Subscribe to both exits before awaiting either: under load b may exit first,
   // and a listener attached after its 'exit' would wait forever.
-  const [[codeA], [codeB]] = await Promise.all([once(a, 'exit'), once(b, 'exit')]) as [[number | null], [number | null]];
+  const exited = Promise.all([once(a, 'exit'), once(b, 'exit')]) as Promise<[[number | null], [number | null]]>;
+  const deadline = Date.now() + 30_000;
+  while (!(existsSync(`${goPath}.ready-holder-a`) && existsSync(`${goPath}.ready-holder-b`))) {
+    assert.ok(Date.now() < deadline, 'children did not reach the start barrier within 30 s');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  writeFileSync(goPath, '');
+  const [[codeA], [codeB]] = await exited;
   const exits = [codeA, codeB].sort();
   // One winner (0), one loser (1).
   assert.deepEqual(exits, [0, 1], `exit codes a=${codeA} b=${codeB}`);
