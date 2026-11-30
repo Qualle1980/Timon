@@ -9,7 +9,10 @@ import { requestJson, triggerApi } from './api';
 import { isOperatorScript, type ScriptAction, type TriggerPublic } from './model';
 import { TriggerModal, TriggerModalTitle } from './modal';
 
-export type OperatorScriptState = 'ready' | 'used' | 'changed';
+export type OperatorScriptState = 'ready' | 'used' | 'changed' | 'scheduled';
+
+/** `once`: its next run. `schedule` (P16d-6, schedule triggers only): every run of its schedule. */
+export type OperatorApprovalKind = 'once' | 'schedule';
 
 type OperatorScripts = { scripts: Array<{ index: number; state: OperatorScriptState }> };
 
@@ -57,15 +60,18 @@ export function OperatorScriptDialog({ trigger, index, onClose, onChanged }: {
   async function allow(event: React.FormEvent) {
     event.preventDefault();
     if (!password || busy || !script) return;
+    // Which button sent the form: the password asked once serves either kind.
+    const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLElement | null;
+    const kind: OperatorApprovalKind = submitter?.dataset.kind === 'schedule' && trigger.source === 'schedule' ? 'schedule' : 'once';
     setBusy(true);
     // The script shown here is the one allowed: the daemon refuses if it changed meanwhile.
     const res = await requestJson<{ state: OperatorScriptState }>('POST', triggerApi(trigger.id, `operator-scripts/${index}`), {
-      password, expect: operatorScriptExpect(script),
+      password, expect: operatorScriptExpect(script), kind,
     });
     setBusy(false);
     setPassword('');
     if (!res.ok) { toast.error(res.error); return; }
-    toast.success(t('triggersPage.operatorScript.allowed'));
+    toast.success(t(kind === 'schedule' ? 'triggersPage.operatorScript.allowedSchedule' : 'triggersPage.operatorScript.allowed'));
     onChanged();
     onClose();
   }
@@ -131,7 +137,13 @@ export function OperatorScriptDialog({ trigger, index, onClose, onChanged }: {
             </Button>
           )}
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('triggersPage.operatorScript.close')}</Button>
-          <Button type="submit" size="sm" disabled={!password || busy || !script}>{t('triggersPage.operatorScript.allow')}</Button>
+          {trigger.source === 'schedule' && (
+            // A standing approval only for a schedule: nothing from outside fires it.
+            <Button type="submit" variant="outline" size="sm" disabled={!password || busy || !script} data-kind="schedule" data-testid="operator-script-allow-schedule">
+              {t('triggersPage.operatorScript.allowSchedule')}
+            </Button>
+          )}
+          <Button type="submit" size="sm" disabled={!password || busy || !script} data-kind="once">{t('triggersPage.operatorScript.allow')}</Button>
         </div>
       </form>
     </TriggerModal>

@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import express from 'express';
 import type { RequestAuth } from '../users/identity.js';
+import type { Host, HostFence } from '../host/types.js';
 
 const { dbApi } = await import('../db.js');
 const { agentDir } = await import('../paths.js');
@@ -219,4 +220,44 @@ test('an agent may propose a script node; only a person accepts it', async () =>
   const byPerson = await call('POST', `/api/workflows/${workflow}/proposals/${proposal.id}/accept`, 'admin');
   assert.equal(byPerson.status, 200, byPerson.body.error);
   assert.match(dbApi.getWorkflow(workflow)!.draft, /"script"/);
+});
+
+test('P16d-6: a fenced script node gives its fence slot back once per launch: after a run, a time limit and a start failure (wrong: the slot stayed taken)', async () => {
+  const { getHost, setHostForTest } = await import('../host/index.js');
+  const real = getHost();
+  const cases: Array<{ what: string; code: string; timeoutMs?: number; startFails?: boolean; status: string }> = [
+    { what: 'a run', code: 'console.log("{}")', status: 'completed' },
+    { what: 'a time limit', code: 'setTimeout(() => {}, 60000)', timeoutMs: 300, status: 'failed' },
+    { what: 'a start failure', code: '1', startFails: true, status: 'failed' },
+  ];
+  for (const { what, code, timeoutMs, startFails, status } of cases) {
+    const seen = { execs: 0, releases: 0 };
+    const fence: HostFence = {
+      mechanism: 'windows-account',
+      probe: () => ({ available: true, abi: 0 }),
+      wrap: (_policy, cmd, args) => ({ cmd, args: [...args] }),
+      witness: async () => ({ ran: true, status: 0, stderr: '' }),
+      release: () => { seen.releases += 1; },
+    };
+    const fake: Host = Object.create(real) as Host;
+    Object.assign(fake, {
+      fence,
+      execAsync: async (...call: Parameters<Host['execAsync']>) => {
+        seen.execs += 1;
+        if (startFails) throw new Error('spawn EAGAIN');
+        return real.execAsync(...call);
+      },
+    });
+    setHostForTest(fake);
+    try {
+      const node = { id: 'job', type: 'script', position: { x: 0, y: 0 }, config: { bin: process.execPath, args: ['-e', code], ...(timeoutMs ? { timeoutMs } : {}) } };
+      const def = definition([node]);
+      const done = await settle(createRun(seed(scripter.id, def, def), { trigger: { kind: 'manual' } }).id);
+      assert.equal(done.run.status, status, `${what}: ${done.node.error ?? ''}`);
+      assert.ok(seen.execs >= 1, `${what}: the node launched`);
+      assert.equal(seen.releases, seen.execs, `${what}: one release per launch`);
+    } finally {
+      setHostForTest(real);
+    }
+  }
 });

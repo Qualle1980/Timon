@@ -62,7 +62,7 @@ import {
   triggerDefinitionSchema, updateTriggerSchema, type TriggerAction, type TriggerDefinition, type TriggerSource,
 } from '../../triggers/schema.js';
 import { operatorRunNow, pinScripts, scriptApprovalState, scriptCwd } from '../../triggers/script-run.js';
-import { clearOperatorScript, forgetOperatorScripts, grantOperatorRun, operatorScriptFor, operatorScriptsOf, operatorState } from '../../triggers/operator-scripts.js';
+import { clearOperatorScript, forgetOperatorScripts, grantOperatorRun, grantOperatorSchedule, operatorScriptFor, operatorScriptsOf, operatorState, scheduleFingerprint } from '../../triggers/operator-scripts.js';
 import { verifyAccountPassword } from '../../users/password.js';
 import { checkThrottle, clearThrottle } from '../../users/login-throttle.js';
 import { noteAuthFailure, sendThrottled, testCredential, throttleKeys } from '../../users/throttle-http.js';
@@ -70,7 +70,7 @@ import { generateSecret } from '../../triggers/signature.js';
 import { runTriggerTest } from '../../triggers/test-run.js';
 import {
   deleteTrigger, getScriptPins, getTriggerRow, insertTrigger, listDeliveries, listTriggerRows, parseTrigger,
-  setScriptPins, setTriggerOutboundSecret, setTriggerSecret, updateTriggerRow, type ScriptPin, type TriggerRow,
+  setScriptPins, setTriggerOutboundSecret, setTriggerSecret, updateTriggerRow, type ScriptPin, type Trigger, type TriggerRow,
 } from '../../triggers/store.js';
 import { unauthenticatedHooksPossible } from '../../triggers/webhook.js';
 import { apiError, type ApiErrorBody } from '../../api-error.js';
@@ -112,6 +112,8 @@ const OPERATOR_BODY = z.object({
     args: z.array(z.string().max(4096)).max(256).optional(),
     cwd: z.string().max(4096),
   }).strict(),
+  /** P16d-6: `schedule` allows every tick of a schedule trigger, bound to its cadence. */
+  kind: z.enum(['once', 'schedule']).default('once'),
 });
 
 function paramId(req: Request): string {
@@ -169,6 +171,8 @@ export function publicTrigger(row: TriggerRow) {
     script_approval: scriptApprovalOf(row),
     /** P16a F1: indices of the script actions marked as operator scripts (the badge); their approvals are read by a person only. */
     operator_script_actions: operatorScriptsOf(row.id).map((mark) => mark.action_index),
+    /** P16d-6: those of them allowed on the schedule (a standing approval), for their own badge. */
+    operator_schedule_actions: operatorScriptsOf(row.id).filter((mark) => mark.kind === 'schedule').map((mark) => mark.action_index),
     last_run_at: row.last_run_at,
     next_run_at: row.next_run_at,
     created_at: row.created_at,
@@ -797,7 +801,7 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
     }
     return true;
   };
-  const scriptActionAt = (req: Request, res: Response): { row: TriggerRow; index: number; action: Extract<TriggerAction, { type: 'script' }> } | null => {
+  const scriptActionAt = (req: Request, res: Response): { row: TriggerRow; trigger: Trigger; index: number; action: Extract<TriggerAction, { type: 'script' }> } | null => {
     const row = loadVisible(req, res);
     if (!row) return null;
     const trigger = parseTrigger(row);
@@ -808,22 +812,26 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
       res.status(400).json(apiError('trigger_operator_not_script', 'this action is not a script'));
       return null;
     }
-    return { row, index, action };
+    return { row, trigger, index, action };
   };
 
   app.get('/api/triggers/:id/operator-scripts', (req, res) => {
     if (!operatorCaller(req, res)) return;
     const row = loadVisible(req, res);
     if (!row) return;
-    const actions = parseTrigger(row)?.actions ?? [];
+    const trigger = parseTrigger(row);
+    const actions = trigger?.actions ?? [];
+    const scheduleFp = trigger ? scheduleFingerprint(trigger) : '';
     res.json({
       scripts: operatorScriptsOf(row.id).map((mark) => {
         const action = actions[mark.action_index];
         const now = action?.type === 'script' ? operatorRunNow(action) : null;
         return {
           index: mark.action_index,
-          // Its files rewritten since it was allowed (approved again or not): changed.
-          state: operatorState(mark, now && !('error' in now) ? now : null),
+          kind: mark.kind,
+          // Its files rewritten since it was allowed (approved again or not), or
+          // for a standing approval its schedule moved: changed.
+          state: operatorState(mark, now && !('error' in now) ? { ...now, scheduleFp } : null),
           granted_at: mark.granted_at,
           last_run_at: mark.last_run_at,
         };
@@ -841,6 +849,8 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
     if (!parsed.success) {
       if (parsed.error.issues.some((issue) => issue.path[0] === 'password')) {
         res.status(400).json(apiError('password_required', 'password required'));
+      } else if (parsed.error.issues.some((issue) => issue.path[0] === 'kind')) {
+        res.status(400).json(apiError('trigger_operator_kind_invalid', 'kind: once or schedule'));
       } else {
         res.status(400).json(apiError('trigger_operator_expect_required', 'say which script is allowed (command, args, folder)'));
       }
@@ -865,12 +875,23 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
       res.status(409).json(apiError('trigger_operator_script_changed', 'this script changed while it was being allowed; nothing was allowed'));
       return;
     }
+    // A standing approval only for a schedule: a webhook or an event is fired
+    // from outside, and must never run on the operator's account at will.
+    const kind = parsed.data.kind;
+    if (kind === 'schedule' && target.trigger.source !== 'schedule') {
+      res.status(400).json(apiError('trigger_operator_schedule_only', 'a standing approval is only for a schedule trigger; allow one run instead'));
+      return;
+    }
     // Bound to the files as they are now: rewritten later, the approval is void.
-    const now = operatorRunNow(target.action);
-    if ('error' in now) { res.status(400).json(apiError('trigger_script_pin_failed', now.error, { detail: now.error })); return; }
-    const mark = grantOperatorRun(target.row.id, target.index, now, session.id);
-    auditRequest(req, 'trigger.script.operator', `${target.row.id}#${target.index}`);
-    res.json({ index: target.index, state: operatorState(mark, now), trigger: publicTrigger(getTriggerRow(target.row.id)!) });
+    const run = operatorRunNow(target.action);
+    if ('error' in run) { res.status(400).json(apiError('trigger_script_pin_failed', run.error, { detail: run.error })); return; }
+    // And, standing, to the schedule as it is now: moved later, the approval is void.
+    const now = { ...run, scheduleFp: scheduleFingerprint(target.trigger) };
+    const mark = kind === 'schedule'
+      ? grantOperatorSchedule(target.row.id, target.index, now, session.id)
+      : grantOperatorRun(target.row.id, target.index, now, session.id);
+    auditRequest(req, kind === 'schedule' ? 'trigger.script.operator.schedule' : 'trigger.script.operator', `${target.row.id}#${target.index}`);
+    res.json({ index: target.index, kind: mark.kind, state: operatorState(mark, now), trigger: publicTrigger(getTriggerRow(target.row.id)!) });
   });
 
   app.delete('/api/triggers/:id/operator-scripts/:index', (req, res) => {

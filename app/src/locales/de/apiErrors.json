@@ -418,6 +418,8 @@
     "trigger_operator_not_script": "Diese Aktion ist kein Skript.",
     "trigger_operator_script_changed": "Dieses Skript wurde geändert, während du es erlaubt hast. Nichts wurde erlaubt: Öffne den Trigger erneut und prüfe das Skript.",
     "trigger_operator_expect_required": "Die Anfrage sagt nicht, welches Skript erlaubt werden soll. Lade die Seite neu und versuche es erneut.",
+    "trigger_operator_schedule_only": "Nur ein Zeitplan-Trigger kann für jeden Lauf erlaubt werden. Erlaube stattdessen einen Lauf.",
+    "trigger_operator_kind_invalid": "Die Anfrage verlangt eine unbekannte Art von Freigabe. Lade die Seite neu und versuche es erneut.",
     "trigger_test_invalid": "Dieser Test ist ungültig: {detail}",
     "routine_not_permitted": "Eine Routine öffnet Aufgaben, wofür die Freigabe {permission} erforderlich ist.",
     "backup_enable_failed": "Die Sicherung konnte nicht eingeschaltet werden: {detail}",

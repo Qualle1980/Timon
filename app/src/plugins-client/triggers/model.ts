@@ -90,6 +90,11 @@ export function isOperatorScript(trigger: Pick<TriggerPublic, 'operator_script_a
   return (trigger.operator_script_actions ?? []).includes(index);
 }
 
+/** P16d-6: whether that operator script is allowed at every run of its schedule (its own badge). */
+export function isScheduledOperatorScript(trigger: Pick<TriggerPublic, 'operator_schedule_actions'>, index: number): boolean {
+  return (trigger.operator_schedule_actions ?? []).includes(index);
+}
+
 export function needsScriptApproval(trigger: Pick<TriggerPublic, 'script_approval'>): boolean {
   return trigger.script_approval === 'unapproved' || trigger.script_approval === 'changed';
 }
@@ -114,6 +119,8 @@ export type TriggerPublic = {
   script_approval?: ScriptApproval | null;
   /** P16a F1: indices of the script actions marked as operator scripts; absent on an older daemon. */
   operator_script_actions?: number[];
+  /** P16d-6: those of them allowed at every run of the schedule; absent on an older daemon. */
+  operator_schedule_actions?: number[];
   last_run_at: number | null;
   next_run_at: number | null;
   created_at: number;
