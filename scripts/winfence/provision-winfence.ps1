@@ -281,6 +281,8 @@ function Invoke-ProvisionApply {
             Add-LocalGroupMember -Group $g -Member $account
           }
         }
+        # Denied on the operator's data drives (Set-FenceDriveDeny after the apply).
+        Add-FenceDenyMember -Account $account
         # Never Administrators or Remote Desktop Users (fence rule).
         foreach ($banned in @('Administrators', 'Remote Desktop Users')) {
           try { Remove-LocalGroupMember -Group $banned -Member $account -ErrorAction SilentlyContinue } catch { }
@@ -479,9 +481,17 @@ if ($Throwaway) {
 }
 
 Invoke-ProvisionApply -Bundle $bundle -ThrowawayRoot $throwawayRoot
+# Before any broker starts: the workers lose the drives every user may write by default.
+Set-FenceDriveDeny
 # The logon trigger fires at the next sign-in: start the brokers now.
 foreach ($slotId in @('w1', 'w2')) {
   $taskName = "TimonWinfence-$slotId"
-  if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { Start-ScheduledTask -TaskName $taskName }
+  if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+    # Restart, not just start: a broker already running keeps the logon token it
+    # had before the account joined timon-fence-deny, and its children inherit it
+    # (Lauf B: D:\ stayed writable until the brokers restarted).
+    Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    Start-ScheduledTask -TaskName $taskName
+  }
 }
 Write-Host 'Provision apply finished.'
