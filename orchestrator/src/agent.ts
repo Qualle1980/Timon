@@ -122,7 +122,7 @@ import {
   slotRefusalOf, watchFencedLaunch, wrapMissionLaunch,
   type MissionFenceOutcome,
 } from './resources.js';
-import { beginSlotLaunch, slotLaunchHome } from './slot-mission-home.js';
+import { beginSlotLaunch, slotLaunchCutsAccountConnectors, slotLaunchHome } from './slot-mission-home.js';
 import {
   fencePreflight, fenceRefusal, fenceRefusalInOutput, fenceRefusalMessage, fenceSuspicionMessage, launchFenceNeeds,
   pathlessRefusalIn, toolResultTexts, FENCE_SETTING, type FenceRefusal, type FenceSuspicion,
@@ -3016,7 +3016,9 @@ async function spawnTurn(args: {
     ...(backendCapabilities(backend.name).timonMcp ? {} : { timonMcp: false }),
     ...(readOnlyTools ? { readOnlyTools: true } : {}),
     ...(mcpConfinement.projectBrowser ? {} : { noBrowser: true }),
-    ...(generalOnlyTimon ? { onlyMissionMcp: true } : {}),
+    // P16d-11: as a worker account the CLI is signed in to the operator's account, whose connectors (a remote
+    // desktop tool among them) act as the operator, outside the fence. Timon's own servers still go with `--mcp-config`.
+    ...(generalOnlyTimon || slotLaunchCutsAccountConnectors(backend.name) ? { onlyMissionMcp: true } : {}),
     // The General needs none of the CLI's own prompt or the person's configuration: its tools are
     // Timon's MCP servers plus the read-only Read/Glob/Grep (Ahmad's global CLAUDE.md is private and stays out too).
     ...(leanLaunch ? { leanLaunch: true } : {}),

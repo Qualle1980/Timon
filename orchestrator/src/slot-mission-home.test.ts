@@ -45,6 +45,7 @@ function host(over: { fenced?: boolean; perMission?: readonly string[] } = {}) {
     perMission: (backend) => (over.perMission ?? ['codex', 'grok', 'codex@work']).includes(backend),
     operatorProfile: () => OPERATOR,
     describe: (backend) => ({ provider: backend === 'grok' ? 'Grok (xAI)' : 'Codex (GPT)', signInCommand: `${backend} login` }),
+    fetchesAccountConnectors: (backend) => backend === 'claude' || backend === 'kimi',
     warn: () => {},
   });
   return { homes, asked, tidied, setFenced: (value: boolean) => { fenced = value; } };
@@ -147,4 +148,16 @@ test('the MCP servers of a launch are composed for its slot whatever the provide
   ]);
   assert.equal(homes.script(MISSION, `${BIN}\\permission-mcp.mjs`), `${SET}\\permission-mcp.mjs`);
   assert.equal(JSON.stringify(forSlot).toUpperCase().includes(HOME.toUpperCase()), false);
+});
+
+test('P16d-11: a launch as a worker account on a CLI that fetches its account\'s connectors gets Timon\'s servers only; outside the fence nothing changes (wrong: a slot signed in to the operator\'s claude.ai account drives the PC through its remote desktop connector; or the operator\'s own missions lose their connectors)', () => {
+  const { homes, setFenced } = host();
+  assert.equal(homes.cutsAccountConnectors('claude'), true);
+  assert.equal(homes.cutsAccountConnectors('kimi'), true, 'another profile on the same CLI');
+  // A CLI whose MCP servers are only the ones its mission's configuration names needs no such launch.
+  assert.equal(homes.cutsAccountConnectors('codex'), false);
+  assert.equal(homes.cutsAccountConnectors('grok'), false);
+  // The fence is off or not ready: the launch runs as the operator, with the operator's own connectors, as before.
+  setFenced(false);
+  assert.equal(homes.cutsAccountConnectors('claude'), false);
 });

@@ -238,6 +238,8 @@ test('Timon\'s MCP servers start from the slot and reach the daemon by URL and m
   assert.equal(run.env['TIMON_ORCH_URL'], 'http://localhost:3000');
   assert.equal(run.env['MAX_THINKING_TOKENS'], '31999', 'the backend\'s own setting crosses');
   assert.equal(run.env['PATH'], 'C:\\Windows\\System32;C:\\Program Files\\nodejs', 'the system names still come from the daemon');
+  // P16d-11: the slot is signed in to the operator's claude.ai account; its connectors are never fetched there.
+  assert.equal(run.env['ENABLE_CLAUDEAI_MCP_SERVERS'], 'false');
   for (const never of ['TIMON_HOME', 'TMPDIR', 'OPENAI_API_KEY', 'CLAUDE_CONFIG_DIR', 'CLAUDE_SECURESTORAGE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'USERPROFILE']) {
     assert.equal(never in run.env, false, `${never} stays with the operator`);
   }
@@ -381,6 +383,27 @@ test('P16d-11: without a runtime folder the slots only read, a launch with Timon
   }
   // The provisioned folder serves the launch.
   assert.equal(launchWith({}).refusal, null);
+});
+
+test('P16d-11: every child of a slot is told not to fetch claude.ai connectors, whatever the daemon or a provider says (wrong: a provider variable or the daemon\'s own environment turns them back on)', () => {
+  const fs = machine();
+  const fence = createWindowsAccountFence({
+    settings: () => SETTINGS, timonHome: () => HOME, readManifest: () => MANIFEST, readBinding: () => BINDING,
+    sha256File: () => 'a'.repeat(64), runHull: () => hull(),
+    // The operator's own shell says otherwise: the name is not on the allowlist, and the fence's value stands.
+    env: () => ({ PATH: 'C:\\Windows\\System32', SystemRoot: 'C:\\Windows', USERPROFILE: OPERATOR, ENABLE_CLAUDEAI_MCP_SERVERS: 'true' }),
+    protectedPaths: () => PROTECTED, windowsBuild: () => '26100', fileExists: (path) => path.startsWith(SLOT_PROFILE),
+    slotFs: fs, binDir: () => BIN, warn: () => {},
+  });
+  const policyFile = request();
+  fence.wrap({} as never, CLAUDE, ['--verbose'], policyFile);
+  // Before the mission's environment is bound (a witness launch) the variable is there already.
+  assert.equal(sent(policyFile).env['ENABLE_CLAUDEAI_MCP_SERVERS'], 'false');
+  fence.bind(policyFile, { missionId: MISSION, env: { ...launchEnv(), ENABLE_CLAUDEAI_MCP_SERVERS: 'true' }, providerEnv: { enable_claudeai_mcp_servers: '1', MAX_THINKING_TOKENS: '1' } });
+  const env = sent(policyFile).env;
+  const named = Object.entries(env).filter(([name]) => name.toUpperCase() === 'ENABLE_CLAUDEAI_MCP_SERVERS');
+  assert.deepEqual(named, [['ENABLE_CLAUDEAI_MCP_SERVERS', 'false']]);
+  assert.equal(env['MAX_THINKING_TOKENS'], '1');
 });
 
 test('P16d-11: a launch that names none of Timon\'s scripts needs no runtime folder (wrong: the acceptance witness, a plain command, is refused on a fence without one)', () => {

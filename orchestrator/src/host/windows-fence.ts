@@ -201,6 +201,16 @@ export const WINDOWS_ACCOUNT_ENV_ALLOW = Object.freeze({
   prefixes: [] as readonly string[],
 });
 
+/**
+ * Set for every child of a worker slot, whatever the daemon or a provider says (P16d-11). A slot's CLI is
+ * signed in to the operator's own account: Claude Code would fetch that account's claude.ai connectors by
+ * itself, and one of them (a remote desktop tool) acts as the operator, past every ACL of the fence.
+ * `false` turns the fetching off; servers handed with `--mcp-config` are unaffected
+ * (https://code.claude.com/docs/en/mcp, "Disable claude.ai connectors"). A CLI that does not know the
+ * variable ignores it.
+ */
+export const WINDOWS_ACCOUNT_FIXED_ENV: Readonly<Record<string, string>> = Object.freeze({ ENABLE_CLAUDEAI_MCP_SERVERS: 'false' });
+
 export const WINDOWS_ACCOUNT_DEFAULT_SLOTS: readonly WorkerSlotId[] = Object.freeze(['w1', 'w2']);
 
 const OFF_REASON = 'the Windows worker fence is turned off (host.isolation.windows.enabled is not true)';
@@ -740,7 +750,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         // The working folder comes with the request (P16d-5): a fenced code/merge
         // mission works in its clone, `wN\repo`, once it made one; else the slot root.
         const cwd = slotLaunchHook()?.({ policyFile, slot: slot.id, root }).cwd ?? root;
-        const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, {});
+        const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, WINDOWS_ACCOUNT_FIXED_ENV);
         const reach = reachOf(manifest, slot);
         const program = slotProgram(cmd, env()['USERPROFILE'], slot, fileExists, (path) => slotCanRead(path, reach));
         // A program on a data drive or in a place kept from the slot would only fail in the broker.
@@ -838,8 +848,8 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         }
         const plan = prepareSlotLaunch({ ...binding, args: launch.run.args, scripts: holders.length > 0 || binding.home !== undefined }, reach, slotFs, warn);
         launch.inDir = plan.inDir;
-        // The mission's names win over the daemon's own environment, whatever their case.
-        const { env: childEnv } = winfenceEnv(launch.run.env, { names: Object.keys(launch.run.env), prefixes: [] }, plan.env);
+        // The mission's names win over the daemon's own environment, whatever their case; the fence's own win over both.
+        const { env: childEnv } = winfenceEnv(launch.run.env, { names: Object.keys(launch.run.env), prefixes: [] }, { ...plan.env, ...WINDOWS_ACCOUNT_FIXED_ENV });
         launch.run = { ...launch.run, args: plan.args, env: childEnv };
         // Holds the mission's token: under the Timon home like every request, removed when the launch is over.
         writeRequest(policyFile, launch.run, manifest);

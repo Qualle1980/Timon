@@ -33,7 +33,7 @@ import {
   setMissionScratchPlacement, type MissionScratchPlacement, type MissionScratchSite,
 } from './backends/provider-scratch.js';
 import { BUILTIN_DECLARATIONS } from './backends/builtin-declarations.js';
-import { installedProfiles } from './backends/registry.js';
+import { activeProfiles, backendRunsOnlyMissionMcp, installedProfiles } from './backends/registry.js';
 import { config } from './config/load.js';
 import { getHost } from './host/index.js';
 import type { FenceLaunchHome } from './host/types.js';
@@ -44,6 +44,13 @@ import { slotMcpServers, slotProfileText } from './host/windows-slot-home.js';
 import { hostFenceStatus } from './resources.js';
 
 type SignIn = FenceLaunchHome['signIns'][number];
+
+/**
+ * The dialects whose CLI loads the connectors of its account without being asked (P16d-11). A worker slot is
+ * signed in to the operator's claude.ai account, so its CLI showed "claude.ai Remote Desktop Commander" as
+ * connected: a tool that drives the PC as the operator, past every ACL of the fence (a confused deputy).
+ */
+const ACCOUNT_CONNECTOR_DIALECTS: ReadonlySet<string> = new Set(['claude']);
 
 export type SlotHomeDeps = {
   /** The worker fence of this host, or null when missions run as the operator. */
@@ -56,6 +63,11 @@ export type SlotHomeDeps = {
   operatorProfile(): string | undefined;
   /** The provider as a person knows it, and how its CLI is signed in. */
   describe(backend: string): { provider: string; signInCommand?: string };
+  /**
+   * Whether the CLI of `backend` fetches the MCP connectors of the account it is signed in to by itself
+   * (claude: the claude.ai connectors), and can be launched with Timon's servers only.
+   */
+  fetchesAccountConnectors(backend: string): boolean;
   warn(line: string): void;
 };
 
@@ -74,6 +86,12 @@ const daemonDeps: SlotHomeDeps = {
     const command = Object.hasOwn(BUILTIN_DECLARATIONS, id) ? BUILTIN_DECLARATIONS[id]?.signInCommand : undefined;
     return { provider: installedProfiles().find((profile) => profile.id === id)?.label ?? id, ...(command ? { signInCommand: command } : {}) };
   },
+  fetchesAccountConnectors(backend) {
+    // An account of the backend (`claude` signed in a second time) runs the same CLI.
+    const ids = [backend, baseBackendId(backend)];
+    const profile = activeProfiles().find((entry) => ids.includes(entry.profile.id))?.profile;
+    return profile !== undefined && ACCOUNT_CONNECTOR_DIALECTS.has(profile.dialect) && backendRunsOnlyMissionMcp(profile.id);
+  },
   warn: (line) => console.warn(line),
 };
 
@@ -90,6 +108,11 @@ export type SlotHomes = {
   ): readonly T[];
   /** Timon's own script as the launch's slot names it; as it is when the mission keeps no folder in a slot. */
   script(missionId: string, path: string): string;
+  /**
+   * Whether a launch on `backend` must reach no MCP server but the ones Timon hands it (`BuildSpawnOpts.onlyMissionMcp`)
+   * because it is about to run as a worker account. False outside the worker fence: the operator's own use is unchanged.
+   */
+  cutsAccountConnectors(backend: string): boolean;
 };
 
 export function createSlotHomes(deps: SlotHomeDeps): SlotHomes {
@@ -197,6 +220,9 @@ export function createSlotHomes(deps: SlotHomeDeps): SlotHomes {
       const home = launches.get(missionId);
       return home ? win32.join(home.reach.runtime(), win32.basename(normalizeWinPath(path))) : path;
     },
+    cutsAccountConnectors(backend) {
+      return deps.fence() !== null && deps.fenced() && deps.fetchesAccountConnectors(backend);
+    },
   };
 }
 
@@ -225,4 +251,12 @@ export function slotMcpPlanServers<T extends { readonly type: string; readonly n
 /** `ctx.provider.mcp`: one of Timon's own scripts as the launch's worker slot names it. */
 export function slotMcpScript(missionId: string, path: string): string {
   return slotHomes.script(missionId, path);
+}
+
+/**
+ * P16d-11: a launch that is about to run as a worker account on a CLI that fetches its account's connectors itself
+ * gets Timon's servers only (claude: `--strict-mcp-config`; the fence adds `ENABLE_CLAUDEAI_MCP_SERVERS=false`).
+ */
+export function slotLaunchCutsAccountConnectors(backend: string): boolean {
+  return slotHomes.cutsAccountConnectors(backend);
 }
