@@ -46,6 +46,7 @@ import {
   deriveWindowsFenceStatus, WindowsFenceManifestSchema, type ReadinessBinding, type WindowsFenceManifest, type WorkerSlotId,
 } from './windows-fence-manifest.js';
 import { windowsJobRun } from './windows-job.js';
+import type { JobEmptiness, WindowsSlots } from './windows-slots.js';
 
 export { LaunchOutcomeUnknownError } from './windows-fence-contract.js';
 
@@ -83,6 +84,13 @@ export interface WindowsAccountFenceDeps {
   /** The Windows build the binding was accepted on (`CurrentBuild`). */
   windowsBuild?(): string;
   systemRoot?(): string;
+  /**
+   * The slot allocator (P16d-3, `host/windows-slots.ts`): each launch takes a
+   * free slot and `release` gives it back once its broker confirms the job
+   * empty. Absent (the P16d-2 tests): every launch uses the first configured
+   * slot the manifest provisions.
+   */
+  slots?: WindowsSlots;
 }
 
 export type WinfenceResolved =
@@ -95,6 +103,15 @@ export type WinfenceResolved =
 export interface WindowsAccountFence extends HostFence {
   /** Asks the broker what became of a launch whose answer was lost (`LaunchOutcomeUnknownError`). */
   resolve(requestId: string): WinfenceResolved;
+  /**
+   * Whether `slot`'s broker confirms the job of `requestId` empty: `exited`
+   * (recorded only after its wait saw `ActiveProcesses = 0`) and `failed` (a
+   * start that never resumed its child) are; a job it never saw had no
+   * process. `killed` is not: the broker records it before the job drains.
+   */
+  jobState(slot: WorkerSlotId, requestId: string): JobEmptiness;
+  /** The launch of `policyFile` is over: its slot goes back to the allocator. */
+  release(policyFile: string): void;
 }
 
 /**
@@ -228,15 +245,22 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
   const windowsBuild = deps.windowsBuild ?? defaultWindowsBuild;
   const systemRoot = deps.systemRoot ?? (() => process.env['SystemRoot'] ?? 'C:\\Windows');
 
-  /** The manifest and the first configured slot it provisions, or why there is none. */
-  const located = (): { manifest: WindowsFenceManifest; slot: WindowsFenceManifest['slots'][number] } | string => {
+  /** The manifest and `id`'s slot (default: the first configured slot it provisions), or why there is none. */
+  const located = (id?: WorkerSlotId | null): { manifest: WindowsFenceManifest; slot: WindowsFenceManifest['slots'][number] } | string => {
     const manifest = readManifest();
     if (!manifest) return 'the Windows worker fence is not provisioned (no valid TIMON_HOME\\winfence\\manifest.json); run provision-winfence.ps1 as administrator';
+    if (id) {
+      const own = manifest.slots.find((s) => s.id === id);
+      return own ? { manifest, slot: own } : `the worker slot ${id} is not provisioned in the manifest`;
+    }
     const wanted = deps.settings().slots ?? WINDOWS_ACCOUNT_DEFAULT_SLOTS;
     const slot = manifest.slots.find((s) => wanted.includes(s.id));
     if (!slot) return `no slot of host.isolation.windows.slots (${wanted.join(', ')}) is provisioned in the manifest`;
     return { manifest, slot };
   };
+
+  /** The slot and request id of each launch the allocator gave a slot, by its request file. */
+  const launches = new Map<string, { slot: WorkerSlotId; requestId: string }>();
 
   const hullArgs = (manifest: WindowsFenceManifest, slot: { id: WorkerSlotId; sid: string }, op: readonly string[]): string[] => [
     'client', '--pipe', slotPipeName(slot.id), '--broker-exe', manifest.launcher.path,
@@ -275,28 +299,43 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
     },
 
     wrap(_policy, cmd, args, policyFile) {
-      const where = located();
-      if (typeof where === 'string') throw new Error(where);
-      const { manifest, slot } = where;
+      const first = located();
+      if (typeof first === 'string') throw new Error(first);
       if (/\.(cmd|bat)$/i.test(cmd)) throw new Error(`${cmd} starts only through cmd.exe, which the worker broker does not run`);
-      const settings = deps.settings();
-      const root = normalizeWinPath(slot.root);
-      const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, {});
-      const run: WinfenceRun = {
-        ...windowsJobRun(cmd, args, root, basename(policyFile), settings),
-        requestId: requestIdFor(policyFile),
-        env: childEnv,
-        rw: [root],
-        ro: [],
-      };
-      // The contract refuses a relative program, a NUL, a protected path exposed: thrown before any file is written.
-      writeRequest(policyFile, run, manifest);
+      const requestId = requestIdFor(policyFile);
+      let where = first;
+      if (deps.slots) {
+        const provisioned = first.manifest.slots.map((s) => s.id);
+        const grant = deps.slots.acquire(requestId, (id) => provisioned.includes(id));
+        if (!grant.ok) throw new Error(`${grant.reason} ${grant.nextStep}`);
+        where = { manifest: first.manifest, slot: first.manifest.slots.find((s) => s.id === grant.slot)! };
+      }
+      const { manifest, slot } = where;
+      try {
+        const settings = deps.settings();
+        const root = normalizeWinPath(slot.root);
+        const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, {});
+        const run: WinfenceRun = {
+          ...windowsJobRun(cmd, args, root, basename(policyFile), settings),
+          requestId,
+          env: childEnv,
+          rw: [root],
+          ro: [],
+        };
+        // The contract refuses a relative program, a NUL, a protected path exposed: thrown before any file is written.
+        writeRequest(policyFile, run, manifest);
+      } catch (err) {
+        // Nothing was launched in the slot: it is free again at once.
+        deps.slots?.abandon(slot.id, requestId);
+        throw err;
+      }
+      if (deps.slots) launches.set(policyFile, { slot: slot.id, requestId });
       return { cmd: manifest.launcher.path, args: hullArgs(manifest, slot, ['launch', policyFile]) };
     },
 
     /** The launch's own request with a program that prints nothing and exits 0, through the same broker. */
     async witness(policyFile) {
-      const where = located();
+      const where = located(launches.get(policyFile)?.slot);
       if (typeof where === 'string') return { ran: false, reason: where, timedOut: false };
       const { manifest, slot } = where;
       const file = `${policyFile}.witness`;
@@ -319,14 +358,34 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
     },
 
     resolve(requestId) {
-      const where = located();
-      if (typeof where === 'string') return { kind: 'unreachable', reason: where };
-      const { manifest, slot } = where;
-      const run = runHull(manifest.launcher.path, hullArgs(manifest, slot, ['resolve', requestId]));
-      const match = run.status === 0 ? JOB_LINE.exec(run.stdout) : null;
-      if (!match || match[1] !== requestId) return { kind: 'unreachable', reason: hullLine(run) };
-      if (match[2] === 'unknown') return { kind: 'never-seen' };
-      return { kind: 'known', entry: { state: match[2] as WinfenceJobState, code: match[3] === '' ? null : Number(match[3]) } };
+      return resolveIn(deps.slots?.slotOf(requestId) ?? null, requestId);
+    },
+
+    jobState(slot, requestId) {
+      const resolved = resolveIn(slot, requestId);
+      if (resolved.kind === 'unreachable') return 'unreachable';
+      if (resolved.kind === 'never-seen') return 'empty';
+      return resolved.entry.state === 'exited' || resolved.entry.state === 'failed' ? 'empty' : 'running';
+    },
+
+    release(policyFile) {
+      const launch = launches.get(policyFile);
+      if (!launch || !deps.slots) return;
+      launches.delete(policyFile);
+      // Refused while the job still drains: the admission source settles it later.
+      deps.slots.release(launch.slot, launch.requestId);
     },
   };
+
+  /** One `resolve` through `slot`'s broker (default: the first configured slot). */
+  function resolveIn(slotId: WorkerSlotId | null, requestId: string): WinfenceResolved {
+    const where = located(slotId);
+    if (typeof where === 'string') return { kind: 'unreachable', reason: where };
+    const { manifest, slot } = where;
+    const run = runHull(manifest.launcher.path, hullArgs(manifest, slot, ['resolve', requestId]));
+    const match = run.status === 0 ? JOB_LINE.exec(run.stdout) : null;
+    if (!match || match[1] !== requestId) return { kind: 'unreachable', reason: hullLine(run) };
+    if (match[2] === 'unknown') return { kind: 'never-seen' };
+    return { kind: 'known', entry: { state: match[2] as WinfenceJobState, code: match[3] === '' ? null : Number(match[3]) } };
+  }
 }

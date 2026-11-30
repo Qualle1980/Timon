@@ -102,6 +102,12 @@ export interface HostFence {
    * only believed once this witness fails the same way.
    */
   witness(policyFile: string): Promise<HostFenceWitness>;
+  /**
+   * The launch of `policyFile` is over (its process closed, or it was refused
+   * before it started). Only a fence that holds something per launch has it:
+   * the Windows worker fence gives the launch's slot back (`host/windows-slots.ts`).
+   */
+  release?(policyFile: string): void;
 }
 
 /** One witness run of the fence launcher (`HostFence.witness`). */

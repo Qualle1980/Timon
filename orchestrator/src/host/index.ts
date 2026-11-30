@@ -4,7 +4,9 @@ import { createDarwinHost } from './darwin.js';
 import { createGenericHost } from './generic.js';
 import { createLandlockFence } from './landlock.js';
 import { createLinuxHost } from './linux.js';
-import { createWindowsAccountFence } from './windows-fence.js';
+import { registerAdmissionSource } from '../admission.js';
+import { createWindowsAccountFence, type WindowsAccountFence } from './windows-fence.js';
+import { createWindowsSlots, windowsSlotsSource } from './windows-slots.js';
 import { hasSystemd } from './systemd.js';
 import { fenceWritableRoots, setFencedSystemFoldersSource, setMissionWritableRootsSource } from './mission-writable.js';
 import { systemWritableFolders } from './isolation.js';
@@ -23,9 +25,19 @@ export { hasSystemd, systemctlCallCount } from './systemd.js';
 
 let current: Host | undefined;
 
-function withWindowsFence(cfg: TimonConfig, host: Host): Host {
+/**
+ * The worker-account fence, with its two slots and their admission source
+ * (P16d-3), only when enabled at start. Off (the default), the host is the one
+ * before P16d and no source is registered: today's admission is unchanged.
+ */
+export function attachWindowsFence(cfg: TimonConfig, host: Host): Host {
   if (cfg.host.isolation.windows.enabled !== true) return host;
-  return { ...host, fence: createWindowsAccountFence({ settings: () => config().host.isolation.windows }) };
+  const settings = () => config().host.isolation.windows;
+  let fence: WindowsAccountFence | null = null;
+  const slots = createWindowsSlots({ settings, jobState: (slot, id) => fence?.jobState(slot, id) ?? 'unreachable' });
+  fence = createWindowsAccountFence({ settings, slots });
+  registerAdmissionSource('windows-slots', windowsSlotsSource(slots, { active: () => settings().enabled === true }));
+  return { ...host, fence };
 }
 
 export function createHost(cfg: TimonConfig): Host {
@@ -46,7 +58,7 @@ export function createHost(cfg: TimonConfig): Host {
         ? { ...createGenericHost(cfg, {}, pins), fence: createLandlockFence() }
         // Windows: `host.isolation.windows` read live, so `job: false` reaches the next launch. The
         // worker-account fence only when enabled at start: off, the host is exactly the one before P16d.
-        : withWindowsFence(cfg, createGenericHost(cfg, {}, pins, { settings: () => config().host.isolation.windows }));
+        : attachWindowsFence(cfg, createGenericHost(cfg, {}, pins, { settings: () => config().host.isolation.windows }));
   current = host;
   // On stderr, not stdout: `getHost()` is lazy, so this line also comes out
   // from the CLI (`timon doctor --json`, `timon module list --json`) where it would
@@ -59,6 +71,11 @@ export function createHost(cfg: TimonConfig): Host {
 /** The platform of the host adapter, without creating one (`process.platform` until one exists). */
 export function hostPlatform(): Host['platform'] {
   return current?.platform ?? (process.platform as Host['platform']);
+}
+
+/** The host adapter if one was created; never creates one. */
+export function currentHost(): Host | undefined {
+  return current;
 }
 
 /** Puts a made-up host in place of the singleton; null forgets it (the next `getHost()` creates the real one). */
