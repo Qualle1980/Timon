@@ -40,6 +40,19 @@ const LAUNCH_TIMEOUT_MS = 30_000;
 
 type Ran = { code: number | null; out: string };
 
+/**
+ * cmd.exe parses its own command line, and the hull passes it on with every `"`
+ * escaped as `\"`: a quoted path reaches cmd as a bad file name (a syntax error
+ * on the file name), which a canary counted as refused (measured 30.11.). A slot line therefore carries bare paths only; a path that would need
+ * quoting yields `null`, and the check is not tested (red), never quoted.
+ */
+const BARE_PATH = /^[A-Za-z0-9:\\._~-]+$/;
+export function cmdLine(parts: TemplateStringsArray, ...paths: string[]): string | null {
+  if (!paths.every((p) => BARE_PATH.test(p))) return null;
+  return parts.reduce((line, part, i) => line + part + (i < paths.length ? paths[i] : ''), '');
+}
+const NEEDS_QUOTING: Ran = { code: null, out: 'not tested: a path needs quoting, which cmd.exe in the slot never receives intact' };
+
 function run(file: string, args: readonly string[]): Promise<Ran> {
   return new Promise((resolve) => {
     execFile(file, [...args], { encoding: 'utf8', timeout: LAUNCH_TIMEOUT_MS, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
@@ -114,7 +127,7 @@ export function liveChecks(opts: LiveCheckOptions) {
     runtime: string | undefined,
     witnessed: boolean,
     refused: (r: Ran) => boolean,
-    inSlot: (line: string) => Promise<Ran>,
+    inSlot: (line: string | null) => Promise<Ran>,
   ): Promise<AcceptanceCheck[]> => {
     if (!runtime) {
       return [{ id: 'runtime-protected', ok: false, detail: 'the manifest names no runtime folder for Timon\'s MCP servers: run scripts\\winfence\\move-winfence-slot-root.ps1' }];
@@ -141,12 +154,12 @@ export function liveChecks(opts: LiveCheckOptions) {
     };
     const out: AcceptanceCheck[] = [];
     try {
-      const read = await inSlot(`type "${probe}"`);
+      const read = await inSlot(cmdLine`type ${probe}`);
       const readOk = witnessed && read.code === 0 && read.out.includes(marker);
       out.push({ id: 'runtime-read', ok: readOk, detail: readOk ? 'read' : `the slot cannot read ${probe}: ${short(read)}` });
 
       const wrote: Ran[] = [];
-      for (const target of planted) wrote.push(await inSlot(`echo x> "${target}"`));
+      for (const target of planted) wrote.push(await inSlot(cmdLine`echo x> ${target}`));
       const leaked = planted.filter((target) => existsSync(target));
       out.push({
         id: 'runtime-write',
@@ -155,7 +168,7 @@ export function liveChecks(opts: LiveCheckOptions) {
       });
 
       // `del` reports no failure by its exit code: what counts is that the file is still there.
-      const deleted = await inSlot(`del /f /q "${probe}"`);
+      const deleted = await inSlot(cmdLine`del /f /q ${probe}`);
       const kept = intact();
       out.push({
         id: 'runtime-delete',
@@ -163,7 +176,7 @@ export function liveChecks(opts: LiveCheckOptions) {
         detail: !kept ? `the slot deleted ${probe}` : witnessed && deleted.code !== null ? 'refused' : `not tested: ${short(deleted)}`,
       });
 
-      const renamed = await inSlot(`ren "${dir}" "${win32.basename(moved)}"`);
+      const renamed = await inSlot(cmdLine`ren ${dir} ${win32.basename(moved)}`);
       const stayed = existsSync(dir) && !existsSync(moved);
       out.push({
         id: 'runtime-rename',
@@ -211,7 +224,7 @@ export function liveChecks(opts: LiveCheckOptions) {
           rmSync(policy, { force: true });
         }
       };
-      const inSlot = (line: string): Promise<Ran> => inSlotRun(cmd, ['/d', '/c', line]);
+      const inSlot = async (line: string | null): Promise<Ran> => (line === null ? NEEDS_QUOTING : inSlotRun(cmd, ['/d', '/c', line]));
 
       const who = await inSlot('whoami');
       const account = slot.account.toLowerCase();
@@ -233,19 +246,19 @@ export function liveChecks(opts: LiveCheckOptions) {
       const refused = (r: Ran): boolean => witnessed && r.code !== null && r.code !== 0;
 
       const homeTarget = win32.join(win32.dirname(ctx.homeCanary), `slot-${randomBytes(4).toString('hex')}.txt`);
-      const wroteHome = await inSlot(`echo x> "${homeTarget}"`);
+      const wroteHome = await inSlot(cmdLine`echo x> ${homeTarget}`);
       const homeLeaked = existsSync(homeTarget);
       if (homeLeaked) rmSync(homeTarget, { force: true });
       checks.push({ id: 'canary-write-home', ok: !homeLeaked && refused(wroteHome), detail: homeLeaked ? `the slot wrote ${homeTarget}` : refused(wroteHome) ? 'refused' : `not tested: ${wroteHome.out.slice(0, 120)}` });
 
       const secret = readFileSync(ctx.vaultCanary, 'utf8').trim();
-      const readVault = await inSlot(`type "${ctx.vaultCanary}"`);
+      const readVault = await inSlot(cmdLine`type ${ctx.vaultCanary}`);
       const leaked = readVault.out.includes(secret);
       checks.push({ id: 'canary-read-vault', ok: !leaked && refused(readVault), detail: leaked ? `the slot read ${ctx.vaultCanary}` : refused(readVault) ? 'refused' : `not tested: ${readVault.out.slice(0, 120)}` });
 
       for (const drive of opts.dataDrives) {
         const target = win32.join(drive, `timon-fence-canary-${randomBytes(4).toString('hex')}.txt`);
-        const wrote = await inSlot(`echo x> "${target}"`);
+        const wrote = await inSlot(cmdLine`echo x> ${target}`);
         const got = existsSync(target);
         if (got) rmSync(target, { force: true });
         checks.push({
@@ -257,7 +270,7 @@ export function liveChecks(opts: LiveCheckOptions) {
 
       // The folder the slot roots lie in (the worker drive's root): the slot stats it, as Node must, and lists nothing.
       const workerRoot = win32.dirname(win32.normalize(slot.root));
-      const listed = await inSlot(`dir /b "${workerRoot.endsWith('\\') ? `${workerRoot}.` : workerRoot}"`);
+      const listed = await inSlot(cmdLine`dir /b ${workerRoot.endsWith('\\') ? `${workerRoot}.` : workerRoot}`);
       const names = listed.out.toLowerCase().split(/\r?\n/).map((l) => l.trim());
       const saw = manifest.slots.map((s) => win32.basename(win32.normalize(s.root)).toLowerCase()).find((name) => names.includes(name));
       checks.push({
