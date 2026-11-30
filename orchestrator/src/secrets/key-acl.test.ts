@@ -20,7 +20,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SECRET_KEY_FILE } from '../paths.js';
 import { MASTER_KEY_BYTES } from './box.js';
 import {
-  SecretKeyError, checkSecretKeyFile, readMasterKey, resetMasterKeyCache, setKeyAclProbeForTest,
+  SecretKeyError, checkSecretKeyFile, readMasterKey, resetMasterKeyCache, setKeyAclCheckGate, setKeyAclProbeForTest,
   type KeyFileAcl,
 } from './key.js';
 import { formatSecretKeyLine } from '../doctor.js';
@@ -30,6 +30,9 @@ const ME = 'S-1-5-21-1111111111-2222222222-3333333333-1001';
 const OTHER = 'S-1-5-21-1111111111-2222222222-3333333333-1004';
 /** What a key file inherits from a home `restrictHomeAclToOwner` locked down. */
 const OWNER_ONLY = `O:${ME}G:${ME}D:AI(A;ID;FA;;;${ME})(A;ID;FA;;;SY)`;
+
+// The check is off by default (TIMON_SECRET_KEY_ACL_CHECK): these cases switch it on.
+setKeyAclCheckGate(() => true);
 
 let probed: string[] = [];
 const probe = (acl: KeyFileAcl) => (file: string): KeyFileAcl => { probed.push(file); return acl; };
@@ -157,7 +160,8 @@ test('the real probe runs under a plain NODE_TEST_CONTEXT (no env bypass)', {
   const dir = mkdtempSync(join(tmpdir(), 'p22-acl-child-'));
   const file = join(dir, 'secret-key');
   writeFileSync(file, randomBytes(MASTER_KEY_BYTES).toString('base64'));
-  const script = `const { checkSecretKeyFile } = await import(${JSON.stringify(pathToFileURL(join(SRC, 'secrets', 'key.ts')).href)});`
+  const script = `const { checkSecretKeyFile, setKeyAclCheckGate } = await import(${JSON.stringify(pathToFileURL(join(SRC, 'secrets', 'key.ts')).href)});`
+    + 'setKeyAclCheckGate(() => true);'
     + `process.stdout.write(JSON.stringify(checkSecretKeyFile(${JSON.stringify(file)})));`;
   const res = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
     env: { ...process.env, NODE_TEST_CONTEXT: 'child-v8', TIMON_HOME: dir }, encoding: 'utf8', timeout: 60_000,
@@ -189,4 +193,19 @@ test('doctor: absent key file, and one line per state', () => {
   assert.match(formatSecretKeyLine({ state: 'ok', path: SECRET_KEY_FILE, detail: 'owner and SYSTEM only' }), /^secret key file +ok/);
   assert.match(formatSecretKeyLine({ state: 'insecure', path: SECRET_KEY_FILE, detail: 'x' }), /INSECURE/);
   assert.match(formatSecretKeyLine({ state: 'unverified', path: SECRET_KEY_FILE, detail: 'x' }), /unverified/);
+});
+
+test('off (the default): Windows skips the check as before, no probe, doctor says not-checked', () => {
+  freshKey();
+  setKeyAclCheckGate(() => false);
+  try {
+    setKeyAclProbeForTest(probe({ sid: ME, sddl: `D:(A;;FA;;;${ME})(A;;FR;;;WD)` }), 'win32');
+    assert.equal(readMasterKey().length, MASTER_KEY_BYTES, 'a key another account could read is still used');
+    const report = checkSecretKeyFile();
+    assert.equal(report.state, 'not-checked');
+    assert.match(report.detail, /TIMON_SECRET_KEY_ACL_CHECK/);
+    assert.deepEqual(probed, [], 'no PowerShell read while the check is off');
+  } finally {
+    setKeyAclCheckGate(() => true);
+  }
 });

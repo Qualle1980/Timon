@@ -70,6 +70,7 @@ import { integrationBaseRef, readProjectIntegration } from './project-integratio
 import { chainLanding } from './chain-landing.js';
 import { spawnWideningRefusal } from './users/privileged-overrides.js';
 import { isMirrorTask } from './task-mirror.js';
+import { retryJitterEnabled } from './retry-jitter.js';
 import { clearLaunchDeferralsExcept, recordLaunchDeferral } from './launch-deferrals.js';
 import {
   backendResumeRoute, cooldownReason, exactCooldownUntil, fallbackFor, interruptionForCooldown, isBackendCoolingDown, noteBackendRateLimit, redirectTaskSpawn, switchSeriesToFallback,
@@ -2877,7 +2878,8 @@ export function requeueBackendBlockedTasks(now = Date.now()): number {
     // becomes the task's: without it the task's own spread elapses long before,
     // and every such task leaves on the tick the exclusion ends (Codex
     // p22s0codex1 #5).
-    if (reopensAt !== null) {
+    // Part of the spread, so off with it (`TIMON_RETRY_JITTER`).
+    if (reopensAt !== null && retryJitterEnabled()) {
       const later = laterExactReset(task, reopensAt);
       if (later !== null) {
         dbApi.setTaskQuotaResetsAt(task.id, later);

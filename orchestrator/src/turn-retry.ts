@@ -15,7 +15,7 @@
  * Pure: no database, no bus, no process. Exported for tests.
  */
 
-import { jitteredMs } from './retry-jitter.js';
+import { jitteredMs, retryJitterEnabled } from './retry-jitter.js';
 
 export type TurnFailureClass = 'transient' | 'fatal';
 
@@ -118,13 +118,14 @@ export function tallyProviderRetry(tally: ProviderRetryTally | undefined, payloa
  *  shorter than the wait the provider itself announced last. With a `seed`
  *  (the mission id), the resulting wait is stretched by up to +20 % (P22 S0),
  *  AFTER the max(): missions handed the same provider wait by one outage do not
- *  all replay on the same second, and none replays before that wait. */
+ *  all replay on the same second, and none replays before that wait. Off
+ *  (the bare wait) unless `TIMON_RETRY_JITTER` is on. */
 export function turnRetryDelayMs(
   attempt: number, baseMs: number, providerDelayMs?: number | null, seed?: string,
 ): number {
   const nominal = Math.max(0, baseMs) * 2 ** Math.max(0, attempt - 1);
   const wait = Math.max(nominal, typeof providerDelayMs === 'number' && providerDelayMs > 0 ? providerDelayMs : 0);
-  return seed === undefined ? wait : jitteredMs(wait, `${seed}:turn:${Math.max(1, attempt)}`);
+  return seed === undefined || !retryJitterEnabled() ? wait : jitteredMs(wait, `${seed}:turn:${Math.max(1, attempt)}`);
 }
 
 /** Fields a failed `result` carries once judged transient. Snake case, like

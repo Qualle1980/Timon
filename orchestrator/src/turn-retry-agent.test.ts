@@ -20,7 +20,6 @@ process.env.TIMON_TURN_RETRIES = '3';
 const { getHost } = await import('./host/index.js');
 const { spawnAgent, upsertAgent, sendToAgent, turnRetryPending, clientTurnState } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
-const { turnRetryDelayMs } = await import('./turn-retry.js');
 const { bus } = await import('./bus.js');
 const { backendNames } = await import('./backends/index.js');
 const { clearBackendCooldown } = await import('./backend-fallback.js');
@@ -82,10 +81,8 @@ test('a dropped turn is replayed in its session on an unattended mission, never 
     assert.equal(turnRetryPending(routine.id), true);
     assert.equal(completed.includes(routine.id), false, 'a replayed turn is not over');
     const first = results(routine.id).at(-1)!;
-    // The provider announced a 500 ms wait: the replay does not undercut it,
-    // and spreads past it by the mission's own jitter (P22 S0, Codex p22s0codex1 #6).
-    assert.deepEqual(first.timon_retry, { attempt: 1, max: 3, delay_ms: turnRetryDelayMs(1, 20, 500, routine.id) });
-    assert.ok((first.timon_retry as { delay_ms: number }).delay_ms >= 500);
+    // The provider announced a 500 ms wait: the replay does not undercut it.
+    assert.deepEqual(first.timon_retry, { attempt: 1, max: 3, delay_ms: 500 });
     assert.equal((first.transient_failure as { provider_retries: number }).provider_retries, 1);
     await waitUntil(() => routine.input.some((line) => line.includes('automatic retry 1/3')), 'the first replay');
     assert.equal(children.length, 1, 'the replay goes to the same live session');
@@ -108,8 +105,7 @@ test('a dropped turn is replayed in its session on an unattended mission, never 
     completed.length = 0;
     await sendToAgent(routine.id, 'And tomorrow?');
     emit(routine.child, DROPPED);
-    // The base wait, stretched by the mission's own jitter (P22 S0).
-    assert.deepEqual(results(routine.id).at(-1)!.timon_retry, { attempt: 1, max: 3, delay_ms: turnRetryDelayMs(1, 20, null, routine.id) });
+    assert.deepEqual(results(routine.id).at(-1)!.timon_retry, { attempt: 1, max: 3, delay_ms: 20 });
     await waitUntil(() => routine.input.filter((line) => line.includes('automatic retry 1/3')).length === 2, 'a fresh series');
     emit(routine.child, DONE);
     assert.ok(completed.includes(routine.id));

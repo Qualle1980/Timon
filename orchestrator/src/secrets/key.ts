@@ -37,6 +37,10 @@ import { getHost } from '../host/index.js';
 import type { Keyring } from '../host/types.js';
 import { isServiceAccountSid, parseDacl, readPathAcl } from '../host/owner-only.js';
 import { MASTER_KEY_BYTES } from './box.js';
+import { keyAclCheckOn } from './key-acl-gate.js';
+
+/** Off by default (`TIMON_SECRET_KEY_ACL_CHECK`): see `key-acl-gate.ts`. */
+export { setKeyAclCheckGate } from './key-acl-gate.js';
 
 /** Account name under the `timon` service (SECRETS-VAULT §4.2). */
 export const KEYRING_ACCOUNT = 'master-key';
@@ -377,6 +381,7 @@ const realKeyAclProbe: KeyAclProbe = (file) => {
   return typeof suite === 'function' ? (suite as KeyAclProbe)(file) : readPathAcl(file);
 };
 let keyAclProbe: KeyAclProbe = realKeyAclProbe;
+
 let keyAclPlatform: NodeJS.Platform | null = null;
 const warnedUnverified = new Set<string>();
 
@@ -494,6 +499,7 @@ export function checkSecretKeyFile(file: string = SECRET_KEY_FILE): SecretKeyFil
       ? { state: 'ok', path: file, detail: `mode ${shown}` }
       : { state: 'insecure', path: file, detail: `mode ${shown}: readable beyond its owner`, refused: true };
   }
+  if (!keyAclCheckOn()) return { state: 'not-checked', path: file, detail: 'ACL check off (TIMON_SECRET_KEY_ACL_CHECK)' };
   const verdict = judgeKeyAcl(keyAclProbe(file));
   if (verdict.state === 'skipped') return { state: 'not-checked', path: file, detail: 'ACL not probed in this process' };
   if (verdict.state === 'open') return { state: 'insecure', path: file, detail: verdict.detail, refused: false };
@@ -510,10 +516,13 @@ export function checkSecretKeyFile(file: string = SECRET_KEY_FILE): SecretKeyFil
  * restore from an archive that flattened modes, a copy onto a share. The
  * operator has to know, because the right answer is often to rotate, not to
  * tighten. Windows has no POSIX mode bits: there the ACL is checked instead
- * (P22 S7).
+ * (P22 S7), once `TIMON_SECRET_KEY_ACL_CHECK` is on.
  */
 function assertOwnerOnly(file: string): void {
-  if (platformNow() === 'win32') return assertWindowsOwnerOnly(file);
+  if (platformNow() === 'win32') {
+    if (keyAclCheckOn()) assertWindowsOwnerOnly(file);
+    return;
+  }
   const mode = statSync(file).mode & 0o777;
   if ((mode & 0o077) === 0) return;
   throw new SecretKeyError(

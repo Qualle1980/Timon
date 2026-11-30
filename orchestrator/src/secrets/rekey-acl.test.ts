@@ -13,12 +13,15 @@ import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { PENDING_SECRET_KEY_FILE, SECRET_KEY_FILE } from '../paths.js';
-import { SecretKeyError, resetMasterKeyCache, setKeyAclProbeForTest, type KeyFileAcl } from './key.js';
+import { SecretKeyError, resetMasterKeyCache, setKeyAclCheckGate, setKeyAclProbeForTest, type KeyFileAcl } from './key.js';
 import { createSecret, readSecretValue, rekeyVault } from './store.js';
 
 const ME = 'S-1-5-21-1111111111-2222222222-3333333333-1001';
 const OWNER_ONLY = `D:AI(A;ID;FA;;;${ME})(A;ID;FA;;;SY)`;
 const WIDER = `D:AI(A;ID;FA;;;${ME})(A;ID;FA;;;SY)(A;ID;0x1301bf;;;BU)`;
+
+// The check is off by default (TIMON_SECRET_KEY_ACL_CHECK): switched on here.
+setKeyAclCheckGate(() => true);
 
 afterEach(() => setKeyAclProbeForTest(null));
 

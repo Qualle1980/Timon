@@ -22,6 +22,11 @@ const { requeueBackoffMs, describeInterruption } = await import('./interruption.
 const { agentRequeueDelayMs } = await import('./crash-loop.js');
 const { requeueRecentSystemDeaths } = await import('./wake.js');
 
+const { setRetryJitterGate } = await import('./retry-jitter.js');
+
+// Off by default (TIMON_RETRY_JITTER): switched on, so the sites differ from the bare number.
+setRetryJitterGate(() => true);
+
 const SRC = dirname(fileURLToPath(import.meta.url));
 
 test('no production call of requeueBackoffMs / quota reopening is left unseeded', () => {

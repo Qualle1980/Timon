@@ -19,7 +19,7 @@
  */
 
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
-import { jitterUnit, jitteredMs } from './retry-jitter.js';
+import { jitterUnit, jitteredMs, retryJitterEnabled } from './retry-jitter.js';
 
 export const INTERRUPTION_REASONS = [
   'rate_limit',
@@ -240,7 +240,8 @@ export const REQUEUE_BACKOFF_MAX_MS = 15 * 60_000;
  * With a `seed` (the task id), the delay is stretched by up to +20 % (P22 S0),
  * the same for the same task and attempt wherever it is recomputed, so tasks
  * that died together do not come back together. Never above the cap, never
- * below the bare number. Without a seed: the bare number.
+ * below the bare number. Without a seed, or while `TIMON_RETRY_JITTER` is
+ * off (the default): the bare number.
  */
 export function requeueBackoffMs(attempt: number, seed?: string): number {
   const n = Math.max(1, Math.floor(attempt));
@@ -249,7 +250,7 @@ export function requeueBackoffMs(attempt: number, seed?: string): number {
   // `scheduled_at`.
   const factor = Math.min(2 ** Math.min(n - 1, 20), REQUEUE_BACKOFF_MAX_MS);
   const nominal = Math.min(REQUEUE_BACKOFF_MAX_MS, REQUEUE_BACKOFF_BASE_MS * factor);
-  if (seed === undefined) return nominal;
+  if (seed === undefined || !retryJitterEnabled()) return nominal;
   return Math.min(REQUEUE_BACKOFF_MAX_MS, jitteredMs(nominal, `${seed}:requeue:${n}`));
 }
 
@@ -269,8 +270,10 @@ export const QUOTA_REOPEN_MARGIN_MS = 2 * 60_000;
 export const QUOTA_REOPEN_JITTER_MS = 3 * 60_000;
 
 /** When a task stopped by a quota that reopens at `resetAt` may leave again:
- *  reset + margin + 0 to 3 min, the same for the same task (`seed`). */
+ *  reset + margin + 0 to 3 min, the same for the same task (`seed`). While
+ *  `TIMON_RETRY_JITTER` is off (the default): reset + margin, as before. */
 export function quotaReopenAt(resetAt: number, seed: string): number {
+  if (!retryJitterEnabled()) return resetAt + QUOTA_REOPEN_MARGIN_MS;
   return resetAt + QUOTA_REOPEN_MARGIN_MS + Math.round(QUOTA_REOPEN_JITTER_MS * jitterUnit(`${seed}:reopen`));
 }
 

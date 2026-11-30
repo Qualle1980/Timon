@@ -14,8 +14,28 @@
  * The jitter only STRETCHES a wait (factor 1 to 1 + spread), never shortens
  * it: every existing guarantee of the form "waits at least N" stays true.
  *
- * Pure: no clock, no state.
+ * Off by default (`TIMON_RETRY_JITTER`): until it is switched on, every
+ * caller gets the bare number it always had. `settings.ts` installs the gate;
+ * a process that never loads the settings keeps the jitter off.
+ *
+ * Pure apart from that gate: no clock, no other state.
  */
+
+let jitterGate: () => boolean = () => false;
+
+/** Installs what decides whether the jitter applies (`settings.ts`; tests). */
+export function setRetryJitterGate(gate: () => boolean): void {
+  jitterGate = gate;
+}
+
+/** Whether seeded waits are stretched at all. A gate that throws (no database yet) = off. */
+export function retryJitterEnabled(): boolean {
+  try {
+    return jitterGate() === true;
+  } catch {
+    return false;
+  }
+}
 
 /** Spread used when the caller names none: up to +20 % of the nominal wait. */
 export const DEFAULT_JITTER_SPREAD = 0.2;

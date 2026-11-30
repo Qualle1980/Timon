@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { jitteredMs, jitterUnit } from './retry-jitter.js';
+import { jitteredMs, jitterUnit, setRetryJitterGate } from './retry-jitter.js';
 import {
   QUOTA_REOPEN_JITTER_MS, QUOTA_REOPEN_MARGIN_MS, REQUEUE_BACKOFF_BASE_MS, REQUEUE_BACKOFF_MAX_MS,
   quotaReopenAt, requeueBackoffMs,
@@ -22,6 +22,24 @@ import {
 import { turnRetryDelayMs } from './turn-retry.js';
 
 const ids = Array.from({ length: 50 }, () => randomUUID());
+
+// The jitter is off by default (TIMON_RETRY_JITTER): these cases switch it on.
+setRetryJitterGate(() => true);
+
+test('off (the default): a seed changes nothing, every wait is the old exact number', () => {
+  setRetryJitterGate(() => false);
+  try {
+    const id = ids[0];
+    assert.deepEqual([1, 2, 3, 50].map((n) => requeueBackoffMs(n, id)), [1, 2, 3, 50].map((n) => requeueBackoffMs(n)));
+    assert.equal(turnRetryDelayMs(1, 30_000, 45_000, id), 45_000);
+    assert.equal(turnRetryDelayMs(2, 30_000, null, id), 60_000);
+    assert.equal(quotaReopenAt(1_000_000, id), 1_000_000 + QUOTA_REOPEN_MARGIN_MS);
+    setRetryJitterGate(() => { throw new Error('no database yet'); });
+    assert.equal(requeueBackoffMs(1, id), REQUEUE_BACKOFF_BASE_MS, 'a gate that throws is off');
+  } finally {
+    setRetryJitterGate(() => true);
+  }
+});
 
 test('the jitter unit is a pure function of its seed, inside [0, 1)', () => {
   // Catches `Math.random()`: the same seed must give the same unit, every time.
