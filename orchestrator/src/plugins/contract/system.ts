@@ -169,6 +169,8 @@ export type DoctorReport = {
     unattended?: string | null;
     /** P16a: what the launch boundary holds back now, one English sentence each. Absent from an older daemon. */
     deferrals?: string[];
+    /** P16d-8: binding carried to a new Windows build, or another fence note. Absent when nothing to say. */
+    fenceNote?: string | null;
   };
   /**
    * Free space on the filesystem of `timonHome` (TIM-0109): a full or failing

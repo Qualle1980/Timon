@@ -64,6 +64,52 @@ Provision records SDDL before/after for each ACL step in
 the manifest and refuses when they differ, then reverses steps in reverse
 order (see v3 §6).
 
+## Abnahme und Rückbau
+
+### Abnahme (readiness binding)
+
+1. Provision with `provision-winfence.ps1` (preview, then `-Apply` as admin).
+2. Run Lauf B (throwaway accounts) and Lauf C (real `timon-w1`/`timon-w2`) and
+   keep the protocol files.
+3. From a **local** CLI under the operator account (never a mission token):
+
+```powershell
+timon doctor --accept-winfence --run-c <lauf-c-protocol>
+```
+
+Without `--run-c` the binding is never written. A green self-test plus a green
+Lauf C protocol writes `TIMON_HOME\winfence\binding.json`. After that,
+unattended Windows defaults to `block` (explicit `TIMON_WINDOWS_UNATTENDED=warn`
+still wins).
+
+Protocol-only (no binding write), for reviews/:
+
+```text
+node scripts/winfence/accept.mjs --home <throwaway-TIMON_HOME>
+```
+
+### Sofortiger Rückweg (ohne Admin)
+
+- `host.isolation.windows.enabled: false` — fence off on the next start.
+- Delete `TIMON_HOME\winfence\binding.json` — fence never `ready`; default
+  unattended mode returns to `warn`.
+- `TIMON_WINDOWS_UNATTENDED=warn` — lifts `block` immediately, no restart.
+
+### System-Rückbau (Admin, operator-run)
+
+`uninstall-winfence.ps1` (reads the manifest, refuses on drift), in order:
+
+1. Set `windows.enabled: false`, stop admission.
+2. Drain or kill jobs; confirm none remain.
+3. Quarantine unimported commits (`export` if the starter lives; else copy
+   `wN\repo` under `TIMON_HOME\winfence\quarantine\`).
+4. Disable/stop scheduled tasks; confirm no process with the starter image and
+   a slot SID remains.
+5. Restore ACLs from recorded SDDL.
+6. Remove `D:\TimonWorkers` after review.
+7. Delete tasks, profiles, accounts and the group by manifest SID.
+8. Mark the manifest removed. P16a stays active.
+
 ## Tests
 
 ```text

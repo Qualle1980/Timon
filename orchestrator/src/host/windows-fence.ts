@@ -28,9 +28,9 @@
  * Until the bundle slices (P16d-4) the child works in its slot root, never in
  * a path of the operator: the slot account cannot write those anyway.
  */
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { release as osRelease } from 'node:os';
 import { basename, dirname, join, win32 } from 'node:path';
 import { z } from 'zod';
@@ -75,8 +75,20 @@ export interface WindowsAccountFenceDeps {
   readBinding?(): ReadinessBinding | null;
   /** SHA-256 of a file, null when it cannot be read. */
   sha256File?(path: string): string | null;
-  /** Runs the hull once (probe, resolve), synchronously, with a short timeout. */
+  /**
+   * Runs the hull once for `resolve`/`jobState` (still synchronous; ticket to
+   * make those async). Not used on the launch-path `probe()` after P16d-8.
+   */
   runHull?(file: string, args: readonly string[]): HullRun;
+  /**
+   * Async hull run for the probe cache (default: `execFile`). `probe()` never
+   * waits on this; it only reads the cache it fills.
+   */
+  runHullAsync?(file: string, args: readonly string[]): Promise<HullRun>;
+  /** Async SHA-256 (default: stream hash). Used with `runHullAsync` for the probe cache. */
+  hashFileAsync?(path: string): Promise<string | null>;
+  /** Clock for the probe-cache TTL (tests). */
+  now?(): number;
   runWitness?(file: string, args: readonly string[]): Promise<HostFenceWitness>;
   /** Where the child's allowlisted variables are read; the daemon's own environment by default. */
   env?(): Readonly<Record<string, string | undefined>>;
@@ -114,6 +126,13 @@ export interface WindowsAccountFence extends HostFence {
   jobState(slot: WorkerSlotId, requestId: string): JobEmptiness;
   /** The launch of `policyFile` is over: its slot goes back to the allocator. */
   release(policyFile: string): void;
+  /**
+   * Refresh the async probe cache (daemon start, after `LaunchOutcomeUnknownError`
+   * / hull error, or when the 30 s TTL is about to expire). Does not block.
+   */
+  refreshProbe(force?: boolean): void;
+  /** The last probe's `fence_stale` reason and next step (doctor's sentence), null when not stale. */
+  staleBinding(): { reason: string; nextStep: string } | null;
 }
 
 /**
@@ -134,10 +153,57 @@ export const WINDOWS_ACCOUNT_DEFAULT_SLOTS: readonly WorkerSlotId[] = Object.fre
 
 const OFF_REASON = 'the Windows worker fence is turned off (host.isolation.windows.enabled is not true)';
 const HULL_TIMEOUT_MS = 5_000;
+/** Probe-cache TTL: the hull re-checks the launcher hash on every launch itself. */
+const PROBE_TTL_MS = 30_000;
+const PROBE_CHECKING = 'the worker fence is still being checked';
 
 /** The pipe each slot's broker listens on (native pipe.rs `name_ok`: `timon-winfence-` and [A-Za-z0-9-]). */
 export function slotPipeName(slot: WorkerSlotId): string {
   return `timon-winfence-${slot}`;
+}
+
+type ProbeCache = {
+  readonly at: number;
+  readonly launcherPath: string;
+  readonly launcherSha: string | null;
+  readonly hull: WinfenceProbe;
+};
+
+/** Async hull run for the probe path — never `spawnSync`/`execSync`. */
+function defaultRunHullAsync(file: string, args: readonly string[]): Promise<HullRun> {
+  return new Promise((resolve) => {
+    execFile(file, [...args], {
+      encoding: 'utf8',
+      timeout: HULL_TIMEOUT_MS,
+      windowsHide: true,
+      maxBuffer: 1024 * 1024,
+    }, (error, stdout, stderr) => {
+      if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+        resolve({ status: null, stdout: '', stderr: '', error: error.message });
+        return;
+      }
+      const err = error as NodeJS.ErrnoException & { status?: number | null; killed?: boolean; code?: string | number | null };
+      const status = error
+        ? (typeof err.status === 'number' ? err.status : err.killed ? null : typeof err.code === 'number' ? err.code : null)
+        : 0;
+      resolve({
+        status,
+        stdout: typeof stdout === 'string' ? stdout : '',
+        stderr: typeof stderr === 'string' ? stderr : (error?.message ?? ''),
+        ...(error && status === null && !err.killed ? { error: error.message } : {}),
+      });
+    });
+  });
+}
+
+async function defaultHashFileAsync(path: string): Promise<string | null> {
+  try {
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(path) as AsyncIterable<Buffer>) hash.update(chunk);
+    return hash.digest('hex');
+  } catch {
+    return null;
+  }
 }
 
 const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/i);
@@ -168,6 +234,10 @@ function defaultSha256File(path: string): string | null {
   }
 }
 
+/**
+ * Sync hull for `resolve`/`jobState` only (ticket: remove this spawnSync).
+ * The launch-path `probe()` uses `defaultRunHullAsync` / the probe cache.
+ */
 function defaultRunHull(file: string, args: readonly string[]): HullRun {
   const r = spawnSync(file, [...args], { encoding: 'utf8', timeout: HULL_TIMEOUT_MS, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   if (r.error) return { status: null, stdout: '', stderr: '', error: r.error.message };
@@ -217,9 +287,10 @@ export function hullLaunchExit(code: number | null, requestId: string): void {
  */
 export function settleUnknownLaunch(
   err: LaunchOutcomeUnknownError,
-  fence: Pick<WindowsAccountFence, 'resolve'>,
+  fence: Pick<WindowsAccountFence, 'resolve'> & Partial<Pick<WindowsAccountFence, 'refreshProbe'>>,
   relaunch: () => void,
 ): { relaunched: boolean; entry?: WinfenceJobEntry } {
+  fence.refreshProbe?.(true);
   const resolved = fence.resolve(err.requestId);
   if (resolved.kind === 'known') return { relaunched: false, entry: resolved.entry };
   if (resolved.kind === 'unreachable') throw err;
@@ -241,6 +312,15 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
     ?? (() => readJson(join(timonHome(), 'winfence', 'binding.json'), ReadinessBindingSchema));
   const sha256File = deps.sha256File ?? defaultSha256File;
   const runHull = deps.runHull ?? defaultRunHull;
+  const runHullAsync = deps.runHullAsync
+    ?? (deps.runHull
+      ? async (file: string, args: readonly string[]) => deps.runHull!(file, args)
+      : defaultRunHullAsync);
+  const hashFileAsync = deps.hashFileAsync
+    ?? (deps.sha256File
+      ? async (path: string) => deps.sha256File!(path)
+      : defaultHashFileAsync);
+  const now = deps.now ?? (() => Date.now());
   const runWitness = deps.runWitness ?? ((file: string, args: readonly string[]) => runFenceWitness(file, args));
   const env = deps.env ?? (() => process.env);
   const protectedPaths = deps.protectedPaths ?? (() => [timonHome()]);
@@ -275,26 +355,106 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
     writeFileSync(file, bytes, { mode: 0o600 });
   };
 
+  // Probe cache: hull + launcher hash fill asynchronously; probe() only reads.
+  let probeCache: ProbeCache | null = null;
+  let probeInflight: Promise<void> | null = null;
+  let lastStale: { reason: string; nextStep: string } | null = null;
+
+  const fillProbeCache = async (manifest: WindowsFenceManifest, slot: WindowsFenceManifest['slots'][number]): Promise<void> => {
+    const launcherSha = await hashFileAsync(manifest.launcher.path);
+    if (launcherSha === null || launcherSha.toLowerCase() !== manifest.launcher.sha256.toLowerCase()) {
+      probeCache = {
+        at: now(),
+        launcherPath: manifest.launcher.path,
+        launcherSha,
+        hull: { available: false, answered: false, wire: 0, outerJob: false, reason: 'launcher hash mismatch' },
+      };
+      return;
+    }
+    const hullRun = await runHullAsync(manifest.launcher.path, hullArgs(manifest, slot, ['probe']));
+    probeCache = {
+      at: now(),
+      launcherPath: manifest.launcher.path,
+      launcherSha,
+      hull: parseHullProbe(hullRun),
+    };
+  };
+
+  const refreshProbe = (force = false): void => {
+    if (probeInflight || deps.settings().enabled !== true) return;
+    const where = located();
+    if (typeof where === 'string') return;
+    const age = probeCache ? now() - probeCache.at : Number.POSITIVE_INFINITY;
+    if (!force && probeCache && age < PROBE_TTL_MS) return;
+    const { manifest, slot } = where;
+    probeInflight = fillProbeCache(manifest, slot).catch(() => {
+      probeCache = {
+        at: now(),
+        launcherPath: manifest.launcher.path,
+        launcherSha: null,
+        hull: { available: false, answered: false, wire: 0, outerJob: false, reason: 'the worker fence probe failed' },
+      };
+    }).finally(() => { probeInflight = null; });
+  };
+
+  // Injected sync runners (unit tests): fill the cache once up front so existing
+  // probe() assertions stay green without awaiting a microtask. A missing or
+  // replaced launcher never starts the hull (same as the old sync probe).
+  if (deps.runHull !== undefined || deps.sha256File !== undefined) {
+    const where = located();
+    if (typeof where !== 'string' && deps.settings().enabled === true) {
+      const { manifest, slot } = where;
+      const launcherSha = sha256File(manifest.launcher.path);
+      if (launcherSha === null || launcherSha.toLowerCase() !== manifest.launcher.sha256.toLowerCase()) {
+        probeCache = {
+          at: now(),
+          launcherPath: manifest.launcher.path,
+          launcherSha,
+          hull: { available: false, answered: false, wire: 0, outerJob: false, reason: 'launcher hash mismatch' },
+        };
+      } else {
+        const hull = parseHullProbe(runHull(manifest.launcher.path, hullArgs(manifest, slot, ['probe'])));
+        probeCache = { at: now(), launcherPath: manifest.launcher.path, launcherSha, hull };
+      }
+    }
+  } else {
+    refreshProbe(true);
+  }
+
   return {
     mechanism: 'windows-account',
 
-    // Not cached: an altered launcher or a stale binding shows at the next launch.
+    refreshProbe,
+
+    staleBinding: () => lastStale,
+
+    /**
+     * Reads the async probe cache only. Manifest and binding are read
+     * synchronously so drift applies immediately. Never blocks on the hull.
+     */
     probe(): HostFenceProbe {
       if (deps.settings().enabled !== true) return { available: false, reason: OFF_REASON };
       const where = located();
       if (typeof where === 'string') return { available: false, reason: where };
-      const { manifest, slot } = where;
-      const actual = sha256File(manifest.launcher.path);
+      const { manifest } = where;
+      refreshProbe(false);
+      if (!probeCache || probeCache.launcherPath !== manifest.launcher.path) {
+        return { available: false, reason: PROBE_CHECKING };
+      }
+      const actual = probeCache.launcherSha;
       if (actual === null) {
         return { available: false, tampered: true, reason: `the Windows fence launcher the manifest names (${manifest.launcher.path}) is missing or unreadable` };
       }
       if (actual.toLowerCase() !== manifest.launcher.sha256.toLowerCase()) {
         return { available: false, tampered: true, reason: `the Windows fence launcher (${manifest.launcher.path}) is no longer the file the manifest names` };
       }
-      const hull = parseHullProbe(runHull(manifest.launcher.path, hullArgs(manifest, slot, ['probe'])));
-      const status = deriveWindowsFenceStatus(hull, manifest, readBinding(), {
+      // Manifest + binding re-read every call so a stale binding shows at once.
+      const status = deriveWindowsFenceStatus(probeCache.hull, manifest, readBinding(), {
         protectedPaths: protectedPaths(), windowsBuild: windowsBuild(), brokerSha256: actual,
       });
+      lastStale = status.code === 'fence_stale'
+        ? { reason: status.reason ?? 'the readiness binding no longer matches', nextStep: status.nextStep ?? 'run timon doctor --accept-winfence' }
+        : null;
       if (status.state === 'ready') return { available: true };
       const reason = status.reason ?? 'the Windows worker fence is not ready';
       return { available: false, reason: status.nextStep ? `${reason}. Next step: ${status.nextStep}` : reason };

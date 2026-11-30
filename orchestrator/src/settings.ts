@@ -351,14 +351,14 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_RESOURCE_WATCH_MS', type: 'int', default: 30_000, group: 'Resources', unit: 'ms',
     label: 'Watch frequency', advanced: true,
     description: "How often cgroup counters are re-read (profile switch, OOM detection). Floor at 5 s." },
-  // P16a transition until the Windows worker fence (P16d) is accepted: warn
-  // keeps unattended Windows launches labelled UNFENCED; block defers them.
-  // Linux and macOS never read this setting.
+  // P16a/P16d-8: explicit warn|block always win; when unset, a readiness binding
+  // present → block, else warn. Linux and macOS never read this setting.
   { key: 'TIMON_WINDOWS_UNATTENDED', type: 'string', default: 'warn', group: 'Resources',
     label: 'Unattended launches on Windows',
-    description: "warn (default): unattended missions on Windows may start without a fence and carry the "
+    description: "warn: unattended missions on Windows may start without a fence and carry the "
       + "UNFENCED label. block: unattended launches wait until a Windows fence is ready (E1). "
-      + "Has no effect on Linux or macOS. After P16d acceptance the intended default becomes block.",
+      + "When unset, a readiness binding (even stale) selects block; without one, warn. "
+      + "Has no effect on Linux or macOS.",
     advanced: true },
 
   // ── Reaper (cleanup of dead missions) ─────────────────────────────────

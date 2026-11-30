@@ -152,6 +152,9 @@ test('without a readiness binding the fence is never ready, even when the hull a
   binding = BINDING;
   const stale = createWindowsAccountFence(deps({ windowsBuild: () => '26200' }));
   assert.equal(stale.probe().available, false);
+  // doctor reads the drift verdict for its own sentence (P16d-8).
+  assert.match(stale.staleBinding()?.reason ?? '', /\S/);
+  assert.equal(fence.staleBinding(), null, 'no binding is not a stale binding');
   // No manifest at all: not provisioned.
   manifest = null;
   assert.equal(createWindowsAccountFence(deps()).probe().available, false);
@@ -385,4 +388,87 @@ test('jobState: a line without empty= still parses (exited → empty, killed →
     return { status: 0, stdout: `job request=${id} state=killed code=143 fresh=no\n`, stderr: '' };
   };
   assert.equal(createWindowsAccountFence(deps()).jobState('w1', 'm-old:killed'), 'running');
+});
+
+// ── P16d-8: async probe cache (no spawnSync on the launch path) ──────────
+
+function asyncFence(opts: {
+  hullStarts?: { n: number };
+  hangMs?: number;
+  sha?: { current: string | null };
+  over?: Partial<WindowsAccountFenceDeps>;
+} = {}) {
+  const starts = opts.hullStarts ?? { n: 0 };
+  const sha = opts.sha ?? { current: HULL_SHA as string | null };
+  const hangMs = opts.hangMs;
+  return createWindowsAccountFence({
+    settings: () => settings,
+    timonHome: () => TH,
+    readManifest: () => manifest,
+    readBinding: () => binding,
+    protectedPaths: () => PROTECTED,
+    windowsBuild: () => BUILD,
+    // No sync runHull/sha256File → production async path.
+    hashFileAsync: async () => sha.current,
+    runHullAsync: () => {
+      starts.n += 1;
+      if (hangMs !== undefined) {
+        return new Promise((resolve) => setTimeout(() => resolve(READY_STATUS), hangMs));
+      }
+      return Promise.resolve(READY_STATUS);
+    },
+    ...opts.over,
+  });
+}
+
+function waitUntil(pred: () => boolean, ms = 500): Promise<void> {
+  const start = Date.now();
+  return new Promise((resolve, reject) => {
+    const tick = () => {
+      if (pred()) return resolve();
+      if (Date.now() - start > ms) return reject(new Error('waitUntil timed out'));
+      setTimeout(tick, 5);
+    };
+    tick();
+  });
+}
+
+test('probe with a hull that hangs 5 s returns in < 50 ms; second call starts no second hull (wrong: sync call on the launch path)', async () => {
+  const starts = { n: 0 };
+  const fence = asyncFence({ hangMs: 5_000, hullStarts: starts });
+  const t0 = Date.now();
+  const first = fence.probe();
+  const elapsed = Date.now() - t0;
+  assert.ok(elapsed < 50, `probe blocked for ${elapsed} ms`);
+  assert.equal(first.available, false);
+  assert.match(first.reason ?? '', /still being checked/);
+  fence.probe();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(starts.n, 1, 'inflight refresh is not started twice');
+});
+
+test('probe before the first result is available:false, never ready (wrong: start with an unchecked fence)', () => {
+  const fence = asyncFence({ hangMs: 5_000 });
+  const probe = fence.probe();
+  assert.equal(probe.available, false);
+  assert.notEqual(hostFenceStatus(fence).state, 'ready');
+  assert.match(probe.reason ?? '', /still being checked/);
+});
+
+test('a swapped launcher is tampered after the next refresh; an old ready cache still fails the hull --broker-sha256 (wrong: cache hides tampering forever)', async () => {
+  const sha = { current: HULL_SHA as string | null };
+  const fence = asyncFence({ sha });
+  await waitUntil(() => fence.probe().available === true);
+  assert.deepEqual(fence.probe(), { available: true });
+  sha.current = 'c'.repeat(64);
+  fence.refreshProbe(true);
+  await waitUntil(() => fence.probe().tampered === true);
+  assert.equal(fence.probe().available, false);
+  assert.equal(fence.probe().tampered, true);
+  // wrap still names the manifest hash: a launch with a stale ready cache fails the hull check.
+  const policyFile = fencePolicyFile(TH, 'unit-tamper-cache');
+  // Restore a ready cache without refreshing the hash path: inject sync-style by wrapping.
+  const wrapped = createWindowsAccountFence(deps()).wrap({} as never, CLI, [], policyFile);
+  assert.equal(wrapped.args.includes('--broker-sha256'), true);
+  assert.equal(wrapped.args[wrapped.args.indexOf('--broker-sha256') + 1], HULL_SHA);
 });
