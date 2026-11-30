@@ -96,11 +96,12 @@ import { nodeRuntime } from './host/node-runtime.js';
 import { daemonRuntimePaths } from './mission-fence-target.js';
 import { FENCE_EXIT, fenceLaunchDecision, launcherCpuIncompatible, type FenceStatus } from './host/fence.js';
 import { WINFENCE_CLIENT_EXIT } from './host/windows-fence-contract.js';
+import { SlotLaunchRefusal } from './host/windows-slot-files.js';
 import {
   agentPackageCacheDir, fenceConfigWritesCredentialStore, fenceWritesCredentialStore, isFenceAgent, isFenceSegment, missionTmpDir, resolveFence,
   type FenceMode, type FencePolicy, type FenceTarget, type IsolationTarget,
 } from './host/isolation.js';
-import type { FenceMechanism, HostFence, HostFenceWitness } from './host/types.js';
+import type { FenceLaunchBinding, FenceMechanism, HostFence, HostFenceWitness } from './host/types.js';
 import { fenceMechanismName, fenceRefusalMessage, type FenceRefusal } from './fence-refusal.js';
 import { argsUnderFence, type NestedSandboxDeclaration } from './backends/permission-models.js';
 import { hasSystemd, systemctl, systemctlCallCount } from './host/systemd.js';
@@ -874,6 +875,10 @@ export function fenceMissionCommand(
     launchAdmitted(subject);
     return { ...wrapped, fence: { state: 'fenced', mechanism: fence.mechanism, policyFile, tmpDir, workspace, packageCacheDir, credentialStoreWritable, policy } };
   } catch (err) {
+    // The worker slot cannot run this launch at all (P16d-9): said as it is, to
+    // a person too. Running it as the operator instead would be the silent
+    // fallback the slot exists to prevent.
+    if (err instanceof SlotLaunchRefusal) throw refuseSlotLaunch(err, subject);
     const detail = (err as Error).message;
     if (!provenance.attended) {
       const reason = `The fence reported ready but wrapping the command failed (${detail}).`;
@@ -886,6 +891,36 @@ export function fenceMissionCommand(
       reason: `UNFENCED: the fence policy cannot be applied (${detail})`,
       abi: status.abi,
     });
+  }
+}
+
+/** A slot refusal as the launch boundary's own: recorded for its subject, never retried as is. */
+function refuseSlotLaunch(err: SlotLaunchRefusal, subject: { kind: DeferralSubject; id: string } | null): LaunchRefusedError {
+  return refuseLaunch({ ok: false, code: 'fence_wrap_failed', reason: `${err.reason}.`, nextStep: `${err.nextStep}.`, retryable: false }, subject);
+}
+
+/**
+ * Hands a fenced launch its environment, once the daemon built it, for a
+ * fence that composes the child's own (`HostFence.bind`: the Windows worker
+ * slot gets the mission's identity, token and files). Throws
+ * `LaunchRefusedError` when the launch cannot run there: nothing was started,
+ * the caller releases the launch.
+ */
+export function bindFencedLaunch(outcome: MissionFenceOutcome | null, binding: FenceLaunchBinding, fence?: HostFence): void {
+  if (outcome?.state !== 'fenced') return;
+  const host = fence ?? currentHost()?.fence;
+  if (host?.mechanism !== outcome.mechanism || !host.bind) return;
+  try {
+    host.bind(outcome.policyFile, binding);
+  } catch (err) {
+    const subject = { kind: 'mission' as const, id: binding.missionId };
+    if (err instanceof SlotLaunchRefusal) throw refuseSlotLaunch(err, subject);
+    throw refuseLaunch({
+      ok: false, code: 'fence_wrap_failed',
+      reason: `The fence could not take this launch's environment and files (${(err as Error).message}).`,
+      nextStep: 'Fix the cause named above, then start the mission again; it never runs without its fence instead.',
+      retryable: false,
+    }, subject);
   }
 }
 

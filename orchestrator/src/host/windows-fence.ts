@@ -32,11 +32,11 @@ import { execFile, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { release as osRelease } from 'node:os';
-import { basename, dirname, join, win32 } from 'node:path';
+import { basename, dirname, join, resolve, win32 } from 'node:path';
 import { z } from 'zod';
 import { TIMON_HOME } from '../paths.js';
 import { runFenceWitness } from './fence.js';
-import type { HostFence, HostFenceProbe, HostFenceWitness } from './types.js';
+import type { FenceLaunchBinding, HostFence, HostFenceProbe, HostFenceWitness } from './types.js';
 import {
   decodeWinfenceRun, encodeWinfenceRun, LaunchOutcomeUnknownError, normalizeWinPath, WINFENCE_CLIENT_EXIT, winfenceEnv,
   type WinfenceJobEntry, type WinfenceJobState, type WinfenceRun,
@@ -46,10 +46,14 @@ import {
   deriveWindowsFenceStatus, WindowsFenceManifestSchema, type ReadinessBinding, type WindowsFenceManifest, type WorkerSlotId,
 } from './windows-fence-manifest.js';
 import { windowsJobRun } from './windows-job.js';
+import {
+  clearSlotMirrors, nodeSlotFs, prepareSlotLaunch, slotCanRead, SlotLaunchRefusal, type SlotFs, type SlotReach,
+} from './windows-slot-files.js';
 import { slotChoiceHook, slotLaunchHook } from './windows-slot-launch.js';
 import type { JobEmptiness, WindowsSlots } from './windows-slots.js';
 
 export { LaunchOutcomeUnknownError } from './windows-fence-contract.js';
+export { SlotLaunchRefusal, WINDOWS_ACCOUNT_MISSION_ENV } from './windows-slot-files.js';
 
 /** `host.isolation.windows` (`config/schema.ts`), as this fence reads it. */
 export type WindowsAccountSettings = {
@@ -99,6 +103,11 @@ export interface WindowsAccountFenceDeps {
   systemRoot?(): string;
   /** Whether a file exists (default: `existsSync`); finds the slot's own copy of a CLI. */
   fileExists?(path: string): boolean;
+  /** The files of a launch copied into its slot (`windows-slot-files.ts`); the real file system by default. */
+  slotFs?: SlotFs;
+  /** The running daemon's `bin` folder, whose MCP scripts a mission starts. */
+  binDir?(): string;
+  warn?(line: string): void;
   /**
    * The slot allocator (P16d-3, `host/windows-slots.ts`): each launch takes a
    * free slot and `release` gives it back once its broker confirms the job
@@ -126,8 +135,14 @@ export interface WindowsAccountFence extends HostFence {
    * before the job drains.
    */
   jobState(slot: WorkerSlotId, requestId: string): JobEmptiness;
-  /** The launch of `policyFile` is over: its slot goes back to the allocator. */
+  /** The launch of `policyFile` is over: its slot goes back to the allocator, its copied files go. */
   release(policyFile: string): void;
+  /**
+   * The mission's side of a launch `wrap()` prepared (P16d-9): its identity and
+   * token join the child's environment, the files it names are copied into
+   * `<slot>\missions\<id>\in\`. Throws `SlotLaunchRefusal`, the slot freed.
+   */
+  bind(policyFile: string, launch: FenceLaunchBinding): void;
   /**
    * Refresh the async probe cache (daemon start, after `LaunchOutcomeUnknownError`
    * / hull error, or when the 30 s TTL is about to expire). Does not block.
@@ -353,6 +368,23 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
   const windowsBuild = deps.windowsBuild ?? defaultWindowsBuild;
   const systemRoot = deps.systemRoot ?? (() => process.env['SystemRoot'] ?? 'C:\\Windows');
   const fileExists = deps.fileExists ?? existsSync;
+  const slotFs = deps.slotFs ?? nodeSlotFs;
+  // `src/host` or `dist/host`: the package's own `bin`, two levels up.
+  const binDir = deps.binDir ?? (() => resolve(import.meta.dirname, '..', '..', 'bin'));
+  const warn = deps.warn ?? ((line: string) => console.warn(line));
+
+  /** What `slot`'s account reads: its own folders and the system drive, less every place kept from it. */
+  const reachOf = (manifest: WindowsFenceManifest, slot: WindowsFenceManifest['slots'][number]): SlotReach => ({
+    slot,
+    systemDrive: systemRoot().slice(0, 2),
+    timonHome: timonHome(),
+    binDir: binDir(),
+    closed: [
+      ...(env()['USERPROFILE'] ? [env()['USERPROFILE']!] : []),
+      ...manifest.protectedPaths,
+      ...manifest.slots.filter((other) => other.id !== slot.id).flatMap((other) => [other.root, other.profile]),
+    ],
+  });
 
   /** The manifest and `id`'s slot (default: the first configured slot it provisions), or why there is none. */
   const located = (id?: WorkerSlotId | null): { manifest: WindowsFenceManifest; slot: WindowsFenceManifest['slots'][number] } | string => {
@@ -369,7 +401,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
   };
 
   /** The slot and request id of each launch the allocator gave a slot, by its request file. */
-  const launches = new Map<string, { slot: WorkerSlotId; requestId: string }>();
+  const launches = new Map<string, { slot: WorkerSlotId; requestId: string; run: WinfenceRun; inDir?: string }>();
 
   const hullArgs = (manifest: WindowsFenceManifest, slot: { id: WorkerSlotId; sid: string }, op: readonly string[]): string[] => [
     'client', '--pipe', slotPipeName(slot.id), '--broker-exe', manifest.launcher.path,
@@ -507,6 +539,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         where = { manifest: first.manifest, slot: first.manifest.slots.find((s) => s.id === grant.slot)! };
       }
       const { manifest, slot } = where;
+      let run: WinfenceRun;
       try {
         const settings = deps.settings();
         const root = normalizeWinPath(slot.root);
@@ -515,7 +548,14 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         const cwd = slotLaunchHook()?.({ policyFile, slot: slot.id, root }).cwd ?? root;
         const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, {});
         const program = slotProgram(cmd, env()['USERPROFILE'], slot, fileExists);
-        const run: WinfenceRun = {
+        // A program on a data drive or in a place kept from the slot would only fail in the broker.
+        if (!slotCanRead(program, reachOf(manifest, slot))) {
+          throw new SlotLaunchRefusal(
+            `the worker slot ${slot.id} cannot run ${program}: it lies outside what ${slot.account} can read`,
+            `install it machine-wide on the system drive (C:\\Program Files) or as ${slot.account}'s own copy in ${slot.profile}, or run this agent on a backend the slot has`,
+          );
+        }
+        run = {
           ...windowsJobRun(program, args, cwd, basename(policyFile), settings),
           requestId,
           env: childEnv,
@@ -529,7 +569,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         deps.slots?.abandon(slot.id, requestId);
         throw err;
       }
-      if (deps.slots) launches.set(policyFile, { slot: slot.id, requestId });
+      launches.set(policyFile, { slot: slot.id, requestId, run });
       return { cmd: manifest.launcher.path, args: hullArgs(manifest, slot, ['launch', policyFile]) };
     },
 
@@ -572,12 +612,41 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
       return 'running';
     },
 
+    bind(policyFile, binding) {
+      const launch = launches.get(policyFile);
+      if (!launch) throw new Error(`no launch was prepared for ${basename(policyFile)}`);
+      const where = located(launch.slot);
+      try {
+        if (typeof where === 'string') throw new Error(where);
+        const { manifest, slot } = where;
+        const plan = prepareSlotLaunch({ ...binding, args: launch.run.args }, reachOf(manifest, slot), slotFs, warn);
+        launch.inDir = plan.inDir;
+        // The mission's names win over the daemon's own environment, whatever their case.
+        const { env: childEnv } = winfenceEnv(launch.run.env, { names: Object.keys(launch.run.env), prefixes: [] }, plan.env);
+        launch.run = { ...launch.run, args: plan.args, env: childEnv };
+        // Holds the mission's token: under the Timon home like every request, removed when the launch is over.
+        writeRequest(policyFile, launch.run, manifest);
+      } catch (err) {
+        // Nothing was launched: the slot is free again at once, and no request stays behind.
+        launches.delete(policyFile);
+        deps.slots?.abandon(launch.slot, launch.requestId);
+        try { rmSync(policyFile, { force: true }); } catch { /* swept with run/fence at the next daemon start */ }
+        // Copies made before the refusal go too; what resists is swept by the next launch in the slot.
+        try { if (typeof where !== 'string') clearSlotMirrors(where.slot.root, slotFs); } catch { /* best effort */ }
+        throw err;
+      }
+    },
+
     release(policyFile) {
       const launch = launches.get(policyFile);
-      if (!launch || !deps.slots) return;
+      if (!launch) return;
       launches.delete(policyFile);
+      if (launch.inDir) {
+        const where = located(launch.slot);
+        if (typeof where !== 'string') clearSlotMirrors(where.slot.root, slotFs);
+      }
       // Refused while the job still drains: the admission source settles it later.
-      deps.slots.release(launch.slot, launch.requestId);
+      deps.slots?.release(launch.slot, launch.requestId);
     },
   };
 

@@ -108,7 +108,24 @@ export interface HostFence {
    * the Windows worker fence gives the launch's slot back (`host/windows-slots.ts`).
    */
   release?(policyFile: string): void;
+  /**
+   * The launch `wrap()` prepared now has its environment (built after the
+   * wrap, from what the fence decided). Only a fence that builds the child's
+   * environment itself has it: the Windows worker fence hands the mission its
+   * identity and token and copies the files it names into its slot
+   * (`host/windows-slot-files.ts`). Throws when the launch cannot run there;
+   * the launch is then over and nothing was started.
+   */
+  bind?(policyFile: string, launch: FenceLaunchBinding): void;
 }
+
+export type FenceLaunchBinding = {
+  readonly missionId: string;
+  /** The environment the daemon spawns the launch with. */
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** What the backend itself set for its CLI (`SpawnResult.env`). */
+  readonly providerEnv: Readonly<Record<string, string | undefined>>;
+};
 
 /** One witness run of the fence launcher (`HostFence.witness`). */
 export type HostFenceWitness =
