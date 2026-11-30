@@ -58,6 +58,10 @@ export async function landStaged(o: {
   }
 
   const checkout = await findBaseCheckout(o.repo, o.baseBranch);
+  // Unknown whether the base is checked out: update-ref could move a checked-out branch under its files.
+  if (checkout === undefined) {
+    return { ok: false, code: 'ref_failed', reason: 'cannot list the worktrees of the repository', retry: 'again' };
+  }
   if (checkout) {
     const dirty = await landGit(['status', '--porcelain', '--untracked-files=no'], checkout);
     if (dirty.code !== 0) {
@@ -159,11 +163,11 @@ async function stagingRev(stagingRepo: string, ref: string): Promise<string | nu
 
 /**
  * Path of the worktree (main copy or linked) that has `baseBranch` checked out,
- * or null when the branch is not checked out anywhere.
+ * null when the branch is not checked out anywhere, undefined when the list cannot be read.
  */
-async function findBaseCheckout(repo: string, baseBranch: string): Promise<string | null> {
+async function findBaseCheckout(repo: string, baseBranch: string): Promise<string | null | undefined> {
   const list = await landGit(['worktree', 'list', '--porcelain'], repo);
-  if (list.code !== 0) return null;
+  if (list.code !== 0) return undefined;
   const want = `refs/heads/${baseBranch}`;
   let path: string | null = null;
   let branch: string | null = null;

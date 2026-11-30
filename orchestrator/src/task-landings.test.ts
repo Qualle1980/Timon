@@ -48,3 +48,12 @@ test('moveLanding with the wrong from returns false and leaves the row unchanged
   assert.equal(landingOf('task-cas')?.state, 'imported');
   assert.ok(landingsToResume().some((row) => row.task_id === 'task-cas' && row.state === 'imported'));
 });
+
+test('a landed task cannot be submitted again (Wrong: a second result reopens a landed task and lands over it)', () => {
+  openLanding({ task_id: 'task-landed', mission_id: 'm-landed', slot: 'w1', base_branch: 'main', base_sha: 'a'.repeat(40) });
+  submitResult('task-landed', 'b'.repeat(40));
+  assert.equal(moveLanding('task-landed', 'result_submitted', 'landed', { landed_sha: 'b'.repeat(40) }), true);
+  const after = submitResult('task-landed', 'c'.repeat(40));
+  assert.equal(after?.state, 'landed');
+  assert.equal(after?.result_sha, 'b'.repeat(40));
+});

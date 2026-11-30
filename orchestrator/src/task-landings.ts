@@ -92,7 +92,7 @@ export function submitResult(taskId: string, sha: string): TaskLanding | null {
   db.prepare(`
     UPDATE task_landings
     SET result_sha = ?, state = 'result_submitted', reason = NULL, updated_at = ?
-    WHERE task_id = ?
+    WHERE task_id = ? AND state <> 'landed'
   `).run(sha, now, taskId);
   return landingOf(taskId);
 }
