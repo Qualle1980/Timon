@@ -78,7 +78,8 @@ type FakeFs = SlotFs & {
 };
 
 /** A file system held in a map, keyed by Windows paths. `links: false`: the account may make no symbolic links. */
-function fakeFs(files: Record<string, string>, options: { links?: boolean; junctions?: readonly string[]; unreadable?: readonly string[] } = {}): FakeFs {
+function fakeFs(files: Record<string, string>, options: { links?: boolean; junctions?: readonly string[]; unreadable?: readonly string[]; unlistable?: readonly string[] } = {}): FakeFs {
+  const unlistable = new Set((options.unlistable ?? []).map(key));
   const store = new Map<string, { path: string; data: Buffer; at: number }>();
   const dirs = new Map<string, string>();
   const linked = new Map<string, { path: string; target: string }>();
@@ -103,6 +104,7 @@ function fakeFs(files: Record<string, string>, options: { links?: boolean; junct
       return dirs.has(k) || entries().some((e) => key(e).startsWith(`${k}\\`)) ? 'dir' : null;
     },
     list(dir) {
+      if (unlistable.has(key(dir))) throw new Error(`EPERM: operation not permitted, scandir '${dir}'`);
       const k = `${key(dir)}\\`;
       return [...new Set(entries().filter((e) => key(e).startsWith(k)).map((e) => e.slice(k.length).split('\\')[0]!))];
     },
@@ -426,6 +428,15 @@ test('a slot that is not signed in to codex refuses the launch with the command,
   const outcome = { state: 'fenced', mechanism: 'windows-account', policyFile: again } as MissionFenceOutcome;
   assert.throws(() => bindFencedLaunch(outcome, binding, fence),
     (err: unknown) => err instanceof LaunchRefusedError && err.code === 'fence_wrap_failed' && /not signed in to Codex/.test(err.reason) && /codex login/.test(err.nextStep));
+
+  // A daemon that may not look into the slot's profile does not claim the slot is signed out: it says what it cannot see.
+  const dark = machine({ without: [`${P1}\\.codex\\auth.json`], unlistable: [P1] });
+  const unseen = fenceOn(dark);
+  const where = unseen.fence.missionHome(MISSION, CODEX_PLUGIN, 'open')!;
+  const blind = request();
+  unseen.fence.wrap({} as never, CODEX, ['exec', '-'], blind);
+  assert.throws(() => unseen.fence.bind(blind, { missionId: MISSION, env: launchEnv(), providerEnv: { CODEX_HOME: where.dir }, home: { dir: where.dir, signIns: [CODEX_SIGN_IN] } }),
+    (err: unknown) => err instanceof SlotLaunchRefusal && /cannot look into the profile of timon-w1 \(C:\\Users\\timon-w1\)/.test(err.reason) && /right to read the slot profiles/.test(err.nextStep));
 
   // A slot without its own copy of codex says which script copies it, before anything is written.
   const bare = machine({ without: [SLOT_CODEX(P1), SLOT_CODEX(P2)] });

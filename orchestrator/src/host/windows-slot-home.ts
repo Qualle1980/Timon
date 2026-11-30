@@ -215,6 +215,15 @@ export function exposeSlotSignIn(
   }
   const command = signIn.signInCommand ?? `the sign-in command of ${signIn.provider}`;
   if (!fileExists(source)) {
+    // A daemon that may not even list the slot's profile cannot tell a missing sign-in from one it does not see.
+    let blind = false;
+    try { fs.list(normalizeWinPath(slot.profile)); } catch { blind = true; }
+    if (blind) {
+      return refuse(
+        `Timon cannot look into the profile of ${slot.account} (${slot.profile}), so it cannot tell whether worker slot ${slot.id} is signed in to ${signIn.provider}`,
+        'start Timon with the right to read the slot profiles (it needs the same to find each slot\'s own copy of a CLI), then start the mission again',
+      );
+    }
     return refuse(
       `Worker slot ${slot.id} is not signed in to ${signIn.provider}: ${source} is missing`,
       `sign it in once as ${slot.account} (run \`${command}\` as that account, see scripts/winfence/README.md, "Slot sign-in"), then start the mission again; `
