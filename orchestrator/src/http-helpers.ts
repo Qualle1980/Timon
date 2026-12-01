@@ -197,7 +197,7 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
       ? { attended: true, userId: req.auth?.user?.id ?? 'local', via: 'ui-session', requestId: randomUUID() }
       : { attended: false, cause: req.auth?.missionId ? 'delegation' : 'api-token' };
     try {
-      launchPrecheck(askedBy, null);
+      launchPrecheck(askedBy, null, { newMission: true });
     } catch (err) {
       res.status(launchErrorStatus(err, 500)).json(missionLaunchErrorBody(err));
       return;

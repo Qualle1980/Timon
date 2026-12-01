@@ -1777,6 +1777,7 @@
     "spawnFailedMissing": "The {backend} CLI could not be started: the command `{binary}` was not found on this machine. Install it, or point Timon at it with `host.binaries.{binary}` in your configuration.",
     "spawnFailedNotExecutable": "The {backend} CLI could not be started: `{binary}` exists but is not executable. Fix its permissions, or point Timon at another copy with `host.binaries.{binary}` in your configuration.",
     "spawnFailedUnknown": "The {backend} CLI could not be started: `{binary}` could not be launched. Check that it is installed, or point Timon at it with `host.binaries.{binary}` in your configuration.",
+    "spawnFailedRefused": "The mission did not start: {reason} Next step: {nextStep}",
     "spawnFailedCwdMissing": "The mission could not start: its working directory {cwd} does not exist on this machine. Restore the folder, or change the folder of the agent or of its project.",
     "spawnFailedCwdDenied": "The mission could not start: Timon may not open its working directory {cwd}. Give Timon access to this folder, or change the folder of the agent or of its project.",
     "spawnFailedCwdNotDirectory": "The mission could not start: its working directory {cwd} is a file, not a folder. Change the folder of the agent or of its project.",

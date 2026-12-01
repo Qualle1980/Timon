@@ -16,6 +16,9 @@ export type SpawnFailedPayload = {
   cause?: unknown;
   /** The working directory refused before launch (`cwd_*` causes). */
   cwd?: unknown;
+  /** A launch the launch boundary held back (`launch_refused`): why, and what to do. */
+  reason?: unknown;
+  next_step?: unknown;
 };
 
 function text(value: unknown, fallback: string): string {
@@ -38,6 +41,10 @@ export function spawnFailureNotice(payload: SpawnFailedPayload): string {
   if (payload.cause === 'cwd_missing') return t('chatPage.spawnFailedCwdMissing', cwd);
   if (payload.cause === 'cwd_denied') return t('chatPage.spawnFailedCwdDenied', cwd);
   if (payload.cause === 'cwd_not_directory') return t('chatPage.spawnFailedCwdNotDirectory', cwd);
+  // Held back, not broken (a worker slot taken, too little memory): the daemon's own sentence says why.
+  if (payload.cause === 'launch_refused') {
+    return t('chatPage.spawnFailedRefused', { reason: text(payload.reason, '?'), nextStep: text(payload.next_step, '?') });
+  }
   if (payload.cause === 'missing') return t('chatPage.spawnFailedMissing', vars);
   if (payload.cause === 'not_executable') return t('chatPage.spawnFailedNotExecutable', vars);
   return t('chatPage.spawnFailedUnknown', vars);

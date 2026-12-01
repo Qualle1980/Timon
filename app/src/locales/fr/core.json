@@ -1777,6 +1777,7 @@
     "spawnFailedMissing": "Le CLI {backend} n'a pas pu démarrer : la commande `{binary}` est introuvable sur cette machine. Installe-la, ou indique son chemin à Timon avec `host.binaries.{binary}` dans la configuration.",
     "spawnFailedNotExecutable": "Le CLI {backend} n'a pas pu démarrer : `{binary}` existe mais n'est pas exécutable. Corrige ses permissions, ou indique une autre copie à Timon avec `host.binaries.{binary}` dans la configuration.",
     "spawnFailedUnknown": "Le CLI {backend} n'a pas pu démarrer : impossible de lancer `{binary}`. Vérifie qu'il est installé, ou indique son chemin à Timon avec `host.binaries.{binary}` dans la configuration.",
+    "spawnFailedRefused": "La mission n'a pas démarré : {reason} Étape suivante : {nextStep}",
     "spawnFailedCwdMissing": "La mission n'a pas pu démarrer : son dossier de travail {cwd} n'existe pas sur cette machine. Restaure le dossier, ou change le dossier de l'agent ou de son projet.",
     "spawnFailedCwdDenied": "La mission n'a pas pu démarrer : Timon n'a pas le droit d'ouvrir son dossier de travail {cwd}. Donne à Timon l'accès à ce dossier, ou change le dossier de l'agent ou de son projet.",
     "spawnFailedCwdNotDirectory": "La mission n'a pas pu démarrer : son dossier de travail {cwd} est un fichier, pas un dossier. Change le dossier de l'agent ou de son projet.",

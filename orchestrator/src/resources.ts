@@ -87,6 +87,7 @@ import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { CwdUnusableError } from './cwd-check.js';
 import { dbApi } from './db.js';
 import { LaunchRefusedError, type LaunchProvenance } from './launch-boundary.js';
+import { sourceAdmission } from './admission.js';
 import { decideLaunchHere, launchAdmitted, refuseLaunch, unprotectedLabel } from './launch-gate.js';
 import type { DeferralSubject } from './launch-deferrals.js';
 import { launchProvenance } from './mission-autonomy.js';
@@ -734,7 +735,7 @@ export function fenceScriptCommand(
 export function launchPrecheck(
   provenance: LaunchProvenance,
   subject: { kind: DeferralSubject; id: string } | null,
-  on: { fence?: HostFence | undefined; mode?: FenceMode; platform?: NodeJS.Platform } = {},
+  on: { fence?: HostFence | undefined; mode?: FenceMode; platform?: NodeJS.Platform; newMission?: boolean } = {},
 ): void {
   if (provenance.attended) return;
   const mode = on.mode ?? config().host.isolation.filesystem;
@@ -744,7 +745,16 @@ export function launchPrecheck(
     const decision = fenceLaunchDecision(mode, status);
     if (decision.action === 'refuse') throw new MissionFenceRefusedError(decision.error);
   }
-  const decision = decideLaunchHere(provenance, { fence: status, filesystem: mode, ...(on.platform ? { platform: on.platform } : {}) });
+  // A new mission needs a start the admission sources allow (the Windows worker slots): asked here,
+  // a full set of slots refuses the request with its reason before a mission row exists. Found only
+  // at launch, the same refusal left a `failed` mission without a word, read as a crash (hard test
+  // 2026-12-01). A turn of a mission already running needs no new start, so it is not asked.
+  const admission = on.newMission ? sourceAdmission() : undefined;
+  const decision = decideLaunchHere(provenance, {
+    fence: status, filesystem: mode,
+    ...(admission ? { admission } : {}),
+    ...(on.platform ? { platform: on.platform } : {}),
+  });
   if (!decision.ok) throw refuseLaunch(decision, subject);
 }
 

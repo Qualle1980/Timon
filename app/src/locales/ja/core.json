@@ -1991,6 +1991,7 @@
     "spawnFailedMissing": "{backend} の CLI を起動できませんでした: このマシンでコマンド `{binary}` が見つかりません。インストールするか、設定の `host.binaries.{binary}` で Timon に場所を指定してください。",
     "spawnFailedNotExecutable": "{backend} の CLI を起動できませんでした: `{binary}` は存在しますが実行できません。権限を修正するか、設定の `host.binaries.{binary}` で別のコピーを指定してください。",
     "spawnFailedUnknown": "{backend} の CLI を起動できませんでした: `{binary}` を起動できませんでした。インストールされているか確認するか、設定の `host.binaries.{binary}` で Timon に場所を指定してください。",
+    "spawnFailedRefused": "ミッションは開始されませんでした: {reason} 次の手順: {nextStep}",
     "backendFailed": "{backend} バックエンドが応答せずに停止しました (終了コード {code})。サインインしていて、このマシンで実行が許可されているか確認してください。",
     "backendFailedDetail": "最後の出力: {detail}",
     "backendFailedMission": "ミッション {missionId}",

@@ -55,3 +55,16 @@ test('a working directory that is gone: the notice names the folder, never the b
     assert.doesNotMatch(other, /host\.binaries|chatPage\./);
   }
 });
+
+test('a launch held back: the notice carries the daemon\'s reason and next step, not a missing-binary gesture', () => {
+  setLocale('en');
+  const notice = spawnFailureNotice({
+    backend: 'codex', binary: null, cause: 'launch_refused',
+    reason: 'All 3 Windows worker slot(s) are taken: w1 busy, w2 busy, w3 busy.',
+    next_step: 'Running work continues until a worker slot\'s job is confirmed empty.',
+  });
+  assert.match(notice, /did not start/);
+  assert.match(notice, /w3 busy/);
+  assert.match(notice, /Next step: Running work continues/);
+  assert.doesNotMatch(notice, /host\.binaries|chatPage\./);
+});

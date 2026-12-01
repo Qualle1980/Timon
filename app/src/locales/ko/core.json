@@ -1991,6 +1991,7 @@
     "spawnFailedMissing": "{backend} CLI를 시작할 수 없습니다: 이 컴퓨터에서 `{binary}` 명령을 찾을 수 없습니다. 설치하거나 설정의 `host.binaries.{binary}`로 Timon에 위치를 알려 주세요.",
     "spawnFailedNotExecutable": "{backend} CLI를 시작할 수 없습니다: `{binary}`이(가) 있지만 실행할 수 없습니다. 권한을 수정하거나 설정의 `host.binaries.{binary}`로 다른 사본을 지정하세요.",
     "spawnFailedUnknown": "{backend} CLI를 시작할 수 없습니다: `{binary}`을(를) 실행할 수 없습니다. 설치되어 있는지 확인하거나 설정의 `host.binaries.{binary}`로 Timon에 위치를 알려 주세요.",
+    "spawnFailedRefused": "미션이 시작되지 않았습니다: {reason} 다음 단계: {nextStep}",
     "backendFailed": "{backend} 백엔드가 응답 없이 멈췄습니다 (종료 코드 {code}). 로그인되어 있고 이 컴퓨터에서 실행이 허용되는지 확인하세요.",
     "backendFailedDetail": "마지막 출력: {detail}",
     "backendFailedMission": "미션 {missionId}",
