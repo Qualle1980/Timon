@@ -24,7 +24,8 @@ const TH = join(realpathSync.native(mkdtempSync(join(tmpdir(), 'winfence-general
 mkdirSync(join(TH, 'run', 'fence'), { recursive: true });
 const HULL = 'C:\\Program Files\\Timon\\winfence\\timon-winfence.exe';
 const NODE = 'C:\\Program Files\\nodejs\\node.exe';
-const PROTECTED = ['D:\\wt\\main', TH];
+// Windows paths only: on Linux CI the temporary home is a POSIX path the Windows path rules cannot place.
+const PROTECTED = ['D:\\wt\\main', 'C:\\Users\\ahmad\\.timon'];
 const GENERAL = 'aaaaaaaa-0000-4000-8000-00000000000a';
 /** Shares the General's first eight characters: only its full id tells it apart. */
 const LOOKALIKE = 'aaaaaaaa-1111-4000-8000-00000000000b';
