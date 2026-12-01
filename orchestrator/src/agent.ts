@@ -130,7 +130,7 @@ import {
 import { decideLaunchHere, gateTurn, refuseLaunch } from './launch-gate.js';
 import { AdmissionDeferredError, admissionRefusal, currentAdmission, pendingStartCount, reserveStart, type AdmissionDeps } from './admission.js';
 import { clearLaunchDeferral, recordLaunchDeferral } from './launch-deferrals.js';
-import type { LaunchDecision, LaunchRefusal } from './launch-boundary.js';
+import { LaunchRefusedError, type LaunchDecision, type LaunchRefusal } from './launch-boundary.js';
 import type { FenceStatus } from './host/fence.js';
 import { getHost, type Host } from './host/index.js';
 import {
@@ -2290,6 +2290,9 @@ async function spawnAgentNow(
     const cause = err instanceof BackendExhaustedError
       ? interruptionForCooldown(err.backend)
       : launchFailureCause(err);
+    // Held back at launch (a worker slot taken between the request's check and the launch): the
+    // thread says why, instead of a failed mission without a word.
+    if (err instanceof LaunchRefusedError) logLaunchRefused(missionId, opts.backendOverride ?? browserCfg.backend ?? null, err);
     dbApi.finishMission(missionId, 'failed', -1, cause);
     throw err;
   }
@@ -5326,6 +5329,17 @@ function logSpawnFailed(
     // Never let the notice swallow the finalisation that follows it: a mission
     // left `running` with no process is worse than a mission without a notice.
     console.warn(`[agent] could not record the spawn failure: ${(insertErr as Error).message}`);
+  }
+}
+
+/** The `spawn_failed` notice of a launch the launch boundary held back: its code, reason and next step. */
+function logLaunchRefused(missionId: string, backendName: string | null, err: LaunchRefusedError): void {
+  const body = { type: 'spawn_failed', backend: backendName, binary: null, cause: 'launch_refused', code: err.code, reason: err.reason, next_step: err.nextStep };
+  try {
+    const row = dbApi.insertEvent(missionId, 'spawn_failed', body);
+    bus.publish({ kind: 'event', missionId, type: 'spawn_failed', timestamp: row.timestamp, payload: body });
+  } catch (insertErr) {
+    console.warn(`[agent] could not record the held-back launch: ${(insertErr as Error).message}`);
   }
 }
 

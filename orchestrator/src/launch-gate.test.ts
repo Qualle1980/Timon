@@ -21,6 +21,7 @@ const { launchDeferralOf, listLaunchDeferrals, deferralSentence } = await import
 const { dbApi } = await import('./db.js');
 const { setSetting } = await import('./settings.js');
 const { canSpawnMission } = await import('./agent.js');
+const admissionModule = await import('./admission.js');
 const { createSpawnHandler } = await import('./http-helpers.js');
 const { runAttendedByPerson } = await import('./mission-autonomy.js');
 
@@ -210,6 +211,22 @@ test('tasks waiting for their prerequisites never fill the report: the routine t
 test('launchPrecheck throws before a turn of an unattended caller on linux without a fence', () => {
   assert.throws(() => launchPrecheck(unattended, { kind: 'turn', id: 'pre-1' }, { mode: 'auto', fence: countingFence(false), platform: 'linux' }), LaunchRefusedError);
   assert.doesNotThrow(() => launchPrecheck(attended, { kind: 'turn', id: 'pre-2' }, { mode: 'auto', fence: countingFence(false), platform: 'linux' }));
+});
+
+test('launchPrecheck refuses a new mission while every worker slot is taken, never a turn of a running one (wrong: the full slots are found only at launch and the mission fails as a crash without a word, or a running worker cannot be spoken to)', () => {
+  const { registerAdmissionSource } = admissionModule;
+  const drop = registerAdmissionSource('test-slots', () => ({
+    ok: false, code: 'slot_busy', reason: 'All 2 Windows worker slot(s) are taken: w1 busy, w2 busy.', nextStep: 'Running work continues.',
+  }));
+  try {
+    const on = { mode: 'auto' as const, fence: countingFence(true), platform: 'linux' as const };
+    assert.throws(() => launchPrecheck(unattended, null, { ...on, newMission: true }),
+      (err: unknown) => err instanceof LaunchRefusedError && err.code === 'slot_busy' && /are taken/.test(err.reason));
+    assert.doesNotThrow(() => launchPrecheck(unattended, { kind: 'turn', id: 'pre-3' }, on), 'a turn of a running mission needs no new slot');
+    assert.doesNotThrow(() => launchPrecheck(attended, null, { ...on, newMission: true }), "a person's own request is not held back here");
+  } finally {
+    drop();
+  }
 });
 
 const winOnly = { skip: process.platform !== 'win32' ? 'reads the Windows transition setting of this host' : false };

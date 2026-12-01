@@ -1991,6 +1991,7 @@
     "spawnFailedMissing": "De CLI van {backend} kon niet worden gestart: de opdracht `{binary}` is niet gevonden op deze machine. Installeer haar, of wijs Timon ernaar met `host.binaries.{binary}` in je configuratie.",
     "spawnFailedNotExecutable": "De CLI van {backend} kon niet worden gestart: `{binary}` bestaat maar is niet uitvoerbaar. Herstel de rechten, of wijs Timon naar een andere kopie met `host.binaries.{binary}` in je configuratie.",
     "spawnFailedUnknown": "De CLI van {backend} kon niet worden gestart: `{binary}` kon niet worden gestart. Controleer of ze is geïnstalleerd, of wijs Timon ernaar met `host.binaries.{binary}` in je configuratie.",
+    "spawnFailedRefused": "De missie is niet gestart: {reason} Volgende stap: {nextStep}",
     "backendFailed": "De backend {backend} stopte zonder te antwoorden (exitcode {code}). Controleer of hij is aangemeld en op deze machine mag draaien.",
     "backendFailedDetail": "Zijn laatste woorden: {detail}",
     "backendFailedMission": "Missie {missionId}",

@@ -2021,6 +2021,7 @@
     "spawnFailedMissing": "无法启动 {backend} CLI：在此计算机上找不到命令 `{binary}`。请安装它，或在配置中的 `host.binaries.{binary}` 指定其路径。",
     "spawnFailedNotExecutable": "无法启动 {backend} CLI：`{binary}` 存在但不可执行。请修正其权限，或在配置中的 `host.binaries.{binary}` 指定另一份可执行文件。",
     "spawnFailedUnknown": "无法启动 {backend} CLI：未能运行 `{binary}`。请检查是否已安装，或在配置中的 `host.binaries.{binary}` 指定其路径。",
+    "spawnFailedRefused": "任务未启动：{reason} 下一步：{nextStep}",
     "backendFailed": "{backend} 后端已停止，未返回回复（退出代码 {code}）。请检查是否已登录，以及是否获准在此计算机上运行。",
     "backendFailedDetail": "最后一条输出：{detail}",
     "backendFailedMission": "任务会话 {missionId}",

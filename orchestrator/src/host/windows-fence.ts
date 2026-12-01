@@ -741,6 +741,10 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
             );
           }
           const bound = choice.only ? ` This mission's clone is in ${choice.only}; it waits for that slot.` : '';
+          // Taken for now is a refusal the launch boundary knows (`slot_busy`, retryable), not a broken fence.
+          if (grant.code === 'slot_busy') {
+            throw new SlotLaunchRefusal(`${grant.reason.replace(/\.$/, '')}${bound.replace(/\.$/, '')}`, grant.nextStep.replace(/\.$/, ''), true);
+          }
           throw new Error(`${grant.reason}${bound} ${grant.nextStep}`);
         }
         where = { manifest: first.manifest, slot: first.manifest.slots.find((s) => s.id === grant.slot)! };

@@ -564,3 +564,28 @@ test('what a provider wrote for the operator, as the slot reads it (wrong: a ser
   assert.equal(slotProfileText('"C:\\\\Users\\\\ahmadx" C:\\Users\\ahmad-2\\y', OPERATOR, slot), '"C:\\\\Users\\\\ahmadx" C:\\Users\\ahmad-2\\y', 'only a whole path step is the operator\'s profile');
   assert.equal(slotProfileText('x', undefined, slot), 'x');
 });
+
+test('a new mission with every slot taken is held back as slot_busy, to a person too (wrong: a plain error reads as a broken fence, fails the mission as a crash without a word, or runs a person\'s mission unfenced)', () => {
+  const fs = machine();
+  const { fence, slots } = fenceOn(fs);
+  const a = request(OTHER);
+  const b = request('cccccccc-0000-4000-8000-00000000000c');
+  fence.wrap({} as never, NODE, [], a);
+  fence.wrap({} as never, NODE, [], b);
+  assert.deepEqual(slots.snapshot().slots.map((s) => s.phase), ['busy', 'busy']);
+
+  const third = request('dddddddd-0000-4000-8000-00000000000d');
+  assert.throws(() => fence.wrap({} as never, NODE, [], third),
+    (err: unknown) => err instanceof SlotLaunchRefusal && err.busy && /are taken/.test(err.reason));
+
+  const target = { timonHome: RUN_HOME, cwd: join(RUN_HOME, 'worktrees', 'task-2'), missionId: 'dddddddd-0000-4000-8000-00000000000d' };
+  for (const unattended of [false, true]) {
+    assert.throws(
+      () => fenceMissionCommand(NODE, [], `timon-mission-dddddddd-y${unattended ? 'u' : 'a'}`, target, { mode: 'auto', fence, unattended, platform: 'win32', warn: () => {} }),
+      (err: unknown) => err instanceof LaunchRefusedError && err.code === 'slot_busy' && /are taken/.test(err.reason),
+      unattended ? 'unattended' : 'attended',
+    );
+  }
+  fence.release(a);
+  fence.release(b);
+});
