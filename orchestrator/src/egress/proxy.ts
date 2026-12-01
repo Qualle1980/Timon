@@ -2,7 +2,9 @@
  * The daemon's egress proxy (TODO #590, option B of the research in
  * `docs/PROGRESS.md` "#590"): an explicit HTTP proxy — `CONNECT` tunnels
  * for TLS, absolute-form requests for plain HTTP — that journals who went
- * where, per mission, and blocks nothing.
+ * where, per mission. Mode `log` blocks nothing; mode `allow` (wired by
+ * the service through `authorize`) answers 403 for hosts outside the list
+ * and for every IP literal.
  *
  * Every client authenticates with `Proxy-Authorization: Basic`, user = the
  * mission id, password = that mission's egress credential. Naming the mission is what
@@ -14,11 +16,13 @@
  * carries secrets as often as a header does.
  *
  * A process that ignores the proxy variables goes around it: this makes
- * egress visible, it does not confine it (`docs/SECURITY.md`).
+ * egress visible, and in `allow` mode confines what goes through the proxy
+ * (`docs/SECURITY.md`).
  */
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from 'node:http';
-import { connect as netConnect, type AddressInfo, type Socket } from 'node:net';
+import { connect as netConnect, isIP, type AddressInfo, type LookupFunction, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
+import { isBlockedAddress } from '../general/upstream-policy.js';
 
 export const EGRESS_REALM = 'timon-egress';
 
@@ -30,7 +34,7 @@ export interface EgressRecord {
   method: string;
   host: string;
   port: number;
-  /** HTTP status sent to the client: 200 for an established tunnel, 502 when the upstream failed. */
+  /** HTTP status sent to the client: 200 for an established tunnel, 403 when allow-mode refused, 502 when the upstream failed. */
   status: number;
   /** Bytes the mission sent through the proxy, and bytes it received back. */
   bytesOut: number;
@@ -55,9 +59,34 @@ export interface EgressTarget {
   port: number;
 }
 
+/** Why mode `allow` refused a target; stored on the journal row as `error`. */
+export type EgressDenyReason = 'not_allowed' | 'ip_literal' | 'private_target';
+
+/**
+ * Allow-list decision for one host string (no DNS). `null` means dial;
+ * otherwise the reason recorded with the 403.
+ */
+export function egressAllowDecision(host: string, allowHosts: readonly string[]): EgressDenyReason | null {
+  const normalized = host.trim().toLowerCase().replace(/\.$/, '');
+  if (!normalized) return 'not_allowed';
+  if (isIP(normalized) !== 0) {
+    return isBlockedAddress(normalized) ? 'private_target' : 'ip_literal';
+  }
+  if (normalized === 'localhost' || normalized.endsWith('.localhost')) return 'private_target';
+  const allowed = new Set(allowHosts.map((entry) => entry.trim().toLowerCase().replace(/\.$/, '')));
+  if (!allowed.has(normalized)) return 'not_allowed';
+  return null;
+}
+
 export interface EgressProxyOptions {
   /** Whether `token` is a live credential of mission `missionId`. */
   authenticate: (missionId: string, token: string) => boolean;
+  /**
+   * Before the upstream is dialled: return a deny reason to answer 403 and
+   * journal it without opening a connection. Omit (or always return null) for
+   * log mode.
+   */
+  authorize?: (target: EgressTarget) => EgressDenyReason | null;
   /**
    * Before the upstream is dialled: a record only arrives when the connection
    * ends, and a tunnel may stay open for a whole turn.
@@ -65,6 +94,8 @@ export interface EgressProxyOptions {
   onOpen?: (target: EgressTarget) => void;
   onRecord: (record: EgressRecord) => void;
   onRefusal?: (refusal: EgressRefusal) => void;
+  /** DNS override for tests (map a listed hostname to a local target). */
+  lookup?: LookupFunction;
   now?: () => number;
 }
 
@@ -165,6 +196,15 @@ export function createEgressProxy(opts: EgressProxyOptions): EgressProxy {
     }
   }
 
+  function denyReason(target: EgressTarget): EgressDenyReason | null {
+    if (!opts.authorize) return null;
+    try {
+      return opts.authorize(target);
+    } catch {
+      return 'not_allowed';
+    }
+  }
+
   function onRequest(req: IncomingMessage, res: ServerResponse): void {
     const missionId = check(req, req.socket);
     if (missionId === null) {
@@ -187,7 +227,16 @@ export function createEgressProxy(opts: EgressProxyOptions): EgressProxy {
     }
     const host = target.hostname.replace(/^\[(.*)\]$/, '$1');
     const port = target.port ? Number(target.port) : 80;
-    opened({ missionId, method: req.method ?? 'GET', host, port });
+    const method = req.method ?? 'GET';
+    const denied = denyReason({ missionId, method, host, port });
+    if (denied) {
+      const startedAt = now();
+      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      res.end('forbidden\n');
+      record({ missionId, method, host, port, status: 403, bytesOut: 0, bytesIn: 0, startedAt, durationMs: now() - startedAt, error: denied });
+      return;
+    }
+    opened({ missionId, method, host, port });
     const startedAt = now();
     let bytesOut = 0;
     let bytesIn = 0;
@@ -197,7 +246,7 @@ export function createEgressProxy(opts: EgressProxyOptions): EgressProxy {
     const finish = (): void => {
       if (done) return;
       done = true;
-      record({ missionId, method: req.method ?? 'GET', host, port, status, bytesOut, bytesIn, startedAt, durationMs: now() - startedAt, ...(error ? { error } : {}) });
+      record({ missionId, method, host, port, status, bytesOut, bytesIn, startedAt, durationMs: now() - startedAt, ...(error ? { error } : {}) });
     };
 
     const upstream = httpRequest({
@@ -208,6 +257,7 @@ export function createEgressProxy(opts: EgressProxyOptions): EgressProxy {
       headers: relayableHeaders(req.headers),
       // A fresh socket per request: a pooled one would carry another mission's traffic under this record.
       agent: false,
+      ...(opts.lookup ? { lookup: opts.lookup } : {}),
     });
     // Bounded until the upstream accepts; a slow answer afterwards (a stream) is not an error.
     upstream.on('socket', (socket: Socket) => {
@@ -255,6 +305,16 @@ export function createEgressProxy(opts: EgressProxyOptions): EgressProxy {
       client.end('HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
       return;
     }
+    const denied = denyReason({ missionId, method: 'CONNECT', host: target.host, port: target.port });
+    if (denied) {
+      const startedAt = now();
+      client.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+      record({
+        missionId, method: 'CONNECT', host: target.host, port: target.port, status: 403,
+        bytesOut: 0, bytesIn: 0, startedAt, durationMs: now() - startedAt, error: denied,
+      });
+      return;
+    }
     opened({ missionId, method: 'CONNECT', host: target.host, port: target.port });
     const startedAt = now();
     let status = 0;
@@ -268,7 +328,11 @@ export function createEgressProxy(opts: EgressProxyOptions): EgressProxy {
       record({ missionId, method: 'CONNECT', host: target.host, port: target.port, status, bytesOut, bytesIn, startedAt, durationMs: now() - startedAt, ...(error ? { error } : {}) });
     };
 
-    const upstream = netConnect({ host: target.host, port: target.port });
+    const upstream = netConnect({
+      host: target.host,
+      port: target.port,
+      ...(opts.lookup ? { lookup: opts.lookup } : {}),
+    });
     upstream.setTimeout(UPSTREAM_CONNECT_TIMEOUT_MS, () => {
       upstream.destroy(Object.assign(new Error('upstream timeout'), { code: 'ETIMEDOUT' }));
     });

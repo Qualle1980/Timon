@@ -5,7 +5,7 @@ sidebar_position: 4.72
 
 **The record is a witness, not a boundary.**
 
-An agent works with the network: its backend's API, git, package registries, the web pages a task needs. Timon can keep, mission by mission, a record of the connections that go through Timon's proxy, and tell you when a mission reaches a host its project has never contacted. It is a record so you can see what left the machine. **Nothing is blocked.**
+An agent works with the network: its backend's API, git, package registries, the web pages a task needs. Timon can keep, mission by mission, a record of the connections that go through Timon's proxy, and tell you when a mission reaches a host its project has never contacted. It is a record so you can see what left the machine. **In `"log"` mode nothing is blocked**; the `"allow"` mode below also refuses hosts you did not list.
 
 **This record is off by default.** Until you turn it on, no proxy runs, missions connect directly and nothing is recorded.
 
@@ -26,6 +26,22 @@ Set `host.isolation.egress.mode` to `"log"` in [`timon.config.json`](../installa
 The other keys of this block (the address and port of the proxy) are listed in the [configuration reference](../installation/config-reference.md); the defaults suit almost every installation.
 
 With the record on, your missions' connections depend on this proxy. If missions start failing with network errors, turn it off: set the mode back to `"off"`, or remove the key, and restart Timon. Missions then start without the proxy variables and nothing more is recorded.
+
+## Allow only listed hosts
+
+With `"mode": "allow"`, the proxy also refuses: a connection to a host that is not in `allowHosts` gets `403` and a line in the record, with the reason `not_allowed`. An address written as numbers (`203.0.113.7`, `[2001:db8::1]`) is refused even when listed (`ip_literal`), and so is a target on your machine or your local network (`localhost`, `192.168.…`, `private_target`): list host names only.
+
+```json
+{
+  "host": {
+    "isolation": {
+      "egress": {"mode": "allow", "allowHosts": ["api.anthropic.com", "github.com", "registry.npmjs.org"]}
+    }
+  }
+}
+```
+
+Build the list from the record: run in `"log"` for a while, read which hosts your missions use, then switch. Only what goes through the proxy is refused: a program that skips the proxy still connects directly (see [What it does not see](#what-it-does-not-see)), so this mode narrows what a mission reaches, it does not seal it off. A listed host name is checked as written, not after it is resolved to an address.
 
 ## What is recorded
 

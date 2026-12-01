@@ -11,15 +11,29 @@ import { daemonMessage } from '../daemon-message.js';
 import type { AddressInfo } from 'node:net';
 import { apiBaseUrl } from '../api-url.js';
 import { config } from '../config/load.js';
-import type { TimonConfig } from '../config/schema.js';
 import { dbApi } from '../db.js';
 import { loadConfig as loadAgentConfig } from '../agent-config.js';
 import { taskProjectSlug } from '../task-project.js';
 import { createNotification } from '../notifications.js';
 import { issueMissionEgressToken, missionOfEgressToken } from '../users/api-tokens.js';
-import { createEgressProxy, type EgressProxy, type EgressRecord, type EgressRefusal, type EgressTarget } from './proxy.js';
+import {
+  createEgressProxy,
+  egressAllowDecision,
+  type EgressProxy,
+  type EgressRecord,
+  type EgressRefusal,
+  type EgressTarget,
+} from './proxy.js';
 import { learnEgressHost, normalizeEgressHost, recordEgress } from './journal.js';
 import { createNewHostAlerts, type NewHostAlert, type NewHostAlerts } from './alerts.js';
+
+/** Settings accepted by `startEgressProxy`; `allowHosts` may be omitted at older call sites. */
+export type EgressProxySettings = {
+  mode: 'off' | 'log' | 'allow';
+  host: string;
+  port: number;
+  allowHosts?: readonly string[];
+};
 
 /**
  * The egress credential of THIS mission (`issueMissionEgressToken`), and
@@ -126,14 +140,18 @@ export function egressProxyAddress(): AddressInfo | null {
  * Starts the proxy per `host.isolation.egress`; the returned function stops it.
  * A failure to bind is logged, not thrown: missions run as before without it.
  */
-export function startEgressProxy(settings: TimonConfig['host']['isolation']['egress'] = config().host.isolation.egress): () => void {
+export function startEgressProxy(settings: EgressProxySettings = config().host.isolation.egress): () => void {
   if (settings.mode === 'off') {
     console.log('[egress] proxy off (host.isolation.egress.mode): missions get no proxy variables');
     return () => {};
   }
+  const allowHosts = settings.allowHosts ?? [];
   const alerts = createNewHostAlerts({ send: sendNewHostNotification });
   const proxy = createEgressProxy({
     authenticate: authenticateMissionToken,
+    authorize: settings.mode === 'allow'
+      ? (target) => egressAllowDecision(target.host, allowHosts)
+      : undefined,
     onOpen: (target) => noteEgressOpen(target, alerts),
     onRecord: journalRecord,
     onRefusal: logRefusal,
