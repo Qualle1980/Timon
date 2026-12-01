@@ -777,6 +777,7 @@ export function registerRoutes(
       const fine = missionLiveness({
         status: m.status, process_alive: alive, turn_active: turnActive,
         turn_complete: turnComplete, interrupted_reason: m.interrupted_reason,
+        released_after_turn: m.released_after_turn === 1,
       });
       return {
         id: m.id,
@@ -1070,6 +1071,7 @@ export function registerRoutes(
     const fine = missionLiveness({
       status: m.status, process_alive: isRunning(m.id), turn_active: turnActive,
       turn_complete: turnComplete, interrupted_reason: m.interrupted_reason,
+      released_after_turn: m.released_after_turn === 1,
     });
     const pendingForMission = listPendingPermissions(m.id);
     const pa = pendingForMission.length

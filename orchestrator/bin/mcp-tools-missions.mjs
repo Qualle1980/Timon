@@ -217,7 +217,12 @@ export const handlers = {
     }
     const full = await call('GET', `/api/missions/${enc(args.mission_id)}`);
     const text = pickAssistantText(full.events, turnEnded) || pickAssistantText(full.events);
-    return { mission_id: args.mission_id, timed_out: false, status: full.status ?? last?.status ?? null, text };
+    // `status` alone reads `terminated` for a mission whose process was only given
+    // back after its work (idle reap): `liveness` says whether it ended or was cut.
+    return {
+      mission_id: args.mission_id, timed_out: false, status: full.status ?? last?.status ?? null,
+      liveness: full.liveness ?? null, interrupted_reason: full.interrupted_reason ?? null, text,
+    };
   },
   async mission_kill(args, { call }) {
     return await call('DELETE', `/api/missions/${enc(args.mission_id)}`);

@@ -800,11 +800,13 @@ export function registerRoutes(app: express.IRouter): void {
       open_deliveries: number;
     };
     const fineOf = (m: { id: string; agent_name: string; status: string }, turn: ReturnType<typeof getTurnState>) => {
-      const reason = scoped.getMission(m.id)?.interrupted_reason ?? null;
+      const row = scoped.getMission(m.id);
+      const reason = row?.interrupted_reason ?? null;
       const view = clientTurnState(m.id, m.status === 'running' && dbApi.missionTurnEnded(m.id));
       const fine = missionLiveness({
         status: m.status, process_alive: turn !== null, turn_active: view.turnActive,
         turn_complete: view.turnComplete, interrupted_reason: reason,
+        released_after_turn: row?.released_after_turn === 1,
       });
       return {
         liveness: fine.liveness,
