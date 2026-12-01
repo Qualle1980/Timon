@@ -63,7 +63,7 @@ test('the lock survives a new daemon and goes only by unlock (wrong: a restart, 
 test('the line is printable ASCII and cut at 400 (wrong: the slot account writes control characters or a megabyte into the daemon\'s journal)', () => {
   const dir = freshDir();
   const journal = createOutsideJournal({ dir });
-  journal.note('w1', outside(`C:\\x\\\u001b[31mé\u0007${'y'.repeat(600)}.exe`));
+  journal.note('w1', outside(`C:\\x\\\u001b[31m\u00e9\u0007${'y'.repeat(600)}.exe`));
   const line = journal.locked('w1')?.line ?? '';
   assert.equal(line.length, 400);
   assert.match(line, /^[\x20-\x7e]+$/);
