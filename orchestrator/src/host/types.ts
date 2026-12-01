@@ -150,6 +150,15 @@ export type FenceLaunchHome = {
     /** How a person signs its CLI in, when the provider declared it. */
     readonly signInCommand?: string;
   }>;
+  /**
+   * The CLI keeps its whole configuration in the folder (claude with
+   * `host.isolation.windows.claudeHome: 'mission'`): `env` is the variable the
+   * fence sets to `dir`, `seed` the files written there when the folder has none.
+   */
+  readonly configDir?: {
+    readonly env: string;
+    readonly seed: ReadonlyArray<{ readonly name: string; readonly text: string }>;
+  };
 };
 
 /** One witness run of the fence launcher (`HostFence.witness`). */

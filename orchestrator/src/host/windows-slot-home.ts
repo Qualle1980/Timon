@@ -262,6 +262,20 @@ export function exposeSlotSignIn(
   }
 }
 
+/**
+ * Writes the files a CLI needs in a configuration folder of its own before its
+ * first launch there (claude's `settings.json`). What is already there, the
+ * CLI's own or the person's, is left alone; so is a link the slot account put
+ * in its place, which is never written through.
+ */
+export function seedSlotMissionHome(dir: string, seed: ReadonlyArray<{ readonly name: string; readonly text: string }>, fs: SlotFs): void {
+  for (const { name, text } of seed) {
+    if (!SEGMENT.test(name)) throw new SlotLaunchRefusal(`the file ${name} cannot be placed in the mission's folder`, 'report this launch; it is a bug of the daemon');
+    const target = win32.join(normalizeWinPath(dir), name);
+    if (fs.kind(target) === null) fs.write(target, text);
+  }
+}
+
 /* ── What a provider writes for the operator, as the slot reads it ───────── */
 
 /** One stdio server of a launch, in the neutral shape the daemon composes (`ProviderMcpServer`). */

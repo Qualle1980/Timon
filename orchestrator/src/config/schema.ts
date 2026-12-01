@@ -186,6 +186,13 @@ export const WindowsJobSchema = z.object({
    */
   shareSlots: z.enum(['allow', 'wait']).optional().describe("When only worker slots holding other missions' folders are free: allow runs the mission there with a warning in the log (the default), wait holds it back until a slot without them is free."),
   /**
+   * Where a fenced Claude mission keeps its configuration and transcripts. `profile` (absent reads
+   * so): the slot account's own profile, shared by every Claude mission of the slot. `mission`: a
+   * folder of the mission inside the slot, with the slot's sign-in linked into it. Optional rather
+   * than defaulted, like `shareSlots`, until the token refresh through that link is measured live.
+   */
+  claudeHome: z.enum(['profile', 'mission']).optional().describe("Where a Claude mission in a Windows worker slot keeps its configuration and conversations: profile shares the slot account's own profile between the slot's missions (the default), mission gives each mission its own folder in the slot."),
+  /**
    * The budget for the sum of the worker jobs' commit limits (`jobMemoryMb`
    * each), read by the admission through the `windows-slots` source (P16d-3).
    * Optional, no default: absent, the commitments are reported but not capped.

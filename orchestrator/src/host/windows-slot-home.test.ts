@@ -16,11 +16,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { serializeCodexMcpToml, serializeGrokMcpToml, type McpLaunchServer } from '../backends/mcp-serialize.js';
+import { TimonConfigSchema } from '../config/schema.js';
 import { LaunchRefusedError } from '../launch-boundary.js';
 import { bindFencedLaunch, fenceMissionCommand, fencePolicyFile, type MissionFenceOutcome } from '../resources.js';
 import { decodeWinfenceRun, normalizeWinPath } from './windows-fence-contract.js';
 import { buildReadinessBinding, type WindowsFenceManifest } from './windows-fence-manifest.js';
-import { createWindowsAccountFence, slotProgram, type HullRun, type WindowsAccountFence, type WindowsAccountSettings } from './windows-fence.js';
+import { createWindowsAccountFence, slotProgram, windowsClaudeHome, type HullRun, type WindowsAccountFence, type WindowsAccountSettings } from './windows-fence.js';
 import { SlotLaunchRefusal, type SlotFs, type SlotReach } from './windows-slot-files.js';
 import { runtimeScripts } from './windows-slot-runtime.js';
 import { slotMcpServers, slotProfileText } from './windows-slot-home.js';
@@ -611,4 +612,84 @@ test('a new mission with every slot taken is held back as slot_busy, to a person
   }
   fence.release(a);
   fence.release(b);
+});
+
+/* ── C0: a claude mission's own config folder (`host.isolation.windows.claudeHome`) ── */
+
+const CLAUDE = `${OPERATOR}\\.local\\bin\\claude.exe`;
+const CLAUDE_PLUGIN = 'provider-claude';
+const CLAUDE_SIGN_IN = { name: '.credentials.json', profilePath: '.claude\\.credentials.json', provider: 'Claude Code', signInCommand: 'claude' };
+const SETTINGS_SEED = { name: 'settings.json', text: `${JSON.stringify({ cleanupPeriodDays: 3650 }, null, 2)}\n` };
+const CLAUDE_CONFIG = { env: 'CLAUDE_CONFIG_DIR', seed: [SETTINGS_SEED] };
+/** What an operator's own profile may hand a claude launch: none of it may reach the slot. */
+const OPERATOR_CLAUDE_ENV = { CLAUDE_CONFIG_DIR: `${OPERATOR}\\.claude`, CLAUDE_SECURESTORAGE_CONFIG_DIR: `${OPERATOR}\\.claude`, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat-operator' };
+const claudeMachine = (extra: Record<string, string> = {}): FakeFs => machine({ extra: {
+  [`${P1}\\.local\\bin\\claude.exe`]: 'claude', [`${P2}\\.local\\bin\\claude.exe`]: 'claude',
+  [`${P1}\\.claude\\.credentials.json`]: 'slot-w1-claude-sign-in', [`${P2}\\.claude\\.credentials.json`]: 'slot-w2-claude-sign-in',
+  [`${OPERATOR}\\.claude\\.credentials.json`]: OPERATOR_SIGN_IN,
+  ...extra,
+} });
+
+test('C0: claudeHome reads profile when absent and refuses anything but profile or mission (wrong: a typo turns the switch on, or the default moves claude)', () => {
+  assert.equal(TimonConfigSchema.parse({}).host.isolation.windows.claudeHome, undefined);
+  assert.equal(windowsClaudeHome(TimonConfigSchema.parse({}).host.isolation.windows), 'profile');
+  assert.equal(windowsClaudeHome(TimonConfigSchema.parse({ host: { isolation: { windows: { claudeHome: 'mission' } } } }).host.isolation.windows), 'mission');
+  assert.equal(TimonConfigSchema.safeParse({ host: { isolation: { windows: { claudeHome: 'shared' } } } }).success, false);
+});
+
+test('C0: a fenced claude launch without its own folder keeps the slot profile, and the operator\'s claude variables never cross (wrong: CLAUDE_CONFIG_DIR of the operator reaches the slot account)', () => {
+  const fs = claudeMachine();
+  const { fence } = fenceOn(fs);
+  const policyFile = request();
+  fence.wrap({} as never, CLAUDE, ['--input-format', 'stream-json'], policyFile);
+  fence.bind(policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: OPERATOR_CLAUDE_ENV });
+  const run = sent(policyFile);
+  for (const name of Object.keys(OPERATOR_CLAUDE_ENV)) assert.equal(name in run.env, false, `${name} stays out of the request`);
+});
+
+test('C0: a claude mission with its own folder gets CLAUDE_CONFIG_DIR there, the slot\'s own .credentials.json by link and settings.json once (wrong: every claude mission of a slot reads the others\' transcripts, or Claude deletes kept sessions after 30 days)', () => {
+  const fs = claudeMachine();
+  const { fence } = fenceOn(fs);
+  const home = fence.missionHome(MISSION, CLAUDE_PLUGIN, 'open')!;
+  assert.equal(home.dir, homeDir(W1, MISSION, CLAUDE_PLUGIN));
+  const policyFile = request();
+  fence.wrap({} as never, CLAUDE, ['--input-format', 'stream-json'], policyFile);
+  fence.bind(policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: OPERATOR_CLAUDE_ENV, home: { dir: home.dir, signIns: [CLAUDE_SIGN_IN], configDir: CLAUDE_CONFIG } });
+
+  const run = sent(policyFile);
+  assert.equal(run.program, `${P1}\\.local\\bin\\claude.exe`);
+  assert.equal(run.env['CLAUDE_CONFIG_DIR'], home.dir, 'the daemon\'s own folder, never the operator\'s');
+  assert.equal('CLAUDE_SECURESTORAGE_CONFIG_DIR' in run.env, false);
+  assert.equal('CLAUDE_CODE_OAUTH_TOKEN' in run.env, false);
+  never(JSON.stringify(run), 'sk-ant-oat-operator', 'the request');
+  assert.equal(fs.linkOf(`${home.dir}\\.credentials.json`), `${P1}\\.claude\\.credentials.json`);
+  assert.deepEqual(JSON.parse(fs.text(`${home.dir}\\settings.json`)), { cleanupPeriodDays: 3650 });
+  assert.equal(fs.reads.some((path) => path.toUpperCase().startsWith(OPERATOR.toUpperCase())), false);
+
+  // The next turn: a settings.json there (the CLI's, or the person's) is left alone.
+  fs.write(`${home.dir}\\settings.json`, '{"cleanupPeriodDays":99}');
+  fence.release(policyFile);
+  const again = request();
+  fence.wrap({} as never, CLAUDE, ['--input-format', 'stream-json'], again);
+  fence.bind(again, { missionId: MISSION, env: launchEnv(), providerEnv: {}, home: { dir: home.dir, signIns: [CLAUDE_SIGN_IN], configDir: CLAUDE_CONFIG } });
+  assert.equal(fs.text(`${home.dir}\\settings.json`), '{"cleanupPeriodDays":99}');
+  fence.release(again);
+
+  // Another mission on the same slot: another folder.
+  const other = fence.missionHome(OTHER, CLAUDE_PLUGIN, 'open')!;
+  const third = request(OTHER);
+  fence.wrap({} as never, CLAUDE, ['--input-format', 'stream-json'], third);
+  fence.bind(third, { missionId: OTHER, env: launchEnv(OTHER), providerEnv: {}, home: { dir: other.dir, signIns: [CLAUDE_SIGN_IN], configDir: CLAUDE_CONFIG } });
+  assert.equal(sent(third).env['CLAUDE_CONFIG_DIR'], other.dir);
+  assert.notEqual(other.dir, home.dir);
+});
+
+test('C0: only CLAUDE_CONFIG_DIR may name the mission\'s folder (wrong: a home asks the daemon to set PATH or CLAUDE_CODE_OAUTH_TOKEN)', () => {
+  const fs = claudeMachine();
+  const { fence } = fenceOn(fs);
+  const home = fence.missionHome(MISSION, CLAUDE_PLUGIN, 'open')!;
+  const policyFile = request();
+  fence.wrap({} as never, CLAUDE, ['--input-format', 'stream-json'], policyFile);
+  assert.throws(() => fence.bind(policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: {}, home: { dir: home.dir, signIns: [], configDir: { env: 'CLAUDE_CODE_OAUTH_TOKEN', seed: [] } } }),
+    (err: unknown) => err instanceof SlotLaunchRefusal && /bug of the daemon/.test(err.nextStep));
 });
