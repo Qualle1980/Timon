@@ -43,9 +43,10 @@ const KINDS: &[Spec] = &[
     ("stdin", &[], true),
     ("stdin-eof", &[], false),
     // broker -> client
-    // `outside` (P16d-11): the last line of the out-of-job log; absent on older brokers and while ready.
-    ("status", &[("state", Count::One), ("running", Count::One), ("known", Count::One), ("write-guard", Count::One), ("outside", Count::Optional)],
-        false),
+    // `low` (S10): absent on older brokers (= off). `outside` (P16d-11): the last
+    // line of the out-of-job log; absent on older brokers and while ready.
+    ("status", &[("state", Count::One), ("running", Count::One), ("known", Count::One), ("write-guard", Count::One),
+        ("low", Count::Optional), ("outside", Count::Optional)], false),
     // `empty` is optional so the golden fixture and older brokers still decode.
     ("job", &[("request", Count::One), ("state", Count::One), ("code", Count::One), ("fresh", Count::One), ("empty", Count::Optional)], false),
     ("jobs", &[("job", Count::Many)], false),
@@ -59,8 +60,8 @@ const KINDS: &[Spec] = &[
 pub const ERROR_CODES: &[&str] = &[
     "path_relative", "path_unc", "path_device", "path_stream", "path_dotdot", "path_trailing", "path_short_name", "path_nul",
     "protected_exposed", "env_forbidden", "limits_invalid", "sid_forbidden", "sid_malformed", "too_large", "wire_malformed",
-    "ro_under_rw", "path_encoding", "frame_truncated", "peer_refused", "out_of_job", "busy", "write_guard_off", "launch_failed",
-    "not_attached", "os_error",
+    "ro_under_rw", "path_encoding", "frame_truncated", "peer_refused", "out_of_job", "busy", "write_guard_off", "low_off",
+    "launch_failed", "not_attached", "os_error",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,7 +135,7 @@ fn value_ok(kind: &str, key: &str, v: &str) -> bool {
         ("status", "state") => v == "ready" || v == "out_of_job",
         ("job", "state") => JOB_STATES.contains(&v),
         ("status", "running") | ("status", "known") => decimal_ok(v, 65535),
-        ("status", "write-guard") => v == "on" || v == "off",
+        ("status", "write-guard") | ("status", "low") => v == "on" || v == "off",
         ("job", "fresh") | ("job", "empty") => v == "yes" || v == "no",
         ("job", "code") => v.is_empty() || decimal_ok(v, u32::MAX as u64),
         ("exit", "code") => decimal_ok(v, u32::MAX as u64),

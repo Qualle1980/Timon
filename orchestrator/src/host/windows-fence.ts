@@ -387,7 +387,8 @@ function hullLine(run: HullRun): string {
   return (line ?? `the hull exited with ${run.status}`).slice(0, 300);
 }
 
-const STATUS_LINE = /^status state=(ready|out_of_job) running=\d+ known=\d+ write-guard=(on|off)\r?$/m;
+// `low` is optional so an older hull answer and a broker that reports it both match.
+const STATUS_LINE = /^status state=(ready|out_of_job) running=\d+ known=\d+ write-guard=(on|off)(?: low=(on|off))?\r?$/m;
 const JOB_LINE = /^job request=(\S+) state=(unknown|running|exited|killed|failed) code=(\d*) fresh=(?:yes|no)(?: empty=(yes|no))?\r?$/m;
 
 /** `client probe`, read as the launcher probe `deriveWindowsFenceStatus` expects. */

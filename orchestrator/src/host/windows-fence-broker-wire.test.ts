@@ -69,6 +69,14 @@ test('a status may name who was outside its job, and reads the same without (wro
   refusal(() => encodeWinfenceFrame(f('status', [...plain.fields, ['outside', 'x'.repeat(513)]])), 'wire_malformed');
 });
 
+test('a status may carry low after write-guard (wrong: older brokers without low stop decoding, or low after outside is accepted)', () => {
+  const withLow = f('status', [['state', 'ready'], ['running', '0'], ['known', '0'], ['write-guard', 'off'], ['low', 'on']]);
+  assert.deepEqual(splitAllWinfenceFrames(encodeWinfenceFrame(withLow)), [withLow]);
+  const both = f('status', [['state', 'out_of_job'], ['running', '0'], ['known', '0'], ['write-guard', 'off'], ['low', 'off'],
+    ['outside', 'at=2026-11-30T12:00:00Z pid=1 created=unknown parent=unknown session=0 image=C:\\x.exe']]);
+  assert.deepEqual(splitAllWinfenceFrames(encodeWinfenceFrame(both)), [both]);
+});
+
 test('size: a frame past 64 KiB is refused when written and when announced (wrong: a 4 GiB prefix makes the reader allocate it)', () => {
   const tooMany = f('jobs', Array.from({ length: 3000 }, (_, i): [string, string] => ['job', `${'x'.repeat(20)}-${i} exited 0`]));
   refusal(() => encodeWinfenceFrame(tooMany), 'too_large');

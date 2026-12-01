@@ -44,12 +44,12 @@ export type WinfenceJobLimits = {
 };
 
 export type WinfenceRun = {
-  readonly mode: 'job' | 'job+write-guard';
+  readonly mode: 'job' | 'job+write-guard' | 'job+low';
   readonly requestId: string; // [A-Za-z0-9:_-]{1,128}
   readonly program: string; readonly args: readonly string[]; readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
   readonly rw: readonly string[]; readonly ro: readonly string[];
-  readonly capabilitySid: string | null; // required for 'job+write-guard', null for 'job'
+  readonly capabilitySid: string | null; // required for 'job+write-guard', null for 'job' and 'job+low'
   readonly limits: WinfenceJobLimits;
 };
 
@@ -258,14 +258,18 @@ function checkPath(what: string, path: string): void {
 
 /** Everything but the protected paths and the size; shared by encode and decode. */
 function checkRun(run: WinfenceRun): void {
-  if (run.mode !== 'job' && run.mode !== 'job+write-guard') fail('wire_malformed', 'unknown mode');
+  if (run.mode !== 'job' && run.mode !== 'job+write-guard' && run.mode !== 'job+low') {
+    fail('wire_malformed', 'unknown mode');
+  }
   if (!REQUEST_ID.test(run.requestId)) fail('wire_malformed', 'requestId must match [A-Za-z0-9:_-]{1,128}');
   checkLimits(run.limits);
   if (run.mode === 'job+write-guard') {
     if (run.capabilitySid === null) fail('sid_malformed', "mode 'job+write-guard' needs a capability SID");
     if (run.rw.length === 0) fail('wire_malformed', "mode 'job+write-guard' needs at least one writable root");
   } else if (run.capabilitySid !== null) {
-    fail('sid_malformed', "mode 'job' takes no capability SID");
+    fail('sid_malformed', run.mode === 'job+low'
+      ? "mode 'job+low' takes no capability SID"
+      : "mode 'job' takes no capability SID");
   }
   if (run.capabilitySid !== null) {
     const problem = sidProblem(run.capabilitySid);
@@ -284,11 +288,12 @@ function checkRun(run: WinfenceRun): void {
   for (const p of run.rw) checkPath('rw', p);
   for (const p of run.ro) checkPath('ro', p);
   // A read-only root must stay read-only even beneath a writable one. On Windows
-  // a child folder inherits the parent's write ACE. Mode 'job' guards no file
-  // and refuses this shape; under 'job+write-guard' the launcher starts it only
-  // when the ro root holds the deny-write ACE `timon-winfence acl --apply` sets
-  // for the capability SID (native/timon-winfence/src/job.rs).
-  if (run.mode === 'job') {
+  // a child folder inherits the parent's write ACE. Mode 'job' and 'job+low'
+  // guard no file and refuse this shape; under 'job+write-guard' the launcher
+  // starts it only when the ro root holds the deny-write ACE
+  // `timon-winfence acl --apply` sets for the capability SID
+  // (native/timon-winfence/src/job.rs).
+  if (run.mode === 'job' || run.mode === 'job+low') {
     for (const ro of run.ro) {
       const parent = run.rw.find((rw) => isUnderWinPath(ro, rw));
       if (parent !== undefined) fail('ro_under_rw', `read-only root ${ro} lies under writable root ${parent}`);
@@ -385,7 +390,7 @@ export function decodeWinfenceRun(bytes: Uint8Array, protectedPaths: readonly st
   const many = (d: string): string[] => values.get(d)!;
 
   const modeText = one('mode');
-  const mode: WinfenceRun['mode'] = modeText === 'job' || modeText === 'job+write-guard'
+  const mode: WinfenceRun['mode'] = modeText === 'job' || modeText === 'job+write-guard' || modeText === 'job+low'
     ? modeText : fail('wire_malformed', 'unknown mode');
   const paths = [one('program'), one('cwd'), ...many('rw'), ...many('ro')];
   for (const p of paths) if (winfencePathProblem(p) === null && normalizeWinPath(p) !== p) fail('wire_malformed', `path not normalized: ${p}`);
@@ -462,8 +467,9 @@ const FRAME_SPECS: Readonly<Record<WinfenceFrameKind, FrameSpec>> = {
   reset: { keys: [], data: false },
   stdin: { keys: [], data: true },
   'stdin-eof': { keys: [], data: false },
-  // `outside` (P16d-11): the last line of the broker's out-of-job log; absent on older brokers and while ready.
-  status: { keys: [['state', 'one'], ['running', 'one'], ['known', 'one'], ['write-guard', 'one'], ['outside', 'optional']], data: false },
+  // `low` (S10): absent on older brokers (= off). `outside` (P16d-11): the last
+  // line of the broker's out-of-job log; absent on older brokers and while ready.
+  status: { keys: [['state', 'one'], ['running', 'one'], ['known', 'one'], ['write-guard', 'one'], ['low', 'optional'], ['outside', 'optional']], data: false },
   // `empty` is optional so older brokers and the golden fixture still decode.
   job: { keys: [['request', 'one'], ['state', 'one'], ['code', 'one'], ['fresh', 'one'], ['empty', 'optional']], data: false },
   jobs: { keys: [['job', 'many']], data: false },
@@ -477,10 +483,16 @@ const FRAME_SPECS: Readonly<Record<WinfenceFrameKind, FrameSpec>> = {
 export const WINFENCE_BROKER_ERROR_CODES = Object.freeze([
   'path_relative', 'path_unc', 'path_device', 'path_stream', 'path_dotdot', 'path_trailing', 'path_short_name', 'path_nul',
   'protected_exposed', 'env_forbidden', 'limits_invalid', 'sid_forbidden', 'sid_malformed', 'too_large', 'wire_malformed',
-  'ro_under_rw', 'path_encoding', 'frame_truncated', 'peer_refused', 'out_of_job', 'busy', 'write_guard_off', 'launch_failed',
-  'not_attached', 'os_error',
+  'ro_under_rw', 'path_encoding', 'frame_truncated', 'peer_refused', 'out_of_job', 'busy', 'write_guard_off', 'low_off',
+  'launch_failed', 'not_attached', 'os_error',
 ] as const);
 export type WinfenceBrokerErrorCode = (typeof WINFENCE_BROKER_ERROR_CODES)[number];
+
+/** `low` on a status frame: absent on older brokers means off. */
+export function winfenceStatusLow(frame: WinfenceFrame): 'on' | 'off' {
+  const value = frame.fields.find(([key]) => key === 'low')?.[1];
+  return value === 'on' ? 'on' : 'off';
+}
 
 /** Exit codes of the hull itself (native/timon-winfence/src/client.rs); any other code is the child's. */
 export const WINFENCE_CLIENT_EXIT = Object.freeze({
@@ -505,7 +517,7 @@ function frameValueOk(kind: WinfenceFrameKind, key: string, v: string): boolean 
     case 'status state': return v === 'ready' || v === 'out_of_job';
     case 'job state': return JOB_STATES.includes(v);
     case 'status running': case 'status known': return decimalOk(v, 65535);
-    case 'status write-guard': return v === 'on' || v === 'off';
+    case 'status write-guard': case 'status low': return v === 'on' || v === 'off';
     case 'job fresh': case 'job empty': return v === 'yes' || v === 'no';
     case 'job code': return v === '' || decimalOk(v, U32_MAX);
     case 'exit code': return decimalOk(v, U32_MAX);

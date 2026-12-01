@@ -188,6 +188,12 @@ pub fn restricted_token(cap: &str, set: SidSet, low_integrity: bool) -> Result<T
 /// the new token the same access, and its default DACL and label are set through it.
 pub const OWN_TOKEN_ACCESS: DWORD = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
 
+/// Primary token at Low integrity with no restricting SIDs (mode `job+low`).
+/// Exactly `primary_token_from(own, true)`.
+pub fn low_token_from(own: HANDLE) -> Result<Token, String> {
+    primary_token_from(own, true)
+}
+
 /// Primary token copied from `own`, optionally at Low integrity, with no
 /// restricting SIDs (`SidSet::NoRestricting` / `--sids n`).
 fn primary_token_from(own: HANDLE, low_integrity: bool) -> Result<Token, String> {
@@ -375,5 +381,17 @@ mod tests {
             let info = token_info(token.0, TOKEN_RESTRICTED_SIDS_CLASS).unwrap();
             assert_eq!(unsafe { *(info.as_ptr() as *const u32) }, n, "{set:?}");
         }
+    }
+
+    #[test]
+    fn low_token_from_is_low_with_no_restricting_sids() {
+        // Wrong: job+low keeps Medium or invents restricting SIDs.
+        let own = own_token(OWN_TOKEN_ACCESS).unwrap();
+        let token = low_token_from(own.0).unwrap();
+        let restricted = token_info(token.0, TOKEN_RESTRICTED_SIDS_CLASS).unwrap();
+        assert_eq!(unsafe { *(restricted.as_ptr() as *const u32) }, 0);
+        let info = token_info(token.0, TOKEN_INTEGRITY_LEVEL_CLASS).unwrap();
+        let label = unsafe { *(info.as_ptr() as *const SID_AND_ATTRIBUTES) };
+        assert_eq!(sid_text(label.Sid), LOW_INTEGRITY_SID);
     }
 }

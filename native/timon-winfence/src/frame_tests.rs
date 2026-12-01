@@ -146,6 +146,8 @@ fn a_status_may_name_who_was_outside_and_reads_the_same_without() {
     // ready broker), or a line with a line break rides along into the hull's output.
     let plain = Frame::new("status").with("state", "ready").with("running", "0").with("known", "0").with("write-guard", "off");
     assert_eq!(split_all(&encode(&plain).unwrap()).unwrap()[0], plain);
+    let with_low = Frame::new("status").with("state", "ready").with("running", "0").with("known", "0").with("write-guard", "off").with("low", "on");
+    assert_eq!(split_all(&encode(&with_low).unwrap()).unwrap()[0], with_low);
     let line = r"at=2026-11-30T12:00:00Z pid=4242 created=2026-11-30T11:59:58Z parent=7 session=0 image=C:\Windows\System32\conhost.exe";
     let named = Frame::new("status").with("state", "out_of_job").with("running", "0").with("known", "0").with("write-guard", "off").with("outside", line);
     assert_eq!(split_all(&encode(&named).unwrap()).unwrap()[0].get("outside"), line);

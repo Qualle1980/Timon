@@ -58,7 +58,7 @@ fn run(name: &str, req: Req) -> Output {
     }
     fields.extend(["rw".into(), cwd.clone()]);
     fields.extend(["ro".into(), bin_dir]);
-    let cap = if req.mode == "job" { String::new() } else { "S-1-5-21-1-2-3-4".into() };
+    let cap = if req.mode == "job" || req.mode == "job+low" { String::new() } else { "S-1-5-21-1-2-3-4".into() };
     fields.extend(["cap".into(), cap, "job-memory".into(), req.memory.to_string(), "job-procs".into(), req.procs.to_string(),
         "poll-ms".into(), "500".into()]);
     let mut bytes = Vec::new();
@@ -181,4 +181,65 @@ fn the_probe_names_the_wire_and_the_job_object() {
     let line = text(&out.stdout);
     assert!(line.starts_with("timon-winfence/1 job-object=yes outer-job="), "{line}");
     assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn mode_job_low_runs_at_low_integrity_refuses_medium_writes_and_keeps_temp_and_pipes() {
+    // Wrong: job+low keeps the Medium token, or a Medium TEMP so the Low child
+    // cannot write, or named-pipe grandchildren hang (S2 / Zaun-Bauplan).
+    let out = run("low-il", Req { mode: "job+low", args: fixture(&["integrity"]), ..Default::default() });
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("integrity=S-1-16-4096"), "stdout: {} stderr: {}", text(&out.stdout), text(&out.stderr));
+
+    let medium = scratch("low-medium");
+    let canary = medium.join("canary.txt");
+    std::fs::write(&canary, "canary").unwrap();
+    let canary_path = final_path(&canary);
+    let out = run("low-deny", Req {
+        mode: "job+low",
+        args: fixture(&["fs", "create", &format!("{}\\new.txt", final_path(&medium)), "modify", &canary_path]),
+        ..Default::default()
+    });
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("=denied error=5"), "expected ERROR_ACCESS_DENIED (5), got: {stdout}");
+    assert!(!stdout.contains("=ok"), "{stdout}");
+    assert_eq!(std::fs::read_to_string(&canary).unwrap(), "canary");
+    let _ = std::fs::remove_dir_all(&medium);
+
+    let out = run("low-temp", Req { mode: "job+low", args: fixture(&["temp-file"]), ..Default::default() });
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("temp create=ok"), "{}", text(&out.stdout));
+
+    let node = Command::new("where.exe").arg("node.exe").output().ok()
+        .and_then(|o| text(&o.stdout).lines().next().map(|l| l.trim().to_string()))
+        .filter(|l| !l.is_empty());
+    let Some(node) = node else {
+        eprintln!("node.exe not on PATH: skipping job+low pipe grandchild check");
+        return;
+    };
+    let dir = scratch("low-pipes");
+    let cwd = final_path(&dir);
+    let program = final_path(std::path::Path::new(EXE));
+    let bin_dir = program[..program.rfind('\\').unwrap()].to_string();
+    let path_env = std::env::var("PATH").unwrap_or_default();
+    let script = "const cp=require('child_process');const r=cp.spawnSync(process.execPath,['-e','process.stdout.write(\"kid-ok\")'],{stdio:'pipe'});\
+         process.stdout.write(String(r.stdout)==='kid-ok'?'node-ok':'node-bad');";
+    let fields = [
+        "timon-winfence/1", "mode", "job+low", "request", "t-low-pipes", "program", &node, "cwd", &cwd,
+        "arg", "-e", "arg", script,
+        "env", &format!("PATH={path_env}"), "env", &format!("SystemRoot={}", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())),
+        "rw", &cwd, "ro", &bin_dir, "cap", "", "job-memory", "0", "job-procs", "64", "poll-ms", "500",
+    ];
+    let mut bytes = Vec::new();
+    for f in fields {
+        bytes.extend_from_slice(f.as_bytes());
+        bytes.push(0);
+    }
+    let file = dir.join("request.bin");
+    std::fs::write(&file, &bytes).unwrap();
+    let out = Command::new(EXE).args(["run", "--request"]).arg(&file).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("node-ok"), "stdout: {} stderr: {}", text(&out.stdout), text(&out.stderr));
 }

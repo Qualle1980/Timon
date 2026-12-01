@@ -12,6 +12,7 @@ import {
   capabilitySidFor, decodeWinfenceRun, encodeWinfenceRun, isForbiddenRestrictingSid, isUnderWinPath, normalizeWinPath,
   protectedPathsExposed, winFold, winfenceEnv, winfencePathProblem, WinfenceContractError, WINFENCE_ENV_NEVER,
   WINFENCE_MAX_REQUEST_BYTES, WINFENCE_MAX_ROOTS, WINFENCE_WIRE_HEADER, type WinfenceContractCode, type WinfenceRun,
+  decodeWinfenceFrameBody, encodeWinfenceFrame, winfenceStatusLow,
 } from './windows-fence-contract.js';
 
 const GOLDEN = fileURLToPath(new URL('./__fixtures__/winfence-run-v1.bin', import.meta.url));
@@ -253,6 +254,26 @@ test('encode refuses a forbidden or malformed capability SID', () => {
 test('encode refuses job+write-guard without a capability SID, or with no writable root', () => {
   refusal(() => encodeWinfenceRun({ ...fullRun(), capabilitySid: null }, PROTECTED), 'sid_malformed');
   refusal(() => encodeWinfenceRun({ ...fullRun(), rw: [], cwd: 'C:\\TimonTest\\bin' }, PROTECTED), 'wire_malformed');
+});
+
+test('mode job+low round-trips with a null capability SID and refuses one', () => {
+  const low: WinfenceRun = { ...fullRun(), mode: 'job+low', capabilitySid: null };
+  assert.deepEqual(decodeP(encodeWinfenceRun(low, PROTECTED)), low);
+  refusal(() => encodeWinfenceRun({ ...low, capabilitySid: 'S-1-5-21-1-2-3-4' }, PROTECTED), 'sid_malformed');
+  refusal(() => encodeWinfenceRun({ ...fullRun(), mode: 'job+low' }, PROTECTED), 'sid_malformed');
+});
+
+test('status without low reads as off; with low=on reads on', () => {
+  const plain = { kind: 'status' as const, fields: [['state', 'ready'], ['running', '0'], ['known', '0'], ['write-guard', 'off']] as const, data: null };
+  assert.equal(winfenceStatusLow(plain), 'off');
+  const withLow = {
+    kind: 'status' as const,
+    fields: [['state', 'ready'], ['running', '0'], ['known', '0'], ['write-guard', 'off'], ['low', 'on']] as const,
+    data: null,
+  };
+  assert.deepEqual(decodeWinfenceFrameBody(encodeWinfenceFrame(withLow).subarray(4)), withLow);
+  assert.equal(winfenceStatusLow(withLow), 'on');
+  assert.equal(winfenceStatusLow(decodeWinfenceFrameBody(encodeWinfenceFrame(plain).subarray(4))), 'off');
 });
 
 test('encode refuses a request above WINFENCE_MAX_REQUEST_BYTES', () => {
