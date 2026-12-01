@@ -142,7 +142,7 @@
       "--sandbox",
       "danger-full-access",
       "--model",
-      "gpt-5.6-sol",
+      "gpt-6.2-sol",
       "-"
     ],
     "env": {
@@ -173,7 +173,7 @@
       "--sandbox",
       "workspace-write",
       "--model",
-      "gpt-5.6-sol",
+      "gpt-6.2-sol",
       "-"
     ],
     "env": {

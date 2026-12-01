@@ -328,7 +328,7 @@ test('the equivalence comes BEFORE the fixed setting: the original calibre is ke
     fromModel: 'haiku',
   });
   assert.equal(target?.backend, 'codex');
-  assert.equal(target?.model, 'gpt-5.6-luna', 'a small one must fall back on a small one');
+  assert.equal(target?.model, 'gpt-6-luna', 'a small one must fall back on a small one');
   assert.notEqual(target?.model, 'gpt-5.6-sol');
 });
 
@@ -370,7 +370,7 @@ test('no manual config anywhere: the equivalence matrix takes over, at an equal 
     const target = fallbackFor('claude', { seriesId: null, scope: 'orchestrator', fromModel: 'opus' });
     assert.ok(target, 'an automatic fallback must be found');
     assert.notEqual(target?.backend, 'claude');
-    assert.equal(target?.model, 'gpt-5.6-sol', 'a flagship must fall back on a flagship');
+    assert.equal(target?.model, 'gpt-6.2-sol', 'a flagship must fall back on a flagship');
   } finally {
     process.env.TIMON_FALLBACK_BACKEND = 'codex';
     invalidateSettingsCache();

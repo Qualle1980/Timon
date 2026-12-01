@@ -72,10 +72,24 @@ test('when CODEX_HOME is unset the frozen profile list is the fallback', () => {
   delete process.env.CODEX_HOME;
   const backend = catalogBackend('codex');
   assert.ok(backend, 'codex backend is active');
-  // The frozen list always has gpt-5.6-sol; gpt-6.1-sol is cache-only.
   const slugs = backend!.models.map((m) => m.slug);
-  assert.ok(slugs.includes('gpt-5.6-sol'), 'frozen model gpt-5.6-sol present');
-  assert.ok(!slugs.includes('gpt-6.1-sol'), 'cache-only gpt-6.1-sol absent when cache unset');
+  assert.ok(slugs.includes('gpt-6.2-sol'), 'frozen model gpt-6.2-sol present');
+  assert.equal(backend!.defaultModel, 'gpt-6.2-sol');
+  assert.ok(!slugs.includes('gpt-9-preview'), 'a cache-only slug is absent when the cache is unset');
+});
+
+test('with the cache present the account decides: its models in its order, none the account no longer offers (wrong: a retired model stays offered and its mission fails at the first turn)', () => {
+  process.env.CODEX_HOME = CODEX_HOME;
+  writeCache([
+    { slug: 'gpt-9-preview', visibility: 'list' },
+    { slug: 'gpt-6-luna', visibility: 'list' },
+    { slug: 'codex-auto-review', visibility: 'hide' },
+  ]);
+  const backend = catalogBackend('codex')!;
+  assert.deepEqual(backend.models.map((m) => m.slug), ['gpt-9-preview', 'gpt-6-luna']);
+  assert.equal(backend.models[1]!.contextWindow, 272_000, 'a model the profile knows keeps what it declares');
+  assert.equal(backend.defaultModel, 'gpt-9-preview', "the profile default the account lacks gives way to the account's first model");
+  delete process.env.CODEX_HOME;
 });
 
 test('a cache-only slug carries reasoning levels from the account cache', () => {

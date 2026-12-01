@@ -651,21 +651,21 @@ test('a context window typed by hand is stored, marked declared, and cleared by 
 
 test('a built-in model takes a hand-typed context window over its own, and gives it back on null (#175)', async () => {
   type Row = { id: string; models: { slug: string; contextWindow?: number; contextWindowDeclared?: boolean; detectedContextWindow?: number }[] };
-  const gpt55 = (json: unknown) => (json as { backends: Row[] }).backends.find((row) => row.id === 'codex')!.models.find((m) => m.slug === 'gpt-5.5')!;
+  const gpt55 = (json: unknown) => (json as { backends: Row[] }).backends.find((row) => row.id === 'codex')!.models.find((m) => m.slug === 'gpt-6.2-sol')!;
   try {
-    const set = await call('PATCH', '/api/backends/manage/codex', { cookie: adminCookie, body: { models: [{ slug: 'gpt-5.5', contextWindow: 272_000 }] } });
+    const set = await call('PATCH', '/api/backends/manage/codex', { cookie: adminCookie, body: { models: [{ slug: 'gpt-6.2-sol', contextWindow: 272_000 }] } });
     assert.equal(set.status, 200, set.text);
     const listed = await call('GET', '/api/backends/manage', { cookie: adminCookie });
     assert.deepEqual(
       (({ contextWindow, contextWindowDeclared, detectedContextWindow }) => ({ contextWindow, contextWindowDeclared, detectedContextWindow }))(gpt55(listed.json)),
-      { contextWindow: 272_000, contextWindowDeclared: true, detectedContextWindow: 400_000 },
+      { contextWindow: 272_000, contextWindowDeclared: true, detectedContextWindow: 500_000 },
     );
-    const model = catalogBackend('codex')?.models.find((m) => m.slug === 'gpt-5.5');
+    const model = catalogBackend('codex')?.models.find((m) => m.slug === 'gpt-6.2-sol');
     assert.deepEqual([model?.contextWindow, model?.contextWindowDeclared], [272_000, true]);
 
-    assert.equal((await call('PATCH', '/api/backends/manage/codex', { cookie: adminCookie, body: { models: [{ slug: 'gpt-5.5', contextWindow: null }] } })).status, 200);
-    const back = catalogBackend('codex')?.models.find((m) => m.slug === 'gpt-5.5');
-    assert.deepEqual([back?.contextWindow, back?.contextWindowDeclared], [400_000, undefined]);
+    assert.equal((await call('PATCH', '/api/backends/manage/codex', { cookie: adminCookie, body: { models: [{ slug: 'gpt-6.2-sol', contextWindow: null }] } })).status, 200);
+    const back = catalogBackend('codex')?.models.find((m) => m.slug === 'gpt-6.2-sol');
+    assert.deepEqual([back?.contextWindow, back?.contextWindowDeclared], [500_000, undefined]);
   } finally {
     const { db } = await import('../../db.js');
     db.prepare('DELETE FROM backend_overlays WHERE id = ?').run('codex');

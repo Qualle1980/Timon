@@ -88,7 +88,7 @@ async function create(
 }
 
 dbApi.upsertProject('acme', { cwd: CWD });
-agent('gpt.main', { project: 'acme', role: 'orchestrator', backend: 'codex', model: 'gpt-5.5' });
+agent('gpt.main', { project: 'acme', role: 'orchestrator', backend: 'codex', model: 'gpt-6-sol' });
 agent('cl.main', { project: 'acme', role: 'orchestrator', backend: 'claude', model: 'opus' });
 
 {
@@ -99,7 +99,7 @@ agent('cl.main', { project: 'acme', role: 'orchestrator', backend: 'claude', mod
 test('a codex pilot with nothing else deciding hands its backend and model to the task', async () => {
   const task = await create(mission('gpt.main'), { agent_name: 'acme.coder' });
   assert.equal(task.backend_override, 'codex');
-  assert.equal(task.model_override, 'gpt-5.5');
+  assert.equal(task.model_override, 'gpt-6-sol');
 });
 
 test('a Claude pilot stays on the status quo: no override is laid down', async () => {
@@ -114,9 +114,9 @@ test('an explicit backend or model is never replaced', async () => {
   assert.equal(both.backend_override, 'claude');
   assert.equal(both.model_override, 'opus');
   // A model alone is a choice too: no backend is guessed around it.
-  const modelOnly = await create(pilot, { agent_name: 'acme.coder', model_override: 'gpt-5.4' });
+  const modelOnly = await create(pilot, { agent_name: 'acme.coder', model_override: 'gpt-6-luna' });
   assert.equal(modelOnly.backend_override, null);
-  assert.equal(modelOnly.model_override, 'gpt-5.4');
+  assert.equal(modelOnly.model_override, 'gpt-6-luna');
 });
 
 test('a series role keeps the last word: nothing is frozen over it', async () => {
@@ -165,7 +165,7 @@ test('the same caller with agents:privileged-config inherits the Codex pair', as
     bound: pilot, actor: 'acct-1', superadmin: false, permissions: ['agents:privileged-config'],
   });
   assert.equal(task.backend_override, 'codex');
-  assert.equal(task.model_override, 'gpt-5.5');
+  assert.equal(task.model_override, 'gpt-6-sol');
 });
 
 test('a mission id that is merely visible is not the caller: header and body claims inherit nothing', async () => {

@@ -185,11 +185,13 @@ function probeEnv(profile: BackendProfile): Record<string, string> {
  * list. New entries carry a minimal shape: label = slug, no invented metadata.
  */
 function withCacheSlugs(profileModels: CatalogModel[], cacheSlugs: readonly string[]): CatalogModel[] {
-  const known = new Set(profileModels.map((m) => m.slug));
-  const extra: CatalogModel[] = cacheSlugs
-    .filter((slug) => !known.has(slug))
-    .map((slug) => ({ slug, label: slug }));
-  return extra.length ? [...profileModels, ...extra] : profileModels;
+  // The account's own list, in its own order: a model the profile still names but the account no
+  // longer offers is not offered (a mission on it ends at its first turn). The profile's entry keeps
+  // what it declares (label, tier, window) for every model both know. A cache that lists nothing
+  // visible says nothing: the profile serves.
+  if (cacheSlugs.length === 0) return profileModels;
+  const declared = new Map(profileModels.map((m) => [m.slug, m]));
+  return cacheSlugs.map((slug) => declared.get(slug) ?? { slug, label: slug });
 }
 
 /** Catalogue with the discovered models substituted, WITHOUT side effects: it is
@@ -202,9 +204,8 @@ function currentBackends(): CatalogBackend[] {
     // repo's list, never an empty list.
     const found = discoveredModels(b.instanceOf ?? b.id);
     const preferences = modelPreferences(b.instanceOf ?? b.id);
-    // For a CLI that lists the account's models itself (Codex), merge the slugs from the
-    // account's cache that the frozen profile does not already list. Cache absent → fall
-    // back to the profile list. Uses the same set that withReasoning consults.
+    // For a CLI that lists the account's models itself (Codex), the account's cache decides which
+    // models there are (`withCacheSlugs`). Cache absent → fall back to the profile list. Uses the same set that withReasoning consults.
     // The cache file's mtime guards staleness.
     const cacheSlugs = modelCaches.get(b.instanceOf ?? b.id)?.slugs();
     const base = cacheSlugs ? withCacheSlugs(b.models, cacheSlugs) : b.models;

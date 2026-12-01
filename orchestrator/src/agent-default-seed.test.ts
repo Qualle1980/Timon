@@ -64,7 +64,7 @@ test('the seed migrates from implicit Claude to the only installed backend', () 
     seedDefaultAgent();
 
     assert.equal(getAgent('_main')?.backend, 'codex');
-    assert.equal(getAgent('_main')?.model, 'gpt-5.6-sol');
+    assert.equal(getAgent('_main')?.model, 'gpt-6.2-sol');
     assert.equal(getAgent('alice.main')?.backend, 'claude', 'an explicit choice is never migrated');
   } finally {
     host.bin = originalBin;

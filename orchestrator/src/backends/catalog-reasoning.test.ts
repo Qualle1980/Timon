@@ -114,9 +114,9 @@ function writeCodexCache(body: string): string {
 
 const ACCOUNT_CACHE = JSON.stringify({
   models: [
-    { slug: 'gpt-5.5', default_reasoning_level: 'medium',
-      supported_reasoning_levels: ['low', 'medium', 'high', 'xhigh', 'max'].map((effort) => ({ effort })) },
-    { slug: 'gpt-5.6-sol', supported_reasoning_levels: [] },
+    { slug: 'gpt-5.6-terra', default_reasoning_level: 'medium',
+      supported_reasoning_levels: ['low', 'medium', 'high'].map((effort) => ({ effort })) },
+    { slug: 'gpt-5.6-luna', supported_reasoning_levels: [] },
   ],
 });
 
@@ -124,12 +124,12 @@ test('the Codex account cache replaces the frozen levels, slider and resolution 
   const home = writeCodexCache(ACCOUNT_CACHE);
   try {
     const models = catalogBackend('codex')!.models;
-    const gpt55 = models.find((m) => m.slug === 'gpt-5.5')!;
-    assert.deepEqual(gpt55.supportedReasoningLevels, ['low', 'medium', 'high', 'xhigh', 'max']);
-    assert.deepEqual(gpt55.reasoning, { source: 'agent', thinks: true, controls: [{ type: 'levels', values: ['low', 'medium', 'high', 'xhigh', 'max'] }] });
-    const sol = models.find((m) => m.slug === 'gpt-5.6-sol')!;
-    assert.deepEqual(sol.supportedReasoningLevels, ['low', 'medium', 'high', 'xhigh'], 'listed without levels: the frozen list stays');
-    assert.equal(sol.reasoning?.source, 'declared');
+    const terra = models.find((m) => m.slug === 'gpt-5.6-terra')!;
+    assert.deepEqual(terra.supportedReasoningLevels, ['low', 'medium', 'high']);
+    assert.deepEqual(terra.reasoning, { source: 'agent', thinks: true, controls: [{ type: 'levels', values: ['low', 'medium', 'high'] }] });
+    const luna = models.find((m) => m.slug === 'gpt-5.6-luna')!;
+    assert.deepEqual(luna.supportedReasoningLevels, ['low', 'medium', 'high', 'xhigh', 'max'], 'listed without levels: the frozen list stays');
+    assert.equal(luna.reasoning?.source, 'declared');
   } finally {
     rmSync(home, { recursive: true, force: true });
     delete process.env['CODEX_HOME'];
@@ -137,13 +137,13 @@ test('the Codex account cache replaces the frozen levels, slider and resolution 
 });
 
 test('an absent or corrupt Codex cache falls back to the frozen levels', () => {
-  for (const body of [null, '{"models": [', JSON.stringify({ models: [{ slug: 'gpt-5.5', supported_reasoning_levels: 'max' }] })]) {
+  for (const body of [null, '{"models": [', JSON.stringify({ models: [{ slug: 'gpt-5.6-terra', supported_reasoning_levels: 'max' }] })]) {
     const home = writeCodexCache(body ?? '');
     if (body === null) rmSync(join(home, 'models_cache.json'));
     try {
-      const gpt55 = catalogBackend('codex')!.models.find((m) => m.slug === 'gpt-5.5')!;
-      assert.deepEqual(gpt55.supportedReasoningLevels, ['low', 'medium', 'high', 'xhigh'], String(body));
-      assert.equal(gpt55.reasoning?.source, 'declared');
+      const terra = catalogBackend('codex')!.models.find((m) => m.slug === 'gpt-5.6-terra')!;
+      assert.deepEqual(terra.supportedReasoningLevels, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], String(body));
+      assert.equal(terra.reasoning?.source, 'declared');
     } finally {
       rmSync(home, { recursive: true, force: true });
       delete process.env['CODEX_HOME'];

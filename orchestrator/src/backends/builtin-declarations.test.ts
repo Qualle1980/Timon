@@ -107,7 +107,7 @@ test('C5: the provider that declared oneShot is the default and runs the daemon\
   assert.deepEqual(oneShotTarget('claude-sonnet-4-6'), { backend: 'claude', model: 'claude-sonnet-4-6' });
   assert.deepEqual(oneShotTarget('some-new-model'), { backend: 'claude', model: 'some-new-model' });
   // A model of another provider would only fail there: the provider's declared model stands in.
-  assert.deepEqual(oneShotTarget('gpt-5.5'), { backend: 'claude', model: 'sonnet' });
+  assert.deepEqual(oneShotTarget('gpt-6-sol'), { backend: 'claude', model: 'sonnet' });
   assert.deepEqual(oneShotTarget(''), { backend: 'claude', model: 'sonnet' });
 });
 
@@ -142,7 +142,7 @@ test('C3: the automatic fallback walks the ranks the profiles declare, then matc
   const seen: string[] = [];
   defaultEquivalentFallback('opencode', null, (backend) => { seen.push(backend); return false; });
   assert.deepEqual(seen.filter((backend) => ['codex', 'grok', 'claude', 'kimi'].includes(backend)), ['codex', 'grok', 'claude'].filter((backend) => seen.includes(backend)));
-  assert.equal(defaultEquivalentFallback('claude', 'opus', (backend) => backend === 'codex')?.model, 'gpt-5.6-sol');
+  assert.equal(defaultEquivalentFallback('claude', 'opus', (backend) => backend === 'codex')?.model, 'gpt-6.2-sol');
 });
 
 test('credentialDirEnv names the variables that move a sign-in folder, and nothing that is Timon\'s or a secret', () => {
