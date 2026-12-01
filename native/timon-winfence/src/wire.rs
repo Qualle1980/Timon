@@ -19,6 +19,8 @@ const MAX_SAFE_INTEGER: u64 = (1u64 << 53) - 1;
 pub enum Mode {
     Job,
     JobWriteGuard,
+    /// Job limits plus a Low-integrity primary token (no restricting SIDs).
+    JobLow,
 }
 
 // rw, ro, cap and the request id are read by the write guard (slice 4); this slice checks them only.
@@ -292,6 +294,7 @@ pub fn decode(bytes: &[u8]) -> Result<Run, WireError> {
     let mode = match mode.as_str() {
         "job" => Mode::Job,
         "job+write-guard" => Mode::JobWriteGuard,
+        "job+low" => Mode::JobLow,
         _ => return fail("wire_malformed", "unknown mode"),
     };
     let id_ok = (1..=128).contains(&request.len())
@@ -320,6 +323,7 @@ pub fn decode(bytes: &[u8]) -> Result<Run, WireError> {
             return fail("wire_malformed", "mode 'job+write-guard' needs at least one writable root")
         }
         (Mode::Job, Some(_)) => return fail("sid_malformed", "mode 'job' takes no capability SID"),
+        (Mode::JobLow, Some(_)) => return fail("sid_malformed", "mode 'job+low' takes no capability SID"),
         _ => {}
     }
     if let Some(sid) = &cap {
@@ -340,10 +344,11 @@ pub fn decode(bytes: &[u8]) -> Result<Run, WireError> {
         check_path("ro", p)?;
     }
     // A read-only root stays read-only even beneath a writable one: on Windows
-    // a child folder inherits the parent's write ACE. Mode `job` guards no file
-    // and refuses this shape; under the write guard the launcher starts it only
-    // when the ro root holds the deny-write ACE `acl --apply` sets (job.rs).
-    if mode == Mode::Job {
+    // a child folder inherits the parent's write ACE. Mode `job` and `job+low`
+    // guard no file and refuse this shape; under the write guard the launcher
+    // starts it only when the ro root holds the deny-write ACE `acl --apply`
+    // sets (job.rs).
+    if matches!(mode, Mode::Job | Mode::JobLow) {
         for r in &ro {
             if let Some(parent) = rw.iter().find(|w| is_under(r, w)) {
                 return fail("ro_under_rw", format!("read-only root {r} lies under writable root {parent}"));
@@ -384,6 +389,7 @@ pub fn encode(run: &Run) -> Vec<u8> {
     let mode = match run.mode {
         Mode::Job => "job",
         Mode::JobWriteGuard => "job+write-guard",
+        Mode::JobLow => "job+low",
     };
     let mut fields: Vec<String> = vec![HEADER.into(), "mode".into(), mode.into(), "request".into(), run.request_id.clone(),
         "program".into(), run.program.clone(), "cwd".into(), run.cwd.clone()];

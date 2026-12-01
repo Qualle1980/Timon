@@ -44,7 +44,7 @@ fn usage() -> i32 {
 /// The hull's exit code for a broker error code.
 pub fn exit_for(code: &str) -> i32 {
     match code {
-        "peer_refused" | "out_of_job" | "write_guard_off" => EXIT_REFUSED,
+        "peer_refused" | "out_of_job" | "write_guard_off" | "low_off" => EXIT_REFUSED,
         "busy" => EXIT_UNAVAILABLE,
         "os_error" => crate::job::EXIT_OS_ERROR,
         "launch_failed" => crate::job::EXIT_LAUNCH_FAILED,
@@ -62,7 +62,16 @@ fn say_error(f: &Frame) -> i32 {
 fn print_answer(f: &Frame) -> i32 {
     match f.kind.as_str() {
         "status" => {
-            println!("status state={} running={} known={} write-guard={}", f.get("state"), f.get("running"), f.get("known"), f.get("write-guard"));
+            // `low` is optional on older brokers; absent means off.
+            let low = if f.get("low").is_empty() { "off" } else { f.get("low") };
+            println!(
+                "status state={} running={} known={} write-guard={} low={}",
+                f.get("state"),
+                f.get("running"),
+                f.get("known"),
+                f.get("write-guard"),
+                low
+            );
             // A second line, so a reader of the first one alone (an older Timon) is not disturbed.
             if !f.get("outside").is_empty() {
                 println!("outside {}", f.get("outside"));

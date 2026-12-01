@@ -25,9 +25,10 @@
 //   its policy file or its state folder is refused (`protected_exposed`).
 //
 // The policy is `timon-winfence-policy/1`: NUL-terminated fields, header,
-// then pipe, operator, slot, state, write-guard, sweep in this order. Timon's
-// setup writes it where the slot cannot write; the broker holds it open
-// against writers while it runs.
+// then pipe, operator, slot, state, write-guard, sweep, and optionally low,
+// in this order. A six-key policy (no `low`) still parses with low=off.
+// Timon's setup writes it where the slot cannot write; the broker holds it
+// open against writers while it runs.
 //
 // Exit codes: 64 usage, 71 a Win32 step failed, 73 the pipe name is taken
 // (the slot is failed), 78 invalid policy. With --exit-when-stdin-closes (tests,
@@ -67,6 +68,8 @@ pub struct Policy {
     pub state_dir: String,
     pub write_guard: bool,
     pub sweep: bool,
+    /// Mode `job+low`; off when the policy omits the key (older six-key files).
+    pub low: bool,
 }
 
 fn on_off(v: &str, what: &str) -> Result<bool, String> {
@@ -78,6 +81,7 @@ fn on_off(v: &str, what: &str) -> Result<bool, String> {
 }
 
 /// The inverse of the policy writer; refuses anything it would not write.
+/// A six-key policy (no `low`) still parses with `low=off`.
 pub fn decode_policy(bytes: &[u8]) -> Result<Policy, String> {
     if bytes.len() > 4096 || bytes.last() != Some(&0) {
         return Err("the policy is too large or its last field has no terminator".into());
@@ -85,14 +89,24 @@ pub fn decode_policy(bytes: &[u8]) -> Result<Policy, String> {
     let text = std::str::from_utf8(&bytes[..bytes.len() - 1]).map_err(|_| "the policy is not valid UTF-8".to_string())?;
     let f: Vec<&str> = text.split('\0').collect();
     let keys = ["pipe", "operator", "slot", "state", "write-guard", "sweep"];
-    if f.len() != 1 + 2 * keys.len() || f[0] != POLICY_HEADER {
-        return Err(format!("the policy is not {POLICY_HEADER} with {} fields", keys.len()));
+    let with_low = f.len() == 1 + 2 * (keys.len() + 1);
+    let without_low = f.len() == 1 + 2 * keys.len();
+    if !(with_low || without_low) || f[0] != POLICY_HEADER {
+        return Err(format!("the policy is not {POLICY_HEADER} with {} or {} fields", keys.len(), keys.len() + 1));
     }
     for (i, key) in keys.iter().enumerate() {
         if f[1 + 2 * i] != *key {
             return Err(format!("policy field {} is not {key}", 1 + 2 * i));
         }
     }
+    let low = if with_low {
+        if f[1 + 2 * keys.len()] != "low" {
+            return Err(format!("policy field {} is not low", 1 + 2 * keys.len()));
+        }
+        on_off(f[2 + 2 * keys.len()], "low")?
+    } else {
+        false
+    };
     let v = |i: usize| f[2 + 2 * i];
     if !pipe::name_ok(v(0)) {
         return Err("the pipe name is not timon-winfence-[A-Za-z0-9-]".into());
@@ -115,6 +129,7 @@ pub fn decode_policy(bytes: &[u8]) -> Result<Policy, String> {
         state_dir: v(3).into(),
         write_guard: on_off(v(4), "write-guard")?,
         sweep: on_off(v(5), "sweep")?,
+        low,
     })
 }
 
@@ -182,7 +197,8 @@ fn status(b: &Broker, s: &Shared) -> Frame {
         .with("state", if s.out_of_job { "out_of_job" } else { "ready" })
         .with("running", s.ledger.running().to_string())
         .with("known", s.ledger.known().to_string())
-        .with("write-guard", if b.policy.write_guard { "on" } else { "off" });
+        .with("write-guard", if b.policy.write_guard { "on" } else { "off" })
+        .with("low", if b.policy.low { "on" } else { "off" });
     // Who made the slot out_of_job, when the broker knows: the operator does not read the state folder.
     match (&s.last_outside, s.out_of_job) {
         (Some(line), true) if !line.is_empty() => frame.with("outside", outside_log::fit(line)),
@@ -414,6 +430,12 @@ impl Broker {
                 options.harden = false;
                 Some(job::prepare_guard(run, options)?)
             }
+            Mode::JobLow => {
+                let mut options = job::GuardOptions::new();
+                options.own_token = self.own_token.0;
+                options.harden = false;
+                Some(job::prepare_low(run, options)?)
+            }
         };
         let temp = guard.as_ref().map(|g| g.temp.clone());
         let cleanup = |m: (i32, String)| {
@@ -467,6 +489,9 @@ impl Broker {
         }
         if run.mode == Mode::JobWriteGuard && !self.policy.write_guard {
             return refuse("write_guard_off", "this broker's policy runs mode job only");
+        }
+        if run.mode == Mode::JobLow && !self.policy.low {
+            return refuse("low_off", "this broker's policy does not run mode job+low");
         }
         if let Some(why) = self.exposed(&run) {
             return refuse("protected_exposed", &format!("a writable root reaches the broker's own files: {why}"));
@@ -781,12 +806,16 @@ mod tests {
 
     const GOOD: [&str; 13] = [POLICY_HEADER, "pipe", "timon-winfence-w1-ab12", "operator", "S-1-5-21-1-2-3-1001", "slot", "S-1-5-21-1-2-3-1002",
         "state", r"C:\ProgramData\Timon\w1", "write-guard", "off", "sweep", "on"];
+    const GOOD_WITH_LOW: [&str; 15] = [POLICY_HEADER, "pipe", "timon-winfence-w1-ab12", "operator", "S-1-5-21-1-2-3-1001", "slot", "S-1-5-21-1-2-3-1002",
+        "state", r"C:\ProgramData\Timon\w1", "write-guard", "off", "sweep", "on", "low", "on"];
 
     #[test]
     fn reads_the_policy_writer_s_layout_and_nothing_else() {
         // Wrong: a policy with a forbidden operator (Everyone) or a reordered field is read anyway.
         let p = decode_policy(&policy_bytes(&GOOD)).unwrap();
-        assert_eq!((p.write_guard, p.sweep, p.pipe.as_str()), (false, true, "timon-winfence-w1-ab12"));
+        assert_eq!((p.write_guard, p.sweep, p.low, p.pipe.as_str()), (false, true, false, "timon-winfence-w1-ab12"));
+        let with_low = decode_policy(&policy_bytes(&GOOD_WITH_LOW)).unwrap();
+        assert!(with_low.low);
         let mut everyone = GOOD;
         everyone[4] = "S-1-1-0";
         assert!(decode_policy(&policy_bytes(&everyone)).unwrap_err().contains("sid_forbidden"));
@@ -803,6 +832,13 @@ mod tests {
         let mut cut = policy_bytes(&GOOD);
         cut.pop();
         assert!(decode_policy(&cut).is_err());
+    }
+
+    #[test]
+    fn an_old_six_key_policy_parses_with_low_off() {
+        // Wrong: adding the low key breaks every broker already deployed with six keys.
+        let p = decode_policy(&policy_bytes(&GOOD)).unwrap();
+        assert!(!p.low);
     }
 
     #[test]

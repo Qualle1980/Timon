@@ -138,7 +138,7 @@ impl Scratch {
     fn write_policy(&self, p: &Policy) {
         let fields = [POLICY_HEADER, "pipe", &self.pipe, "operator", p.operator.as_deref().unwrap_or(&self.me), "slot",
             p.slot.as_deref().unwrap_or(&self.me), "state", &self.state, "write-guard", if p.write_guard { "on" } else { "off" }, "sweep",
-            if p.sweep { "on" } else { "off" }];
+            if p.sweep { "on" } else { "off" }, "low", if p.low { "on" } else { "off" }];
         std::fs::write(&self.policy, nul_fields(&fields)).unwrap();
     }
 
@@ -207,15 +207,24 @@ impl Scratch {
 
     /// A request file for `args` (the launcher's own fixture), mode `job` unless `guard` names a capability SID.
     fn request(&self, id: &str, args: &[&str], guard: Option<&str>, rw: Option<&str>) -> String {
+        self.request_mode(id, if guard.is_some() { "job+write-guard" } else { "job" }, args, guard, rw)
+    }
+
+    /// Mode `job+low` request (no capability SID).
+    fn request_low(&self, id: &str, args: &[&str]) -> String {
+        self.request_mode(id, "job+low", args, None, None)
+    }
+
+    fn request_mode(&self, id: &str, mode: &str, args: &[&str], guard: Option<&str>, rw: Option<&str>) -> String {
         let program = final_path(Path::new(EXE));
         let bin = program[..program.rfind('\\').unwrap()].to_string();
         let rw = rw.unwrap_or(&self.work).to_string();
-        let mut fields: Vec<String> = vec!["timon-winfence/1".into(), "mode".into(), if guard.is_some() { "job+write-guard" } else { "job" }.into(),
+        let mut fields: Vec<String> = vec!["timon-winfence/1".into(), "mode".into(), mode.into(),
             "request".into(), id.into(), "program".into(), program.clone(), "cwd".into(), rw.clone()];
         for a in std::iter::once("fixture").chain(args.iter().copied()) {
             fields.extend(["arg".into(), a.into()]);
         }
-        if guard.is_some() {
+        if guard.is_some() || mode == "job+low" {
             let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
             fields.extend(["env".into(), format!("SystemRoot={root}")]);
         }
@@ -277,6 +286,7 @@ struct Policy {
     slot: Option<String>,
     write_guard: bool,
     sweep: bool,
+    low: bool,
 }
 
 struct Broker {
@@ -358,7 +368,7 @@ fn the_hull_pumps_stdio_and_ends_with_the_childs_exit_code() {
     let out = s.client(&["launch", &req]);
     assert_eq!(out.status.code(), Some(42), "stderr: {}", text(&out.stderr));
     let probe = s.client(&["probe"]);
-    assert_eq!(text(&probe.stdout).trim(), "status state=ready running=0 known=2 write-guard=off", "{}", text(&probe.stderr));
+    assert_eq!(text(&probe.stdout).trim(), "status state=ready running=0 known=2 write-guard=off low=off", "{}", text(&probe.stderr));
 }
 
 #[test]
@@ -396,7 +406,7 @@ fn a_lost_launch_answer_resolves_to_the_same_job() {
     assert_eq!(line.trim(), "job request=m-9:lost state=killed code=143 fresh=no empty=yes", "the broker did not end the job of the vanished client");
     let again = s.client(&["launch", &req]);
     assert_eq!(again.status.code(), Some(70), "{}", text(&again.stderr));
-    assert_eq!(text(&s.client(&["probe"]).stdout).trim(), "status state=ready running=0 known=1 write-guard=off");
+    assert_eq!(text(&s.client(&["probe"]).stdout).trim(), "status state=ready running=0 known=1 write-guard=off low=off");
     // An id the broker never saw: unknown, so starting it is safe.
     assert_eq!(text(&s.client(&["resolve", "m-9:never"]).stdout).trim(), "job request=m-9:never state=unknown code= fresh=no empty=yes");
 }
@@ -486,7 +496,7 @@ fn n_b8_two_clients_at_once_each_get_their_own_answers() {
         (b.join().unwrap(), c.join().unwrap())
     });
     assert_eq!(text(&b.stdout), "jobs 1\njob m-5:a running \n", "{}", text(&b.stderr));
-    assert_eq!(text(&c.stdout).trim(), "status state=ready running=1 known=1 write-guard=off");
+    assert_eq!(text(&c.stdout).trim(), "status state=ready running=1 known=1 write-guard=off low=off");
     hull.stdin.take().unwrap().write_all(b"only for A").unwrap();
     let out = hull.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0));
@@ -637,6 +647,25 @@ fn write_guarded_requests_are_refused_unless_the_policy_turns_the_guard_on() {
     let out = s.client(&["launch", &req]);
     assert_eq!(out.status.code(), Some(77), "{}", text(&out.stderr));
     assert!(text(&out.stderr).contains("write_guard_off"));
+}
+
+#[test]
+fn job_low_requests_are_refused_unless_the_policy_turns_low_on() {
+    // Wrong: the broker runs job+low although its policy left low off.
+    let s = Scratch::new("lowoff");
+    let _b = s.broker(Policy::default());
+    let req = s.request_low("m-11:l", &["exit", "0"]);
+    let out = s.client(&["launch", &req]);
+    assert_eq!(out.status.code(), Some(77), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("low_off"), "{}", text(&out.stderr));
+}
+
+#[test]
+fn status_reports_low_beside_write_guard() {
+    // Wrong: a broker with low=on still answers without the low field.
+    let s = Scratch::new("lowstatus");
+    let _b = s.broker(Policy { low: true, ..Default::default() });
+    assert_eq!(text(&s.client(&["probe"]).stdout).trim(), "status state=ready running=0 known=0 write-guard=off low=on");
 }
 
 // The peer checks ----------------------------------------------------------------------

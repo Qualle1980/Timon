@@ -384,6 +384,22 @@ pub fn run_temp(request_id: &str, cap: &Sid) -> Result<std::path::PathBuf, Strin
     Ok(dir)
 }
 
+/// A fresh TEMP folder for mode `job+low`: labelled Low so the Low child can
+/// write it. No capability ACE (the child keeps the user's SID). Labelling
+/// failure refuses the run; never start a Low child without a writable TEMP.
+pub fn run_temp_low(request_id: &str) -> Result<std::path::PathBuf, String> {
+    sweep_stale_temps();
+    let name = format!("{RUN_TEMP_PREFIX}{}-{}", request_id.replace(':', "_"), unsafe { GetCurrentProcessId() });
+    let dir = std::env::temp_dir().join(name);
+    std::fs::create_dir(&dir).map_err(|e| format!("cannot create the run's TEMP folder: {e}"))?;
+    let text = dir.to_string_lossy().to_string();
+    if let Err(message) = label(&text, LOW_LABEL_SDDL) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(message);
+    }
+    Ok(dir)
+}
+
 /// Removes the TEMP folders of launchers that were killed before they could
 /// (`timon-winfence-<request>-<pid>` whose pid no longer runs). Best effort.
 fn sweep_stale_temps() {

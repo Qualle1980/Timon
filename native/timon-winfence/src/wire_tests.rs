@@ -178,8 +178,25 @@ fn refuses_a_capability_sid_that_does_not_fit_the_mode() {
     assert_eq!(code(&with(|f| set(f, "cap", ""))), "sid_malformed");
     assert_eq!(code(&with(|f| set(f, "mode", "job"))), "sid_malformed");
     assert_eq!(code(&with(|f| { set(f, "mode", "job"); set(f, "cap", ""); })), "ok");
+    assert_eq!(code(&with(|f| { set(f, "mode", "job+low"); set(f, "cap", ""); })), "ok");
+    assert_eq!(code(&with(|f| set(f, "mode", "job+low"))), "sid_malformed");
     assert_eq!(code(&with(|f| set(f, "mode", "admin"))), "wire_malformed");
     assert_eq!(code(&with(|f| set(f, "request", "a b"))), "wire_malformed");
+}
+
+#[test]
+fn reads_mode_job_low_and_refuses_a_capability_sid() {
+    // Wrong: job+low with a capability SID is ambiguous with the write guard.
+    let run = decode(&with(|f| {
+        set(f, "mode", "job+low");
+        set(f, "cap", "");
+    }))
+    .expect("job+low decodes");
+    assert_eq!(run.mode, Mode::JobLow);
+    assert!(run.cap.is_none());
+    let err = decode(&with(|f| set(f, "mode", "job+low"))).unwrap_err();
+    assert_eq!(err.code, "sid_malformed");
+    assert!(err.detail.contains("job+low"), "{}", err.detail);
 }
 
 #[test]

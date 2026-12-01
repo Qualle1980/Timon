@@ -392,6 +392,13 @@ pub fn run(request: &Run, options: GuardOptions) -> i32 {
                 return code;
             }
         },
+        Mode::JobLow => match prepare_low(request, options) {
+            Ok(guard) => Some(guard),
+            Err((code, message)) => {
+                eprintln!("timon-winfence: {}{message}", if code == EXIT_INVALID_REQUEST { "invalid request: " } else { "" });
+                return code;
+            }
+        },
     };
     let code = run_in_job(request, guard.as_ref());
     if let Some(guard) = guard {
@@ -442,6 +449,30 @@ pub fn prepare_guard(request: &Run, options: GuardOptions) -> Result<Guard, (i32
     }
     let temp = acl::run_temp(&request.request_id, &cap_sid).map_err(|m| (EXIT_OS_ERROR, m))?;
     // TEMP and TMP never come from the request (the contract's NEVER list): the launcher sets them to the run's own folder.
+    let temp_text = temp.to_string_lossy().to_string();
+    let mut env = request.env.clone();
+    env.push(("TEMP".into(), temp_text.clone()));
+    env.push(("TMP".into(), temp_text));
+    env.sort_by_key(|(name, _)| crate::wire::win_fold(name).encode_utf16().collect::<Vec<u16>>());
+    Ok(Guard { token, temp, env })
+}
+
+/// Mode `job+low`: Low primary token, no capability SID, no deny-write ACL
+/// checks. TEMP is a fresh Low-labelled folder; labelling failure refuses the
+/// run (exit 71) so a Low child never starts without a writable TEMP.
+pub fn prepare_low(request: &Run, options: GuardOptions) -> Result<Guard, (i32, String)> {
+    let owned;
+    let own = if options.own_token.is_null() {
+        owned = token::own_token(token::OWN_TOKEN_ACCESS).map_err(|m| (EXIT_OS_ERROR, m))?;
+        owned.0
+    } else {
+        options.own_token
+    };
+    let token = token::low_token_from(own).map_err(|m| (EXIT_OS_ERROR, m))?;
+    if options.harden {
+        token::harden_self().map_err(|m| (EXIT_OS_ERROR, m))?;
+    }
+    let temp = acl::run_temp_low(&request.request_id).map_err(|m| (EXIT_OS_ERROR, m))?;
     let temp_text = temp.to_string_lossy().to_string();
     let mut env = request.env.clone();
     env.push(("TEMP".into(), temp_text.clone()));

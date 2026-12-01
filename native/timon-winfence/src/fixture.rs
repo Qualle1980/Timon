@@ -29,6 +29,8 @@
 //   parent [<pid>]                 opens the parent process (or <pid>) for each
 //                                  write-type right, and its token
 //   temp-file                      creates, writes and deletes a file in %TEMP%
+//   integrity                      prints the process token's integrity SID
+//                                  (S-1-16-4096 is Low)
 //   escape <path> [<pid>]          impersonates the token of the parent (or <pid>), then creates <path>
 //   pipe                           creates a named pipe without security attributes (as
 //                                  libuv does for piped stdio), prints its DACL, opens
@@ -110,6 +112,7 @@ pub fn main(args: &[String]) -> i32 {
         "reg" => registry(args.get(1).map(String::as_str).unwrap_or("")),
         "parent" => parent(args.get(1).and_then(|s| s.parse().ok())),
         "temp-file" => temp_file(),
+        "integrity" => integrity(),
         "pipe" => pipe_pair(),
         "pipe-instance" => pipe_instance(args.get(1).map(String::as_str).unwrap_or("")),
         "squat" => squat(args.get(1).map(String::as_str).unwrap_or("")),
@@ -482,6 +485,40 @@ fn temp_file() -> i32 {
         report("temp delete", unsafe { DeleteFileW(wide(&path).as_ptr()) } != FALSE);
     }
     if ok { 0 } else { 1 }
+}
+
+/// Prints `integrity=<SID>` for the process token's mandatory label.
+fn integrity() -> i32 {
+    let mut token: HANDLE = null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == FALSE {
+        eprintln!("timon-winfence fixture: OpenProcessToken failed (Win32 error {})", unsafe { GetLastError() });
+        return 71;
+    }
+    let mut size = 0u32;
+    unsafe { GetTokenInformation(token, TOKEN_INTEGRITY_LEVEL_CLASS, null_mut(), 0, &mut size) };
+    let mut buf = vec![0u8; size as usize];
+    let ok = unsafe {
+        GetTokenInformation(token, TOKEN_INTEGRITY_LEVEL_CLASS, buf.as_mut_ptr() as *mut c_void, size, &mut size)
+    } != FALSE;
+    unsafe { CloseHandle(token) };
+    if !ok || size < core::mem::size_of::<SID_AND_ATTRIBUTES>() as u32 {
+        eprintln!("timon-winfence fixture: GetTokenInformation(integrity) failed (Win32 error {})", unsafe { GetLastError() });
+        return 71;
+    }
+    let label = unsafe { *(buf.as_ptr() as *const SID_AND_ATTRIBUTES) };
+    let mut text: *mut u16 = null_mut();
+    if unsafe { ConvertSidToStringSidW(label.Sid, &mut text) } == FALSE {
+        eprintln!("timon-winfence fixture: ConvertSidToStringSidW failed (Win32 error {})", unsafe { GetLastError() });
+        return 71;
+    }
+    let mut n = 0usize;
+    while unsafe { *text.add(n) } != 0 {
+        n += 1;
+    }
+    let sid = String::from_utf16_lossy(unsafe { core::slice::from_raw_parts(text, n) });
+    unsafe { LocalFree(text as *mut c_void) };
+    println!("integrity={sid}");
+    0
 }
 
 fn handles() -> i32 {
