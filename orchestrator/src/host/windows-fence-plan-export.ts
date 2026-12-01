@@ -30,6 +30,8 @@ export const DEFAULT_PLAN_CONFIG: ProvisionConfig = {
   workersRoot: WORKER_ROOT_MARKER,
   launcherPath: 'C:\\Program Files\\Timon\\winfence\\timon-winfence.exe',
   operatorSid: '$operator',
+  // The General's own account and slot (`wg`, `timon-general`); the throwaway plan has no General.
+  generalSlot: true,
 };
 
 /** Throwaway: test accounts under a temp marker; never D:\\TimonWorkers or an operator profile. */

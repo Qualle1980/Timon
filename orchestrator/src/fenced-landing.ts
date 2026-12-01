@@ -20,10 +20,10 @@ import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { config } from './config/load.js';
-import type { TaskRow } from './db.js';
+import { generalStore, type TaskRow } from './db.js';
 import { getHost } from './host/index.js';
 import { createBaseBundle } from './host/windows-bundle.js';
-import { setSlotChoiceHook, setSlotLaunchHook, type SlotChoice, type SlotLaunch } from './host/windows-slot-launch.js';
+import { setGeneralMissionHook, setSlotChoiceHook, setSlotLaunchHook, type SlotChoice, type SlotLaunch } from './host/windows-slot-launch.js';
 import { requiresClone } from './host/windows-slots.js';
 import { TIMON_HOME } from './paths.js';
 import { boundSlotsOfLiveMissions, landingsOfMissionPrefix, openLanding } from './task-landings.js';
@@ -134,6 +134,20 @@ export function fencedSlotChoice(policyFile: string): SlotChoice {
 }
 
 setSlotChoiceHook(fencedSlotChoice);
+
+/**
+ * The General hook: which launches are the General's, so that with `host.isolation.windows.generalSlot`
+ * they run in its own slot and account and no other mission does. A full id is asked as it is; the
+ * eight characters of a request file match the General's missions that start with them (the fence checks
+ * the full id again when it binds the launch).
+ */
+export function fencedGeneralMission(missionIdOrPrefix: string): boolean {
+  if (!windowsFenceOn()) return false;
+  return generalStore.isGeneralMission(missionIdOrPrefix)
+    || (missionIdOrPrefix.length <= 8 && generalStore.isGeneralMissionPrefix(missionIdOrPrefix));
+}
+
+setGeneralMissionHook(fencedGeneralMission);
 
 /** What a fenced mission's brief says instead of the worktree directive. */
 export function fencedDirective(base: string, baseSha: string): string {

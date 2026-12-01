@@ -283,3 +283,47 @@ test('aclFingerprint covers manifest and config paths together (wrong: only one 
   assert.equal(a, b);
   assert.notEqual(a, c);
 });
+
+// ---------------------------------------------------------------------------
+// The General's own slot (wg)
+// ---------------------------------------------------------------------------
+
+/** A slot's steps, its id written as `<slot>`: what two slots' shares of the plan look like side by side. */
+function slotShare(steps: readonly ProvisionStep[], slot: string): string[] {
+  const mark = new RegExp(`-${slot}(?=-|$)`);
+  return steps.filter((step) => mark.test(step.id)).map((step) => `${step.kind} ${step.id.replace(mark, '-<slot>')}`);
+}
+
+test('with generalSlot the plan gives wg every step w3 has, in w3\'s order and right after it, as timon-general in the same groups (wrong: the General\'s account misses its folder ACL, its task or timon-workers, and so the drive deny)', () => {
+  const steps = planProvision(sampleProvisionConfig({ generalSlot: true }), sampleFacts());
+  assert.deepEqual(slotShare(steps, 'wg'), slotShare(steps, 'w3'));
+  assert.ok(slotShare(steps, 'wg').length >= 10);
+  // Each wg step follows its w3 step: the same order, slot by slot.
+  const ids = steps.map((step) => step.id);
+  for (const step of steps.filter((s) => /-wg(?=-|$)/.test(s.id))) {
+    assert.ok(ids.indexOf(step.id) > ids.indexOf(step.id.replace(/-wg(?=-|$)/, '-w3')), step.id);
+  }
+  const configure = steps.find((s) => s.id === 'configure-account-wg');
+  const w3 = steps.find((s) => s.id === 'configure-account-w3');
+  assert.ok(configure?.kind === 'configure-account' && w3?.kind === 'configure-account');
+  assert.equal(configure.account, 'timon-general');
+  assert.deepEqual(configure.localGroups, w3.localGroups);
+  const task = steps.find((s) => s.id === 'register-task-wg');
+  assert.ok(task?.kind === 'register-task');
+  assert.match(task.taskXml, /<UserId>timon-general<\/UserId>/);
+  assert.match(task.taskXml, /wg\.policy/);
+  const acl = steps.find((s) => s.id === 'acl-wg-root');
+  assert.ok(acl?.kind === 'set-acl');
+  assert.equal(acl.path, 'D:\\TimonWorkers\\wg');
+  // The worker slots' steps are the ones a plan without the General has: an operator re-run only adds wg.
+  const before = planProvision(sampleProvisionConfig(), sampleFacts());
+  assert.deepEqual(steps.filter((s) => !/-wg(?=-|$)/.test(s.id)), before);
+  assert.deepEqual(slotShare(before, 'wg'), [], 'no wg without generalSlot');
+});
+
+test('the manifest schema takes the General\'s slot wg and refuses an unknown slot id (wrong: wg cannot be recorded, or any id parses)', () => {
+  const manifest = sampleManifest();
+  const wg = { ...manifest.slots[0]!, id: 'wg' as const, account: 'timon-general', root: 'D:\\TimonWorkers\\wg' };
+  assert.equal(WindowsFenceManifestSchema.safeParse({ ...manifest, slots: [...manifest.slots, wg] }).success, true);
+  assert.equal(WindowsFenceManifestSchema.safeParse({ ...manifest, slots: [...manifest.slots, { ...wg, id: 'w4' }] }).success, false);
+});

@@ -180,6 +180,12 @@ export const WindowsJobSchema = z.object({
   slots: z.array(z.enum(['w1', 'w2', 'w3'])).min(1).max(3).refine((s) => new Set(s).size === s.length, 'each slot once')
     .optional().describe("Worker slots (accounts) the Windows worker fence may run missions in."),
   /**
+   * The General's own slot and account (`wg`, `timon-general`, provisioned by provision-winfence.ps1).
+   * Optional rather than defaulted, like `shareSlots`: absent, the General takes a worker slot as before.
+   * Set, the General runs only there (refused while it is not provisioned) and no worker mission does.
+   */
+  generalSlot: z.literal('wg').optional().describe("Run the General's missions on Windows in their own slot and account (wg, timon-general) instead of a worker slot; absent, the General shares the worker slots."),
+  /**
    * A slot account is shared by every mission it runs, so a mission placed in a slot that holds
    * another mission's folder can reach that folder. Optional rather than defaulted, like `enabled`:
    * absent reads as `allow`, today's behaviour, now with a warning in the daemon log.

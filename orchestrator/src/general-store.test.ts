@@ -294,3 +294,14 @@ test('turn inbox: the input is stored with the receipt; a retry with the same ke
   assert.deepEqual(generalStore.listInbox('g-turns').map((t) => t.id), ['turn-2']);
   assert.equal(generalStore.getTurn('turn-1')?.answerEventId, 42);
 });
+
+test('a General mission is found by its full id or the first characters a fenced request file names, and nothing else is (wrong: the Windows fence puts a worker in the General\'s slot, or misses the General)', () => {
+  const id = 'abcdef12-0000-4000-8000-0000000000f1';
+  generalStore.linkGeneralMission({ generalId: 'g-store', missionId: id, now });
+  assert.equal(generalStore.isGeneralMission(id), true);
+  assert.equal(generalStore.isGeneralMissionPrefix('abcdef12'), true);
+  assert.equal(generalStore.isGeneralMissionPrefix('ABCDEF12'), true);
+  assert.equal(generalStore.isGeneralMissionPrefix('abcdef13'), false);
+  assert.equal(generalStore.isGeneralMissionPrefix('%'), false, 'no pattern matching');
+  assert.equal(generalStore.isGeneralMissionPrefix(''), false);
+});

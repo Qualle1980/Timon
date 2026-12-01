@@ -7,7 +7,8 @@
       ],
       "workersRoot": "__WORKER_ROOT__",
       "launcherPath": "C:\\Program Files\\Timon\\winfence\\timon-winfence.exe",
-      "operatorSid": "$operator"
+      "operatorSid": "$operator",
+      "generalSlot": true
     },
     "facts": {
       "timonUserCount": 1,
@@ -84,6 +85,28 @@
         "kind": "show-one-time-password",
         "slot": "w3",
         "account": "timon-w3"
+      },
+      {
+        "id": "create-account-wg",
+        "kind": "create-account",
+        "slot": "wg",
+        "account": "timon-general"
+      },
+      {
+        "id": "configure-account-wg",
+        "kind": "configure-account",
+        "slot": "wg",
+        "account": "timon-general",
+        "passwordNeverExpires": true,
+        "localGroups": [
+          "timon-workers"
+        ]
+      },
+      {
+        "id": "show-one-time-password-wg",
+        "kind": "show-one-time-password",
+        "slot": "wg",
+        "account": "timon-general"
       },
       {
         "id": "folder-w1-root",
@@ -191,6 +214,41 @@
         "slot": "w3"
       },
       {
+        "id": "folder-wg-root",
+        "kind": "create-folder",
+        "path": "__WORKER_ROOT__\\wg",
+        "owner": "slot",
+        "slot": "wg"
+      },
+      {
+        "id": "folder-wg-repo",
+        "kind": "create-folder",
+        "path": "__WORKER_ROOT__\\wg\\repo",
+        "owner": "slot",
+        "slot": "wg"
+      },
+      {
+        "id": "folder-wg-tmp",
+        "kind": "create-folder",
+        "path": "__WORKER_ROOT__\\wg\\tmp",
+        "owner": "slot",
+        "slot": "wg"
+      },
+      {
+        "id": "folder-wg-cache",
+        "kind": "create-folder",
+        "path": "__WORKER_ROOT__\\wg\\cache",
+        "owner": "slot",
+        "slot": "wg"
+      },
+      {
+        "id": "folder-wg-missions",
+        "kind": "create-folder",
+        "path": "__WORKER_ROOT__\\wg\\missions",
+        "owner": "slot",
+        "slot": "wg"
+      },
+      {
         "id": "folder-runtime",
         "kind": "create-folder",
         "path": "__WORKER_ROOT__\\runtime",
@@ -265,6 +323,23 @@
         "denyAces": []
       },
       {
+        "id": "acl-wg-root",
+        "kind": "set-acl",
+        "path": "__WORKER_ROOT__\\wg",
+        "writeAces": [
+          {
+            "sid": "$slot:wg"
+          },
+          {
+            "sid": "$capability:wg"
+          },
+          {
+            "sid": "$operator"
+          }
+        ],
+        "denyAces": []
+      },
+      {
         "id": "acl-runtime",
         "kind": "set-acl",
         "path": "__WORKER_ROOT__\\runtime",
@@ -323,6 +398,15 @@
         "taskXml": "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>__OPERATOR_SID__</UserId>\n    </LogonTrigger>\n  </Triggers>\n  <Principals>\n    <Principal id=\"Author\">\n      <UserId>timon-w3</UserId>\n      <LogonType>Password</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <IdleSettings>\n      <StopOnIdleEnd>false</StopOnIdleEnd>\n    </IdleSettings>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>C:\\Program Files\\Timon\\winfence\\timon-winfence.exe</Command>\n      <Arguments>broker --policy \"__POLICY_DIR__w3.policy\"</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n"
       },
       {
+        "id": "register-task-wg",
+        "kind": "register-task",
+        "slot": "wg",
+        "account": "timon-general",
+        "logon": "Password",
+        "program": "C:\\Program Files\\Timon\\winfence\\timon-winfence.exe",
+        "taskXml": "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>__OPERATOR_SID__</UserId>\n    </LogonTrigger>\n  </Triggers>\n  <Principals>\n    <Principal id=\"Author\">\n      <UserId>timon-general</UserId>\n      <LogonType>Password</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <IdleSettings>\n      <StopOnIdleEnd>false</StopOnIdleEnd>\n    </IdleSettings>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>C:\\Program Files\\Timon\\winfence\\timon-winfence.exe</Command>\n      <Arguments>broker --policy \"__POLICY_DIR__wg.policy\"</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n"
+      },
+      {
         "id": "rotate-password-w1",
         "kind": "rotate-password",
         "slot": "w1",
@@ -341,6 +425,12 @@
         "account": "timon-w3"
       },
       {
+        "id": "rotate-password-wg",
+        "kind": "rotate-password",
+        "slot": "wg",
+        "account": "timon-general"
+      },
+      {
         "id": "cli-login-w1",
         "kind": "cli-login",
         "slot": "w1",
@@ -357,6 +447,12 @@
         "kind": "cli-login",
         "slot": "w3",
         "account": "timon-w3"
+      },
+      {
+        "id": "cli-login-wg",
+        "kind": "cli-login",
+        "slot": "wg",
+        "account": "timon-general"
       },
       {
         "id": "write-manifest",

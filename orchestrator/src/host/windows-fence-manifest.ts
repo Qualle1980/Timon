@@ -20,8 +20,15 @@ const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
 const Sid = z.string().regex(/^S(-\d+)+$/i);
 /** Every worker slot the fence knows, in order. A setup provisions all of them; the config picks which ones run. */
 export const WORKER_SLOT_IDS = ['w1', 'w2', 'w3'] as const;
+/**
+ * The General's own slot (`host.isolation.windows.generalSlot`): its own account, `timon-general`, so its
+ * conversations never sit in a worker's profile. Never a worker slot: no worker mission runs there.
+ */
+export const GENERAL_SLOT_ID = 'wg' as const;
+/** Every slot a manifest may record: the worker slots, then the General's. */
+export const FENCE_SLOT_IDS = [...WORKER_SLOT_IDS, GENERAL_SLOT_ID] as const;
 
-const SlotId = z.enum(WORKER_SLOT_IDS);
+const SlotId = z.enum(FENCE_SLOT_IDS);
 
 const SlotSchema = z.object({
   id: SlotId,
@@ -59,7 +66,8 @@ export const WindowsFenceManifestSchema = z.object({
 
 export type WindowsFenceManifest = z.infer<typeof WindowsFenceManifestSchema>;
 
-export type WorkerSlotId = (typeof WORKER_SLOT_IDS)[number];
+/** A slot of the fence: a worker slot or the General's `wg` (`FENCE_SLOT_IDS`). */
+export type WorkerSlotId = (typeof FENCE_SLOT_IDS)[number];
 
 /** Acceptance record: probe compares it on every start; drift → `fence_stale`. */
 export interface ReadinessBinding {
@@ -120,7 +128,9 @@ export type ProvisionStep =
 export interface ProvisionConfig {
   readonly protectedPaths: readonly string[];
   readonly workersRoot?: string;
-  readonly accounts?: Readonly<Record<WorkerSlotId, string>>;
+  readonly accounts?: Readonly<Partial<Record<WorkerSlotId, string>>>;
+  /** Also provision the General's slot `wg`, after w3 and with every step w3 has. Absent: the worker slots only. */
+  readonly generalSlot?: boolean;
   readonly groupName?: string;
   readonly launcherPath?: string;
   readonly operatorSid?: string;
@@ -142,7 +152,7 @@ export class ProvisionPlanAbort extends Error {
   }
 }
 
-const DEFAULT_ACCOUNTS: Readonly<Record<WorkerSlotId, string>> = { w1: 'timon-w1', w2: 'timon-w2', w3: 'timon-w3' };
+const DEFAULT_ACCOUNTS: Readonly<Record<WorkerSlotId, string>> = { w1: 'timon-w1', w2: 'timon-w2', w3: 'timon-w3', wg: 'timon-general' };
 const DEFAULT_GROUP = 'timon-workers';
 const DEFAULT_WORKERS_ROOT = 'D:\\TimonWorkers';
 /** The folder of Timon's MCP scripts under the workers root (`windows-slot-runtime.ts`). */
@@ -284,12 +294,17 @@ export function planProvision(config: ProvisionConfig, facts: ProvisionFacts): P
     );
   }
 
-  const accounts = { ...DEFAULT_ACCOUNTS, ...config.accounts };
+  const accounts: Record<WorkerSlotId, string> = { ...DEFAULT_ACCOUNTS };
+  for (const [id, account] of Object.entries(config.accounts ?? {}) as Array<[WorkerSlotId, string | undefined]>) {
+    if (account) accounts[id] = account;
+  }
   const groupName = config.groupName ?? DEFAULT_GROUP;
   const workersRoot = (config.workersRoot ?? DEFAULT_WORKERS_ROOT).replace(/\\+$/, '');
   const launcherPath = config.launcherPath ?? DEFAULT_LAUNCHER;
   const operatorSid = config.operatorSid ?? '$operator';
-  const slots: WorkerSlotId[] = [...WORKER_SLOT_IDS];
+  // The General's slot takes every step a worker slot does, w3's last: the same account kind, groups
+  // (timon-workers, and so the drive deny), folders, ACLs and task. Worker steps stay as they were.
+  const slots: WorkerSlotId[] = config.generalSlot ? [...FENCE_SLOT_IDS] : [...WORKER_SLOT_IDS];
   const steps: ProvisionStep[] = [];
 
   steps.push({ id: 'create-group', kind: 'create-group', name: groupName });
