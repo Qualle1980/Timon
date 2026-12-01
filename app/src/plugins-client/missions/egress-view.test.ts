@@ -130,6 +130,12 @@ test('the Network view paints the journal, its states and its pages', async (sui
       await until(() => !!document.querySelector('[data-egress-proxy="down"]'), 'the not-running notice');
     });
 
+    await suite.test('an allow-mode proxy that does not run is said too', async () => {
+      answer = () => Response.json(journal({ proxy: { mode: 'allow', listening: false } }));
+      await mount();
+      await until(() => !!document.querySelector('[data-egress-proxy="down"]'), 'the not-running notice in allow mode');
+    });
+
     await suite.test('an anonymous or absent answer is a sentence, not a blank', async () => {
       answer = () => Response.json({ error: 'unauthorized' }, { status: 401 });
       await mount();

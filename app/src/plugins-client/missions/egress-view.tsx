@@ -167,7 +167,7 @@ export function EgressView({ missionId, onOpenInSplit }: { missionId: string; on
           {!empty && <p className="text-[11px] text-muted-foreground">{t('missionEgress.offHistory')}</p>}
         </div>
       )}
-      {head.proxy?.mode === 'log' && !head.proxy.listening && <Notice data-egress-proxy="down">{t('missionEgress.notListening')}</Notice>}
+      {head.proxy && head.proxy.mode !== 'off' && !head.proxy.listening &&<Notice data-egress-proxy="down">{t('missionEgress.notListening')}</Notice>}
       {failure && <p className="text-[11px] text-destructive" role="alert">{t(`missionEgress.error.${failure}`)}</p>}
 
       {off && empty ? null : empty ? (

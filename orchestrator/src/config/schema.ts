@@ -120,20 +120,24 @@ function isLoopbackAddress(value: string): boolean {
 }
 
 /**
- * The daemon's egress proxy (TODO #590, option B): missions' outbound
- * traffic is journaled per mission, never blocked. `log` is the only active
- * mode; a filtering mode would be option C. The proxy authenticates every
- * client with the mission's own token, and binds the loopback only — it is
- * an open relay for whoever holds a token, so it never faces a network.
- * Port `0` lets the OS pick a free one; missions learn it from the daemon.
+ * The daemon's egress proxy (TODO #590): missions' outbound traffic is
+ * journaled per mission. `log` records every connection without blocking;
+ * `allow` answers 403 for hosts outside `allowHosts` (and for every IP
+ * literal / private target). The proxy authenticates every client with the
+ * mission's own token, and binds the loopback only — it is an open relay for
+ * whoever holds a token, so it never faces a network. Port `0` lets the OS
+ * pick a free one; missions learn it from the daemon.
  */
 export const EgressSchema = z.object({
-  mode: z.enum(['log', 'off']).default('off').describe("Outbound proxy for missions: off (no proxy, no connection journal, the default), or log each connection per mission without blocking."),
+  mode: z.enum(['log', 'off', 'allow']).default('off')
+    .describe("Outbound proxy for missions: off (no proxy, no connection journal, the default), log each connection without blocking, or allow only hosts listed in allowHosts (everything else 403)."),
   host: z.string()
     .refine(isLoopbackAddress, { message: 'a loopback address literal (127.0.0.1, ::1)' })
     .default('127.0.0.1')
     .describe("Loopback address the egress proxy listens on."),
   port: z.number().int().min(0).max(65_535).default(0).describe("Egress proxy port; 0 lets the system choose a free one."),
+  allowHosts: z.array(z.string()).default([])
+    .describe("Hostnames the proxy may dial when mode is allow; IP literals are never dialled even when listed. Ignored in log and off."),
 }).strict();
 
 /** A path the fence grants: absolute or `~/…`, never relative to whatever cwd the daemon has. */

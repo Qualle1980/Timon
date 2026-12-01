@@ -43,9 +43,10 @@ Generated from the configuration schema and the loader's environment override ta
 | `host.isolation.allow` | string[] | [] | Paths exempted from filesystem masking. | — |
 | `host.isolation.runAs` | string &#124; null | null | Reserved OS-account isolation option; non-null values are currently refused by the runtime. | — |
 | `host.isolation.egress` | object | See child fields | Outbound network proxy offered to missions. | — |
-| `host.isolation.egress.mode` | "log" &#124; "off" | "off" | Outbound proxy for missions: off (no proxy, no connection journal, the default), or log each connection per mission without blocking. | — |
+| `host.isolation.egress.mode` | "log" &#124; "off" &#124; "allow" | "off" | Outbound proxy for missions: off (no proxy, no connection journal, the default), log each connection without blocking, or allow only hosts listed in allowHosts (everything else 403). | — |
 | `host.isolation.egress.host` | string | "127.0.0.1" | Loopback address the egress proxy listens on. | — |
 | `host.isolation.egress.port` | integer | 0 | Egress proxy port; 0 lets the system choose a free one. | — |
+| `host.isolation.egress.allowHosts` | string[] | [] | Hostnames the proxy may dial when mode is allow; IP literals are never dialled even when listed. Ignored in log and off. | — |
 | `app` | object | See child fields | Web app served as a daemon-managed child process. | — |
 | `app.enabled` | boolean | false | Whether this feature is enabled. | `TIMON_APP_ENABLED` |
 | `app.listen` | object | See child fields | Network listener configuration. | — |

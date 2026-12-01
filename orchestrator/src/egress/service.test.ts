@@ -67,7 +67,7 @@ test("a finished mission's token, or a re-issued one's predecessor, no longer pa
 });
 
 test('the config binds the loopback only, defaults to off on an OS-chosen port', () => {
-  assert.deepEqual(TimonConfigSchema.parse({}).host.isolation.egress, { mode: 'off', host: '127.0.0.1', port: 0 });
+  assert.deepEqual(TimonConfigSchema.parse({}).host.isolation.egress, { mode: 'off', host: '127.0.0.1', port: 0, allowHosts: [] });
   for (const host of ['127.0.0.1', '127.0.0.2', '::1', '[::1]', '0:0:0:0:0:0:0:1']) {
     assert.equal(EgressSchema.safeParse({ host }).success, true, host);
   }
@@ -76,6 +76,7 @@ test('the config binds the loopback only, defaults to off on an OS-chosen port',
   }
   assert.equal(EgressSchema.safeParse({ port: 70_000 }).success, false);
   assert.equal(EgressSchema.safeParse({ mode: 'block' }).success, false);
+  assert.equal(EgressSchema.safeParse({ mode: 'allow', allowHosts: ['api.example.com'] }).success, true);
 });
 
 test('mode off starts nothing', () => {
