@@ -37,6 +37,20 @@ const KEY_MODEL = 'TIMON_FALLBACK_MODEL';
 const KEY_COOLDOWN = 'TIMON_FALLBACK_COOLDOWN_MS';
 const KEY_EXHAUSTED = 'TIMON_BACKEND_EXHAUSTED_COOLDOWN_MS';
 
+/**
+ * The keys this pane draws itself. Every other row placed on the fallback tab
+ * (denied providers, background model calls, independent review provider) is
+ * drawn as a plain settings row beside it, or it would have no screen at all.
+ */
+export const FALLBACK_PANE_KEYS: ReadonlySet<string> = new Set([
+  KEY_PREFERRED, KEY_ENABLED, KEY_BACKEND, KEY_MODEL, KEY_COOLDOWN, KEY_EXHAUSTED,
+]);
+
+/** The fallback tab's rows this pane does not draw: they go below it as plain rows. */
+export function fallbackExtraRows<T extends { key: string }>(rows: readonly T[]): T[] {
+  return rows.filter((row) => !FALLBACK_PANE_KEYS.has(row.key));
+}
+
 export function FallbackSettings(): ReactElement {
   const { includeAdvanced } = useContext(NativeSettingsContext) ?? {};
   const [settings, setSettings] = useState<Setting[]>([]);
