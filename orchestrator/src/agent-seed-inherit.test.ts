@@ -57,7 +57,7 @@ function codeTask(agentName: string, creator: string | null, project = 'acme') {
 
 test('a codex pilot with nobody on the role gets a codex coder, not claude/opus', () => {
   emptyAgents();
-  agent('gpt.main', { project: 'acme', role: 'orchestrator', backend: 'codex', model: 'gpt-5.5' });
+  agent('gpt.main', { project: 'acme', role: 'orchestrator', backend: 'codex', model: 'gpt-6-sol' });
   const pilot = mission('gpt.main');
 
   const resolved = resolveEffectiveAgentName(codeTask('acme.coder', pilot));
@@ -65,7 +65,7 @@ test('a codex pilot with nobody on the role gets a codex coder, not claude/opus'
   assert.equal(resolved, 'acme.coder');
   const seeded = getAgent('acme.coder');
   assert.equal(seeded?.backend, 'codex');
-  assert.equal(seeded?.model, 'gpt-5.5');
+  assert.equal(seeded?.model, 'gpt-6-sol');
   assert.equal(seeded?.role, 'coder');
 });
 
@@ -89,11 +89,11 @@ test('nothing known about the pilot: the seed is the historical Claude agent', (
 test('the mission backend override beats the pilot agent config', () => {
   emptyAgents();
   agent('cl.main', { project: 'acme', role: 'orchestrator', backend: 'claude', model: 'opus' });
-  const pilot = mission('cl.main', { backend: 'codex', model: 'gpt-5.4' });
+  const pilot = mission('cl.main', { backend: 'codex', model: 'gpt-6-luna' });
 
   const llm = inheritedLlm(pilot);
 
-  assert.deepEqual(llm, { backend: 'codex', model: 'gpt-5.4' });
+  assert.deepEqual(llm, { backend: 'codex', model: 'gpt-6-luna' });
 });
 
 test('the pilot model is dropped when its backend does not serve it', () => {
@@ -107,7 +107,7 @@ test('the pilot model is dropped when its backend does not serve it', () => {
 
 test('roles.json backend and model win over what the pilot runs on', () => {
   emptyAgents();
-  agent('gpt.main', { project: 'acme', role: 'orchestrator', backend: 'codex', model: 'gpt-5.5' });
+  agent('gpt.main', { project: 'acme', role: 'orchestrator', backend: 'codex', model: 'gpt-6-sol' });
   const pilot = mission('gpt.main');
 
   resolveRoleAgent('acme', 'reviewer', {
@@ -123,8 +123,8 @@ test('roles.json backend and model win over what the pilot runs on', () => {
 
 test('a task naming an existing roleless agent of the project runs on it', () => {
   emptyAgents();
-  agent('gpt.main', { project: 'acme', role: 'orchestrator', backend: 'codex', model: 'gpt-5.5' });
-  agent('gpt.dev', { project: 'acme', backend: 'codex', model: 'gpt-5.5' });
+  agent('gpt.main', { project: 'acme', role: 'orchestrator', backend: 'codex', model: 'gpt-6-sol' });
+  agent('gpt.dev', { project: 'acme', backend: 'codex', model: 'gpt-6-sol' });
   const pilot = mission('gpt.main');
 
   assert.equal(resolveEffectiveAgentName(codeTask('gpt.dev', pilot)), 'gpt.dev');
@@ -139,8 +139,8 @@ test('a task naming an agent that holds the role keeps that agent', () => {
 
 test('a pilot assigning the task to itself or to an orchestrator is remapped', () => {
   emptyAgents();
-  agent('gpt.main', { project: 'acme', role: 'orchestrator', backend: 'codex', model: 'gpt-5.5' });
-  agent('acme.coder', { project: 'acme', role: 'coder', backend: 'codex', model: 'gpt-5.5' });
+  agent('gpt.main', { project: 'acme', role: 'orchestrator', backend: 'codex', model: 'gpt-6-sol' });
+  agent('acme.coder', { project: 'acme', role: 'coder', backend: 'codex', model: 'gpt-6-sol' });
   const pilot = mission('gpt.main');
 
   assert.equal(resolveEffectiveAgentName(codeTask('gpt.main', pilot)), 'acme.coder');
@@ -166,7 +166,7 @@ test('an agent of another project, or holding another role, is not honoured', ()
 test('a task naming an agent outside the project seeds the role agent on the pilot backend', () => {
   emptyAgents();
   agent('stray', {});
-  agent('gpt.main', { project: 'acme', role: 'orchestrator', backend: 'codex', model: 'gpt-5.5' });
+  agent('gpt.main', { project: 'acme', role: 'orchestrator', backend: 'codex', model: 'gpt-6-sol' });
   const pilot = mission('gpt.main');
 
   const resolved = resolveEffectiveAgentName(codeTask('stray', pilot));

@@ -33,12 +33,12 @@ function lastSwitch(missionId: string): Record<string, unknown> {
 test('a manual model change persists no cause, but names its backend', async () => {
   const id = randomUUID();
   dbApi.createMission(id, 'p.main', 'manual switch');
-  dbApi.setMissionLlmOverrides(id, 'codex', 'gpt-5.5');
-  const out = await setMissionModel(id, 'gpt-5.4');
+  dbApi.setMissionLlmOverrides(id, 'codex', 'gpt-6-sol');
+  const out = await setMissionModel(id, 'gpt-6-luna');
   assert.equal(out?.status, 'next_turn');
   const p = lastSwitch(id);
-  assert.equal(p.model, 'gpt-5.4');
-  assert.equal(p.previous_model, 'gpt-5.5');
+  assert.equal(p.model, 'gpt-6-luna');
+  assert.equal(p.previous_model, 'gpt-6-sol');
   assert.equal(p.backend, 'codex');
   assert.equal('cause' in p, false);
   assert.equal('cause_detail' in p, false);
@@ -47,8 +47,8 @@ test('a manual model change persists no cause, but names its backend', async () 
 test('a fallback model change carries its cause and trigger', async () => {
   const id = randomUUID();
   dbApi.createMission(id, 'p.main', 'fallback switch');
-  dbApi.setMissionLlmOverrides(id, 'codex', 'gpt-5.5');
-  await setMissionModel(id, 'gpt-5.4', { cause: 'fallback', causeDetail: 'codex out of quota' });
+  dbApi.setMissionLlmOverrides(id, 'codex', 'gpt-6-sol');
+  await setMissionModel(id, 'gpt-6-luna', { cause: 'fallback', causeDetail: 'codex out of quota' });
   const p = lastSwitch(id);
   assert.equal(p.cause, 'fallback');
   assert.equal(p.cause_detail, 'codex out of quota');
@@ -58,8 +58,8 @@ test('a fallback model change carries its cause and trigger', async () => {
 test('an explicit manual cause is not written either', async () => {
   const id = randomUUID();
   dbApi.createMission(id, 'p.main', 'explicit manual');
-  dbApi.setMissionLlmOverrides(id, 'codex', 'gpt-5.5');
-  await setMissionModel(id, 'gpt-5.4', { cause: 'manual', causeDetail: 'ignored' });
+  dbApi.setMissionLlmOverrides(id, 'codex', 'gpt-6-sol');
+  await setMissionModel(id, 'gpt-6-luna', { cause: 'manual', causeDetail: 'ignored' });
   const p = lastSwitch(id);
   assert.equal('cause' in p, false);
   assert.equal('cause_detail' in p, false);

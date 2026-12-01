@@ -2303,6 +2303,25 @@ async function spawnAgentNow(
 }
 
 /**
+ * The model a mission's turn runs: its own override, else the agent's model when the backend the
+ * mission runs on serves it, else none (the backend's own default). The agent's model was chosen for
+ * the agent's backend: a mission moved to another one without a model of its own must not carry it
+ * there (hard test 2026-12-01: a General started Codex with no model, Codex got the agent's `sonnet`
+ * and refused every turn). Same backend: kept whatever the catalogue says, since a CLI takes aliases
+ * (`sonnet`) its catalogue does not list.
+ */
+export function missionModel(
+  m: { backend_override?: string | null; model_override?: string | null },
+  cfg: Pick<AgentConfig, 'backend' | 'model'>,
+): string | null {
+  if (m.model_override) return m.model_override;
+  const model = cfg.model ?? null;
+  if (!model || !m.backend_override) return model;
+  const own = cfg.backend ?? defaultBackendName();
+  return m.backend_override === own || catalogClaimsModel(m.backend_override, model) ? model : null;
+}
+
+/**
  * Cause recorded when a turn throws before its process runs. A working
  * directory that is gone is no system death (TIM-0148): a replay would find
  * it gone too, so it is left uncaused and the task is surfaced to a person
@@ -2797,11 +2816,14 @@ async function spawnTurn(args: {
     cfg.browser_profile_id = profile?.id ?? null;
     if (!missionRow.browser_profile_resolved) dbApi.setMissionBrowserProfile(missionId, cfg.browser_profile_id);
   }
+  if (missionRow) {
+    // Read before the backend moves: the agent's model is kept only where it belongs (`missionModel`).
+    const model = missionModel(missionRow, cfg);
+    if (model) cfg.model = model;
+    else delete cfg.model;
+  }
   if (missionRow?.backend_override) {
     cfg.backend = missionRow.backend_override as AgentConfig['backend'];
-  }
-  if (missionRow?.model_override) {
-    cfg.model = missionRow.model_override;
   }
   if (missionRow?.reasoning_effort) {
     cfg.reasoningEffort = missionRow.reasoning_effort;
@@ -3674,7 +3696,7 @@ export async function sendToAgent(
   const backendId = m.backend_override ?? cfg.backend ?? defaultBackendName();
   const replay = turn.replayContext && owesContextReplay(m, backendId);
   if (turn.replayContext && !replay && !m.session_id) {
-    announceSessionlessTurn(missionId, backendId, m.model_override ?? cfg.model ?? null);
+    announceSessionlessTurn(missionId, backendId, missionModel(m, cfg));
   }
   try {
     await (replay ? spawnRecoveredTurn(nextTurn) : spawnTurn(nextTurn));
@@ -4101,7 +4123,7 @@ export async function setMissionModel(
   const independence = reviewTask ? reviewIndependenceRefusal(reviewTask, backendName, model) : null;
   if (independence) throw new Error(independence);
 
-  const previousModel = m.model_override ?? cfg.model ?? null;
+  const previousModel = missionModel(m, cfg);
   // `setMissionLlmOverrides` writes BOTH columns: re-read the backend and
   // pass it through unchanged, otherwise a simple model change would
   // erase a forked mission's backend_override.
@@ -4386,7 +4408,7 @@ async function replayMissionContext(
   if (!mission) throw new Error('mission not found');
   const cfg = loadConfig(mission.agent_name);
   const backend = mission.backend_override ?? cfg.backend ?? defaultBackendName();
-  const model = mission.model_override ?? cfg.model ?? null;
+  const model = missionModel(mission, cfg);
   const { summarizeForSwitch, buildBackendSwitchKickoff, estimateTokens } = await import('./summary.js');
   let historyId = missionId;
   let plan = await planSwitchContext(missionId, backend, 'auto', throughEventId);
@@ -4442,7 +4464,7 @@ async function spawnRecoveredTurn(
       const through = throughEventId ?? dbApi.getLastEventId(turn.missionId) ?? 0;
       const { seed, text } = await buildSessionSeed(turn.missionId, through);
       const { buildBackendSwitchKickoff, estimateTokens } = await import('./summary.js');
-      const model = mission.model_override ?? loadConfig(mission.agent_name).model ?? null;
+      const model = missionModel(mission, loadConfig(mission.agent_name));
       const payload = { backend: backendId, model, context_mode: 'seed', context_tokens: estimateTokens(text), through_event_id: through };
       const row = dbApi.insertEvent(turn.missionId, 'context_recovery', payload);
       bus.publish({ kind: 'event', missionId: turn.missionId, type: 'context_recovery', timestamp: row.timestamp, payload });
@@ -4638,7 +4660,7 @@ export async function switchMissionBackend(
   }
   const cfg = loadConfig(m.agent_name);
   const previousBackend = (m.backend_override ?? cfg.backend ?? defaultBackendName()) as BackendName;
-  const previousModel = m.model_override ?? cfg.model ?? null;
+  const previousModel = missionModel(m, cfg);
   // Target model: the one requested, otherwise the arriving backend's
   // default. We NEVER silently carry over `previousModel` — it belongs
   // to the provider we're leaving, passing it to the new CLI's `--model`
@@ -7075,12 +7097,15 @@ function mainPromptBackendBullets(available: readonly string[]): string {
     );
   }
   if (available.includes('codex')) {
+    // The account's own list (`withCacheSlugs`), never a frozen one: a model named here that the
+    // account no longer offers would be picked by the General and refused at its first turn.
+    const codexModels = (catalogBackend('codex')?.models ?? []).map((m) => `\`${m.slug}\``).join(', ') || '`gpt-6.2-sol`';
     bullets.push(
       `- \`backend: "codex"\` — OpenAI \`codex\` CLI in one-shot exec mode, billed
   via the user's ChatGPT Pro subscription. Each turn re-spawns with
   \`codex exec resume <thread_id>\` so context is preserved. Models:
-  \`gpt-5.6-sol\`, \`gpt-6-astra\`, \`gpt-5.6-terra\`, \`gpt-5.6-luna\`, \`gpt-5.5\`,
-  \`gpt-5.4\`, \`gpt-5.4-mini\`, \`gpt-5.3-codex\`, \`gpt-5.2\`.
+  ${codexModels}. Without a model of its own a Codex mission runs \`${catalogBackend('codex')?.defaultModel ?? 'gpt-6.2-sol'}\`;
+  never pass a Claude model (\`sonnet\`, \`opus\`) to Codex.
   Codex has no interactive permission flow — its sandbox is set from
   \`permission_mode\` (\`plan\`→read-only, \`bypassPermissions\`→full access,
   anything else→workspace-write).`,
@@ -7101,7 +7126,7 @@ export function defaultMainPrompt(env: MainPromptEnv = {}): string {
     : (available[0] ?? 'claude');
   const exampleModel = exampleBackend === 'claude'
     ? 'sonnet'
-    : (exampleBackend === 'codex' ? 'gpt-5.4-mini' : '<model>');
+    : (exampleBackend === 'codex' ? (catalogBackend('codex')?.defaultModel ?? 'gpt-6.2-sol') : '<model>');
   const exampleUpdateModel = exampleBackend === 'claude'
     ? 'opus'
     : (exampleBackend === 'codex' ? 'gpt-5.6-sol' : '<model>');
@@ -7710,7 +7735,7 @@ function fallbackRejectedChat(agent: RunningAgent): void {
   const target = fallbackFor(agent.backend.name, {
     seriesId: dbApi.seriesIdForMission(agent.missionId) ?? agent.missionId,
     scope: 'orchestrator',
-    fromModel: mission.model_override ?? loadConfig(agent.agentName).model ?? null,
+    fromModel: missionModel(mission, loadConfig(agent.agentName)),
     missionOwnerUserId: mission.owner_user_id ?? null,
   });
   if (!target) return;

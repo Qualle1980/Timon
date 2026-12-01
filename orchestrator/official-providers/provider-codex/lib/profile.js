@@ -29,18 +29,22 @@ export const CODEX_PROFILE = {
       note: 'Calls go through the host ChatGPT subscription via `codex exec`. '
         + '`codex login` must have been run on the host to create the Codex auth file.',
     },
-    defaultModel: 'gpt-5.6-sol',
+    defaultModel: 'gpt-6.2-sol',
     // Codex reports token counts without a context limit, so only a declared window can
     // give the context gauge a denominator. Missing values stay unknown.
+    // The account's list as `codex app-server` (`model/list`) and its models_cache.json gave it on
+    // 2026-12-01 (codex-cli 0.166.0): order, windows and levels are the account's. Only the fallback:
+    // with the cache present, the account's own list replaces it (`withCacheSlugs` in catalog.ts).
     models: [
-      { slug: 'gpt-5.6-sol', label: 'gpt-5.6-sol (default)', tier: 'flagship', contextWindow: 1_050_000, presetLabel: 'GPT-5.6 Sol', presetRank: 50, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh'] },
-      { slug: 'gpt-6-astra', label: 'gpt-6-astra', tier: 'flagship', contextWindow: 1_050_000, presetLabel: 'GPT-6 Astra', presetRank: 48, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
-      { slug: 'gpt-5.6-terra', label: 'gpt-5.6-terra', tier: 'mid', contextWindow: 1_050_000, presetLabel: 'GPT-5.6 Terra', presetRank: 60, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh'] },
-      { slug: 'gpt-5.6-luna', label: 'gpt-5.6-luna', tier: 'small', contextWindow: 1_050_000, presetLabel: 'GPT-5.6 Luna', presetRank: 70, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh'] },
-      { slug: 'gpt-5.5', label: 'gpt-5.5', tier: 'mid', contextWindow: 400_000, presetLabel: 'GPT-5.5', presetRank: 80, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh'] },
-      { slug: 'gpt-5.4', label: 'gpt-5.4', tier: 'small', contextWindow: 400_000, presetLabel: 'GPT-5.4', presetRank: 90 },
-      { slug: 'gpt-5.4-mini', label: 'gpt-5.4-mini', tier: 'small', contextWindow: 200_000, presetLabel: 'GPT-5.4 mini', presetRank: 100 },
-      { slug: 'gpt-5.3-codex', label: 'gpt-5.3-codex', tier: 'small', contextWindow: 200_000, presetLabel: 'GPT-5.3 codex', presetRank: 110 },
-      { slug: 'gpt-5.2', label: 'gpt-5.2', tier: 'small', contextWindow: 200_000 },
+      { slug: 'gpt-6.2-sol', label: 'gpt-6.2-sol (default)', tier: 'flagship', contextWindow: 500_000, presetLabel: 'GPT-6.2 Sol', presetRank: 40, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { slug: 'gpt-6.2-astra', label: 'gpt-6.2-astra', tier: 'flagship', contextWindow: 272_000, presetLabel: 'GPT-6.2 Astra', presetRank: 42, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { slug: 'gpt-6.1-terra', label: 'gpt-6.1-terra', tier: 'mid', contextWindow: 500_000, presetLabel: 'GPT-6.1 Terra', presetRank: 44, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { slug: 'gpt-6.1-sol', label: 'gpt-6.1-sol', tier: 'flagship', contextWindow: 500_000, presetLabel: 'GPT-6.1 Sol', presetRank: 46, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { slug: 'gpt-6-astra', label: 'gpt-6-astra', tier: 'flagship', contextWindow: 272_000, presetLabel: 'GPT-6 Astra', presetRank: 48, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { slug: 'gpt-6-sol', label: 'gpt-6-sol', tier: 'flagship', contextWindow: 272_000, presetLabel: 'GPT-6 Sol', presetRank: 49, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { slug: 'gpt-6-luna', label: 'gpt-6-luna', tier: 'small', contextWindow: 272_000, presetLabel: 'GPT-6 Luna', presetRank: 52, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+      { slug: 'gpt-5.6-sol', label: 'gpt-5.6-sol', tier: 'flagship', contextWindow: 272_000, presetLabel: 'GPT-5.6 Sol', presetRank: 50, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { slug: 'gpt-5.6-terra', label: 'gpt-5.6-terra', tier: 'mid', contextWindow: 272_000, presetLabel: 'GPT-5.6 Terra', presetRank: 60, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { slug: 'gpt-5.6-luna', label: 'gpt-5.6-luna', tier: 'small', contextWindow: 272_000, presetLabel: 'GPT-5.6 Luna', presetRank: 70, supportedReasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
     ],
   }
