@@ -14,10 +14,14 @@
     codex   the native build of the npm package (the whole folder: bin\codex.exe,
             codex-path\rg.exe, codex-resources)
                                                ->  <slot profile>\.local\codex\
+    codex-standalone  <operator>\AppData\Local\Programs\OpenAI\Codex\bin
+                                               ->  <slot profile>\AppData\Local\Programs\OpenAI\Codex\bin
 
-  The codex copy is the native build, never the npm launcher: the worker broker
-  starts no .cmd, and the build needs no Node. Timon maps the operator's program
-  onto these places itself (slotProgram, orchestrator/src/host/windows-fence.ts).
+  The npm codex copy is the native build, never the npm launcher: the worker broker
+  starts no .cmd, and the build needs no Node. The standalone install is the
+  operator's OpenAI Codex app under Local\Programs (codex.exe and its siblings).
+  Timon maps the operator's program onto these places itself (slotProgram,
+  orchestrator/src/host/windows-fence.ts).
 
   A repeated run updates the copies: a file whose SHA-256 differs from its source
   is replaced, an identical one is left alone. Every file is listed with its
@@ -40,7 +44,7 @@
   launcher on PATH when omitted.
 
 .PARAMETER Only
-  Limit the run to some CLIs (claude, grok, codex).
+  Limit the run to some CLIs (claude, grok, codex, codex-standalone).
 #>
 [CmdletBinding()]
 param(
@@ -48,7 +52,7 @@ param(
   [string]$TimonHome = $(if ($env:TIMON_HOME) { $env:TIMON_HOME } else { Join-Path $env:USERPROFILE '.timon' }),
   [string]$OperatorProfile = $env:USERPROFILE,
   [string]$CodexBuild = '',
-  [string[]]$Only = @('claude', 'grok', 'codex')
+  [string[]]$Only = @('claude', 'grok', 'codex', 'codex-standalone')
 )
 
 Set-StrictMode -Version Latest
@@ -65,18 +69,53 @@ function Get-FileSha256([string]$Path) {
   return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+# Parse `codex --version` stdout. Kept small so tests can call it on text alone.
+function Get-CodexVersionText([string]$Output) {
+  if ($Output -match 'codex-cli (\d+\.\d+\.\d+)') { return $Matches[1] }
+  return 'unknown'
+}
+
+# Run `<exe> --version` with a 10 s limit. Never throws: a missing or non-exe file yields unknown.
+function Get-CodexExeVersion([string]$ExePath) {
+  try {
+    if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { return 'unknown' }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $ExePath
+    $psi.Arguments = '--version'
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    [void]$p.Start()
+    if (-not $p.WaitForExit(10000)) {
+      try { $p.Kill() } catch { }
+      try { [void]$p.WaitForExit(2000) } catch { }
+      return 'unknown'
+    }
+    $out = $p.StandardOutput.ReadToEnd()
+    return (Get-CodexVersionText $out)
+  } catch {
+    return 'unknown'
+  }
+}
+
 # The native build behind the npm launcher of codex: <prefix>\node_modules\@openai\codex\node_modules\@openai\codex-<platform>\vendor\<target>.
 function Find-CodexBuild {
-  $launcher = Get-Command -Name 'codex' -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
-  if (-not $launcher) { return $null }
-  $prefix = Split-Path -Parent $launcher.Source
-  $package = Join-Path $prefix 'node_modules\@openai\codex\node_modules\@openai'
-  if (-not (Test-Path -LiteralPath $package -PathType Container)) { return $null }
-  foreach ($platform in @(Get-ChildItem -LiteralPath $package -Directory | Where-Object { $_.Name -like 'codex-win32-*' })) {
-    $vendor = Join-Path $platform.FullName 'vendor'
-    if (-not (Test-Path -LiteralPath $vendor -PathType Container)) { continue }
-    foreach ($target in @(Get-ChildItem -LiteralPath $vendor -Directory)) {
-      if (Test-Path -LiteralPath (Join-Path $target.FullName 'bin\codex.exe') -PathType Leaf) { return $target.FullName }
+  # Every `codex` on PATH, not only the first: the standalone install (Local\Programs) usually
+  # comes first and has no npm package beside it, which must not hide the npm launcher after it.
+  $launchers = @(Get-Command -Name 'codex' -All -CommandType Application, ExternalScript -ErrorAction SilentlyContinue)
+  foreach ($launcher in $launchers) {
+    $prefix = Split-Path -Parent $launcher.Source
+    $package = Join-Path $prefix 'node_modules\@openai\codex\node_modules\@openai'
+    if (-not (Test-Path -LiteralPath $package -PathType Container)) { continue }
+    foreach ($platform in @(Get-ChildItem -LiteralPath $package -Directory | Where-Object { $_.Name -like 'codex-win32-*' })) {
+      $vendor = Join-Path $platform.FullName 'vendor'
+      if (-not (Test-Path -LiteralPath $vendor -PathType Container)) { continue }
+      foreach ($target in @(Get-ChildItem -LiteralPath $vendor -Directory)) {
+        if (Test-Path -LiteralPath (Join-Path $target.FullName 'bin\codex.exe') -PathType Leaf) { return $target.FullName }
+      }
     }
   }
   return $null
@@ -102,6 +141,18 @@ function Get-SlotCliSpecs {
     Source = $build; Target = '.local\codex'
     # The file store keeps the sign-in in <profile>\.codex\auth.json, where Timon links it into each mission's folder.
     Program = '.local\codex\bin\codex.exe'; Login = '-c cli_auth_credentials_store="file" login --device-auth'
+  }
+  # Standalone OpenAI Codex app (operator Local\Programs). Only when codex.exe is there.
+  $standaloneBin = Join-Path $OperatorProfile 'AppData\Local\Programs\OpenAI\Codex\bin'
+  $standaloneSource = $null
+  if (Test-Path -LiteralPath (Join-Path $standaloneBin 'codex.exe') -PathType Leaf) {
+    $standaloneSource = $standaloneBin
+  }
+  $specs += [pscustomobject]@{
+    Name = 'codex-standalone'; Kind = 'folder'
+    Source = $standaloneSource; Target = 'AppData\Local\Programs\OpenAI\Codex\bin'
+    Program = 'AppData\Local\Programs\OpenAI\Codex\bin\codex.exe'
+    Login = '-c cli_auth_credentials_store="file" login --device-auth'
   }
   return @($specs | Where-Object { $Only -contains $_.Name })
 }
@@ -177,6 +228,36 @@ foreach ($spec in $specs) {
           action = $(if ($Apply) { $action } else { "would-$action" })
         }) | Out-Null
     }
+  }
+}
+
+# Version report for the npm and standalone Codex copies. Never fails the run.
+# In preview the slot side is the current target file (what is already there).
+foreach ($spec in $specs) {
+  if ($spec.Name -ne 'codex' -and $spec.Name -ne 'codex-standalone') { continue }
+  if ($missing -contains $spec.Name) { continue }
+  try {
+    $rel = [string]$spec.Program
+    $targetRel = [string]$spec.Target
+    if ($targetRel -and $rel.StartsWith($targetRel, [System.StringComparison]::OrdinalIgnoreCase)) {
+      $rel = $rel.Substring($targetRel.Length).TrimStart('\')
+    }
+    $opExe = if ($spec.Kind -eq 'file') { [string]$spec.Source } else { Join-Path ([string]$spec.Source) $rel }
+    $opVer = Get-CodexExeVersion $opExe
+    foreach ($slot in $slots) {
+      $slotExe = Join-Path ([string]$slot.profile) $spec.Program
+      $slotVer = Get-CodexExeVersion $slotExe
+      $mark = ''
+      if ($opVer -ne 'unknown' -and $slotVer -ne 'unknown') {
+        try {
+          if ([version]$slotVer -lt [version]$opVer) { $mark = ' (behind)' }
+          elseif ([version]$slotVer -eq [version]$opVer) { $mark = ' (ok)' }
+        } catch { }
+      }
+      Write-Host ("  version {0} operator={1} {2}={3}{4}" -f $spec.Name, $opVer, $slot.id, $slotVer, $mark)
+    }
+  } catch {
+    # Version errors must not fail the run.
   }
 }
 
