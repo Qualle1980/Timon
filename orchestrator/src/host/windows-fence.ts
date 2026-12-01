@@ -233,8 +233,35 @@ type ProbeCache = {
   readonly at: number;
   readonly launcherPath: string;
   readonly launcherSha: string | null;
+  /** The fence as a whole: ready while one usable slot is (`combineSlotProbes`). */
   readonly hull: WinfenceProbe;
+  /** Each usable slot's own probe; empty when the launcher was never asked (hash mismatch). */
+  readonly slots: ReadonlyMap<WorkerSlotId, WinfenceProbe>;
 };
+
+/**
+ * The fence as a whole from each slot's probe: ready while one slot is. A slot the broker
+ * locked (out_of_job) takes out that slot only; before, the probe asked the first slot alone,
+ * so w1 locked made every launch refuse while w2 and w3 were free, and a lock of w2 or w3 was
+ * never seen (hard test 2026-12-01).
+ */
+export function combineSlotProbes(slots: ReadonlyMap<WorkerSlotId, WinfenceProbe>): WinfenceProbe {
+  for (const probe of slots.values()) if (probe.available) return probe;
+  const failed = [...slots.entries()];
+  if (failed.length === 0) return { available: false, answered: false, wire: 0, outerJob: false, reason: 'no worker slot was probed' };
+  const [, first] = failed[0]!;
+  if (failed.length === 1) return first;
+  const reasons = failed.map(([id, p]) => `${id}: ${p.reason ?? 'not ready'}`).join('; ');
+  return { ...first, available: false, reason: `no worker slot is ready (${reasons})` };
+}
+
+/** The refusal of a launch bound to a slot its broker locked (out_of_job): not busy, the operator acts. */
+export function lockedSlotRefusal(slot: WorkerSlotId, probe: WinfenceProbe, resetCommand: string): SlotLaunchRefusal {
+  return new SlotLaunchRefusal(
+    `the worker slot ${slot} is locked: ${probe.reason ?? 'its broker refuses launches'}`,
+    `check what ran outside the slot's job, then reset the slot's broker as the operator (${resetCommand}) and start the mission again`,
+  );
+}
 
 /** Async hull run for the probe path — never `spawnSync`/`execSync`. */
 function defaultRunHullAsync(file: string, args: readonly string[]): Promise<HullRun> {
@@ -600,24 +627,30 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
   let probeInflight: Promise<void> | null = null;
   let lastStale: { reason: string; nextStep: string } | null = null;
 
-  const fillProbeCache = async (manifest: WindowsFenceManifest, slot: WindowsFenceManifest['slots'][number]): Promise<void> => {
+  const mismatchCache = (manifest: WindowsFenceManifest, launcherSha: string | null): ProbeCache => ({
+    at: now(),
+    launcherPath: manifest.launcher.path,
+    launcherSha,
+    hull: { available: false, answered: false, wire: 0, outerJob: false, reason: 'launcher hash mismatch' },
+    slots: new Map(),
+  });
+
+  const fillProbeCache = async (manifest: WindowsFenceManifest, slots: WindowsFenceManifest['slots']): Promise<void> => {
     const launcherSha = await hashFileAsync(manifest.launcher.path);
     if (launcherSha === null || launcherSha.toLowerCase() !== manifest.launcher.sha256.toLowerCase()) {
-      probeCache = {
-        at: now(),
-        launcherPath: manifest.launcher.path,
-        launcherSha,
-        hull: { available: false, answered: false, wire: 0, outerJob: false, reason: 'launcher hash mismatch' },
-      };
+      probeCache = mismatchCache(manifest, launcherSha);
       return;
     }
-    const hullRun = await runHullAsync(manifest.launcher.path, hullArgs(manifest, slot, ['probe']));
-    probeCache = {
-      at: now(),
-      launcherPath: manifest.launcher.path,
-      launcherSha,
-      hull: parseHullProbe(hullRun),
-    };
+    const runs = await Promise.all(slots.map(async (slot) =>
+      [slot.id, parseHullProbe(await runHullAsync(manifest.launcher.path, hullArgs(manifest, slot, ['probe'])))] as const));
+    const bySlot = new Map<WorkerSlotId, WinfenceProbe>(runs);
+    probeCache = { at: now(), launcherPath: manifest.launcher.path, launcherSha, hull: combineSlotProbes(bySlot), slots: bySlot };
+  };
+
+  /** The probe of a slot whose broker last refused launches (locked, or not answering); null when ready or unknown. */
+  const lockedSlot = (id: WorkerSlotId): WinfenceProbe | null => {
+    const probe = probeCache?.slots.get(id);
+    return probe && !probe.available ? probe : null;
   };
 
   const refreshProbe = (force = false): void => {
@@ -626,13 +659,14 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
     if (typeof where === 'string') return;
     const age = probeCache ? now() - probeCache.at : Number.POSITIVE_INFINITY;
     if (!force && probeCache && age < PROBE_TTL_MS) return;
-    const { manifest, slot } = where;
-    probeInflight = fillProbeCache(manifest, slot).catch(() => {
+    const { manifest } = where;
+    probeInflight = fillProbeCache(manifest, usableSlots(manifest)).catch(() => {
       probeCache = {
         at: now(),
         launcherPath: manifest.launcher.path,
         launcherSha: null,
         hull: { available: false, answered: false, wire: 0, outerJob: false, reason: 'the worker fence probe failed' },
+        slots: new Map(),
       };
     }).finally(() => { probeInflight = null; });
   };
@@ -643,18 +677,14 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
   if (deps.runHull !== undefined || deps.sha256File !== undefined) {
     const where = located();
     if (typeof where !== 'string' && deps.settings().enabled === true) {
-      const { manifest, slot } = where;
+      const { manifest } = where;
       const launcherSha = sha256File(manifest.launcher.path);
       if (launcherSha === null || launcherSha.toLowerCase() !== manifest.launcher.sha256.toLowerCase()) {
-        probeCache = {
-          at: now(),
-          launcherPath: manifest.launcher.path,
-          launcherSha,
-          hull: { available: false, answered: false, wire: 0, outerJob: false, reason: 'launcher hash mismatch' },
-        };
+        probeCache = mismatchCache(manifest, launcherSha);
       } else {
-        const hull = parseHullProbe(runHull(manifest.launcher.path, hullArgs(manifest, slot, ['probe'])));
-        probeCache = { at: now(), launcherPath: manifest.launcher.path, launcherSha, hull };
+        const bySlot = new Map<WorkerSlotId, WinfenceProbe>(usableSlots(manifest)
+          .map((slot) => [slot.id, parseHullProbe(runHull(manifest.launcher.path, hullArgs(manifest, slot, ['probe'])))] as const));
+        probeCache = { at: now(), launcherPath: manifest.launcher.path, launcherSha, hull: combineSlotProbes(bySlot), slots: bySlot };
       }
     }
   } else {
@@ -724,9 +754,17 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         );
       }
       const only = choice.only ?? home;
+      // A slot its broker locked runs nothing: a mission bound to it is told so, any other skips it.
+      const lockedOnly = only ? lockedSlot(only) : null;
+      if (only && lockedOnly) {
+        const lockedEntry = first.manifest.slots.find((s) => s.id === only)!;
+        const reset = [first.manifest.launcher.path, ...hullArgs(first.manifest, lockedEntry, ['reset'])]
+          .map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ');
+        throw lockedSlotRefusal(only, lockedOnly, reset);
+      }
       if (deps.slots) {
         const provisioned = first.manifest.slots.map((s) => s.id);
-        const usable = (id: WorkerSlotId): boolean => provisioned.includes(id)
+        const usable = (id: WorkerSlotId): boolean => provisioned.includes(id) && !lockedSlot(id)
           && (only ? id === only : !(choice.avoid ?? []).includes(id));
         // A mission bound to no slot leaves the slots that hold other missions' folders to them while another is free.
         const spared = new Set(only ? [] : homes.others.map((s) => s.id));

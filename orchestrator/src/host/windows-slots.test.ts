@@ -319,3 +319,61 @@ test('default off: without host.isolation.windows.enabled the host gets no fence
   assert.deepEqual(off.host.isolation.windows, { job: true, jobMemoryMb: 6144, maxProcesses: 256 }, 'no new default key');
   assert.equal(TimonConfigSchema.safeParse({ host: { isolation: { windows: { totalJobMemoryMb: 8192 } } } }).success, true);
 });
+
+test('a slot its broker locked takes out that slot only, and a lock of any slot is seen (wrong: the probe asks w1 alone, so a locked w1 refuses every launch and a locked w2 is never noticed)', () => {
+  const settings: WindowsAccountSettings = { enabled: true, job: true, jobMemoryMb: 4096, maxProcesses: 64 };
+  const binding = buildReadinessBinding({ manifest: MANIFEST, configProtectedPaths: PROTECTED, taskXmlSha256: {}, acceptancePassedAt: '2026-11-30T01:00:00.000Z' });
+  const pipe = (args: readonly string[]) => args[args.indexOf('--pipe') + 1];
+  const locked = new Set<string>();
+  const hull = (args: readonly string[]): HullRun => locked.has(pipe(args)!)
+    ? { status: 0, stdout: 'status state=out_of_job running=0 known=1 write-guard=off\n', stderr: '' }
+    : { status: 0, stdout: 'status state=ready running=0 known=0 write-guard=off\n', stderr: '' };
+  const make = () => {
+    let fence: ReturnType<typeof createWindowsAccountFence> | null = null;
+    const slots = createWindowsSlots({ settings: () => settings, jobState: (slot, holder) => fence!.jobState(slot, holder) });
+    fence = createWindowsAccountFence({
+      settings: () => settings, timonHome: () => TH, readManifest: () => MANIFEST, readBinding: () => binding,
+      sha256File: () => 'a'.repeat(64), runHull: (_f, args) => hull(args), env: () => ({ PATH: 'C:\\Windows' }),
+      protectedPaths: () => PROTECTED, windowsBuild: () => '26100', slots,
+    });
+    return fence;
+  };
+
+  // w1 locked, w2 ready: the fence stays ready and an unbound mission runs in w2.
+  locked.add('timon-winfence-w1');
+  const fence = make();
+  assert.equal(fence.probe().available, true, 'one locked slot does not turn the whole fence off');
+  const free = fencePolicyFile(TH, 'locked-free');
+  assert.equal(pipe(fence.wrap({} as never, 'C:\\Tools\\node.exe', [], free).args), 'timon-winfence-w2');
+
+  // A mission bound to the locked slot is told so, with the broker reset command for that slot.
+  const bound = fencePolicyFile(TH, 'locked-bound');
+  setSlotChoiceHook((file) => file === bound ? { only: 'w1' } : {});
+  try {
+    assert.throws(() => fence.wrap({} as never, 'C:\\Tools\\node.exe', [], bound), (err: Error & { nextStep?: string }) => {
+      assert.match(err.message, /worker slot w1 is locked/);
+      assert.match(String(err.nextStep ?? err.message), /--pipe timon-winfence-w1 .*--slot S-1-5-21-1-2-3-1001 reset/);
+      assert.doesNotMatch(String(err.nextStep ?? err.message), /reset-winfence-slot\.ps1/, 'no script that does not exist');
+      return true;
+    });
+    assert.equal(existsSync(bound), false, 'no request is written for a locked slot');
+  } finally {
+    setSlotChoiceHook(null);
+  }
+
+  // Only w2 locked: before, the probe never asked w2. Now an unbound mission avoids it.
+  locked.clear();
+  locked.add('timon-winfence-w2');
+  const second = make();
+  assert.equal(second.probe().available, true);
+  const a = fencePolicyFile(TH, 'locked2-a');
+  const b = fencePolicyFile(TH, 'locked2-b');
+  assert.equal(pipe(second.wrap({} as never, 'C:\\Tools\\node.exe', [], a).args), 'timon-winfence-w1');
+  assert.throws(() => second.wrap({} as never, 'C:\\Tools\\node.exe', [], b), /Windows worker slot/, 'the locked w2 is not handed out');
+
+  // Every slot locked: not ready, and the reason names each slot.
+  locked.add('timon-winfence-w1');
+  const none = make().probe();
+  assert.equal(none.available, false);
+  assert.match(none.reason ?? '', /w1: .*w2: /);
+});
