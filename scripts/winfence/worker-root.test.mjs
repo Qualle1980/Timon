@@ -335,3 +335,55 @@ test('the move previews by default and changes nothing (wrong: a preview creates
   assert.notEqual(empty.status, 0);
   assert.match(empty.stdout + empty.stderr, /no manifest at/);
 });
+
+// ---------------------------------------------------------------------------
+// The broker restart (Lauf C: a task started right after Stop-ScheduledTask exits 71)
+// ---------------------------------------------------------------------------
+
+/** Replaces the task cmdlets with fakes: the old broker ends after `$A.endsAfter` polls. Every call lands in $log. */
+const FAKE_TASK = [
+  '$script:log = New-Object System.Collections.ArrayList',
+  '$script:polls = 0',
+  "function Stop-ScheduledTask { param($TaskName, $ErrorAction) [void]$script:log.Add(\"stop $TaskName\") }",
+  "function Start-ScheduledTask { param($TaskName) [void]$script:log.Add(\"start $TaskName\") }",
+  "function Get-ScheduledTask { param($TaskName, $ErrorAction) [pscustomobject]@{ State = $(if ($script:polls -lt $A.endsAfter) { 'Running' } else { 'Ready' }); Actions = @([pscustomobject]@{ Arguments = 'broker --policy \"C:/p/w1.policy\"' }) } }",
+  "function Get-FenceBrokerProcess { param($TaskName) $script:polls++; [void]$script:log.Add(\"poll $script:polls\"); if ($script:polls -le $A.endsAfter) { @([pscustomobject]@{ ProcessId = 4711 }) } else { @() } }",
+].join('\r\n');
+
+test('Restart-FenceBroker starts the task only after the old broker has ended (wrong: Start-ScheduledTask follows Stop at once and the new broker exits 71)', WINDOWS, () => {
+  const out = ps([
+    FAKE_TASK,
+    'Restart-FenceBroker -TaskName TimonWinfence-w1 -TimeoutSeconds 10 -PollMilliseconds 1',
+    '@{ log = @($script:log) } | ConvertTo-Json -Compress',
+  ].join('\r\n'), { endsAfter: 3 });
+  assert.deepEqual(out.log, ['stop TimonWinfence-w1', 'poll 1', 'poll 2', 'poll 3', 'poll 4', 'start TimonWinfence-w1']);
+});
+
+test('Restart-FenceBroker refuses to start beside a broker that never ends (wrong: it starts anyway, or waits forever)', WINDOWS, () => {
+  const out = ps([
+    FAKE_TASK,
+    '$err = $null',
+    'try { Restart-FenceBroker -TaskName TimonWinfence-w2 -TimeoutSeconds 1 -PollMilliseconds 50 } catch { $err = $_.Exception.Message }',
+    '@{ log = @($script:log); err = $err } | ConvertTo-Json -Compress',
+  ].join('\r\n'), { endsAfter: 1000000 });
+  assert.ok(!out.log.some((l) => l.startsWith('start')), `started anyway: ${out.log.join(', ')}`);
+  assert.match(out.err, /TimonWinfence-w2 still running 1 s after Stop-ScheduledTask .*pid 4711.*exit 71/);
+});
+
+test('Get-FenceBrokerProcess names only the slot\'s own broker, and an unreadable command line as its own (wrong: the other slot\'s broker blocks the restart, or an unreadable one is ignored)', WINDOWS, () => {
+  const out = ps([
+    "function Get-ScheduledTask { param($TaskName, $ErrorAction) [pscustomobject]@{ Actions = @([pscustomobject]@{ Arguments = 'broker --policy \"C:/p/w1.policy\"' }) } }",
+    'function Get-CimInstance { param($ClassName, $Filter) @(',
+    "  [pscustomobject]@{ ProcessId = 1; CommandLine = '\"C:/x/timon-winfence.exe\" broker --policy \"C:/p/w1.policy\"' },",
+    "  [pscustomobject]@{ ProcessId = 2; CommandLine = '\"C:/x/timon-winfence.exe\" broker --policy \"C:/p/w2.policy\"' },",
+    '  [pscustomobject]@{ ProcessId = 3; CommandLine = $null }) }',
+    '@{ ids = @(Get-FenceBrokerProcess -TaskName TimonWinfence-w1 | ForEach-Object { $_.ProcessId }) } | ConvertTo-Json -Compress',
+  ].join('\r\n'));
+  assert.deepEqual(out.ids, [1, 3]);
+});
+
+test('provision restarts the brokers through Restart-FenceBroker (wrong: Stop-ScheduledTask and Start-ScheduledTask back to back again)', () => {
+  const provision = readFileSync(PROVISION, 'utf8');
+  assert.match(provision, /Restart-FenceBroker -TaskName \$taskName/);
+  assert.doesNotMatch(provision, /Start-ScheduledTask/);
+});
