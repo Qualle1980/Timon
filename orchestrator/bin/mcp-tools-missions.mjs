@@ -165,9 +165,9 @@ export const tools = [
     description:
       'For the General: the redacted export of one mission of your owner (CLI `timon mission export`), as JSONL: ' +
       'a header line, the mission, its events, spans, tool calls, incidents and audit rows, then an `end` line. ' +
-      'Secrets are masked and private reads carry no output. The export stops at `max_bytes` (default and maximum ' +
-      '32 MiB, minimum 2048); a cut export ends with `complete: false` and the omitted counts. Pass a small ' +
-      '`max_bytes` (e.g. 65536) unless you need the whole mission.',
+      'Secrets are masked and private reads carry no output. The export stops at `max_bytes` (default 65536, ' +
+      'minimum 2048, maximum 32 MiB); a cut export ends with `complete: false` and the omitted counts. Raise ' +
+      '`max_bytes` only when you need more of the mission.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -208,10 +208,14 @@ export function pickAssistantText(events, sinceLastTurn = false) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** What `mission_export` asks for when the model names no size: enough to read a mission, small for a context. */
+const MISSION_EXPORT_TOOL_DEFAULT_BYTES = 65_536;
+
 export const handlers = {
   async mission_export(args, { call, TextResult }) {
-    const query = args.max_bytes === undefined ? '' : `?max_bytes=${enc(String(args.max_bytes))}`;
-    const r = await call('GET', `/api/missions/${enc(args.mission_id)}/export${query}`);
+    // The route's own default (32 MiB) would flood a model's context: the tool asks for 64 KiB unless told otherwise.
+    const maxBytes = args.max_bytes ?? MISSION_EXPORT_TOOL_DEFAULT_BYTES;
+    const r = await call('GET', `/api/missions/${enc(args.mission_id)}/export?max_bytes=${enc(String(maxBytes))}`);
     // JSONL is no single JSON document: the caller hands it back as `raw`.
     return new TextResult(typeof r?.raw === 'string' ? r.raw : JSON.stringify(r));
   },
