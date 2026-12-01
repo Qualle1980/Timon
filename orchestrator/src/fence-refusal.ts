@@ -53,7 +53,12 @@ export type FenceRefusal = {
   missionId: string;
   agent: string | null;
   backend: string;
-  /** The path lies in the Timon home: a defect of Timon, which no exception opens. */
+  /**
+   * The path lies in the Timon home, which no exception opens. At `launch` it
+   * is a defect of Timon (Timon itself handed the path to the CLI); at `run` it
+   * is the fence doing its job: the home's configuration, secrets and tokens
+   * are kept from missions on purpose.
+   */
   timonHome: boolean;
   /** Whether an exception may open it: never in the Timon home nor a credential folder. */
   grantable: boolean;
@@ -364,9 +369,15 @@ export function fenceRefusalMessage(refusal: FenceRefusal): string {
   const when = refusal.stage === 'launch' ? 'Mission not started: the' : 'The';
   const head = `${when} mission fence (${fenceMechanismName(refusal.mechanism)}) does not let this mission ${verb} ${refusal.display}, which its ${refusal.backend} CLI needs`;
   const dropped = refusal.dropped ? ` (${refusal.dropped} when the fence was computed)` : '';
-  if (refusal.timonHome) {
+  // Only a path Timon itself hands the CLI at launch is its defect. One a turn met while running
+  // (`timon doctor` reading the configuration) is the protection working: turning it off is no fix.
+  if (refusal.timonHome && refusal.stage === 'launch') {
     return `${head}${dropped}. This is a defect of Timon, not of your setup: please report it. `
       + 'Workaround: Settings › System › Security, set Mission isolation to Off, then start the mission again.';
+  }
+  if (refusal.timonHome) {
+    return `${head}${dropped}. This is intended: the fence always keeps Timon's own files (its configuration, `
+      + 'secrets and tokens) from missions; nothing needs to change.';
   }
   if (!refusal.grantable) {
     return `${head}${dropped}. The fence always keeps this folder from missions (credentials, or a path `

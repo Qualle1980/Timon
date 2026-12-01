@@ -118,11 +118,22 @@ test('the structured refusal: Timon home and credentials are never grantable, th
   assert.equal(inHome.timonHome, true);
   assert.equal(inHome.grantable, false);
   assert.equal(inHome.display, join('~', '.timon', 'daemon-token'));
-  assert.match(fenceRefusalMessage(inHome), /defect of Timon/);
+  // Met by a turn while running (`timon doctor --report` in a mission): the protection working, not a defect.
+  assert.match(fenceRefusalMessage(inHome), /This is intended/);
   assert.match(fenceRefusalMessage(inHome), /Seatbelt/);
+  const config = fenceRefusalMessage(fenceRefusal({ ...base, path: join(TH, 'timon.config.json'), access: 'read' }));
+  assert.match(config, /read ~\/\.timon\/timon\.config\.json/);
+  assert.match(config, /keeps Timon's own files/);
+  assert.doesNotMatch(config, /defect of Timon|Off/, 'never offers to turn the fence off');
+  // Handed to the CLI by Timon at launch: a defect, with the workaround.
+  const atLaunch = fenceRefusalMessage(fenceRefusal({ ...base, stage: 'launch', path: join(TH, 'run', 'x.toml'), access: 'read' }));
+  assert.match(atLaunch, /Mission not started/);
+  assert.match(atLaunch, /defect of Timon/);
+  assert.match(atLaunch, /Mission isolation to Off/);
   const ssh = fenceRefusal({ ...base, path: join(HOME, '.ssh', 'id_ed25519'), access: 'read' });
   assert.equal(ssh.timonHome, false);
   assert.equal(ssh.grantable, false, 'a credential folder stays closed');
+  assert.match(fenceRefusalMessage(ssh), /always keeps this folder from missions/);
   const cache = fenceRefusal({ ...base, path: join(HOME, '.cache', 'tool'), access: 'write' });
   assert.equal(cache.grantable, true);
   assert.match(fenceRefusalMessage(cache), /writable exceptions in Settings › System › Security/);
