@@ -247,12 +247,12 @@
     },
     "TIMON_REAP_SLOT_IDLE_MS": {
       "label": "Idle time before reap, Windows worker slot",
-      "description": "1 min by default. On Windows with the worker fence, a mission's CLI holds one of the few worker slots for as long as its process lives. An autonomous mission in a slot whose turn ended is therefore stopped after this shorter idle time instead of the one above, so the next worker can start. The background-job rule still applies, and the conversation stays resumable: the next message continues it.",
+      "description": "5 s by default. On Windows with the worker fence, a mission's CLI holds one of the few worker slots for as long as its process lives. An autonomous mission in a slot whose turn ended is therefore stopped once its work is done, after this short idle time instead of the one above, so the next worker can start at once. The background-job rule still applies, and the conversation stays resumable: the next message continues it.",
       "unit": "ms"
     },
     "TIMON_REAP_SLOT_CHAT_IDLE_MS": {
       "label": "Idle time before reaping chats, Windows worker slot",
-      "description": "10 min by default. The same for a human chat whose CLI runs in a Windows worker slot: shorter than the chat idle time above, because an idle chat would otherwise keep a whole worker slot for an hour. Only the process stops; the next message resumes the conversation.",
+      "description": "5 s by default. The same for a human chat whose CLI runs in a Windows worker slot: it gives its slot back once all its work is done (turn over, no job of its own running, no question waiting), because an idle chat would otherwise keep a whole worker slot. Only the process stops; the next message resumes the conversation, a few seconds slower. A backend that cannot resume its session keeps the chat idle time above.",
       "unit": "ms"
     },
     "TIMON_DELEGATE_START_WAIT_MS": {
