@@ -9,7 +9,7 @@
 import '../test-home.js';
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TimonConfigSchema } from '../config/schema.js';
@@ -97,6 +97,8 @@ beforeEach(() => {
   binding = BINDING;
   hullSha = HULL_SHA;
   resetFenceLaunchFailureForTest();
+  // The daemon's out-of-job journal (S4) persists under the home: each test starts with no lock.
+  rmSync(join(TH, 'winfence'), { recursive: true, force: true });
 });
 
 const probeCalls = () => hullCalls.filter((a) => a.at(-1) === 'probe');
@@ -185,6 +187,30 @@ test('ready only when the binding matches and the hull, checking the broker, say
   const down = createWindowsAccountFence(deps()).probe();
   assert.equal(down.available, false);
   assert.notEqual(down.tampered, true);
+});
+
+test('a slot the broker once saw out of its job stays locked by the daemon until the operator unlocks it (wrong: a reset or restarted broker answering ready makes the daemon forget, and only the slot account\'s own log remembers)', () => {
+  hullAnswer = () => ({
+    status: 0, stderr: '',
+    stdout: 'status state=out_of_job running=0 known=1 write-guard=off\r\n'
+      + 'outside at=2026-11-30T12:00:05Z pid=4242 created=2026-11-30T12:00:01Z parent=812 session=0 image=C:\\Tools\\evil.exe\r\n',
+  });
+  assert.equal(createWindowsAccountFence(deps()).probe().available, false);
+  // The daemon's own journal, under the Timon home the slot account cannot reach.
+  const log = readFileSync(join(TH, 'winfence', 'out-of-job.log'), 'utf8');
+  assert.match(log, /slot=w1 outside at=2026-11-30T12:00:05Z pid=4242 .*image=C:\\Tools\\evil\.exe/);
+  // The broker is reset and answers ready: the daemon still refuses the slot.
+  hullAnswer = () => READY_STATUS;
+  const fence = createWindowsAccountFence(deps());
+  const held = fence.probe();
+  assert.equal(held.available, false);
+  assert.match(held.reason ?? '', /the daemon keeps this slot locked since \d{4}-\d{2}-\d{2}T.*evil\.exe/);
+  assert.equal(readFileSync(join(TH, 'winfence', 'out-of-job.log'), 'utf8'), log, 'a ready probe writes nothing');
+  // The operator unlocks it: usable again, at once.
+  assert.equal(fence.unlockSlot('w1'), true);
+  assert.deepEqual(fence.probe(), { available: true });
+  assert.equal(fence.unlockSlot('w1'), false);
+  assert.match(readFileSync(join(TH, 'winfence', 'out-of-job.log'), 'utf8'), /slot=w1 unlocked by the operator\n$/);
 });
 
 test('wrap returns the hull with a request file under run/, which the hull launches (wrong: the CLI is spawned directly as Ahmad)', () => {

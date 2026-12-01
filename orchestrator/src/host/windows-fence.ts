@@ -55,6 +55,7 @@ import {
 } from './windows-slot-home.js';
 import { missionPrefixOfUnit, slotChoiceHook, slotLaunchHook } from './windows-slot-launch.js';
 import { createSlotRuntime, type RuntimeAcl } from './windows-slot-runtime.js';
+import { createOutsideJournal, OUTSIDE_FAILED_LINE, OUTSIDE_LINE } from './windows-outside-journal.js';
 import type { JobEmptiness, WindowsSlots } from './windows-slots.js';
 
 export { LaunchOutcomeUnknownError } from './windows-fence-contract.js';
@@ -177,6 +178,11 @@ export interface WindowsAccountFence extends HostFence {
   refreshProbe(force?: boolean): void;
   /** The last probe's `fence_stale` reason and next step (doctor's sentence), null when not stale. */
   staleBinding(): { reason: string; nextStep: string } | null;
+  /**
+   * Lifts the daemon's own lock of a slot its broker once saw out of its job
+   * (S4, `windows-outside-journal.ts`); whether it was locked.
+   */
+  unlockSlot(slot: WorkerSlotId): boolean;
 }
 
 /** A mission's own folder in its worker slot, and what decides what the slot's account reads. */
@@ -261,7 +267,7 @@ export function combineSlotProbes(slots: ReadonlyMap<WorkerSlotId, WinfenceProbe
 export function lockedSlotRefusal(slot: WorkerSlotId, probe: WinfenceProbe, resetCommand: string): SlotLaunchRefusal {
   return new SlotLaunchRefusal(
     `the worker slot ${slot} is locked: ${probe.reason ?? 'its broker refuses launches'}`,
-    `check what ran outside the slot's job, then reset the slot's broker as the operator (${resetCommand}) and start the mission again`,
+    `check what ran outside the slot's job, then reset the slot's broker as the operator (${resetCommand}), then run "timon doctor --unlock-slot ${slot}" and start the mission again`,
   );
 }
 
@@ -398,8 +404,6 @@ function parseHullProbe(run: HullRun): WinfenceProbe {
   return { available: true, answered: true, wire: 1, outerJob: false };
 }
 
-const OUTSIDE_LINE = /^outside at=(\S+) pid=(\d+) created=(\S+) parent=(\S+) session=(\d+) image=(.+?)\r?$/m;
-const OUTSIDE_FAILED_LINE = /^outside at=(\S+) sweep-failed error=(.+?)\r?$/m;
 const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
 /**
@@ -534,6 +538,30 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
   // `src/host` or `dist/host`: the package's own `bin`, two levels up.
   const binDir = deps.binDir ?? (() => resolve(import.meta.dirname, '..', '..', 'bin'));
   const warn = deps.warn ?? ((line: string) => console.warn(line));
+  // The daemon's own record of out-of-job sightings, where no slot account writes (S4).
+  const journal = createOutsideJournal({ dir: join(timonHome(), 'winfence'), now });
+
+  /** A slot's probe: an out-of-job answer goes into the daemon's journal. */
+  const probeSlot = (id: WorkerSlotId, run: HullRun): WinfenceProbe => {
+    const probe = parseHullProbe(run);
+    if (probe.answered && !probe.available) journal.note(id, run.stdout);
+    return probe;
+  };
+
+  /**
+   * The broker's probe, unless the daemon still holds the slot locked: a reset or
+   * restarted broker answers ready, the daemon's lock stays until the operator lifts it.
+   */
+  const withDaemonLock = (id: WorkerSlotId, probe: WinfenceProbe): WinfenceProbe => {
+    if (!probe.available) return probe;
+    const lock = journal.locked(id);
+    if (!lock) return probe;
+    const who = describeOutside(lock.line);
+    return {
+      available: false, answered: true, wire: 1, outerJob: false,
+      reason: `the daemon keeps this slot locked since ${lock.since}: its broker saw a process outside its job (${who ?? 'no process named'})`,
+    };
+  };
 
   /** The slot and request id of each launch the allocator gave a slot, by its request file. */
   const launches = new Map<string, { slot: WorkerSlotId; requestId: string; run: WinfenceRun; inDir?: string; runtimeId?: string }>();
@@ -644,14 +672,15 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
       return;
     }
     const runs = await Promise.all(slots.map(async (slot) =>
-      [slot.id, parseHullProbe(await runHullAsync(manifest.launcher.path, hullArgs(manifest, slot, ['probe'])))] as const));
+      [slot.id, probeSlot(slot.id, await runHullAsync(manifest.launcher.path, hullArgs(manifest, slot, ['probe'])))] as const));
     const bySlot = new Map<WorkerSlotId, WinfenceProbe>(runs);
     probeCache = { at: now(), launcherPath: manifest.launcher.path, launcherSha, hull: combineSlotProbes(bySlot), slots: bySlot };
   };
 
   /** The probe of a slot whose broker last refused launches (locked, or not answering); null when ready or unknown. */
   const lockedSlot = (id: WorkerSlotId): WinfenceProbe | null => {
-    const probe = probeCache?.slots.get(id);
+    const cached = probeCache?.slots.get(id);
+    const probe = cached ? withDaemonLock(id, cached) : undefined;
     return probe && !probe.available ? probe : null;
   };
 
@@ -685,7 +714,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         probeCache = mismatchCache(manifest, launcherSha);
       } else {
         const bySlot = new Map<WorkerSlotId, WinfenceProbe>(usableSlots(manifest)
-          .map((slot) => [slot.id, parseHullProbe(runHull(manifest.launcher.path, hullArgs(manifest, slot, ['probe'])))] as const));
+          .map((slot) => [slot.id, probeSlot(slot.id, runHull(manifest.launcher.path, hullArgs(manifest, slot, ['probe'])))] as const));
         probeCache = { at: now(), launcherPath: manifest.launcher.path, launcherSha, hull: combineSlotProbes(bySlot), slots: bySlot };
       }
     }
@@ -699,6 +728,8 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
     refreshProbe,
 
     staleBinding: () => lastStale,
+
+    unlockSlot: (slot) => journal.unlock(slot),
 
     /**
      * Reads the async probe cache only. Manifest and binding are read
@@ -721,7 +752,10 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         return { available: false, tampered: true, reason: `the Windows fence launcher (${manifest.launcher.path}) is no longer the file the manifest names` };
       }
       // Manifest + binding re-read every call so a stale binding shows at once.
-      const status = deriveWindowsFenceStatus(probeCache.hull, manifest, readBinding(), {
+      const hull = probeCache.slots.size > 0
+        ? combineSlotProbes(new Map([...probeCache.slots].map(([id, p]) => [id, withDaemonLock(id, p)] as const)))
+        : probeCache.hull;
+      const status = deriveWindowsFenceStatus(hull, manifest, readBinding(), {
         protectedPaths: protectedPaths(), windowsBuild: windowsBuild(), brokerSha256: actual,
       });
       lastStale = status.code === 'fence_stale'
