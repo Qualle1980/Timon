@@ -773,7 +773,10 @@ fn out_of_job_names_the_processes_in_a_bounded_log_and_in_the_status() {
         assert!(get("image").to_ascii_lowercase().ends_with("timon-winfence.exe") && get("image").contains(":\\"), "{mine}");
         assert_eq!(get("parent"), std::process::id().to_string(), "{mine}");
         assert!(get("created").ends_with('Z') && get("created").len() == 20 && get("at").len() == 20, "{mine}");
-        assert!(!written.contains(&marker) && !written.contains("sleep"), "a command line reached the log");
+        // The marker lives only on the stray's command line. Checking the whole log for
+        // "sleep" is too wide: Git's sleep.exe (and similar) are real images of this account.
+        assert!(!written.contains(&marker), "a command line reached the log");
+        assert!(!mine.contains("fixture") && !mine.contains(" sleep"), "args reached the stray's line: {mine}");
         // Each process once, however often the slot is swept.
         assert_eq!(written.lines().filter(|l| l.contains(&format!(" pid={} ", stray.id()))).count(), 1);
         for l in written.lines() {
