@@ -167,7 +167,32 @@ const GROK_DENY_RULES = [
     'Bash(systemctl --user stop pkos-orchestrator*)',
     'Bash(systemctl --user start pkos-orchestrator*)',
 ];
-export { permissionModeForGrok, GROK_DENY_RULES, GROK_SUPPORTED_MODES };
+/**
+ * The agent's own refusals (`disallowed_tools`) as `--deny` rules. The claude
+ * dialect hands them to `--disallowedTools` and the approval card enforces them;
+ * grok has neither, so without this a refused tool ran anyway, and under
+ * `bypassPermissions` with nothing left to ask (measured 01/12/2026: the
+ * librarian, `disallowed_tools: ['Bash']`, ran `whoami` in its slot).
+ *
+ * The grok CLI reads Claude's rule spelling as is (`Bash`, `Bash(rm:*)`,
+ * `Edit(**\/*.env)`, `mcp__server__tool`), and a deny wins over every mode. A
+ * tool name it does not know is skipped with a warning rather than failing the
+ * launch. Dropped here: anything that is not a non-empty string, and a value
+ * starting with `-`, which the CLI would read as a flag instead of a rule.
+ *
+ * @param {unknown} disallowed
+ * @returns {string[]}
+ */
+function grokAgentDenyRules(disallowed) {
+    if (!Array.isArray(disallowed))
+        return [];
+    const rules = disallowed
+        .filter((rule) => typeof rule === 'string')
+        .map((rule) => rule.trim())
+        .filter((rule) => rule !== '' && !rule.startsWith('-'));
+    return [...new Set(rules)];
+}
+export { permissionModeForGrok, grokAgentDenyRules, GROK_DENY_RULES, GROK_SUPPORTED_MODES };
 
 /**
  * Turns off discovery of the host's Claude Code and Cursor configurations.
@@ -515,6 +540,9 @@ export function createGrokProvider(services, log) {
                 args.push('--verbatim');
             for (const rule of GROK_DENY_RULES)
                 args.push('--deny', rule);
+            // The agent's own refusals, whatever the mode (see grokAgentDenyRules).
+            for (const rule of grokAgentDenyRules(opts.cfg.disallowed_tools))
+                args.push('--deny', rule);
             if (opts.cfg.model)
                 args.push('-m', opts.cfg.model);
             if (opts.cfg.reasoningEffort)
@@ -557,8 +585,8 @@ export function createGrokProvider(services, log) {
             },
         },
         // No approval round trip during the turn: rights are frozen at spawn time by
-        // `--permission-mode` plus the `--deny` rules (see permissionModeForGrok and
-        // GROK_DENY_RULES). No Allow/Deny card, no classifier — exactly codex's
+        // `--permission-mode` plus the `--deny` rules (see permissionModeForGrok,
+        // GROK_DENY_RULES and grokAgentDenyRules). No Allow/Deny card, no classifier — exactly codex's
         // situation, with two modes only: read-only or run-everything.
         permission: { model: 'sandbox', supportedModes: GROK_SUPPORTED_MODES },
         // Two shapes, and only one of them is structured. An API error travels as

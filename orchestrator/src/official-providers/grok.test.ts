@@ -177,6 +177,33 @@ test('the hard guardrails go out as --deny, whatever the mode', async () => {
   }
 });
 
+test('the agent\'s disallowed_tools go out as --deny in every mode, bypass included (wrong: a refused tool runs, as Bash did for the librarian in its slot)', async () => {
+  const refused = ['Bash', 'Edit(**/*.env)', 'mcp__vault__delete_note'];
+  for (const mode of ['bypassPermissions', 'plan', 'auto', undefined] as const) {
+    const sp = await provider.launch(opts({ cfg: { cwd: TMP_HOME, model: 'grok-4.6', permission_mode: mode, disallowed_tools: refused } }), PROFILE);
+    const denied = sp.args.filter((a, i) => sp.args[i - 1] === '--deny');
+    for (const rule of refused) assert.ok(denied.includes(rule), `${rule} not denied in mode ${String(mode)}`);
+    // The product's own guardrails stay: the agent's rules add to them.
+    assert.ok(denied.some((r) => r.startsWith('Bash(sudo')), `guardrails lost in mode ${String(mode)}`);
+  }
+});
+
+test('an agent without disallowed_tools adds no --deny rule of its own (wrong: an empty or missing list invents a refusal)', async () => {
+  const { GROK_DENY_RULES } = await import('../../official-providers/provider-grok/lib/grok.js') as { GROK_DENY_RULES: string[] };
+  for (const cfg of [{}, { disallowed_tools: [] }]) {
+    const sp = await provider.launch(opts({ cfg: { cwd: TMP_HOME, model: 'grok-4.6', permission_mode: 'bypassPermissions', ...cfg } }), PROFILE);
+    const denied = sp.args.filter((a, i) => sp.args[i - 1] === '--deny');
+    assert.deepEqual(denied, GROK_DENY_RULES);
+  }
+});
+
+test('grokAgentDenyRules keeps real rules once and drops what the CLI would misread (wrong: a "-x" value turns into a flag, a blank or a number reaches argv)', async () => {
+  const { grokAgentDenyRules } = await import('../../official-providers/provider-grok/lib/grok.js') as { grokAgentDenyRules(d: unknown): string[] };
+  assert.deepEqual(grokAgentDenyRules(['Bash', ' Bash ', '', '   ', '-x', '--allow', 42, null, 'WebFetch']), ['Bash', 'WebFetch']);
+  assert.deepEqual(grokAgentDenyRules(undefined), []);
+  assert.deepEqual(grokAgentDenyRules('Bash'), []);
+});
+
 test('the mission\'s config.toml turns off the claude/cursor discovery', async () => {
   const sp = await provider.launch(opts(), PROFILE);
   const toml = readFileSync(join(sp.env!.GROK_HOME!, 'config.toml'), 'utf8');
