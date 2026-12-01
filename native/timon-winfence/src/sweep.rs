@@ -59,6 +59,16 @@ pub fn outside(slot: &Sid, allowed: &[u32]) -> Result<Vec<Found>, String> {
     Ok(found)
 }
 
+/// The wait before the sweep's second look, in milliseconds: long enough for a starting child's
+/// console host to show up in its job, short enough that the broker's lock is barely held.
+pub const SECOND_LOOK_MS: u64 = 150;
+
+/// The processes both looks found outside the jobs: the same process (id and image name) in each.
+/// One that only the first look found was starting inside a job or has ended.
+pub fn in_both(first: &[Found], second: &[Found]) -> Vec<Found> {
+    second.iter().filter(|f| first.iter().any(|g| g.pid == f.pid && g.name.eq_ignore_ascii_case(&f.name))).cloned().collect()
+}
+
 /// The ids of the processes in `job` right now.
 pub fn job_pids(job: HANDLE) -> Vec<u32> {
     // JOBOBJECT_BASIC_PROCESS_ID_LIST: two DWORDs, then ULONG_PTR ids.
@@ -96,5 +106,21 @@ mod tests {
         assert!(!skipped.contains(&child.id()));
         // Wrong: a foreign SID matches anything.
         assert!(outside(&Sid::parse("S-1-5-21-1-2-3-4").unwrap(), &[]).unwrap().is_empty());
+    }
+
+    fn found(pid: u32, name: &str) -> Found {
+        Found { pid, session: 0, name: name.into() }
+    }
+
+    #[test]
+    fn only_a_process_both_looks_find_outside_counts() {
+        let first = [found(10, "conhost.exe"), found(20, "cmd.exe"), found(30, "evil.exe")];
+        let second = [found(20, "notepad.exe"), found(30, "EVIL.EXE"), found(40, "new.exe")];
+        // Wrong: a console host that joined its job by the second look (10), or a process that only
+        // the second look saw (40), locks the slot; a reused id with another image (20) counts as the same.
+        assert_eq!(in_both(&first, &second), vec![found(30, "EVIL.EXE")]);
+        // Wrong: a process outside on both looks is let go.
+        assert_eq!(in_both(&first, &first), first.to_vec());
+        assert!(in_both(&first, &[]).is_empty());
     }
 }
