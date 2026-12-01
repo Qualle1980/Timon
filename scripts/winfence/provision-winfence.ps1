@@ -532,9 +532,9 @@ foreach ($slotId in @('w1', 'w2')) {
   if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
     # Restart, not just start: a broker already running keeps the logon token it
     # had before the account joined timon-fence-deny, and its children inherit it
-    # (Lauf B: D:\ stayed writable until the brokers restarted).
-    Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-    Start-ScheduledTask -TaskName $taskName
+    # (Lauf B: D:\ stayed writable until the brokers restarted). Waits for the old
+    # broker to end first, or the new one exits 71 (Lauf C).
+    Restart-FenceBroker -TaskName $taskName
   }
 }
 # The slots run their own copies of the agent CLIs (P16d-10). Run again alone to update them:

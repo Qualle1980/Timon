@@ -41,6 +41,38 @@ $FenceDenyGroup = 'timon-fence-deny'
 # the operator's projects and read the vault (measured in Lauf B). The system
 # drive keeps its own defaults: profiles and Program Files are closed already.
 #
+# The broker processes a slot task started: timon-winfence.exe with the task's own
+# arguments. A process whose command line cannot be read counts as the slot's: the
+# caller waits for it rather than start a second broker beside it.
+function Get-FenceBrokerProcess([string]$TaskName) {
+  $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+  $arguments = [string](@($task.Actions)[0].Arguments)
+  @(Get-CimInstance -ClassName Win32_Process -Filter "Name='timon-winfence.exe'" | Where-Object {
+      (-not $_.CommandLine) -or ([string]$_.CommandLine).Contains($arguments)
+    })
+}
+
+# Restarts a slot's broker task. Stop-ScheduledTask returns before the old broker has
+# ended; a broker started while the old one still holds broker-state exits 71
+# ("cannot hold the state file", Lauf C 30.11.). Start only once the old one is gone,
+# and refuse instead of starting a broker that is bound to fail.
+function Restart-FenceBroker {
+  param([string]$TaskName, [int]$TimeoutSeconds = 30, [int]$PollMilliseconds = 250)
+  Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  while ($true) {
+    $state = [string](Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop).State
+    $left = @(Get-FenceBrokerProcess -TaskName $TaskName)
+    if ($state -ne 'Running' -and $left.Count -eq 0) { break }
+    if ((Get-Date) -ge $deadline) {
+      $ids = ($left | ForEach-Object { $_.ProcessId }) -join ', '
+      throw "$TaskName still running $TimeoutSeconds s after Stop-ScheduledTask (task state $state, broker pid $ids): not started again, a second broker would exit 71 (cannot hold the state file)"
+    }
+    Start-Sleep -Milliseconds $PollMilliseconds
+  }
+  Start-ScheduledTask -TaskName $TaskName
+}
+
 # Never the worker drive (P16d-11): the slot roots lie there, and the deny on a
 # drive root also refuses the worker accounts the root's own attributes, which
 # Node asks of every folder above a script (EPERM lstat, no MCP server starts).
