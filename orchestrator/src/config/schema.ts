@@ -172,8 +172,8 @@ export const WindowsJobSchema = z.object({
    * and a config without it parses to the same object as before P16d.
    */
   enabled: z.boolean().optional().describe("Run missions on Windows as a separate worker account (the worker fence); needs the provisioned accounts and an accepted setup. Off by default."),
-  /** Worker slots the fence may use, in order (absent: w1, w2); each needs its account from provision-winfence.ps1. */
-  slots: z.array(z.enum(['w1', 'w2'])).min(1).max(2).refine((s) => new Set(s).size === s.length, 'each slot once')
+  /** Worker slots the fence may use, in order (absent: w1, w2; w3 runs only when listed); each needs its account from provision-winfence.ps1. */
+  slots: z.array(z.enum(['w1', 'w2', 'w3'])).min(1).max(3).refine((s) => new Set(s).size === s.length, 'each slot once')
     .optional().describe("Worker slots (accounts) the Windows worker fence may run missions in."),
   /**
    * The budget for the sum of the worker jobs' commit limits (`jobMemoryMb`

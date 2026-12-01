@@ -110,7 +110,8 @@ test('the default configuration keeps the windows-account fence off (wrong: a fr
   assert.equal(on.enabled, true);
   assert.deepEqual(on.slots, ['w2']);
   assert.equal(TimonConfigSchema.safeParse({ host: { isolation: { windows: { slots: ['w1', 'w1'] } } } }).success, false);
-  assert.equal(TimonConfigSchema.safeParse({ host: { isolation: { windows: { slots: ['w3'] } } } }).success, false);
+  assert.deepEqual(TimonConfigSchema.parse({ host: { isolation: { windows: { slots: ['w1', 'w2', 'w3'] } } } }).host.isolation.windows.slots, ['w1', 'w2', 'w3']);
+  assert.equal(TimonConfigSchema.safeParse({ host: { isolation: { windows: { slots: ['w4'] } } } }).success, false);
 });
 
 test('enabled:false reads as unsupported and never asks the hull (wrong: a switched-off fence still probes or reports ready)', () => {

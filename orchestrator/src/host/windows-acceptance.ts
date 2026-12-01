@@ -19,7 +19,7 @@ import {
   type ReadinessBinding,
   type WindowsFenceManifest,
 } from './windows-fence-manifest.js';
-import type { WorkerSlotId } from './windows-fence-manifest.js';
+import { WORKER_SLOT_IDS } from './windows-fence-manifest.js';
 
 export type AcceptanceCheck = {
   readonly id: string;
@@ -69,7 +69,7 @@ export interface AcceptanceDeps {
   mkdtemp?(prefix: string): string;
 }
 
-const CHECKING_IDS = ['probe', 'witness-w1', 'witness-w2', 'canary-write-home', 'canary-read-vault', 'out-of-job'] as const;
+const CHECKING_IDS = ['probe', 'witness-w1', 'witness-w2', 'witness-w3', 'canary-write-home', 'canary-read-vault', 'out-of-job'] as const;
 
 function defaultReadRunC(path: string): { ok: boolean; detail: string } {
   try {
@@ -90,7 +90,7 @@ async function defaultChecks(ctx: {
   const out: AcceptanceCheck[] = [
     { id: 'probe', ok: false, detail: 'no probe runner injected; acceptance stays red without a live hull' },
   ];
-  for (const id of ['w1', 'w2'] as WorkerSlotId[]) {
+  for (const id of WORKER_SLOT_IDS) {
     if (slots.has(id)) {
       out.push({ id: `witness-${id}`, ok: false, detail: `no witness runner for slot ${id}` });
     }

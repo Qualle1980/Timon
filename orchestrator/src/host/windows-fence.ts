@@ -211,6 +211,11 @@ export const WINDOWS_ACCOUNT_ENV_ALLOW = Object.freeze({
  */
 export const WINDOWS_ACCOUNT_FIXED_ENV: Readonly<Record<string, string>> = Object.freeze({ ENABLE_CLAUDEAI_MCP_SERVERS: 'false' });
 
+/**
+ * The slots that run when the config names none. A setup provisions w3 too, but it runs only when
+ * `host.isolation.windows.slots` lists it: each running slot may commit `jobMemoryMb`, so a third one
+ * is the operator's choice for the machine's memory.
+ */
 export const WINDOWS_ACCOUNT_DEFAULT_SLOTS: readonly WorkerSlotId[] = Object.freeze(['w1', 'w2']);
 
 const OFF_REASON = 'the Windows worker fence is turned off (host.isolation.windows.enabled is not true)';

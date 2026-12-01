@@ -18,7 +18,10 @@ export const FORBIDDEN_WRITE_ACE_NAMES = ['Everyone', 'Authenticated Users', 'Us
 
 const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
 const Sid = z.string().regex(/^S(-\d+)+$/i);
-const SlotId = z.enum(['w1', 'w2']);
+/** Every worker slot the fence knows, in order. A setup provisions all of them; the config picks which ones run. */
+export const WORKER_SLOT_IDS = ['w1', 'w2', 'w3'] as const;
+
+const SlotId = z.enum(WORKER_SLOT_IDS);
 
 const SlotSchema = z.object({
   id: SlotId,
@@ -56,7 +59,7 @@ export const WindowsFenceManifestSchema = z.object({
 
 export type WindowsFenceManifest = z.infer<typeof WindowsFenceManifestSchema>;
 
-export type WorkerSlotId = 'w1' | 'w2';
+export type WorkerSlotId = (typeof WORKER_SLOT_IDS)[number];
 
 /** Acceptance record: probe compares it on every start; drift → `fence_stale`. */
 export interface ReadinessBinding {
@@ -139,7 +142,7 @@ export class ProvisionPlanAbort extends Error {
   }
 }
 
-const DEFAULT_ACCOUNTS: Readonly<Record<WorkerSlotId, string>> = { w1: 'timon-w1', w2: 'timon-w2' };
+const DEFAULT_ACCOUNTS: Readonly<Record<WorkerSlotId, string>> = { w1: 'timon-w1', w2: 'timon-w2', w3: 'timon-w3' };
 const DEFAULT_GROUP = 'timon-workers';
 const DEFAULT_WORKERS_ROOT = 'D:\\TimonWorkers';
 /** The folder of Timon's MCP scripts under the workers root (`windows-slot-runtime.ts`). */
@@ -286,7 +289,7 @@ export function planProvision(config: ProvisionConfig, facts: ProvisionFacts): P
   const workersRoot = (config.workersRoot ?? DEFAULT_WORKERS_ROOT).replace(/\\+$/, '');
   const launcherPath = config.launcherPath ?? DEFAULT_LAUNCHER;
   const operatorSid = config.operatorSid ?? '$operator';
-  const slots: WorkerSlotId[] = ['w1', 'w2'];
+  const slots: WorkerSlotId[] = [...WORKER_SLOT_IDS];
   const steps: ProvisionStep[] = [];
 
   steps.push({ id: 'create-group', kind: 'create-group', name: groupName });
