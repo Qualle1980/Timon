@@ -189,6 +189,23 @@ test('plan-steps.json equals fresh planProvision output (wrong: scripts keep a s
   assert.ok(!JSON.stringify(onDisk.throwaway).includes('D:\\\\TimonWorkers') && !JSON.stringify(onDisk.throwaway).includes('D:\\TimonWorkers'));
 });
 
+test("the default plan provisions the General's slot wg with every step w3 has, in w3's order; the throwaway plan has none (wrong: the General's account is half set up, or test accounts grow a General)", () => {
+  const onDisk = JSON.parse(readFileSync(PLAN_JSON, 'utf8'));
+  const share = (steps, slot) => {
+    const mark = new RegExp(`-${slot}(?=-|$)`);
+    return steps.filter((step) => mark.test(step.id)).map((step) => `${step.kind} ${step.id.replace(mark, '-<slot>')}`);
+  };
+  const steps = onDisk.default.steps;
+  assert.deepEqual(share(steps, 'wg'), share(steps, 'w3'));
+  assert.ok(share(steps, 'wg').length >= 10);
+  const ids = steps.map((step) => step.id);
+  for (const id of ids.filter((x) => /-wg(?=-|$)/.test(x))) {
+    assert.ok(ids.indexOf(id) > ids.indexOf(id.replace(/-wg(?=-|$)/, '-w3')), id);
+  }
+  assert.equal(steps.find((step) => step.id === 'create-account-wg').account, 'timon-general');
+  assert.deepEqual(share(onDisk.throwaway.steps, 'wg'), []);
+});
+
 test('PowerShell scripts read plan-steps.json instead of hard-coding the step list (wrong: steps duplicated in the .ps1)', () => {
   const provision = readScripts()['provision-winfence.ps1'];
   const uninstall = readScripts()['uninstall-winfence.ps1'];

@@ -49,6 +49,22 @@ Production (real accounts `timon-w1` / `timon-w2`; the workers root is the worke
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\winfence\provision-winfence.ps1 -Apply
 ```
 
+## The General's slot (`wg`)
+
+The default plan also provisions the General's own slot `wg` with the account
+`timon-general`: every step a worker slot has (account, the groups
+`timon-workers` and `timon-fence-deny`, folders, ACLs, task
+`TimonWinfence-wg`, CLI copies), after `w3`. The throwaway plan has none.
+Re-running the provision on a fence that has `w1`..`w3` keeps their accounts
+and SIDs and adds `wg`; like every run, it sets new passwords for all slot
+accounts, re-registers their tasks and restarts their brokers, so run it while
+no mission is running, then `timon doctor --accept-winfence` again.
+
+Timon uses the slot once `host.isolation.windows.generalSlot` is `"wg"`: the
+General's missions then run there only (refused while `wg` is not
+provisioned), and no other mission does. Sign `timon-general` in to Claude
+once, like a worker slot (see "Slot sign-in").
+
 ## The worker drive (P16d-11)
 
 The slot roots lie on a drive of their own, not in a folder of the operator's

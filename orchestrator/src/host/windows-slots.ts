@@ -85,8 +85,12 @@ export type SlotRefusal = {
 export type SlotRelease = { readonly ok: true } | { readonly ok: false; readonly phase: SlotPhase; readonly reason: string };
 
 export interface WindowsSlots {
-  /** A free slot for `holder` (the same one again if it already holds one), or why none. `usable` narrows the candidates. */
-  acquire(holder: string, usable?: (slot: WorkerSlotId) => boolean): { readonly ok: true; readonly slot: WorkerSlotId } | SlotRefusal;
+  /**
+   * A free slot for `holder` (the same one again if it already holds one), or why none. `usable` narrows the
+   * candidates. `pool`: the slots to choose from instead of the configured worker slots (the General's own
+   * slot, which never counts as a worker slot to the admission).
+   */
+  acquire(holder: string, usable?: (slot: WorkerSlotId) => boolean, pool?: readonly WorkerSlotId[]): { readonly ok: true; readonly slot: WorkerSlotId } | SlotRefusal;
   /** Gives back a slot whose launch never started (nothing ran in it): free at once. */
   abandon(slot: WorkerSlotId, holder: string): void;
   /** The holder's mission ended: freed only once its broker confirms the job empty. */
@@ -158,8 +162,7 @@ export function createWindowsSlots(deps: WindowsSlotsDeps): WindowsSlots {
   };
 
   /** Why a new start cannot have a slot now, or null. */
-  const refusal = (usable: (id: WorkerSlotId) => boolean): SlotRefusal | null => {
-    const ids = configured();
+  const refusal = (usable: (id: WorkerSlotId) => boolean, ids: readonly WorkerSlotId[] = configured()): SlotRefusal | null => {
     const free = ids.filter((id) => entry(id).phase === 'free' && usable(id));
     if (free.length === 0) {
       const anyFailed = ids.some((id) => entry(id).phase === 'failed');
@@ -219,12 +222,12 @@ export function createWindowsSlots(deps: WindowsSlotsDeps): WindowsSlots {
   };
 
   return {
-    acquire(holder, usable = () => true) {
+    acquire(holder, usable = () => true, pool = configured()) {
       const held = slotOf(holder);
       if (held) return { ok: true, slot: held };
-      const refused = refusal(usable);
+      const refused = refusal(usable, pool);
       if (refused) return refused;
-      const id = configured().find((s) => entry(s).phase === 'free' && usable(s))!;
+      const id = pool.find((s) => entry(s).phase === 'free' && usable(s))!;
       const e = entry(id);
       set(e, 'busy', null);
       e.holder = holder;

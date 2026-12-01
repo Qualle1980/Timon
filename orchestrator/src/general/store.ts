@@ -559,6 +559,9 @@ export function createGeneralStore(db: GeneralDb) {
       `INSERT OR IGNORE INTO general_missions (mission_id, general_id, created_at) VALUES (?, ?, ?)`,
     ),
     isGeneralMission: db.prepare(`SELECT 1 FROM general_missions WHERE mission_id = ?`),
+    isGeneralMissionPrefix: db.prepare(
+      `SELECT 1 FROM general_missions WHERE lower(substr(mission_id, 1, length(?))) = lower(?) LIMIT 1`,
+    ),
     markOwnSession: db.prepare(
       `INSERT OR IGNORE INTO general_session_owners (mission_id, session_id, marked_at) VALUES (?, ?, ?)`,
     ),
@@ -1001,6 +1004,13 @@ export function createGeneralStore(db: GeneralDb) {
     },
     isGeneralMission(missionId: string): boolean {
       return q.isGeneralMission.get(missionId) !== undefined;
+    },
+    /**
+     * Whether a General mission's id starts with `prefix`: the eight characters a fenced launch's request
+     * file names are all the Windows fence knows of a mission when it picks a slot (`setGeneralMissionHook`).
+     */
+    isGeneralMissionPrefix(prefix: string): boolean {
+      return prefix.length > 0 && q.isGeneralMissionPrefix.get(prefix, prefix) !== undefined;
     },
     /** A launch of the General mission, fresh or on a session of its own, reported `sessionId`. */
     markOwnSession(missionId: string, sessionId: string, now: number = Date.now()): void {

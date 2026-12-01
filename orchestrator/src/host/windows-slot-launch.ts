@@ -64,3 +64,20 @@ export function setSlotChoiceHook(next: SlotChoiceHook | null): void {
 export function slotChoiceHook(): SlotChoiceHook | null {
   return choiceHook;
 }
+
+/**
+ * Whether a mission is the General's (`generalStore.isGeneralMission`), asked with its full id or with
+ * the first characters a request file names (`missionPrefixOfUnit`). The host layer has no database:
+ * the daemon sets this hook (`fenced-landing.ts`). Absent, no mission is the General's.
+ */
+export type GeneralMissionHook = (missionIdOrPrefix: string) => boolean;
+
+let generalHook: GeneralMissionHook | null = null;
+
+export function setGeneralMissionHook(next: GeneralMissionHook | null): void {
+  generalHook = next;
+}
+
+export function generalMissionHook(): GeneralMissionHook | null {
+  return generalHook;
+}
