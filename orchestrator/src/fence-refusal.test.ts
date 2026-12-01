@@ -57,6 +57,28 @@ test('the needs of a launch: Timon home paths of its arguments, environment and 
   assert.equal(by[PROJECT], undefined);
 });
 
+test('a path inside a permission rule is a pattern the CLI matches, never a file it reads', POSIX_ONLY, () => {
+  const secrets = join(TH, 'secrets.env');
+  const banned = [`Read(${secrets})`, `Read(${secrets}*)`, `Edit(/${join(TH, 'timon.config.json')})`, `Bash(cat ${join(TH, 'daemon-token')}:*)`, 'mcp__timon__agent_delete'];
+  const launch = (args: string[]) => launchFenceNeeds({ args, workspace: 'rw' }, TH);
+  // The launch of the tester's agent (macOS, 0.1.12): its bans were read as needs, and every launch was cancelled.
+  assert.deepEqual(launch(['-p', '--disallowedTools', banned.join(',')]), []);
+  assert.deepEqual(launch([`--disallowedTools=${banned.join(' ')}`]), []);
+  assert.deepEqual(launch(['--settings', JSON.stringify({ permissions: { deny: banned } })]), [], 'a rule of a JSON configuration');
+  assert.equal(fencePreflight(policy(), launch(['--disallowedTools', banned.join(',')])), null);
+  // The rest is still checked: a bare path, one beside the rules, one in code that only looks like a call.
+  const bare = launch(['--disallowedTools', `Read(${secrets})`, secrets]);
+  assert.deepEqual(bare.map((need) => need.path), [secrets]);
+  assert.equal(fencePreflight(policy(), bare)?.path, secrets, 'a path the CLI is told to read is refused at launch');
+  assert.deepEqual(launch([`Read(${secrets}) ${join(TH, 'run', 'a')}`]).map((need) => need.path), [join(TH, 'run', 'a')], 'after a closed rule');
+  assert.deepEqual(launch([`require("${join(TH, 'run', 'b')}")`]).map((need) => need.path), [join(TH, 'run', 'b')], 'a quoted call');
+  assert.deepEqual(launch([`(${join(TH, 'run', 'c')})`]).map((need) => need.path), [join(TH, 'run', 'c')], 'a parenthesis with no tool name');
+  assert.deepEqual(launch([`x/Read(${join(TH, 'run', 'd')})`]).map((need) => need.path), [join(TH, 'run', 'd')], 'a name glued to a path');
+  assert.deepEqual(launch([`Read(${join(TH, 'run', 'e')}`]).map((need) => need.path), [join(TH, 'run', 'e')], 'a rule never closed');
+  const env = launchFenceNeeds({ args: [], env: { CODEX_HOME: SCRATCH }, cwd: join(TH, 'run'), workspace: 'rw' }, TH);
+  assert.deepEqual(env.map((need) => need.path).sort(), [join(TH, 'run'), SCRATCH].sort(), 'the environment and the working folder');
+});
+
 test('the preflight passes a launch whose folders the fence opens', () => {
   const needs = launchFenceNeeds({ args: [], env: { CODEX_HOME: SCRATCH, TMPDIR: join(TH, 'tmp', 'missions', MISSION) }, workspace: 'rw' }, TH);
   assert.equal(needs.length, 2);

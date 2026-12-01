@@ -94,13 +94,42 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
 /** Environment variables that name a folder the CLI keeps its state in, hence writes. */
 const WRITTEN_ENV = /(?:^|_)HOME$|^TMPDIR$/;
 
+/** The tool name a permission rule opens with, right before its parenthesis. */
+const RULE_TOOL = /[A-Za-z_][\w-]*$/;
+/** What may stand before a rule's tool name: the start of the text, a list separator, a JSON quote. */
+const RULE_BOUNDARY = /[\s,;=:"'[{]/;
+/** Characters a rule's parenthesised pattern never holds: a quote or a parenthesis means code, not a rule. */
+const NOT_IN_RULE = /[()"'`]/;
+/** The rest of a rule after the path: its closing parenthesis, before any quote or parenthesis. */
+const RULE_TAIL = /^[^()"'`]*\)/;
+
+/**
+ * Whether `text[start, end)` lies inside a permission rule `Tool(…)`
+ * (`Read(/x)`, `Edit(//x)`, `Bash(cat /x:*)`), alone or in a list, in an
+ * argument or a JSON configuration. Such a path is a pattern the CLI matches
+ * its tool calls against, an allowance or a ban, never a file it opens: an
+ * agent that bans `Read(~/.timon/secrets.env)` asks for nothing to be read.
+ */
+function insidePermissionRule(text: string, start: number, end: number): boolean {
+  const open = text.lastIndexOf('(', start - 1);
+  if (open <= 0 || NOT_IN_RULE.test(text.slice(open + 1, start))) return false;
+  const before = text.slice(Math.max(0, open - 256), open);
+  const tool = RULE_TOOL.exec(before);
+  if (!tool) return false;
+  const at = open - tool[0].length;
+  if (at > 0 && !RULE_BOUNDARY.test(text.charAt(at - 1))) return false;
+  return RULE_TAIL.test(text.slice(end));
+}
+
 /**
  * Every path under the Timon home a launch hands its CLI: in its arguments
  * (whole or inside a value, a JSON configuration included), its environment,
  * its program and its working directory. A state folder named by the
  * environment (`CODEX_HOME`, `TMPDIR`) and a writable working directory are
  * written to; anything else is read. The Timon home itself is never a need:
- * it stays refused, only folders inside it are reopened.
+ * it stays refused, only folders inside it are reopened. Neither is a path
+ * written inside a permission rule (`insidePermissionRule`): a refusal of the
+ * fence on a file an agent forbids itself would cancel every launch of it.
  */
 export function launchFenceNeeds(launch: {
   cmd?: string | null;
@@ -120,7 +149,10 @@ export function launchFenceNeeds(launch: {
     else if (access === 'write' && same.access === 'read') Object.assign(same, { access, why });
   };
   const scan = (text: string, access: FenceAccessKind, why: string): void => {
-    for (const match of text.matchAll(pattern)) add(match[0], access, why);
+    for (const match of text.matchAll(pattern)) {
+      if (insidePermissionRule(text, match.index, match.index + match[0].length)) continue;
+      add(match[0], access, why);
+    }
   };
   if (launch.cmd) scan(launch.cmd, 'read', 'the program of the CLI');
   launch.args.forEach((arg, i) => scan(arg, 'read', `argument ${i + 1} of the CLI`));
