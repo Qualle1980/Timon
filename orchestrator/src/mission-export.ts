@@ -33,7 +33,7 @@
  */
 import type express from 'express';
 import { z } from 'zod';
-import { db, eventsArchiveAttached, type MissionRow } from './db.js';
+import { db, dbApi, eventsArchiveAttached, generalStore, type MissionRow } from './db.js';
 import { knownSecretValues, redactReport } from './host/diagnostic-report.js';
 import { PRIVATE_READ_CLASS } from './context/result-store.js';
 import { redactedValues } from './secrets/redact.js';
@@ -279,11 +279,22 @@ export function buildMissionExport(missionId: string, opts: MissionExportOptions
  * every mission): a mission token exports only its own mission, a token bound
  * to no mission only as a superadmin, a person only the missions they own
  * (superadmin: any). Same rule as showing media in a mission (SUG-0008).
+ *
+ * One exception: the General's mission token exports every mission of the
+ * General's owner. The General plans the person's work, so it has to read the
+ * results of all of their missions; a worker mission stays on its own. The
+ * owner comes from the General mission's own row; with no owner on either side
+ * (an install without accounts) both missions belong to the one person.
  */
 export function mayExportMission(auth: RequestAuth | undefined, mission: Pick<MissionRow, 'id' | 'owner_user_id'>): boolean {
   if (!auth) return false;
   if (auth.kind === 'api-token') {
-    if (auth.missionId) return auth.missionId === mission.id;
+    if (auth.missionId) {
+      if (auth.missionId === mission.id) return true;
+      if (!generalStore.isGeneralMission(auth.missionId)) return false;
+      const general = dbApi.getMission(auth.missionId);
+      return general !== undefined && (general.owner_user_id ?? null) === (mission.owner_user_id ?? null);
+    }
     return auth.isSuperadmin;
   }
   if (auth.isSuperadmin) return true;
@@ -313,7 +324,7 @@ export function registerMissionExportRoutes(app: express.IRouter): void {
       return;
     }
     if (!mayExportMission(req.auth, mission)) {
-      forbidden(req, res, { kind: 'scope', reason: 'only the mission owner (or its own mission token) can export a mission' });
+      forbidden(req, res, { kind: 'scope', reason: 'only the mission owner (or its own mission token, or the General of the owner) can export a mission' });
       return;
     }
     let result: MissionExport | null;

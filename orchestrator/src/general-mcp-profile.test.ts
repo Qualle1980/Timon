@@ -25,6 +25,7 @@ const catalog = await import(pathToFileURL(fileURLToPath(new URL('../bin/timon-m
 };
 const general = await import(pathToFileURL(fileURLToPath(new URL('../bin/mcp-tools-general.mjs', import.meta.url))).href) as {
   tools: Array<{ name: string }>; GENERAL_READ_TOOLS: readonly string[]; GENERAL_PROPOSAL_TOOLS: readonly string[];
+  GENERAL_ONLY_TOOLS: readonly string[];
 };
 
 const hits: string[] = [];
@@ -74,7 +75,8 @@ test('General profile: tools/list holds only the General tools and the closed re
   const slim = await listOf(MCP, { TIMON_MCP_PROFILE: 'general' });
   const expected = [...general.tools.map((t) => t.name), ...general.GENERAL_READ_TOOLS, ...general.GENERAL_PROPOSAL_TOOLS].sort();
   assert.deepEqual(slim.map((t) => t.name).sort(), expected);
-  assert.equal(full.length, catalog.TOOLS.length);
+  // The whole catalog minus the General-only tools (an ordinary mission never sees them).
+  assert.equal(full.length, catalog.TOOLS.length - general.GENERAL_ONLY_TOOLS.length);
   const askFull = await listOf(ASK, { TIMON_ASK_FORMS_ONLY: '1' });
   const askSlim = await listOf(ASK, { TIMON_ASK_FORMS_ONLY: '1', TIMON_ASK_NO_PLAN_FORM: '1' });
   assert.deepEqual(askSlim.map((t) => t.name), ['question']);
@@ -123,4 +125,23 @@ test('every tool of the read list only sends requests guard.ts lets a General mi
     await catalog.runTool(t.name, { planId: 'p' }, { call, env: {}, hostFiles: false });
     for (const s of sent) assert.ok(generalRouteAllowed(s.split(' ')[0]!, s.split(' ')[1]!), `${t.name} sends ${s}`);
   }
+});
+
+test('mission_export is offered to the General only, and calls the export route (wrong: every mission lists it)', async () => {
+  assert.ok(general.GENERAL_READ_TOOLS.includes('mission_export'));
+  const slim = await listOf(MCP, { TIMON_MCP_PROFILE: 'general' });
+  assert.ok(slim.some((t) => t.name === 'mission_export'), 'listed in the General profile');
+  const full = await listOf(MCP, {});
+  assert.ok(!full.some((t) => t.name === 'mission_export'), 'absent from an ordinary mission');
+  hits.length = 0;
+  const [refused] = await session(MCP, {}, [
+    { method: 'tools/call', params: { name: 'mission_export', arguments: { mission_id: 'm-other' } } },
+  ]);
+  assert.equal(refused!.result!.isError, true);
+  assert.deepEqual(hits, [], 'an ordinary mission never reaches the daemon with it');
+  const sent: string[] = [];
+  const call = async (method: string, path: string) => { sent.push(`${method} ${path}`); return { raw: '{"kind":"end"}' }; };
+  const out = await catalog.runTool('mission_export', { mission_id: 'm 1', max_bytes: 4096 }, { call, env: { missionId: 'm' }, hostFiles: false }) as { text?: string };
+  assert.deepEqual(sent, ['GET /api/missions/m%201/export?max_bytes=4096']);
+  assert.equal(out.text, '{"kind":"end"}');
 });

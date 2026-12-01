@@ -289,6 +289,29 @@ test('a mission token exports only its own mission', async () => {
   assert.equal((await call(`/api/missions/${beaOther}/export`, { bearer: token })).status, 403);
 });
 
+test('a General mission token exports every mission of its owner, never one of another owner; a worker token stays on its own', async () => {
+  const general = randomUUID();
+  plantMission(general, beaId);
+  db.prepare(`INSERT INTO general_missions (mission_id, general_id, created_at) VALUES (?, ?, ?)`).run(general, `general-${beaId}`, Date.now());
+  const token = issueMissionApiToken(general);
+  const res = await call(`/api/missions/${beaOther}/export?max_bytes=65536`, { bearer: token });
+  assert.equal(res.status, 200, res.text);
+  for (const secret of SECRETS) assert.ok(!res.text.includes(secret));
+  const lines = res.text.trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(lines[1].mission.id, beaOther);
+  assert.equal(lines.at(-1).kind, 'end');
+  // Another owner's mission: refused, and nothing of it in the body.
+  const foreign = await call(`/api/missions/${adminMission}/export`, { bearer: token });
+  assert.ok(foreign.status === 404 || foreign.status === 403, `${foreign.status}`);
+  assert.ok(!foreign.text.includes('export.agent') && !foreign.text.includes(adminMission));
+  // A worker (non-General) mission token of the same owner still exports only its own mission.
+  const worker = issueMissionApiToken(beaMission);
+  const refused = await call(`/api/missions/${beaOther}/export`, { bearer: worker });
+  assert.equal(refused.status, 403);
+  assert.ok(!refused.text.includes('export.agent'));
+  assert.equal((await call(`/api/missions/${beaOther}/export`)).status, 401);
+});
+
 test('max_bytes is validated and applied', async () => {
   assert.equal((await call(`/api/missions/${beaMission}/export?max_bytes=12`, { bearer: TOKEN })).status, 400);
   const res = await call(`/api/missions/${beaMission}/export?max_bytes=2048`, { bearer: TOKEN });

@@ -157,7 +157,15 @@ export const GENERAL_READ_TOOLS = Object.freeze([
   'project_list', 'project_roles', 'project_todo_list', 'skill_list', 'workspace_list',
   // The person's knowledge vault: search it (a GET) before planning on a problem.
   'vault_search',
+  // The redacted export of any mission of the General's owner (a GET; the daemon checks the owner).
+  'mission_export',
 ]);
+
+/**
+ * Catalog tools only the General profile shows: an ordinary mission's `tools/list` leaves them
+ * out and its calls to them are refused before the daemon. The daemon route stays the authority.
+ */
+export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export']);
 
 /**
  * The one write next to the read list: `vault_propose` stores a PROPOSAL for one vault note

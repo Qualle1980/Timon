@@ -157,6 +157,27 @@ export const tools = [
     description: 'Replays cold events into spans (CLI `timon trace backfill`). `days` limits how far back; without it, stops at the span retention horizon, since older spans would be removed again.',
     inputSchema: { type: 'object', properties: { days: { type: 'number' } } },
   },
+  {
+    // General only: `GENERAL_ONLY_TOOLS` in mcp-tools-general.mjs keeps it out of an ordinary
+    // mission's list, and the daemon lets a worker's token export its own mission only.
+    name: 'mission_export',
+    title: 'Export a mission (redacted)',
+    description:
+      'For the General: the redacted export of one mission of your owner (CLI `timon mission export`), as JSONL: ' +
+      'a header line, the mission, its events, spans, tool calls, incidents and audit rows, then an `end` line. ' +
+      'Secrets are masked and private reads carry no output. The export stops at `max_bytes` (default and maximum ' +
+      '32 MiB, minimum 2048); a cut export ends with `complete: false` and the omitted counts. Pass a small ' +
+      '`max_bytes` (e.g. 65536) unless you need the whole mission.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mission_id,
+        max_bytes: { type: 'integer', minimum: 2048, maximum: 33554432, description: 'Size cap of the export in bytes.' },
+      },
+      required: ['mission_id'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 /** A `user` event that really opens a turn (tool results are persisted as `user` events too). */
@@ -188,6 +209,12 @@ export function pickAssistantText(events, sinceLastTurn = false) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const handlers = {
+  async mission_export(args, { call, TextResult }) {
+    const query = args.max_bytes === undefined ? '' : `?max_bytes=${enc(String(args.max_bytes))}`;
+    const r = await call('GET', `/api/missions/${enc(args.mission_id)}/export${query}`);
+    // JSONL is no single JSON document: the caller hands it back as `raw`.
+    return new TextResult(typeof r?.raw === 'string' ? r.raw : JSON.stringify(r));
+  },
   async mission_send(args, { call }) {
     // The route really takes a mission id despite its /agents prefix (see the CLI).
     return await call('POST', `/api/agents/${enc(args.mission_id)}/send`, { input: `${args.input}\n` });

@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import readline from 'node:readline';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadMcpCatalog } from './remote-mcp/catalog.js';
 
 const TITLE_MAX = 40;
@@ -112,5 +112,9 @@ test('the stdio server lists each tool with its title', async () => {
     child.stdin.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n');
   });
   const listed = new Map(reply.result.tools.map((t) => [t.name, t.title]));
-  for (const tool of TOOLS) assert.equal(listed.get(tool.name), tool.title, tool.name);
+  // A General-only tool is listed in the General profile alone (general-mcp-profile.test.ts).
+  const { GENERAL_ONLY_TOOLS } = await import(pathToFileURL(fileURLToPath(new URL('../bin/mcp-tools-general.mjs', import.meta.url))).href) as { GENERAL_ONLY_TOOLS: readonly string[] };
+  for (const tool of TOOLS) {
+    assert.equal(listed.get(tool.name), GENERAL_ONLY_TOOLS.includes(tool.name) ? undefined : tool.title, tool.name);
+  }
 });
