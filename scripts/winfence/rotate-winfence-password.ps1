@@ -12,7 +12,7 @@
   Perform the rotation. Requires an elevated administrator console.
 
 .PARAMETER Throwaway
-  Operate on throwaway accounts (timon-test-w1 / timon-test-w2).
+  Operate on throwaway accounts (timon-test-w1 .. timon-test-w3).
 
 .PARAMETER TimonHome
   Timon home directory that holds winfence\manifest.json.
@@ -42,11 +42,9 @@ function Test-IsAdministrator {
 
 $manifestPath = Join-Path $TimonHome 'winfence\manifest.json'
 $accounts = if ($Throwaway) {
-  @([pscustomobject]@{ slot = 'w1'; account = 'timon-test-w1'; task = 'TimonWinfence-w1' },
-    [pscustomobject]@{ slot = 'w2'; account = 'timon-test-w2'; task = 'TimonWinfence-w2' })
+  @('w1', 'w2', 'w3') | ForEach-Object { [pscustomobject]@{ slot = $_; account = "timon-test-$_"; task = "TimonWinfence-$_" } }
 } else {
-  @([pscustomobject]@{ slot = 'w1'; account = 'timon-w1'; task = 'TimonWinfence-w1' },
-    [pscustomobject]@{ slot = 'w2'; account = 'timon-w2'; task = 'TimonWinfence-w2' })
+  @('w1', 'w2', 'w3') | ForEach-Object { [pscustomobject]@{ slot = $_; account = "timon-$_"; task = "TimonWinfence-$_" } }
 }
 
 if (Test-Path -LiteralPath $manifestPath) {

@@ -64,6 +64,28 @@
         "account": "timon-w2"
       },
       {
+        "id": "create-account-w3",
+        "kind": "create-account",
+        "slot": "w3",
+        "account": "timon-w3"
+      },
+      {
+        "id": "configure-account-w3",
+        "kind": "configure-account",
+        "slot": "w3",
+        "account": "timon-w3",
+        "passwordNeverExpires": true,
+        "localGroups": [
+          "timon-workers"
+        ]
+      },
+      {
+        "id": "show-one-time-password-w3",
+        "kind": "show-one-time-password",
+        "slot": "w3",
+        "account": "timon-w3"
+      },
+      {
         "id": "folder-w1-root",
         "kind": "create-folder",
         "path": "__WORKER_ROOT__\\w1",
@@ -134,6 +156,41 @@
         "slot": "w2"
       },
       {
+        "id": "folder-w3-root",
+        "kind": "create-folder",
+        "path": "__WORKER_ROOT__\\w3",
+        "owner": "slot",
+        "slot": "w3"
+      },
+      {
+        "id": "folder-w3-repo",
+        "kind": "create-folder",
+        "path": "__WORKER_ROOT__\\w3\\repo",
+        "owner": "slot",
+        "slot": "w3"
+      },
+      {
+        "id": "folder-w3-tmp",
+        "kind": "create-folder",
+        "path": "__WORKER_ROOT__\\w3\\tmp",
+        "owner": "slot",
+        "slot": "w3"
+      },
+      {
+        "id": "folder-w3-cache",
+        "kind": "create-folder",
+        "path": "__WORKER_ROOT__\\w3\\cache",
+        "owner": "slot",
+        "slot": "w3"
+      },
+      {
+        "id": "folder-w3-missions",
+        "kind": "create-folder",
+        "path": "__WORKER_ROOT__\\w3\\missions",
+        "owner": "slot",
+        "slot": "w3"
+      },
+      {
         "id": "folder-runtime",
         "kind": "create-folder",
         "path": "__WORKER_ROOT__\\runtime",
@@ -191,6 +248,23 @@
         "denyAces": []
       },
       {
+        "id": "acl-w3-root",
+        "kind": "set-acl",
+        "path": "__WORKER_ROOT__\\w3",
+        "writeAces": [
+          {
+            "sid": "$slot:w3"
+          },
+          {
+            "sid": "$capability:w3"
+          },
+          {
+            "sid": "$operator"
+          }
+        ],
+        "denyAces": []
+      },
+      {
         "id": "acl-runtime",
         "kind": "set-acl",
         "path": "__WORKER_ROOT__\\runtime",
@@ -240,6 +314,15 @@
         "taskXml": "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>__OPERATOR_SID__</UserId>\n    </LogonTrigger>\n  </Triggers>\n  <Principals>\n    <Principal id=\"Author\">\n      <UserId>timon-w2</UserId>\n      <LogonType>Password</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <IdleSettings>\n      <StopOnIdleEnd>false</StopOnIdleEnd>\n    </IdleSettings>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>C:\\Program Files\\Timon\\winfence\\timon-winfence.exe</Command>\n      <Arguments>broker --policy \"__POLICY_DIR__w2.policy\"</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n"
       },
       {
+        "id": "register-task-w3",
+        "kind": "register-task",
+        "slot": "w3",
+        "account": "timon-w3",
+        "logon": "Password",
+        "program": "C:\\Program Files\\Timon\\winfence\\timon-winfence.exe",
+        "taskXml": "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>__OPERATOR_SID__</UserId>\n    </LogonTrigger>\n  </Triggers>\n  <Principals>\n    <Principal id=\"Author\">\n      <UserId>timon-w3</UserId>\n      <LogonType>Password</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <IdleSettings>\n      <StopOnIdleEnd>false</StopOnIdleEnd>\n    </IdleSettings>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>C:\\Program Files\\Timon\\winfence\\timon-winfence.exe</Command>\n      <Arguments>broker --policy \"__POLICY_DIR__w3.policy\"</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n"
+      },
+      {
         "id": "rotate-password-w1",
         "kind": "rotate-password",
         "slot": "w1",
@@ -250,6 +333,12 @@
         "kind": "rotate-password",
         "slot": "w2",
         "account": "timon-w2"
+      },
+      {
+        "id": "rotate-password-w3",
+        "kind": "rotate-password",
+        "slot": "w3",
+        "account": "timon-w3"
       },
       {
         "id": "cli-login-w1",
@@ -264,6 +353,12 @@
         "account": "timon-w2"
       },
       {
+        "id": "cli-login-w3",
+        "kind": "cli-login",
+        "slot": "w3",
+        "account": "timon-w3"
+      },
+      {
         "id": "write-manifest",
         "kind": "write-manifest",
         "relativePath": "winfence/manifest.json"
@@ -276,7 +371,8 @@
       "workersRoot": "__THROWAWAY_ROOT__",
       "accounts": {
         "w1": "timon-test-w1",
-        "w2": "timon-test-w2"
+        "w2": "timon-test-w2",
+        "w3": "timon-test-w3"
       },
       "groupName": "timon-test-workers",
       "launcherPath": "C:\\Program Files\\Timon\\winfence\\timon-winfence.exe",
@@ -335,6 +431,28 @@
         "kind": "show-one-time-password",
         "slot": "w2",
         "account": "timon-test-w2"
+      },
+      {
+        "id": "create-account-w3",
+        "kind": "create-account",
+        "slot": "w3",
+        "account": "timon-test-w3"
+      },
+      {
+        "id": "configure-account-w3",
+        "kind": "configure-account",
+        "slot": "w3",
+        "account": "timon-test-w3",
+        "passwordNeverExpires": true,
+        "localGroups": [
+          "timon-test-workers"
+        ]
+      },
+      {
+        "id": "show-one-time-password-w3",
+        "kind": "show-one-time-password",
+        "slot": "w3",
+        "account": "timon-test-w3"
       },
       {
         "id": "folder-w1-root",
@@ -407,6 +525,41 @@
         "slot": "w2"
       },
       {
+        "id": "folder-w3-root",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w3",
+        "owner": "slot",
+        "slot": "w3"
+      },
+      {
+        "id": "folder-w3-repo",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w3\\repo",
+        "owner": "slot",
+        "slot": "w3"
+      },
+      {
+        "id": "folder-w3-tmp",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w3\\tmp",
+        "owner": "slot",
+        "slot": "w3"
+      },
+      {
+        "id": "folder-w3-cache",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w3\\cache",
+        "owner": "slot",
+        "slot": "w3"
+      },
+      {
+        "id": "folder-w3-missions",
+        "kind": "create-folder",
+        "path": "__THROWAWAY_ROOT__\\w3\\missions",
+        "owner": "slot",
+        "slot": "w3"
+      },
+      {
         "id": "folder-runtime",
         "kind": "create-folder",
         "path": "__THROWAWAY_ROOT__\\runtime",
@@ -464,6 +617,23 @@
         "denyAces": []
       },
       {
+        "id": "acl-w3-root",
+        "kind": "set-acl",
+        "path": "__THROWAWAY_ROOT__\\w3",
+        "writeAces": [
+          {
+            "sid": "$slot:w3"
+          },
+          {
+            "sid": "$capability:w3"
+          },
+          {
+            "sid": "$operator"
+          }
+        ],
+        "denyAces": []
+      },
+      {
         "id": "acl-runtime",
         "kind": "set-acl",
         "path": "__THROWAWAY_ROOT__\\runtime",
@@ -498,6 +668,15 @@
         "taskXml": "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>__OPERATOR_SID__</UserId>\n    </LogonTrigger>\n  </Triggers>\n  <Principals>\n    <Principal id=\"Author\">\n      <UserId>timon-test-w2</UserId>\n      <LogonType>Password</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <IdleSettings>\n      <StopOnIdleEnd>false</StopOnIdleEnd>\n    </IdleSettings>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>C:\\Program Files\\Timon\\winfence\\timon-winfence.exe</Command>\n      <Arguments>broker --policy \"__POLICY_DIR__w2.policy\"</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n"
       },
       {
+        "id": "register-task-w3",
+        "kind": "register-task",
+        "slot": "w3",
+        "account": "timon-test-w3",
+        "logon": "Password",
+        "program": "C:\\Program Files\\Timon\\winfence\\timon-winfence.exe",
+        "taskXml": "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>__OPERATOR_SID__</UserId>\n    </LogonTrigger>\n  </Triggers>\n  <Principals>\n    <Principal id=\"Author\">\n      <UserId>timon-test-w3</UserId>\n      <LogonType>Password</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <IdleSettings>\n      <StopOnIdleEnd>false</StopOnIdleEnd>\n    </IdleSettings>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>C:\\Program Files\\Timon\\winfence\\timon-winfence.exe</Command>\n      <Arguments>broker --policy \"__POLICY_DIR__w3.policy\"</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n"
+      },
+      {
         "id": "rotate-password-w1",
         "kind": "rotate-password",
         "slot": "w1",
@@ -510,6 +689,12 @@
         "account": "timon-test-w2"
       },
       {
+        "id": "rotate-password-w3",
+        "kind": "rotate-password",
+        "slot": "w3",
+        "account": "timon-test-w3"
+      },
+      {
         "id": "cli-login-w1",
         "kind": "cli-login",
         "slot": "w1",
@@ -520,6 +705,12 @@
         "kind": "cli-login",
         "slot": "w2",
         "account": "timon-test-w2"
+      },
+      {
+        "id": "cli-login-w3",
+        "kind": "cli-login",
+        "slot": "w3",
+        "account": "timon-test-w3"
       },
       {
         "id": "write-manifest",

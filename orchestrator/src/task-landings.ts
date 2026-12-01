@@ -9,13 +9,14 @@
  * dispatcher opens a row when a fenced mission takes its slot.
  */
 import { db } from './db.js';
+import type { WorkerSlotId } from './host/windows-fence-manifest.js';
 
 export type LandingState = 'result_submitted' | 'imported' | 'landed' | 'landing_failed';
 
 export type TaskLanding = {
   task_id: string;
   mission_id: string;
-  slot: 'w1' | 'w2';
+  slot: WorkerSlotId;
   base_branch: string;
   base_sha: string;
   result_sha: string | null;
@@ -30,7 +31,7 @@ const TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS task_landings (
   task_id TEXT PRIMARY KEY,
   mission_id TEXT NOT NULL,
-  slot TEXT NOT NULL CHECK (slot IN ('w1', 'w2')),
+  slot TEXT NOT NULL CHECK (slot IN ('w1', 'w2', 'w3')),
   base_branch TEXT NOT NULL,
   base_sha TEXT NOT NULL,
   result_sha TEXT,
@@ -42,10 +43,26 @@ CREATE TABLE IF NOT EXISTS task_landings (
 );
 `;
 
+/**
+ * A table created before slot w3 checks `slot IN ('w1', 'w2')`, and SQLite cannot change a CHECK in
+ * place: the table is rebuilt with the current one, rows and all, in one transaction.
+ */
+function widenSlotCheck(): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'task_landings'").get() as { sql: string } | undefined;
+  if (!row || row.sql.includes("'w3'")) return;
+  db.transaction(() => {
+    db.exec('ALTER TABLE task_landings RENAME TO task_landings_before_w3');
+    db.exec(TABLE_SQL);
+    db.exec('INSERT INTO task_landings SELECT task_id, mission_id, slot, base_branch, base_sha, result_sha, state, reason, landed_sha, attempts, updated_at FROM task_landings_before_w3');
+    db.exec('DROP TABLE task_landings_before_w3');
+  })();
+}
+
 let ready = false;
 function ensure(): void {
   if (ready) return;
   db.exec(TABLE_SQL);
+  widenSlotCheck();
   ready = true;
 }
 

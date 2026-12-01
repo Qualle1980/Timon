@@ -36,7 +36,7 @@ export const DEFAULT_PLAN_CONFIG: ProvisionConfig = {
 export const THROWAWAY_PLAN_CONFIG: ProvisionConfig = {
   protectedPaths: [],
   workersRoot: THROWAWAY_ROOT_MARKER,
-  accounts: { w1: 'timon-test-w1', w2: 'timon-test-w2' },
+  accounts: { w1: 'timon-test-w1', w2: 'timon-test-w2', w3: 'timon-test-w3' },
   groupName: 'timon-test-workers',
   launcherPath: 'C:\\Program Files\\Timon\\winfence\\timon-winfence.exe',
   operatorSid: '$operator',

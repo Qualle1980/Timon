@@ -255,7 +255,7 @@ test('zero Timon users aborts the plan (wrong: accounts are created before setup
 test('the plan registers each slot task with Password logon and no console window (wrong: InteractiveToken or a console program opens a desktop window)', () => {
   const steps = planProvision(sampleProvisionConfig(), sampleFacts());
   const tasks = steps.filter((step) => step.kind === 'register-task');
-  assert.equal(tasks.length, 2);
+  assert.deepEqual(tasks.map((t) => t.slot), ['w1', 'w2', 'w3']);
   for (const step of tasks) {
     assert.equal(step.kind, 'register-task');
     if (step.kind !== 'register-task') continue;

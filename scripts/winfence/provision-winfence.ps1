@@ -186,6 +186,12 @@ function Read-PlanBundle {
   if ($Throwaway) { return $doc.throwaway } else { return $doc.default }
 }
 
+# The slots of a plan, in plan order: one per create-account step (w1, w2, w3).
+function Get-PlanSlotIds {
+  param($Bundle)
+  return @($Bundle.steps | Where-Object { $_.kind -eq 'create-account' } | ForEach-Object { [string]$_.slot })
+}
+
 function Write-Preview {
   param($Bundle, [string]$ThrowawayRoot)
   Write-Host "Windows fence provision plan ($(if ($Throwaway) { 'throwaway' } else { 'default' }))"
@@ -193,7 +199,7 @@ function Write-Preview {
   Write-Host "TimonHome: $TimonHome"
   if ($Throwaway) {
     Write-Host "Throwaway workers root: $ThrowawayRoot"
-    Write-Host "Accounts: timon-test-w1, timon-test-w2 (never D:\TimonWorkers)"
+    Write-Host "Accounts: $((@($Bundle.steps | Where-Object { $_.kind -eq 'create-account' } | ForEach-Object { [string]$_.account })) -join ', ') (never D:\TimonWorkers)"
   } else {
     $shownRoot = Expand-PlanPath ([string]$Bundle.config.workersRoot) $ThrowawayRoot
     $whole = if (Get-FenceWorkerDrive $shownRoot) { ' (the worker drive: no deny entry is ever set on it)' } else { ' (a folder: no worker drive labelled TimonWorkers was found)' }
@@ -444,7 +450,7 @@ function Invoke-ProvisionApply {
           New-Item -ItemType Directory -Path $dir -Force | Out-Null
         }
         $slots = @()
-        foreach ($slotId in @('w1', 'w2')) {
+        foreach ($slotId in (Get-PlanSlotIds $Bundle)) {
           $st = $slotState[$slotId]
           if (-not $st) { continue }
           $workers = (Expand-PlanPath ([string]$Bundle.config.workersRoot) $ThrowawayRoot).TrimEnd([char]92)
@@ -462,7 +468,7 @@ function Invoke-ProvisionApply {
         }
         # One hash over the slot policies in slot order.
         $policyBytes = New-Object System.Collections.Generic.List[byte]
-        foreach ($slotId in @('w1', 'w2')) {
+        foreach ($slotId in (Get-PlanSlotIds $Bundle)) {
           $pf = Join-Path $policyDir "$slotId.policy"
           if (Test-Path -LiteralPath $pf) { $policyBytes.AddRange([byte[]][System.IO.File]::ReadAllBytes($pf)) }
         }
@@ -527,7 +533,7 @@ Invoke-ProvisionApply -Bundle $bundle -ThrowawayRoot $throwawayRoot
 # Never the worker drive: the slot roots lie there (P16d-11).
 Set-FenceDriveDeny -WorkerRoots @($script:ResolvedWorkerRoot)
 # The logon trigger fires at the next sign-in: start the brokers now.
-foreach ($slotId in @('w1', 'w2')) {
+foreach ($slotId in (Get-PlanSlotIds $bundle)) {
   $taskName = "TimonWinfence-$slotId"
   if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
     # Restart, not just start: a broker already running keeps the logon token it
