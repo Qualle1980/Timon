@@ -120,6 +120,7 @@
     "fork_failed": "The conversation could not be continued elsewhere: {detail}",
     "compact_failed": "The conversation could not be compacted: {detail}",
     "title_invalid": "A title has at most 200 characters.",
+    "pin_invalid": "Choose whether the mission is pinned.",
     "title_model_invalid": "Choose automatic, off, or a backend and its model.",
     "ineligible": "This backend cannot write the titles: {detail}",
     "unknown_model": "This model is not available: {detail}",

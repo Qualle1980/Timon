@@ -99,6 +99,7 @@ const IdempotencyResolveBody = z.object({
 }).strict();
 
 const TitleBodySchema = z.object({ title: z.string().max(200).nullable().optional() });
+const PinBodySchema = z.object({ pinned: z.boolean() }).strict();
 const PermissionModeBodySchema = z.object({ mode: z.string().trim().min(1).max(40) }).strict();
 
 function extractFromMission(
@@ -1101,6 +1102,7 @@ export function registerRoutes(
       owner: dbApi.missionOwner(m.owner_user_id),
       title: m.title ?? null,
       title_source: m.title_source ?? null,
+      pinned: m.pinned === 1,
       // The retention deleted this history (retention in days), else null: the
       // chat tells an emptied conversation from one that never had a message.
       history_purged_days: m.history_purged_days ?? null,
@@ -1464,6 +1466,42 @@ export function registerRoutes(
     const owned = ownedMissionOr404(req, res);
     if (!owned) return;
     res.json({ operation: compactOperation(owned.id) });
+  });
+
+  /**
+   * Pin or unpin a mission so retention never purges its provider session,
+   * chat attachments or tmp. Only a person session (or paired device) may
+   * change it: every api-token, including a mission token and the General's,
+   * is refused. The mission must be visible to the viewer; only its owner or
+   * a superadmin may pin.
+   */
+  app.put('/api/missions/:id/pin', (req, res) => {
+    if (!requireAuth(req, res)) return;
+    if (!isPersonAuth(req.auth)) {
+      forbidden(req, res, { kind: 'scope', reason: 'only a signed-in person may pin a mission' });
+      return;
+    }
+    const parsed = PinBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json(apiError('pin_invalid', 'expected { "pinned": boolean }'));
+      return;
+    }
+    const mission = scopedDb(viewerFromRequest(req)).getMission(req.params.id);
+    if (!mission) {
+      res.status(404).json(apiError('mission_not_found', 'mission not found'));
+      return;
+    }
+    const userId = req.auth.user?.id;
+    if (!req.auth.isSuperadmin && (!userId || mission.owner_user_id !== userId)) {
+      forbidden(req, res, { kind: 'scope', reason: 'only the mission owner or a superadmin may pin it' });
+      return;
+    }
+    if (!dbApi.setMissionPinned(mission.id, parsed.data.pinned)) {
+      res.status(404).json(apiError('mission_not_found', 'mission not found'));
+      return;
+    }
+    auditRequest(req, 'mission.pin', mission.id);
+    res.json({ id: mission.id, pinned: parsed.data.pinned });
   });
 
   /**
