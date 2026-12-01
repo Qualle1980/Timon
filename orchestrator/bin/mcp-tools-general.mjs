@@ -165,7 +165,7 @@ export const GENERAL_READ_TOOLS = Object.freeze([
  * Catalog tools only the General profile shows: an ordinary mission's `tools/list` leaves them
  * out and its calls to them are refused before the daemon. The daemon route stays the authority.
  */
-export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export']);
+export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export', 'vault_search']);
 
 /**
  * The one write next to the read list: `vault_propose` stores a PROPOSAL for one vault note

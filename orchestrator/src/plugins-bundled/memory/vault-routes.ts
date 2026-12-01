@@ -1,13 +1,15 @@
 /**
- * P17 - Obsidian vault adapter routes. Search is open to every authenticated
- * caller (missions included); a proposal may come from a mission; only a
- * signed-in person decides one. There is no route that removes a note.
+ * P17 - Obsidian vault adapter routes. Search is for people, the daemon token
+ * and the General: the vault is the operator's private memory, and a worker
+ * mission sees only its own data (a worker's token was enough to search all of
+ * it before). A proposal may come from any mission; only a signed-in person
+ * decides one. There is no route that removes a note.
  */
 import type { Request, Response, Router } from 'express';
 import { apiError } from '../../api-error.js';
 import { delegatingAgent } from '../../delegation-guard.js';
 import { forbidden, isPersonAuth, rejectUnlessAskedByPerson, requireAuth } from '../../users/identity.js';
-import { dbApi } from '../../db.js';
+import { dbApi, generalStore } from '../../db.js';
 import { daemonMessage } from '../../daemon-message.js';
 import { createNotification, resolveAnchor } from '../../notifications.js';
 import { userAllows } from '../../users/permissions.js';
@@ -89,6 +91,11 @@ function proposer(req: Request): string | null {
 export function registerVaultRoutes(app: Router): void {
   app.get('/api/vault/search', (req, res) => {
     if (!requireAuth(req, res)) return;
+    const auth = req.auth;
+    if (auth?.kind === 'api-token' && auth.missionId && !generalStore.isGeneralMission(auth.missionId)) {
+      forbidden(req, res, { kind: 'scope', reason: 'the vault is searched by the General and by people, not by a worker mission' });
+      return;
+    }
     try {
       const root = configuredVaultRoot();
       if (!root) throw new VaultError('vault_off', 'the Obsidian vault is not configured (setting TIMON_VAULT_PATH)');
