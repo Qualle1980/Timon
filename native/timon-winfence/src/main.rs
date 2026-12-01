@@ -3,12 +3,12 @@
 //
 // timon-winfence: the Windows mission launcher (P16b slices 2 and 4).
 //
-//   timon-winfence run --request <file> [--sids a|b|c]
+//   timon-winfence run --request <file> [--sids a|b|c|r|n]
 //                                         runs the request's program in a job;
 //                                         mode `job+write-guard` also under a
 //                                         write-restricted token (src/token.rs).
 //                                         --sids picks the restricting SID set
-//                                         for the measurement (default: a)
+//                                         for the measurement (default: c; n = Low IL only)
 //   timon-winfence acl --apply|--restore|--show ...   the capability SID's ACEs (src/acl.rs)
 //   timon-winfence --probe                prints "timon-winfence/1 job-object=yes|no outer-job=yes|no"
 //   timon-winfence --version
@@ -52,7 +52,7 @@ const EXIT_USAGE: i32 = 64;
 
 pub fn usage() -> i32 {
     eprintln!(
-        "usage: timon-winfence run --request <file> [--sids a|b|c]\n       \
+        "usage: timon-winfence run --request <file> [--sids a|b|c|r|n]\n       \
          timon-winfence acl --apply --sid <SID> --backup <file> [--rw <dir>]... [--ro <dir>]...\n       \
          timon-winfence acl --restore <file> | acl --show <dir>\n       \
          timon-winfence broker --policy <file> [--exit-when-stdin-closes]\n       \
@@ -77,7 +77,7 @@ fn read_request(path: &str) -> Result<wire::Run, String> {
     wire::decode(&bytes).map_err(|e| format!("{}: {}", e.code, e.detail))
 }
 
-/// `run --request <file> [--sids a|b|c|r] [--integrity low|medium]`
+/// `run --request <file> [--sids a|b|c|r|n] [--integrity low|medium]`
 fn run(rest: &[&str]) -> i32 {
     let mut options = job::GuardOptions::new();
     let mut path = None;
