@@ -298,8 +298,21 @@ impl Broker {
         if !self.policy.sweep {
             return;
         }
-        let allowed: Vec<u32> = s.jobs.iter().flat_map(|(_, j)| sweep::job_pids(j.0.handle)).collect();
-        let found = sweep::outside(&self.slot, &allowed);
+        let look = |s: &Shared| {
+            let allowed: Vec<u32> = s.jobs.iter().flat_map(|(_, j)| sweep::job_pids(j.0.handle)).collect();
+            sweep::outside(&self.slot, &allowed)
+        };
+        // The job list is read before the process list: a console host Windows starts for a new
+        // child of a job in between is in that job, yet the first look counts it as outside.
+        // Only a process both looks find outside counts (measured 2026-12-01: three slot locks in
+        // five `claude -p` turns, each a conhost.exe of the turn's own claude.exe).
+        let found = match look(s) {
+            Ok(first) if !first.is_empty() => {
+                std::thread::sleep(std::time::Duration::from_millis(sweep::SECOND_LOOK_MS));
+                look(s).map(|second| sweep::in_both(&first, &second))
+            }
+            other => other,
+        };
         let now = outside_log::now_unix();
         let (bad, lines) = match &found {
             Ok(list) if list.is_empty() => (false, Vec::new()),
