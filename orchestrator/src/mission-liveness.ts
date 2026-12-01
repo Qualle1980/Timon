@@ -31,10 +31,17 @@ export type MissionLivenessInput = {
   turn_active: boolean;
   turn_complete: boolean;
   interrupted_reason: string | null;
+  /** The idle reap ended the process after a clean last turn (`missions.released_after_turn`). */
+  released_after_turn?: boolean;
 };
 
 export function missionLiveness(m: MissionLivenessInput): { liveness: MissionLiveness; interrupted_reason: InterruptionReason | null } {
   const reason = toInterruptionReason(m.interrupted_reason);
+  // Only the process was given back once the work was delivered: that is an end,
+  // not a cut. A cause the stream itself observed (a quota, say) still wins.
+  if (m.status !== 'running' && m.released_after_turn && reason === 'killed') {
+    return { liveness: 'ended', interrupted_reason: null };
+  }
   if (m.status !== 'running') {
     return { liveness: reason ? 'interrupted' : 'ended', interrupted_reason: reason };
   }

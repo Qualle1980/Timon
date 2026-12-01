@@ -2132,6 +2132,12 @@ if (!cols.includes('user_engaged')) db.exec(`ALTER TABLE missions ADD COLUMN use
 // so its task is handed to a person and never becomes DONE on its own. A process
 // lost (`crash`) while the mark is 3 ends the same way: no turn was running.
 if (!cols.includes('closure_ignored')) db.exec(`ALTER TABLE missions ADD COLUMN closure_ignored INTEGER NOT NULL DEFAULT 0`);
+// The idle reap took the process after its last turn had ended cleanly (1): the
+// work was delivered, only the process (and its worker slot) was given back.
+// `status`/`interrupted_reason` keep saying `terminated`/`killed`, which the
+// dispatcher and the closure rules above read; clients read this instead, so a
+// pilot does not take a finished delegation for an aborted one. Cleared on reopen.
+if (!cols.includes('released_after_turn')) db.exec(`ALTER TABLE missions ADD COLUMN released_after_turn INTEGER NOT NULL DEFAULT 0`);
 // The retention deleted this mission's history (data-retention.ts): the
 // retention in days that applied, NULL while nothing was deleted. The chat
 // tells an emptied conversation from one that never had a message by it.
@@ -2972,6 +2978,8 @@ export type MissionRow = {
   workflow_node_id: string | null;
   /** 1 while the mission sits idle after ignoring every closure question, 2 once the idle reap took it (see the column). */
   closure_ignored: number;
+  /** 1 when the idle reap ended the process after a clean last turn (see the column). */
+  released_after_turn: number;
   /** Retention in days that deleted the history; NULL while nothing was deleted (see the column). */
   history_purged_days: number | null;
   memory_project: string | null;
@@ -4010,9 +4018,10 @@ const setMissionInterruptedStmt = db.prepare(
 // via finishMission's COALESCE and qualify wrongly).
 const reopenMissionStmt = db.prepare(
   `UPDATE missions SET status = 'running', ended_at = NULL, exit_code = NULL,
-                       interrupted_reason = NULL
+                       interrupted_reason = NULL, released_after_turn = 0
    WHERE id = ?`,
 );
+const markReleasedAfterTurnStmt = db.prepare(`UPDATE missions SET released_after_turn = 1 WHERE id = ?`);
 // Every `permission_resolved` of a mission, newest first. Used to recover a decision
 // already taken for a given tool_use_id when the shim reconnects (after an
 // orchestrator restart, the in-memory cache is empty).
@@ -7520,6 +7529,10 @@ export const dbApi = {
   },
   reopenMission(id: string): void {
     reopenMissionStmt.run(id);
+  },
+  /** See the `released_after_turn` column. Written just before `finishMission`. */
+  markMissionReleasedAfterTurn(id: string): void {
+    markReleasedAfterTurnStmt.run(id);
   },
   /** Decision already taken for this (mission, tool_use_id), or null. Read from
    *  persisted events → survives an orchestrator restart, so the shim that

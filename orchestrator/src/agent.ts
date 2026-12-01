@@ -3456,6 +3456,12 @@ async function spawnTurn(args: {
             : intent === 'interrupted' ? 'stopped'
               : intent === 'idle' || intent === 'stopped' ? 'killed'
                 : 'crash';
+      // The reaper only gave back the process of a turn that had ended cleanly:
+      // the work is delivered. The row still ends `terminated`/`killed` for the
+      // dispatcher; clients read this mark (mission-liveness.ts).
+      if (intent === 'idle' && !agent.lastTurnFailed && dbApi.missionTurnEnded(missionId)) {
+        dbApi.markMissionReleasedAfterTurn(missionId);
+      }
       const effectiveReason = dbApi.finishMission(missionId, status, exitCode ?? 1, reason);
       publishMissionComplete({ kind: 'mission_complete', missionId, status, exitCode: exitCode ?? 1, reason: effectiveReason });
       appendAgentLog(agentName, {
