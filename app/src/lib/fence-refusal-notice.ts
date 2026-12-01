@@ -60,9 +60,12 @@ export function fenceRefusalNotice(payload: FenceRefusedPayload): string {
     stage: payload.stage === 'launch' ? 'launch' : 'run',
     settingsPath: settingsPath('system', 'security'),
   };
-  // The gesture depends on where the path is: a defect of Timon has a workaround,
-  // a credential folder none, any other folder an exception.
-  if (payload.timonHome === true) return t('chatPage.fenceRefusedTimonHome', vars);
+  // The gesture depends on where the path is: a path of the Timon home Timon handed the CLI at
+  // launch is its defect and has a workaround; one a running turn met is kept on purpose, like a
+  // credential folder, so nothing to do; any other folder takes an exception.
+  if (payload.timonHome === true) {
+    return t(vars.stage === 'launch' ? 'chatPage.fenceRefusedTimonHome' : 'chatPage.fenceRefusedTimonHomeKept', vars);
+  }
   if (payload.grantable === true) return t('chatPage.fenceRefusedGrantable', vars);
   return t('chatPage.fenceRefusedProtected', vars);
 }

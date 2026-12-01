@@ -22,6 +22,16 @@ test('a path of the Timon home: a defect of Timon, with the workaround', () => {
   assert.equal(fenceRefusalEndsTurn({ stage: 'launch' }), true);
 });
 
+test('a path of the Timon home met while running: kept on purpose, never a defect nor a reason to turn the fence off', () => {
+  setLocale('en');
+  const notice = fenceRefusalNotice({ ...BASE, display: '~/.timon/timon.config.json', mechanism: 'seatbelt', stage: 'run', timonHome: true, grantable: false });
+  assert.match(notice, /read ~\/\.timon\/timon\.config\.json/);
+  assert.match(notice, /macOS sandbox/);
+  assert.match(notice, /This is intended/);
+  assert.doesNotMatch(notice, /defect of Timon|Off|Mission not started/);
+  assert.doesNotMatch(notice, /chatPage\./, 'unresolved i18n key');
+});
+
 test('a folder an exception may open: the exception, from the next mission', () => {
   setLocale('en');
   const notice = fenceRefusalNotice({ ...BASE, display: '~/.cache/tool', access: 'write', mechanism: 'seatbelt', stage: 'run', timonHome: false, grantable: true });
