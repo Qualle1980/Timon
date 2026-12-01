@@ -1432,6 +1432,14 @@ function profileToolNames(profile) {
   return new Set();
 }
 
+/**
+ * Whether a tool is offered under `profileNames` (from `profileToolNames`): a profile shows its
+ * own names; no profile shows the whole catalog except the General-only tools.
+ */
+function toolOffered(profileNames, name) {
+  return profileNames ? profileNames.has(name) : !generalTools.GENERAL_ONLY_TOOLS.includes(name);
+}
+
 /** Columns of a `kanban_list` row: enough to pick a task, never its long texts. */
 const KANBAN_LIST_COLUMNS = [
   'id', 'title', 'status', 'type', 'agent_name', 'project', 'priority', 'group_id',
@@ -1947,4 +1955,4 @@ function readHostAvatar(ctx, file) {
   return readAvatarFile(file);
 }
 
-export { TOOLS, httpCaller, profileToolNames, runTool, stdioContext, TextResult };
+export { TOOLS, httpCaller, profileToolNames, runTool, stdioContext, TextResult, toolOffered };

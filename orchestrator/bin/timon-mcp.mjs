@@ -68,11 +68,12 @@
  * the latter only when TIMON_ORCH_URL is this home's own local listener.
  */
 import readline from 'node:readline';
-import { TOOLS, profileToolNames, runTool, stdioContext, TextResult } from './timon-mcp-catalog.mjs';
+import { TOOLS, profileToolNames, runTool, stdioContext, TextResult, toolOffered } from './timon-mcp-catalog.mjs';
 
-// P13 S8 (D47): a General mission sees its profile only, and calls nothing outside it.
+// P13 S8 (D47): a General mission sees its profile only, and calls nothing outside it;
+// an ordinary mission sees and calls everything but the General-only tools.
 const PROFILE = profileToolNames(process.env.TIMON_MCP_PROFILE);
-const LISTED = PROFILE ? TOOLS.filter((t) => PROFILE.has(t.name)) : TOOLS;
+const LISTED = TOOLS.filter((t) => toolOffered(PROFILE, t.name));
 
 const rl = readline.createInterface({ input: process.stdin });
 
@@ -105,7 +106,7 @@ rl.on('line', async (line) => {
   if (msg.method === 'tools/call') {
     const name = msg.params?.name;
     const args = msg.params?.arguments || {};
-    if (PROFILE && !PROFILE.has(name)) {
+    if (!toolOffered(PROFILE, name)) {
       return send({
         jsonrpc: '2.0', id,
         result: { isError: true, content: [{ type: 'text', text: `tool ${String(name)} is not available to this mission` }] },
