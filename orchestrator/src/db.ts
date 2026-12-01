@@ -2144,6 +2144,9 @@ if (!cols.includes('released_after_turn')) db.exec(`ALTER TABLE missions ADD COL
 if (!cols.includes('history_purged_days')) db.exec(`ALTER TABLE missions ADD COLUMN history_purged_days INTEGER`);
 // The project whose memory the mission was started with ('' = none, NULL = before this version).
 if (!cols.includes('memory_project')) db.exec(`ALTER TABLE missions ADD COLUMN memory_project TEXT`);
+// A pinned mission keeps its provider session, chat attachments and tmp after
+// retention: long-running projects must not lose their native session to purge.
+if (!cols.includes('pinned')) db.exec(`ALTER TABLE missions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_missions_trace ON missions(trace_id)`);
 // The run view reads the missions of one run on every refresh (listSpansByRun).
 // Partial: outside workflows the column stays NULL, which is almost every row.
@@ -2983,6 +2986,8 @@ export type MissionRow = {
   /** Retention in days that deleted the history; NULL while nothing was deleted (see the column). */
   history_purged_days: number | null;
   memory_project: string | null;
+  /** 1 when a person pinned the mission so retention never purges its files. */
+  pinned: number;
 };
 
 /** MissionRow + joins for UI listings: title/type of the Kanban task that spawned
@@ -8331,6 +8336,10 @@ export const dbApi = {
   },
   setMissionMemoryProject(id: string, project: string | null): void {
     db.prepare(`UPDATE missions SET memory_project = ? WHERE id = ?`).run(project ?? '', id);
+  },
+  /** Pin or unpin a mission so retention keeps (or may purge) its files. False when no row. */
+  setMissionPinned(id: string, pinned: boolean): boolean {
+    return db.prepare(`UPDATE missions SET pinned = ? WHERE id = ?`).run(pinned ? 1 : 0, id).changes > 0;
   },
   setMissionLineage(
     id: string,
