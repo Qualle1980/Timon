@@ -3458,15 +3458,19 @@ async function spawnTurn(args: {
                 : 'crash';
       // The reaper only gave back the process of a turn that had ended cleanly:
       // the work is delivered. The row still ends `terminated`/`killed` for the
-      // dispatcher; clients read this mark (mission-liveness.ts).
+      // dispatcher; clients read this mark (mission-liveness.ts). Report exit 0
+      // in that case: the SIGTERM is ours, not a pilot-visible failure.
+      let releasedAfterCleanTurn = false;
       if (intent === 'idle' && !agent.lastTurnFailed && dbApi.missionTurnEnded(missionId)) {
         dbApi.markMissionReleasedAfterTurn(missionId);
+        releasedAfterCleanTurn = true;
       }
-      const effectiveReason = dbApi.finishMission(missionId, status, exitCode ?? 1, reason);
-      publishMissionComplete({ kind: 'mission_complete', missionId, status, exitCode: exitCode ?? 1, reason: effectiveReason });
+      const reportedExit = releasedAfterCleanTurn ? 0 : (exitCode ?? 1);
+      const effectiveReason = dbApi.finishMission(missionId, status, reportedExit, reason);
+      publishMissionComplete({ kind: 'mission_complete', missionId, status, exitCode: reportedExit, reason: effectiveReason });
       appendAgentLog(agentName, {
         kind: 'mission_complete', missionId, status,
-        exitCode: exitCode ?? 1, ts: Date.now(),
+        exitCode: reportedExit, ts: Date.now(),
       });
       notifyParentOnComplete(missionId, status);
       // SESSION memory is ephemeral: delete the dir now that the mission is done.

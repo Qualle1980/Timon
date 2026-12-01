@@ -114,6 +114,27 @@ function clientView(missionId: string): ReturnType<typeof missionLiveness> {
   });
 }
 
+/**
+ * Leave one span `running` so `finishMission` → `closeOpenSpans` has something to
+ * close. A clean turn's own spans are already closed by the result event; the
+ * bug is how leftover open spans are closed when the idle reaper stops the process.
+ */
+function leaveOpenSpan(missionId: string): string {
+  const m = dbApi.getMission(missionId)!;
+  const spanId = `witness-open-${randomUUID()}`;
+  dbApi.upsertSpans([{
+    op: 'open',
+    id: spanId,
+    trace_id: m.trace_id ?? missionId,
+    mission_id: missionId,
+    seq: Date.now(),
+    kind: 'tool',
+    name: 'witness-open',
+    started_at: Date.now(),
+  }]);
+  return spanId;
+}
+
 test('a delegation released idle after a clean turn reads ended (wrong: interrupted / killed, which its General took for an abort)', async () => {
   const { missionId, child } = await delegatedMission('success');
   await reapIdle();
@@ -158,4 +179,45 @@ test('a cause the stream observed still wins over the mark (wrong: a quota death
     }),
     { liveness: 'interrupted', interrupted_reason: 'rate_limit' },
   );
+});
+
+test('idle release after a clean turn stores exit_code 0 and closes open spans as ok (wrong: exit 1 from our SIGTERM, spans interrupted/killed)', async () => {
+  const { missionId, child } = await delegatedMission('success');
+  const spanId = leaveOpenSpan(missionId);
+  await reapIdle();
+  assert.equal(child.killed, true);
+  const row = dbApi.getMission(missionId)!;
+  assert.equal(row.status, 'terminated');
+  assert.equal(row.interrupted_reason, 'killed');
+  assert.equal(row.released_after_turn, 1);
+  assert.equal(row.exit_code, 0, 'the reaper\'s own SIGTERM must not read as a failure');
+  const span = dbApi.listSpans(missionId).find((s) => s.id === spanId);
+  assert.ok(span, 'the witness span is still listed');
+  assert.equal(span!.status, 'ok');
+  assert.equal(span!.error, null);
+  assert.ok(span!.ended_at != null, 'the open span was closed');
+});
+
+test('a failed turn released idle keeps exit_code 1 and closes open spans as interrupted (wrong: a failure is painted as a clean end)', async () => {
+  const { missionId, child } = await delegatedMission('error');
+  const spanId = leaveOpenSpan(missionId);
+  await reapIdle(2 * 60 * 60_000);
+  assert.equal(child.killed, true);
+  const row = dbApi.getMission(missionId)!;
+  assert.equal(row.released_after_turn, 0);
+  assert.equal(row.exit_code, 1);
+  const span = dbApi.listSpans(missionId).find((s) => s.id === spanId);
+  assert.ok(span);
+  assert.equal(span!.status, 'interrupted');
+});
+
+test('a kill by hand after a clean turn keeps open spans interrupted (wrong: only the idle reap means the work was over)', async () => {
+  const { missionId } = await delegatedMission('success');
+  const spanId = leaveOpenSpan(missionId);
+  killAgent(missionId, { source: 'test: manual kill for span witness' });
+  await tick(60);
+  assert.equal(dbApi.getMission(missionId)?.released_after_turn, 0);
+  const span = dbApi.listSpans(missionId).find((s) => s.id === spanId);
+  assert.ok(span);
+  assert.equal(span!.status, 'interrupted');
 });
