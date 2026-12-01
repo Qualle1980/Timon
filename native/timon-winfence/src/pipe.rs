@@ -20,6 +20,7 @@ use core::ffi::c_void;
 use core::mem::zeroed;
 use core::ptr::{null, null_mut};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Concurrent connections the broker serves (and so instances it creates).
 pub const INSTANCES: u32 = 4;
@@ -170,6 +171,54 @@ impl Pipe {
     pub fn read_prefix(&self) -> Result<[u8; 4], ReadError> {
         let mut prefix = [0u8; 4];
         self.read_exact(&mut prefix).map_err(ReadError::Gone)?;
+        Ok(prefix)
+    }
+
+    /// Same as `read_prefix`, but the whole four-byte read must finish within `ms`
+    /// (one deadline across partial reads). A silent client is cut loose so the
+    /// pipe instance can serve again.
+    pub fn read_prefix_within(&self, ms: u32) -> Result<[u8; 4], ReadError> {
+        let mut prefix = [0u8; 4];
+        let deadline = Instant::now() + Duration::from_millis(ms as u64);
+        let mut at = 0;
+        while at < 4 {
+            let remaining = match deadline.checked_duration_since(Instant::now()) {
+                Some(left) if !left.is_zero() => left.as_millis().min(u32::MAX as u128) as u32,
+                _ => return Err(ReadError::Gone(WAIT_TIMEOUT)),
+            };
+            let rest = &mut prefix[at..];
+            let event = unsafe { CreateEventW(null_mut(), TRUE, FALSE, null()) };
+            if event.is_null() {
+                return Err(ReadError::Gone(last_error()));
+            }
+            let mut ov: OVERLAPPED = unsafe { zeroed() };
+            ov.hEvent = event;
+            let started = unsafe { ReadFile(self.handle, rest.as_mut_ptr(), rest.len() as u32, null_mut(), &mut ov) };
+            if started == FALSE && last_error() != ERROR_IO_PENDING {
+                let err = last_error();
+                unsafe { CloseHandle(event) };
+                return Err(ReadError::Gone(err));
+            }
+            let wait = unsafe { WaitForSingleObject(event, remaining) };
+            if wait != WAIT_OBJECT_0 {
+                unsafe { CancelIoEx(self.handle, &mut ov) };
+                let mut n = 0u32;
+                unsafe { GetOverlappedResult(self.handle, &mut ov, &mut n, TRUE) };
+                unsafe { CloseHandle(event) };
+                return Err(ReadError::Gone(WAIT_TIMEOUT));
+            }
+            let mut n = 0u32;
+            if unsafe { GetOverlappedResult(self.handle, &mut ov, &mut n, FALSE) } == FALSE {
+                let err = last_error();
+                unsafe { CloseHandle(event) };
+                return Err(ReadError::Gone(err));
+            }
+            unsafe { CloseHandle(event) };
+            if n == 0 {
+                return Err(ReadError::Gone(ERROR_BROKEN_PIPE));
+            }
+            at += n as usize;
+        }
         Ok(prefix)
     }
 

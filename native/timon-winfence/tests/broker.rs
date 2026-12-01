@@ -806,6 +806,162 @@ fn the_state_file_is_held_while_the_broker_runs() {
     assert!(std::fs::OpenOptions::new().write(true).open(&s.policy).is_err(), "the policy file is open for writing");
 }
 
+// S7: peer-check deadline and harden_self always ------------------------------------------
+
+const ERROR_PIPE_BUSY: i32 = 231;
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const READ_CONTROL: u32 = 0x0002_0000;
+const SE_KERNEL_OBJECT: u32 = 6;
+const LABEL_SECURITY_INFORMATION: u32 = 0x10;
+const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 0x11;
+const SYSTEM_MANDATORY_LABEL_NO_WRITE_UP: u32 = 0x1;
+const SYSTEM_MANDATORY_LABEL_NO_READ_UP: u32 = 0x2;
+const SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP: u32 = 0x4;
+const MEDIUM_INTEGRITY_SID: &str = "S-1-16-8192";
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+    fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+    fn LocalFree(mem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn GetSecurityInfo(
+        handle: *mut core::ffi::c_void,
+        kind: u32,
+        info: u32,
+        owner: *mut *mut core::ffi::c_void,
+        group: *mut *mut core::ffi::c_void,
+        dacl: *mut *mut core::ffi::c_void,
+        sacl: *mut *mut core::ffi::c_void,
+        descriptor: *mut *mut core::ffi::c_void,
+    ) -> u32;
+    fn GetAce(acl: *mut core::ffi::c_void, index: u32, ace: *mut *mut core::ffi::c_void) -> i32;
+    fn ConvertSidToStringSidW(sid: *mut core::ffi::c_void, text: *mut *mut u16) -> i32;
+}
+
+#[repr(C)]
+struct AclHeader {
+    acl_revision: u8,
+    sbz1: u8,
+    acl_size: u16,
+    ace_count: u16,
+    sbz2: u16,
+}
+
+#[repr(C)]
+struct MandatoryLabelAce {
+    ace_type: u8,
+    ace_flags: u8,
+    ace_size: u16,
+    mask: u32,
+    sid_start: u32,
+}
+
+/// Opens `pid` and reads its mandatory label ACE (mask + SID text), if any.
+fn process_mandatory_label(pid: u32) -> Option<(u32, String)> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | READ_CONTROL, 0, pid) };
+    assert!(!process.is_null(), "OpenProcess(broker {pid}) failed");
+    let (mut sacl, mut sd): (*mut core::ffi::c_void, *mut core::ffi::c_void) = (std::ptr::null_mut(), std::ptr::null_mut());
+    let err = unsafe {
+        GetSecurityInfo(
+            process,
+            SE_KERNEL_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sacl,
+            &mut sd,
+        )
+    };
+    unsafe { CloseHandle(process) };
+    assert_eq!(err, 0, "GetSecurityInfo(LABEL) failed (Win32 error {err})");
+    if sacl.is_null() {
+        unsafe { LocalFree(sd) };
+        return None;
+    }
+    let count = unsafe { (*(sacl as *const AclHeader)).ace_count } as u32;
+    let mut found = None;
+    for i in 0..count {
+        let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+        if unsafe { GetAce(sacl, i, &mut ace) } == 0 || ace.is_null() {
+            continue;
+        }
+        let head = unsafe { &*(ace as *const MandatoryLabelAce) };
+        if head.ace_type != SYSTEM_MANDATORY_LABEL_ACE_TYPE {
+            continue;
+        }
+        let mut text: *mut u16 = std::ptr::null_mut();
+        if unsafe { ConvertSidToStringSidW((&head.sid_start as *const u32) as *mut core::ffi::c_void, &mut text) } == 0 || text.is_null()
+        {
+            continue;
+        }
+        let mut n = 0usize;
+        while unsafe { *text.add(n) } != 0 {
+            n += 1;
+        }
+        let sid = String::from_utf16_lossy(unsafe { core::slice::from_raw_parts(text, n) });
+        unsafe { LocalFree(text as *mut core::ffi::c_void) };
+        found = Some((head.mask, sid));
+        break;
+    }
+    unsafe { LocalFree(sd) };
+    found
+}
+
+#[test]
+fn silent_connections_do_not_starve_the_operator() {
+    // Wrong: four silent connections hold every pipe instance forever, and the
+    // operator's probe gets ERROR_PIPE_BUSY until the broker restarts.
+    let s = Scratch::new("silent");
+    let _b = s.broker(Policy::default());
+    let path = format!(r"\\.\pipe\{}", s.pipe);
+    let mut held = Vec::new();
+    let open_deadline = Instant::now() + Duration::from_secs(5);
+    while held.len() < 4 {
+        assert!(Instant::now() < open_deadline, "could not open 4 silent connections (got {})", held.len());
+        match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(f) => held.push(f),
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("open silent connection: {e}"),
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut last_stderr = String::new();
+    let mut last_stdout = String::new();
+    let mut last_code = None;
+    while Instant::now() < deadline {
+        let out = s.client(&["probe"]);
+        last_code = out.status.code();
+        last_stdout = text(&out.stdout);
+        last_stderr = text(&out.stderr);
+        if last_code == Some(0) && last_stdout.contains("status state=") {
+            drop(held);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(held);
+    panic!(
+        "probe did not succeed within 6 s after four silent connections: exit {last_code:?} stdout={last_stdout:?} stderr={last_stderr:?}"
+    );
+}
+
+#[test]
+fn the_broker_labels_itself_without_the_write_guard() {
+    // Wrong: harden_self runs only with write-guard on, so a live broker (write-guard off)
+    // keeps no Medium NW|NR|NX label and a Low child can open it for TERMINATE.
+    let s = Scratch::new("label");
+    let b = s.broker(Policy { write_guard: false, ..Default::default() });
+    let (mask, sid) = process_mandatory_label(b.pid).expect("broker process has no mandatory label");
+    let want = SYSTEM_MANDATORY_LABEL_NO_WRITE_UP | SYSTEM_MANDATORY_LABEL_NO_READ_UP | SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP;
+    assert_eq!(mask & want, want, "label mask {mask:#x} sid={sid}");
+    assert_eq!(sid, MEDIUM_INTEGRITY_SID, "label mask {mask:#x}");
+}
+
 // Acceptance run B (throwaway accounts) ---------------------------------------------------
 //
 // Prepared, never run here: each needs a broker that runs as a throwaway slot account
