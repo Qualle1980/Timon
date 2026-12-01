@@ -37,6 +37,8 @@ Stored secrets are never displayed by default. To read one again, open it from t
 
 The **Obsidian** tab is the last one of **Settings → Memory**, which opens on **Injection**. Type the path of your vault folder, or choose **Browse**: the desktop app on this computer opens your system's folder picker; connected to another machine, or in a plain browser, Timon lists the folders of the machine it runs on, since that is where the vault is read.
 
+Searching the vault (`vault_search`) is for you, the command line and the General: the vault is your private memory, so an ordinary mission neither sees that tool nor gets an answer when it asks the search directly. Any mission may still propose a note.
+
 An agent never writes into the vault itself: it proposes a note, and you decide. Each proposal raises a **Need you** notification with the approval sound (**Settings → Interface → Notifications**), which opens **Proposals** on the vault graph page. The **Proposals** button there shows how many wait. Each card names the note, whether it is new or a change, the agent that proposed it and why, with the changes or the full text. **Approve** writes the note (a changed note is backed up first), **Refuse** writes nothing, and the notification closes either way. If the note was edited after the proposal was made, **Approve** says so and writes nothing: refuse it and ask the agent for a fresh one.
 
 ## Memory presets

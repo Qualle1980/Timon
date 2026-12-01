@@ -20,7 +20,7 @@ await import('../tests/helpers/paid-license.js');
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 
 const { createTestAccount, grantTestPermissions } = await import('../tests/helpers/accounts.js');
-const { dbApi } = await import('./db.js');
+const { db, dbApi } = await import('./db.js');
 const { createDaemonAuthMiddleware, ensureDaemonToken } = await import('./plugins-bundled/http/auth.js');
 const { createBodyParser } = await import('./kernel/body-parser.js');
 const { registerRoutes: memory } = await import('./plugins-bundled/memory/routes.js');
@@ -83,6 +83,11 @@ const wsMissionToken = issueMissionApiToken(wsMission);
 const missionId = 'b7f7c0de-0000-4000-8000-000000000017';
 dbApi.createMission(missionId, 'p17.coder', 'p17', undefined, person.id);
 const missionToken = issueMissionApiToken(missionId);
+// The General: a mission the General store knows; only it (and people) may search the vault.
+const generalMission = 'b7f7c0de-0000-4000-8000-000000000019';
+dbApi.createMission(generalMission, 'p17.coder', 'p17 general', undefined, person.id);
+db.prepare(`INSERT INTO general_missions (mission_id, general_id, created_at) VALUES (?, ?, ?)`).run(generalMission, `general-${person.id}`, Date.now());
+const generalToken = issueMissionApiToken(generalMission);
 
 const app = express();
 app.use(createDaemonAuthMiddleware({ token: OPERATOR, required: true }));
@@ -106,6 +111,7 @@ async function call(method: string, path: string, auth: Auth, body?: unknown): P
 }
 const asMission: Auth = { kind: 'bearer', token: missionToken };
 const asPerson: Auth = { kind: 'cookie', token: personSession };
+const asGeneral: Auth = { kind: 'bearer', token: generalToken };
 const snapshot = () => JSON.stringify(Object.fromEntries(Object.keys(CORPUS).map((k) => [k, readFileSync(join(VAULT, k), 'utf8')])));
 
 /* -- search ---------------------------------------------------------------- */
@@ -235,10 +241,21 @@ test('a rejected proposal writes nothing and cannot be approved later', () => {
 });
 
 /* -- HTTP + MCP ------------------------------------------------------------ */
-test('HTTP: a mission searches and proposes; only a person approves', async () => {
-  const s = await call('GET', '/api/vault/search?q=snapshot%20database&limit=3', asMission);
-  assert.equal(s.status, 200);
-  assert.equal(s.json.hits[0].path, 'Ops/backup-routine.md');
+test('HTTP: the General and a person search, a worker mission is refused (wrong: any mission token reads the whole vault)', async () => {
+  const q = '/api/vault/search?q=snapshot%20database&limit=3';
+  const g = await call('GET', q, asGeneral);
+  assert.equal(g.status, 200);
+  assert.equal(g.json.hits[0].path, 'Ops/backup-routine.md');
+  const p = await call('GET', q, asPerson);
+  assert.equal(p.status, 200);
+  assert.equal((await call('GET', q, { kind: 'bearer', token: OPERATOR })).status, 200, 'daemon token');
+  const w = await call('GET', q, asMission);
+  assert.equal(w.status, 403, 'worker mission');
+  assert.doesNotMatch(JSON.stringify(w.json), /backup-routine|snapshot/, 'nothing of the vault in the refusal');
+  assert.equal((await call('GET', q, { kind: 'none' })).status, 401);
+});
+
+test('HTTP: a mission proposes; only a person approves', async () => {
 
   const before = snapshot();
   const pr = await call('POST', '/api/vault/proposals', asMission, { path: 'Recipes/lentil-soup.md', content: '# Lentil soup\nOnions, lentils, cumin, lemon, parsley.\n', rationale: 'parsley' });
@@ -273,7 +290,7 @@ test('off when not configured: 503', async () => {
   invalidateSettingsCache();
   try {
     assert.equal(vault.configuredVaultRoot(), null);
-    assert.equal((await call('GET', '/api/vault/search?q=timon', asMission)).status, 503);
+    assert.equal((await call('GET', '/api/vault/search?q=timon', asGeneral)).status, 503);
     assert.equal((await call('POST', '/api/vault/proposals', asMission, { path: 'a.md', content: 'x', rationale: 'r' })).status, 503);
   } finally {
     setSetting('TIMON_VAULT_PATH', VAULT);
@@ -281,16 +298,17 @@ test('off when not configured: 503', async () => {
   }
 });
 
-test('MCP: the tools exist with titles and a CLI worker finds the note through them', async () => {
+test('MCP: the tools exist with titles; the General finds the note, a worker proposes through them', async () => {
   const cat = await loadMcpCatalog();
   for (const n of ['vault_search', 'vault_propose']) {
     const t = cat.TOOLS.find((x) => x.name === n);
     assert.ok(t?.title, n);
   }
+  const asGeneralCtx = { call: cat.httpCaller(base, { Authorization: `Bearer ${generalToken}` }), env: {}, hostFiles: false };
+  const found = await cat.runTool('vault_search', { query: 'git workflow squash' }, asGeneralCtx) as any;
+  assert.equal(found.hits[0].path, 'Ops/git-workflow.md');
   const callRest = cat.httpCaller(base, { Authorization: `Bearer ${missionToken}` });
   const ctx = { call: callRest, env: {}, hostFiles: false };
-  const found = await cat.runTool('vault_search', { query: 'git workflow squash' }, ctx) as any;
-  assert.equal(found.hits[0].path, 'Ops/git-workflow.md');
   const prop = await cat.runTool('vault_propose', { path: 'Ideas/mcp.md', content: 'via mcp\n', rationale: 'r' }, ctx) as any;
   assert.equal(prop.proposal.status, 'pending');
   assert.equal(existsSync(join(VAULT, 'Ideas/mcp.md')), false);
