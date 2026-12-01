@@ -53,6 +53,9 @@ pub const EXIT_PIPE_TAKEN: i32 = 73;
 pub const EXIT_KILLED: u32 = 143;
 const FILE_SHARE_READ: u32 = 1;
 const LINGER_MS: u32 = 2000;
+/// How long a new connection may sit silent before the peer check: four silent
+/// clients would otherwise hold every pipe instance forever.
+const PEER_DEADLINE_MS: u32 = 5_000;
 /// Processes already written to the out-of-job log (pid and creation time), so each is written once.
 const MAX_LOGGED: usize = 512;
 
@@ -594,7 +597,16 @@ impl Broker {
 /// One connection, from the first message to its end.
 fn serve(b: &Broker, conn: Pipe) {
     let _ = peer::harden_thread(&b.policy.slot);
-    let Ok(mut prefix) = conn.read_prefix() else { return };
+    // Only the first prefix is timed: a silent opener must not hold the instance.
+    // Later prefixes stay unbounded so an attached operator connection may idle.
+    let mut prefix = match conn.read_prefix_within(PEER_DEADLINE_MS) {
+        Ok(p) => p,
+        Err(ReadError::Gone(WAIT_TIMEOUT)) => {
+            eprintln!("timon-winfence broker: client sent nothing within 5 s, closed");
+            return;
+        }
+        Err(_) => return,
+    };
     if let Err(why) = peer::check_client(conn.handle(), &b.operator) {
         eprintln!("timon-winfence broker: client refused: {why}");
         let _ = conn.send(&Frame::error("peer_refused", "this broker serves its operator only"));
@@ -696,10 +708,10 @@ fn start(policy_arg: &str, watch_stdin: bool) -> Result<i32, (i32, String)> {
     let operator = Sid::parse(&policy.operator).map_err(invalid)?;
     let slot = Sid::parse(&policy.slot).map_err(invalid)?;
 
-    if policy.write_guard {
-        // The label a Low child cannot pass; set once, before the token DACL forbids it.
-        token::harden_self().map_err(os)?;
-    }
+    // Medium NW|NR|NX on this process and its token: a Low child cannot open them
+    // for TERMINATE (an execute right). Always, including write-guard off. Set
+    // once, before harden_broker forbids changing the token DACL.
+    token::harden_self().map_err(os)?;
     let own_token = peer::harden_broker(&policy.operator, &policy.slot).map_err(os)?;
     let sddl = pipe::pipe_sddl(&policy.operator, &policy.slot);
     let first = Pipe::create(&policy.pipe, &sddl, true).map_err(|e| {
