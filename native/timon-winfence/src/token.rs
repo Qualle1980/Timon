@@ -31,6 +31,10 @@ pub enum SidSet {
     /// (r, measured beside the plan's three) + RESTRICTED (S-1-5-12), the SID
     /// Windows grants where restricted code is meant to reach (the NUL device)
     WithRestricted,
+    /// (n) no restricting SIDs: not a restricted token; only the integrity
+    /// level is lowered to Low (Zaun-Bauplan S2 / Stufe 2 candidate). Writes
+    /// above Low fail on mandatory integrity alone; DACLs still see the user.
+    NoRestricting,
 }
 
 /// The default (measured 29.11., Timon-Build reviews/p16b4-lokal.md): no set
@@ -51,6 +55,7 @@ impl SidSet {
             "b" => Some(SidSet::WithLogon),
             "c" => Some(SidSet::WithEveryone),
             "r" => Some(SidSet::WithRestricted),
+            "n" => Some(SidSet::NoRestricting),
             _ => None,
         }
     }
@@ -183,9 +188,45 @@ pub fn restricted_token(cap: &str, set: SidSet, low_integrity: bool) -> Result<T
 /// the new token the same access, and its default DACL and label are set through it.
 pub const OWN_TOKEN_ACCESS: DWORD = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
 
+/// Primary token copied from `own`, optionally at Low integrity, with no
+/// restricting SIDs (`SidSet::NoRestricting` / `--sids n`).
+fn primary_token_from(own: HANDLE, low_integrity: bool) -> Result<Token, String> {
+    // TokenPrimary; ffi only names the impersonation kind used elsewhere.
+    const TOKEN_TYPE_PRIMARY: DWORD = 1;
+    let mut child: HANDLE = null_mut();
+    let ok = unsafe {
+        DuplicateTokenEx(own, OWN_TOKEN_ACCESS, null_mut(), SECURITY_IMPERSONATION, TOKEN_TYPE_PRIMARY, &mut child)
+    };
+    if ok == FALSE {
+        return Err(last_error("DuplicateTokenEx"));
+    }
+    let child = Token(child);
+    if low_integrity {
+        let low = Sid::parse(LOW_INTEGRITY_SID)?;
+        let mut label = TOKEN_MANDATORY_LABEL {
+            Label: SID_AND_ATTRIBUTES { Sid: low.ptr(), Attributes: SE_GROUP_INTEGRITY },
+        };
+        let label_size = size_of::<TOKEN_MANDATORY_LABEL>() as u32 + unsafe { GetLengthSid(low.ptr()) };
+        if unsafe {
+            SetTokenInformation(child.0, TOKEN_INTEGRITY_LEVEL_CLASS, &mut label as *mut _ as *mut c_void, label_size)
+        } == FALSE
+        {
+            return Err(last_error("SetTokenInformation(integrity level)"));
+        }
+    }
+    let restricted = token_info(child.0, TOKEN_RESTRICTED_SIDS_CLASS)?;
+    if unsafe { *(restricted.as_ptr() as *const u32) } as usize != 0 {
+        return Err("the child token holds restricting SIDs".into());
+    }
+    Ok(child)
+}
+
 /// As restricted_token, from a token handle opened before (with OWN_TOKEN_ACCESS) (the broker keeps
 /// one, since its hardened token DACL refuses TOKEN_DUPLICATE afterwards).
 pub fn restricted_token_from(own: HANDLE, cap: &str, set: SidSet, low_integrity: bool) -> Result<Token, String> {
+    if set == SidSet::NoRestricting {
+        return primary_token_from(own, low_integrity);
+    }
     let sids = TokenSids::of(own)?;
     let cap = Sid::parse(cap)?;
     let everyone = Sid::parse("S-1-1-0")?;
@@ -303,7 +344,11 @@ mod tests {
         assert_eq!(SidSet::parse("a"), Some(SidSet::Capability));
         assert_eq!(SidSet::parse("b"), Some(SidSet::WithLogon));
         assert_eq!(SidSet::parse("c"), Some(SidSet::WithEveryone));
+        assert_eq!(SidSet::parse("r"), Some(SidSet::WithRestricted));
+        // `n`: Low integrity without restricting SIDs (not a restricted token).
+        assert_eq!(SidSet::parse("n"), Some(SidSet::NoRestricting));
         assert_eq!(SidSet::parse("C"), None);
+        assert_eq!(SidSet::parse("N"), None);
         assert_eq!(SidSet::parse(""), None);
     }
 
@@ -319,7 +364,13 @@ mod tests {
     #[test]
     fn the_child_token_holds_exactly_the_chosen_restricting_sids() {
         // Wrong: CreateRestrictedToken without the SIDs leaves the child free to write as the user.
-        for (set, n) in [(SidSet::Capability, 1u32), (SidSet::WithLogon, 2), (SidSet::WithEveryone, 3), (SidSet::WithRestricted, 2)] {
+        for (set, n) in [
+            (SidSet::Capability, 1u32),
+            (SidSet::WithLogon, 2),
+            (SidSet::WithEveryone, 3),
+            (SidSet::WithRestricted, 2),
+            (SidSet::NoRestricting, 0),
+        ] {
             let token = restricted_token("S-1-5-21-1-2-3-4", set, true).unwrap();
             let info = token_info(token.0, TOKEN_RESTRICTED_SIDS_CLASS).unwrap();
             assert_eq!(unsafe { *(info.as_ptr() as *const u32) }, n, "{set:?}");

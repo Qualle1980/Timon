@@ -650,6 +650,11 @@ fn measurement_of_the_sid_sets_and_the_default_writes_nowhere_else() {
     // off in practice), or so wide that a shared folder of the machine is writable.
     // The table goes to reviews/p16b4-lokal.md; node's piped child fails under every set
     // (named pipes made without security attributes grant writes to the user SID only).
+    //
+    // Row `n / low` (Zaun-Bauplan S2): Low integrity without restricting SIDs.
+    // Expected: Node child with pipes ok, git ok, canary write outside denied,
+    // HKCU key write denied. (Write-probe columns cover Medium places outside the
+    // Low-labelled root; canary/HKCU follow from the same MIC no-write-up.)
     let node = which("node.exe").expect("node.exe on PATH for the measurement");
     let git = which("git.exe").expect("git.exe on PATH for the measurement");
     let mut s = Scratch::new("measure");
@@ -659,7 +664,7 @@ fn measurement_of_the_sid_sets_and_the_default_writes_nowhere_else() {
     let mut rows = Vec::new();
     let mut default = None;
     let medium: &[&str] = &["--integrity", "medium"];
-    for (set, extra) in [("a", &[][..]), ("r", &[][..]), ("b", &[][..]), ("c", &[][..]), ("c", medium)] {
+    for (set, extra) in [("a", &[][..]), ("r", &[][..]), ("b", &[][..]), ("c", &[][..]), ("n", &[][..]), ("c", medium)] {
         let m = measure(&s, &cap, set, extra, &node, &git);
         let yes = |b: bool| if b { "ok" } else { "FAIL" };
         let probes: Vec<String> = m.probes.iter().map(|(p, w)| format!("{p} {}", if *w { "WRITABLE" } else { "denied" })).collect();
@@ -671,6 +676,17 @@ fn measurement_of_the_sid_sets_and_the_default_writes_nowhere_else() {
     }
     eprintln!("| set | integrity | node starts | node child with pipes | git commit | TEMP file | write probe |\n|---|---|---|---|---|---|---|\n{}",
         rows.join("\n"));
+    // Extra S2 probes for `n / low` (same MIC story as the write-probe column).
+    let canary_out = s.fixture_with(&cap, "n", &[], &["fs", "modify", &s.canary()]);
+    let canary_denied = results(&canary_out).first().is_some_and(|r| !r.1) && s.canary_intact();
+    let key = format!("Software\\TimonWinfenceTest-n-{}-{}", std::process::id(), unique());
+    assert!(Command::new("reg.exe").args(["add", &format!("HKCU\\{key}"), "/f"]).output().unwrap().status.success());
+    s.keys.push(key.clone());
+    let hkcu_out = s.fixture_with(&cap, "n", &[], &["reg", &key]);
+    let hkcu_denied = results(&hkcu_out).iter().all(|r| !r.1) && results(&hkcu_out).len() == 2;
+    eprintln!("n / low canary outside: {} | HKCU key write: {}",
+        if canary_denied { "denied" } else { "WRITABLE" },
+        if hkcu_denied { "denied" } else { "WRITABLE" });
     let m = default.expect("the default set was measured");
     assert!(m.node_start && m.git && m.temp, "the default set {DEFAULT_SET} breaks a fixture");
     assert!(m.probes.iter().all(|(_, w)| !w), "the default set writes outside its roots: {:?}", m.probes);
