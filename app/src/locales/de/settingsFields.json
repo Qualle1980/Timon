@@ -245,6 +245,21 @@
       "description": "Standardmäßig 1 h. Ein menschlicher Chat mit beendeter Runde hält seinen CLI-Prozess am Leben: Ohne diese Frist belegt er dauerhaft einen Platz der globalen Obergrenze (Nacht vom 22.08.2026: 9 inaktive Chats bis 4:45 Uhr → Obergrenze 12/12, nichts anderes konnte starten). Der Reaper beendet nur den PROZESS – die Sitzung bleibt fortsetzbar, die nächste Nachricht setzt die Unterhaltung fort. Viel länger als bei autonomem Leerlauf: Jemand könnte zu seinem Chat zurückkehren.",
       "unit": "ms"
     },
+    "TIMON_REAP_SLOT_IDLE_MS": {
+      "label": "Leerlauf bis zum Beenden, Windows-Worker-Slot",
+      "description": "Standard 1 Min. Unter Windows mit Worker-Zaun belegt die CLI einer Mission einen der wenigen Worker-Slots, solange ihr Prozess lebt. Eine autonome Mission in einem Slot, deren Turn beendet ist, wird darum nach dieser kürzeren Leerlaufzeit statt der obigen beendet, damit der nächste Worker starten kann. Die Regel für Hintergrundjobs gilt weiter, und das Gespräch bleibt fortsetzbar: Die nächste Nachricht setzt es fort.",
+      "unit": "ms"
+    },
+    "TIMON_REAP_SLOT_CHAT_IDLE_MS": {
+      "label": "Leerlauf bis zum Beenden von Chats, Windows-Worker-Slot",
+      "description": "Standard 10 Min. Dasselbe für einen Chat einer Person, dessen CLI in einem Windows-Worker-Slot läuft: kürzer als die Chat-Leerlaufzeit oben, weil ein ruhender Chat sonst eine Stunde lang einen ganzen Worker-Slot belegt. Nur der Prozess endet; die nächste Nachricht setzt das Gespräch fort.",
+      "unit": "ms"
+    },
+    "TIMON_DELEGATE_START_WAIT_MS": {
+      "label": "Beim Delegieren auf einen freien Worker-Slot warten",
+      "description": "Standard 1,5 Min, 0 antwortet sofort. Eine Delegation eines Generals (mission_spawn), die alle Worker-Slots belegt vorfindet, wartet bis zu dieser Zeit auf einen freien Slot und gibt dabei den Slot einer ruhenden Mission frei, statt zu scheitern. Danach wird sie mit Grund und nächstem Schritt abgelehnt, und es entsteht keine Mission.",
+      "unit": "ms"
+    },
     "TIMON_REAP_INTERVAL_MS": {
       "label": "Prüffrequenz des Reapers",
       "description": "Wie oft der Reaper aktive Missionen prüft.",

@@ -245,6 +245,21 @@
       "description": "1 h by default. A human chat whose turn is finished keeps its CLI process alive: without this delay it occupies a global-cap slot for life (night of 2026-08-22: 9 idle chats until 4:45am → cap 12/12, nothing else would start). The reap only kills the PROCESS — the session stays resumable, the next message resumes the conversation. Much longer than the autonomous idle reap: someone may come back to their chat.",
       "unit": "ms"
     },
+    "TIMON_REAP_SLOT_IDLE_MS": {
+      "label": "Idle time before reap, Windows worker slot",
+      "description": "1 min by default. On Windows with the worker fence, a mission's CLI holds one of the few worker slots for as long as its process lives. An autonomous mission in a slot whose turn ended is therefore stopped after this shorter idle time instead of the one above, so the next worker can start. The background-job rule still applies, and the conversation stays resumable: the next message continues it.",
+      "unit": "ms"
+    },
+    "TIMON_REAP_SLOT_CHAT_IDLE_MS": {
+      "label": "Idle time before reaping chats, Windows worker slot",
+      "description": "10 min by default. The same for a human chat whose CLI runs in a Windows worker slot: shorter than the chat idle time above, because an idle chat would otherwise keep a whole worker slot for an hour. Only the process stops; the next message resumes the conversation.",
+      "unit": "ms"
+    },
+    "TIMON_DELEGATE_START_WAIT_MS": {
+      "label": "Wait for a free worker slot when delegating",
+      "description": "1.5 min by default, 0 answers at once. A General's delegation (mission_spawn) that finds every worker slot taken waits up to this long for one to free up, releasing an idle mission's slot meanwhile, instead of failing. Past it, the delegation is refused with the reason and the next step, and no mission is created.",
+      "unit": "ms"
+    },
     "TIMON_REAP_INTERVAL_MS": {
       "label": "Reaper sweep frequency",
       "description": "How often the reaper inspects live missions.",

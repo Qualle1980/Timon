@@ -31,6 +31,10 @@ import { overrideAuthority, rejectOverride, spawnOverrideRefusal, spawnWideningD
 import { apiError } from './api-error.js';
 import { hookRefusal, observe, runFieldsOf } from './supervision/hooks.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { evictIdleMission } from './agent.js';
+import { LaunchRefusedError } from './launch-boundary.js';
+import { launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from './resources.js';
+import { settingNum } from './settings.js';
 
 /** Fallback when body serialization fails — never throws. */
 const DELEGATION_REFUSAL_KEY_FALLBACK = 'body:unserializable';
@@ -178,6 +182,14 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
       seen.add(ancestor.id);
       ancestor = ancestor.parent_mission_id ? (dbApi.getMission(ancestor.parent_mission_id) ?? null) : null;
     }
+    // Every worker slot taken (Windows fence): wait for one before a mission row exists. Found
+    // at launch, the refusal left a failed mission and a 500 for the General, which retried by
+    // hand four times (hard test 2026-12-01).
+    const held = await waitForStartSlot();
+    if (held) {
+      res.status(launchErrorStatus(held, 503)).json(missionLaunchErrorBody(held));
+      return;
+    }
     const rawKey = data.idempotency_key ?? null;
     const ownerKey = ownerFromUserId(owner.id);
     const missionId = randomUUID();
@@ -271,7 +283,54 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
       } else if (effectBegan && reservedKey) {
         markIdempotentAmbiguous({ scope: 'spawn', owner: ownerKey, key: reservedKey, missionId });
       }
+      // A refusal of the launch boundary (a slot taken after all, a fence refusal) keeps its code,
+      // reason and next step, as a direct spawn answers it; anything else stays a failed delegation.
+      if (err instanceof LaunchRefusedError) {
+        res.status(launchErrorStatus(err, 503)).json(missionLaunchErrorBody(err));
+        return;
+      }
       res.status(500).json(apiError('delegation_failed', (err as Error).message, { detail: (err as Error).message }));
     }
   };
+}
+
+/** How often a delegation waiting for a worker slot looks again. */
+const START_SLOT_POLL_MS = 3_000;
+
+export type StartSlotWait = {
+  /** Throws the launch boundary's refusal when a new mission cannot start now. */
+  check: () => void;
+  /** Releases the slot of an idle autonomous mission, if one qualifies. */
+  evict: () => unknown;
+  sleep: (ms: number) => Promise<void>;
+  now: () => number;
+  waitMs: number;
+};
+
+/**
+ * Waits until a new mission may start, up to `waitMs` (TIMON_DELEGATE_START_WAIT_MS). Only a
+ * refusal for a taken slot is waited out (`slot_busy`: every worker slot in use, or the CPU busy);
+ * each round first releases an idle mission's slot (the reaper's eviction: turn over, nothing
+ * heard for a minute, no background job, never a human chat). Returns null once a start is
+ * allowed, else the refusal to answer with. Any other error is thrown as it came.
+ */
+export async function waitForStartSlot(deps: Partial<StartSlotWait> = {}): Promise<LaunchRefusedError | null> {
+  const check = deps.check ?? (() => launchPrecheck({ attended: false, cause: 'delegation' }, null, { newMission: true }));
+  const evict = deps.evict ?? (() => evictIdleMission());
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const now = deps.now ?? Date.now;
+  const deadline = now() + Math.max(0, deps.waitMs ?? settingNum('TIMON_DELEGATE_START_WAIT_MS'));
+  for (;;) {
+    try {
+      check();
+      return null;
+    } catch (err) {
+      if (!(err instanceof LaunchRefusedError)) throw err;
+      if (err.code !== 'slot_busy') return err;
+      const left = deadline - now();
+      if (left <= 0) return err;
+      evict();
+      await sleep(Math.min(START_SLOT_POLL_MS, left));
+    }
+  }
 }

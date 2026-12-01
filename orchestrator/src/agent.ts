@@ -5727,9 +5727,32 @@ const REAP_ORPHAN_GRACE_MS = (): number => settingNum('TIMON_REAP_ORPHAN_GRACE_M
  *  Without it, a hung job would hold a global-cap slot for good. */
 const REAP_BG_MS = (): number => settingNum('TIMON_REAP_BG_MS');
 
+const REAP_SLOT_IDLE_MS = (): number => settingNum('TIMON_REAP_SLOT_IDLE_MS');
+const REAP_SLOT_CHAT_IDLE_MS = (): number => settingNum('TIMON_REAP_SLOT_CHAT_IDLE_MS');
+
+/**
+ * Whether this live CLI holds a Windows worker slot (P16d): its process runs in a slot
+ * account's job, and the slot stays taken for as long as the process lives. A persistent
+ * CLI (Claude) idle after its turn kept a slot for the whole idle reap, 10 min, and a chat
+ * for an hour: with three slots, a General and one finished worker left no slot for the
+ * review (hard test 2026-12-01).
+ */
+export function holdsWorkerSlot(live: Pick<RunningAgent, 'fence'>): boolean {
+  return live.fence?.state === 'fenced' && live.fence.mechanism === 'windows-account';
+}
+
+/** The idle times after which the reaper stops a mission's process: shorter in a worker slot. */
+export function reapIdleLimits(live: Pick<RunningAgent, 'fence'>): { autonomous: number; chat: number } {
+  if (!holdsWorkerSlot(live)) return { autonomous: REAP_IDLE_MS(), chat: REAP_CHAT_IDLE_MS() };
+  return {
+    autonomous: Math.min(REAP_IDLE_MS(), REAP_SLOT_IDLE_MS()),
+    chat: Math.min(REAP_CHAT_IDLE_MS(), REAP_SLOT_CHAT_IDLE_MS()),
+  };
+}
+
 /** From when an idle mission is worth a look at its background work: the
- *  earlier of the idle reap and the eviction grace, since both end it. */
-const BG_PROBE_AFTER_MS = (): number => Math.min(REAP_IDLE_MS(), EVICT_IDLE_GRACE_MS);
+ *  earlier of its idle reap and the eviction grace, since both end it. */
+const bgProbeAfterMs = (live: Pick<RunningAgent, 'fence'>): number => Math.min(reapIdleLimits(live).autonomous, EVICT_IDLE_GRACE_MS);
 
 /** How the process table is read; replaced by tests, which have no real CLI. */
 let readTable: () => Promise<ProcessEntry[]> = () => readProcessTable(getHost());
@@ -6057,19 +6080,20 @@ export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = 
     // ended". The DB is read only once the in-memory clocks already say so.
     const turnEndedMs = now - live.turnSince;
     const quietMs = now - Math.max(live.turnSince, live.lastOutputAt ?? 0);
-    const idleMs = quietMs > Math.min(REAP_IDLE_MS(), REAP_CHAT_IDLE_MS()) ? now - lastActivityAt(live) : quietMs;
+    const limits = reapIdleLimits(live);
+    const idleMs = quietMs > Math.min(limits.autonomous, limits.chat) ? now - lastActivityAt(live) : quietMs;
     // A turn that ended on `run_in_background` leaves the CLI waiting for the
     // job's completion notice and emitting nothing: that is not idleness (the
     // coder killed twice at 10 min while its test suite was passing, 12/10).
     // Counted from the end of the turn, like `backgroundCheckedFor`: output that
     // stopped this reading would leave a count of 0 behind for the eviction.
-    const probed = autonomous && turnEndedMs > BG_PROBE_AFTER_MS();
+    const probed = autonomous && turnEndedMs > bgProbeAfterMs(live);
     const background = probed ? backgroundProcesses(live, processTable) : [];
     live.backgroundCount = background.length;
     // An unreadable table (a mission with a baseline but no table) tells
     // nothing: eviction keeps off it, the idle reap falls back to its old rule.
     if (probed && (processTable?.length || !live.cliBaselinePids)) live.backgroundCheckedFor = live.turnSince;
-    if (idleMs > REAP_IDLE_MS() && autonomous) {
+    if (idleMs > limits.autonomous && autonomous) {
       if (background.length > 0 && turnEndedMs <= REAP_BG_MS()) {
         if (live.backgroundSparedFor !== live.turnSince) {
           live.backgroundSparedFor = live.turnSince;
@@ -6102,7 +6126,7 @@ export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = 
     // Killing the process loses NOTHING: the provider session stays on disk
     // and the user's next message re-spawns with `--resume` on it
     // (SpawnOptions.explicitResume undefined = the agent's latest session).
-    if (idleMs > REAP_CHAT_IDLE_MS()) {
+    if (idleMs > limits.chat) {
       console.log(`[reaper] chat ${m.id.slice(0, 8)} (${m.agent_name}) idle ${Math.round(idleMs / 60000)} min → SIGTERM (session resumable)`);
       live.terminationIntent = 'idle';
       try { live.handle.stop(); } catch { /* already dead */ }
@@ -6168,7 +6192,7 @@ async function reapSweep(): Promise<void> {
   const now = Date.now();
   let table: ProcessEntry[] | undefined;
   for (const live of running.values()) {
-    if (live.turnActive || !live.cliBaselinePids || now - live.turnSince <= BG_PROBE_AFTER_MS()) continue;
+    if (live.turnActive || !live.cliBaselinePids || now - live.turnSince <= bgProbeAfterMs(live)) continue;
     table = await readTable().catch(() => undefined);
     break;
   }
