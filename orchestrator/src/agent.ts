@@ -5741,12 +5741,18 @@ export function holdsWorkerSlot(live: Pick<RunningAgent, 'fence'>): boolean {
   return live.fence?.state === 'fenced' && live.fence.mechanism === 'windows-account';
 }
 
-/** The idle times after which the reaper stops a mission's process: shorter in a worker slot. */
-export function reapIdleLimits(live: Pick<RunningAgent, 'fence'>): { autonomous: number; chat: number } {
+/**
+ * The idle times after which the reaper stops a mission's process: shorter in a worker slot,
+ * where a finished CLI gives its slot back as soon as its work is done (Kreislauf 3,
+ * 2026-12-01: a finished worker and an idle chat held two of three slots, the review waited).
+ * A chat only when its backend resumes the session, since stopping it must lose nothing.
+ */
+export function reapIdleLimits(live: Pick<RunningAgent, 'fence'> & { backend?: { name: string } }): { autonomous: number; chat: number } {
   if (!holdsWorkerSlot(live)) return { autonomous: REAP_IDLE_MS(), chat: REAP_CHAT_IDLE_MS() };
+  const resumable = live.backend ? backendMetadata(live.backend.name).sessionResumable : true;
   return {
     autonomous: Math.min(REAP_IDLE_MS(), REAP_SLOT_IDLE_MS()),
-    chat: Math.min(REAP_CHAT_IDLE_MS(), REAP_SLOT_CHAT_IDLE_MS()),
+    chat: resumable ? Math.min(REAP_CHAT_IDLE_MS(), REAP_SLOT_CHAT_IDLE_MS()) : REAP_CHAT_IDLE_MS(),
   };
 }
 
@@ -5763,17 +5769,18 @@ export function setProcessTableReaderForTest(reader: (() => Promise<ProcessEntry
 /**
  * Remembers what the CLI runs for its own sake, at `system:init`: its MCP
  * servers are spawned by then and none of the mission's own work is, since
- * the first turn only just began. Only autonomous missions are looked at (the
- * only ones the idle reap concerns), which also spares a chat the cost of a
- * table read (a PowerShell call on Windows). Best effort: no baseline simply
- * means the reaper sees no background work, as before.
+ * the first turn only just began. Autonomous missions are looked at, and a chat
+ * only in a worker slot, where it is stopped soon after its turn and its own job
+ * must keep it alive; any other chat is spared the cost of a table read (a
+ * PowerShell call on Windows). Best effort: no baseline simply means the reaper
+ * sees no background work, as before.
  */
 async function captureCliBaseline(agent: RunningAgent): Promise<void> {
   const pid = agent.handle.pid;
   if (!pid || agent.cliBaselinePids) return;
   try {
     const m = dbApi.getMission(agent.missionId);
-    if (!m || !isAutonomousMission(m)) return;
+    if (!m || !(isAutonomousMission(m) || holdsWorkerSlot(agent))) return;
     const table = await readTable();
     if (agent.handle.gone() || agent.cliBaselinePids || table.length === 0) return;
     agent.cliPid = cliProcessPid(table, pid, getHost().platform);
@@ -5967,6 +5974,12 @@ export function forgetRunningMissionsForTest(): void {
   running.clear();
 }
 
+/** Tests: puts a live mission in a Windows worker slot, as a fenced launch there would. */
+export function setWorkerSlotFenceForTest(missionId: string): void {
+  const live = running.get(missionId);
+  if (live) live.fence = { state: 'fenced', mechanism: 'windows-account' } as RunningAgent['fence'];
+}
+
 export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = Date.now()): void {
   let orphaned = 0, idled = 0, hung = 0;
   for (const m of dbApi.listRunningMissions()) {
@@ -6087,7 +6100,9 @@ export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = 
     // coder killed twice at 10 min while its test suite was passing, 12/10).
     // Counted from the end of the turn, like `backgroundCheckedFor`: output that
     // stopped this reading would leave a count of 0 behind for the eviction.
-    const probed = autonomous && turnEndedMs > bgProbeAfterMs(live);
+    // A chat in a worker slot is looked at too: it gives its slot back soon after its turn.
+    const slotted = holdsWorkerSlot(live);
+    const probed = (autonomous || slotted) && turnEndedMs > bgProbeAfterMs(live);
     const background = probed ? backgroundProcesses(live, processTable) : [];
     live.backgroundCount = background.length;
     // An unreadable table (a mission with a baseline but no table) tells
@@ -6127,7 +6142,14 @@ export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = 
     // and the user's next message re-spawns with `--resume` on it
     // (SpawnOptions.explicitResume undefined = the agent's latest session).
     if (idleMs > limits.chat) {
-      console.log(`[reaper] chat ${m.id.slice(0, 8)} (${m.agent_name}) idle ${Math.round(idleMs / 60000)} min → SIGTERM (session resumable)`);
+      // In a worker slot the chat goes once all its work is done: not before the background
+      // look of this idle period, not while a job of its own runs or a question waits.
+      if (slotted && limits.chat < REAP_CHAT_IDLE_MS()) {
+        if (live.backgroundCheckedFor !== live.turnSince) continue;
+        if (background.length > 0 && turnEndedMs <= REAP_BG_MS()) continue;
+        if (missionHasPendingPermission(m.id)) continue;
+      }
+      console.log(`[reaper] chat ${m.id.slice(0, 8)} (${m.agent_name}) idle ${Math.round(idleMs / 1000)} s → SIGTERM (session resumable)`);
       live.terminationIntent = 'idle';
       try { live.handle.stop(); } catch { /* already dead */ }
       idled++;
@@ -6199,21 +6221,43 @@ async function reapSweep(): Promise<void> {
   reapStaleMissions(table);
 }
 
+let reaperSweeping = false;
+let reaperRunning = false;
+
+/** One guarded sweep: a slow table read must not stack sweeps. */
+function runReapSweep(): void {
+  if (reaperSweeping) return;
+  reaperSweeping = true;
+  void reapSweep()
+    .catch((err: unknown) => { console.error('[reaper] error:', (err as Error).message); })
+    .finally(() => { reaperSweeping = false; });
+}
+
+/** Delay of the extra sweep after a turn in a worker slot: just past its shortest idle time. */
+const SLOT_SWEEP_MARGIN_MS = 1_000;
+
+/**
+ * A turn in a worker slot ended: sweep once its short idle time has passed, so the slot comes
+ * back within seconds instead of at the next interval sweep (up to a minute later). Only while
+ * the reaper runs; the sweep applies every usual rule (background job, pending question).
+ */
+function scheduleSlotSweep(live: RunningAgent): void {
+  if (!reaperRunning || !holdsWorkerSlot(live)) return;
+  const limits = reapIdleLimits(live);
+  const first = Math.min(limits.autonomous, limits.chat) + SLOT_SWEEP_MARGIN_MS;
+  // A second look: a last event written just after the result pushes the idle mark back.
+  for (const at of [first, first + 5_000]) setTimeout(runReapSweep, at).unref?.();
+}
+
 export function startReaper(intervalMs = REAP_INTERVAL_MS()): () => void {
   trackPendingPermissions(); // idempotent — already registered when the module loaded
-  let sweeping = false;
-  const timer = setInterval(() => {
-    if (sweeping) return; // a slow table read must not stack sweeps
-    sweeping = true;
-    void reapSweep()
-      .catch((err: unknown) => { console.error('[reaper] error:', (err as Error).message); })
-      .finally(() => { sweeping = false; });
-  }, intervalMs);
+  reaperRunning = true;
+  const timer = setInterval(runReapSweep, intervalMs);
   console.log(
     `[reaper] started (interval=${intervalMs}ms, idle=${REAP_IDLE_MS()}ms, hung=${REAP_HUNG_TURN_MS()}ms, turn_max=${REAP_TURN_MAX_MS()}ms, ` +
     `cap_global=${GLOBAL_MAX_LIVE()}, load_threshold=${(LOAD_THRESHOLD_PER_CPU() * CPU_COUNT).toFixed(1)}/${CPU_COUNT}cpu)`,
   );
-  return () => clearInterval(timer);
+  return () => { clearInterval(timer); reaperRunning = false; };
 }
 
 export type AgentSummary = {
@@ -8389,6 +8433,8 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     agent.turnActive = false;
     const turnStartedAt = agent.turnSince;
     agent.turnSince = Date.now();
+    // In a worker slot the slot comes back once the work is done, not at the next interval sweep.
+    scheduleSlotSweep(agent);
     if (agent.turnOpenedByTimon) agent.budgetSince = agent.turnSince;
     agent.turnOpenedByTimon = false;
     // Keep the usage key while a Timon replay of this turn is still owed.

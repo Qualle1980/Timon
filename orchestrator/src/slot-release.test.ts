@@ -24,12 +24,12 @@ const slotted = { fence: { state: 'fenced', mechanism: 'windows-account' } } as 
 const landlock = { fence: { state: 'fenced', mechanism: 'landlock' } } as never;
 const unfenced = { fence: { state: 'unfenced', warning: null, tampered: false } } as never;
 
-test('a CLI in a Windows worker slot is reaped after the short slot idle times (wrong: a finished worker keeps its slot 10 min, a chat 1 h)', () => {
+test('a CLI in a Windows worker slot is reaped after the short slot idle times (wrong: a finished worker keeps its slot 10 min, a chat 1 h; 2026-12-01 Kreislauf 3: seconds, once the work is done)', () => {
   assert.equal(holdsWorkerSlot(slotted), true);
   assert.equal(holdsWorkerSlot(landlock), false);
   assert.equal(holdsWorkerSlot(unfenced), false);
   assert.equal(holdsWorkerSlot({ fence: null } as never), false);
-  assert.deepEqual(reapIdleLimits(slotted), { autonomous: 60_000, chat: 600_000 });
+  assert.deepEqual(reapIdleLimits(slotted), { autonomous: 5_000, chat: 5_000 });
 });
 
 test('a CLI outside a worker slot keeps the usual idle times (wrong: every mission on Linux or macOS is reaped after a minute)', () => {
