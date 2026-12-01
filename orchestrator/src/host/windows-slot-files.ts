@@ -135,6 +135,13 @@ export const WINDOWS_ACCOUNT_MISSION_ENV: readonly string[] = Object.freeze([
 const SLOT_OWN_SIGN_IN: ReadonlySet<string> = new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_SECURESTORAGE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN']);
 
 /**
+ * The one name of `SLOT_OWN_SIGN_IN` the daemon itself may set: to the
+ * mission's own folder in the slot (`host.isolation.windows.claudeHome:
+ * 'mission'`), never to a value a provider or the operator handed it.
+ */
+const SLOT_CONFIG_DIR_ENV: ReadonlySet<string> = new Set(['CLAUDE_CONFIG_DIR']);
+
+/**
  * The home a provider sets for its CLI (`HOME`, next to `USERPROFILE` and
  * `APPDATA`, which the wire contract never sends): a private one keeps the
  * operator's own `~\.claude` from a CLI that reads it uninvited. In a slot the
@@ -215,6 +222,8 @@ export type SlotLaunchInput = {
    * are published even when no argument names one.
    */
   readonly scripts?: boolean;
+  /** The CLI keeps its configuration in the mission's own folder: `env` names it `dir`. */
+  readonly configDir?: { readonly env: string; readonly dir: string };
 };
 
 export type SlotLaunchPlan = {
@@ -404,6 +413,15 @@ export function prepareSlotLaunch(
       );
     }
     provider[name] = value;
+  }
+  // Set after the provider's own names are dropped: only the folder the daemon made for the mission gets through.
+  if (input.configDir) {
+    const { env: name, dir } = input.configDir;
+    const own = win32.join(root, 'missions', input.missionId, 'home');
+    if (!SLOT_CONFIG_DIR_ENV.has(name.toUpperCase()) || !under(dir, own) || fold(dir) === fold(own) || !slotCanRead(dir, reach)) {
+      throw new SlotLaunchRefusal(`the configuration folder of this launch cannot be named ${name}=${dir} in the worker slot ${slot.id}`, 'report this launch; it is a bug of the daemon');
+    }
+    provider[name] = normalizeWinPath(dir);
   }
   const mission = Object.fromEntries(WINDOWS_ACCOUNT_MISSION_ENV.flatMap((name) => {
     const value = input.env[name];

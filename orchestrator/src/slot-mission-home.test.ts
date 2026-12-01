@@ -27,14 +27,17 @@ const REACH: SlotReach = { slot: SLOT, systemDrive: 'C:', timonHome: HOME, binDi
 const dirOf = (plugin: string, mission = MISSION): string => `${W1}\\missions\\${mission}\\home\\${plugin}`;
 
 /** A worker fence that makes every folder it is asked for in w1, and says what it was asked. */
-function host(over: { fenced?: boolean; perMission?: readonly string[] } = {}) {
+function host(over: { fenced?: boolean; perMission?: readonly string[]; claudeHome?: 'profile' | 'mission'; dirs?: readonly string[] } = {}) {
   const asked: Array<[string, string, string]> = [];
+  const warnings: string[] = [];
+  const dirs = new Set((over.dirs ?? []).map((dir) => dir.toUpperCase()));
   const tidied: string[] = [];
   let fenced = over.fenced ?? true;
   const fence = {
     missionHome(missionId: string, pluginId: string, mode: 'find' | 'open'): WinfenceMissionHome | null {
       asked.push([missionId, pluginId, mode]);
-      return mode === 'open' ? { slot: SLOT, dir: dirOf(pluginId, missionId), reach: REACH, cacheDir: `${W1}\\cache\\provider-cache` } : null;
+      const site = { slot: SLOT, dir: dirOf(pluginId, missionId), reach: REACH, cacheDir: `${W1}\\cache\\provider-cache` };
+      return mode === 'open' || dirs.has(site.dir.toUpperCase()) ? site : null;
     },
     missionHomes: () => [{ slot: SLOT, missionId: MISSION, pluginId: 'provider-codex', dir: dirOf('provider-codex') }],
     tidyMissionHomes: (missionId: string) => { tidied.push(missionId); },
@@ -44,11 +47,13 @@ function host(over: { fenced?: boolean; perMission?: readonly string[] } = {}) {
     fenced: () => fenced,
     perMission: (backend) => (over.perMission ?? ['codex', 'grok', 'codex@work']).includes(backend),
     operatorProfile: () => OPERATOR,
-    describe: (backend) => ({ provider: backend === 'grok' ? 'Grok (xAI)' : 'Codex (GPT)', signInCommand: `${backend} login` }),
+    describe: (backend) => ({ provider: backend === 'grok' ? 'Grok (xAI)' : backend.startsWith('claude') ? 'Claude Code' : 'Codex (GPT)', signInCommand: `${backend} login` }),
     fetchesAccountConnectors: (backend) => backend === 'claude' || backend === 'kimi',
-    warn: () => {},
+    claudeHome: () => over.claudeHome ?? 'profile',
+    isDir: (path) => dirs.has(path.toUpperCase()),
+    warn: (line) => { warnings.push(line); },
   });
-  return { homes, asked, tidied, setFenced: (value: boolean) => { fenced = value; } };
+  return { homes, asked, tidied, warnings, setFenced: (value: boolean) => { fenced = value; } };
 }
 
 const launchOf = (pluginId: string, backend: string, missionId = MISSION) => ({ pluginId, missionId, backend, credentialDirs: [`.${backend.split('@')[0]}`] });
@@ -160,4 +165,65 @@ test('P16d-11: a launch as a worker account on a CLI that fetches its account\'s
   // The fence is off or not ready: the launch runs as the operator, with the operator's own connectors, as before.
   setFenced(false);
   assert.equal(homes.cutsAccountConnectors('claude'), false);
+});
+
+/* ── C0: a claude mission's own config folder (`host.isolation.windows.claudeHome`) ── */
+
+const CLAUDE_SIGN_IN = { name: '.credentials.json', profilePath: '.claude\\.credentials.json', provider: 'Claude Code', signInCommand: 'claude login' };
+const OTHER = 'bbbbbbbb-0000-4000-8000-00000000000b';
+
+test('C0: with claudeHome left at profile a claude launch opens nothing in the slot (wrong: the switch, off by default, still moves claude out of the slot profile)', () => {
+  const { homes, asked } = host();
+  homes.begin(MISSION, null);
+  assert.equal(homes.placement.open(launchOf('provider-claude', 'claude')), null);
+  assert.equal(homes.launchHome(MISSION), undefined);
+  assert.deepEqual(asked, []);
+});
+
+test('C0: with claudeHome mission a new claude mission gets its own folder, the slot\'s .credentials.json and its config variable (wrong: every claude mission of a slot shares one transcript folder in the slot profile)', () => {
+  const { homes } = host({ claudeHome: 'mission' });
+  homes.begin(MISSION, null);
+  const site = homes.placement.open(launchOf('provider-claude', 'claude'))!;
+  assert.equal(site.path, dirOf('provider-claude'));
+  const home = homes.launchHome(MISSION)!;
+  assert.equal(home.dir, dirOf('provider-claude'));
+  assert.deepEqual(home.signIns, [CLAUDE_SIGN_IN]);
+  assert.equal(home.configDir?.env, 'CLAUDE_CONFIG_DIR');
+  assert.deepEqual(home.configDir?.seed.map((file) => [file.name, JSON.parse(file.text)]), [['settings.json', { cleanupPeriodDays: 3650 }]]);
+  assert.equal(JSON.stringify(home).includes('ahmad'), false, 'no path of the operator is handed on');
+
+  // A second mission on the same slot: its own folder.
+  homes.begin(OTHER, null);
+  homes.placement.open(launchOf('provider-claude', 'claude', OTHER));
+  assert.equal(homes.launchHome(OTHER)!.dir, dirOf('provider-claude', OTHER));
+  assert.notEqual(homes.launchHome(OTHER)!.dir, homes.launchHome(MISSION)!.dir);
+
+  // Codex is unchanged: no config variable, only what it asked to link.
+  const third = 'cccccccc-0000-4000-8000-00000000000c';
+  homes.begin(third, null);
+  homes.placement.open(launchOf('provider-codex', 'codex', third));
+  assert.deepEqual(homes.launchHome(third), { dir: dirOf('provider-codex', third), signIns: [] });
+});
+
+test('C0: a claude mission begun on the slot profile keeps it after the switch, said once; one whose folder holds its sessions resumes there (wrong: --resume looks in an empty mission folder and the conversation is lost)', () => {
+  const { homes, warnings } = host({ claudeHome: 'mission', dirs: [dirOf('provider-claude', OTHER), `${dirOf('provider-claude', OTHER)}\\projects`] });
+  homes.begin(MISSION, 'session-1');
+  assert.equal(homes.placement.open(launchOf('provider-claude', 'claude')), null);
+  assert.equal(homes.launchHome(MISSION), undefined);
+  homes.begin(MISSION, 'session-1');
+  homes.placement.open(launchOf('provider-claude', 'claude'));
+  assert.deepEqual(warnings.filter((line) => line.includes('keeps the slot profile')), [
+    `[fence] claude mission ${MISSION.slice(0, 8)} keeps the slot profile (started before claudeHome=mission)`,
+  ]);
+
+  homes.begin(OTHER, 'session-2');
+  assert.equal(homes.placement.open(launchOf('provider-claude', 'claude', OTHER))!.path, dirOf('provider-claude', OTHER));
+  assert.equal(homes.launchHome(OTHER)!.configDir?.env, 'CLAUDE_CONFIG_DIR');
+});
+
+test('C0: a claude subscription account is unchanged by the switch (wrong: claude@work is refused, or moved into a mission folder without its own sign-in)', () => {
+  const { homes, asked } = host({ claudeHome: 'mission' });
+  homes.begin(MISSION, null);
+  assert.equal(homes.placement.open(launchOf('provider-claude', 'claude@work')), null);
+  assert.deepEqual(asked, []);
 });

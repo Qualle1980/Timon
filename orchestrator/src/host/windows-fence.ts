@@ -51,7 +51,7 @@ import {
 } from './windows-slot-files.js';
 import {
   exposeSlotSignIn, listSlotMissionHomes, openSlotMissionHome, slotMissionHomeDir, slotMissionHomeRoot, slotsByMissionPrefix, slotsHoldingMission,
-  tidySlotMissionHomes, type SlotMissionHome,
+  seedSlotMissionHome, tidySlotMissionHomes, type SlotMissionHome,
 } from './windows-slot-home.js';
 import { missionPrefixOfUnit, slotChoiceHook, slotLaunchHook } from './windows-slot-launch.js';
 import { createSlotRuntime, type RuntimeAcl } from './windows-slot-runtime.js';
@@ -72,7 +72,14 @@ export type WindowsAccountSettings = {
   readonly maxProcesses: number;
   /** Absent: `allow`. What a mission bound to no slot does when only slots holding other missions' folders are free. */
   readonly shareSlots?: 'allow' | 'wait' | undefined;
+  /** Absent: `profile`. Where a fenced Claude mission keeps its configuration (`windowsClaudeHome`). */
+  readonly claudeHome?: 'profile' | 'mission' | undefined;
 };
+
+/** `host.isolation.windows.claudeHome` as the daemon acts on it: absent is today's `profile`. */
+export function windowsClaudeHome(settings: Pick<WindowsAccountSettings, 'claudeHome'>): 'profile' | 'mission' {
+  return settings.claudeHome ?? 'profile';
+}
 
 /** What one run of the hull answered. `error`: it could not be started at all. */
 export type HullRun = { readonly status: number | null; readonly stdout: string; readonly stderr: string; readonly error?: string };
@@ -944,8 +951,12 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
             );
           }
           for (const signIn of binding.home.signIns) exposeSlotSignIn({ ...signIn, home: binding.home.dir }, reach, slotFs, fileExists, warn);
+          if (binding.home.configDir) seedSlotMissionHome(binding.home.dir, binding.home.configDir.seed, slotFs);
         }
-        const plan = prepareSlotLaunch({ ...binding, args: launch.run.args, scripts: holders.length > 0 || binding.home !== undefined }, reach, slotFs, warn);
+        const configDir = binding.home?.configDir ? { env: binding.home.configDir.env, dir: binding.home.dir } : undefined;
+        const plan = prepareSlotLaunch({
+          ...binding, args: launch.run.args, scripts: holders.length > 0 || binding.home !== undefined, ...(configDir ? { configDir } : {}),
+        }, reach, slotFs, warn);
         launch.inDir = plan.inDir;
         // The mission's names win over the daemon's own environment, whatever their case; the fence's own win over both.
         const { env: childEnv } = winfenceEnv(launch.run.env, { names: Object.keys(launch.run.env), prefixes: [] }, { ...plan.env, ...WINDOWS_ACCOUNT_FIXED_ENV });

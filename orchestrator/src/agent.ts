@@ -2522,7 +2522,7 @@ async function spawnMissionProcess(
   // A backend that keeps its sessions in a folder per mission gets that folder inside the mission's
   // Windows worker slot while it builds its command (P16d-10, `slot-mission-home.ts`). A folder
   // that cannot be made there refuses the launch with its sentence, like any slot refusal.
-  beginSlotLaunch(missionId);
+  beginSlotLaunch(missionId, spawnOpts.resumeSession);
   let spec: SpawnResult;
   try {
     spec = await buildSealedSpawn(backend, spawnOpts, seal);

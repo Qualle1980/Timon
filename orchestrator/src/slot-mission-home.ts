@@ -19,13 +19,15 @@
  *
  * A backend that keeps no session there (claude: its sessions are in the slot
  * account's own profile) is untouched: the few files it names are copied into
- * `in\` at each launch (P16d-9).
+ * `in\` at each launch (P16d-9). With `host.isolation.windows.claudeHome: 'mission'` a claude
+ * mission gets a folder too, which becomes its account folder (`CLAUDE_CONFIG_DIR`).
  *
  * Decided before the provider builds its command, so before the launch has
  * its slot: the folder is made in the slot the launch is about to take, and
  * the mission runs there from then on. A launch that ends up outside that
  * slot is refused (`agent.ts`), never run on a folder it cannot use.
  */
+import { lstatSync } from 'node:fs';
 import { win32 } from 'node:path';
 import { backendMetadata } from './backends/index.js';
 import { baseBackendId, isAccountInstanceId } from './backends/instance-id.js';
@@ -38,12 +40,25 @@ import { config } from './config/load.js';
 import { getHost } from './host/index.js';
 import type { FenceLaunchHome } from './host/types.js';
 import { normalizeWinPath } from './host/windows-fence-contract.js';
-import type { WindowsAccountFence, WinfenceMissionHome } from './host/windows-fence.js';
+import { windowsClaudeHome, type WindowsAccountFence, type WinfenceMissionHome } from './host/windows-fence.js';
 import { SlotLaunchRefusal } from './host/windows-slot-files.js';
 import { slotMcpServers, slotProfileText } from './host/windows-slot-home.js';
 import { hostFenceStatus } from './resources.js';
 
 type SignIn = FenceLaunchHome['signIns'][number];
+
+/**
+ * Claude with `host.isolation.windows.claudeHome: 'mission'`. Its sessions are global to the
+ * account folder (`sessionStore: 'global'`), so in a slot every claude mission shared the slot
+ * profile's `projects\` and could read the others' transcripts. The mission's own folder becomes
+ * that account folder instead (`CLAUDE_CONFIG_DIR`), with the slot's sign-in linked into it like
+ * codex's `auth.json`, and a `settings.json` that keeps Claude from deleting the transcripts of a
+ * mission Timon still keeps (its own cleanup defaults to 30 days; 0 is refused).
+ */
+const CLAUDE_BACKEND = 'claude';
+const CLAUDE_CONFIG_ENV = 'CLAUDE_CONFIG_DIR';
+const CLAUDE_SIGN_IN = { name: '.credentials.json', profilePath: win32.join('.claude', '.credentials.json') };
+const CLAUDE_SEED = Object.freeze([{ name: 'settings.json', text: `${JSON.stringify({ cleanupPeriodDays: 3650 }, null, 2)}\n` }]);
 
 
 export type SlotHomeDeps = {
@@ -62,6 +77,10 @@ export type SlotHomeDeps = {
    * (claude: the claude.ai connectors), and can be launched with Timon's servers only.
    */
   fetchesAccountConnectors(backend: string): boolean;
+  /** `host.isolation.windows.claudeHome`: whether a fenced claude mission gets an account folder of its own. */
+  claudeHome(): 'profile' | 'mission';
+  /** Whether `path` is a folder, as the daemon sees it. */
+  isDir(path: string): boolean;
   warn(line: string): void;
 };
 
@@ -89,13 +108,20 @@ const daemonDeps: SlotHomeDeps = {
     return profile !== undefined && Object.hasOwn(BUILTIN_DECLARATIONS, profile.dialect)
       && BUILTIN_DECLARATIONS[profile.dialect]?.accountConnectors === true && backendRunsOnlyMissionMcp(profile.id);
   },
+  claudeHome: () => windowsClaudeHome(config().host.isolation.windows),
+  isDir(path) {
+    try { return lstatSync(path).isDirectory(); } catch { return false; }
+  },
   warn: (line) => console.warn(line),
 };
 
 export type SlotHomes = {
   readonly placement: MissionScratchPlacement;
-  /** A launch of the mission begins: what an earlier launch opened no longer counts for this one. */
-  begin(missionId: string): void;
+  /**
+   * A launch of the mission begins: what an earlier launch opened no longer counts for this one.
+   * `resumeSession`: the CLI session the launch resumes, if any.
+   */
+  begin(missionId: string, resumeSession?: string | null): void;
   /** The folder this launch opened in a slot and the sign-ins to settle there, for `HostFence.bind`; undefined: none. */
   launchHome(missionId: string): FenceLaunchHome | undefined;
   /** The MCP servers of the launch as its slot can start them; as they are when the mission keeps no folder in a slot. */
@@ -121,9 +147,32 @@ export function createSlotHomes(deps: SlotHomeDeps): SlotHomes {
    */
   const armed = new Set<string>();
   /** What each mission's launch in progress opened: at most one folder, its plugin's. */
-  const launches = new Map<string, WinfenceMissionHome & { pluginId: string }>();
+  const launches = new Map<string, WinfenceMissionHome & { pluginId: string; configDir: boolean }>();
   /** The sign-ins asked for in a folder, by folder: kept across launches, a provider asks once per folder. */
   const signIns = new Map<string, SignIn[]>();
+  /** Whether each armed launch resumes a CLI session. */
+  const resuming = new Map<string, boolean>();
+  /** The claude missions already said to keep the slot profile: said once each. */
+  const keptProfile = new Set<string>();
+
+  /** A claude launch that gets an account folder of its own; never an account instance, whose sign-in is in the Timon home. */
+  const ownsConfigDir = (backend: string): boolean =>
+    deps.claudeHome() === 'mission' && !isAccountInstanceId(backend) && baseBackendId(backend) === CLAUDE_BACKEND;
+
+  /**
+   * A claude mission that resumes a session but has no `projects\` in its own folder began on the
+   * slot profile (before the switch): its transcript is there, so it stays there. Not migrated.
+   */
+  const keepsSlotProfile = (fence: NonNullable<ReturnType<SlotHomeDeps['fence']>>, pluginId: string, missionId: string): boolean => {
+    if (!resuming.get(missionId)) return false;
+    const found = fence.missionHome(missionId, pluginId, 'find');
+    if (found && deps.isDir(win32.join(found.dir, 'projects'))) return false;
+    if (!keptProfile.has(missionId)) {
+      keptProfile.add(missionId);
+      deps.warn(`[fence] claude mission ${missionId.slice(0, 8)} keeps the slot profile (started before claudeHome=mission)`);
+    }
+    return true;
+  };
 
   /** Where a sign-in file the provider named lies in a profile: as in the operator's, else in the provider's declared folder. */
   const profilePathOf = (source: string, credentialDirs: readonly string[]): string | null => {
@@ -142,7 +191,10 @@ export function createSlotHomes(deps: SlotHomeDeps): SlotHomes {
     const known = launches.get(input.missionId);
     if (known && known.pluginId === input.pluginId) return known;
     const fence = deps.fence();
-    if (!armed.has(input.missionId) || !fence || !deps.fenced() || !deps.perMission(input.backend)) return null;
+    if (!armed.has(input.missionId) || !fence || !deps.fenced()) return null;
+    const configDir = !deps.perMission(input.backend) && ownsConfigDir(input.backend);
+    if (!deps.perMission(input.backend) && !configDir) return null;
+    if (configDir && keepsSlotProfile(fence, input.pluginId, input.missionId)) return null;
     if (isAccountInstanceId(input.backend)) {
       throw new SlotLaunchRefusal(
         `the subscription account of ${input.backend} keeps its sign-in in the Timon home, which a worker slot cannot read`,
@@ -151,8 +203,14 @@ export function createSlotHomes(deps: SlotHomeDeps): SlotHomes {
     }
     const home = fence.missionHome(input.missionId, input.pluginId, 'open');
     if (!home) return null;
-    const launch = { ...home, pluginId: input.pluginId };
+    const launch = { ...home, pluginId: input.pluginId, configDir };
     launches.set(input.missionId, launch);
+    if (configDir) {
+      // The daemon asks for the slot's own sign-in itself: the provider writes no account folder of its own here.
+      const { provider, signInCommand } = deps.describe(input.backend);
+      const wanted = (signIns.get(home.dir) ?? []).filter((entry) => entry.name !== CLAUDE_SIGN_IN.name);
+      signIns.set(home.dir, [...wanted, { ...CLAUDE_SIGN_IN, provider, ...(signInCommand ? { signInCommand } : {}) }]);
+    }
     return launch;
   };
 
@@ -194,19 +252,24 @@ export function createSlotHomes(deps: SlotHomeDeps): SlotHomes {
       if (gone) signIns.delete(gone.dir);
       launches.delete(missionId);
       armed.delete(missionId);
+      resuming.delete(missionId);
+      keptProfile.delete(missionId);
       deps.fence()?.tidyMissionHomes(missionId);
     },
   };
 
   return {
     placement,
-    begin(missionId) {
+    begin(missionId, resumeSession) {
       launches.delete(missionId);
       armed.add(missionId);
+      resuming.set(missionId, typeof resumeSession === 'string' && resumeSession !== '');
     },
     launchHome(missionId) {
       const home = launches.get(missionId);
-      return home ? { dir: home.dir, signIns: signIns.get(home.dir) ?? [] } : undefined;
+      if (!home) return undefined;
+      const out = { dir: home.dir, signIns: signIns.get(home.dir) ?? [] };
+      return home.configDir ? { ...out, configDir: { env: CLAUDE_CONFIG_ENV, seed: CLAUDE_SEED } } : out;
     },
     mcpServers(launch, servers) {
       const home = open(launch);
@@ -228,8 +291,8 @@ const slotHomes = createSlotHomes(daemonDeps);
 setMissionScratchPlacement(slotHomes.placement);
 
 /** A launch of the mission begins (`agent.ts`, before the provider builds its command). */
-export function beginSlotLaunch(missionId: string): void {
-  slotHomes.begin(missionId);
+export function beginSlotLaunch(missionId: string, resumeSession?: string | null): void {
+  slotHomes.begin(missionId, resumeSession);
 }
 
 /** What the mission's launch in progress opened inside its worker slot, for the fence's `bind`. */
