@@ -23,7 +23,7 @@
 import { accessSync, constants, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { fenceAccess, type FencePolicy } from './host/isolation.js';
+import { fenceAccess, isRefusedTimonEntry, type FencePolicy } from './host/isolation.js';
 import type { FenceMechanism } from './host/types.js';
 import type { FenceGrantOffer } from './fence-grant.js';
 
@@ -53,13 +53,15 @@ export type FenceRefusal = {
   missionId: string;
   agent: string | null;
   backend: string;
-  /**
-   * The path lies in the Timon home, which no exception opens. At `launch` it
-   * is a defect of Timon (Timon itself handed the path to the CLI); at `run` it
-   * is the fence doing its job: the home's configuration, secrets and tokens
-   * are kept from missions on purpose.
-   */
+  /** The path lies in the Timon home, which no exception opens: a defect of Timon, unless `kept`. */
   timonHome: boolean;
+  /**
+   * The path is under an entry of the Timon home the fence refuses on purpose
+   * (`isRefusedTimonEntry`: configuration, secrets, tokens, databases). Met by a
+   * running turn, such a refusal is the protection working, not a defect; any
+   * other path of the home (a hole in the folders it reopens) still is one.
+   */
+  kept: boolean;
   /** Whether an exception may open it: never in the Timon home nor a credential folder. */
   grantable: boolean;
   /** Why the fence dropped its own grant on this path (a folder not made before the launch), when it did. */
@@ -330,6 +332,10 @@ export function fenceRefusal(input: {
   const real = realPathOf(path);
   const timonHomes = [resolve(input.timonHome), realPathOf(input.timonHome)];
   const inTimonHome = timonHomes.some((home) => contains(home, path) || contains(home, real));
+  const kept = timonHomes.some((home) => [path, real].some((candidate) => {
+    if (candidate === home || !contains(home, candidate)) return false;
+    return isRefusedTimonEntry(relative(home, candidate).split(sep)[0] ?? '');
+  }));
   const credential = input.policy.deny.some((denied) => contains(denied, path) || contains(denied, real));
   const userHome = resolve(input.home ?? homedir());
   const display = contains(userHome, path) ? join('~', relative(userHome, path)) : path;
@@ -343,6 +349,7 @@ export function fenceRefusal(input: {
     agent: input.agent,
     backend: input.backend,
     timonHome: inTimonHome,
+    kept,
     grantable: !inTimonHome && !credential,
     dropped: input.dropped ?? null,
     setting: FENCE_SETTING,
@@ -369,15 +376,16 @@ export function fenceRefusalMessage(refusal: FenceRefusal): string {
   const when = refusal.stage === 'launch' ? 'Mission not started: the' : 'The';
   const head = `${when} mission fence (${fenceMechanismName(refusal.mechanism)}) does not let this mission ${verb} ${refusal.display}, which its ${refusal.backend} CLI needs`;
   const dropped = refusal.dropped ? ` (${refusal.dropped} when the fence was computed)` : '';
-  // Only a path Timon itself hands the CLI at launch is its defect. One a turn met while running
-  // (`timon doctor` reading the configuration) is the protection working: turning it off is no fix.
-  if (refusal.timonHome && refusal.stage === 'launch') {
-    return `${head}${dropped}. This is a defect of Timon, not of your setup: please report it. `
-      + 'Workaround: Settings › System › Security, set Mission isolation to Off, then start the mission again.';
-  }
-  if (refusal.timonHome) {
+  // A running turn that meets an entry the fence refuses on purpose (`timon doctor` reading the
+  // configuration) is the protection working: turning it off is no fix. Anything else of the home
+  // (at launch, or a hole in the folders it reopens) is a defect of Timon.
+  if (refusal.timonHome && refusal.stage === 'run' && refusal.kept) {
     return `${head}${dropped}. This is intended: the fence always keeps Timon's own files (its configuration, `
       + 'secrets and tokens) from missions; nothing needs to change.';
+  }
+  if (refusal.timonHome) {
+    return `${head}${dropped}. This is a defect of Timon, not of your setup: please report it. `
+      + 'Workaround: Settings › System › Security, set Mission isolation to Off, then start the mission again.';
   }
   if (!refusal.grantable) {
     return `${head}${dropped}. The fence always keeps this folder from missions (credentials, or a path `

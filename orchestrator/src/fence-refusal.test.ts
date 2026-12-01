@@ -119,20 +119,33 @@ test('the structured refusal: Timon home and credentials are never grantable, th
   assert.equal(inHome.grantable, false);
   assert.equal(inHome.display, join('~', '.timon', 'daemon-token'));
   // Met by a turn while running (`timon doctor --report` in a mission): the protection working, not a defect.
+  assert.equal(inHome.kept, true);
   assert.match(fenceRefusalMessage(inHome), /This is intended/);
   assert.match(fenceRefusalMessage(inHome), /Seatbelt/);
-  const config = fenceRefusalMessage(fenceRefusal({ ...base, path: join(TH, 'timon.config.json'), access: 'read' }));
+  const configRefusal = fenceRefusal({ ...base, path: join(TH, 'timon.config.json'), access: 'read' });
+  assert.equal(configRefusal.kept, true);
+  const config = fenceRefusalMessage(configRefusal);
   assert.match(config, /read ~\/\.timon\/timon\.config\.json/);
   assert.match(config, /keeps Timon's own files/);
   assert.doesNotMatch(config, /defect of Timon|Off/, 'never offers to turn the fence off');
-  // Handed to the CLI by Timon at launch: a defect, with the workaround.
-  const atLaunch = fenceRefusalMessage(fenceRefusal({ ...base, stage: 'launch', path: join(TH, 'run', 'x.toml'), access: 'read' }));
-  assert.match(atLaunch, /Mission not started/);
-  assert.match(atLaunch, /defect of Timon/);
-  assert.match(atLaunch, /Mission isolation to Off/);
+  assert.equal(fenceRefusal({ ...base, path: join(TH, 'timon.config.json.bak-1'), access: 'read' }).kept, true, 'a copy a prefix catches');
+  // A hole in the folders the fence reopens, met while running: still a defect of Timon.
+  const hole = fenceRefusal({ ...base, path: join(TH, 'provider-runs', 'x', 'y'), access: 'write' });
+  assert.equal(hole.timonHome, true);
+  assert.equal(hole.kept, false);
+  assert.match(fenceRefusalMessage(hole), /defect of Timon/);
+  assert.match(fenceRefusalMessage(hole), /Mission isolation to Off/);
+  // Handed to the CLI by Timon at launch: a defect, with the workaround, even on an entry kept on purpose.
+  for (const path of [join(TH, 'run', 'x.toml'), join(TH, 'secrets.env')]) {
+    const atLaunch = fenceRefusalMessage(fenceRefusal({ ...base, stage: 'launch', path, access: 'read' }));
+    assert.match(atLaunch, /Mission not started/);
+    assert.match(atLaunch, /defect of Timon/);
+    assert.match(atLaunch, /Mission isolation to Off/);
+  }
   const ssh = fenceRefusal({ ...base, path: join(HOME, '.ssh', 'id_ed25519'), access: 'read' });
   assert.equal(ssh.timonHome, false);
   assert.equal(ssh.grantable, false, 'a credential folder stays closed');
+  assert.equal(ssh.kept, false);
   assert.match(fenceRefusalMessage(ssh), /always keeps this folder from missions/);
   const cache = fenceRefusal({ ...base, path: join(HOME, '.cache', 'tool'), access: 'write' });
   assert.equal(cache.grantable, true);

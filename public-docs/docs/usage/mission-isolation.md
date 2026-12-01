@@ -89,7 +89,8 @@ When the fence keeps a mission from a path its command-line tool needs, the chat
 What to do depends on the path:
 
 - **A path inside Timon's data folder, before the mission starts**: Timon itself handed it to the tool, so it is a defect of Timon, not of your setup. Please report it. Until it is fixed, setting the **Mode** to **Off** lets missions run, without the protection. A path an agent only names in its denied tools (`Read(~/.timon/secrets.env)`) is not one: the tool never opens it, and the mission starts.
-- **A path inside Timon's data folder, during a turn**: the protection is working. The fence always keeps Timon's configuration, secrets and tokens from missions, for instance when an agent runs `timon doctor --report`. Nothing needs to change, and turning the fence off is not the answer.
+- **Timon's configuration, secrets, tokens or databases, during a turn**: the protection is working. The fence always keeps them from missions, for instance when an agent runs `timon doctor --report`. Nothing needs to change, and turning the fence off is not the answer.
+- **Any other path inside Timon's data folder, during a turn**: it is a defect of Timon too, with the same workaround as above. Please report it.
 - **A folder of your home**: the chat offers it in a card instead of a notice, described below. You can also add it to the agent's [extra folders](#an-agents-extra-folders), or as writable for the agent under **Exceptions**. Either applies from the next mission: the fence of a running mission does not change.
 - **A credential folder** (`~/.ssh`, other tools' sign-ins, or a path of `host.isolation.deny`): the fence always keeps it from missions, and no exception opens it.
 
