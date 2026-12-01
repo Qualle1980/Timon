@@ -30,7 +30,7 @@ export type EgressHost = {
   failures: number;
 };
 
-export type EgressProxyState = { mode: 'log' | 'off'; listening: boolean };
+export type EgressProxyState = { mode: 'log' | 'off' | 'allow'; listening: boolean };
 
 export type MissionEgress = {
   mission_id: string;
