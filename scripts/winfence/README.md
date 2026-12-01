@@ -114,9 +114,13 @@ sentence when a slot has none.
 | claude | `<profile>\.local\bin\claude.exe` | `.local\bin\claude.exe` |
 | grok | `<profile>\.grok\bin\grok.exe` | `.grok\bin\grok.exe` |
 | codex | the native build inside the npm package (`…\vendor\<target>`) | `.local\codex\` (whole folder: `bin\codex.exe`, `codex-path\rg.exe`, `codex-resources`) |
+| codex-standalone | `<profile>\AppData\Local\Programs\OpenAI\Codex\bin` (when `codex.exe` is there) | `AppData\Local\Programs\OpenAI\Codex\bin` |
 
-The codex copy is the native build, not the npm launcher: the worker broker
-starts no `.cmd`, and the build needs no Node.
+The npm codex copy is the native build, not the npm launcher: the worker broker
+starts no `.cmd`, and the build needs no Node. The standalone row is the OpenAI
+Codex app under Local Programs; a missing install is skipped. After the copy
+list the script prints a version line for each of `codex` and `codex-standalone`
+(`operator=` and each slot, with `(behind)` / `(ok)` when both parse).
 
 ```powershell
 # Preview: lists every file with its SHA-256 and what would happen (copy / update / unchanged).
