@@ -69,6 +69,8 @@ export type WindowsAccountSettings = {
   readonly job: boolean;
   readonly jobMemoryMb: number | null;
   readonly maxProcesses: number;
+  /** Absent: `allow`. What a mission bound to no slot does when only slots holding other missions' folders are free. */
+  readonly shareSlots?: 'allow' | 'wait' | undefined;
 };
 
 /** What one run of the hull answered. `error`: it could not be started at all. */
@@ -769,7 +771,22 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         // A mission bound to no slot leaves the slots that hold other missions' folders to them while another is free.
         const spared = new Set(only ? [] : homes.others.map((s) => s.id));
         let grant = deps.slots.acquire(requestId, (id) => usable(id) && !spared.has(id));
-        if (!grant.ok && spared.size > 0) grant = deps.slots.acquire(requestId, usable);
+        if (!grant.ok && spared.size > 0) {
+          // Every slot account is shared by the missions it runs: a mission placed beside another's
+          // folder can read and change it. Never silent: `wait` holds it back, `allow` says so.
+          const shared = [...spared].sort().join(', ');
+          if (deps.settings().shareSlots === 'wait') {
+            throw new SlotLaunchRefusal(
+              `every worker slot this mission could use holds the folders of other missions (${shared}), and host.isolation.windows.shareSlots is "wait"`,
+              'the mission waits until a slot without other missions\' folders is free; set host.isolation.windows.shareSlots to "allow" to run it beside them',
+              true,
+            );
+          }
+          grant = deps.slots.acquire(requestId, usable);
+          if (grant.ok) {
+            warn(`[winfence] ${requestId} runs in the worker slot ${grant.slot} beside the folders of other missions (host.isolation.windows.shareSlots: allow): the slot account can reach them`);
+          }
+        }
         if (!grant.ok) {
           if (home && grant.code === 'slot_busy') {
             throw new SlotLaunchRefusal(

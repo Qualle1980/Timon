@@ -180,6 +180,12 @@ export const WindowsJobSchema = z.object({
   slots: z.array(z.enum(['w1', 'w2', 'w3'])).min(1).max(3).refine((s) => new Set(s).size === s.length, 'each slot once')
     .optional().describe("Worker slots (accounts) the Windows worker fence may run missions in."),
   /**
+   * A slot account is shared by every mission it runs, so a mission placed in a slot that holds
+   * another mission's folder can reach that folder. Optional rather than defaulted, like `enabled`:
+   * absent reads as `allow`, today's behaviour, now with a warning in the daemon log.
+   */
+  shareSlots: z.enum(['allow', 'wait']).optional().describe("When only worker slots holding other missions' folders are free: allow runs the mission there with a warning in the log (the default), wait holds it back until a slot without them is free."),
+  /**
    * The budget for the sum of the worker jobs' commit limits (`jobMemoryMb`
    * each), read by the admission through the `windows-slots` source (P16d-3).
    * Optional, no default: absent, the commitments are reported but not capped.
