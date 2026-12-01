@@ -156,6 +156,21 @@ test('the diagnostic names what the fence leaves open: unix sockets, writable pa
   assert.equal(open.message, "enforced (landlock ABI 6): missions cannot read Timon's private files.");
   assert.match(open.gaps[0] ?? '', /^unix sockets allowed for every mission/);
 
+  // Windows worker account: the shared slot account, the full slot token and the network are named.
+  const winReady = { state: 'ready', binary: 'C:/x/timon-winfence.exe', abi: 0, seccomp: false } as const;
+  const win = (mode?: 'off' | 'log') => missionIsolationReport(isoInput({
+    status: winReady, mechanism: 'windows-account', platform: 'win32',
+    isolation: mode ? { ...ISO_DEFAULTS, egress: { ...TimonConfigSchema.parse({}).host.isolation.egress, mode } } : ISO_DEFAULTS,
+  })).report;
+  const winOff = win();
+  assert.equal(winOff.enforced, true);
+  assert.equal(winOff.gaps.length, 3);
+  assert.match(winOff.gaps[0] ?? '', /^shared account per slot:/);
+  assert.match(winOff.gaps[1] ?? '', /^agent holds the full slot token:/);
+  assert.match(winOff.gaps[2] ?? '', /^network open:/);
+  assert.match(win('log').gaps[2] ?? '', /^network only logged:/);
+  assert.deepEqual(win('off').gaps, winOff.gaps);
+
   // Unfenced, the gaps are moot: the warning already says a mission reaches everything.
   const none = missionIsolationReport(isoInput({ status: { state: 'unsupported', reason: 'kernel without Landlock', abi: 0 }, isolation: { ...ISO_DEFAULTS, unixSockets: 'allow' } })).report;
   assert.deepEqual(none.gaps, []);
