@@ -164,10 +164,10 @@ const published = (fs: SlotFs): string => `${RUNTIME}\\${runtimeScripts(BIN, fs)
 const hull = (): HullRun => ({ status: 0, stdout: 'status state=ready running=0 known=0 write-guard=off\n', stderr: '' });
 
 /** The fence of the made-up machine, with the slot allocator a daemon gives it. A job is empty as soon as its launch is released. */
-function fenceOn(fs: FakeFs, warnings: string[] = []): { fence: WindowsAccountFence; slots: ReturnType<typeof createWindowsSlots> } {
-  const slots = createWindowsSlots({ settings: () => SETTINGS, jobState: () => 'empty' });
+function fenceOn(fs: FakeFs, warnings: string[] = [], settings: WindowsAccountSettings = SETTINGS): { fence: WindowsAccountFence; slots: ReturnType<typeof createWindowsSlots> } {
+  const slots = createWindowsSlots({ settings: () => settings, jobState: () => 'empty' });
   const fence = createWindowsAccountFence({
-    settings: () => SETTINGS, timonHome: () => HOME, readManifest: () => MANIFEST, readBinding: () => BINDING,
+    settings: () => settings, timonHome: () => HOME, readManifest: () => MANIFEST, readBinding: () => BINDING,
     sha256File: () => 'a'.repeat(64), runHull: () => hull(),
     env: () => ({ PATH: 'C:\\Windows\\System32;C:\\Program Files\\nodejs', SystemRoot: 'C:\\Windows', USERPROFILE: OPERATOR, TIMON_HOME: HOME }),
     protectedPaths: () => PROTECTED, windowsBuild: () => '26100',
@@ -420,6 +420,29 @@ test('a mission whose slot is taken waits for it with a sentence, to a person to
   assert.throws(() => fence.bind(stray, { missionId: MISSION, env: launchEnv(), providerEnv: { GROK_HOME: home.dir }, home: { dir: home.dir, signIns: [] } }),
     (err: unknown) => err instanceof SlotLaunchRefusal && /keeps its own folder in the worker slot w1, and this launch got w2/.test(err.reason));
   assert.equal(slots.snapshot().slots.every((s) => s.phase === 'free'), true, 'nothing was launched: the slot is free at once');
+});
+
+test('a mission placed beside another mission\'s folder is never silent: allow warns, wait holds it back as slot_busy (wrong: the second grab takes the shared slot without a trace)', () => {
+  for (const mode of ['allow', 'wait'] as const) {
+    const fs = machine();
+    const warnings: string[] = [];
+    const { fence, slots } = fenceOn(fs, warnings, { ...SETTINGS, shareSlots: mode });
+    assert.equal(fence.missionHome(MISSION, GROK_PLUGIN, 'open')!.slot.id, 'w1');
+    const a = request(OTHER);
+    fence.wrap({} as never, NODE, [], a); // w2: w1 holds MISSION's folder
+    assert.deepEqual(warnings.filter((w) => w.includes('beside the folders')), [], `${mode}: a free slot without folders is taken silently`);
+    const b = request('cccccccc-0000-4000-8000-00000000000c');
+    if (mode === 'allow') {
+      fence.wrap({} as never, NODE, [], b);
+      assert.deepEqual(slots.snapshot().slots.map((s) => s.phase), ['busy', 'busy']);
+      assert.equal(warnings.filter((w) => /runs in the worker slot w1 beside the folders of other missions/.test(w)).length, 1);
+    } else {
+      assert.throws(() => fence.wrap({} as never, NODE, [], b),
+        (err: unknown) => err instanceof SlotLaunchRefusal && err.busy && /holds the folders of other missions \(w1\)/.test(err.reason) && /shareSlots/.test(err.nextStep));
+      assert.equal(existsSync(b), false);
+      assert.equal(slots.snapshot().slots.find((s) => s.id === 'w1')!.phase, 'free', 'wait: the shared slot is not taken');
+    }
+  }
 });
 
 test('a slot that is not signed in to codex refuses the launch with the command, and the operator\'s sign-in never stands in (wrong: Ahmad\'s auth.json is copied into the slot, or codex starts signed out and answers 401)', () => {
