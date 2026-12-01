@@ -7474,11 +7474,20 @@ export const dbApi = {
       // The trace is an index, never a reason to fail mission finalisation.
       // A terminal mission cannot keep a running span (§12.3), but an I/O
       // failure here must not prevent its lifecycle event from being emitted.
+      //
+      // Idle release after a clean turn keeps interrupted_reason `killed` for
+      // the dispatcher, but the work was delivered: close leftover open spans
+      // as `ok` so trace_get does not paint finished work as interrupted. A
+      // death signal found in the stream (rate_limit, …) still wins below and
+      // closes them `interrupted`.
       try {
+        const releasedClean =
+          (getMissionStmt.get(id) as MissionRow | undefined)?.released_after_turn === 1
+          && effectiveReason === 'killed';
         dbApi.closeOpenSpans(
           id,
-          status === 'completed' && effectiveReason === null ? 'ok' : 'interrupted',
-          effectiveReason,
+          (status === 'completed' && effectiveReason === null) || releasedClean ? 'ok' : 'interrupted',
+          releasedClean ? null : effectiveReason,
         );
       } catch (err) {
         console.warn(`[trace:${id.slice(0, 8)}] could not close open spans: ${(err as Error).message}`);
