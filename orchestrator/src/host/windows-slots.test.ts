@@ -361,8 +361,30 @@ test('a slot its broker locked takes out that slot only, and a lock of any slot 
     setSlotChoiceHook(null);
   }
 
-  // Only w2 locked: before, the probe never asked w2. Now an unbound mission avoids it.
+  // The broker of w1 is reset and answers ready: the daemon keeps w1 locked (S4) until the operator unlocks it.
   locked.clear();
+  const reset = make();
+  const held = fencePolicyFile(TH, 'locked-held');
+  setSlotChoiceHook((file) => file === held ? { only: 'w1' } : {});
+  try {
+    assert.throws(() => reset.wrap({} as never, 'C:\\Tools\\node.exe', [], held), (err: Error & { nextStep?: string }) => {
+      assert.match(err.message, /worker slot w1 is locked: the daemon keeps this slot locked since /);
+      assert.match(String(err.nextStep ?? err.message), /timon doctor --unlock-slot w1/);
+      return true;
+    });
+  } finally {
+    setSlotChoiceHook(null);
+  }
+  assert.equal(reset.unlockSlot('w1'), true);
+  const unlocked = fencePolicyFile(TH, 'locked-unlocked');
+  setSlotChoiceHook((file) => file === unlocked ? { only: 'w1' } : {});
+  try {
+    assert.equal(pipe(reset.wrap({} as never, 'C:\\Tools\\node.exe', [], unlocked).args), 'timon-winfence-w1');
+  } finally {
+    setSlotChoiceHook(null);
+  }
+
+  // Only w2 locked: before, the probe never asked w2. Now an unbound mission avoids it.
   locked.add('timon-winfence-w2');
   const second = make();
   assert.equal(second.probe().available, true);
