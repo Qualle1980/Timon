@@ -432,7 +432,8 @@ export type MissionIsolationInput = {
   /** The host's fence mechanism; null on an OS without one. */
   mechanism: FenceMechanism | null;
   platform: NodeJS.Platform;
-  isolation: Pick<TimonConfig['host']['isolation'], 'unixSockets' | 'writable' | 'exceptions'>;
+  isolation: Pick<TimonConfig['host']['isolation'], 'unixSockets' | 'writable' | 'exceptions'>
+    & Partial<Pick<TimonConfig['host']['isolation'], 'egress'>>;
   launcher: string | null;
   maskedPaths: number;
 };
@@ -450,6 +451,23 @@ function noFenceReason(platform: NodeJS.Platform, status: FenceStatus): string {
 }
 
 /**
+ * The Windows worker-account fence separates missions from the operator's
+ * account, not from each other or from the slot itself: the account is shared
+ * by every mission that runs in the slot, and the agent holds the slot's full
+ * token (it can write the slot profile, its CLI copies and HKCU). Said here so
+ * the report never reads as more separation than there is.
+ */
+function windowsAccountGaps(egressMode: string): string[] {
+  const gaps = [
+    'shared account per slot: every mission that runs in a worker slot uses the same Windows account, so a mission can read and change what an earlier mission left in that slot.',
+    "agent holds the full slot token: a mission can write the slot's profile, its CLI copies and its registry hive (HKCU), which later missions in the slot run with.",
+  ];
+  if (egressMode === 'off') gaps.push('network open: no egress proxy (host.isolation.egress.mode is "off"), a mission connects anywhere and nothing is recorded.');
+  else if (egressMode === 'log') gaps.push('network only logged: the egress proxy records connections but blocks none (host.isolation.egress.mode is "log").');
+  return gaps;
+}
+
+/**
  * What the fence leaves open, one line each. Only meaningful while missions
  * are fenced: an unfenced mission reaches everything and the warning says so.
  */
@@ -460,6 +478,7 @@ function fenceGaps(input: MissionIsolationInput, mechanism: FenceMechanism, abi:
     gaps.push(`partial: kernel ABI ${abi} — a mission can send signals to processes outside its fence (ABI ${LANDLOCK_SIGNAL_SCOPE_ABI} confines them).`);
   }
   const iso = input.isolation;
+  if (mechanism === 'windows-account') gaps.push(...windowsAccountGaps(iso.egress?.mode ?? 'off'));
   if (iso.unixSockets === 'allow') {
     gaps.push('unix sockets allowed for every mission (host.isolation.unixSockets): a mission reaches Docker, ssh-agent and the session bus, which act outside the fence.');
   }
