@@ -321,7 +321,10 @@ export function voiceContextParts(context: unknown): PromptPart[] {
       `<voice_conversation>`,
       text,
       `</voice_conversation>`,
-      `The user is talking to you by voice through a voice assistant, which reads your answer aloud in short form. Lead with the essential answer in a few plain sentences; code, lists and details stay in the chat.`,
+      // Only the lead before the first list, table or code block is spoken (app,
+      // `spokenAnswer`): in the live test of 2026-12-02 answers opened on markdown
+      // and asked back about mis-heard words as if they were typed.
+      `The user is talking to you by voice through a voice assistant, which reads your answer aloud in short form. Lead with the essential answer in one to three plain spoken sentences, without markdown, code, paths or lists: only that lead is read aloud. Code, lists and details may follow in the chat. The request is a speech transcription: if it looks garbled or cut off, answer what was clearly meant or ask one short question back.`,
     ].join('\n'),
   }];
 }
