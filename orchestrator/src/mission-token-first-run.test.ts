@@ -73,9 +73,9 @@ function call(method: string, path: string, caller: Caller, body?: unknown, base
 }
 
 let seq = 0;
-function ask() {
+function ask(command = 'rm -rf build') {
   const toolUseId = `tu-${++seq}`;
-  const decision = requestPermission({ mission_id: 'm-first', agent: 'timon.coder', tool_name: 'Bash', input: { command: 'rm -rf build' }, tool_use_id: toolUseId });
+  const decision = requestPermission({ mission_id: 'm-first', agent: 'timon.coder', tool_name: 'Bash', input: { command }, tool_use_id: toolUseId });
   const card = listPending('m-first').find((p) => p.tool_use_id === toolUseId);
   assert.ok(card, 'the card is pending');
   return { decision, card };
@@ -123,10 +123,18 @@ test.describe('a mission launched before the first account', { concurrency: fals
     assert.equal((await decision).behavior, 'deny');
   });
 
-  test('the operator (daemon-token) still allows', async () => {
-    const { card, decision } = ask();
+  test('the operator (daemon-token) still allows an ordinary card', async () => {
+    const { card, decision } = ask('npm run build');
     assert.equal((await call('POST', `/api/permissions/${card.id}/resolve`, operator, { behavior: 'allow' })).status, 200);
     assert.equal((await decision).behavior, 'allow');
+  });
+
+  test('the operator (daemon-token) cannot allow a person-only card (a deletion), and may deny it', async () => {
+    const { card, decision } = ask('rm -rf build');
+    assert.equal((await call('POST', `/api/permissions/${card.id}/resolve`, operator, { behavior: 'allow' })).status, 403);
+    assert.ok(stillPending(card.id), 'the card still waits');
+    assert.equal((await call('POST', `/api/permissions/${card.id}/resolve`, operator, { behavior: 'deny' })).status, 200);
+    assert.equal((await decision).behavior, 'deny');
   });
 
   test('is not the operator: no setup token for it', async () => {
