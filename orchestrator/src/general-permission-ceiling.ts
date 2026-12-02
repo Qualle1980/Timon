@@ -22,6 +22,38 @@ export function generalPermissionMode<T extends string | null | undefined>(mode:
   return UNASKED.has(canonicalPermissionMode(mode)) ? GENERAL_MODE_CEILING : mode;
 }
 
+/**
+ * Channels that start work on someone's behalf rather than a conversation with
+ * the user (the same list `fenced-landing.ts` routes to the worker slots).
+ */
+export const WORK_CHANNELS = ['dispatcher', 'agent', 'routine', 'workflow', 'wake', 'librarian', 'fork', 'system'] as const;
+
+export type ConversationRow = {
+  agent_name: string;
+  parent_mission_id: string | null;
+  task_id: string | null;
+  routine_id: string | null;
+  workflow_run_id: string | null;
+  source_channel: string | null;
+};
+
+/**
+ * Whether `row` is the user's own conversation with the main agent (the
+ * General). Read from the row alone: importing `fenced-landing.ts` here would
+ * install its Windows slot hooks in every process that loads `agent.ts`.
+ */
+export function mainConversationRow(row: ConversationRow | undefined | null, mainAgent: () => string | null | undefined): boolean {
+  if (!row) return false;
+  if (row.parent_mission_id || row.task_id || row.routine_id || row.workflow_run_id) return false;
+  if (row.source_channel && (WORK_CHANNELS as readonly string[]).includes(row.source_channel)) return false;
+  // Asked last and only for a conversation: resolving the main agent reads
+  // every agent's config, and one unreadable config must not stop a task's
+  // launch (dispatcher-admission.test.ts).
+  let name: string | null | undefined;
+  try { name = mainAgent(); } catch { return false; }
+  return !!name && row.agent_name.toLowerCase() === name.toLowerCase();
+}
+
 /** Whether a selector may offer `mode` on the General's conversation. */
 export function generalMayRunIn(mode: string): boolean {
   return !UNASKED.has(canonicalPermissionMode(mode));

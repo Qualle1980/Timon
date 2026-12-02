@@ -13,8 +13,8 @@ import { loadConfig, type AgentConfig } from './agent-config.js';
 import { defaultBackendName } from './backends/index.js';
 import { catalogBackend, supportedPermissionModesOf } from './backends/catalog.js';
 import { canonicalPermissionMode, effectiveLevel, permissionModeRefusal, type OverrideAuthority } from './users/privileged-overrides.js';
-import { generalMayRunIn, generalPermissionMode } from './general-permission-ceiling.js';
-import { mainAgentConversation } from './fenced-landing.js';
+import { generalMayRunIn, generalPermissionMode, mainConversationRow } from './general-permission-ceiling.js';
+import { mainAgentName } from './main-agent.js';
 
 /**
  * The rungs a selector offers, lowest first. `dontAsk` stays out: it refuses
@@ -84,7 +84,7 @@ export function missionPermissionState(
   const supported = supportedPermissionModesOf(backend);
   // The General's conversation is held below bypass at launch (`agent.ts`): the
   // selector shows the level it really runs in and does not offer the one it never would.
-  const general = generalStore.isGeneralMission(missionId) || mainAgentConversation(missionId);
+  const general = generalStore.isGeneralMission(missionId) || mainConversationRow(mission, mainAgentName);
   return {
     // The same rounding the permission ceiling applies: showing the label
     // would name a level the sandbox does not have (a tester read
