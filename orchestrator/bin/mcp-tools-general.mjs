@@ -59,7 +59,8 @@ export const tools = [
   {
     name: 'general_memory_check',
     title: 'Search memory for a plan',
-    description: 'The daemon searches the memory as your agent reads it and stores queries and hits as the plan\'s memory evidence. 0 hits is a recorded empty finding.',
+    description: 'The daemon searches the memory as your agent reads it and stores queries and hits as the plan\'s memory evidence. 0 hits is a recorded empty finding. '
+      + 'A vault hit carries a `trust` status; `agent` = written by an agent or by Timon and reviewed by nobody: unverified, not the person\'s word.',
     inputSchema: { type: 'object', properties: { planId, queries }, required: ['planId', 'queries'], additionalProperties: false },
   },
   {

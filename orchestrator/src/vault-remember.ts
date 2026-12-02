@@ -1,9 +1,11 @@
 /**
  * Immediate vault write for the General: one new Markdown note in the inbox,
  * no approval card. Never overwrites, moves or deletes; never leaves the vault.
+ * Every note is recorded as agent-written first, so a search reports it as
+ * `agent` (unreviewed) and not as a person's.
  */
 import { existsSync } from 'node:fs';
-import { VaultError, atomicWrite, resolveVaultNote, scanForSecrets } from './vault.js';
+import { VaultError, atomicWrite, recordAgentWrite, resolveVaultNote, scanForSecrets } from './vault.js';
 
 export const REMEMBER_DIR = '90-Inbox/TIMON';
 
@@ -140,6 +142,8 @@ export function rememberNote(root: string, input: RememberInput, by: string | nu
   if (existsSync(abs)) {
     throw new VaultError('path_invalid', 'a note with that name already exists; nothing was written');
   }
+  // The record first: no person reviewed this text, whoever is named in `by`.
+  recordAgentWrite(rel, body);
   atomicWrite(abs, body);
   return { path: rel, created, kind };
 }
