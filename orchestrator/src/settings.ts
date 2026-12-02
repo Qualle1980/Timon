@@ -777,6 +777,9 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_GEMINI_LIVE_ENABLED', type: 'bool', default: false, group: 'Voice', owner: '@timon/gemini-live',
     label: 'Gemini Live conversation mode',
     description: "Adds a live voice conversation button to the chat composer and lets the General's screen speak with Gemini's voice. Uses the GEMINI_API_KEY secret, billed by Google." },
+  { key: 'TIMON_GEMINI_LIVE_VOICE', type: 'string', default: '', group: 'Voice', owner: '@timon/gemini-live',
+    label: 'Gemini Live voice',
+    description: "One of Gemini's prebuilt voices (Puck, Kore, Charon …). Empty or unknown = Google's default voice. Applies from the next conversation." },
 ];
 
 const BY_KEY = new Map(SETTINGS.map((d) => [d.key, d]));

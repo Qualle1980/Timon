@@ -41,7 +41,9 @@ export const ECHO_TAIL_MS = 300;
 export const DELEGATION_SETTLE_MS = 300;
 export const DELEGATE_FUNCTION = 'delegate';
 
-const SPEAK_INSTRUCTION = 'Say the following text aloud exactly as written, word for word, adding nothing and leaving nothing out:';
+// Word-for-word dictation made the voice stiff (live test 2026-12-02): the answer is spoken as
+// Gemini's own words instead, every fact kept and nothing added.
+const SPEAK_INSTRUCTION = 'Say the following answer aloud in natural, fluent, conversational speech, as if it were your own words, in its language. Keep every fact, name, number and date; add nothing and leave nothing out; never read markdown symbols aloud:';
 const DELEGATE_ACK = 'Timon is working on it. Stay silent until its answer arrives.';
 
 /** A read-out never reported over gets this long, plus a little per character, before the reader moves on. */
@@ -50,8 +52,6 @@ function speakTimeoutMs(text: string): number {
 }
 
 export interface GeminiSessionHooks {
-  /** The General's ear: Gemini's own audio is dropped, only `speak()` read-outs play. */
-  muted?: boolean;
   clock?: () => number;
   /** A timer; returns its cancel. */
   schedule?: (fn: () => void, ms: number) => () => void;
@@ -92,6 +92,8 @@ export class GeminiSessionCore {
   private playingUntil = 0;
   private micOn = true;
   private speech: Speech | null = null;
+  /** Read-outs waiting for the current one to finish. */
+  private queue: Array<{ text: string; done: () => void }> = [];
   private closed = false;
 
   constructor(hooks: GeminiSessionHooks) {
@@ -134,12 +136,13 @@ export class GeminiSessionCore {
     switch (event.type) {
       case 'session.close':
         this.closed = true;
+        this.queue = [];
         this.dropSpeech();
         this.hooks.close();
         this.schedule(() => this.emit({ type: 'session.closed' }), 0);
         return;
       case 'session.commentary.append':
-        if (content) this.sayExactly(content);
+        if (content) this.speak(content, () => undefined);
         return;
       case 'session.thinking.append':
         if (content) this.hooks.sendServer({ realtimeInput: { text: `${GEMINI_NOTE_MARKER} ${content}` } });
@@ -161,18 +164,20 @@ export class GeminiSessionCore {
     if (!on && !this.closed) this.hooks.sendServer({ realtimeInput: { audioStreamEnd: true } });
   }
 
-  /** Reads `text` aloud with Gemini's voice, also when muted; `done` once it has played out. */
+  /**
+   * Reads `text` aloud with Gemini's voice; `done` once it has played out.
+   * While another read-out plays, it waits its turn: sent at once, it made
+   * Gemini drop the answer it was speaking (live test 2026-12-02).
+   */
   speak(text: string, done: () => void): void {
-    this.dropSpeech();
     if (this.closed) { done(); return; }
-    const speech: Speech = { done, heard: false, cancels: [] };
-    this.speech = speech;
-    speech.cancels.push(this.schedule(() => this.finishSpeech(speech), speakTimeoutMs(text)));
-    this.sayExactly(text);
+    if (this.speech) { this.queue.push({ text, done }); return; }
+    this.startSpeech(text, done);
   }
 
-  /** Stops a read-out at once; its `done` is never called. */
+  /** Stops the read-out at once and drops the waiting ones; their `done` is never called. */
   cancelSpeech(): void {
+    this.queue = [];
     if (!this.speech) return;
     this.dropSpeech();
     this.stopAudio();
@@ -181,10 +186,14 @@ export class GeminiSessionCore {
   /** The socket ended: nothing more will play. */
   shutdown(): void {
     this.closed = true;
+    this.queue = [];
     this.dropSpeech();
   }
 
-  private sayExactly(text: string): void {
+  private startSpeech(text: string, done: () => void): void {
+    const speech: Speech = { done, heard: false, cancels: [] };
+    this.speech = speech;
+    speech.cancels.push(this.schedule(() => this.finishSpeech(speech), speakTimeoutMs(text)));
     this.hooks.sendServer({ realtimeInput: { text: `${GEMINI_SPEAK_MARKER} ${SPEAK_INSTRUCTION}\n${text}` } });
   }
 
@@ -213,7 +222,10 @@ export class GeminiSessionCore {
   }
 
   private audio(data: string, mime: string | undefined): void {
-    if (this.hooks.muted && !this.speech) return;
+    // Gemini is only the voice of Timon's answers: what it says on its own
+    // (a translated tool acknowledgement, a `<no speech>` placeholder) is never
+    // played, on the chat as on the General's screen (live test 2026-12-02).
+    if (!this.speech) return;
     let pcm: Int16Array;
     try { pcm = base64ToPcm16(data); } catch { return; }
     if (pcm.length === 0) return;
@@ -254,6 +266,8 @@ export class GeminiSessionCore {
     speech.cancels.forEach((cancel) => cancel());
     this.speech = null;
     speech.done();
+    const next = this.queue.shift();
+    if (next && !this.closed) this.startSpeech(next.text, next.done);
   }
 
   private dropSpeech(): void {

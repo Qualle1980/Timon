@@ -23,6 +23,7 @@ const { registerRoutes: registerUserRoutes } = await import('../users/routes.js'
 const { registerRoutes: registerSecretRoutes } = await import('../secrets-vault/routes.js');
 const {
   registerRoutes, GEMINI_LIVE_SECRET, GEMINI_LIVE_SETTING, GEMINI_LIVE_MODEL, DELEGATE_TOOL, buildSetup,
+  GEMINI_LIVE_VOICES, geminiLiveVoice,
 } = await import('./routes.js');
 const { setSetting } = await import('../../settings.js');
 const { SESSION_COOKIE } = await import('../../users/session.js');
@@ -100,7 +101,9 @@ test('the token stays shut while the setting is off, then while the key is missi
 
   assert.deepEqual(setSetting(GEMINI_LIVE_SETTING, '1'), { ok: true });
   const status = await call('GET', '/api/gemini-live/status', { cookie: admin });
-  assert.deepEqual(status.json, { enabled: true, hasKey: false, secretName: 'GEMINI_API_KEY', model: 'gemini-3.8-live' });
+  assert.deepEqual(status.json, {
+    enabled: true, hasKey: false, secretName: 'GEMINI_API_KEY', model: 'gemini-3.8-live', voice: null, voices: GEMINI_LIVE_VOICES,
+  });
 
   const noKey = await call('POST', '/api/gemini-live/token', { cookie: admin, body: {} });
   assert.equal(noKey.status, 409);
@@ -166,6 +169,19 @@ test('the chat setup delegates every request through one non-blocking function',
   assert.match(chat, /never answer/i);
   assert.match(chat, /call `delegate`/);
   assert.match(chat, /\[TIMON-ANSWER\]/);
+});
+
+test('a chosen voice is locked into the setup; an unknown or empty one keeps Google\'s default', () => {
+  assert.equal(geminiLiveVoice('kore'), 'Kore');
+  assert.equal(geminiLiveVoice(' Puck '), 'Puck');
+  assert.equal(geminiLiveVoice('Darth'), null);
+  assert.equal(geminiLiveVoice(''), null);
+  assert.equal(GEMINI_LIVE_VOICES.length, 30);
+  assert.deepEqual(buildSetup({ mode: 'chat' }, 'Kore').generationConfig, {
+    responseModalities: ['AUDIO'],
+    speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } },
+  });
+  assert.deepEqual(buildSetup({ mode: 'general' }).generationConfig, { responseModalities: ['AUDIO'] });
 });
 
 test('the General setup has no function at all and stays silent', () => {

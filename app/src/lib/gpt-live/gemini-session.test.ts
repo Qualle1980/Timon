@@ -26,7 +26,7 @@ type Harness = {
 };
 
 /** A fake clock with its own timers, so delays run in order without waiting. */
-function harness(opts: { muted?: boolean } = {}): Harness {
+function harness(): Harness {
   const now = { ms: 1_000_000 };
   const timers: Array<{ at: number; fn: () => void; live: boolean }> = [];
   const h: Harness = {
@@ -50,7 +50,6 @@ function harness(opts: { muted?: boolean } = {}): Harness {
     },
   };
   h.core = new GeminiSessionCore({
-    muted: opts.muted,
     clock: () => now.ms,
     schedule: (fn, ms) => {
       const timer = { at: now.ms + ms, fn, live: true };
@@ -73,6 +72,11 @@ function audioPart(ms: number): Record<string, unknown> {
   return { inlineData: { mimeType: 'audio/pcm;rate=24000', data: pcm16ToBase64(pcm) } };
 }
 const micFrame = () => new Int16Array(1600).fill(500);
+/** A read-out in flight: Gemini's audio is played only for one. Its request leaves the wire empty. */
+function reading(h: Harness): void {
+  h.core.speak('Eine Antwort.', () => undefined);
+  h.wire.length = 0;
+}
 
 test('setupComplete opens the session; the transcriptions become the normalized deltas', () => {
   const h = harness();
@@ -115,16 +119,35 @@ test('an unknown function is answered with an error and never delegated', () => 
   assert.match(response.response.error ?? '', /unknown function/);
 });
 
-test('a relayed answer is said word for word; a thinking note is never spoken', () => {
+test('a relayed answer is spoken; a second one waits for the first; a thinking note is never spoken', () => {
   const h = harness();
+  const texts = () => h.wire.map((m) => (m as { realtimeInput: { text: string } }).realtimeInput.text);
   h.core.client({ type: 'session.commentary.append', delegation_id: 'fc_1', content: 'Morgen regnet es in Berlin.' });
   h.core.client({ type: 'session.commentary.append', delegation_id: null, content: 'Der Build ist fertig.' });
   h.core.client({ type: 'session.thinking.append', delegation_id: 'fc_1', content: 'No request was transcribed. Ask the user to repeat.' });
-  const texts = h.wire.map((m) => (m as { realtimeInput: { text: string } }).realtimeInput.text);
-  assert.ok(texts[0]!.startsWith(GEMINI_SPEAK_MARKER));
-  assert.ok(texts[0]!.endsWith('\nMorgen regnet es in Berlin.'));
-  assert.ok(texts[1]!.endsWith('\nDer Build ist fertig.'));
-  assert.ok(texts[2]!.startsWith(GEMINI_NOTE_MARKER));
+  assert.equal(texts().length, 2, 'the second answer is not sent while the first is spoken');
+  assert.ok(texts()[0]!.startsWith(GEMINI_SPEAK_MARKER));
+  assert.ok(texts()[0]!.endsWith('\nMorgen regnet es in Berlin.'));
+  assert.ok(texts()[1]!.startsWith(GEMINI_NOTE_MARKER));
+  server(h, { serverContent: { modelTurn: { parts: [audioPart(400)] } } });
+  server(h, { serverContent: { turnComplete: true } });
+  h.advance(400);
+  assert.equal(texts().length, 3, 'the waiting answer goes out once the first has played');
+  assert.ok(texts()[2]!.endsWith('\nDer Build ist fertig.'));
+});
+
+test('LIVE 2026-12-02: an answer arriving mid read-out never cuts it; cancel drops the waiting ones', () => {
+  const h = harness();
+  h.core.speak('Einen Moment, bitte.', () => undefined);
+  server(h, { serverContent: { modelTurn: { parts: [audioPart(1500)] } } });
+  h.core.client({ type: 'session.commentary.append', delegation_id: 'fc_1', content: 'Ramadan 2027 beginnt am 8. Februar.' });
+  assert.equal(h.stops, 0, 'nothing was cut off');
+  assert.equal(h.wire.length, 1, 'the answer waits');
+  h.core.speak('Noch etwas.', () => undefined);
+  h.core.cancelSpeech();
+  assert.equal(h.stops, 1);
+  h.advance(60_000);
+  assert.equal(h.wire.length, 1, 'cancelled: the waiting ones are never sent');
 });
 
 test('session.close closes the socket and reports session.closed', () => {
@@ -137,6 +160,7 @@ test('session.close closes the socket and reports session.closed', () => {
 
 test('model audio is decoded and played; interrupted stops the playback', () => {
   const h = harness();
+  reading(h);
   server(h, { serverContent: { modelTurn: { parts: [audioPart(100), { text: 'thought' }] } } });
   assert.equal(h.played.length, 1);
   assert.equal(h.played[0]!.length, 2400);
@@ -152,6 +176,7 @@ test('ECHO: the microphone is not sent while Gemini plays, nor during the tail a
   const sent = h.wire[0] as { realtimeInput: { audio: { mimeType: string; data: string } } };
   assert.equal(sent.realtimeInput.audio.mimeType, 'audio/pcm;rate=16000');
 
+  reading(h);
   server(h, { serverContent: { modelTurn: { parts: [audioPart(1000)] } } });
   server(h, { serverContent: { modelTurn: { parts: [audioPart(500)] } } });
   h.wire.length = 0;
@@ -167,6 +192,7 @@ test('ECHO: the microphone is not sent while Gemini plays, nor during the tail a
 
 test('ECHO: input transcripts heard during own playback are ignored, a real one after it counts', () => {
   const h = harness();
+  reading(h);
   server(h, { serverContent: { modelTurn: { parts: [audioPart(800)] } } });
   // The recorded failure: Gemini's own words come back as the user's.
   h.now.ms += 300;
@@ -181,6 +207,7 @@ test('ECHO: input transcripts heard during own playback are ignored, a real one 
 
 test('ECHO: an interruption ends the playback window at once, the tail still applies', () => {
   const h = harness();
+  reading(h);
   server(h, { serverContent: { modelTurn: { parts: [audioPart(5000)] } } });
   h.now.ms += 1000;
   server(h, { serverContent: { interrupted: true } });
@@ -204,8 +231,8 @@ test('a paused microphone sends nothing and ends the audio stream once', () => {
   assert.equal(h.wire.length, 2);
 });
 
-test('muted (the General): Gemini\'s own audio is dropped, a requested read-out is played and reports its end', () => {
-  const h = harness({ muted: true });
+test('Gemini\'s own audio is dropped (a translated ack, a placeholder), a requested read-out is played and reports its end', () => {
+  const h = harness();
   server(h, { serverContent: { modelTurn: { parts: [audioPart(200)] } } });
   server(h, { serverContent: { turnComplete: true } });
   assert.equal(h.played.length, 0, 'the ear never speaks on its own');
@@ -226,7 +253,7 @@ test('muted (the General): Gemini\'s own audio is dropped, a requested read-out 
 });
 
 test('a cancelled read-out stops the voice and never reports done', () => {
-  const h = harness({ muted: true });
+  const h = harness();
   let done = 0;
   h.core.speak('Ein langer Text.', () => { done += 1; });
   server(h, { serverContent: { modelTurn: { parts: [audioPart(3000)] } } });
@@ -238,7 +265,7 @@ test('a cancelled read-out stops the voice and never reports done', () => {
 });
 
 test('a read-out whose turn never completes still ends, so the reader is not stuck', () => {
-  const h = harness({ muted: true });
+  const h = harness();
   let done = 0;
   h.core.speak('Kurz.', () => { done += 1; });
   h.advance(30_000);

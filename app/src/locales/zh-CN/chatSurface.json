@@ -22,6 +22,7 @@
     "configSavedRespawn": "配置已保存 · 智能体将在下一条消息时重新启动",
     "killFailed": "无法停止任务会话：{status}",
     "noWrittenAnswer": "智能体已完成，但没有文字回复。",
+    "voiceWorking": "稍等，我来处理。",
     "requestExpired": "此请求已过期（协调器已重启或任务会话已结束）。",
     "resolveFailed": "无法处理此请求：{error}",
     "messageTag": {
