@@ -20,7 +20,8 @@ import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { config } from './config/load.js';
-import { generalStore, type TaskRow } from './db.js';
+import { db, generalStore, type TaskRow } from './db.js';
+import { mainAgentName } from './main-agent.js';
 import { getHost } from './host/index.js';
 import { createBaseBundle } from './host/windows-bundle.js';
 import { setGeneralMissionHook, setSlotChoiceHook, setSlotLaunchHook, type SlotChoice, type SlotLaunch } from './host/windows-slot-launch.js';
@@ -144,7 +145,39 @@ setSlotChoiceHook(fencedSlotChoice);
 export function fencedGeneralMission(missionIdOrPrefix: string): boolean {
   if (!windowsFenceOn()) return false;
   return generalStore.isGeneralMission(missionIdOrPrefix)
-    || (missionIdOrPrefix.length <= 8 && generalStore.isGeneralMissionPrefix(missionIdOrPrefix));
+    || (missionIdOrPrefix.length <= 8 && generalStore.isGeneralMissionPrefix(missionIdOrPrefix))
+    || mainAgentConversation(missionIdOrPrefix);
+}
+
+/**
+ * Channels that start work on someone's behalf rather than a conversation with the user: a task the
+ * dispatcher hands out, a sub-agent, a routine, a workflow node, a wake, the librarian, a fork, and the
+ * daemon's own placeholder rows (`system`). Their missions run in the worker slots even when the main
+ * agent runs them.
+ */
+const WORK_CHANNELS = ['dispatcher', 'agent', 'routine', 'workflow', 'wake', 'librarian', 'fork', 'system'] as const;
+
+const MAIN_CONVERSATION_SQL = `
+  SELECT 1 FROM missions
+  WHERE lower(substr(id, 1, length(@key))) = @key
+    AND lower(agent_name) = lower(@agent)
+    AND parent_mission_id IS NULL AND task_id IS NULL AND routine_id IS NULL AND workflow_run_id IS NULL
+    AND (source_channel IS NULL OR source_channel NOT IN (${WORK_CHANNELS.map((c) => `'${c}'`).join(', ')}))
+  LIMIT 1`;
+
+/**
+ * The main agent IS the General when the General has a slot of its own: a conversation the user holds
+ * with it (no parent, task, routine or workflow, and not started by a work channel) runs in the
+ * General's slot. Its delegated work does not: that stays in the worker slots like everyone else's.
+ * A start the dispatcher prepared (`pending`) is a task's, whatever its row says yet.
+ */
+export function mainAgentConversation(missionIdOrPrefix: string): boolean {
+  if (!missionIdOrPrefix) return false;
+  const key = missionIdOrPrefix.toLowerCase();
+  if ([...pending.keys()].some((id) => id.toLowerCase().startsWith(key))) return false;
+  const agent = mainAgentName();
+  if (!agent) return false;
+  return db.prepare(MAIN_CONVERSATION_SQL).get({ key, agent }) !== undefined;
 }
 
 setGeneralMissionHook(fencedGeneralMission);
