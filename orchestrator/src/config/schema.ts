@@ -184,7 +184,7 @@ export const WindowsJobSchema = z.object({
    * Optional rather than defaulted, like `shareSlots`: absent, the General takes a worker slot as before.
    * Set, the General runs only there (refused while it is not provisioned) and no worker mission does.
    */
-  generalSlot: z.literal('wg').optional().describe("Run the General's missions on Windows in their own slot and account (wg, timon-general) instead of a worker slot; absent, the General shares the worker slots."),
+  generalSlot: z.literal('wg').optional().describe("Run the General's missions on Windows in their own slot and account (wg, timon-general) instead of a worker slot; the main agent's conversations count as the General's, the work it hands out does not. Absent, the General shares the worker slots."),
   /**
    * A slot account is shared by every mission it runs, so a mission placed in a slot that holds
    * another mission's folder can reach that folder. Optional rather than defaulted, like `enabled`:

@@ -62,7 +62,9 @@ no mission is running, then `timon doctor --accept-winfence` again.
 
 Timon uses the slot once `host.isolation.windows.generalSlot` is `"wg"`: the
 General's missions then run there only (refused while `wg` is not
-provisioned), and no other mission does. Sign `timon-general` in to Claude
+provisioned), and no other mission does. The main agent counts as the General:
+a conversation the user holds with it runs in `wg`, while the work it hands out
+(tasks, sub-agents, routines, workflow nodes) runs in the worker slots. Sign `timon-general` in to Claude
 once, like a worker slot (see "Slot sign-in").
 
 ## The worker drive (P16d-11)
