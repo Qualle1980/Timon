@@ -16,13 +16,31 @@ import { z } from 'zod';
 import { dbApi } from '../../db.js';
 import { vaultEnabled } from '../../secrets/availability.js';
 import { readSecretValue } from '../../secrets/store.js';
-import { settingBool } from '../../settings.js';
+import { settingBool, settingStr } from '../../settings.js';
 import { rejectIfDenied, requireAuth } from '../../users/identity.js';
 import { apiError } from '../../api-error.js';
 
 /** Vault entry the key is read from. Fixed: the settings UI writes it there. */
 export const GEMINI_LIVE_SECRET = 'GEMINI_API_KEY';
 export const GEMINI_LIVE_SETTING = 'TIMON_GEMINI_LIVE_ENABLED';
+/** The prebuilt voice; empty keeps Google's default. */
+export const GEMINI_LIVE_VOICE_SETTING = 'TIMON_GEMINI_LIVE_VOICE';
+/**
+ * The prebuilt voices the Live API accepts (Live API capabilities guide; the
+ * same roster Dodaios offers). A stored name outside it is ignored rather
+ * than sent, so a typo never costs the person their session.
+ */
+export const GEMINI_LIVE_VOICES = [
+  'Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede', 'Orus', 'Leda', 'Zephyr', 'Callirrhoe', 'Autonoe',
+  'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Despina', 'Erinome', 'Algenib', 'Rasalgethi', 'Laomedeia', 'Achernar',
+  'Alnilam', 'Schedar', 'Gacrux', 'Pulcherrima', 'Achird', 'Zubenelgenubi', 'Vindemiatrix', 'Sadachbia', 'Sadaltager', 'Sulafat',
+] as const;
+
+/** The configured voice when it is a known one, else null (Google's default). */
+export function geminiLiveVoice(raw: string | undefined): string | null {
+  const wanted = (raw ?? '').trim().toLowerCase();
+  return GEMINI_LIVE_VOICES.find((voice) => voice.toLowerCase() === wanted) ?? null;
+}
 /** The Live model with non-blocking function calls (docs, 2026-11). */
 export const GEMINI_LIVE_MODEL = 'gemini-3.8-live';
 const TOKENS_URL = 'https://generativelanguage.googleapis.com/v1beta/auth_tokens';
@@ -50,7 +68,9 @@ export const DELEGATE_TOOL = {
   },
 } as const;
 
-const READ_ALOUD = `Timon's answer arrives later as a text message that starts with ${SPEAK_MARKER}. Read the text after that marker aloud exactly as written, word for word, in its own language: add nothing, leave nothing out, do not comment, summarise or translate it.
+// Word-for-word dictation sounded stiff and unnatural (live test 2026-12-02): the
+// voice speaks the answer as its own words, every fact kept, nothing added.
+const READ_ALOUD = `Timon's answer arrives later as a text message that starts with ${SPEAK_MARKER}. Speak the text after that marker aloud in natural, fluent, conversational speech, as if it were your own words, in its own language. Keep every fact, name, number and date; add nothing, leave nothing out, do not comment on it, summarise or translate it, and never read markdown symbols aloud.
 Messages that start with ${NOTE_MARKER} are instructions for you alone: follow them, never read them aloud.`;
 
 export const CHAT_INSTRUCTIONS = `You are the voice of Timon, a personal assistant. You are only the voice: you never answer, explain, decide or chat on your own, not even a greeting or a thank-you.
@@ -100,9 +120,12 @@ function historyBlock(history: ReadonlyArray<z.infer<typeof HistoryMessage>>): s
 }
 
 /** The session setup locked into the token, in the Live API's JSON shape. */
-export function buildSetup(input: TokenInput): {
+export function buildSetup(input: TokenInput, voice: string | null = null): {
   model: string;
-  generationConfig: { responseModalities: ['AUDIO'] };
+  generationConfig: {
+    responseModalities: ['AUDIO'];
+    speechConfig?: { voiceConfig: { prebuiltVoiceConfig: { voiceName: string } } };
+  };
   systemInstruction: { parts: Array<{ text: string }> };
   tools?: Array<{ functionDeclarations: Array<typeof DELEGATE_TOOL> }>;
   inputAudioTranscription: Record<string, never>;
@@ -119,7 +142,10 @@ export function buildSetup(input: TokenInput): {
   ].filter(Boolean).join('\n\n');
   return {
     model: `models/${GEMINI_LIVE_MODEL}`,
-    generationConfig: { responseModalities: ['AUDIO'] },
+    generationConfig: {
+      responseModalities: ['AUDIO'],
+      ...(voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } : {}),
+    },
     systemInstruction: { parts: [{ text }] },
     ...(general ? {} : { tools: [{ functionDeclarations: [DELEGATE_TOOL] }] }),
     inputAudioTranscription: {},
@@ -145,12 +171,14 @@ export function readGeminiLiveKey(): string | null {
   }
 }
 
-function status(): { enabled: boolean; hasKey: boolean; secretName: string; model: string } {
+function status(): { enabled: boolean; hasKey: boolean; secretName: string; model: string; voice: string | null; voices: readonly string[] } {
   return {
     enabled: settingBool(GEMINI_LIVE_SETTING),
     hasKey: readGeminiLiveKey() !== null,
     secretName: GEMINI_LIVE_SECRET,
     model: GEMINI_LIVE_MODEL,
+    voice: geminiLiveVoice(settingStr(GEMINI_LIVE_VOICE_SETTING)),
+    voices: GEMINI_LIVE_VOICES,
   };
 }
 
@@ -184,7 +212,7 @@ export function registerRoutes(router: Router, deps: { fetch?: LiveFetch; now?: 
     const key = readGeminiLiveKey();
     if (!key) { res.status(409).json(apiError('gemini_live_no_key', `no ${GEMINI_LIVE_SECRET} in the secrets vault`, { secret: GEMINI_LIVE_SECRET })); return; }
 
-    const setup = buildSetup(parsed.data);
+    const setup = buildSetup(parsed.data, geminiLiveVoice(settingStr(GEMINI_LIVE_VOICE_SETTING)));
     const at = now();
     let upstream: globalThis.Response;
     try {
