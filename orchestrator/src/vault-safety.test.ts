@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync,
-  renameSync, rmdirSync, symlinkSync, writeFileSync,
+  renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -243,7 +243,13 @@ function isVaultError(err: unknown, code: string): boolean {
 /** Remove a directory link and leave its target in place. */
 function removeDirLink(path: string): void {
   if (!lstatSync(path).isSymbolicLink()) throw new Error(`refusing to remove ${path}: it is not a link`);
-  rmdirSync(path);
+  // A Windows junction is removed as a directory, a POSIX symlink as a file.
+  try {
+    rmdirSync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOTDIR') throw err;
+    unlinkSync(path);
+  }
 }
 
 test.describe('vault safety acceptance', { concurrency: false }, () => {
