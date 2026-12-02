@@ -823,7 +823,6 @@ test('static boundary: supervision modules import none of the forbidden writers'
     '../mission-compact.js',
     '../triggers/events.js',
     '../memory-rule-add.js',
-    '../memory-promote.js',
     '../memory-capture.js',
     '../users/identity.js',
     '../users/accounts.js',

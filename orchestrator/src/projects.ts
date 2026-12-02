@@ -293,8 +293,8 @@ export function listWorkspaces(): string[] {
 /* ────────────────────────────────────────────────────────────────────────────
    Project memory (~/.timon/projects/<slug>/memory/) — shared by all the
    project's agents. instructions.md + decisions.md are injected at spawn by
-   buildEffectivePrompt; proposals.md is filled by the promotion. Counterpart
-   of the per-agent memory helpers in agent.ts, but keyed by project slug.
+   buildEffectivePrompt. Counterpart of the per-agent memory helpers in
+   agent.ts, but keyed by project slug.
    ──────────────────────────────────────────────────────────────────────────── */
 
 const MEMORY_FILE_RE = /^[\w.-]+\.(md|jsonl|txt|json)$/;
@@ -335,7 +335,7 @@ export function writeProjectMemory(slug: string, file: string, content: string):
   return { name: file, size: st.size, modified: st.mtimeMs };
 }
 
-/** ADD-only : append (promotion → proposals.md, decisions.md). */
+/** ADD-only: appends to one project memory file instead of rewriting it. */
 export function appendProjectMemory(slug: string, file: string, content: string): void {
   validSlug(slug);
   validMemoryFile(file);
