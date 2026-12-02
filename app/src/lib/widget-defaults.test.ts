@@ -16,27 +16,29 @@ const ids = [
   'plugin:@timon/kanban:pull-requests', 'plugin:@timon/kanban:landings', 'plugin:github-issues:issues',
   ...ADD_WIDGET_IDS,
   'plugin:@timon/docker-supervision:docker', 'plugin:@timon/skills-widget:skills', 'plugin:@timon/mcp-widget:mcp',
-  'plugin:@timon/projects:overview', 'plugin:@timon/agents:team', 'plugin:@timon/video-factory:video',
+  'plugin:@timon/projects:overview', 'plugin:@timon/vault:vault-graph', 'plugin:@timon/agents:team', 'plugin:@timon/video-factory:video',
 ];
 const constraints: WidgetConstraints[] = ids.map(id => ({ id, defaultHeight: 260, minHeight: 76, defaultZone: 'gauche', defaultRank: 0 }));
 
 test('a fresh install opens on the short arrangement the product ships (05/11/2026)', () => {
   const [add, add2] = ADD_WIDGET_IDS;
   const cockpit = mergeWorkspaceWidgets(null, constraints, '/').filter(w => !w.removed);
-  // The centre of the cockpit is the main agent's chat: that IS the first
-  // screen of the product, and a starter that named anything else would give
-  // a new install a board with no conversation on it.
-  const center = cockpit.find(w => w.rail === 'centre');
-  assert.equal(center?.id, MAIN_AGENT_WIDGET_ID);
-  assert.equal(center?.heightMode, 'fill');
+  // The cockpit is an overview with no chat (02/12/2026): the person talks to
+  // the General on `/general`, never on the home page.
+  assert.ok(cockpit.every(w => w.id !== MAIN_AGENT_WIDGET_ID), 'no chat on the cockpit');
   const column = (cards: typeof cockpit, rail: string) => cards.filter(w => w.rail === rail).sort((a, b) => a.rang - b.rang);
   const byRail = (rail: string) => column(cockpit, rail).map(w => w.id);
   const shares = (cards: typeof cockpit, rail: string) => column(cards, rail).map(w => w.fillPercent);
-  assert.deepEqual(byRail('gauche'), ['plugin:@timon/agents:notifications', add]);
-  assert.deepEqual(shares(cockpit, 'gauche'), [66, 34], 'the notifications take two thirds, "Your widget here" the rest');
-  assert.deepEqual(byRail('centre'), [MAIN_AGENT_WIDGET_ID]);
-  assert.deepEqual(byRail('droite'), ['plugin:@timon/kanban:todo', 'plugin:@timon/agents:tasks']);
-  assert.deepEqual(shares(cockpit, 'droite'), [50, 50]);
+  assert.deepEqual(byRail('gauche'), ['plugin:@timon/missions:pending-approvals', 'plugin:@timon/kanban:blockers', 'plugin:@timon/agents:notifications']);
+  assert.deepEqual(shares(cockpit, 'gauche'), [34, 33, 33]);
+  assert.deepEqual(byRail('centre'), ['plugin:@timon/agents:tasks', 'plugin:@timon/projects:overview']);
+  assert.deepEqual(shares(cockpit, 'centre'), [60, 40]);
+  assert.deepEqual(byRail('droite'), ['plugin:@timon/kanban:todo', 'plugin:@timon/kanban:pull-requests', 'plugin:@timon/vault:vault-graph']);
+  assert.deepEqual(shares(cockpit, 'droite'), [40, 30, 30]);
+  assert.ok(cockpit.every(w => w.heightMode === 'fill'), 'every card shares the free height');
+  // The General's own view keeps exactly one chat, in its centre.
+  const general = mergeWorkspaceWidgets(null, constraints, '/general').filter(w => !w.removed);
+  assert.deepEqual(general.filter(w => w.id === MAIN_AGENT_WIDGET_ID).map(w => w.rail), ['centre'], 'one chat, on /general');
   // Frameless and transparent: the cockpit's cards sit on the background
   // rather than in boxes; the dashed placeholder draws its own outline.
   assert.ok(cockpit.filter(w => !isAddWidgetPlaceholder(w.id)).every(w => w.borderless && w.transparent));
@@ -95,7 +97,7 @@ test('a scope that has not answered yet paints nothing, an answered empty one pa
   assert.deepEqual(workspaceWidgets(null, false, constraints, '/'), []);
   assert.deepEqual(workspaceWidgets([{ id: constraints[0]!.id, rail: 'droite', rang: 0, hauteur: 420 }], false, constraints, '/'), []);
   const fresh = workspaceWidgets(null, true, constraints, '/').filter(w => !w.removed);
-  assert.equal(fresh.length, 5, 'notifications and "Your widget here", the main agent, TODO and Tasks');
+  assert.equal(fresh.length, 8, 'approvals, blockers, notifications; tasks, projects; TODO, pull requests, vault');
   const stored = workspaceWidgets([{ id: constraints[0]!.id, rail: 'droite', rang: 0, hauteur: 420 }], true, constraints, '/');
   assert.equal(stored.find(w => w.id === constraints[0]!.id)?.hauteur, 420);
 });
@@ -391,7 +393,8 @@ test('/general opens as the General\'s cockpit: the main agent in the centre, bo
   assert.equal(stored.find(w => w.id === MAIN_AGENT_WIDGET_ID)?.rail, 'droite');
   assert.ok(stored.filter(w => w.id !== MAIN_AGENT_WIDGET_ID).every(w => w.removed));
 
-  // The cockpit at `/` is not touched by the General's arrangement.
+  // The cockpit at `/` is not touched by the General's arrangement: no chat,
+  // no project TO DO, no review stack.
   const home = mergeWorkspaceWidgets(null, constraints, '/').filter(w => !w.removed);
-  assert.ok(home.every(w => !w.id.endsWith(':project-todo') && !w.id.endsWith(':pending-approvals') && !w.id.endsWith(':blockers')));
+  assert.ok(home.every(w => w.id !== MAIN_AGENT_WIDGET_ID && !w.id.endsWith(':project-todo') && !w.group));
 });
