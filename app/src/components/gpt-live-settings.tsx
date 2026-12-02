@@ -177,7 +177,7 @@ export function GeminiLiveSettings(): ReactElement | null {
     setListening(true); setError('');
     playing.current?.pause();
     try {
-      const res = await fetch('/api/gemini-live/voice-sample', {
+      const res = await fetch('/api/ui/gemini-live/voice-sample', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ voice, text: t('geminiLiveSettings.sample', { voice }) }),
