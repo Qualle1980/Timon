@@ -9,7 +9,7 @@ import type { Request, Response, Router } from 'express';
 import { apiError } from '../../api-error.js';
 import { delegatingAgent } from '../../delegation-guard.js';
 import { forbidden, isPersonAuth, rejectUnlessAskedByPerson, requireAuth } from '../../users/identity.js';
-import { dbApi, generalStore } from '../../db.js';
+import { dbApi } from '../../db.js';
 import { daemonMessage } from '../../daemon-message.js';
 import { createNotification, resolveAnchor } from '../../notifications.js';
 import { userAllows } from '../../users/permissions.js';
@@ -18,6 +18,7 @@ import {
   proposeVaultChange, rejectVaultProposal, searchVault, type VaultProposal, type VaultProposalStatus,
 } from '../../vault.js';
 import { rememberNote } from '../../vault-remember.js';
+import { isGeneralConversation } from '../../general-conversation.js';
 
 /**
  * The anchor of a proposal's "Need you" card: a page anchor, so the bell and
@@ -98,7 +99,7 @@ export function registerVaultRoutes(app: Router): void {
   app.get('/api/vault/search', (req, res) => {
     if (!requireAuth(req, res)) return;
     const auth = req.auth;
-    if (auth?.kind === 'api-token' && auth.missionId && !generalStore.isGeneralMission(auth.missionId)) {
+    if (auth?.kind === 'api-token' && auth.missionId && !isGeneralConversation(auth.missionId)) {
       forbidden(req, res, { kind: 'scope', reason: 'the vault is searched by the General and by people, not by a worker mission' });
       return;
     }
@@ -124,7 +125,7 @@ export function registerVaultRoutes(app: Router): void {
   app.post('/api/vault/remember', (req, res) => {
     if (!requireAuth(req, res)) return;
     const auth = req.auth;
-    if (auth?.kind === 'api-token' && auth.missionId && !generalStore.isGeneralMission(auth.missionId)) {
+    if (auth?.kind === 'api-token' && auth.missionId && !isGeneralConversation(auth.missionId)) {
       forbidden(req, res, { kind: 'scope', reason: 'the vault is written at once by the General and by people, not by a worker mission' });
       return;
     }

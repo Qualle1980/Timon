@@ -176,6 +176,13 @@ export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export', 'vault_search
  */
 export const GENERAL_PROPOSAL_TOOLS = Object.freeze(['vault_propose', 'vault_remember']);
 
+/**
+ * General-only tools the person's conversation with the main agent also shows (profile `main`): it
+ * IS the General on a machine that runs it in its own slot, so it searches and keeps the person's
+ * memory like one, next to its whole catalog. The vault routes check the same rule at call time.
+ */
+export const MAIN_CONVERSATION_TOOLS = Object.freeze(['vault_search', 'vault_remember']);
+
 /** Only the arguments a route takes: an unknown key would be refused by the daemon anyway. */
 function pick(args, keys) {
   const body = {};

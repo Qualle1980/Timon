@@ -1422,12 +1422,18 @@ for (const m of EXTRA_MODULES) TOOLS.push(...m.tools);
 
 /**
  * P13 S8 (D47): the names a profile shows, or null for no profile (the whole catalog). The daemon
- * sets `TIMON_MCP_PROFILE=general` for a General mission; an unknown value shows nothing.
+ * sets `TIMON_MCP_PROFILE=general` for a General mission and `main` for the person's conversation with
+ * the main agent; an unknown value shows nothing.
  */
 function profileToolNames(profile) {
   if (!profile) return null;
   if (profile === 'general') {
     return new Set([...generalTools.tools.map((t) => t.name), ...generalTools.GENERAL_READ_TOOLS, ...generalTools.GENERAL_PROPOSAL_TOOLS]);
+  }
+  // The main agent's conversation: the whole catalog an ordinary mission sees, plus the memory tools.
+  if (profile === 'main') {
+    return new Set(TOOLS.map((t) => t.name).filter((name) =>
+      !generalTools.GENERAL_ONLY_TOOLS.includes(name) || generalTools.MAIN_CONVERSATION_TOOLS.includes(name)));
   }
   return new Set();
 }

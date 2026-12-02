@@ -20,6 +20,7 @@ import { settingBool, settingStr } from '../settings.js';
 import { nodeRuntime, type NodeRuntime } from '../host/node-runtime.js';
 import { ASK_MCP_FORMS_ONLY_ENV, ASK_MCP_NO_PLAN_FORM_ENV, ASK_MCP_SERVER, CLAUDE_PERMISSION_PROMPT_TOOL, claudeAskToolNames } from '../ask-mcp.js';
 import { generalStore } from '../db.js';
+import { isMainConversationOnly } from '../general-conversation.js';
 import { CHROME_DEVTOOLS_MCP_KEY, chromeDevtoolsMcpEntry, noteBrowserSessionSpawned } from '../browser-mcp.js';
 import { getMcp, grepaiMcpEntry, resolveLaunchServers, listMcp, isDiscoveredMcp, isBridgedStdioMcp } from '../mcp.js';
 import { isInjectedMcpServer } from '../injected-mcp.js';
@@ -87,6 +88,10 @@ export async function providerMcpPlan(input: {
   // P13 S8 (D47): a General mission sees the General profile of Timon's servers. Read from the
   // daemon's own record, never from a flag a plugin could leave out.
   const general = generalStore.isGeneralMission(spawn.missionId);
+  // The person's conversation with the main agent IS the General when it is no P13 General
+  // mission: it keeps its whole catalog and gains the General's memory tools (profile `main`).
+  const mainConversation = !general && isMainConversationOnly(spawn.missionId);
+  const profile = general ? 'general' : mainConversation ? 'main' : null;
   // Timon's own servers, unless the backend declares `timonMcp: false`.
   if (spawn.timonMcp !== false) {
     // The Node the daemon itself runs on when packaged (Electron's binary as Node): a CLI
@@ -98,7 +103,7 @@ export async function providerMcpPlan(input: {
     // the files it points a local agent at (`project_todo_attachments_list`).
     servers.push({
       role: 'timon', type: 'stdio', name: 'timon', command: node.command, args: [TIMON_MCP_PATH],
-      env: { ...identityEnv, TIMON_HOME, ...node.env, ...(general ? { [TIMON_MCP_PROFILE_ENV]: 'general' } : {}) },
+      env: { ...identityEnv, TIMON_HOME, ...node.env, ...(profile ? { [TIMON_MCP_PROFILE_ENV]: profile } : {}) },
     });
     servers.push({
       role: 'forms', type: 'stdio', name: ASK_MCP_SERVER, command: node.command, args: [PERMISSION_MCP_PATH],
@@ -176,7 +181,7 @@ export async function providerMcpPlan(input: {
     preApprovedTools: Object.freeze([
       ...claudeAskToolNames(),
       ...PRE_APPROVED_MCP_TOOLS,
-      ...(general ? GENERAL_PRE_APPROVED_MCP_TOOLS : []),
+      ...(general || mainConversation ? GENERAL_PRE_APPROVED_MCP_TOOLS : []),
       ...configuredPreApprovedMcpTools(settingStr('TIMON_PREAPPROVED_MCP_TOOLS')),
     ]),
     excludedServers: Object.freeze(seal ? listMcp().flatMap((summary) => {
