@@ -162,6 +162,35 @@ test('a project that lands locally, with a branch the plan chose: cut from the l
   assert.equal(!other.ok && other.code, 'series_branch_not_pr');
 });
 
+test('a pilot plans a second job in its series: the plan\'s new branch is cut, never the earlier job\'s worktree reused', async () => {
+  dbApi.createMission('seq-two', 'seq-pr.main', 'job');
+  const first = await prepareSeriesBranch('seq-two', 'first-job');
+  assert.ok(first.ok, JSON.stringify(first));
+  writeFileSync(join(first.worktree, 'first.txt'), 'first\n');
+  git(first.worktree, 'add', '.');
+  git(first.worktree, 'commit', '-q', '-m', 'feat: first job');
+  git(first.worktree, 'push', '-q', '.', 'HEAD:refs/heads/feat/first-job');
+
+  // The person named another branch in the next plan: a new job, not a rename.
+  dbApi.setSeriesPlanLanding('seq-two', {
+    project: 'seq-pr', repo, branch: 'feat/second-job', branch_kind: 'new', mode: 'pr', base_ref: 'origin/main', finish: 'merge',
+  });
+  const busy = await prepareSeriesBranch('seq-two', 'second-job');
+  assert.equal(!busy.ok && busy.code, 'series_branch_refused');
+  assert.match(!busy.ok ? busy.reason : '', /still holds the earlier job on feat\/first-job/);
+
+  git(repo, 'worktree', 'remove', first.worktree);
+  const second = await prepareSeriesBranch('seq-two', 'second-job');
+  assert.ok(second.ok, JSON.stringify(second));
+  assert.equal(second.branch, 'feat/second-job');
+  assert.equal(existsSync(join(second.worktree, 'first.txt')), false, 'the first job stays on its own branch');
+  assert.deepEqual(dbApi.listIntegrationsBySeries('seq-two').map((r) => r.branch), ['feat/first-job', 'feat/second-job']);
+  // Resumed: the second job's worktree is given back.
+  const again = await prepareSeriesBranch('seq-two', 'feat/second-job');
+  assert.ok(again.ok, JSON.stringify(again));
+  assert.equal(again.worktree, second.worktree);
+});
+
 test('a branch the plan chose as existing is taken as it is, and refused when it is gone', async () => {
   git(repo, 'branch', 'feat/ongoing-seq', 'main');
   const tip = git(repo, 'rev-parse', 'feat/ongoing-seq');
@@ -307,4 +336,52 @@ test('sequential-new-mission: the pilot runs `timon pr branch`, its series resol
   } finally {
     server.close();
   }
+});
+
+test('the next job of a series that merges locally: the worktree left on the landed job moves onto the new branch', async () => {
+  const plan = (series: string, branch: string): void => {
+    dbApi.setSeriesPlanLanding(series, {
+      project: 'seq-local', repo, branch, branch_kind: 'new', mode: 'branch', base_ref: 'refs/heads/main', finish: 'merge',
+    });
+  };
+  const land = (branch: string): void => {
+    git(repo, 'merge', '-q', '--no-ff', '-m', `merge: land ${branch}`, branch);
+  };
+  dbApi.createMission('seq-local-next', 'seq-local.main', 'job');
+  plan('seq-local-next', 'feat/local-one');
+  const first = await prepareSeriesBranch('seq-local-next', 'local-one');
+  assert.ok(first.ok, JSON.stringify(first));
+  writeFileSync(join(first.worktree, 'one.txt'), 'one\n');
+  git(first.worktree, 'add', '.');
+  git(first.worktree, 'commit', '-q', '-m', 'feat: first local job');
+  git(first.worktree, 'push', '-q', '.', 'HEAD:refs/heads/feat/local-one');
+  // The first job lands in main by a merge commit: main is now ahead of the
+  // worktree's HEAD, and the next branch is cut from that main.
+  land('feat/local-one');
+
+  plan('seq-local-next', 'feat/local-two');
+  const second = await prepareSeriesBranch('seq-local-next', 'local-two');
+  assert.ok(second.ok, JSON.stringify(second));
+  assert.equal(second.worktree, first.worktree);
+  assert.equal(git(second.worktree, 'rev-parse', 'HEAD'), git(repo, 'rev-parse', 'feat/local-two'), 'moved onto the new tip');
+  writeFileSync(join(second.worktree, 'two.txt'), 'two\n');
+  git(second.worktree, 'add', '.');
+  git(second.worktree, 'commit', '-q', '-m', 'feat: second local job');
+  // The pilot's move by reference is a fast-forward again.
+  git(second.worktree, 'push', '-q', '.', 'HEAD:refs/heads/feat/local-two');
+  land('feat/local-two');
+
+  // Changes left uncommitted belong to the job that made them: never carried
+  // into the next one.
+  writeFileSync(join(second.worktree, 'two.txt'), 'two, not committed\n');
+  plan('seq-local-next', 'feat/local-three');
+  const busy = await prepareSeriesBranch('seq-local-next', 'local-three');
+  assert.equal(!busy.ok && busy.code, 'series_branch_refused');
+  assert.match(!busy.ok ? busy.reason : '', /still holds the earlier job on feat\/local-two/);
+  assert.equal(git(second.worktree, 'rev-parse', 'HEAD'), git(repo, 'rev-parse', 'feat/local-two'), 'left where it was');
+
+  git(second.worktree, 'checkout', '-q', '--', 'two.txt');
+  const third = await prepareSeriesBranch('seq-local-next', 'local-three');
+  assert.ok(third.ok, JSON.stringify(third));
+  assert.equal(git(third.worktree, 'rev-parse', 'HEAD'), git(repo, 'rev-parse', 'feat/local-three'));
 });

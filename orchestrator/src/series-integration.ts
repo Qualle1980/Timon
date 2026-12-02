@@ -79,10 +79,63 @@ function refused(status: number, code: SeriesBranchRefusalCode, reason: string):
   return { ok: false, status, code, reason };
 }
 
+/** True when `ancestor` is `descendant` or one of its ancestors. */
+async function contains(cwd: string, ancestor: string, descendant: string): Promise<boolean> {
+  try {
+    await exec('git', ['-C', cwd, 'merge-base', '--is-ancestor', ancestor, descendant], { timeout: 15_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when the worktree at `path` has no change git would carry or refuse to overwrite. */
+async function isClean(path: string): Promise<boolean> {
+  const status = (await exec('git', ['-C', path, 'status', '--porcelain'], { timeout: 15_000 })).stdout;
+  return status.trim() === '';
+}
+
+/**
+ * Makes the worktree at `path` ready for `branch`, or names the earlier job
+ * of the series it still holds: a pilot plans job after job in one series,
+ * and one folder per series would otherwise hand the next job a checkout full
+ * of the previous job's commits. A resumed job's worktree sits on its branch's
+ * tip, behind it (its last task moved it), or ahead of it (commits not moved
+ * yet), never inside another branch.
+ *
+ * A HEAD behind the tip is moved onto it when the worktree is clean: nothing
+ * is lost, its commits are in the branch, and a pilot left behind could never
+ * move the branch by reference (`push . HEAD:<branch>` refuses a non
+ * fast-forward). That is the next job of a series that merges locally: the
+ * first job lands in main, the second branch is cut from that main, and the
+ * folder still sits on the first job's tip. Dirty and inside an earlier job's
+ * branch, its changes belong to that job: busy.
+ */
+async function readyForBranch(path: string, branch: string, others: readonly string[]): Promise<string | null> {
+  const head = (await exec('git', ['-C', path, 'rev-parse', 'HEAD'], { timeout: 15_000 })).stdout.trim();
+  const ref = `refs/heads/${branch}`;
+  const tip = (await exec('git', ['-C', path, 'rev-parse', ref], { timeout: 15_000 })).stdout.trim();
+  if (head === tip) return null;
+  const earlier = async (): Promise<string | null> => {
+    for (const other of others) {
+      if (other !== branch && (await contains(path, head, `refs/heads/${other}`))) return other;
+    }
+    return null;
+  };
+  if (!(await contains(path, head, ref))) return earlier();
+  if (await isClean(path)) {
+    await exec('git', ['-C', path, 'checkout', '-q', '--detach', ref], { timeout: 30_000 });
+    return null;
+  }
+  return earlier();
+}
+
 /** The pilot's worktree, created detached on `branch` when missing. */
-async function pilotWorktree(repo: string, seriesId: string, branch: string): Promise<string> {
+async function pilotWorktree(repo: string, seriesId: string, branch: string, others: readonly string[]): Promise<string | { busy: string }> {
   const path = join(SERIES_WORKTREES_ROOT, seriesId);
   if (existsSync(path) && (await isGitRepo(path))) {
+    const earlier = await readyForBranch(path, branch, others);
+    if (earlier) return { busy: earlier };
     await prepareWorktreeDependencies(repo, path);
     return path;
   }
@@ -126,13 +179,16 @@ export async function prepareSeriesBranch(
   const kind = planned?.branch_kind === 'existing' ? 'existing' : 'new';
   const baseRef = planned?.base_ref ?? integrationBaseRef(setting);
   const wanted = kind === 'existing' ? proposed.trim() : planBranchName(proposed, setting.branch_prefix);
-  const held = dbApi.listIntegrationsBySeries(seriesId).find((r) => r.project === slug || r.repo === repo);
+  const rows = dbApi.listIntegrationsBySeries(seriesId).filter((r) => r.project === slug || r.repo === repo);
+  const held = rows.find((r) => r.branch === wanted);
+  // A pilot plans job after job in one series: the branch its latest plan
+  // chose is a new job, any other name is one the plan never gave.
+  const other = !held && !planned ? rows[rows.length - 1] : undefined;
   let branch: string;
   if (held) {
-    if (held.branch !== wanted) {
-      return refused(409, 'series_branch_refused', `the job already starts from ${held.branch}; its name no longer changes`);
-    }
     branch = held.branch;
+  } else if (other) {
+    return refused(409, 'series_branch_refused', `the job already starts from ${other.branch}; its name no longer changes`);
   } else {
     const checked = checkPlanBranch(proposed, setting, repo, { kind, strict: planned?.branch_kind === 'new', local });
     if (!checked.ok) return refused(400, 'series_branch_refused', checked.refusal);
@@ -166,7 +222,13 @@ export async function prepareSeriesBranch(
 
   let worktree: string;
   try {
-    worktree = await pilotWorktree(repo, seriesId, branch);
+    const prepared = await pilotWorktree(repo, seriesId, branch, rows.map((r) => r.branch));
+    if (typeof prepared !== 'string') {
+      return refused(409, 'series_branch_refused',
+        `integration branch ${branch} is ready, but the series' worktree still holds the earlier job on ${prepared.busy}: ` +
+        'remove that worktree (git worktree remove) once its job is handed over, then retry the command');
+    }
+    worktree = prepared;
   } catch (err) {
     // Not echoed: git's message quotes folders of this machine.
     console.error(`[series-integration] worktree of series ${seriesId.slice(0, 8)} failed: ${(err as Error).message}`);
