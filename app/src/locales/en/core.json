@@ -1084,6 +1084,7 @@
     "empty": "(empty)",
     "save": "Save",
     "defaultBtn": "Default",
+    "noChoice": "Default",
     "outOfRange": "Between {min} and {max}",
     "belowMin": "At least {min}",
     "aboveMax": "At most {max}",
@@ -3519,7 +3520,11 @@
     "voice": "Voice",
     "voiceDescription": "How Gemini sounds. Applies from the next conversation.",
     "voiceDefault": "Google default",
-    "voiceFailed": "The voice could not be saved."
+    "voiceFailed": "The voice could not be saved.",
+    "listen": "Listen",
+    "listenTitle": "Hear a short sample of this voice",
+    "sample": "Hello, I am {voice}. This is how I would read Timon’s answers to you.",
+    "sampleFailed": "The sample could not be played."
   },
   "geminiLive": {
     "start": "Start a voice conversation (Gemini Live)",

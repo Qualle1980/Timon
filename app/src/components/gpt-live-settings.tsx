@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, type ReactElement, type ReactNode } from 'react';
-import { AudioLines, KeyRound } from 'lucide-react';
+import { useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { AudioLines, KeyRound, Volume2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -167,8 +167,33 @@ export function GeminiLiveSettings(): ReactElement | null {
   const { status, refresh } = useGeminiLiveStatus();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [listening, setListening] = useState(false);
+  const playing = useRef<HTMLAudioElement | null>(null);
   // Module disabled, or a caller without access: the section simply isn't there.
   if (!status) return null;
+
+  // A short sample of the chosen voice, spoken by Google with the vault key.
+  const listen = async (voice: string) => {
+    setListening(true); setError('');
+    playing.current?.pause();
+    try {
+      const res = await fetch('/api/gemini-live/voice-sample', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ voice, text: t('geminiLiveSettings.sample', { voice }) }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const url = URL.createObjectURL(await res.blob());
+      const audio = new Audio(url);
+      audio.addEventListener('ended', () => URL.revokeObjectURL(url), { once: true });
+      playing.current = audio;
+      await audio.play();
+    } catch {
+      setError(t('geminiLiveSettings.sampleFailed'));
+    } finally {
+      setListening(false);
+    }
+  };
 
   // Empty restores Google's default voice. Takes effect from the next conversation.
   const chooseVoice = async (voice: string) => {
@@ -199,7 +224,8 @@ export function GeminiLiveSettings(): ReactElement | null {
         note: 'Gemini Live voice (daemon only)',
       }}
     >
-      <label className="flex items-start justify-between gap-6 rounded-lg border border-border p-4">
+      {/* A div, not a label: the label would hand the Listen button's click to the list. */}
+      <div className="flex items-start justify-between gap-6 rounded-lg border border-border p-4">
         <span>
           <span className="block text-[13px] font-medium leading-snug">{t('geminiLiveSettings.voice')}</span>
           <span className="mt-0.5 block max-w-[65ch] text-[12px] leading-snug text-muted-foreground">
@@ -207,17 +233,30 @@ export function GeminiLiveSettings(): ReactElement | null {
           </span>
           {error && <span role="alert" className="mt-1 block text-[12px] text-destructive">{error}</span>}
         </span>
-        <select
-          aria-label={t('geminiLiveSettings.voice')}
-          value={status.voice ?? ''}
-          disabled={busy}
-          onChange={(event) => { void chooseVoice(event.target.value); }}
-          className="h-8 w-44 shrink-0 rounded-md border border-input bg-background px-2 text-[12px]"
-        >
-          <option value="">{t('geminiLiveSettings.voiceDefault')}</option>
-          {(status.voices ?? []).map((voice) => <option key={voice} value={voice}>{voice}</option>)}
-        </select>
-      </label>
+        <span className="flex shrink-0 items-center gap-2">
+          <select
+            aria-label={t('geminiLiveSettings.voice')}
+            value={status.voice ?? ''}
+            disabled={busy}
+            onChange={(event) => { void chooseVoice(event.target.value); }}
+            className="h-8 w-44 rounded-md border border-input bg-background px-2 text-[12px]"
+          >
+            <option value="">{t('geminiLiveSettings.voiceDefault')}</option>
+            {(status.voices ?? []).map((voice) => <option key={voice} value={voice}>{voice}</option>)}
+          </select>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 text-[12px]"
+            title={t('geminiLiveSettings.listenTitle')}
+            disabled={!status.voice || listening || !status.hasKey}
+            onClick={() => { if (status.voice) void listen(status.voice); }}
+          >
+            <Volume2 className="size-3.5" aria-hidden />
+            {t('geminiLiveSettings.listen')}
+          </Button>
+        </span>
+      </div>
     </LiveVoiceSettings>
   );
 }

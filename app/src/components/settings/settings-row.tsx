@@ -27,6 +27,8 @@ export type Setting = {
   /** Inclusive bounds of a numeric setting; the daemon refuses a value outside them. */
   min?: number | null;
   max?: number | null;
+  /** The only values a string setting takes: a list instead of a text field. */
+  choices?: readonly string[] | null;
 };
 
 /** Inline sentence for a numeric draft outside the setting's bounds, null when
@@ -126,6 +128,23 @@ export function SettingsRow({
               className="my-1"
               onCheckedChange={(checked) => void onSave(setting.key, checked ? 'true' : 'false')}
             />
+          ) : setting.choices?.length ? (
+            // A fixed list saves on pick: a typed name the daemon does not know
+            // used to be stored and silently ignored (Gemini voice "Orbit").
+            <select
+              value={String(setting.value)}
+              aria-label={label}
+              disabled={locked || saving}
+              onChange={(e) => void onSave(setting.key, e.target.value)}
+              className={cn('h-7 w-56 max-w-full rounded-md border border-border bg-background px-2 text-[12px]', locked && 'opacity-50')}
+            >
+              <option value="">{t('settingsPage.noChoice')}</option>
+              {/* A stored value outside the list stays visible until it is replaced. */}
+              {String(setting.value) !== '' && !setting.choices.includes(String(setting.value)) && (
+                <option value={String(setting.value)} disabled>{String(setting.value)}</option>
+              )}
+              {setting.choices.map((choice) => <option key={choice} value={choice}>{choice}</option>)}
+            </select>
           ) : (
             <>
               <input
