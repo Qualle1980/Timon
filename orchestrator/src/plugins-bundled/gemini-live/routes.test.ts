@@ -149,7 +149,12 @@ test('with the key in the vault, a one-use token is minted and only its name com
   const locked = last.body.bidiGenerateContentSetup as ReturnType<typeof buildSetup>;
   assert.equal(locked.model, 'models/gemini-3.8-live');
   assert.deepEqual(locked.generationConfig, { responseModalities: ['AUDIO'] });
-  assert.deepEqual(locked.inputAudioTranscription, {});
+  // The interface language is the transcription's hint; noise rarely opens a turn.
+  assert.deepEqual(locked.inputAudioTranscription, { languageCodes: ['de'] });
+  assert.deepEqual(locked.realtimeInputConfig, {
+    automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', endOfSpeechSensitivity: 'END_SENSITIVITY_LOW' },
+  });
+  assert.deepEqual(buildSetup({ mode: 'chat' }).inputAudioTranscription, {});
   assert.deepEqual(locked.outputAudioTranscription, {});
   // The whole setup is locked into the token: no field mask, the browser cannot widen it.
   assert.equal('fieldMask' in last.body, false);
