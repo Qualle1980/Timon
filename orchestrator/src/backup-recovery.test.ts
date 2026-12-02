@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { beforeEach, test } from 'node:test';
 import Database from 'better-sqlite3';
 
@@ -10,7 +11,7 @@ process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 const { db, dbApi } = await import('./db.js');
 const { config } = await import('./config/load.js');
 const { listDeliveries } = await import('./triggers/store.js');
-const { BACKUP_ROUTINE_ID: id, backupsDir, backupArchiveName, createRoutine, enableBackupRoutine, tickRoutines } =
+const { BACKUP_FAILURES_KEY, BACKUP_ROUTINE_ID: id, backupsDir, backupArchiveName, createRoutine, enableBackupRoutine, tickRoutines } =
   await import('./routines.js');
 const { importTimon } = await import('./export.js');
 const when = Date.now() - 1000;
@@ -127,4 +128,40 @@ test('an ordinary export failure is journaled but is not a successful run', asyn
   assert.equal(dbApi.getRoutine(id)?.last_run_at, null);
   assert.deepEqual(journal().map((d) => d.status), ['error']);
   assert.ok(!existsSync(out));
+});
+
+/** Runs `body` with every forked backup worker refusing fsync as `mode` says. */
+async function withFsyncRefusal(mode: 'readonly' | 'all', body: () => Promise<void>): Promise<void> {
+  const saved = { options: process.env.NODE_OPTIONS, mode: process.env.TIMON_TEST_FSYNC_REFUSAL };
+  const preload = pathToFileURL(fileURLToPath(new URL('../tests/helpers/fsync-refusal-preload.mjs', import.meta.url))).href;
+  process.env.NODE_OPTIONS = `${saved.options ?? ''} --import=${preload}`.trim();
+  process.env.TIMON_TEST_FSYNC_REFUSAL = mode;
+  try { await body(); }
+  finally {
+    if (saved.options === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = saved.options;
+    if (saved.mode === undefined) delete process.env.TIMON_TEST_FSYNC_REFUSAL;
+    else process.env.TIMON_TEST_FSYNC_REFUSAL = saved.mode;
+  }
+}
+
+const failures = () => Number(dbApi.getAllSettings()[BACKUP_FAILURES_KEY] ?? 0);
+const partials = () => readdirSync(dir).filter((name) => name.endsWith('.partial'));
+
+test('a failure after the export closes the occurrence instead of exporting again every tick', async () => {
+  const before = failures();
+  await withFsyncRefusal('all', async () => {
+    await tickRoutines();
+    const next = due();
+    assert.ok((next ?? 0) > Date.now(), 'the failed occurrence is no longer due');
+    assert.equal(dbApi.getRoutine(id)?.last_run_at, null);
+    assert.deepEqual(journal().map((d) => d.status), ['error']);
+    assert.match(journal()[0]?.reason ?? '', /EPERM/);
+    assert.equal(failures(), before + 1, 'the backup state shows the failure');
+    assert.ok(!existsSync(out));
+    assert.deepEqual(partials(), []);
+    assert.ok(!existsSync(receiptPath));
+    await tickRoutines();
+    assert.equal(due(), next);
+    assert.equal(journal().length, 1, 'no second export on the next tick');
+  });
 });
