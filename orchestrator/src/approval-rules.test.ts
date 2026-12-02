@@ -121,6 +121,14 @@ test('the motif: the tool name and what the call reaches, never the tool name al
     assert.equal(approvalMotif(tool, input), null, `${tool} ${JSON.stringify(input).slice(0, 40)}: what it reaches cannot be read, never remembered as "any"`);
   }
   assert.equal(approvalMotif('ask_user', { questions: [] }), null, 'a form is answered, not approved');
+  // PR B (2026-12-02): a person-only action is clicked every time, never remembered.
+  for (const [tool, input] of [
+    ['Bash', { command: 'rm -rf build' }], ['PowerShell', { command: 'Remove-Item -Recurse C:\\x' }],
+    ['Bash', { command: 'git push origin main' }], ['Bash', { command: 'git reset --hard HEAD~1' }],
+    ['PowerShell', { command: 'icacls D:\\Projects /grant x:F' }], ['mcp__gmail__send_email', { to: 'a@b.c' }],
+  ] as const) {
+    assert.equal(approvalMotif(tool, input), null, `${tool} ${JSON.stringify(input)}: person-only, no remembered rule`);
+  }
 });
 
 test('a claude card offers session and always, and says what they cover', () => {

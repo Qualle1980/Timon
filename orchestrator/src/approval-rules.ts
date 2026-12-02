@@ -37,6 +37,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { loadConfig } from './agent-config.js';
 import { APPROVAL_SCOPES, type ApprovalScope } from './backends/types.js';
 import { dbApi, type ApprovalRuleRow } from './db.js';
+import { personOnlyReason } from './general/person-only.js';
 
 export type ApprovalMotif = {
   readonly tool_name: string;
@@ -121,6 +122,8 @@ export function approvalMotif(toolName: string, input: unknown): ApprovalMotif |
   // Post-merge Docker rebuild: only a person's click may allow it. No motif
   // means no remembered session/always rule can answer in their place (P24.3).
   if (!tool || tool === 'ask_user' || tool === 'deploy_rebuild') return null;
+  // Every person-only action (PR B, `general/person-only.ts`) is clicked each time.
+  if (personOnlyReason(tool, input) !== null) return null;
   const field = FILE_TOOLS.get(tool);
   const command = SHELL_TOOLS.has(tool) ? shellCommand(input)
     : field ? filePath(input, field)

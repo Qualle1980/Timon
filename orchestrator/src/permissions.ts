@@ -51,6 +51,7 @@ import { seriesPlanDefaults } from './series-plan-defaults.js';
 import { planBranchName, planLanding, planLandingForm } from './plan-landing.js';
 import type { ApprovalScope } from './backends/types.js';
 import { approvalMotif, canonicalJson, findApproval, motifLabel, rememberApproval, rememberableScopes, shellCommandOfTool } from './approval-rules.js';
+import { personOnlyReason } from './general/person-only.js';
 import { loadConfig } from './agent-config.js';
 import {
   MAX_HASH_BYTES, scriptPreviews, scriptsChanged, type ScriptCheck, type ScriptPreview, type ScriptPreviews,
@@ -988,8 +989,11 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
   const scripts = read === 'failed' ? null : read;
   const runsLocalFile = read !== null;
   const scriptState = scripts?.state ?? null;
-  const personOnlyDeploy = input.tool_name === 'deploy_rebuild';
-  const timonKeeps = !personOnlyDeploy
+  // Since PR B (2026-12-02) the same holds for every person-only action
+  // (`general/person-only.ts`): deleting, publishing or discarding git work,
+  // rights, sending mail, purging a mission, switching a trigger on.
+  const personOnly = personOnlyReason(input.tool_name, input.input) !== null;
+  const timonKeeps = !personOnly
     && input.timonScopes === true && !nativeScopes && (!runsLocalFile || scriptState !== null);
   if (timonKeeps) {
     const rule = findApproval(input.mission_id, input.tool_name, input.input, scriptState);
