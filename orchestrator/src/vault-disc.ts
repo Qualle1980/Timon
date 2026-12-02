@@ -6,7 +6,7 @@
  */
 import { type FSWatcher, lstatSync, existsSync, readFileSync, readdirSync, statSync, watch } from 'node:fs';
 import { basename, join, sep } from 'node:path';
-import { configuredVaultRoot } from './vault-root.js';
+import { VAULT_SKIP_DIRS, configuredVaultRoot } from './vault-root.js';
 import { dateTally, localDay, resolveCreated, type DateTally } from './vault-disc-dates.js';
 
 
@@ -63,7 +63,6 @@ const TYPE_ALIAS: Record<string, string> = {
   'zettel/fleeting': 'zettel',
   'zettel/literature': 'zettel',
 };
-const SKIP_DIRS = new Set(['node_modules']);
 const SKIP_FILES = new Set(['claude.md', 'readme.md', 'license.md']);
 
 const WIKILINK = /!?\[\[([^\[\]|#^]+)(?:[#^][^\[\]|]*)?(?:\|[^\[\]]*)?\]\]/g;
@@ -310,7 +309,7 @@ function walk(dir: string, acc: string[] = []): string[] {
       continue;
     }
     if (st.isDirectory()) {
-      if (SKIP_DIRS.has(entry) || entry.startsWith('.')) continue;
+      if (VAULT_SKIP_DIRS.has(entry) || entry.startsWith('.')) continue;
       walk(p, acc);
     } else if (entry.toLowerCase().endsWith('.md') && !SKIP_FILES.has(entry.toLowerCase())) {
       acc.push(p);

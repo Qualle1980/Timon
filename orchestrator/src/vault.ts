@@ -20,6 +20,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { TIMON_HOME, VAULT_DIR } from './paths.js';
 import { settingStr } from './settings.js';
+import { VAULT_SKIP_DIRS } from './vault-root.js';
 
 export class VaultError extends Error {
   constructor(public readonly code: string, message: string) {
@@ -33,7 +34,6 @@ export const VAULT_SEARCH_MAX_LIMIT = 50;
 export const VAULT_NOTE_MAX_BYTES = 200_000;
 const SCAN_FILE_CAP = 5000;
 const SNIPPET_CHARS = 240;
-const SKIP_DIRS = new Set(['.obsidian', '.git', '.trash', 'node_modules']);
 
 export type VaultTrust = 'person' | 'agent-approved';
 export type VaultHit = { path: string; snippet: string; score: number; trust: VaultTrust };
@@ -110,7 +110,7 @@ export function resolveVaultNote(root: string, rel: unknown): { abs: string; rel
   if (isAbsolute(norm) || /^[A-Za-z]:/.test(norm) || norm.startsWith('/')) throw new VaultError('path_outside_vault', 'the path must be relative to the vault');
   const parts = norm.split('/').filter((p) => p !== '' && p !== '.');
   if (parts.length === 0 || parts.some((p) => p === '..')) throw new VaultError('path_outside_vault', 'the path leaves the vault');
-  if (parts.some((p) => SKIP_DIRS.has(p))) throw new VaultError('path_protected', 'that folder of the vault is protected');
+  if (parts.some((p) => VAULT_SKIP_DIRS.has(p))) throw new VaultError('path_protected', 'that folder of the vault is protected');
   if (!/\.md$/i.test(parts[parts.length - 1]!)) throw new VaultError('path_invalid', 'only Markdown notes (.md) can be proposed');
   const abs = resolve(root, ...parts);
   if (!isInside(root, abs)) throw new VaultError('path_outside_vault', 'the path leaves the vault');
@@ -185,7 +185,7 @@ function* walkNotes(root: string): Generator<string> {
     for (const e of entries) {
       if (e.isSymbolicLink()) continue;
       if (e.isDirectory()) {
-        if (!SKIP_DIRS.has(e.name)) stack.push(join(dir, e.name));
+        if (!VAULT_SKIP_DIRS.has(e.name)) stack.push(join(dir, e.name));
       } else if (e.isFile() && /\.md$/i.test(e.name)) {
         if (++seen > SCAN_FILE_CAP) return;
         yield join(dir, e.name);
