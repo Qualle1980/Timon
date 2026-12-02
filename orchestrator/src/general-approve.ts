@@ -19,6 +19,7 @@ import { requestHasPermission } from './users/identity.js';
 import { listAgents } from './agent.js';
 import { generalMode } from './general-port.js';
 import { runGate } from './general-evidence.js';
+import { rememberPlanDecision } from './general-remember.js';
 import { topoOrder } from './general/plan-graph.js';
 import type { Plan, PlanStep } from './general/types.js';
 import { parseTaskCreateBody } from './plugins-bundled/kanban/task-create-body.js';
@@ -158,6 +159,8 @@ export async function decideAsPerson(req: Request, userId: string, planId: strin
     planId: plan.id, request, decidedBy: userId, mode, executable: EXECUTABLE_APPROVAL, now: Date.now(),
     ...(wouldCreate ? { wouldCreate } : {}),
   });
+  // The person's decision is kept in the vault at once (never fails the decision; a replay is not `recorded`).
+  if (r.kind === 'recorded') rememberPlanDecision(r.plan, request.decision, r.outcome.kind === 'shadow_record', userId);
   return answer(r, plan, mode, wouldCreate);
 }
 
