@@ -1,0 +1,160 @@
+[
+  {
+    "id": "exact-willkommen",
+    "query": "willkommen-anker",
+    "expect": [
+      "00-Start/Willkommen.md"
+    ],
+    "note": "exact title token"
+  },
+  {
+    "id": "exact-schnellstart",
+    "query": "schnellstart-anker",
+    "expect": [
+      "00-Start/Schnellstart.md"
+    ],
+    "note": "exact title token"
+  },
+  {
+    "id": "exact-sqlite",
+    "query": "sqlite-lock-anker",
+    "expect": [
+      "General/Fehler/sqlite-lock.md"
+    ],
+    "note": "exact token on the current fault note"
+  },
+  {
+    "id": "umlaut-direct",
+    "query": "größe",
+    "expect": [
+      "00-Start/mass.md"
+    ],
+    "note": "umlaut spelled as in the note"
+  },
+  {
+    "id": "umlaut-ae",
+    "query": "groesse",
+    "expect": [
+      "00-Start/mass.md"
+    ],
+    "note": "ae spelling of Größe"
+  },
+  {
+    "id": "umlaut-oe",
+    "query": "oeffnen",
+    "expect": [
+      "00-Start/starten.md"
+    ],
+    "note": "oe spelling of öffnen"
+  },
+  {
+    "id": "umlaut-ue",
+    "query": "ueberblick",
+    "expect": [
+      "00-Start/karte.md"
+    ],
+    "note": "ue spelling of Überblick"
+  },
+  {
+    "id": "umlaut-ue-direct",
+    "query": "überblick",
+    "expect": [
+      "00-Start/karte.md"
+    ],
+    "note": "umlaut spelled as in the note"
+  },
+  {
+    "id": "question-overlap",
+    "query": "nightly snapshot drill",
+    "expect": [
+      "00-Start/backup.md"
+    ],
+    "note": "question uses body words, not the title"
+  },
+  {
+    "id": "question-different",
+    "query": "how do we restore last quarter",
+    "expect": [
+      "00-Start/backup.md"
+    ],
+    "note": "question shares too little with the note"
+  },
+  {
+    "id": "current-vs-outdated",
+    "query": "aktenzeichen-7741",
+    "expect": [
+      "General/Entscheidungen/akten-1-aktuell.md"
+    ],
+    "note": "only the note with gilt ja counts"
+  },
+  {
+    "id": "agent-learning",
+    "query": "lehre-fenster-prioritaet",
+    "expect": [
+      "60-Projekte/Agent-Learnings/timon/such-lehre.md"
+    ],
+    "note": "lesson under Agent-Learnings"
+  },
+  {
+    "id": "inbox",
+    "query": "inbox-zettel-440",
+    "expect": [
+      "90-Inbox/TIMON/unsortiert.md"
+    ],
+    "note": "inbox note"
+  },
+  {
+    "id": "finds-nothing",
+    "query": "blaubart-quarz-991",
+    "expect": [],
+    "note": "no note answers this query: the right result is no hit (abstention)"
+  },
+  {
+    "id": "near-duplicate",
+    "query": "nahe-kopie-token",
+    "expect": [
+      "90-System/nahe/f.md"
+    ],
+    "note": "six near-copies, the last path is the one that counts"
+  },
+  {
+    "id": "exact-konventionen",
+    "query": "konventionen-anker",
+    "expect": [
+      "90-System/konventionen.md"
+    ],
+    "note": "exact token"
+  },
+  {
+    "id": "exact-offline",
+    "query": "offline-anker-token",
+    "expect": [
+      "General/Entscheidungen/offline.md"
+    ],
+    "note": "exact token"
+  },
+  {
+    "id": "exact-ordner",
+    "query": "ordnerplan-anker",
+    "expect": [
+      "90-System/ordner.md"
+    ],
+    "note": "exact token"
+  },
+  {
+    "id": "proposed-vs-verified",
+    "query": "sync-modus-44",
+    "expect": [
+      "General/Entscheidungen/sync-1-verified.md"
+    ],
+    "note": "only the verified note counts"
+  },
+  {
+    "id": "exact-port-lesson",
+    "query": "belegter Port wird gemeldet",
+    "expect": [
+      "60-Projekte/Agent-Learnings/timon/port-lehre.md"
+    ],
+    "note": "phrase from a lesson, not its title"
+  }
+]
