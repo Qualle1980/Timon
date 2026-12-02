@@ -23,8 +23,9 @@ const { registerRoutes: registerUserRoutes } = await import('../users/routes.js'
 const { registerRoutes: registerSecretRoutes } = await import('../secrets-vault/routes.js');
 const {
   registerRoutes, GEMINI_LIVE_SECRET, GEMINI_LIVE_SETTING, GEMINI_LIVE_MODEL, DELEGATE_TOOL, buildSetup,
-  GEMINI_LIVE_VOICES, geminiLiveVoice, GEMINI_TTS_MODEL, sampleRequest, asWav,
+  GEMINI_LIVE_VOICES, geminiLiveVoice, asWav, liveSample, sampleSetup, LiveSampleError,
 } = await import('./routes.js');
+const { WebSocketServer } = await import('ws');
 const { setSetting } = await import('../../settings.js');
 const { SESSION_COOKIE } = await import('../../users/session.js');
 
@@ -35,6 +36,9 @@ const NOW = Date.parse('2026-11-29T12:00:00.000Z');
 type Sent = { url: string; headers: Record<string, string>; body: Record<string, unknown> };
 const sent: Sent[] = [];
 let upstream: { status: number; body: unknown } = { status: 200, body: {} };
+/** What the fake Live sampler was asked to speak, and the PCM it answers with. */
+const sampled: Array<{ key: string; voice: string; text: string }> = [];
+let samplePcm = Buffer.alloc(0);
 
 // Every console line the routes write is kept, to prove the key is never in one.
 const logged: string[] = [];
@@ -53,6 +57,10 @@ registerRoutes(app, {
   fetch: async (url, init) => {
     sent.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) as Record<string, unknown> });
     return new Response(JSON.stringify(upstream.body), { status: upstream.status });
+  },
+  sample: async (key, voice, text) => {
+    sampled.push({ key, voice, text });
+    return samplePcm;
   },
 });
 
@@ -250,9 +258,9 @@ test('a voice sample: anonymous refused, unknown voice refused, then fetched onc
   assert.equal(unknown.status, 400);
   assert.equal((await call('POST', '/api/gemini-live/voice-sample', { cookie: admin, body: { voice: 'Kore', text: 'x'.repeat(201) } })).status, 400);
 
-  const before = sent.length;
+  const before = sampled.length;
   const pcm = Buffer.from([1, 0, 2, 0, 3, 0]);
-  upstream = { status: 200, body: { candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16', data: pcm.toString('base64') } }] } }] } };
+  samplePcm = pcm;
   const play = async () => {
     const res = await fetch(`${base}/api/gemini-live/voice-sample`, {
       method: 'POST',
@@ -270,16 +278,58 @@ test('a voice sample: anonymous refused, unknown voice refused, then fetched onc
   assert.deepEqual(first.bytes.subarray(44), pcm);
   assert.ok(!first.bytes.toString('latin1').includes(KEY));
 
-  assert.equal(sent.length, before + 1);
-  const asked = sent.at(-1)!;
-  assert.equal(asked.url, `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_TTS_MODEL}:generateContent`);
-  assert.equal(asked.headers['x-goog-api-key'], KEY);
-  assert.deepEqual(asked.body, sampleRequest('Kore', 'Hallo, ich bin Kore.'));
+  // Spoken by the Live sampler with the vault key, never by a separate TTS model.
+  assert.equal(sampled.length, before + 1);
+  assert.deepEqual(sampled.at(-1), { key: KEY, voice: 'Kore', text: 'Hallo, ich bin Kore.' });
 
   // The same voice and sentence again: served from memory, no second call to Google.
   const again = await play();
   assert.deepEqual(again.bytes, first.bytes);
-  assert.equal(sent.length, before + 1);
+  assert.equal(sampled.length, before + 1);
+});
+
+test('LIVE 2026-12-02: the sample is spoken by the Live model in the chosen voice, key in a header', async () => {
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`;
+  const seen: { key?: string; setup?: unknown; text?: unknown; query?: string } = {};
+  wss.on('connection', (ws, req) => {
+    seen.key = req.headers['x-goog-api-key'] as string | undefined;
+    seen.query = req.url;
+    ws.on('message', (raw) => {
+      const frame = JSON.parse(String(raw)) as { setup?: unknown; realtimeInput?: { text?: unknown } };
+      if (frame.setup) { seen.setup = frame.setup; ws.send(JSON.stringify({ setupComplete: {} })); return; }
+      seen.text = frame.realtimeInput?.text;
+      const half = (bytes: number[]) => ({ inlineData: { mimeType: 'audio/pcm;rate=24000', data: Buffer.from(bytes).toString('base64') } });
+      ws.send(JSON.stringify({ serverContent: { modelTurn: { parts: [half([1, 0])] } } }));
+      ws.send(JSON.stringify({ serverContent: { modelTurn: { parts: [half([2, 0])] }, turnComplete: true } }));
+    });
+  });
+  try {
+    const pcm = await liveSample(KEY, 'Fenrir', 'Hallo, ich bin Fenrir.', url);
+    assert.deepEqual(pcm, Buffer.from([1, 0, 2, 0]));
+    assert.equal(seen.key, KEY);
+    assert.ok(!String(seen.query).includes(KEY));
+    assert.deepEqual(seen.setup, sampleSetup('Fenrir'));
+    assert.equal((seen.setup as { model: string }).model, `models/${GEMINI_LIVE_MODEL}`);
+    assert.equal(seen.text, 'Hallo, ich bin Fenrir.');
+  } finally {
+    wss.close();
+  }
+});
+
+test('a Live sample session closed before it spoke fails with its close code', async () => {
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await once(wss, 'listening');
+  wss.on('connection', (ws) => { ws.close(1008, 'refused'); });
+  try {
+    await assert.rejects(
+      liveSample(KEY, 'Kore', 'Hallo', `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`),
+      (error: unknown) => error instanceof LiveSampleError && error.closeCode === 1008,
+    );
+  } finally {
+    wss.close();
+  }
 });
 
 test('a WAV answer is passed through untouched', () => {

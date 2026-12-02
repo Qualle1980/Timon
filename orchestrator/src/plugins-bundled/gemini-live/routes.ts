@@ -12,6 +12,7 @@
  * function. The browser cannot widen what the key pays for.
  */
 import type { Request, Response, Router } from 'express';
+import { WebSocket } from 'ws';
 import { z } from 'zod';
 import { dbApi } from '../../db.js';
 import { vaultEnabled } from '../../secrets/availability.js';
@@ -196,9 +197,15 @@ function isKeyRefusal(statusCode: number, body: GoogleError): boolean {
 }
 
 export type LiveFetch = (url: string, init: RequestInit) => Promise<globalThis.Response>;
+/** Speaks `text` with `voice` on the Live model; resolves with 24 kHz 16-bit mono PCM. */
+export type LiveSampler = (key: string, voice: string, text: string) => Promise<Buffer>;
 
-export function registerRoutes(router: Router, deps: { fetch?: LiveFetch; now?: () => number } = {}): void {
+export function registerRoutes(
+  router: Router,
+  deps: { fetch?: LiveFetch; now?: () => number; sample?: LiveSampler } = {},
+): void {
   const doFetch: LiveFetch = deps.fetch ?? ((url, init) => fetch(url, init));
+  const speakSample: LiveSampler = deps.sample ?? ((key, voice, text) => liveSample(key, voice, text));
   const now = deps.now ?? Date.now;
 
   router.get('/api/gemini-live/status', (req: Request, res: Response) => {
@@ -273,31 +280,18 @@ export function registerRoutes(router: Router, deps: { fetch?: LiveFetch; now?: 
     const cacheKey = `${parsed.data.voice}\u0000${parsed.data.text}`;
     let wav = samples.get(cacheKey);
     if (!wav) {
-      let upstream: globalThis.Response;
+      let pcm: Buffer;
       try {
-        upstream = await doFetch(`${MODELS_URL}/${GEMINI_TTS_MODEL}:generateContent`, {
-          method: 'POST',
-          headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
-          body: JSON.stringify(sampleRequest(parsed.data.voice, parsed.data.text)),
-          signal: AbortSignal.timeout(30_000),
-        });
-      } catch {
-        res.status(502).json(apiError('gemini_live_unreachable', 'Google is unreachable'));
+        pcm = await speakSample(key, parsed.data.voice, parsed.data.text);
+      } catch (error) {
+        // The close code only: a close reason may echo request details.
+        const code = error instanceof LiveSampleError ? error.closeCode : null;
+        console.warn(`[gemini-live] voice sample failed${code === null ? '' : `: close ${code}`}`);
+        res.status(502).json(apiError('gemini_live_refused', 'Google refused the voice sample', { status: code ?? 0 }));
         return;
       }
-      const body = (await upstream.json().catch(() => ({}))) as GoogleError & SampleAnswer;
-      if (!upstream.ok) {
-        console.warn(`[gemini-live] voice sample failed: HTTP ${upstream.status}`);
-        const message = `Google refused the voice sample (HTTP ${upstream.status})`;
-        const refusal = isKeyRefusal(upstream.status, body) ? apiError('gemini_live_bad_key', message)
-          : upstream.status === 429 ? apiError('gemini_live_rate_limited', message)
-            : apiError('gemini_live_refused', message, { status: upstream.status });
-        res.status(502).json({ ...refusal, upstreamStatus: upstream.status });
-        return;
-      }
-      const data = body.candidates?.[0]?.content?.parts?.map((part) => part.inlineData?.data).find((d): d is string => typeof d === 'string');
-      if (!data) { res.status(502).json(apiError('gemini_live_no_audio', 'Google returned no audio')); return; }
-      wav = asWav(Buffer.from(data, 'base64'));
+      if (pcm.length === 0) { res.status(502).json(apiError('gemini_live_no_audio', 'Google returned no audio')); return; }
+      wav = asWav(pcm);
       if (samples.size >= MAX_SAMPLES) samples.delete(samples.keys().next().value as string);
       samples.set(cacheKey, wav);
     }
@@ -305,29 +299,76 @@ export function registerRoutes(router: Router, deps: { fetch?: LiveFetch; now?: 
   });
 }
 
-/** The speech model that speaks the Live voices (speech generation guide, 2026-12). */
-export const GEMINI_TTS_MODEL = 'gemini-3.8-flash-tts';
-const MODELS_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 const MAX_SAMPLES = 64;
-/** Rate of the raw PCM a TTS model returns when it sends no WAV header. */
+/** Rate of the raw PCM the Live model speaks in. */
 const TTS_SAMPLE_RATE = 24_000;
+/**
+ * The Live endpoint, authenticated by the key in a header (never the URL).
+ * Live test 2026-12-02: the sample came from the separate TTS model, which
+ * sounds unlike the same voice in a conversation and has a free tier of ten
+ * requests a day; the Live model is the one the conversation speaks with.
+ */
+export const LIVE_WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+const SAMPLE_TIMEOUT_MS = 30_000;
+const SAMPLE_INSTRUCTION = 'Read the user\'s text aloud word for word, in its own language, warmly and clearly. Say nothing else.';
 
 const SampleBody = z.object({
   voice: z.enum(GEMINI_LIVE_VOICES),
   text: z.string().trim().min(1).max(200),
 }).strict();
 
-type SampleAnswer = { candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { data?: unknown } }> } }> };
-
-export function sampleRequest(voice: string, text: string): object {
+/** The setup of a one-sentence sample session: the conversation's model and voice, no tools. */
+export function sampleSetup(voice: string): object {
   return {
-    contents: [{ role: 'user', parts: [{ text }] }],
+    model: `models/${GEMINI_LIVE_MODEL}`,
     generationConfig: {
       responseModalities: ['AUDIO'],
-      responseFormat: { audio: { mimeType: 'AUDIO_WAV', sampleRate: TTS_SAMPLE_RATE } },
-      speechConfig: { voiceConfig: { voice } },
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
     },
+    systemInstruction: { parts: [{ text: SAMPLE_INSTRUCTION }] },
   };
+}
+
+/** The Live session closed before it finished speaking. */
+export class LiveSampleError extends Error {
+  constructor(readonly closeCode: number | null) {
+    super(closeCode === null ? 'voice sample timed out' : `voice sample session closed (${closeCode})`);
+  }
+}
+
+type LiveFrame = {
+  setupComplete?: unknown;
+  serverContent?: { modelTurn?: { parts?: Array<{ inlineData?: { data?: unknown } }> }; turnComplete?: unknown };
+};
+
+/** One short Live session: setup, the sentence, the audio until the turn is complete. */
+export function liveSample(key: string, voice: string, text: string, url: string = LIVE_WS_URL): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, { headers: { 'x-goog-api-key': key } });
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = (error: Error | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.close();
+      if (error) reject(error); else resolve(Buffer.concat(chunks));
+    };
+    const timer = setTimeout(() => { finish(new LiveSampleError(null)); ws.terminate(); }, SAMPLE_TIMEOUT_MS);
+    ws.on('open', () => { ws.send(JSON.stringify({ setup: sampleSetup(voice) })); });
+    ws.on('message', (data: Buffer) => {
+      let frame: LiveFrame;
+      try { frame = JSON.parse(data.toString('utf8')) as LiveFrame; } catch { return; }
+      if (frame.setupComplete !== undefined) ws.send(JSON.stringify({ realtimeInput: { text } }));
+      for (const part of frame.serverContent?.modelTurn?.parts ?? []) {
+        const audio = part?.inlineData?.data;
+        if (typeof audio === 'string' && audio) chunks.push(Buffer.from(audio, 'base64'));
+      }
+      if (frame.serverContent?.turnComplete === true) finish(null);
+    });
+    ws.on('close', (code: number) => finish(new LiveSampleError(code)));
+    ws.on('error', () => finish(new LiveSampleError(null)));
+  });
 }
 
 /** WAV as given, or raw 16-bit mono PCM wrapped in a WAV header so any browser plays it. */
