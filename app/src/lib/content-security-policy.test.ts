@@ -11,6 +11,7 @@ import {
   enforceContentSecurityPolicy,
   inlineScriptsAllowed,
   pageEgressHosts,
+  GEMINI_LIVE_HOST,
   scriptNonceOf,
   wantsFreshPolicy,
 } from './content-security-policy';
@@ -299,4 +300,14 @@ test('the server wiring hands Next a fresh nonce per request, in the policy it s
   } finally {
     await app.close();
   }
+});
+
+test('the Gemini Live voice reaches Google only while its plugin is active', async () => {
+  const { GEMINI_LIVE_WS_URL } = await import('./gpt-live/gemini-transport');
+  assert.equal(new URL(GEMINI_LIVE_WS_URL).host, GEMINI_LIVE_HOST, 'the policy names the host the transport opens');
+  assert.deepEqual(pageEgressHosts([{ id: '@timon/gemini-live', state: 'active', client: null }]), [GEMINI_LIVE_HOST]);
+  assert.deepEqual(pageEgressHosts([{ id: '@timon/gemini-live', state: 'disabled', client: null }]), []);
+  assert.deepEqual(pageEgressHosts([{ id: '@evil/gemini-live', state: 'active', client: null }]), []);
+  const policy = contentSecurityPolicy({ egressHosts: [GEMINI_LIVE_HOST], dev: false });
+  assert.ok(directive(policy, 'connect-src').includes(`wss://${GEMINI_LIVE_HOST}`));
 });
