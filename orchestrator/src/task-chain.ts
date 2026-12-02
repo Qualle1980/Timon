@@ -56,6 +56,7 @@ import { dbApi, CHAIN_DONE, CHAIN_FAILED, CHAIN_NEVER, CHAIN_RUNNING, CHAIN_STAL
 import { openChainBarrier } from './chain-barrier.js';
 import { runVerificationChain } from './verification-loop.js';
 import { maybeCreateDocTask } from './doc-task.js';
+import { recordTaskExperienceSafely } from './experience.js';
 import { evaluateGroupCompleteForTask } from './wake.js';
 import { notifyUser } from './notify.js';
 import { daemonMessage } from './daemon-message.js';
@@ -156,6 +157,8 @@ export async function runTaskChain(taskId: string): Promise<void> {
     // document, and no idea realised.
     const stillDone = dbApi.getTask(taskId)?.status === 'DONE';
     if (stillDone) await maybeCreateDocTask(task);
+    // After the verification: a close it took back is recorded by its block instead.
+    if (stillDone) recordTaskExperienceSafely(taskId);
     // Last task of the batch? The consolidated recap leaves now, not at the reap of
     // the last mission. Evaluated AFTER the chaining: the group is only "finished"
     // if the chain created nothing new.

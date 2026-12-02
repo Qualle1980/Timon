@@ -41,6 +41,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { db, dbApi, ownerSql, type DbViewer, type MissionRow, type TaskRow } from './db.js';
+import { bus, type BusEvent } from './bus.js';
 
 export const EXPERIENCE_OUTCOMES = ['done', 'failed', 'cancelled', 'blocked'] as const;
 export type ExperienceOutcome = (typeof EXPERIENCE_OUTCOMES)[number];
@@ -357,4 +358,26 @@ export function summarizeExperience(filter: ExperienceFilter = {}, viewer?: DbVi
     || (a.model ?? '').localeCompare(b.model ?? ''),
   );
   return summaries;
+}
+
+/** Records an end without ever failing the caller: the ledger is a side record, never part of the task's flow. */
+export function recordTaskExperienceSafely(taskId: string): void {
+  try {
+    recordTaskExperience(taskId);
+  } catch (err) {
+    console.error(`[experience] could not record the end of task ${taskId}: ${(err as Error).message}`);
+  }
+}
+
+/**
+ * Records every block as it happens. A DONE task is recorded by the task chain once its
+ * verification has run, because that verification can still take the close back to BLOCKED:
+ * recording DONE at `task_done` would keep a `done` row for a run that ended blocked.
+ */
+export function watchTaskExperience(): () => void {
+  const onEvent = (ev: BusEvent): void => {
+    if (ev.kind === 'task_blocked') recordTaskExperienceSafely(ev.taskId);
+  };
+  bus.on('event', onEvent);
+  return () => { bus.off('event', onEvent); };
 }

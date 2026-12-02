@@ -17,7 +17,7 @@ await import('../tests/helpers/paid-license.js');
 
 const { createTestAccount } = await import('../tests/helpers/accounts.js');
 const { db, dbApi, ensureTaskExperienceSchema } = await import('./db.js');
-const { listExperience, recordTaskExperience, summarizeExperience } = await import('./experience.js');
+const { listExperience, recordTaskExperience, summarizeExperience, watchTaskExperience } = await import('./experience.js');
 
 const ada = createTestAccount(dbApi, { email: 'ada-experience@example.test', name: 'Ada', passwordHash: 'x' });
 const bob = createTestAccount(dbApi, { email: 'bob-experience@example.test', name: 'Bob', passwordHash: 'x' });
@@ -350,4 +350,35 @@ test('the list is newest first and the limit stays inside 1..200', () => {
   const chores = listExperience({ project: 'cap', taskType: 'chore', agentName: 'exp.coder', limit: 1 });
   assert.equal(chores.length, 1);
   assert.equal(chores[0]?.task_type, 'chore');
+});
+
+test('the watcher records a block as it happens and leaves a DONE close to the task chain', () => {
+  const stop = watchTaskExperience();
+  try {
+    const open = (project: string): string => {
+      const taskId = randomUUID();
+      const missionId = randomUUID();
+      dbApi.createTask(taskId, project, 'exp.coder', { type: 'code', project, ownerUserId: ada.id });
+      dbApi.createMission(missionId, 'exp.coder', project, undefined, ada.id);
+      dbApi.setMissionLineage(missionId, { taskId });
+      dbApi.assignTaskMission(taskId, missionId);
+      return taskId;
+    };
+
+    const blocked = open('watch-blocked');
+    dbApi.updateTaskStatus(blocked, 'BLOCKED', { blockedReason: 'need a decision' });
+    assert.equal(countRuns(blocked), 1);
+    assert.equal(listExperience({ project: 'watch-blocked' })[0]?.outcome, 'blocked');
+
+    const stopped = open('watch-stopped');
+    dbApi.setTaskInterrupted(stopped, 'user_stop', 'stopped by hand');
+    assert.equal(countRuns(stopped), 1);
+    assert.equal(listExperience({ project: 'watch-stopped' })[0]?.outcome, 'cancelled');
+
+    const done = open('watch-done');
+    dbApi.updateTaskStatus(done, 'DONE', { doneComment: 'closed' });
+    assert.equal(countRuns(done), 0, 'DONE is recorded by the task chain after its verification');
+  } finally {
+    stop();
+  }
 });
