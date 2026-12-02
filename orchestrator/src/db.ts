@@ -2550,6 +2550,64 @@ export const generalStore = createGeneralStore(db);
 // P22 S1 — per-root-task budget. Purely additive; older daemons ignore the table.
 initTaskBudgetSchema(db);
 
+// Append-only ledger of one row per ended task run (experience.ts). Additive:
+// an older daemon ignores the table, so it is not a destructive migration.
+// `outcome` is the four words experience.ts maps onto DONE / BLOCKED; the task
+// table itself has no failed or cancelled status.
+export function ensureTaskExperienceSchema(database: Database.Database): void {
+  database.exec(`
+CREATE TABLE IF NOT EXISTS task_experience (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  mission_id TEXT,
+  task_type TEXT,
+  project TEXT,
+  agent_name TEXT,
+  backend TEXT,
+  model TEXT,
+  outcome TEXT NOT NULL CHECK (outcome IN ('done', 'failed', 'cancelled', 'blocked')),
+  retries INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER,
+  cost_usd REAL,
+  ended_at INTEGER NOT NULL,
+  owner_user_id TEXT
+)`);
+  const have = new Set(
+    (database.prepare(`PRAGMA table_info(task_experience)`).all() as { name: string }[]).map((c) => c.name),
+  );
+  // Nullable columns, or NOT NULL with a default: SQLite rejects a NOT NULL
+  // column with no default once the table has rows, so id / task_id / outcome /
+  // ended_at stay in the CREATE above.
+  const additions: Array<[string, string]> = [
+    ['mission_id', 'mission_id TEXT'],
+    ['task_type', 'task_type TEXT'],
+    ['project', 'project TEXT'],
+    ['agent_name', 'agent_name TEXT'],
+    ['backend', 'backend TEXT'],
+    ['model', 'model TEXT'],
+    ['retries', 'retries INTEGER NOT NULL DEFAULT 0'],
+    ['duration_ms', 'duration_ms INTEGER'],
+    ['cost_usd', 'cost_usd REAL'],
+    ['owner_user_id', 'owner_user_id TEXT'],
+  ];
+  for (const [name, ddl] of additions) {
+    if (!have.has(name)) database.exec(`ALTER TABLE task_experience ADD COLUMN ${ddl}`);
+  }
+  // NULL mission ids are distinct in a plain UNIQUE(task_id, mission_id), so a
+  // task that closed twice without a mission would be recorded twice. The empty
+  // stand-in makes "no mission" one run; a later mission is a different run.
+  database.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_task_experience_run
+       ON task_experience(task_id, IFNULL(mission_id, ''))`,
+  );
+  database.exec(
+    `CREATE INDEX IF NOT EXISTS idx_task_experience_type_ended
+       ON task_experience(task_type, ended_at DESC)`,
+  );
+}
+
+ensureTaskExperienceSchema(db);
+
 export {
   SPAN_KINDS, SPAN_STATUSES,
   type SpanKind, type SpanStatus, type SpanOpenOp, type SpanCloseOp, type SpanOp,
