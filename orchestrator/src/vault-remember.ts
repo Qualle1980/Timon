@@ -123,12 +123,12 @@ export function rememberNote(root: string, input: RememberInput, by: string | nu
   const created = now.toISOString();
   const stamp = fileStamp(now);
   const slug = slugFromTitle(title);
-  let rel = `${REMEMBER_DIR}/${stamp}-${slug}.md`;
+  let rel = `${REMEMBER_DIR}/${stamp}-${slug}.md`; // portability: a vault-relative note path, '/' on every system; resolveVaultNote splits it
   let { abs } = resolveVaultNote(root, rel);
   if (existsSync(abs)) {
     let n = 2;
     for (;;) {
-      rel = `${REMEMBER_DIR}/${stamp}-${slug}-${n}.md`;
+      rel = `${REMEMBER_DIR}/${stamp}-${slug}-${n}.md`; // portability: a vault-relative note path, '/' on every system; resolveVaultNote splits it
       ({ abs } = resolveVaultNote(root, rel));
       if (!existsSync(abs)) break;
       n += 1;
