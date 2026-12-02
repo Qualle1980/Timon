@@ -5540,7 +5540,9 @@ export function ChatClient({
   // delegation becomes an ordinary turn of this mission; its answer goes back
   // to the voice once the turn ends. Oldest delegation answered first.
   const voiceProvider = useVoiceProvider();
-  const liveDelegations = useRef<{ id: string; before: Set<string>; started: boolean }[]>([]);
+  const liveDelegations = useRef<{ id: string; before: Set<string>; started: boolean; waitedOnce?: boolean }[]>([]);
+  // `inform` exists only once the hook below returned; the delegation callback runs later.
+  const gptLiveInformRef = useRef<((text: string) => void) | null>(null);
   // A turn nobody delegated (typed message, ask_user answer, wake) whose
   // answer GPT-Live must still hear.
   const undelegatedTurn = useRef<UndelegatedWatch>(null);
@@ -5636,6 +5638,9 @@ export function ChatClient({
       voiceTurnText.current = request;
       voiceTurnContext.current = context;
       void sendRef.current();
+      // A spoken receipt in the person's language, read like any answer: Gemini's
+      // own improvised one ("Timon ist arbeiten") is no longer played.
+      if ((voiceProvider ?? 'gemini') === 'gemini') gptLiveInformRef.current?.(i18n('chatSurface.voiceWorking'));
     },
     onJournal: (turns) => {
       const thread = liveThread.current;
@@ -5648,6 +5653,7 @@ export function ChatClient({
   });
   const { reply: gptLiveReply, inform: gptLiveInform, state: gptLiveState, start: gptLiveStart, stop: gptLiveStop, turns: gptLiveTurns } = gptLive;
   gptLiveStopRef.current = gptLiveStop;
+  gptLiveInformRef.current = gptLiveInform;
 
   // Live bubbles: every turn still open or held is drawn in the thread as it
   // is heard, at the place it began; the journal echo lands on the same id.
@@ -5683,9 +5689,17 @@ export function ChatClient({
     if (!head) return;
     if (thinking) { head.started = true; return; }
     if (!head.started) return;
+    const text = spokenAnswer(answerSince(messages, head.before), (fragment) => new DOMParser().parseFromString(fragment, 'text/html').body.textContent ?? '');
+    // Resuming a stopped agent ends a "turn" before its answer exists: that once,
+    // wait for the next one rather than speak "finished without a written answer"
+    // over the real answer (live test 2026-12-02).
+    if (!text && !head.waitedOnce) {
+      head.waitedOnce = true;
+      head.started = false;
+      return;
+    }
     liveDelegations.current.shift();
     undelegatedTurn.current = null;
-    const text = spokenAnswer(answerSince(messages, head.before), (fragment) => new DOMParser().parseFromString(fragment, 'text/html').body.textContent ?? '');
     gptLiveReply(head.id, text || i18n('chatSurface.noWrittenAnswer'), !!text);
   }, [thinking, messages, gptLiveReply]);
 

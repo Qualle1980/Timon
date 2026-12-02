@@ -26,8 +26,12 @@ export const GEMINI_LIVE_WS_URL = 'wss://generativelanguage.googleapis.com/ws/go
 const SETUP_TIMEOUT_MS = 15_000;
 /** Samples per microphone callback: ~85 ms at 48 kHz. */
 const MIC_BUFFER = 4096;
-/** Head start of the first queued buffer, so it does not begin in the past. */
-const PLAYBACK_LEAD_S = 0.02;
+/**
+ * Head start of the first buffer after the queue ran dry. 20 ms left no room
+ * for network jitter: the next chunk often came late and the voice stuttered
+ * (live test 2026-12-02). A small cushion once per utterance costs little.
+ */
+const PLAYBACK_LEAD_S = 0.18;
 
 type TokenAnswer = { token?: unknown; model?: unknown; setup?: unknown; code?: unknown };
 
@@ -107,7 +111,6 @@ export class GeminiLiveTransport {
     let onSetup: () => void = () => undefined;
     const setupDone = new Promise<void>((resolve) => { onSetup = resolve; });
     const core = new GeminiSessionCore({
-      muted: opts.muted,
       emit: (raw) => { if (!this.closed || raw.includes('"session.closed"')) opts.onMessage(raw); },
       sendServer: (message) => this.wsSend(message),
       play: (pcm, rate) => this.play(pcm, rate),
@@ -228,7 +231,8 @@ export class GeminiLiveTransport {
     source.buffer = buffer;
     source.connect(ctx.destination);
     if (this.remote) source.connect(this.remote);
-    const start = Math.max(ctx.currentTime + PLAYBACK_LEAD_S, this.nextStart);
+    // Gapless while queued audio is still ahead; only a dry queue gets the cushion.
+    const start = this.nextStart > ctx.currentTime ? this.nextStart : ctx.currentTime + PLAYBACK_LEAD_S;
     source.start(start);
     this.nextStart = start + buffer.duration;
     this.playing.add(source);

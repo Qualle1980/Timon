@@ -24,6 +24,7 @@
     "configSavedRespawn": "Konfiguration gespeichert · Agent wird bei der nächsten Nachricht neu gestartet",
     "killFailed": "Die Mission konnte nicht gestoppt werden: {status}",
     "noWrittenAnswer": "Der Agent wurde ohne schriftliche Antwort fertig.",
+    "voiceWorking": "Einen Moment, ich kümmere mich darum.",
     "requestExpired": "Diese Anfrage ist abgelaufen (Orchestrator neu gestartet oder Mission beendet).",
     "resolveFailed": "Die Anfrage konnte nicht geklärt werden: {error}",
     "messageTag": {
