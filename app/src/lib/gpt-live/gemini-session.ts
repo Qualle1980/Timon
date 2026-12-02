@@ -203,7 +203,10 @@ export class GeminiSessionCore {
       this.emit({ type: 'session.input_transcript.delta', delta: heard });
     }
     const said = content.outputTranscription?.text;
-    if (typeof said === 'string' && said) this.emit({ type: 'session.output_transcript.delta', delta: said });
+    // Only the words of a requested read-out: what Gemini says on its own is never
+    // played, so it must not land in the chat either ("<no speech>{pause}" bubbles,
+    // live test 2026-12-02).
+    if (typeof said === 'string' && said && this.speech) this.emit({ type: 'session.output_transcript.delta', delta: said });
     for (const part of content.modelTurn?.parts ?? []) {
       const data = part?.inlineData?.data;
       const mime = typeof part?.inlineData?.mimeType === 'string' ? part.inlineData.mimeType : undefined;

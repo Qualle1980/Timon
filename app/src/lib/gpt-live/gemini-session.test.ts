@@ -83,6 +83,9 @@ test('setupComplete opens the session; the transcriptions become the normalized 
   server(h, { setupComplete: {} });
   server(h, { serverContent: { inputTranscription: { text: 'Wie ist ' } } });
   server(h, { serverContent: { inputTranscription: { text: 'das Wetter?' } } });
+  // Gemini's own words are not shown; those of a requested read-out are.
+  server(h, { serverContent: { outputTranscription: { text: '<no speech>{pause}' } } });
+  reading(h);
   server(h, { serverContent: { outputTranscription: { text: 'Morgen regnet es.' } } });
   assert.deepEqual(h.events, [
     { type: 'session.started' },

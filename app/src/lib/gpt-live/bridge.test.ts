@@ -163,3 +163,10 @@ test('the user cutting in keeps the interrupted reading marked, and frees what f
   assert.deepEqual(cut.journal.map((t) => [t.speaker, turnText(t), t.relay]), [['voice', 'Le résultat est', true]]);
   assert.equal(cut.state.open.voice?.relay, undefined);
 });
+
+test('LIVE 2026-12-02: only the lead before a list, table or code block is spoken', () => {
+  const html = '<p>The search found four projects. The newest is Timon, changed today.</p><p>Details:</p><ul><li><code>Timon</code></li><li>pc-control</li></ul>';
+  assert.equal(spokenAnswer(html, plain), 'The search found four projects. The newest is Timon, changed today. Details:');
+  // A lead that says nothing alone keeps the whole answer.
+  assert.equal(spokenAnswer('<p>Here:</p><ul><li>one</li><li>two</li></ul>', plain), 'Here: one two');
+});

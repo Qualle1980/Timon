@@ -19,6 +19,8 @@
 /** GPT-Live accepts at most 500 tokens per append. ~3 characters a token in
  *  French keeps a margin; the full answer stays in the chat anyway. */
 export const MAX_SPOKEN_CHARS = 1400;
+/** A lead shorter than this ("Here:") says nothing alone: the whole answer is read instead. */
+export const MIN_SPOKEN_LEAD_CHARS = 40;
 
 /** Silence after which a user turn is over. */
 export const TURN_GAP_MS = 1200;
@@ -218,6 +220,14 @@ export function takeDelegation(state: VoiceTranscript): Delegation {
 /** Agent bubbles are HTML; GPT-Live wants plain prose, without code blocks it
  *  would read aloud character by character. */
 export function spokenAnswer(html: string, plain: (html: string) => string): string {
+  // A spoken answer is its lead: the sentences before the first list, table,
+  // heading or code block. Reading "Details im Chat:" and then every bullet and
+  // path aloud was what made answers long and stilted (live test 2026-12-02).
+  const block = html.search(/<(ul|ol|table|pre|h[1-6])[\s>]/i);
+  if (block > 0) {
+    const lead = plain(html.slice(0, block)).replace(/\s+/g, ' ').trim();
+    if (lead.length >= MIN_SPOKEN_LEAD_CHARS) return spokenAnswer(html.slice(0, block), plain);
+  }
   const withoutCode = html.replace(/<pre[\s\S]*?<\/pre>/gi, ' (code shown in the chat) ');
   const text = plain(withoutCode).replace(/\s+/g, ' ').trim();
   if (text.length <= MAX_SPOKEN_CHARS) return text;
