@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { answerSince, relayStep, type RelayInput, type RelayMessage, type UndelegatedWatch } from './relay';
+import { answerSince, markAllSpoken, relayStep, unspokenAnswer, type RelayInput, type RelayMessage, type UndelegatedWatch } from './relay';
 
 const plain = (html: string) => html.replace(/<[^>]+>/g, ' ');
 
@@ -107,4 +107,23 @@ test('code blocks are not read aloud', () => {
   ]);
   assert.equal(relays.length, 1);
   assert.ok(!relays[0]!.includes('npm test'));
+});
+
+test('LIVE 2026-12-02: the voice gets each written answer once, whatever turn it came in', () => {
+  const old: RelayMessage = { id: 'a0', role: 'agent', content: '<p>Earlier answer.</p>' };
+  let marks = markAllSpoken([old, typed]);
+  // A resumed agent first ends an empty turn: nothing to say, nothing lost.
+  let step = unspokenAnswer([old, typed], marks);
+  assert.equal(step.html, '');
+  marks = step.marks;
+  // Two answers of overlapping requests, then a turn that writes on in the same bubble.
+  const first: RelayMessage = { id: 'a1', role: 'agent', content: '<p>It is 13:01.</p>' };
+  const voice: RelayMessage = { id: 'v1', role: 'agent', voice: 'voice', content: 'One moment.' };
+  step = unspokenAnswer([old, typed, voice, first], marks);
+  assert.equal(step.html, '<p>It is 13:01.</p>');
+  marks = step.marks;
+  const grown: RelayMessage = { ...first, content: '<p>It is 13:01.</p><p>Today is Wednesday.</p>' };
+  step = unspokenAnswer([old, typed, voice, grown], marks);
+  assert.equal(step.html, '<p>Today is Wednesday.</p>');
+  assert.equal(unspokenAnswer([old, typed, voice, grown], step.marks).html, '');
 });

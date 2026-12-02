@@ -12,6 +12,40 @@ export function answerSince(messages: readonly RelayMessage[], before: ReadonlyS
     .join('\n');
 }
 
+/** What of each agent bubble the voice has already been given: id → content handed over. */
+export type SpokenMarks = ReadonlyMap<string, string>;
+
+/** Every agent bubble present now counts as heard: a voice session never reads the past. */
+export function markAllSpoken(messages: readonly RelayMessage[]): Map<string, string> {
+  const marks = new Map<string, string>();
+  for (const message of messages) if (message.role === 'agent' && !message.voice) marks.set(message.id, message.content);
+  return marks;
+}
+
+/**
+ * The written agent text the voice has not been given yet, and the marks
+ * after handing it over. A bubble the turn kept writing into yields only what
+ * was added to it.
+ *
+ * Live test 2026-12-02: pairing each voice request with "the bubbles that
+ * appeared since it" failed three ways: resuming a stopped agent ends an empty
+ * turn first, a second request lands mid-turn, and a turn may write on in a
+ * bubble that already existed. Each spoke "finished without a written answer"
+ * over a real answer. What was said is tracked instead of what was asked.
+ */
+export function unspokenAnswer(messages: readonly RelayMessage[], marks: SpokenMarks): { html: string; marks: Map<string, string> } {
+  const next = new Map(marks);
+  const parts: string[] = [];
+  for (const message of messages) {
+    if (message.role !== 'agent' || message.voice || !message.content) continue;
+    const said = marks.get(message.id) ?? '';
+    if (said === message.content) continue;
+    parts.push(said && message.content.startsWith(said) ? message.content.slice(said.length) : message.content);
+    next.set(message.id, message.content);
+  }
+  return { html: parts.join('\n'), marks: next };
+}
+
 /** An agent turn GPT-Live did not ask for, watched since it started. */
 export type UndelegatedWatch = { before: ReadonlySet<string> } | null;
 

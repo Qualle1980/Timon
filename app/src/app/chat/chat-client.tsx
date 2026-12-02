@@ -218,7 +218,7 @@ import {
   OLDER_PAGES_MAX, parseHistoryEvents, parseHistoryPrelude, type HistoryCursor, type HistoryEvent,
 } from '@/lib/chat-history-page';
 import { spokenAnswer, turnText, type VoiceSpeaker, type VoiceTurn } from '@/lib/gpt-live/bridge';
-import { answerSince, relayStep, type UndelegatedWatch } from '@/lib/gpt-live/relay';
+import { markAllSpoken, unspokenAnswer, type SpokenMarks } from '@/lib/gpt-live/relay';
 import { useVoiceProvider } from '@/lib/gpt-live/status';
 import { useGptLive, type LiveHistoryMessage } from '@/lib/gpt-live/use-gpt-live';
 import { GptLiveStage } from '@/components/chat/gpt-live-stage';
@@ -5540,12 +5540,11 @@ export function ChatClient({
   // delegation becomes an ordinary turn of this mission; its answer goes back
   // to the voice once the turn ends. Oldest delegation answered first.
   const voiceProvider = useVoiceProvider();
-  const liveDelegations = useRef<{ id: string; before: Set<string>; started: boolean; waitedOnce?: boolean }[]>([]);
+  const liveDelegations = useRef<{ id: string }[]>([]);
   // `inform` exists only once the hook below returned; the delegation callback runs later.
   const gptLiveInformRef = useRef<((text: string) => void) | null>(null);
-  // A turn nobody delegated (typed message, ask_user answer, wake) whose
-  // answer GPT-Live must still hear.
-  const undelegatedTurn = useRef<UndelegatedWatch>(null);
+  // What of the agent's written bubbles the voice was already given; null outside a session.
+  const spokenMarks = useRef<SpokenMarks | null>(null);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const sendRef = useRef(send);
@@ -5629,12 +5628,7 @@ export function ChatClient({
       // or the thread would show the same words twice.
       const gone = new Set(consumed.map((turn) => turn.id));
       if (gone.size > 0) setMessages((m) => m.filter((message) => !gone.has(message.id)));
-      undelegatedTurn.current = null;
-      liveDelegations.current.push({
-        id,
-        before: new Set(messagesRef.current.map((message) => message.id)),
-        started: false,
-      });
+      liveDelegations.current.push({ id });
       voiceTurnText.current = request;
       voiceTurnContext.current = context;
       void sendRef.current();
@@ -5684,35 +5678,25 @@ export function ChatClient({
     });
   }, [gptLiveTurns]);
 
+  // Every turn end of a live session gives the voice what was written since it
+  // last spoke, whoever started the turn (a spoken request, a typed message, a
+  // wake). The oldest waiting request is answered by it; a turn end with nothing
+  // new (a resumed agent ends an empty one first) speaks nothing and leaves the
+  // request waiting, instead of "finished without a written answer" (live test
+  // 2026-12-02).
+  const wasThinking = useRef(false);
   useEffect(() => {
-    const head = liveDelegations.current[0];
-    if (!head) return;
-    if (thinking) { head.started = true; return; }
-    if (!head.started) return;
-    const text = spokenAnswer(answerSince(messages, head.before), (fragment) => new DOMParser().parseFromString(fragment, 'text/html').body.textContent ?? '');
-    // Resuming a stopped agent ends a "turn" before its answer exists: that once,
-    // wait for the next one rather than speak "finished without a written answer"
-    // over the real answer (live test 2026-12-02).
-    if (!text && !head.waitedOnce) {
-      head.waitedOnce = true;
-      head.started = false;
-      return;
-    }
-    liveDelegations.current.shift();
-    undelegatedTurn.current = null;
-    gptLiveReply(head.id, text || i18n('chatSurface.noWrittenAnswer'), !!text);
-  }, [thinking, messages, gptLiveReply]);
-
-  useEffect(() => {
-    const step = relayStep(undelegatedTurn.current, {
-      live: gptLiveState === 'live',
-      thinking,
-      delegationPending: liveDelegations.current.length > 0,
-      messages,
-    }, (fragment) => new DOMParser().parseFromString(fragment, 'text/html').body.textContent ?? '');
-    undelegatedTurn.current = step.watch;
-    if (step.relay) gptLiveInform(step.relay);
-  }, [thinking, messages, gptLiveState, gptLiveInform]);
+    const ended = wasThinking.current && !thinking;
+    wasThinking.current = thinking;
+    if (!ended || gptLiveState !== 'live' || !spokenMarks.current) return;
+    const { html, marks } = unspokenAnswer(messages, spokenMarks.current);
+    spokenMarks.current = marks;
+    const text = spokenAnswer(html, (fragment) => new DOMParser().parseFromString(fragment, 'text/html').body.textContent ?? '');
+    if (!text) return;
+    const head = liveDelegations.current.shift();
+    if (head) gptLiveReply(head.id, text, true);
+    else gptLiveInform(text);
+  }, [thinking, messages, gptLiveState, gptLiveReply, gptLiveInform]);
 
   useEffect(() => {
     if (gptLive.error) toast.error(gptLive.error);
@@ -5721,7 +5705,7 @@ export function ChatClient({
   const toggleGptLive = useCallback(() => {
     if (gptLiveState !== 'idle') { gptLiveStop(); return; }
     liveDelegations.current = [];
-    undelegatedTurn.current = null;
+    spokenMarks.current = markAllSpoken(messagesRef.current);
     liveThread.current = { id: activeMissionId.current };
     void gptLiveStart();
   }, [gptLiveState, gptLiveStop, gptLiveStart]);
