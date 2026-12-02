@@ -140,3 +140,15 @@ test('LIVE 2026-12-02: the answer written as markdown prose is the one read alou
   const grown: RelayMessage = { ...answer, text: ['It is **29** days.', 'Ottawa.'] };
   assert.equal(unspokenAnswer([old, grown], step.marks, prose).html, '<p>Ottawa.</p>');
 });
+
+test('LIVE 2026-12-02: older history loaded during a session is never read aloud', () => {
+  const recent: RelayMessage = { id: 'a5', role: 'agent', content: '<p>Earlier today.</p>' };
+  const marks = markAllSpoken([typed, recent]);
+  // A page of older history lands in front of the known bubbles, with the new answer after them.
+  const yesterday: RelayMessage = { id: 'a1', role: 'agent', content: '<p>B (Claude) finished first.</p>' };
+  const answer: RelayMessage = { id: 'a6', role: 'agent', content: '<p>It is 15:44.</p>' };
+  const step = unspokenAnswer([yesterday, typed, recent, answer], marks);
+  assert.equal(step.html, '<p>It is 15:44.</p>');
+  // The older bubble now counts as heard: it stays silent later too.
+  assert.equal(unspokenAnswer([yesterday, typed, recent, answer], step.marks).html, '');
+});

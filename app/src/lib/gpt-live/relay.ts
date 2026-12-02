@@ -44,6 +44,11 @@ export function markAllSpoken(messages: readonly RelayMessage[], prose?: ProseHt
  * turn first, a second request lands mid-turn, and a turn may write on in a
  * bubble that already existed. Each spoke "finished without a written answer"
  * over a real answer. What was said is tracked instead of what was asked.
+ *
+ * Live test 2026-12-02 (2): older history loaded during a session lands in
+ * front of the known bubbles; read as new, it spoke a status line of the day
+ * before over the answer. A new answer only ever comes after the known
+ * bubbles, so an unknown one in front of them is taken as heard, unspoken.
  */
 export function unspokenAnswer(
   messages: readonly RelayMessage[],
@@ -52,10 +57,13 @@ export function unspokenAnswer(
 ): { html: string; marks: Map<string, string> } {
   const next = new Map(marks);
   const parts: string[] = [];
-  for (const message of messages) {
+  let lastKnown = -1;
+  messages.forEach((message, index) => { if (marks.has(message.id)) lastKnown = index; });
+  for (const [index, message] of messages.entries()) {
     if (message.role !== 'agent' || message.voice) continue;
     const html = bubbleHtml(message, prose);
     if (!html) continue;
+    if (index < lastKnown && !marks.has(message.id)) { next.set(message.id, html); continue; }
     const said = marks.get(message.id) ?? '';
     if (said === html) continue;
     parts.push(said && html.startsWith(said) ? html.slice(said.length) : html);
