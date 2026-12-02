@@ -32,6 +32,7 @@ import { isDeltaQuery, parseHistoryQuery, readHistoryDelta, readHistoryPage, rea
 import { MISSION_ORIGIN_FILTERS, isMissionOriginFilter } from '../../mission-origin.js';
 import { parseTimeBound } from '../../mission-search.js';
 import { APPROVAL_SCOPES } from '../../backends/types.js';
+import { personOnlyReason } from '../../general/person-only.js';
 import { DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, pendingPermissionSummary, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
 import { decideAccess } from '../terminal-web/access.js';
 import { queryPersonOk } from '../general/routes.js';
@@ -2014,7 +2015,10 @@ export function registerRoutes(
     // A post-merge Docker rebuild and a project browser start act outside the
     // mission (P24.3, P24.4). The daemon token sits on the machine the agents
     // run on: only a signed-in person allows those two cards. Deny stays open.
-    if (PERSON_ONLY_CARDS.has(pending.tool_name) && decision.behavior !== 'deny' && !isPersonAuth(req.auth)) {
+    // PR B (2026-12-02): every person-only action too, or an agent holding the
+    // token could allow its own deletion or push.
+    const personOnlyCard = PERSON_ONLY_CARDS.has(pending.tool_name) || personOnlyReason(pending.tool_name, pending.input) !== null;
+    if (personOnlyCard && decision.behavior !== 'deny' && !isPersonAuth(req.auth)) {
       forbidden(req, res, {
         kind: 'scope',
         reason: `only a signed-in person can approve ${pending.tool_name}`,
