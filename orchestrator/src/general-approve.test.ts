@@ -340,8 +340,8 @@ test('p13s7codex4 M4: the plan list and a plan are bound to the expected person 
   }
 });
 
-test('remember at once: a recorded plan decision is one note in the vault inbox, a replay adds none', async () => {
-  const { existsSync, readdirSync, readFileSync } = await import('node:fs');
+test('remember at once: a shadow plan decision is a trial run and leaves no note (owner decision 2026-12-02)', async () => {
+  const { existsSync } = await import('node:fs');
   const { REMEMBER_DIR } = await import('./vault-remember.js');
   const vault = mkdtempSync(join(tmpdir(), 'timon-general-approve-vault-'));
   setSetting('TIMON_VAULT_PATH', vault); invalidateSettingsCache();
@@ -349,22 +349,7 @@ test('remember at once: a recorded plan decision is one note in the vault inbox,
     const inbox = join(vault, ...REMEMBER_DIR.split('/'));
     const card = await researchedPlan();
     const body = { decision: 'reject', version: card.version, evidenceSetId: card.evidenceSetId, idemKey: 'idem-remember-1' };
-    // Refused callers decide nothing and store nothing.
-    assert.equal((await decide(card.planId, body, { token: generalToken })).status, 403);
-    assert.equal(existsSync(inbox), false);
     assert.equal((await decide(card.planId, body)).status, 200);
-    const names = readdirSync(inbox);
-    assert.equal(names.length, 1);
-    const note = readFileSync(join(inbox, names[0]!), 'utf8');
-    assert.match(note, /kind: decision/);
-    assert.match(note, /The person rejected version \d+ of a plan of the General \(shadow mode: recorded, no task was created\)\./);
-    assert.match(note, /- Goal: Add a retry with backoff to the sync client/);
-    assert.match(note, /- Step 1: Retry/);
-    assert.ok(note.includes(`- Plan: ${card.planId}`));
-    assert.ok(note.includes(dev.id), 'who decided');
-    // The lost answer asked again: the stored decision, no second note.
-    const again = await decide(card.planId, body);
-    assert.equal(again.body.outcome, 'replay');
-    assert.equal(readdirSync(inbox).length, 1);
+    assert.equal(existsSync(inbox), false, 'no note for a shadow decision');
   } finally { setSetting('TIMON_VAULT_PATH', ''); invalidateSettingsCache(); }
 });

@@ -80,10 +80,15 @@ export interface AnsweredGeneralCard {
 }
 
 /**
- * Called once a card is resolved. Stores a note only for a card of a General mission that a
- * signed-in person answered: a mission cancelling its own request, a plugin, a timeout and the
- * daemon token are not the person's decision. `answered` is the button, `final` what the agent got:
- * when they differ (a pasted command, a script changed since the card) nothing was decided.
+ * Called once a card is resolved. Only two answers on a card of a General mission are worth a note
+ * (the owner's decision, 2026-12-02):
+ * - an answered question of the General (`ask_user`): its questions are the person's decisions,
+ *   kept whoever relays the answer (the app or the operator's token), never a plugin's or the
+ *   system's;
+ * - a standing rule a signed-in person allowed (`always`). A one-off or session allow and a deny
+ *   are not kept: they would fill the inbox with what matters only to that turn.
+ * `answered` is the button, `final` what the agent got: when they differ (a pasted command, a
+ * script changed since the card) nothing was decided.
  */
 export function rememberGeneralCard(
   card: AnsweredGeneralCard,
@@ -94,14 +99,16 @@ export function rememberGeneralCard(
   now: Date = new Date(),
 ): void {
   try {
-    if (resolvedBy?.kind !== 'user' || answered !== final.behavior) return;
-    if (!generalStore.isGeneralMission(card.mission_id)) return;
+    if (answered !== final.behavior) return;
     const form = card.tool_name === 'ask_user';
+    if (form ? resolvedBy?.kind === 'plugin' || resolvedBy?.kind === 'system' : resolvedBy?.kind !== 'user') return;
+    if (!generalStore.isGeneralMission(card.mission_id)) return;
     const given = final.behavior === 'allow' && form
       ? (final.updatedInput as { answers?: Record<string, unknown> } | undefined)?.answers ?? {}
       : {};
     const answers = Object.entries(given).map(([question, a]) => ({ question, answer: redactText(formatAskAnswer(a)) }));
     const scope = rememberedScope ?? (final.behavior === 'allow' ? final.scope : undefined);
+    if (!form && !(final.behavior === 'allow' && scope === 'always')) return;
     const detail = form ? undefined : requestDetail(card.input);
     keep(cardKey(card.id), (withDetail) => cardNote({
       cardId: card.id,
@@ -114,13 +121,17 @@ export function rememberGeneralCard(
       ...(final.behavior === 'deny' && withDetail ? { reason: final.message } : {}),
       answers,
       at: now,
-    }), resolvedBy.id);
+    }), resolvedBy?.id ?? null);
   } catch (err) {
     console.warn(`[general-remember] card ${card.id}: not stored (${(err as Error).message})`);
   }
 }
 
-/** Called once a person's decision on a plan of the General is recorded (`decideAsPerson`). */
+/**
+ * Called once a person's decision on a plan of the General is recorded (`decideAsPerson`). A
+ * shadow decision is a trial run and is not kept (the owner's decision, 2026-12-02): only a
+ * decision taken while the General is on is.
+ */
 export function rememberPlanDecision(
   plan: Plan,
   decision: 'approve' | 'reject',
@@ -129,6 +140,7 @@ export function rememberPlanDecision(
   now: Date = new Date(),
 ): void {
   try {
+    if (shadow) return;
     // A goal that trips the secret scan has no shorter form worth keeping: the note is skipped.
     keep(planDecisionKey(plan.id, plan.version, decision), (withDetail) => (withDetail ? planDecisionNote({
       planId: plan.id,
