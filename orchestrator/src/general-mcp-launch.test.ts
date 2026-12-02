@@ -279,6 +279,36 @@ test('an ordinary mission with the seeded main agent prompt still names timon sp
   assert.equal(prompt.includes(GENERAL_TOOLS_HEADING), false);
 });
 
+test('a General launch with a vault carries the remember-at-once instruction, lean or not; an ordinary mission and a General without a vault do not', async () => {
+  const { GENERAL_REMEMBER_BLOCK, GENERAL_REMEMBER_HEADING } = await import('./general/remember.js');
+  // Without a vault `vault_remember` refuses: the instruction would teach a call that cannot work.
+  assert.equal(leanSystemPrompt(await launch('claude.general', true)).includes(GENERAL_REMEMBER_HEADING), false);
+  const vault = mkdtempSync(join(tmpdir(), 'timon-general-mcp-vault-'));
+  process.env.TIMON_VAULT_PATH = vault;
+  invalidateSettingsCache();
+  try {
+    const lean = leanSystemPrompt(await launch('claude.general', true));
+    assert.equal(lean.split(GENERAL_REMEMBER_BLOCK).length, 2, 'the whole block, exactly once');
+    assert.match(lean, /`vault_remember`\. Not at the end of the chat/);
+    assert.ok(lean.indexOf(GENERAL_TOOLS_HEADING) < lean.indexOf(GENERAL_REMEMBER_HEADING), 'after the tools block');
+    assert.ok(lean.indexOf(GENERAL_REMEMBER_HEADING) < lean.indexOf('Runtime context — Timon'), 'in the fixed prefix');
+    assert.equal(leanSystemPrompt(await launch('claude.general', true)), lean, 'prompt cache: still byte-identical');
+    // The full Claude Code launch of the General gets it too.
+    process.env.TIMON_GENERAL_LEAN_LAUNCH = '0';
+    invalidateSettingsCache();
+    const full = await launch('claude.general', true);
+    assert.equal(readFileSync(valueOf(full.args, '--append-system-prompt-file')!, 'utf8').split(GENERAL_REMEMBER_BLOCK).length, 2);
+    // A worker never has the tool, so it never reads the instruction.
+    const ordinary = await launch('claude.general', false);
+    assert.equal(readFileSync(valueOf(ordinary.args, '--append-system-prompt-file')!, 'utf8').includes(GENERAL_REMEMBER_HEADING), false);
+  } finally {
+    delete process.env.TIMON_VAULT_PATH;
+    delete process.env.TIMON_GENERAL_LEAN_LAUNCH;
+    invalidateSettingsCache();
+    rmSync(vault, { recursive: true, force: true });
+  }
+});
+
 test('TIMON_GENERAL_LEAN_LAUNCH=0 restores the full Claude Code launch for the General (servers stay confined)', async () => {
   process.env.TIMON_GENERAL_LEAN_LAUNCH = '0';
   invalidateSettingsCache();
