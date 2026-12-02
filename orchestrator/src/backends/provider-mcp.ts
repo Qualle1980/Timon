@@ -28,7 +28,7 @@ import { startStdioBridge } from '../mcp-stdio-bridges.js';
 import { COMMAND_POLICY } from './command-policy.js';
 import { backendTakesHttpMcp } from './registry.js';
 import type { LaunchSeal } from './launch-seal.js';
-import { PRE_APPROVED_MCP_TOOLS, configuredPreApprovedMcpTools } from './mcp-preapproved.js';
+import { GENERAL_PRE_APPROVED_MCP_TOOLS, PRE_APPROVED_MCP_TOOLS, configuredPreApprovedMcpTools } from './mcp-preapproved.js';
 import type { McpLaunchServer } from './mcp-serialize.js';
 import type { ProviderMcpOptions, ProviderMcpPlan, ProviderMcpServer } from './provider-services.js';
 import type { BuildSpawnOpts } from './types.js';
@@ -173,7 +173,12 @@ export async function providerMcpPlan(input: {
     daemonUrl,
     scripts: Object.freeze({ timon: TIMON_MCP_PATH, forms: PERMISSION_MCP_PATH }),
     permissionTool: permissionPrompt && spawn.timonMcp !== false ? CLAUDE_PERMISSION_PROMPT_TOOL : null,
-    preApprovedTools: Object.freeze([...claudeAskToolNames(), ...PRE_APPROVED_MCP_TOOLS, ...configuredPreApprovedMcpTools(settingStr('TIMON_PREAPPROVED_MCP_TOOLS'))]),
+    preApprovedTools: Object.freeze([
+      ...claudeAskToolNames(),
+      ...PRE_APPROVED_MCP_TOOLS,
+      ...(general ? GENERAL_PRE_APPROVED_MCP_TOOLS : []),
+      ...configuredPreApprovedMcpTools(settingStr('TIMON_PREAPPROVED_MCP_TOOLS')),
+    ]),
     excludedServers: Object.freeze(seal ? listMcp().flatMap((summary) => {
       if (!isDiscoveredMcp(summary) || !cfg.excluded_mcp_servers?.includes(summary.id)) return [];
       const full = getMcp(summary.id);

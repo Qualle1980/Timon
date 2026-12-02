@@ -27,6 +27,8 @@ import { db, dbApi, generalStore, type RenamedAgentTrigger, type Source, type Me
 import { GeneralNoDirectWorkError } from './general/store.js';
 import { GENERAL_MODE_CEILING, generalPermissionMode, mainConversationRow } from './general-permission-ceiling.js';
 import { mainAgentName } from './main-agent.js';
+import { GENERAL_REMEMBER_BLOCK } from './general/remember.js';
+import { configuredVaultRoot as writableVaultRoot } from './vault.js';
 import {
   clearSteerSendStarted, generalEventField, generalGate, GeneralTurnError, linkQueuedSteer, recordLaunchStarted,
   recordSteerQueued, recordSteerSendStarted, recordUserEvent, type GeneralTurnKey,
@@ -3023,7 +3025,11 @@ async function spawnTurn(args: {
   const leanLaunch = generalOnlyTimon && settingBool('TIMON_GENERAL_LEAN_LAUNCH')
     && backendAppliesLeanLaunch(backend.name);
   const leanGeneralPrompt = leanLaunch && !readOnlyTools;
-  const systemPrompt = (leanGeneralPrompt ? GENERAL_LEAN_BLOCK : '')
+  // "Remember at once" for every General launch, lean or not, on every backend: `vault_remember`
+  // is on the General profile only, and it answers only when a vault is configured, so the block
+  // is left out otherwise (an instruction to call a tool that refuses would teach "saved" lies).
+  const rememberBlock = generalOnlyTimon && !readOnlyTools && writableVaultRoot() ? GENERAL_REMEMBER_BLOCK : '';
+  const systemPrompt = (leanGeneralPrompt ? GENERAL_LEAN_BLOCK : '') + rememberBlock
     + buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj, leanGeneralPrompt);
 
   // Resolve memory dir based on scope. Create it if needed.

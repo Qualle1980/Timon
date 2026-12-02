@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 
 await import('../../tests/helpers/claude-provider.js');
 const { buildUnderSeal } = await import('../../tests/helpers/official-providers.js');
-const { PRE_APPROVED_MCP_TOOLS, configuredPreApprovedMcpTools } = await import('./mcp-preapproved.js');
+const { GENERAL_PRE_APPROVED_MCP_TOOLS, PRE_APPROVED_MCP_TOOLS, configuredPreApprovedMcpTools } = await import('./mcp-preapproved.js');
 const { claudeAskToolNames } = await import('../ask-mcp.js');
 
 test('claude passes the module’s list, plus the ask-form tools, to --allowedTools', async () => {
@@ -24,6 +24,8 @@ test('claude passes the module’s list, plus the ask-form tools, to --allowedTo
   assert.equal(passed.length - 1, 50, 'the 47 names PROVIDERS-SDK S1 counts, plus setup_create_tim, computer_use_propose and vault_search');
   assert.ok(PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__vault_search'), 'the vault is read without a card');
   assert.equal(PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__vault_propose'), false, 'a vault proposal stays behind a decision');
+  assert.equal(PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__vault_remember'), false, 'immediate vault write is not for a worker mission');
+  assert.ok(GENERAL_PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__vault_remember'), 'the General remembers without a card');
   // The setup conversation calls them: a card in front of them stalls the first minutes of a fresh install.
   for (const name of ['setup_set_soul', 'setup_recruit_team', 'setup_create_tim', 'setup_finish', 'onboarding_profile_get', 'onboarding_profile_set']) {
     assert.ok(PRE_APPROVED_MCP_TOOLS.includes(`mcp__timon__${name}`), name);
@@ -35,6 +37,7 @@ test('claude passes the module’s list, plus the ask-form tools, to --allowedTo
 
 test('the list is frozen', () => {
   assert.ok(Object.isFrozen(PRE_APPROVED_MCP_TOOLS));
+  assert.ok(Object.isFrozen(GENERAL_PRE_APPROVED_MCP_TOOLS));
 });
 
 test('the user\'s pre-approved MCP tools are exact names, deduplicated, never a wildcard', () => {

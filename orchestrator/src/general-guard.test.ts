@@ -100,6 +100,7 @@ test('a General mission token still reads and reaches its evidence and plan rout
     ['POST', '/api/general/evidence/upstream-search'],
     ['POST', '/api/general/plans/submit'],
     ['POST', '/api/vault/proposals'],          // vault_propose: a proposal, never a write
+    ['POST', '/api/vault/remember'],           // vault_remember: one inbox note at once
   ] as const) {
     const r = await call(generalToken, method, path, method === 'GET' || method === 'HEAD' ? undefined : {});
     assert.equal(r.status, 200, `${method} ${path}`);

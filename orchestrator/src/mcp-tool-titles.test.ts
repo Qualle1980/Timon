@@ -68,7 +68,7 @@ const TITLED = [
   'mission_spawn', 'agent_create', 'agent_set_avatar', 'project_create', 'project_update',
   'project_demo_create', 'workspace_list', 'timon_http_call', 'secret_create', 'secret_request',
   // mcp-tools-vault.mjs
-  'vault_search', 'vault_propose',
+  'vault_search', 'vault_propose', 'vault_remember',
 ];
 
 test('a tool title follows the convention', async () => {

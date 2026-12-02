@@ -141,10 +141,6 @@
       "title": "Agent-Schleife gestoppt: {a} ↔ {b}",
       "body": "`{a}` und `{b}` haben innerhalb von {minutes} Min. ohne menschliche Eingabe {count} Nachrichten ausgetauscht. Ihre Nachrichten werden nun im Posteingang zurückgehalten (Status \"held\"), und keiner der Agenten weckt den anderen noch auf.\n\nSchreibe einem der Agenten im Chat, um sie fortzusetzen. Zurückgehaltene Nachrichten werden nicht erneut zugestellt. Grenze: TIMON_WAKE_PAIR_MAX_MESSAGES ({max}), Zeitfenster: TIMON_WAKE_PAIR_WINDOW_MS."
     },
-    "memory_proposals_to_review": {
-      "title": "Gedächtnis {slug}: {count, plural, one {# wiederkehrender Fakt} other {# wiederkehrende Fakten}} zu prüfen",
-      "body": "Diese Fakten treten ≥{threshold}× auf und werden zur Übernahme vorgeschlagen (proposals.md des Projekts `{slug}`). Bestätige sie, indem du sie über die Projekt-Gedächtnis-UI/API in die vorgeschlagene kuratierte Datei kopierst.\n\n{top}"
-    },
     "deploy_rebuild_failed": {
       "title": "Automatischer Neuaufbau fehlgeschlagen: {service}",
       "body": "Der Docker-Neuaufbau des Dienstes `{service}` nach Merge {sha} (\"{title}\") ist fehlgeschlagen.\n\n{output}{skipped, select, none {} other {\n\nÜbersprungen (nicht versucht): {skipped}.}}\n\nManueller Neuaufbau: `docker compose -p {project} up -d --build {service}` (in {dir})."

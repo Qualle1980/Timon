@@ -5,7 +5,7 @@
  * content of the files and persist the result.
  *
  * Formats consumed:
- *  - proposals.md: blocks written by memory-promote.ts —
+ *  - proposals.md: proposal blocks already on disk —
  *      <!-- proposal hash:<12hex> kind:<k> count:<n> agent:<name> ts:<iso> [status:<s> ts2:<iso>] -->
  *      - [<kind> ×<n>] <text>
  *        → suggested target: `<file>`   (blocks written before #628 carry the French label)
@@ -120,8 +120,7 @@ export function setProposalStatus(
 }
 
 /** Groups learnings.jsonl by hash: count = nb of occurrences, text/kind =
- *  most recent entry (parity with recurrentFacts of memory-promote.ts).
- *  Sort by count desc then lastTs desc. */
+ *  most recent entry. Sort by count desc then lastTs desc. */
 export function groupLearnings(jsonl: string | null): GroupedFact[] {
   if (!jsonl) return [];
   const byHash = new Map<string, GroupedFact>();
@@ -158,10 +157,9 @@ export function countLearnings(jsonl: string | null): { facts: number; pitfalls:
 }
 
 /* ────────────────────────────────────────────────────────────────────────────
-   Ranking + salience (usage) + decay (forgetting). All pure: the I/O (reading
-   salience.json, writing the archive) stays on the caller's side. Salience only applies
-   to the per-agent staging tier (learnings.jsonl, key = hash); the
-   curated project files are "pinned" (never ranked/decayed here).
+   Ranking + salience (usage). All pure: the caller supplies salience.json.
+   Salience only applies to the per-agent staging tier (learnings.jsonl,
+   key = hash); the curated project files are pinned (never ranked here).
    ──────────────────────────────────────────────────────────────────────────── */
 
 export type Salience = Record<string, { uses: number; lastUsed: string }>;
@@ -222,47 +220,4 @@ export function rankHits(
     .map((h) => ({ h, sc: scoreHit(h, terms, h.scope === 'agent' ? (salienceByAgent[h.id] ?? {}) : {}, now) }))
     .sort((a, b) => b.sc - a.sc)
     .map((x) => x.h);
-}
-
-/**
- * Decay (forgetting) of the learnings.jsonl staging tier. Works per hash GROUP
- * (the recurrence counter is per hash): a group is archived when its
- * weight drops below the threshold. Weight = Ebbinghaus curve on the last
- * occurrence, boosted by salience (uses):
- *   weight = 0.5^(ageDays / halfLife) * (1 + ln(1 + uses))
- * Returns the raw lines to keep vs archive (original order preserved).
- */
-export function decayLearnings(
-  jsonl: string | null,
-  salience: Salience,
-  now: number,
-  opts: { halfLifeDays: number; threshold: number },
-): { keep: string[]; archive: string[] } {
-  if (!jsonl) return { keep: [], archive: [] };
-  const lines = jsonl.split('\n').filter((l) => l.trim());
-  // last occurrence (max ts) per hash
-  const lastTs = new Map<string, number>();
-  for (const line of lines) {
-    try {
-      const j = JSON.parse(line) as { hash?: string; ts?: string };
-      if (!j.hash) continue;
-      const t = Date.parse(j.ts ?? '');
-      const prev = lastTs.get(j.hash) ?? 0;
-      if (Number.isFinite(t) && t > prev) lastTs.set(j.hash, t);
-    } catch { /* corrupted line: kept out of caution */ }
-  }
-  const archiveHash = new Set<string>();
-  for (const [hash, ts] of lastTs) {
-    const ageDays = (now - ts) / 86_400_000;
-    const uses = salience[hash]?.uses ?? 0;
-    const weight = Math.pow(0.5, ageDays / opts.halfLifeDays) * (1 + Math.log1p(uses));
-    if (weight < opts.threshold) archiveHash.add(hash);
-  }
-  const keep: string[] = [], archive: string[] = [];
-  for (const line of lines) {
-    let hash: string | undefined;
-    try { hash = (JSON.parse(line) as { hash?: string }).hash; } catch { hash = undefined; }
-    (hash && archiveHash.has(hash) ? archive : keep).push(line);
-  }
-  return { keep, archive };
 }

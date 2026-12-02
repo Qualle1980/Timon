@@ -60,6 +60,7 @@ import type { PushFanoutResult } from './notifications.js';
 import { ownerCanPaste, pasteReply, shellCommandOf } from './plugins-bundled/terminal-web/command-requests.js';
 import { emitQuestionEvent, type QuestionActor, type QuestionSnapshot } from './question-bus.js';
 import { formMessageOf, postAgentMessage, withoutFormMessage } from './chat-post.js';
+import { rememberGeneralCard } from './general-remember.js';
 
 /**
  * Auto-resolution timeout for permission cards on AUTONOMOUS missions
@@ -1515,6 +1516,9 @@ export function resolvePermission(
     payload,
   });
   emitQuestionResolved(p, final.behavior === 'allow' ? 'answered' : 'cancelled', origin, resolvedBy);
+  // A person's answer on a card of the General is kept in the vault at once, by the daemon and
+  // not by the model (`general-remember.ts`). It never throws: the answer above stands either way.
+  rememberGeneralCard(p, answer.behavior, final, resolvedBy, remembered?.scope);
 
   // Re-trigger on late authorization: if the agent has already closed its
   // turn (turnActive=false) by the time the user clicks Allow, the long-poll
