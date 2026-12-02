@@ -3025,10 +3025,12 @@ async function spawnTurn(args: {
   const leanLaunch = generalOnlyTimon && settingBool('TIMON_GENERAL_LEAN_LAUNCH')
     && backendAppliesLeanLaunch(backend.name);
   const leanGeneralPrompt = leanLaunch && !readOnlyTools;
-  // "Remember at once" for every General launch, lean or not, on every backend: `vault_remember`
-  // is on the General profile only, and it answers only when a vault is configured, so the block
+  // "Remember at once" for every General launch, lean or not, on every backend, and for the
+  // person's conversation with the main agent, which IS the General (`general-conversation.ts`):
+  // only those two get `vault_remember`, and it answers only when a vault is configured, so the block
   // is left out otherwise (an instruction to call a tool that refuses would teach "saved" lies).
-  const rememberBlock = generalOnlyTimon && !readOnlyTools && writableVaultRoot() ? GENERAL_REMEMBER_BLOCK : '';
+  const keepsMemory = generalOnlyTimon || mainConversationRow(missionRow, mainAgentName);
+  const rememberBlock = keepsMemory && !readOnlyTools && writableVaultRoot() ? GENERAL_REMEMBER_BLOCK : '';
   const systemPrompt = (leanGeneralPrompt ? GENERAL_LEAN_BLOCK : '') + rememberBlock
     + buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj, leanGeneralPrompt);
 
@@ -3054,6 +3056,7 @@ async function spawnTurn(args: {
     resumeSession,
     cfg,
     missionId,
+    ...(keepsMemory && !generalOnlyTimon ? { mainConversation: true } : {}),
     memoryDir,
     // A mission that reads no file is handed no folder either.
     ...(readOnlyTools ? {} : extraDirsOpt(agentName, cfg.project ?? projectFromCwd(cfg.cwd) ?? null, missionId)),

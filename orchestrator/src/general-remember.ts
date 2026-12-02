@@ -10,7 +10,7 @@
  */
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { generalStore } from './db.js';
+import { isGeneralConversation } from './general-conversation.js';
 import { VAULT_DIR } from './paths.js';
 import { formatAskAnswer, type PermissionDecision } from './permissions.js';
 import type { QuestionActor } from './question-bus.js';
@@ -102,7 +102,7 @@ export function rememberGeneralCard(
     if (answered !== final.behavior) return;
     const form = card.tool_name === 'ask_user';
     if (form ? resolvedBy?.kind === 'plugin' || resolvedBy?.kind === 'system' : resolvedBy?.kind !== 'user') return;
-    if (!generalStore.isGeneralMission(card.mission_id)) return;
+    if (!isGeneralConversation(card.mission_id)) return;
     const given = final.behavior === 'allow' && form
       ? (final.updatedInput as { answers?: Record<string, unknown> } | undefined)?.answers ?? {}
       : {};

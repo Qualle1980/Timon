@@ -543,3 +543,46 @@ test('P13 S8: a General mission\'s Timon servers start with the General profile;
   assert.equal(plain.timon?.TIMON_MCP_PROFILE, undefined);
   assert.equal(plain.timon_ask?.TIMON_ASK_NO_PLAN_FORM, undefined);
 });
+
+test('the person\'s conversation with the main agent gets profile main, vault_remember without a card and the remember block; a task of the main agent does not', async () => {
+  const { dbApi } = await import('./db.js');
+  const { MAIN_AGENT_KEY } = await import('./main-agent.js');
+  const { GENERAL_REMEMBER_HEADING } = await import('./general/remember.js');
+  upsertAgent({
+    name: 'claude.main',
+    system_prompt: 'main — does nothing.',
+    config: { backend: 'claude', role: 'orchestrator', cwd: PROJECT, skills: [], mcp_servers: [], memory_scope: 'NONE' },
+  });
+  const previous = dbApi.getAllSettings()[MAIN_AGENT_KEY];
+  dbApi.setSetting(MAIN_AGENT_KEY, 'claude.main');
+  const vault = mkdtempSync(join(tmpdir(), 'timon-main-conversation-vault-'));
+  process.env.TIMON_VAULT_PATH = vault;
+  invalidateSettingsCache();
+  try {
+    const chat = await launch('claude.main', false);
+    assert.equal(chat.error, undefined);
+    assert.equal(claudeServerEnv(chat).timon?.TIMON_MCP_PROFILE, 'main', 'wrong variant: Jarvis keeps the ordinary catalog without vault_remember');
+    assert.ok((valueOf(chat.args, '--allowedTools') ?? '').split(',').includes('mcp__timon__vault_remember'), 'wrong variant: every remember asks for a card');
+    const prompt = readFileSync(valueOf(chat.args, '--append-system-prompt-file')!, 'utf8');
+    assert.ok(prompt.includes(GENERAL_REMEMBER_HEADING), 'wrong variant: Jarvis is never told to remember at once');
+
+    // A mission of the same agent the dispatcher starts is delegated work, not the conversation.
+    const original = getHost().spawn;
+    const seen: Launch = { spawned: false, cmd: '', args: [], env: {} };
+    getHost().spawn = ((cmd: string, args: string[]) => { seen.spawned = true; seen.cmd = cmd; seen.args = args; return fakeChild(); }) as typeof original;
+    const missionId = randomUUID();
+    try {
+      await spawnAgent('claude.main', 'task work', { channel: 'dispatcher' }, { missionId });
+      missions.push(missionId);
+    } finally {
+      getHost().spawn = original;
+    }
+    assert.ok(seen.spawned);
+    assert.equal(claudeServerEnv(seen).timon?.TIMON_MCP_PROFILE, undefined, 'wrong variant: a task of the main agent gets the memory tools');
+    assert.equal((valueOf(seen.args, '--allowedTools') ?? '').split(',').includes('mcp__timon__vault_remember'), false);
+  } finally {
+    delete process.env.TIMON_VAULT_PATH;
+    if (previous) dbApi.setSetting(MAIN_AGENT_KEY, previous); else dbApi.deleteSetting(MAIN_AGENT_KEY);
+    invalidateSettingsCache();
+  }
+});

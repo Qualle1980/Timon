@@ -2271,6 +2271,7 @@
         "resumeSession": "string | null",
         "cfg": "ProviderAgentConfig",
         "missionId": "string",
+        "mainConversation?": "boolean | undefined",
         "memoryDir?": "string | undefined",
         "timonMcp?": "boolean | undefined",
         "readOnlyTools?": "boolean | undefined",
