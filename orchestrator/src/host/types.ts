@@ -93,7 +93,12 @@ export interface HostFence {
    * write — and returns the wrapped command. Throws when the policy cannot be
    * rendered faithfully; the caller then decides between `auto` and `enforce`.
    */
-  wrap(policy: FencePolicy, cmd: string, args: readonly string[], policyFile: string): { cmd: string; args: string[] };
+  wrap(policy: FencePolicy, cmd: string, args: readonly string[], policyFile: string): {
+    cmd: string;
+    args: string[];
+    /** The Windows slot this launch bound (`w1`..`w3`, or the General's `wg`); only the windows-account fence sets it. */
+    slot?: string;
+  };
   /**
    * Runs the launcher once more on `policyFile`, with a system command that
    * prints nothing and exits 0 in place of the CLI. What it reports is the

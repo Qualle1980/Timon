@@ -931,7 +931,8 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         throw err;
       }
       launches.set(policyFile, { slot: slot.id, requestId, run });
-      return { cmd: manifest.launcher.path, args: hullArgs(manifest, slot, ['launch', policyFile]) };
+      // `slot` reaches MissionFenceOutcome so the reaper can tell the General's `wg` from a worker slot.
+      return { cmd: manifest.launcher.path, args: hullArgs(manifest, slot, ['launch', policyFile]), slot: slot.id };
     },
 
     /** The launch's own request with a program that prints nothing and exits 0, through the same broker. */

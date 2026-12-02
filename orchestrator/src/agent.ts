@@ -152,6 +152,7 @@ import { deniedBackendIds, isBackendDenied } from './backends/denied-backends.js
 import { checkDaemonNode, chooseLaunchNode, launchInterpreter, NoTrustedNodeError, withLaunchPath, type DaemonNodeCheck } from './host/launch-path.js';
 import { withNpmNativeEnv } from './host/binary-path.js';
 import { missionProcessDir, trackMissionProcess } from './host/mission-processes.js';
+import { GENERAL_SLOT_ID } from './host/windows-fence-manifest.js';
 import { closeLaunchSeal, openLaunchSeal } from './backends/launch-seal.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
 import { parkProviderScratch } from './backends/provider-scratch.js';
@@ -5741,20 +5742,31 @@ const REAP_SLOT_IDLE_MS = (): number => settingNum('TIMON_REAP_SLOT_IDLE_MS');
 const REAP_SLOT_CHAT_IDLE_MS = (): number => settingNum('TIMON_REAP_SLOT_CHAT_IDLE_MS');
 
 /**
- * Whether this live CLI holds a Windows worker slot (P16d): its process runs in a slot
- * account's job, and the slot stays taken for as long as the process lives. A persistent
+ * Whether this live CLI holds a Windows *worker* slot (P16d: w1..w3): its process runs in a
+ * slot account's job, and that slot stays taken for as long as the process lives. A persistent
  * CLI (Claude) idle after its turn kept a slot for the whole idle reap, 10 min, and a chat
  * for an hour: with three slots, a General and one finished worker left no slot for the
  * review (hard test 2026-12-01).
+ *
+ * The General's own slot (`wg`, `host.isolation.windows.generalSlot`) is also
+ * `windows-account`, but nobody waits for it — so it is not a worker slot here. Measured
+ * live 2026-12-02: Jarvis in `wg` was SIGTERM'd after 7 s of idle under the short worker
+ * chat limit, forcing an ~8 s cold start on every next message and voice turn.
  */
 export function holdsWorkerSlot(live: Pick<RunningAgent, 'fence'>): boolean {
-  return live.fence?.state === 'fenced' && live.fence.mechanism === 'windows-account';
+  if (live.fence?.state !== 'fenced' || live.fence.mechanism !== 'windows-account') return false;
+  // Bound slot from the fence wrap (`MissionFenceOutcome.slot`). Absent only in older
+  // test stubs that still mean a worker; `wg` is never a worker slot.
+  if (live.fence.slot === GENERAL_SLOT_ID) return false;
+  return true;
 }
 
 /**
- * The idle times after which the reaper stops a mission's process: shorter in a worker slot,
- * where a finished CLI gives its slot back as soon as its work is done (Kreislauf 3,
+ * The idle times after which the reaper stops a mission's process: shorter in a worker slot
+ * (w1..w3), where a finished CLI gives its slot back as soon as its work is done (Kreislauf 3,
  * 2026-12-01: a finished worker and an idle chat held two of three slots, the review waited).
+ * A mission in the General's own slot (`wg`) keeps the normal non-slot limits — nobody waits
+ * for `wg` (live 2026-12-02: short reap made every Jarvis turn a cold start).
  * A chat only when its backend resumes the session, since stopping it must lose nothing.
  */
 export function reapIdleLimits(live: Pick<RunningAgent, 'fence'> & { backend?: { name: string } }): { autonomous: number; chat: number } {
@@ -5987,7 +5999,7 @@ export function forgetRunningMissionsForTest(): void {
 /** Tests: puts a live mission in a Windows worker slot, as a fenced launch there would. */
 export function setWorkerSlotFenceForTest(missionId: string): void {
   const live = running.get(missionId);
-  if (live) live.fence = { state: 'fenced', mechanism: 'windows-account' } as RunningAgent['fence'];
+  if (live) live.fence = { state: 'fenced', mechanism: 'windows-account', slot: 'w1' } as RunningAgent['fence'];
 }
 
 export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = Date.now()): void {

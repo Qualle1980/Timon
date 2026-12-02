@@ -107,10 +107,13 @@ async function sweepAt(table: Row[], afterMs: number): Promise<void> {
 }
 
 test('the slot idle times are seconds, and a chat whose session cannot resume keeps the chat time (wrong: a finished worker keeps its slot a minute, a chat ten)', () => {
-  const slotted = { fence: { state: 'fenced', mechanism: 'windows-account' } } as never;
+  const slotted = { fence: { state: 'fenced', mechanism: 'windows-account', slot: 'w2' } } as never;
   assert.deepEqual(reapIdleLimits(slotted), { autonomous: 5_000, chat: 5_000 });
-  const resumable = { fence: { state: 'fenced', mechanism: 'windows-account' }, backend: { name: 'claude' } } as never;
+  const resumable = { fence: { state: 'fenced', mechanism: 'windows-account', slot: 'w3' }, backend: { name: 'claude' } } as never;
   assert.deepEqual(reapIdleLimits(resumable), { autonomous: 5_000, chat: 5_000 });
+  // The General's `wg` is windows-account too, but not a worker slot: normal limits (live 2026-12-02).
+  const general = { fence: { state: 'fenced', mechanism: 'windows-account', slot: 'wg' }, backend: { name: 'claude' } } as never;
+  assert.deepEqual(reapIdleLimits(general), { autonomous: 600_000, chat: 3_600_000 });
 });
 
 test('a finished worker in a slot gives it back seconds after its turn (wrong: it holds the slot for a minute)', async () => {
