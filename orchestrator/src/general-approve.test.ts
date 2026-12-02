@@ -339,3 +339,17 @@ test('p13s7codex4 M4: the plan list and a plan are bound to the expected person 
     assert.equal(own.body.personId, dev.id, `${path} names the verified person`);
   }
 });
+
+test('remember at once: a shadow plan decision is a trial run and leaves no note (owner decision 2026-12-02)', async () => {
+  const { existsSync } = await import('node:fs');
+  const { REMEMBER_DIR } = await import('./vault-remember.js');
+  const vault = mkdtempSync(join(tmpdir(), 'timon-general-approve-vault-'));
+  setSetting('TIMON_VAULT_PATH', vault); invalidateSettingsCache();
+  try {
+    const inbox = join(vault, ...REMEMBER_DIR.split('/'));
+    const card = await researchedPlan();
+    const body = { decision: 'reject', version: card.version, evidenceSetId: card.evidenceSetId, idemKey: 'idem-remember-1' };
+    assert.equal((await decide(card.planId, body)).status, 200);
+    assert.equal(existsSync(inbox), false, 'no note for a shadow decision');
+  } finally { setSetting('TIMON_VAULT_PATH', ''); invalidateSettingsCache(); }
+});

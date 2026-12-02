@@ -17,6 +17,7 @@ import {
   VaultError, approveVaultProposal, configuredVaultRoot, getVaultProposal, listVaultProposals,
   proposeVaultChange, rejectVaultProposal, searchVault, type VaultProposal, type VaultProposalStatus,
 } from '../../vault.js';
+import { rememberNote } from '../../vault-remember.js';
 
 /**
  * The anchor of a proposal's "Need you" card: a page anchor, so the bell and
@@ -59,7 +60,12 @@ function vaultRefusal(code: string, message: string): { status: number; body: Re
     case 'content_too_large': return { status: 400, body: apiError('vault_content_too_large', message) };
     case 'no_change': return { status: 400, body: apiError('vault_no_change', message) };
     case 'rationale_required': return { status: 400, body: apiError('vault_rationale_required', message) };
-    case 'secret_detected': return { status: 400, body: apiError('vault_secret_detected', message) };
+    case 'secret_detected':
+    case 'secret': return { status: 400, body: apiError('vault_secret_detected', message) };
+    case 'title_invalid': return { status: 400, body: apiError('vault_title_invalid', message) };
+    case 'text_invalid': return { status: 400, body: apiError('vault_text_invalid', message) };
+    case 'tags_invalid': return { status: 400, body: apiError('vault_tags_invalid', message) };
+    case 'kind_invalid': return { status: 400, body: apiError('vault_kind_invalid', message) };
     default: return { status: 400, body: apiError('vault_refused', message) };
   }
 }
@@ -111,6 +117,28 @@ export function registerVaultRoutes(app: Router): void {
       const p = proposeVaultChange(root, (req.body ?? {}) as Record<string, unknown> as { path: unknown }, proposer(req));
       announceProposal(p);
       res.status(201).json({ proposal: p, note: 'proposed, waiting for a person; nothing was written' });
+    } catch (err) { refuse(res, err); }
+  });
+
+  /** Immediate inbox note: General mission or a signed-in person; a worker mission is refused. */
+  app.post('/api/vault/remember', (req, res) => {
+    if (!requireAuth(req, res)) return;
+    const auth = req.auth;
+    if (auth?.kind === 'api-token' && auth.missionId && !generalStore.isGeneralMission(auth.missionId)) {
+      forbidden(req, res, { kind: 'scope', reason: 'the vault is written at once by the General and by people, not by a worker mission' });
+      return;
+    }
+    try {
+      const root = configuredVaultRoot();
+      if (!root) throw new VaultError('vault_off', 'the Obsidian vault is not configured (setting TIMON_VAULT_PATH)');
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const note = rememberNote(root, {
+        title: body.title,
+        text: body.text,
+        tags: body.tags,
+        kind: body.kind,
+      }, proposer(req));
+      res.status(201).json({ note });
     } catch (err) { refuse(res, err); }
   });
 

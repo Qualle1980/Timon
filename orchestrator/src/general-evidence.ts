@@ -15,7 +15,7 @@ import { z } from 'zod';
 import { dbApi, generalStore } from './db.js';
 import { getHost } from './host/index.js';
 import { searchMemoryHits } from './memory-queries.js';
-import { configuredVaultRoot, searchVault } from './vault.js';
+import { configuredVaultRoot, searchVault, type VaultTrust } from './vault.js';
 import { resolveProjectCwd } from './project-cwd.js';
 import { loadConfig } from './agent-config.js';
 import { INVENTORY_FORMAT, planGate } from './general/plan-gate.js';
@@ -112,9 +112,14 @@ export function recordMemoryEvidence(ctx: Ctx, body: Record<string, unknown>): E
   }));
   // The person's knowledge vault (`TIMON_VAULT_PATH`), when one is set: the same queries, a few
   // hits each. Path and a short excerpt come back in this answer, so the General reads a note
-  // only when an excerpt is not enough, and never the whole vault.
+  // only when an excerpt is not enough, and never the whole vault. Each hit names its trust, so
+  // a note an agent wrote unreviewed (`agent`) is not read as the person's word.
   const vault = vaultSearches(parsed.data);
-  const payload = { searches, ...(vault ? { vault: vault.map((v) => ({ query: v.query, count: v.count, paths: v.hits.map((h) => h.path) })) } : {}), at: Date.now() };
+  const payload = {
+    searches,
+    ...(vault ? { vault: vault.map((v) => ({ query: v.query, count: v.count, paths: v.hits.map((h) => h.path), trust: v.hits.map((h) => h.trust) })) } : {}),
+    at: Date.now(),
+  };
   const e = record(plan, 'memory', '', payload, 'daemon');
   const summary = [
     ...searches.map((s) => ({ query: s.query, project: s.project, count: s.count })),
@@ -125,12 +130,12 @@ export function recordMemoryEvidence(ctx: Ctx, body: Record<string, unknown>): E
 
 /** Hits of the configured vault per query (at most `VAULT_HITS_PER_QUERY`), or null when no vault is set. */
 const VAULT_HITS_PER_QUERY = 3;
-function vaultSearches(queries: readonly string[]): { query: string; count: number; hits: { path: string; snippet: string }[] }[] | null {
+function vaultSearches(queries: readonly string[]): { query: string; count: number; hits: { path: string; snippet: string; trust: VaultTrust }[] }[] | null {
   const root = configuredVaultRoot();
   if (!root) return null;
   return queries.map((query) => {
     const r = searchVault(root, query, { limit: VAULT_HITS_PER_QUERY });
-    return { query, count: r.count, hits: r.hits.map((h) => ({ path: h.path, snippet: h.snippet })) };
+    return { query, count: r.count, hits: r.hits.map((h) => ({ path: h.path, snippet: h.snippet, trust: h.trust })) };
   });
 }
 

@@ -21,6 +21,8 @@ const GENERAL_WRITE_ROUTES: readonly { method: string; path: RegExp }[] = [
   // vault_propose: a proposal for one note of the person's vault; nothing is written until a
   // person approves it (`approveVaultProposal`, signed in with memory:write).
   { method: 'POST', path: /^\/api\/vault\/proposals$/ },
+  // vault_remember: one new inbox note written at once (no approval card).
+  { method: 'POST', path: /^\/api\/vault\/remember$/ },
 ];
 
 export const GENERAL_NO_DIRECT_WORK = 'general_no_direct_work';

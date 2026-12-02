@@ -3,7 +3,7 @@
  * reviewed proposal.
  *
  * - `searchVault`: read-only keyword search over the vault's Markdown notes,
- *   a hit count limit and a trust status per hit.
+ *   a hit count limit and a trust status per hit (`VaultTrust`).
  * - `proposeVaultChange`: stores a proposal with a diff. Nothing is written.
  *   A secret in the new text rejects the proposal; removing a note is refused.
  * - `approveVaultProposal`: the only write path. Snapshot of the old file
@@ -35,7 +35,16 @@ const SCAN_FILE_CAP = 5000;
 const SNIPPET_CHARS = 240;
 const SKIP_DIRS = new Set(['.obsidian', '.git', '.trash', 'node_modules']);
 
-export type VaultTrust = 'person' | 'agent-approved';
+/**
+ * Who last wrote a note, as far as the daemon can tell:
+ * - `agent-approved`: an agent's proposal a person approved (proposal ledger).
+ * - `agent`: written by an agent or by Timon itself with no review (`recordAgentWrite`).
+ * - `person`: neither ledger holds this exact text, so somebody outside Timon wrote or edited
+ *   it. That is no proof a person checked it, and never an approval.
+ * Only the ledgers under `<TIMON_HOME>/vault/` decide; a note's own front matter decides nothing,
+ * because whoever writes a file can write any front matter.
+ */
+export type VaultTrust = 'person' | 'agent' | 'agent-approved';
 export type VaultHit = { path: string; snippet: string; score: number; trust: VaultTrust };
 export type VaultSearchResult = { q: string; count: number; truncated: boolean; hits: VaultHit[] };
 export type VaultProposalStatus = 'pending' | 'approved' | 'rejected';
@@ -140,14 +149,55 @@ export function scanForSecrets(text: string): string[] {
   return found;
 }
 
-/* -- ledger: which notes an approved proposal last wrote -------------------- */
+/* -- ledgers: which notes an approved proposal, or an agent, last wrote ----- */
 
 const ledgerFile = () => join(VAULT_DIR, 'ledger.json');
+const agentLedgerFile = () => join(VAULT_DIR, 'agent-written.json');
 const proposalsDir = () => join(VAULT_DIR, 'proposals');
 const backupsDir = () => join(VAULT_DIR, 'backups');
 
 function readLedger(): Record<string, string> {
   try { return JSON.parse(readFileSync(ledgerFile(), 'utf8')) as Record<string, string>; } catch { return {}; }
+}
+
+/** A ledger for the trust status: `null` when the file is there but cannot be read as one. */
+function readTrustLedger(file: string): Record<string, string> | null {
+  let raw: string;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as Record<string, string>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Records that `text` at the vault-relative path `rel` is written by an agent or by Timon itself,
+ * with no review. Call it BEFORE the note is written: an entry without a note changes nothing,
+ * a note without an entry would be reported as a person's.
+ */
+export function recordAgentWrite(rel: string, text: string): void {
+  const ledger = readTrustLedger(agentLedgerFile());
+  if (!ledger) throw new VaultError('ledger_unreadable', 'the record of agent-written notes cannot be read; nothing was written');
+  ledger[rel] = sha(text);
+  atomicWrite(agentLedgerFile(), JSON.stringify(ledger, null, 2));
+}
+
+/**
+ * The trust status of one note. An unreadable ledger never raises it: without the record nobody
+ * can tell an agent's note from a person's, so every note it cannot vouch for counts as `agent`.
+ */
+function trustOf(rel: string, text: string, approved: Record<string, string> | null, written: Record<string, string> | null): VaultTrust {
+  const hash = sha(text);
+  if (approved && Object.hasOwn(approved, rel) && approved[rel] === hash) return 'agent-approved';
+  if (!approved || !written) return 'agent';
+  return Object.hasOwn(written, rel) && written[rel] === hash ? 'agent' : 'person';
 }
 
 /** Atomic write: temp file in the same folder, flushed, then renamed over the target. */
@@ -199,7 +249,8 @@ export function searchVault(root: string, rawQuery: string, opts: { limit?: numb
   const limit = Math.min(VAULT_SEARCH_MAX_LIMIT, Math.max(1, Math.floor(Number(opts.limit) || VAULT_SEARCH_DEFAULT_LIMIT)));
   if (!q) return { q: '', count: 0, truncated: false, hits: [] };
   const terms = [...new Set(q.toLowerCase().split(/\s+/).filter((t) => t.length > 0))];
-  const ledger = readLedger();
+  const approved = readTrustLedger(ledgerFile());
+  const written = readTrustLedger(agentLedgerFile());
   const scored: VaultHit[] = [];
   for (const abs of walkNotes(root)) {
     let text: string;
@@ -225,8 +276,7 @@ export function searchVault(root: string, rawQuery: string, opts: { limit?: numb
     if (!all || score === 0) continue;
     const start = Math.max(0, first < 0 ? 0 : first - 60);
     const snippet = text.slice(start, start + SNIPPET_CHARS).replace(/\s+/g, ' ').trim();
-    const trust: VaultTrust = ledger[rel] === sha(text) ? 'agent-approved' : 'person';
-    scored.push({ path: rel, snippet, score, trust });
+    scored.push({ path: rel, snippet, score, trust: trustOf(rel, text, approved, written) });
   }
   scored.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
   return { q, count: Math.min(scored.length, limit), truncated: scored.length > limit, hits: scored.slice(0, limit) };

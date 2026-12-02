@@ -346,6 +346,7 @@ test('the memory check also searches the person\'s vault: a few short hits per q
     assert.equal(hit.hits.length, 3, 'at most three hits per query: the General never reads the vault whole');
     assert.equal(hit.hits[0].path, 'Fehler/epipe-stdin-cli-beendet.md', 'the path weighs most');
     assert.ok(hit.hits[0].snippet.length <= 240);
+    assert.deepEqual(hit.hits.map((h: { trust: string }) => h.trust), ['person', 'person', 'person'], 'every vault hit names its trust');
   } finally {
     setSetting('TIMON_VAULT_PATH', ''); invalidateSettingsCache();
   }
