@@ -14,6 +14,7 @@ import { backfillMemoryFromFiles } from '../../memory-migrate.js';
 import { seedObjectives } from '../../global-digest.js';
 import { startMemoryCapture } from '../../memory-capture.js';
 import { startMemorySynthesizer } from '../../memory-synthesize.js';
+import { watchDocMissionWrites } from '../../vault-agent-writes.js';
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -45,4 +46,6 @@ export function apply(ctx: Context): void {
 
   ctx.effect(() => startMemoryCapture());
   ctx.effect(() => startMemorySynthesizer());
+  // The librarian writes into the vault with its own tools: its notes must search as `agent`.
+  ctx.effect(() => watchDocMissionWrites());
 }

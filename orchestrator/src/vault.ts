@@ -225,7 +225,7 @@ export function atomicWrite(abs: string, data: string, beforeRename?: () => void
 
 /* -- search ---------------------------------------------------------------- */
 
-function* walkNotes(root: string): Generator<string> {
+export function* walkNotes(root: string): Generator<string> {
   let seen = 0;
   const stack = [root];
   while (stack.length) {
