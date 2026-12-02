@@ -127,3 +127,16 @@ test('LIVE 2026-12-02: the voice gets each written answer once, whatever turn it
   assert.equal(step.html, '<p>Today is Wednesday.</p>');
   assert.equal(unspokenAnswer([old, typed, voice, grown], step.marks).html, '');
 });
+
+test('LIVE 2026-12-02: the answer written as markdown prose is the one read aloud', () => {
+  const prose = (blocks: readonly string[]) => blocks.map((block) => `<p>${block}</p>`).join('');
+  const old: RelayMessage = { id: 'a0', role: 'agent', content: '', text: ['Earlier.'] };
+  const marks = markAllSpoken([old], prose);
+  // A real agent bubble: no `content`, the prose only in `text`.
+  const answer: RelayMessage = { id: 'a1', role: 'agent', content: '', text: ['It is **29** days.'] };
+  const step = unspokenAnswer([old, answer], marks, prose);
+  assert.equal(step.html, '<p>It is **29** days.</p>');
+  // The prose growing in the same bubble yields only the addition.
+  const grown: RelayMessage = { ...answer, text: ['It is **29** days.', 'Ottawa.'] };
+  assert.equal(unspokenAnswer([old, grown], step.marks, prose).html, '<p>Ottawa.</p>');
+});
