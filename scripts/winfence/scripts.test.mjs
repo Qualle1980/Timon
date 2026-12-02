@@ -273,6 +273,38 @@ test('provision records SDDL before/after in the manifest (wrong: ACL changes le
   assert.equal(/sddlBefore/.test(bad), false, 'bad sample lacks sddlBefore');
 });
 
+test('provision stops the broker tasks before it replaces the launcher (wrong: Copy-Item -Force over a held timon-winfence.exe throws IOException)', () => {
+  const provision = readScripts()['provision-winfence.ps1'];
+  assert.match(provision, /function Stop-FenceBrokersForLauncherReplace/, 'helper stops brokers before replace');
+  assert.match(provision, /Stop-ScheduledTask/, 'stops TimonWinfence-* tasks');
+  assert.match(provision, /nothing was replaced/, 'refuses with PIDs when the launcher is still held');
+  // The hash-diff replace path must call the helper before Copy-Item (once per apply).
+  const replaceThenCopy =
+    /Get-FileSha256 \$launcherPath\) -ne \(Get-FileSha256 \$LauncherSource\)[\s\S]*?Stop-FenceBrokersForLauncherReplace[\s\S]*?Copy-Item -LiteralPath \$LauncherSource/;
+  assert.match(provision, replaceThenCopy, 'stop precedes Copy-Item when the installed launcher hash differs');
+  assert.match(provision, /Restart-FenceBroker -TaskName \$taskName/, 'brokers are started again after apply');
+  const bad = [
+    'elseif ((Get-FileSha256 $launcherPath) -ne (Get-FileSha256 $LauncherSource)) {',
+    '  Copy-Item -LiteralPath $LauncherSource -Destination $launcherPath -Force',
+    '}',
+  ].join('\n');
+  assert.equal(replaceThenCopy.test(bad), false, 'bad sample copies without stopping brokers');
+});
+
+// `"$Name: text"` does not parse in PowerShell (`$scope:name` syntax); `${Name}:` does. The Ubuntu CI has no
+// PowerShell, so a script that no longer parses would only fail on the operator's machine.
+const COLON_AFTER_VARIABLE = /"[^"\n]*\$[A-Za-z_]\w*:(?![A-Za-z_\\])[^"\n]*"/;
+
+test('no script puts a colon right after a variable in a double-quoted string (wrong: the whole script fails to parse)', () => {
+  for (const [name, text] of Object.entries(readScripts())) {
+    const hit = text.split('\n').find((line) => COLON_AFTER_VARIABLE.test(line));
+    assert.equal(hit, undefined, `${name}: ${hit}`);
+  }
+  assert.equal(COLON_AFTER_VARIABLE.test('throw "cannot replace launcher $LauncherPath: still running"'), true, 'bad sample is caught');
+  assert.equal(COLON_AFTER_VARIABLE.test('throw "cannot replace launcher ${LauncherPath}: still running"'), false);
+  assert.equal(COLON_AFTER_VARIABLE.test('"$env:TEMP and $script:x"'), false, 'scope and drive qualifiers stay allowed');
+});
+
 test('README documents preview default, throwaway, and -Apply (wrong: operators are told to run Apply first)', () => {
   const readme = readFileSync(join(HERE, 'README.md'), 'utf8');
   assert.match(readme, /preview/i);

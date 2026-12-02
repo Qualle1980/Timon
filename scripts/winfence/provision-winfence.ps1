@@ -128,6 +128,44 @@ function Get-FileSha256([string]$Path) {
   return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+# Before Copy-Item -Force over an installed launcher: Windows holds the EXE open while
+# any TimonWinfence-* broker still runs it, and the copy throws IOException. Stop those
+# tasks once per apply, wait briefly, then refuse with the PIDs if one is still there.
+# The apply ends with Restart-FenceBroker for every plan slot.
+function Stop-FenceBrokersForLauncherReplace {
+  param(
+    [string]$LauncherPath,
+    [string[]]$SlotAccounts,
+    [int]$TimeoutSeconds = 10,
+    [int]$PollMilliseconds = 250
+  )
+  $wanted = @{}
+  foreach ($name in $SlotAccounts) {
+    if ($name) { $wanted[$name.ToLowerInvariant()] = $true }
+  }
+  $tasks = @(Get-ScheduledTask -TaskName 'TimonWinfence-*' -ErrorAction SilentlyContinue | Where-Object {
+      $user = ([string]$_.Principal.UserId -split '\\')[-1]
+      $wanted.ContainsKey($user.ToLowerInvariant())
+    })
+  foreach ($task in $tasks) {
+    Stop-ScheduledTask -TaskName $task.TaskName -ErrorAction SilentlyContinue
+  }
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  while ($true) {
+    $left = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='timon-winfence.exe'" -ErrorAction SilentlyContinue |
+      Where-Object {
+        $_.ExecutablePath -and
+        ([string]$_.ExecutablePath).Equals($LauncherPath, [StringComparison]::OrdinalIgnoreCase)
+      })
+    if ($left.Count -eq 0) { return }
+    if ((Get-Date) -ge $deadline) {
+      $ids = (@($left | ForEach-Object { $_.ProcessId }) -join ', ')
+      throw "cannot replace launcher ${LauncherPath}: still running after ${TimeoutSeconds}s (pid $ids); nothing was replaced"
+    }
+    Start-Sleep -Milliseconds $PollMilliseconds
+  }
+}
+
 function Write-Utf8NoBom([string]$Path, [string]$Text) {
   [System.IO.File]::WriteAllText($Path, $Text, (New-Object System.Text.UTF8Encoding($false)))
 }
@@ -265,6 +303,8 @@ function Invoke-ProvisionApply {
   $slotState = @{}
   $groupName = $null
   $passwords = @{} # account -> SecureString; never logged
+  # One stop+wait for the whole apply when the installed launcher hash differs.
+  $launcherReplacePrepared = $false
 
   foreach ($step in $Bundle.steps) {
     switch ($step.kind) {
@@ -381,6 +421,11 @@ function Invoke-ProvisionApply {
           New-Item -ItemType Directory -Path (Split-Path -Parent $launcherPath) -Force | Out-Null
           Copy-Item -LiteralPath $LauncherSource -Destination $launcherPath -Force
         } elseif ((Get-FileSha256 $launcherPath) -ne (Get-FileSha256 $LauncherSource)) {
+          if (-not $launcherReplacePrepared) {
+            $slotAccounts = @($Bundle.steps | Where-Object { $_.kind -eq 'create-account' } | ForEach-Object { [string]$_.account })
+            Stop-FenceBrokersForLauncherReplace -LauncherPath $launcherPath -SlotAccounts $slotAccounts
+            $launcherReplacePrepared = $true
+          }
           Copy-Item -LiteralPath $LauncherSource -Destination $launcherPath -Force
         }
         # Policy (read-only for the slot) and state folder (the slot's broker writes it).
