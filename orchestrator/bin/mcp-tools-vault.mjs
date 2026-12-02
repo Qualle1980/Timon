@@ -1,8 +1,9 @@
 /**
  * MCP tools of the Obsidian vault adapter (P17): `vault_search` reads,
- * `vault_propose` only PROPOSES a change. A person approves it in the
- * interface; nothing here writes to the vault or removes a note.
- * The vault folder is the daemon setting TIMON_VAULT_PATH (empty = off).
+ * `vault_propose` only PROPOSES a change (a person approves it), and
+ * `vault_remember` writes ONE new inbox note at once. Nothing here removes
+ * or moves a note. The vault folder is the daemon setting TIMON_VAULT_PATH
+ * (empty = off).
  */
 
 export const tools = [
@@ -40,6 +41,31 @@ export const tools = [
       required: ['path', 'content', 'rationale'],
     },
   },
+  {
+    name: 'vault_remember',
+    title: 'Remember a vault inbox note',
+    description:
+      'Writes ONE new note into the vault inbox at once (90-Inbox/TIMON). It cannot change, move or delete notes. ' +
+      'Secret-looking text is refused. Use it for decisions, approvals and verified lessons the person must not lose.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Note title (1 to 120 characters).' },
+        text: { type: 'string', description: 'Note body (1 to 20000 characters).' },
+        kind: {
+          type: 'string',
+          enum: ['decision', 'approval', 'lesson', 'fact'],
+          description: 'Kind of note (default fact).',
+        },
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional tags, at most 10, each [A-Za-z0-9_-]{1,40}.',
+        },
+      },
+      required: ['title', 'text'],
+    },
+  },
 ];
 
 export const handlers = {
@@ -51,5 +77,11 @@ export const handlers = {
   async vault_propose(args, { call }) {
     const r = await call('POST', '/api/vault/proposals', { path: args.path, content: args.content, rationale: args.rationale });
     return r;
+  },
+  async vault_remember(args, { call }) {
+    const body = { title: args.title, text: args.text };
+    if (args.kind !== undefined) body.kind = args.kind;
+    if (args.tags !== undefined) body.tags = args.tags;
+    return await call('POST', '/api/vault/remember', body);
   },
 };

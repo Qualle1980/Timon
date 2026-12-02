@@ -48,8 +48,9 @@ export const PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   'mcp__timon__trigger_list',
   'mcp__timon__docs_search',
   'mcp__timon__docs_read',
-  // The person's knowledge vault, read only (bin/mcp-tools-vault.mjs): an agent consults it before
-  // improvising, without a card. `vault_propose` writes a proposal and stays behind a decision.
+  // The person's knowledge vault (bin/mcp-tools-vault.mjs): search without a card.
+  // `vault_propose` stays behind a decision. `vault_remember` is General-only (see
+  // GENERAL_PRE_APPROVED_MCP_TOOLS) so a worker mission never gets it without a card.
   'mcp__timon__vault_search',
   // `project_todo_promote` is NOT pre-allowed: promoting CREATES a task
   // immediately eligible for dispatch — exactly the gesture we want to see
@@ -114,6 +115,15 @@ export const PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   // screens did not: one value of the launching account, nothing runs.
   'mcp__timon__onboarding_profile_get',
   'mcp__timon__onboarding_profile_set',
+]);
+
+/**
+ * MCP tools pre-approved only for a General mission. A worker mission must not
+ * get them in `--allowedTools`: `vault_remember` writes the person's vault at
+ * once, and ordinary missions are refused by the route anyway.
+ */
+export const GENERAL_PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
+  'mcp__timon__vault_remember',
 ]);
 
 /** A tool name a harness reports for one MCP tool: no wildcard, no shell syntax. */

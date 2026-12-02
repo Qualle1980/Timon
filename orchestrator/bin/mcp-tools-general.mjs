@@ -165,14 +165,15 @@ export const GENERAL_READ_TOOLS = Object.freeze([
  * Catalog tools only the General profile shows: an ordinary mission's `tools/list` leaves them
  * out and its calls to them are refused before the daemon. The daemon route stays the authority.
  */
-export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export', 'vault_search']);
+export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export', 'vault_search', 'vault_remember']);
 
 /**
- * The one write next to the read list: `vault_propose` stores a PROPOSAL for one vault note
- * (a diff; nothing is written until a person approves it). The General uses it to keep a verified
- * lesson. Listed apart because it is no read; `src/general/guard.ts` allows exactly its route.
+ * Writes next to the read list. `vault_propose` stores a PROPOSAL for one vault note
+ * (a diff; nothing is written until a person approves it). `vault_remember` writes ONE
+ * inbox note at once. Listed apart because they are no reads; `src/general/guard.ts`
+ * allows exactly their routes.
  */
-export const GENERAL_PROPOSAL_TOOLS = Object.freeze(['vault_propose']);
+export const GENERAL_PROPOSAL_TOOLS = Object.freeze(['vault_propose', 'vault_remember']);
 
 /** Only the arguments a route takes: an unknown key would be refused by the daemon anyway. */
 function pick(args, keys) {
