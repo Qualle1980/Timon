@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 import { config } from './config/load.js';
 import { db, generalStore, type TaskRow } from './db.js';
 import { mainAgentName } from './main-agent.js';
+import { WORK_CHANNELS as SHARED_WORK_CHANNELS } from './general-permission-ceiling.js';
 import { getHost } from './host/index.js';
 import { createBaseBundle } from './host/windows-bundle.js';
 import { setGeneralMissionHook, setSlotChoiceHook, setSlotLaunchHook, type SlotChoice, type SlotLaunch } from './host/windows-slot-launch.js';
@@ -155,7 +156,8 @@ export function fencedGeneralMission(missionIdOrPrefix: string): boolean {
  * daemon's own placeholder rows (`system`). Their missions run in the worker slots even when the main
  * agent runs them.
  */
-const WORK_CHANNELS = ['dispatcher', 'agent', 'routine', 'workflow', 'wake', 'librarian', 'fork', 'system'] as const;
+// One list, shared with the permission ceiling (`general-permission-ceiling.ts`).
+const WORK_CHANNELS = SHARED_WORK_CHANNELS;
 
 const MAIN_CONVERSATION_SQL = `
   SELECT 1 FROM missions

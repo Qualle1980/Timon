@@ -25,6 +25,8 @@ import { appendDatedLog } from './log-file.js';
 import { createNotification } from './notifications.js';
 import { db, dbApi, generalStore, type RenamedAgentTrigger, type Source, type MemoryRuleRow } from './db.js';
 import { GeneralNoDirectWorkError } from './general/store.js';
+import { GENERAL_MODE_CEILING, generalPermissionMode, mainConversationRow } from './general-permission-ceiling.js';
+import { mainAgentName } from './main-agent.js';
 import {
   clearSteerSendStarted, generalEventField, generalGate, GeneralTurnError, linkQueuedSteer, recordLaunchStarted,
   recordSteerQueued, recordSteerSendStarted, recordUserEvent, type GeneralTurnKey,
@@ -2838,6 +2840,17 @@ async function spawnTurn(args: {
   }
   if (missionRow?.permission_mode_override) {
     cfg.permission_mode = missionRow.permission_mode_override;
+  }
+  // The General's own conversation never runs where the CLI stops asking Timon
+  // (`general-permission-ceiling.ts`). An unset mode is pinned too: the CLI
+  // would otherwise take the default mode of its own settings, which may be
+  // bypassPermissions.
+  if (ownsReportedSessions || mainConversationRow(missionRow, mainAgentName)) {
+    const held = generalPermissionMode(cfg.permission_mode || GENERAL_MODE_CEILING);
+    if (held !== cfg.permission_mode) {
+      console.warn(`[spawn] mission ${missionId.slice(0, 8)}: the General runs in ${held}, not ${cfg.permission_mode || 'the CLI default'}`);
+      cfg.permission_mode = held;
+    }
   }
   // SUBSCRIPTION ACCOUNT (TODO #52). Checked here, on every turn, because this
   // is where every launch path crosses: an account deleted, signed out or

@@ -8,11 +8,13 @@
  * at once, while a persistent one (claude) fixed it at launch and is relaunched
  * on its session before the next message (`sendToAgent`).
  */
-import { dbApi, type MissionRow } from './db.js';
+import { dbApi, generalStore, type MissionRow } from './db.js';
 import { loadConfig, type AgentConfig } from './agent-config.js';
 import { defaultBackendName } from './backends/index.js';
 import { catalogBackend, supportedPermissionModesOf } from './backends/catalog.js';
 import { canonicalPermissionMode, effectiveLevel, permissionModeRefusal, type OverrideAuthority } from './users/privileged-overrides.js';
+import { generalMayRunIn, generalPermissionMode, mainConversationRow } from './general-permission-ceiling.js';
+import { mainAgentName } from './main-agent.js';
 
 /**
  * The rungs a selector offers, lowest first. `dontAsk` stays out: it refuses
@@ -80,16 +82,20 @@ export function missionPermissionState(
   const ladder: readonly string[] = entry?.permissionModel === 'sandbox' ? SANDBOX_LADDER : BRIDGE_LADDER;
   // A rung the backend would run as another one is not a choice.
   const supported = supportedPermissionModesOf(backend);
+  // The General's conversation is held below bypass at launch (`agent.ts`): the
+  // selector shows the level it really runs in and does not offer the one it never would.
+  const general = generalStore.isGeneralMission(missionId) || mainConversationRow(mission, mainAgentName);
   return {
     // The same rounding the permission ceiling applies: showing the label
     // would name a level the sandbox does not have (a tester read
     // `acceptEdits` on the agent and a mode the mission did not run in).
-    mode: effectiveLevel(configured, backend),
+    mode: effectiveLevel(general ? generalPermissionMode(configured) : configured, backend),
     configured,
     source,
     backend,
     switchable: switchableBackend(backend),
-    choices: ladder.filter((m) => (!supported || supported.includes(m)) && permissionModeRefusal(m, authority, backend) === null),
+    choices: ladder.filter((m) => (!supported || supported.includes(m)) && permissionModeRefusal(m, authority, backend) === null
+      && (!general || generalMayRunIn(m))),
   };
 }
 
