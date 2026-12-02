@@ -162,10 +162,10 @@ runas /user:timon-w1 "C:\Users\timon-w1\.grok\bin\grok.exe login --device-auth"
 runas /user:timon-w1 "C:\Users\timon-w1\.local\codex\bin\codex.exe -c cli_auth_credentials_store=\"file\" login --device-auth"
 ```
 
-Those `runas` lines need the slot account's password. Provision rotates that
-password on every apply and shows it only in the one-time console print, so
-afterwards the password is unknown and the sign-in goes through the slot's
-broker instead.
+Those `runas` lines need the slot account's password, and nobody has it: an
+apply sets a new password for every slot account and replaces it again within
+the same run (`rotate-password`), so a password printed during the run no
+longer works. Sign in through the slot's broker instead.
 
 Without the account's password, start the same program and arguments through
 the slot's broker, the way Timon starts a mission (`timon-winfence.exe client

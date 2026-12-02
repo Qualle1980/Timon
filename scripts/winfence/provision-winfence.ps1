@@ -160,7 +160,7 @@ function Stop-FenceBrokersForLauncherReplace {
     if ($left.Count -eq 0) { return }
     if ((Get-Date) -ge $deadline) {
       $ids = (@($left | ForEach-Object { $_.ProcessId }) -join ', ')
-      throw "cannot replace launcher $LauncherPath: still running after ${TimeoutSeconds}s (pid $ids); nothing was replaced"
+      throw "cannot replace launcher ${LauncherPath}: still running after ${TimeoutSeconds}s (pid $ids); nothing was replaced"
     }
     Start-Sleep -Milliseconds $PollMilliseconds
   }
