@@ -452,6 +452,12 @@ export type MissionFenceOutcome =
     readonly credentialStoreWritable: boolean;
     /** The policy the launcher applies: what a refusal is checked against (`fence-refusal.ts`). */
     readonly policy: FencePolicy;
+    /**
+     * The Windows slot this launch bound (`w1`..`w3`, or the General's `wg`). Only set when
+     * `mechanism` is `windows-account`; the reaper uses it so the General's slot is not treated
+     * as a worker slot (`holdsWorkerSlot`).
+     */
+    readonly slot?: string;
   }
   /** `warning` is null only when the configuration turned the fence off. */
   | { readonly state: 'unfenced'; readonly warning: string | null; readonly tampered: boolean; readonly label?: 'UNFENCED' };
@@ -883,7 +889,21 @@ export function fenceMissionCommand(
     const wrapped = fence.wrap(policy, run.cmd, run.args, policyFile);
     reportFenceReady(fence.mechanism, status.abi);
     launchAdmitted(subject);
-    return { ...wrapped, fence: { state: 'fenced', mechanism: fence.mechanism, policyFile, tmpDir, workspace, packageCacheDir, credentialStoreWritable, policy } };
+    return {
+      cmd: wrapped.cmd,
+      args: wrapped.args,
+      fence: {
+        state: 'fenced',
+        mechanism: fence.mechanism,
+        policyFile,
+        tmpDir,
+        workspace,
+        packageCacheDir,
+        credentialStoreWritable,
+        policy,
+        ...(wrapped.slot !== undefined ? { slot: wrapped.slot } : {}),
+      },
+    };
   } catch (err) {
     // The worker slot cannot run this launch at all (P16d-9): said as it is, to
     // a person too. Running it as the operator instead would be the silent
