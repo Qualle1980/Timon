@@ -141,10 +141,6 @@
       "title": "Agent loop stopped: {a} ↔ {b}",
       "body": "`{a}` and `{b}` exchanged {count} messages within {minutes} min with no human input. Their messages are now held in the inbox (status \"held\") and neither agent wakes the other any more.\n\nWrite to either agent in the chat to resume them. Held messages are not redelivered. Ceiling: TIMON_WAKE_PAIR_MAX_MESSAGES ({max}), window: TIMON_WAKE_PAIR_WINDOW_MS."
     },
-    "memory_proposals_to_review": {
-      "title": "Memory {slug}: {count, plural, one {# recurring fact} other {# recurring facts}} to review",
-      "body": "These facts recur ≥{threshold}× and are proposed for promotion (proposals.md of project `{slug}`). Approve them by copying them into the suggested curated file through the project memory UI/API.\n\n{top}"
-    },
     "deploy_rebuild_failed": {
       "title": "Automatic rebuild failed: {service}",
       "body": "The Docker rebuild of service `{service}` after merge {sha} (\"{title}\") failed.\n\n{output}{skipped, select, none {} other {\n\nSkipped (not attempted): {skipped}.}}\n\nManual rebuild: `docker compose -p {project} up -d --build {service}` (in {dir})."

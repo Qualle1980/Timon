@@ -1,23 +1,21 @@
-// The writer (memory-promote.ts) and the reader (memory-view.ts) of
-// proposals.md must agree on the target line: when #628 translated it, the
-// reader still looked for the French label and every new proposal reached the
-// Memory page without its target file.
+// parseProposals reads proposals.md blocks already on disk. The file promoter
+// is gone; these fixtures pin the target line the reader must recover,
+// including the French label from before #628.
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { proposalBlock } from './memory-promote.js';
 import { parseProposals } from './memory-view.js';
 
-test('a block written by the promotion scan is read back with its target', () => {
-  const block = proposalBlock(
-    { hash: 'abc123', kind: 'pitfall', count: 4, agent: 'timon.coder', text: 'Never kill 0 in a trap' },
-    '2026-10-31T00:00:00.000Z',
-  );
+test('a proposals.md block is read back with its target', () => {
+  const block =
+    '<!-- proposal hash:abc123 kind:pitfall count:4 agent:timon.coder ts:2026-10-31T00:00:00.000Z -->\n' +
+    '- [pitfall ×4] Never kill 0 in a trap\n' +
+    '  → suggested target: `instructions.md`\n' +
+    '<!-- /proposal hash:abc123 -->';
   const [p] = parseProposals('\n' + block + '\n');
   assert.ok(p, 'the block must be parsed');
   assert.equal(p.text, 'Never kill 0 in a trap');
-  assert.notEqual(p.target, '');
-  assert.match(block, new RegExp(p.target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.equal(p.target, 'instructions.md');
 });
 
 test('a block written before #628, with the French label, keeps its target', () => {

@@ -141,10 +141,6 @@
       "title": "Boucle d’agents arrêtée : {a} ↔ {b}",
       "body": "`{a}` et `{b}` ont échangé {count} messages en {minutes} min sans intervention humaine. Leurs messages sont désormais retenus dans la boîte de réception (statut « held ») et aucun des deux ne réveille plus l’autre.\n\nÉcrivez à l’un des deux dans le chat pour les relancer. Les messages retenus ne sont pas redistribués. Plafond : TIMON_WAKE_PAIR_MAX_MESSAGES ({max}), fenêtre : TIMON_WAKE_PAIR_WINDOW_MS."
     },
-    "memory_proposals_to_review": {
-      "title": "Mémoire {slug} : {count, plural, one {# fait récurrent} other {# faits récurrents}} à examiner",
-      "body": "Ces faits reviennent au moins {threshold} fois et sont proposés à la promotion (proposals.md du projet `{slug}`). Approuvez-les en les copiant dans le fichier conservé suggéré, depuis l’interface ou l’API de mémoire du projet.\n\n{top}"
-    },
     "deploy_rebuild_failed": {
       "title": "Échec de la reconstruction automatique : {service}",
       "body": "La reconstruction Docker du service `{service}` après le merge {sha} (« {title} ») a échoué.\n\n{output}{skipped, select, none {} other {\n\nIgnorés (non tentés) : {skipped}.}}\n\nReconstruction manuelle : `docker compose -p {project} up -d --build {service}` (dans {dir})."
