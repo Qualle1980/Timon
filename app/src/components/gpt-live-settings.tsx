@@ -13,17 +13,18 @@ import {
 const GPT_LIVE_SETTING = 'TIMON_GPT_LIVE_ENABLED';
 const GEMINI_LIVE_SETTING = 'TIMON_GEMINI_LIVE_ENABLED';
 const USE_GPT_LIVE_SETTING = 'TIMON_VOICE_USE_GPT_LIVE';
+const GEMINI_VOICE_SETTING = 'TIMON_GEMINI_LIVE_VOICE';
 
 type PublicSecretRow = { id: string; name: string };
 
 /** The sentences that differ between the two voices; the rest is shared. */
 type VoiceCopy = { title: string; description: string; enable: string; enableDescription: string; key: string; placeholder: string; note: string };
 
-async function putSetting(key: string, on: boolean): Promise<void> {
+async function putSetting(key: string, value: boolean | string): Promise<void> {
   const res = await fetch('/api/ui/settings', {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ key, value: on ? '1' : '0' }),
+    body: JSON.stringify({ key, value: typeof value === 'string' ? value : value ? '1' : '0' }),
   });
   if (!res.ok) throw new Error(String(res.status));
 }
@@ -164,8 +165,25 @@ function LiveVoiceSettings({ status, refresh, settingKey, copy, children }: {
 /** Gemini Live, the default voice of the conversation (key in the vault as GEMINI_API_KEY). */
 export function GeminiLiveSettings(): ReactElement | null {
   const { status, refresh } = useGeminiLiveStatus();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   // Module disabled, or a caller without access: the section simply isn't there.
   if (!status) return null;
+
+  // Empty restores Google's default voice. Takes effect from the next conversation.
+  const chooseVoice = async (voice: string) => {
+    setBusy(true); setError('');
+    try {
+      await putSetting(GEMINI_VOICE_SETTING, voice);
+      await refresh();
+      notifyGptLiveChanged();
+    } catch {
+      setError(t('geminiLiveSettings.voiceFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <LiveVoiceSettings
       status={status}
@@ -180,7 +198,27 @@ export function GeminiLiveSettings(): ReactElement | null {
         placeholder: 'AIza…',
         note: 'Gemini Live voice (daemon only)',
       }}
-    />
+    >
+      <label className="flex items-start justify-between gap-6 rounded-lg border border-border p-4">
+        <span>
+          <span className="block text-[13px] font-medium leading-snug">{t('geminiLiveSettings.voice')}</span>
+          <span className="mt-0.5 block max-w-[65ch] text-[12px] leading-snug text-muted-foreground">
+            {t('geminiLiveSettings.voiceDescription')}
+          </span>
+          {error && <span role="alert" className="mt-1 block text-[12px] text-destructive">{error}</span>}
+        </span>
+        <select
+          aria-label={t('geminiLiveSettings.voice')}
+          value={status.voice ?? ''}
+          disabled={busy}
+          onChange={(event) => { void chooseVoice(event.target.value); }}
+          className="h-8 w-44 shrink-0 rounded-md border border-input bg-background px-2 text-[12px]"
+        >
+          <option value="">{t('geminiLiveSettings.voiceDefault')}</option>
+          {(status.voices ?? []).map((voice) => <option key={voice} value={voice}>{voice}</option>)}
+        </select>
+      </label>
+    </LiveVoiceSettings>
   );
 }
 

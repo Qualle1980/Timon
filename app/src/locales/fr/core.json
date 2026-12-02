@@ -3512,10 +3512,14 @@
   },
   "geminiLiveSettings": {
     "title": "Conversation Gemini Live",
-    "description": "Parlez \u00e0 voix haute avec une mission ou le G\u00e9n\u00e9ral. Gemini Live n'est que la voix : chaque demande va \u00e0 Timon, et Gemini lit la r\u00e9ponse \u00e9crite de Timon mot pour mot, dans votre langue.",
+    "description": "Parlez \u00e0 voix haute avec une mission ou le G\u00e9n\u00e9ral. Gemini Live n'est que la voix : chaque demande va \u00e0 Timon, et Gemini prononce la r\u00e9ponse \u00e9crite de Timon de fa\u00e7on naturelle, dans votre langue, sans en changer les faits.",
     "enable": "Activer Gemini Live",
     "enableDescription": "Ajoute un bouton de conversation \u00e0 c\u00f4t\u00e9 du micro dans le chat et fait r\u00e9pondre l'\u00e9cran du G\u00e9n\u00e9ral avec la voix de Gemini. Google facture le temps de parole sur votre cl\u00e9.",
-    "key": "Cl\u00e9 d'API Google Gemini"
+    "key": "Cl\u00e9 d'API Google Gemini",
+    "voice": "Voix",
+    "voiceDescription": "La voix de Gemini. S’applique dès la prochaine conversation.",
+    "voiceDefault": "Voix par défaut de Google",
+    "voiceFailed": "La voix n’a pas pu être enregistrée."
   },
   "geminiLive": {
     "start": "D\u00e9marrer une conversation vocale (Gemini Live)",

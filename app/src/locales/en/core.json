@@ -3512,10 +3512,14 @@
   },
   "geminiLiveSettings": {
     "title": "Gemini Live conversation",
-    "description": "Talk with a mission or the General out loud. Gemini Live is only the voice: every request goes to Timon, and Gemini reads Timon's written answer aloud, word for word, in your language.",
+    "description": "Talk with a mission or the General out loud. Gemini Live is only the voice: every request goes to Timon, and Gemini speaks Timon's written answer in natural speech, in your language, keeping every fact.",
     "enable": "Enable Gemini Live",
     "enableDescription": "Adds a conversation button next to the mic in the chat, and lets the General's screen answer with Gemini's voice. Google bills the voice time on your key.",
-    "key": "Google Gemini API key"
+    "key": "Google Gemini API key",
+    "voice": "Voice",
+    "voiceDescription": "How Gemini sounds. Applies from the next conversation.",
+    "voiceDefault": "Google default",
+    "voiceFailed": "The voice could not be saved."
   },
   "geminiLive": {
     "start": "Start a voice conversation (Gemini Live)",

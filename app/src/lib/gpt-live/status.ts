@@ -6,7 +6,8 @@ import { pickVoiceProvider, type VoiceProvider } from './voice-provider';
 
 /** `preferred`: the voice conversation runs on GPT-Live instead of Gemini Live. */
 export type GptLiveStatus = { enabled: boolean; hasKey: boolean; secretName: string; model: string; preferred?: boolean };
-export type GeminiLiveStatus = { enabled: boolean; hasKey: boolean; secretName: string; model: string };
+/** `voice`: the chosen prebuilt voice, null for Google's default. Older daemons send neither field. */
+export type GeminiLiveStatus = { enabled: boolean; hasKey: boolean; secretName: string; model: string; voice?: string | null; voices?: string[] };
 
 /** Fired after Settings changes a flag or a key of either voice, so the
  *  composer's button appears or leaves without a reload. */
