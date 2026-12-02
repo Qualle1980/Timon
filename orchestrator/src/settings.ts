@@ -29,6 +29,7 @@ import { memoryPresetSettings, resourceMemoryInfo } from './resource-memory-pres
 import { BROWSER_HOST_SETTING } from './host/browser-host-service.js';
 import { setRetryJitterGate } from './retry-jitter.js';
 import { setKeyAclCheckGate } from './secrets/key-acl-gate.js';
+import { GEMINI_LIVE_VOICES } from './plugins-bundled/gemini-live/voices.js';
 
 export type SettingType = 'bool' | 'int' | 'float' | 'string';
 
@@ -59,6 +60,13 @@ export type SettingDef = {
    */
   min?: number;
   max?: number;
+  /**
+   * The only values a string setting takes, offered as a list in the UI and
+   * enforced on write. Empty stays allowed: it is the "no choice" of a setting
+   * whose default is empty. A free text field let a name the consumer does not
+   * know be stored and silently ignored (Gemini voice "Orbit", 2026-12-02).
+   */
+  choices?: readonly string[];
   /**
    * When true, an empty environment value is a real value (it can lift a
    * non-empty default). Every other setting still treats an empty env as
@@ -778,8 +786,8 @@ export const SETTINGS: SettingDef[] = [
     label: 'Gemini Live conversation mode',
     description: "Adds a live voice conversation button to the chat composer and lets the General's screen speak with Gemini's voice. Uses the GEMINI_API_KEY secret, billed by Google." },
   { key: 'TIMON_GEMINI_LIVE_VOICE', type: 'string', default: '', group: 'Voice', owner: '@timon/gemini-live',
-    label: 'Gemini Live voice',
-    description: "One of Gemini's prebuilt voices (Puck, Kore, Charon …). Empty or unknown = Google's default voice. Applies from the next conversation." },
+    label: 'Gemini Live voice', choices: GEMINI_LIVE_VOICES,
+    description: "One of the voices the Live API offers (the Gemini app's own voices are not among them). Empty = Google's default voice. Applies from the next conversation; Interface › Dictation plays a sample of each." },
 ];
 
 const BY_KEY = new Map(SETTINGS.map((d) => [d.key, d]));
@@ -946,6 +954,9 @@ export function setSetting(key: string, raw: string | null): { ok: true } | { ok
   }
   const range = outOfRange(def, parsed);
   if (range) return { ok: false, error: range };
+  if (def.choices && raw !== '' && !def.choices.includes(raw)) {
+    return { ok: false, error: `${def.label} (${def.key}) must be one of: ${def.choices.join(', ')}` };
+  }
   dbApi.setSetting(key, raw);
   invalidateSettingsCache();
   return { ok: true };
