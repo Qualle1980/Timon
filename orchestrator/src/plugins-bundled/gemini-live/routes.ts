@@ -128,9 +128,11 @@ export function buildSetup(input: TokenInput, voice: string | null = null): {
   };
   systemInstruction: { parts: Array<{ text: string }> };
   tools?: Array<{ functionDeclarations: Array<typeof DELEGATE_TOOL> }>;
-  inputAudioTranscription: Record<string, never>;
+  inputAudioTranscription: { languageCodes?: string[] };
   outputAudioTranscription: Record<string, never>;
-  realtimeInputConfig: { automaticActivityDetection: { endOfSpeechSensitivity: 'END_SENSITIVITY_LOW' } };
+  realtimeInputConfig: {
+    automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW'; endOfSpeechSensitivity: 'END_SENSITIVITY_LOW' };
+  };
   contextWindowCompression: { slidingWindow: Record<string, never> };
 } {
   const general = input.mode === 'general';
@@ -148,10 +150,19 @@ export function buildSetup(input: TokenInput, voice: string | null = null): {
     },
     systemInstruction: { parts: [{ text }] },
     ...(general ? {} : { tools: [{ functionDeclarations: [DELEGATE_TOOL] }] }),
-    inputAudioTranscription: {},
+    // A language hint keeps room noise from becoming words of another language:
+    // live test 2026-12-02, a German session heard "Then you shouldn't have a"
+    // before anyone spoke, and that went to the agent as a request.
+    inputAudioTranscription: input.language ? { languageCodes: [input.language] } : {},
     outputAudioTranscription: {},
-    // The default reads an ordinary mid-sentence pause as the end of the turn.
-    realtimeInputConfig: { automaticActivityDetection: { endOfSpeechSensitivity: 'END_SENSITIVITY_LOW' } },
+    realtimeInputConfig: {
+      automaticActivityDetection: {
+        // LOW: the start of speech is detected less often, so noise rarely opens a turn.
+        startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
+        // The default reads an ordinary mid-sentence pause as the end of the turn.
+        endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
+      },
+    },
     // Keeps a long conversation under the context ceiling instead of a GoAway.
     contextWindowCompression: { slidingWindow: {} },
   };
