@@ -758,6 +758,13 @@ export function registerRoutes(
     }
       // Cache loadConfig per request: several missions often share the same
       // agent, avoiding N reads of the same config.json from disk.
+    // The install's default backend, read once and only when a row needs it. It throws
+    // while no backend is active: the list then names none rather than failing whole.
+    let fallback: string | null | undefined;
+    const fallbackBackend = (): string | null => {
+      if (fallback === undefined) { try { fallback = defaultBackendName(); } catch { fallback = null; } }
+      return fallback;
+    };
     const cfgCache = new Map<string, ReturnType<typeof loadConfig>>();
     const cfgFor = (name: string) => {
       let c = cfgCache.get(name);
@@ -834,6 +841,9 @@ export function registerRoutes(
         agent_role: cfg.role ?? null,
         agent_role_emoji: null,
         model: resultModel ?? m.model_override ?? cfg.model ?? null,
+        // The backend the mission runs on (its override, else the agent's): the
+        // cockpit's task rail names it, so a worker reads as the provider it is.
+        backend: m.backend_override ?? cfg.backend ?? fallbackBackend(),
       };
     });
     // Per-row reads (liveness, pending work, event count, agent config).
