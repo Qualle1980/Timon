@@ -417,3 +417,15 @@ test('R4 the base hash is re-checked right before the rename', () => {
   assert.equal(readFileSync(target, 'utf8'), 'original\n');
   assert.deepEqual(readdirSync(join(VAULT, 'Ideas')).filter((n) => n.endsWith('.tmp')), []);
 });
+
+test('search skips backup copies and raw mirrors anywhere in the vault: a real note is found once', () => {
+  const whole = mkdtempSync(join(tmpdir(), 'timon-p17-whole-'));
+  const note = '# Port decision\nThe quokka service listens on 8123.\n';
+  for (const rel of ['60-Projekte/quokka.md', 'backups/2026-11-30/60-Projekte/quokka.md', 'wiki-backups/quokka.md',
+    '_pilot-backup/quokka.md', '_searchable/quokka.md', '_sources/quokka.md', 'General/backups/quokka.md']) {
+    mkdirSync(join(whole, rel, '..'), { recursive: true });
+    writeFileSync(join(whole, rel), note);
+  }
+  const r = vault.searchVault(whole, 'quokka 8123');
+  assert.deepEqual(r.hits.map((h) => h.path), ['60-Projekte/quokka.md']);
+});
