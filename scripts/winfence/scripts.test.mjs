@@ -273,6 +273,24 @@ test('provision records SDDL before/after in the manifest (wrong: ACL changes le
   assert.equal(/sddlBefore/.test(bad), false, 'bad sample lacks sddlBefore');
 });
 
+test('provision stops the broker tasks before it replaces the launcher (wrong: Copy-Item -Force over a held timon-winfence.exe throws IOException)', () => {
+  const provision = readScripts()['provision-winfence.ps1'];
+  assert.match(provision, /function Stop-FenceBrokersForLauncherReplace/, 'helper stops brokers before replace');
+  assert.match(provision, /Stop-ScheduledTask/, 'stops TimonWinfence-* tasks');
+  assert.match(provision, /nothing was replaced/, 'refuses with PIDs when the launcher is still held');
+  // The hash-diff replace path must call the helper before Copy-Item (once per apply).
+  const replaceThenCopy =
+    /Get-FileSha256 \$launcherPath\) -ne \(Get-FileSha256 \$LauncherSource\)[\s\S]*?Stop-FenceBrokersForLauncherReplace[\s\S]*?Copy-Item -LiteralPath \$LauncherSource/;
+  assert.match(provision, replaceThenCopy, 'stop precedes Copy-Item when the installed launcher hash differs');
+  assert.match(provision, /Restart-FenceBroker -TaskName \$taskName/, 'brokers are started again after apply');
+  const bad = [
+    'elseif ((Get-FileSha256 $launcherPath) -ne (Get-FileSha256 $LauncherSource)) {',
+    '  Copy-Item -LiteralPath $LauncherSource -Destination $launcherPath -Force',
+    '}',
+  ].join('\n');
+  assert.equal(replaceThenCopy.test(bad), false, 'bad sample copies without stopping brokers');
+});
+
 test('README documents preview default, throwaway, and -Apply (wrong: operators are told to run Apply first)', () => {
   const readme = readFileSync(join(HERE, 'README.md'), 'utf8');
   assert.match(readme, /preview/i);
