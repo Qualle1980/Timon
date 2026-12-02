@@ -53,12 +53,19 @@ function gitStack(rail: string, from: number): Record<string, Starter> {
  * "Your widget here" (`add-widget.ts`) where the person's own will go.
  */
 const STARTERS: Record<string, Record<string, Starter>> = {
+  // The cockpit is an overview with no chat (the maintainer, 02/12/2026): the
+  // person talks to the General only, on `/general`. On the left what waits on
+  // the person, in the centre what runs and on which projects, on the right
+  // the TO DO, what is up for review and the vault.
   '/': {
-    'plugin:@timon/agents:notifications': { rail: 'gauche', rang: 0, hauteur: 520, heightMode: 'fill', fillPercent: 66, borderless: true, transparent: true },
-    [ADD_WIDGET]: { rail: 'gauche', rang: 1, hauteur: 160, heightMode: 'fill', fillPercent: 34 },
-    [MAIN_AGENT_WIDGET_ID]: { rail: 'centre', rang: 0, hauteur: 520, heightMode: 'fill', borderless: true, transparent: true },
-    'plugin:@timon/kanban:todo': { rail: 'droite', rang: 0, hauteur: 320, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },
-    'plugin:@timon/agents:tasks': { rail: 'droite', rang: 1, hauteur: 400, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },
+    'plugin:@timon/missions:pending-approvals': { rail: 'gauche', rang: 0, hauteur: 260, heightMode: 'fill', fillPercent: 34, borderless: true, transparent: true },
+    'plugin:@timon/kanban:blockers': { rail: 'gauche', rang: 1, hauteur: 240, heightMode: 'fill', fillPercent: 33, borderless: true, transparent: true },
+    'plugin:@timon/agents:notifications': { rail: 'gauche', rang: 2, hauteur: 420, heightMode: 'fill', fillPercent: 33, borderless: true, transparent: true },
+    'plugin:@timon/agents:tasks': { rail: 'centre', rang: 0, hauteur: 400, heightMode: 'fill', fillPercent: 60, borderless: true, transparent: true },
+    'plugin:@timon/projects:overview': { rail: 'centre', rang: 1, hauteur: 320, heightMode: 'fill', fillPercent: 40, borderless: true, transparent: true },
+    'plugin:@timon/kanban:todo': { rail: 'droite', rang: 0, hauteur: 320, heightMode: 'fill', fillPercent: 40, borderless: true, transparent: true },
+    'plugin:@timon/kanban:pull-requests': { rail: 'droite', rang: 1, hauteur: 320, heightMode: 'fill', fillPercent: 30, borderless: true, transparent: true },
+    'plugin:@timon/vault:vault-graph': { rail: 'droite', rang: 2, hauteur: 320, heightMode: 'fill', fillPercent: 30, borderless: true, transparent: true },
   },
   // The agents canvas starts bare: one "Your widget here" at the foot of
   // each column, at its own height (`widget-zone.tsx`, `docked`).
