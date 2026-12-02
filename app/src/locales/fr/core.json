@@ -1084,6 +1084,7 @@
     "empty": "(vide)",
     "save": "Enregistrer",
     "defaultBtn": "Défaut",
+    "noChoice": "Par défaut",
     "outOfRange": "Entre {min} et {max}",
     "belowMin": "Au moins {min}",
     "aboveMax": "Au plus {max}",
@@ -3519,7 +3520,11 @@
     "voice": "Voix",
     "voiceDescription": "La voix de Gemini. S’applique dès la prochaine conversation.",
     "voiceDefault": "Voix par défaut de Google",
-    "voiceFailed": "La voix n’a pas pu être enregistrée."
+    "voiceFailed": "La voix n’a pas pu être enregistrée.",
+    "listen": "Écouter",
+    "listenTitle": "Entendre un court extrait de cette voix",
+    "sample": "Bonjour, je suis {voice}. Voici comment je te lirais les réponses de Timon.",
+    "sampleFailed": "L’extrait n’a pas pu être joué."
   },
   "geminiLive": {
     "start": "D\u00e9marrer une conversation vocale (Gemini Live)",

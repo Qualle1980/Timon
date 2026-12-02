@@ -1,7 +1,19 @@
 import { spokenAnswer } from './bridge';
 
 /** The part of a chat message the relay reads. */
-export type RelayMessage = { id: string; role: string; voice?: unknown; content: string };
+export type RelayMessage = { id: string; role: string; voice?: unknown; content: string; text?: readonly string[] };
+
+/** Renders an agent's markdown prose (`message.text`) to HTML. */
+export type ProseHtml = (blocks: readonly string[]) => string;
+
+/**
+ * All an agent bubble says, as HTML. The prose of a turn sits in `text`
+ * (markdown, rendered on display), not in `content`: live test 2026-12-02,
+ * reading `content` alone left every answer unspoken.
+ */
+export function bubbleHtml(message: RelayMessage, prose?: ProseHtml): string {
+  return message.content + (prose && message.text?.length ? prose(message.text) : '');
+}
 
 /** The agent's written bubbles that appeared since `before`, joined. Voice
  *  bubbles are GPT-Live's own words: saying them back would echo. */
@@ -16,9 +28,9 @@ export function answerSince(messages: readonly RelayMessage[], before: ReadonlyS
 export type SpokenMarks = ReadonlyMap<string, string>;
 
 /** Every agent bubble present now counts as heard: a voice session never reads the past. */
-export function markAllSpoken(messages: readonly RelayMessage[]): Map<string, string> {
+export function markAllSpoken(messages: readonly RelayMessage[], prose?: ProseHtml): Map<string, string> {
   const marks = new Map<string, string>();
-  for (const message of messages) if (message.role === 'agent' && !message.voice) marks.set(message.id, message.content);
+  for (const message of messages) if (message.role === 'agent' && !message.voice) marks.set(message.id, bubbleHtml(message, prose));
   return marks;
 }
 
@@ -33,15 +45,21 @@ export function markAllSpoken(messages: readonly RelayMessage[]): Map<string, st
  * bubble that already existed. Each spoke "finished without a written answer"
  * over a real answer. What was said is tracked instead of what was asked.
  */
-export function unspokenAnswer(messages: readonly RelayMessage[], marks: SpokenMarks): { html: string; marks: Map<string, string> } {
+export function unspokenAnswer(
+  messages: readonly RelayMessage[],
+  marks: SpokenMarks,
+  prose?: ProseHtml,
+): { html: string; marks: Map<string, string> } {
   const next = new Map(marks);
   const parts: string[] = [];
   for (const message of messages) {
-    if (message.role !== 'agent' || message.voice || !message.content) continue;
+    if (message.role !== 'agent' || message.voice) continue;
+    const html = bubbleHtml(message, prose);
+    if (!html) continue;
     const said = marks.get(message.id) ?? '';
-    if (said === message.content) continue;
-    parts.push(said && message.content.startsWith(said) ? message.content.slice(said.length) : message.content);
-    next.set(message.id, message.content);
+    if (said === html) continue;
+    parts.push(said && html.startsWith(said) ? html.slice(said.length) : html);
+    next.set(message.id, html);
   }
   return { html: parts.join('\n'), marks: next };
 }

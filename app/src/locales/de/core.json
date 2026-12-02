@@ -1343,6 +1343,7 @@
     "empty": "(leer)",
     "save": "Speichern",
     "defaultBtn": "Standard",
+    "noChoice": "Standard",
     "outOfRange": "Zwischen {min} und {max}",
     "belowMin": "Mindestens {min}",
     "aboveMax": "Höchstens {max}",
@@ -3926,7 +3927,11 @@
     "voice": "Stimme",
     "voiceDescription": "Wie Gemini klingt. Gilt ab dem nächsten Gespräch.",
     "voiceDefault": "Standard von Google",
-    "voiceFailed": "Die Stimme konnte nicht gespeichert werden."
+    "voiceFailed": "Die Stimme konnte nicht gespeichert werden.",
+    "listen": "Anhören",
+    "listenTitle": "Eine kurze Hörprobe dieser Stimme abspielen",
+    "sample": "Hallo, ich bin {voice}. So würde ich dir Timons Antworten vorlesen.",
+    "sampleFailed": "Die Hörprobe konnte nicht abgespielt werden."
   },
   "geminiLive": {
     "start": "Sprachunterhaltung starten (Gemini Live)",

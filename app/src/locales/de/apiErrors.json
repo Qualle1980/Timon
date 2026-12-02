@@ -612,6 +612,8 @@
     "gemini_live_rate_limited": "Google begrenzt gerade die Anfragen: Versuche es gleich erneut.",
     "gemini_live_refused": "Google hat das Sprach-Token abgelehnt (HTTP {status}).",
     "gemini_live_no_token": "Google hat kein Sprach-Token zurückgegeben.",
+    "gemini_live_sample_invalid": "Die Hörprobe braucht eine der angebotenen Stimmen und einen kurzen Satz.",
+    "gemini_live_no_audio": "Google hat für die Hörprobe kein Audio geliefert.",
     "mission_refused": "Das Verbinden einer App ist deine Handlung, nicht die eines Agenten.",
     "mcp_app_unknown": "Dieser Connector ist nicht im Katalog.",
     "mcp_app_id_taken": "Ein MCP-Server namens {id} existiert bereits und wurde nicht über die Connectoren hinzugefügt.",

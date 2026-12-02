@@ -23,7 +23,7 @@ const { registerRoutes: registerUserRoutes } = await import('../users/routes.js'
 const { registerRoutes: registerSecretRoutes } = await import('../secrets-vault/routes.js');
 const {
   registerRoutes, GEMINI_LIVE_SECRET, GEMINI_LIVE_SETTING, GEMINI_LIVE_MODEL, DELEGATE_TOOL, buildSetup,
-  GEMINI_LIVE_VOICES, geminiLiveVoice,
+  GEMINI_LIVE_VOICES, geminiLiveVoice, GEMINI_TTS_MODEL, sampleRequest, asWav,
 } = await import('./routes.js');
 const { setSetting } = await import('../../settings.js');
 const { SESSION_COOKIE } = await import('../../users/session.js');
@@ -241,4 +241,48 @@ test('an unreachable Google is a 502 of its own', async () => {
   } finally {
     s.close();
   }
+});
+
+test('a voice sample: anonymous refused, unknown voice refused, then fetched once as WAV with the key kept server-side', async () => {
+  assert.equal((await call('POST', '/api/gemini-live/voice-sample', { body: { voice: 'Kore', text: 'Hallo' } })).status, 401);
+  // The Gemini app's voices are not Live API voices.
+  const unknown = await call('POST', '/api/gemini-live/voice-sample', { cookie: admin, body: { voice: 'Orbit', text: 'Hallo' } });
+  assert.equal(unknown.status, 400);
+  assert.equal((await call('POST', '/api/gemini-live/voice-sample', { cookie: admin, body: { voice: 'Kore', text: 'x'.repeat(201) } })).status, 400);
+
+  const before = sent.length;
+  const pcm = Buffer.from([1, 0, 2, 0, 3, 0]);
+  upstream = { status: 200, body: { candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16', data: pcm.toString('base64') } }] } }] } };
+  const play = async () => {
+    const res = await fetch(`${base}/api/gemini-live/voice-sample`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: `${SESSION_COOKIE}=${encodeURIComponent(admin)}` },
+      body: JSON.stringify({ voice: 'Kore', text: 'Hallo, ich bin Kore.' }),
+    });
+    return { status: res.status, type: res.headers.get('content-type'), bytes: Buffer.from(await res.arrayBuffer()) };
+  };
+  const first = await play();
+  assert.equal(first.status, 200);
+  assert.match(first.type ?? '', /^audio\/wav/);
+  // Raw PCM gets a WAV header: 44 bytes, then the samples as sent.
+  assert.equal(first.bytes.subarray(0, 4).toString('latin1'), 'RIFF');
+  assert.equal(first.bytes.readUInt32LE(24), 24_000);
+  assert.deepEqual(first.bytes.subarray(44), pcm);
+  assert.ok(!first.bytes.toString('latin1').includes(KEY));
+
+  assert.equal(sent.length, before + 1);
+  const asked = sent.at(-1)!;
+  assert.equal(asked.url, `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_TTS_MODEL}:generateContent`);
+  assert.equal(asked.headers['x-goog-api-key'], KEY);
+  assert.deepEqual(asked.body, sampleRequest('Kore', 'Hallo, ich bin Kore.'));
+
+  // The same voice and sentence again: served from memory, no second call to Google.
+  const again = await play();
+  assert.deepEqual(again.bytes, first.bytes);
+  assert.equal(sent.length, before + 1);
+});
+
+test('a WAV answer is passed through untouched', () => {
+  const wav = Buffer.concat([Buffer.from('RIFF', 'latin1'), Buffer.alloc(40)]);
+  assert.equal(asWav(wav), wav);
 });

@@ -19,22 +19,15 @@ import { readSecretValue } from '../../secrets/store.js';
 import { settingBool, settingStr } from '../../settings.js';
 import { rejectIfDenied, requireAuth } from '../../users/identity.js';
 import { apiError } from '../../api-error.js';
+import { GEMINI_LIVE_VOICES } from './voices.js';
 
 /** Vault entry the key is read from. Fixed: the settings UI writes it there. */
 export const GEMINI_LIVE_SECRET = 'GEMINI_API_KEY';
 export const GEMINI_LIVE_SETTING = 'TIMON_GEMINI_LIVE_ENABLED';
 /** The prebuilt voice; empty keeps Google's default. */
 export const GEMINI_LIVE_VOICE_SETTING = 'TIMON_GEMINI_LIVE_VOICE';
-/**
- * The prebuilt voices the Live API accepts (Live API capabilities guide; the
- * same roster Dodaios offers). A stored name outside it is ignored rather
- * than sent, so a typo never costs the person their session.
- */
-export const GEMINI_LIVE_VOICES = [
-  'Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede', 'Orus', 'Leda', 'Zephyr', 'Callirrhoe', 'Autonoe',
-  'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Despina', 'Erinome', 'Algenib', 'Rasalgethi', 'Laomedeia', 'Achernar',
-  'Alnilam', 'Schedar', 'Gacrux', 'Pulcherrima', 'Achird', 'Zubenelgenubi', 'Vindemiatrix', 'Sadachbia', 'Sadaltager', 'Sulafat',
-] as const;
+/** A stored name outside the roster is ignored rather than sent, so a typo never costs the person their session. */
+export { GEMINI_LIVE_VOICES };
 
 /** The configured voice when it is a known one, else null (Google's default). */
 export function geminiLiveVoice(raw: string | undefined): string | null {
@@ -264,4 +257,95 @@ export function registerRoutes(router: Router, deps: { fetch?: LiveFetch; now?: 
       setup,
     });
   });
+
+  // A short sample of one voice, so it can be chosen by ear. Same gate as a
+  // session: it spends the key. Each voice and sentence is fetched once.
+  const samples = new Map<string, Buffer>();
+  router.post('/api/gemini-live/voice-sample', async (req: Request, res: Response) => {
+    if (!requireAuth(req, res)) return;
+    if (rejectIfDenied(req, res, 'missions:spawn')) return;
+    const parsed = SampleBody.safeParse(req.body ?? {});
+    if (!parsed.success) { res.status(400).json(apiError('gemini_live_sample_invalid', 'a known voice and a sentence of at most 200 characters')); return; }
+    if (!settingBool(GEMINI_LIVE_SETTING)) { res.status(409).json(apiError('gemini_live_disabled', 'Gemini Live is disabled')); return; }
+    const key = readGeminiLiveKey();
+    if (!key) { res.status(409).json(apiError('gemini_live_no_key', `no ${GEMINI_LIVE_SECRET} in the secrets vault`, { secret: GEMINI_LIVE_SECRET })); return; }
+
+    const cacheKey = `${parsed.data.voice}\u0000${parsed.data.text}`;
+    let wav = samples.get(cacheKey);
+    if (!wav) {
+      let upstream: globalThis.Response;
+      try {
+        upstream = await doFetch(`${MODELS_URL}/${GEMINI_TTS_MODEL}:generateContent`, {
+          method: 'POST',
+          headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
+          body: JSON.stringify(sampleRequest(parsed.data.voice, parsed.data.text)),
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch {
+        res.status(502).json(apiError('gemini_live_unreachable', 'Google is unreachable'));
+        return;
+      }
+      const body = (await upstream.json().catch(() => ({}))) as GoogleError & SampleAnswer;
+      if (!upstream.ok) {
+        console.warn(`[gemini-live] voice sample failed: HTTP ${upstream.status}`);
+        const message = `Google refused the voice sample (HTTP ${upstream.status})`;
+        const refusal = isKeyRefusal(upstream.status, body) ? apiError('gemini_live_bad_key', message)
+          : upstream.status === 429 ? apiError('gemini_live_rate_limited', message)
+            : apiError('gemini_live_refused', message, { status: upstream.status });
+        res.status(502).json({ ...refusal, upstreamStatus: upstream.status });
+        return;
+      }
+      const data = body.candidates?.[0]?.content?.parts?.map((part) => part.inlineData?.data).find((d): d is string => typeof d === 'string');
+      if (!data) { res.status(502).json(apiError('gemini_live_no_audio', 'Google returned no audio')); return; }
+      wav = asWav(Buffer.from(data, 'base64'));
+      if (samples.size >= MAX_SAMPLES) samples.delete(samples.keys().next().value as string);
+      samples.set(cacheKey, wav);
+    }
+    res.status(200).type('audio/wav').send(wav);
+  });
+}
+
+/** The speech model that speaks the Live voices (speech generation guide, 2026-12). */
+export const GEMINI_TTS_MODEL = 'gemini-3.8-flash-tts';
+const MODELS_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+const MAX_SAMPLES = 64;
+/** Rate of the raw PCM a TTS model returns when it sends no WAV header. */
+const TTS_SAMPLE_RATE = 24_000;
+
+const SampleBody = z.object({
+  voice: z.enum(GEMINI_LIVE_VOICES),
+  text: z.string().trim().min(1).max(200),
+}).strict();
+
+type SampleAnswer = { candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { data?: unknown } }> } }> };
+
+export function sampleRequest(voice: string, text: string): object {
+  return {
+    contents: [{ role: 'user', parts: [{ text }] }],
+    generationConfig: {
+      responseModalities: ['AUDIO'],
+      responseFormat: { audio: { mimeType: 'AUDIO_WAV', sampleRate: TTS_SAMPLE_RATE } },
+      speechConfig: { voiceConfig: { voice } },
+    },
+  };
+}
+
+/** WAV as given, or raw 16-bit mono PCM wrapped in a WAV header so any browser plays it. */
+export function asWav(audio: Buffer): Buffer {
+  if (audio.subarray(0, 4).toString('latin1') === 'RIFF') return audio;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'latin1');
+  header.writeUInt32LE(36 + audio.length, 4);
+  header.write('WAVE', 8, 'latin1');
+  header.write('fmt ', 12, 'latin1');
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(TTS_SAMPLE_RATE, 24);
+  header.writeUInt32LE(TTS_SAMPLE_RATE * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36, 'latin1');
+  header.writeUInt32LE(audio.length, 40);
+  return Buffer.concat([header, audio]);
 }

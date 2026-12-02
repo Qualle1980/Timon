@@ -608,6 +608,11 @@ type Msg = {
 const LIVE_HISTORY_MESSAGES = 20;
 const LIVE_HISTORY_CHARS = 1500;
 
+/** The agent's prose is markdown in `message.text`: the voice reads it as the bubble shows it. */
+function liveProseHtml(blocks: readonly string[]): string {
+  return agentTextHtml(blocks, currentHighlighterVersion());
+}
+
 function voiceBubbleHtml(text: string): string {
   return `<p>${escapeHtml(text.replace(/\s+/g, ' ').trim())}</p>`;
 }
@@ -5689,7 +5694,7 @@ export function ChatClient({
     const ended = wasThinking.current && !thinking;
     wasThinking.current = thinking;
     if (!ended || gptLiveState !== 'live' || !spokenMarks.current) return;
-    const { html, marks } = unspokenAnswer(messages, spokenMarks.current);
+    const { html, marks } = unspokenAnswer(messages, spokenMarks.current, liveProseHtml);
     spokenMarks.current = marks;
     const text = spokenAnswer(html, (fragment) => new DOMParser().parseFromString(fragment, 'text/html').body.textContent ?? '');
     if (!text) return;
@@ -5705,7 +5710,7 @@ export function ChatClient({
   const toggleGptLive = useCallback(() => {
     if (gptLiveState !== 'idle') { gptLiveStop(); return; }
     liveDelegations.current = [];
-    spokenMarks.current = markAllSpoken(messagesRef.current);
+    spokenMarks.current = markAllSpoken(messagesRef.current, liveProseHtml);
     liveThread.current = { id: activeMissionId.current };
     void gptLiveStart();
   }, [gptLiveState, gptLiveStop, gptLiveStart]);

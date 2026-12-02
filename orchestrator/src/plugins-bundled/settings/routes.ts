@@ -155,6 +155,7 @@ export function registerRoutes(app: Router): void {
         input: r.def.input ?? null,
         min: r.def.min ?? null,
         max: r.def.max ?? null,
+        choices: r.def.choices ?? null,
         value: r.value,
         default: r.def.default,
         source: r.source,

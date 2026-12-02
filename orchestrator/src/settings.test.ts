@@ -45,6 +45,17 @@ test('the context threshold refuses a value under the largest seed (wrong: min 1
   setSetting('TIMON_CONTEXT_THRESHOLD_TOKENS', null);
 });
 
+test('a setting with choices refuses any other value (Gemini voice "Orbit", 2026-12-02)', async () => {
+  const { setSetting } = await import('./settings.js');
+  const refused = setSetting('TIMON_GEMINI_LIVE_VOICE', 'Orbit');
+  assert.equal(refused.ok, false);
+  assert.match(refused.ok ? '' : refused.error, /must be one of: Puck, Charon, Kore/);
+  assert.equal(setSetting('TIMON_GEMINI_LIVE_VOICE', 'Kore').ok, true);
+  // Empty is the "no choice": Google's default voice.
+  assert.equal(setSetting('TIMON_GEMINI_LIVE_VOICE', '').ok, true);
+  setSetting('TIMON_GEMINI_LIVE_VOICE', null);
+});
+
 test('a key missing from the config keeps its usual source', () => {
   invalidateSettingsCache();
   const r = resolve('TIMON_LOAD_THRESHOLD');
