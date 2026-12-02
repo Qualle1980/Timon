@@ -40,7 +40,14 @@ export const CSP_HEADER = 'Content-Security-Policy';
  *  header must stay under the response-header buffers of a reverse proxy. */
 export const MAX_EGRESS_HOSTS = 64;
 
-type PublicPluginLike = { state?: unknown; client?: unknown; dictation?: unknown };
+type PublicPluginLike = { id?: unknown; state?: unknown; client?: unknown; dictation?: unknown };
+
+/** The bundled Gemini Live voice and the one host its page transport opens
+ *  (`gpt-live/gemini-transport.ts`): the browser talks to Google directly with
+ *  a one-use token the daemon minted, so the window must be allowed to reach
+ *  it, and only while that plugin is active. */
+export const GEMINI_LIVE_PLUGIN_ID = '@timon/gemini-live';
+export const GEMINI_LIVE_HOST = 'generativelanguage.googleapis.com';
 
 /**
  * The hosts the window may reach beyond its own origin: those of the
@@ -57,6 +64,7 @@ export function pageEgressHosts(body: unknown): string[] {
   for (const raw of list as unknown[]) {
     if (raw === null || typeof raw !== 'object') continue;
     const plugin = raw as PublicPluginLike;
+    if (plugin.id === GEMINI_LIVE_PLUGIN_ID && plugin.state === 'active') hosts.add(GEMINI_LIVE_HOST);
     if (plugin.state !== 'active' || plugin.client === null || typeof plugin.client !== 'object') continue;
     const decl = readDictationDecl(plugin.dictation);
     if (!decl) continue;
