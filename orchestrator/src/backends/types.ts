@@ -123,6 +123,12 @@ export type BuildSpawnOpts = {
   resumeSession: string | null;
   cfg: ProviderAgentConfig;
   missionId: string;
+  /**
+   * The person's own conversation with the main agent that is no P13 General mission
+   * (`general-conversation.ts`): its Timon server shows the profile `main`, the whole catalog plus
+   * the General's memory tools. Decided by the launcher, which already read the mission row.
+   */
+  mainConversation?: boolean;
   /** Resolved memory directory to inject via --add-dir, or undefined if
    *  memory_scope is NONE or not set. */
   memoryDir?: string;

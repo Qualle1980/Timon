@@ -3056,6 +3056,7 @@ async function spawnTurn(args: {
     resumeSession,
     cfg,
     missionId,
+    ...(keepsMemory && !generalOnlyTimon ? { mainConversation: true } : {}),
     memoryDir,
     // A mission that reads no file is handed no folder either.
     ...(readOnlyTools ? {} : extraDirsOpt(agentName, cfg.project ?? projectFromCwd(cfg.cwd) ?? null, missionId)),

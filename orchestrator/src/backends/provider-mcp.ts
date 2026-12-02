@@ -20,7 +20,6 @@ import { settingBool, settingStr } from '../settings.js';
 import { nodeRuntime, type NodeRuntime } from '../host/node-runtime.js';
 import { ASK_MCP_FORMS_ONLY_ENV, ASK_MCP_NO_PLAN_FORM_ENV, ASK_MCP_SERVER, CLAUDE_PERMISSION_PROMPT_TOOL, claudeAskToolNames } from '../ask-mcp.js';
 import { generalStore } from '../db.js';
-import { isMainConversationOnly } from '../general-conversation.js';
 import { CHROME_DEVTOOLS_MCP_KEY, chromeDevtoolsMcpEntry, noteBrowserSessionSpawned } from '../browser-mcp.js';
 import { getMcp, grepaiMcpEntry, resolveLaunchServers, listMcp, isDiscoveredMcp, isBridgedStdioMcp } from '../mcp.js';
 import { isInjectedMcpServer } from '../injected-mcp.js';
@@ -90,7 +89,9 @@ export async function providerMcpPlan(input: {
   const general = generalStore.isGeneralMission(spawn.missionId);
   // The person's conversation with the main agent IS the General when it is no P13 General
   // mission: it keeps its whole catalog and gains the General's memory tools (profile `main`).
-  const mainConversation = !general && isMainConversationOnly(spawn.missionId);
+  // The launcher decides it (`spawn.mainConversation`): importing that rule here would close an
+  // import cycle through agent.ts and fenced-landing.ts.
+  const mainConversation = !general && spawn.mainConversation === true;
   const profile = general ? 'general' : mainConversation ? 'main' : null;
   // Timon's own servers, unless the backend declares `timonMcp: false`.
   if (spawn.timonMcp !== false) {
