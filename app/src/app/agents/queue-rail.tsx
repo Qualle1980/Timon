@@ -16,6 +16,7 @@ import { missionActivity } from '@/lib/mission-activity';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
 import { ChevronDown } from 'lucide-react';
 import { BrandMark } from '@/components/brand-mark';
+import { taskModelMark } from '@/lib/kanban-card';
 import { backendLabel, useBackendCatalog, type BackendName } from '@/lib/backends';
 import { taskRunAgent, taskRunView, type TaskRunBy } from '@/lib/task-runner';
 
@@ -29,6 +30,7 @@ type Mission = {
   pending_action_at?: number | null;
   /** The backend it runs on (`GET /api/missions`); absent from an older daemon. */
   backend?: BackendName | null;
+  model?: string | null;
 };
 
 type Task = {
@@ -208,12 +210,16 @@ export function QueueRail({ handle, className }: WidgetProps) {
                 <span className="truncate text-[11px] font-medium text-foreground">
                   {m.agent_name}
                 </span>
-                {/* Which provider this worker is: the same name the chat's mission card shows. */}
-                {m.backend && (
-                  <span className="ml-auto shrink-0 rounded-md bg-foreground/[0.06] px-1.5 py-0.5 text-[10px] text-muted-foreground" title={m.backend}>
-                    {backendLabel(catalog, m.backend)}
-                  </span>
-                )}
+                {/* Which provider this worker is: its logo only, the name on hover (the person's choice, 02/12/2026). */}
+                {m.backend && (() => {
+                  const mark = taskModelMark(catalog, { effective_backend: m.backend, effective_model: m.model ?? null });
+                  const label = backendLabel(catalog, m.backend);
+                  return (
+                    <span className="ml-auto inline-flex shrink-0" title={label} aria-label={label} data-mission-backend={m.backend}>
+                      <BrandMark icon={mark.icon} brand={mark.brand} slug={mark.slug} fallbackIcon={mark.fallbackIcon} fallbackBrand={mark.fallbackBrand} className="size-3.5" />
+                    </span>
+                  );
+                })()}
               </div>
               <p className="mt-1.5 line-clamp-2 text-[11.5px] leading-snug text-muted-foreground group-hover:text-foreground/85">
                 {firstLine(m.mission, 140)}
