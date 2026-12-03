@@ -24,7 +24,9 @@ import { vaultIndexFile } from './vault-index.js';
 import {
   type VaultRetriever, type VaultSearchResultV2, type VaultSearchVariant, createVaultRetriever,
 } from './vault-retriever.js';
-import { VAULT_SKIP_DIRS } from './vault-root.js';
+import { VAULT_SKIP_DIRS, pathInsideOrSame } from './vault-root.js';
+
+export { pathInsideOrSame };
 
 export class VaultError extends Error {
   constructor(public readonly code: string, message: string) {
@@ -92,12 +94,6 @@ export function configuredVaultRoot(): string | null {
 /** `..` only as a whole first segment leaves the parent; a child named `..x` stays inside. */
 const LEAVES = /^\.\.(?:[\\/]|$)/;
 
-export function pathInsideOrSame(parent: string, child: string): boolean {
-  const a = process.platform === 'win32' ? parent.toLowerCase() : parent;
-  const b = process.platform === 'win32' ? child.toLowerCase() : child;
-  const rel = relative(a, b);
-  return rel === '' || (!LEAVES.test(rel) && !isAbsolute(rel));
-}
 const samePathOrInside = pathInsideOrSame;
 
 export function requireVaultRoot(): string {
