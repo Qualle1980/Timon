@@ -124,7 +124,15 @@
     "invalidMarkup": "ungültiges vault-graph-Markup",
     "closeNote": "Schließen",
     "noteNotFound": "Notiz nicht gefunden",
-    "loadingNote": "wird geladen…"
+    "loadingNote": "wird geladen…",
+    "ruleConfirm": "Als meine Regel bestätigen",
+    "ruleConfirmHint": "Der General bekommt diese Regel am Anfang jeder Unterhaltung.",
+    "ruleConfirmed": "Bestätigte Regel",
+    "ruleUnconfirm": "Zurücknehmen",
+    "ruleChanged": "Seit der Bestätigung geändert",
+    "ruleReconfirm": "Neu bestätigen",
+    "ruleConfirmedToast": "Als deine Regel bestätigt",
+    "ruleUnconfirmedToast": "Bestätigung zurückgenommen"
   },
   "vaultProposals": {
     "open": "Vorschläge",
