@@ -20,7 +20,15 @@
     "invalidMarkup": "invalid vault-graph markup",
     "closeNote": "Close",
     "noteNotFound": "note not found",
-    "loadingNote": "loading…"
+    "loadingNote": "loading…",
+    "ruleConfirm": "Confirm as my rule",
+    "ruleConfirmHint": "The General gets this rule at the start of every conversation.",
+    "ruleConfirmed": "Confirmed rule",
+    "ruleUnconfirm": "Take back",
+    "ruleChanged": "Changed since confirmed",
+    "ruleReconfirm": "Confirm again",
+    "ruleConfirmedToast": "Confirmed as your rule",
+    "ruleUnconfirmedToast": "Confirmation taken back"
   },
   "vaultProposals": {
     "open": "Proposals",

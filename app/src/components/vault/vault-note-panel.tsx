@@ -1,7 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { toast } from 'sonner';
+import { apiErrorMessage } from '@/lib/api-error';
+import {
+  notePathOfId, ruleStateOf, showsRuleControl, type ConfirmedList, type RuleState,
+} from './note-rule-state';
 import { mdToSafeHtml } from '@/lib/markdown';
 import {
   parseVaultNote,
@@ -101,12 +106,68 @@ function NoteProperties({
 }
 
 /**
+ * The person's confirmation of a note as their rule: what the General is given at the start of
+ * each conversation. Only the signed-in person may change it; the daemon refuses anyone else.
+ */
+function RuleControl({ path, state, onChanged }: { path: string; state: RuleState; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const send = async (op: 'confirm' | 'unconfirm') => {
+    setBusy(true);
+    try {
+      const r = await fetch(`/api/ui/vault/notes/${op}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(apiErrorMessage(j, { status: r.status }));
+      toast.success(op === 'confirm' ? t('vault.ruleConfirmedToast') : t('vault.ruleUnconfirmedToast'));
+    } catch (e) { toast.error((e as Error).message); }
+    finally { setBusy(false); onChanged(); }
+  };
+  const button = 'shrink-0 rounded px-2 py-0.5 text-[11px] disabled:opacity-50';
+  if (state === 'none') {
+    return (
+      <button type="button" disabled={busy} onClick={() => void send('confirm')} title={t('vault.ruleConfirmHint')}
+        className={`${button} bg-primary/10 text-primary hover:bg-primary/20`}>
+        {t('vault.ruleConfirm')}
+      </button>
+    );
+  }
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 text-[11px]">
+      <span className={state === 'changed' ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-300'}>
+        {state === 'changed' ? t('vault.ruleChanged') : `✓ ${t('vault.ruleConfirmed')}`}
+      </span>
+      {state === 'changed' && (
+        <button type="button" disabled={busy} onClick={() => void send('confirm')} title={t('vault.ruleConfirmHint')}
+          className={`${button} bg-primary/10 text-primary hover:bg-primary/20`}>
+          {t('vault.ruleReconfirm')}
+        </button>
+      )}
+      <button type="button" disabled={busy} onClick={() => void send('unconfirm')}
+        className={`${button} text-muted-foreground hover:bg-muted hover:text-foreground`}>
+        {t('vault.ruleUnconfirm')}
+      </button>
+    </span>
+  );
+}
+
+/**
  * Note reading panel, overlaid on the graph — the equivalent of Obsidian's
  * preview pane.
  */
 export default function VaultNotePanel({ noteId, onClose, onFollowLink }: VaultNotePanelProps) {
   const [note, setNote] = useState<VaultNote | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // null: not loaded, or not a signed-in person (the daemon refuses then): no button is offered.
+  const [confirmed, setConfirmed] = useState<ConfirmedList | null>(null);
+
+  const loadConfirmed = useCallback(() => {
+    fetch('/api/ui/vault/notes/confirmed', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() as Promise<ConfirmedList> : null))
+      .then((json) => setConfirmed(json))
+      .catch(() => setConfirmed(null));
+  }, []);
+  useEffect(() => { loadConfirmed(); }, [loadConfirmed, noteId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -136,6 +197,8 @@ export default function VaultNotePanel({ noteId, onClose, onFollowLink }: VaultN
   // Front matter is metadata: rendered in the body it would show as a
   // paragraph of `key: value`. It feeds the property table instead.
   const { props, body } = parseVaultNote(note?.content ?? '');
+  const notePath = notePathOfId(noteId);
+  const ruleState = ruleStateOf(notePath, confirmed);
 
   // Body wikilinks become jumps to the target note: without that the panel
   // would be a dead end, while the vault is made of cross-references.
@@ -171,6 +234,9 @@ export default function VaultNotePanel({ noteId, onClose, onFollowLink }: VaultN
             {noteId}
           </div>
         </div>
+        {note && confirmed && showsRuleControl(props, ruleState) && (
+          <RuleControl path={notePath} state={ruleState} onChanged={loadConfirmed} />
+        )}
         <button
           type="button"
           onClick={onClose}

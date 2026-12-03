@@ -113,6 +113,20 @@ test('the person confirms a note: it is recorded with its text hash and reaches 
   assert.match(coreCardBlock(), /- Small branches: Branch small from a fresh main\./, 'the confirmation forgets the day\'s card');
   const list = await call('GET', '/api/vault/notes/confirmed', { cookie: personSession });
   assert.deepEqual(list.json.notes, ['General/Regeln/small.md']);
+  assert.deepEqual(list.json.changed, [], 'the text is still the one confirmed');
+});
+
+test('a note edited since its confirmation is listed as changed, and a new confirmation clears it', async () => {
+  const asPerson = { cookie: personSession };
+  const file = join(VAULT, 'General', 'Regeln', 'small.md');
+  writeFileSync(file, `${RULE}\nEdited later.\n`);
+  const after = await call('GET', '/api/vault/notes/confirmed', asPerson);
+  assert.deepEqual(after.json.notes, ['General/Regeln/small.md']);
+  assert.deepEqual(after.json.changed, ['General/Regeln/small.md']);
+  assert.equal((await call('POST', '/api/vault/notes/confirm', asPerson, target)).status, 200);
+  assert.deepEqual((await call('GET', '/api/vault/notes/confirmed', asPerson)).json.changed, []);
+  writeFileSync(file, RULE);
+  assert.equal((await call('POST', '/api/vault/notes/confirm', asPerson, target)).status, 200);
 });
 
 test('taking it back removes the confirmation, and leaves a verified entry alone', async () => {
