@@ -4060,7 +4060,28 @@
     "kill": "Arrêter cette mission",
     "killConfirm": "Arrêter cette mission ? Son agent est interrompu en plein tour.",
     "noMissions": "Aucune mission. Le premier message en créera une.",
-    "emptyTitle": "(vide)"
+    "emptyTitle": "(vide)",
+    "show": "Afficher",
+    "viewCurrent": "Missions en cours",
+    "viewArchives": "Archives",
+    "archive": "Archiver",
+    "restore": "Restaurer",
+    "archived": "Mission archivée",
+    "restored": "Mission restaurée",
+    "archiveFailed": "La mission n'a pas pu être archivée",
+    "restoreFailed": "La mission n'a pas pu être restaurée",
+    "archivesLoading": "Chargement des archives…",
+    "noArchives": "Aucune mission archivée."
+  },
+  "missionRemoval": {
+    "archiveTitle": "Archiver cette mission ?",
+    "archiveBody": "Elle quitte votre liste. Rien d'autre ne change.",
+    "keptDatabase": "Elle reste dans la base",
+    "keptMemory": "Ce que les agents en ont appris reste en mémoire",
+    "keptSearch": "Les agents la retrouvent encore dans la recherche",
+    "keptRun": "Si elle tourne, elle continue",
+    "archiveAction": "Archiver",
+    "dontShowAgain": "Ne plus afficher ce message"
   },
   "setupChat": {
     "escape": {

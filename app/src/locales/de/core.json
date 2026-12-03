@@ -4467,7 +4467,28 @@
     "kill": "Diese Mission stoppen",
     "killConfirm": "Diese Mission stoppen? Ihr Agent wird mitten im Turn gestoppt.",
     "noMissions": "Keine Missionen. Die erste Nachricht erstellt eine.",
-    "emptyTitle": "(leer)"
+    "emptyTitle": "(leer)",
+    "show": "Anzeigen",
+    "viewCurrent": "Aktuelle Missionen",
+    "viewArchives": "Archiv",
+    "archive": "Archivieren",
+    "restore": "Wiederherstellen",
+    "archived": "Mission archiviert",
+    "restored": "Mission wiederhergestellt",
+    "archiveFailed": "Die Mission konnte nicht archiviert werden",
+    "restoreFailed": "Die Mission konnte nicht wiederhergestellt werden",
+    "archivesLoading": "Archiv wird geladen…",
+    "noArchives": "Keine archivierten Missionen."
+  },
+  "missionRemoval": {
+    "archiveTitle": "Diese Mission archivieren?",
+    "archiveBody": "Sie verschwindet aus Ihrer Liste. Sonst ändert sich nichts.",
+    "keptDatabase": "Sie bleibt in der Datenbank",
+    "keptMemory": "Was Agenten daraus gelernt haben, bleibt im Gedächtnis",
+    "keptSearch": "Agenten finden sie bei der Suche weiterhin",
+    "keptRun": "Wenn sie läuft, läuft sie weiter",
+    "archiveAction": "Archivieren",
+    "dontShowAgain": "Diese Meldung nicht mehr anzeigen"
   },
   "setupChat": {
     "escape": {

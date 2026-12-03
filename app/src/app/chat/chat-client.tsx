@@ -5868,8 +5868,9 @@ export function ChatClient({
       onNew: nouvelleConversation,
       newMission,
       onKill: killMission,
+      onMissionsChanged: () => { void refreshMissions(); },
     }),
-    [agentId, agent, railSlug, agentRole, projectColor, projectIcon, railMissions, delegations, currentMissionId, thinking, choisirMission, nouvelleConversation, newMission, killMission],
+    [agentId, agent, railSlug, agentRole, projectColor, projectIcon, railMissions, delegations, currentMissionId, thinking, choisirMission, nouvelleConversation, newMission, killMission, refreshMissions],
   );
 
   // What only the mission sheet reads: a separate memo so the cost and tokens,

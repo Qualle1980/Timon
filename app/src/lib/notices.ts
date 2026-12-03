@@ -231,6 +231,16 @@ export function dismissedNoticesLoaded(): boolean {
 }
 
 /**
+ * Whether the account closed `<pluginId>:<id>` for good; `null` before the
+ * daemon's list was read. A "do not show this again" box elsewhere in the app
+ * keeps its answer under the same list, so the Settings button that brings
+ * the closed cards back brings those messages back too.
+ */
+export function noticeDismissed(pluginId: string, id: string): boolean | null {
+  return dismissed ? dismissed.has(noticeKey(pluginId, id)) : null;
+}
+
+/**
  * Reads the closed keys from the daemon. A refusal (no session) or a
  * failure leaves the previous state: before the first answer, no card.
  * Keys closed in this page meanwhile are kept.
