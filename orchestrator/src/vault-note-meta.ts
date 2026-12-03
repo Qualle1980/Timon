@@ -50,25 +50,25 @@ export interface FoldedFields {
 /**
  * Field weights shared by the scan count and by index stages that FTS5 cannot
  * score (a match inside a token has no BM25 value). Title, tags, path,
- * headings, body — the same order as the FTS5 column weights.
+ * headings, body \u2014 the same order as the FTS5 column weights.
  */
 export const FIELD_WEIGHTS = { title: 8, tags: 5, path: 4, headings: 3, body: 1 } as const;
 
 const UMLAUT: Readonly<Record<string, string>> = {
-  ä: 'ae',
-  ö: 'oe',
-  ü: 'ue',
-  ß: 'ss',
+  '\u00e4': 'ae',
+  '\u00f6': 'oe',
+  '\u00fc': 'ue',
+  '\u00df': 'ss',
 };
 
 /**
  * Lower case, German umlauts to their transcription, then remaining diacritics
  * removed. `oe` is then collapsed to `o`.
  *
- * `Größe`, `groesse` and `GROSSE` are one word in the vaults this search
- * reads, so the transcription and the plain letter have to land on the same
- * key. `ae` and `ue` stay digraphs: collapsing those would rewrite ordinary
- * English words (`true`, `guest`) as well as the umlaut.
+ * The umlaut spelling of `groesse`, `groesse` itself and `GROSSE` are one
+ * word in the vaults this search reads, so the transcription and the plain
+ * letter have to land on the same key. `ae` and `ue` stay digraphs: collapsing
+ * those would rewrite ordinary English words (`true`, `guest`) as well as the umlaut.
  */
 export function foldText(text: string): string {
   return foldMapped(text).folded;
@@ -120,8 +120,8 @@ const STOPWORD_SOURCE = [
   'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'with', 'is', 'are', 'was', 'were',
   'be', 'by', 'at', 'from', 'as', 'that', 'this', 'it', 'not',
   'der', 'die', 'das', 'den', 'dem', 'des', 'ein', 'eine', 'einer', 'einem', 'eines',
-  'und', 'oder', 'ist', 'im', 'zu', 'zum', 'zur', 'von', 'mit', 'auf', 'für', 'nicht', 'auch',
-  'als', 'an', 'am', 'aus', 'bei', 'nach', 'vor', 'über', 'um', 'wie', 'was', 'wer', 'wo',
+  'und', 'oder', 'ist', 'im', 'zu', 'zum', 'zur', 'von', 'mit', 'auf', 'f\u00fcr', 'nicht', 'auch',
+  'als', 'an', 'am', 'aus', 'bei', 'nach', 'vor', '\u00fcber', 'um', 'wie', 'was', 'wer', 'wo',
   'kein', 'keine',
 ];
 

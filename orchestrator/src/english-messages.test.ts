@@ -85,6 +85,11 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     fragment: 'Symptom, Ursache, Lösung, Geprüft durch',
     why: 'the German headings every Fehler/ note of the user\'s vault already uses; a proposed note keeps them',
   },
+  ...['ä', 'ö', 'ü', 'für', 'über'].map((fragment) => ({
+    file: 'vault-note-meta.ts',
+    fragment,
+    why: 'the umlaut table and German function words of the vault search, which reads German notes',
+  })),
   ...['«', '»'].map((quote) => ({
     file: '../bin/console-ascii.mjs',
     fragment: quote,

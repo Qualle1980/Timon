@@ -1,3 +1,4 @@
+// french-ok-file: German front matter values in the fake notes
 /**
  * Ranked vault search. Temporary home, a handful of fake notes, no network.
  * Trust is injected. The legacy comparison loads the real search only here.

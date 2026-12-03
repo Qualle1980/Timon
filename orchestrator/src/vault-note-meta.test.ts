@@ -1,3 +1,4 @@
+// french-ok-file: German front matter values and words the folding is tested on
 /**
  * Front matter and folding. No disk, no network, a temporary home only so a
  * later import cannot touch the real one.
