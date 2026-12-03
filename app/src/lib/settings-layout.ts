@@ -354,7 +354,9 @@ export function buildSettingsLayout(input: SettingsLayoutInput): SettingsCategor
           });
           continue;
         }
-        tabs.push({ id: tab.id, kind: 'native', pane: tab.pane, grafts });
+        // Its placed rows travel with it: a pane that draws only some of them
+        // itself (fallback) paints the rest below, or they have no screen at all.
+        tabs.push({ id: tab.id, kind: 'native', pane: tab.pane, grafts, keys: rowsByTab.get(tabKey) ?? [] });
       } else {
         const plugin = pluginById.get(tab.pluginId);
         if (!plugin) continue;

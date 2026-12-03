@@ -124,6 +124,17 @@ test('owner tabs under Plugins carry the plugin label', () => {
   assert.equal(vf.ownerLabel, 'Video factory');
 });
 
+test('the fallback pane carries its placed rows, so the ones it does not draw still get a screen', () => {
+  const rows: SettingsRowLike[] = [
+    ...ROWS,
+    { key: 'TIMON_BACKGROUND_MODEL_CALLS', group: 'LLM fallback', advanced: false },
+    { key: 'TIMON_DENIED_BACKENDS', group: 'LLM fallback', advanced: false },
+  ];
+  const fallback = buildSettingsLayout(input({ rows })).find((c) => c.id === 'models')?.tabs.find((t) => t.id === 'fallback');
+  assert.ok(fallback && fallback.kind === 'native');
+  assert.deepEqual(fallback.keys, ['TIMON_FALLBACK_ENABLED', 'TIMON_BACKGROUND_MODEL_CALLS', 'TIMON_DENIED_BACKENDS']);
+});
+
 test('a mapped plugin pane lands in its category, a third-party one under Plugins', () => {
   const layout = buildSettingsLayout(input({
     rows: [],
