@@ -17,7 +17,7 @@ import { userAllows } from '../../users/permissions.js';
 import { readFileSync } from 'node:fs';
 import {
   VaultError, approveVaultProposal, clearNoteTier, configuredVaultRoot, confirmedNoteEntries, getVaultProposal,
-  listVaultProposals, proposeVaultChange, recordNoteTier, rejectVaultProposal, resolveVaultNote,
+  listVaultProposals, noteTextHash, proposeVaultChange, recordNoteTier, rejectVaultProposal, resolveVaultNote,
   searchVaultWithAlternatives, type VaultProposal, type VaultProposalStatus,
 } from '../../vault.js';
 import { forgetCoreCard } from '../../core-card.js';
@@ -272,7 +272,15 @@ export function registerVaultRoutes(app: Router): void {
    */
   app.get('/api/vault/notes/confirmed', (req, res) => {
     if (!signedInPerson(req, res)) return;
-    res.json({ notes: confirmedNoteEntries().map(({ rel }) => rel) });
+    const entries = confirmedNoteEntries();
+    // A confirmation holds the text it was given for: a note edited since (or gone) no longer
+    // reaches the General, and the person is shown that rather than a confirmation that does nothing.
+    const root = configuredVaultRoot();
+    const changed = entries.filter(({ rel, sha256 }) => {
+      if (!root) return true;
+      try { return noteTextHash(readFileSync(resolveVaultNote(root, rel).abs, 'utf8')) !== sha256; } catch { return true; }
+    }).map(({ rel }) => rel);
+    res.json({ notes: entries.map(({ rel }) => rel), changed });
   });
   app.post('/api/vault/notes/confirm', (req, res) => {
     const rel = noteConfirmTarget(req, res);
