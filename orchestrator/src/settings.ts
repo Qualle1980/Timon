@@ -500,6 +500,12 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_VAULT_PATH', type: 'string', default: '', group: 'Memory — injection', owner: '@timon/memory', input: 'directory',
     label: 'Obsidian vault folder', advanced: true,
     description: "Folder of an Obsidian vault. Empty: the vault tools are off. Agents search it; a change is only a proposal with a diff that a person approves, a snapshot is kept before each write, and notes are never removed." },
+  { key: 'TIMON_VAULT_SEARCH_VARIANT', type: 'string', default: 'index', group: 'Memory — injection', owner: '@timon/memory',
+    label: 'Vault search method', advanced: true, choices: ['index', 'scan', 'legacy'],
+    description: "How the vault is searched. index: a full-text index kept beside Timon's data, rebuilt whenever it is deleted. scan: reads every note at each search, same ranking. legacy: the earlier search, every word must occur and nothing is ranked." },
+  { key: 'TIMON_VAULT_FOLDER_WEIGHTS', type: 'string', default: '', group: 'Memory — injection', owner: '@timon/memory',
+    label: 'Vault folder weights', advanced: true,
+    description: 'JSON list of {"prefix": "folder/sub", "weight": 1.1}: notes under a folder rank a little higher or lower. Weights are kept between 0.5 and 1.5. Empty: only inbox and archive folders count less.' },
 
   // ── Memory: fact capture ──────────────────────────────────────────────
   { key: 'TIMON_FACT_CAPTURE_ENABLED', type: 'bool', default: false, group: 'Memory — capture',

@@ -21,7 +21,7 @@ import {
   renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join, relative } from 'node:path';
 import { config } from './config/load.js';
 import { packagedCli, readDataVersion, timonVersion, writeDataVersion } from './data-version.js';
 import { createGenericHost } from './host/generic.js';
@@ -100,7 +100,12 @@ function copyConfigEntry(entry: string, from: string, to: string, withArchive: b
   // copyTree, not cpSync: a plugin installed from a folder is a link
   // (junction); Windows refuses to recreate a folder link without Developer
   // Mode (EPERM) and the whole export aborted (SUG-0063).
+  const vaultIndex = join(from, 'vault', 'index');
   copyTree(src, dst, (s) => {
+    // The vault search index is a full-text copy of the person's vault, rebuilt from it at will:
+    // it never leaves the machine, not in an export and not in a backup (which is an export).
+    const fromIndex = relative(vaultIndex, s);
+    if (fromIndex === '' || (!fromIndex.startsWith('..') && !isAbsolute(fromIndex))) return false;
     if (withArchive) return true;
     // agents/<name>/memory/log.jsonl: archive disguised as config
     // (1.3 GB on the maintainer's install). The rest of memory/ leaves normally.

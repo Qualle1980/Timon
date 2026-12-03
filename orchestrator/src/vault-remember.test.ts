@@ -36,6 +36,10 @@ const VAULT = join(WS, 'vault');
 mkdirSync(VAULT);
 const realVault = realpathSync(VAULT);
 setSetting('TIMON_VAULT_PATH', VAULT);
+// These tests write notes behind Timon's back and search at once; the index catches up with such
+// writes within seconds (vault-index and vault-retriever tests). Trust comes from the same record in
+// both variants, so the scan keeps these checks about trust independent of that timing.
+setSetting('TIMON_VAULT_SEARCH_VARIANT', 'scan');
 invalidateSettingsCache();
 
 const OPERATOR = ensureDaemonToken();
