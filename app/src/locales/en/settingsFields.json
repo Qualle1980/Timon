@@ -92,7 +92,7 @@
     },
     "TIMON_BACKGROUND_MODEL_CALLS": {
       "label": "Background model calls",
-      "description": "Comma-separated reason ids that may call a model without a person, task or mission asking in that moment (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question). Empty (default) = none. An unreadable value allows nothing. Each feature's own switch still applies. Only a signed-in person may change this setting."
+      "description": "Comma-separated reason ids that may call a model without a person, task or mission asking in that moment (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft). Empty (default) = none. An unreadable value allows nothing. Each feature's own switch still applies. Only a signed-in person may change this setting."
     },
     "TIMON_FALLBACK_BACKEND": {
       "label": "Fallback backend (last resort)",
@@ -342,6 +342,18 @@
     "TIMON_FACT_CAPTURE_MODEL": {
       "label": "Capture model",
       "description": "Model that extracts facts at the end of a mission. Deliberately small and fast: the job is simple and fires on every mission."
+    },
+    "TIMON_LESSONS_ENABLED": {
+      "label": "Lesson candidates from task events",
+      "description": "When a task fails, when a task that failed succeeds on a later attempt, or when a person sends a task back with a reason, Timon stores one lesson candidate as a note in the vault inbox (90-Inbox/TIMON). Each note names its evidence (task, mission, commit) and starts as observed; only a commit Timon recorded itself and found in the repository makes it verified. Needs a configured vault. Off (default) = nothing is stored."
+    },
+    "TIMON_LESSONS_MODEL": {
+      "label": "Lesson model",
+      "description": "Small model that words a lesson after a failed task or a later successful attempt. It runs only while the reason lesson_draft is allowed in Background model calls; without it a bare failure stores no note, and the other events store the recorded facts only."
+    },
+    "TIMON_LESSONS_DAILY_MODEL_CALLS": {
+      "label": "Lesson model calls per day",
+      "description": "Most model calls lesson candidates may start in one day (UTC). 0 = never a model."
     },
     "TIMON_MEMORY_SYNTH_ENABLED": {
       "label": "Overnight synthesis enabled",

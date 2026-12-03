@@ -92,7 +92,7 @@
     },
     "TIMON_BACKGROUND_MODEL_CALLS": {
       "label": "后台模型调用",
-      "description": "以逗号分隔、可在无人、无任务或无会话当场请求时调用模型的原因 ID（dream_improve、dream_opportunity、librarian、fact_capture、project_score、memory_synth、mission_title、closure_question）。留空（默认）表示全部禁止。无法读取的值也不允许任何调用。各功能自身的开关仍然生效。仅已登录的用户可更改此设置。"
+      "description": "以逗号分隔、可在无人、无任务或无会话当场请求时调用模型的原因 ID（dream_improve、dream_opportunity、librarian、fact_capture、project_score、memory_synth、mission_title、closure_question、lesson_draft）。留空（默认）表示全部禁止。无法读取的值也不允许任何调用。各功能自身的开关仍然生效。仅已登录的用户可更改此设置。"
     },
     "TIMON_FALLBACK_BACKEND": {
       "label": "备用后端（最后选择）",
@@ -322,6 +322,18 @@
     "TIMON_FACT_CAPTURE_MODEL": {
       "label": "事实提取模型",
       "description": "用于在任务会话结束时提取事实的模型。由于工作简单且每个会话都会触发，特意使用小而快的模型。"
+    },
+    "TIMON_LESSONS_ENABLED": {
+      "label": "从任务事件生成经验候选",
+      "description": "当任务失败、此前失败的任务在后续尝试中成功，或有人附带理由退回任务时，Timon 会在笔记库收件箱（90-Inbox/TIMON）中保存一条经验候选笔记。每条笔记都会写明其依据（任务、会话、提交），初始等级为“已观察”；只有 Timon 自己记录并在仓库中找到的提交才能使其成为“已验证”。需要已配置的笔记库。关闭（默认）= 不保存任何内容。"
+    },
+    "TIMON_LESSONS_MODEL": {
+      "label": "经验模型",
+      "description": "在任务失败或后续尝试成功后负责措辞经验的小模型。仅当后台模型调用中允许 lesson_draft 原因时才会运行；否则单纯的失败不会保存笔记，其他事件只保存已记录的事实。"
+    },
+    "TIMON_LESSONS_DAILY_MODEL_CALLS": {
+      "label": "每日经验模型调用次数",
+      "description": "经验候选在一天（UTC）内最多可发起的模型调用次数。0 = 从不调用模型。"
     },
     "TIMON_MEMORY_SYNTH_ENABLED": {
       "label": "启用夜间归纳",

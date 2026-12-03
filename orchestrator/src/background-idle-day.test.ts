@@ -12,7 +12,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { renameSync } from 'node:fs';
+import { mkdtempSync, renameSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
@@ -54,6 +56,7 @@ const { startMemoryCapture } = await import('./memory-capture.js');
 const { startLibrarian } = await import('./librarian.js');
 const { startMissionTitles } = await import('./mission-titles.js');
 const { askUnclosedTaskMission } = await import('./wake.js');
+const { watchLessons } = await import('./lessons.js');
 
 const configure = (values: Record<string, string>): void => {
   for (const [key, value] of Object.entries(values)) setSetting(key, value);
@@ -65,6 +68,8 @@ configure({
   TIMON_DREAM_HOUR: '0', TIMON_DREAM_WINDOW_H: '24', TIMON_SCORE_HOUR: '0', TIMON_SCORE_WINDOW_H: '24',
   TIMON_MEMORY_SYNTH_HOUR: '0', TIMON_MEMORY_SYNTH_WINDOW_H: '24', TIMON_MEMORY_SYNTH_MIN_FACTS: '1',
   TIMON_DREAM_MIN_PRIORITY: '0', TIMON_DREAM_OPP_MAX: '1', TIMON_MISSION_TITLE_MODEL: 'claude:haiku',
+  // A lesson candidate needs a vault to be stored in, and a vault never sits inside the home.
+  TIMON_LESSONS_ENABLED: '1', TIMON_VAULT_PATH: mkdtempSync(join(tmpdir(), 'timon-idle-vault-')),
 });
 for (const name of ['idle.chat', 'idle.worker', 'TIMON.librarian']) {
   upsertAgent({
@@ -80,7 +85,7 @@ function freshProviders(): void {
 }
 
 /** Work waiting for every feature: what each of them would launch a model for. */
-function seed(): { chat: string; taskMission: string } {
+function seed(): { chat: string; taskMission: string; failingTask: string } {
   dbApi.upsertProject('idle-project', { kind: 'product', status: 'active', speech: 'ship it' });
   db.prepare(`UPDATE projects SET score_updated_at = NULL, revenue_potential = 90, progress = 50 WHERE slug = 'idle-project'`).run();
   db.prepare('DELETE FROM learnings').run();
@@ -94,7 +99,15 @@ function seed(): { chat: string; taskMission: string } {
   dbApi.createMission(taskMission, 'idle.worker', 'work', { channel: 'dispatcher' });
   dbApi.setMissionLineage(taskMission, { taskId });
   dbApi.assignTaskMission(taskId, taskMission);
-  return { chat, taskMission };
+  // A task about to fail: its lesson candidate. Yesterday's rows would count against the daily cap.
+  db.prepare('DELETE FROM lesson_candidates').run();
+  const failingTask = randomUUID();
+  const failingMission = randomUUID();
+  dbApi.createTask(failingTask, 'a task that fails', 'idle.worker', { type: 'code' });
+  dbApi.createMission(failingMission, 'idle.worker', 'work', { channel: 'dispatcher' });
+  dbApi.setMissionLineage(failingMission, { taskId: failingTask });
+  dbApi.assignTaskMission(failingTask, failingMission);
+  return { chat, taskMission, failingTask };
 }
 
 async function settle(): Promise<void> {
@@ -125,7 +138,7 @@ function counted(): Counted {
 async function idleDay(allowed: readonly Reason[]): Promise<{ launches: number; questions: number; reasons: Counted }> {
   configure({ TIMON_BACKGROUND_MODEL_CALLS: allowed.join(',') });
   db.prepare('DELETE FROM background_model_call_counts').run();
-  const { chat, taskMission } = seed();
+  const { chat, taskMission, failingTask } = seed();
   const before = launches;
   let questions = 0;
   let nowMs = Date.parse('2026-06-01T00:30:00.000Z');
@@ -137,7 +150,7 @@ async function idleDay(allowed: readonly Reason[]): Promise<{ launches: number; 
   };
   const stops = [
     startDreamer(clock), startProjectScorer(clock), startMemorySynthesizer(clock),
-    startMemoryCapture(), startLibrarian(), startMissionTitles().stop,
+    startMemoryCapture(), startLibrarian(), startMissionTitles().stop, watchLessons(),
   ];
   try {
     assert.equal(ticks.length, 3, 'the three nightly jobs run on the fake clock');
@@ -149,6 +162,8 @@ async function idleDay(allowed: readonly Reason[]): Promise<{ launches: number; 
     dbApi.finishMission(chat, 'completed', 0);
     bus.publish({ kind: 'mission_complete', missionId: chat, status: 'completed', exitCode: 0, reason: null });
     await askUnclosedTaskMission(taskMission, async () => { questions += 1; return 'delivered'; });
+    // A task fails on its own: its lesson.
+    dbApi.updateTaskStatus(failingTask, 'BLOCKED', { blockedReason: 'the build failed' });
     for (let step = 0; step < 48; step += 1) {
       nowMs += 30 * 60_000;
       for (const tick of ticks) tick();

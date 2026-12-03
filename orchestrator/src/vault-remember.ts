@@ -15,6 +15,15 @@ const TITLE_MAX = 120;
 const TEXT_MAX = 20_000;
 const TAGS_MAX = 10;
 const SLUG_MAX = 60;
+const HEADER_KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
+/** The keys `buildBody` writes itself: an added field never replaces one of them. */
+const OWN_KEYS = new Set(['created', 'kind', 'source', 'by', 'tags']);
+
+/**
+ * One more front matter field, added by Timon on its own account (a lesson's tier, its evidence,
+ * the project it applies to). Never filled from a tool call: the model does not set it.
+ */
+export type NoteHeaderField = readonly [key: string, value: string | readonly string[]];
 
 export interface RememberInput {
   title: unknown;
@@ -28,6 +37,11 @@ export interface RememberedNote {
   path: string;
   created: string;
   kind: string;
+}
+
+/** A note checked and laid out, with the path it will take, before anything is written. */
+export interface PreparedNote extends RememberedNote {
+  body: string;
 }
 
 function pad2(n: number): string {
@@ -56,11 +70,18 @@ function yamlScalar(value: string | null): string {
   return JSON.stringify(value);
 }
 
+/** A value YAML reads back as the same string: quoted unless it is a plain word. */
+function yamlText(value: string): string {
+  if (/^[A-Za-z][\w.@+/-]*$/.test(value) && !/^(?:true|false|null|yes|no|on|off)$/i.test(value)) return value;
+  return JSON.stringify(value);
+}
+
 function buildBody(opts: {
   created: string;
   kind: string;
   by: string | null;
   tags: string[];
+  header: readonly NoteHeaderField[];
   title: string;
   text: string;
 }): string {
@@ -76,6 +97,16 @@ function buildBody(opts: {
   } else {
     lines.push('tags:');
     for (const t of opts.tags) lines.push(`  - ${t}`);
+  }
+  for (const [key, value] of opts.header) {
+    if (typeof value === 'string') {
+      lines.push(`${key}: ${yamlText(value)}`);
+    } else if (value.length === 0) {
+      lines.push(`${key}: []`);
+    } else {
+      lines.push(`${key}:`);
+      for (const item of value) lines.push(`  - ${yamlText(item)}`);
+    }
   }
   lines.push('---', '', `# ${opts.title}`, '', opts.text.endsWith('\n') ? opts.text.slice(0, -1) : opts.text, '');
   return lines.join('\n');
@@ -95,11 +126,38 @@ function parseTags(raw: unknown): string[] {
   return out;
 }
 
+/** The added fields, checked: a lowercase key that is not one of the note's own, one-line values. */
+function parseHeader(header: readonly NoteHeaderField[]): NoteHeaderField[] {
+  const seen = new Set<string>();
+  const out: NoteHeaderField[] = [];
+  for (const [key, value] of header) {
+    if (!HEADER_KEY_RE.test(key) || OWN_KEYS.has(key) || seen.has(key)) {
+      throw new VaultError('header_invalid', `the front matter field ${JSON.stringify(key)} cannot be added`);
+    }
+    seen.add(key);
+    const values = typeof value === 'string' ? [value] : value;
+    for (const item of values) {
+      if (typeof item !== 'string' || item.length < 1 || item.length > 200 || /[\r\n]/.test(item)) {
+        throw new VaultError('header_invalid', `the front matter field ${key} takes one-line values of 1 to 200 characters`);
+      }
+    }
+    out.push([key, typeof value === 'string' ? value : [...value]]);
+  }
+  return out;
+}
+
 /**
- * Creates one new note under `90-Inbox/TIMON/`. Never overwrites an existing
- * file; on a name clash appends `-2`, `-3`, ….
+ * Checks one note and lays it out, with the free path under `90-Inbox/TIMON/` it will take (on a
+ * name clash `-2`, `-3`, …). Writes nothing: a caller that must survive a crash keeps the result
+ * and hands it to `writePreparedNote`, once.
  */
-export function rememberNote(root: string, input: RememberInput, by: string | null, now: Date = new Date()): RememberedNote {
+export function prepareNote(
+  root: string,
+  input: RememberInput,
+  by: string | null,
+  now: Date = new Date(),
+  header: readonly NoteHeaderField[] = [],
+): PreparedNote {
   if (typeof input.title !== 'string') throw new VaultError('title_invalid', 'title (1 to 120 characters) is required');
   const title = input.title.trim();
   if (title.length < 1 || title.length > TITLE_MAX) {
@@ -116,8 +174,10 @@ export function rememberNote(root: string, input: RememberInput, by: string | nu
   }
   const kind = kindRaw;
   const tags = parseTags(input.tags);
+  const added = parseHeader(header);
 
-  const secrets = scanForSecrets(title + text);
+  const headerText = added.map(([, value]) => (typeof value === 'string' ? value : value.join('\n'))).join('\n');
+  const secrets = scanForSecrets(`${title}${text}\n${headerText}`);
   if (secrets.length) {
     throw new VaultError('secret', `the note contains what looks like a secret (${secrets.join(', ')}); nothing was written`);
   }
@@ -137,13 +197,28 @@ export function rememberNote(root: string, input: RememberInput, by: string | nu
     }
   }
 
-  const body = buildBody({ created, kind, by, tags, title, text });
+  const body = buildBody({ created, kind, by, tags, header: added, title, text });
+  return { path: rel, created, kind, body };
+}
+
+/** Writes a prepared note at its path. Never overwrites: a note that is there already is refused. */
+export function writePreparedNote(root: string, note: Pick<PreparedNote, 'path' | 'body'>): void {
+  const { abs } = resolveVaultNote(root, note.path);
   // Refuse to clobber if something appeared between the check and the write.
   if (existsSync(abs)) {
     throw new VaultError('path_invalid', 'a note with that name already exists; nothing was written');
   }
   // The record first: no person reviewed this text, whoever is named in `by`.
-  recordAgentWrite(rel, body);
-  atomicWrite(abs, body);
-  return { path: rel, created, kind };
+  recordAgentWrite(note.path, note.body);
+  atomicWrite(abs, note.body);
+}
+
+/**
+ * Creates one new note under `90-Inbox/TIMON/`. Never overwrites an existing
+ * file; on a name clash appends `-2`, `-3`, ….
+ */
+export function rememberNote(root: string, input: RememberInput, by: string | null, now: Date = new Date()): RememberedNote {
+  const note = prepareNote(root, input, by, now);
+  writePreparedNote(root, note);
+  return { path: note.path, created: note.created, kind: note.kind };
 }

@@ -165,3 +165,133 @@ export function planDecisionNote(plan: DecidedPlan): RememberDraft {
     tags: ['timon', 'general', 'decision', 'plan', verdict],
   };
 }
+
+/* -- lesson candidates ------------------------------------------------------ */
+
+/**
+ * What made a lesson candidate: a task that ended in failure, a task that failed and then
+ * succeeded on a later attempt, or a person who sent a task back with a reason.
+ */
+export type LessonEvent = 'failure' | 'fixed' | 'correction';
+
+/**
+ * How well a candidate is backed. `observed` is where every candidate starts; `verified` needs
+ * evidence from Timon's own records. `confirmed` is a person's click and is not set here.
+ */
+export type LessonTier = 'observed' | 'verified';
+
+/** The front matter word of each tier, as the vault search reads it (`../vault-note-meta.ts`). */
+export const LESSON_TIER_WORD: Readonly<Record<LessonTier, string>> = {
+  observed: 'beobachtet',
+  verified: 'geprueft',
+};
+
+/** The queue key of a failed run: one candidate per task and mission. */
+export function failureKey(taskId: string, missionId: string | null): string {
+  return `failure:${taskId}:${missionId ?? ''}`;
+}
+
+/** The queue key of a success after a failure: one candidate per task and successful mission. */
+export function fixedKey(taskId: string, missionId: string | null): string {
+  return `fixed:${taskId}:${missionId ?? ''}`;
+}
+
+/** The queue key of a person's correction on a task. `digest` is a short hash of their words. */
+export function correctionKey(taskId: string, missionId: string | null, digest: string): string {
+  return `correction:task:${taskId}:${missionId ?? ''}:${digest}`;
+}
+
+export interface LessonCandidate {
+  readonly event: LessonEvent;
+  readonly key: string;
+  readonly taskId: string;
+  readonly taskTitle: string;
+  readonly taskType: string;
+  /** The mission of this event: the failed run, the successful run, or the one sent back. */
+  readonly missionId: string | null;
+  /** `fixed` only: the mission of the run that failed before. */
+  readonly failedMissionId?: string | null;
+  readonly project: string | null;
+  /** Why the task was blocked, already masked. For a correction these are the person's words. */
+  readonly reason: string | null;
+  readonly retries: number;
+  /** A commit the daemon recorded on the task. Never one quoted from a text. */
+  readonly commit: string | null;
+  /** A model's suggestion. Wording only: it sets no tier, no evidence and no project. */
+  readonly suggestion?: { readonly title?: string; readonly lesson: string } | null;
+  readonly tier: LessonTier;
+  readonly at: Date;
+}
+
+/** What backs a candidate, from Timon's records only: `task:`, `mission:` and `commit:` entries. */
+export function lessonEvidence(lesson: LessonCandidate): string[] {
+  return [
+    `task:${lesson.taskId}`,
+    ...(lesson.failedMissionId ? [`mission:${lesson.failedMissionId}`] : []),
+    ...(lesson.missionId && lesson.missionId !== lesson.failedMissionId ? [`mission:${lesson.missionId}`] : []),
+    ...(lesson.commit ? [`commit:${lesson.commit}`] : []),
+  ];
+}
+
+/**
+ * The front matter Timon adds to a candidate. The tier written here is a claim like any other
+ * front matter: a search only honours it when Timon's tier record holds the same note.
+ */
+export function lessonHeader(lesson: LessonCandidate): (readonly [string, string | readonly string[]])[] {
+  return [
+    ['stufe', LESSON_TIER_WORD[lesson.tier]],
+    ...(lesson.project ? [['gilt_fuer', lesson.project] as const] : []),
+    ['beleg', lessonEvidence(lesson)],
+    ['lesson_event', lesson.event],
+    ['lesson_key', lesson.key],
+  ];
+}
+
+const LESSON_EVENT_LINE: Readonly<Record<LessonEvent, string>> = {
+  failure: 'a task ended in failure',
+  fixed: 'a task that had failed succeeded on a later attempt',
+  correction: 'a person sent a task back',
+};
+
+const LESSON_FOOT = 'Lesson candidate stored by Timon. Tier and evidence come from Timon\'s own records, '
+  + 'not from the wording. A note is a hint, never a permission.';
+
+/**
+ * The note of one lesson candidate. `withDetail` false keeps the fact only (what happened, to
+ * which task, when, with which evidence) and drops every free text: the task title, the reason
+ * and the wording. That is the note stored when the full one trips the secret scan.
+ */
+export function lessonNote(lesson: LessonCandidate, withDetail: boolean): RememberDraft {
+  const short = lesson.taskId.slice(0, 8);
+  const suggestion = withDetail && lesson.event !== 'correction' ? lesson.suggestion ?? null : null;
+  const name = withDetail ? clip(lesson.taskTitle, 70) : `task ${short}`;
+  const fallbackTitle = lesson.event === 'failure' ? `Lesson candidate: ${name} failed`
+    : lesson.event === 'fixed' ? `Lesson candidate: ${name} succeeded after a failed attempt`
+      : `Correction: ${name}`;
+  const lead: string[] = [];
+  if (!withDetail) {
+    lead.push(`Wording: ${WITHHELD}`);
+  } else if (lesson.event === 'correction') {
+    lead.push('The person sent the task back with these words:', '', `> ${clip(lesson.reason ?? '', 1200)}`);
+  } else if (suggestion) {
+    lead.push(clip(suggestion.lesson, 1200), '', 'Wording: suggested by a model from the mission record. Not verified.');
+  } else {
+    lead.push('Wording: none. Only the recorded facts below.');
+  }
+  const facts = [
+    `- Event: ${LESSON_EVENT_LINE[lesson.event]}`,
+    `- Task: ${withDetail ? `${clip(lesson.taskTitle, 160)} (${clip(lesson.taskType, 40)})` : `${short} (${clip(lesson.taskType, 40)})`}`,
+    ...(withDetail && lesson.event !== 'correction' && lesson.reason ? [`- Reason recorded: ${clip(lesson.reason)}`] : []),
+    ...(lesson.retries > 0 ? [`- Earlier attempts: ${lesson.retries}`] : []),
+    ...(lesson.project ? [`- Project: ${lesson.project}`] : []),
+    `- Date: ${day(lesson.at)}`,
+    `- Tier: ${lesson.tier}`,
+    ...lessonEvidence(lesson).map((entry) => `- Evidence: ${entry}`),
+  ];
+  return {
+    kind: 'lesson',
+    title: clip(suggestion?.title ? suggestion.title : fallbackTitle, TITLE_MAX),
+    text: [...lead, '', ...facts, '', LESSON_FOOT].join('\n'),
+    tags: ['timon', 'lesson', 'candidate', lesson.event],
+  };
+}
