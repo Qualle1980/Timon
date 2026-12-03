@@ -36,8 +36,8 @@
  * duration_ms is `now - tasks.started_at`. `started_at` is the first dispatch
  * and is never cleared. NULL when the task never started.
  *
- * Nothing here is called from the task chain yet. The chain calls
- * `recordTaskExperience` when a run ends.
+ * The task chain calls `recordTaskExperience` when a run ends DONE; a block
+ * is recorded as it happens (`watchTaskExperience`).
  */
 import { randomUUID } from 'node:crypto';
 import { db, dbApi, ownerSql, type DbViewer, type MissionRow, type TaskRow } from './db.js';
@@ -256,6 +256,15 @@ export function recordTaskExperience(taskId: string, now = Date.now()): Experien
     owner_user_id: task.owner_user_id,
   };
   return writeRun(row);
+}
+
+const selectTaskRuns = db.prepare(
+  `SELECT * FROM task_experience WHERE task_id = ? ORDER BY ended_at ASC, id ASC`,
+);
+
+/** Every recorded run of one task, oldest first. For the daemon's own use: no viewer is applied. */
+export function listTaskRuns(taskId: string): ExperienceRow[] {
+  return selectTaskRuns.all(taskId) as ExperienceRow[];
 }
 
 /** Newest first. `limit` defaults to 50 and is capped at 200. */
