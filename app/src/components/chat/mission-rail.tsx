@@ -1,12 +1,12 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
-import { AlertCircle, Check, ChevronDown, Columns2, Copy, ListFilter, Pencil, Square, SquarePen, TerminalSquare } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Check, ChevronDown, Columns2, Copy, ListFilter, Pencil, Search, Square, SquarePen, TerminalSquare, X } from 'lucide-react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import { toast } from 'sonner';
 
 import { cn } from '@/lib/utils';
-import { t as i18n } from '@/lib/i18n';
+import { t, t as i18n } from '@/lib/i18n';
 import { formatDateTime, formatRelativeTime } from '@/lib/intl';
 import { WIDGET_TOOLBAR, WidgetButton, widgetButtonClass } from '@/components/widget-toolbar';
 import { RoleBadge } from '@/components/role-badge';
@@ -25,6 +25,8 @@ import { NewMissionMenu, type NewMissionOptions } from './new-mission-menu';
 import { useIslandBus } from '@/lib/island-bus';
 import { canDragToIsland, chatSplitActions, startChatIslandDrag } from '@/lib/chat-island-drag';
 import { missionDisplayTitle } from '@/lib/mission-title';
+import { missionSearchQuery } from '@/lib/mission-rail-search';
+import { MissionSearchResults, useMissionSearch } from './mission-search-results';
 import { shortSessionId } from '@/lib/mission-session-id';
 import { useMe } from '@/hooks/use-me';
 import { actingUser } from '@/lib/auth';
@@ -101,6 +103,24 @@ export function MissionRail({
     setToggledFor(expandSubagents);
     setToggled(new Set());
   }
+  /** The search field: per window, never stored. Empty text is the normal list. */
+  const [searchText, setSearchText] = useState('');
+  /** The field hides behind the magnifier until asked for; it only closes empty,
+   *  so a query never keeps filtering behind a field nobody sees. */
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchToggle = useRef<HTMLButtonElement>(null);
+  const searchShown = searchOpen || searchText !== '';
+  // The field mounts on the click that opens it: focus it once it is there.
+  useEffect(() => {
+    if (searchOpen) searchInput.current?.focus();
+  }, [searchOpen]);
+  const closeSearch = () => {
+    setSearchOpen(false);
+    searchToggle.current?.focus();
+  };
+  const searchQ = missionSearchQuery(searchText);
+  const search = useMissionSearch(searchQ);
 
   // The role is the agent's field, never its name's suffix (AGENTS.md): the
   // identity's role once the agents are read, the row's own copy until then.
@@ -420,11 +440,43 @@ export function MissionRail({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* The filter in effect, in words, then the two actions. */}
+      {/* The filter in effect, in words, then the actions. */}
+      {/* The open field takes the summary's place in the same row, at the
+          buttons' height: opening or closing it moves nothing below. */}
       <div className={WIDGET_TOOLBAR}>
-        <span className="min-w-0 flex-1 truncate text-[11px] tabular-nums text-muted-foreground" title={agentId}>
-          {i18n('missionRail.summary', { filter: activeRole === 'all' ? i18n('missionRail.all') : roleLabel(activeRole), count: rail.count })}
-        </span>
+        {searchShown ? (
+          <MissionSearchField
+            inputRef={searchInput}
+            value={searchText}
+            onChange={setSearchText}
+            onClose={closeSearch}
+            onSubmit={() => {
+              const first = search.phase === 'done' ? search.answer.results[0] : undefined;
+              if (first) onPick(first.mission_id);
+            }}
+          />
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-[11px] tabular-nums text-muted-foreground" title={agentId}>
+            {i18n('missionRail.summary', { filter: activeRole === 'all' ? i18n('missionRail.all') : roleLabel(activeRole), count: rail.count })}
+          </span>
+        )}
+        <button
+          ref={searchToggle}
+          type="button"
+          data-mission-search-toggle
+          aria-pressed={searchShown}
+          title={t('missionSearch.show')}
+          aria-label={t('missionSearch.show')}
+          onClick={() => {
+            // A field holding a query stays open: the click brings the cursor back to it.
+            if (!searchShown) setSearchOpen(true);
+            else if (searchText) searchInput.current?.focus();
+            else closeSearch();
+          }}
+          className={cn(widgetButtonClass({ iconOnly: true }), searchShown && 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary')}
+        >
+          <Search className="size-3.5" />
+        </button>
         <Dropdown.Root>
           <Dropdown.Trigger asChild>
             <button type="button" title={i18n('missionRail.filter')} aria-label={i18n('missionRail.filter')} className={cn(widgetButtonClass({ iconOnly: true }), 'relative')}>
@@ -484,7 +536,14 @@ export function MissionRail({
         <FileContextMenu x={menu.x} y={menu.y} label={i18n('chatPage.renameMission')} items={menuItems} onClose={() => setMenu(null)} />
       )}
       <div className="flex-1 overflow-auto px-1.5 py-1.5">
-        {rail.entries.length === 0 ? (
+        {search.phase !== 'idle' ? (
+          <MissionSearchResults
+            state={search}
+            currentMissionId={currentMissionId}
+            identityOf={identityOf}
+            onPick={(id) => onPick(id)}
+          />
+        ) : rail.entries.length === 0 ? (
           <div className="px-2 py-3 text-[11.5px] text-muted-foreground/70">
             {missions.length === 0
               ? i18n('missionRail.noMissions')
@@ -510,6 +569,55 @@ export function MissionRail({
           })
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The search field, in the toolbar row while open: Escape clears it, Escape on
+ * an empty field closes it, Enter opens the first result.
+ */
+function MissionSearchField({ inputRef, value, onChange, onClose, onSubmit }: {
+  inputRef: { current: HTMLInputElement | null };
+  value: string;
+  onChange: (v: string) => void;
+  onClose: () => void;
+  onSubmit: () => void;
+}) {
+  return (
+    <div className="relative flex h-7 min-w-0 flex-1 items-center rounded-md bg-muted/60 text-muted-foreground transition-colors focus-within:bg-muted focus-within:text-foreground hover:bg-muted">
+      <input
+        ref={inputRef}
+        type="search"
+        value={value}
+        maxLength={500}
+        placeholder={t('missionSearch.placeholder')}
+        aria-label={t('missionSearch.label')}
+        title={t('missionSearch.label')}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            // Handled here, so a surrounding panel does not close on the same key.
+            e.preventDefault();
+            e.stopPropagation();
+            if (value) onChange('');
+            else onClose();
+          }
+          if (e.key === 'Enter') { e.preventDefault(); onSubmit(); }
+        }}
+        className="h-full w-full min-w-0 rounded-md bg-transparent pl-2 pr-7 text-[11.5px] text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-search-cancel-button]:hidden"
+      />
+      {value && (
+        <button
+          type="button"
+          title={t('missionSearch.clear')}
+          aria-label={t('missionSearch.clear')}
+          onClick={() => { onChange(''); inputRef.current?.focus(); }}
+          className="absolute right-1 grid size-5 place-items-center rounded text-muted-foreground outline-none hover:bg-background/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <X className="size-3" />
+        </button>
+      )}
     </div>
   );
 }

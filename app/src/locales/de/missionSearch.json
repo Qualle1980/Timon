@@ -1,0 +1,20 @@
+{
+  "missionSearch": {
+    "show": "Missionen suchen",
+    "placeholder": "Missionen suchen",
+    "label": "Missionen nach dem Gesagten suchen",
+    "clear": "Suche leeren",
+    "searching": "Suche läuft…",
+    "failed": "Die Suche ist fehlgeschlagen. Versuche es gleich erneut.",
+    "none": "Keine Mission passt zu „{q}“.",
+    "indexing": "Der Verlauf wird noch indexiert: ältere Missionen können fehlen.",
+    "count": "{count, plural, one {# Mission} other {# Missionen}}",
+    "copyId": "Missions-ID kopieren",
+    "open": "Diese Mission öffnen",
+    "role": {
+      "prompt": "Auftrag",
+      "user": "Du",
+      "assistant": "Agent"
+    }
+  }
+}

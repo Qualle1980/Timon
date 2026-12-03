@@ -60,6 +60,8 @@ The top of the list says what it shows, such as **All · 300** or **coder · 12*
 - **Unfold sub-agents** opens every group by default (off by default; available while **Group by orchestrator** is on).
 - **Avatar** shows the agent's face on each row (on by default).
 
+The magnifying glass in that row opens a search field. What you type looks through what was said in the missions you can open. The matches replace the list, with the matching words marked, until you clear the field or press Escape on an empty one. Click a match to open that mission. While older history is still being indexed, the list says so: a mission with no match yet may simply not be in the index. The same search is `GET /api/missions/search?q=`.
+
 These choices are remembered for your account, except the role, which applies to this window only. While an agent works, a ring pulses around its avatar, or a dot beside the title when avatars are hidden; an orchestrator's avatar pulses while one of the missions under it works. The pen next to the funnel starts a new conversation.
 
 `GET /api/missions?origin=user` (or `automated`, `task`, `routine`, `agent`, `system`) applies the same filter, and each mission carries its `origin`.
