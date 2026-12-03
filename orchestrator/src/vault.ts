@@ -20,6 +20,10 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { TIMON_HOME, VAULT_DIR } from './paths.js';
 import { settingStr } from './settings.js';
+import { vaultIndexFile } from './vault-index.js';
+import {
+  type VaultRetriever, type VaultSearchResultV2, type VaultSearchVariant, createVaultRetriever,
+} from './vault-retriever.js';
 import { VAULT_SKIP_DIRS } from './vault-root.js';
 
 export class VaultError extends Error {
@@ -187,6 +191,7 @@ export function recordAgentWrite(rel: string, text: string): void {
   if (!ledger) throw new VaultError('ledger_unreadable', 'the record of agent-written notes cannot be read; nothing was written');
   ledger[rel] = sha(text);
   atomicWrite(agentLedgerFile(), JSON.stringify(ledger, null, 2));
+  noteVaultWrite();
 }
 
 /**
@@ -194,10 +199,23 @@ export function recordAgentWrite(rel: string, text: string): void {
  * can tell an agent's note from a person's, so every note it cannot vouch for counts as `agent`.
  */
 function trustOf(rel: string, text: string, approved: Record<string, string> | null, written: Record<string, string> | null): VaultTrust {
-  const hash = sha(text);
+  return trustOfHash(rel, sha(text), approved, written);
+}
+
+function trustOfHash(rel: string, hash: string, approved: Record<string, string> | null, written: Record<string, string> | null): VaultTrust {
   if (approved && Object.hasOwn(approved, rel) && approved[rel] === hash) return 'agent-approved';
   if (!approved || !written) return 'agent';
   return Object.hasOwn(written, rel) && written[rel] === hash ? 'agent' : 'person';
+}
+
+/**
+ * The trust rule of `searchVault`, for a caller that already hashed the note it read. Reads both
+ * ledgers once, so one search pays for them once; the same rule then applies to every hit.
+ */
+export function vaultTrustResolver(): (rel: string, sha256: string) => VaultTrust {
+  const approved = readTrustLedger(ledgerFile());
+  const written = readTrustLedger(agentLedgerFile());
+  return (rel, hash) => trustOfHash(rel, hash, approved, written);
 }
 
 /** Atomic write: temp file in the same folder, flushed, then renamed over the target. */
@@ -244,7 +262,95 @@ export function* walkNotes(root: string): Generator<string> {
   }
 }
 
-export function searchVault(root: string, rawQuery: string, opts: { limit?: number } = {}): VaultSearchResult {
+/**
+ * Ranked search through the variant of `TIMON_VAULT_SEARCH_VARIANT`. The four fields of a hit stay
+ * as they were; title, tier and the variant that answered are added. A broken index never fails a
+ * search: the scan answers and the result says `degraded`.
+ */
+export function searchVault(root: string, rawQuery: string, opts: { limit?: number } = {}): VaultSearchResultV2 {
+  // The index catches up with the disk at most every few seconds. A note Timon itself just wrote
+  // (an approved proposal, an agent's note) must be found by the very next search, so the first
+  // search after such a write syncs in full.
+  const fresh = (searchedAtWrite.get(root) ?? 0) !== vaultWrites;
+  const result = retrieverFor(root).search(rawQuery, { limit: opts.limit, fresh });
+  searchedAtWrite.set(root, vaultWrites);
+  return result;
+}
+
+/** Notes written by Timon since start; a vault root remembers the count its last search saw. */
+let vaultWrites = 0;
+const searchedAtWrite = new Map<string, number>();
+
+function noteVaultWrite(): void {
+  vaultWrites += 1;
+}
+
+/** One retriever (and one open index) per vault folder, for the life of the daemon. */
+const retrievers = new Map<string, VaultRetriever>();
+
+function retrieverFor(root: string): VaultRetriever {
+  let retriever = retrievers.get(root);
+  if (!retriever) {
+    retriever = createVaultRetriever(root, {
+      variant: vaultSearchVariant,
+      loadTrust: vaultTrustResolver,
+      legacy: searchVaultLegacy,
+      indexFile: vaultIndexFile(VAULT_DIR, root),
+      skipDirs: VAULT_SKIP_DIRS,
+      folderWeights: vaultFolderWeights(),
+    });
+    retrievers.set(root, retriever);
+  }
+  return retriever;
+}
+
+/** Read at each search, so a change in the settings applies without a restart. */
+function vaultSearchVariant(): VaultSearchVariant {
+  const value = settingStr('TIMON_VAULT_SEARCH_VARIANT').trim();
+  return value === 'scan' || value === 'legacy' ? value : 'index';
+}
+
+/**
+ * `TIMON_VAULT_FOLDER_WEIGHTS`, parsed once per retriever. A broken value weighs nothing rather
+ * than failing the search; a weight is held between 0.5 and 1.5, so a folder can only nudge.
+ */
+export function vaultFolderWeights(raw: string = settingStr('TIMON_VAULT_FOLDER_WEIGHTS')): { prefix: string; weight: number }[] {
+  if (!raw.trim()) return [];
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return []; }
+  if (!Array.isArray(parsed)) return [];
+  const out: { prefix: string; weight: number }[] = [];
+  for (const item of parsed) {
+    if (item === null || typeof item !== 'object') continue;
+    const { prefix, weight } = item as { prefix?: unknown; weight?: unknown };
+    if (typeof prefix !== 'string' || !prefix.trim() || typeof weight !== 'number' || !Number.isFinite(weight)) continue;
+    out.push({ prefix: prefix.trim(), weight: Math.min(1.5, Math.max(0.5, weight)) });
+  }
+  return out;
+}
+
+/**
+ * Brings the index up to date in the background after the daemon starts, so the first search of
+ * the day does not wait for a cold walk of the vault. Nothing to do without a vault.
+ */
+export async function warmVaultSearch(): Promise<void> {
+  const root = configuredVaultRoot();
+  if (!root) return;
+  const started = Date.now();
+  await retrieverFor(root).warm();
+  const status = retrieverFor(root).status();
+  console.log(`[vault] search ready: variant=${status.variant} notes=${status.notes ?? 'none'} degraded=${status.degraded ? 1 : 0} ms=${Date.now() - started}`);
+}
+
+/** Closes every open index (daemon stop, tests). */
+export function closeVaultSearch(): void {
+  for (const retriever of retrievers.values()) retriever.close();
+  retrievers.clear();
+  searchedAtWrite.clear();
+}
+
+/** The search before slice 6: every note read, every word must occur. Kept as the `legacy` variant. */
+export function searchVaultLegacy(root: string, rawQuery: string, opts: { limit?: number } = {}): VaultSearchResult {
   const q = String(rawQuery ?? '').trim();
   const limit = Math.min(VAULT_SEARCH_MAX_LIMIT, Math.max(1, Math.floor(Number(opts.limit) || VAULT_SEARCH_DEFAULT_LIMIT)));
   if (!q) return { q: '', count: 0, truncated: false, hits: [] };
@@ -385,6 +491,7 @@ export function approveVaultProposal(root: string, id: string, approver: string 
   const ledger = readLedger();
   ledger[rel] = sha(p.content);
   atomicWrite(ledgerFile(), JSON.stringify(ledger, null, 2));
+  noteVaultWrite();
   const done: VaultProposal = { ...p, status: 'approved', decidedAt: Date.now(), decidedBy: approver, backup };
   saveProposal(done);
   return done;

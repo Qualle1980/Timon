@@ -15,6 +15,7 @@ import { seedObjectives } from '../../global-digest.js';
 import { startMemoryCapture } from '../../memory-capture.js';
 import { startMemorySynthesizer } from '../../memory-synthesize.js';
 import { watchDocMissionWrites } from '../../vault-agent-writes.js';
+import { closeVaultSearch, warmVaultSearch } from '../../vault.js';
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -28,6 +29,8 @@ export const manifest: ModuleManifest = {
   tier: 'opt',
   inject: ['http', 'db'],
 };
+
+const VAULT_WARM_DELAY_MS = 60_000;
 
 export const name = manifest.name;
 export const inject = manifest.inject;
@@ -48,4 +51,14 @@ export function apply(ctx: Context): void {
   ctx.effect(() => startMemorySynthesizer());
   // The librarian writes into the vault with its own tools: its notes must search as `agent`.
   ctx.effect(() => watchDocMissionWrites());
+  // The vault index catches up in the background, so the first search of the day does not pay
+  // for a cold walk of the vault. A minute after start: the folder walk itself is synchronous
+  // (seconds for a large vault on a USB disk) and must not hold up the app while it opens.
+  ctx.effect(() => {
+    const timer = setTimeout(() => {
+      void warmVaultSearch().catch((err: unknown) => console.warn('[vault] search warm-up failed:', (err as Error).message));
+    }, VAULT_WARM_DELAY_MS);
+    timer.unref();
+    return () => { clearTimeout(timer); closeVaultSearch(); };
+  });
 }

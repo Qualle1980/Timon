@@ -75,6 +75,23 @@ test('TIM-0039: the avatars (uploads/avatars) make the export → import round t
   assert.deepEqual(readFileSync(join(to, 'uploads', 'avatars', 'a.png')), png);
 });
 
+test('the vault search index stays on the machine: an export leaves vault/index out, the rest of vault/ travels', () => {
+  const home = mkdtempSync(join(tmpdir(), 'timon-export-vault-index-'));
+  mkdirSync(join(home, 'vault', 'index'), { recursive: true });
+  writeFileSync(join(home, 'vault', 'index', '0123456789ab.sqlite'), 'full text of the vault');
+  mkdirSync(join(home, 'vault', 'snapshots'), { recursive: true });
+  writeFileSync(join(home, 'vault', 'snapshots', 'note.md'), 'kept\n');
+  // A sibling whose name only starts like the index folder is not part of it.
+  writeFileSync(join(home, 'vault', 'index-notes.json'), '{}\n');
+  const out = join(mkdtempSync(join(tmpdir(), 'timon-export-vault-index-out-')), 'export.tar.gz');
+  exportTimon({ out, home, vacuumInto: () => {} });
+  const listing = execFileSync('tar', [...TAR_LOCAL, '-tzf', tarPath(out)], { encoding: 'utf8' });
+  assert.ok(!listing.includes('vault/index/'), 'the index folder must not be in the archive');
+  assert.ok(!listing.includes('0123456789ab.sqlite'), 'the index file must not be in the archive');
+  assert.ok(listing.includes('vault/snapshots/note.md'), 'the rest of vault/ must travel');
+  assert.ok(listing.includes('vault/index-notes.json'), 'a sibling named like the index must travel');
+});
+
 test('TIM-0040: an import replaces agents/ instead of merging it (the fresh _main disappears)', () => {
   const home = mkdtempSync(join(tmpdir(), 'timon-export-main-'));
   mkdirSync(join(home, 'agents', 'Alice'), { recursive: true });
