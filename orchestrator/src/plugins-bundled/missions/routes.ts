@@ -215,6 +215,7 @@ const SpansQuerySchema = z.object({
  */
 export const MISSION_LIST_MAX = 1000;
 const MISSION_LIST_CURSOR = /^(\d{1,15}),([A-Za-z0-9._:-]{1,128})$/;
+const MISSION_ARCHIVED_FILTERS = ['hide', 'only', 'include'] as const;
 const MissionListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(MISSION_LIST_MAX).default(100),
   task_id: z.string().min(1).max(128).optional(),
@@ -224,7 +225,21 @@ const MissionListQuerySchema = z.object({
       return { startedAt: Number(startedAt), id: id as string };
     })
     .optional(),
+  /** hide (default) leaves the caller's archived missions out; only returns them alone; include returns both. */
+  archived: z.enum(MISSION_ARCHIVED_FILTERS).default('hide'),
 });
+
+/** An archive gesture carries no field: the mission is in the path, the account is the caller. */
+const ArchiveBodySchema = z.object({}).strict();
+
+/**
+ * The account whose archive a request reads and writes: a person at a screen
+ * (session or paired device). An agent, a plugin job or the daemon token has
+ * none, and keeps seeing every mission.
+ */
+function archiveOwner(req: Request): string | null {
+  return isPersonAuth(req.auth) && req.auth.user ? req.auth.user.id : null;
+}
 
 /** The cursor of the page after the one ending on `row`. */
 export function missionListCursor(row: { started_at: number; id: string }): string {
@@ -707,13 +722,15 @@ export function registerRoutes(
       limit: req.query.limit,
       task_id: req.query.task_id,
       before: req.query.before,
+      archived: req.query.archived,
     });
     if (!query.success) {
       res.status(400).json({ ...apiError('invalid_query', 'invalid query'), issues: query.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`) });
       return;
     }
-    const { limit, task_id: taskFilter, before } = query.data;
-    const page = { taskId: taskFilter, before };
+    const { limit, task_id: taskFilter, before, archived } = query.data;
+    const archivedFor = archiveOwner(req) ?? undefined;
+    const page = { taskId: taskFilter, before, archived, archivedFor };
     const projectFilter = typeof req.query.project === 'string' ? req.query.project : null;
     const agentFilter = typeof req.query.agent === 'string' ? req.query.agent : null;
     // Statuses actually represented by the `missions.status` column. REJECT an
@@ -775,6 +792,7 @@ export function registerRoutes(
     const missions = rows.map((m) => {
       const pa = pendingByMission.get(m.id) ?? null;
       const cfg = cfgFor(m.agent_name);
+      const own = dbApi.missionUserState(archivedFor, m.id);
       // Read off the row (mission_stats): per-row lookups here were most of
       // the cost of a 300-row page. Same predicate as `missionTurnEnded`.
       const resultModel = m.stats_ready === 1 ? m.last_result_model : dbApi.getLastResultModel(m.id);
@@ -845,6 +863,10 @@ export function registerRoutes(
         // The backend the mission runs on (its override, else the agent's): the
         // cockpit's task rail names it, so a worker reads as the provider it is.
         backend: m.backend_override ?? cfg.backend ?? fallbackBackend(),
+        // Whether THIS caller archived it. An agent or the daemon token has no
+        // archive, so both stay clear for them.
+        archived: own.archived_at !== null,
+        archived_at: own.archived_at,
       };
     });
     // Per-row reads (liveness, pending work, event count, agent config).
@@ -861,7 +883,8 @@ export function registerRoutes(
   /**
    * The mission a chat binds when its URL names none (`?agent=` required):
    * the agent's running mission with the most recent activity, else its most
-   * recent one, setup conversations excluded — the pick the chat made from the
+   * recent one, setup conversations and the person's archived missions
+   * excluded — the pick the chat made from the
    * 300-row list, which it no longer has to wait for. Same window and owner
    * scope as `GET /api/missions?agent=`. Explicit authentication: an anonymous
    * caller is refused. `{ mission: null }` when the agent has none.
@@ -876,7 +899,10 @@ export function registerRoutes(
       res.status(400).json(apiError('agent_query_required', 'expected ?agent=NAME'));
       return;
     }
-    const pick = pickLatestMission(scopedDb(viewerFromRequest(req)).listLatestMissionCandidates(agent), isRunning);
+    const pick = pickLatestMission(
+      scopedDb(viewerFromRequest(req)).listLatestMissionCandidates(agent, undefined, archiveOwner(req) ?? undefined),
+      isRunning,
+    );
     res.json({
       mission: pick
         ? {
@@ -950,9 +976,14 @@ export function registerRoutes(
       }
       const since = parseTimeBound(req.query.since as string | undefined);
       const until = parseTimeBound(req.query.until as string | undefined);
+      const archivedFor = archiveOwner(req);
       const hits = scopedDb(viewerFromRequest(req)).searchMissions({
         q, agents, since: since ?? undefined, until: until ?? undefined, limit,
-      });
+      }).map((hit) => ({
+        // An archived mission still answers a search; the list badges it for its archiver only.
+        ...hit,
+        archived: dbApi.missionArchivedAt(archivedFor, hit.mission_id) !== null,
+      }));
       // `progress` travels with results: until backfill finishes, zero hits do
       // not mean "it does not exist", and callers must be able to distinguish it.
       res.json({ q, count: hits.length, hits, progress: dbApi.missionSearchProgress() });
@@ -1477,6 +1508,46 @@ export function registerRoutes(
     const owned = ownedMissionOr404(req, res);
     if (!owned) return;
     res.json({ operation: compactOperation(owned.id) });
+  });
+
+  /**
+   * Archives a mission for the person asking, and for them alone: it leaves
+   * their lists (`GET /api/missions`, `archived=hide`), and nothing else
+   * changes — not its run, its pin, its events, the memory or mission_search.
+   * Explicit authentication: anonymous is a 401; an agent, a plugin job or the
+   * daemon token, which has no list of its own, is a 403.
+   */
+  const archiveCaller = (req: Request, res: Response): string | null => {
+    if (!requireAuth(req, res)) return null;
+    const userId = archiveOwner(req);
+    if (!userId) {
+      res.status(403).json(apiError('archive_person_only', 'only a signed-in person archives missions: the archive is per account'));
+      return null;
+    }
+    if (!ArchiveBodySchema.safeParse(req.body ?? {}).success) {
+      res.status(400).json(apiError('archive_body_invalid', 'expected an empty body'));
+      return null;
+    }
+    return userId;
+  };
+  const archiveReply = (req: Request, res: Response, userId: string, missionId: string, archive: boolean): void => {
+    const archivedAt = dbApi.setMissionArchived(userId, missionId, archive);
+    auditRequest(req, archive ? 'mission.archive' : 'mission.unarchive', missionId);
+    res.json({ ok: true, id: missionId, archived: archive, archived_at: archivedAt });
+  };
+  app.post('/api/missions/:id/archive', (req, res) => {
+    const userId = archiveCaller(req, res);
+    if (!userId) return;
+    const owned = ownedMissionOr404(req, res);
+    if (!owned) return;
+    archiveReply(req, res, userId, owned.id, true);
+  });
+  app.post('/api/missions/:id/unarchive', (req, res) => {
+    const userId = archiveCaller(req, res);
+    if (!userId) return;
+    const owned = ownedMissionOr404(req, res);
+    if (!owned) return;
+    archiveReply(req, res, userId, owned.id, false);
   });
 
   /**

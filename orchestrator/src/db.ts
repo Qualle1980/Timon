@@ -2147,6 +2147,19 @@ if (!cols.includes('memory_project')) db.exec(`ALTER TABLE missions ADD COLUMN m
 // A pinned mission keeps its provider session, chat attachments and tmp after
 // retention: long-running projects must not lose their native session to purge.
 if (!cols.includes('pinned')) db.exec(`ALTER TABLE missions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`);
+// What one account did to a mission for itself alone: archived (out of its
+// lists, still in the database, the memory and mission_search). Not a column
+// of missions: a mission several accounts can see is archived by each of them
+// independently. archived_at NULL means restored; the row stays. Existing
+// databases gain the table on the next open (CREATE IF NOT EXISTS).
+db.exec(`
+CREATE TABLE IF NOT EXISTS mission_user_state (
+  user_id TEXT NOT NULL,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  archived_at INTEGER,
+  PRIMARY KEY (user_id, mission_id)
+);
+`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_missions_trace ON missions(trace_id)`);
 // The run view reads the missions of one run on every refresh (listSpansByRun).
 // Partial: outside workflows the column stays NULL, which is almost every row.
@@ -3064,6 +3077,15 @@ export type ActiveMissionRow = Pick<
 export type MissionListPage = {
   taskId?: string;
   before?: { startedAt: number; id: string };
+  /**
+   * What to do with the missions `archivedFor` archived: `hide` (default)
+   * leaves them out, `only` returns them alone, `include` returns both.
+   * Without `archivedFor` (an agent, the daemon token) `hide` filters nothing
+   * and `only` is empty: those callers have no archive of their own.
+   */
+  archived?: 'hide' | 'only' | 'include';
+  /** The account whose archive the page honours. Absent: no archive filter. */
+  archivedFor?: string;
 };
 export type MissionListRow = MissionRow & {
   /** Who started it — `mission-origin.ts`. */
@@ -4356,8 +4378,11 @@ export function missionListQuery(
 ): { sql: string; params: unknown[] } | 'all' | 'none' {
   const owner = ownerSql(viewer, 'missions', 'm.owner_user_id');
   const scoped = owner.sql !== '1=1';
-  const { taskId, before } = page;
-  if (!agentNames && !status && !scoped && !origin && taskId === undefined && !before) return 'all';
+  const { taskId, before, archivedFor } = page;
+  const archived = page.archived ?? 'hide';
+  if (archived === 'only' && !archivedFor) return 'none';
+  const archiveFiltered = Boolean(archivedFor) && archived !== 'include';
+  if (!agentNames && !status && !scoped && !origin && taskId === undefined && !before && !archiveFiltered) return 'all';
   if (agentNames && agentNames.length === 0) return 'none';
   // missing: `/api/missions?status=running` returned the N latest missions of ALL
   // statuses, in silence. An agent diagnosing
@@ -4393,6 +4418,12 @@ export function missionListQuery(
   if (scoped) {
     where.push(owner.sql);
     params.push(...owner.params);
+  }
+  if (archiveFiltered) {
+    // One primary-key probe per candidate row: (user_id, mission_id).
+    where.push(`${archived === 'only' ? '' : 'NOT '}EXISTS (SELECT 1 FROM mission_user_state us
+                  WHERE us.user_id = ? AND us.mission_id = m.id AND us.archived_at IS NOT NULL)`);
+    params.push(archivedFor);
   }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   // Forced, not left to the planner: without ANALYZE statistics it may still
@@ -7883,12 +7914,17 @@ export const dbApi = {
    * picks the first running one, else the first — what the chat did with the
    * full list, minus the 300 briefs and per-row aggregates.
    */
-  listLatestMissionCandidates(agent: string, viewer?: DbViewer | null, window = 300): LatestMissionCandidate[] {
+  listLatestMissionCandidates(agent: string, viewer?: DbViewer | null, window = 300, archivedFor?: string): LatestMissionCandidate[] {
     const owner = ownerSql(viewer, 'missions', 'm.owner_user_id');
+    // The person's archived missions are out of their list, so out of this pick too.
+    const archive = archivedFor
+      ? `AND NOT EXISTS (SELECT 1 FROM mission_user_state us
+                          WHERE us.user_id = ? AND us.mission_id = m.id AND us.archived_at IS NOT NULL)`
+      : '';
     return db.prepare(
       `WITH page AS (
          SELECT m.id, m.agent_name, m.status, m.started_at, m.source_channel FROM missions m
-          WHERE m.agent_name = ? AND ${owner.sql}
+          WHERE m.agent_name = ? AND ${owner.sql} ${archive}
           ORDER BY m.started_at DESC
           LIMIT ?
        )
@@ -7902,7 +7938,7 @@ export const dbApi = {
        )
        -- Sorted outside the join: there, last_event_at would name the column of st, not the alias.
        ORDER BY COALESCE(last_event_at, started_at) DESC, started_at DESC`,
-    ).all(agent, ...owner.params, window) as LatestMissionCandidate[];
+    ).all(agent, ...owner.params, ...(archivedFor ? [archivedFor] : []), window) as LatestMissionCandidate[];
   },
   /**
    * Missions still running or ended since `endedSince` (epoch ms), with only the
@@ -8398,6 +8434,32 @@ export const dbApi = {
   /** Pin or unpin a mission so retention keeps (or may purge) its files. False when no row. */
   setMissionPinned(id: string, pinned: boolean): boolean {
     return db.prepare(`UPDATE missions SET pinned = ? WHERE id = ?`).run(pinned ? 1 : 0, id).changes > 0;
+  },
+  /**
+   * Archives (`archived = true`) or restores a mission for one account only.
+   * Touches nothing else: not the mission row (status, pin, text), its process,
+   * its events, memory or the mission_search index. Returns the stored stamp.
+   */
+  setMissionArchived(userId: string, missionId: string, archived: boolean): number | null {
+    if (!userId) throw new Error('mission_user_state.user_id must not be empty');
+    const at = archived ? Date.now() : null;
+    db.prepare(
+      `INSERT INTO mission_user_state (user_id, mission_id, archived_at) VALUES (?, ?, ?)
+       ON CONFLICT(user_id, mission_id) DO UPDATE SET archived_at = excluded.archived_at`,
+    ).run(userId, missionId, at);
+    return at;
+  },
+  /** Both stamps the list paints. `archived_at` is null when unset or when there is no account. */
+  missionUserState(userId: string | null | undefined, missionId: string): { archived_at: number | null } {
+    if (!userId) return { archived_at: null };
+    const row = db.prepare(
+      `SELECT archived_at FROM mission_user_state WHERE user_id = ? AND mission_id = ?`,
+    ).get(userId, missionId) as { archived_at: number | null } | undefined;
+    return { archived_at: row?.archived_at ?? null };
+  },
+  /** When `userId` archived the mission, null when it is not archived for that account. */
+  missionArchivedAt(userId: string | null | undefined, missionId: string): number | null {
+    return this.missionUserState(userId, missionId).archived_at;
   },
   setMissionLineage(
     id: string,
