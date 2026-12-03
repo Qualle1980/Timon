@@ -49,6 +49,7 @@
         "blocked": "Blocked tasks",
         "missions": "Missions ended",
         "projects": "Active projects (5 days)",
+        "upstream": "New releases",
         "vault": "New vault notes"
       }
     }

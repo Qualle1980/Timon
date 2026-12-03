@@ -277,6 +277,8 @@ All three stay under the **Silent turn before reap** delay above. When a form ex
 
 **Settings → Missions → Permissions → Daily briefing** (off by default) makes one short briefing a day, at the first start of Timon that day, or from 05:00 when Timon runs through the night. It lists what waits for you (permission cards and vault proposals), blocked tasks, the missions that ended since the previous briefing, the projects with commits in the last five days and the vault notes changed since then. Timon reads all of it from its own state: no model is called and nothing is spent.
 
+**Daily briefing: watched repositories** adds the new releases of GitHub repositories you follow, for example `ai-timon/timon, anthropics/claude-code` (at most ten). Each briefing then asks `api.github.com` once per repository, without any account or token. Left empty, nothing is asked and the section does not appear.
+
 The briefing arrives as a notification, and the **Briefing** card shows it in full. Add the card to the cockpit from the widget palette; its **Refresh** button makes a new briefing at once. A source Timon could not read says **not available** rather than showing nothing, so an empty line always means there was nothing.
 
 ## Conversation titles

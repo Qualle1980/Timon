@@ -14,7 +14,7 @@ import { t } from '@/lib/i18n';
 import { sseOn } from '@/lib/sse-stream';
 import { useCallback, useEffect, useState } from 'react';
 
-type SectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault';
+type SectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault';
 
 type Section = { key: SectionKey; ok: boolean; count: number; items: string[]; error?: string };
 
@@ -22,7 +22,7 @@ type Briefing = { day: string; createdAt: number; since: number; sections: Secti
 
 type Reply = { enabled: boolean; briefing: Briefing | null };
 
-const SECTION_KEYS: readonly SectionKey[] = ['approvals', 'blocked', 'missions', 'projects', 'vault'];
+const SECTION_KEYS: readonly SectionKey[] = ['approvals', 'blocked', 'missions', 'projects', 'upstream', 'vault'];
 
 function sectionLabel(key: SectionKey): string {
   switch (key) {
@@ -30,6 +30,7 @@ function sectionLabel(key: SectionKey): string {
     case 'blocked': return t('cockpit.briefing.section.blocked');
     case 'missions': return t('cockpit.briefing.section.missions');
     case 'projects': return t('cockpit.briefing.section.projects');
+    case 'upstream': return t('cockpit.briefing.section.upstream');
     case 'vault': return t('cockpit.briefing.section.vault');
   }
 }

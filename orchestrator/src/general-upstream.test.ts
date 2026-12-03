@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import {
-  httpsTransport, upstreamCheck, upstreamSearch,
+  httpsTransport, upstreamCheck, upstreamReleases, upstreamSearch, validRepo,
   type UpstreamCheckBlocked, type UpstreamCheckOk, type UpstreamDeps, type UpstreamTransport, type UpstreamTransportRequest,
 } from './general-upstream.js';
 import type { AddressLookup } from './plugins/net-guard.js';
@@ -381,4 +381,42 @@ test('search: blocked destination and broken answers are recorded per source', a
   assert.equal(transport.calls.length, 1, 'only npm was contacted');
   const offList = await upstreamSearch(['retry queue'], { lookup: publicLookup(), transport: neverCalled(), allowHosts: ['github.com'] });
   assert.deepEqual(offList.map((entry) => entry.error), ['blocked_destination', 'blocked_destination', 'blocked_destination']);
+});
+
+// --- upstreamReleases ---
+
+test('releases: published ones only, newest first, through the guarded GET', async () => {
+  const transport = fakeTransport((url) => {
+    assert.equal(url.href, 'https://api.github.com/repos/ai-timon/timon/releases?per_page=5');
+    return { body: JSON.stringify([
+      { tag_name: 'v0.1.12', name: 'v0.1.12', published_at: '2026-11-28T21:14:47Z', html_url: 'https://github.com/ai-timon/timon/releases/tag/v0.1.12' },
+      { tag_name: 'v0.1.14-rc', published_at: '2026-12-02T10:00:00Z', html_url: 'https://github.com/x', prerelease: true },
+      { tag_name: 'v0.1.15', published_at: '2026-12-03T10:00:00Z', html_url: 'https://github.com/y', draft: true },
+      { tag_name: 'v0.1.13', name: '', published_at: '2026-12-01T16:18:35Z', html_url: 'https://github.com/ai-timon/timon/releases/tag/v0.1.13' },
+      { name: 'no tag' },
+    ]) };
+  });
+  const read = await upstreamReleases('ai-timon/timon', { lookup: publicLookup(), transport });
+  assert.ok(!('error' in read));
+  assert.deepEqual(read.releases.map((r) => [r.tag, r.name]), [['v0.1.13', 'v0.1.13'], ['v0.1.12', 'v0.1.12']]);
+  assert.equal(transport.calls.length, 1);
+  assert.equal(transport.calls[0]!.headers.authorization, undefined, 'no credentials are sent');
+});
+
+test('releases: a repository name that could change the path is refused before any request', async () => {
+  for (const bad of ['../etc', 'a/b/c', 'a/..', 'a', 'a b/c', 'a/b?x=1', 'evil.example/x/y']) {
+    assert.equal(validRepo(bad), false, bad);
+    const read = await upstreamReleases(bad, { lookup: publicLookup(), transport: neverCalled() });
+    assert.deepEqual(read, { repo: bad, error: 'blocked_destination' });
+  }
+  assert.equal(validRepo('anthropics/claude-code'), true);
+});
+
+test('releases: an HTTP error or a body that is not a list is an error, never an empty list', async () => {
+  const limited = fakeTransport(() => ({ status: 403, headers: { 'x-ratelimit-remaining': '0' }, body: '{}' }));
+  const a = await upstreamReleases('ai-timon/timon', { lookup: publicLookup(), transport: limited });
+  assert.ok('error' in a);
+  const notList = fakeTransport(() => ({ body: '{"message":"Not Found"}' }));
+  const b = await upstreamReleases('ai-timon/timon', { lookup: publicLookup(), transport: notList });
+  assert.deepEqual(b, { repo: 'ai-timon/timon', error: 'invalid_response' });
 });

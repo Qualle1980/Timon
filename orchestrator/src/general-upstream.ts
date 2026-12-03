@@ -420,3 +420,49 @@ export async function upstreamSearch(queries: string[], deps: UpstreamDeps = {})
   }
   return out;
 }
+
+// --- upstreamReleases ---
+
+/** `owner/repo` as GitHub spells it: nothing that could change the path or the host. */
+const REPO_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})\/[A-Za-z0-9._-]{1,100}$/;
+
+export function validRepo(value: string): boolean {
+  return REPO_RE.test(value) && !value.includes('..');
+}
+
+export type UpstreamRelease = { tag: string; name: string; publishedAt: string; url: string };
+export type UpstreamReleasesResult =
+  | { repo: string; releases: UpstreamRelease[] }
+  | { repo: string; error: UpstreamSearchError };
+
+/**
+ * The latest published releases of one GitHub repository (drafts and pre-releases left
+ * out), newest first, through the same guarded GET as the searches. No token: the
+ * anonymous limit (60 requests an hour) is ample for one read per briefing.
+ */
+export async function upstreamReleases(repo: string, deps: UpstreamDeps = {}): Promise<UpstreamReleasesResult> {
+  if (!validRepo(repo)) return { repo, error: 'blocked_destination' };
+  const result = await guardedGet(`https://api.github.com/repos/${repo}/releases?per_page=5`, deps);
+  if (result.kind !== 'ok') {
+    return { repo, error: result.kind === 'blocked_destination' ? 'blocked_destination' : result.kind === 'limit' ? 'limit_exceeded' : 'network_error' };
+  }
+  if (result.status < 200 || result.status >= 300) return { repo, error: classifyHttpError('github-repos', result.status, result.headers) };
+  let json: unknown;
+  try { json = JSON.parse(result.body.toString('utf8')); } catch { return { repo, error: 'invalid_response' }; }
+  if (!Array.isArray(json)) return { repo, error: 'invalid_response' };
+  const releases: UpstreamRelease[] = [];
+  for (const raw of json) {
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as Record<string, unknown>;
+    if (r.draft === true || r.prerelease === true) continue;
+    if (typeof r.tag_name !== 'string' || typeof r.published_at !== 'string' || typeof r.html_url !== 'string') continue;
+    releases.push({
+      tag: r.tag_name.slice(0, 100),
+      name: (typeof r.name === 'string' && r.name ? r.name : r.tag_name).slice(0, 200),
+      publishedAt: r.published_at,
+      url: r.html_url,
+    });
+  }
+  releases.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
+  return { repo, releases };
+}
