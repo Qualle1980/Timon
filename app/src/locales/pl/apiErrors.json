@@ -1,5 +1,6 @@
 {
   "apiErrors": {
+    "lessons_not_person": "Tylko zalogowana osoba może czytać to, czego się nauczono.",
     "unknown": "Coś poszło nie tak.",
     "http_status": "HTTP {status}",
     "module_unavailable": "Ta funkcja nie jest dostępna w tej instalacji: obsługujący ją moduł jest wyłączony lub niezainstalowany.",

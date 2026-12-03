@@ -16,6 +16,17 @@
       "centerZone": "控制台中央区域",
       "leftRail": "控制台左侧栏",
       "rightRail": "控制台右侧栏"
+    },
+    "lessons": {
+      "title": "学习",
+      "off": "学习已关闭。请在设置的记忆、课程候选中打开。",
+      "empty": "还没有学到任何内容。",
+      "unreadable": "无法读取学习内容。",
+      "counts": "{count} 节课，{observed} 已观察，{verified} 已核实",
+      "rules": "{count} 条规则",
+      "modelCalls": "今天的模型调用：{used} / {cap}",
+      "queue": "失败的学习：{failed}。等待中：{queued}。",
+      "ruleLine": "{advice}。见过 {count} 次，最近一次在 {when}。"
     }
   }
 }

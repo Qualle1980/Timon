@@ -2333,6 +2333,10 @@
     "topbarCenterWidgets": "Milieu de la barre du haut"
   },
   "widgetCatalog": {
+    "lessons": {
+      "title": "Apprentissage",
+      "description": "Ce que Timon a appris : leçons, règles, appels du modèle aujourd'hui, et les passages qui ont échoué ou qui attendent."
+    },
     "jobs": {"title": "Chantiers", "description": "Les chantiers Kanban qui atterrissent par une pull request, rangés par ce qu'ils attendent : état, contrôles, et aperçu du diff avant le push."},
     "botsRail": {
       "title": "TIMs",

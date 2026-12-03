@@ -2499,6 +2499,10 @@
     "topbarCenterWidgets": "Środek górnego paska"
   },
   "widgetCatalog": {
+    "lessons": {
+      "title": "Uczenie",
+      "description": "Czego Timon się nauczył: lekcje, reguły, dzisiejsze wywołania modelu oraz przebiegi, które się nie udały lub czekają."
+    },
     "botsRail": {
       "title": "TIMs",
       "description": "Twoje TIM-y pogrupowane według zespołów: wybierz jednego, aby otworzyć jego czat."

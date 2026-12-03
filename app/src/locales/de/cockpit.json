@@ -57,6 +57,17 @@
         "upstream": "Neue Versionen",
         "vault": "Neue Vault-Notizen"
       }
+    },
+    "lessons": {
+      "title": "Lernen",
+      "off": "Lernen ist aus. Schalte es in den Einstellungen unter Memory, Lektionskandidaten, ein.",
+      "empty": "Noch nichts gelernt.",
+      "unreadable": "Das Lernen konnte nicht gelesen werden.",
+      "counts": "{count} Lektionen, {observed} beobachtet, {verified} geprüft",
+      "rules": "{count} Regeln",
+      "modelCalls": "Modellaufrufe heute: {used} von {cap}",
+      "queue": "Fehlgeschlagene Läufe: {failed}. Wartende: {queued}.",
+      "ruleLine": "{advice}. {count}-mal gesehen, zuletzt am {when}."
     }
   }
 }

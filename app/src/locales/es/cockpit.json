@@ -21,6 +21,17 @@
       "centerZone": "Centro del Cockpit",
       "leftRail": "Carril izquierdo del Cockpit",
       "rightRail": "Carril derecho del Cockpit"
+    },
+    "lessons": {
+      "title": "Aprendizaje",
+      "off": "El aprendizaje está desactivado. Actívalo en Ajustes, en Memoria, Candidatos de lección.",
+      "empty": "Todavía no se ha aprendido nada.",
+      "unreadable": "No se pudo leer el aprendizaje.",
+      "counts": "{count} lecciones, {observed} observadas, {verified} verificadas",
+      "rules": "{count} reglas",
+      "modelCalls": "Llamadas al modelo hoy: {used} de {cap}",
+      "queue": "Pasadas fallidas: {failed}. En espera: {queued}.",
+      "ruleLine": "{advice}. Vista {count} veces, por última vez el {when}."
     }
   }
 }

@@ -52,6 +52,17 @@
         "upstream": "New releases",
         "vault": "New vault notes"
       }
+    },
+    "lessons": {
+      "title": "Learning",
+      "off": "Learning is off. Switch it on in Settings, under Memory, Lesson candidates.",
+      "empty": "Nothing learned yet.",
+      "unreadable": "Learning could not be read.",
+      "counts": "{count} lessons, {observed} observed, {verified} verified",
+      "rules": "{count} rules",
+      "modelCalls": "Model calls today: {used} of {cap}",
+      "queue": "Failed runs: {failed}. Waiting: {queued}.",
+      "ruleLine": "{advice}. Seen {count} times, last on {when}."
     }
   }
 }

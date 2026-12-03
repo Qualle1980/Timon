@@ -2499,6 +2499,10 @@
     "topbarCenterWidgets": "상단 바 가운데"
   },
   "widgetCatalog": {
+    "lessons": {
+      "title": "학습",
+      "description": "Timon이 배운 내용입니다. 레슨, 규칙, 오늘의 모델 호출, 실패했거나 대기 중인 실행."
+    },
     "botsRail": {
       "title": "TIMs",
       "description": "팀별로 묶은 TIM입니다. 하나를 고르면 채팅이 열립니다."

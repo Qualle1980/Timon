@@ -21,6 +21,17 @@
       "centerZone": "Midden van de cockpit",
       "leftRail": "Linkerbalk van de cockpit",
       "rightRail": "Rechterbalk van de cockpit"
+    },
+    "lessons": {
+      "title": "Leren",
+      "off": "Leren staat uit. Zet het aan in Instellingen, onder Geheugen, Leskandidaten.",
+      "empty": "Nog niets geleerd.",
+      "unreadable": "Leren kon niet worden gelezen.",
+      "counts": "{count} lessen, {observed} waargenomen, {verified} geverifieerd",
+      "rules": "{count} regels",
+      "modelCalls": "Modellaanroepen vandaag: {used} van {cap}",
+      "queue": "Mislukte runs: {failed}. Wachtend: {queued}.",
+      "ruleLine": "{advice}. {count} keer gezien, voor het laatst op {when}."
     }
   }
 }

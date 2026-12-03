@@ -1,0 +1,67 @@
+/**
+ * The Learning tile shows the daemon's counts, one sentence when learning is
+ * off, and one sentence when nothing has been stored.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { setLocale } from '@/lib/i18n';
+import { LessonsPanel, type LessonSummary } from './lessons-widget';
+
+setLocale('en');
+
+function summary(over: Partial<LessonSummary> = {}): LessonSummary {
+  return {
+    enabled: true,
+    lessons: 0,
+    observed: 0,
+    verified: 0,
+    rules: 0,
+    modelCallsToday: 0,
+    modelCallCap: 10,
+    failed: 0,
+    queued: 0,
+    recentRules: [],
+    ...over,
+  };
+}
+
+function html(summaryValue: LessonSummary): string {
+  return renderToStaticMarkup(React.createElement(LessonsPanel, { summary: summaryValue, failed: false }));
+}
+
+test('learning off is one sentence, even when rows exist', () => {
+  const text = html(summary({ enabled: false, lessons: 4, observed: 3, verified: 1 }));
+  assert.match(text, /Learning is off/);
+  assert.doesNotMatch(text, /4 lessons/);
+  assert.doesNotMatch(text, /Nothing learned yet/);
+});
+
+test('empty data says nothing learned yet, with no zero table', () => {
+  const text = html(summary());
+  assert.match(text, /Nothing learned yet/);
+  assert.doesNotMatch(text, /0 lessons/);
+  assert.doesNotMatch(text, /Model calls today/);
+});
+
+test('the stored counts and the latest rules are shown', () => {
+  const text = html(summary({
+    lessons: 4,
+    observed: 3,
+    verified: 1,
+    rules: 6,
+    modelCallsToday: 4,
+    modelCallCap: 7,
+    failed: 1,
+    queued: 2,
+    recentRules: [{ advice: 'Take the lock first', count: 3, lastSeen: Date.UTC(2026, 11, 3) }],
+  }));
+  assert.match(text, /4 lessons, 3 observed, 1 verified/);
+  assert.match(text, /6 rules/);
+  assert.match(text, /Model calls today: 4 of 7/);
+  assert.match(text, /Failed runs: 1/);
+  assert.match(text, /Waiting: 2/);
+  assert.match(text, /Take the lock first/);
+  assert.match(text, /Seen 3 times, last on 2026-12-03/);
+});

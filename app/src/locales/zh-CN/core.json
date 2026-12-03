@@ -2561,6 +2561,10 @@
     "topbarCenterWidgets": "顶部栏中央"
   },
   "widgetCatalog": {
+    "lessons": {
+      "title": "学习",
+      "description": "Timon 已学到的内容：课程、规则、今天的模型调用，以及失败或等待中的学习。"
+    },
     "botsRail": {
       "title": "TIMs",
       "description": "按团队分组显示你的 TIM；选择一个即可打开聊天。"

@@ -21,6 +21,17 @@
       "centerZone": "Środek kokpitu",
       "leftRail": "Lewa szyna kokpitu",
       "rightRail": "Prawa szyna kokpitu"
+    },
+    "lessons": {
+      "title": "Uczenie",
+      "off": "Uczenie jest wyłączone. Włącz je w Ustawieniach, w Pamięci, Kandydaci lekcji.",
+      "empty": "Jeszcze niczego nie nauczono.",
+      "unreadable": "Nie udało się odczytać uczenia.",
+      "counts": "{count} lekcje, {observed} zaobserwowane, {verified} zweryfikowane",
+      "rules": "{count} reguły",
+      "modelCalls": "Wywołania modelu dziś: {used} z {cap}",
+      "queue": "Nieudane przebiegi: {failed}. Oczekujące: {queued}.",
+      "ruleLine": "{advice}. Widziane {count} razy, ostatnio {when}."
     }
   }
 }

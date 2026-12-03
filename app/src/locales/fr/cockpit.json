@@ -52,6 +52,17 @@
         "upstream": "Nouvelles versions",
         "vault": "Nouvelles notes du coffre"
       }
+    },
+    "lessons": {
+      "title": "Apprentissage",
+      "off": "L'apprentissage est désactivé. Activez-le dans les réglages, sous Mémoire, Candidats de leçon.",
+      "empty": "Rien n'a encore été appris.",
+      "unreadable": "L'apprentissage n'a pas pu être lu.",
+      "counts": "{count} leçons, {observed} observées, {verified} vérifiées",
+      "rules": "{count} règles",
+      "modelCalls": "Appels du modèle aujourd'hui : {used} sur {cap}",
+      "queue": "Passages échoués : {failed}. En attente : {queued}.",
+      "ruleLine": "{advice}. Vu {count} fois, pour la dernière fois le {when}."
     }
   }
 }

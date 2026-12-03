@@ -2499,6 +2499,10 @@
     "topbarCenterWidgets": "Centro della barra superiore"
   },
   "widgetCatalog": {
+    "lessons": {
+      "title": "Apprendimento",
+      "description": "Ciò che Timon ha imparato: lezioni, regole, chiamate al modello di oggi e passaggi falliti o in attesa."
+    },
     "botsRail": {
       "title": "TIMs",
       "description": "I tuoi TIM, raggruppati per team: sceglierne uno apre la sua chat."

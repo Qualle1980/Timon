@@ -11,6 +11,7 @@ import type { BundledClientPlugin } from './types';
 
 // Loaded on demand (docs/BUNDLE-SIZE.md): statically imported, every page of the app paid for it.
 const BriefingWidget = dynamic(() => import('./general/briefing-widget').then((m) => m.BriefingWidget), { ssr: false });
+const LessonsWidget = dynamic(() => import('./general/lessons-widget').then((m) => m.LessonsWidget), { ssr: false });
 const GeneralCockpit = dynamic(() => import('./general/general-cockpit').then((m) => m.GeneralCockpit), { ssr: false });
 
 /**
@@ -34,6 +35,18 @@ export const generalClient: BundledClientPlugin = {
         frame: 'none',
       },
       Component: BriefingWidget,
+    });
+    // What learning has stored (`lesson-summary.ts`): waiting in the palette, the person places it.
+    registerWidget(ctx, {
+      key: 'lessons',
+      widget: {
+        title: t('widgetCatalog.lessons.title'), icon: widgetPicto('lessons'), description: t('widgetCatalog.lessons.description'),
+        zone: 'gauche',
+        height: 320,
+        minHeight: 160,
+        frame: 'none',
+      },
+      Component: LessonsWidget,
     });
   },
 };

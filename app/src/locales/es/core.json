@@ -2499,6 +2499,10 @@
     "topbarCenterWidgets": "Centro de la barra superior"
   },
   "widgetCatalog": {
+    "lessons": {
+      "title": "Aprendizaje",
+      "description": "Lo que Timon ha aprendido: lecciones, reglas, llamadas al modelo de hoy y pasadas que fallaron o esperan."
+    },
     "botsRail": {
       "title": "TIMs",
       "description": "Tus TIMs, agrupados por equipo: elige uno para abrir su chat."

@@ -21,6 +21,17 @@
       "centerZone": "콕핏 가운데",
       "leftRail": "콕핏 왼쪽 레일",
       "rightRail": "콕핏 오른쪽 레일"
+    },
+    "lessons": {
+      "title": "학습",
+      "off": "학습이 꺼져 있습니다. 설정의 메모리, 레슨 후보에서 켜세요.",
+      "empty": "아직 배운 것이 없습니다.",
+      "unreadable": "학습을 읽지 못했습니다.",
+      "counts": "레슨 {count}, 관찰 {observed}, 확인 {verified}",
+      "rules": "규칙 {count}",
+      "modelCalls": "오늘 모델 호출: {used} / {cap}",
+      "queue": "실패한 실행: {failed}. 대기: {queued}.",
+      "ruleLine": "{advice}. {count}번 봤고, 마지막은 {when}입니다."
     }
   }
 }

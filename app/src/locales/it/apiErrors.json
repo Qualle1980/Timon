@@ -1,5 +1,6 @@
 {
   "apiErrors": {
+    "lessons_not_person": "Solo la persona che ha effettuato l'accesso può leggere ciò che è stato imparato.",
     "unknown": "Qualcosa è andato storto.",
     "http_status": "HTTP {status}",
     "module_unavailable": "Questa funzione non è disponibile su questa installazione: il modulo che la fornisce è disattivato o non installato.",
