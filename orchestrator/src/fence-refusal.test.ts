@@ -125,7 +125,8 @@ test('the structured refusal: Timon home and credentials are never grantable, th
   const configRefusal = fenceRefusal({ ...base, path: join(TH, 'timon.config.json'), access: 'read' });
   assert.equal(configRefusal.kept, true);
   const config = fenceRefusalMessage(configRefusal);
-  assert.match(config, /read ~\/\.timon\/timon\.config\.json/);
+  // The path is shown with the host's separator: `\` on Windows.
+  assert.match(config, /read ~[\\/]\.timon[\\/]timon\.config\.json/);
   assert.match(config, /keeps Timon's own files/);
   assert.doesNotMatch(config, /defect of Timon|Off/, 'never offers to turn the fence off');
   assert.equal(fenceRefusal({ ...base, path: join(TH, 'timon.config.json.bak-1'), access: 'read' }).kept, true, 'a copy a prefix catches');
