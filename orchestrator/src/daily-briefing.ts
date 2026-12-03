@@ -93,7 +93,7 @@ export const defaultBriefingSources: BriefingSources = {
   },
   async projects(_since, now) {
     const from = now - BRIEFING_COMMIT_WINDOW_MS;
-    const active: { slug: string; commits: number; last: number; subject: string }[] = [];
+    const active: { slug: string; commits: string; last: number; subject: string }[] = [];
     for (const slug of listProjects()) {
       const cwd = dbApi.getProjectRow(slug)?.cwd;
       if (!cwd) continue;
@@ -101,7 +101,9 @@ export const defaultBriefingSources: BriefingSources = {
       if (!log.ok) continue;
       const recent = log.commits.filter((c) => c.ts >= from);
       const newest = recent[0];
-      if (newest) active.push({ slug, commits: recent.length, last: newest.ts, subject: newest.subject });
+      // Every commit read is recent and the log stopped at its limit: there are more than counted.
+      const more = log.truncated && recent.length === log.commits.length;
+      if (newest) active.push({ slug, commits: `${recent.length}${more ? '+' : ''}`, last: newest.ts, subject: newest.subject });
     }
     active.sort((a, b) => b.last - a.last);
     return capped(active.map((p) => `${p.slug}: ${p.commits} commit(s), last "${p.subject}"`));
