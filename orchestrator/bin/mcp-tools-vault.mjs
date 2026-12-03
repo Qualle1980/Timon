@@ -11,10 +11,12 @@ export const tools = [
     name: 'vault_search',
     title: 'Search the Obsidian vault',
     description:
-      'Searches the notes of the configured Obsidian vault. Results are ranked: notes matching more of the words, in the title ' +
-      'or headings, come first; a note does not need every word. Notes use their own words, which you do not know: when ' +
-      'nothing or nothing fitting comes back, search again with other words, or pass up to 3 `alternatives` at once ' +
-      '(synonyms, the technical term, English and German, a shorter question); the lists are merged. Returns at most `limit` hits ' +
+      'Searches the notes of the configured Obsidian vault. Search with 2 to 4 key words, not a sentence: a note is found ' +
+      'when most of the words occur in it, so filler words make it miss. Correct typos and turn what they mean ' +
+      'into the words a note would use before you search. Pass up to 3 `alternatives`, each again 2 to 4 key words: the ' +
+      'technical term, the English and the German word, a synonym; the lists are merged. When nothing fitting comes back, ' +
+      'search again with other key words before you say the vault holds nothing. Results are ranked: notes matching more ' +
+      'of the words, in the title or headings, come first. Returns at most `limit` hits ' +
       '(default 8, max 50), each with its path, an excerpt and a `trust` status: `person` = written or edited outside Timon ' +
       '(no proof a person checked it), `agent-approved` = last written by an agent proposal a person approved, ' +
       '`agent` = written by an agent or by Timon itself and reviewed by nobody: unverified, check it before you rely on it ' +
@@ -23,10 +25,10 @@ export const tools = [
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Search words.' },
+        query: { type: 'string', description: '2 to 4 key words, typos corrected; not a sentence.' },
         alternatives: {
           type: 'array', items: { type: 'string' }, maxItems: 3,
-          description: 'Up to 3 rephrasings of the same question in other words; hits found by several rank higher.',
+          description: 'Up to 3 rephrasings, each 2 to 4 key words in other words (technical term, English, German, synonym); hits found by several rank higher.',
         },
         limit: { type: 'number', description: 'Max hits (default 8, max 50).' },
       },

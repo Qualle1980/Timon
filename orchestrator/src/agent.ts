@@ -1214,7 +1214,8 @@ const VAULT_NOTE_SECTIONS = 'Symptom, Ursache, Lösung, Geprüft durch'; // fren
 export function vaultSection(vault: string): string {
   return `- **Knowledge vault**: \`${vault}\` (markdown notes: decisions, project history, known pitfalls).
   Search it before improvising on a subject. Prefer a vault search tool if you have one
-  (\`vault_search\` with 2–4 exact words such as an error text or a file name; every word must match),
+  (\`vault_search\` with 2–4 key words, typos corrected, not a sentence; most of them must occur, so
+  when nothing fits, search again with other key words or \`alternatives\`: the technical term, English, German),
   \`grep\` for an exact term, \`Read\` only on notes already identified. Never read the vault whole.
   Once a fix is verified (test, CI, merge), keep the lesson: \`vault_propose\` ONE note under
   \`Fehler/<3-7-search-words>.md\` with a first line \`Kurz: … Stichworte: …\` and the sections
