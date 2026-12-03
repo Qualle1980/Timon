@@ -284,5 +284,47 @@
       "50-Rewrite/linen-roll.md"
     ],
     "note": "question uses body words, not the title"
+  },
+  {
+    "id": "typo-transpose",
+    "group": "typo",
+    "query": "qelovrnixab",
+    "expect": ["70-Typo/qelvornixab.md"],
+    "note": "two adjacent letters swapped"
+  },
+  {
+    "id": "typo-missing",
+    "group": "typo",
+    "query": "vximporttmon",
+    "expect": ["70-Typo/vximporttimon.md"],
+    "note": "one letter left out"
+  },
+  {
+    "id": "typo-double",
+    "group": "typo",
+    "query": "bronntiquill",
+    "expect": ["70-Typo/brontiquill.md"],
+    "note": "one letter typed twice"
+  },
+  {
+    "id": "typo-umlaut",
+    "group": "typo",
+    "query": "Verküpfung",
+    "expect": ["70-Typo/verknuepfung.md"],
+    "note": "umlaut word with one letter left out"
+  },
+  {
+    "id": "typo-identifier",
+    "group": "typo",
+    "query": "zibbleqorv_zorvexrta",
+    "expect": ["70-Typo/zorvextra.md"],
+    "note": "one piece of an underscore identifier is swapped"
+  },
+  {
+    "id": "typo-destroyed",
+    "group": "typo",
+    "query": "vxdestoryed",
+    "expect": ["70-Typo/vxdestroyed.md"],
+    "note": "two adjacent letters swapped inside a longer token"
   }
 ]

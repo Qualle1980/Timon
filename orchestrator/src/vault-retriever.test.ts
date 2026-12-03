@@ -17,6 +17,8 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { performance } from 'node:perf_hooks';
+
 import { vaultIndexFile } from './vault-index.js';
 import {
   type RankInput,
@@ -25,6 +27,7 @@ import {
   type VaultSearchVariant,
   createVaultRetriever,
   effectiveTier,
+  prepareSearchVocabulary,
   rankScore,
 } from './vault-retriever.js';
 
@@ -433,4 +436,148 @@ test('a corrupt index falls back to scan and says so', () => {
     broken.retriever.close();
     plain.retriever.close();
   }
+});
+
+test('a typo is an alternative and an exact word is not rewritten', () => {
+  const root = rootDir();
+  writeNote(root, 'exact.md', '# Importtimon\nimporttimon\n');
+  writeNote(root, 'decoy.md', '# Near\nimporttiman\nimporttiman\n');
+  writeNote(root, 'stream.md', '# Stream\nERR_STREAM_DESTROYED\n');
+  writeNote(root, 'reply.md', '# Reply\nresponse\n');
+  writeNote(root, 'used.md', '# Used\nconsumed\n');
+  writeNote(root, 'link.md', '# Link\nVerknüpfung\n');
+  writeNote(root, 'ident.md', '# Ident\nimport_timon\n');
+  const { retriever } = openRetriever(root, 'index');
+  try {
+    const exact = retriever.search('importtimon', { fresh: true });
+    assert.equal(exact.hits[0]?.path, 'exact.md');
+    assert.equal(exact.hits.some((hit) => hit.path === 'decoy.md'), false);
+    assert.equal(exact.corrections, undefined);
+
+    const missing = retriever.search('importtmon');
+    assert.equal(missing.hits[0]?.path, 'exact.md');
+    // importtiman is one edit further and still inside the limit of two.
+    assert.deepEqual(missing.corrections, [{ from: 'importtmon', to: ['importtimon', 'importtiman'] }]);
+
+    const swapped = retriever.search('ERR_STREAM_DESTORYED');
+    assert.equal(swapped.hits[0]?.path, 'stream.md');
+    assert.deepEqual(swapped.corrections, [{ from: 'destoryed', to: ['destroyed'] }]);
+
+    const doubled = retriever.search('respponse');
+    assert.equal(doubled.hits[0]?.path, 'reply.md');
+    assert.deepEqual(doubled.corrections, [{ from: 'respponse', to: ['response'] }]);
+
+    const transposed = retriever.search('cosnumed');
+    assert.equal(transposed.hits[0]?.path, 'used.md');
+    assert.deepEqual(transposed.corrections, [{ from: 'cosnumed', to: ['consumed'] }]);
+
+    const umlaut = retriever.search('Verküpfung');
+    assert.equal(umlaut.hits[0]?.path, 'link.md');
+    assert.deepEqual(umlaut.corrections, [{ from: 'verkuepfung', to: ['verknuepfung'] }]);
+
+    const ident = retriever.search('import_tmon');
+    assert.equal(ident.hits[0]?.path, 'ident.md');
+    assert.deepEqual(ident.corrections, [{ from: 'tmon', to: ['timon'] }]);
+  } finally {
+    retriever.close();
+  }
+});
+
+test('short words, numbers, versions and hex strings are not corrected', () => {
+  const root = rootDir();
+  writeNote(root, 'note.md', '# Note\ncar 20242 abcdef1234567891 beta2\n');
+  const { retriever } = openRetriever(root, 'index');
+  try {
+    for (const query of ['cat', '20241', 'abcdef1234567890', '1.2.3-beta1', 'v2']) {
+      const result = retriever.search(query, { fresh: true });
+      assert.equal(result.hits.length, 0, query);
+      assert.equal(result.corrections, undefined, query);
+    }
+  } finally {
+    retriever.close();
+  }
+});
+
+test('correction order is stable and a changed note reloads the vocabulary', () => {
+  const ordered = rootDir();
+  writeNote(ordered, 'a.md', '# A\nhousa\n');
+  writeNote(ordered, 'b.md', '# B\nhousa\n');
+  writeNote(ordered, 'c.md', '# C\nhouxe\n');
+  writeNote(ordered, 'd.md', '# D\nhousx\n');
+  const first = openRetriever(ordered, 'index');
+  try {
+    const once = first.retriever.search('house', { fresh: true });
+    const twice = first.retriever.search('house', { fresh: true });
+    assert.deepEqual(once.corrections, [{ from: 'house', to: ['housa', 'housx'] }]);
+    assert.deepEqual(twice.corrections, once.corrections);
+    assert.deepEqual(once.hits.map((hit) => hit.path).sort(), ['a.md', 'b.md', 'd.md']);
+  } finally {
+    first.retriever.close();
+  }
+
+  const growing = rootDir();
+  writeNote(growing, 'a.md', '# A\nimporttimon\n');
+  const { retriever } = openRetriever(growing, 'index');
+  try {
+    // Adjacent swap of t and o. The pair oe would collapse while folding, so this
+    // spelling is the one the vocabulary actually sees.
+    const before = retriever.search('zephyrsotne', { fresh: true });
+    assert.equal(before.hits.length, 0);
+    assert.equal(before.corrections, undefined);
+    writeNote(growing, 'b.md', '# B\nzephyrstone\n');
+    const after = retriever.search('zephyrsotne', { fresh: true });
+    assert.equal(after.hits[0]?.path, 'b.md');
+    assert.deepEqual(after.corrections, [{ from: 'zephyrsotne', to: ['zephyrstone'] }]);
+  } finally {
+    retriever.close();
+  }
+});
+
+test('a corrected word stays one group and scan does not correct', () => {
+  const root = rootDir();
+  writeNote(root, 'both.md', '# Both\nalpha importtimon\n');
+  writeNote(root, 'only.md', '# Only\nimporttimon\n');
+  const index = openRetriever(root, 'index');
+  const scan = openRetriever(root, 'scan');
+  try {
+    const hit = index.retriever.search('alpha importtmon', { fresh: true });
+    assert.equal(hit.stage, 'all-terms');
+    assert.deepEqual(hit.hits.map((row) => row.path), ['both.md']);
+    const plain = scan.retriever.search('importtmon');
+    assert.equal(plain.hits.length, 0);
+    assert.equal(plain.corrections, undefined);
+    assert.equal('corrections' in plain, false);
+  } finally {
+    index.retriever.close();
+    scan.retriever.close();
+  }
+});
+
+test('typo candidates stay under 20 ms for 100000 terms', () => {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const entries: { term: string; doc: number }[] = [];
+  for (let i = 0; i < 100_000; i++) {
+    const len = 8 + (i % 5);
+    let n = i + 1;
+    let term = '';
+    for (let k = 0; k < len; k++) {
+      term += alphabet[n % 36] ?? 'a';
+      n = Math.floor(n / 36);
+    }
+    entries.push({ term, doc: (i % 20) + 1 });
+  }
+  entries.push({ term: 'importtimon', doc: 4 });
+  const vocab = prepareSearchVocabulary(entries);
+  vocab.candidates('importtmon');
+  let worst = 0;
+  let got: readonly string[] = [];
+  for (let round = 0; round < 5; round++) {
+    const started = performance.now();
+    got = vocab.candidates('importtmon');
+    const ms = performance.now() - started;
+    if (ms > worst) worst = ms;
+  }
+  console.log(`typo-candidates ms=${worst.toFixed(3)}`);
+  assert.deepEqual(got, ['importtimon']);
+  assert.ok(worst < 20, `correction took ${worst} ms`);
 });
