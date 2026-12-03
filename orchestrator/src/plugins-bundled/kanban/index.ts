@@ -30,6 +30,7 @@ import { registerPrRoutes } from './pr-routes.js';
 import { registerExternalPrRoutes } from './external-pr-routes.js';
 import { watchReviewMissions } from '../../external-pr-review.js';
 import { watchTaskExperience } from '../../experience.js';
+import { watchLessons } from '../../lessons.js';
 import { watchPullRequestPages } from '../../pull-request-page.js';
 import { registerLandingRoutes } from './landing-routes.js';
 import { registerForgeProposalRoutes } from './forge-proposal-routes.js';
@@ -96,6 +97,8 @@ export function apply(ctx: Context): void {
   ctx.effect(() => watchReviewMissions());
   // One experience row per blocked run; a DONE run is recorded by the task chain.
   ctx.effect(() => watchTaskExperience());
+  // One lesson candidate per failed or sent-back run, off unless TIMON_LESSONS_ENABLED is set.
+  ctx.effect(() => watchLessons());
   // An imported idea declined, duplicated or short of details: its issue's
   // answer (and closing) wait for a person in the "Publish on GitHub" window.
   ctx.effect(() => watchIssueOutcomes());
