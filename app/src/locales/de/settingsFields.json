@@ -345,15 +345,19 @@
     },
     "TIMON_LESSONS_ENABLED": {
       "label": "Lektions-Kandidaten aus Aufgaben-Ereignissen",
-      "description": "Wenn eine Aufgabe scheitert, wenn eine gescheiterte Aufgabe in einem späteren Versuch gelingt oder wenn eine Person eine Aufgabe mit Begründung zurückschickt, legt Timon einen Lektions-Kandidaten als Notiz im Vault-Eingang ab (90-Inbox/TIMON). Jede Notiz nennt ihren Beleg (Aufgabe, Mission, Commit) und beginnt als beobachtet; nur ein Commit, den Timon selbst aufgezeichnet und im Repository gefunden hat, macht sie geprüft. Braucht einen konfigurierten Vault. Aus (Standard) = es wird nichts gespeichert."
+      "description": "Wenn eine Aufgabe mit einem Fehler endet, wenn ein Review Änderungen verlangt, wenn eine Person eine Aufgabe mit Begründung zurückschickt oder wenn eine Aufgabe danach gelingt, legt Timon einen Lektions-Kandidaten als Notiz im Vault-Eingang ab (90-Inbox/TIMON). Es zählt nur ein echter Fehler (Absturz, Zeitüberschreitung, rote Prüfung, Review mit Änderungswunsch, Korrektur durch eine Person), nicht eine Aufgabe, die auf eine Entscheidung wartet. Jede Notiz nennt ihren Beleg (Aufgabe, Review, Mission, Commit); ein Review-Befund oder ein Commit, den Timon selbst aufgezeichnet und im Repository gefunden hat, macht sie geprüft. Ein Fehler, der ein zweites Mal aufgezeichnet wird, egal in welchem Projekt, wird zur Regel; eine Korrektur durch eine Person sofort. Braucht einen konfigurierten Vault. Aus (Standard) = es wird nichts gespeichert."
     },
     "TIMON_LESSONS_MODEL": {
       "label": "Lektionsmodell",
-      "description": "Kleines Modell, das nach einer gescheiterten Aufgabe oder einem späteren gelungenen Versuch die Lektion formuliert. Es läuft nur, solange der Grund lesson_draft bei den Hintergrund-Modellaufrufen erlaubt ist; ohne ihn speichert ein bloßer Fehlschlag keine Notiz, und die anderen Ereignisse speichern nur die aufgezeichneten Fakten."
+      "description": "Kleines Modell, das nach einer gescheiterten Aufgabe oder einem späteren gelungenen Versuch die Lektion formuliert. Es darf auch die Art des Fehlers benennen, damit derselbe Fehler unter anderen Worten wiedererkannt wird. Es läuft nur, solange der Grund lesson_draft bei den Hintergrund-Modellaufrufen erlaubt ist; ohne ihn enthält eine Notiz nur die aufgezeichneten Fakten."
     },
     "TIMON_LESSONS_DAILY_MODEL_CALLS": {
       "label": "Lektions-Modellaufrufe pro Tag",
       "description": "Höchstzahl der Modellaufrufe, die Lektions-Kandidaten an einem Tag (UTC) starten dürfen. 0 = nie ein Modell."
+    },
+    "TIMON_LESSON_HINTS_ENABLED": {
+      "label": "Bekannte Fehler im Auftrag eines Workers",
+      "description": "Bevor ein Worker eine Aufgabe beginnt, fügt Timon die aufgezeichneten Fehler in die erste Nachricht der Aufgabe ein, als Hinweise markiert: jede Regel (ein mindestens zweimal aufgezeichneter oder von einer Person korrigierter Fehler, egal in welchem Projekt), die zur Art der Aufgabe passt, und bis zu drei geprüfte Lektionen des eigenen Projekts. Ein Hinweis ist keine Erlaubnis und ersetzt nie eine Freigabe. Aus (Standard) = die Nachricht der Aufgabe bleibt unverändert."
     },
     "TIMON_MEMORY_SYNTH_ENABLED": {
       "label": "Nächtliche Synthese aktiviert",

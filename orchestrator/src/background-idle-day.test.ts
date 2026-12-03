@@ -162,8 +162,8 @@ async function idleDay(allowed: readonly Reason[]): Promise<{ launches: number; 
     dbApi.finishMission(chat, 'completed', 0);
     bus.publish({ kind: 'mission_complete', missionId: chat, status: 'completed', exitCode: 0, reason: null });
     await askUnclosedTaskMission(taskMission, async () => { questions += 1; return 'delivered'; });
-    // A task fails on its own: its lesson.
-    dbApi.updateTaskStatus(failingTask, 'BLOCKED', { blockedReason: 'the build failed' });
+    // A task ends on a real error (a spent turn budget is never replayed): its lesson.
+    dbApi.setTaskInterrupted(failingTask, 'turn_budget', 'the build never finished');
     for (let step = 0; step < 48; step += 1) {
       nowMs += 30 * 60_000;
       for (const tick of ticks) tick();

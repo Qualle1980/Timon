@@ -61,6 +61,7 @@ import { execFileHost } from './host/index.js';
 import { integrateMergeMessage } from './worktree.js';
 import { branchWork, correctionUnchanged, outsideGit, reviewBinding, taskRepo } from './code-gate.js';
 import { hookOutcome, observe, runFieldsOf } from './supervision/hooks.js';
+import { noteReviewFindingSafely } from './lessons.js';
 
 const exec = execFileHost;
 const MAX_ITERATIONS = 3;
@@ -526,6 +527,8 @@ async function handleReviewDone(task: TaskRow): Promise<void> {
     throw new Error(`review ${task.id} requested changes but its chain root ${rootId} no longer exists — no iteration can be created`);
   }
   const nextIter = task.iteration + 1;
+  // What the reviewer found is a lesson whatever happens next (a new iteration, or the cap).
+  noteReviewFindingSafely(task.id, parsed.feedback);
 
   if (nextIter > MAX_ITERATIONS) {
     const reason = [

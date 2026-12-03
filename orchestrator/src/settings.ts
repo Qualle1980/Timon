@@ -522,13 +522,16 @@ export const SETTINGS: SettingDef[] = [
     description: "Model that extracts facts at the end of a mission. Deliberately small and fast: the job is simple and fires on every mission." },
   { key: 'TIMON_LESSONS_ENABLED', type: 'bool', default: false, group: 'Memory — capture',
     label: 'Lesson candidates from task events',
-    description: "When a task fails, when a task that failed succeeds on a later attempt, or when a person sends a task back with a reason, Timon stores one lesson candidate as a note in the vault inbox (90-Inbox/TIMON). Each note names its evidence (task, mission, commit) and starts as observed; only a commit Timon recorded itself and found in the repository makes it verified. Needs a configured vault. Off (default) = nothing is stored." },
+    description: "When a task ends on an error, when a review asks for changes, when a person sends a task back with a reason, or when a task succeeds after one of those, Timon stores one lesson candidate as a note in the vault inbox (90-Inbox/TIMON). Only a real error counts (a crash, a timeout, a red check, a review that asked for changes, a correction by a person), not a task that waits for a decision. Each note names its evidence (task, review, mission, commit); a review's finding, or a commit Timon recorded itself and found in the repository, makes it verified. An error recorded a second time, in any project, becomes a rule; a person's correction becomes one at once. Needs a configured vault. Off (default) = nothing is stored." },
   { key: 'TIMON_LESSONS_MODEL', type: 'string', default: 'claude-haiku-4-5-20251001', group: 'Memory — capture',
     label: 'Lesson model',
-    description: "Small model that words a lesson after a failed task or a later successful attempt. It runs only while the reason lesson_draft is allowed in Background model calls; without it a bare failure stores no note, and the other events store the recorded facts only." },
+    description: "Small model that words a lesson after a failed task or a later successful attempt. It may also name the kind of mistake, so that the same mistake is recognised under other words. It runs only while the reason lesson_draft is allowed in Background model calls; without it a note holds the recorded facts only." },
   { key: 'TIMON_LESSONS_DAILY_MODEL_CALLS', type: 'int', default: 10, group: 'Memory — capture',
     min: 0, max: 100, label: 'Lesson model calls per day',
     description: "Most model calls lesson candidates may start in one day (UTC). 0 = never a model." },
+  { key: 'TIMON_LESSON_HINTS_ENABLED', type: 'bool', default: false, group: 'Memory — capture',
+    label: 'Known errors in the task of a worker',
+    description: "Before a worker starts a task, Timon adds the errors it recorded to the task's first message, marked as hints: every rule (an error recorded at least twice, or corrected by a person, in any project) that fits the kind of task, and up to three verified lessons of the task's own project. A hint is no permission and never replaces an approval. Off (default) = the task's message is unchanged." },
 
   // ── Memory: overnight synthesis ───────────────────────────────────────
   { key: 'TIMON_MEMORY_SYNTH_ENABLED', type: 'bool', default: true, group: 'Memory — synthesis',
