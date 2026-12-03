@@ -29,6 +29,7 @@ import {
   type VaultSearchOptions,
   type VaultSearchResultV2,
   type VaultSearchVariant,
+  SEARCH_SYNC_GAP_MS,
   createVaultRetriever,
   effectiveTier,
   linkNeighborScore,
@@ -853,6 +854,26 @@ test('a note deleted after sync disappears from the next search', () => {
     now += 400;
     const after = retriever.search('gonecopper');
     assert.deepEqual(after.hits.map((hit) => hit.path), ['keep.md']);
+  } finally {
+    retriever.close();
+  }
+});
+
+test('a search walks the whole vault at most once a minute, and a new note is found after that', () => {
+  let now = 7_500_000;
+  const root = rootDir();
+  writeNote(root, 'old.md', '# Old\nwalkcopper first\n');
+  const { retriever } = openRetriever(root, 'index', { now: () => now });
+  try {
+    const before = retriever.search('walkcopper', { fresh: true });
+    assert.deepEqual(before.hits.map((hit) => hit.path), ['old.md']);
+    writeNote(root, 'new.md', '# New\nwalkcopper second\n');
+    now += 30_000;
+    const within = retriever.search('walkcopper');
+    assert.deepEqual(within.hits.map((hit) => hit.path), ['old.md'], 'no full walk inside the gap');
+    now += SEARCH_SYNC_GAP_MS;
+    const after = retriever.search('walkcopper');
+    assert.deepEqual(after.hits.map((hit) => hit.path).sort(), ['new.md', 'old.md']);
   } finally {
     retriever.close();
   }

@@ -131,8 +131,11 @@ export interface NoteNeighbor {
 }
 
 export interface VaultIndex {
-  /** Size and mtime against the disk. Skipped when the last run is younger than 2 s, unless `force`. */
-  sync(opts?: { force?: boolean }): SyncReport;
+  /**
+   * Size and mtime against the disk. Skipped when the last run is younger than
+   * `gapMs` (2 s by default), unless `force`.
+   */
+  sync(opts?: { force?: boolean; gapMs?: number }): SyncReport;
   /** Same work, yielding every 200 files so a daemon start does not hold the process. */
   warm(): Promise<SyncReport>;
   query(q: IndexQuery): IndexCandidate[];
@@ -359,8 +362,8 @@ class VaultIndexImpl implements VaultIndex {
     this.db = this.openOrRebuild();
   }
 
-  sync(opts?: { force?: boolean }): SyncReport {
-    return this.syncDatabase(this.handle(), opts?.force ?? false);
+  sync(opts?: { force?: boolean; gapMs?: number }): SyncReport {
+    return this.syncDatabase(this.handle(), opts?.force ?? false, opts?.gapMs ?? SYNC_GAP_MS);
   }
 
   query(q: IndexQuery): IndexCandidate[] {
@@ -563,11 +566,11 @@ class VaultIndexImpl implements VaultIndex {
     }
   }
 
-  private syncDatabase(db: Database.Database, force: boolean): SyncReport {
+  private syncDatabase(db: Database.Database, force: boolean, gapMs: number = SYNC_GAP_MS): SyncReport {
     const started = Date.now();
     const logical = this.clock();
     const last = readLastSync(db);
-    if (!force && last !== null && logical - last < SYNC_GAP_MS) {
+    if (!force && last !== null && logical - last < gapMs) {
       return {
         scanned: 0, added: 0, updated: 0, removed: 0, unchanged: 0,
         skippedLarge: 0, capped: readMeta(db, 'capped') === '1', complete: true, rebuilt: false,

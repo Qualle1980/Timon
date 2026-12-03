@@ -197,6 +197,9 @@ export function effectiveTier(input: RankInput): VaultTier | null {
   return null;
 }
 
+/** How old the last walk of the whole vault may be before a search walks again. */
+export const SEARCH_SYNC_GAP_MS = 60_000;
+
 const LINK_SEED_CAP = 5;
 const LINK_NEIGHBOR_CAP = 5;
 
@@ -344,8 +347,13 @@ class Retriever implements VaultRetriever {
 
   private indexResult(q: string, limit: number, opts: VaultSearchOptions | undefined): VaultSearchResultV2 {
     const index = this.ensureIndex();
+    // A full walk stats every note: on a slow disk that is most of a second, so
+    // an ordinary search runs it at most once a minute. A note already indexed
+    // and edited since is still caught at once: `screen` compares each
+    // candidate's size and modification time. Only a note that is new on disk
+    // waits for the next walk. `fresh` (a note Timon just wrote) walks now.
     if (opts?.fresh) index.sync({ force: true });
-    else index.sync();
+    else index.sync({ gapMs: SEARCH_SYNC_GAP_MS });
     const built = queryTerms(q, this.deps.synonyms, this.searchVocabulary(index));
     const collected = this.collect(index, built.groups);
     this.degraded = false;
