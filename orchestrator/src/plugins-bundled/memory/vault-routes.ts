@@ -14,10 +14,13 @@ import { dbApi } from '../../db.js';
 import { daemonMessage } from '../../daemon-message.js';
 import { createNotification, resolveAnchor } from '../../notifications.js';
 import { userAllows } from '../../users/permissions.js';
+import { readFileSync } from 'node:fs';
 import {
-  VaultError, approveVaultProposal, configuredVaultRoot, getVaultProposal, listVaultProposals,
-  proposeVaultChange, rejectVaultProposal, searchVaultWithAlternatives, type VaultProposal, type VaultProposalStatus,
+  VaultError, approveVaultProposal, clearNoteTier, configuredVaultRoot, confirmedNoteEntries, getVaultProposal,
+  listVaultProposals, proposeVaultChange, recordNoteTier, rejectVaultProposal, resolveVaultNote,
+  searchVaultWithAlternatives, type VaultProposal, type VaultProposalStatus,
 } from '../../vault.js';
+import { forgetCoreCard } from '../../general/core-card.js';
 import { vaultMap } from '../../vault-map.js';
 import { rememberNote } from '../../vault-remember.js';
 import { isGeneralConversation } from '../../general-conversation.js';
@@ -52,6 +55,8 @@ function vaultRefusal(code: string, message: string): { status: number; body: Re
   switch (code) {
     case 'vault_off': return { status: 503, body: apiError('vault_off', message) };
     case 'proposal_not_found': return { status: 404, body: apiError('vault_proposal_not_found', message) };
+    case 'note_not_found': return { status: 404, body: apiError('vault_note_not_found', message) };
+    case 'ledger_unreadable': return { status: 500, body: apiError('vault_ledger_unreadable', message) };
     case 'proposal_stale': return { status: 409, body: apiError('vault_proposal_stale', message) };
     case 'proposal_decided': return { status: 409, body: apiError('vault_proposal_decided', message) };
     case 'vault_changed': return { status: 409, body: apiError('vault_changed', message) };
@@ -91,6 +96,32 @@ function rejectUnlessVaultApprover(req: Request, res: Response): boolean {
   const user = req.auth?.user;
   if (user && userAllows(user, dbApi.listPermissionsForUser(user.id), 'memory:write')) return false;
   return forbidden(req, res, { kind: 'permission', permission: 'memory:write' });
+}
+
+/** Anonymous is a 401; anything but a signed-in person (session or paired device) is a 403. */
+function signedInPerson(req: Request, res: Response): boolean {
+  if (!requireAuth(req, res)) return false;
+  if (isPersonAuth(req.auth) && req.auth.user) return true;
+  res.status(403).json(apiError('person_required', 'This operation requires a signed-in user.'));
+  return false;
+}
+
+const NoteConfirmSchema = z.object({ path: z.string().min(1).max(1_000) }).strict();
+
+/** The note path of a confirm or unconfirm request, or null once refused. */
+function noteConfirmTarget(req: Request, res: Response): string | null {
+  if (!signedInPerson(req, res)) return null;
+  const user = req.auth!.user!;
+  if (!userAllows(user, dbApi.listPermissionsForUser(user.id), 'memory:write')) {
+    forbidden(req, res, { kind: 'permission', permission: 'memory:write' });
+    return null;
+  }
+  const parsed = NoteConfirmSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json(apiError('note_path_required', 'expected { path } with the note path inside the vault'));
+    return null;
+  }
+  return parsed.data.path;
 }
 
 function proposer(req: Request): string | null {
@@ -221,6 +252,44 @@ export function registerVaultRoutes(app: Router): void {
       const done = approveVaultProposal(root, req.params.id, by);
       resolveAnchor(vaultProposalAnchor(done.id));
       res.json({ proposal: done });
+    } catch (err) { refuse(res, err); }
+  });
+
+  /**
+   * A person confirms a note as a rule of theirs, or takes the confirmation back. Only a signed-in
+   * person with `memory:write` (session or paired device): a mission, a plugin or the daemon token
+   * is refused, even when a person is watching, because a confirmed note goes into the General's
+   * prompt every day (`general/core-card.ts`). The confirmation holds the hash of the note's text
+   * as it is now: any later edit drops it.
+   */
+  app.get('/api/vault/notes/confirmed', (req, res) => {
+    if (!signedInPerson(req, res)) return;
+    res.json({ notes: confirmedNoteEntries().map(({ rel }) => rel) });
+  });
+  app.post('/api/vault/notes/confirm', (req, res) => {
+    const rel = noteConfirmTarget(req, res);
+    if (!rel) return;
+    try {
+      const root = configuredVaultRoot();
+      if (!root) throw new VaultError('vault_off', 'the Obsidian vault is not configured (setting TIMON_VAULT_PATH)');
+      const note = resolveVaultNote(root, rel);
+      let text: string;
+      try { text = readFileSync(note.abs, 'utf8'); } catch { throw new VaultError('note_not_found', 'no such note'); }
+      recordNoteTier(note.rel, text, 'confirmed');
+      forgetCoreCard();
+      res.json({ ok: true, path: note.rel, confirmed: true });
+    } catch (err) { refuse(res, err); }
+  });
+  app.post('/api/vault/notes/unconfirm', (req, res) => {
+    const rel = noteConfirmTarget(req, res);
+    if (!rel) return;
+    try {
+      const root = configuredVaultRoot();
+      if (!root) throw new VaultError('vault_off', 'the Obsidian vault is not configured (setting TIMON_VAULT_PATH)');
+      const note = resolveVaultNote(root, rel);
+      const was = clearNoteTier(note.rel);
+      forgetCoreCard();
+      res.json({ ok: true, path: note.rel, confirmed: false, changed: was });
     } catch (err) { refuse(res, err); }
   });
 
