@@ -11,7 +11,10 @@ export const tools = [
     name: 'vault_search',
     title: 'Search the Obsidian vault',
     description:
-      'Searches the notes of the configured Obsidian vault (every word must match). Returns at most `limit` hits ' +
+      'Searches the notes of the configured Obsidian vault. Results are ranked: notes matching more of the words, in the title ' +
+      'or headings, come first; a note does not need every word. Notes use their own words, which you do not know: when ' +
+      'nothing or nothing fitting comes back, search again with other words, or pass up to 3 `alternatives` at once ' +
+      '(synonyms, the technical term, English and German, a shorter question); the lists are merged. Returns at most `limit` hits ' +
       '(default 8, max 50), each with its path, an excerpt and a `trust` status: `person` = written or edited outside Timon ' +
       '(no proof a person checked it), `agent-approved` = last written by an agent proposal a person approved, ' +
       '`agent` = written by an agent or by Timon itself and reviewed by nobody: unverified, check it before you rely on it ' +
@@ -21,6 +24,10 @@ export const tools = [
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Search words.' },
+        alternatives: {
+          type: 'array', items: { type: 'string' }, maxItems: 3,
+          description: 'Up to 3 rephrasings of the same question in other words; hits found by several rank higher.',
+        },
         limit: { type: 'number', description: 'Max hits (default 8, max 50).' },
       },
       required: ['query'],
@@ -75,6 +82,9 @@ export const handlers = {
   async vault_search(args, { call }) {
     const qs = new URLSearchParams({ q: String(args.query ?? '') });
     if (args.limit !== undefined && args.limit !== null) qs.set('limit', String(args.limit));
+    if (Array.isArray(args.alternatives)) {
+      for (const alt of args.alternatives.slice(0, 3)) if (typeof alt === 'string' && alt.trim()) qs.append('alt', alt);
+    }
     return await call('GET', `/api/vault/search?${qs.toString()}`);
   },
   async vault_propose(args, { call }) {

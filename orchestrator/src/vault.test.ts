@@ -240,7 +240,50 @@ test('a rejected proposal writes nothing and cannot be approved later', () => {
   assert.equal(snapshot(), before);
 });
 
+/* -- rephrasings ----------------------------------------------------------- */
+test('a rephrasing finds the note the question misses (wrong: a German question never reaches an English note)', () => {
+  assert.equal(vault.searchVault(realVault, 'Suppe kochen').hits.length, 0, 'the question alone finds nothing');
+  const r = vault.searchVaultWithAlternatives(realVault, 'Suppe kochen', ['lentil soup']);
+  assert.equal(r.hits[0]?.path, 'Recipes/lentil-soup.md');
+  assert.equal(r.q, 'Suppe kochen', 'the result names the question that was asked');
+});
+
+test('a note found by several phrasings ranks above a note found by one', () => {
+  const r = vault.searchVaultWithAlternatives(realVault, 'squash merge', ['nightly snapshot', 'restore drill']);
+  assert.deepEqual(r.hits.map((h) => h.path).slice(0, 2), ['Ops/backup-routine.md', 'Ops/git-workflow.md']);
+  assert.equal(new Set(r.hits.map((h) => h.path)).size, r.hits.length, 'each note once');
+  assert.equal(r.count, r.hits.length);
+});
+
+test('no rephrasing, an empty one or the question repeated is the plain search; more than three are cut', () => {
+  const plain = vault.searchVault(realVault, 'git workflow');
+  for (const alts of [[], ['  '], ['git workflow']]) {
+    assert.deepEqual(vault.searchVaultWithAlternatives(realVault, 'git workflow', alts), plain);
+  }
+  const many = vault.searchVaultWithAlternatives(realVault, 'nothingmatcheszz', ['aaazz', 'bbbzz', 'ccczz', 'lentil soup']);
+  assert.equal(many.hits.length, 0, 'the fourth rephrasing is never searched');
+  assert.equal(vault.VAULT_SEARCH_MAX_ALTERNATIVES, 3);
+});
+
+test('rephrasings keep the limit', () => {
+  const r = vault.searchVaultWithAlternatives(realVault, 'branch', ['snapshot', 'lentils', 'voice'], { limit: 2 });
+  assert.equal(r.hits.length, 2);
+  assert.equal(r.truncated, true);
+});
+
 /* -- HTTP + MCP ------------------------------------------------------------ */
+test('HTTP: rephrasings travel as alt; a worker mission is still refused and nothing is read without a login', async () => {
+  const q = `/api/vault/search?q=${encodeURIComponent('Suppe kochen')}&alt=${encodeURIComponent('lentil soup')}&alt=${encodeURIComponent('cumin')}`;
+  const g = await call('GET', q, asGeneral);
+  assert.equal(g.status, 200);
+  assert.equal(g.json.hits[0].path, 'Recipes/lentil-soup.md');
+  assert.equal((await call('GET', q, asMission)).status, 403);
+  assert.equal((await call('GET', q, { kind: 'none' })).status, 401);
+  const odd = await call('GET', '/api/vault/search?q=lentil&alt[x]=y', asGeneral);
+  assert.equal(odd.status, 200, 'a malformed rephrasing is dropped, the main search answers');
+  assert.equal(odd.json.hits[0].path, 'Recipes/lentil-soup.md');
+});
+
 test('HTTP: the General and a person search, a worker mission is refused (wrong: any mission token reads the whole vault)', async () => {
   const q = '/api/vault/search?q=snapshot%20database&limit=3';
   const g = await call('GET', q, asGeneral);
@@ -307,6 +350,8 @@ test('MCP: the tools exist with titles; the General finds the note, a worker pro
   const asGeneralCtx = { call: cat.httpCaller(base, { Authorization: `Bearer ${generalToken}` }), env: {}, hostFiles: false };
   const found = await cat.runTool('vault_search', { query: 'git workflow squash' }, asGeneralCtx) as any;
   assert.equal(found.hits[0].path, 'Ops/git-workflow.md');
+  const rephrased = await cat.runTool('vault_search', { query: 'Suppe kochen', alternatives: ['lentil soup'] }, asGeneralCtx) as any;
+  assert.equal(rephrased.hits[0].path, 'Recipes/lentil-soup.md');
   const callRest = cat.httpCaller(base, { Authorization: `Bearer ${missionToken}` });
   const ctx = { call: callRest, env: {}, hostFiles: false };
   const prop = await cat.runTool('vault_propose', { path: 'Ideas/mcp.md', content: 'via mcp\n', rationale: 'r' }, ctx) as any;

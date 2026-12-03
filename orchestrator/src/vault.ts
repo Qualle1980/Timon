@@ -277,6 +277,53 @@ export function searchVault(root: string, rawQuery: string, opts: { limit?: numb
   return result;
 }
 
+/** Rephrasings a caller may add to one search; more would only repeat the same notes slower. */
+export const VAULT_SEARCH_MAX_ALTERNATIVES = 3;
+/** The usual constant of reciprocal rank fusion: rank 1 and rank 5 stay close, so no list dominates. */
+const RRF_K = 60;
+
+/**
+ * One search with up to three rephrasings of the question, for a caller (the General, a person)
+ * who does not know the words a note uses. Each phrasing is searched on its own; the lists are
+ * merged by reciprocal rank fusion, so a note found by several phrasings rises and a note found
+ * by one still comes back. Without alternatives this is `searchVault`.
+ */
+export function searchVaultWithAlternatives(
+  root: string,
+  rawQuery: string,
+  alternatives: readonly string[],
+  opts: { limit?: number } = {},
+): VaultSearchResultV2 {
+  const extra = [...new Set(alternatives.map((a) => a.trim()).filter((a) => a && a !== rawQuery.trim()))]
+    .slice(0, VAULT_SEARCH_MAX_ALTERNATIVES);
+  const main = searchVault(root, rawQuery, opts);
+  if (extra.length === 0) return main;
+  const limit = Math.min(VAULT_SEARCH_MAX_LIMIT, Math.max(1, Math.floor(Number(opts.limit) || VAULT_SEARCH_DEFAULT_LIMIT)));
+  const results = [main, ...extra.map((q) => searchVault(root, q, opts))];
+  const fused = new Map<string, { hit: VaultSearchResultV2['hits'][number]; rrf: number; best: number }>();
+  for (const result of results) {
+    result.hits.forEach((hit, i) => {
+      const seen = fused.get(hit.path);
+      if (!seen) fused.set(hit.path, { hit, rrf: 1 / (RRF_K + i + 1), best: i });
+      else {
+        seen.rrf += 1 / (RRF_K + i + 1);
+        if (i < seen.best) { seen.hit = hit; seen.best = i; }
+      }
+    });
+  }
+  const ranked = [...fused.values()].sort((a, b) => b.rrf - a.rrf || a.best - b.best || a.hit.path.localeCompare(b.hit.path));
+  const hits = ranked.slice(0, limit).map(({ hit, rrf }) => ({ ...hit, score: Math.round(rrf * 1e6) / 1e6 }));
+  return {
+    ...main,
+    count: hits.length,
+    truncated: results.some((r) => r.truncated) || ranked.length > limit,
+    hits,
+    degraded: results.some((r) => r.degraded),
+    stage: main.stage ?? results.find((r) => r.stage !== null)?.stage ?? null,
+    hiddenSuperseded: Math.max(...results.map((r) => r.hiddenSuperseded)),
+  };
+}
+
 /** Notes written by Timon since start; a vault root remembers the count its last search saw. */
 let vaultWrites = 0;
 const searchedAtWrite = new Map<string, number>();
