@@ -147,7 +147,18 @@
     "rejected": "Abgelehnt: {path}",
     "recent": "Zuletzt entschieden",
     "statusApproved": "Freigegeben",
-    "statusRejected": "Abgelehnt"
+    "statusRejected": "Abgelehnt",
+    "kindDuplicate": "Duplikat",
+    "kindMerge": "Zusammenführen",
+    "kindSupersede": "Ablösung",
+    "kindConflict": "Widerspruch",
+    "kindReview": "Prüfen",
+    "together": "Zusammen mit: {notes}",
+    "effectDuplicate": "Freigeben markiert diese Notiz als ersetzt (gilt: nein). Gelöscht wird nichts.",
+    "effectReview": "Freigeben merkt nur vor, beide Notizen zu vergleichen.",
+    "effectConflict": "Die beiden Notizen widersprechen sich vielleicht. Freigeben markiert das nur.",
+    "effectMerge": "Freigeben schreibt nur den Text. Die Notizen zusammenzuführen kommt später.",
+    "effectSupersede": "Freigeben schreibt nur den Text. Eine Notiz als überholt zu markieren kommt später."
   },
   "multichat": {
     "picker": {

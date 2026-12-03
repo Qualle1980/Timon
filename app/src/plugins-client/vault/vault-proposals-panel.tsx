@@ -17,7 +17,7 @@ import { formatRelativeTime } from '@/lib/intl';
 import { sseOn } from '@/lib/sse-stream';
 import { cn } from '@/lib/utils';
 import {
-  diffRows, pendingCount, proposalOperation, proposerLabel, vaultDecisionUrl,
+  diffRows, pendingCount, proposalKindEffect, proposalKindLabel, proposalOperation, proposalOtherNotes, proposerLabel, vaultDecisionUrl,
   type VaultDecision, type VaultProposal,
 } from './vault-proposal-view';
 
@@ -136,6 +136,9 @@ function ProposalCard({ p, focused, onDecide }: { p: VaultProposal; focused: boo
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<'diff' | 'text'>('diff');
   const operation = proposalOperation(p);
+  const kindLabel = proposalKindLabel(p);
+  const kindEffect = proposalKindEffect(p);
+  const otherNotes = proposalOtherNotes(p);
   const act = (d: VaultDecision) => async () => { setBusy(true); try { await onDecide(d); } finally { setBusy(false); } };
   return (
     <li className={cn('rounded-lg border bg-card/30 px-3.5 py-2.5', focused ? 'border-primary/60' : 'border-border')}>
@@ -143,6 +146,7 @@ function ProposalCard({ p, focused, onDecide }: { p: VaultProposal; focused: boo
         <Badge variant={operation === 'create' ? 'default' : 'secondary'} className="h-5 px-1.5 text-[10px]">
           {operation === 'create' ? t('vaultProposals.create') : t('vaultProposals.update')}
         </Badge>
+        {kindLabel && <Badge variant="outline" className="h-5 px-1.5 text-[10px]">{kindLabel}</Badge>}
         <span className="min-w-0 break-all text-[12.5px] font-medium text-foreground">{p.path}</span>
         <span className="text-muted-foreground/70">{t('vaultProposals.proposedBy', { name: proposerLabel(p) })}</span>
         <span className="text-muted-foreground/60">{formatRelativeTime(p.createdAt)}</span>
@@ -151,6 +155,12 @@ function ProposalCard({ p, focused, onDecide }: { p: VaultProposal; focused: boo
           <Button size="sm" variant="ghost" className="h-6 px-2 text-[10px] text-muted-foreground" disabled={busy} onClick={act('reject')}>✗ {t('vaultProposals.reject')}</Button>
         </span>
       </div>
+      {kindEffect && (
+        <div className="mt-1 text-[11.5px] text-muted-foreground">
+          {otherNotes.length > 0 && <p>{t('vaultProposals.together', { notes: otherNotes.join(', ') })}</p>}
+          <p>{kindEffect}</p>
+        </div>
+      )}
       {p.rationale && <p className="mt-1 text-[11.5px] text-muted-foreground">{p.rationale}</p>}
       <div className="mt-2 inline-flex gap-0.5 rounded-md border border-border bg-muted/30 p-0.5">
         {(['diff', 'text'] as const).map((v) => (

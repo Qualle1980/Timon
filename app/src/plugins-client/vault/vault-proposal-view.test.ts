@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
 import {
-  diffRows, pendingCount, proposalIdFromSearch, proposalOperation, proposerLabel, vaultDecisionUrl,
+  diffRows, pendingCount, proposalIdFromSearch, proposalKindLabel, proposalOperation, proposalOtherNotes, proposerLabel, vaultDecisionUrl,
   type VaultProposal,
 } from './vault-proposal-view';
 
@@ -41,6 +41,40 @@ test('the diff reads as added, removed and kept lines; its two headers are dropp
   ]);
   // A note too large for a line diff says so in plain text.
   assert.deepEqual(diffRows('--- old (9 lines)\n+++ new (9 lines)\n(note too large)'), [{ kind: 'same', text: '(note too large)' }]);
+});
+
+test('the kind reads in the interface language, and an ordinary proposal has none', () => {
+  assert.equal(proposalKindLabel(base), null);
+  assert.equal(proposalKindLabel({ kind: 'DUPLICATE' }), 'Duplicate');
+  assert.equal(proposalKindLabel({ kind: 'MERGE' }), 'Merge');
+  assert.equal(proposalKindLabel({ kind: 'SUPERSEDE' }), 'Supersede');
+  assert.equal(proposalKindLabel({ kind: 'CONFLICT' }), 'Conflict');
+  assert.equal(proposalKindLabel({ kind: 'REVIEW' }), 'Review');
+});
+
+test('the other notes leave out this path and stay sorted; none means an empty list', () => {
+  assert.deepEqual(proposalOtherNotes(base), []);
+  assert.deepEqual(proposalOtherNotes({ path: 'notes/b.md' }), []);
+  const sources = [
+    { path: 'notes/b.md', sha256: 'bb' },
+    { path: 'notes/z.md', sha256: 'zz' },
+    { path: 'notes/a.md', sha256: 'aa' },
+    { path: 'notes/m.md', sha256: 'm1' },
+    { path: 'notes/m.md', sha256: 'm2' },
+  ];
+  assert.deepEqual(
+    proposalOtherNotes({ path: 'notes/b.md', sources }),
+    ['notes/a.md', 'notes/m.md', 'notes/m.md', 'notes/z.md'],
+  );
+});
+
+test('a proposal stored before kinds existed is still a proposal', () => {
+  const stored: VaultProposal = { ...base };
+  assert.equal(stored.kind, undefined);
+  assert.equal(stored.sources, undefined);
+  assert.equal(stored.pairKey, undefined);
+  assert.equal(proposalKindLabel(stored), null);
+  assert.deepEqual(proposalOtherNotes(stored), []);
 });
 
 test('the notification link names the proposal to open', () => {
