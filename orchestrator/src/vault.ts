@@ -199,6 +199,48 @@ export function vaultTrustResolver(): (rel: string, sha256: string) => VaultTrus
   return (rel, hash) => trustOfHash(rel, hash, approved, written);
 }
 
+/* -- tier record: which notes Timon itself vouches for ---------------------- */
+
+const tierLedgerFile = () => join(VAULT_DIR, 'note-tiers.json');
+
+type TierEntry = { sha256: string; tier: 'verified' | 'confirmed' };
+
+/** The tier record: `null` when the file is there but cannot be read as one. */
+function readTierLedger(): Record<string, TierEntry> | null {
+  const raw = readTrustLedger(tierLedgerFile()) as Record<string, unknown> | null;
+  if (!raw) return null;
+  const out: Record<string, TierEntry> = {};
+  for (const [rel, value] of Object.entries(raw)) {
+    if (value === null || typeof value !== 'object') continue;
+    const { sha256, tier } = value as { sha256?: unknown; tier?: unknown };
+    if (typeof sha256 === 'string' && (tier === 'verified' || tier === 'confirmed')) out[rel] = { sha256, tier };
+  }
+  return out;
+}
+
+/**
+ * Records that Timon checked the evidence of `text` at the vault-relative path `rel` against its
+ * own records. The entry holds the hash of that exact text: any later edit of the note, by anyone,
+ * drops the tier again. The note's front matter is never what raises it (`effectiveTier`).
+ */
+export function recordNoteTier(rel: string, text: string, tier: 'verified'): void {
+  const ledger = readTierLedger();
+  if (!ledger) throw new VaultError('ledger_unreadable', 'the record of note tiers cannot be read; nothing was recorded');
+  ledger[rel] = { sha256: sha(text), tier };
+  atomicWrite(tierLedgerFile(), JSON.stringify(ledger, null, 2));
+  noteVaultWrite();
+}
+
+/** The tier Timon vouches for, per note and exact text. An unreadable record vouches for nothing. */
+export function vaultTierResolver(): (rel: string, sha256: string) => 'verified' | 'confirmed' | null {
+  const ledger = readTierLedger();
+  return (rel, hash) => {
+    if (!ledger || !Object.hasOwn(ledger, rel)) return null;
+    const entry = ledger[rel]!;
+    return entry.sha256 === hash ? entry.tier : null;
+  };
+}
+
 /** Atomic write: temp file in the same folder, flushed, then renamed over the target. */
 export function atomicWrite(abs: string, data: string, beforeRename?: () => void): void {
   mkdirSync(dirname(abs), { recursive: true });
@@ -331,6 +373,7 @@ function retrieverFor(root: string): VaultRetriever {
     retriever = createVaultRetriever(root, {
       variant: vaultSearchVariant,
       loadTrust: vaultTrustResolver,
+      loadTier: vaultTierResolver,
       legacy: searchVaultLegacy,
       indexFile: vaultIndexFile(VAULT_DIR, root),
       skipDirs: VAULT_SKIP_DIRS,
