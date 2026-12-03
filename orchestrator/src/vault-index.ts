@@ -756,7 +756,7 @@ function applyPlan(db: Database.Database, plan: Plan, logicalNow: number): numbe
 function isKept(rel: string, plan: Plan): boolean {
   if (plan.failed.includes(rel)) return true;
   for (const prefix of plan.unreadable) {
-    if (rel === prefix || rel.startsWith(`${prefix}/`)) return true;
+    if (rel === prefix || rel.startsWith(`${prefix}/`)) return true; // portability: vault keys always use / as the separator
   }
   return false;
 }

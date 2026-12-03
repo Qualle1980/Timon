@@ -605,7 +605,7 @@ function folderWeight(rel: string, weights: readonly { prefix: string; weight: n
     if (!prefix || weight === null) continue;
     const r = relNorm.toLowerCase();
     const p = prefix.toLowerCase();
-    if (r !== p && !r.startsWith(`${p}/`)) continue;
+    if (r !== p && !r.startsWith(`${p}/`)) continue; // portability: vault keys always use / as the separator
     if (p.length > bestLen) {
       bestLen = p.length;
       chosen = weight;
