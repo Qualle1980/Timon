@@ -11,6 +11,8 @@ import { startGeneralQueue } from '../../general-port.js';
 import { registerGeneralRoutes } from './routes.js';
 import { registerGeneralEvidenceRoutes } from './evidence-routes.js';
 import { registerGeneralPlanRoutes } from './plan-routes.js';
+import { registerBriefingRoutes } from './briefing-routes.js';
+import { startDailyBriefing } from '../../daily-briefing.js';
 
 export const manifest: ModuleManifest = {
   name: '@timon/general',
@@ -25,5 +27,8 @@ export function apply(ctx: Context): void {
   registerGeneralRoutes(ctx.http.router());
   registerGeneralEvidenceRoutes(ctx.http.router());
   registerGeneralPlanRoutes(ctx.http.router());
+  registerBriefingRoutes(ctx.http.router());
   ctx.effect(() => startGeneralQueue());
+  // The daily briefing reads Timon's own state, never a model; off until `TIMON_BRIEFING`.
+  ctx.effect(() => startDailyBriefing());
 }

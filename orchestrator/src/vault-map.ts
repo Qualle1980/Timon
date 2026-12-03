@@ -117,6 +117,14 @@ export function vaultMap(root: string, opts: VaultMapOptions = {}): VaultMapResu
   return folderView(picture.notes, resolved, opts.limit, opts.offset);
 }
 
+/** Notes changed on disk since `sinceMs`, newest first (the daily briefing). */
+export function recentVaultNotes(root: string, sinceMs: number): { path: string; title: string; mtimeMs: number }[] {
+  return notesFor(root).notes
+    .filter((n) => n.mtimeMs >= sinceMs)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || a.rel.localeCompare(b.rel))
+    .map((n) => ({ path: n.rel, title: n.title, mtimeMs: n.mtimeMs }));
+}
+
 function notesFor(root: string): { notes: MappedNote[]; incomplete: boolean } {
   const key = cacheKey(root);
   const now = Date.now();
