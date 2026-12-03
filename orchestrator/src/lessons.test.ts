@@ -808,7 +808,10 @@ test('the daily cap stops the model, and every error still gets its note', async
   await drainLessons(m.deps);
   assert.equal(m.calls.asks.length, 2);
   assert.deepEqual(tasks.map(({ taskId }) => only(taskId, 'failure').state), ['written', 'written', 'written']);
-  assert.match(noteOf(only(tasks[2]!.taskId, 'failure')), /Wording: none\./);
+  // The three rows share a created_at millisecond, so the queue order falls to their random keys:
+  // which one the cap left without wording is not fixed, only that exactly one was.
+  const unworded = tasks.filter(({ taskId }) => /Wording: none\./.test(noteOf(only(taskId, 'failure'))));
+  assert.equal(unworded.length, 1);
 
   allowModel(true, '0');
   const none = newTask();
