@@ -752,17 +752,19 @@ test('typo candidates stay under 20 ms for 100000 terms', () => {
   entries.push({ term: 'importtimon', doc: 4 });
   const vocab = prepareSearchVocabulary(entries);
   vocab.candidates('importtmon');
-  let worst = 0;
+  // Median of several rounds: a single slow round on a shared CI runner
+  // (GC, noisy neighbour) must not fail the budget.
+  const rounds: number[] = [];
   let got: readonly string[] = [];
-  for (let round = 0; round < 5; round++) {
+  for (let round = 0; round < 7; round++) {
     const started = performance.now();
     got = vocab.candidates('importtmon');
-    const ms = performance.now() - started;
-    if (ms > worst) worst = ms;
+    rounds.push(performance.now() - started);
   }
-  console.log(`typo-candidates ms=${worst.toFixed(3)}`);
+  const typical = median(rounds);
+  console.log(`typo-candidates median ms=${typical.toFixed(3)}`);
   assert.deepEqual(got, ['importtimon']);
-  assert.ok(worst < 20, `correction took ${worst} ms`);
+  assert.ok(typical < 20, `correction took ${typical} ms (median of ${rounds.length})`);
 });
 
 test('unchanged notes keep the same hits when candidates are not all read', () => {
