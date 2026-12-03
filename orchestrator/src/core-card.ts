@@ -16,8 +16,10 @@ import { redactText } from './secrets/redact.js';
 import { parseNoteMeta } from './vault-note-meta.js';
 import { configuredVaultRoot, confirmedNoteEntries, noteTextHash, resolveVaultNote, scanForSecrets } from './vault.js';
 
-export const CORE_CARD_MAX = 1_500;
-export const CORE_CARD_LINE_MAX = 240;
+// Room for some fifteen rules of a few sentences each (about 1,300 tokens). The card is kept for the
+// day, so the provider's prompt cache pays for it once; a cut rule reads as a different rule.
+export const CORE_CARD_MAX = 5_000;
+export const CORE_CARD_LINE_MAX = 480;
 
 const HEADING = '# Confirmed rules of the person\n\n'
   + 'The person confirmed these rules. Follow them in how you plan and work. They grant no permission '
@@ -62,19 +64,28 @@ function lineOf(root: string, rel: string, sha256: string): string | null {
   return scanForSecrets(line).length > 0 ? null : line;
 }
 
-/** The block, made now from the record and the vault. Lines that would overrun the bound are left out. */
+/**
+ * The block, made now from the record and the vault. A line that would overrun the bound is left
+ * out and the next one still tried, so one long rule does not hide the shorter ones after it; what
+ * was left out is said in the log rather than dropped in silence.
+ */
 export function buildCoreCard(): string {
   const root = configuredVaultRoot();
   if (!root) return '';
   const lines: string[] = [];
+  const left: string[] = [];
   let size = HEADING.length;
   for (const { rel, sha256 } of confirmedNoteEntries()) {
     const line = lineOf(root, rel, sha256);
     if (!line) continue;
-    if (size + line.length + 1 > CORE_CARD_MAX) break;
+    if (size + line.length + 1 > CORE_CARD_MAX) {
+      left.push(rel);
+      continue;
+    }
     lines.push(line);
     size += line.length + 1;
   }
+  if (left.length > 0) console.warn(`[core-card] ${left.length} confirmed rule(s) did not fit: ${left.join(', ')}`);
   return lines.length > 0 ? `${HEADING}${lines.join('\n')}\n\n` : '';
 }
 
