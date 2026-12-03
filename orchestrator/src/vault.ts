@@ -223,12 +223,44 @@ function readTierLedger(): Record<string, TierEntry> | null {
  * own records. The entry holds the hash of that exact text: any later edit of the note, by anyone,
  * drops the tier again. The note's front matter is never what raises it (`effectiveTier`).
  */
-export function recordNoteTier(rel: string, text: string, tier: 'verified'): void {
+export function recordNoteTier(rel: string, text: string, tier: 'verified' | 'confirmed'): void {
   const ledger = readTierLedger();
   if (!ledger) throw new VaultError('ledger_unreadable', 'the record of note tiers cannot be read; nothing was recorded');
   ledger[rel] = { sha256: sha(text), tier };
   atomicWrite(tierLedgerFile(), JSON.stringify(ledger, null, 2));
   noteVaultWrite();
+}
+
+/**
+ * Takes back a person's confirmation of `rel`. True when there was one. A `verified` entry, which
+ * Timon recorded from its own evidence, is not the person's to take back here and stays.
+ */
+export function clearNoteTier(rel: string): boolean {
+  const ledger = readTierLedger();
+  if (!ledger) throw new VaultError('ledger_unreadable', 'the record of note tiers cannot be read; nothing was changed');
+  if (!Object.hasOwn(ledger, rel) || ledger[rel]!.tier !== 'confirmed') return false;
+  delete ledger[rel];
+  atomicWrite(tierLedgerFile(), JSON.stringify(ledger, null, 2));
+  noteVaultWrite();
+  return true;
+}
+
+/**
+ * The notes a person confirmed, with the hash of the text they confirmed. A caller still compares
+ * the hash with the note as it is now: an edit since then is no longer confirmed.
+ */
+export function confirmedNoteEntries(): { rel: string; sha256: string }[] {
+  const ledger = readTierLedger();
+  if (!ledger) return [];
+  return Object.entries(ledger)
+    .filter(([, entry]) => entry.tier === 'confirmed')
+    .map(([rel, entry]) => ({ rel, sha256: entry.sha256 }))
+    .sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+/** The hash the tier record keeps for a note text. */
+export function noteTextHash(text: string): string {
+  return sha(text);
 }
 
 /** The tier Timon vouches for, per note and exact text. An unreadable record vouches for nothing. */
