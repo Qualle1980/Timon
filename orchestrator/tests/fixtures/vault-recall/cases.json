@@ -1,6 +1,7 @@
 [
   {
     "id": "exact-willkommen",
+    "group": "exact",
     "query": "willkommen-anker",
     "expect": [
       "00-Start/Willkommen.md"
@@ -9,6 +10,7 @@
   },
   {
     "id": "exact-schnellstart",
+    "group": "exact",
     "query": "schnellstart-anker",
     "expect": [
       "00-Start/Schnellstart.md"
@@ -17,6 +19,7 @@
   },
   {
     "id": "exact-sqlite",
+    "group": "exact",
     "query": "sqlite-lock-anker",
     "expect": [
       "General/Fehler/sqlite-lock.md"
@@ -25,6 +28,7 @@
   },
   {
     "id": "umlaut-direct",
+    "group": "umlaut",
     "query": "größe",
     "expect": [
       "00-Start/mass.md"
@@ -33,6 +37,7 @@
   },
   {
     "id": "umlaut-ae",
+    "group": "umlaut",
     "query": "groesse",
     "expect": [
       "00-Start/mass.md"
@@ -41,6 +46,7 @@
   },
   {
     "id": "umlaut-oe",
+    "group": "umlaut",
     "query": "oeffnen",
     "expect": [
       "00-Start/starten.md"
@@ -49,6 +55,7 @@
   },
   {
     "id": "umlaut-ue",
+    "group": "umlaut",
     "query": "ueberblick",
     "expect": [
       "00-Start/karte.md"
@@ -57,6 +64,7 @@
   },
   {
     "id": "umlaut-ue-direct",
+    "group": "umlaut",
     "query": "überblick",
     "expect": [
       "00-Start/karte.md"
@@ -65,6 +73,7 @@
   },
   {
     "id": "question-overlap",
+    "group": "rephrasing",
     "query": "nightly snapshot drill",
     "expect": [
       "00-Start/backup.md"
@@ -73,6 +82,7 @@
   },
   {
     "id": "question-different",
+    "group": "rephrasing",
     "query": "how do we restore last quarter",
     "expect": [
       "00-Start/backup.md"
@@ -81,6 +91,7 @@
   },
   {
     "id": "current-vs-outdated",
+    "group": "current-vs-outdated",
     "query": "aktenzeichen-7741",
     "expect": [
       "General/Entscheidungen/akten-1-aktuell.md"
@@ -89,6 +100,7 @@
   },
   {
     "id": "agent-learning",
+    "group": "exact",
     "query": "lehre-fenster-prioritaet",
     "expect": [
       "60-Projekte/Agent-Learnings/timon/such-lehre.md"
@@ -97,6 +109,7 @@
   },
   {
     "id": "inbox",
+    "group": "exact",
     "query": "inbox-zettel-440",
     "expect": [
       "90-Inbox/TIMON/unsortiert.md"
@@ -105,12 +118,14 @@
   },
   {
     "id": "finds-nothing",
+    "group": "finds-nothing",
     "query": "blaubart-quarz-991",
     "expect": [],
     "note": "no note answers this query: the right result is no hit (abstention)"
   },
   {
     "id": "near-duplicate",
+    "group": "near-copy",
     "query": "nahe-kopie-token",
     "expect": [
       "90-System/nahe/f.md"
@@ -119,6 +134,7 @@
   },
   {
     "id": "exact-konventionen",
+    "group": "exact",
     "query": "konventionen-anker",
     "expect": [
       "90-System/konventionen.md"
@@ -127,6 +143,7 @@
   },
   {
     "id": "exact-offline",
+    "group": "exact",
     "query": "offline-anker-token",
     "expect": [
       "General/Entscheidungen/offline.md"
@@ -135,6 +152,7 @@
   },
   {
     "id": "exact-ordner",
+    "group": "exact",
     "query": "ordnerplan-anker",
     "expect": [
       "90-System/ordner.md"
@@ -143,6 +161,7 @@
   },
   {
     "id": "proposed-vs-verified",
+    "group": "current-vs-outdated",
     "query": "sync-modus-44",
     "expect": [
       "General/Entscheidungen/sync-1-verified.md"
@@ -151,10 +170,119 @@
   },
   {
     "id": "exact-port-lesson",
+    "group": "exact",
     "query": "belegter Port wird gemeldet",
     "expect": [
       "60-Projekte/Agent-Learnings/timon/port-lehre.md"
     ],
     "note": "phrase from a lesson, not its title"
+  },
+  {
+    "id": "mix-de-harbour",
+    "group": "language-mix",
+    "query": "Hafenrelais recall-mix-harbour-17",
+    "expect": [
+      "40-Mix/harbour-relay.md"
+    ],
+    "note": "German question, English note, shared token"
+  },
+  {
+    "id": "mix-en-badge",
+    "group": "language-mix",
+    "query": "where is recall-mix-badge-18",
+    "expect": [
+      "40-Mix/plakette.md"
+    ],
+    "note": "English question, German note, shared token"
+  },
+  {
+    "id": "mix-de-ledger",
+    "group": "language-mix",
+    "query": "Stempel recall-mix-ledger-19",
+    "expect": [
+      "40-Mix/ledger-stamp.md"
+    ],
+    "note": "German question, English note, shared token"
+  },
+  {
+    "id": "mix-en-sill",
+    "group": "language-mix",
+    "query": "where is recall-mix-sill-20",
+    "expect": [
+      "40-Mix/sims.md"
+    ],
+    "note": "English question, German note, shared token"
+  },
+  {
+    "id": "mix-de-cache",
+    "group": "language-mix",
+    "query": "Vorrat recall-mix-cache-21",
+    "expect": [
+      "40-Mix/cache-bin.md"
+    ],
+    "note": "German question, English note, shared token"
+  },
+  {
+    "id": "mix-en-route",
+    "group": "language-mix",
+    "query": "where is recall-mix-route-22",
+    "expect": [
+      "40-Mix/wegkarte.md"
+    ],
+    "note": "English question, German note, shared token"
+  },
+  {
+    "id": "rephrase-glass",
+    "group": "rephrasing",
+    "query": "frost pane clearing ritual recall-rephrase-glass-31",
+    "expect": [
+      "50-Rewrite/north-glass.md"
+    ],
+    "note": "question uses body words, not the title"
+  },
+  {
+    "id": "rephrase-kettle",
+    "group": "rephrasing",
+    "query": "boil herbs ring steam recall-rephrase-kettle-32",
+    "expect": [
+      "50-Rewrite/copper-kettle.md"
+    ],
+    "note": "question uses body words, not the title"
+  },
+  {
+    "id": "rephrase-crate",
+    "group": "rephrasing",
+    "query": "stack slats wax corners recall-rephrase-crate-33",
+    "expect": [
+      "50-Rewrite/maple-crate.md"
+    ],
+    "note": "question uses body words, not the title"
+  },
+  {
+    "id": "rephrase-ink",
+    "group": "rephrasing",
+    "query": "blotter pigment smear drying recall-rephrase-ink-34",
+    "expect": [
+      "50-Rewrite/violet-ink.md"
+    ],
+    "note": "question uses body words, not the title"
+  },
+  {
+    "id": "rephrase-pump",
+    "group": "rephrasing",
+    "query": "prime siphon basin valve recall-rephrase-pump-35",
+    "expect": [
+      "50-Rewrite/quiet-pump.md"
+    ],
+    "note": "question uses body words, not the title"
+  },
+  {
+    "id": "rephrase-linen",
+    "group": "rephrasing",
+    "query": "fold hem starch press recall-rephrase-linen-36",
+    "expect": [
+      "50-Rewrite/linen-roll.md"
+    ],
+    "note": "question uses body words, not the title"
   }
 ]
