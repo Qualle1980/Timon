@@ -6,6 +6,7 @@
  * The corpus is a throw-away folder; no real vault is touched.
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -490,6 +491,131 @@ test('R4 the base hash is re-checked right before the rename', () => {
   assert.throws(() => vault.atomicWrite(target, 'new\n', () => { throw new vault.VaultError('proposal_stale', 'changed'); }), /changed/);
   assert.equal(readFileSync(target, 'utf8'), 'original\n');
   assert.deepEqual(readdirSync(join(VAULT, 'Ideas')).filter((n) => n.endsWith('.tmp')), []);
+});
+
+function byteSha(abs: string): string {
+  return createHash('sha256').update(readFileSync(abs)).digest('hex');
+}
+
+function writeVaultNote(rel: string, text: string): void {
+  const abs = join(VAULT, ...rel.split('/'));
+  mkdirSync(join(abs, '..'), { recursive: true });
+  writeFileSync(abs, text);
+}
+
+test('a proposal without kind or sources approves as before and stores neither field', () => {
+  const rel = 'Ideas/legacy-shape.md';
+  const content = 'legacy note\n';
+  const p = vault.proposeVaultChange(realVault, { path: rel, content, rationale: 'legacy shape' }, null);
+  const file = join(process.env.TIMON_HOME!, 'vault', 'proposals', `${p.id}.json`);
+  const stored = readFileSync(file, 'utf8');
+  const parsed = JSON.parse(stored) as Record<string, unknown>;
+  assert.equal(Object.hasOwn(parsed, 'kind'), false);
+  assert.equal(Object.hasOwn(parsed, 'sources'), false);
+  assert.equal(Object.hasOwn(parsed, 'pairKey'), false);
+  assert.equal(stored.includes('"kind"'), false);
+  const done = vault.approveVaultProposal(realVault, p.id, 'person-1');
+  assert.equal(readFileSync(join(VAULT, ...rel.split('/')), 'utf8'), content);
+  assert.equal(done.kind, undefined);
+  assert.equal(done.sources, undefined);
+  assert.equal(done.pairKey, undefined);
+  const after = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  assert.equal(Object.hasOwn(after, 'kind'), false);
+  assert.equal(Object.hasOwn(after, 'sources'), false);
+  assert.equal(Object.hasOwn(after, 'pairKey'), false);
+});
+
+test('a changed source note makes the approval stale and writes nothing', () => {
+  const retired = 'Dupes/stale-retired.md';
+  const kept = 'Dupes/stale-kept.md';
+  const retiredText = '# Retired\nSame body.\n';
+  const keptText = '# Kept\nSame body.\n';
+  writeVaultNote(retired, retiredText);
+  writeVaultNote(kept, keptText);
+  const p = vault.proposeVaultChange(realVault, {
+    path: retired,
+    content: `---\ngilt: nein\n---\n${retiredText}`,
+    rationale: 'DUPLICATE Dupes/stale-kept.md and Dupes/stale-retired.md (exact)',
+    kind: 'DUPLICATE',
+    sources: [
+      { path: kept, sha256: byteSha(join(VAULT, 'Dupes', 'stale-kept.md')) },
+      { path: retired, sha256: byteSha(join(VAULT, 'Dupes', 'stale-retired.md')) },
+    ],
+    pairKey: `${kept}\n${retired}`,
+  }, null);
+  writeVaultNote(kept, `${keptText}edited\n`);
+  assert.throws(
+    () => vault.approveVaultProposal(realVault, p.id, 'person-1'),
+    (err: unknown) => err instanceof vault.VaultError && err.code === 'proposal_stale',
+  );
+  assert.equal(readFileSync(join(VAULT, 'Dupes', 'stale-retired.md'), 'utf8'), retiredText);
+});
+
+test('approval refuses a retiring note whose source is missing from the note that remains', () => {
+  const retired = 'Dupes/evidence-retired.md';
+  const kept = 'Dupes/evidence-kept.md';
+  const retiredText = '# Retired\nBody.\n\n## Quelle\n- [[Evidence/alpha]]\n';
+  const keptText = '# Kept\nBody without that source.\n';
+  writeVaultNote(retired, retiredText);
+  writeVaultNote(kept, keptText);
+  const beforeRetired = byteSha(join(VAULT, 'Dupes', 'evidence-retired.md'));
+  const beforeKept = byteSha(join(VAULT, 'Dupes', 'evidence-kept.md'));
+  const p = vault.proposeVaultChange(realVault, {
+    path: retired,
+    content: `---\ngilt: nein\nersetzt_durch: "[[${kept}]]"\n---\n${retiredText}`,
+    rationale: 'DUPLICATE pair (exact)',
+    kind: 'DUPLICATE',
+    sources: [
+      { path: kept, sha256: beforeKept },
+      { path: retired, sha256: beforeRetired },
+    ],
+    pairKey: `${kept}\n${retired}`,
+  }, null);
+  assert.throws(
+    () => vault.approveVaultProposal(realVault, p.id, 'person-1'),
+    (err: unknown) => err instanceof vault.VaultError && err.code === 'evidence_lost',
+  );
+  assert.equal(byteSha(join(VAULT, 'Dupes', 'evidence-retired.md')), beforeRetired);
+  assert.equal(byteSha(join(VAULT, 'Dupes', 'evidence-kept.md')), beforeKept);
+  assert.equal(vault.getVaultProposal(p.id)?.status, 'pending');
+});
+
+test('a merge is approved only when the new text still carries every source', () => {
+  const retired = 'Dupes/merge-retired.md';
+  const kept = 'Dupes/merge-kept.md';
+  const retiredText = '# Retired\nOld.\n\n## Quelle\n- [[Evidence/from-retired]]\n';
+  const keptText = '# Kept\nCurrent.\n\n## Quelle\n- [[Evidence/from-kept]]\n';
+  writeVaultNote(retired, retiredText);
+  writeVaultNote(kept, keptText);
+  const sources = [
+    { path: kept, sha256: byteSha(join(VAULT, 'Dupes', 'merge-kept.md')) },
+    { path: retired, sha256: byteSha(join(VAULT, 'Dupes', 'merge-retired.md')) },
+  ];
+  const dropped = vault.proposeVaultChange(realVault, {
+    path: kept,
+    content: '# Kept\nMerged without the old source.\n\n## Quelle\n- [[Evidence/from-kept]]\n',
+    rationale: 'MERGE pair (exact)',
+    kind: 'MERGE',
+    sources,
+    pairKey: `${kept}\n${retired}`,
+  }, null);
+  assert.throws(
+    () => vault.approveVaultProposal(realVault, dropped.id, 'person-1'),
+    (err: unknown) => err instanceof vault.VaultError && err.code === 'evidence_lost',
+  );
+  assert.equal(readFileSync(join(VAULT, 'Dupes', 'merge-kept.md'), 'utf8'), keptText);
+  const merged = '# Kept\nMerged.\n\n## Quelle\n- [[Evidence/from-kept]]\n- [[Evidence/from-retired]]\n';
+  const ok = vault.proposeVaultChange(realVault, {
+    path: kept,
+    content: merged,
+    rationale: 'MERGE pair (exact)',
+    kind: 'MERGE',
+    sources,
+    pairKey: `${kept}\n${retired}`,
+  }, null);
+  vault.approveVaultProposal(realVault, ok.id, 'person-1');
+  assert.equal(readFileSync(join(VAULT, 'Dupes', 'merge-kept.md'), 'utf8'), merged);
+  assert.equal(readFileSync(join(VAULT, 'Dupes', 'merge-retired.md'), 'utf8'), retiredText);
 });
 
 test('search skips backup copies and raw mirrors anywhere in the vault: a real note is found once', () => {

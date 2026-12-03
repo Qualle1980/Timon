@@ -480,6 +480,7 @@
     "vault_note_id_required": "Choisissez une note à ouvrir.",
     "vault_ledger_unreadable": "Timon ne peut pas lire son registre des notes confirmées, rien n’a donc été modifié.",
     "note_path_required": "Indique le chemin d’une note dans le coffre.",
+    "evidence_lost": "Une source de la note mise de côté manque dans la note qui reste, donc rien n'a été modifié.",
     "vault_note_not_found": "Cette note n'est pas dans votre vault.",
     "workflow_script_by_agent": "Un agent ne peut pas ajouter, modifier, publier ni lancer un nœud script non publié ({nodes}) : il vous propose la modification à accepter.",
     "workflow_pipeline_import_by_agent": "Un agent ne peut pas importer un pipeline : il devient un nœud script, qu'une personne ajoute.",

@@ -479,6 +479,7 @@
     "vault_note_id_required": "Wähle eine Notiz zum Öffnen.",
     "vault_ledger_unreadable": "Timon kann sein Verzeichnis der bestätigten Notizen nicht lesen, deshalb wurde nichts geändert.",
     "note_path_required": "Gib den Pfad einer Notiz im Vault an.",
+    "evidence_lost": "Eine Quelle der zurückgezogenen Notiz fehlt in der Notiz, die bleiben soll, deshalb wurde nichts geändert.",
     "vault_note_not_found": "Diese Notiz befindet sich nicht in deinem Vault.",
     "workflow_script_by_agent": "Ein Agent kann einen unveröffentlichten Skript-Knoten ({nodes}) weder hinzufügen, ändern, veröffentlichen noch ausführen: Er schlägt dir die Änderung zur Annahme vor.",
     "workflow_pipeline_import_by_agent": "Ein Agent kann keine Pipeline importieren: Sie wird zu einem Skript-Knoten, den eine Person hinzufügt.",
