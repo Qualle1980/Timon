@@ -261,14 +261,16 @@ export function answerMessage(answer: OnboardingAnswer): { text: string; command
 }
 
 /**
- * The vault path is the `TIMON_BRAIN_VAULT` setting — deliberately NOT
+ * The vault path is the `TIMON_VAULT_PATH` setting — deliberately NOT
  * `modules['@timon/vault'].path`, a key the loader expands and nothing reads,
  * which would look configured and configure nothing.
  *
  * The working folder is no longer asked (09/10/2026): the daemon gives agents
  * a working directory of its own, so a first run has nothing left to pick.
  * The vault is not asked either — memory is configured later — and an empty
- * value is what triggers the daemon's own detection.
+ * value leaves it off. The daemon does not search for a vault. An older
+ * `TIMON_BRAIN_VAULT` already on disk is left as it is and read only when
+ * `TIMON_VAULT_PATH` is empty.
  */
 export type PathField = 'vaultPath';
 

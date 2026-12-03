@@ -550,7 +550,11 @@
     },
     "TIMON_BRAIN_VAULT": {
       "label": "Obsidian-Vault-Ordner",
-      "description": "Leer = automatische Erkennung an den üblichen Orten."
+      "description": "Deprecated: use TIMON_VAULT_PATH. Wird nur gelesen, wenn diese Einstellung leer ist. Ein vorhandener Wert bleibt unverändert."
+    },
+    "TIMON_VAULT_PATH": {
+      "label": "Obsidian-Vault-Ordner",
+      "description": "Ordner eines Obsidian-Vaults für Suche, Bibliothekar, Graph und Träumen. Leer: all das bleibt aus, außer die ältere Vault-Einstellung nennt noch einen Ordner. Agenten durchsuchen ihn; eine Änderung ist nur ein Vorschlag mit einem Diff, den eine Person annimmt. Vor jedem Schreiben bleibt eine Sicherung, und Notizen werden nie entfernt."
     },
     "TIMON_VAULT_MCP_SERVER": {
       "label": "Notiz-Connector für Aufgaben-Agenten beibehalten",

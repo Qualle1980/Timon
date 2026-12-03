@@ -165,6 +165,9 @@ const GROUP_PLACEMENT: Readonly<Record<string, Placement>> = {
 };
 
 const KEY_PLACEMENT: Readonly<Record<string, Placement>> = {
+  TIMON_VAULT_PATH: { category: 'memory', tab: 'obsidian' },
+  TIMON_VAULT_SEARCH_VARIANT: { category: 'memory', tab: 'obsidian' },
+  TIMON_VAULT_FOLDER_WEIGHTS: { category: 'memory', tab: 'obsidian' },
   TIMON_BRAIN_VAULT: { category: 'memory', tab: 'obsidian' },
   TIMON_VAULT_MCP_SERVER: { category: 'memory', tab: 'obsidian' },
   TIMON_PREAPPROVED_MCP_TOOLS: { category: 'missions', tab: 'permissions' },
