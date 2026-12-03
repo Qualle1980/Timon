@@ -83,10 +83,10 @@ export type SetupInput = {
   /** Whether the daemon serves the Next app as a child. */
   appEnabled?: boolean;
   /**
-   * Obsidian vault. Written as the SETTING the code actually reads
-   * (`TIMON_BRAIN_VAULT`), not as `modules['@timon/vault'].path`: that key is
-   * expanded by the loader but nothing consumes it, so writing there would
-   * configure nothing and look configured.
+   * Obsidian vault. Written as `TIMON_VAULT_PATH`, the setting the code reads
+   * first, not as `modules['@timon/vault'].path`: that key is expanded by the
+   * loader but nothing consumes it, so writing there would configure nothing
+   * and look configured. An existing `TIMON_BRAIN_VAULT` is left as it is.
    */
   vaultPath?: string;
   /** Injected by the tests; production reads the running configuration. */
@@ -138,7 +138,7 @@ export function buildSetupConfig(input: SetupInput): Record<string, unknown> {
   }
 
   const vaultPath = (input.vaultPath ?? '').trim();
-  if (vaultPath) cfg['settings'] = { TIMON_BRAIN_VAULT: vaultPath };
+  if (vaultPath) cfg['settings'] = { TIMON_VAULT_PATH: vaultPath };
 
   mergeEnvDecisions(cfg, input.envDecisions ?? readEnvDecisions());
 

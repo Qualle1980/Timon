@@ -20,7 +20,10 @@ const ROWS: SettingsRowLike[] = [
   { key: 'TIMON_WAKE_SWEEP_MS', group: 'Wake', advanced: false },
   { key: 'TIMON_FALLBACK_ENABLED', group: 'LLM fallback', advanced: false },
   { key: 'TIMON_BREAKER_ENABLED', group: 'LLM fallback', advanced: false },
-  { key: 'TIMON_BRAIN_VAULT', group: 'Misc', advanced: false },
+  { key: 'TIMON_BRAIN_VAULT', group: 'Misc', advanced: true },
+  { key: 'TIMON_VAULT_PATH', group: 'Memory — injection', advanced: false, owner: '@timon/memory' },
+  { key: 'TIMON_VAULT_SEARCH_VARIANT', group: 'Memory — injection', advanced: true, owner: '@timon/memory' },
+  { key: 'TIMON_VAULT_FOLDER_WEIGHTS', group: 'Memory — injection', advanced: true, owner: '@timon/memory' },
   { key: 'TIMON_LOG_SYSTEM_PROMPT', group: 'Misc', advanced: true },
   { key: 'TIMON_DIGEST_HOT_DAYS', group: 'Global digest', advanced: false },
   { key: 'TIMON_BROWSER_IDLE_MINUTES', group: 'Infra', advanced: false, owner: '@timon/browser-embedded' },
@@ -47,6 +50,14 @@ function tabIds(layout: ReturnType<typeof buildSettingsLayout>, category: string
 
 test('the Obsidian vault lives under Memory, not Misc', () => {
   assert.deepEqual(placeSetting(ROWS[4]!), { category: 'memory', tab: 'obsidian' });
+  for (const row of ROWS.slice(5, 8)) {
+    assert.deepEqual(placeSetting(row), { category: 'memory', tab: 'obsidian' }, row.key);
+  }
+  const obsidian = buildSettingsLayout(input()).find((c) => c.id === 'memory')?.tabs.find((t) => t.id === 'obsidian');
+  assert.ok(obsidian && obsidian.kind === 'rows');
+  assert.deepEqual(obsidian.keys, [
+    'TIMON_BRAIN_VAULT', 'TIMON_VAULT_PATH', 'TIMON_VAULT_SEARCH_VARIANT', 'TIMON_VAULT_FOLDER_WEIGHTS',
+  ]);
 });
 
 test('LLM fallback splits into the quota switch and the breaker', () => {
@@ -55,8 +66,8 @@ test('LLM fallback splits into the quota switch and the breaker', () => {
 });
 
 test('an owner with a functional home files there, any other owner under Plugins', () => {
-  assert.deepEqual(placeSetting(ROWS[7]!), { category: 'network', tab: 'browser' });
-  assert.deepEqual(placeSetting(ROWS[8]!), { category: 'plugins', tab: '@timon/video-factory' });
+  assert.deepEqual(placeSetting(ROWS[10]!), { category: 'network', tab: 'browser' });
+  assert.deepEqual(placeSetting(ROWS[11]!), { category: 'plugins', tab: '@timon/video-factory' });
 });
 
 test('the built-in terminal switch sits in Interface › Terminal, where "terminal unavailable" points', () => {

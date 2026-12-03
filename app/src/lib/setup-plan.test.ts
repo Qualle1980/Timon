@@ -181,7 +181,7 @@ test('a failure shows the reason AND the command to paste', () => {
 
 test('no work folder is asked for, the vault stays empty by default', () => {
   assert.deepEqual(Object.keys(PATH_DEFAULTS), ['vaultPath']);
-  // Empty = automatic detection by the daemon.
+  // Empty leaves the vault off. The daemon does not search for one.
   assert.equal(PATH_DEFAULTS.vaultPath, '');
 });
 

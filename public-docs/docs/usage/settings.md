@@ -35,7 +35,7 @@ Stored secrets are never displayed by default. To read one again, open it from t
 
 ## Obsidian vault
 
-The **Obsidian** tab is the last one of **Settings → Memory**, which opens on **Injection**. Type the path of your vault folder, or choose **Browse**: the desktop app on this computer opens your system's folder picker; connected to another machine, or in a plain browser, Timon lists the folders of the machine it runs on, since that is where the vault is read.
+The **Obsidian** tab is the last one of **Settings → Memory**, which opens on **Injection**. Type the path of your vault folder, or choose **Browse**: the desktop app on this computer opens your system's folder picker; connected to another machine, or in a plain browser, Timon lists the folders of the machine it runs on, since that is where the vault is read. Search, the librarian, the graph and dreaming all use this one folder, and an older vault setting is only a fallback when this one is empty.
 
 Searching the vault (`vault_search`) is for you, the command line and the General: the vault is your private memory, so an ordinary mission neither sees that tool nor gets an answer when it asks the search directly. Any mission may still propose a note.
 

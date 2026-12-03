@@ -498,8 +498,8 @@ export const SETTINGS: SettingDef[] = [
     description: "Number of results returned by a memory search." },
 
   { key: 'TIMON_VAULT_PATH', type: 'string', default: '', group: 'Memory — injection', owner: '@timon/memory', input: 'directory',
-    label: 'Obsidian vault folder', advanced: true,
-    description: "Folder of an Obsidian vault. Empty: the vault tools are off. Agents search it; a change is only a proposal with a diff that a person approves, a snapshot is kept before each write, and notes are never removed." },
+    label: 'Obsidian vault folder',
+    description: "Folder of one Obsidian vault, used by search, the librarian, the graph and dreaming. Empty: those stay off unless the older vault setting still names a folder. Agents search it; a change is only a proposal with a diff that a person approves, a snapshot is kept before each write, and notes are never removed." },
   { key: 'TIMON_VAULT_SEARCH_VARIANT', type: 'string', default: 'index', group: 'Memory — injection', owner: '@timon/memory',
     label: 'Vault search method', advanced: true, choices: ['index', 'scan', 'legacy'],
     description: "How the vault is searched. index: a full-text index kept beside Timon's data, rebuilt whenever it is deleted. scan: reads every note at each search, same ranking. legacy: the earlier search, every word must occur and nothing is ranked." },
@@ -666,9 +666,9 @@ export const SETTINGS: SettingDef[] = [
     description: "A deleted agent is purged for good this many days after its deletion. 0 = kept until purged by hand." },
 
   // ── Misc ──────────────────────────────────────────────────────────────
-  { key: 'TIMON_BRAIN_VAULT', type: 'string', default: '', group: 'Misc', input: 'directory',
+  { key: 'TIMON_BRAIN_VAULT', type: 'string', default: '', group: 'Misc', input: 'directory', advanced: true,
     label: 'Obsidian vault folder',
-    description: "Empty = automatic detection in the usual locations." },
+    description: "Deprecated: use TIMON_VAULT_PATH. Read only when that setting is empty. An existing value is left as it is." },
   { key: 'TIMON_VAULT_MCP_SERVER', type: 'string', default: '', group: 'Misc', advanced: true,
     label: 'Notes connector kept for task agents',
     description: "Id of one external MCP server, as the MCP page lists it (for example the account connector that serves your notes). Task agents and the librarian keep it; every other account connector stays off for them. Empty = none." },

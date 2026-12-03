@@ -550,7 +550,11 @@
     },
     "TIMON_BRAIN_VAULT": {
       "label": "Obsidian vault folder",
-      "description": "Empty = automatic detection in the usual locations."
+      "description": "Deprecated: use TIMON_VAULT_PATH. Read only when that setting is empty. An existing value is left as it is."
+    },
+    "TIMON_VAULT_PATH": {
+      "label": "Obsidian vault folder",
+      "description": "Folder of one Obsidian vault, used by search, the librarian, the graph and dreaming. Empty: those stay off unless the older vault setting still names a folder. Agents search it; a change is only a proposal with a diff that a person approves, a snapshot is kept before each write, and notes are never removed."
     },
     "TIMON_VAULT_MCP_SERVER": {
       "label": "Notes connector kept for task agents",

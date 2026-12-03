@@ -530,7 +530,11 @@
     },
     "TIMON_BRAIN_VAULT": {
       "label": "Obsidian 仓库文件夹",
-      "description": "留空则在常用位置自动检测。"
+      "description": "Deprecated: use TIMON_VAULT_PATH. 仅当该设置为空时才会读取。已有的值保持不变。"
+    },
+    "TIMON_VAULT_PATH": {
+      "label": "Obsidian 仓库文件夹",
+      "description": "一个 Obsidian 仓库文件夹，供搜索、资料管理员、图谱和梦境使用。留空时这些功能保持关闭，除非旧的仓库设置仍指向一个文件夹。智能体可以搜索其中的内容；修改只会生成一份带有差异的提案，需由人批准。每次写入前都会保留快照，笔记不会被删除。"
     },
     "TIMON_VAULT_MCP_SERVER": {
       "label": "为任务智能体保留的笔记连接器",
