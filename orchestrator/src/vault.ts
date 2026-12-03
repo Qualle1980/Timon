@@ -9,7 +9,8 @@
  * - `approveVaultProposal`: the only write path. Snapshot of the old file
  *   first, then an atomic write (temp file + rename). Called for a person only.
  *
- * The vault path comes from the setting `TIMON_VAULT_PATH`; empty = off.
+ * The vault path comes from `vaultRoot()` (`TIMON_VAULT_PATH`, then
+ * `TIMON_BRAIN_VAULT` when that is empty); empty = off.
  * State (proposals, ledger, snapshots) lives under `<TIMON_HOME>/vault/`.
  */
 import { createHash, randomUUID } from 'node:crypto';
@@ -18,13 +19,13 @@ import {
   realpathSync, renameSync, statSync, unlinkSync, writeSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { TIMON_HOME, VAULT_DIR } from './paths.js';
+import { VAULT_DIR } from './paths.js';
 import { settingStr } from './settings.js';
 import { vaultIndexFile } from './vault-index.js';
 import {
   type VaultRetriever, type VaultSearchResultV2, type VaultSearchVariant, createVaultRetriever,
 } from './vault-retriever.js';
-import { VAULT_SKIP_DIRS, pathInsideOrSame } from './vault-root.js';
+import { VAULT_SKIP_DIRS, pathInsideOrSame, vaultRoot } from './vault-root.js';
 
 export { pathInsideOrSame };
 
@@ -74,27 +75,11 @@ export type VaultProposal = {
 
 /** The configured vault root, or null (adapter off / folder missing). */
 export function configuredVaultRoot(): string | null {
-  let raw = '';
-  try { raw = String(settingStr('TIMON_VAULT_PATH') ?? '').trim(); } catch { return null; }
-  if (!raw) return null;
-  try {
-    if (!statSync(raw).isDirectory()) return null;
-    const root = realpathSync(raw);
-    // Proposals, snapshots and the ledger live under TIMON_HOME: a vault that
-    // contains it (or sits in it) would put them in the vault tree.
-    let home = TIMON_HOME;
-    try { home = realpathSync(TIMON_HOME); } catch { /* not created yet */ }
-    if (samePathOrInside(root, home) || samePathOrInside(home, root)) return null;
-    return root;
-  } catch {
-    return null;
-  }
+  return vaultRoot();
 }
 
 /** `..` only as a whole first segment leaves the parent; a child named `..x` stays inside. */
 const LEAVES = /^\.\.(?:[\\/]|$)/;
-
-const samePathOrInside = pathInsideOrSame;
 
 export function requireVaultRoot(): string {
   const root = configuredVaultRoot();

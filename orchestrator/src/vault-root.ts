@@ -1,6 +1,7 @@
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
+import { TIMON_HOME } from './paths.js';
 import { settingStr } from './settings.js';
 
 /**
@@ -28,11 +29,64 @@ export function pathInsideOrSame(parent: string, child: string): boolean {
   return rel === '' || (!LEAVES.test(rel) && !isAbsolute(rel));
 }
 
-/** Only an explicitly selected vault may be read; never discover a user's files. */
+const VAULT_PATH_KEY = 'TIMON_VAULT_PATH';
+const BRAIN_VAULT_KEY = 'TIMON_BRAIN_VAULT';
+
+/** One report per process: the keys disagree, and repeating it on every read would flood the log. */
+let vaultSettingConflictReported = false;
+
+function vaultSetting(key: string): string | null {
+  try {
+    return String(settingStr(key) ?? '').trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One configured folder. Null when it is empty, relative, missing, not a directory,
+ * or overlapping the Timon home: proposals and snapshots live under that home, so a
+ * vault that contains it (or sits inside it) would put them in the vault tree.
+ * `~/` is the account home. Nothing is searched for on disk.
+ */
+function resolveVaultFolder(raw: string): string | null {
+  if (!raw) return null;
+  const path = raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw;
+  if (!isAbsolute(path)) return null;
+  try {
+    if (!statSync(path).isDirectory()) return null;
+    const root = realpathSync(path);
+    let home = TIMON_HOME;
+    try { home = realpathSync(TIMON_HOME); } catch { /* not created yet */ }
+    if (pathInsideOrSame(root, home) || pathInsideOrSame(home, root)) return null;
+    return root;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The one vault folder. `TIMON_VAULT_PATH` wins; `TIMON_BRAIN_VAULT` is read only when
+ * that setting is empty. Both set and different after resolution: the path wins, and the
+ * daemon says so once, by key name only.
+ */
+export function vaultRoot(): string | null {
+  const vaultPath = vaultSetting(VAULT_PATH_KEY);
+  const brain = vaultSetting(BRAIN_VAULT_KEY);
+  if (vaultPath === null || brain === null) return null;
+  if (vaultPath !== '' && brain !== '') {
+    const primary = resolveVaultFolder(vaultPath);
+    const fallback = resolveVaultFolder(brain);
+    if (primary !== fallback && !vaultSettingConflictReported) {
+      vaultSettingConflictReported = true;
+      console.warn(`${VAULT_PATH_KEY} and ${BRAIN_VAULT_KEY} are both set and differ; ${VAULT_PATH_KEY} is used`);
+    }
+    return primary;
+  }
+  return resolveVaultFolder(vaultPath !== '' ? vaultPath : brain);
+}
+
+/** Only an explicitly selected vault may be read; never discover a user's files. '' when off. */
 export function configuredVaultRoot(): string {
-  const value = settingStr('TIMON_BRAIN_VAULT').trim();
-  if (!value) return '';
-  const path = value.startsWith('~/') ? join(homedir(), value.slice(2)) : value;
-  if (!isAbsolute(path)) return '';
-  try { return realpathSync(path); } catch { return ''; }
+  return vaultRoot() ?? '';
 }

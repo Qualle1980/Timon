@@ -1210,7 +1210,7 @@ another agent or runs a Kanban task, your brief is the scope: code here, no form
 /** The headings every `Fehler/` note of the user's vault already uses. */
 const VAULT_NOTE_SECTIONS = 'Symptom, Ursache, Lösung, Geprüft durch'; // french-ok: the vault's own German note headings
 
-/** Optional: only when the user selected a vault (`TIMON_BRAIN_VAULT`). */
+/** Optional: only when a vault folder is configured (`TIMON_VAULT_PATH`, or the older key when that is empty). */
 export function vaultSection(vault: string): string {
   return `- **Knowledge vault**: \`${vault}\` (markdown notes: decisions, project history, known pitfalls).
   Search it before improvising on a subject. Prefer a vault search tool if you have one

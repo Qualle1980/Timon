@@ -136,10 +136,11 @@ test('the paths go into the keys the code really reads', () => {
     envDecisions: {},
   } as Parameters<typeof buildSetupConfig>[0]) as { workspacesRoot?: string; settings?: Record<string, string> };
   assert.equal(cfg.workspacesRoot, undefined);
-  // `TIMON_BRAIN_VAULT` (settings registry) and NOT `modules['@timon/vault'].path`:
-  // the latter is expanded by the loader and read by nobody; it would have
-  // looked configured without configuring anything.
-  assert.equal(cfg.settings?.TIMON_BRAIN_VAULT, '/home/user/brain/vault');
+  // `TIMON_VAULT_PATH` (the setting the resolver reads first) and NOT
+  // `modules['@timon/vault'].path`: the latter is expanded by the loader and
+  // read by nobody; it would have looked configured without configuring anything.
+  assert.equal(cfg.settings?.TIMON_VAULT_PATH, '/home/user/brain/vault');
+  assert.equal(cfg.settings?.TIMON_BRAIN_VAULT, undefined);
 });
 
 test('a path left empty creates no key', () => {
