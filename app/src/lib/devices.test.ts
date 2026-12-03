@@ -60,7 +60,7 @@ test('Devices is a native tab of Access & network, shown to every viewer', () =>
   });
   const network = layout.find((category) => category.id === 'network');
   assert.ok(network);
-  assert.deepEqual(network.tabs.find((tab) => tab.id === 'devices'), { id: 'devices', kind: 'native', pane: 'devices', grafts: [] });
+  assert.deepEqual(network.tabs.find((tab) => tab.id === 'devices'), { id: 'devices', kind: 'native', pane: 'devices', grafts: [], keys: [] });
   assert.deepEqual(legacyGroupTarget('devices'), { category: 'network', tab: 'devices' });
 });
 
