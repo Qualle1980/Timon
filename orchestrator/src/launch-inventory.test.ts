@@ -80,6 +80,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/general-evidence.ts': 'S', // the General's research: git rev-parse / grep with fixed arguments
   'src/git-integration.ts': 'S',
   'src/git.ts': 'S',
+  'src/lessons.ts': 'S', // `git cat-file -e <sha>` with fixed arguments: is a lesson's commit in the repository
   'src/gitremote.ts': 'S',
   'src/grepai.ts': 'S',
   'src/merge-integrity.ts': 'S',
