@@ -14,10 +14,11 @@
  */
 import { db, dbApi } from './db.js';
 import { gitLog } from './git.js';
+import { upstreamReleases, validRepo } from './general-upstream.js';
 import { createNotification } from './notifications.js';
 import { listPending } from './permissions.js';
 import { listProjects } from './projects.js';
-import { settingBool } from './settings.js';
+import { settingBool, settingStr } from './settings.js';
 import { configuredVaultRoot, listVaultProposals } from './vault.js';
 import { recentVaultNotes } from './vault-map.js';
 
@@ -33,7 +34,10 @@ export const BRIEFING_COMMIT_WINDOW_MS = 5 * 24 * 60 * 60 * 1000;
 const CHECK_INTERVAL_MS = 10 * 60 * 1000;
 const MAX_ITEMS = 8;
 
-export type BriefingSectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault';
+export type BriefingSectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault' | 'upstream';
+
+/** At most this many watched repositories are read per briefing. */
+export const BRIEFING_WATCH_MAX = 10;
 
 export type BriefingSection = {
   key: BriefingSectionKey;
@@ -56,8 +60,11 @@ export type Briefing = {
 
 type SectionReading = { count: number; items: string[] };
 
-/** What one section reads; injectable so tests never touch git or a vault. */
-export type BriefingSources = Record<BriefingSectionKey, (since: number, now: number) => Promise<SectionReading>>;
+/**
+ * What one section reads; injectable so tests never touch git, a vault or the network.
+ * Null leaves the section out: it is not switched on, which is not the same as empty.
+ */
+export type BriefingSources = Record<BriefingSectionKey, (since: number, now: number) => Promise<SectionReading | null>>;
 
 export function localDay(at: number): string {
   const d = new Date(at);
@@ -106,6 +113,22 @@ export const defaultBriefingSources: BriefingSources = {
     active.sort((a, b) => b.last - a.last);
     return capped(active.map((p) => `${p.slug}: ${p.commits} commit(s), last "${p.subject}"`));
   },
+  async upstream(since) {
+    const repos = briefingWatchList();
+    if (repos.length === 0) return null;
+    const lines: string[] = [];
+    let failed = 0;
+    for (const repo of repos) {
+      const read = await upstreamReleases(repo);
+      if ('error' in read) { failed += 1; continue; }
+      for (const r of read.releases) {
+        if (Date.parse(r.publishedAt) >= since) lines.push(`${repo} ${r.tag} (${r.publishedAt.slice(0, 10)})`);
+      }
+    }
+    // Every repository failed: the section cannot say "no new release".
+    if (failed === repos.length) throw new Error('GitHub could not be read');
+    return capped(lines);
+  },
   async vault(since) {
     const root = configuredVaultRoot();
     if (!root) throw new Error('no vault configured');
@@ -113,17 +136,25 @@ export const defaultBriefingSources: BriefingSources = {
   },
 };
 
-const ORDER: BriefingSectionKey[] = ['approvals', 'blocked', 'missions', 'projects', 'vault'];
+const ORDER: BriefingSectionKey[] = ['approvals', 'blocked', 'missions', 'projects', 'upstream', 'vault'];
+
+/** `TIMON_BRIEFING_WATCH`: the repositories whose new releases the briefing lists. */
+export function briefingWatchList(): string[] {
+  const raw = settingStr('TIMON_BRIEFING_WATCH') || '';
+  const repos = raw.split(/[\s,]+/).map((r) => r.trim()).filter((r) => r && validRepo(r));
+  return [...new Set(repos)].slice(0, BRIEFING_WATCH_MAX);
+}
 
 export async function collectBriefing(since: number, now: number, sources: BriefingSources = defaultBriefingSources): Promise<Briefing> {
-  const sections = await Promise.all(ORDER.map(async (key): Promise<BriefingSection> => {
+  const read = await Promise.all(ORDER.map(async (key): Promise<BriefingSection | null> => {
     try {
-      return { key, ok: true, ...(await sources[key](since, now)) };
+      const reading = await sources[key](since, now);
+      return reading ? { key, ok: true, ...reading } : null;
     } catch (err) {
       return { key, ok: false, count: 0, items: [], error: (err as Error).message || 'unreadable' };
     }
   }));
-  return { day: localDay(now), createdAt: now, since, sections };
+  return { day: localDay(now), createdAt: now, since, sections: read.filter((s): s is BriefingSection => s !== null) };
 }
 
 export function latestBriefing(): Briefing | null {
@@ -139,7 +170,7 @@ export function latestBriefing(): Briefing | null {
 
 const SUMMARY_LABEL: Record<BriefingSectionKey, string> = {
   approvals: 'waiting for you', blocked: 'blocked tasks', missions: 'missions ended',
-  projects: 'active projects', vault: 'new vault notes',
+  projects: 'active projects', upstream: 'new releases', vault: 'new vault notes',
 };
 
 /** One line per section, for the notification. The app shows the card in the person's language. */

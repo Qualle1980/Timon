@@ -14,7 +14,7 @@ import express from 'express';
 const { dbApi } = await import('./db.js');
 const { setSetting, invalidateSettingsCache } = await import('./settings.js');
 const {
-  BRIEFING_LATEST_KEY, briefingDue, briefingSummary, collectBriefing, latestBriefing, localDay, runDailyBriefing,
+  BRIEFING_LATEST_KEY, briefingDue, briefingSummary, briefingWatchList, collectBriefing, latestBriefing, localDay, runDailyBriefing,
 } = await import('./daily-briefing.js');
 const { recentVaultNotes } = await import('./vault-map.js');
 const { registerBriefingRoutes } = await import('./plugins-bundled/general/briefing-routes.js');
@@ -23,7 +23,7 @@ type Sources = NonNullable<NonNullable<Parameters<typeof runDailyBriefing>[1]>['
 
 function sources(over: Partial<Sources> = {}): Sources {
   const none = async () => ({ count: 0, items: [] });
-  return { approvals: none, blocked: none, missions: none, projects: none, vault: none, ...over };
+  return { approvals: none, blocked: none, missions: none, projects: none, upstream: none, vault: none, ...over };
 }
 
 function briefingOn(on: boolean): void {
@@ -157,4 +157,27 @@ test('only a signed-in person reads the briefing; anonymous and token requests a
   assert.equal(ok.status, 200);
   assert.equal(ok.body.enabled, false);
   assert.equal((ok.body.briefing as { day: string }).day, localDay(at(6)));
+});
+
+test('the releases section is left out while nothing is watched, and says not available when GitHub fails', async () => {
+  const off = await collectBriefing(at(7) - 1000, at(7), sources({ upstream: async () => null }));
+  assert.equal(off.sections.some((s) => s.key === 'upstream'), false, 'no watched repository: no section');
+  const failed = await collectBriefing(at(7) - 1000, at(7), sources({ upstream: async () => { throw new Error('GitHub could not be read'); } }));
+  const section = failed.sections.find((s) => s.key === 'upstream');
+  assert.equal(section?.ok, false);
+  assert.match(briefingSummary(failed), /new releases: not available/);
+});
+
+test('the watch list keeps valid owner/name entries only, once each, at most ten', () => {
+  setSetting('TIMON_BRIEFING_WATCH', 'ai-timon/timon, anthropics/claude-code ai-timon/timon,../x,a/b/c,' + Array.from({ length: 12 }, (_, i) => `o/r${i}`).join(','));
+  invalidateSettingsCache();
+  try {
+    const list = briefingWatchList();
+    assert.deepEqual(list.slice(0, 2), ['ai-timon/timon', 'anthropics/claude-code']);
+    assert.equal(list.length, 10);
+    assert.ok(!list.includes('../x') && !list.includes('a/b/c'));
+  } finally {
+    setSetting('TIMON_BRIEFING_WATCH', '');
+    invalidateSettingsCache();
+  }
 });
