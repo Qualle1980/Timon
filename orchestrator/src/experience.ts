@@ -258,15 +258,6 @@ export function recordTaskExperience(taskId: string, now = Date.now()): Experien
   return writeRun(row);
 }
 
-const selectTaskRuns = db.prepare(
-  `SELECT * FROM task_experience WHERE task_id = ? ORDER BY ended_at ASC, id ASC`,
-);
-
-/** Every recorded run of one task, oldest first. For the daemon's own use: no viewer is applied. */
-export function listTaskRuns(taskId: string): ExperienceRow[] {
-  return selectTaskRuns.all(taskId) as ExperienceRow[];
-}
-
 /** Newest first. `limit` defaults to 50 and is capped at 200. */
 export function listExperience(filter: ExperienceFilter = {}, viewer?: DbViewer | null): ExperienceRow[] {
   const where = whereOf(filter, viewer);

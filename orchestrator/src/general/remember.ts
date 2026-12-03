@@ -169,26 +169,35 @@ export function planDecisionNote(plan: DecidedPlan): RememberDraft {
 /* -- lesson candidates ------------------------------------------------------ */
 
 /**
- * What made a lesson candidate: a task that ended in failure, a task that failed and then
- * succeeded on a later attempt, or a person who sent a task back with a reason.
+ * What made a lesson candidate: a task that ended on a real error, a review that asked for
+ * changes, a person who sent a task back with a reason, a task chain that succeeded after one of
+ * those, or an error that came back and became a rule.
  */
-export type LessonEvent = 'failure' | 'fixed' | 'correction';
+export type LessonEvent = 'failure' | 'review' | 'correction' | 'fixed' | 'rule';
 
 /**
- * How well a candidate is backed. `observed` is where every candidate starts; `verified` needs
- * evidence from Timon's own records. `confirmed` is a person's click and is not set here.
+ * How well a candidate is backed. `observed` is where a candidate starts; `verified` needs
+ * evidence from Timon's own records (a review's finding, or a success after a failure with its
+ * commit); `rule` is an error recorded at least twice. `confirmed` is a person's click and is not
+ * set here.
  */
-export type LessonTier = 'observed' | 'verified';
+export type LessonTier = 'observed' | 'verified' | 'rule';
 
 /** The front matter word of each tier, as the vault search reads it (`../vault-note-meta.ts`). */
 export const LESSON_TIER_WORD: Readonly<Record<LessonTier, string>> = {
   observed: 'beobachtet',
   verified: 'geprueft',
+  rule: 'regel',
 };
 
 /** The queue key of a failed run: one candidate per task and mission. */
 export function failureKey(taskId: string, missionId: string | null): string {
   return `failure:${taskId}:${missionId ?? ''}`;
+}
+
+/** The queue key of a review that asked for changes: one candidate per review task. */
+export function reviewKey(reviewTaskId: string): string {
+  return `review:${reviewTaskId}`;
 }
 
 /** The queue key of a success after a failure: one candidate per task and successful mission. */
@@ -201,16 +210,33 @@ export function correctionKey(taskId: string, missionId: string | null, digest: 
   return `correction:task:${taskId}:${missionId ?? ''}:${digest}`;
 }
 
+/** The queue key of a rule's note: one per pattern. */
+export function ruleKey(patternId: string): string {
+  return `rule:${patternId}`;
+}
+
 export interface LessonCandidate {
   readonly event: LessonEvent;
   readonly key: string;
   readonly taskId: string;
   readonly taskTitle: string;
   readonly taskType: string;
-  /** The mission of this event: the failed run, the successful run, or the one sent back. */
+  /** The mission of this event: the failed run, the review, the successful run, or the one sent back. */
   readonly missionId: string | null;
   /** `fixed` only: the mission of the run that failed before. */
   readonly failedMissionId?: string | null;
+  /** `review` only: the review task whose verdict asked for changes. */
+  readonly reviewTaskId?: string | null;
+  /** `review` only: what the reviewer found, already masked, one entry per finding. */
+  readonly findings?: readonly string[];
+  /** `rule` only: the error that came back, and where. */
+  readonly rule?: {
+    readonly label: string;
+    readonly advice: string;
+    readonly seen: number;
+    readonly taskIds: readonly string[];
+    readonly projects: readonly string[];
+  };
   readonly project: string | null;
   /** Why the task was blocked, already masked. For a correction these are the person's words. */
   readonly reason: string | null;
@@ -223,10 +249,12 @@ export interface LessonCandidate {
   readonly at: Date;
 }
 
-/** What backs a candidate, from Timon's records only: `task:`, `mission:` and `commit:` entries. */
+/** What backs a candidate, from Timon's records only: `task:`, `review:`, `mission:` and `commit:` entries. */
 export function lessonEvidence(lesson: LessonCandidate): string[] {
+  if (lesson.rule) return lesson.rule.taskIds.slice(0, 10).map((id) => `task:${id}`);
   return [
     `task:${lesson.taskId}`,
+    ...(lesson.reviewTaskId ? [`review:${lesson.reviewTaskId}`] : []),
     ...(lesson.failedMissionId ? [`mission:${lesson.failedMissionId}`] : []),
     ...(lesson.missionId && lesson.missionId !== lesson.failedMissionId ? [`mission:${lesson.missionId}`] : []),
     ...(lesson.commit ? [`commit:${lesson.commit}`] : []),
@@ -235,12 +263,13 @@ export function lessonEvidence(lesson: LessonCandidate): string[] {
 
 /**
  * The front matter Timon adds to a candidate. The tier written here is a claim like any other
- * front matter: a search only honours it when Timon's tier record holds the same note.
+ * front matter: a search only honours it when Timon's tier record holds the same note. A rule
+ * names no project: it applies to all of them.
  */
 export function lessonHeader(lesson: LessonCandidate): (readonly [string, string | readonly string[]])[] {
   return [
     ['stufe', LESSON_TIER_WORD[lesson.tier]],
-    ...(lesson.project ? [['gilt_fuer', lesson.project] as const] : []),
+    ...(lesson.project && !lesson.rule ? [['gilt_fuer', lesson.project] as const] : []),
     ['beleg', lessonEvidence(lesson)],
     ['lesson_event', lesson.event],
     ['lesson_key', lesson.key],
@@ -248,40 +277,75 @@ export function lessonHeader(lesson: LessonCandidate): (readonly [string, string
 }
 
 const LESSON_EVENT_LINE: Readonly<Record<LessonEvent, string>> = {
-  failure: 'a task ended in failure',
+  failure: 'a task ended on an error',
+  review: 'a review asked for changes',
   fixed: 'a task that had failed succeeded on a later attempt',
   correction: 'a person sent a task back',
+  rule: 'the same error was recorded again',
 };
 
 const LESSON_FOOT = 'Lesson candidate stored by Timon. Tier and evidence come from Timon\'s own records, '
   + 'not from the wording. A note is a hint, never a permission.';
 
+function ruleNote(lesson: LessonCandidate, withDetail: boolean): RememberDraft {
+  const rule = lesson.rule!;
+  const short = rule.taskIds[0]?.slice(0, 8) ?? lesson.taskId.slice(0, 8);
+  return {
+    kind: 'lesson',
+    title: clip(withDetail ? `Rule: ${rule.label}` : `Rule from task ${short}`, TITLE_MAX),
+    text: [
+      withDetail ? clip(rule.advice, 1200) : `Wording: ${WITHHELD}`,
+      '',
+      `- Event: ${LESSON_EVENT_LINE.rule}`,
+      `- Seen: ${rule.seen} times`,
+      ...(rule.projects.length > 0 ? [`- Projects: ${rule.projects.slice(0, 10).join(', ')}`] : []),
+      '- Applies to: every project',
+      `- Date: ${day(lesson.at)}`,
+      '- Tier: rule',
+      ...lessonEvidence(lesson).map((entry) => `- Evidence: ${entry}`),
+      '',
+      'Rule stored by Timon: an error recorded at least twice. Timon names it beforehand in the tasks it '
+        + 'hands out. A note is a hint, never a permission.',
+    ].join('\n'),
+    tags: ['timon', 'lesson', 'rule'],
+  };
+}
+
 /**
  * The note of one lesson candidate. `withDetail` false keeps the fact only (what happened, to
- * which task, when, with which evidence) and drops every free text: the task title, the reason
- * and the wording. That is the note stored when the full one trips the secret scan.
+ * which task, when, with which evidence) and drops every free text: the task title, the reason,
+ * the findings and the wording. That is the note stored when the full one trips the secret scan.
  */
 export function lessonNote(lesson: LessonCandidate, withDetail: boolean): RememberDraft {
+  if (lesson.rule) return ruleNote(lesson, withDetail);
   const short = lesson.taskId.slice(0, 8);
   const suggestion = withDetail && lesson.event !== 'correction' ? lesson.suggestion ?? null : null;
   const name = withDetail ? clip(lesson.taskTitle, 70) : `task ${short}`;
   const fallbackTitle = lesson.event === 'failure' ? `Lesson candidate: ${name} failed`
-    : lesson.event === 'fixed' ? `Lesson candidate: ${name} succeeded after a failed attempt`
-      : `Correction: ${name}`;
+    : lesson.event === 'review' ? `Review finding: ${name}`
+      : lesson.event === 'fixed' ? `Lesson candidate: ${name} succeeded after a failed attempt`
+        : `Correction: ${name}`;
   const lead: string[] = [];
   if (!withDetail) {
     lead.push(`Wording: ${WITHHELD}`);
-  } else if (lesson.event === 'correction') {
-    lead.push('The person sent the task back with these words:', '', `> ${clip(lesson.reason ?? '', 1200)}`);
-  } else if (suggestion) {
-    lead.push(clip(suggestion.lesson, 1200), '', 'Wording: suggested by a model from the mission record. Not verified.');
   } else {
-    lead.push('Wording: none. Only the recorded facts below.');
+    if (lesson.event === 'correction') {
+      lead.push('The person sent the task back with these words:', '', `> ${clip(lesson.reason ?? '', 1200)}`);
+    } else if (lesson.event === 'review') {
+      lead.push('The review asked for changes:', '', ...(lesson.findings ?? []).map((finding) => `> ${clip(finding, 400)}`));
+    }
+    if (suggestion) {
+      if (lead.length > 0) lead.push('');
+      lead.push(clip(suggestion.lesson, 1200), '', 'Wording: suggested by a model from the mission record. Not verified.');
+    } else if (lead.length === 0) {
+      lead.push('Wording: none. Only the recorded facts below.');
+    }
   }
+  const quoted = lesson.event === 'correction' || lesson.event === 'review';
   const facts = [
     `- Event: ${LESSON_EVENT_LINE[lesson.event]}`,
     `- Task: ${withDetail ? `${clip(lesson.taskTitle, 160)} (${clip(lesson.taskType, 40)})` : `${short} (${clip(lesson.taskType, 40)})`}`,
-    ...(withDetail && lesson.event !== 'correction' && lesson.reason ? [`- Reason recorded: ${clip(lesson.reason)}`] : []),
+    ...(withDetail && !quoted && lesson.reason ? [`- Reason recorded: ${clip(lesson.reason)}`] : []),
     ...(lesson.retries > 0 ? [`- Earlier attempts: ${lesson.retries}`] : []),
     ...(lesson.project ? [`- Project: ${lesson.project}`] : []),
     `- Date: ${day(lesson.at)}`,
