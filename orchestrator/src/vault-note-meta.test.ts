@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { foldText, parseNoteMeta, utcToday } from './vault-note-meta.js';
+import { extractNoteLinks, foldText, parseNoteMeta, resolveNoteLinks, utcToday } from './vault-note-meta.js';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-vault-meta-'));
 
@@ -135,4 +135,109 @@ test('parseNoteMeta survives broken front matter', () => {
   const huge = parseNoteMeta('dir/fallback.md', `---\n${'y'.repeat(1_000_000)}`);
   assert.equal(huge.title, 'fallback');
   assert.equal(huge.body.length > 100_000, true);
+});
+
+test('extractNoteLinks reads every link form and skips code, front matter and non-notes', () => {
+  const raw = [
+    '---',
+    'title: Hide',
+    'see: "[[Front]]"',
+    '---',
+    '[[Datei]]',
+    '[[Pfad/Datei]]',
+    '[[Datei|Alias]]',
+    '[[Datei#\u00dcberschrift]]',
+    '[[Datei#^block]]',
+    '[[Datei#Head|Alias]]',
+    '![[Embed]]',
+    '![[picture.png]]',
+    '[[file.pdf]]',
+    '[Text](pfad/zu/notiz.md)',
+    '[Text](pfad/zu/notiz.md#Teil)',
+    '[Text](./neben.md)',
+    '[Text](../anders/hin.md)',
+    '[Text](<spaced name.md>)',
+    '[skip](picture.png)',
+    '[web](https://example.com/a.md)',
+    'See `[[Inline]]` and [[After]]',
+    '```',
+    '[[Fenced]]',
+    '```',
+    '[[Tail]]',
+  ].join('\n');
+  assert.deepEqual(extractNoteLinks(raw), [
+    'Datei',
+    'Pfad/Datei',
+    'Embed',
+    'pfad/zu/notiz.md',
+    './neben.md',
+    '../anders/hin.md',
+    'spaced name.md',
+    'After',
+    'Tail',
+  ]);
+});
+
+test('resolveNoteLinks takes an exact path, then one file name, and counts the rest', () => {
+  const notes = [
+    'notes/a.md',
+    'notes/Datei.md',
+    'Pfad/Datei.md',
+    'Embed.md',
+    'pfad/zu/notiz.md',
+    'notes/neben.md',
+    'anders/hin.md',
+    'spaced name.md',
+    'After.md',
+    'Tail.md',
+    'Dir/Note.md',
+  ];
+  const raw = [
+    '[[Datei]]',
+    '[[Pfad/Datei]]',
+    '[[Datei|Alias]]',
+    '![[Embed]]',
+    '[Text](pfad/zu/notiz.md)',
+    '[Text](./neben.md)',
+    '[Text](../anders/hin.md)',
+    '[Text](<spaced name.md>)',
+    '[[After]]',
+    '[[Tail]]',
+    '[[a]]',
+    '[[note]]',
+  ].join('\n');
+  const got = resolveNoteLinks('notes/a.md', extractNoteLinks(raw), notes);
+  assert.deepEqual(got.to, [
+    'notes/Datei.md',
+    'Pfad/Datei.md',
+    'Embed.md',
+    'pfad/zu/notiz.md',
+    'notes/neben.md',
+    'anders/hin.md',
+    'spaced name.md',
+    'After.md',
+    'Tail.md',
+    'Dir/Note.md',
+  ]);
+  assert.equal(got.unresolved, 0);
+
+  const relativeWins = resolveNoteLinks('a/x.md', ['Dup'], ['a/Dup.md', 'b/Dup.md', 'a/x.md']);
+  assert.deepEqual(relativeWins.to, ['a/Dup.md']);
+  assert.equal(relativeWins.unresolved, 0);
+
+  const ambiguous = resolveNoteLinks('c.md', ['Dup', 'Missing', 'Dup'], ['a/Dup.md', 'b/Dup.md', 'c.md']);
+  assert.deepEqual(ambiguous.to, []);
+  assert.equal(ambiguous.unresolved, 2);
+
+  const self = resolveNoteLinks('a.md', ['a'], ['a.md']);
+  assert.deepEqual(self.to, []);
+  assert.equal(self.unresolved, 0);
+
+  const escaped = resolveNoteLinks('a.md', ['../../Secret'], ['Secret.md']);
+  assert.deepEqual(escaped.to, []);
+  assert.equal(escaped.unresolved, 1);
+
+  const byName = resolveNoteLinks('root.md', ['missing/Note'], ['Dir/Note.md', 'root.md']);
+  assert.deepEqual(byName.to, ['Dir/Note.md']);
+  assert.equal(byName.unresolved, 0);
 });

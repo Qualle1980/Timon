@@ -265,10 +265,10 @@ test('loadRecallCases rejects a missing file, broken JSON and a bad case', () =>
 test('baseline 2026-12-02: fixture vault recall with searchVault', () => {
   const cases = loadRecallCases(join(FIXTURE, 'cases.json'));
   // Slice 6b added language-mix and rephrasing cases. Slice 6f added six typo cases.
-  // The floor below is still the 2026-12-02 hit@5.
+  // Slice 6f-2 added five link cases and ten notes. The floor below is still the 2026-12-02 hit@5.
   assert.ok(cases.length >= 38 && cases.length <= 44, `expected about 38 cases, got ${cases.length}`);
   const notes = mdFiles(FIXTURE);
-  assert.ok(notes.length >= 46 && notes.length <= 54, `expected about 48 notes, got ${notes.length}`);
+  assert.ok(notes.length >= 56 && notes.length <= 64, `expected about 58 notes, got ${notes.length}`);
   for (const item of cases) {
     for (const rel of item.expect) {
       assert.equal(existsSync(join(FIXTURE, ...rel.split('/'))), true, `${item.id} expects ${rel}`);
@@ -288,6 +288,7 @@ test('variant index meets the rule of section 3', async () => {
   assert.ok(count('language-mix') >= 5, `language-mix has ${count('language-mix')} cases`);
   assert.ok(count('rephrasing') >= 5, `rephrasing has ${count('rephrasing')} cases`);
   assert.ok(count('typo') >= 6, `typo has ${count('typo')} cases`);
+  assert.ok(count('link') >= 5, `link has ${count('link')} cases`);
   assert.ok(cases.every((item) => typeof item.group === 'string' && item.group.length > 0));
 
   const index = await variantReport('index');
@@ -298,6 +299,11 @@ test('variant index meets the rule of section 3', async () => {
   // default index, so it answers the typo cases the same way the index variant does.
   assert.equal(scan.byGroup.typo?.hitAt10, 0, `scan answered a typo: ${missIds(scan)}`);
   assert.equal(legacy.byGroup.typo?.hitAt10, 1, `default search missed a typo: ${missIds(legacy)}`);
+  // The expected note does not contain the query. Only a link from or to the
+  // matching note can surface it. Scan does not follow links.
+  assert.equal(index.byGroup.link?.hitAt10, 1, `link misses: ${missIds(index)}`);
+  assert.equal(legacy.byGroup.link?.hitAt10, 1, `default search missed a link: ${missIds(legacy)}`);
+  assert.equal(scan.byGroup.link?.hitAt10, 0, `scan followed a link: ${missIds(scan)}`);
   assert.ok(
     index.hitAt10 >= INDEX_HIT_AT_10_FLOOR,
     `index hit@10 ${index.hitAt10} is below ${INDEX_HIT_AT_10_FLOOR}; misses: ${missIds(index)}`,
@@ -318,9 +324,9 @@ test('variant index meets the rule of section 3', async () => {
 test('variants scan and index beat the #175 baseline', async () => {
   for (const variant of ['scan', 'index'] as const) {
     const report = await variantReport(variant);
-    // Typo cases are new. Scan and legacy leave them unanswered on purpose,
-    // so the old floor is the weighted score of every other group.
-    const older = withoutGroup(report, 'typo');
+    // Typo cases and link cases are newer than the floor. Scan leaves both
+    // unanswered on purpose, so the old floor skips those two groups.
+    const older = withoutGroups(report, ['typo', 'link']);
     assert.ok(
       older.hitAt5 >= VARIANT_HIT_AT_5_FLOOR,
       `${variant} hit@5 ${older.hitAt5} is below ${VARIANT_HIT_AT_5_FLOOR}; misses: ${missIds(report)}`,
@@ -352,14 +358,15 @@ test('finds-nothing stays empty in every variant', async () => {
   }
 });
 
-/** Weighted score of every group except one. Typo cases are not part of the old floor. */
-function withoutGroup(report: RecallReport, name: string): { hitAt1: number; hitAt5: number; mrr: number } {
+/** Weighted score of every group except the named ones. Those are not part of the old floor. */
+function withoutGroups(report: RecallReport, names: readonly string[]): { hitAt1: number; hitAt5: number; mrr: number } {
+  const skip = new Set(names);
   let count = 0;
   let hitAt1 = 0;
   let hitAt5 = 0;
   let mrr = 0;
   for (const [group, stats] of Object.entries(report.byGroup)) {
-    if (group === name) continue;
+    if (skip.has(group)) continue;
     count += stats.count;
     hitAt1 += stats.hitAt1 * stats.count;
     hitAt5 += stats.hitAt5 * stats.count;
