@@ -32,7 +32,11 @@ import {
   parseNoteMeta,
 } from './vault-note-meta.js';
 
-export const VAULT_INDEX_SCHEMA = 1;
+/**
+ * 2 adds `notes_vocab`, the FTS5 vocabulary the typo pass reads.
+ * An older file fails the identity check and is built again.
+ */
+export const VAULT_INDEX_SCHEMA = 2;
 export const VAULT_INDEX_NOTE_CAP = 20_000;
 
 const DEFAULT_MAX_NOTE_BYTES = 1_000_000;
@@ -111,12 +115,23 @@ export interface SyncReport {
   ms: number;
 }
 
+/** One FTS5 term and how many notes contain it (`notes_vocab.doc`). */
+export interface VocabTerm {
+  term: string;
+  doc: number;
+}
+
 export interface VaultIndex {
   /** Size and mtime against the disk. Skipped when the last run is younger than 2 s, unless `force`. */
   sync(opts?: { force?: boolean }): SyncReport;
   /** Same work, yielding every 200 files so a daemon start does not hold the process. */
   warm(): Promise<SyncReport>;
   query(q: IndexQuery): IndexCandidate[];
+  /**
+   * Terms of the full-text index. Cached until a sync or a refresh changes note
+   * text: a search must not read the vocabulary table on every question.
+   */
+  vocabulary(): readonly VocabTerm[];
   /** Re-reads one note now. Null, and the row removed, when the file is gone. */
   refresh(rel: string): IndexedNote | null;
   rebuild(): SyncReport;
@@ -307,6 +322,7 @@ interface NoteRow {
 
 class VaultIndexImpl implements VaultIndex {
   private db: Database.Database | null = null;
+  private vocabCache: readonly VocabTerm[] | null = null;
   private readonly maxNoteBytes: number;
   private readonly noteCap: number;
   private readonly clock: () => number;
@@ -338,6 +354,20 @@ class VaultIndexImpl implements VaultIndex {
       if (found.length > 0) return found;
     }
     return [];
+  }
+
+  vocabulary(): readonly VocabTerm[] {
+    if (this.vocabCache) return this.vocabCache;
+    const rows = this.handle().prepare('SELECT term, doc FROM notes_vocab').all() as Array<{ term: unknown; doc: unknown }>;
+    const terms: VocabTerm[] = [];
+    for (const row of rows) {
+      if (typeof row.term !== 'string' || row.term.length === 0) continue;
+      const doc = typeof row.doc === 'number' ? row.doc : Number(row.doc);
+      if (!Number.isFinite(doc)) continue;
+      terms.push({ term: row.term, doc });
+    }
+    this.vocabCache = terms;
+    return terms;
   }
 
   refresh(rel: string): IndexedNote | null {
@@ -425,6 +455,7 @@ class VaultIndexImpl implements VaultIndex {
   }
 
   private replaceWithRebuild(): { db: Database.Database; report: SyncReport } {
+    this.vocabCache = null;
     const build = `${this.opts.file}.build-${process.pid}`;
     removeSqlite(build);
     const fresh = createEmpty(build, this.opts.root, this.opts.skipDirs);
@@ -485,6 +516,8 @@ class VaultIndexImpl implements VaultIndex {
     const plan = emptyPlan(walk);
     for (const file of walk.files) classify(file, existing, last, plan);
     const removed = applyPlan(db, plan, logical);
+    // A time-only stamp change does not alter tokens. Content does.
+    if (plan.inserts.length > 0 || plan.contentUpdates.length > 0 || removed > 0) this.vocabCache = null;
     return {
       scanned: plan.scanned,
       added: plan.added,
@@ -526,6 +559,7 @@ class VaultIndexImpl implements VaultIndex {
       if (seen % 200 === 0) await new Promise<void>((resolvePromise) => { setImmediate(resolvePromise); });
     }
     const removed = applyPlan(this.handle(), plan, logical);
+    if (plan.inserts.length > 0 || plan.contentUpdates.length > 0 || removed > 0) this.vocabCache = null;
     return {
       scanned: plan.scanned,
       added: plan.added,
@@ -623,9 +657,11 @@ class VaultIndexImpl implements VaultIndex {
 
   private deleteRel(rel: string): void {
     this.handle().prepare('DELETE FROM notes WHERE rel = ?').run(rel);
+    this.vocabCache = null;
   }
 
   private upsert(note: StoredNote): void {
+    this.vocabCache = null;
     const db = this.handle();
     const existing = db.prepare('SELECT id FROM notes WHERE rel = ?').get(note.rel) as { id: number } | undefined;
     if (!existing) {
@@ -863,6 +899,7 @@ function createFts(db: Database.Database): void {
     'tokenize = unicode61',
   ];
   let last: unknown = null;
+  let created = false;
   for (const tokenizer of tokenizers) {
     try {
       db.exec(`
@@ -872,13 +909,24 @@ function createFts(db: Database.Database): void {
           ${tokenizer}
         );
       `);
-      return;
+      created = true;
+      break;
     } catch (err) {
       last = err;
     }
   }
-  const message = last instanceof Error ? last.message : 'fts5 tokenizer rejected';
-  throw new VaultIndexError('open_failed', message);
+  if (!created) {
+    const message = last instanceof Error ? last.message : 'fts5 tokenizer rejected';
+    throw new VaultIndexError('open_failed', message);
+  }
+  // A view over the FTS index: it follows inserts and deletes, so it is not
+  // rebuilt on its own. 'row' yields one term plus its document frequency.
+  try {
+    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS notes_vocab USING fts5vocab(notes_fts, 'row');");
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'fts5 vocabulary table rejected';
+    throw new VaultIndexError('open_failed', message);
+  }
 }
 
 function openConfigured(file: string): Database.Database {
@@ -901,7 +949,8 @@ function schemaHealthy(db: Database.Database): boolean {
   try {
     const notes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notes'").get();
     const fts = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notes_fts'").get();
-    if (!notes || !fts) return false;
+    const vocab = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notes_vocab'").get();
+    if (!notes || !fts || !vocab) return false;
     db.prepare('SELECT count(*) AS n FROM notes').get();
     return true;
   } catch {
