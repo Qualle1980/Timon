@@ -2499,6 +2499,10 @@
     "topbarCenterWidgets": "Midden van de bovenbalk"
   },
   "widgetCatalog": {
+    "lessons": {
+      "title": "Leren",
+      "description": "Wat Timon heeft geleerd: lessen, regels, modelaanroepen van vandaag en runs die mislukten of wachten."
+    },
     "botsRail": {
       "title": "TIMs",
       "description": "Je TIMs, gegroepeerd per team: kies er een om zijn chat te openen."

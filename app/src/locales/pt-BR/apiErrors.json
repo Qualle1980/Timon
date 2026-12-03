@@ -1,5 +1,6 @@
 {
   "apiErrors": {
+    "lessons_not_person": "Só a pessoa conectada pode ler o que foi aprendido.",
     "unknown": "Algo deu errado.",
     "http_status": "HTTP {status}",
     "module_unavailable": "Este recurso não está disponível nesta instalação: o módulo que o fornece está desativado ou não instalado.",

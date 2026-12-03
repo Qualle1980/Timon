@@ -1,5 +1,6 @@
 {
   "apiErrors": {
+    "lessons_not_person": "ログインした人だけが、学んだ内容を読めます。",
     "unknown": "問題が発生しました。",
     "http_status": "HTTP {status}",
     "module_unavailable": "この機能はこのインストールでは利用できません。提供するモジュールが無効か、インストールされていません。",

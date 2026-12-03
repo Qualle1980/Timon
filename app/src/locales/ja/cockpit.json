@@ -21,6 +21,17 @@
       "centerZone": "コックピット中央",
       "leftRail": "コックピット左レール",
       "rightRail": "コックピット右レール"
+    },
+    "lessons": {
+      "title": "学習",
+      "off": "学習はオフです。設定のメモリ、レッスン候補でオンにしてください。",
+      "empty": "まだ何も学んでいません。",
+      "unreadable": "学習を読めませんでした。",
+      "counts": "レッスン {count}、観察 {observed}、確認 {verified}",
+      "rules": "ルール {count}",
+      "modelCalls": "今日のモデル呼び出し: {used} / {cap}",
+      "queue": "失敗した実行: {failed}。待機: {queued}。",
+      "ruleLine": "{advice}。{count} 回見ました。最後は {when}。"
     }
   }
 }

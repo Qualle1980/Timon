@@ -2601,6 +2601,10 @@
     "topbarCenterWidgets": "Mitte der oberen Leiste"
   },
   "widgetCatalog": {
+    "lessons": {
+      "title": "Lernen",
+      "description": "Was Timon gelernt hat: Lektionen, Regeln, die Modellaufrufe von heute und Läufe, die fehlschlugen oder warten."
+    },
     "jobs": {
       "title": "Jobs",
       "description": "Die Kanban-Jobs, die über einen Pull Request landen, danach geordnet, worauf sie warten: Status, Prüfungen und eine Vorschau des Diffs vor dem Push."

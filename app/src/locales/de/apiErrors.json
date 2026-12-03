@@ -3,6 +3,7 @@
     "general_off": "Der General ist ausgeschaltet. Schalte ihn in den Einstellungen ein (TIMON_GENERAL), um ihn zu nutzen.",
     "general_not_person": "Nur die angemeldete Person kann dem General schreiben.",
     "briefing_not_person": "Nur die angemeldete Person kann das Briefing lesen.",
+    "lessons_not_person": "Nur die angemeldete Person kann lesen, was gelernt wurde.",
     "archive_person_only": "Nur eine angemeldete Person kann eine Mission archivieren. Das Archiv gehört zu diesem Konto.",
     "archive_body_invalid": "Diese Anfrage braucht einen leeren Inhalt.",
     "briefing_failed": "Das Briefing konnte nicht erstellt werden.",

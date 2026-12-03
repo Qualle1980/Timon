@@ -1,0 +1,160 @@
+/**
+ * GET /api/lessons/summary: anonymous is the middleware's 401, a token is 403,
+ * and a signed-in person reads the rows that are actually stored.
+ */
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+
+const home = mkdtempSync(join(tmpdir(), 'timon-lessons-summary-'));
+process.env.TIMON_HOME = home;
+process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+writeFileSync(join(home, 'timon.config.json'), JSON.stringify({
+  daemon: { listen: { host: '127.0.0.1', port: 3100 }, auth: 'auto' },
+  app: { enabled: true, listen: { host: '127.0.0.1', port: 3101 } },
+}));
+
+const { removeHomeOnExit } = await import('../../../tests/helpers/test-home.js');
+removeHomeOnExit(home);
+
+const { authIsRequired, createDaemonAuthMiddleware } = await import('../http/auth.js');
+const { config } = await import('../../config/load.js');
+const { db, dbApi } = await import('../../db.js');
+const { createTestAccount } = await import('../../../tests/helpers/accounts.js');
+const { hashSessionToken, issueSessionToken, SESSION_COOKIE } = await import('../../users/session.js');
+const { invalidateSettingsCache, setSetting } = await import('../../settings.js');
+const { backgroundCallDay } = await import('../../background-model-calls.js');
+const { registerLessonRoutes } = await import('./lessons-routes.js');
+
+const TOKEN = 'witness-daemon-token';
+const app = express();
+app.use(createDaemonAuthMiddleware({ token: TOKEN, required: authIsRequired(config()) }));
+app.use(express.json());
+registerLessonRoutes(app);
+const server = app.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+test.after(() => { server.close(); });
+
+type Body = Record<string, unknown>;
+
+async function get(headers: Record<string, string> = {}): Promise<{ status: number; body: Body }> {
+  const res = await fetch(`${base}/api/lessons/summary`, { headers });
+  return { status: res.status, body: await res.json() as Body };
+}
+
+function clearRows(): void {
+  db.exec(`DELETE FROM lesson_candidates; DELETE FROM lesson_patterns;`);
+}
+
+test('an anonymous caller is refused with the middleware body, before and after an account exists', async () => {
+  assert.equal(dbApi.countUsers(), 0);
+  const first = await get();
+  assert.equal(first.status, 401);
+  assert.deepEqual(first.body, { error: 'unauthorized' });
+
+  createTestAccount(dbApi, { email: 'lessons-tile@example.test', name: 'Lessons', passwordHash: 'x', isSuperadmin: true, status: 'active' });
+  const later = await get();
+  assert.equal(later.status, 401);
+  assert.deepEqual(later.body, { error: 'unauthorized' });
+});
+
+test('a daemon token and a mission token are refused', async () => {
+  const daemon = await get({ authorization: `Bearer ${TOKEN}` });
+  assert.equal(daemon.status, 403);
+  assert.equal(daemon.body.code, 'lessons_not_person');
+
+  const raw = 'mission-token-for-lessons-summary';
+  dbApi.createApiToken({ tokenHash: hashSessionToken(raw), userId: dbApi.getActiveSuperadmin()!.id, scope: 'mission', label: 'test' });
+  const mission = await get({ authorization: `Bearer ${raw}` });
+  assert.equal(mission.status, 403);
+  assert.equal(mission.body.code, 'lessons_not_person');
+});
+
+test('a signed-in person reads zeros from an empty database, then the stored rows', async () => {
+  clearRows();
+  const person = dbApi.getActiveSuperadmin()!;
+  const cookie = issueSessionToken();
+  dbApi.createSession({ tokenHash: hashSessionToken(cookie), userId: person.id, expiresAt: Date.now() + 600_000 });
+  const headers = { cookie: `${SESSION_COOKIE}=${cookie}`, 'sec-fetch-site': 'same-origin' };
+
+  const empty = await get(headers);
+  assert.equal(empty.status, 200);
+  assert.equal(empty.body.enabled, false);
+  assert.equal(empty.body.lessons, 0);
+  assert.equal(empty.body.observed, 0);
+  assert.equal(empty.body.verified, 0);
+  assert.equal(empty.body.rules, 0);
+  assert.equal(empty.body.modelCallsToday, 0);
+  assert.equal(empty.body.modelCallCap, 10);
+  assert.equal(empty.body.failed, 0);
+  assert.equal(empty.body.queued, 0);
+  assert.deepEqual(empty.body.recentRules, []);
+
+  setSetting('TIMON_LESSONS_ENABLED', '1');
+  setSetting('TIMON_LESSONS_DAILY_MODEL_CALLS', '7');
+  invalidateSettingsCache();
+  const day = backgroundCallDay();
+  const at = Date.now();
+  const insertLesson = db.prepare(
+    `INSERT INTO lesson_candidates
+       (key, event, task_id, facts, state, tier, model_calls, model_day, created_at, updated_at)
+     VALUES (?, ?, 'task-1', '{}', ?, ?, ?, ?, ?, ?)`,
+  );
+  insertLesson.run('observed-written', 'failure', 'written', 'observed', 0, null, at, at);
+  insertLesson.run('verified-written', 'review', 'written', 'verified', 1, day, at, at);
+  insertLesson.run('observed-queued', 'correction', 'queued', 'observed', 0, null, at, at);
+  insertLesson.run('observed-failed', 'failure', 'failed', 'observed', 0, null, at, at);
+  // The rule's own note is not a lesson. Its model call still counts toward the day's cap.
+  insertLesson.run('rule-note', 'rule', 'written', 'rule', 3, day, at, at);
+
+  const insertPattern = db.prepare(
+    `INSERT INTO lesson_patterns
+       (id, label, advice, occurrences, state, rule_at, first_at, last_at)
+     VALUES (?, 'label', ?, ?, ?, ?, ?, ?)`,
+  );
+  for (let i = 0; i < 6; i += 1) {
+    insertPattern.run(`rule-${i}`, `Avoid mistake ${i}`, i + 1, 'rule', at, at, 1_000 + i);
+  }
+  insertPattern.run('only-seen', 'Not a rule yet', 1, 'seen', null, at, 9_000);
+
+  const filled = await get(headers);
+  assert.equal(filled.status, 200);
+  assert.equal(filled.body.enabled, true);
+  assert.equal(filled.body.lessons, 4);
+  assert.equal(filled.body.observed, 3);
+  assert.equal(filled.body.verified, 1);
+  assert.equal(filled.body.rules, 6);
+  assert.equal(filled.body.modelCallsToday, 4);
+  assert.equal(filled.body.modelCallCap, 7);
+  assert.equal(filled.body.failed, 1);
+  assert.equal(filled.body.queued, 1);
+  assert.deepEqual(filled.body.recentRules, [5, 4, 3, 2, 1].map((i) => ({
+    advice: `Avoid mistake ${i}`,
+    count: i + 1,
+    lastSeen: 1_000 + i,
+  })));
+});
+
+test('missing lesson tables answer with zeros, not an error', async () => {
+  const person = dbApi.getActiveSuperadmin()!;
+  const cookie = issueSessionToken();
+  dbApi.createSession({ tokenHash: hashSessionToken(cookie), userId: person.id, expiresAt: Date.now() + 600_000 });
+  db.exec(`
+    DROP TABLE IF EXISTS lesson_pattern_events;
+    DROP TABLE IF EXISTS lesson_pattern_marks;
+    DROP TABLE IF EXISTS lesson_patterns;
+    DROP TABLE IF EXISTS lesson_candidates;`);
+  const res = await get({ cookie: `${SESSION_COOKIE}=${cookie}`, 'sec-fetch-site': 'same-origin' });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.lessons, 0);
+  assert.equal(res.body.rules, 0);
+  assert.equal(res.body.failed, 0);
+  assert.equal(res.body.queued, 0);
+  assert.deepEqual(res.body.recentRules, []);
+});

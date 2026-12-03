@@ -1,6 +1,7 @@
 {
   "apiErrors": {
     "unknown": "出现了问题。",
+    "lessons_not_person": "只有已登录的人可以阅读学到的内容。",
     "http_status": "HTTP {status}",
     "module_unavailable": "此实例无法使用该功能：对应模块已禁用或未安装。",
     "daemon_html_response": "守护进程返回了 HTTP {status} 网页，而不是数据。",

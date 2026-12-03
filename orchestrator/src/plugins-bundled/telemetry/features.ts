@@ -66,7 +66,7 @@ export const API_AREAS = [
   'admin', 'agent-look', 'agent-roles', 'agent-trash', 'agents', 'app', 'appearance', 'audit-log', 'auth', 'backends',
   'background-model-calls', 'backup', 'bots', 'briefing', 'browser', 'capabilities', 'chat', 'company', 'computer', 'devices', 'docker', 'doctor', 'dreams', 'events',
   'files', 'general', 'gemini-live', 'git', 'git-remote', 'global-instructions', 'gpt-live', 'graph', 'grepai', 'groups',
-  'health', 'host', 'human', 'integrations', 'invitations', 'islands', 'kanban', 'layout', 'license', 'machines',
+  'health', 'host', 'human', 'integrations', 'invitations', 'islands', 'kanban', 'layout', 'lessons', 'license', 'machines',
   'mcp', 'mcp-apps', 'memory', 'messages', 'mission-titles', 'missions', 'native-browser', 'nav', 'navigate', 'notifications',
   'onboarding', 'orchestrator', 'partners', 'permissions', 'pipelines', 'plugin-connections', 'plugins', 'prefs', 'project-todo',
   'projects', 'push', 'roles', 'routines', 'secrets', 'series', 'settings', 'setup', 'skill-attachments',

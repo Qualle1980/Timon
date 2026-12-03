@@ -1,5 +1,6 @@
 {
   "apiErrors": {
+    "lessons_not_person": "Alleen de aangemelde persoon kan lezen wat er geleerd is.",
     "unknown": "Er ging iets mis.",
     "http_status": "HTTP {status}",
     "module_unavailable": "Deze functie is niet beschikbaar op deze installatie: de module die haar levert is uitgeschakeld of niet geïnstalleerd.",

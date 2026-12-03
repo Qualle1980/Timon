@@ -2499,6 +2499,10 @@
     "topbarCenterWidgets": "上部バーの中央"
   },
   "widgetCatalog": {
+    "lessons": {
+      "title": "学習",
+      "description": "Timonが学んだ内容です。レッスン、ルール、今日のモデル呼び出し、失敗した実行と待っている実行。"
+    },
     "botsRail": {
       "title": "TIMs",
       "description": "チームごとにまとめたTIM。選ぶとチャットが開きます。"
