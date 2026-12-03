@@ -459,9 +459,12 @@ class Retriever implements VaultRetriever {
     const file = this.deps.indexFile;
     try { this.index?.close(); } catch { /* already closed */ }
     this.index = null;
-    rmSync(file, { force: true });
-    rmSync(`${file}-wal`, { force: true });
-    rmSync(`${file}-shm`, { force: true });
+    // `force` only ignores a missing file. A path whose parent is not a folder
+    // throws ENOTDIR on Linux, and this runs inside the fallback: a search must
+    // never fail on cleaning up the index, the scan answers instead.
+    for (const path of [file, `${file}-wal`, `${file}-shm`]) {
+      try { rmSync(path, { force: true }); } catch { /* the next open reports it */ }
+    }
   }
 
   private writeLog(result: VaultSearchResultV2, ms: number): void {
