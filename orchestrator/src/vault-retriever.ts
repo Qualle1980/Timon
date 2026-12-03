@@ -28,6 +28,7 @@ import {
   VAULT_INDEX_NOTE_CAP,
   type VaultIndex,
   VaultIndexError,
+  type VocabTerm,
   openVaultIndex,
   walkVaultNotes,
 } from './vault-index.js';
@@ -50,6 +51,15 @@ export interface VaultHitV2 extends VaultHit {
   date: string | null;
 }
 
+/**
+ * A typed piece that was not in the index, and the vocabulary terms searched
+ * in its place. Note text is not included: `to` is terms only.
+ */
+export interface VaultSearchCorrection {
+  from: string;
+  to: readonly string[];
+}
+
 export interface VaultSearchResultV2 extends VaultSearchResult {
   hits: VaultHitV2[];
   /** The variant that actually answered. Scan, when the index could not. */
@@ -58,6 +68,11 @@ export interface VaultSearchResultV2 extends VaultSearchResult {
   stage: MatchStage | null;
   /** Matched but hidden. A count only: paths of hidden notes are not returned. */
   hiddenSuperseded: number;
+  /**
+   * Set only by the index variant, and only when a piece was rewritten.
+   * Scan and legacy leave it absent.
+   */
+  corrections?: VaultSearchCorrection[];
 }
 
 /** Trust of one note from the ledgers. Built once per search by the caller. */
@@ -166,6 +181,9 @@ export function createVaultRetriever(root: string, deps: RetrieverDeps): VaultRe
 class Retriever implements VaultRetriever {
   private index: VaultIndex | null = null;
   private degraded = false;
+  /** The array `vocabulary()` returned. A new array means the index reloaded. */
+  private vocabSource: readonly VocabTerm[] | null = null;
+  private prepared: SearchVocabulary | null = null;
 
   constructor(
     private readonly root: string,
@@ -211,6 +229,8 @@ class Retriever implements VaultRetriever {
   close(): void {
     try { this.index?.close(); } catch { /* already closed */ }
     this.index = null;
+    this.vocabSource = null;
+    this.prepared = null;
   }
 
   private dispatch(raw: string, opts: VaultSearchOptions | undefined): VaultSearchResultV2 {
@@ -271,10 +291,20 @@ class Retriever implements VaultRetriever {
     const index = this.ensureIndex();
     if (opts?.fresh) index.sync({ force: true });
     else index.sync();
-    const terms = termGroups(q, this.deps.synonyms);
-    const collected = this.collect(index, terms);
+    const built = queryTerms(q, this.deps.synonyms, this.searchVocabulary(index));
+    const collected = this.collect(index, built.groups);
     this.degraded = false;
-    return this.finish(q, 'index', false, collected.stage, collected.rows, terms, limit, opts);
+    const result = this.finish(q, 'index', false, collected.stage, collected.rows, built.groups, limit, opts);
+    if (built.corrections.length === 0) return result;
+    return { ...result, corrections: built.corrections };
+  }
+
+  private searchVocabulary(index: VaultIndex): SearchVocabulary {
+    const entries = index.vocabulary();
+    if (this.prepared && this.vocabSource === entries) return this.prepared;
+    this.vocabSource = entries;
+    this.prepared = prepareSearchVocabulary(entries);
+    return this.prepared;
   }
 
   private collect(index: VaultIndex, terms: Groups): { stage: MatchStage | null; rows: Prepared[] } {
@@ -459,6 +489,8 @@ class Retriever implements VaultRetriever {
     const file = this.deps.indexFile;
     try { this.index?.close(); } catch { /* already closed */ }
     this.index = null;
+    this.vocabSource = null;
+    this.prepared = null;
     // `force` only ignores a missing file. A path whose parent is not a folder
     // throws ENOTDIR on Linux, and this runs inside the fallback: a search must
     // never fail on cleaning up the index, the scan answers instead.
@@ -502,8 +534,28 @@ function titleFromRel(rel: string): string {
  * themselves (`lexicalScore` keeps the best of the group).
  */
 function termGroups(query: string, synonyms: ReadonlyMap<string, readonly string[]> | undefined): Groups {
+  return queryTerms(query, synonyms, null).groups;
+}
+
+interface BuiltQuery {
+  groups: Groups;
+  corrections: VaultSearchCorrection[];
+}
+
+/**
+ * Scan passes no vocabulary, so a typed word stays as it was.
+ * The index may append vocabulary terms for a piece that is not itself a
+ * term. The original stays in the group: a correction is an alternative,
+ * never a replacement, and it does not become its own group.
+ */
+function queryTerms(
+  query: string,
+  synonyms: ReadonlyMap<string, readonly string[]> | undefined,
+  vocab: SearchVocabulary | null,
+): BuiltQuery {
   const words = query.split(/\s+/).filter((word) => word.length > 0);
-  return words.map((word) => {
+  const corrections: VaultSearchCorrection[] = [];
+  const groups = words.map((word) => {
     const folded = foldText(word);
     const extra = synonyms?.get(word) ?? synonyms?.get(word.toLowerCase()) ?? synonyms?.get(folded) ?? [];
     const group: string[] = [];
@@ -511,10 +563,300 @@ function termGroups(query: string, synonyms: ReadonlyMap<string, readonly string
       if (!item || group.includes(item)) continue;
       group.push(item);
     }
+    if (vocab && !isVersionWord(folded)) {
+      // Same cut `ftsMatch` uses, so each alternative is quoted the same way.
+      const pieces = folded.split(/[^a-z0-9]+/).filter((piece) => piece.length > 0);
+      for (const piece of pieces) {
+        const alts = vocab.candidates(piece);
+        if (alts.length === 0) continue;
+        corrections.push({ from: piece, to: alts });
+        for (const alt of alts) {
+          if (!group.includes(alt)) group.push(alt);
+        }
+      }
+    }
     // A group that matches nothing keeps the query strict. Dropping the word
     // would let every note through.
     return group.length > 0 ? group : [''];
   });
+  return { groups, corrections };
+}
+
+/** `1.2.3`, `v2` and `1.2.3-beta1`. The pieces of a version are not typos. */
+function isVersionWord(word: string): boolean {
+  return /^v?\d+(?:\.\d+)+(?:[-.][a-z0-9]+)*$/.test(word) || /^v\d+$/.test(word);
+}
+
+/** Lookup built once per vocabulary array. */
+export interface SearchVocabulary {
+  /** Up to two terms. Empty when the piece must be left as typed. */
+  candidates(piece: string): readonly string[];
+}
+
+const TYPO_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+/** Reused edit table. A piece longer than this is not a typo. */
+const EDIT_WIDTH = 96;
+const EDIT = new Int32Array(EDIT_WIDTH * EDIT_WIDTH);
+const FREQ = new Int16Array(128);
+const TOUCHED: number[] = [];
+
+interface RankedTerm {
+  term: string;
+  dist: number;
+  doc: number;
+}
+
+interface StoredTerm {
+  term: string;
+  doc: number;
+  /** Bits 0-25 are a-z, 26-31 are digits 0-5. Digits 6-9 sit in `hi`. */
+  lo: number;
+  hi: number;
+  /** False when the term has a character outside a-z and 0-9. The mask does not apply. */
+  plain: boolean;
+}
+
+/** Presence bits. JS bitwise ops are 32-bit, so the alphabet is split in two. */
+function presence(text: string): { lo: number; hi: number } | null {
+  let lo = 0;
+  let hi = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    let bit = -1;
+    if (code >= 97 && code <= 122) bit = code - 97;
+    else if (code >= 48 && code <= 57) bit = 26 + (code - 48);
+    if (bit < 0) return null;
+    if (bit < 32) lo |= 1 << bit;
+    else hi |= 1 << (bit - 32);
+  }
+  return { lo, hi };
+}
+
+function popcount(value: number): number {
+  let n = value >>> 0;
+  let count = 0;
+  while (n) {
+    n &= n - 1;
+    count += 1;
+  }
+  return count;
+}
+
+/** Character types present on only one side. A lower bound, so a swap still passes. */
+function typeBound(aLo: number, aHi: number, bLo: number, bHi: number): number {
+  const missingA = popcount((aLo & ~bLo) >>> 0) + popcount((aHi & ~bHi) >>> 0);
+  const missingB = popcount((bLo & ~aLo) >>> 0) + popcount((bHi & ~aHi) >>> 0);
+  return missingA > missingB ? missingA : missingB;
+}
+
+/**
+ * Restricted Damerau-Levenshtein (optimal string alignment): a swap of two
+ * adjacent characters costs 1, and that pair is not edited again.
+ * The table is module-local because a search runs to completion on one turn.
+ */
+function editDistance(a: string, b: string, max: number): number {
+  const n = a.length;
+  const m = b.length;
+  if (n >= EDIT_WIDTH || m >= EDIT_WIDTH) return max + 1;
+  const at = (i: number, j: number): number => i * EDIT_WIDTH + j;
+  for (let i = 0; i <= n; i++) EDIT[at(i, 0)] = i;
+  for (let j = 1; j <= m; j++) EDIT[at(0, j)] = j;
+  for (let i = 1; i <= n; i++) {
+    let rowMin = EDIT[at(i, 0)] ?? i;
+    const prev = i - 1;
+    const prev2 = i - 2;
+    const aHere = a.charCodeAt(prev);
+    const aPrev = prev2 >= 0 ? a.charCodeAt(prev2) : 0;
+    for (let j = 1; j <= m; j++) {
+      const cost = aHere === b.charCodeAt(j - 1) ? 0 : 1;
+      let value = (EDIT[at(prev, j)] ?? 0) + 1;
+      const deleted = (EDIT[at(i, j - 1)] ?? 0) + 1;
+      if (deleted < value) value = deleted;
+      const swapped = (EDIT[at(prev, j - 1)] ?? 0) + cost;
+      if (swapped < value) value = swapped;
+      if (
+        prev2 >= 0 && j > 1
+        && aHere === b.charCodeAt(j - 2)
+        && aPrev === b.charCodeAt(j - 1)
+      ) {
+        const transposed = (EDIT[at(prev2, j - 2)] ?? 0) + 1;
+        if (transposed < value) value = transposed;
+      }
+      EDIT[at(i, j)] = value;
+      if (value < rowMin) rowMin = value;
+    }
+    if (rowMin > max) return max + 1;
+  }
+  const dist = EDIT[at(n, m)] ?? max + 1;
+  return dist > max ? max + 1 : dist;
+}
+
+/**
+ * How many edits the character counts already require.
+ * A swap keeps the counts, so it does not raise this. A character outside
+ * the piece's alphabet cannot match a piece and counts on its own.
+ */
+function countBound(a: string, b: string): number {
+  TOUCHED.length = 0;
+  let exotic = 0;
+  for (let i = 0; i < a.length; i++) {
+    const code = a.charCodeAt(i);
+    if (code >= 128) { exotic += 1; continue; }
+    if (FREQ[code] === 0) TOUCHED.push(code);
+    FREQ[code] = (FREQ[code] ?? 0) + 1;
+  }
+  for (let i = 0; i < b.length; i++) {
+    const code = b.charCodeAt(i);
+    if (code >= 128) { exotic += 1; continue; }
+    if (FREQ[code] === 0) TOUCHED.push(code);
+    FREQ[code] = (FREQ[code] ?? 0) - 1;
+  }
+  let pos = 0;
+  let neg = exotic;
+  for (let i = 0; i < TOUCHED.length; i++) {
+    const code = TOUCHED[i] ?? 0;
+    const count = FREQ[code] ?? 0;
+    if (count > 0) pos += count;
+    else if (count < 0) neg -= count;
+    FREQ[code] = 0;
+  }
+  TOUCHED.length = 0;
+  return pos > neg ? pos : neg;
+}
+
+function rankTerms(a: RankedTerm, b: RankedTerm): number {
+  return a.dist - b.dist || b.doc - a.doc || (a.term < b.term ? -1 : a.term > b.term ? 1 : 0);
+}
+
+function keepTwo(best: RankedTerm[], hit: RankedTerm): void {
+  if (best.length === 0) {
+    best.push(hit);
+    return;
+  }
+  if (best.length === 1) {
+    if (rankTerms(hit, best[0]!) < 0) best.unshift(hit);
+    else best.push(hit);
+    return;
+  }
+  if (rankTerms(hit, best[1]!) >= 0) return;
+  if (rankTerms(hit, best[0]!) < 0) {
+    best[1] = best[0]!;
+    best[0] = hit;
+  } else {
+    best[1] = hit;
+  }
+}
+
+/**
+ * Length under 4, a pure number, a `v` plus digits, or a hex string of 7
+ * or more characters (a commit id) is never a typo. A piece that is already
+ * a term is not one either.
+ */
+function leftAsTyped(piece: string, known: ReadonlySet<string>): boolean {
+  if (piece.length < 4 || piece.length >= EDIT_WIDTH) return true;
+  if (known.has(piece)) return true;
+  if (/^\d+$/.test(piece) || /^v\d+$/.test(piece)) return true;
+  if (piece.length >= 7 && /^[0-9a-f]+$/.test(piece)) return true;
+  return false;
+}
+
+function withinOne(piece: string, docOf: ReadonlyMap<string, number>): string[] {
+  const seen = new Set<string>();
+  const best: RankedTerm[] = [];
+  const offer = (term: string): void => {
+    if (term === piece || seen.has(term)) return;
+    const doc = docOf.get(term);
+    if (doc === undefined) return;
+    seen.add(term);
+    keepTwo(best, { term, dist: 1, doc });
+  };
+  const n = piece.length;
+  for (let i = 0; i < n; i++) offer(piece.slice(0, i) + piece.slice(i + 1));
+  for (let i = 0; i < n - 1; i++) {
+    if (piece[i] === piece[i + 1]) continue;
+    offer(piece.slice(0, i) + piece[i + 1] + piece[i] + piece.slice(i + 2));
+  }
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < TYPO_ALPHABET.length; c++) {
+      const ch = TYPO_ALPHABET[c]!;
+      if (ch === piece[i]) continue;
+      offer(piece.slice(0, i) + ch + piece.slice(i + 1));
+    }
+  }
+  for (let i = 0; i <= n; i++) {
+    for (let c = 0; c < TYPO_ALPHABET.length; c++) {
+      const ch = TYPO_ALPHABET[c];
+      if (ch) offer(piece.slice(0, i) + ch + piece.slice(i));
+    }
+  }
+  return best.map((hit) => hit.term);
+}
+
+/**
+ * Buckets terms by length so a lookup compares only the lengths a distance
+ * of 2 can reach. Distance 1 never scans: the alphabet around the piece is
+ * small enough to look up.
+ */
+export function prepareSearchVocabulary(entries: readonly VocabTerm[]): SearchVocabulary {
+  const docOf = new Map<string, number>();
+  const buckets: StoredTerm[][] = [];
+  for (const entry of entries) {
+    if (typeof entry.term !== 'string' || entry.term.length === 0) continue;
+    const term = entry.term.toLowerCase();
+    const doc = typeof entry.doc === 'number' && entry.doc > 0 ? entry.doc : 0;
+    const prev = docOf.get(term);
+    if (prev !== undefined) {
+      if (doc > prev) {
+        docOf.set(term, doc);
+        const list = buckets[term.length];
+        if (list) {
+          for (let i = 0; i < list.length; i++) {
+            const item = list[i];
+            if (item && item.term === term) item.doc = doc;
+          }
+        }
+      }
+      continue;
+    }
+    docOf.set(term, doc);
+    const bits = presence(term);
+    const item: StoredTerm = {
+      term,
+      doc,
+      lo: bits?.lo ?? 0,
+      hi: bits?.hi ?? 0,
+      plain: bits !== null,
+    };
+    const list = buckets[term.length];
+    if (list) list.push(item);
+    else buckets[term.length] = [item];
+  }
+  const known = new Set(docOf.keys());
+  return {
+    candidates(piece: string): readonly string[] {
+      if (leftAsTyped(piece, known)) return [];
+      const max = piece.length <= 7 ? 1 : 2;
+      if (max === 1) return withinOne(piece, docOf);
+      const best: RankedTerm[] = [];
+      const bits = presence(piece);
+      const lo = piece.length - 2;
+      const hi = piece.length + 2;
+      for (let len = lo; len <= hi; len++) {
+        const bucket = buckets[len];
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const entry = bucket[i]!;
+          if (entry.term === piece) continue;
+          if (bits && entry.plain && typeBound(bits.lo, bits.hi, entry.lo, entry.hi) > max) continue;
+          if (countBound(piece, entry.term) > max) continue;
+          const dist = editDistance(piece, entry.term, max);
+          if (dist > max) continue;
+          keepTwo(best, { term: entry.term, dist, doc: entry.doc });
+        }
+      }
+      return best.map((hit) => hit.term);
+    },
+  };
 }
 
 function contentGroups(terms: Groups): (readonly string[])[] {

@@ -24,6 +24,7 @@ import Database from 'better-sqlite3';
 import { foldText } from './vault-note-meta.js';
 import {
   type VaultIndex,
+  VAULT_INDEX_SCHEMA,
   VaultIndexError,
   openVaultIndex,
   vaultIndexFile,
@@ -290,7 +291,7 @@ test('a schema, fold or root change rebuilds', () => {
     check.close();
     again.close();
     if (change.key === 'root') assert.equal(value, root);
-    else if (change.key === 'schema') assert.equal(value, '1');
+    else if (change.key === 'schema') assert.equal(value, String(VAULT_INDEX_SCHEMA));
     else assert.equal(value, '1');
   }
 
@@ -302,4 +303,39 @@ test('a schema, fold or root change rebuilds', () => {
   const widened = openAt(root, { skipDirs: new Set([...SKIP, 'extra-skip']) });
   assert.deepEqual(pathsOf(widened, 'copper'), ['note.md']);
   widened.close();
+});
+
+test('vocabulary lists document frequency and reloads after a change', () => {
+  const root = rootDir();
+  writeNote(root, 'a.md', '# A\ncopper\n');
+  writeNote(root, 'b.md', '# B\ncopper zinc\n');
+  const index = openAt(root);
+  index.sync({ force: true });
+  const first = index.vocabulary();
+  const copper = first.find((term) => term.term === 'copper');
+  const zinc = first.find((term) => term.term === 'zinc');
+  assert.ok(copper);
+  assert.equal(copper.doc, 2);
+  assert.equal(zinc?.doc, 1);
+  assert.equal(index.vocabulary(), first);
+  const same = index.sync({ force: true });
+  assert.equal(same.added + same.updated + same.removed, 0);
+  assert.equal(index.vocabulary(), first);
+  writeNote(root, 'c.md', '# C\nzephyrstone\n');
+  index.sync({ force: true });
+  const next = index.vocabulary();
+  assert.notEqual(next, first);
+  assert.equal(next.some((term) => term.term === 'zephyrstone'), true);
+  assert.equal(next.some((term) => term.term === 'copper'), true);
+  index.close();
+  const file = vaultIndexFile(join(HOME, 'vault'), root);
+  const db = new Database(file, { readonly: true });
+  try {
+    const schema = db.prepare("SELECT value FROM meta WHERE key = 'schema'").pluck().get();
+    const vocab = db.prepare("SELECT name FROM sqlite_master WHERE name = 'notes_vocab'").get();
+    assert.equal(schema, String(VAULT_INDEX_SCHEMA));
+    assert.ok(vocab);
+  } finally {
+    db.close();
+  }
 });

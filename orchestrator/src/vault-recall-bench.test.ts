@@ -264,10 +264,11 @@ test('loadRecallCases rejects a missing file, broken JSON and a bad case', () =>
 
 test('baseline 2026-12-02: fixture vault recall with searchVault', () => {
   const cases = loadRecallCases(join(FIXTURE, 'cases.json'));
-  // Slice 6b added language-mix and rephrasing cases. The floor below is still the 2026-12-02 hit@5.
-  assert.ok(cases.length >= 30 && cases.length <= 36, `expected about 32 cases, got ${cases.length}`);
+  // Slice 6b added language-mix and rephrasing cases. Slice 6f added six typo cases.
+  // The floor below is still the 2026-12-02 hit@5.
+  assert.ok(cases.length >= 38 && cases.length <= 44, `expected about 38 cases, got ${cases.length}`);
   const notes = mdFiles(FIXTURE);
-  assert.ok(notes.length >= 40 && notes.length <= 48, `expected about 42 notes, got ${notes.length}`);
+  assert.ok(notes.length >= 46 && notes.length <= 54, `expected about 48 notes, got ${notes.length}`);
   for (const item of cases) {
     for (const rel of item.expect) {
       assert.equal(existsSync(join(FIXTURE, ...rel.split('/'))), true, `${item.id} expects ${rel}`);
@@ -286,10 +287,17 @@ test('variant index meets the rule of section 3', async () => {
   const count = (group: string) => cases.filter((item) => item.group === group).length;
   assert.ok(count('language-mix') >= 5, `language-mix has ${count('language-mix')} cases`);
   assert.ok(count('rephrasing') >= 5, `rephrasing has ${count('rephrasing')} cases`);
+  assert.ok(count('typo') >= 6, `typo has ${count('typo')} cases`);
   assert.ok(cases.every((item) => typeof item.group === 'string' && item.group.length > 0));
 
   const index = await variantReport('index');
   const legacy = await variantReport('legacy');
+  const scan = await variantReport('scan');
+  assert.equal(index.byGroup.typo?.hitAt10, 1, `typo misses: ${missIds(index)}`);
+  // Scan never rewrites a word. The callback named legacy here is searchVault, the
+  // default index, so it answers the typo cases the same way the index variant does.
+  assert.equal(scan.byGroup.typo?.hitAt10, 0, `scan answered a typo: ${missIds(scan)}`);
+  assert.equal(legacy.byGroup.typo?.hitAt10, 1, `default search missed a typo: ${missIds(legacy)}`);
   assert.ok(
     index.hitAt10 >= INDEX_HIT_AT_10_FLOOR,
     `index hit@10 ${index.hitAt10} is below ${INDEX_HIT_AT_10_FLOOR}; misses: ${missIds(index)}`,
@@ -310,17 +318,20 @@ test('variant index meets the rule of section 3', async () => {
 test('variants scan and index beat the #175 baseline', async () => {
   for (const variant of ['scan', 'index'] as const) {
     const report = await variantReport(variant);
+    // Typo cases are new. Scan and legacy leave them unanswered on purpose,
+    // so the old floor is the weighted score of every other group.
+    const older = withoutGroup(report, 'typo');
     assert.ok(
-      report.hitAt5 >= VARIANT_HIT_AT_5_FLOOR,
-      `${variant} hit@5 ${report.hitAt5} is below ${VARIANT_HIT_AT_5_FLOOR}; misses: ${missIds(report)}`,
+      older.hitAt5 >= VARIANT_HIT_AT_5_FLOOR,
+      `${variant} hit@5 ${older.hitAt5} is below ${VARIANT_HIT_AT_5_FLOOR}; misses: ${missIds(report)}`,
     );
     assert.ok(
-      report.hitAt1 >= VARIANT_HIT_AT_1_FLOOR,
-      `${variant} hit@1 ${report.hitAt1} is below ${VARIANT_HIT_AT_1_FLOOR}; misses: ${missIds(report)}`,
+      older.hitAt1 >= VARIANT_HIT_AT_1_FLOOR,
+      `${variant} hit@1 ${older.hitAt1} is below ${VARIANT_HIT_AT_1_FLOOR}; misses: ${missIds(report)}`,
     );
     assert.ok(
-      report.mrr >= VARIANT_MRR_FLOOR,
-      `${variant} mrr ${report.mrr} is below ${VARIANT_MRR_FLOOR}; misses: ${missIds(report)}`,
+      older.mrr >= VARIANT_MRR_FLOOR,
+      `${variant} mrr ${older.mrr} is below ${VARIANT_MRR_FLOOR}; misses: ${missIds(report)}`,
     );
   }
 });
@@ -340,6 +351,23 @@ test('finds-nothing stays empty in every variant', async () => {
     }
   }
 });
+
+/** Weighted score of every group except one. Typo cases are not part of the old floor. */
+function withoutGroup(report: RecallReport, name: string): { hitAt1: number; hitAt5: number; mrr: number } {
+  let count = 0;
+  let hitAt1 = 0;
+  let hitAt5 = 0;
+  let mrr = 0;
+  for (const [group, stats] of Object.entries(report.byGroup)) {
+    if (group === name) continue;
+    count += stats.count;
+    hitAt1 += stats.hitAt1 * stats.count;
+    hitAt5 += stats.hitAt5 * stats.count;
+    mrr += stats.mrr * stats.count;
+  }
+  if (count === 0) return { hitAt1: 0, hitAt5: 0, mrr: 0 };
+  return { hitAt1: hitAt1 / count, hitAt5: hitAt5 / count, mrr: mrr / count };
+}
 
 function mdFiles(dir: string): string[] {
   const out: string[] = [];
