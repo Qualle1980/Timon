@@ -59,6 +59,8 @@ The search also follows the links between notes. With the default **Vault search
 
 An agent never writes into the vault itself: it proposes a note, and you decide. Each proposal raises a **Need you** notification with the approval sound (**Settings → Interface → Notifications**), which opens **Proposals** on the vault graph page. The **Proposals** button there shows how many wait. Each card names the note, whether it is new or a change, the agent that proposed it and why, with the changes or the full text. **Approve** writes the note (a changed note is backed up first), **Refuse** writes nothing, and the notification closes either way. If the note was edited after the proposal was made, **Approve** says so and writes nothing: refuse it and ask the agent for a fresh one.
 
+When a proposal is about a pair of notes, the card also shows its kind, the other note, and what **Approve** does. A duplicate marks this note as replaced (`gilt: nein`) and deletes nothing. A review only records that the two notes should be compared. A conflict only marks that they may contradict each other. A merge or a supersede only writes the text you approve; what those kinds change beyond that text comes later. A proposal stored before kinds existed has none, and its card looks as it did before.
+
 ## Memory presets
 
 In **Settings → Resources → Confinement**, Timon shows detected RAM and the automatic RAM
