@@ -381,7 +381,11 @@ const enqueue = db.transaction((
   // The key was there already: the same event, seen a second time.
   if (done.changes === 0) return null;
   if (marks.length > 0 && !facts.withheld) {
-    const seen: Occurrence = { candidateKey: key, taskId: task.id, taskType: task.type, project, at: now };
+    const seen: Occurrence = {
+      candidateKey: key, taskId: task.id, taskType: task.type, project, at: now,
+      // A person's correction is a rule at once; any other error at its second occurrence.
+      ...(event === 'correction' ? { ruleAfter: 1 } : {}),
+    };
     for (const pattern of recordOccurrence(seen, marks)) enqueueRule(pattern, task, now);
   }
   return getLesson(key) ?? null;

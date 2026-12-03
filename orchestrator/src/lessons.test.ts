@@ -674,11 +674,16 @@ test('a person who sends a task back makes one candidate in their own words, wit
   assert.match(text, new RegExp(`by: ${person.id}`));
   assert.deepEqual(statusOf(taskId), before);
 
-  // The same correction on another task, in another project: the second time, a rule.
+  // A person's correction is a rule the first time: the error must not cost them a second stop.
+  assert.equal(listRules().length, 1);
+  assert.equal(listRules()[0]!.occurrences, 1);
+
+  // The same correction on another task, in another project: the same rule, counted again.
   const again = newTask('Lay out the receipt page', { project: freshProject() });
   dbApi.updateTaskStatus(again.taskId, 'BLOCKED', { blockedReason: 'wrong currency format - always use the customer locale', byPerson: true });
   assert.ok(noteTaskBlocked(again.taskId, { byPerson: true }));
   assert.equal(listRules().length, 1);
+  assert.equal(listRules()[0]!.occurrences, 2);
 });
 
 test('a secret in the text: only the fact is stored, never the secret, and it reaches no pattern and no hint', async () => {

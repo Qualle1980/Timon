@@ -137,9 +137,15 @@ export type Occurrence = {
   taskType: string;
   project: string | null;
   at: number;
+  /**
+   * Occurrences that make this one a rule, `RULE_AFTER` when absent. A person's correction passes 1:
+   * the error already cost them a stop and their words, and waiting for a second time would cost it
+   * again (the owner's decision, 2026-12-03).
+   */
+  ruleAfter?: number;
 };
 
-/** Counts the candidate in `patternId` once, and makes the pattern a rule when that was the second time. True when it just became one. */
+/** Counts the candidate in `patternId` once, and makes the pattern a rule when it reached its count. True when it just became one. */
 function count(patternId: string, seen: Occurrence): boolean {
   const added = insertEvent.run(patternId, seen.candidateKey, seen.taskId, seen.at).changes > 0;
   const row = getPattern(patternId);
@@ -152,7 +158,7 @@ function count(patternId: string, seen: Occurrence): boolean {
     projects: added ? withItem(row.projects, seen.project) : row.projects,
     at: seen.at,
   });
-  if (occurrences < RULE_AFTER || row.state === 'rule') return false;
+  if (occurrences < (seen.ruleAfter ?? RULE_AFTER) || row.state === 'rule') return false;
   return promote.run(seen.at, patternId).changes > 0;
 }
 
