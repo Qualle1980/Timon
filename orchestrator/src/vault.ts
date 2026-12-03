@@ -194,10 +194,23 @@ export function recordAgentWrite(rel: string, text: string): void {
  * can tell an agent's note from a person's, so every note it cannot vouch for counts as `agent`.
  */
 function trustOf(rel: string, text: string, approved: Record<string, string> | null, written: Record<string, string> | null): VaultTrust {
-  const hash = sha(text);
+  return trustOfHash(rel, sha(text), approved, written);
+}
+
+function trustOfHash(rel: string, hash: string, approved: Record<string, string> | null, written: Record<string, string> | null): VaultTrust {
   if (approved && Object.hasOwn(approved, rel) && approved[rel] === hash) return 'agent-approved';
   if (!approved || !written) return 'agent';
   return Object.hasOwn(written, rel) && written[rel] === hash ? 'agent' : 'person';
+}
+
+/**
+ * The trust rule of `searchVault`, for a caller that already hashed the note it read. Reads both
+ * ledgers once, so one search pays for them once; the same rule then applies to every hit.
+ */
+export function vaultTrustResolver(): (rel: string, sha256: string) => VaultTrust {
+  const approved = readTrustLedger(ledgerFile());
+  const written = readTrustLedger(agentLedgerFile());
+  return (rel, hash) => trustOfHash(rel, hash, approved, written);
 }
 
 /** Atomic write: temp file in the same folder, flushed, then renamed over the target. */
@@ -245,6 +258,11 @@ export function* walkNotes(root: string): Generator<string> {
 }
 
 export function searchVault(root: string, rawQuery: string, opts: { limit?: number } = {}): VaultSearchResult {
+  return searchVaultLegacy(root, rawQuery, opts);
+}
+
+/** The search before slice 6: every note read, every word must occur. Kept as the `legacy` variant. */
+export function searchVaultLegacy(root: string, rawQuery: string, opts: { limit?: number } = {}): VaultSearchResult {
   const q = String(rawQuery ?? '').trim();
   const limit = Math.min(VAULT_SEARCH_MAX_LIMIT, Math.max(1, Math.floor(Number(opts.limit) || VAULT_SEARCH_DEFAULT_LIMIT)));
   if (!q) return { q: '', count: 0, truncated: false, hits: [] };
