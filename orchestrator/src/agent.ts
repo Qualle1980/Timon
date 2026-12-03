@@ -1213,7 +1213,8 @@ const VAULT_NOTE_SECTIONS = 'Symptom, Ursache, Lösung, Geprüft durch'; // fren
 /** Optional: only when a vault folder is configured (`TIMON_VAULT_PATH`, or the older key when that is empty). */
 export function vaultSection(vault: string): string {
   return `- **Knowledge vault**: \`${vault}\` (markdown notes: decisions, project history, known pitfalls).
-  Search it before improvising on a subject. Prefer a vault search tool if you have one
+  Search it before improvising on a subject. When you are not sure where something lives or what the notes are called, start with \`vault_map\`: it gives the overview, and one folder names the notes to take key words from.
+  Prefer a vault search tool if you have one
   (\`vault_search\` with 2–4 key words, typos corrected, not a sentence; most of them must occur, so
   when nothing fits, search again with other key words or \`alternatives\`: the technical term, English, German),
   \`grep\` for an exact term, \`Read\` only on notes already identified. Never read the vault whole.

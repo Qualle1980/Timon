@@ -95,20 +95,23 @@ test('the rule: the person\'s conversation with the main agent and a P13 General
 test('the vault routes let the main conversation search and remember, and still refuse its delegated work', async () => {
   const note = { title: 'Main conversation note', text: 'kept by the main agent at once' };
   assert.equal(await call('GET', '/api/vault/search?q=kept', issueMissionApiToken(chat)), 200, 'wrong variant: Jarvis cannot search');
+  assert.equal(await call('GET', '/api/vault/map', issueMissionApiToken(chat)), 200, 'wrong variant: Jarvis cannot map the vault');
   assert.equal(await call('POST', '/api/vault/remember', issueMissionApiToken(chat), note), 201, 'wrong variant: Jarvis cannot remember');
   for (const [name, id] of Object.entries({ child, task, routine, coder })) {
     const token = issueMissionApiToken(id);
     assert.equal(await call('GET', '/api/vault/search?q=kept', token), 403, `wrong variant: a ${name} mission searches the vault`);
+    assert.equal(await call('GET', '/api/vault/map', token), 403, `wrong variant: a ${name} mission maps the vault`);
     assert.equal(await call('POST', '/api/vault/remember', token, note), 403, `wrong variant: a ${name} mission writes the vault`);
   }
   assert.equal(await call('POST', '/api/vault/remember', null, note), 401, 'an anonymous request is refused');
+  assert.equal(await call('GET', '/api/vault/map', null), 401, 'an anonymous map is refused');
 });
 
 test('profile main: the whole ordinary catalog plus the memory tools, never mission_export', () => {
   const main = profileToolNames('main');
   const plain = profileToolNames(undefined);
   assert.ok(main, 'the profile main is known');
-  for (const name of ['vault_search', 'vault_remember']) {
+  for (const name of ['vault_map', 'vault_search', 'vault_remember']) {
     assert.equal(toolOffered(main, name), true, `wrong variant: main lacks ${name}`);
     assert.equal(toolOffered(plain, name), false, `wrong variant: every mission gets ${name}`);
   }

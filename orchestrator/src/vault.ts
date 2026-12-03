@@ -313,6 +313,15 @@ function noteVaultWrite(): void {
   vaultWrites += 1;
 }
 
+/**
+ * How many notes Timon has written in this process. The vault map keeps a
+ * picture of the folder until this moves: a search can wait for the index,
+ * the map cannot, because the General just stored the note it will ask for.
+ */
+export function vaultWriteGeneration(): number {
+  return vaultWrites;
+}
+
 /** One retriever (and one open index) per vault folder, for the life of the daemon. */
 const retrievers = new Map<string, VaultRetriever>();
 

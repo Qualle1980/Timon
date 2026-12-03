@@ -21,8 +21,9 @@ test('claude passes the module’s list, plus the ask-form tools, to --allowedTo
   assert.ok(flag >= 0);
   const passed = spawn.args[flag + 1]!.split(',');
   assert.deepEqual(passed, ['Read', ...claudeAskToolNames(), ...PRE_APPROVED_MCP_TOOLS]);
-  assert.equal(passed.length - 1, 50, 'the 47 names PROVIDERS-SDK S1 counts, plus setup_create_tim, computer_use_propose and vault_search');
+  assert.equal(passed.length - 1, 51, 'the 47 names PROVIDERS-SDK S1 counts, plus setup_create_tim, computer_use_propose, vault_search and vault_map');
   assert.ok(PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__vault_search'), 'the vault is read without a card');
+  assert.ok(PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__vault_map'), 'the vault map is read without a card');
   assert.equal(PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__vault_propose'), false, 'a vault proposal stays behind a decision');
   assert.equal(PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__vault_remember'), false, 'immediate vault write is not for a worker mission');
   assert.ok(GENERAL_PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__vault_remember'), 'the General remembers without a card');
