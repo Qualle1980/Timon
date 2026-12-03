@@ -1,0 +1,20 @@
+{
+  "missionSearch": {
+    "show": "Search missions",
+    "placeholder": "Search missions",
+    "label": "Search missions by what was said",
+    "clear": "Clear the search",
+    "searching": "Searching…",
+    "failed": "The search failed. Try again in a moment.",
+    "none": "No mission matches “{q}”.",
+    "indexing": "The history is still being indexed: older missions may be missing.",
+    "count": "{count, plural, one {# mission} other {# missions}}",
+    "copyId": "Copy the mission id",
+    "open": "Open this mission",
+    "role": {
+      "prompt": "Brief",
+      "user": "You",
+      "assistant": "Agent"
+    }
+  }
+}
