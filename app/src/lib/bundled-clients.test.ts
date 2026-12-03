@@ -170,6 +170,8 @@ test('the cockpit cards keep their placement id, title, rail and heights', () =>
       // The tasks an agent blocked: the General's board places it, every other
       // view finds it in the palette.
       ['plugin:@timon/kanban:blockers', 'Blocked', 'gauche', 240, 120],
+      // The day's briefing (`daily-briefing.ts`): waiting in the palette.
+      ['plugin:@timon/general:briefing', 'Briefing', 'gauche', 320, 160],
       // No Dreams tile: the module holds back its surfaces for the beta
       // as long as its `ui` option is not true (see the dedicated test below).
       ['plugin:@timon/agent-chat:new', 'New agent chat', 'gauche', 520, 280],
