@@ -18,6 +18,7 @@ import {
   VaultError, approveVaultProposal, configuredVaultRoot, getVaultProposal, listVaultProposals,
   proposeVaultChange, rejectVaultProposal, searchVaultWithAlternatives, type VaultProposal, type VaultProposalStatus,
 } from '../../vault.js';
+import { vaultMap } from '../../vault-map.js';
 import { rememberNote } from '../../vault-remember.js';
 import { isGeneralConversation } from '../../general-conversation.js';
 
@@ -109,6 +110,27 @@ function alternativesOf(raw: unknown): string[] {
   return list.map((a) => a.slice(0, MAX_ALTERNATIVE_CHARS));
 }
 
+const MapQuerySchema = z.object({
+  folder: z.string().max(1_000).optional(),
+  limit: z.string().regex(/^[0-9]{1,6}$/).optional(),
+  offset: z.string().regex(/^[0-9]{1,6}$/).optional(),
+}).strict();
+
+/** `folder`, `limit` and `offset` only. Anything else, including a repeated key, is refused. */
+function mapQuery(query: Request['query']): { folder?: string; limit?: number; offset?: number } | null {
+  const raw: { folder?: unknown; limit?: unknown; offset?: unknown } = {};
+  if (query.folder !== undefined) raw.folder = query.folder;
+  if (query.limit !== undefined) raw.limit = query.limit;
+  if (query.offset !== undefined) raw.offset = query.offset;
+  const parsed = MapQuerySchema.safeParse(raw);
+  if (!parsed.success) return null;
+  return {
+    folder: parsed.data.folder,
+    limit: parsed.data.limit === undefined ? undefined : Number(parsed.data.limit),
+    offset: parsed.data.offset === undefined ? undefined : Number(parsed.data.offset),
+  };
+}
+
 export function registerVaultRoutes(app: Router): void {
   app.get('/api/vault/search', (req, res) => {
     if (!requireAuth(req, res)) return;
@@ -121,6 +143,25 @@ export function registerVaultRoutes(app: Router): void {
       const root = configuredVaultRoot();
       if (!root) throw new VaultError('vault_off', 'the Obsidian vault is not configured (setting TIMON_VAULT_PATH)');
       res.json(searchVaultWithAlternatives(root, String(req.query.q ?? ''), alternativesOf(req.query.alt), { limit: Number(req.query.limit) || undefined }));
+    } catch (err) { refuse(res, err); }
+  });
+
+  app.get('/api/vault/map', (req, res) => {
+    if (!requireAuth(req, res)) return;
+    const auth = req.auth;
+    if (auth?.kind === 'api-token' && auth.missionId && !isGeneralConversation(auth.missionId)) {
+      forbidden(req, res, { kind: 'scope', reason: 'the vault is mapped by the General and by people, not by a worker mission' });
+      return;
+    }
+    const query = mapQuery(req.query);
+    if (!query) {
+      res.status(400).json(apiError('vault_refused', 'folder, limit and offset must be plain values'));
+      return;
+    }
+    try {
+      const root = configuredVaultRoot();
+      if (!root) throw new VaultError('vault_off', 'the Obsidian vault is not configured (setting TIMON_VAULT_PATH)');
+      res.json(vaultMap(root, query));
     } catch (err) { refuse(res, err); }
   });
 

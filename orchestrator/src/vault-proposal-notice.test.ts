@@ -129,6 +129,8 @@ test('a refused proposal raises no card', async () => {
 
 test('the prompt asks a proposed note to link its project and topic to existing notes only', () => {
   const section = vaultSection('/vault');
+  assert.match(section, /vault_map/, 'the map is where an unsure search starts');
+  assert.match(section, /not sure where something lives/);
   assert.match(section, /\[\[/, 'names the wikilink syntax');
   assert.match(section, /project/i);
   assert.match(section, /topic/i);

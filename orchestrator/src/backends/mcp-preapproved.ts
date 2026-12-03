@@ -48,10 +48,11 @@ export const PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   'mcp__timon__trigger_list',
   'mcp__timon__docs_search',
   'mcp__timon__docs_read',
-  // The person's knowledge vault (bin/mcp-tools-vault.mjs): search without a card.
+  // The person's knowledge vault (bin/mcp-tools-vault.mjs): search and the map without a card.
   // `vault_propose` stays behind a decision. `vault_remember` is General-only (see
   // GENERAL_PRE_APPROVED_MCP_TOOLS) so a worker mission never gets it without a card.
   'mcp__timon__vault_search',
+  'mcp__timon__vault_map',
   // `project_todo_promote` is NOT pre-allowed: promoting CREATES a task
   // immediately eligible for dispatch — exactly the gesture we want to see
   // go through a decision, and the incident of 2026-09-11 in person.
