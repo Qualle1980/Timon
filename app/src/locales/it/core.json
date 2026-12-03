@@ -4074,7 +4074,13 @@
     "kill": "Ferma questa missione",
     "killConfirm": "Fermare questa missione? Il suo agente viene interrotto a metà turno.",
     "noMissions": "Nessuna missione. Il primo messaggio ne creerà una.",
-    "emptyTitle": "(vuoto)"
+    "emptyTitle": "(vuoto)",
+    "fork": "Dirama",
+    "forking": "Diramazione di “{title}”…",
+    "forked": "Diramazione creata",
+    "forkFailed": "Impossibile diramare la missione",
+    "forkedFrom": "Diramata da “{title}”",
+    "forkedFromHidden": "Diramata da un'altra conversazione"
   },
   "setupChat": {
     "escape": {

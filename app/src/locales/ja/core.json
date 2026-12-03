@@ -4074,7 +4074,13 @@
     "kill": "このミッションを停止",
     "killConfirm": "このミッションを停止しますか？エージェントはターンの途中で停止されます。",
     "noMissions": "ミッションはありません。最初のメッセージで作成されます。",
-    "emptyTitle": "(空)"
+    "emptyTitle": "(空)",
+    "fork": "フォーク",
+    "forking": "「{title}」をフォークしています…",
+    "forked": "フォークを作成しました",
+    "forkFailed": "ミッションをフォークできませんでした",
+    "forkedFrom": "「{title}」からのフォーク",
+    "forkedFromHidden": "別の会話からのフォーク"
   },
   "setupChat": {
     "escape": {

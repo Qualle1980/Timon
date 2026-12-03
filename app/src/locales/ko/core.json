@@ -4074,7 +4074,13 @@
     "kill": "이 미션 중지",
     "killConfirm": "이 미션을 중지하시겠습니까? 에이전트가 턴 도중에 중지됩니다.",
     "noMissions": "미션이 없습니다. 첫 메시지가 미션을 만듭니다.",
-    "emptyTitle": "(비어 있음)"
+    "emptyTitle": "(비어 있음)",
+    "fork": "포크",
+    "forking": "“{title}” 포크 중…",
+    "forked": "포크를 만들었습니다",
+    "forkFailed": "미션을 포크하지 못했습니다",
+    "forkedFrom": "“{title}”에서 포크함",
+    "forkedFromHidden": "다른 대화에서 포크함"
   },
   "setupChat": {
     "escape": {

@@ -4478,7 +4478,13 @@
     "archiveFailed": "Die Mission konnte nicht archiviert werden",
     "restoreFailed": "Die Mission konnte nicht wiederhergestellt werden",
     "archivesLoading": "Archiv wird geladen…",
-    "noArchives": "Keine archivierten Missionen."
+    "noArchives": "Keine archivierten Missionen.",
+    "fork": "Abzweigen",
+    "forking": "„{title}“ wird abgezweigt…",
+    "forked": "Abzweigung erstellt",
+    "forkFailed": "Die Mission konnte nicht abgezweigt werden",
+    "forkedFrom": "Abgezweigt von „{title}“",
+    "forkedFromHidden": "Abgezweigt von einem anderen Gespräch"
   },
   "missionRemoval": {
     "archiveTitle": "Diese Mission archivieren?",

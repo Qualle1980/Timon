@@ -4074,7 +4074,13 @@
     "kill": "Deze missie stoppen",
     "killConfirm": "Deze missie stoppen? De agent wordt midden in zijn beurt gestopt.",
     "noMissions": "Geen missies. Het eerste bericht maakt er een aan.",
-    "emptyTitle": "(leeg)"
+    "emptyTitle": "(leeg)",
+    "fork": "Aftakken",
+    "forking": "“{title}” wordt afgetakt…",
+    "forked": "Aftakking gemaakt",
+    "forkFailed": "De missie kon niet worden afgetakt",
+    "forkedFrom": "Afgetakt van “{title}”",
+    "forkedFromHidden": "Afgetakt van een ander gesprek"
   },
   "setupChat": {
     "escape": {

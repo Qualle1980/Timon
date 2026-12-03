@@ -4074,7 +4074,13 @@
     "kill": "Detener esta misión",
     "killConfirm": "¿Detener esta misión? Su agente se detiene a mitad de turno.",
     "noMissions": "No hay misiones. El primer mensaje creará una.",
-    "emptyTitle": "(vacía)"
+    "emptyTitle": "(vacía)",
+    "fork": "Bifurcar",
+    "forking": "Bifurcando “{title}”…",
+    "forked": "Bifurcación creada",
+    "forkFailed": "No se pudo bifurcar la misión",
+    "forkedFrom": "Bifurcada de “{title}”",
+    "forkedFromHidden": "Bifurcada de otra conversación"
   },
   "setupChat": {
     "escape": {

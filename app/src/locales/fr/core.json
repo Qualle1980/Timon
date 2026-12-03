@@ -4071,7 +4071,13 @@
     "archiveFailed": "La mission n'a pas pu être archivée",
     "restoreFailed": "La mission n'a pas pu être restaurée",
     "archivesLoading": "Chargement des archives…",
-    "noArchives": "Aucune mission archivée."
+    "noArchives": "Aucune mission archivée.",
+    "fork": "Forker",
+    "forking": "Fork de « {title} »…",
+    "forked": "Fork créé",
+    "forkFailed": "La mission n'a pas pu être forkée",
+    "forkedFrom": "Fork de « {title} »",
+    "forkedFromHidden": "Fork d'une autre conversation"
   },
   "missionRemoval": {
     "archiveTitle": "Archiver cette mission ?",
