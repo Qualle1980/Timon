@@ -66,6 +66,10 @@ These choices are remembered for your account, except the role, which applies to
 
 `GET /api/missions?origin=user` (or `automated`, `task`, `routine`, `agent`, `system`) applies the same filter, and each mission carries its `origin`.
 
+To take a mission out of your list without stopping or deleting it, right-click it and choose **Archive**. It leaves your list only: the conversation stays, what agents learned from it stays, agents still find it when they search, and a mission that is running keeps running. The first time, a message says so, and **Don't show this message again** skips it afterwards. Open the filter menu and, under **Show**, choose **Archives** to see the missions you archived; **Restore** in the same right-click menu puts one back. Archiving is yours alone, so another account that can see the mission still has it in its list. A chat opened on an agent no longer lands on a mission you archived.
+
+`archived` on `GET /api/missions` says what to do with those missions: `hide` (the default) leaves them out, `only` returns them alone, `include` returns both. Each mission then carries `archived` and `archived_at`. This applies to a signed-in person (a session or a paired device). An agent, a plugin and the `timon` command line have no archive and always read every mission. `POST /api/missions/<id>/archive` and `POST /api/missions/<id>/unarchive`, with an empty JSON body, archive and restore a mission for that person. An anonymous request is refused, and so is an agent's, a plugin's or the command line's.
+
 ### Reading the whole list through the API
 
 `GET /api/missions` returns the newest missions first, 100 by default. `limit` takes 1 to 1000; a value outside that range, or not a whole number, is refused with a 400 instead of being cut down. Next to `missions`, the response carries `has_more` and `next_cursor`: while `has_more` is `true`, pass `next_cursor` back as `before` to read the next page, until `next_cursor` is `null`. The pages follow each other without a mission twice or a mission skipped.

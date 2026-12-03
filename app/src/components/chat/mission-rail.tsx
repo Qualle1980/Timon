@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, ChevronDown, Columns2, Copy, ListFilter, Pencil, Search, Square, SquarePen, TerminalSquare, X } from 'lucide-react';
+import { AlertCircle, Archive, ArchiveRestore, Check, ChevronDown, Columns2, Copy, ListFilter, Pencil, Search, Square, SquarePen, TerminalSquare, X } from 'lucide-react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import { toast } from 'sonner';
 
@@ -34,6 +34,8 @@ import { HumanFace, humanSpeaker } from './human-speaker';
 import type { MissionSummary } from './chat-types';
 import { NativeViewCover } from '@/lib/native-view-cover';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
+import { archiveExplainerSkipped, archivedMissionsQuery, setMissionArchived, skipArchiveExplainer } from '@/lib/mission-archive';
+import { MissionArchiveDialog } from './mission-archive-dialog';
 
 /** Role of a mission whose agent declares none. */
 const OTHER_ROLE = 'other';
@@ -61,6 +63,8 @@ export function MissionRail({
   onNew,
   newMission,
   onKill,
+  archiveScope,
+  onMissionsChanged,
 }: {
   agentId: string;
   missions: MissionSummary[];
@@ -70,6 +74,10 @@ export function MissionRail({
   onNew: () => void;
   newMission?: NewMissionOptions | null;
   onKill?: (id: string) => Promise<void>;
+  /** Where the Archives view reads (the chat's own list scope); absent = no archive gestures. */
+  archiveScope?: { project: string | null };
+  /** Asks the chat to read its list again, after an archive or a restore. */
+  onMissionsChanged?: () => void;
 }) {
   const editing = useWidgetEditing();
   const { identityOf } = useAgentIdentities();
@@ -121,6 +129,31 @@ export function MissionRail({
   };
   const searchQ = missionSearchQuery(searchText);
   const search = useMissionSearch(searchQ);
+  /** The current missions or the person's archive; per window, like the role. */
+  const [view, setView] = useState<'current' | 'archives'>('current');
+  const [archivedRows, setArchivedRows] = useState<MissionSummary[] | null>(null);
+  /** Local archive flips until the next list read agrees. */
+  const [justArchived, setJustArchived] = useState<Record<string, boolean>>({});
+  /** The mission whose archive explanation is open. */
+  const [archiveAsk, setArchiveAsk] = useState<{ id: string; title: string } | null>(null);
+  const archiveProject = archiveScope?.project ?? null;
+  const canArchive = archiveScope !== undefined;
+  const archives = view === 'archives' && canArchive;
+  const loadArchived = useCallback(async () => {
+    if (!canArchive) return;
+    try {
+      const r = await fetch(archivedMissionsQuery({ project: archiveProject, agent: agentId }), { cache: 'no-store' });
+      if (!r.ok) { setArchivedRows([]); return; }
+      const body = await r.json() as { missions?: unknown };
+      setArchivedRows(Array.isArray(body.missions) ? body.missions as MissionSummary[] : []);
+    } catch {
+      setArchivedRows([]);
+    }
+  }, [canArchive, archiveProject, agentId]);
+  useEffect(() => {
+    if (!archives) return;
+    void loadArchived();
+  }, [archives, loadArchived]);
 
   // The role is the agent's field, never its name's suffix (AGENTS.md): the
   // identity's role once the agents are read, the row's own copy until then.
@@ -130,19 +163,25 @@ export function MissionRail({
   );
   // "Automated missions" off = the historical `mineOnly` (TODO #284): an origin
   // filter, not an owner one (TIM-0118).
+  const listed = useMemo(() => {
+    if (archives) return (archivedRows ?? []).filter((m) => justArchived[m.id] !== false);
+    return missions
+      .map((m) => (m.id in justArchived ? { ...m, archived: justArchived[m.id] } : m))
+      .filter((m) => m.archived !== true);
+  }, [archives, archivedRows, missions, justArchived]);
   const rail = useMemo(
-    () => buildMissionRail(missions, {
+    () => buildMissionRail(listed, {
       group: groupByOrchestrator,
       hideAutomated: mineOnly,
       openMissionId: currentMissionId,
       roleOf,
       role: roleFilter,
     }),
-    [missions, groupByOrchestrator, mineOnly, currentMissionId, roleOf, roleFilter],
+    [listed, groupByOrchestrator, mineOnly, currentMissionId, roleOf, roleFilter],
   );
   const { activeRole } = rail;
   const roleLabel = (role: string) => (role === OTHER_ROLE ? i18n('missionRail.otherRole') : resolveRole(role)?.label ?? role);
-  const filterChanged = activeRole !== 'all' || missionRailDisplayChanged(display);
+  const filterChanged = activeRole !== 'all' || archives || missionRailDisplayChanged(display);
 
   function toggleGroup(id: string) {
     setToggled((prev) => {
@@ -161,6 +200,26 @@ export function MissionRail({
   async function doKill(id: string) {
     setKilling(id);
     try { await onKill?.(id); } finally { setKilling(null); }
+  }
+
+  /** Archives at once when the person asked not to be told again, else explains first. */
+  async function askArchive(m: MissionSummary) {
+    if (await archiveExplainerSkipped()) void doArchive(m.id, true);
+    else setArchiveAsk({ id: m.id, title: titleOf(m) });
+  }
+
+  async function doArchive(id: string, archive: boolean) {
+    setJustArchived((prev) => ({ ...prev, [id]: archive }));
+    if (!archive) setArchivedRows((prev) => prev?.filter((m) => m.id !== id) ?? prev);
+    const ok = await setMissionArchived(id, archive);
+    if (!ok) {
+      setJustArchived((prev) => { const { [id]: _dropped, ...rest } = prev; return rest; });
+      if (!archive) void loadArchived();
+      toast.error(i18n(archive ? 'missionRail.archiveFailed' : 'missionRail.restoreFailed'));
+      return;
+    }
+    toast.success(i18n(archive ? 'missionRail.archived' : 'missionRail.restored'));
+    onMissionsChanged?.();
   }
 
   async function commitRename(id: string, value: string) {
@@ -193,7 +252,7 @@ export function MissionRail({
   // not while the layout is edited, where the card itself is what moves.
   const bus = useIslandBus();
   const draggableRows = canDragToIsland(bus) && !editing;
-  const menuMission = menu ? missions.find((m) => m.id === menu.id) : undefined;
+  const menuMission = menu ? listed.find((m) => m.id === menu.id) : undefined;
   // Absent until the CLI has reported its session (or from an older daemon).
   const menuSessionId = menuMission?.session_id ?? null;
   const menuItems: FileMenuItem[] = menuMission
@@ -222,7 +281,22 @@ export function MissionRail({
           : []),
         ...chatSplitActions(bus, menuMission.agent_name ?? agentId, menuMission.id)
           .map((a) => ({ ...a, icon: <Columns2 className="size-3.5" /> })),
-        ...(onKill && menuMission.running
+        ...(canArchive
+          ? [archives || menuMission.archived
+            ? {
+                key: 'restore',
+                label: i18n('missionRail.restore'),
+                icon: <ArchiveRestore className="size-3.5" />,
+                onSelect: () => { void doArchive(menuMission.id, false); },
+              }
+            : {
+                key: 'archive',
+                label: i18n('missionRail.archive'),
+                icon: <Archive className="size-3.5" />,
+                onSelect: () => { void askArchive(menuMission); },
+              }]
+          : []),
+        ...(onKill && menuMission.running && !archives
           ? [{
               key: 'stop',
               label: i18n('chatPage.stopMission'),
@@ -503,6 +577,21 @@ export function MissionRail({
                   </Dropdown.RadioGroup>
                 </Dropdown.Group>
               )}
+              {canArchive && (
+                <Dropdown.Group>
+                  <Dropdown.Label className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground">{i18n('missionRail.show')}</Dropdown.Label>
+                  <Dropdown.RadioGroup value={view} onValueChange={(v) => setView(v === 'archives' ? 'archives' : 'current')}>
+                    {(['current', 'archives'] as const).map((v) => (
+                      <Dropdown.RadioItem key={v} value={v} data-mission-view={v} onSelect={(e) => e.preventDefault()} className={CHECK_ITEM}>
+                        <span className="grid w-3 place-items-center">
+                          <Dropdown.ItemIndicator><Check className="size-3" /></Dropdown.ItemIndicator>
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{i18n(v === 'archives' ? 'missionRail.viewArchives' : 'missionRail.viewCurrent')}</span>
+                      </Dropdown.RadioItem>
+                    ))}
+                  </Dropdown.RadioGroup>
+                </Dropdown.Group>
+              )}
               <Dropdown.Group>
                 <Dropdown.Label className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground">{i18n('missionRail.display')}</Dropdown.Label>
                 {displayItems.map((item) => (
@@ -535,6 +624,27 @@ export function MissionRail({
       {menu && menuItems.length > 0 && (
         <FileContextMenu x={menu.x} y={menu.y} label={i18n('chatPage.renameMission')} items={menuItems} onClose={() => setMenu(null)} />
       )}
+      {archiveAsk && (
+        <MissionArchiveDialog
+          open
+          title={i18n('missionRemoval.archiveTitle')}
+          missionTitle={archiveAsk.title}
+          description={i18n('missionRemoval.archiveBody')}
+          kept={[
+            i18n('missionRemoval.keptDatabase'),
+            i18n('missionRemoval.keptMemory'),
+            i18n('missionRemoval.keptSearch'),
+            i18n('missionRemoval.keptRun'),
+          ]}
+          onArchive={(skip) => {
+            const { id } = archiveAsk;
+            setArchiveAsk(null);
+            if (skip) skipArchiveExplainer();
+            void doArchive(id, true);
+          }}
+          onCancel={() => setArchiveAsk(null)}
+        />
+      )}
       <div className="flex-1 overflow-auto px-1.5 py-1.5">
         {search.phase !== 'idle' ? (
           <MissionSearchResults
@@ -545,11 +655,13 @@ export function MissionRail({
           />
         ) : rail.entries.length === 0 ? (
           <div className="px-2 py-3 text-[11.5px] text-muted-foreground/70">
-            {missions.length === 0
-              ? i18n('missionRail.noMissions')
-              : rail.total === 0
-                ? i18n('missionOrigin.noneByHand')
-                : i18n('chatPage.noMissionForRole', { role: roleLabel(activeRole) })}
+            {archives
+              ? i18n(archivedRows === null ? 'missionRail.archivesLoading' : 'missionRail.noArchives')
+              : missions.length === 0
+                ? i18n('missionRail.noMissions')
+                : rail.total === 0
+                  ? i18n('missionOrigin.noneByHand')
+                  : i18n('chatPage.noMissionForRole', { role: roleLabel(activeRole) })}
           </div>
         ) : (
           rail.entries.map(({ mission: head, children, context }) => {

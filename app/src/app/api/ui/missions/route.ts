@@ -14,6 +14,9 @@ export async function GET(req: Request): Promise<Response> {
   // Validated by the daemon (400 on an unknown value).
   const origin = url.searchParams.get('origin');
   if (origin) qs.set('origin', origin);
+  // hide | only | include, the person's own archive; validated by the daemon too.
+  const archived = url.searchParams.get('archived');
+  if (archived) qs.set('archived', archived);
   return proxyJson('GET', `/api/missions?${qs}`);
 }
 

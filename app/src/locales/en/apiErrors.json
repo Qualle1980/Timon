@@ -3,6 +3,8 @@
     "general_off": "The General is switched off. Turn it on in the settings (TIMON_GENERAL) to use it.",
     "general_not_person": "Only the signed-in person can write to the General.",
     "briefing_not_person": "Only the signed-in person can read the briefing.",
+    "archive_person_only": "Only a signed-in person can archive a mission. The archive belongs to that account.",
+    "archive_body_invalid": "This request needs an empty body.",
     "briefing_failed": "The briefing could not be made.",
     "general_input_invalid": "The message could not be sent to the General: it needs a text, a key and a known surface.",
     "general_no_main_seat": "The General needs a main agent first. Set one up, then try again.",

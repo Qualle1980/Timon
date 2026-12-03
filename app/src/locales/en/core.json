@@ -4060,7 +4060,28 @@
     "kill": "Stop this mission",
     "killConfirm": "Stop this mission? Its agent is stopped mid-turn.",
     "noMissions": "No missions. The first message will create one.",
-    "emptyTitle": "(empty)"
+    "emptyTitle": "(empty)",
+    "show": "Show",
+    "viewCurrent": "Current missions",
+    "viewArchives": "Archives",
+    "archive": "Archive",
+    "restore": "Restore",
+    "archived": "Mission archived",
+    "restored": "Mission restored",
+    "archiveFailed": "The mission could not be archived",
+    "restoreFailed": "The mission could not be restored",
+    "archivesLoading": "Loading the archive…",
+    "noArchives": "No archived missions."
+  },
+  "missionRemoval": {
+    "archiveTitle": "Archive this mission?",
+    "archiveBody": "It leaves your list. Nothing else changes.",
+    "keptDatabase": "It stays in the database",
+    "keptMemory": "What agents learned from it stays in memory",
+    "keptSearch": "Agents still find it when they search",
+    "keptRun": "If it is running, it keeps running",
+    "archiveAction": "Archive",
+    "dontShowAgain": "Don't show this message again"
   },
   "setupChat": {
     "escape": {

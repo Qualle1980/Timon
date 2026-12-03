@@ -97,6 +97,10 @@ export type MissionSummary = {
   agent_name?: string | null;
   /** Role configured on the agent (e.g. "coder", "reviewer", "merger"). */
   agent_role?: string | null;
+  /** The signed-in person archived it. The list itself hides archived missions;
+   *  the Archives view and `archived=include` carry `true`. */
+  archived?: boolean;
+  archived_at?: number | null;
 };
 
 /* ─── An agent's file tree ─── */
