@@ -1,4 +1,5 @@
 /**
+ * french-ok-file: the guillemets are the daemon's search match markers (`snippet()` in db.ts), not French.
  * The mission list's search field: the magnifier opens it, typing asks the
  * daemon once the keystrokes settle, a newer query aborts the request still
  * in flight, and the answer replaces the list until the field is cleared.

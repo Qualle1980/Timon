@@ -1,7 +1,8 @@
 /**
+ * french-ok-file: the guillemets are the daemon's search match markers (`snippet()` in db.ts), not French.
  * The mission list's search reads `GET /api/ui/missions/search`: a blank
  * field is not a query, and the daemon's `{ hits, progress }` becomes one
- * row per mission with the snippet's « » marks split out.
+ * row per mission with the snippet's guillemet marks split out.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

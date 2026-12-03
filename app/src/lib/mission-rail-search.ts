@@ -4,7 +4,7 @@
  * The browser asks `GET /api/ui/missions/search`, the same session proxy the
  * other mission reads use. That route relays `GET /api/missions/search` and
  * does not reshape it. The daemon answers `{ hits, progress }`: one hit per
- * indexed fragment, a snippet whose matches are wrapped in « », and
+ * indexed fragment, a snippet whose matches are wrapped in guillemets, and
  * `progress.done === false` while older history is still being indexed.
  * This module builds the query and reads that answer. It does not search by
  * id prefix: the daemon's index is full text only.
@@ -49,9 +49,10 @@ export function missionSearchUrl(q: string, limit = MISSION_SEARCH_LIMIT): strin
   return `/api/ui/missions/search?${new URLSearchParams({ q, limit: String(limit) })}`;
 }
 
-/** The daemon's `snippet()` wraps each match in « ». Everything else is context. */
+/** The daemon's `snippet()` wraps each match in guillemets. Everything else is context. */
 export function excerptFromSnippet(snippet: string): MissionSearchExcerptPart[] {
   const parts: MissionSearchExcerptPart[] = [];
+  // french-ok: the guillemets are the daemon's match markers, not French
   const marks = /«([^»]*)»/g;
   let last = 0;
   for (let found = marks.exec(snippet); found; found = marks.exec(snippet)) {
