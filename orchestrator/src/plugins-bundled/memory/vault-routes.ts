@@ -6,6 +6,7 @@
  * decides one. There is no route that removes a note.
  */
 import type { Request, Response, Router } from 'express';
+import { z } from 'zod';
 import { apiError } from '../../api-error.js';
 import { delegatingAgent } from '../../delegation-guard.js';
 import { forbidden, isPersonAuth, rejectUnlessAskedByPerson, requireAuth } from '../../users/identity.js';
@@ -15,7 +16,7 @@ import { createNotification, resolveAnchor } from '../../notifications.js';
 import { userAllows } from '../../users/permissions.js';
 import {
   VaultError, approveVaultProposal, configuredVaultRoot, getVaultProposal, listVaultProposals,
-  proposeVaultChange, rejectVaultProposal, searchVault, type VaultProposal, type VaultProposalStatus,
+  proposeVaultChange, rejectVaultProposal, searchVaultWithAlternatives, type VaultProposal, type VaultProposalStatus,
 } from '../../vault.js';
 import { rememberNote } from '../../vault-remember.js';
 import { isGeneralConversation } from '../../general-conversation.js';
@@ -95,6 +96,19 @@ function proposer(req: Request): string | null {
   return delegatingAgent(req) ?? req.auth?.user?.id ?? null;
 }
 
+/**
+ * `alt`: rephrasings of the question (`?q=…&alt=…&alt=…`). Anything else than text is dropped
+ * rather than refused: a model that sends a malformed rephrasing still gets its main search.
+ */
+const AlternativesSchema = z.union([z.string(), z.array(z.string())]).optional().catch(undefined);
+const MAX_ALTERNATIVE_CHARS = 500;
+
+function alternativesOf(raw: unknown): string[] {
+  const parsed = AlternativesSchema.parse(raw);
+  const list = parsed === undefined ? [] : Array.isArray(parsed) ? parsed : [parsed];
+  return list.map((a) => a.slice(0, MAX_ALTERNATIVE_CHARS));
+}
+
 export function registerVaultRoutes(app: Router): void {
   app.get('/api/vault/search', (req, res) => {
     if (!requireAuth(req, res)) return;
@@ -106,7 +120,7 @@ export function registerVaultRoutes(app: Router): void {
     try {
       const root = configuredVaultRoot();
       if (!root) throw new VaultError('vault_off', 'the Obsidian vault is not configured (setting TIMON_VAULT_PATH)');
-      res.json(searchVault(root, String(req.query.q ?? ''), { limit: Number(req.query.limit) || undefined }));
+      res.json(searchVaultWithAlternatives(root, String(req.query.q ?? ''), alternativesOf(req.query.alt), { limit: Number(req.query.limit) || undefined }));
     } catch (err) { refuse(res, err); }
   });
 
