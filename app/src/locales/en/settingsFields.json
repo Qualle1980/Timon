@@ -345,7 +345,7 @@
     },
     "TIMON_LESSONS_ENABLED": {
       "label": "Lesson candidates from task events",
-      "description": "When a task ends on an error, when a review asks for changes, when a person sends a task back with a reason, or when a task succeeds after one of those, Timon stores one lesson candidate as a note in the vault inbox (90-Inbox/TIMON). Only a real error counts (a crash, a timeout, a red check, a review that asked for changes, a correction by a person), not a task that waits for a decision. Each note names its evidence (task, review, mission, commit); a review's finding, or a commit Timon recorded itself and found in the repository, makes it verified. An error recorded a second time, in any project, becomes a rule. Needs a configured vault. Off (default) = nothing is stored."
+      "description": "When a task ends on an error, when a review asks for changes, when a person sends a task back with a reason, or when a task succeeds after one of those, Timon stores one lesson candidate as a note in the vault inbox (90-Inbox/TIMON). Only a real error counts (a crash, a timeout, a red check, a review that asked for changes, a correction by a person), not a task that waits for a decision. Each note names its evidence (task, review, mission, commit); a review's finding, or a commit Timon recorded itself and found in the repository, makes it verified. An error recorded a second time, in any project, becomes a rule; a person's correction becomes one at once. Needs a configured vault. Off (default) = nothing is stored."
     },
     "TIMON_LESSONS_MODEL": {
       "label": "Lesson model",
@@ -357,7 +357,7 @@
     },
     "TIMON_LESSON_HINTS_ENABLED": {
       "label": "Known errors in the task of a worker",
-      "description": "Before a worker starts a task, Timon adds the errors it recorded to the task's first message, marked as hints: every rule (an error recorded at least twice, in any project) that fits the kind of task, and up to three verified lessons of the task's own project. A hint is no permission and never replaces an approval. Off (default) = the task's message is unchanged."
+      "description": "Before a worker starts a task, Timon adds the errors it recorded to the task's first message, marked as hints: every rule (an error recorded at least twice, or corrected by a person, in any project) that fits the kind of task, and up to three verified lessons of the task's own project. A hint is no permission and never replaces an approval. Off (default) = the task's message is unchanged."
     },
     "TIMON_MEMORY_SYNTH_ENABLED": {
       "label": "Overnight synthesis enabled",

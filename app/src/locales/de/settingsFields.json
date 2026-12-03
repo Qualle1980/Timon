@@ -345,7 +345,7 @@
     },
     "TIMON_LESSONS_ENABLED": {
       "label": "Lektions-Kandidaten aus Aufgaben-Ereignissen",
-      "description": "Wenn eine Aufgabe mit einem Fehler endet, wenn ein Review Änderungen verlangt, wenn eine Person eine Aufgabe mit Begründung zurückschickt oder wenn eine Aufgabe danach gelingt, legt Timon einen Lektions-Kandidaten als Notiz im Vault-Eingang ab (90-Inbox/TIMON). Es zählt nur ein echter Fehler (Absturz, Zeitüberschreitung, rote Prüfung, Review mit Änderungswunsch, Korrektur durch eine Person), nicht eine Aufgabe, die auf eine Entscheidung wartet. Jede Notiz nennt ihren Beleg (Aufgabe, Review, Mission, Commit); ein Review-Befund oder ein Commit, den Timon selbst aufgezeichnet und im Repository gefunden hat, macht sie geprüft. Ein Fehler, der ein zweites Mal aufgezeichnet wird, egal in welchem Projekt, wird zur Regel. Braucht einen konfigurierten Vault. Aus (Standard) = es wird nichts gespeichert."
+      "description": "Wenn eine Aufgabe mit einem Fehler endet, wenn ein Review Änderungen verlangt, wenn eine Person eine Aufgabe mit Begründung zurückschickt oder wenn eine Aufgabe danach gelingt, legt Timon einen Lektions-Kandidaten als Notiz im Vault-Eingang ab (90-Inbox/TIMON). Es zählt nur ein echter Fehler (Absturz, Zeitüberschreitung, rote Prüfung, Review mit Änderungswunsch, Korrektur durch eine Person), nicht eine Aufgabe, die auf eine Entscheidung wartet. Jede Notiz nennt ihren Beleg (Aufgabe, Review, Mission, Commit); ein Review-Befund oder ein Commit, den Timon selbst aufgezeichnet und im Repository gefunden hat, macht sie geprüft. Ein Fehler, der ein zweites Mal aufgezeichnet wird, egal in welchem Projekt, wird zur Regel; eine Korrektur durch eine Person sofort. Braucht einen konfigurierten Vault. Aus (Standard) = es wird nichts gespeichert."
     },
     "TIMON_LESSONS_MODEL": {
       "label": "Lektionsmodell",
@@ -357,7 +357,7 @@
     },
     "TIMON_LESSON_HINTS_ENABLED": {
       "label": "Bekannte Fehler im Auftrag eines Workers",
-      "description": "Bevor ein Worker eine Aufgabe beginnt, fügt Timon die aufgezeichneten Fehler in die erste Nachricht der Aufgabe ein, als Hinweise markiert: jede Regel (ein mindestens zweimal aufgezeichneter Fehler, egal in welchem Projekt), die zur Art der Aufgabe passt, und bis zu drei geprüfte Lektionen des eigenen Projekts. Ein Hinweis ist keine Erlaubnis und ersetzt nie eine Freigabe. Aus (Standard) = die Nachricht der Aufgabe bleibt unverändert."
+      "description": "Bevor ein Worker eine Aufgabe beginnt, fügt Timon die aufgezeichneten Fehler in die erste Nachricht der Aufgabe ein, als Hinweise markiert: jede Regel (ein mindestens zweimal aufgezeichneter oder von einer Person korrigierter Fehler, egal in welchem Projekt), die zur Art der Aufgabe passt, und bis zu drei geprüfte Lektionen des eigenen Projekts. Ein Hinweis ist keine Erlaubnis und ersetzt nie eine Freigabe. Aus (Standard) = die Nachricht der Aufgabe bleibt unverändert."
     },
     "TIMON_MEMORY_SYNTH_ENABLED": {
       "label": "Nächtliche Synthese aktiviert",
