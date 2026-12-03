@@ -273,6 +273,12 @@ A card opened by a mission nobody is watching (a Kanban task, a routine, a sub-m
 
 All three stay under the **Silent turn before reap** delay above. When a form expires and the agent asks the same questions again, the new card starts from what you had already ticked and typed in this browser tab. The Kanban planner does the same, and also keeps your choices across a page reload, until you launch the plan.
 
+## Daily briefing (Permissions)
+
+**Settings → Missions → Permissions → Daily briefing** (off by default) makes one short briefing a day, at the first start of Timon that day, or from 05:00 when Timon runs through the night. It lists what waits for you (permission cards and vault proposals), blocked tasks, the missions that ended since the previous briefing, the projects with commits in the last five days and the vault notes changed since then. Timon reads all of it from its own state: no model is called and nothing is spent.
+
+The briefing arrives as a notification, and the **Briefing** card shows it in full. Add the card to the cockpit from the widget palette; its **Refresh** button makes a new briefing at once. A source Timon could not read says **not available** rather than showing nothing, so an empty line always means there was nothing.
+
 ## Conversation titles
 
 A conversation you open in the chat gets a short title at the end of its first reply: four to six words in the language of your message, shown in the chat's mission list, in the Missions table and in the multichat picker instead of the first line of your message. Missions started by a Kanban task, a routine, a trigger, a workflow or another agent keep the name their launcher gave them; nothing is generated for them. Right-click a mission in the chat's list and choose **Rename** to give it a name of your own: that name is kept, and never replaced by a generated one. Clear it to show the first line of your message again: Timon generates a title only once, at the end of the first reply, and clearing it does not bring generation back.
