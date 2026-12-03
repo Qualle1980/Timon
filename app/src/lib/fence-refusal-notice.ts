@@ -18,6 +18,8 @@ export type FenceRefusedPayload = {
   stage?: unknown;
   backend?: unknown;
   timonHome?: unknown;
+  /** An entry of the Timon home the fence refuses on purpose (configuration, secrets, tokens), computed by the daemon. */
+  kept?: unknown;
   grantable?: unknown;
 };
 
@@ -60,9 +62,14 @@ export function fenceRefusalNotice(payload: FenceRefusedPayload): string {
     stage: payload.stage === 'launch' ? 'launch' : 'run',
     settingsPath: settingsPath('system', 'security'),
   };
-  // The gesture depends on where the path is: a defect of Timon has a workaround,
-  // a credential folder none, any other folder an exception.
-  if (payload.timonHome === true) return t('chatPage.fenceRefusedTimonHome', vars);
+  // The gesture depends on where the path is: an entry of the Timon home kept on purpose, met by a
+  // running turn, needs nothing; any other path of the home (at launch, or a hole in what the fence
+  // reopens) is a defect of Timon with a workaround; a credential folder has none; any other folder
+  // takes an exception.
+  if (payload.timonHome === true) {
+    const kept = payload.kept === true && vars.stage === 'run';
+    return t(kept ? 'chatPage.fenceRefusedTimonHomeKept' : 'chatPage.fenceRefusedTimonHome', vars);
+  }
   if (payload.grantable === true) return t('chatPage.fenceRefusedGrantable', vars);
   return t('chatPage.fenceRefusedProtected', vars);
 }

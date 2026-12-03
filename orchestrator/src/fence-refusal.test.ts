@@ -57,6 +57,28 @@ test('the needs of a launch: Timon home paths of its arguments, environment and 
   assert.equal(by[PROJECT], undefined);
 });
 
+test('a path inside a permission rule is a pattern the CLI matches, never a file it reads', POSIX_ONLY, () => {
+  const secrets = join(TH, 'secrets.env');
+  const banned = [`Read(${secrets})`, `Read(${secrets}*)`, `Edit(/${join(TH, 'timon.config.json')})`, `Bash(cat ${join(TH, 'daemon-token')}:*)`, 'mcp__timon__agent_delete'];
+  const launch = (args: string[]) => launchFenceNeeds({ args, workspace: 'rw' }, TH);
+  // The launch of the tester's agent (macOS, 0.1.12): its bans were read as needs, and every launch was cancelled.
+  assert.deepEqual(launch(['-p', '--disallowedTools', banned.join(',')]), []);
+  assert.deepEqual(launch([`--disallowedTools=${banned.join(' ')}`]), []);
+  assert.deepEqual(launch(['--settings', JSON.stringify({ permissions: { deny: banned } })]), [], 'a rule of a JSON configuration');
+  assert.equal(fencePreflight(policy(), launch(['--disallowedTools', banned.join(',')])), null);
+  // The rest is still checked: a bare path, one beside the rules, one in code that only looks like a call.
+  const bare = launch(['--disallowedTools', `Read(${secrets})`, secrets]);
+  assert.deepEqual(bare.map((need) => need.path), [secrets]);
+  assert.equal(fencePreflight(policy(), bare)?.path, secrets, 'a path the CLI is told to read is refused at launch');
+  assert.deepEqual(launch([`Read(${secrets}) ${join(TH, 'run', 'a')}`]).map((need) => need.path), [join(TH, 'run', 'a')], 'after a closed rule');
+  assert.deepEqual(launch([`require("${join(TH, 'run', 'b')}")`]).map((need) => need.path), [join(TH, 'run', 'b')], 'a quoted call');
+  assert.deepEqual(launch([`(${join(TH, 'run', 'c')})`]).map((need) => need.path), [join(TH, 'run', 'c')], 'a parenthesis with no tool name');
+  assert.deepEqual(launch([`x/Read(${join(TH, 'run', 'd')})`]).map((need) => need.path), [join(TH, 'run', 'd')], 'a name glued to a path');
+  assert.deepEqual(launch([`Read(${join(TH, 'run', 'e')}`]).map((need) => need.path), [join(TH, 'run', 'e')], 'a rule never closed');
+  const env = launchFenceNeeds({ args: [], env: { CODEX_HOME: SCRATCH }, cwd: join(TH, 'run'), workspace: 'rw' }, TH);
+  assert.deepEqual(env.map((need) => need.path).sort(), [join(TH, 'run'), SCRATCH].sort(), 'the environment and the working folder');
+});
+
 test('the preflight passes a launch whose folders the fence opens', () => {
   const needs = launchFenceNeeds({ args: [], env: { CODEX_HOME: SCRATCH, TMPDIR: join(TH, 'tmp', 'missions', MISSION) }, workspace: 'rw' }, TH);
   assert.equal(needs.length, 2);
@@ -96,11 +118,36 @@ test('the structured refusal: Timon home and credentials are never grantable, th
   assert.equal(inHome.timonHome, true);
   assert.equal(inHome.grantable, false);
   assert.equal(inHome.display, join('~', '.timon', 'daemon-token'));
-  assert.match(fenceRefusalMessage(inHome), /defect of Timon/);
+  // Met by a turn while running (`timon doctor --report` in a mission): the protection working, not a defect.
+  assert.equal(inHome.kept, true);
+  assert.match(fenceRefusalMessage(inHome), /This is intended/);
   assert.match(fenceRefusalMessage(inHome), /Seatbelt/);
+  const configRefusal = fenceRefusal({ ...base, path: join(TH, 'timon.config.json'), access: 'read' });
+  assert.equal(configRefusal.kept, true);
+  const config = fenceRefusalMessage(configRefusal);
+  // The path is shown with the host's separator: `\` on Windows.
+  assert.match(config, /read ~[\\/]\.timon[\\/]timon\.config\.json/);
+  assert.match(config, /keeps Timon's own files/);
+  assert.doesNotMatch(config, /defect of Timon|Off/, 'never offers to turn the fence off');
+  assert.equal(fenceRefusal({ ...base, path: join(TH, 'timon.config.json.bak-1'), access: 'read' }).kept, true, 'a copy a prefix catches');
+  // A hole in the folders the fence reopens, met while running: still a defect of Timon.
+  const hole = fenceRefusal({ ...base, path: join(TH, 'provider-runs', 'x', 'y'), access: 'write' });
+  assert.equal(hole.timonHome, true);
+  assert.equal(hole.kept, false);
+  assert.match(fenceRefusalMessage(hole), /defect of Timon/);
+  assert.match(fenceRefusalMessage(hole), /Mission isolation to Off/);
+  // Handed to the CLI by Timon at launch: a defect, with the workaround, even on an entry kept on purpose.
+  for (const path of [join(TH, 'run', 'x.toml'), join(TH, 'secrets.env')]) {
+    const atLaunch = fenceRefusalMessage(fenceRefusal({ ...base, stage: 'launch', path, access: 'read' }));
+    assert.match(atLaunch, /Mission not started/);
+    assert.match(atLaunch, /defect of Timon/);
+    assert.match(atLaunch, /Mission isolation to Off/);
+  }
   const ssh = fenceRefusal({ ...base, path: join(HOME, '.ssh', 'id_ed25519'), access: 'read' });
   assert.equal(ssh.timonHome, false);
   assert.equal(ssh.grantable, false, 'a credential folder stays closed');
+  assert.equal(ssh.kept, false);
+  assert.match(fenceRefusalMessage(ssh), /always keeps this folder from missions/);
   const cache = fenceRefusal({ ...base, path: join(HOME, '.cache', 'tool'), access: 'write' });
   assert.equal(cache.grantable, true);
   assert.match(fenceRefusalMessage(cache), /writable exceptions in Settings › System › Security/);
