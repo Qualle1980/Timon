@@ -10,6 +10,8 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,6 +26,8 @@ import {
   type RankInput,
   type RetrieverDeps,
   type VaultRetriever,
+  type VaultSearchOptions,
+  type VaultSearchResultV2,
   type VaultSearchVariant,
   createVaultRetriever,
   effectiveTier,
@@ -74,6 +78,8 @@ function openRetriever(
     folderWeights: over.folderWeights,
     synonyms: over.synonyms,
     now: over.now,
+    readEveryCandidate: over.readEveryCandidate,
+    onNoteRead: over.onNoteRead,
     log: (line) => {
       logs.push(line);
       over.log?.(line);
@@ -757,3 +763,233 @@ test('typo candidates stay under 20 ms for 100000 terms', () => {
   assert.deepEqual(got, ['importtimon']);
   assert.ok(worst < 20, `correction took ${worst} ms`);
 });
+
+test('unchanged notes keep the same hits when candidates are not all read', () => {
+  const root = rootDir();
+  const now = (): number => Date.UTC(2026, 5, 1);
+  writeNote(root, 'person/note.md', '# Person\nThe copper pipe is listed for a person.\n');
+  writeNote(root, 'agent/note.md', '---\nstufe: bestätigt\n---\n# Agent\nThe copper pipe was written by an agent.\n');
+  writeNote(root, 'approved/note.md', '---\nstufe: bestätigt\n---\n# Approved\nThe copper pipe was approved.\n');
+  writeNote(root, 'observed/note.md', '---\nstufe: beobachtet\n---\n# Observed\nA copper pipe was only observed.\n');
+  writeNote(root, 'verified/note.md', '# Verified\nA verified copper pipe.\n');
+  writeNote(root, 'old/note.md', '---\nstatus: archived\ndate: 2020-01-01\n---\n# Old\nAn old copper pipe.\n');
+  writeNote(root, 'projects/dated.md', '---\ndate: 2024-06-01\nprojekt: Timon\n---\n# Dated\nA dated copper pipe for the project.\n');
+  writeNote(root, 'inbox/note.md', '# Inbox\nA fresh copper pipe arrived.\n');
+  writeNote(root, 'archive/note.md', '# Archive\nA stored copper pipe.\n');
+  writeNote(root, 'notes/umlaut.md', '# Größe\nThe copper pipe is groß enough.\n');
+  writeNote(root, 'notes/linked.md', '# Linked\nA copper pipe points onward.\n[[extra]]\n');
+  writeNote(root, 'extra.md', '# Extra\nReached only through the link.\n');
+  writeNote(root, 'stone.md', '# Stone\nzephyrstone sits alone.\n');
+  for (let i = 0; i < 8; i++) writeNote(root, `filler/f${i}.md`, `# F${i}\ncopper pipe filler ${i}\n`);
+  const shared: Partial<RetrieverDeps> = {
+    now,
+    folderWeights: [{ prefix: 'projects', weight: 1.2 }],
+    loadTrust: () => (rel) => {
+      if (rel.startsWith('agent/')) return 'agent';
+      if (rel.startsWith('approved/')) return 'agent-approved';
+      return 'person';
+    },
+    loadTier: () => (rel) => (rel === 'verified/note.md' ? 'verified' : null),
+  };
+  const eager = openRetriever(root, 'index', {
+    ...shared,
+    readEveryCandidate: true,
+    indexFile: join(HOME, 'cmp-eager.sqlite'),
+  });
+  const lazy = openRetriever(root, 'index', {
+    ...shared,
+    indexFile: join(HOME, 'cmp-lazy.sqlite'),
+  });
+  const queries: Array<{ q: string; opts?: VaultSearchOptions }> = [
+    { q: 'copper' },
+    { q: 'copper pipe' },
+    { q: 'copper', opts: { limit: 5 } },
+    { q: 'copper', opts: { includeSuperseded: true, limit: 20 } },
+    { q: 'copper', opts: { scope: { project: 'Timon' } } },
+    { q: 'zephyrsotne' },
+    { q: 'größe' },
+  ];
+  try {
+    for (const query of queries) {
+      const previous = eager.retriever.search(query.q, query.opts);
+      const current = lazy.retriever.search(query.q, query.opts);
+      assert.deepEqual(hitView(current), hitView(previous), query.q);
+    }
+  } finally {
+    eager.retriever.close();
+    lazy.retriever.close();
+  }
+});
+
+test('a note edited after sync is ranked from the new bytes', () => {
+  let now = 6_000_000;
+  const root = rootDir();
+  const abs = writeNote(root, 'note.md', '# Note\nfreshcopper alpha\n');
+  const { retriever } = openRetriever(root, 'index', { now: () => now });
+  try {
+    const before = retriever.search('freshcopper', { fresh: true });
+    assert.equal(before.hits[0]?.snippet.includes('alpha'), true);
+    writeFileSync(abs, '# Note\nfreshcopper beta and more\n');
+    now += 400;
+    const after = retriever.search('freshcopper');
+    assert.equal(after.hits[0]?.path, 'note.md');
+    assert.equal(after.hits[0]?.snippet.includes('beta'), true);
+    assert.equal(after.hits[0]?.snippet.includes('alpha'), false);
+  } finally {
+    retriever.close();
+  }
+});
+
+test('a note deleted after sync disappears from the next search', () => {
+  let now = 7_000_000;
+  const root = rootDir();
+  writeNote(root, 'keep.md', '# Keep\ngonecopper stays\n');
+  const gone = writeNote(root, 'gone.md', '# Gone\ngonecopper leaves\n');
+  const { retriever } = openRetriever(root, 'index', { now: () => now });
+  try {
+    const before = retriever.search('gonecopper', { fresh: true });
+    assert.deepEqual(before.hits.map((hit) => hit.path).sort(), ['gone.md', 'keep.md']);
+    rmSync(gone);
+    now += 400;
+    const after = retriever.search('gonecopper');
+    assert.deepEqual(after.hits.map((hit) => hit.path), ['keep.md']);
+  } finally {
+    retriever.close();
+  }
+});
+
+test('a symlink that replaces a candidate is never a hit', (t) => {
+  let now = 8_000_000;
+  const root = rootDir();
+  const outside = mkdtempSync(join(tmpdir(), 'timon-vault-link-out-'));
+  writeFileSync(join(outside, 'secret.md'), '# Secret\nsymtoken outside\n');
+  writeNote(root, 'real.md', '# Real\nsymtoken alpha\n');
+  const decoy = writeNote(root, 'decoy.md', '# Decoy\nsymtoken alpha\n');
+  const { retriever } = openRetriever(root, 'index', { now: () => now });
+  try {
+    const first = retriever.search('symtoken', { fresh: true });
+    assert.equal(first.hits.some((hit) => hit.path === 'decoy.md'), true);
+    rmSync(decoy);
+    try {
+      symlinkSync(join(outside, 'secret.md'), decoy, 'file');
+    } catch {
+      t.skip('cannot create a file link here');
+      return;
+    }
+    now += 400;
+    const second = retriever.search('symtoken');
+    assert.equal(second.hits.some((hit) => hit.path === 'decoy.md'), false);
+    assert.equal(second.hits.some((hit) => hit.snippet.includes('outside')), false);
+    assert.equal(second.hits.some((hit) => hit.path === 'real.md'), true);
+  } finally {
+    retriever.close();
+  }
+});
+
+test('a broad query reads the result, not every candidate', () => {
+  const root = rootDir();
+  let now = 9_000_000_000;
+  writeNote(root, 'seed.md', '# widecopper\nwidecopper\n[[side]]\n');
+  writeNote(root, 'side.md', '# Side\nReached only through the link.\n');
+  for (let i = 0; i < 2000; i++) {
+    writeNote(root, `n/${String(i).padStart(4, '0')}.md`, `# Note\nwidecopper filler ${i}\n`);
+  }
+  const eagerReads = { candidate: 0, neighbor: 0 };
+  const lazyReads = { candidate: 0, neighbor: 0 };
+  const eager = openRetriever(root, 'index', {
+    now: () => now,
+    readEveryCandidate: true,
+    indexFile: join(HOME, 'speed-eager.sqlite'),
+    onNoteRead: (kind) => { eagerReads[kind] += 1; },
+  });
+  const lazy = openRetriever(root, 'index', {
+    now: () => now,
+    indexFile: join(HOME, 'speed-lazy.sqlite'),
+    onNoteRead: (kind) => { lazyReads[kind] += 1; },
+  });
+  try {
+    eagerReads.candidate = 0;
+    eagerReads.neighbor = 0;
+    lazyReads.candidate = 0;
+    lazyReads.neighbor = 0;
+    const warmed = lazy.retriever.search('widecopper', { limit: 8 });
+    assert.equal(warmed.hits[0]?.path, 'seed.md');
+    assert.equal(warmed.hits[0]?.via, undefined);
+    assert.ok(lazyReads.candidate <= 13, `warm candidate reads ${lazyReads.candidate}`);
+    assert.ok(lazyReads.neighbor >= 1, `warm neighbor reads ${lazyReads.neighbor}`);
+    eager.retriever.search('widecopper', { limit: 8 });
+    const previous = timeSearches(eager.retriever, eagerReads);
+    const current = timeSearches(lazy.retriever, lazyReads);
+    const eagerCandidates = previous.map((row) => row.candidate);
+    const lazyCandidates = current.map((row) => row.candidate);
+    const lazyNeighbors = current.map((row) => row.neighbor);
+    const eagerP50 = percentile(previous.map((row) => row.ms), 0.5);
+    const eagerP95 = percentile(previous.map((row) => row.ms), 0.95);
+    const lazyP50 = percentile(current.map((row) => row.ms), 0.5);
+    const lazyP95 = percentile(current.map((row) => row.ms), 0.95);
+    const eagerRead = Math.min(...eagerCandidates);
+    const lazyRead = Math.max(...lazyCandidates);
+    const neighborRead = Math.min(...lazyNeighbors);
+    console.log(
+      `broad-query eager p50=${eagerP50.toFixed(3)} p95=${eagerP95.toFixed(3)} candidateReads=${eagerRead}`,
+    );
+    console.log(
+      `broad-query lazy p50=${lazyP50.toFixed(3)} p95=${lazyP95.toFixed(3)} candidateReads=${lazyRead} neighborReads=${neighborRead}`,
+    );
+    assert.equal(eagerRead, 200);
+    assert.ok(lazyRead <= 13, `candidate reads ${lazyRead}`);
+    assert.ok(neighborRead >= 1, `neighbor reads ${neighborRead}`);
+    // The old USB tail was 764 ms. This ceiling only catches a stall, not one machine's pace.
+    assert.ok(lazyP95 < 500, `p95 ${lazyP95.toFixed(3)}`);
+    if (eagerP95 >= 20) assert.ok(lazyP95 < eagerP95, `lazy p95 ${lazyP95} eager p95 ${eagerP95}`);
+  } finally {
+    eager.retriever.close();
+    lazy.retriever.close();
+  }
+});
+
+function hitView(result: VaultSearchResultV2): unknown {
+  return {
+    stage: result.stage,
+    hiddenSuperseded: result.hiddenSuperseded,
+    truncated: result.truncated,
+    corrections: result.corrections ?? null,
+    hits: result.hits.map((hit) => ({
+      path: hit.path,
+      trust: hit.trust,
+      snippet: hit.snippet,
+      score: hit.score,
+      title: hit.title,
+      tier: hit.tier,
+      date: hit.date,
+      superseded: hit.superseded,
+      via: hit.via ?? null,
+      viaFrom: hit.viaFrom ?? null,
+    })),
+  };
+}
+
+function timeSearches(
+  retriever: VaultRetriever,
+  reads: { candidate: number; neighbor: number },
+): Array<{ ms: number; candidate: number; neighbor: number }> {
+  const out: Array<{ ms: number; candidate: number; neighbor: number }> = [];
+  for (let i = 0; i < 50; i++) {
+    reads.candidate = 0;
+    reads.neighbor = 0;
+    const started = performance.now();
+    retriever.search('widecopper', { limit: 8 });
+    out.push({
+      ms: performance.now() - started,
+      candidate: reads.candidate,
+      neighbor: reads.neighbor,
+    });
+  }
+  return out;
+}
+
+function percentile(values: number[], p: number): number {
+  const sorted = values.slice().sort((a, b) => a - b);
+  const at = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1));
+  return sorted[at] ?? 0;
+}
