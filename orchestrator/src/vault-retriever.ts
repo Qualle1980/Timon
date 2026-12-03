@@ -25,6 +25,7 @@ import {
 import {
   type IndexCandidate,
   type MatchStage,
+  type NoteNeighbor,
   VAULT_INDEX_NOTE_CAP,
   type VaultIndex,
   VaultIndexError,
@@ -49,6 +50,10 @@ export interface VaultHitV2 extends VaultHit {
   tier: VaultTier | null;
   superseded: boolean;
   date: string | null;
+  /** Set only when this hit was added from a link. A direct hit leaves it off. */
+  via?: 'link';
+  /** Vault path of the seed hit the link was read from. */
+  viaFrom?: string;
 }
 
 /**
@@ -135,6 +140,11 @@ const GENERIC_PARTS: ReadonlyArray<{ name: string; weight: number }> = [
 
 type Groups = readonly (readonly string[])[];
 
+interface RankedHit {
+  hit: VaultHitV2;
+  date: string | null;
+}
+
 interface Prepared {
   rel: string;
   text: string;
@@ -159,6 +169,25 @@ export function effectiveTier(input: RankInput): VaultTier | null {
   if (input.meta.claimedTier === 'observed') return 'observed';
   if (input.trust === 'agent') return 'observed';
   return null;
+}
+
+const LINK_SEED_CAP = 5;
+const LINK_NEIGHBOR_CAP = 5;
+
+/**
+ * Seed score times one half, divided by log2(2 + how many notes the neighbor
+ * touches). A hub is linked from everywhere, so it must not outrank a note
+ * a person actually pointed at. The result stays below the seed score.
+ */
+export function linkNeighborScore(seedScore: number, degree: number): number {
+  if (!Number.isFinite(seedScore) || seedScore <= 0) return 0;
+  const links = Number.isFinite(degree) && degree > 0 ? degree : 0;
+  const span = Math.log2(2 + links);
+  if (!Number.isFinite(span) || span <= 0) return 0;
+  const rounded = Math.round((seedScore * 0.5 / span) * 10_000) / 10_000;
+  if (rounded < seedScore) return rounded;
+  const nudged = Math.round((seedScore - 0.0001) * 10_000) / 10_000;
+  return nudged > 0 ? nudged : 0;
 }
 
 /** `(lex / maxLex) × tier × trust × folder × age × scope`, rounded to 4 places. */
@@ -445,7 +474,17 @@ class Retriever implements VaultRetriever {
         },
       });
     }
-    ranked.sort((a, b) => b.hit.score - a.hit.score || newerFirst(a.date, b.date) || a.hit.path.localeCompare(b.hit.path));
+    const byRank = (a: RankedHit, b: RankedHit): number => (
+      b.hit.score - a.hit.score || newerFirst(a.date, b.date) || a.hit.path.localeCompare(b.hit.path)
+    );
+    // Seeds are the first five after the ordinary ranking, not the order the
+    // index happened to return the rows.
+    ranked.sort(byRank);
+    if (variant === 'index') {
+      hidden += this.expandLinkHits(ranked, terms, showHidden);
+      ranked.sort(byRank);
+    }
+    keepSeedsAhead(ranked);
     const hits = ranked.slice(0, limit).map((row) => row.hit);
     return {
       q,
@@ -457,6 +496,106 @@ class Retriever implements VaultRetriever {
       stage,
       hiddenSuperseded: hidden,
     };
+  }
+
+  /**
+   * Index only. The first five hits are seeds. Their neighbors compete by
+   * score, at most five notes that were not already hits, and never ahead of
+   * the seed that brought them in. Scan and legacy do not call this.
+   */
+  private expandLinkHits(
+    ranked: RankedHit[],
+    terms: Groups,
+    showHidden: boolean,
+  ): number {
+    const index = this.index;
+    if (!index || ranked.length === 0) return 0;
+    const seeds = ranked.slice(0, LINK_SEED_CAP);
+    let edges: NoteNeighbor[] = [];
+    try {
+      edges = index.neighborsOf(seeds.map((row) => row.hit.path));
+    } catch {
+      return 0;
+    }
+    if (edges.length === 0) return 0;
+    const seedScore = new Map<string, number>();
+    const seedAt = new Map<string, number>();
+    seeds.forEach((row, at) => {
+      seedScore.set(row.hit.path, row.hit.score);
+      seedAt.set(row.hit.path, at);
+    });
+    const best = new Map<string, { score: number; seed: string }>();
+    for (const edge of edges) {
+      if (edge.rel === edge.seed) continue;
+      const base = seedScore.get(edge.seed);
+      if (base === undefined) continue;
+      const score = linkNeighborScore(base, edge.degree);
+      const prev = best.get(edge.rel);
+      if (!prev || score > prev.score) {
+        best.set(edge.rel, { score, seed: edge.seed });
+        continue;
+      }
+      if (score === prev.score && (seedAt.get(edge.seed) ?? 99) < (seedAt.get(prev.seed) ?? 99)) {
+        best.set(edge.rel, { score, seed: edge.seed });
+      }
+    }
+    const present = new Map(ranked.map((row) => [row.hit.path, row]));
+    const fresh: Array<{ rel: string; score: number; seed: string }> = [];
+    for (const [rel, proposal] of best) {
+      const row = present.get(rel);
+      if (row) {
+        if (proposal.score > row.hit.score) row.hit = { ...row.hit, score: proposal.score };
+        continue;
+      }
+      fresh.push({ rel, score: proposal.score, seed: proposal.seed });
+    }
+    fresh.sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel));
+    const { trust, tier } = this.resolvers();
+    let hidden = 0;
+    let added = 0;
+    for (const proposal of fresh) {
+      if (added >= LINK_NEIGHBOR_CAP) break;
+      const read = this.readNote(proposal.rel);
+      if (!read) continue;
+      const meta = parseNoteMeta(proposal.rel, read.text);
+      const ledgerTier = safeTier(tier, proposal.rel, read.sha256);
+      const trustValue = safeTrust(trust, proposal.rel, read.sha256);
+      const picked = {
+        claimedTier: meta.claimedTier,
+        superseded: meta.superseded,
+        date: meta.date,
+        appliesTo: meta.appliesTo,
+      };
+      const rankInput: RankInput = {
+        rel: proposal.rel,
+        lex: 0,
+        trust: trustValue,
+        ledgerTier,
+        meta: picked,
+      };
+      const tierValue = effectiveTier(rankInput);
+      if (tierValue === 'superseded' && !showHidden) {
+        hidden += 1;
+        continue;
+      }
+      ranked.push({
+        date: meta.date,
+        hit: {
+          path: proposal.rel,
+          snippet: snippetOf(meta.body, terms),
+          score: proposal.score,
+          trust: trustValue,
+          title: meta.title,
+          tier: tierValue,
+          superseded: meta.superseded,
+          date: meta.date,
+          via: 'link',
+          viaFrom: proposal.seed,
+        },
+      });
+      added += 1;
+    }
+    return hidden;
   }
 
   private resolvers(): { trust: TrustResolver; tier: TierResolver } {
@@ -915,6 +1054,28 @@ function snippetOf(body: string, terms: Groups): string {
   }
   const start = Math.max(0, at < 0 ? 0 : at - SNIPPET_BEFORE);
   return body.slice(start, start + SNIPPET_CHARS).replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * A tie can put a neighbor above the seed that introduced it. Scores already
+ * keep a neighbor below that seed; this only repairs the tie.
+ */
+function keepSeedsAhead(ranked: RankedHit[]): void {
+  for (let guard = 0; guard < ranked.length; guard++) {
+    let moved = false;
+    for (let i = 0; i < ranked.length; i++) {
+      const via = ranked[i]?.hit.viaFrom;
+      if (!via) continue;
+      const seedAt = ranked.findIndex((row) => row.hit.path === via);
+      if (seedAt < 0 || seedAt < i) continue;
+      const [row] = ranked.splice(i, 1);
+      if (!row) return;
+      ranked.splice(seedAt, 0, row);
+      moved = true;
+      break;
+    }
+    if (!moved) return;
+  }
 }
 
 function newerFirst(a: string | null, b: string | null): number {
