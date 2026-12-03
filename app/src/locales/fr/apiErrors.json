@@ -477,6 +477,8 @@
     "grepai_rebuild_failed": "L'index sémantique n'a pas pu être reconstruit : {detail}",
     "grepai_stop_failed": "La surveillance de l'index n'a pas pu s'arrêter : {detail}",
     "vault_note_id_required": "Choisissez une note à ouvrir.",
+    "vault_ledger_unreadable": "Timon ne peut pas lire son registre des notes confirmées, rien n’a donc été modifié.",
+    "note_path_required": "Indique le chemin d’une note dans le coffre.",
     "vault_note_not_found": "Cette note n'est pas dans votre vault.",
     "workflow_script_by_agent": "Un agent ne peut pas ajouter, modifier, publier ni lancer un nœud script non publié ({nodes}) : il vous propose la modification à accepter.",
     "workflow_pipeline_import_by_agent": "Un agent ne peut pas importer un pipeline : il devient un nœud script, qu'une personne ajoute.",

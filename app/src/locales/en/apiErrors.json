@@ -478,6 +478,8 @@
     "grepai_rebuild_failed": "The semantic index could not be rebuilt: {detail}",
     "grepai_stop_failed": "The index watcher could not stop: {detail}",
     "vault_note_id_required": "Choose a note to open.",
+    "vault_ledger_unreadable": "Timon cannot read its record of confirmed notes, so nothing was changed.",
+    "note_path_required": "Give the path of a note inside the vault.",
     "vault_note_not_found": "This note is not in your vault.",
     "workflow_script_by_agent": "An agent cannot add, change, publish or run an unpublished script node ({nodes}): it proposes the change for you to accept.",
     "workflow_pipeline_import_by_agent": "An agent cannot import a pipeline: it becomes a script node, which a person adds.",
