@@ -465,3 +465,292 @@ export function groupOccurs(fields: FoldedFields, group: readonly string[], mode
 export function utcToday(nowMs: number = Date.now()): string {
   return new Date(nowMs).toISOString().slice(0, 10);
 }
+
+const MD_SUFFIX = '.md';
+
+export interface ResolvedNoteLinks {
+  /** Vault-relative paths this note links to. Itself is left out. */
+  to: string[];
+  /** Note links that matched nothing, or more than one note. A count only. */
+  unresolved: number;
+}
+
+export interface NoteLinkSource {
+  rel: string;
+  targets: readonly string[];
+}
+
+export interface ResolvedVaultLinks {
+  edges: Array<{ from: string; to: string }>;
+  unresolved: number;
+}
+
+/**
+ * Wikilink and markdown-link targets in the note body, in the order written.
+ * Front matter is not a link. Fenced and inline code are not links.
+ * A target whose file extension is not `.md` is not a note (an embed of a
+ * picture, a wikilink to a pdf). The strings stay as written, with slashes
+ * normalised: resolving them needs every other note, which the index has.
+ */
+export function extractNoteLinks(raw: string): string[] {
+  const text = stripBom(raw);
+  const split = splitMatter(text);
+  return collectNoteLinks(maskCode(split ? split.body : text));
+}
+
+/**
+ * One note's targets against the vault.
+ * An exact path relative to the source, then the same path from the vault
+ * root, both with and without `.md`. If neither is a note, the file name
+ * (without regard to case) when exactly one note has it. Several notes with
+ * that name, or none, do not link: the count goes up and nothing is guessed.
+ * A link to the source itself is dropped and not counted.
+ */
+export function resolveNoteLinks(
+  fromRel: string,
+  targets: readonly string[],
+  notes: readonly string[],
+): ResolvedNoteLinks {
+  const resolved = resolveVaultLinks([{ rel: fromRel, targets }], notes);
+  return { to: resolved.edges.map((edge) => edge.to), unresolved: resolved.unresolved };
+}
+
+/** Every source at once, so the name table is built a single time. */
+export function resolveVaultLinks(
+  sources: readonly NoteLinkSource[],
+  notes: readonly string[],
+): ResolvedVaultLinks {
+  const index = linkLookups(notes);
+  const edges: Array<{ from: string; to: string }> = [];
+  const seen = new Set<string>();
+  let unresolved = 0;
+  for (const source of sources) {
+    const used = new Set<string>();
+    for (const target of source.targets) {
+      const key = target.replace(/\\/g, '/').trim();
+      if (!key || used.has(key)) continue;
+      used.add(key);
+      const hit = resolveLinkTarget(source.rel, key, index);
+      if (hit.kind === 'self') continue;
+      if (hit.kind === 'miss') {
+        unresolved += 1;
+        continue;
+      }
+      const edgeKey = `${source.rel}\n${hit.rel}`;
+      if (seen.has(edgeKey)) continue;
+      seen.add(edgeKey);
+      edges.push({ from: source.rel, to: hit.rel });
+    }
+  }
+  return { edges, unresolved };
+}
+
+function maskCode(text: string): string {
+  const lines = text.split('\n');
+  let fenceChar = '';
+  let fenceLen = 0;
+  const kept: string[] = [];
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\r$/, '');
+    const fence = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      const marker = fence[1] ?? '';
+      const ch = marker[0] ?? '';
+      if (!fenceChar) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+        kept.push('');
+        continue;
+      }
+      const rest = line.slice(fence[0].length);
+      if (ch === fenceChar && marker.length >= fenceLen && /^[ \t]*$/.test(rest)) {
+        fenceChar = '';
+        fenceLen = 0;
+        kept.push('');
+        continue;
+      }
+    }
+    kept.push(fenceChar ? '' : maskInline(line));
+  }
+  return kept.join('\n');
+}
+
+function maskInline(line: string): string {
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== '`') {
+      out += line[i];
+      i += 1;
+      continue;
+    }
+    let width = 0;
+    while (i + width < line.length && line[i + width] === '`') width += 1;
+    const closer = line.indexOf('`'.repeat(width), i + width);
+    if (closer < 0) {
+      out += line.slice(i);
+      break;
+    }
+    out += ' '.repeat(closer + width - i);
+    i = closer + width;
+  }
+  return out;
+}
+
+function collectNoteLinks(text: string): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const add = (target: string | null): void => {
+    if (!target || seen.has(target)) return;
+    seen.add(target);
+    found.push(target);
+  };
+  let i = 0;
+  while (i < text.length) {
+    if (text.startsWith('[[', i)) {
+      if (i > 0 && text[i - 1] === '\\') {
+        i += 2;
+        continue;
+      }
+      const end = text.indexOf(']]', i + 2);
+      if (end < 0 || end - i > 1000) {
+        i += 2;
+        continue;
+      }
+      add(wikiTarget(text.slice(i + 2, end)));
+      i = end + 2;
+      continue;
+    }
+    if (text[i] === '[' && !(i > 0 && text[i - 1] === '\\')) {
+      const md = markdownAt(text, i);
+      if (md) {
+        add(md.target);
+        i = md.next;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return found;
+}
+
+function wikiTarget(inner: string): string | null {
+  const head = (inner.split('|')[0] ?? '').trim();
+  const hash = head.indexOf('#');
+  const path = (hash < 0 ? head : head.slice(0, hash)).trim().replace(/\\/g, '/');
+  if (!path) return null;
+  const ext = noteExtension(path);
+  if (ext !== null && ext !== 'md') return null;
+  return path;
+}
+
+function markdownAt(text: string, start: number): { target: string | null; next: number } | null {
+  const close = text.indexOf(']', start + 1);
+  if (close < 0 || close - start > 1000 || text[close + 1] !== '(') return null;
+  const stop = text.indexOf(')', close + 2);
+  if (stop < 0 || stop - close > 1000) return null;
+  return { target: markdownPath(text.slice(close + 2, stop)), next: stop + 1 };
+}
+
+function markdownPath(dest: string): string | null {
+  let raw = dest.trim();
+  if (!raw) return null;
+  if (raw.startsWith('<')) {
+    const end = raw.indexOf('>');
+    if (end < 0) return null;
+    raw = raw.slice(1, end).trim();
+  } else {
+    const title = raw.search(/\s+["']/);
+    if (title >= 0) raw = raw.slice(0, title).trim();
+  }
+  if (!raw || raw.startsWith('#') || raw.includes('://')) return null;
+  const cut = raw.search(/[?#]/);
+  if (cut >= 0) raw = raw.slice(0, cut);
+  let path = raw;
+  try { path = decodeURIComponent(raw); } catch { return null; }
+  path = path.replace(/\\/g, '/').trim();
+  if (!path || path.startsWith('/') || /^[A-Za-z]:/.test(path)) return null;
+  if (noteExtension(path) !== 'md') return null;
+  return path;
+}
+
+function noteExtension(path: string): string | null {
+  const base = path.slice(path.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0) return null;
+  return base.slice(dot + 1).toLowerCase();
+}
+
+interface LinkLookups {
+  exact: Set<string>;
+  byName: Map<string, string[]>;
+}
+
+function linkLookups(notes: readonly string[]): LinkLookups {
+  const exact = new Set<string>();
+  const byName = new Map<string, string[]>();
+  for (const rel of notes) {
+    exact.add(rel);
+    const name = stemOf(rel).toLowerCase();
+    const list = byName.get(name);
+    if (list) list.push(rel);
+    else byName.set(name, [rel]);
+  }
+  return { exact, byName };
+}
+
+type TargetHit = { kind: 'link'; rel: string } | { kind: 'self' } | { kind: 'miss' };
+
+function resolveLinkTarget(fromRel: string, target: string, index: LinkLookups): TargetHit {
+  const dir = parentVault(fromRel);
+  const relative = composeVault(dir, target);
+  if (relative.escaped) return { kind: 'miss' };
+  if (relative.path && index.exact.has(relative.path)) {
+    return relative.path === fromRel ? { kind: 'self' } : { kind: 'link', rel: relative.path };
+  }
+  const rooted = composeVault('', target);
+  if (!rooted.escaped && rooted.path && rooted.path !== relative.path && index.exact.has(rooted.path)) {
+    return rooted.path === fromRel ? { kind: 'self' } : { kind: 'link', rel: rooted.path };
+  }
+  const matches = index.byName.get(stemOf(target).toLowerCase()) ?? [];
+  if (matches.length !== 1) return { kind: 'miss' };
+  const only = matches[0]!;
+  return only === fromRel ? { kind: 'self' } : { kind: 'link', rel: only };
+}
+
+function parentVault(rel: string): string {
+  const slash = rel.lastIndexOf('/'); // portability: vault keys always use / as the separator
+  return slash < 0 ? '' : rel.slice(0, slash);
+}
+
+function stemOf(rel: string): string {
+  const base = rel.slice(rel.lastIndexOf('/') + 1); // portability: vault keys always use / as the separator
+  return base.toLowerCase().endsWith(MD_SUFFIX) ? base.slice(0, -MD_SUFFIX.length) : base;
+}
+
+function ensureMd(path: string): string {
+  return path.toLowerCase().endsWith(MD_SUFFIX) ? path : `${path}${MD_SUFFIX}`;
+}
+
+/** `.` and `..` against a vault-relative key. Escaping the root is a miss. */
+function normalizeVault(path: string): { path: string; escaped: boolean } {
+  const stack: string[] = [];
+  for (const part of path.split('/')) { // portability: vault keys always use / as the separator
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (stack.length === 0) return { path: '', escaped: true };
+      stack.pop();
+      continue;
+    }
+    stack.push(part);
+  }
+  return { path: stack.join('/'), escaped: false }; // portability: vault keys always use / as the separator
+}
+
+function composeVault(dir: string, target: string): { path: string | null; escaped: boolean } {
+  const combined = dir ? `${dir}/${target}` : target; // portability: vault keys always use / as the separator
+  const normal = normalizeVault(combined);
+  if (normal.escaped) return { path: null, escaped: true };
+  if (!normal.path) return { path: null, escaped: false };
+  return { path: ensureMd(normal.path), escaped: false };
+}

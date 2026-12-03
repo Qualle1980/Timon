@@ -26,17 +26,19 @@ import {
   QUERY_STOPWORDS,
   type FoldedFields,
   type VaultTier,
+  extractNoteLinks,
   foldedFieldsOf,
   groupOccurs,
   lexicalScore,
   parseNoteMeta,
+  resolveVaultLinks,
 } from './vault-note-meta.js';
 
 /**
- * 2 adds `notes_vocab`, the FTS5 vocabulary the typo pass reads.
+ * 3 adds `note_links`, the resolved wikilinks and markdown links.
  * An older file fails the identity check and is built again.
  */
-export const VAULT_INDEX_SCHEMA = 2;
+export const VAULT_INDEX_SCHEMA = 3;
 export const VAULT_INDEX_NOTE_CAP = 20_000;
 
 const DEFAULT_MAX_NOTE_BYTES = 1_000_000;
@@ -121,6 +123,13 @@ export interface VocabTerm {
   doc: number;
 }
 
+/** One note linked from a seed, and how many distinct notes that neighbor touches. */
+export interface NoteNeighbor {
+  rel: string;
+  seed: string;
+  degree: number;
+}
+
 export interface VaultIndex {
   /** Size and mtime against the disk. Skipped when the last run is younger than 2 s, unless `force`. */
   sync(opts?: { force?: boolean }): SyncReport;
@@ -134,6 +143,14 @@ export interface VaultIndex {
   vocabulary(): readonly VocabTerm[];
   /** Re-reads one note now. Null, and the row removed, when the file is gone. */
   refresh(rel: string): IndexedNote | null;
+  /**
+   * Notes one step from these seeds, outgoing and incoming.
+   * `degree` is how many distinct notes that neighbor touches, so a hub
+   * can be damped by the caller. At most the first 5 seeds are read.
+   */
+  neighborsOf(seeds: readonly string[]): NoteNeighbor[];
+  /** Resolved edges, and how many note links matched nothing or more than one note. */
+  linkStats(): { links: number; unresolved: number };
   rebuild(): SyncReport;
   status(): { file: string; schema: number; notes: number; lastSyncAt: number | null; capped: boolean };
   close(): void;
@@ -281,6 +298,8 @@ interface StoredNote {
   appliesTo: string;
   noteType: string | null;
   hasEvidence: number;
+  /** JSON array of link targets as written, resolved when the link table is rebuilt. */
+  linkTargets: string;
 }
 
 interface Plan {
@@ -368,6 +387,56 @@ class VaultIndexImpl implements VaultIndex {
     }
     this.vocabCache = terms;
     return terms;
+  }
+
+  neighborsOf(seeds: readonly string[]): NoteNeighbor[] {
+    const list = [...new Set(seeds.filter((rel) => rel.length > 0))].slice(0, 5);
+    if (list.length === 0) return [];
+    const marks = list.map(() => '?').join(', ');
+    const rows = this.handle().prepare(`
+      WITH chosen(rel) AS (
+        SELECT rel FROM notes WHERE rel IN (${marks})
+      ),
+      linked AS (
+        SELECT seed.rel AS seed, other.id AS id, other.rel AS rel
+        FROM chosen
+        JOIN notes seed ON seed.rel = chosen.rel
+        JOIN note_links edge ON edge.from_id = seed.id
+        JOIN notes other ON other.id = edge.to_id
+        UNION
+        SELECT seed.rel AS seed, other.id AS id, other.rel AS rel
+        FROM chosen
+        JOIN notes seed ON seed.rel = chosen.rel
+        JOIN note_links edge ON edge.to_id = seed.id
+        JOIN notes other ON other.id = edge.from_id
+      ),
+      span AS (
+        SELECT id, COUNT(*) AS degree FROM (
+          SELECT from_id AS id, to_id AS other FROM note_links
+          UNION
+          SELECT to_id AS id, from_id AS other FROM note_links
+        )
+        GROUP BY id
+      )
+      SELECT linked.rel AS rel, linked.seed AS seed, span.degree AS degree
+      FROM linked
+      JOIN span ON span.id = linked.id
+    `).all(...list) as Array<{ rel: unknown; seed: unknown; degree: unknown }>;
+    const out: NoteNeighbor[] = [];
+    for (const row of rows) {
+      if (typeof row.rel !== 'string' || typeof row.seed !== 'string' || row.rel === row.seed) continue;
+      const degree = typeof row.degree === 'number' ? row.degree : Number(row.degree);
+      if (!Number.isFinite(degree)) continue;
+      out.push({ rel: row.rel, seed: row.seed, degree });
+    }
+    return out;
+  }
+
+  linkStats(): { links: number; unresolved: number } {
+    const db = this.handle();
+    const row = db.prepare('SELECT count(*) AS n FROM note_links').get() as { n: number };
+    const raw = Number(readMeta(db, 'unresolved_links') ?? '0');
+    return { links: row.n, unresolved: Number.isFinite(raw) ? raw : 0 };
   }
 
   refresh(rel: string): IndexedNote | null {
@@ -656,31 +725,40 @@ class VaultIndexImpl implements VaultIndex {
   }
 
   private deleteRel(rel: string): void {
-    this.handle().prepare('DELETE FROM notes WHERE rel = ?').run(rel);
+    const db = this.handle();
+    db.transaction(() => {
+      db.prepare('DELETE FROM notes WHERE rel = ?').run(rel);
+      syncLinks(db);
+    })();
     this.vocabCache = null;
   }
 
   private upsert(note: StoredNote): void {
     this.vocabCache = null;
     const db = this.handle();
-    const existing = db.prepare('SELECT id FROM notes WHERE rel = ?').get(note.rel) as { id: number } | undefined;
-    if (!existing) {
-      const generation = Number(readMeta(db, 'generation') ?? '0') || 0;
-      insertNote(db, note, generation);
-      return;
-    }
-    db.prepare(`
-      UPDATE notes SET
-        size = ?, mtime_ms = ?, sha256 = ?,
-        title = ?, tags = ?, path_text = ?, headings = ?, body = ?,
-        title_raw = ?, claimed_tier = ?, superseded = ?, note_date = ?, applies_to = ?, note_type = ?, has_evidence = ?
-      WHERE id = ?
-    `).run(
-      note.size, note.mtimeMs, note.sha256,
-      note.title, note.tags, note.pathText, note.headings, note.body,
-      note.titleRaw, note.claimedTier, note.superseded, note.noteDate, note.appliesTo, note.noteType, note.hasEvidence,
-      existing.id,
-    );
+    db.transaction(() => {
+      const existing = db.prepare('SELECT id FROM notes WHERE rel = ?').get(note.rel) as { id: number } | undefined;
+      if (!existing) {
+        const generation = Number(readMeta(db, 'generation') ?? '0') || 0;
+        insertNote(db, note, generation);
+      } else {
+        db.prepare(`
+          UPDATE notes SET
+            size = ?, mtime_ms = ?, sha256 = ?,
+            title = ?, tags = ?, path_text = ?, headings = ?, body = ?,
+            title_raw = ?, claimed_tier = ?, superseded = ?, note_date = ?, applies_to = ?, note_type = ?, has_evidence = ?,
+            link_targets = ?
+          WHERE id = ?
+        `).run(
+          note.size, note.mtimeMs, note.sha256,
+          note.title, note.tags, note.pathText, note.headings, note.body,
+          note.titleRaw, note.claimedTier, note.superseded, note.noteDate, note.appliesTo, note.noteType, note.hasEvidence,
+          note.linkTargets,
+          existing.id,
+        );
+      }
+      syncLinks(db);
+    })();
   }
 
   private countNotes(db: Database.Database): number {
@@ -760,7 +838,8 @@ function applyPlan(db: Database.Database, plan: Plan, logicalNow: number): numbe
       UPDATE notes SET
         size = ?, mtime_ms = ?, sha256 = ?, seen = ?,
         title = ?, tags = ?, path_text = ?, headings = ?, body = ?,
-        title_raw = ?, claimed_tier = ?, superseded = ?, note_date = ?, applies_to = ?, note_type = ?, has_evidence = ?
+        title_raw = ?, claimed_tier = ?, superseded = ?, note_date = ?, applies_to = ?, note_type = ?, has_evidence = ?,
+        link_targets = ?
       WHERE id = ?
     `);
     for (const row of plan.contentUpdates) {
@@ -769,6 +848,7 @@ function applyPlan(db: Database.Database, plan: Plan, logicalNow: number): numbe
         note.size, note.mtimeMs, note.sha256, generation,
         note.title, note.tags, note.pathText, note.headings, note.body,
         note.titleRaw, note.claimedTier, note.superseded, note.noteDate, note.appliesTo, note.noteType, note.hasEvidence,
+        note.linkTargets,
         row.id,
       );
     }
@@ -781,6 +861,7 @@ function applyPlan(db: Database.Database, plan: Plan, logicalNow: number): numbe
       del.run(row.id);
       gone += 1;
     }
+    if (plan.inserts.length > 0 || plan.contentUpdates.length > 0 || gone > 0) syncLinks(db);
     writeMeta(db, 'generation', String(generation));
     writeMeta(db, 'last_sync_at', String(logicalNow));
     writeMeta(db, 'capped', plan.capped ? '1' : '0');
@@ -817,6 +898,7 @@ function noteFromFile(rel: string, text: string, size: number, mtimeMs: number):
     appliesTo: JSON.stringify(meta.appliesTo),
     noteType: meta.noteType,
     hasEvidence: meta.hasEvidence ? 1 : 0,
+    linkTargets: JSON.stringify(extractNoteLinks(text)),
   };
 }
 
@@ -825,13 +907,43 @@ function insertNote(db: Database.Database, note: StoredNote, generation: number)
     INSERT INTO notes (
       rel, size, mtime_ms, sha256, seen,
       title, tags, path_text, headings, body, title_raw,
-      claimed_tier, superseded, note_date, applies_to, note_type, has_evidence
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      claimed_tier, superseded, note_date, applies_to, note_type, has_evidence,
+      link_targets
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     note.rel, note.size, note.mtimeMs, note.sha256, generation,
     note.title, note.tags, note.pathText, note.headings, note.body, note.titleRaw,
     note.claimedTier, note.superseded, note.noteDate, note.appliesTo, note.noteType, note.hasEvidence,
+    note.linkTargets,
   );
+}
+
+/** Rebuild every edge from the targets stored on the notes. One name table for the whole vault. */
+function syncLinks(db: Database.Database): void {
+  const notes = db.prepare('SELECT id, rel, link_targets FROM notes').all() as Array<{
+    id: number;
+    rel: string;
+    link_targets: string;
+  }>;
+  const idOf = new Map<string, number>();
+  const rels: string[] = [];
+  for (const note of notes) {
+    idOf.set(note.rel, note.id);
+    rels.push(note.rel);
+  }
+  const resolved = resolveVaultLinks(notes.map((note) => ({
+    rel: note.rel,
+    targets: parseList(note.link_targets),
+  })), rels);
+  const insert = db.prepare('INSERT OR IGNORE INTO note_links (from_id, to_id) VALUES (?, ?)');
+  db.prepare('DELETE FROM note_links').run();
+  for (const edge of resolved.edges) {
+    const fromId = idOf.get(edge.from);
+    const toId = idOf.get(edge.to);
+    if (fromId === undefined || toId === undefined || fromId === toId) continue;
+    insert.run(fromId, toId);
+  }
+  writeMeta(db, 'unresolved_links', String(resolved.unresolved));
 }
 
 function loadExisting(db: Database.Database): Map<string, ExistingRow> {
@@ -863,8 +975,16 @@ function createEmpty(file: string, root: string, skipDirs: ReadonlySet<string>):
       note_date TEXT,
       applies_to TEXT NOT NULL DEFAULT '[]',
       note_type TEXT,
-      has_evidence INTEGER NOT NULL DEFAULT 0
+      has_evidence INTEGER NOT NULL DEFAULT 0,
+      link_targets TEXT NOT NULL DEFAULT '[]'
     );
+    CREATE TABLE note_links (
+      from_id INTEGER NOT NULL,
+      to_id INTEGER NOT NULL,
+      PRIMARY KEY (from_id, to_id)
+    );
+    CREATE INDEX note_links_from ON note_links(from_id);
+    CREATE INDEX note_links_to ON note_links(to_id);
   `);
   createFts(db);
   db.exec(`
@@ -950,8 +1070,12 @@ function schemaHealthy(db: Database.Database): boolean {
     const notes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notes'").get();
     const fts = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notes_fts'").get();
     const vocab = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notes_vocab'").get();
-    if (!notes || !fts || !vocab) return false;
+    const links = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'note_links'").get();
+    const fromIdx = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'note_links_from'").get();
+    const toIdx = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'note_links_to'").get();
+    if (!notes || !fts || !vocab || !links || !fromIdx || !toIdx) return false;
     db.prepare('SELECT count(*) AS n FROM notes').get();
+    db.prepare('SELECT count(*) AS n FROM note_links').get();
     return true;
   } catch {
     return false;

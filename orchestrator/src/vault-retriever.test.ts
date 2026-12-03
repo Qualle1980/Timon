@@ -27,6 +27,7 @@ import {
   type VaultSearchVariant,
   createVaultRetriever,
   effectiveTier,
+  linkNeighborScore,
   prepareSearchVocabulary,
   rankScore,
 } from './vault-retriever.js';
@@ -552,6 +553,181 @@ test('a corrected word stays one group and scan does not correct', () => {
     scan.retriever.close();
   }
 });
+
+test('a linked note is ranked after its seed and a hub counts for less', () => {
+  const root = rootDir();
+  writeNote(root, 'seed.md', '# Seed\nzephyrseed is the question.\n[[leaf]]\n[[hub]]\n');
+  writeNote(root, 'leaf.md', '# Leaf\nThe answer sits here.\n');
+  const hubBody = ['# Hub', 'A pile of pointers.', ...Array.from({ length: 12 }, (_, i) => `[[h${i}]]`)];
+  writeNote(root, 'hub.md', hubBody.join('\n'));
+  for (let i = 0; i < 12; i++) writeNote(root, `h${i}.md`, `# H${i}\nside\n`);
+  writeNote(root, 'back.md', '# Back\n[[seed]]\nCame in from the other direction.\n');
+  writeNote(root, 'old.md', '---\nstatus: superseded\n---\n# Old\n[[seed]]\n');
+  const { retriever } = openRetriever(root, 'index');
+  try {
+    const result = retriever.search('zephyrseed', { limit: 20 });
+    const paths = result.hits.map((hit) => hit.path);
+    assert.equal(paths[0], 'seed.md');
+    assert.equal(result.hits[0]?.via, undefined);
+    const leaf = result.hits.find((hit) => hit.path === 'leaf.md');
+    const hub = result.hits.find((hit) => hit.path === 'hub.md');
+    const back = result.hits.find((hit) => hit.path === 'back.md');
+    assert.ok(leaf && hub && back);
+    assert.equal(leaf.via, 'link');
+    assert.equal(leaf.viaFrom, 'seed.md');
+    assert.equal(hub.via, 'link');
+    assert.equal(hub.viaFrom, 'seed.md');
+    assert.equal(back.via, 'link');
+    assert.equal(back.viaFrom, 'seed.md');
+    assert.ok(paths.indexOf('leaf.md') > paths.indexOf('seed.md'));
+    assert.ok(paths.indexOf('hub.md') > paths.indexOf('seed.md'));
+    assert.ok(paths.indexOf('back.md') > paths.indexOf('seed.md'));
+    assert.ok(leaf.score > hub.score);
+    const seedScore = result.hits[0]?.score ?? 0;
+    assert.equal(leaf.score, linkNeighborScore(seedScore, 1));
+    assert.equal(hub.score, linkNeighborScore(seedScore, 13));
+    assert.equal(paths.includes('old.md'), false);
+    assert.ok(result.hiddenSuperseded >= 1);
+    assert.ok(linkNeighborScore(1, 1) > linkNeighborScore(1, 30));
+    assert.ok(linkNeighborScore(1, 1) < 1);
+  } finally {
+    retriever.close();
+  }
+});
+
+test('at most five new neighbors are added and an exact hit stays first', () => {
+  const root = rootDir();
+  const lines = ['# Seed', 'capanchor stays first.'];
+  for (let i = 0; i < 8; i++) lines.push(`[[n${i}]]`);
+  writeNote(root, 'seed.md', lines.join('\n'));
+  for (let i = 0; i < 8; i++) writeNote(root, `n${i}.md`, `# N${i}\nplain\n`);
+  const { retriever } = openRetriever(root, 'index');
+  try {
+    const result = retriever.search('capanchor', { limit: 20 });
+    assert.equal(result.hits[0]?.path, 'seed.md');
+    assert.equal(result.hits[0]?.via, undefined);
+    const added = result.hits.filter((hit) => hit.via === 'link');
+    assert.equal(added.length, 5);
+    assert.deepEqual(added.map((hit) => hit.path), ['n0.md', 'n1.md', 'n2.md', 'n3.md', 'n4.md']);
+    for (const hit of added) {
+      assert.equal(hit.viaFrom, 'seed.md');
+      assert.ok(result.hits.indexOf(hit) > 0);
+    }
+    assert.equal(result.hits.some((hit) => hit.path === 'n5.md'), false);
+  } finally {
+    retriever.close();
+  }
+});
+
+test('a direct hit is not duplicated and scan does not follow links', () => {
+  const root = rootDir();
+  writeNote(root, 'strong.md', '# Strong\ntwoseedtoken in the title\n[[weak]]\n');
+  writeNote(root, 'weak.md', '# Weak\ntwoseedtoken in the body only\n');
+  writeNote(root, 'only.md', '# Only\nLinked from nowhere useful.\n');
+  const index = openRetriever(root, 'index');
+  const scan = openRetriever(root, 'scan');
+  try {
+    const result = index.retriever.search('twoseedtoken', { limit: 10 });
+    const weakHits = result.hits.filter((hit) => hit.path === 'weak.md');
+    assert.equal(weakHits.length, 1);
+    assert.equal(weakHits[0]?.via, undefined);
+    assert.equal(result.hits[0]?.path, 'strong.md');
+    assert.ok((result.hits[0]?.score ?? 0) >= (weakHits[0]?.score ?? 0));
+    const scanned = scan.retriever.search('zephyrseed', { limit: 10 });
+    assert.equal(scanned.hits.some((hit) => hit.via === 'link'), false);
+  } finally {
+    index.retriever.close();
+    scan.retriever.close();
+  }
+});
+
+test('two seeds contribute the better score, not the sum', () => {
+  const root = rootDir();
+  writeNote(root, 'title-seed.md', '# titleboth\n[[shared]]\n');
+  writeNote(root, 'body-seed.md', 'titleboth sits in the body\n[[shared]]\n');
+  writeNote(root, 'shared.md', '# Shared\nNo copy of that token.\n');
+  const { retriever } = openRetriever(root, 'index');
+  try {
+    const result = retriever.search('titleboth', { limit: 10 });
+    const title = result.hits.find((hit) => hit.path === 'title-seed.md');
+    const body = result.hits.find((hit) => hit.path === 'body-seed.md');
+    const shared = result.hits.find((hit) => hit.path === 'shared.md');
+    assert.ok(title && body && shared);
+    assert.equal(shared.via, 'link');
+    const best = Math.max(title.score, body.score);
+    const bestPath = title.score >= body.score ? title.path : body.path;
+    assert.equal(shared.viaFrom, bestPath);
+    assert.equal(shared.score, linkNeighborScore(best, 2));
+    const summed = linkNeighborScore(title.score, 2) + linkNeighborScore(body.score, 2);
+    assert.ok(Math.abs(shared.score - summed) > 1e-6);
+    assert.ok(result.hits.indexOf(shared) > result.hits.indexOf(title.score >= body.score ? title : body));
+  } finally {
+    retriever.close();
+  }
+});
+
+test('removing the link removes the neighbor', () => {
+  const root = rootDir();
+  const seed = writeNote(root, 'seed.md', '# Seed\ndroplinktoken\n[[kept]]\n');
+  writeNote(root, 'kept.md', '# Kept\nelsewhere\n');
+  const { retriever } = openRetriever(root, 'index');
+  try {
+    const before = retriever.search('droplinktoken', { fresh: true });
+    assert.equal(before.hits.some((hit) => hit.path === 'kept.md' && hit.via === 'link'), true);
+    writeFileSync(seed, '# Seed\ndroplinktoken\nThe link is gone.\n');
+    const after = retriever.search('droplinktoken', { fresh: true });
+    assert.equal(after.hits.some((hit) => hit.path === 'kept.md'), false);
+    assert.equal(after.hits[0]?.path, 'seed.md');
+    assert.equal(after.hits[0]?.via, undefined);
+  } finally {
+    retriever.close();
+  }
+});
+
+test('neighbor work stays well under a tenth of a second at 2500 notes', () => {
+  const root = rootDir();
+  for (let i = 0; i < 2500; i++) {
+    const name = `n${String(i).padStart(4, '0')}`;
+    const next = `n${String((i + 1) % 2500).padStart(4, '0')}`;
+    writeNote(root, `${name}.md`, `# N\n[[${next}]]\n`);
+  }
+  const hubLinks = Array.from({ length: 200 }, (_, i) => `[[n${String(i).padStart(4, '0')}]]`);
+  writeNote(root, 'hub.md', ['# Hub', ...hubLinks].join('\n'));
+  writeNote(root, 'quiet.md', '# Quiet\nperfquietzz alone\n');
+  writeNote(root, 'seed.md', '# Seed\nperfanchorzz\n[[n0001]]\n[[n0002]]\n[[hub]]\n');
+  let now = 5_000_000;
+  const { retriever } = openRetriever(root, 'index', { now: () => now });
+  try {
+    retriever.search('perfanchorzz');
+    now = 5_001_000;
+    const warmed = retriever.search('perfanchorzz');
+    assert.equal(warmed.hits[0]?.path, 'seed.md');
+    assert.equal(warmed.hits.some((hit) => hit.via === 'link' && hit.viaFrom === 'seed.md'), true);
+    retriever.search('perfquietzz');
+    const sample = (word: string): number[] => {
+      const took: number[] = [];
+      for (let i = 0; i < 8; i++) {
+        const started = performance.now();
+        retriever.search(word);
+        took.push(performance.now() - started);
+      }
+      return took;
+    };
+    const anchor = median(sample('perfanchorzz'));
+    const quiet = median(sample('perfquietzz'));
+    const extra = anchor - quiet;
+    console.log(`neighbor extra ms: ${extra.toFixed(3)} (anchor ${anchor.toFixed(3)}, quiet ${quiet.toFixed(3)})`);
+    assert.ok(extra < 40, `neighbor work took ${extra.toFixed(3)} ms`);
+    assert.ok(anchor < 80, `anchored search took ${anchor.toFixed(3)} ms`);
+  } finally {
+    retriever.close();
+  }
+});
+
+function median(values: number[]): number {
+  const sorted = values.slice().sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)] ?? 0;
+}
 
 test('typo candidates stay under 20 ms for 100000 terms', () => {
   const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';

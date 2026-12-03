@@ -326,5 +326,40 @@
     "query": "vxdestoryed",
     "expect": ["70-Typo/vxdestroyed.md"],
     "note": "two adjacent letters swapped inside a longer token"
+  },
+  {
+    "id": "link-out",
+    "group": "link",
+    "query": "zz9linkanchorout71",
+    "expect": ["80-zz9linkcross/zz9kprout71.md"],
+    "note": "answer is the note a wikilink points at, and that note lacks the query"
+  },
+  {
+    "id": "link-alias",
+    "group": "link",
+    "query": "zz9linkanchoralias72",
+    "expect": ["80-zz9linkcross/zz9kpralias72.md"],
+    "note": "wikilink with a heading and an alias still resolves to the target note"
+  },
+  {
+    "id": "link-back",
+    "group": "link",
+    "query": "zz9linkanchorback73",
+    "expect": ["80-zz9linkcross/zz9kprback73.md"],
+    "note": "answer links back to the note that matches the query"
+  },
+  {
+    "id": "link-markdown",
+    "group": "link",
+    "query": "zz9linkanchormd74",
+    "expect": ["80-zz9linkcross/zz9kprmd74.md"],
+    "note": "relative markdown link to a sibling note"
+  },
+  {
+    "id": "link-embed",
+    "group": "link",
+    "query": "zz9linkanchorembed75",
+    "expect": ["80-zz9linkcross/zz9kprembed75.md"],
+    "note": "embed of a markdown note counts as a link"
   }
 ]

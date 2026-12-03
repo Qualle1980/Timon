@@ -339,3 +339,59 @@ test('vocabulary lists document frequency and reloads after a change', () => {
     db.close();
   }
 });
+
+test('note links follow the note that writes them and drop when the target is renamed', () => {
+  const root = rootDir();
+  writeNote(root, 'a/Dup.md', '# A\n');
+  writeNote(root, 'b/Dup.md', '# B\n');
+  const from = writeNote(root, 'src.md', [
+    '# Source',
+    'markerone',
+    '[[Target]]',
+    '[[Dup]]',
+    '[[Missing]]',
+    '[[src]]',
+    '[[a/Dup]]',
+    '```',
+    '[[Hidden]]',
+    '```',
+    '',
+  ].join('\n'));
+  writeNote(root, 'Target.md', '# Target\notherwords\n');
+  writeNote(root, 'back.md', '# Back\n[[src]]\n');
+  const index = openAt(root);
+  index.sync({ force: true });
+  const stats = index.linkStats();
+  assert.equal(stats.unresolved, 2);
+  assert.equal(stats.links, 3);
+  const names = index.neighborsOf(['src.md']).map((row) => row.rel).sort();
+  assert.deepEqual(names, ['Target.md', 'a/Dup.md', 'back.md']);
+  const file = vaultIndexFile(join(HOME, 'vault'), root);
+  const db = new Database(file, { readonly: true });
+  try {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'note_links'").get();
+    const fromIdx = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'note_links_from'").get();
+    const toIdx = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'note_links_to'").get();
+    assert.ok(tables);
+    assert.ok(fromIdx);
+    assert.ok(toIdx);
+  } finally {
+    db.close();
+  }
+
+  writeFileSync(from, '# Source\nmarkerone\nNo outward link.\n');
+  index.sync({ force: true });
+  assert.deepEqual(index.neighborsOf(['src.md']).map((row) => row.rel), ['back.md']);
+
+  writeFileSync(from, '# Source\nmarkerone\n[[Target]]\n');
+  index.sync({ force: true });
+  assert.equal(index.neighborsOf(['src.md']).some((row) => row.rel === 'Target.md'), true);
+  renameSync(join(root, 'Target.md'), join(root, 'Renamed.md'));
+  index.sync({ force: true });
+  const after = index.neighborsOf(['src.md']).map((row) => row.rel);
+  assert.equal(after.includes('Target.md'), false);
+  assert.equal(after.includes('Renamed.md'), false);
+  assert.ok(index.linkStats().unresolved >= 1);
+  console.log(`unresolved after rename: ${index.linkStats().unresolved}`);
+  index.close();
+});
