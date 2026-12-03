@@ -29,7 +29,7 @@ const { SESSION_COOKIE, hashSessionToken, issueSessionToken } = await import('./
 const { invalidateSettingsCache, setSetting } = await import('./settings.js');
 const { agentDir } = await import('./paths.js');
 const { confirmedNoteEntries, recordNoteTier, vaultTierResolver, noteTextHash } = await import('./vault.js');
-const { coreCardBlock, forgetCoreCard } = await import('./general/core-card.js');
+const { coreCardBlock, forgetCoreCard } = await import('./core-card.js');
 
 const VAULT = mkdtempSync(join(tmpdir(), 'timon-note-confirm-vault-'));
 mkdirSync(join(VAULT, 'General', 'Regeln'), { recursive: true });

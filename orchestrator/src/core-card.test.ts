@@ -11,8 +11,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-core-card-home-'));
-const { invalidateSettingsCache, setSetting } = await import('../settings.js');
-const { recordNoteTier } = await import('../vault.js');
+const { invalidateSettingsCache, setSetting } = await import('./settings.js');
+const { recordNoteTier } = await import('./vault.js');
 const { CORE_CARD_MAX, buildCoreCard, coreCardBlock, forgetCoreCard, ruleTextOf } = await import('./core-card.js');
 
 const VAULT = mkdtempSync(join(tmpdir(), 'timon-core-card-vault-'));

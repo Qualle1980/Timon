@@ -20,7 +20,7 @@ import {
   listVaultProposals, proposeVaultChange, recordNoteTier, rejectVaultProposal, resolveVaultNote,
   searchVaultWithAlternatives, type VaultProposal, type VaultProposalStatus,
 } from '../../vault.js';
-import { forgetCoreCard } from '../../general/core-card.js';
+import { forgetCoreCard } from '../../core-card.js';
 import { vaultMap } from '../../vault-map.js';
 import { rememberNote } from '../../vault-remember.js';
 import { isGeneralConversation } from '../../general-conversation.js';
@@ -259,7 +259,7 @@ export function registerVaultRoutes(app: Router): void {
    * A person confirms a note as a rule of theirs, or takes the confirmation back. Only a signed-in
    * person with `memory:write` (session or paired device): a mission, a plugin or the daemon token
    * is refused, even when a person is watching, because a confirmed note goes into the General's
-   * prompt every day (`general/core-card.ts`). The confirmation holds the hash of the note's text
+   * prompt every day (`core-card.ts`). The confirmation holds the hash of the note's text
    * as it is now: any later edit drops it.
    */
   app.get('/api/vault/notes/confirmed', (req, res) => {

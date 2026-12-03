@@ -28,7 +28,7 @@ import { GeneralNoDirectWorkError } from './general/store.js';
 import { GENERAL_MODE_CEILING, generalPermissionMode, mainConversationRow } from './general-permission-ceiling.js';
 import { mainAgentName } from './main-agent.js';
 import { GENERAL_REMEMBER_BLOCK } from './general/remember.js';
-import { coreCardBlock } from './general/core-card.js';
+import { coreCardBlock } from './core-card.js';
 import { configuredVaultRoot as writableVaultRoot } from './vault.js';
 import {
   clearSteerSendStarted, generalEventField, generalGate, GeneralTurnError, linkQueuedSteer, recordLaunchStarted,
@@ -3034,7 +3034,7 @@ async function spawnTurn(args: {
   // is left out otherwise (an instruction to call a tool that refuses would teach "saved" lies).
   const keepsMemory = generalOnlyTimon || mainConversationRow(missionRow, mainAgentName);
   const rememberBlock = keepsMemory && !readOnlyTools && writableVaultRoot() ? GENERAL_REMEMBER_BLOCK : '';
-  // The rules the person confirmed, for the same two (`general/core-card.ts`): made once a day so
+  // The rules the person confirmed, for the same two (`core-card.ts`): made once a day so
   // the prefix stays identical for the cache, and empty when nothing is confirmed.
   const coreCard = keepsMemory ? coreCardBlock() : '';
   const systemPrompt = (leanGeneralPrompt ? GENERAL_LEAN_BLOCK : '') + rememberBlock + coreCard

@@ -12,9 +12,9 @@
  * confirmed the block is the empty string, and the prompt is byte for byte what it was.
  */
 import { readFileSync } from 'node:fs';
-import { redactText } from '../secrets/redact.js';
-import { parseNoteMeta } from '../vault-note-meta.js';
-import { configuredVaultRoot, confirmedNoteEntries, noteTextHash, resolveVaultNote, scanForSecrets } from '../vault.js';
+import { redactText } from './secrets/redact.js';
+import { parseNoteMeta } from './vault-note-meta.js';
+import { configuredVaultRoot, confirmedNoteEntries, noteTextHash, resolveVaultNote, scanForSecrets } from './vault.js';
 
 export const CORE_CARD_MAX = 1_500;
 export const CORE_CARD_LINE_MAX = 240;
