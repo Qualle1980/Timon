@@ -4,9 +4,13 @@ import dynamic from 'next/dynamic';
 import { Compass } from 'lucide-react';
 import { registerNavItem } from './nav';
 import { registerPage } from './page';
+import { registerWidget } from './widget';
+import { widgetPicto } from './widget-pictos';
+import { t } from '@/lib/i18n';
 import type { BundledClientPlugin } from './types';
 
 // Loaded on demand (docs/BUNDLE-SIZE.md): statically imported, every page of the app paid for it.
+const BriefingWidget = dynamic(() => import('./general/briefing-widget').then((m) => m.BriefingWidget), { ssr: false });
 const GeneralCockpit = dynamic(() => import('./general/general-cockpit').then((m) => m.GeneralCockpit), { ssr: false });
 
 /**
@@ -19,5 +23,17 @@ export const generalClient: BundledClientPlugin = {
   apply(ctx) {
     registerNavItem(ctx, { href: '/general', labelKey: 'nav.general', icon: Compass, order: 25, zone: 'nav.general' });
     registerPage(ctx, { route: '/general', Component: GeneralCockpit });
+    // The day's briefing (daemon `daily-briefing.ts`): waiting in the palette, the person places it.
+    registerWidget(ctx, {
+      key: 'briefing',
+      widget: {
+        title: t('widgetCatalog.briefing.title'), icon: widgetPicto('briefing'), description: t('widgetCatalog.briefing.description'),
+        zone: 'gauche',
+        height: 320,
+        minHeight: 160,
+        frame: 'none',
+      },
+      Component: BriefingWidget,
+    });
   },
 };

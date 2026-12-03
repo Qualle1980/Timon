@@ -35,6 +35,22 @@
       "open": "Open the task on the board",
       "blockedFor": "Blocked for",
       "noReason": "No reason given"
+    },
+    "briefing": {
+      "title": "Briefing",
+      "refresh": "Refresh",
+      "refreshing": "Refreshing…",
+      "none": "No briefing yet today.",
+      "off": "The daily briefing is off. Switch it on in Settings (Daily briefing).",
+      "unreadable": "The briefing could not be read.",
+      "notAvailable": "not available",
+      "section": {
+        "approvals": "Waiting for you",
+        "blocked": "Blocked tasks",
+        "missions": "Missions ended",
+        "projects": "Active projects (5 days)",
+        "vault": "New vault notes"
+      }
     }
   }
 }

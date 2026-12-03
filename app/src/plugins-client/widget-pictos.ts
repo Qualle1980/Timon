@@ -8,6 +8,7 @@ import { pictoSvg } from '@/lib/picto';
  * catalogue copy, so a new widget cannot ship without one.
  */
 export const WIDGET_PICTOS: Readonly<Record<string, string>> = Object.freeze({
+  briefing: '<path d="M4 17.5h16"/><path d="M7.5 17.5a4.5 4.5 0 0 1 9 0"/><path d="M12 6v3M5.6 9.6l2 2M18.4 9.6l-2 2"/><path d="M7 21h10"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/>',
   dreams: '<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/><path d="M16.5 3.5v3M15 5h3M20.2 8.5v2.4M19 9.7h2.4"/>',
   vault: '<path d="M12 5.5a3 3 0 0 0-5.5-1A3 3 0 0 0 4 9a3 3 0 0 0 0 5 3 3 0 0 0 2.5 4.5A3 3 0 0 0 12 19.5z"/><path d="M12 5.5a3 3 0 0 1 5.5-1A3 3 0 0 1 20 9a3 3 0 0 1 0 5 3 3 0 0 1-2.5 4.5A3 3 0 0 1 12 19.5z"/><path d="M12 5.5v14"/><path d="M8 10.5c1 0 2 .7 2 2M16 10.5c-1 0-2 .7-2 2"/>',

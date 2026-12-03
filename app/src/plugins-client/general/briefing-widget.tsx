@@ -1,0 +1,117 @@
+'use client';
+
+/**
+ * "Briefing": the day's briefing the daemon makes at the first start of the day
+ * (`daily-briefing.ts`). One block per source with its count and a few lines;
+ * a source the daemon could not read says so instead of reading as nothing.
+ * "Refresh" makes a new one at once. The card only reads: the lines name what
+ * waits, the other cards of the cockpit are where it is handled.
+ */
+
+import { Tile } from '@/components/tile';
+import type { WidgetProps } from '@/components/widget-host/widget-props';
+import { t } from '@/lib/i18n';
+import { sseOn } from '@/lib/sse-stream';
+import { useCallback, useEffect, useState } from 'react';
+
+type SectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault';
+
+type Section = { key: SectionKey; ok: boolean; count: number; items: string[]; error?: string };
+
+type Briefing = { day: string; createdAt: number; since: number; sections: Section[] };
+
+type Reply = { enabled: boolean; briefing: Briefing | null };
+
+const SECTION_KEYS: readonly SectionKey[] = ['approvals', 'blocked', 'missions', 'projects', 'vault'];
+
+function sectionLabel(key: SectionKey): string {
+  switch (key) {
+    case 'approvals': return t('cockpit.briefing.section.approvals');
+    case 'blocked': return t('cockpit.briefing.section.blocked');
+    case 'missions': return t('cockpit.briefing.section.missions');
+    case 'projects': return t('cockpit.briefing.section.projects');
+    case 'vault': return t('cockpit.briefing.section.vault');
+  }
+}
+
+export function BriefingWidget({ handle, className }: WidgetProps) {
+  const [reply, setReply] = useState<Reply | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  const read = useCallback(async () => {
+    try {
+      const res = await fetch('/api/ui/briefing', { cache: 'no-store' });
+      if (!res.ok) { setFailed(true); return; }
+      setReply((await res.json()) as Reply);
+      setFailed(false);
+    } catch { setFailed(true); }
+  }, []);
+
+  useEffect(() => {
+    void read();
+    // The daemon raises a notification with each new briefing: read again then.
+    return sseOn('notifications_changed', () => { void read(); });
+  }, [read]);
+
+  async function refresh() {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/ui/briefing/run', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', cache: 'no-store',
+      });
+      if (res.ok) { setReply((await res.json()) as Reply); setFailed(false); } else setFailed(true);
+    } catch { setFailed(true); } finally { setBusy(false); }
+  }
+
+  const briefing = reply?.briefing ?? null;
+  const byKey = new Map((briefing?.sections ?? []).map((s) => [s.key, s]));
+  const refreshButton = (
+    <button
+      type="button"
+      onClick={() => { void refresh(); }}
+      disabled={busy}
+      className="pointer-events-auto rounded-md px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-card/80 hover:text-foreground disabled:opacity-50"
+    >
+      {busy ? t('cockpit.briefing.refreshing') : t('cockpit.briefing.refresh')}
+    </button>
+  );
+
+  return (
+    <Tile
+      title={t('cockpit.briefing.title')}
+      subtitle={briefing?.day ?? null}
+      actions={<span className="flex items-center gap-1">{refreshButton}{handle}</span>}
+      className={className}
+      bodyClassName="p-3"
+    >
+      {failed && !briefing ? (
+        <p className="px-1 py-3 text-center text-[11px] text-destructive">{t('cockpit.briefing.unreadable')}</p>
+      ) : !briefing ? (
+        <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">
+          {reply?.enabled ? t('cockpit.briefing.none') : t('cockpit.briefing.off')}
+        </p>
+      ) : (
+        <ul className="pointer-events-auto flex flex-1 flex-col gap-2 overflow-y-auto pr-1 scrollbar-none">
+          {SECTION_KEYS.map((key) => {
+            const section = byKey.get(key);
+            if (!section) return null;
+            return (
+              <li key={key} className="rounded-xl bg-card/70 px-3 py-2">
+                <div className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{sectionLabel(key)}</span>
+                  <span className={`flex-none text-[11px] tabular-nums ${section.ok ? 'text-muted-foreground' : 'text-destructive'}`}>
+                    {section.ok ? String(section.count) : t('cockpit.briefing.notAvailable')}
+                  </span>
+                </div>
+                {section.items.map((item, i) => (
+                  <p key={i} className="mt-0.5 truncate text-[11px] text-muted-foreground" title={item}>{item}</p>
+                ))}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Tile>
+  );
+}

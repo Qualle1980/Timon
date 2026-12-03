@@ -2,6 +2,8 @@
   "apiErrors": {
     "general_off": "Der General ist ausgeschaltet. Schalte ihn in den Einstellungen ein (TIMON_GENERAL), um ihn zu nutzen.",
     "general_not_person": "Nur die angemeldete Person kann dem General schreiben.",
+    "briefing_not_person": "Nur die angemeldete Person kann das Briefing lesen.",
+    "briefing_failed": "Das Briefing konnte nicht erstellt werden.",
     "general_input_invalid": "Die Nachricht ging nicht an den General: Sie braucht einen Text, einen Schlüssel und eine bekannte Oberfläche.",
     "general_no_main_seat": "Der General braucht zuerst einen Hauptagenten. Richte einen ein und versuche es dann erneut.",
     "general_fingerprint_conflict": "Dieser Nachrichtenschlüssel wurde schon für eine andere Nachricht benutzt. Sende sie als neue Nachricht.",
