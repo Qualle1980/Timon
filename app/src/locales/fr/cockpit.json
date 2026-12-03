@@ -35,6 +35,22 @@
       "open": "Ouvrir la tâche sur le tableau",
       "blockedFor": "Bloquée depuis",
       "noReason": "Aucune raison donnée"
+    },
+    "briefing": {
+      "title": "Briefing",
+      "refresh": "Refaire",
+      "refreshing": "En cours…",
+      "none": "Pas encore de briefing aujourd'hui.",
+      "off": "Le briefing quotidien est désactivé. Activez-le dans les réglages (Daily briefing).",
+      "unreadable": "Le briefing n'a pas pu être lu.",
+      "notAvailable": "indisponible",
+      "section": {
+        "approvals": "Vous attend",
+        "blocked": "Tâches bloquées",
+        "missions": "Missions terminées",
+        "projects": "Projets actifs (5 jours)",
+        "vault": "Nouvelles notes du coffre"
+      }
     }
   }
 }

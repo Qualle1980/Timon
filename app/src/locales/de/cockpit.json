@@ -40,6 +40,22 @@
       "open": "Task auf dem Board öffnen",
       "blockedFor": "Blockiert seit",
       "noReason": "Kein Grund angegeben"
+    },
+    "briefing": {
+      "title": "Briefing",
+      "refresh": "Neu erstellen",
+      "refreshing": "Wird erstellt…",
+      "none": "Heute noch kein Briefing.",
+      "off": "Das Tagesbriefing ist aus. Schalte es in den Einstellungen ein (Daily briefing).",
+      "unreadable": "Das Briefing konnte nicht gelesen werden.",
+      "notAvailable": "nicht verfügbar",
+      "section": {
+        "approvals": "Wartet auf dich",
+        "blocked": "Blockierte Aufgaben",
+        "missions": "Beendete Missionen",
+        "projects": "Aktive Projekte (5 Tage)",
+        "vault": "Neue Vault-Notizen"
+      }
     }
   }
 }

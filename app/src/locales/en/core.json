@@ -2366,6 +2366,10 @@
       "title": "Blocked",
       "description": "The Kanban tasks an agent blocked, with its reason, the oldest block first; a click opens the task on the board."
     },
+    "briefing": {
+      "title": "Briefing",
+      "description": "The day's briefing: what waits for you, blocked tasks, missions ended, active projects and new vault notes, made at the first start of the day."
+    },
     "missionNetwork": {
       "title": "Mission network",
       "description": "The hosts the open mission contacted, and its recent outbound connections."

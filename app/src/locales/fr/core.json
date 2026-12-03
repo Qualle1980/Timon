@@ -2366,6 +2366,10 @@
       "title": "Bloquées",
       "description": "Les tâches du Kanban qu’un agent a bloquées, avec sa raison, le blocage le plus ancien d’abord ; un clic ouvre la tâche sur le tableau."
     },
+    "briefing": {
+      "title": "Briefing",
+      "description": "Le briefing du jour : ce qui vous attend, les tâches bloquées, les missions terminées, les projets actifs et les nouvelles notes du coffre, fait au premier démarrage de la journée."
+    },
     "missionNetwork": {
       "title": "Réseau de la mission",
       "description": "Les hôtes contactés par la mission ouverte, et ses connexions sortantes récentes."
