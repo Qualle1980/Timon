@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Archive, ArchiveRestore, Check, ChevronDown, Columns2, Copy, ListFilter, Pencil, Search, Square, SquarePen, TerminalSquare, X } from 'lucide-react';
+import { AlertCircle, Archive, ArchiveRestore, Check, ChevronDown, Columns2, Copy, GitFork, ListFilter, Pencil, Search, Square, SquarePen, TerminalSquare, X } from 'lucide-react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import { toast } from 'sonner';
 
@@ -22,8 +22,10 @@ import { isMissionOrigin } from '@/lib/mission-origin';
 import { MissionOriginIcon } from '@/components/mission-origin-icon';
 import { FileContextMenu, type FileMenuItem } from './file-context-menu';
 import { NewMissionMenu, type NewMissionOptions } from './new-mission-menu';
-import { useIslandBus } from '@/lib/island-bus';
+import { openInIsland, useIslandBus } from '@/lib/island-bus';
+import { chatIslandContent } from '@/lib/chat-island-params';
 import { canDragToIsland, chatSplitActions, startChatIslandDrag } from '@/lib/chat-island-drag';
+import { forkMission, forkSourceOf } from '@/lib/mission-fork';
 import { missionDisplayTitle } from '@/lib/mission-title';
 import { missionSearchQuery } from '@/lib/mission-rail-search';
 import { MissionSearchResults, useMissionSearch } from './mission-search-results';
@@ -251,6 +253,25 @@ export function MissionRail({
   // A mission opens next to the page on screen (ISLAND-WORKSPACE.md §6, §11);
   // not while the layout is edited, where the card itself is what moves.
   const bus = useIslandBus();
+
+  /** Forks onto the source mission's agent, then opens the fork beside the
+   *  list, in an island to the right; with no workspace on screen, the chat
+   *  takes it. The daemon summarises the source first, so the toast waits. */
+  async function doFork(m: MissionSummary) {
+    const agent = m.agent_name ?? agentId;
+    const toastId = toast.loading(i18n('missionRail.forking', { title: titleOf(m) }));
+    const forkId = await forkMission(m.id, agent);
+    if (!forkId) {
+      toast.error(i18n('missionRail.forkFailed'), { id: toastId });
+      return;
+    }
+    toast.success(i18n('missionRail.forked'), { id: toastId });
+    onMissionsChanged?.();
+    const content = chatIslandContent(agent, forkId);
+    const opened = bus.present && openInIsland(content, { edge: bus.narrow ? 'center' : 'right' });
+    if (!opened) onPick(forkId);
+  }
+
   const draggableRows = canDragToIsland(bus) && !editing;
   const menuMission = menu ? listed.find((m) => m.id === menu.id) : undefined;
   // Absent until the CLI has reported its session (or from an older daemon).
@@ -262,6 +283,12 @@ export function MissionRail({
           label: i18n('chatPage.renameMission'),
           icon: <Pencil className="size-3.5" />,
           onSelect: () => setRenaming({ id: menuMission.id, value: titleOf(menuMission) }),
+        },
+        {
+          key: 'fork',
+          label: i18n('missionRail.fork'),
+          icon: <GitFork className="size-3.5" />,
+          onSelect: () => { void doFork(menuMission); },
         },
         {
           key: 'copy-id',
@@ -341,6 +368,10 @@ export function MissionRail({
     // Someone else's mission (a superadmin's view, TIM-0118): its
     // owner's face, so the rail no longer reads as all the viewer's.
     const foreignOwner = m.owner && viewer && m.owner.id !== viewer.id ? humanSpeaker(m.owner, viewer) : null;
+    const forkSource = forkSourceOf(m);
+    const forkLabel = forkSource
+      ? forkSource.title ? i18n('missionRail.forkedFrom', { title: forkSource.title }) : i18n('missionRail.forkedFromHidden')
+      : null;
     return (
       <div
         key={m.id}
@@ -430,6 +461,11 @@ export function MissionRail({
                   </span>
                 )}
                 {isMissionOrigin(m.origin) && m.origin !== 'user' && <MissionOriginIcon origin={m.origin} />}
+                {forkSource && forkLabel && (
+                  <span role="img" aria-label={forkLabel} title={forkLabel} data-forked-from={forkSource.id} className="inline-flex shrink-0">
+                    <GitFork aria-hidden className="size-3" />
+                  </span>
+                )}
                 {/* Kanban task-type chip (code/review/…) — canonical visual. */}
                 {!showAvatar && !isPinned && <RoleBadge role={m.task_type} size="xs" />}
                 {(() => {

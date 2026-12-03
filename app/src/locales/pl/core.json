@@ -4074,7 +4074,13 @@
     "kill": "Zatrzymaj tę misję",
     "killConfirm": "Zatrzymać tę misję? Jej agent zostanie zatrzymany w trakcie tury.",
     "noMissions": "Brak misji. Pierwsza wiadomość utworzy misję.",
-    "emptyTitle": "(pusta)"
+    "emptyTitle": "(pusta)",
+    "fork": "Rozwidlij",
+    "forking": "Rozwidlanie „{title}”…",
+    "forked": "Utworzono rozwidlenie",
+    "forkFailed": "Nie udało się rozwidlić misji",
+    "forkedFrom": "Rozwidlono z „{title}”",
+    "forkedFromHidden": "Rozwidlono z innej rozmowy"
   },
   "setupChat": {
     "escape": {

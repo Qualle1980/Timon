@@ -168,6 +168,21 @@ export function missionPreview(mission: string | null): string {
   return `${text.slice(0, end)}\u2026`;
 }
 
+/** The name a list shows, for the fork mark. Null when the source has nothing to say. */
+export function forkListName(
+  src: { title: string | null; mission: string } | undefined,
+  taskTitle: string | null,
+): string | null {
+  if (!src) return null;
+  const own = (src.title ?? '').replace(/\s+/g, ' ').trim();
+  if (own) return own;
+  const task = (taskTitle ?? '').replace(/\s+/g, ' ').trim();
+  if (task) return task;
+  const brief = src.mission.replace(/^TASK_ID:\s*[0-9a-f-]{8,}\s*\n+/i, '').trim().split('\n')[0] ?? '';
+  const line = brief.replace(/\s+/g, ' ').trim();
+  return line || null;
+}
+
 /**
  * Who may put a media in a mission's chat (SUG-0008). Seeing a mission is not
  * enough: `missions:read` is a read grant, and every token of the launcher
@@ -789,6 +804,17 @@ export function registerRoutes(
       if (!c) { try { c = loadConfig(name); } catch { c = {}; } cfgCache.set(name, c); }
       return c;
     };
+    // The source name of a fork, read in the viewer's scope: a source they
+    // cannot see lends no name. Only rows that were forked pay for the read.
+    const forkSourceTitles = new Map<string, string | null>();
+    const forkSourceTitle = (id: string): string | null => {
+      if (!forkSourceTitles.has(id)) {
+        const src = scope.getMission(id);
+        const taskTitle = src?.task_id ? scope.getTask(src.task_id)?.title ?? null : null;
+        forkSourceTitles.set(id, forkListName(src, taskTitle));
+      }
+      return forkSourceTitles.get(id) ?? null;
+    };
     const missions = rows.map((m) => {
       const pa = pendingByMission.get(m.id) ?? null;
       const cfg = cfgFor(m.agent_name);
@@ -852,6 +878,10 @@ export function registerRoutes(
         // The mission that launched this one (mission_spawn, or the series
         // orchestrator for a Kanban task): the chat rail groups by it.
         parent_mission_id: m.parent_mission_id ?? null,
+        // The conversation this one continues, and its name when the viewer
+        // can see that conversation. The rail's fork mark reads both.
+        forked_from: m.forked_from ?? null,
+        forked_from_title: m.forked_from ? forkSourceTitle(m.forked_from) : null,
         task_type: m.task_type,
         last_event_at: m.last_event_at,
         agent_emoji: cfg.emoji ?? null,
@@ -1441,7 +1471,16 @@ export function registerRoutes(
     }
   });
 
+  /**
+   * Fork a conversation into a new mission seeded with its summary. Explicit
+   * authentication: an anonymous caller is refused even on the first-run open
+   * API, where a missing viewer would otherwise read every mission. A browser
+   * reaches it through the app's proxy with its session cookie, the CLI and
+   * the MCP tool `mission_fork` with their token. The source must be visible
+   * to the caller (404 otherwise).
+   */
   app.post('/api/missions/:id/fork', async (req, res) => {
+    if (!requireAuth(req, res)) return;
     const body = (req.body ?? {}) as {
       agent?: string;
       message?: string;

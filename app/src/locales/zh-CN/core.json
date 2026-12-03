@@ -4141,7 +4141,13 @@
     "kill": "停止此任务会话",
     "killConfirm": "要停止此任务会话吗？智能体当前正在执行的这一轮操作将被中断。",
     "noMissions": "暂无任务会话。发送第一条消息即可创建。",
-    "emptyTitle": "（空）"
+    "emptyTitle": "（空）",
+    "fork": "分叉",
+    "forking": "正在分叉“{title}”…",
+    "forked": "已创建分叉",
+    "forkFailed": "无法分叉此任务会话",
+    "forkedFrom": "分叉自“{title}”",
+    "forkedFromHidden": "分叉自另一个对话"
   },
   "setupChat": {
     "escape": {

@@ -4074,7 +4074,13 @@
     "kill": "Parar esta missão",
     "killConfirm": "Parar esta missão? O agente dela é interrompido no meio do turno.",
     "noMissions": "Nenhuma missão. A primeira mensagem criará uma.",
-    "emptyTitle": "(vazia)"
+    "emptyTitle": "(vazia)",
+    "fork": "Bifurcar",
+    "forking": "Bifurcando “{title}”…",
+    "forked": "Bifurcação criada",
+    "forkFailed": "Não foi possível bifurcar a missão",
+    "forkedFrom": "Bifurcada de “{title}”",
+    "forkedFromHidden": "Bifurcada de outra conversa"
   },
   "setupChat": {
     "escape": {
