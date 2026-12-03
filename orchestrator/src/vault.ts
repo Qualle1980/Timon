@@ -8,6 +8,9 @@
  *   A secret in the new text rejects the proposal; removing a note is refused.
  * - `approveVaultProposal`: the only write path. Snapshot of the old file
  *   first, then an atomic write (temp file + rename). Called for a person only.
+ *   A proposal that names source notes is refused when one of those notes
+ *   changed, and a duplicate, merge or supersede is refused when a source
+ *   listed on the note being set aside is missing from the note that remains.
  *
  * The vault path comes from `vaultRoot()` (`TIMON_VAULT_PATH`, then
  * `TIMON_BRAIN_VAULT` when that is empty); empty = off.
@@ -22,6 +25,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { VAULT_DIR } from './paths.js';
 import { settingStr } from './settings.js';
 import { vaultIndexFile } from './vault-index.js';
+import { parseNoteMeta } from './vault-note-meta.js';
 import {
   type VaultRetriever, type VaultSearchResultV2, type VaultSearchVariant, createVaultRetriever,
 } from './vault-retriever.js';
@@ -55,6 +59,17 @@ export type VaultTrust = 'person' | 'agent' | 'agent-approved';
 export type VaultHit = { path: string; snippet: string; score: number; trust: VaultTrust };
 export type VaultSearchResult = { q: string; count: number; truncated: boolean; hits: VaultHit[] };
 export type VaultProposalStatus = 'pending' | 'approved' | 'rejected';
+
+/**
+ * Why a proposal exists. Absent on older proposals, which stay ordinary writes.
+ * `SUPERSEDE` is never chosen from a date; only its approval check lives here.
+ */
+export const VAULT_PROPOSAL_KINDS = ['DUPLICATE', 'MERGE', 'SUPERSEDE', 'CONFLICT', 'REVIEW'] as const;
+export type VaultProposalKind = (typeof VAULT_PROPOSAL_KINDS)[number];
+
+/** A note the proposal was built from, hashed at that moment (raw bytes, SHA-256). */
+export type VaultProposalSource = { path: string; sha256: string };
+
 export type VaultProposal = {
   id: string;
   path: string;
@@ -71,6 +86,12 @@ export type VaultProposal = {
   decidedAt?: number;
   decidedBy?: string | null;
   backup?: string | null;
+  /** Set only for a classified proposal. Omitted on an ordinary write. */
+  kind?: VaultProposalKind;
+  /** Notes the proposal rests on. Omitted when the proposal has none. */
+  sources?: VaultProposalSource[];
+  /** The two vault paths, sorted, separated by a newline. */
+  pairKey?: string;
 };
 
 /** The configured vault root, or null (adapter off / folder missing). */
@@ -88,6 +109,7 @@ export function requireVaultRoot(): string {
 }
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+const shaBytes = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 function isInside(root: string, abs: string): boolean {
   const rel = relative(root, abs);
@@ -546,7 +568,16 @@ export function listVaultProposals(status?: VaultProposalStatus): VaultProposal[
   return all.filter((p) => !status || p.status === status).sort((a, b) => b.createdAt - a.createdAt);
 }
 
-export type ProposeInput = { path: unknown; content?: unknown; rationale?: unknown; operation?: unknown };
+export type ProposeInput = {
+  path: unknown;
+  content?: unknown;
+  rationale?: unknown;
+  operation?: unknown;
+  /** Classified proposals only. An ordinary write leaves this unset. */
+  kind?: unknown;
+  sources?: unknown;
+  pairKey?: unknown;
+};
 
 /**
  * Stores a proposal; writes nothing to the vault. Refuses removal, a path
@@ -571,8 +602,148 @@ export function proposeVaultChange(root: string, input: ProposeInput, proposer: 
     content: input.content, diff: lineDiff(before ?? '', input.content), rationale,
     proposer, root, status: 'pending', createdAt: Date.now(),
   };
+  // Optional fields are added only when the caller set them, so an ordinary
+  // proposal is stored with the same keys as before.
+  attachProposalClass(p, input);
   saveProposal(p);
   return p;
+}
+
+const RETIRING_KINDS: ReadonlySet<VaultProposalKind> = new Set(['DUPLICATE', 'MERGE', 'SUPERSEDE']);
+
+function isProposalKind(value: string): value is VaultProposalKind {
+  return (VAULT_PROPOSAL_KINDS as readonly string[]).includes(value);
+}
+
+function attachProposalClass(p: VaultProposal, input: ProposeInput): void {
+  if (input.kind !== undefined) {
+    if (typeof input.kind !== 'string' || !isProposalKind(input.kind)) {
+      throw new VaultError('content_invalid', 'kind must be DUPLICATE, MERGE, SUPERSEDE, CONFLICT or REVIEW');
+    }
+    p.kind = input.kind;
+  }
+  if (input.sources !== undefined) p.sources = parseProposalSources(input.sources);
+  if (input.pairKey !== undefined) {
+    if (typeof input.pairKey !== 'string' || input.pairKey.trim() === '' || input.pairKey.length > 2000) {
+      throw new VaultError('content_invalid', 'pairKey must name the two notes');
+    }
+    p.pairKey = input.pairKey;
+  }
+}
+
+function parseProposalSources(value: unknown): VaultProposalSource[] {
+  if (!Array.isArray(value) || value.length > 20) throw new VaultError('content_invalid', 'sources must be a list of notes');
+  return value.map((item) => {
+    if (!item || typeof item !== 'object') throw new VaultError('content_invalid', 'sources must be a list of notes');
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.path !== 'string' || typeof rec.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(rec.sha256)) {
+      throw new VaultError('content_invalid', 'each source needs a path and a sha256');
+    }
+    return { path: rec.path, sha256: rec.sha256.toLowerCase() };
+  });
+}
+
+/**
+ * Every named source must still be the bytes that were hashed. A missing
+ * note is the same refusal as a changed one: the proposal was not about
+ * the vault as it stands.
+ */
+function loadProposalSources(root: string, sources: readonly VaultProposalSource[]): Map<string, string> {
+  const text = new Map<string, string>();
+  for (const source of sources) {
+    let abs: string;
+    try {
+      abs = resolveVaultNote(root, source.path).abs;
+    } catch {
+      throw new VaultError('proposal_stale', 'a source note changed since the proposal was made; ask for a fresh proposal');
+    }
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(abs);
+    } catch {
+      throw new VaultError('proposal_stale', 'a source note changed since the proposal was made; ask for a fresh proposal');
+    }
+    if (shaBytes(bytes) !== source.sha256) {
+      throw new VaultError('proposal_stale', 'a source note changed since the proposal was made; ask for a fresh proposal');
+    }
+    text.set(source.path, bytes.toString('utf8'));
+  }
+  return text;
+}
+
+/**
+ * A source under `## Quelle` of the note being set aside must still be
+ * present on the note that remains (its new text, when the proposal
+ * rewrites that note). The retiring note's own new text does not count:
+ * that note is no longer current, so a source that lives only there is lost.
+ */
+function assertEvidenceKept(p: VaultProposal, sourceText: ReadonlyMap<string, string>): void {
+  if (!p.kind || !RETIRING_KINDS.has(p.kind)) return;
+  const sources = p.sources ?? [];
+  if (sources.length === 0) return;
+  const retiredRel = p.kind === 'MERGE'
+    ? (sources.find((source) => source.path !== p.path)?.path ?? p.path)
+    : p.path;
+  const kept = sources.find((source) => source.path !== retiredRel);
+  const retiredText = sourceText.get(retiredRel);
+  if (retiredText === undefined) {
+    throw new VaultError('evidence_lost', 'a source on the note being set aside is missing from the note that remains');
+  }
+  const destination = p.kind === 'MERGE' || !kept || kept.path === p.path
+    ? p.content
+    : (sourceText.get(kept.path) ?? '');
+  if (missingEvidence(retiredText, retiredRel, destination)) {
+    throw new VaultError('evidence_lost', 'a source on the note being set aside is missing from the note that remains');
+  }
+  if (p.kind === 'MERGE' && kept && kept.path !== retiredRel) {
+    const keptText = sourceText.get(kept.path);
+    if (keptText === undefined || missingEvidence(keptText, kept.path, p.content)) {
+      throw new VaultError('evidence_lost', 'a source on the note being set aside is missing from the note that remains');
+    }
+  }
+}
+
+/** Lines and wikilinks under a `## Quelle` heading. Empty when the note has none. */
+function evidenceMarks(raw: string, rel: string): string[] {
+  const body = parseNoteMeta(rel, raw).body;
+  const marks: string[] = [];
+  let inSection = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.replace(/\r$/, '');
+    const fence = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      const marker = fence[1] ?? '';
+      const ch = marker[0] ?? '';
+      if (!fenceChar) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+        continue;
+      }
+      if (ch === fenceChar && marker.length >= fenceLen && /^[ \t]*$/.test(line.slice(fence[0].length))) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      continue;
+    }
+    if (fenceChar) continue;
+    if (/^#{1,2}[ \t]/.test(line)) {
+      inSection = /^##[ \t]+Quelle[ \t]*$/.test(line);
+      continue;
+    }
+    if (!inSection) continue;
+    const trimmed = line.trim();
+    if (trimmed) marks.push(trimmed);
+    for (const match of line.matchAll(/\[\[[^\]\n]+\]\]/g)) {
+      if (match[0]) marks.push(match[0]);
+    }
+  }
+  return marks;
+}
+
+function missingEvidence(note: string, rel: string, destination: string): boolean {
+  return evidenceMarks(note, rel).some((mark) => !destination.includes(mark));
 }
 
 /** The single write path. A person's approval: snapshot, then atomic write. */
@@ -589,6 +760,9 @@ export function approveVaultProposal(root: string, id: string, approver: string 
   if ((current === null ? null : sha(current)) !== p.baseSha) {
     throw new VaultError('proposal_stale', 'the note changed since the proposal was made; ask for a fresh proposal');
   }
+  // Checked before any snapshot or write, so a refusal leaves the vault as it was.
+  const sourceText = p.sources ? loadProposalSources(root, p.sources) : null;
+  if (sourceText) assertEvidenceKept(p, sourceText);
   let backup: string | null = null;
   if (exists) {
     const dest = join(backupsDir(), `${new Date(p.createdAt).toISOString().replace(/[:.]/g, '-')}-${p.id.slice(0, 8)}`, ...rel.split('/'));

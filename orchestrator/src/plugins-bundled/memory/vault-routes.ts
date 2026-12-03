@@ -58,6 +58,7 @@ function vaultRefusal(code: string, message: string): { status: number; body: Re
     case 'note_not_found': return { status: 404, body: apiError('vault_note_not_found', message) };
     case 'ledger_unreadable': return { status: 500, body: apiError('vault_ledger_unreadable', message) };
     case 'proposal_stale': return { status: 409, body: apiError('vault_proposal_stale', message) };
+    case 'evidence_lost': return { status: 409, body: apiError('evidence_lost', message) };
     case 'proposal_decided': return { status: 409, body: apiError('vault_proposal_decided', message) };
     case 'vault_changed': return { status: 409, body: apiError('vault_changed', message) };
     case 'delete_blocked': return { status: 403, body: apiError('vault_delete_blocked', message) };
@@ -201,7 +202,14 @@ export function registerVaultRoutes(app: Router): void {
     try {
       const root = configuredVaultRoot();
       if (!root) throw new VaultError('vault_off', 'the Obsidian vault is not configured (setting TIMON_VAULT_PATH)');
-      const p = proposeVaultChange(root, (req.body ?? {}) as Record<string, unknown> as { path: unknown }, proposer(req));
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      // Kind and sources are set by the duplicate pass, not by this request.
+      const p = proposeVaultChange(root, {
+        path: body.path,
+        content: body.content,
+        rationale: body.rationale,
+        operation: body.operation,
+      }, proposer(req));
       announceProposal(p);
       res.status(201).json({ proposal: p, note: 'proposed, waiting for a person; nothing was written' });
     } catch (err) { refuse(res, err); }
