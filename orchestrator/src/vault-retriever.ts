@@ -2,9 +2,13 @@
  * Search over a vault: the legacy walk, a ranked scan, or the full-text index.
  *
  * Trust comes from the caller, which reads the ledgers and the hash of the
- * file just read. Front matter can only lower or hide a note. The index is
- * disposable: if it cannot be opened or searched, it is rebuilt once, and
- * after that the scan answers with `degraded` set.
+ * note. Front matter can only lower or hide a note. The index is disposable:
+ * if it cannot be opened or searched, it is rebuilt once, and after that the
+ * scan answers with `degraded` set.
+ *
+ * The index path ranks from the stored row. One lstat checks that the file
+ * still has the stored size and modification time. The file is opened only
+ * for a note that can be returned, or when that lstat says the bytes changed.
  */
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs';
@@ -97,6 +101,16 @@ export interface RetrieverDeps {
   now?: () => number;
   /** Counts and durations only. Never a query, a path or note text. */
   log?: (line: string) => void;
+  /**
+   * Open every candidate before ranking. Tests set this to compare with the
+   * previous search. A normal search leaves it unset.
+   */
+  readEveryCandidate?: boolean;
+  /**
+   * Fires once a note file is opened. `candidate` is a query hit being checked.
+   * `neighbor` is a link read and stays outside that count.
+   */
+  onNoteRead?: (kind: 'candidate' | 'neighbor') => void;
 }
 
 export interface VaultRetriever {
@@ -143,16 +157,28 @@ type Groups = readonly (readonly string[])[];
 interface RankedHit {
   hit: VaultHitV2;
   date: string | null;
+  sha256: string;
+  /** The snippet already comes from the file, so a later pass must not open it again. */
+  bodyReady: boolean;
 }
 
 interface Prepared {
   rel: string;
-  text: string;
+  /** Null when the row was ranked from the index and the file is still closed. */
+  text: string | null;
   meta: NoteMeta;
   fields: FoldedFields;
   sha256: string;
   lex: number;
 }
+
+const EMPTY_FIELDS: FoldedFields = Object.freeze({
+  title: '',
+  tags: '',
+  path: '',
+  headings: '',
+  body: '',
+});
 
 /**
  * What the note is allowed to count as. A forged header can only make this
@@ -338,18 +364,21 @@ class Retriever implements VaultRetriever {
 
   private collect(index: VaultIndex, terms: Groups): { stage: MatchStage | null; rows: Prepared[] } {
     let candidates = index.query({ terms, limit: CANDIDATE_CAP });
-    let pass = this.materialize(index, candidates, terms, false);
+    let pass = this.deps.readEveryCandidate === true
+      ? this.materialize(index, candidates, terms, false)
+      : this.screen(index, candidates, terms, false);
     if (pass.changed) {
       candidates = index.query({ terms, limit: CANDIDATE_CAP });
-      pass = this.materialize(index, candidates, terms, true);
+      pass = this.deps.readEveryCandidate === true
+        ? this.materialize(index, candidates, terms, true)
+        : this.screen(index, candidates, terms, true);
     }
     return { stage: candidates[0]?.stage ?? null, rows: pass.rows };
   }
 
   /**
-   * Re-read each candidate. A missing file drops out and its row is removed,
-   * so a later candidate can take the place. A changed file is refreshed and
-   * the query runs once more, so the new bytes decide.
+   * Previous search: open every candidate, then rank. Kept so a test can prove
+   * the ranked list did not change for notes the disk still holds as indexed.
    */
   private materialize(
     index: VaultIndex,
@@ -360,42 +389,108 @@ class Retriever implements VaultRetriever {
     const rows: Prepared[] = [];
     let changed = false;
     for (const candidate of candidates) {
-      const read = this.readNote(candidate.rel);
-      if (!read) {
+      const read = this.readCandidate(index, candidate, terms, finalPass);
+      if (read === 'changed') {
+        changed = true;
+        continue;
+      }
+      if (read) rows.push(read);
+    }
+    return { rows, changed };
+  }
+
+  /**
+   * Rank from the index row when size and modification time still match.
+   * A missing file, a symlink or an oversized file is refreshed and drops out.
+   * A stamp that moved is opened, hashed and, when the bytes differ, refreshed
+   * so the query runs once more and the new bytes decide.
+   */
+  private screen(
+    index: VaultIndex,
+    candidates: readonly IndexCandidate[],
+    terms: Groups,
+    finalPass: boolean,
+  ): { rows: Prepared[]; changed: boolean } {
+    const rows: Prepared[] = [];
+    let changed = false;
+    for (const candidate of candidates) {
+      const stamp = this.noteStamp(candidate.rel);
+      if (stamp === 'drop') {
         if (!finalPass) {
           index.refresh(candidate.rel);
           changed = true;
         }
         continue;
       }
-      if (read.sha256 !== candidate.sha256 && !finalPass) {
-        index.refresh(candidate.rel);
+      if (stamp.size === candidate.size && stamp.mtimeMs === candidate.mtimeMs) {
+        rows.push(preparedFromIndex(candidate));
+        continue;
+      }
+      const read = this.readCandidate(index, candidate, terms, finalPass);
+      if (read === 'changed') {
         changed = true;
         continue;
       }
-      const meta = parseNoteMeta(candidate.rel, read.text);
-      const fields = foldedFieldsOf(candidate.rel, meta);
-      const same = read.sha256 === candidate.sha256;
-      if (!same && !stageMatches(fields, terms, candidate.stage)) continue;
-      rows.push({
-        rel: candidate.rel,
-        text: read.text,
-        meta,
-        fields,
-        sha256: read.sha256,
-        lex: same ? candidate.lex : lexicalScore(fields, terms),
-      });
+      if (read) rows.push(read);
     }
     return { rows, changed };
   }
 
-  private readNote(rel: string): { text: string; sha256: string } | null {
+  /**
+   * Open one candidate. A missing file drops out and its row is removed, so a
+   * later candidate can take the place. A changed file is refreshed and the
+   * query runs once more, so the new bytes decide.
+   */
+  private readCandidate(
+    index: VaultIndex,
+    candidate: IndexCandidate,
+    terms: Groups,
+    finalPass: boolean,
+  ): Prepared | 'changed' | null {
+    const read = this.readNote(candidate.rel, 'candidate');
+    if (!read) {
+      if (!finalPass) {
+        index.refresh(candidate.rel);
+        return 'changed';
+      }
+      return null;
+    }
+    if (read.sha256 !== candidate.sha256 && !finalPass) {
+      index.refresh(candidate.rel);
+      return 'changed';
+    }
+    const meta = parseNoteMeta(candidate.rel, read.text);
+    const fields = foldedFieldsOf(candidate.rel, meta);
+    const same = read.sha256 === candidate.sha256;
+    if (!same && !stageMatches(fields, terms, candidate.stage)) return null;
+    return {
+      rel: candidate.rel,
+      text: read.text,
+      meta,
+      fields,
+      sha256: read.sha256,
+      lex: same ? candidate.lex : lexicalScore(fields, terms),
+    };
+  }
+
+  /** Size and modification time, or `drop` when the path must not be ranked. */
+  private noteStamp(rel: string): { size: number; mtimeMs: number } | 'drop' {
+    if (!plainRel(rel)) return 'drop';
+    const abs = join(this.root, ...rel.split('/'));
+    let listed: ReturnType<typeof lstatSync>;
+    try { listed = lstatSync(abs); } catch { return 'drop'; }
+    if (listed.isSymbolicLink() || !listed.isFile() || listed.size > MAX_NOTE_BYTES) return 'drop';
+    return { size: listed.size, mtimeMs: Math.round(listed.mtimeMs) };
+  }
+
+  private readNote(rel: string, kind: 'candidate' | 'neighbor'): { text: string; sha256: string } | null {
     if (!plainRel(rel)) return null;
     const abs = join(this.root, ...rel.split('/'));
     let listed: ReturnType<typeof lstatSync>;
     try { listed = lstatSync(abs); } catch { return null; }
     if (listed.isSymbolicLink() || !listed.isFile() || listed.size > MAX_NOTE_BYTES) return null;
     if (!fileStaysInside(this.root, abs)) return null;
+    this.deps.onNoteRead?.(kind);
     let text: string;
     try { text = readFileSync(abs, 'utf8'); } catch { return null; }
     return { text, sha256: createHash('sha256').update(text).digest('hex') };
@@ -444,7 +539,7 @@ class Retriever implements VaultRetriever {
     let maxLex = 0;
     for (const row of rows) if (row.lex > maxLex) maxLex = row.lex;
     const ctx: RankContext = { maxLex, nowMs, scopeProject, folderWeights: weights };
-    const ranked: Array<{ hit: VaultHitV2; date: string | null }> = [];
+    const ranked: RankedHit[] = [];
     let hidden = 0;
     for (const row of rows) {
       const ledgerTier = safeTier(tier, row.rel, row.sha256);
@@ -460,11 +555,14 @@ class Retriever implements VaultRetriever {
         hidden += 1;
         continue;
       }
+      const bodyReady = row.text !== null;
       ranked.push({
         date: row.meta.date,
+        sha256: row.sha256,
+        bodyReady,
         hit: {
           path: row.rel,
-          snippet: snippetOf(row.meta.body, terms),
+          snippet: bodyReady ? snippetOf(row.meta.body, terms) : '',
           score: rankScore(input, ctx),
           trust: trustValue,
           title: row.meta.title,
@@ -481,10 +579,17 @@ class Retriever implements VaultRetriever {
     // index happened to return the rows.
     ranked.sort(byRank);
     if (variant === 'index') {
+      // Open the seeds before following links, so a file the search must not
+      // return cannot bring a neighbor in. The next ranked note takes its place.
+      this.confirmRanked(ranked, terms, LINK_SEED_CAP);
       hidden += this.expandLinkHits(ranked, terms, showHidden);
       ranked.sort(byRank);
     }
     keepSeedsAhead(ranked);
+    if (variant === 'index') {
+      this.confirmRanked(ranked, terms, limit);
+      keepSeedsAhead(ranked);
+    }
     const hits = ranked.slice(0, limit).map((row) => row.hit);
     return {
       q,
@@ -555,7 +660,7 @@ class Retriever implements VaultRetriever {
     let added = 0;
     for (const proposal of fresh) {
       if (added >= LINK_NEIGHBOR_CAP) break;
-      const read = this.readNote(proposal.rel);
+      const read = this.readNote(proposal.rel, 'neighbor');
       if (!read) continue;
       const meta = parseNoteMeta(proposal.rel, read.text);
       const ledgerTier = safeTier(tier, proposal.rel, read.sha256);
@@ -580,6 +685,8 @@ class Retriever implements VaultRetriever {
       }
       ranked.push({
         date: meta.date,
+        sha256: read.sha256,
+        bodyReady: true,
         hit: {
           path: proposal.rel,
           snippet: snippetOf(meta.body, terms),
@@ -596,6 +703,52 @@ class Retriever implements VaultRetriever {
       added += 1;
     }
     return hidden;
+  }
+
+  /**
+   * Opens direct hits until `need` of them are safe to return. A symlink, a
+   * path outside the vault, an oversized file or an unreadable file is dropped
+   * and the next ranked note takes its place. Link hits were opened already.
+   */
+  private confirmRanked(ranked: RankedHit[], terms: Groups, need: number): void {
+    let accepted = 0;
+    let i = 0;
+    while (i < ranked.length && accepted < need) {
+      const row = ranked[i];
+      if (!row) return;
+      if (row.hit.via === 'link' || row.bodyReady) {
+        accepted += 1;
+        i += 1;
+        continue;
+      }
+      if (this.hydrateRanked(row, terms)) {
+        accepted += 1;
+        i += 1;
+        continue;
+      }
+      ranked.splice(i, 1);
+    }
+  }
+
+  /**
+   * The stamp said the index bytes were current. The hash of the opened file
+   * has to agree, so the snippet and the trust describe the same text.
+   * A mismatch refreshes the row and the note drops out of this result.
+   */
+  private hydrateRanked(row: RankedHit, terms: Groups): boolean {
+    const read = this.readNote(row.hit.path, 'candidate');
+    if (!read || read.sha256 !== row.sha256) {
+      this.index?.refresh(row.hit.path);
+      return false;
+    }
+    const meta = parseNoteMeta(row.hit.path, read.text);
+    row.hit = {
+      ...row.hit,
+      snippet: snippetOf(meta.body, terms),
+      title: meta.title,
+    };
+    row.bodyReady = true;
+    return true;
   }
 
   private resolvers(): { trust: TrustResolver; tier: TierResolver } {
@@ -645,6 +798,28 @@ class Retriever implements VaultRetriever {
       `vault-search variant=${result.variant} degraded=${flag} stage=${stage} hits=${result.count} hidden=${result.hiddenSuperseded} ms=${ms}`,
     );
   }
+}
+
+function preparedFromIndex(candidate: IndexCandidate): Prepared {
+  return {
+    rel: candidate.rel,
+    text: null,
+    meta: {
+      title: candidate.title,
+      tags: [],
+      headings: [],
+      body: '',
+      claimedTier: candidate.claimedTier,
+      superseded: candidate.superseded,
+      date: candidate.date,
+      appliesTo: candidate.appliesTo,
+      noteType: candidate.noteType,
+      hasEvidence: candidate.hasEvidence,
+    },
+    fields: EMPTY_FIELDS,
+    sha256: candidate.sha256,
+    lex: candidate.lex,
+  };
 }
 
 function knownVariant(value: string): VaultSearchVariant {
