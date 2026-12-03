@@ -35,7 +35,7 @@ export type PatternRow = {
   last_at: number;
 };
 
-db.exec(`
+const PATTERN_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS lesson_patterns (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL,
@@ -62,7 +62,14 @@ CREATE TABLE IF NOT EXISTS lesson_pattern_events (
   PRIMARY KEY (pattern_id, candidate_key)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_lesson_pattern_events_candidate ON lesson_pattern_events(candidate_key);
-`);
+`;
+
+/** Creates the pattern tables. A home that never turned learning on still has them after this. */
+export function ensureLessonPatternSchema(): void {
+  db.exec(PATTERN_SCHEMA_SQL);
+}
+
+ensureLessonPatternSchema();
 
 const selectPattern = db.prepare(`SELECT * FROM lesson_patterns WHERE id = ?`);
 const selectMark = db.prepare(`SELECT pattern_id FROM lesson_pattern_marks WHERE mark = ?`);
