@@ -29,12 +29,19 @@ import { t } from '@/lib/i18n';
 import { isZoneVisible, useCapabilities } from '@/lib/capabilities';
 import { gitRepoId, invalidateGit, useGit, type GitRemote, type GitRepo } from '@/lib/git-store';
 import { WIDGET_SELECT, WidgetButton } from '@/components/widget-toolbar';
+import { StackProjectPicker, useStackProject } from '@/plugins-client/kanban/git-stack-project';
 import { GitBranches } from './git-branches';
 import { GitGraphView } from './git-graph-view';
 import { GitPublish } from './git-remote-panel';
 import { publishTone, publishView, TONE_DOT } from './git-publish-view';
 
 type GitWidgetProps = { agentId: string; slug: string | null };
+
+/** The project the panel talks about: the chat's, else the stack's work/board pick. */
+function usePanelSlug(slug: string | null): { slug: string | null; stack: ReturnType<typeof useStackProject> } {
+  const stack = useStackProject();
+  return { slug: slug ?? stack.slug, stack };
+}
 
 /** The repository picked per project, shared by the three widgets: picking
  *  one in Branches shows the same one in Graph and Publish. `''` = the root. */
@@ -182,8 +189,24 @@ function HeadLine({ repoId, remote, publishOn }: { repoId: string | null; remote
   );
 }
 
+/** Work-project picker for a project-less agent, same style as the repo picker. */
+function WorkProjectPicker({ stack }: { stack: ReturnType<typeof useStackProject> }) {
+  if (!stack.fromWork || stack.projects.length < 2) return null;
+  return (
+    <div className="flex min-w-0 items-center gap-1 px-3 pt-1.5">
+      <StackProjectPicker
+        project={stack}
+        none={t('gitWidget.workProjects.none')}
+        label={t('gitWidget.workProjects.label')}
+        className="min-w-0 flex-1 truncate"
+      />
+    </div>
+  );
+}
+
 /** The repository's working tree and branches, with a checkout on click. */
-export function GitBranchesPanel({ agentId, slug }: GitWidgetProps) {
+export function GitBranchesPanel({ agentId, slug: given }: GitWidgetProps) {
+  const { slug, stack } = usePanelSlug(given);
   const publishOn = isZoneVisible(useCapabilities(), 'chat.panel.git-remote');
   const { repos, repo, repoId } = useRepoChoice(slug);
   const dash = useGit('dashboard', repoId);
@@ -193,6 +216,7 @@ export function GitBranchesPanel({ agentId, slug }: GitWidgetProps) {
   const error = dash.error ?? (data && !data.ok ? apiErrorMessageOrNull(data) : null);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <WorkProjectPicker stack={stack} />
       <RepoPicker slug={slug} repos={repos} repo={repo} marks={publishOn} />
       <HeadLine repoId={repoId} remote={remote} publishOn={publishOn} />
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -204,7 +228,8 @@ export function GitBranchesPanel({ agentId, slug }: GitWidgetProps) {
 }
 
 /** The repository's commit history, read only while it is on screen. */
-export function GitGraphPanel({ slug }: GitWidgetProps) {
+export function GitGraphPanel({ slug: given }: GitWidgetProps) {
+  const { slug, stack } = usePanelSlug(given);
   const publishOn = isZoneVisible(useCapabilities(), 'chat.panel.git-remote');
   const { repos, repo, repoId } = useRepoChoice(slug);
   const dash = useGit('dashboard', repoId);
@@ -213,6 +238,7 @@ export function GitGraphPanel({ slug }: GitWidgetProps) {
   const error = dash.error ?? (data && !data.ok ? apiErrorMessageOrNull(data) : null);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <WorkProjectPicker stack={stack} />
       <RepoPicker slug={slug} repos={repos} repo={repo} marks={publishOn} />
       {error ? <ReadError error={error} remote={null} /> : repoId && <GitGraphView repoId={repoId} />}
     </div>
@@ -220,12 +246,14 @@ export function GitGraphPanel({ slug }: GitWidgetProps) {
 }
 
 /** The repository's remote: what waits to be pushed, push and fetch. */
-export function GitPublishPanel({ slug }: GitWidgetProps) {
+export function GitPublishPanel({ slug: given }: GitWidgetProps) {
+  const { slug, stack } = usePanelSlug(given);
   const { repos, repo, repoId } = useRepoChoice(slug);
   const remote = useGit('remote', repoId).data;
   if (!slug) return <NoProject />;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <WorkProjectPicker stack={stack} />
       <RepoPicker slug={slug} repos={repos} repo={repo} marks />
       <HeadLine repoId={repoId} remote={remote} publishOn />
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
