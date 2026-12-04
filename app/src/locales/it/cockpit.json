@@ -38,7 +38,18 @@
       "takeOverFailed": "Impossibile adottarla.",
       "dormantLine": "Non ha evitato il suo errore {misses} volte, non viene più mostrata: {advice}",
       "keepShowing": "Continua a mostrare",
-      "keepFailed": "Impossibile mantenerla."
+      "keepFailed": "Impossibile mantenerla.",
+      "skillsTitle": "Competenze apprese",
+      "skillsEmpty": "Nessuna competenza appresa ancora.",
+      "skillsUnreadable": "Le competenze apprese non sono state lette.",
+      "skillStatusDraft": "Bozza",
+      "skillStatusApproved": "Approvata",
+      "skillStatusInvalid": "Approvazione non valida perché il testo è cambiato",
+      "skillStatusExpired": "Approvazione scaduta dopo 90 giorni: approva di nuovo per mantenerla",
+      "skillSources": "Da {count} esecuzioni: {list}",
+      "skillSave": "Salva",
+      "skillApprove": "Approva",
+      "skillRevoke": "Revoca"
     }
   }
 }

@@ -38,7 +38,18 @@
       "takeOverFailed": "No se pudo adoptar.",
       "dormantLine": "No evitó su error {misses} veces, ya no se muestra: {advice}",
       "keepShowing": "Seguir mostrando",
-      "keepFailed": "No se pudo mantener."
+      "keepFailed": "No se pudo mantener.",
+      "skillsTitle": "Habilidades aprendidas",
+      "skillsEmpty": "Aún no hay habilidades aprendidas.",
+      "skillsUnreadable": "No se pudieron leer las habilidades aprendidas.",
+      "skillStatusDraft": "Borrador",
+      "skillStatusApproved": "Aprobada",
+      "skillStatusInvalid": "Aprobación no válida porque el texto cambió",
+      "skillStatusExpired": "Aprobación caducada tras 90 días: apruébala de nuevo para conservarla",
+      "skillSources": "De {count} ejecuciones: {list}",
+      "skillSave": "Guardar",
+      "skillApprove": "Aprobar",
+      "skillRevoke": "Revocar"
     }
   }
 }

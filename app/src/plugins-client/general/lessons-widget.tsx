@@ -9,8 +9,19 @@
 
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
+import { apiErrorMessage } from '@/lib/api-error';
 import { t } from '@/lib/i18n';
 import { useCallback, useEffect, useState } from 'react';
+import {
+  approveLearnedSkillBody,
+  learnedSkillActions,
+  learnedSkillSourceLabels,
+  learnedSkillStatus,
+  learnedSkillStatusKey,
+  parseLearnedSkills,
+  saveLearnedSkillBody,
+  type LearnedSkill,
+} from './learned-skills-view';
 
 export type LessonRuleLine = { advice: string; count: number; lastSeen: number };
 
@@ -87,7 +98,90 @@ function day(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = false, onKeep, keepFailed = false }: {
+function LearnedSkillsSection({
+  skills,
+  drafts,
+  onDraftChange,
+  onSave,
+  onApprove,
+  onRevoke,
+  actionError,
+}: {
+  skills: LearnedSkill[];
+  drafts: Record<string, string>;
+  onDraftChange: (id: string, content: string) => void;
+  onSave: (id: string) => void;
+  onApprove: (id: string) => void;
+  onRevoke: (id: string) => void;
+  actionError: string | null;
+}) {
+  if (skills.length === 0) {
+    return <p className="px-1 text-[11px] text-muted-foreground">{t('cockpit.lessons.skillsEmpty')}</p>;
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="px-1 text-[11px] font-medium text-muted-foreground">{t('cockpit.lessons.skillsTitle')}</p>
+      {skills.map((skill) => {
+        const draft = drafts[skill.id] ?? skill.content;
+        const status = learnedSkillStatus(skill, draft, skill.content);
+        const actions = learnedSkillActions(skill);
+        const sources = learnedSkillSourceLabels(skill.sources).join(', ');
+        return (
+          <div key={skill.id} className="flex flex-col gap-1.5 rounded-xl bg-card/70 px-3 py-2 text-[12px]">
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span className="font-medium">{skill.title}</span>
+              <span className="text-[11px] text-muted-foreground">{t(learnedSkillStatusKey(status))}</span>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {t('cockpit.lessons.skillSources', { count: skill.sources.length, list: sources })}
+            </p>
+            <textarea
+              value={draft}
+              rows={4}
+              onChange={(event) => { onDraftChange(skill.id, event.target.value); }}
+              aria-label={skill.title}
+              className="w-full resize-y rounded-lg bg-background/80 px-2 py-1.5 text-[12px] leading-snug outline-none focus:ring-1 focus:ring-primary/40"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {actions.save ? (
+                <button
+                  type="button"
+                  className="rounded-lg bg-primary/10 px-2 py-1 text-[11px] font-medium hover:bg-primary/20"
+                  onClick={() => { onSave(skill.id); }}
+                >
+                  {t('cockpit.lessons.skillSave')}
+                </button>
+              ) : null}
+              {actions.approve ? (
+                <button
+                  type="button"
+                  className="rounded-lg bg-primary/10 px-2 py-1 text-[11px] font-medium hover:bg-primary/20"
+                  onClick={() => { onApprove(skill.id); }}
+                >
+                  {t('cockpit.lessons.skillApprove')}
+                </button>
+              ) : null}
+              {actions.revoke ? (
+                <button
+                  type="button"
+                  className="rounded-lg bg-muted px-2 py-1 text-[11px] font-medium hover:bg-muted/80"
+                  onClick={() => { onRevoke(skill.id); }}
+                >
+                  {t('cockpit.lessons.skillRevoke')}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        );
+      })}
+      {actionError ? (
+        <p className="px-1 text-[11px] text-destructive">{actionError}</p>
+      ) : null}
+    </div>
+  );
+}
+
+export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = false, onKeep, keepFailed = false, skills = null, skillDrafts = {}, onSkillDraftChange, onSkillSave, onSkillApprove, onSkillRevoke, skillActionError = null }: {
   summary: LessonSummary | null;
   failed: boolean;
   /** Takes a waiting wording over. Without it the wording is shown, with no button. */
@@ -96,6 +190,13 @@ export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = fal
   /** Keeps showing a quiet rule. Without it the rule is listed, with no button. */
   onKeep?: (id: string) => void;
   keepFailed?: boolean;
+  skills?: LearnedSkill[] | null;
+  skillDrafts?: Record<string, string>;
+  onSkillDraftChange?: (id: string, content: string) => void;
+  onSkillSave?: (id: string) => void;
+  onSkillApprove?: (id: string) => void;
+  onSkillRevoke?: (id: string) => void;
+  skillActionError?: string | null;
 }) {
   if (failed && !summary) {
     return <p className="px-1 py-3 text-center text-[11px] text-destructive">{t('cockpit.lessons.unreadable')}</p>;
@@ -104,8 +205,24 @@ export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = fal
   if (!summary.enabled) {
     return <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">{t('cockpit.lessons.off')}</p>;
   }
+  const skillsBlock = skills !== null && onSkillDraftChange && onSkillSave && onSkillApprove && onSkillRevoke ? (
+    <LearnedSkillsSection
+      skills={skills}
+      drafts={skillDrafts}
+      onDraftChange={onSkillDraftChange}
+      onSave={onSkillSave}
+      onApprove={onSkillApprove}
+      onRevoke={onSkillRevoke}
+      actionError={skillActionError}
+    />
+  ) : null;
   if (lessonsAreEmpty(summary)) {
-    return <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">{t('cockpit.lessons.empty')}</p>;
+    return (
+      <div className="pointer-events-auto flex flex-1 flex-col gap-2 overflow-y-auto pr-1 scrollbar-none">
+        <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">{t('cockpit.lessons.empty')}</p>
+        {skillsBlock}
+      </div>
+    );
   }
   return (
     <ul className="pointer-events-auto flex flex-1 flex-col gap-2 overflow-y-auto pr-1 scrollbar-none">
@@ -161,6 +278,7 @@ export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = fal
       {keepFailed ? (
         <li className="px-1 text-[11px] text-destructive">{t('cockpit.lessons.keepFailed')}</li>
       ) : null}
+      {skillsBlock ? <li className="list-none">{skillsBlock}</li> : null}
     </ul>
   );
 }
@@ -168,6 +286,36 @@ export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = fal
 export function LessonsWidget({ handle, className }: WidgetProps) {
   const [summary, setSummary] = useState<LessonSummary | null>(null);
   const [failed, setFailed] = useState(false);
+  const [skills, setSkills] = useState<LearnedSkill[] | null>(null);
+  const [skillDrafts, setSkillDrafts] = useState<Record<string, string>>({});
+  const [skillActionError, setSkillActionError] = useState<string | null>(null);
+
+  const readSkills = useCallback(async () => {
+    try {
+      const res = await fetch('/api/ui/lessons/skills', { cache: 'no-store' });
+      const body: unknown = await res.json().catch(() => null);
+      if (!res.ok) {
+        setSkillActionError(apiErrorMessage(body, { status: res.status }));
+        return;
+      }
+      const list = parseLearnedSkills(body);
+      if (!list) { setSkillActionError(t('cockpit.lessons.skillsUnreadable')); return; }
+      setSkills(list);
+      setSkillDrafts((prev) => {
+        const next: Record<string, string> = {};
+        for (const skill of list) {
+          // Keep an in-progress edit when the same text is still on the server.
+          next[skill.id] = prev[skill.id] !== undefined && prev[skill.id] !== skill.content
+            ? prev[skill.id]!
+            : skill.content;
+        }
+        return next;
+      });
+      setSkillActionError(null);
+    } catch {
+      setSkillActionError(t('cockpit.lessons.skillsUnreadable'));
+    }
+  }, []);
 
   const read = useCallback(async () => {
     try {
@@ -177,7 +325,8 @@ export function LessonsWidget({ handle, className }: WidgetProps) {
       setSummary(body);
       setFailed(false);
     } catch { setFailed(true); }
-  }, []);
+    await readSkills();
+  }, [readSkills]);
 
   useEffect(() => {
     void read();
@@ -203,6 +352,48 @@ export function LessonsWidget({ handle, className }: WidgetProps) {
     await read();
   }, [read]);
 
+  const skillSave = useCallback(async (id: string) => {
+    const content = skillDrafts[id];
+    if (content === undefined) return;
+    try {
+      const res = await fetch(`/api/ui/lessons/skills/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(saveLearnedSkillBody(content)),
+      });
+      const body: unknown = await res.json().catch(() => null);
+      if (!res.ok) { setSkillActionError(apiErrorMessage(body, { status: res.status })); }
+      else setSkillActionError(null);
+    } catch { setSkillActionError(t('cockpit.lessons.skillsUnreadable')); }
+    await readSkills();
+  }, [readSkills, skillDrafts]);
+
+  const skillApprove = useCallback(async (id: string) => {
+    const skill = skills?.find((row) => row.id === id);
+    if (!skill) return;
+    try {
+      const res = await fetch(`/api/ui/lessons/skills/${encodeURIComponent(id)}/approve`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(approveLearnedSkillBody(skill)),
+      });
+      const body: unknown = await res.json().catch(() => null);
+      if (!res.ok) { setSkillActionError(apiErrorMessage(body, { status: res.status })); }
+      else setSkillActionError(null);
+    } catch { setSkillActionError(t('cockpit.lessons.skillsUnreadable')); }
+    await readSkills();
+  }, [readSkills, skills]);
+
+  const skillRevoke = useCallback(async (id: string) => {
+    try {
+      const res = await fetch(`/api/ui/lessons/skills/${encodeURIComponent(id)}/revoke`, { method: 'POST' });
+      const body: unknown = await res.json().catch(() => null);
+      if (!res.ok) { setSkillActionError(apiErrorMessage(body, { status: res.status })); }
+      else setSkillActionError(null);
+    } catch { setSkillActionError(t('cockpit.lessons.skillsUnreadable')); }
+    await readSkills();
+  }, [readSkills]);
+
   return (
     <Tile
       title={t('cockpit.lessons.title')}
@@ -217,6 +408,15 @@ export function LessonsWidget({ handle, className }: WidgetProps) {
         takeOverFailed={takeOverFailed}
         onKeep={(id) => { void keep(id); }}
         keepFailed={keepFailed}
+        skills={skills}
+        skillDrafts={skillDrafts}
+        onSkillDraftChange={(id, content) => {
+          setSkillDrafts((prev) => ({ ...prev, [id]: content }));
+        }}
+        onSkillSave={(id) => { void skillSave(id); }}
+        onSkillApprove={(id) => { void skillApprove(id); }}
+        onSkillRevoke={(id) => { void skillRevoke(id); }}
+        skillActionError={skillActionError}
       />
     </Tile>
   );

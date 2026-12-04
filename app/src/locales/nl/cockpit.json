@@ -38,7 +38,18 @@
       "takeOverFailed": "Overnemen mislukt.",
       "dormantLine": "Voorkwam zijn fout {misses} keer niet, wordt niet meer getoond: {advice}",
       "keepShowing": "Blijven tonen",
-      "keepFailed": "Behouden mislukt."
+      "keepFailed": "Behouden mislukt.",
+      "skillsTitle": "Geleerde vaardigheden",
+      "skillsEmpty": "Nog geen geleerde vaardigheden.",
+      "skillsUnreadable": "Geleerde vaardigheden konden niet worden gelezen.",
+      "skillStatusDraft": "Concept",
+      "skillStatusApproved": "Goedgekeurd",
+      "skillStatusInvalid": "Goedkeuring ongeldig omdat de tekst is gewijzigd",
+      "skillStatusExpired": "Goedkeuring na 90 dagen verlopen: keur opnieuw goed om te behouden",
+      "skillSources": "Uit {count} runs: {list}",
+      "skillSave": "Opslaan",
+      "skillApprove": "Goedkeuren",
+      "skillRevoke": "Intrekken"
     }
   }
 }

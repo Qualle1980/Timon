@@ -69,7 +69,18 @@
       "takeOverFailed": "Could not take it over.",
       "dormantLine": "Did not prevent its error {misses} times, no longer shown: {advice}",
       "keepShowing": "Keep showing",
-      "keepFailed": "Could not keep it."
+      "keepFailed": "Could not keep it.",
+      "skillsTitle": "Learned skills",
+      "skillsEmpty": "No learned skills yet.",
+      "skillsUnreadable": "Learned skills could not be read.",
+      "skillStatusDraft": "Draft",
+      "skillStatusApproved": "Approved",
+      "skillStatusInvalid": "Approval invalid because the text changed",
+      "skillStatusExpired": "Approval lapsed after 90 days: approve again to keep it",
+      "skillSources": "From {count} runs: {list}",
+      "skillSave": "Save",
+      "skillApprove": "Approve",
+      "skillRevoke": "Revoke"
     }
   }
 }
