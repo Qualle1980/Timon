@@ -427,10 +427,15 @@ test('a spawn refused on a dry backend is a quota block, not three crashes', asy
 /** A task nobody started yet on a witness agent, on sidelined grok, past the
  *  interval in which the failure that recorded the exclusion stays the proof. */
 function pendingOnSilentlySidelinedGrok(fallback: string): string {
+  // bypassPermissions: outside the worker fence, grok runs any other mode in plan and the
+  // launch of a task there is refused (`PlanOnlyTaskError`); this test is about the backend.
   upsertAgent({
     name: 'p.witness',
     system_prompt: 'witness — does nothing.',
-    config: { backend: 'grok', model: 'grok-4.6', cwd: tmpdir(), skills: [], mcp_servers: [], memory_scope: 'NONE' },
+    config: {
+      backend: 'grok', model: 'grok-4.6', cwd: tmpdir(), skills: [], mcp_servers: [], memory_scope: 'NONE',
+      permission_mode: 'bypassPermissions',
+    },
   });
   setUsageProbeForTest(async () => null);
   sidelineGrok();
