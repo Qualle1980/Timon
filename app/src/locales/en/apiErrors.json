@@ -794,6 +794,9 @@
     "conflict_unresolved": "Some files are not resolved yet: {detail}",
     "conflict_outside_files": "The resolution changes more than the files in conflict: {detail}",
     "conflict_suggest_unavailable": "No agent can suggest a resolution without tools here: {detail}",
-    "conflict_suggest_failed": "The suggestion failed: {detail}"
+    "conflict_suggest_failed": "The suggestion failed: {detail}",
+    "submission_not_current_mission": "Result refused: mission {mission} is not the one working on this task now ({current_mission}). Only the current mission submits its result.",
+    "mission_task_moved_on": "This mission no longer holds its task: mission {current_mission} works on it now. Send the message there.",
+    "mission_result_submitted": "This mission already submitted its result, which is waiting to land. It takes no further turn."
   }
 }

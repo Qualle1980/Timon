@@ -78,14 +78,21 @@ function dispatched(options: { fenced: boolean }) {
   return { missionId, taskId, outside };
 }
 
-/** `X-Test-Mission-Token: <id>` stands for that mission's API token (no `kanban:write`). */
+/**
+ * `X-Test-Mission-Token: <id>` stands for that mission's API token (no
+ * `kanban:write` unless `X-Test-Grants` names it); `X-Test-Person` for a person's session.
+ */
 async function withApi<T>(fn: (base: string) => Promise<T>): Promise<T> {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
     const mission = req.header('X-Test-Mission-Token');
-    req.auth = mission
-      ? { kind: 'api-token', user: null, actorId: OWNER, isSuperadmin: false, missionId: mission, permissions: [] } as unknown as typeof req.auth
+    const grants = (req.header('X-Test-Grants') ?? '').split(',').filter(Boolean);
+    const person = req.header('X-Test-Person');
+    req.auth = person
+      ? { kind: 'session', user: { id: OWNER }, actorId: OWNER, isSuperadmin: true } as unknown as typeof req.auth
+      : mission
+      ? { kind: 'api-token', user: null, actorId: OWNER, isSuperadmin: false, missionId: mission, permissions: grants } as unknown as typeof req.auth
       : { kind: 'daemon-token', user: null, isSuperadmin: true };
     next();
   });
@@ -183,4 +190,70 @@ test("another mission's token cannot submit for this task (Wrong: submission as 
   });
   assert.equal(landingOf(target.taskId)?.result_sha, null);
   assert.equal(dbApi.getTask(target.taskId)?.status, 'IN_PROGRESS');
+});
+
+/** The task's first mission, stopped when the task was requeued: the task's row now belongs to `current`. */
+function requeuedTo(f: ReturnType<typeof dispatched>): { old: string; current: string } {
+  const current = randomUUID();
+  dbApi.createMission(current, 'p.coder', 'brief');
+  dbApi.assignTaskMission(f.taskId, current);
+  const row = landingOf(f.taskId)!;
+  openLanding({ task_id: f.taskId, mission_id: current, slot: 'w2', base_branch: row.base_branch, base_sha: row.base_sha });
+  return { old: f.missionId, current };
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("an older mission of the same task cannot submit (Wrong: its sha checked against the current mission's slot)", async () => {
+  fence(true);
+  const f = dispatched({ fenced: true });
+  const { old, current } = requeuedTo(f);
+  const before = landingOf(f.taskId);
+  await withApi(async (base) => {
+    // By its own token, with the right to close any task: the token is the mission, whatever it names.
+    const token = { 'X-Test-Mission-Token': old, 'X-Test-Grants': 'kanban:write' };
+    const byToken = await call(base, 'POST', '/api/tasks/close', { outcome: 'done', id: f.taskId, comment: 'x', merged_sha: f.outside }, token);
+    assert.equal(byToken.status, 409, await byToken.clone().text());
+    const body = await byToken.json() as { code?: string; error?: string };
+    assert.equal(body.code, 'submission_not_current_mission');
+    assert.match(body.error ?? '', new RegExp(`${old.slice(0, 8)}.*${current.slice(0, 8)}`));
+    // A token claiming the current mission in the header is still its own mission.
+    const spoof = await call(base, 'PUT', `/api/tasks/${f.taskId}`, { status: 'DONE', merged_commit_sha: f.outside, done_comment: 'x' }, { ...token, 'X-TIMON-Mission': current });
+    assert.equal(spoof.status, 409);
+    // The CLI from inside the old mission (daemon token + header), on both closing paths.
+    const cliClose = await call(base, 'POST', '/api/tasks/close', { outcome: 'done', id: f.taskId, comment: 'x', merged_sha: f.outside }, { 'X-TIMON-Mission': old });
+    assert.equal(cliClose.status, 409);
+    const cliPut = await call(base, 'PUT', `/api/tasks/${f.taskId}`, { status: 'DONE', merged_commit_sha: f.outside, done_comment: 'x' }, { 'X-TIMON-Mission': old });
+    assert.equal(cliPut.status, 409);
+  });
+  assert.deepEqual(landingOf(f.taskId), before);
+  assert.equal(dbApi.getTask(f.taskId)?.status, 'IN_PROGRESS');
+  // A submission stops the task's mission after a delay: a refused one stops nobody.
+  await sleep(1_300);
+  assert.equal(dbApi.getMission(current)?.status, 'running');
+  assert.equal(dbApi.getMission(old)?.status, 'running');
+});
+
+test("the row's own mission still submits after a requeue (Wrong: the check refuses the current mission)", async () => {
+  fence(true);
+  const f = dispatched({ fenced: true });
+  const { current } = requeuedTo(f);
+  await withApi(async (base) => {
+    const r = await call(base, 'POST', '/api/tasks/close', { outcome: 'done', comment: 'x', merged_sha: f.outside }, { 'X-Test-Mission-Token': current });
+    assert.equal(r.status, 202, await r.clone().text());
+  });
+  assert.equal(landingOf(f.taskId)?.result_sha, f.outside);
+  assert.equal(landingOf(f.taskId)?.mission_id, current);
+});
+
+test("a person's submission is taken as before, from no mission (Wrong: the check needs a mission)", async () => {
+  fence(true);
+  const f = dispatched({ fenced: true });
+  requeuedTo(f);
+  await withApi(async (base) => {
+    // A header on a person's request says nothing about who calls.
+    const r = await call(base, 'PUT', `/api/tasks/${f.taskId}`, { status: 'DONE', merged_commit_sha: f.outside, done_comment: 'x' }, { 'X-Test-Person': '1', 'X-TIMON-Mission': f.missionId });
+    assert.equal(r.status, 202, await r.clone().text());
+  });
+  assert.equal(landingOf(f.taskId)?.result_sha, f.outside);
 });
