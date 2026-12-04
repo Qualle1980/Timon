@@ -32,7 +32,7 @@ import type { ProviderModelCache, UnverifiedSubject } from './provider-declarati
 import { BUILTIN_DECLARATIONS, signInLine } from './builtin-declarations.js';
 import { baseBackendId } from './instance-id.js';
 import { resolveCapabilities } from './capabilities.js';
-import { resolveSupportedPermissionMode } from './permission-models.js';
+import { downgradedToPlan, resolveFencedPermissionMode, resolveSupportedPermissionMode } from './permission-models.js';
 import { isRemoteDialect, type BackendCapabilities, type BackendProfile, type PermissionModel, type RateLimitReporting } from './types.js';
 
 export type { CatalogModel } from './catalog-model.js';
@@ -393,6 +393,22 @@ export function supportedPermissionModesOf(backend: string | null | undefined): 
  */
 export function resolvedPermissionModeFor(backend: string | null | undefined, mode: string | null | undefined): string | undefined {
   return resolveSupportedPermissionMode(mode, supportedPermissionModesOf(backend));
+}
+
+/**
+ * `resolvedPermissionModeFor`, for a launch that knows whether it runs as a Windows
+ * worker account (`resolveFencedPermissionMode`): there, a provider with no guarded
+ * mode runs an agent that asked for tools in `bypassPermissions` instead of `plan`.
+ */
+export function launchPermissionModeFor(
+  backend: string | null | undefined, mode: string | null | undefined, workerFenced: boolean,
+): string | undefined {
+  return resolveFencedPermissionMode(mode, supportedPermissionModesOf(backend), workerFenced);
+}
+
+/** Whether an agent asking for `mode` on `backend` runs in `plan` only because the provider honours no mode with tools. */
+export function permissionModeDowngradedToPlan(backend: string | null | undefined, mode: string | null | undefined): boolean {
+  return downgradedToPlan(mode, supportedPermissionModesOf(backend));
 }
 
 /**

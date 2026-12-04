@@ -14,7 +14,7 @@ import {
   type TaskRow,
   type TaskType,
 } from './db.js';
-import { BackendExhaustedError, MissionStoppedError, ReviewNotIndependentError, spawnAgent, canSpawnMission, killAgent } from './agent.js';
+import { BackendExhaustedError, MissionStoppedError, PlanOnlyTaskError, ReviewNotIndependentError, spawnAgent, canSpawnMission, killAgent } from './agent.js';
 import { reserveStart } from './admission.js';
 import { CwdUnusableError } from './cwd-check.js';
 import { taskProjectSlug } from './task-project.js';
@@ -2075,7 +2075,9 @@ async function dispatch(): Promise<void> {
         continue;
       }
       // A review refused on its builder's vendor (P15): a replay would meet the same refusal.
-      if (err instanceof ReviewNotIndependentError) {
+      // A provider that would run the task in plan (no tool) outside the worker fence: every
+      // replay would fail the same way until the fence, the agent's mode or the routing changes.
+      if (err instanceof ReviewNotIndependentError || err instanceof PlanOnlyTaskError) {
         spawnFailures.delete(taskId);
         console.warn(`[dispatcher] task ${task.id} → BLOCKED: ${err.message}`);
         dbApi.updateTaskStatus(task.id, 'BLOCKED', { blockedReason: err.message });
