@@ -52,6 +52,25 @@ function commandCore(cmd: string): string {
   return c;
 }
 
+/** A command that writes files: a redirection into a file, an in-place edit,
+ *  `tee`, a copy or move, or a script that opens a file for writing. */
+const WRITES = /(?:^|[^0-9&>=-])>>?\s*(?!&|\/dev\/null\b|nul\b)[^\s;&|<>]|\bsed\s+(?:-[a-zA-Z]*i\b|--in-place)|\btee\b|\b(?:cp|mv|install)\s|\bopen\([^)]*,\s*['"][wa]|\.write(?:Text|File|FileSync)?\(|\b(?:Set|Add|Out)-(?:Content|File)\b/;
+/** File names a writing command names, in order: what a person recognises. */
+const FILE_NAMES = /(?:[\w.-]+\/)*[\w.-]+\.(?:m?[jt]sx?|cjs|json|md|py|css|scss|html?|txt|ya?ml|toml|sh|ps1|sql|php|rb|go|rs|java|kt|cs|c|h|cpp)\b/g;
+
+/** "Changes a, b" for a command that writes files, null otherwise. Read on the
+ *  whole command: `commandCore` drops a trailing redirection, which turned
+ *  `cat >> cartLogic.js <<EOF` into "reads a file" (Kreislauf-Test 2). */
+function describeWrites(command: string): string | null {
+  if (!WRITES.test(command)) return null;
+  const files = [...new Set(command.match(FILE_NAMES) ?? [])].filter((f) => !/^\d/.test(f));
+  if (files.length === 0) return t('humanizeTool.changesFiles');
+  const shown = files.slice(0, 3).join(', ');
+  return files.length > 3
+    ? t('humanizeTool.changesNamedMore', { files: shown, count: files.length - 3 })
+    : t('humanizeTool.changesNamed', { files: shown });
+}
+
 /** Description of a shell command. */
 function describeBash(command: string): string {
   const c = commandCore(command);
@@ -62,6 +81,11 @@ function describeBash(command: string): string {
   // otherwise be described as "runs tests", the exact opposite of the truth.
   if (/\b(kill|pkill|killall)\b/.test(c)) return t('humanizeTool.stopProcess');
   if (/\brm\s+-[rf]/.test(c)) return t('humanizeTool.deleteFiles');
+
+  // ── then what changes files ──────────────────────────────────────────────
+  // Before every reading pattern: a write must never be shown as a read.
+  const writes = describeWrites(command);
+  if (writes) return writes;
 
   // ── tests ────────────────────────────────────────────────────────────────
   if (/run-tests-chunked|scripts\/.*test/.test(c)) return t('humanizeTool.fullSuite');

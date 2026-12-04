@@ -80,6 +80,7 @@ import {
 import { seriesLlmChoice } from './series-service.js';
 import { autoCloseEvidence } from './task-close-evidence.js';
 import { fencedDirective, fencedStartApplies, forgetFencedStart, prepareFencedStart, windowsFenceOn, type FencedStart } from './fenced-landing.js';
+import { ensureTaskBranch } from './host/windows-bundle.js';
 import { landingHolds } from './task-landings.js';
 import { awaitsGeneral } from './general-integrate.js';
 
@@ -721,13 +722,19 @@ async function prepareFencedTaskStart(task: TaskRow): Promise<FencedStart | 'non
     ?? (task.type === 'merge' ? inheritedBase(task) : null)
     ?? (await currentBranch(cfg.cwd))
     ?? 'main';
-  // A repair iteration continues the chain's result, which lives on its task branch
-  // (`landing-pump.ts`), never on the base: starting from the base would lose that work.
-  const chainBranch = task.type === 'code' && task.branch_name?.startsWith('timon/task/') && task.branch_name !== base
-    && (await branchExists(cfg.cwd, task.branch_name)) ? task.branch_name : null;
   let cause: string;
   try {
-    return await prepareFencedStart(task, cfg.cwd, chainBranch ?? base);
+    if (task.type !== 'code') return await prepareFencedStart(task, cfg.cwd, base);
+    // A code task never starts on its base (Ahmad, 04/12/2026): Timon makes its own
+    // branch first, records it, and the worker clones and commits there. A repair
+    // iteration continues the chain's branch (`landing-pump.ts`), which holds its result.
+    const taskBranch = task.branch_name?.startsWith('timon/task/') && task.branch_name !== base
+      ? task.branch_name
+      : `timon/task/${task.id}`;
+    await ensureTaskBranch({ repo: cfg.cwd, branch: taskBranch, baseRef: base });
+    if (!task.base_branch) dbApi.setTaskBaseBranch(task.id, base);
+    if (task.branch_name !== taskBranch) dbApi.setTaskBranch(task.id, taskBranch);
+    return await prepareFencedStart(task, cfg.cwd, taskBranch);
   } catch (err) {
     cause = (err as Error).message.slice(0, 300);
   }

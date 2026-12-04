@@ -1,0 +1,181 @@
+/**
+ * Permission requests go to the General first (Ahmad, 04/12/2026, after Kreislauf test 2):
+ * the General gives its workers what they need for their task, as the main session does;
+ * only person-only actions reach the person, and the person is alerted only when the
+ * General lets its window pass. Each test names the wrong variant it guards against.
+ */
+import './test-home.js';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { randomUUID } from 'node:crypto';
+import express from 'express';
+
+const { dbApi } = await import('./db.js');
+const { upsertAgent } = await import('./agent.js');
+const { setMainAgentName } = await import('./main-agent.js');
+const {
+  requestPermission, listPending, generalDeciderFor, decideAsGeneral, setGeneralDecideMsForTest, resolvePermission,
+} = await import('./permissions.js');
+const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
+
+const GENERAL = 'Jarvis';
+upsertAgent({ name: GENERAL, system_prompt: 'the General', config: { backend: 'claude', model: 'opus', role: 'orchestrator', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+upsertAgent({ name: 'p.coder', system_prompt: 'a worker', config: { backend: 'claude', model: 'opus', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+setMainAgentName(GENERAL);
+
+/** A General mission and a worker mission on a code task the General drives. */
+function delegated(): { general: string; worker: string; taskId: string } {
+  const general = randomUUID();
+  dbApi.createMission(general, GENERAL, 'the General');
+  const worker = randomUUID();
+  dbApi.createMission(worker, 'p.coder', 'a worker');
+  const taskId = randomUUID();
+  dbApi.createTask(taskId, 'pizza: keep the cart total', 'p.coder', { type: 'code', creatorMissionId: general });
+  dbApi.assignTaskMission(taskId, worker);
+  return { general, worker, taskId };
+}
+
+const bash = (missionId: string, command: string) => ({
+  mission_id: missionId, agent: 'p.coder', tool_name: 'Bash', input: { command }, tool_use_id: randomUUID(),
+});
+
+const tick = (ms = 20): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+function inboxOf(general: string): string[] {
+  return dbApi.listMessagesForMission(general, 50).filter((m) => m.to_mission === general).map((m) => m.payload);
+}
+
+function alertsFor(worker: string): number {
+  return dbApi.listNotifications({ limit: 200 }).filter((n) => n.mission_id === worker && n.type === 'action_required').length;
+}
+
+test('a worker request goes to its General, not to the person (Wrong: every Bash alerts Ahmad)', async () => {
+  const { general, worker } = delegated();
+  const pending = requestPermission(bash(worker, 'node scripts/seed.js'));
+  await tick();
+  const [card] = listPending(worker);
+  assert.ok(card, 'the request waits');
+  const inbox = inboxOf(general);
+  assert.equal(inbox.length, 1, 'one message in the General\'s inbox');
+  assert.match(inbox[0]!, /Permission request from p\.coder/);
+  assert.match(inbox[0]!, /node scripts\/seed\.js/);
+  assert.ok(inbox[0]!.includes(card.id), 'the message names the request id');
+  assert.equal(alertsFor(worker), 0, 'no alert for the person');
+
+  assert.deepEqual(decideAsGeneral(card.id, general, 'allow', 'the task seeds its test data'), { ok: true });
+  const decision = await pending;
+  assert.equal(decision.behavior, 'allow');
+  const event = dbApi.listEvents(worker).find((e) => e.type === 'permission_general_decided');
+  assert.ok(event, 'the decision is audited on the worker');
+  assert.match(String(event.payload), /the task seeds its test data/);
+});
+
+test('a General deny reaches the worker with the reason', async () => {
+  const { general, worker } = delegated();
+  const pending = requestPermission(bash(worker, 'curl https://example.com'));
+  await tick();
+  const [card] = listPending(worker);
+  assert.deepEqual(decideAsGeneral(card!.id, general, 'deny', 'the task needs no network'), { ok: true });
+  const decision = await pending;
+  assert.equal(decision.behavior, 'deny');
+  assert.match((decision as { message: string }).message, /the task needs no network/);
+});
+
+test('person-only actions never go to the General, and it cannot allow one (Wrong: the General approves a push)', async () => {
+  const { general, worker } = delegated();
+  assert.equal(generalDeciderFor(bash(worker, 'git push origin HEAD')), null);
+  assert.equal(generalDeciderFor(bash(worker, 'rm -rf src')), null);
+  const pending = requestPermission(bash(worker, 'git push origin HEAD'));
+  await tick();
+  const [card] = listPending(worker);
+  assert.equal(inboxOf(general).length, 0, 'nothing for the General');
+  assert.equal(alertsFor(worker), 1, 'the person is alerted at once');
+  const refused = decideAsGeneral(card!.id, general, 'allow', 'looks fine');
+  assert.equal(refused.ok, false);
+  resolvePermission(card!.id, { behavior: 'deny', message: 'test' });
+  await pending;
+});
+
+test('only the General of the same owner answers, never the worker or another mission (Wrong: a worker approves itself)', async () => {
+  const { general, worker } = delegated();
+  const pending = requestPermission(bash(worker, 'node build.js'));
+  await tick();
+  const [card] = listPending(worker);
+  const self = decideAsGeneral(card!.id, worker, 'allow', 'I need it');
+  assert.equal(self.ok, false);
+  const sibling = randomUUID();
+  dbApi.createMission(sibling, 'p.coder', 'another worker');
+  assert.equal(decideAsGeneral(card!.id, sibling, 'allow', 'sure').ok, false);
+  assert.equal(listPending(worker).length, 1, 'still waiting');
+  assert.deepEqual(decideAsGeneral(card!.id, general, 'deny', 'not needed'), { ok: true });
+  await pending;
+});
+
+test('a request of a task nobody leads, or of the person\'s own chat, still alerts the person', async () => {
+  const lone = randomUUID();
+  dbApi.createMission(lone, 'p.coder', 'a worker');
+  const taskId = randomUUID();
+  dbApi.createTask(taskId, 'no lead', 'p.coder', { type: 'code' });
+  dbApi.assignTaskMission(taskId, lone);
+  assert.equal(generalDeciderFor(bash(lone, 'node x.js')), null);
+  const chat = randomUUID();
+  dbApi.createMission(chat, GENERAL, 'the person talks to the General');
+  assert.equal(generalDeciderFor({ mission_id: chat, tool_name: 'Bash', input: { command: 'node x.js' } }), null);
+});
+
+test('without the General\'s answer in its window, the person is alerted (Wrong: the request rots silently)', async () => {
+  setGeneralDecideMsForTest(60);
+  try {
+    const { worker } = delegated();
+    const pending = requestPermission(bash(worker, 'node slow.js'));
+    await tick();
+    assert.equal(alertsFor(worker), 0);
+    await tick(150);
+    assert.equal(alertsFor(worker), 1, 'escalated to the person');
+    assert.ok(dbApi.listEvents(worker).some((e) => e.type === 'permission_general_escalated'));
+    const [card] = listPending(worker);
+    resolvePermission(card!.id, { behavior: 'deny', message: 'test' });
+    await pending;
+  } finally {
+    setGeneralDecideMsForTest(null);
+  }
+});
+
+test('route: only a mission token reaches it; the person-only /resolve stays closed to mission tokens', async () => {
+  const { general, worker } = delegated();
+  const pending = requestPermission(bash(worker, 'node gen.js'));
+  await tick();
+  const [card] = listPending(worker);
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    const mission = req.header('X-Test-Mission');
+    if (req.header('X-Test-Anonymous')) { next(); return; }
+    req.auth = mission
+      ? { kind: 'api-token', user: null, actorId: 'u-owner', isSuperadmin: false, missionId: mission, permissions: [] } as unknown as typeof req.auth
+      : { kind: 'daemon-token', user: null, isSuperadmin: true };
+    next();
+  });
+  registerRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (path: string, headers: Record<string, string>, body: unknown) =>
+    fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  try {
+    const decide = `/api/general/permissions/${card!.id}/decide`;
+    assert.equal((await post(decide, { 'X-Test-Anonymous': '1' }, { decision: 'allow', reason: 'x' })).status, 401);
+    assert.equal((await post(decide, {}, { decision: 'allow', reason: 'x' })).status, 403, 'the daemon token is no General');
+    assert.equal((await post(decide, { 'X-Test-Mission': worker }, { decision: 'allow', reason: 'x' })).status, 403);
+    assert.equal((await post(decide, { 'X-Test-Mission': general }, { decision: 'maybe', reason: 'x' })).status, 400);
+    const viaResolve = await post(`/api/permissions/${card!.id}/resolve`, { 'X-Test-Mission': general }, { behavior: 'allow' });
+    assert.equal(viaResolve.status, 403, 'the person-only route is unchanged');
+    const ok = await post(decide, { 'X-Test-Mission': general }, { decision: 'allow', reason: 'generates the fixtures' });
+    assert.equal(ok.status, 200, await ok.clone().text());
+    assert.equal((await pending).behavior, 'allow');
+  } finally {
+    server.close();
+  }
+});

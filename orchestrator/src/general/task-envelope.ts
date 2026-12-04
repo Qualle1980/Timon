@@ -1,0 +1,156 @@
+/**
+ * The task envelope (Phase C, step 1 of the General plan of 04/12/2026): what a
+ * worker on a fenced code task may do without asking anyone.
+ *
+ * Kreislauf test 2 (E2): a Claude worker in `acceptEdits` asked a person for every
+ * `npm test` and `git status`, the cards expired after five minutes and the work
+ * stalled. Inside the Windows worker fence such a command can only touch the slot's
+ * own copy of the repository, on the task's own branch: the person has nothing to
+ * decide there. Providers without a guarded mode already run there with no prompt
+ * at all (`resolveFencedPermissionMode`); this envelope is narrower on purpose.
+ *
+ * Pure: no I/O. The caller proves the context (a live worker slot, a code task on
+ * its `timon/task/` branch); this module only reads the tool use.
+ *
+ * Bias: a command this module does not fully understand is NOT in the envelope.
+ * That costs a question (to the person today, to the General next); a false
+ * positive would run something nobody approved. The fence does not limit the
+ * network, so nothing that reaches it, installs or fetches is listed here, and a
+ * shell wrapper, a substitution or an environment expansion takes the command out.
+ *
+ * What this list is not: a sandbox. `npm test` runs test files the worker wrote,
+ * and git runs hooks and config of the slot's own copy, so the boundary against a
+ * hostile worker is the fence (its account, its copy, landing only through the
+ * broker). The list keeps out what the fence does not stop: reaching the network,
+ * installing, publishing.
+ */
+import { personOnlyReason } from './person-only.js';
+
+/** Why a tool use is inside the envelope, for the audit event. */
+export type EnvelopeReason = 'file-tool' | 'local-command';
+
+/** File tools: inside the fence they reach the slot copy only. */
+const FILE_TOOLS: ReadonlySet<string> = new Set([
+  'Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Grep', 'Glob', 'LS', 'TodoWrite',
+]);
+
+const SHELL_TOOLS: ReadonlySet<string> = new Set(['Bash', 'PowerShell']);
+
+/** Commands that read or arrange files of the working copy and nothing else. */
+const LOCAL_WORDS: ReadonlySet<string> = new Set([
+  'ls', 'dir', 'pwd', 'cd', 'echo', 'cat', 'type', 'head', 'tail', 'wc', 'sort', 'uniq',
+  'diff', 'rg', 'grep', 'findstr', 'which', 'where', 'mkdir', 'touch', 'cp', 'mv', 'true',
+  'false', 'test', 'get-childitem', 'get-content', 'select-string', 'get-location',
+  'set-location', 'test-path', 'new-item', 'copy-item', 'move-item', 'tsc',
+]);
+
+/** `git` subcommands that stay in the slot copy and never move another branch. */
+const GIT_LOCAL: ReadonlySet<string> = new Set([
+  'status', 'diff', 'log', 'show', 'add', 'commit', 'rev-parse', 'ls-files', 'blame', 'grep',
+]);
+
+/** Package scripts a coder runs to check its work. */
+const CHECK_SCRIPTS: ReadonlySet<string> = new Set([
+  'test', 'lint', 'typecheck', 'type-check', 'check', 'build', 'format:check', 'test:unit',
+]);
+
+/** `npx` tools that check code and need no download when the project has them. */
+const NPX_CHECKERS: ReadonlySet<string> = new Set(['tsc', 'eslint', 'vitest', 'jest', 'mocha', 'prettier']);
+
+/**
+ * Whether `toolName` with `input` is inside the envelope of a fenced code task.
+ * Returns the reason, or null when someone has to decide.
+ */
+export function envelopeAllows(toolName: string, input: unknown): EnvelopeReason | null {
+  // A person-only action stays with the person, whatever the context.
+  if (personOnlyReason(toolName, input) !== null) return null;
+  if (FILE_TOOLS.has(toolName)) return 'file-tool';
+  if (!SHELL_TOOLS.has(toolName)) return null;
+  const command = commandOf(input);
+  if (command === null) return null;
+  return localCommand(command) ? 'local-command' : null;
+}
+
+function commandOf(input: unknown): string | null {
+  if (input === null || typeof input !== 'object') return null;
+  const command = (input as { command?: unknown }).command;
+  return typeof command === 'string' && command.trim().length > 0 ? command : null;
+}
+
+/** Every segment of the command is a known local one. */
+export function localCommand(command: string): boolean {
+  // Substitutions and expansions run text this module cannot see.
+  if (/\$\(|\$\{|`|<\(|>\(|%[A-Za-z_]|\/dev\/(tcp|udp)/.test(command)) return false;
+  // Outside quotes, `( … )` is a PowerShell subexpression or a bash subshell, and
+  // `{ … }` a script block: both run what they hold.
+  if (/[(){}]/.test(command.replace(/"[^"]*"|'[^']*'/g, ''))) return false;
+  // `2>&1` and `>&2` redirect a stream; any other lone `&` backgrounds or chains.
+  const flat = command.replace(/\d?>&\d/g, ' ');
+  if (/(^|[^&])&([^&]|$)/.test(flat)) return false;
+  const segments = flat.split(/\r?\n+|&&|\|\||;|\|/).map((s) => s.trim()).filter((s) => s.length > 0);
+  if (segments.length === 0) return false;
+  return segments.every(localSegment);
+}
+
+function localSegment(segment: string): boolean {
+  // Redirections write inside the working copy; their target is not a command.
+  const tokens = tokenize(segment.replace(/\d?>>?\s*("[^"]*"|'[^']*'|\S+)/g, ' '));
+  const head = tokens[0];
+  if (head === undefined) return false;
+  // `FOO=bar cmd` changes what the command reads: not judged here.
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(head)) return false;
+  const word = head.toLowerCase();
+  const args = tokens.slice(1).map((t) => t.toLowerCase());
+  // `rg --pre` runs a command on every file it searches.
+  if (word === 'rg') return !args.some((a) => a.startsWith('--pre'));
+  if (LOCAL_WORDS.has(word)) return true;
+  if (word === 'find') return !args.some((a) => ['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint'].includes(a));
+  if (word === 'git') return gitLocal(args);
+  if (word === 'npm' || word === 'pnpm' || word === 'yarn') return packageCheck(word, args);
+  if (word === 'npx') return args.length > 0 && NPX_CHECKERS.has(args[0] ?? '') && !args.some((a) => a === '-p' || a.startsWith('--package'));
+  if (word === 'node') return args[0] === '--test';
+  if (word === 'pytest') return true;
+  if (word === 'python' || word === 'python3' || word === 'py') {
+    return args[0] === '-m' && (args[1] === 'pytest' || args[1] === 'unittest');
+  }
+  if (word === 'cargo') return ['test', 'build', 'check', 'clippy', 'fmt'].includes(args[0] ?? '');
+  if (word === 'go') return ['test', 'build', 'vet'].includes(args[0] ?? '');
+  return false;
+}
+
+function gitLocal(args: readonly string[]): boolean {
+  const sub = args[0];
+  // `git -c ...` and `git -C ...` change config or the repository: not judged here.
+  if (sub === undefined || sub.startsWith('-')) return false;
+  if (sub === 'branch') {
+    // Listing and showing only: `--show-current`, `-a`, `--list`, nothing that creates,
+    // renames or deletes a branch.
+    return args.slice(1).every((a) => ['--show-current', '-a', '--all', '--list', '-v', '-vv', '-r'].includes(a));
+  }
+  if (!GIT_LOCAL.has(sub)) return false;
+  // `git commit --amend` rewrites a commit the landing may already hold; `--no-verify`
+  // skips the repository's own checks.
+  if (sub === 'commit' && args.some((a) => a === '--amend' || a === '--no-verify' || a === '-n')) return false;
+  return true;
+}
+
+function packageCheck(manager: string, args: readonly string[]): boolean {
+  const first = args[0];
+  if (first === undefined) return false;
+  if (first === 'test' || first === 't') return true;
+  if (first === 'run' || first === 'run-script') return CHECK_SCRIPTS.has(args[1] ?? '');
+  // `yarn lint` runs the script directly.
+  return manager === 'yarn' && CHECK_SCRIPTS.has(first);
+}
+
+/** Whitespace tokens; a quoted span stays one token. */
+function tokenize(text: string): string[] {
+  const tokens: string[] = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const tok = m[1] ?? m[2] ?? m[3] ?? '';
+    if (tok.length > 0) tokens.push(tok);
+  }
+  return tokens;
+}

@@ -274,8 +274,8 @@
       "title": "Script not run: {name}"
     },
     "permission_required": {
-      "title": "Permission required: `{tool}`",
-      "body": "Agent {agent} requests permission to use `{tool}`.{minutes, plural, =0 {} other { Autonomous mission: with no answer within # min, automatic refusal.}}"
+      "title": "Your OK is needed: {tool, select, Bash {run a command on the computer} Edit {change a file} Write {write a file} NotebookEdit {change a notebook} WebFetch {open a web page} WebSearch {search the web} Read {read a file} Grep {search in files} Glob {look for files} other {use a tool}}",
+      "body": "{agent} would like to {tool, select, Bash {run a command on the computer} Edit {change a file} Write {write a file} NotebookEdit {change a notebook} WebFetch {open a web page} WebSearch {search the web} Read {read a file} Grep {search in files} Glob {look for files} other {use the tool “{tool}”}} and waits for your answer.{minutes, plural, =0 {} other { Without an answer within # min, it is refused automatically.}}"
     },
     "device_paired": {
       "title": "New device connected",

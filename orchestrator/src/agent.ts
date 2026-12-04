@@ -867,6 +867,13 @@ function lastActivityAt(live: RunningAgent): number {
   return Math.max(live.turnSince, live.lastOutputAt ?? 0, dbApi.lastEventAt(live.missionId) ?? 0);
 }
 
+/** A live mission's turn and its last sign of life, as the hung reap reads them;
+ *  null when no process is held for it. The wake loop's stall watchdog uses it. */
+export function missionLiveness(missionId: string): { turnActive: boolean; lastActivityAt: number } | null {
+  const live = running.get(missionId);
+  return live ? { turnActive: live.turnActive, lastActivityAt: lastActivityAt(live) } : null;
+}
+
 /**
  * Releases the slot of the autonomous mission idle for the longest time, if
  * one qualifies: persistent process alive, turn over and nothing heard for at
@@ -5673,6 +5680,12 @@ function noteFenceSuspicionIn(agent: RunningAgent, output: string): FenceSuspici
 
 export function isRunning(missionId: string): boolean {
   return running.has(missionId);
+}
+
+/** Whether a live mission runs right now as a Windows worker account (w1…), not the General's slot. */
+export function runsInWorkerSlot(missionId: string): boolean {
+  const live = running.get(missionId);
+  return !!live && holdsWorkerSlot(live);
 }
 
 /** A live mission Timon is ending (stop, interrupt, reaper): a failed result

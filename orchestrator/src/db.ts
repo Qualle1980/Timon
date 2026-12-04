@@ -3687,6 +3687,9 @@ const setTaskSpawnHeadStmt = db.prepare(
 const setTaskBaseBranchStmt = db.prepare(
   `UPDATE tasks SET base_branch = ?, updated_at = ? WHERE id = ?`,
 );
+const setTaskBranchStmt = db.prepare(
+  `UPDATE tasks SET branch_name = ?, updated_at = ? WHERE id = ?`,
+);
 const setTaskIntegrationStmt = db.prepare(
   `UPDATE tasks SET integration_mode = ?, base_ref = ?, updated_at = ? WHERE id = ?`,
 );
@@ -6761,6 +6764,11 @@ export const dbApi = {
   setTaskBaseBranch(id: string, base: string): void {
     setTaskBaseBranchStmt.run(base, Date.now(), id);
   },
+  /** The task's own branch, recorded before its worker starts (fenced code task):
+   *  the interface and the landing read it from here, never from a model's text. */
+  setTaskBranch(id: string, branch: string): void {
+    setTaskBranchStmt.run(branch, Date.now(), id);
+  },
   /** Freezes how the task's chain lands (see the `integration_mode` migration). */
   setTaskIntegration(id: string, mode: string | null, baseRef: string | null): void {
     setTaskIntegrationStmt.run(mode, baseRef, Date.now(), id);
@@ -7080,6 +7088,20 @@ export const dbApi = {
     ).all(sender, JSON.stringify(taskIds)) as { task_id: string; status: string }[];
     for (const r of rows) out.set(r.task_id, r.status);
     return out;
+  },
+  /** How many recaps of this `wake_reason` the wake loop wrote about this task's
+   *  mission, and when the last one was written: the durable memory that keeps a
+   *  watchdog from telling the same episode twice, across restarts. */
+  wakeRecapHistory(sender: string, taskId: string, reason: string, missionId: string): { count: number; lastAt: number | null } {
+    const row = db.prepare(
+      `SELECT COUNT(*) AS n, MAX(created_at) AS last FROM agent_messages
+        WHERE from_agent = ? AND json_valid(payload)
+          AND json_extract(payload, '$.kind') = 'wake_recap'
+          AND json_extract(payload, '$.task_id') = ?
+          AND json_extract(payload, '$.wake_reason') = ?
+          AND json_extract(payload, '$.mission_id') = ?`,
+    ).get(sender, taskId, reason, missionId) as { n: number; last: number | null };
+    return { count: row.n, lastAt: row.last };
   },
   /** Mark (or unmark) this mission's work return as already delivered to its pilot.
    *  Scoped to the CURRENT TURN: cleared when a turn starts, set when the return

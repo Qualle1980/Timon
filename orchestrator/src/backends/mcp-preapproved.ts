@@ -125,6 +125,10 @@ export const PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
  */
 export const GENERAL_PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   'mcp__timon__vault_remember',
+  // The General answering a worker's permission request: a card in front of that answer
+  // would put the very decision the General exists to take back in front of the person.
+  // The authority is the daemon's (`decideAsGeneral`: main agent only, never person-only).
+  'mcp__timon__permission_decide',
 ]);
 
 /** A tool name a harness reports for one MCP tool: no wildcard, no shell syntax. */

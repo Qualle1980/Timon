@@ -274,8 +274,8 @@
       "title": "Script non exécuté : {name}"
     },
     "permission_required": {
-      "title": "Permission requise : `{tool}`",
-      "body": "L’agent {agent} demande l’autorisation d’utiliser `{tool}`.{minutes, plural, =0 {} other { Mission autonome : sans réponse sous # min, refus automatique.}}"
+      "title": "Votre accord est nécessaire : {tool, select, Bash {exécuter une commande sur l’ordinateur} Edit {modifier un fichier} Write {écrire un fichier} NotebookEdit {modifier un notebook} WebFetch {ouvrir une page web} WebSearch {chercher sur le web} Read {lire un fichier} Grep {chercher dans des fichiers} Glob {chercher des fichiers} other {utiliser un outil}}",
+      "body": "{agent} souhaite {tool, select, Bash {exécuter une commande sur l’ordinateur} Edit {modifier un fichier} Write {écrire un fichier} NotebookEdit {modifier un notebook} WebFetch {ouvrir une page web} WebSearch {chercher sur le web} Read {lire un fichier} Grep {chercher dans des fichiers} Glob {chercher des fichiers} other {utiliser l’outil « {tool} »}} et attend votre réponse.{minutes, plural, =0 {} other { Sans réponse sous # min, refus automatique.}}"
     },
     "device_paired": {
       "title": "Nouvel appareil connecté",
