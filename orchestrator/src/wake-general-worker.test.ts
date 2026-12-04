@@ -13,9 +13,10 @@ import { randomUUID } from 'node:crypto';
 
 const { dbApi, generalStore } = await import('./db.js');
 const {
-  noticeStalledGeneralWorkers,
+  noticeStalledGeneralWorkers, handleGeneralMergeReady, presentGeneralMerges,
   STALL_NOTICE_MS, MAX_STALL_NOTICES_PER_MISSION,
 } = await import('./wake.js');
+const { GENERAL_LANDING } = await import('./general-integrate.js');
 
 /** No agent of these names exists: a wake flush never spawns a CLI. */
 const GENERAL = 'gw-general';
@@ -116,4 +117,56 @@ test('what is not a stall reaches nobody (wrong: the watchdog cries wolf)', () =
   };
   noticeStalledGeneralWorkers(now, liveness, (id) => id === permission.missionId);
   for (const t of [working, idle, permission, dead, notGeneral]) assert.equal(recaps(t.taskId).length, 0, t.taskId);
+});
+
+/** A review that passed and the merge task it left for the General. */
+function generalMerge(creator: string, opts: { landing?: string | null } = {}): { mergeId: string; reviewId: string; rootId: string } {
+  const rootId = randomUUID();
+  dbApi.createTask(rootId, 'retry with backoff', WORKER, { type: 'code', creatorMissionId: creator, ownerUserId: owner.id });
+  dbApi.setTaskBranch(rootId, 'timon/task/retry');
+  const reviewId = randomUUID();
+  dbApi.createTask(reviewId, 'review — retry with backoff', 'gw-reviewer', {
+    type: 'review', creatorMissionId: creator, ownerUserId: owner.id, parentTaskId: rootId,
+  });
+  const mergeId = randomUUID();
+  dbApi.createTask(mergeId, 'merge — retry with backoff', GENERAL, {
+    type: 'merge', deps: [reviewId], creatorMissionId: creator, ownerUserId: owner.id, parentTaskId: reviewId,
+    ...(opts.landing === undefined ? { landing: GENERAL_LANDING } : opts.landing ? { landing: opts.landing } : {}),
+  });
+  return { mergeId, reviewId, rootId };
+}
+
+test('a merge waiting for the General wakes it with the command to run (wrong: only the person was notified)', () => {
+  const g = generalMission();
+  const { mergeId } = generalMerge(g.id);
+  g.link();
+  assert.equal(handleGeneralMergeReady(mergeId), true);
+  const [recap] = recaps(mergeId);
+  assert.ok(recap);
+  assert.equal(recap.row.to_mission, g.id);
+  assert.equal(recap.p.wake_reason, 'merge_ready');
+  assert.match(recap.p.body ?? '', new RegExp(`task_integrate ${mergeId}`));
+});
+
+test('a merge is presented once, live and at boot, and again only if its recap expired unread (wrong: a double wake per restart)', () => {
+  const general = generalMission();
+  const g = generalMerge(general.id);
+  general.link();
+  assert.equal(handleGeneralMergeReady(g.mergeId), true);
+  assert.equal(handleGeneralMergeReady(g.mergeId), false, 'the same task_created twice');
+  presentGeneralMerges();
+  presentGeneralMerges();
+  assert.equal(recaps(g.mergeId).length, 1, 'two restarts must not repeat it');
+
+  dbApi.expirePendingMessages(recaps(g.mergeId).map((r) => r.row.id));
+  presentGeneralMerges();
+  assert.equal(recaps(g.mergeId).filter((r) => r.row.status === 'pending').length, 1, 'the General never read the first one');
+});
+
+test('a merge task a merger agent runs is not the General\'s to integrate (wrong: every merge wakes the General)', () => {
+  const g = generalMission();
+  const { mergeId } = generalMerge(g.id, { landing: null });
+  g.link();
+  assert.equal(handleGeneralMergeReady(mergeId), false);
+  assert.equal(recaps(mergeId).length, 0);
 });

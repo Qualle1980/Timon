@@ -29,6 +29,8 @@ import { composePrompt } from './prompt-presentation.js';
  *                           trigger a DONE wake (legacy unchanged).
  *   - `mission_complete`  → safety net for end-of-batch only, and therefore a no-op
  *                           in the nominal case (`isGroupNotified` already set).
+ *   - General merge ready → `handleGeneralMergeReady` on `task_created` (and at
+ *                           boot): a passed review's merge waits for the General.
  *   - silent worker       → `noticeStalledGeneralWorkers` on the recurring sweep:
  *                           a worker the General delegated to has stopped making
  *                           progress mid-turn.
@@ -120,6 +122,7 @@ import { missionLastTurnFailed } from './task-close-evidence.js';
 import { rateLimitFromEvent } from './rate-limit.js';
 import { type BeforeLaunch, assertBackgroundCallStillAllowed, BackgroundCallWithdrawnError, backgroundCallStillAllowed, backgroundCallAllowed, backgroundCallMade, backgroundCallUnknown } from './background-model-calls.js';
 import { integrationOfTask } from './chain-landing.js';
+import { awaitsGeneral } from './general-integrate.js';
 import { integrationTargetLabel, usesIntegrationBranch } from './git-integration.js';
 
 /** Aggregation window before a wake — absorbs bursts of task completions.
@@ -1607,6 +1610,64 @@ export function noticeStalledGeneralWorkers(
   return told;
 }
 
+/**
+ * Tells the General that a reviewed branch is ready for it to integrate.
+ *
+ * With the worker fence on, a passed review creates a merge task that waits for
+ * the General's `task_integrate` and is never dispatched (`awaitsGeneral`). The
+ * only signal was a notification to the person; the review's own return to the
+ * General is a "pass with a follow-up", which the digest holds back for up to
+ * ten minutes as "no decision needed" — and it never names the merge task. The
+ * General therefore sat idle on work only it may finish.
+ *
+ * Driven by `task_created`, and at boot for a merge task created while the
+ * daemon was going down. Once per merge task, durably: a recap already written
+ * for it (pending, delivered or read) is never repeated; only one that expired
+ * unread is. Returns whether it wrote one.
+ */
+export function handleGeneralMergeReady(taskId: string): boolean {
+  const task = dbApi.getTask(taskId);
+  if (!task || task.status !== 'PENDING' || !awaitsGeneral(task)) return false;
+  const given = dbApi.latestTaskRecapStatus(WAKE_SENDER, [task.id]).get(task.id);
+  if (given !== undefined && given !== 'expired') return false;
+  const general = generalPilotOf(task);
+  const agent = general?.agent_name ?? task.agent_name;
+  const review = reviewOfMerge(task);
+  const root = review?.verification_root_id ? dbApi.getTask(review.verification_root_id) ?? review : review;
+  const branch = root?.branch_name ?? review?.branch_name ?? null;
+  const base = task.base_branch ?? root?.base_branch ?? 'main';
+  const body = [
+    `READY TO INTEGRATE: the review passed${root ? ` for \`${root.title}\`` : ''}.`,
+    branch ? `Branch \`${branch}\` → \`${base}\`.` : `Target: \`${base}\`.`,
+    `Merge task: \`${task.id}\`${review ? ` (review \`${review.id}\`)` : ''}`,
+    ``,
+    `What to do now: only you integrate. Call task_integrate ${task.id}. If it reports a conflict,`,
+    `the merge task is blocked with the files: ask a worker to bring the branch up to date, then`,
+    `integrate again.`,
+  ].join('\n');
+  enqueueRecap(agent, review?.mission_id ?? null, `Ready to integrate: ${root?.title ?? task.title}`, body, task.id, task.owner_user_id, {
+    toMission: general?.id ?? task.creator_mission_id ?? null,
+    fields: { wake_reason: 'merge_ready' },
+  });
+  scheduleWake(agent);
+  return true;
+}
+
+/** The review a General merge task follows: its first dependency. */
+function reviewOfMerge(task: TaskRow): TaskRow | null {
+  let deps: unknown;
+  try { deps = JSON.parse(task.deps ?? '[]'); } catch { return null; }
+  const first = Array.isArray(deps) && typeof deps[0] === 'string' ? deps[0] : null;
+  return first ? dbApi.getTask(first) ?? null : null;
+}
+
+/** Boot pass: hands the General every merge task still waiting for it that it
+ *  was never told about (see `handleGeneralMergeReady`). */
+export function presentGeneralMerges(): number {
+  let presented = 0;
+  for (const t of dbApi.listTasks('PENDING')) if (handleGeneralMergeReady(t.id)) presented++;
+  return presented;
+}
 
 /** Max times a task mission is asked whether it is finished. Past it the
  *  reaper takes over: asking forever would loop on an agent that answers in
@@ -2124,6 +2185,12 @@ export function startWake(): () => void {
       } catch (err) {
         console.error(`[wake] task_blocked handler error ${ev.taskId}: ${(err as Error).message}`);
       }
+    } else if (ev.kind === 'task_created') {
+      try {
+        handleGeneralMergeReady(ev.taskId);
+      } catch (err) {
+        console.error(`[wake] task_created handler error ${ev.taskId}: ${(err as Error).message}`);
+      }
     } else if (ev.kind === 'task_done') {
       try {
         handleTaskDone(ev.taskId);
@@ -2184,6 +2251,12 @@ export function startWake(): () => void {
     if (presented) console.log(`[wake] boot: ${presented} task(s) BLOCKED re-presented`);
   } catch (err) {
     console.error(`[wake] boot blocked-sweep error: ${(err as Error).message}`);
+  }
+  try {
+    const merges = presentGeneralMerges();
+    if (merges) console.log(`[wake] boot: ${merges} merge(s) waiting for the General presented`);
+  } catch (err) {
+    console.error(`[wake] boot General-merge sweep error: ${(err as Error).message}`);
   }
 
   // Reaper: continuously expire stale pending messages (live hygiene).

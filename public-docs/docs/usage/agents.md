@@ -207,6 +207,8 @@ One orchestrator receives what Timon says on its own: the wake recaps (a blocked
 
 A blocked task is reported to its orchestrator once, not again after a restart. A task you block yourself from the Kanban board is not reported at all: the decision is yours, so no orchestrator is woken to act on it.
 
+The General is also woken for its workers, without you asking it to check on them: when a worker it gave a task to has made no progress for 10 minutes while its turn is still running, and when a reviewed branch is ready for it to integrate. Each such message says what happened and what it should do next, and comes once, not again after a restart. A silent worker is reported at most three times; after that the stop of a hung turn, 45 minutes of silence by default, takes over.
+
 To give the seat to another orchestrator, for example one you created yourself, right-click its avatar in the chat card and choose **Set as main orchestrator**, or run `timon agent set-main <name>` in a terminal (a mission cannot run it: the choice is yours). It must have the orchestrator role, belong to no project and not be temporary; Timon says why when it is refused. The change takes effect for the next recap.
 
 The agent that holds the seat cannot be removed: designate another orchestrator first, then remove the old one.
