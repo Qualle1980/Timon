@@ -35,7 +35,10 @@
       "wordingProposed": "Voorgestelde formulering, nog aan geen taak getoond: {proposed}",
       "wordingCurrent": "Taken zien nu: {current}",
       "takeOver": "Overnemen",
-      "takeOverFailed": "Overnemen mislukt."
+      "takeOverFailed": "Overnemen mislukt.",
+      "dormantLine": "Voorkwam zijn fout {misses} keer niet, wordt niet meer getoond: {advice}",
+      "keepShowing": "Blijven tonen",
+      "keepFailed": "Behouden mislukt."
     }
   }
 }

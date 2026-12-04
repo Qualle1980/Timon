@@ -35,7 +35,10 @@
       "wordingProposed": "제안된 문구(아직 어떤 작업에도 표시되지 않음): {proposed}",
       "wordingCurrent": "현재 작업에 표시: {current}",
       "takeOver": "채택",
-      "takeOverFailed": "채택하지 못했습니다."
+      "takeOverFailed": "채택하지 못했습니다.",
+      "dormantLine": "오류를 {misses}번 막지 못해 더 이상 표시되지 않음: {advice}",
+      "keepShowing": "계속 표시",
+      "keepFailed": "유지하지 못했습니다."
     }
   }
 }

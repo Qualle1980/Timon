@@ -35,7 +35,10 @@
       "wordingProposed": "提案された文言（まだどのタスクにも表示されません）: {proposed}",
       "wordingCurrent": "現在タスクに表示: {current}",
       "takeOver": "採用",
-      "takeOverFailed": "採用できませんでした。"
+      "takeOverFailed": "採用できませんでした。",
+      "dormantLine": "{misses} 回エラーを防げなかったため、表示を停止: {advice}",
+      "keepShowing": "表示を続ける",
+      "keepFailed": "維持できませんでした。"
     }
   }
 }
