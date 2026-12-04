@@ -6,12 +6,14 @@
  * Once per calendar week (ISO week, local time). The week is claimed in a small record under the
  * Timon home BEFORE the pass runs, so a crash or a second daemon never runs it twice in a week; a
  * pass missed while the daemon was down runs once at the next start. Off unless
- * `TIMON_VAULT_DUPES_WEEKLY` is set.
+ * `TIMON_VAULT_DUPES_WEEKLY` is set. Folders named in `TIMON_VAULT_DUPES_SKIP` and notes whose
+ * front matter says `status: checkpoint` are not compared, and one note is in at most one proposal
+ * of a pass.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { VAULT_DIR } from './paths.js';
-import { settingBool } from './settings.js';
+import { settingBool, settingStr } from './settings.js';
 import { atomicWrite, configuredVaultRoot } from './vault.js';
 import { findVaultDuplicates } from './vault-dupes.js';
 import { proposeForCandidate } from './vault-dupe-proposals.js';
@@ -33,6 +35,11 @@ export function isoWeekKey(now: number): string {
   const firstThursday = new Date(thursday.getFullYear(), 0, 4);
   const week = 1 + Math.round(((thursday.getTime() - firstThursday.getTime()) / 86_400_000 - 3 + ((firstThursday.getDay() + 6) % 7)) / 7);
   return `${thursday.getFullYear()}-W${String(week).padStart(2, '0')}`;
+}
+
+/** `TIMON_VAULT_DUPES_SKIP`: vault-relative folders, separated by commas. */
+export function vaultDupeSkipPrefixes(): string[] {
+  return String(settingStr('TIMON_VAULT_DUPES_SKIP') ?? '').split(',');
 }
 
 function readRecord(): WeekRecord | null {
@@ -59,12 +66,21 @@ export function runVaultDupeWeek(now: number = Date.now(), cap: number = VAULT_D
 
   // A small vault is compared pair by pair; above 2,000 notes the scan keeps to its blocks (same
   // title, tag, link or folder) on its own, so the pass stays bounded.
-  const scan = findVaultDuplicates(root, { allPairs: true });
+  const scan = findVaultDuplicates(root, { allPairs: true, skipPrefixes: vaultDupeSkipPrefixes() });
   let proposed = 0;
+  // Candidates come strongest first, so the first proposal that takes a note is its best pair.
+  // A note already in a proposal of this pass is not offered again: three copies of one note make
+  // one card, not three, and the cap goes to other pairs.
+  const taken = new Set<string>();
   for (const candidate of scan.candidates) {
     if (proposed >= cap) break;
+    if (taken.has(candidate.a) || taken.has(candidate.b)) continue;
     try {
-      if (proposeForCandidate(root, candidate, VAULT_DUPE_PROPOSER)) proposed += 1;
+      if (proposeForCandidate(root, candidate, VAULT_DUPE_PROPOSER)) {
+        proposed += 1;
+        taken.add(candidate.a);
+        taken.add(candidate.b);
+      }
     } catch (err) {
       // One pair that cannot be proposed (a secret in it, a note too large) does not stop the rest.
       console.warn(`[vault-dupes] ${candidate.a} / ${candidate.b} not proposed: ${(err as Error).message}`);

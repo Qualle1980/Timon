@@ -316,6 +316,34 @@ test('folders the search skips are ignored', () => {
   assert.deepEqual(scan.candidates, []);
 });
 
+test('folders given as prefixes are skipped at their own depth only', () => {
+  const root = rootDir();
+  const text = matter('Visible', [], sequence(0, 30));
+  writeNote(root, 'keep/a.md', text);
+  writeNote(root, 'keep/b.md', text);
+  writeNote(root, 'gen/log/a.md', text);
+  writeNote(root, 'gen/log/deeper/b.md', text);
+  writeNote(root, 'gen/logbook/c.md', text);
+  writeNote(root, 'other/gen/log/d.md', text);
+  const scan = findVaultDuplicates(root, { skipPrefixes: ['gen\\log/', ' '] });
+  assert.equal(scan.notes, 4, 'gen/logbook and other/gen/log stay in');
+  const paths = new Set(scan.candidates.flatMap((pair) => [pair.a, pair.b]));
+  assert.ok(![...paths].some((rel) => rel.startsWith('gen/log/')));
+  assert.ok(paths.has('gen/logbook/c.md') && paths.has('other/gen/log/d.md'));
+});
+
+test('a note whose front matter says status: checkpoint is a snapshot and is not compared', () => {
+  const root = rootDir();
+  const snap = (body: string) => `---\nstatus: "Checkpoint"\ncomponent: work-state\n---\n${body}\n`;
+  writeNote(root, 's/one.md', snap(sequence(0, 30)));
+  writeNote(root, 's/two.md', snap(sequence(0, 30)));
+  writeNote(root, 's/three.md', snap(sequence(0, 29)));
+  writeNote(root, 'n/plain.md', `${sequence(0, 30)}\n`);
+  const scan = kinds(root);
+  assert.equal(scan.notes, 1);
+  assert.deepEqual(scan.candidates, []);
+});
+
 test('a link out of the vault is not read', (t) => {
   const outside = mkdtempSync(join(tmpdir(), 'timon-vault-dupes-outside-'));
   const text = matter('Visible', [], sequence(0, 30));

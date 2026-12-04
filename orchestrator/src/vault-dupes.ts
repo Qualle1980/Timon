@@ -80,6 +80,12 @@ export interface VaultDupeOptions {
    */
   allPairs?: boolean;
   skipDirs?: ReadonlySet<string>;
+  /**
+   * Vault-relative folders left out of the comparison, on top of `skipDirs`: `a/b` skips
+   * `a/b/...` but not `a/bc/...` or `x/a/b/...`. A backslash counts as `/`; letter case is
+   * compared as written, like the folder names of `skipDirs`.
+   */
+  skipPrefixes?: readonly string[];
   maxNotes?: number;
   maxNoteBytes?: number;
 }
@@ -125,7 +131,9 @@ export function findVaultDuplicates(root: string, opts: VaultDupeOptions = {}): 
   const loaded: NoteRec[] = [];
   let readFailures = 0;
   const dict = new Map<string, number>();
+  const prefixes = normalizeSkipPrefixes(opts.skipPrefixes ?? []);
   for (const file of walked.files) {
+    if (prefixes.some((prefix) => file.rel.startsWith(prefix))) continue;
     let bytes: Buffer;
     try {
       bytes = readFileSync(file.abs);
@@ -133,7 +141,8 @@ export function findVaultDuplicates(root: string, opts: VaultDupeOptions = {}): 
       readFailures += 1;
       continue;
     }
-    loaded.push(loadNote(file.rel, bytes, dict));
+    const note = loadNote(file.rel, bytes, dict);
+    if (note) loaded.push(note);
   }
 
   const rels = loaded.map((note) => note.rel);
@@ -188,9 +197,29 @@ function positiveInt(value: number | undefined, fallback: number): number {
   return Math.floor(value);
 }
 
-function loadNote(rel: string, bytes: Buffer, dict: Map<string, number>): NoteRec {
+/**
+ * Each folder as `a/b/`, so a match ends at a folder boundary. Empty entries and entries that
+ * would name the whole vault are dropped.
+ */
+export function normalizeSkipPrefixes(raw: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const entry of raw) {
+    const parts = entry.trim().replace(/\\/g, '/').split('/') // portability: vault keys always use / as the separator
+      .filter((part) => part !== '' && part !== '.');
+    if (parts.length === 0 || parts.includes('..')) continue;
+    out.add(`${parts.join('/')}/`);
+  }
+  return [...out];
+}
+
+/**
+ * Null for a checkpoint: a snapshot of work in progress repeats the one before it by design, so
+ * comparing snapshots only fills the week's proposals with pairs nobody needs to merge.
+ */
+function loadNote(rel: string, bytes: Buffer, dict: Map<string, number>): NoteRec | null {
   const text = bytes.toString('utf8');
   const meta = parseNoteMeta(rel, text);
+  if (meta.checkpoint) return null;
   const normalized = normalizeVaultBody(meta.body);
   const words = normalized ? normalized.split(' ') : [];
   const profile = wordProfile(words);
