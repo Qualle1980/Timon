@@ -62,13 +62,20 @@ const NPX_CHECKERS: ReadonlySet<string> = new Set(['tsc', 'eslint', 'vitest', 'j
  * Returns the reason, or null when someone has to decide.
  */
 export function envelopeAllows(toolName: string, input: unknown): EnvelopeReason | null {
-  // A person-only action stays with the person, whatever the context.
-  if (personOnlyReason(toolName, input) !== null) return null;
+  // A person-only action stays with the person, whatever the context. One exception:
+  // the fence directive itself tells the worker to delete a `repo` folder left in its
+  // slot before it clones (`fencedDirective`); Kreislauf test 3 put that card in front
+  // of the person on every start. Only that exact folder, relative to the slot root.
+  const personOnly = personOnlyReason(toolName, input);
+  if (personOnly !== null) {
+    const command = SHELL_TOOLS.has(toolName) ? commandOf(input) : null;
+    if (personOnly !== 'delete' || command === null || !onlySlotRepoDeletes(command)) return null;
+  }
   if (FILE_TOOLS.has(toolName)) return 'file-tool';
   if (!SHELL_TOOLS.has(toolName)) return null;
   const command = commandOf(input);
   if (command === null) return null;
-  return localCommand(command) ? 'local-command' : null;
+  return localCommand(command, personOnly === 'delete') ? 'local-command' : null;
 }
 
 function commandOf(input: unknown): string | null {
@@ -78,7 +85,7 @@ function commandOf(input: unknown): string | null {
 }
 
 /** Every segment of the command is a known local one. */
-export function localCommand(command: string): boolean {
+export function localCommand(command: string, slotRepoDeletes = false): boolean {
   // Substitutions and expansions run text this module cannot see.
   if (/\$\(|\$\{|`|<\(|>\(|%[A-Za-z_]|\/dev\/(tcp|udp)/.test(command)) return false;
   // Outside quotes, `( … )` is a PowerShell subexpression or a bash subshell, and
@@ -89,10 +96,28 @@ export function localCommand(command: string): boolean {
   if (/(^|[^&])&([^&]|$)/.test(flat)) return false;
   const segments = flat.split(/\r?\n+|&&|\|\||;|\|/).map((s) => s.trim()).filter((s) => s.length > 0);
   if (segments.length === 0) return false;
-  return segments.every(localSegment);
+  return segments.every((segment) => localSegment(segment, slotRepoDeletes));
 }
 
-function localSegment(segment: string): boolean {
+/** The slot's own clone folder, as the fence directive names it. */
+const SLOT_REPO = new Set(['repo', './repo', '.\\repo', 'repo/', 'repo\\']);
+
+/** A delete of the slot's `repo` folder and nothing else: `rm -rf repo`, `Remove-Item -Recurse -Force repo`. */
+function slotRepoDelete(segment: string): boolean {
+  const tokens = tokenize(segment);
+  const word = (tokens[0] ?? '').toLowerCase();
+  if (word !== 'rm' && word !== 'remove-item' && word !== 'rmdir' && word !== 'rd') return false;
+  const targets = tokens.slice(1).filter((t) => !t.startsWith('-') && !/^\/[sq]$/i.test(t));
+  return targets.length === 1 && SLOT_REPO.has(targets[0]!);
+}
+
+/** Every delete in the command is `slotRepoDelete`, and everything else is local. */
+function onlySlotRepoDeletes(command: string): boolean {
+  return localCommand(command, true);
+}
+
+function localSegment(segment: string, slotRepoDeletes = false): boolean {
+  if (slotRepoDeletes && slotRepoDelete(segment)) return true;
   // Redirections write inside the working copy; their target is not a command.
   const tokens = tokenize(segment.replace(/\d?>>?\s*("[^"]*"|'[^']*'|\S+)/g, ' '));
   const head = tokens[0];
@@ -122,6 +147,13 @@ function gitLocal(args: readonly string[]): boolean {
   const sub = args[0];
   // `git -c ...` and `git -C ...` change config or the repository: not judged here.
   if (sub === undefined || sub.startsWith('-')) return false;
+  // The fence directive's clone: from the slot's own bundle (`in/base.bundle`), never a URL.
+  if (sub === 'clone') {
+    const sources = args.slice(1).filter((a) => !a.startsWith('-'));
+    return args.some((a) => a === 'in/base.bundle' || a === 'in\\base.bundle')
+      && !args.some((a) => /:\/\/|^[\w.-]+@|^[a-z]:[\\/]|^\\\\/i.test(a))
+      && sources.length >= 2;
+  }
   if (sub === 'branch') {
     // Listing and showing only: `--show-current`, `-a`, `--list`, nothing that creates,
     // renames or deletes a branch.
