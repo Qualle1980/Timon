@@ -281,7 +281,9 @@ test('employee mission token reads its own kanban and closes its own task, but w
     bearer: adaToken,
     body: { type: 'report', title: 'ada report' },
   });
-  assert.equal(notify.status, 201, JSON.stringify(notify.json));
+  // Allowed, but a worker's notice goes to the General, not to the person (Ahmad, 04/12/2026).
+  assert.equal(notify.status, 202, JSON.stringify(notify.json));
+  assert.deepEqual(notify.json, { routed_to: 'general' });
 });
 
 test('employee mission token closes only the task it runs, and none of the other Kanban writes (TODO #787)', async () => {

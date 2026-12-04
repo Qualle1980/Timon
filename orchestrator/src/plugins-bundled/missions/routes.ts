@@ -33,7 +33,7 @@ import { MISSION_ORIGIN_FILTERS, isMissionOriginFilter } from '../../mission-ori
 import { parseTimeBound } from '../../mission-search.js';
 import { APPROVAL_SCOPES } from '../../backends/types.js';
 import { personOnlyReason } from '../../general/person-only.js';
-import { decideAsGeneral, DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, pendingPermissionSummary, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
+import { decideAsGeneral, generalFor, DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, pendingPermissionSummary, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
 import { decideAccess } from '../terminal-web/access.js';
 import { queryPersonOk } from '../general/routes.js';
 import { resolve } from '../../settings.js';
@@ -337,6 +337,26 @@ export function personWrote(req: Pick<Request, 'auth'>, origin: UserEventOrigin 
   return req.auth ? isPersonAuth(req.auth) : anonymousCallerIsPerson(config());
 }
 
+/**
+ * Ahmad, 04/12/2026: the person never instructs a worker directly, as a president
+ * speaks to the general and never to a soldier: an instruction for a worker goes to
+ * the General, which checks it and passes it on. So a person's message into a worker
+ * mission (`generalFor`) is refused with the way to the General; the General's own
+ * messages (mission tokens) and the person's answers to cards are other routes.
+ * Answers 403 and returns true when it refused.
+ */
+function refusePersonToWorker(req: Request, res: Response, missionId: string, origin: UserEventOrigin | null): boolean {
+  if (!personWrote(req, origin)) return false;
+  const general = generalFor(missionId);
+  if (!general) return false;
+  res.status(403).json({
+    ...apiError('worker_through_general', `workers take instructions only from the General: write to ${general.agent} instead`, { agent: general.agent }),
+    general_agent: general.agent,
+    general_mission_id: general.missionId,
+  });
+  return true;
+}
+
 /** What `POST /api/missions/:id/steer` takes: an instruction, and the images
  *  pasted with it (the same shape as a follow-up's). */
 const SteerBodySchema = z.object({
@@ -418,6 +438,7 @@ async function spawnOrContinueSession(req: Request, res: Response): Promise<void
   const { images, attachments, pasted, voiceContext } = parsed.data;
   const input = parsed.data.mission ?? parsed.data.input ?? '';
   const origin = agentCallerOrigin(req);
+  if (refusePersonToWorker(req, res, open.id, origin)) return;
   const outcome = await sendMissionTurn(open, { input, images, attachments, pasted, voiceContext }, origin);
   if (outcome.status >= 300) {
     res.status(outcome.status).json(outcome.body);
@@ -1366,6 +1387,7 @@ export function registerRoutes(
       return;
     }
     const origin = agentCallerOrigin(req);
+    if (refusePersonToWorker(req, res, m.id, origin)) return;
     const person = personWrote(req, origin);
     // A relaunch this person's follow-up causes is attended (`isUnattendedLaunch`),
     // decided for this call only — not for later automated turns of the mission.
@@ -1388,6 +1410,7 @@ export function registerRoutes(
       res.status(400).json(apiError('steer_self', 'a mission cannot redirect its own turn: act on the instruction instead'));
       return;
     }
+    if (refusePersonToWorker(req, res, owned.id, agentCallerOrigin(req))) return;
     const parsed = SteerBodySchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json(apiError('steer_input_invalid', 'input (non-empty string, 20000 characters at most) required'));

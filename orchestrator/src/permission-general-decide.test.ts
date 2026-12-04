@@ -227,3 +227,37 @@ test('route: only a mission token reaches it; the person-only /resolve stays clo
     server.close();
   }
 });
+
+test('route: a person cannot write to a worker, only to the General (Ahmad: a president never orders a soldier)', async () => {
+  const { general, worker } = delegated();
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    const mission = req.header('X-Test-Mission');
+    req.auth = mission
+      ? { kind: 'api-token', user: null, actorId: 'u-owner', isSuperadmin: false, missionId: mission, permissions: [] } as unknown as typeof req.auth
+      : { kind: 'session', user: { id: 'u-person' }, isSuperadmin: true } as unknown as typeof req.auth;
+    next();
+  });
+  registerRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (path: string, headers: Record<string, string>, body: unknown) =>
+    fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  try {
+    for (const path of [`/api/agents/${worker}/send`, `/api/missions/${worker}/steer`]) {
+      const r = await post(path, {}, { input: 'do it differently' });
+      assert.equal(r.status, 403, path);
+      const body = await r.json() as { code?: string; general_agent?: string; general_mission_id?: string };
+      assert.equal(body.code, 'worker_through_general', path);
+      assert.equal(body.general_agent, GENERAL);
+      assert.equal(body.general_mission_id, general, 'the app can open the General\'s conversation');
+    }
+    const fromGeneral = await post(`/api/agents/${worker}/send`, { 'X-Test-Mission': general }, { input: 'fix the test' });
+    const generalBody = await fromGeneral.json() as { code?: string };
+    assert.notEqual(generalBody.code, 'worker_through_general', 'the General still instructs its worker');
+  } finally {
+    server.close();
+  }
+});
