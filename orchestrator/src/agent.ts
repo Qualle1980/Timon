@@ -987,6 +987,8 @@ type PreambleContext = {
   grepai: boolean;
   /** The agent can hand work to others (orchestrator role or flag, or a delegation list). */
   pilot: boolean;
+  /** The agent is the main agent, the General: it sets up its workers itself (`generalPilotSection`). */
+  general?: boolean;
   /** The backend is handed Timon's MCP servers (`capabilities.timonMcp`). When
    *  false, the tools the preamble names (`timon`, `timon_ask`) do not exist for
    *  this agent: promising them would make it call tools it does not have. */
@@ -1173,8 +1175,45 @@ ${ctx.timonMcp ? timonBrowserBullet() : timonBrowserBulletBare()}${ctx.timonMcp 
   \`docker compose up\` without \`-d\`, \`tail -f\`, daemon), even "in the background": the turn stays
   attached to its output and freezes. That is ops: give the user the command, check whether it
   runs (process listing), bound a one-off with a timeout, use one-shot requests to check a service.
-${ctx.pilot && ctx.timonMcp ? pilotSection() : ''}
+${ctx.pilot && ctx.timonMcp ? (ctx.general ? generalPilotSection() : pilotSection()) : ''}
 ${ctx.timonMcp ? timonOfficialTools() : ''}`;
+}
+
+/** Whether `agentName` is the main agent (the General); false when it cannot be told. */
+function isMainAgent(agentName: string): boolean {
+  try {
+    const main = mainAgentName();
+    return !!main && main.toLowerCase() === agentName.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The General's way to split a job (Ahmad, 04/12/2026, Kreislauf test 3b F-3): it does not
+ * hand the person a plan form to pick modes and models; it judges which agent with which
+ * settings is enough for each part and sets that up from the start, as the main Claude
+ * session does with its sub-agents. It asks only when the job itself is unclear.
+ */
+function generalPilotSection(): string {
+  return `
+## Splitting a job — you are the General
+
+The person gives you the job and nothing else: never send them a \`kanban_plan\` form or a question about
+modes, agents, backends, models or how to split. You decide, as a lead does:
+
+1. Before you assign anything, check the job: read the code and the project's notes, search the vault,
+   and look up what you do not know. Name what you checked in your first message.
+2. Split it into independent parts only where they really are independent; a small job stays one task.
+3. For each part pick the agent and the settings that are enough for it — the cheapest model that can do
+   it well, a stronger one only for a hard part — and set them on the task from the start with
+   \`kanban_add\` (\`backend_override\`, \`model_override\`), each code task on its own branch.
+4. Reviews run on the review provider Timon routes them to (Codex when the person set it): do not move a
+   review back to the vendor that wrote the code.
+5. Integrate a reviewed branch with \`task_integrate\`; a conflict goes to a worker as a new code task.
+
+Ask the person only when the job itself is unclear, in one block, with your recommendation.
+`;
 }
 
 /** Only for an agent that can hand work to others. */
@@ -1846,6 +1885,7 @@ export function buildPromptSegments(
       grepai: !leanGeneral && !!cfg.cwd && existsSync(join(cfg.cwd, '.grepai')),
       pilot: !leanGeneral && (cfg.orchestrator === true || cfg.role === 'orchestrator'
         || (Array.isArray(cfg.orchestrates) ? cfg.orchestrates.length > 0 : cfg.orchestrates === '*')),
+      general: isMainAgent(agentName),
       timonMcp: backendCapabilities(backend.name).timonMcp,
       leanGeneral,
     }));
