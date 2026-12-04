@@ -6,6 +6,7 @@
     "lessons_not_person": "Seule la personne connectée peut lire ce qui a été appris.",
     "lessons_bad_pattern": "Cet identifiant de motif n'est pas valide.",
     "lessons_no_wording": "Aucune formulation n'attend sur ce motif.",
+    "lessons_not_quiet": "Cette règle n'est pas en sommeil.",
     "archive_person_only": "Seule une personne connectée peut archiver une mission. L'archive appartient à ce compte.",
     "archive_body_invalid": "Cette requête attend un corps vide.",
     "briefing_failed": "Le briefing n'a pas pu être fait.",

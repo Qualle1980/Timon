@@ -6,6 +6,7 @@
     "lessons_not_person": "Only the signed-in person can read what was learned.",
     "lessons_bad_pattern": "This pattern id is not valid.",
     "lessons_no_wording": "No wording is waiting on this pattern.",
+    "lessons_not_quiet": "This rule is not resting.",
     "archive_person_only": "Only a signed-in person can archive a mission. The archive belongs to that account.",
     "archive_body_invalid": "This request needs an empty body.",
     "briefing_failed": "The briefing could not be made.",
