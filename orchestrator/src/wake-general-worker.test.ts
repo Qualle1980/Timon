@@ -1,0 +1,119 @@
+/**
+ * The General is woken by its workers' state, not left waiting (Kreislauf test 2,
+ * 04/12/2026, finding E3: "I wait, their answers come by themselves" while its
+ * workers hung). Two signals had no path to it: a worker that stopped making
+ * progress mid-turn, and a reviewed branch waiting for the General to integrate.
+ * The worker's liveness is injected: no CLI runs here.
+ */
+import { createTestAccount } from '../tests/helpers/accounts.js';
+import './test-home.js';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+
+const { dbApi, generalStore } = await import('./db.js');
+const {
+  noticeStalledGeneralWorkers,
+  STALL_NOTICE_MS, MAX_STALL_NOTICES_PER_MISSION,
+} = await import('./wake.js');
+
+/** No agent of these names exists: a wake flush never spawns a CLI. */
+const GENERAL = 'gw-general';
+const WORKER = 'gw-worker';
+const owner = createTestAccount(dbApi, { email: 'general-wake@example.com', name: 'Owner', passwordHash: 'x', isSuperadmin: true });
+generalStore.ensureInstance({ id: 'g-wake', ownerUserId: owner.id, agentName: GENERAL, now: Date.now() });
+
+type Payload = { kind?: string; task_id?: string; wake_reason?: string; mission_id?: string; title?: string; body?: string };
+
+function recaps(taskId: string, agent = GENERAL) {
+  return dbApi.listInbox(agent, { limit: 500 })
+    .map((m) => ({ row: m, p: JSON.parse(m.payload) as Payload }))
+    .filter(({ p }) => p.kind === 'wake_recap' && p.task_id === taskId);
+}
+
+/** A General mission, created before it is linked: once linked, a task naming it
+ *  as creator needs a plan step (P13 §2.1), which these tests do not exercise. */
+function generalMission(): { id: string; link: () => void } {
+  const id = randomUUID();
+  dbApi.createMission(id, GENERAL, 'general conversation', undefined, owner.id);
+  return { id, link: () => generalStore.linkGeneralMission({ generalId: 'g-wake', missionId: id, now: Date.now() }) };
+}
+
+/** A task delegated by `creator`, running in a live worker mission. */
+function runningTask(creator: string, title: string): { taskId: string; missionId: string } {
+  const taskId = randomUUID();
+  const missionId = randomUUID();
+  dbApi.createTask(taskId, title, WORKER, { type: 'code', creatorMissionId: creator, ownerUserId: owner.id });
+  dbApi.createMission(missionId, WORKER, title, undefined, owner.id);
+  dbApi.setMissionLineage(missionId, { parentAgent: GENERAL, parentMissionId: creator, taskId });
+  dbApi.assignTaskMission(taskId, missionId);
+  dbApi.updateTaskStatus(taskId, 'IN_PROGRESS');
+  return { taskId, missionId };
+}
+
+const never = () => false;
+const silentSince = (missionId: string, at: number, turnActive = true) =>
+  (id: string) => (id === missionId ? { turnActive, lastActivityAt: at } : null);
+
+test('a worker silent mid-turn wakes its General once, in its own mission, saying what to do (wrong: nothing ever told the General)', () => {
+  const g = generalMission();
+  const { taskId, missionId } = runningTask(g.id, 'stall: hangs on a test');
+  g.link();
+  const now = Date.now();
+  const told = noticeStalledGeneralWorkers(now, silentSince(missionId, now - STALL_NOTICE_MS - 60_000), never);
+  assert.equal(told, 1);
+  const [recap] = recaps(taskId);
+  assert.ok(recap, 'the General has a recap for the silent worker');
+  assert.equal(recap.row.to_mission, g.id, 'delivered into the General mission that delegated the task');
+  assert.equal(recap.p.wake_reason, 'stalled');
+  assert.equal(recap.p.mission_id, missionId);
+  assert.match(recap.p.body ?? '', /no progress for 11 min/);
+  assert.match(recap.p.body ?? '', /What to do now/);
+  assert.match(recap.p.body ?? '', /Do not wait for it to report back by itself/);
+});
+
+test('the same silence is told once, across sweeps and a restart (wrong: a wake every 30 s sweep)', () => {
+  const g = generalMission();
+  const { taskId, missionId } = runningTask(g.id, 'stall: told once');
+  g.link();
+  const silentAt = Date.now() - STALL_NOTICE_MS - 60_000;
+  noticeStalledGeneralWorkers(Date.now(), silentSince(missionId, silentAt), never);
+  // The next sweeps, and a daemon restart: the memory is the inbox row, nothing in memory.
+  noticeStalledGeneralWorkers(Date.now() + 30_000, silentSince(missionId, silentAt), never);
+  noticeStalledGeneralWorkers(Date.now() + 60_000, silentSince(missionId, silentAt), never);
+  assert.equal(recaps(taskId).length, 1);
+});
+
+test('a worker that moves then goes silent again is told again, up to the cap (wrong: an endless hint loop)', () => {
+  const g = generalMission();
+  const { taskId, missionId } = runningTask(g.id, 'stall: relapses');
+  g.link();
+  for (let i = 0; i < MAX_STALL_NOTICES_PER_MISSION + 2; i++) {
+    // It did something after the last recap, then nothing for longer than the threshold.
+    const movedAt = Date.now() + 1;
+    noticeStalledGeneralWorkers(movedAt + STALL_NOTICE_MS + 60_000, silentSince(missionId, movedAt), never);
+  }
+  assert.equal(recaps(taskId).length, MAX_STALL_NOTICES_PER_MISSION);
+});
+
+test('what is not a stall reaches nobody (wrong: the watchdog cries wolf)', () => {
+  const g = generalMission();
+  const working = runningTask(g.id, 'stall: still working');
+  const idle = runningTask(g.id, 'stall: turn over');
+  const permission = runningTask(g.id, 'stall: waits on a card');
+  const dead = runningTask(g.id, 'stall: no process');
+  g.link();
+  const orchestrator = randomUUID();
+  dbApi.createMission(orchestrator, GENERAL, 'ordinary orchestrator chat', undefined, owner.id);
+  const notGeneral = runningTask(orchestrator, 'stall: not the General\'s');
+  const now = Date.now();
+  const old = now - STALL_NOTICE_MS - 60_000;
+  const liveness = (id: string) => {
+    if (id === working.missionId) return { turnActive: true, lastActivityAt: now - 60_000 };
+    if (id === idle.missionId) return { turnActive: false, lastActivityAt: old };
+    if (id === permission.missionId || id === notGeneral.missionId) return { turnActive: true, lastActivityAt: old };
+    return null; // `dead`: its death goes through the interruption path
+  };
+  noticeStalledGeneralWorkers(now, liveness, (id) => id === permission.missionId);
+  for (const t of [working, idle, permission, dead, notGeneral]) assert.equal(recaps(t.taskId).length, 0, t.taskId);
+});

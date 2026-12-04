@@ -29,6 +29,9 @@ import { composePrompt } from './prompt-presentation.js';
  *                           trigger a DONE wake (legacy unchanged).
  *   - `mission_complete`  → safety net for end-of-batch only, and therefore a no-op
  *                           in the nominal case (`isGroupNotified` already set).
+ *   - silent worker       → `noticeStalledGeneralWorkers` on the recurring sweep:
+ *                           a worker the General delegated to has stopped making
+ *                           progress mid-turn.
  *
  * Routing by mission (2026-07-28) — FIRST RULE:
  *   A message that carries a `to_mission` is delivered IN THAT MISSION, not in
@@ -72,7 +75,7 @@ import { clearLaunchDeferral, recordLaunchDeferral } from './launch-deferrals.js
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { bus, type BusEvent } from './bus.js';
-import { CRASH_LOOP_HARD_CEILING, MAX_SYSTEM_REQUEUES, dbApi, type TaskRow, type AgentMessageRow, type MissionRow, type IntegrationRow, type IntegrationNotice } from './db.js';
+import { CRASH_LOOP_HARD_CEILING, MAX_SYSTEM_REQUEUES, dbApi, generalStore, type TaskRow, type AgentMessageRow, type MissionRow, type IntegrationRow, type IntegrationNotice } from './db.js';
 import { diedOfSystemCause } from './crash-loop.js';
 import { isRequeueableInterruption, requeueBackoffMs, toInterruptionReason } from './interruption.js';
 import { presentInboxDigest, isUrgentReturn, returnPayloadOf, type ReturnPayload } from './wake-digest.js';
@@ -88,6 +91,8 @@ import {
   isAutonomousMission,
   MissionStoppedError,
   isRunning,
+  missionHasPendingPermission,
+  missionLiveness,
   isResumableBackend,
   isResumableBackendName,
   respawnWithResume,
@@ -237,6 +242,10 @@ function enqueueRecap(
   body: string,
   taskId: string | null,
   ownerUserId?: string | null,
+  /** `toMission`: the mission that must read it when the source alone cannot
+   *  name it (a task that never ran). `fields`: extra payload keys, the durable
+   *  memory a watchdog reads back (`wakeRecapHistory`). */
+  more: { toMission?: string | null; fields?: Record<string, string> } = {},
 ): void {
   const src = fromMission && dbApi.getMission(fromMission) ? fromMission : ensureWakeSystemMission();
   dbApi.enqueueMessage({
@@ -246,8 +255,9 @@ function enqueueRecap(
     ownerUserId: ownerUserId ?? undefined,
     fromAgent: WAKE_SENDER,
     toAgent,
+    toMission: more.toMission ?? null,
     kind: 'notification',
-    payload: JSON.stringify({ kind: 'wake_recap', title, body, task_id: taskId }),
+    payload: JSON.stringify({ ...more.fields, kind: 'wake_recap', title, body, task_id: taskId }),
   });
 }
 
@@ -1518,6 +1528,86 @@ export function handleMissionTurnComplete(missionId: string, status: 'completed'
   // the bus handler, as for a task return.
 }
 
+/** A worker the General delegated to, whose turn has been silent this long, is
+ *  reported to the General. Well under the hung reap (45 min by default): the
+ *  General can still help before the turn is killed. */
+export const STALL_NOTICE_MS = 10 * 60_000;
+/** Stall notices per worker mission. Past it the hung reap and the person take
+ *  over: a worker that goes silent again after every hint is not helped by a
+ *  fourth one. */
+export const MAX_STALL_NOTICES_PER_MISSION = 3;
+
+/** The General mission that delegated this task, or null when a General did not. */
+function generalPilotOf(task: TaskRow): MissionRow | null {
+  const creator = task.creator_mission_id;
+  if (!creator || !generalStore.isGeneralMission(creator)) return null;
+  return dbApi.getMission(creator) ?? null;
+}
+
+type Liveness = (missionId: string) => { turnActive: boolean; lastActivityAt: number } | null;
+
+/**
+ * Tells the General about a worker that has stopped making progress (Kreislauf
+ * test 2, 04/12/2026: the General said "I wait, their answers come by
+ * themselves" while its workers hung, and nothing ever woke it for that).
+ *
+ * Read on every recurring sweep. A worker counts as stalled when its process
+ * is alive, its turn is still running, and nothing came from it (output, tool
+ * progress, event) for `STALL_NOTICE_MS`. Left out on purpose:
+ *   - no live process: its death goes through the interruption path (requeue,
+ *     then a "Task blocked" recap at the cap);
+ *   - turn over with the task open: the closure question and the idle reap
+ *     handle it;
+ *   - a turn waiting on a permission card: that wait has its own route.
+ *
+ * Once per silence, durably: the recap carries `wake_reason` and the worker's
+ * mission, and a new one is written only if the worker did something after the
+ * last one (`wakeRecapHistory`), so neither a restart nor the next sweep doubles
+ * it. Returns how many workers it reported. Liveness is injectable for tests.
+ */
+export function noticeStalledGeneralWorkers(
+  now: number = Date.now(),
+  liveness: Liveness = missionLiveness,
+  waitsOnPermission: (missionId: string) => boolean = missionHasPendingPermission,
+): number {
+  let told = 0;
+  for (const task of dbApi.listTasks('IN_PROGRESS')) {
+    const missionId = task.mission_id;
+    if (!missionId || isMirrorTask(task)) continue;
+    const general = generalPilotOf(task);
+    if (!general) continue;
+    const live = liveness(missionId);
+    if (!live?.turnActive) continue;
+    const silentMs = now - live.lastActivityAt;
+    if (silentMs < STALL_NOTICE_MS || waitsOnPermission(missionId)) continue;
+    const history = dbApi.wakeRecapHistory(WAKE_SENDER, task.id, 'stalled', missionId);
+    if (history.lastAt !== null && history.lastAt >= live.lastActivityAt) continue;
+    if (history.count >= MAX_STALL_NOTICES_PER_MISSION) continue;
+    const minutes = Math.round(silentMs / 60_000);
+    const body = [
+      `Worker SILENT: \`${task.agent_name}\` on task \`${task.id}\` (type \`${task.type}\`) has made no progress for ${minutes} min.`,
+      `Title: ${task.title}`,
+      `Its turn is still running, but nothing came from it: no output, no tool progress, no event.`,
+      `Worker mission: \`${missionId}\``,
+      task.branch_name ? `Branch: \`${task.branch_name}\` (base \`${task.base_branch ?? 'main'}\`)` : '',
+      ``,
+      `What to do now: look at its last events (mission_status). If it is stuck, send it a hint`,
+      `(mission_send), or stop it (mission_kill) and requeue the task, on another agent or backend if`,
+      `the same one would hang again. If it is legitimately busy (a long test run), leave it: you are`,
+      `told once per silence. Do not wait for it to report back by itself.`,
+    ].filter(Boolean).join('\n');
+    enqueueRecap(general.agent_name, missionId, `Worker silent: ${task.title}`, body, task.id, task.owner_user_id, {
+      toMission: general.id,
+      fields: { wake_reason: 'stalled', mission_id: missionId },
+    });
+    scheduleWake(general.agent_name);
+    console.log(`[wake] task ${task.id}: worker ${missionId.slice(0, 8)} silent ${minutes} min → General ${general.id.slice(0, 8)} told`);
+    told++;
+  }
+  return told;
+}
+
+
 /** Max times a task mission is asked whether it is finished. Past it the
  *  reaper takes over: asking forever would loop on an agent that answers in
  *  prose every time. */
@@ -2116,6 +2206,8 @@ export function startWake(): () => void {
   const sweeper = setInterval(() => {
     try { reconcileRequestReplies(false, isStopping); }
     catch (err) { console.error(`[wake] request reconciliation failed: ${(err as Error).message}`); }
+    try { noticeStalledGeneralWorkers(); }
+    catch (err) { console.error(`[wake] stall watchdog failed: ${(err as Error).message}`); }
     sweepInboxes('recurring sweep');
   }, SWEEP_INTERVAL_MS());
 
