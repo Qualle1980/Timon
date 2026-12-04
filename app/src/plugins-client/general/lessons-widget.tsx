@@ -17,6 +17,9 @@ export type LessonRuleLine = { advice: string; count: number; lastSeen: number }
 /** A model's wording that no task is shown until the person takes it over. */
 export type LessonWordingLine = { id: string; current: string; proposed: string; count: number; rule: boolean };
 
+/** A rule that did not prevent its error twice, shown to no task until the person keeps it. */
+export type LessonDormantLine = { id: string; advice: string; misses: number; since: number };
+
 export type LessonSummary = {
   enabled: boolean;
   lessons: number;
@@ -30,7 +33,16 @@ export type LessonSummary = {
   recentRules: LessonRuleLine[];
   /** Absent from a daemon older than the confirmation step: read as none. */
   awaitingWording?: LessonWordingLine[];
+  /** Absent from a daemon older than quiet rules: read as none. */
+  dormantRules?: LessonDormantLine[];
 };
+
+function isDormant(value: unknown): value is LessonDormantLine {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.id === 'string' && typeof row.advice === 'string'
+    && typeof row.misses === 'number' && typeof row.since === 'number';
+}
 
 const POLL_MS = 60_000;
 
@@ -55,7 +67,8 @@ function isSummary(value: unknown): value is LessonSummary {
     && numbers.every((key) => typeof row[key] === 'number')
     && Array.isArray(row.recentRules)
     && row.recentRules.every(isRule)
-    && (row.awaitingWording === undefined || (Array.isArray(row.awaitingWording) && row.awaitingWording.every(isWording)));
+    && (row.awaitingWording === undefined || (Array.isArray(row.awaitingWording) && row.awaitingWording.every(isWording)))
+    && (row.dormantRules === undefined || (Array.isArray(row.dormantRules) && row.dormantRules.every(isDormant)));
 }
 
 /** Nothing stored yet: a zero table would look like made-up content. */
@@ -66,19 +79,23 @@ export function lessonsAreEmpty(summary: LessonSummary): boolean {
     && summary.queued === 0
     && summary.modelCallsToday === 0
     && summary.recentRules.length === 0
-    && (summary.awaitingWording ?? []).length === 0;
+    && (summary.awaitingWording ?? []).length === 0
+    && (summary.dormantRules ?? []).length === 0;
 }
 
 function day(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = false }: {
+export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = false, onKeep, keepFailed = false }: {
   summary: LessonSummary | null;
   failed: boolean;
   /** Takes a waiting wording over. Without it the wording is shown, with no button. */
   onTakeOver?: (id: string) => void;
   takeOverFailed?: boolean;
+  /** Keeps showing a quiet rule. Without it the rule is listed, with no button. */
+  onKeep?: (id: string) => void;
+  keepFailed?: boolean;
 }) {
   if (failed && !summary) {
     return <p className="px-1 py-3 text-center text-[11px] text-destructive">{t('cockpit.lessons.unreadable')}</p>;
@@ -127,6 +144,23 @@ export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = fal
       {takeOverFailed ? (
         <li className="px-1 text-[11px] text-destructive">{t('cockpit.lessons.takeOverFailed')}</li>
       ) : null}
+      {(summary.dormantRules ?? []).map((rule) => (
+        <li key={rule.id} className="flex flex-col gap-1 rounded-xl bg-muted/60 px-3 py-2 text-[12px]">
+          <span>{t('cockpit.lessons.dormantLine', { misses: rule.misses, advice: rule.advice })}</span>
+          {onKeep ? (
+            <button
+              type="button"
+              className="self-start rounded-lg bg-primary/10 px-2 py-1 text-[11px] font-medium hover:bg-primary/20"
+              onClick={() => { onKeep(rule.id); }}
+            >
+              {t('cockpit.lessons.keepShowing')}
+            </button>
+          ) : null}
+        </li>
+      ))}
+      {keepFailed ? (
+        <li className="px-1 text-[11px] text-destructive">{t('cockpit.lessons.keepFailed')}</li>
+      ) : null}
     </ul>
   );
 }
@@ -160,6 +194,15 @@ export function LessonsWidget({ handle, className }: WidgetProps) {
     await read();
   }, [read]);
 
+  const [keepFailed, setKeepFailed] = useState(false);
+  const keep = useCallback(async (id: string) => {
+    try {
+      const res = await fetch(`/api/ui/lessons/patterns/${encodeURIComponent(id)}/keep`, { method: 'POST' });
+      setKeepFailed(!res.ok);
+    } catch { setKeepFailed(true); }
+    await read();
+  }, [read]);
+
   return (
     <Tile
       title={t('cockpit.lessons.title')}
@@ -172,6 +215,8 @@ export function LessonsWidget({ handle, className }: WidgetProps) {
         failed={failed}
         onTakeOver={(id) => { void takeOver(id); }}
         takeOverFailed={takeOverFailed}
+        onKeep={(id) => { void keep(id); }}
+        keepFailed={keepFailed}
       />
     </Tile>
   );

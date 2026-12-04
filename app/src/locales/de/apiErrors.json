@@ -6,6 +6,7 @@
     "lessons_not_person": "Nur die angemeldete Person kann lesen, was gelernt wurde.",
     "lessons_bad_pattern": "Diese Muster-Kennung ist ungültig.",
     "lessons_no_wording": "Für dieses Muster wartet kein Wortlaut.",
+    "lessons_not_quiet": "Diese Regel ruht nicht.",
     "archive_person_only": "Nur eine angemeldete Person kann eine Mission archivieren. Das Archiv gehört zu diesem Konto.",
     "archive_body_invalid": "Diese Anfrage braucht einen leeren Inhalt.",
     "briefing_failed": "Das Briefing konnte nicht erstellt werden.",

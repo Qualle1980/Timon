@@ -35,7 +35,10 @@
       "wordingProposed": "Redacción propuesta, aún no se muestra a ninguna tarea: {proposed}",
       "wordingCurrent": "Las tareas ven hoy: {current}",
       "takeOver": "Adoptar",
-      "takeOverFailed": "No se pudo adoptar."
+      "takeOverFailed": "No se pudo adoptar.",
+      "dormantLine": "No evitó su error {misses} veces, ya no se muestra: {advice}",
+      "keepShowing": "Seguir mostrando",
+      "keepFailed": "No se pudo mantener."
     }
   }
 }

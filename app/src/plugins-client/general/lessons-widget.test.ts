@@ -78,3 +78,11 @@ test('a waiting wording shows both texts and a take-over button only when the pa
   assert.doesNotMatch(html(waiting), />Take over</, 'no handler, no button');
   assert.doesNotMatch(html(summary({ awaitingWording: [{ id: 'p1', current: 'a', proposed: 'b', count: 1, rule: false }] })), /Nothing learned yet/);
 });
+
+test('a quiet rule says why it is no longer shown, with a keep button only when the panel can keep it', () => {
+  const quiet = summary({ rules: 1, dormantRules: [{ id: 'q1', advice: 'Build in CI', misses: 2, since: 1 }] });
+  const text = renderToStaticMarkup(React.createElement(LessonsPanel, { summary: quiet, failed: false, onKeep: () => {} }));
+  assert.match(text, /Did not prevent its error 2 times, no longer shown: Build in CI/);
+  assert.match(text, />Keep showing</);
+  assert.doesNotMatch(html(quiet), />Keep showing</, 'no handler, no button');
+});

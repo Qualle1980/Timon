@@ -71,7 +71,10 @@
       "wordingProposed": "Vorgeschlagener Wortlaut, noch für keine Aufgabe sichtbar: {proposed}",
       "wordingCurrent": "Aufgaben sehen heute: {current}",
       "takeOver": "Übernehmen",
-      "takeOverFailed": "Übernehmen fehlgeschlagen."
+      "takeOverFailed": "Übernehmen fehlgeschlagen.",
+      "dormantLine": "Hat seinen Fehler {misses}-mal nicht verhindert, wird nicht mehr gezeigt: {advice}",
+      "keepShowing": "Weiter zeigen",
+      "keepFailed": "Weiter zeigen fehlgeschlagen."
     }
   }
 }

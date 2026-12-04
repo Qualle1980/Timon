@@ -35,7 +35,10 @@
       "wordingProposed": "Proponowane brzmienie, jeszcze niepokazywane żadnemu zadaniu: {proposed}",
       "wordingCurrent": "Zadania widzą teraz: {current}",
       "takeOver": "Przejmij",
-      "takeOverFailed": "Nie udało się przejąć."
+      "takeOverFailed": "Nie udało się przejąć.",
+      "dormantLine": "Nie zapobiegła swojemu błędowi {misses} razy, nie jest już pokazywana: {advice}",
+      "keepShowing": "Pokazuj dalej",
+      "keepFailed": "Nie udało się zachować."
     }
   }
 }
