@@ -62,6 +62,8 @@ import { integrateMergeMessage } from './worktree.js';
 import { branchWork, correctionUnchanged, outsideGit, reviewBinding, taskRepo } from './code-gate.js';
 import { hookOutcome, observe, runFieldsOf } from './supervision/hooks.js';
 import { noteReviewFindingSafely } from './lessons.js';
+import { GENERAL_LANDING, generalIntegrates } from './general-integrate.js';
+import { mainAgentName } from './main-agent.js';
 
 const exec = execFileHost;
 const MAX_ITERATIONS = 3;
@@ -420,7 +422,10 @@ async function spawnMergeTask(review: TaskRow): Promise<void> {
   // Sane default: the project's merge role (roles.json) or the {slug}.merger
   // convention seeded on the fly; falls back on the root's agent only if the
   // slug cannot be found (the root's cwd is the project root for the seed).
-  const merger = roleAgentForProject(project, cwdOfTask(root), 'merge', root) ?? root.agent_name;
+  // With the worker fence on, only the General integrates (04/12/2026): the merge is
+  // its own and waits for its `task_integrate`, no worker mission is started for it.
+  const general = generalIntegrates() ? mainAgentName() : null;
+  const merger = general ?? roleAgentForProject(project, cwdOfTask(root), 'merge', root) ?? root.agent_name;
 
   const branch = root.branch_name ?? review.branch_name ?? '?';
   // Known base only: a null stays null so the dispatcher's fallback is the one
@@ -471,9 +476,18 @@ async function spawnMergeTask(review: TaskRow): Promise<void> {
     groupId: root.group_id,
     creatorMissionId: root.creator_mission_id,
     parentTaskId: review.id,
+    ...(general ? { landing: GENERAL_LANDING } : {}),
   });
-  console.log(`[verification] review ${review.id} pass → merge ${mergeId} (merger=${merger})`);
+  console.log(`[verification] review ${review.id} pass → merge ${mergeId} (merger=${merger}${general ? ', integrated by the General' : ''})`);
   const created = dbApi.getTask(mergeId);
+  if (general) {
+    notifyUser(
+      `Ready to integrate: ${root.title}`,
+      `Review passed: branch ${branch} is ready to go into ${base}. Integrate it with task_integrate ${mergeId}.`,
+      { taskId: mergeId, type: 'action_required' },
+    );
+    return;
+  }
   if (created) warnSandboxCascadeAhead(created);
 }
 

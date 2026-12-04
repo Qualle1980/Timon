@@ -64,6 +64,58 @@ export async function landStaged(o: {
   return finishOk(o, moved.worktreeUpdated);
 }
 
+export type MergeInTempResult =
+  | { ok: true; baseSha: string; mergeSha: string }
+  | { ok: false; code: 'conflict' | 'git_failed'; reason: string; files?: string[] };
+
+/**
+ * Merges `branch` into the current tip of `base` with `--no-ff`, in a
+ * temporary worktree on a detached HEAD: neither the base nor any checkout of
+ * the person moves here (the caller moves the base after, by compare-and-swap
+ * on `baseSha`). A conflict is aborted and named, never resolved. The
+ * temporary worktree is removed on every path; the merge commit stays in the
+ * repository's objects for the caller to land.
+ */
+export async function mergeBranchInTemp(o: {
+  repo: string;
+  base: string;
+  branch: string;
+  tempPath: string;
+  message: string;
+}): Promise<MergeInTempResult> {
+  const baseSha = await revParse(o.repo, `refs/heads/${o.base}`);
+  if (!baseSha) return { ok: false, code: 'git_failed', reason: `the base branch ${o.base} does not exist` };
+  if (!(await revParse(o.repo, `refs/heads/${o.branch}`))) {
+    return { ok: false, code: 'git_failed', reason: `the task branch ${o.branch} does not exist` };
+  }
+  // Leftovers of a run cut short would make `worktree add` refuse the path.
+  await landGit(['worktree', 'remove', '--force', o.tempPath], o.repo);
+  await landGit(['worktree', 'prune'], o.repo);
+  const added = await landGit(['worktree', 'add', '-q', '--detach', o.tempPath, baseSha], o.repo);
+  if (added.code !== 0) return { ok: false, code: 'git_failed', reason: firstLine(added.stderr) || 'the integration worktree could not be created' };
+  try {
+    // A repository with no identity of its own still gets a merge commit.
+    const email = await landGit(['config', 'user.email'], o.tempPath);
+    const identity = email.code === 0 && email.stdout.trim() !== '' ? [] : ['user.name=Timon', 'user.email=timon@localhost'];
+    const merge = await landGit(['merge', '--no-ff', '--no-edit', '-m', o.message, `refs/heads/${o.branch}`], o.tempPath, identity);
+    if (merge.code !== 0) {
+      const unmerged = await landGit(['diff', '--name-only', '--diff-filter=U'], o.tempPath);
+      const files = unmerged.stdout.split(/\r?\n/).map((f) => f.trim()).filter(Boolean);
+      await landGit(['merge', '--abort'], o.tempPath);
+      if (files.length > 0) {
+        return { ok: false, code: 'conflict', reason: `${o.branch} conflicts with ${o.base} in ${files.slice(0, 10).join(', ')}`, files };
+      }
+      return { ok: false, code: 'git_failed', reason: firstLine(merge.stderr) || firstLine(merge.stdout) || 'merge failed' };
+    }
+    const mergeSha = await revParse(o.tempPath, 'HEAD');
+    if (!mergeSha) return { ok: false, code: 'git_failed', reason: 'the merge commit cannot be read' };
+    return { ok: true, baseSha, mergeSha };
+  } finally {
+    await landGit(['worktree', 'remove', '--force', o.tempPath], o.repo);
+    await landGit(['worktree', 'prune'], o.repo);
+  }
+}
+
 export type MoveResult =
   | { ok: true; worktreeUpdated: boolean }
   | { ok: false; code: 'base_moved' | 'ref_failed' | 'checkout_dirty'; reason: string; retry: 'resubmit' | 'again' };

@@ -81,6 +81,7 @@ import { seriesLlmChoice } from './series-service.js';
 import { autoCloseEvidence } from './task-close-evidence.js';
 import { fencedDirective, fencedStartApplies, forgetFencedStart, prepareFencedStart, windowsFenceOn, type FencedStart } from './fenced-landing.js';
 import { landingHolds } from './task-landings.js';
+import { awaitsGeneral } from './general-integrate.js';
 
 /** Max number of Kanban tasks dispatched IN PARALLEL (bound on
  *  countInProgress, dispatched tasks only). Configurable via
@@ -1646,7 +1647,7 @@ export function noteHeldBackTasks(adm: ReturnType<typeof canSpawnMission>): void
     if (!adm.refusal) return;
     const held: TaskRow[] = [];
     for (const task of dbApi.listPendingReady()) {
-      if (isMirrorTask(task) || !depsGate(task).ok) continue;
+      if (isMirrorTask(task) || awaitsGeneral(task) || !depsGate(task).ok) continue;
       held.push(task);
     }
     for (const task of held) {
@@ -1738,6 +1739,8 @@ async function dispatch(): Promise<void> {
     // already leaves it out (`listPendingReady`); this is the guard that holds
     // if another source of candidates ever feeds the loop.
     if (isMirrorTask(task)) continue;
+    // The General integrates this one itself (`task_integrate`): no mission is started for it.
+    if (awaitsGeneral(task)) continue;
     // MERGE LOCK: only one merger at a time per repo. Merges all
     // converge onto the same `main`; two in parallel means two agents
     // stepping on each other while integrating, and one ends up

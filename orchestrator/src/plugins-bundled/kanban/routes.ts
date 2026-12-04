@@ -61,6 +61,8 @@ import { withLandingBranchLock } from '../../landing-lock.js';
 import { windowsFenceOn } from '../../fenced-landing.js';
 import { pumpLandings } from '../../landing-pump.js';
 import { landingOf, submitResult } from '../../task-landings.js';
+import { integrateTaskBranch } from '../../general-integrate.js';
+import { mainAgentName } from '../../main-agent.js';
 
 /** `:id` of a series route, resolved by the shared rule (`series-service.ts`). */
 function resolveSeriesParam(req: express.Request): string | null {
@@ -1620,6 +1622,45 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     }
     auditRequest(req, 'task.mark_merged', `${task.id} ${sha}`);
     res.json({ task: scope.getTask(task.id), verified: found === 'contained' });
+  });
+
+  /**
+   * The General integrates a reviewed task branch into its base
+   * (`general-integrate.ts`). Who may: the main agent's own mission (the
+   * General), a signed-in person with `kanban:write`, or the operator's daemon
+   * token (CLI). Any other mission is refused: a worker never moves the base.
+   */
+  app.post('/api/tasks/:id/integrate', async (req, res) => {
+    const auth = requireAuth(req, res);
+    if (!auth) return;
+    if (isMissionAuth(auth)) {
+      const mission = dbApi.getMission(auth.missionId!);
+      const general = mainAgentName();
+      if (!mission || !general || mission.agent_name.toLowerCase() !== general.toLowerCase()) {
+        forbidden(req, res, {
+          kind: 'denied',
+          reason: 'only the General integrates a task branch into its base',
+          hint: 'A worker submits its result; the General integrates it once the review passed.',
+        });
+        return;
+      }
+    } else if (rejectIfDenied(req, res, 'kanban:write')) {
+      return;
+    }
+    const params = z.object({ id: z.string().min(1).max(255).regex(/^[A-Za-z0-9_-]+$/) }).safeParse(req.params);
+    if (!params.success) { res.status(400).json(apiError('task_invalid', 'Invalid task identifier.')); return; }
+    const visible = scopedDb(viewerFromRequest(req)).getTask(params.data.id);
+    if (!visible) { res.status(404).json(apiError('task_not_found', 'Task not found.')); return; }
+    try {
+      const result = await integrateTaskBranch(visible.id);
+      if (!result.ok) { res.status(result.status).json(apiError(result.code, result.reason)); return; }
+      auditRequest(req, 'task.integrate', `${visible.id} ${result.sha}`);
+      res.json({ task: dbApi.getTask(visible.id), sha: result.sha, base: result.base, branch: result.branch });
+    } catch (err) {
+      // Not echoed: an unexpected failure may quote a path of this machine.
+      console.error(`[kanban] integrating ${visible.id} failed: ${(err as Error).message}`);
+      if (!res.headersSent) res.status(500).json(apiError('integrate_failed', 'The task branch could not be integrated.'));
+    }
   });
 
   /**
