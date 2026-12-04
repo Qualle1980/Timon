@@ -17,7 +17,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useChatRail } from '@/components/chat/chat-rails';
-import { effectiveProject, useBoardProject } from '@/lib/board-project';
+import { resolveBoardProject, useBoardScope } from '@/lib/board-project';
 import { t } from '@/lib/i18n';
 import { sharedGet } from '@/lib/shared-read';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
@@ -38,6 +38,7 @@ function lireChoix(): string | null {
 
 export function ProjectTodoWidget(props: WidgetProps & { realtime: ClientRealtime }) {
   const chat = useChatRail();
+  const board = useBoardScope();
   const [choix, setChoix] = useState<string | null>(null);
   const [projets, setProjets] = useState<Projet[]>([]);
 
@@ -45,13 +46,15 @@ export function ProjectTodoWidget(props: WidgetProps & { realtime: ClientRealtim
   // reading it during the first client render would make hydration diverge.
   useEffect(() => { setChoix(lireChoix()); }, []);
 
-  // The context wins over the manual choice — in a chat, the conversation's
-  // project is the only right answer. The focused board comes next.
-  const contexte = effectiveProject(chat?.slug, useBoardProject(), null);
-  const slug = contexte ?? choix;
+  // A chat with a project wins; on `/general` the board's focus (or "All
+  // projects") wins over this widget's own pick; elsewhere the person picks.
+  const chatSlug = chat?.slug ?? null;
+  const decided = chatSlug !== null || board.kind !== 'off';
+  const boardAll = board.kind === 'all' && !chatSlug;
+  const slug = boardAll ? null : (resolveBoardProject(chatSlug, board, choix) as string | null);
 
   useEffect(() => {
-    if (contexte) return;
+    if (decided) return;
     let vivant = true;
     void (async () => {
       try {
@@ -63,10 +66,10 @@ export function ProjectTodoWidget(props: WidgetProps & { realtime: ClientRealtim
       }
     })();
     return () => { vivant = false; };
-  }, [contexte]);
+  }, [decided]);
 
   const selecteur = useMemo(() => {
-    if (contexte) return null;
+    if (decided) return null;
     return (
       <select
         value={choix ?? ''}
@@ -85,7 +88,19 @@ export function ProjectTodoWidget(props: WidgetProps & { realtime: ClientRealtim
         ))}
       </select>
     );
-  }, [contexte, choix, projets]);
+  }, [decided, choix, projets]);
+
+  // "All projects" on the board: the whole notebook (project name on each
+  // row), same as the all-projects TO DO widget — not an empty "choose".
+  if (boardAll) {
+    return (
+      <ProjectTodoTile
+        {...props}
+        scope={{ kind: 'all' }}
+        titre={t('projectTodo.titleAll')}
+      />
+    );
+  }
 
   return (
     <ProjectTodoTile

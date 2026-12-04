@@ -7,7 +7,7 @@ import { useChatRail } from '@/components/chat/chat-rails';
 import { t } from '@/lib/i18n';
 import { chatHref } from '@/lib/chat-island-params';
 import { ALL_FILTER } from '@/lib/kanban-filters';
-import { effectiveProject, useBoardProject } from '@/lib/board-project';
+import { resolveBoardProject, useBoardScope } from '@/lib/board-project';
 import { filterQueueByProject, readQueueRailProject, writeQueueRailProject } from '@/lib/queue-rail-filter';
 import { sharedGet } from '@/lib/shared-read';
 import { useEffect, useMemo, useState } from 'react';
@@ -66,14 +66,13 @@ export function QueueRail({ handle, className }: WidgetProps) {
   const [choice, setChoice] = useState<string>(ALL_FILTER);
   const catalog = useBackendCatalog();
 
-  // In a chat, the conversation's project decides; elsewhere (the Agents page,
-  // the cockpit) no single project is in context, so the rail lists them all
-  // unless the user picks one. Same split as the Project TO DO widget. The
-  // `/general` board focused on a project decides between the two.
+  // In a chat, the conversation's project decides; on `/general` the board's
+  // project (or "All projects") wins over this rail's own remembered pick;
+  // elsewhere the person picks. Same split as Project TO DO / Pull requests.
   const chatSlug = useChatRail()?.slug ?? null;
-  const boardSlug = useBoardProject();
-  const slug = effectiveProject(chatSlug, boardSlug, choice);
-  const decided = chatSlug ?? boardSlug;
+  const board = useBoardScope();
+  const slug = resolveBoardProject(chatSlug, board, choice) ?? ALL_FILTER;
+  const decided = chatSlug !== null || board.kind !== 'off';
 
   // Read after mount: `localStorage` does not exist during server rendering.
   useEffect(() => { setChoice(readQueueRailProject(machineScopedStorage(window.localStorage))); }, []);

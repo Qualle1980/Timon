@@ -85,6 +85,7 @@ import { useProviderAccess } from '@/hooks/use-me';
 import { useAfterConversation } from '@/lib/load-priority';
 import { agentGitId, useGit } from '@/lib/git-store';
 import { projectSlugOf } from '@/lib/project-slug';
+import { composerShowsBranch } from '@/components/chat/composer-branch';
 import { GitBranchPicker } from '@/plugins-client/git/git-branch-picker';
 import { COMPOSER_MAX_HEIGHT, observeTextareaWidth } from '@/lib/textarea-autosize';
 import { canRecallPrompt, isTextareaWrapped, usePromptHistory } from '@/lib/prompt-history';
@@ -1026,9 +1027,12 @@ function ComposerHeader({
   const later = useAfterConversation();
   // Same derivation as the chat's Git widget: the picker reads its keys.
   const gitSlug = projectSlugOf(agent.project, agent.name);
+  // A project-less agent (the General) has no project repository: its cwd
+  // branch ("detached HEAD · home") is meaningless, so the strip stays off.
+  const showBranch = appearance.showBranch && composerShowsBranch(gitSlug);
   // Read with the project: the picker must know whether the agent's folder
   // is that project's repository before it offers to switch its branches.
-  const g = useGit('agent', gitOn && later ? agentGitId(agent.name, gitSlug) : null).data;
+  const g = useGit('agent', gitOn && later && showBranch ? agentGitId(agent.name, gitSlug) : null).data;
 
   return (
     <div className={cn(!compact && !narrow && 'mx-auto max-w-[calc(var(--chat-col,780px)+48px)]')}>
@@ -1053,7 +1057,7 @@ function ComposerHeader({
             * edited. The same switches stay in the topbar's Customize
             * interface menu. */}
           <ChatAppearanceButton compact={compact} />
-          {appearance.showBranch && g && (
+          {showBranch && g && (
             <GitBranchPicker slug={gitSlug} info={g} cwd={agent.cwd} compact={compact} />
           )}
           <TerminalButton cwd={cwd} agent={agent} small />
