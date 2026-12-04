@@ -121,7 +121,8 @@ export function learnedSkillsDirective(task: TaskRow, now: number = Date.now()):
  * The directive for a mission one agent delegates to another (`mission-delegation.ts`), or the
  * empty string. A mission has no task type: a skill fits when it was learned in the project of the
  * agent that runs the mission and from the family of the mission's title (its first line when the
- * delegation names none). The same switches, checks and bounds as for a task.
+ * delegation names none). An agent whose project cannot be resolved gets nothing. The same
+ * switches, checks and bounds as for a task.
  */
 export function missionLearnedSkillsDirective(
   agentName: string,
@@ -133,8 +134,11 @@ export function missionLearnedSkillsDirective(
     if (!hintsEnabled()) return '';
     const heading = title?.trim() || mission.split(/\r?\n/).find((line) => line.trim() !== '') || '';
     let cfg: AgentConfig | null = null;
-    try { cfg = loadConfig(agentName); } catch { /* no project then */ }
-    return directiveFor({ type: null, project: taskProjectSlug({}, cfg), title: heading }, now);
+    try { cfg = loadConfig(agentName); } catch { /* unknown agent: no project known */ }
+    const project = taskProjectSlug({}, cfg);
+    // An unresolved project is not a deliberate "no project": without a known scope, no guidance.
+    if (!project) return '';
+    return directiveFor({ type: null, project, title: heading }, now);
   } catch (err) {
     console.error(`[learned-skills] no guidance for a mission of ${agentName}: ${(err as Error).message}`);
     return '';

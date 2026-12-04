@@ -174,6 +174,12 @@ test('another family, project, a draft, expired, changed, secret, or unknown age
   reset();
   skill(GUIDE);
   assert.equal(missionLearnedSkillsDirective('no-such-hints-agent', MISSION, 'fix(ci): unknown agent'), '');
+
+  // A project that cannot be resolved is not "no project": a skill learned without a project
+  // must not reach a mission whose agent has no known project either.
+  reset();
+  skill(GUIDE, { project: null });
+  assert.equal(missionLearnedSkillsDirective('no-such-hints-agent', MISSION, 'fix(ci): unknown scope'), '');
 });
 
 test('both switches are needed; with either off the directive is empty', () => {
