@@ -9,7 +9,7 @@
  * testing it without opening the SQLite database.
  */
 
-export type Verdict = 'pass' | 'changes_requested' | 'unknown';
+export type Verdict = 'pass' | 'changes_requested' | 'cannot_review' | 'unknown';
 export type ParsedReview = { verdict: Verdict; feedback: string | null };
 
 /** Normalises a verdict token, tolerating the common synonyms a
@@ -25,6 +25,7 @@ function normalizeVerdict(raw: unknown): Verdict {
   ) {
     return 'changes_requested';
   }
+  if (v === 'cannot_review' || v === 'not_reviewable' || v === 'could_not_review') return 'cannot_review';
   return 'unknown';
 }
 
@@ -97,10 +98,13 @@ export function parseReviewVerdict(comment: string | null): ParsedReview {
   //    inline in a JSON, even truncated, as long as the key survives).
   // `"?` before the separator tolerates the JSON key form `"verdict":` (closing
   // quote between the word and the `:`) as much as the free form `verdict:`.
-  const m = /verdict\s*"?\s*[:=]\s*"?(pass|approved?|lgtm|ok|changes[ _-]?requested|requests?[ _-]?changes|needs[ _-]?changes|changes[ _-]?needed|rejected?)"?/i.exec(comment);
+  const m = /verdict\s*"?\s*[:=]\s*"?(pass|approved?|lgtm|ok|changes[ _-]?requested|requests?[ _-]?changes|needs[ _-]?changes|changes[ _-]?needed|rejected?|cannot[ _-]?review|not[ _-]?reviewable|could[ _-]?not[ _-]?review)"?/i.exec(comment);
   if (m) {
     const v = normalizeVerdict(m[1]);
-    if (v === 'pass') return { verdict: 'pass', feedback: null };
+    if (v === 'pass') return passUnlessSevere(comment, trimmed);
+    // The reviewer could not reach the commit or run its checks: a fact about its
+    // environment, never about the code (cycle test 3c, 04/12/2026).
+    if (v === 'cannot_review') return { verdict: 'cannot_review', feedback: trimmed };
     if (v === 'changes_requested') {
       const fbMatch = /suggested[ _-]?fixes\s*[:=]\s*([\s\S]+?)(?:\n\s*\n|$)/i.exec(comment);
       return {
@@ -115,7 +119,8 @@ export function parseReviewVerdict(comment: string | null): ParsedReview {
     try {
       const j = JSON.parse(trimmed) as { verdict?: unknown };
       const v = normalizeVerdict(j.verdict);
-      if (v === 'pass') return { verdict: 'pass', feedback: null };
+      if (v === 'pass') return passUnlessSevere(comment, trimmed);
+      if (v === 'cannot_review') return { verdict: 'cannot_review', feedback: trimmed };
       if (v === 'changes_requested') {
         return { verdict: 'changes_requested', feedback: extractJsonFeedback(comment) ?? trimmed };
       }
@@ -123,4 +128,50 @@ export function parseReviewVerdict(comment: string | null): ParsedReview {
   }
 
   return { verdict: 'unknown', feedback: null };
+}
+
+/** A `pass` that still names a critical or high finding is not one: the coder answers it first. */
+function passUnlessSevere(comment: string, trimmed: string): ParsedReview {
+  if (hasSevereFinding(comment)) {
+    return { verdict: 'changes_requested', feedback: extractJsonFeedback(comment) ?? trimmed };
+  }
+  return { verdict: 'pass', feedback: null };
+}
+
+/** One check a reviewer reports having run, and how it ended. */
+export type CheckResult = { name: string; result: 'pass' | 'fail' | 'not-run' };
+
+/** The `checks:` lines of a review comment, one check per line: `checks: npm test -> pass`. */
+export function parseChecks(comment: string | null): CheckResult[] {
+  const out: CheckResult[] = [];
+  for (const line of (comment ?? '').split(/\r?\n/)) {
+    const m = /^\s*checks?\s*:\s*(.+?)\s*(?:->|\u2192|=>)\s*(pass(?:ed)?|fail(?:ed)?|not[ _-]?run)\b/i.exec(line);
+    if (!m) continue;
+    const word = m[2]!.toLowerCase();
+    const result: CheckResult['result'] = word.startsWith('pass') ? 'pass' : word.startsWith('fail') ? 'fail' : 'not-run';
+    out.push({ name: m[1]!.slice(0, 200), result });
+  }
+  return out;
+}
+
+/** Whether the review names at least one check that passed and none that failed. */
+export function reviewRanChecks(comment: string | null): boolean {
+  const checks = parseChecks(comment);
+  return checks.some((c) => c.result === 'pass') && !checks.some((c) => c.result === 'fail');
+}
+
+/** Whether the optional JSON of a review names a finding of severity critical or high. */
+export function hasSevereFinding(comment: string | null): boolean {
+  const start = (comment ?? '').indexOf('{');
+  if (start < 0) return false;
+  const text = (comment as string).slice(start);
+  for (const candidate of [text, repairTruncatedJson(text)]) {
+    if (!candidate) continue;
+    try {
+      const j = JSON.parse(candidate) as { findings?: unknown };
+      return Array.isArray(j.findings) && j.findings.some((f) =>
+        typeof f === 'object' && f !== null && /^(critical|high)$/i.test(String((f as { severity?: unknown }).severity ?? '')));
+    } catch { /* the repaired variant, then nothing */ }
+  }
+  return false;
 }

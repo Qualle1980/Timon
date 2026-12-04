@@ -906,7 +906,7 @@ Tasks (Kanban backlog):
                    [--allow "Bash(timon:*),Read(/tmp/*)"]
   timon task done <id> [--comment TEXT | --comment-file PATH | --comment-stdin] [--merged-sha SHA] [--summary TEXT]
   timon task block <id> --reason TEXT
-  timon task mark-as-done [id] --comment TEXT|--comment-file PATH|--comment-stdin [--verdict pass|changes_requested] [--merged-sha SHA] [--summary TEXT]
+  timon task mark-as-done [id] --comment TEXT|--comment-file PATH|--comment-stdin [--verdict pass|changes_requested|cannot_review] [--merged-sha SHA] [--summary TEXT]
                                                closes THE current mission's task (no id to copy)
   timon task mark-merged <id> --sha SHA [--comment TEXT]
                                                branch merged outside Timon: records its merge commit
@@ -2392,7 +2392,7 @@ async function cmdTaskMarkAsDone(argv) {
   const summary = takeFlag(argv, 'summary');
   if (!comment) {
     process.stderr.write('usage: timon task mark-as-done [id] --comment TEXT | --comment-file PATH | --comment-stdin\n' +
-      '       [--verdict pass|changes_requested] [--merged-sha SHA] [--summary TEXT]\n');
+      '       [--verdict pass|changes_requested|cannot_review] [--merged-sha SHA] [--summary TEXT]\n');
     process.exit(64);
   }
   const body = { outcome: 'done', comment };

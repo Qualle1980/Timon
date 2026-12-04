@@ -372,11 +372,13 @@ const TOOLS = [
         },
         verdict: {
           type: 'string',
-          enum: ['pass', 'changes_requested'],
+          enum: ['pass', 'changes_requested', 'cannot_review'],
           description:
             'Review verdict, for a `review` task only. Rendered as the first ' +
             'line of the comment, in clear text, which is what drives the ' +
-            'chain (pass → merge, changes_requested → the coder is respawned).',
+            'chain (pass → merge, changes_requested → the coder is respawned, ' +
+            'cannot_review → the review is held for the pilot: you could not ' +
+            'reach the commit or run a check, which says nothing about the code).',
         },
         merged_sha: {
           type: 'string',

@@ -17,6 +17,20 @@ import { moduleActive } from './kernel/module-state.js';
 import { isMirrorTask } from './task-mirror.js';
 import { sandboxCascadeNotice } from './sandbox-cascade.js';
 import { daemonMessage, decodeDaemonMessage, withDaemonMessageBody, type DaemonMessage } from './daemon-message.js';
+import { config } from './config/load.js';
+import { mainAgentName } from './main-agent.js';
+
+/**
+ * `generalIntegrates()` (general-integrate.ts) read without importing it: that module pulls in
+ * the Windows landing, which this one must not load. The worker fence is on and a main agent sits.
+ */
+function generalSeatedOverFence(): boolean {
+  try {
+    return config().host.isolation.windows.enabled === true && mainAgentName() !== null;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Outcome of a Web Push fan-out, returned to the caller so that it can REASON
@@ -285,9 +299,14 @@ export function startNotificationResolver(): () => void {
       const reasonCode = task && !cascade && ev.reason === task.blocked_reason
         ? decodeDaemonMessage(task.blocked_reason_code)
         : null;
+      // With the General integrating, a blocked work task is the General's to sort out first: the
+      // wake loop hands it the same reason. The card stays in the list, without the urgent mark
+      // (cycle test 3c, 04/12/2026: a review blocked on its slot rang the person). A blocked merge
+      // stays urgent: it comes after the person's yes.
+      const forGeneral = generalSeatedOverFence() && task !== undefined && task.type !== 'merge';
       createNotification({
         type: 'alert',
-        urgent: true,
+        urgent: !forGeneral,
         title: shortTitle !== null ? `Task blocked: ${shortTitle}` : `Task blocked (${ev.taskId.slice(0, 8)})`,
         body: [ev.reason, cascade].filter(Boolean).join('\n\n') || null,
         message: withDaemonMessageBody(

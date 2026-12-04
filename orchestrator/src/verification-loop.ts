@@ -56,7 +56,7 @@ import { inheritedLlm, resolveRoleAgent } from './agent-seed.js';
 import { notifyUser } from './notify.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { warnSandboxCascadeAhead } from './sandbox-cascade.js';
-import { parseReviewVerdict } from './review-verdict.js';
+import { parseReviewVerdict, reviewRanChecks } from './review-verdict.js';
 import { execFileHost } from './host/index.js';
 import { integrateMergeMessage } from './worktree.js';
 import { branchWork, correctionUnchanged, outsideGit, reviewBinding, taskRepo } from './code-gate.js';
@@ -392,10 +392,14 @@ async function handleCodeDoneUnlocked(task: TaskRow): Promise<void> {
     '```',
     `verdict: pass`,
     '```',
-    `or \`verdict: changes_requested\`. The JSON details below are optional (the verdict does NOT depend on them):`,
+    `or \`verdict: changes_requested\` (only for findings in the code), or \`verdict: cannot_review\` when you could not`,
+    `reach the commit, the repository or a tool you need (one line saying what was missing; this starts no repair round).`,
+    `Name every check you ran on its own line, with its result: \`checks: <command or what you read> -> pass | fail | not-run\`.`,
+    `A \`pass\` needs at least one check that passed and none that failed.`,
+    `The JSON details below are optional (the verdict does NOT depend on them); a finding may carry a severity:`,
     '```json',
     `{`,
-    `  "findings": ["finding 1", "finding 2"],`,
+    `  "findings": [{"severity": "critical|high|medium|low", "file": "path", "evidence": "what you saw", "fix": "what to change"}],`,
     `  "suggested_fixes": "actionable instructions for the coder if changes_requested, otherwise empty"`,
     `}`,
     '```',
@@ -559,7 +563,32 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
     return;
   }
   const parsed = parseReviewVerdict(task.done_comment);
+  if (parsed.verdict === 'cannot_review') {
+    // The reviewer could not reach the commit or run the checks: that says nothing about the
+    // code (cycle test 3c, 04/12/2026: a review asked for changes because the commit was not in
+    // its slot, which started an empty repair round and an urgent alert). No repair iteration:
+    // the review goes BLOCKED, and the pilot is woken through task_blocked and decides.
+    const excerpt = (task.done_comment ?? '').slice(0, 300);
+    console.warn(`[verification] review ${task.id} could not run → BLOCKED (its environment, no iteration)`);
+    dbApi.updateTaskStatus(task.id, 'BLOCKED', {
+      blockedReason: `The review could not run (its environment, not the code): ${excerpt}. Fix what it was missing, then set the review back to PENDING.`,
+      blockedReasonCode: daemonMessage('review_could_not_run', { excerpt: excerpt || 'none' }),
+      doneComment: task.done_comment,
+    });
+    return;
+  }
   if (parsed.verdict === 'pass') {
+    // With the General integrating, a pass must name a check that ran: a reviewer that could
+    // not run anything and still wrote `pass` would let unproven code reach the merge card.
+    if (generalIntegrates() && !reviewRanChecks(task.done_comment)) {
+      console.warn(`[verification] review ${task.id} passed without a check that ran → BLOCKED`);
+      dbApi.updateTaskStatus(task.id, 'BLOCKED', {
+        blockedReason: 'The review passed without naming a check it ran and its result (a line "checks: <check> -> pass"). Run the review again.',
+        blockedReasonCode: daemonMessage('review_pass_without_checks', {}),
+        doneComment: task.done_comment,
+      });
+      return;
+    }
     await spawnMergeTask(task);
     return;
   }

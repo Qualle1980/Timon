@@ -1534,10 +1534,10 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       res.status(400).json(apiError('task_comment_required', 'comment is required to mark a task as done'));
       return;
     }
-    let verdict: 'pass' | 'changes_requested' | null = null;
+    let verdict: 'pass' | 'changes_requested' | 'cannot_review' | null = null;
     if (body.verdict !== undefined && body.verdict !== null) {
-      if (body.verdict !== 'pass' && body.verdict !== 'changes_requested') {
-        res.status(400).json(apiError('task_verdict_invalid', `invalid verdict "${String(body.verdict)}" (expected: pass | changes_requested)`));
+      if (body.verdict !== 'pass' && body.verdict !== 'changes_requested' && body.verdict !== 'cannot_review') {
+        res.status(400).json(apiError('task_verdict_invalid', `invalid verdict "${String(body.verdict)}" (expected: pass | changes_requested | cannot_review)`));
         return;
       }
       verdict = body.verdict;

@@ -37,7 +37,8 @@ const { startDispatcher } = await import('./dispatcher.js');
 const { WORKTREES_ROOT } = await import('./worktree.js');
 
 const GENERAL = 'Jarvis';
-const PASS_COMMENT = 'verdict: pass\n\n```json\n{"findings": [], "suggested_fixes": ""}\n```';
+// A pass names a check that ran (`review-verdict.ts` reviewRanChecks): without one the General is not handed the merge.
+const PASS_COMMENT = 'verdict: pass\nchecks: npm test -> pass\n\n```json\n{"findings": [], "suggested_fixes": ""}\n```';
 
 function fence(on: boolean): void {
   const cfg = config();
