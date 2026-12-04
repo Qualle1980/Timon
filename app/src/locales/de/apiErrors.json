@@ -11,6 +11,7 @@
     "lessons_skill_invalid": "Eine gelernte Fertigkeit braucht einen Text mit höchstens 16.000 Zeichen, und die Freigabe braucht die Prüfsumme des gelesenen Texts.",
     "lessons_skill_forbidden_metadata": "Eine gelernte Fertigkeit ist reine Anleitung: kein Vorspann, kein allowed-tools und kein Befehl beim Laden.",
     "lessons_skill_digest_mismatch": "Der Text dieser gelernten Fertigkeit hat sich geändert, seit du ihn gelesen hast. Lies ihn erneut und gib dann frei, was du gelesen hast.",
+    "lessons_skill_limit": "Höchstens fünf gelernte Fertigkeiten können gleichzeitig aktiv sein. Nimm zuerst eine Freigabe zurück und gib dann diese frei.",
     "archive_person_only": "Nur eine angemeldete Person kann eine Mission archivieren. Das Archiv gehört zu diesem Konto.",
     "archive_body_invalid": "Diese Anfrage braucht einen leeren Inhalt.",
     "briefing_failed": "Das Briefing konnte nicht erstellt werden.",

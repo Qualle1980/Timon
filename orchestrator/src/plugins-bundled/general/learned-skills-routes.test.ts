@@ -137,3 +137,28 @@ test('a signed-in person lists, approves by digest, rewrites and revokes', async
   assert.equal((revoked.body.skill as Body).approved, false);
   assert.equal(loadApprovedLearnedSkill(ID), null);
 });
+
+test('a sixth active learned skill is refused with lessons_skill_limit', async () => {
+  const person = dbApi.getActiveSuperadmin()!;
+  const cookie = issueSessionToken();
+  dbApi.createSession({ tokenHash: hashSessionToken(cookie), userId: person.id, expiresAt: Date.now() + 600_000 });
+  const headers = { cookie: `${SESSION_COOKIE}=${cookie}`, 'sec-fetch-site': 'same-origin' };
+  const now = Date.now();
+  for (let n = 1; n <= 5; n += 1) {
+    const content = `# Active ${n}\n\nStep one.\n`;
+    db.prepare(
+      `INSERT INTO learned_skill_candidates
+         (id, group_key, task_type, project, family, sources, content, approved_digest, approved_by, approved_at, created_at, updated_at)
+       VALUES (?, ?, 'code', 'p', 'fix(ci)', '[]', ?, ?, ?, ?, 1, 1)`,
+    ).run(`learned-active00000${n}`, JSON.stringify(['code', `p-${n}`, 'fix(ci)']), content, learnedSkillDigest(content), person.id, now);
+  }
+  const list = await call('GET', '/api/lessons/skills', headers);
+  const statuses = (list.body.skills as Array<Record<string, unknown>>).map((s) => s.status);
+  assert.equal(statuses.filter((s) => s === 'approved').length, 5);
+
+  const draft = (list.body.skills as Array<Record<string, unknown>>).find((s) => s.id === ID)!;
+  const refused = await call('POST', `/api/lessons/skills/${ID}/approve`, headers, { digest: draft.digest });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, 'lessons_skill_limit');
+  assert.equal(loadApprovedLearnedSkill(ID), null);
+});
