@@ -359,6 +359,10 @@
       "label": "Bekannte Fehler im Auftrag eines Workers",
       "description": "Bevor ein Worker eine Aufgabe beginnt, fügt Timon die aufgezeichneten Fehler in die erste Nachricht der Aufgabe ein, als Hinweise markiert: jede Regel (ein mindestens zweimal aufgezeichneter oder von einer Person korrigierter Fehler, egal in welchem Projekt), die zur Art der Aufgabe passt, und bis zu drei geprüfte Lektionen des eigenen Projekts. Ein Hinweis ist keine Erlaubnis und ersetzt nie eine Freigabe. Aus (Standard) = die Nachricht der Aufgabe bleibt unverändert."
     },
+    "TIMON_VAULT_DUPES_WEEKLY": {
+      "label": "Wöchentliche Prüfung des Vaults auf doppelte Notizen",
+      "description": "Einmal pro Woche sucht Timon im Vault nach Notizen, die wahrscheinlich dasselbe sagen, und legt dir höchstens zehn Vorschläge an: Eine Kopie wird zum Markieren als ersetzt (gilt: nein) vorgeschlagen, eine ähnliche Notiz zum Vergleichen, zwei Notizen, die sich widersprechen könnten, werden als Konflikt markiert. Gelöscht wird nichts, und keine Notiz ändert sich, bevor du freigibst. Ein Paar, das du abgelehnt hast, wird nicht erneut vorgeschlagen, solange beide Notizen gleich bleiben. Aus (Standard) = es läuft keine Prüfung."
+    },
     "TIMON_MEMORY_SYNTH_ENABLED": {
       "label": "Nächtliche Synthese aktiviert",
       "description": "Nächtlicher Durchlauf, der angesammelte Rohfakten je Projekt in dauerhafte Regeln umwandelt. Dadurch entwickelt sich das Gedächtnis weiter, statt sich nur anzuhäufen."

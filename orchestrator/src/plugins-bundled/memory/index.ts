@@ -16,6 +16,7 @@ import { startMemoryCapture } from '../../memory-capture.js';
 import { startMemorySynthesizer } from '../../memory-synthesize.js';
 import { watchDocMissionWrites } from '../../vault-agent-writes.js';
 import { closeVaultSearch, warmVaultSearch } from '../../vault.js';
+import { runVaultDupeWeek } from '../../vault-dupe-week.js';
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -31,6 +32,9 @@ export const manifest: ModuleManifest = {
 };
 
 const VAULT_WARM_DELAY_MS = 60_000;
+/** The weekly duplicate pass: first look after the search warm-up, then once an hour. */
+const DUPE_WEEK_FIRST_MS = 3 * 60_000;
+const DUPE_WEEK_TICK_MS = 60 * 60_000;
 
 export const name = manifest.name;
 export const inject = manifest.inject;
@@ -60,5 +64,20 @@ export function apply(ctx: Context): void {
     }, VAULT_WARM_DELAY_MS);
     timer.unref();
     return () => { clearTimeout(timer); closeVaultSearch(); };
+  });
+  // The duplicate pass runs at most once a week (its own record says which week ran); the hourly
+  // look costs one small file read. It writes no note: it only opens proposals for the person.
+  ctx.effect(() => {
+    const look = (): void => {
+      try {
+        const r = runVaultDupeWeek();
+        if (r.ran) console.log(`[vault-dupes] week ${r.week}: ${r.candidates} candidate pair(s), ${r.proposed} proposal(s) opened`);
+      } catch (err) { console.warn('[vault-dupes] weekly pass failed:', (err as Error).message); }
+    };
+    const first = setTimeout(look, DUPE_WEEK_FIRST_MS);
+    const timer = setInterval(look, DUPE_WEEK_TICK_MS);
+    first.unref();
+    timer.unref();
+    return () => { clearTimeout(first); clearInterval(timer); };
   });
 }

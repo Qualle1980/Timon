@@ -532,6 +532,9 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_LESSON_HINTS_ENABLED', type: 'bool', default: false, group: 'Memory — capture',
     label: 'Known errors in the task of a worker',
     description: "Before a worker starts a task, Timon adds the errors it recorded to the task's first message, marked as hints: every rule (an error recorded at least twice, or corrected by a person, in any project) that fits the kind of task, and up to three verified lessons of the task's own project. A hint is no permission and never replaces an approval. Off (default) = the task's message is unchanged." },
+  { key: 'TIMON_VAULT_DUPES_WEEKLY', type: 'bool', default: false, group: 'Memory — capture',
+    label: 'Weekly duplicate check of the vault',
+    description: "Once a week Timon looks for notes in the vault that likely say the same thing and opens at most ten proposals for you: a copy is proposed to be marked as replaced (gilt: nein), a similar note to be compared, two notes that may contradict each other are marked as a conflict. Nothing is deleted and no note changes until you approve. A pair you refused is not proposed again while both notes stay the same. Off (default) = no pass runs." },
 
   // ── Memory: overnight synthesis ───────────────────────────────────────
   { key: 'TIMON_MEMORY_SYNTH_ENABLED', type: 'bool', default: true, group: 'Memory — synthesis',
