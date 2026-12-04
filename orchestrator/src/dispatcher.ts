@@ -69,6 +69,7 @@ import {
 import { integrationBaseRef, readProjectIntegration } from './project-integration.js';
 import { chainLanding } from './chain-landing.js';
 import { spawnWideningRefusal } from './users/privileged-overrides.js';
+import { learnedSkillsDirective } from './learned-skill-hints.js';
 import { knownErrorsDirective } from './lesson-hints.js';
 import { isMirrorTask } from './task-mirror.js';
 import { retryJitterEnabled } from './retry-jitter.js';
@@ -1543,14 +1544,18 @@ export function blockIfExtrasWiden(task: TaskRow, agentName: string): boolean {
 /**
  * The first message of a task's mission: its id, the brief the human wrote,
  * the paths of its attached files (its verification root's included), then
- * the pipeline and worktree directives, then the known errors to avoid.
+ * the pipeline and worktree directives, then the known errors to avoid and
+ * the guidance of approved learned skills.
  */
 export function composeTaskPrompt(
   taskId: string,
   brief: string,
   attachments: readonly StoredTaskAttachment[],
   directives: string,
-  /** `knownErrorsDirective`: empty when there is nothing to warn about, and then nothing changes. */
+  /**
+   * `knownErrorsDirective` then `learnedSkillsDirective`: empty when there is nothing to say,
+   * and then nothing changes.
+   */
   knownErrors: string = '',
 ): ReturnType<typeof composePrompt> {
   return composePrompt([
@@ -1916,8 +1921,9 @@ async function dispatch(): Promise<void> {
           ? pipelineDirective(task, undefined) + fencedDirective(fenced.worktree.base, fenced.baseSha)
           : pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
             worktreeDirective(task, wt, activeBranch, reviewBind?.sha),
-        // Last, after everything the task itself says: the errors recorded before, as hints.
-        knownErrorsDirective(task),
+        // Last, after everything the task itself says: the errors recorded before, then the
+        // guidance of approved learned skills, as hints. Both are empty when there is nothing.
+        knownErrorsDirective(task) + learnedSkillsDirective(task),
       );
       // The gate was read before the worktree was prepared: a commit that
       // landed on the approved branch meanwhile holds the merge here. The close
