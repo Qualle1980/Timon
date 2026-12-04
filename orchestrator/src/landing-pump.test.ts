@@ -27,6 +27,7 @@ const { landingOf, moveLanding, openLanding, submitResult } = await import('./ta
 const { pumpLandings, setLandingPumpDepsForTest, RESULT_BUNDLE_MAX_BYTES, RESULT_BUNDLE_REF } = await import('./landing-pump.js');
 const { fencedSlotChoice, fencedSlotLaunch, prepareFencedStart, winfenceGitDir } = await import('./fenced-landing.js');
 const { importResultBundle } = await import('./host/windows-bundle.js');
+const { WORKTREES_ROOT } = await import('./worktree.js');
 
 function fence(on: boolean): void {
   const cfg = config();
@@ -48,7 +49,7 @@ function commit(repo: string, file: string, content: string): string {
 
 let n = 0;
 /** The user's repository (main at A), a slot whose mission cloned it and bundled B on top. */
-function fixture(options: { checkedOut: boolean }) {
+function fixture(options: { checkedOut: boolean; type?: 'code' | 'merge' }) {
   const dir = join(ROOT, `case-${++n}`);
   const repo = join(dir, 'repo');
   const slot = join(dir, 'w1');
@@ -66,7 +67,8 @@ function fixture(options: { checkedOut: boolean }) {
   const missionId = randomUUID();
   const taskId = randomUUID();
   dbApi.createMission(missionId, 'p.coder', 'brief');
-  dbApi.createTask(taskId, 'fenced code', 'p.coder', { type: 'code' });
+  // A `merge` task moves its base; a `code` task's result goes to its task branch.
+  dbApi.createTask(taskId, 'fenced work', 'p.coder', { type: options.type ?? 'merge', baseBranch: 'main' });
   dbApi.assignTaskMission(taskId, missionId);
   openLanding({ task_id: taskId, mission_id: missionId, slot: 'w1', base_branch: 'main', base_sha: a });
   submitResult(taskId, b);
@@ -87,10 +89,86 @@ function pumpFor(f: Pick<Fixture, 'repo' | 'slot'>): void {
       dbApi.setTaskMergedSha(task.id, sha);
       dbApi.updateTaskStatus(task.id, 'DONE', { doneComment: `Taken over as ${sha}` });
     },
+    closeForReview: async (task, sha, branch) => {
+      closes.push(task.id);
+      dbApi.updateTaskStatus(task.id, 'DONE', { doneComment: `Result ${sha} on branch ${branch}` });
+    },
   });
 }
 
-test('submitted → imported → landed: base on the result, task DONE with the sha (Wrong: nothing lands, or DONE without a sha)', async () => {
+test('code: the result lands on its task branch with a review worktree, the base never moves, DONE without a merged sha (Wrong: a worker\'s code in main unreviewed, 04/12/2026)', async () => {
+  fence(true);
+  const f = fixture({ checkedOut: false, type: 'code' });
+  pumpFor(f);
+  await pumpLandings();
+  assert.equal(git(f.repo, 'rev-parse', 'main'), f.a);
+  const branch = `timon/task/${f.taskId}`;
+  assert.equal(git(f.repo, 'rev-parse', `refs/heads/${branch}`), f.b);
+  const task = dbApi.getTask(f.taskId);
+  assert.equal(task?.status, 'DONE');
+  assert.equal(task?.merged_commit_sha, null);
+  assert.equal(task?.branch_name, branch);
+  assert.equal(task?.base_branch, 'main');
+  assert.equal(task?.worktree_path, join(WORKTREES_ROOT, f.taskId));
+  // What the review reads: `main...HEAD` in that worktree shows the change.
+  assert.equal(git(task!.worktree_path!, 'rev-parse', 'HEAD'), f.b);
+  assert.match(git(task!.worktree_path!, 'diff', '--stat', 'main...HEAD'), /b\.txt/);
+  const row = landingOf(f.taskId);
+  assert.equal(row?.state, 'landed');
+  assert.equal(row?.landed_sha, f.b);
+});
+
+test('code: a base that moved meanwhile does not matter, the branch takes the result (Wrong: parallel workers send each other back to PENDING and BLOCKED)', async () => {
+  fence(true);
+  const f = fixture({ checkedOut: false, type: 'code' });
+  git(f.repo, 'checkout', '-q', 'main');
+  const c = commit(f.repo, 'c.txt', 'c\n');
+  git(f.repo, 'checkout', '-q', 'side');
+  pumpFor(f);
+  await pumpLandings();
+  assert.equal(git(f.repo, 'rev-parse', 'main'), c);
+  assert.equal(git(f.repo, 'rev-parse', `refs/heads/timon/task/${f.taskId}`), f.b);
+  assert.equal(dbApi.getTask(f.taskId)?.status, 'DONE');
+  assert.equal(landingOf(f.taskId)?.attempts, 0);
+});
+
+test('code: a repair iteration moves the chain\'s branch and its worktree; a dirty review worktree stops the landing (Wrong: the review reads the old result, or unsaved work is overwritten)', async () => {
+  fence(true);
+  const f = fixture({ checkedOut: false, type: 'code' });
+  pumpFor(f);
+  await pumpLandings();
+  const root = dbApi.getTask(f.taskId)!;
+  // The iteration: same branch and worktree (pre-filled by verification-loop), its mission built D on B.
+  const iterId = randomUUID();
+  const missionId = randomUUID();
+  dbApi.createTask(iterId, 'fenced work [iter:2]', 'p.coder', { type: 'code', baseBranch: 'main' });
+  dbApi.setTaskWorktree(iterId, root.worktree_path!, root.branch_name!, 'main');
+  dbApi.createMission(missionId, 'p.coder', 'repair');
+  dbApi.assignTaskMission(iterId, missionId);
+  openLanding({ task_id: iterId, mission_id: missionId, slot: 'w1', base_branch: root.branch_name!, base_sha: f.b });
+  const d = commit(f.clone, 'd.txt', 'd\n');
+  git(f.clone, 'bundle', 'create', '-q', join(f.slot, 'out', 'result.bundle'), 'HEAD');
+  submitResult(iterId, d);
+
+  writeFileSync(join(root.worktree_path!, 'b.txt'), 'someone typed here\n');
+  await pumpLandings();
+  assert.equal(landingOf(iterId)?.state, 'landing_failed');
+  assert.match(landingOf(iterId)?.reason ?? '', /uncommitted changes/);
+  assert.equal(dbApi.getTask(iterId)?.status, 'IN_PROGRESS');
+
+  git(root.worktree_path!, 'checkout', '--', 'b.txt');
+  await pumpLandings();
+  assert.equal(landingOf(iterId)?.state, 'landed');
+  assert.equal(git(f.repo, 'rev-parse', `refs/heads/${root.branch_name}`), d);
+  assert.equal(git(root.worktree_path!, 'rev-parse', 'HEAD'), d);
+  const iter = dbApi.getTask(iterId);
+  assert.equal(iter?.worktree_path, root.worktree_path);
+  assert.equal(iter?.branch_name, root.branch_name);
+  assert.equal(iter?.merged_commit_sha, null);
+  assert.equal(git(f.repo, 'rev-parse', 'main'), f.a);
+});
+
+test('merge: submitted → imported → landed: base on the result, task DONE with the sha (Wrong: nothing lands, or DONE without a sha)', async () => {
   fence(true);
   const f = fixture({ checkedOut: false });
   pumpFor(f);

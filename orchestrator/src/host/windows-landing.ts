@@ -10,6 +10,8 @@
  * Not wired yet: the landing pump uses it from Teil B on.
  */
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { fixedGitConfig, neutralGitEnv } from './git-neutral.js';
 
 export type LandMode = 'local' | 'remote';
@@ -99,6 +101,72 @@ export async function landStaged(o: {
     return { ok: false, code: 'base_moved', reason: firstLine(update.stderr) || 'base branch moved', retry: 'resubmit' };
   }
   return finishOk(o, false);
+}
+
+/**
+ * Puts a staged result of a fenced `code` task on its task branch, never on the
+ * base: the branch goes through review, and only the General integrates it.
+ *
+ * The branch ref moves with a compare-and-swap on the value read just before
+ * (created when missing). The review worktree holds the result on a detached
+ * HEAD, so the branch is never checked out by Timon and a later landing can
+ * move it again; a branch a person checked out elsewhere is left alone.
+ */
+export async function landStagedOnBranch(o: {
+  repo: string;
+  stagingRepo: string;
+  stagingRef: string;
+  branch: string;
+  resultSha: string;
+  /** Where the review reads the result: created, or moved to the result. */
+  worktreePath: string;
+}): Promise<LandResult> {
+  const ref = `refs/heads/${o.branch}`;
+  const current = await revParse(o.repo, ref);
+  if (current !== o.resultSha) {
+    const stagingSha = await stagingRev(o.stagingRepo, o.stagingRef);
+    if (stagingSha !== o.resultSha) {
+      return { ok: false, code: 'staging_missing', reason: stagingSha ? 'staging ref does not hold the result SHA' : 'staging ref is missing', retry: 'resubmit' };
+    }
+    const fetch = await landGit(['fetch', o.stagingRepo, o.stagingRef], o.repo, ['protocol.file.allow=always']);
+    if (fetch.code !== 0) {
+      return { ok: false, code: 'staging_missing', reason: firstLine(fetch.stderr) || 'fetch from staging failed', retry: 'resubmit' };
+    }
+    const checkout = await findBaseCheckout(o.repo, o.branch);
+    if (checkout === undefined) {
+      return { ok: false, code: 'ref_failed', reason: 'cannot list the worktrees of the repository', retry: 'again' };
+    }
+    if (checkout) {
+      return { ok: false, code: 'checkout_dirty', reason: `the task branch ${o.branch} is checked out in ${checkout}: switch that copy to another branch`, retry: 'again' };
+    }
+    // An empty old value: the branch must not exist yet.
+    const update = await landGit(['update-ref', ref, o.resultSha, current ?? ''], o.repo);
+    if (update.code !== 0 && (await revParse(o.repo, ref)) !== o.resultSha) {
+      return { ok: false, code: 'ref_failed', reason: firstLine(update.stderr) || 'the task branch could not be moved', retry: 'again' };
+    }
+  }
+  const placed = await placeReviewWorktree(o.repo, o.worktreePath, o.resultSha);
+  if (placed) return { ok: false, code: 'ref_failed', reason: placed, retry: 'again' };
+  return { ok: true, landedSha: o.resultSha, worktreeUpdated: true, note: null };
+}
+
+/** The review worktree on `sha` (detached); null when done, the reason otherwise. */
+async function placeReviewWorktree(repo: string, path: string, sha: string): Promise<string | null> {
+  // A checkout of its own (`.git` file of a linked worktree), not a parent repository the
+  // folder happens to sit in. Paths are not compared: Windows may spell one in 8.3 form.
+  if (existsSync(join(path, '.git'))) {
+    if ((await revParse(path, 'HEAD')) === sha) return null;
+    const dirty = await landGit(['status', '--porcelain', '--untracked-files=no'], path);
+    if (dirty.code !== 0 || dirty.stdout.trim() !== '') {
+      return `the review worktree ${path} has uncommitted changes`;
+    }
+    const moved = await landGit(['checkout', '-q', '--detach', sha], path);
+    return moved.code === 0 ? null : firstLine(moved.stderr) || 'the review worktree could not move to the result';
+  }
+  // Pruned folders of an earlier worktree would make `worktree add` refuse the path.
+  await landGit(['worktree', 'prune'], repo);
+  const added = await landGit(['worktree', 'add', '-q', '--detach', path, sha], repo);
+  return added.code === 0 ? null : firstLine(added.stderr) || 'the review worktree could not be created';
 }
 
 async function finishOk(

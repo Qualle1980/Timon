@@ -3,9 +3,15 @@
  *
  * A row of `task_landings` with a result moves `result_submitted` →
  * `imported` (the slot's `out\result.bundle`, through Timon's quarantine, into
- * `refs/timon/staging/<missionId>`) → `landed` (compare-and-swap onto the
- * base, local mode only). Then the task closes DONE with the landed sha and
- * the person reads "taken over as <sha>".
+ * `refs/timon/staging/<missionId>`) → `landed`.
+ *
+ * A `code` task lands on its task branch (`timon/task/<id>`, the chain's for a
+ * repair iteration) with a review worktree, and closes DONE without a merged
+ * sha: its pipeline's review follows, and only the General integrates it. A
+ * worker's code never moves the base (live run of 04/12/2026: three results
+ * landed in main unreviewed, and each landing sent the others back).
+ * A `merge` task lands compare-and-swap onto the base (local mode only), and
+ * closes DONE with the landed sha: "taken over as <sha>".
  *
  * Every move is the conditional `moveLanding`, and one pass runs at a time
  * (a promise latch): a restart between import and landing resumes at the
@@ -16,14 +22,15 @@
  * it the second time.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { loadConfig } from './agent-config.js';
 import { daemonMessage } from './daemon-message.js';
 import { dbApi, type TaskRow } from './db.js';
 import { baseBundleDir, windowsFenceOn, winfenceGitDir } from './fenced-landing.js';
 import { importResultBundle } from './host/windows-bundle.js';
 import { WindowsFenceManifestSchema, type WorkerSlotId } from './host/windows-fence-manifest.js';
-import { landStaged } from './host/windows-landing.js';
+import { landStaged, landStagedOnBranch } from './host/windows-landing.js';
+import { WORKTREES_ROOT } from './worktree.js';
 import { notifyUser } from './notify.js';
 import { landingsToResume, moveLanding, type LandingState, type TaskLanding } from './task-landings.js';
 
@@ -42,9 +49,32 @@ export type LandingPumpDeps = {
   repoOf(task: TaskRow): string | null;
   /** Timon's own folder for quarantine and staging. */
   gitDir(): string;
-  /** Records the sha and closes the task DONE. */
+  /** Records the sha and closes the task DONE (a `merge` task: its base moved). */
   close(task: TaskRow, sha: string, base: string): Promise<void>;
+  /** Closes a `code` task DONE with its result on its task branch: its review follows. */
+  closeForReview(task: TaskRow, sha: string, branch: string): Promise<void>;
 };
+
+/**
+ * The task branch a fenced code task's result lands on: the one its chain
+ * already has (a repair iteration inherits the root's), else its own.
+ */
+export function taskBranchOf(task: Pick<TaskRow, 'id' | 'branch_name'>): string {
+  return task.branch_name?.startsWith(TASK_BRANCH_PREFIX) ? task.branch_name : `${TASK_BRANCH_PREFIX}${task.id}`;
+}
+
+/**
+ * Where the review reads the result: the chain's worktree when it already has
+ * one, else the folder an unfenced task of this id would get. Never the empty
+ * folder the fenced launch works from (`winfence-<task>`), which is no checkout.
+ */
+function reviewWorktreeOf(task: Pick<TaskRow, 'id' | 'worktree_path'>): string {
+  const own = task.worktree_path;
+  if (own && !basename(own).startsWith('winfence-') && dirname(resolve(own)) === resolve(WORKTREES_ROOT)) return own;
+  return join(WORKTREES_ROOT, task.id);
+}
+
+const TASK_BRANCH_PREFIX = 'timon/task/';
 
 function manifestSlotRoot(slot: WorkerSlotId): string | null {
   try {
@@ -68,6 +98,15 @@ async function closeLanded(task: TaskRow, sha: string, base: string): Promise<vo
   });
 }
 
+async function closeOnBranch(task: TaskRow, sha: string, branch: string): Promise<void> {
+  const { closeTask } = await import('./plugins-bundled/kanban/routes.js');
+  closeTask(task.id, task, 'DONE', { doneComment: `Result ${sha} on branch ${branch}, up for review` });
+  notifyUser(`Result ready for review: ${task.title}`, `Timon put the submitted result of task "${task.title}" on branch ${branch}. It is reviewed before anything reaches ${task.base_branch ?? 'the base'}.`, {
+    taskId: task.id,
+    type: 'report',
+  });
+}
+
 const defaults: LandingPumpDeps = {
   enabled: windowsFenceOn,
   slotRoot: manifestSlotRoot,
@@ -76,6 +115,7 @@ const defaults: LandingPumpDeps = {
   },
   gitDir: winfenceGitDir,
   close: closeLanded,
+  closeForReview: closeOnBranch,
 };
 
 let deps: LandingPumpDeps = defaults;
@@ -148,6 +188,26 @@ async function pumpOne(row: TaskLanding): Promise<void> {
 
   const repo = deps.repoOf(task);
   if (!repo) return fail(row, state, 'the task\'s agent has no repository folder to land in');
+  // A worker's code never moves the base (only the General integrates): it lands on its
+  // task branch and goes through the review its pipeline asks for, like an unfenced task.
+  if (task.type === 'code') {
+    const branch = taskBranchOf(task);
+    const worktreePath = reviewWorktreeOf(task);
+    const onBranch = await landStagedOnBranch({
+      repo,
+      stagingRepo,
+      stagingRef: `refs/timon/staging/${row.mission_id}`,
+      branch,
+      resultSha: row.result_sha,
+      worktreePath,
+    });
+    if (!onBranch.ok) return fail(row, state, onBranch.reason);
+    if (!moveLanding(row.task_id, 'imported', 'landed', { landed_sha: onBranch.landedSha, reason: null })) return;
+    // The review reads `base...HEAD` in this worktree (`verification-loop.ts`): set before the close.
+    dbApi.setTaskWorktree(task.id, worktreePath, branch, task.base_branch ?? row.base_branch);
+    await deps.closeForReview(dbApi.getTask(task.id) ?? task, onBranch.landedSha, branch);
+    return;
+  }
   const landed = await landStaged({
     repo,
     stagingRepo,

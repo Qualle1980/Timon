@@ -720,9 +720,13 @@ async function prepareFencedTaskStart(task: TaskRow): Promise<FencedStart | 'non
     ?? (task.type === 'merge' ? inheritedBase(task) : null)
     ?? (await currentBranch(cfg.cwd))
     ?? 'main';
+  // A repair iteration continues the chain's result, which lives on its task branch
+  // (`landing-pump.ts`), never on the base: starting from the base would lose that work.
+  const chainBranch = task.type === 'code' && task.branch_name?.startsWith('timon/task/') && task.branch_name !== base
+    && (await branchExists(cfg.cwd, task.branch_name)) ? task.branch_name : null;
   let cause: string;
   try {
-    return await prepareFencedStart(task, cfg.cwd, base);
+    return await prepareFencedStart(task, cfg.cwd, chainBranch ?? base);
   } catch (err) {
     cause = (err as Error).message.slice(0, 300);
   }
