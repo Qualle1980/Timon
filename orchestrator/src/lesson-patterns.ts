@@ -20,8 +20,19 @@ export type PatternRow = {
   id: string;
   /** What the pattern was recognised by, readable: anchors, a daemon class, or first words. */
   label: string;
-  /** What to avoid, in one line, already masked: the first recorded wording, or a model's once it gave one. */
+  /**
+   * What to avoid, in one line, already masked: what later tasks are shown. The first recorded
+   * wording (a person's own words for a correction), or a model's once a person confirmed it.
+   */
   advice: string;
+  /**
+   * A model's wording, waiting for a person. The model read the task's record, web pages and tool
+   * output included, and this line would reach every task of every project: it is shown to no task
+   * until a person takes it over (`confirmAdvice`). NULL when none waits.
+   */
+  model_advice: string | null;
+  /** When a person last took a model's wording over; NULL when the advice never came from a model. */
+  advice_confirmed_at: number | null;
   /** A class a model named, lower case with dashes; NULL when none did. */
   slug: string | null;
   /** JSON list of the task types it occurred in. */
@@ -40,6 +51,8 @@ CREATE TABLE IF NOT EXISTS lesson_patterns (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL,
   advice TEXT NOT NULL,
+  model_advice TEXT,
+  advice_confirmed_at INTEGER,
   slug TEXT,
   task_types TEXT NOT NULL DEFAULT '[]',
   projects TEXT NOT NULL DEFAULT '[]',
@@ -67,6 +80,10 @@ CREATE INDEX IF NOT EXISTS idx_lesson_pattern_events_candidate ON lesson_pattern
 /** Creates the pattern tables. A home that never turned learning on still has them after this. */
 export function ensureLessonPatternSchema(): void {
   db.exec(PATTERN_SCHEMA_SQL);
+  // A table made before the model's wording waited for a person: add its two columns.
+  const columns = new Set((db.prepare(`PRAGMA table_info(lesson_patterns)`).all() as { name: string }[]).map((c) => c.name));
+  if (!columns.has('model_advice')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN model_advice TEXT`);
+  if (!columns.has('advice_confirmed_at')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN advice_confirmed_at INTEGER`);
 }
 
 ensureLessonPatternSchema();
@@ -95,7 +112,14 @@ const updateCounted = db.prepare(
           last_at = MAX(last_at, @at) WHERE id = @id`,
 );
 const promote = db.prepare(`UPDATE lesson_patterns SET state = 'rule', rule_at = ? WHERE id = ? AND state = 'seen'`);
-const setAdvice = db.prepare(`UPDATE lesson_patterns SET advice = ? WHERE id = ?`);
+const proposeAdvice = db.prepare(`UPDATE lesson_patterns SET model_advice = ? WHERE id = ? AND advice != ?`);
+const takeOverAdvice = db.prepare(
+  `UPDATE lesson_patterns SET advice = model_advice, model_advice = NULL, advice_confirmed_at = ?
+    WHERE id = ? AND model_advice IS NOT NULL`,
+);
+const selectWaiting = db.prepare(
+  `SELECT * FROM lesson_patterns WHERE model_advice IS NOT NULL ORDER BY (state = 'rule') DESC, last_at DESC, id ASC LIMIT ?`,
+);
 const setSlug = db.prepare(`UPDATE lesson_patterns SET slug = ? WHERE id = ? AND slug IS NULL`);
 const selectRules = db.prepare(`SELECT * FROM lesson_patterns WHERE state = 'rule' ORDER BY last_at DESC, id ASC`);
 const selectSlugs = db.prepare(
@@ -231,10 +255,25 @@ export function attachClass(seen: Occurrence, slug: string): PatternRow | null {
   return promoted ? getPattern(promoted) ?? null : null;
 }
 
-/** A better wording for the one pattern of a candidate. Left alone when the candidate counts in several. */
+/**
+ * A model's wording for the one pattern of a candidate, kept as a proposal: the advice tasks are
+ * shown stays as it was until a person takes it over. That also keeps a person's correction their
+ * own words when a later error of the same class brings a model's. Left alone when the candidate
+ * counts in several patterns, or when the wording is the advice already shown.
+ */
 export function improveAdvice(candidateKey: string, advice: string): void {
   const own = selectEventsOfCandidate.all(candidateKey) as { pattern_id: string }[];
-  if (own.length === 1) setAdvice.run(advice, own[0]!.pattern_id);
+  if (own.length === 1) proposeAdvice.run(advice, own[0]!.pattern_id, advice);
+}
+
+/** A person takes a model's waiting wording over. False when none waits on this pattern. */
+export function confirmAdvice(patternId: string, now: number = Date.now()): boolean {
+  return takeOverAdvice.run(now, patternId).changes > 0;
+}
+
+/** Patterns whose model wording waits for a person, rules first, the one seen last first. */
+export function patternsAwaitingWording(limit: number): PatternRow[] {
+  return selectWaiting.all(limit) as PatternRow[];
 }
 
 /** Every rule, the one seen last first. */

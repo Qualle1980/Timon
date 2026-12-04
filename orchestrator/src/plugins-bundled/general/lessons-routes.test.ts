@@ -95,6 +95,7 @@ test('a signed-in person reads zeros from an empty database, then the stored row
   assert.equal(empty.body.failed, 0);
   assert.equal(empty.body.queued, 0);
   assert.deepEqual(empty.body.recentRules, []);
+  assert.deepEqual(empty.body.awaitingWording, []);
 
   setSetting('TIMON_LESSONS_ENABLED', '1');
   setSetting('TIMON_LESSONS_DAILY_MODEL_CALLS', '7');
@@ -139,6 +140,50 @@ test('a signed-in person reads zeros from an empty database, then the stored row
     count: i + 1,
     lastSeen: 1_000 + i,
   })));
+});
+
+async function confirm(id: string, headers: Record<string, string> = {}): Promise<{ status: number; body: Body }> {
+  const res = await fetch(`${base}/api/lessons/patterns/${encodeURIComponent(id)}/confirm-wording`, { method: 'POST', headers });
+  return { status: res.status, body: await res.json() as Body };
+}
+
+test('a model\'s wording waits in the summary and only the signed-in person takes it over (wrong: a token approves what a model wrote from a page)', async () => {
+  clearRows();
+  const at = Date.now();
+  db.prepare(
+    `INSERT INTO lesson_patterns (id, label, advice, model_advice, occurrences, state, rule_at, first_at, last_at)
+     VALUES ('waiting-rule', 'label', 'Recorded wording', 'Model wording', 2, 'rule', ?, ?, ?)`,
+  ).run(at, at, at);
+
+  const anonymous = await confirm('waiting-rule');
+  assert.equal(anonymous.status, 401);
+  assert.equal((await confirm('waiting-rule', { authorization: `Bearer ${TOKEN}` })).status, 403);
+  const raw = 'mission-token-for-lessons-confirm';
+  dbApi.createApiToken({ tokenHash: hashSessionToken(raw), userId: dbApi.getActiveSuperadmin()!.id, scope: 'mission', label: 'test' });
+  const mission = await confirm('waiting-rule', { authorization: `Bearer ${raw}` });
+  assert.equal(mission.status, 403);
+  assert.equal(mission.body.code, 'lessons_not_person');
+  const untouched = db.prepare(`SELECT advice, model_advice FROM lesson_patterns WHERE id = 'waiting-rule'`).get() as Body;
+  assert.deepEqual(untouched, { advice: 'Recorded wording', model_advice: 'Model wording' });
+
+  const person = dbApi.getActiveSuperadmin()!;
+  const cookie = issueSessionToken();
+  dbApi.createSession({ tokenHash: hashSessionToken(cookie), userId: person.id, expiresAt: Date.now() + 600_000 });
+  const headers = { cookie: `${SESSION_COOKIE}=${cookie}`, 'sec-fetch-site': 'same-origin' };
+  const summary = await get(headers);
+  assert.deepEqual(summary.body.awaitingWording, [
+    { id: 'waiting-rule', current: 'Recorded wording', proposed: 'Model wording', count: 2, rule: true },
+  ]);
+
+  assert.equal((await confirm('not a valid id!', headers)).status, 400);
+  assert.equal((await confirm('no-such-pattern', headers)).status, 404);
+  const ok = await confirm('waiting-rule', headers);
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.body, { confirmed: true });
+  const taken = db.prepare(`SELECT advice, model_advice FROM lesson_patterns WHERE id = 'waiting-rule'`).get() as Body;
+  assert.deepEqual(taken, { advice: 'Model wording', model_advice: null });
+  assert.deepEqual((await get(headers)).body.awaitingWording, []);
+  assert.equal((await confirm('waiting-rule', headers)).status, 404, 'nothing waits any more');
 });
 
 test('missing lesson tables answer with zeros, not an error', async () => {

@@ -31,7 +31,11 @@
       "rules": "{count} reguły",
       "modelCalls": "Wywołania modelu dziś: {used} z {cap}",
       "queue": "Nieudane przebiegi: {failed}. Oczekujące: {queued}.",
-      "ruleLine": "{advice}. Widziane {count} razy, ostatnio {when}."
+      "ruleLine": "{advice}. Widziane {count} razy, ostatnio {when}.",
+      "wordingProposed": "Proponowane brzmienie, jeszcze niepokazywane żadnemu zadaniu: {proposed}",
+      "wordingCurrent": "Zadania widzą teraz: {current}",
+      "takeOver": "Przejmij",
+      "takeOverFailed": "Nie udało się przejąć."
     }
   }
 }

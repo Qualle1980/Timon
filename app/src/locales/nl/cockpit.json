@@ -31,7 +31,11 @@
       "rules": "{count} regels",
       "modelCalls": "Modellaanroepen vandaag: {used} van {cap}",
       "queue": "Mislukte runs: {failed}. Wachtend: {queued}.",
-      "ruleLine": "{advice}. {count} keer gezien, voor het laatst op {when}."
+      "ruleLine": "{advice}. {count} keer gezien, voor het laatst op {when}.",
+      "wordingProposed": "Voorgestelde formulering, nog aan geen taak getoond: {proposed}",
+      "wordingCurrent": "Taken zien nu: {current}",
+      "takeOver": "Overnemen",
+      "takeOverFailed": "Overnemen mislukt."
     }
   }
 }

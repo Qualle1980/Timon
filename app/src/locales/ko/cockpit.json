@@ -31,7 +31,11 @@
       "rules": "규칙 {count}",
       "modelCalls": "오늘 모델 호출: {used} / {cap}",
       "queue": "실패한 실행: {failed}. 대기: {queued}.",
-      "ruleLine": "{advice}. {count}번 봤고, 마지막은 {when}입니다."
+      "ruleLine": "{advice}. {count}번 봤고, 마지막은 {when}입니다.",
+      "wordingProposed": "제안된 문구(아직 어떤 작업에도 표시되지 않음): {proposed}",
+      "wordingCurrent": "현재 작업에 표시: {current}",
+      "takeOver": "채택",
+      "takeOverFailed": "채택하지 못했습니다."
     }
   }
 }

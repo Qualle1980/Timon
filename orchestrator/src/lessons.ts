@@ -621,9 +621,10 @@ async function suggest(row: LessonRow, facts: LessonFacts, deps: LessonDeps): Pr
 }
 
 /**
- * What a model added to an error's candidate goes to its pattern: the wording as the advice a
- * later task reads, the class as one more way to recognise the error. A text that looks like a
- * secret adds nothing.
+ * What a model added to an error's candidate goes to its pattern: the wording as a proposal that a
+ * person takes over before any task reads it (`improveAdvice`), the class as one more way to
+ * recognise the error. A text that looks like a secret adds nothing. A rule's note carries the
+ * advice tasks are actually shown, never the waiting proposal.
  */
 function learnFromSuggestion(row: LessonRow, facts: LessonFacts, suggestion: Suggestion, now: number): void {
   if (!ERROR_EVENTS.includes(row.event)) return;
@@ -636,7 +637,7 @@ function learnFromSuggestion(row: LessonRow, facts: LessonFacts, suggestion: Sug
     };
     const promoted = attachClass(seen, suggestion.errorClass);
     improveAdvice(row.key, advice);
-    if (promoted) enqueueRule({ ...promoted, advice }, task, now);
+    if (promoted) enqueueRule(promoted, task, now);
     return;
   }
   improveAdvice(row.key, advice);

@@ -65,3 +65,16 @@ test('the stored counts and the latest rules are shown', () => {
   assert.match(text, /Take the lock first/);
   assert.match(text, /Seen 3 times, last on 2026-12-03/);
 });
+
+test('a waiting wording shows both texts and a take-over button only when the panel can take it over', () => {
+  const waiting = summary({
+    rules: 1,
+    awaitingWording: [{ id: 'p1', current: 'Recorded wording', proposed: 'Model wording', count: 2, rule: true }],
+  });
+  const text = renderToStaticMarkup(React.createElement(LessonsPanel, { summary: waiting, failed: false, onTakeOver: () => {} }));
+  assert.match(text, /Proposed wording, shown to no task yet: Model wording/);
+  assert.match(text, /Tasks are shown today: Recorded wording/);
+  assert.match(text, />Take over</);
+  assert.doesNotMatch(html(waiting), />Take over</, 'no handler, no button');
+  assert.doesNotMatch(html(summary({ awaitingWording: [{ id: 'p1', current: 'a', proposed: 'b', count: 1, rule: false }] })), /Nothing learned yet/);
+});

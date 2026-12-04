@@ -7,12 +7,21 @@
  * handler sees no identity. A daemon token, a mission token or any other
  * caller is 403. The handler does not write and does not call a model.
  *
- * GET /api/lessons/summary
+ * GET  /api/lessons/summary
+ * POST /api/lessons/patterns/:id/confirm-wording
+ *
+ * The second is the only write: the person takes a model's wording over, and from then on every
+ * task is shown it. Same gate, because that wording reaches every project: never an agent, a
+ * mission or the daemon token, which could otherwise approve what a model wrote from a page.
  */
 import type { Request, Response, Router } from 'express';
+import { z } from 'zod';
 import { apiError } from '../../api-error.js';
+import { confirmAdvice } from '../../lesson-patterns.js';
 import { lessonSummary } from '../../lesson-summary.js';
 import { isPersonAuth } from '../../users/identity.js';
+
+const PatternIdSchema = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9-]+$/);
 
 function personOnly(req: Request, res: Response): boolean {
   if (!req.auth) {
@@ -28,5 +37,19 @@ export function registerLessonRoutes(app: Router): void {
   app.get('/api/lessons/summary', (req, res) => {
     if (!personOnly(req, res)) return;
     res.json(lessonSummary());
+  });
+
+  app.post('/api/lessons/patterns/:id/confirm-wording', (req, res) => {
+    if (!personOnly(req, res)) return;
+    const id = PatternIdSchema.safeParse(req.params.id);
+    if (!id.success) {
+      res.status(400).json(apiError('lessons_bad_pattern', 'the pattern id is not valid'));
+      return;
+    }
+    if (!confirmAdvice(id.data)) {
+      res.status(404).json(apiError('lessons_no_wording', 'no wording waits on this pattern'));
+      return;
+    }
+    res.json({ confirmed: true });
   });
 }
