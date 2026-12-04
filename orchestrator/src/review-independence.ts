@@ -62,6 +62,8 @@ export interface ReviewRouteDeps {
   candidateModel(backend: string): string | null;
   /** Installed, enabled, not sidelined, and able to run a review. */
   usable(backend: string): boolean;
+  /** The provider every review should run on when it can (`TIMON_REVIEW_PREFERRED_BACKEND`), or null. */
+  preferred?(): string | null;
 }
 
 export type ReviewRoute =
@@ -70,6 +72,18 @@ export type ReviewRoute =
 
 export function independentReviewRoute(backend: string, model: string | null, deps: ReviewRouteDeps): ReviewRoute {
   const planned = { ok: true as const, backend, model, switched: false };
+  // A named review provider (Ahmad, 04/12/2026: "the review always goes through Codex") comes
+  // first, wherever the review was planned, as long as it can run it and, with independence
+  // on, is not the vendor that wrote the code. Otherwise the usual route below.
+  const preferred = deps.preferred?.() ?? null;
+  if (preferred && deps.usable(preferred)) {
+    const preferredModel = preferred === backend ? model : deps.candidateModel(preferred);
+    const independent = !deps.enabled() || (() => {
+      const family = deps.family(preferred, preferredModel);
+      return family !== null && deps.builders().every((run) => deps.family(run.backend, run.model) !== family);
+    })();
+    if (independent) return { ok: true, backend: preferred, model: preferredModel, switched: preferred !== backend };
+  }
   if (!deps.enabled()) return planned;
   const builders = deps.builders();
   // Code set DONE by hand has no builder mission: any family is independent of it.

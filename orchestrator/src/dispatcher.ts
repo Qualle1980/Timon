@@ -32,7 +32,7 @@ import { cooldownHeld, quotaPool } from './backends/quota-pool.js';
 import { catalogBackend } from './backends/catalog.js';
 import { independentReviewRoute, type ReviewRoute } from './review-independence.js';
 import { chainBuilders, providerFamily } from './review-independence-chain.js';
-import { settingBool } from './settings.js';
+import { settingBool, settingStr } from './settings.js';
 import {
   createWorktree, isGitRepo, currentBranch, refreshWorktreeBase, prepareWorktreeDependencies,
   refreshMergeMessage, integrateMergeMessage, branchExists, worktreeDiskGate,
@@ -1156,6 +1156,12 @@ export function routeReviewIndependently(task: TaskRow, backend: string, model: 
     candidates: () => installedProfiles().map((profile) => profile.id),
     candidateModel: (candidate) => catalogBackend(candidate)?.defaultModel ?? null,
     usable: (candidate) => reviewCandidateUsable(task, candidate),
+    preferred: () => {
+      // A review task pinned to a provider by hand keeps it.
+      if (task.backend_override) return null;
+      const name = settingStr('TIMON_REVIEW_PREFERRED_BACKEND').trim();
+      return name && isBackendName(name) ? name : null;
+    },
   });
   if (route.ok) return route;
   blockTask(task, route.reason, daemonMessage('review_not_independent', { cause: route.cause, builders: route.builders }));
