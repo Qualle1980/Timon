@@ -57,3 +57,12 @@ test('a landed task cannot be submitted again (Wrong: a second result reopens a 
   assert.equal(after?.state, 'landed');
   assert.equal(after?.result_sha, 'b'.repeat(40));
 });
+
+test("a submission from another mission writes nothing (Wrong: the row reopened by a new mission takes an old mission's sha)", () => {
+  openLanding({ task_id: 'task-owner', mission_id: 'm-old', slot: 'w1', base_branch: 'main', base_sha: 'a'.repeat(40) });
+  // The task moved on: its next mission reopened the row in its own slot.
+  openLanding({ task_id: 'task-owner', mission_id: 'm-new', slot: 'w2', base_branch: 'main', base_sha: 'a'.repeat(40) });
+  assert.equal(submitResult('task-owner', 'b'.repeat(40), 'm-old')?.result_sha, null);
+  assert.equal(submitResult('task-owner', 'c'.repeat(40), 'm-new')?.result_sha, 'c'.repeat(40));
+  assert.equal(landingOf('task-owner')?.slot, 'w2');
+});

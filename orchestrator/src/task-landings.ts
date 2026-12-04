@@ -102,8 +102,10 @@ export function landingOf(taskId: string): TaskLanding | null {
 
 /**
  * Records a submitted result SHA. Null when the task was never opened (not fenced).
+ * With `fromMission`, nothing is written unless the row is that mission's: a
+ * new mission may reopen the row between the route's check and this write.
  */
-export function submitResult(taskId: string, sha: string): TaskLanding | null {
+export function submitResult(taskId: string, sha: string, fromMission?: string): TaskLanding | null {
   ensure();
   const existing = landingOf(taskId);
   if (!existing) return null;
@@ -111,8 +113,8 @@ export function submitResult(taskId: string, sha: string): TaskLanding | null {
   db.prepare(`
     UPDATE task_landings
     SET result_sha = ?, state = 'result_submitted', reason = NULL, updated_at = ?
-    WHERE task_id = ? AND state <> 'landed'
-  `).run(sha, now, taskId);
+    WHERE task_id = ? AND state <> 'landed' AND (? IS NULL OR mission_id = ?)
+  `).run(sha, now, taskId, fromMission ?? null, fromMission ?? null);
   return landingOf(taskId);
 }
 
