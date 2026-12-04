@@ -35,6 +35,7 @@ import { evictIdleMission } from './agent.js';
 import { LaunchRefusedError } from './launch-boundary.js';
 import { launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from './resources.js';
 import { settingNum } from './settings.js';
+import { missionLearnedSkillsDirective } from './learned-skill-hints.js';
 
 /** Fallback when body serialization fails — never throws. */
 const DELEGATION_REFUSAL_KEY_FALLBACK = 'body:unserializable';
@@ -243,7 +244,9 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
     }
     let completed = false;
     try {
-      await launch(target.name, data.mission, {
+      // Last, after everything the delegating agent wrote: the guidance of approved learned
+      // skills that fit, as hints. Empty when there is nothing, and then the brief is unchanged.
+      await launch(target.name, data.mission + missionLearnedSkillsDirective(target.name, data.mission, data.title), {
         channel: 'agent', meta: { parent_mission_id: parent.id, parent_agent: parent.agent_name },
       }, {
         missionId,

@@ -1,7 +1,8 @@
 /**
  * What a worker is told from the skills Timon learned: the guidance a person approved for this
  * kind of task. Appended to the first message of a task's mission after the known errors
- * (`dispatcher.ts`), never to a system prompt.
+ * (`dispatcher.ts`), and to the brief of a mission one agent delegates to another
+ * (`mission-delegation.ts`), never to a system prompt.
  *
  * A skill fits a task when it was learned from the same task type, the same project and the same
  * family of title (`taskFamily`). Its text comes only through `loadApprovedLearnedSkill`, which
@@ -69,37 +70,77 @@ function quotedBody(content: string): string | null {
   return quoted.join('\n');
 }
 
+/** What a skill is matched against: a task type (null for a mission, which has none), project and title. */
+type Fit = { type: string | null; project: string | null; title: string };
+
 /**
- * The directive for one task, or the empty string. At most `LEARNED_HINT_MAX_SKILLS` skills, the
+ * The directive for one fit, or the empty string. At most `LEARNED_HINT_MAX_SKILLS` skills, the
  * most recent first; a skill that would overrun the block is left out rather than cut.
  */
+function directiveFor(fit: Fit, now: number): string {
+  const family = taskFamily(fit.title);
+  if (!family) return '';
+  const blocks: string[] = [];
+  let size = HEAD.length + INTRO.length;
+  for (const skill of listLearnedSkills(now)) {
+    if (blocks.length >= LEARNED_HINT_MAX_SKILLS) break;
+    if (!skill.approved || skill.family !== family) continue;
+    if (fit.type !== null && skill.task_type !== fit.type) continue;
+    if ((skill.project ?? null) !== fit.project) continue;
+    // The only way to the text: digest and lapse are checked again here, front matter dropped.
+    const loaded = loadApprovedLearnedSkill(skill.id, now);
+    if (!loaded) continue;
+    const body = quotedBody(loaded.content);
+    if (!body) continue;
+    const block = `Approved skill ${skill.id}:\n${body}`;
+    if (size + block.length + 2 > LEARNED_HINT_BLOCK_MAX) continue;
+    blocks.push(block);
+    size += block.length + 2;
+  }
+  return blocks.length > 0 ? `${HEAD}${INTRO}\n\n${blocks.join('\n\n')}` : '';
+}
+
+function hintsEnabled(): boolean {
+  return settingBool('TIMON_LESSON_HINTS_ENABLED') && settingBool('TIMON_LESSONS_ENABLED');
+}
+
+/** The directive for one task, or the empty string. */
 export function learnedSkillsDirective(task: TaskRow, now: number = Date.now()): string {
   try {
-    if (!settingBool('TIMON_LESSON_HINTS_ENABLED') || !settingBool('TIMON_LESSONS_ENABLED')) return '';
+    if (!hintsEnabled()) return '';
     if (task.type === 'doc' || isMirrorTask(task)) return '';
-    const family = taskFamily(task.title);
-    if (!family) return '';
-    const project = projectOf(task);
-    const blocks: string[] = [];
-    let size = HEAD.length + INTRO.length;
-    for (const skill of listLearnedSkills(now)) {
-      if (blocks.length >= LEARNED_HINT_MAX_SKILLS) break;
-      if (!skill.approved || skill.task_type !== task.type || skill.family !== family) continue;
-      if ((skill.project ?? null) !== project) continue;
-      // The only way to the text: digest and lapse are checked again here, front matter dropped.
-      const loaded = loadApprovedLearnedSkill(skill.id, now);
-      if (!loaded) continue;
-      const body = quotedBody(loaded.content);
-      if (!body) continue;
-      const block = `Approved skill ${skill.id}:\n${body}`;
-      if (size + block.length + 2 > LEARNED_HINT_BLOCK_MAX) continue;
-      blocks.push(block);
-      size += block.length + 2;
-    }
-    return blocks.length > 0 ? `${HEAD}${INTRO}\n\n${blocks.join('\n\n')}` : '';
+    return directiveFor({ type: task.type, project: projectOf(task), title: task.title }, now);
   } catch (err) {
     // Guidance is an extra: the task starts without it rather than not at all.
     console.error(`[learned-skills] no guidance for task ${task.id}: ${(err as Error).message}`);
+    return '';
+  }
+}
+
+/**
+ * The directive for a mission one agent delegates to another (`mission-delegation.ts`), or the
+ * empty string. A mission has no task type: a skill fits when it was learned in the project of the
+ * agent that runs the mission and from the family of the mission's title (its first line when the
+ * delegation names none). An agent whose project cannot be resolved gets nothing. The same
+ * switches, checks and bounds as for a task.
+ */
+export function missionLearnedSkillsDirective(
+  agentName: string,
+  mission: string,
+  title: string | null | undefined,
+  now: number = Date.now(),
+): string {
+  try {
+    if (!hintsEnabled()) return '';
+    const heading = title?.trim() || mission.split(/\r?\n/).find((line) => line.trim() !== '') || '';
+    let cfg: AgentConfig | null = null;
+    try { cfg = loadConfig(agentName); } catch { /* unknown agent: no project known */ }
+    const project = taskProjectSlug({}, cfg);
+    // An unresolved project is not a deliberate "no project": without a known scope, no guidance.
+    if (!project) return '';
+    return directiveFor({ type: null, project, title: heading }, now);
+  } catch (err) {
+    console.error(`[learned-skills] no guidance for a mission of ${agentName}: ${(err as Error).message}`);
     return '';
   }
 }
