@@ -185,6 +185,7 @@
     "permission_not_delegated": "This request waits for you, not for the General.",
     "permission_person_only": "Only you can allow this action, not the General.",
     "general_self_approval": "The General cannot answer its own request.",
+    "worker_through_general": "Workers take their instructions only from the General. Write to {agent} instead: it checks your message and passes it on.",
     "approval_scope_invalid": "Choose a scope: this session, or always.",
     "approval_scope_allow_only": "A scope only goes with Allow.",
     "approval_scope_not_offered": "This request does not offer the scope {scope}.",
