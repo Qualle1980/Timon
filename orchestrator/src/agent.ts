@@ -2379,6 +2379,22 @@ export function missionModel(
 }
 
 /**
+ * The General runs the model its agent is configured with, the way the operator's own main session
+ * runs one fixed model (Ahmad, 2026-12-04). The app keeps a model pick per agent across
+ * conversations (`timon:model-override:<agent>`), so one cheap pick silently ran every later
+ * conversation with the main agent on it: five Jarvis conversations on `haiku`, 02.–04.12., the
+ * General of cycle test 3b among them. A pick that also moves the backend is a deliberate launch on
+ * another provider and stays.
+ */
+export function withoutGeneralModelOverride<T extends { backend_override?: string | null; model_override?: string | null }>(
+  row: T,
+  general: boolean,
+): T {
+  if (!general || !row.model_override || row.backend_override) return row;
+  return { ...row, model_override: null };
+}
+
+/**
  * Cause recorded when a turn throws before its process runs. A working
  * directory that is gone is no system death (TIM-0148): a replay would find
  * it gone too, so it is left uncaused and the task is surfaced to a person
@@ -2881,7 +2897,12 @@ async function spawnTurn(args: {
   }
   if (missionRow) {
     // Read before the backend moves: the agent's model is kept only where it belongs (`missionModel`).
-    const model = missionModel(missionRow, cfg);
+    const general = mainConversationRow(missionRow, mainAgentName) || generalStore.isGeneralMission(missionId);
+    const modelRow = withoutGeneralModelOverride(missionRow, general);
+    if (modelRow !== missionRow) {
+      console.log(`[spawn] ${agentName}: model override ${missionRow.model_override} not applied, the General runs its own model (${cfg.model ?? 'backend default'})`);
+    }
+    const model = missionModel(modelRow, cfg);
     if (model) cfg.model = model;
     else delete cfg.model;
   }
