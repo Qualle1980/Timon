@@ -69,7 +69,17 @@
       "takeOverFailed": "Impossible de l’adopter.",
       "dormantLine": "N’a pas évité son erreur {misses} fois, n’est plus montrée : {advice}",
       "keepShowing": "Continuer à montrer",
-      "keepFailed": "Impossible de la garder."
+      "keepFailed": "Impossible de la garder.",
+      "skillsTitle": "Compétences apprises",
+      "skillsEmpty": "Aucune compétence apprise pour l’instant.",
+      "skillsUnreadable": "Les compétences apprises n’ont pas pu être lues.",
+      "skillStatusDraft": "Brouillon",
+      "skillStatusApproved": "Approuvée",
+      "skillStatusInvalid": "Approbation invalide car le texte a changé",
+      "skillSources": "Issues de {count} passages : {list}",
+      "skillSave": "Enregistrer",
+      "skillApprove": "Approuver",
+      "skillRevoke": "Révoquer"
     }
   }
 }

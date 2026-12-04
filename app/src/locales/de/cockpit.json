@@ -74,7 +74,17 @@
       "takeOverFailed": "Übernehmen fehlgeschlagen.",
       "dormantLine": "Hat seinen Fehler {misses}-mal nicht verhindert, wird nicht mehr gezeigt: {advice}",
       "keepShowing": "Weiter zeigen",
-      "keepFailed": "Weiter zeigen fehlgeschlagen."
+      "keepFailed": "Weiter zeigen fehlgeschlagen.",
+      "skillsTitle": "Gelernte Fertigkeiten",
+      "skillsEmpty": "Noch keine gelernten Fertigkeiten.",
+      "skillsUnreadable": "Gelernte Fertigkeiten konnten nicht gelesen werden.",
+      "skillStatusDraft": "Entwurf",
+      "skillStatusApproved": "Freigegeben",
+      "skillStatusInvalid": "Freigabe ungültig, weil der Text geändert wurde",
+      "skillSources": "Aus {count} Läufen: {list}",
+      "skillSave": "Speichern",
+      "skillApprove": "Freigeben",
+      "skillRevoke": "Zurücknehmen"
     }
   }
 }

@@ -33,7 +33,17 @@
       "takeOverFailed": "采用失败。",
       "dormantLine": "{misses} 次未能防止其错误，已不再显示：{advice}",
       "keepShowing": "继续显示",
-      "keepFailed": "保留失败。"
+      "keepFailed": "保留失败。",
+      "skillsTitle": "已学技能",
+      "skillsEmpty": "还没有已学技能。",
+      "skillsUnreadable": "无法读取已学技能。",
+      "skillStatusDraft": "草稿",
+      "skillStatusApproved": "已批准",
+      "skillStatusInvalid": "文本已更改，批准无效",
+      "skillSources": "来自 {count} 次运行：{list}",
+      "skillSave": "保存",
+      "skillApprove": "批准",
+      "skillRevoke": "撤销"
     }
   }
 }

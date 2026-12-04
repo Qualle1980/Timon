@@ -38,7 +38,17 @@
       "takeOverFailed": "採用できませんでした。",
       "dormantLine": "{misses} 回エラーを防げなかったため、表示を停止: {advice}",
       "keepShowing": "表示を続ける",
-      "keepFailed": "維持できませんでした。"
+      "keepFailed": "維持できませんでした。",
+      "skillsTitle": "学習したスキル",
+      "skillsEmpty": "学習したスキルはまだありません。",
+      "skillsUnreadable": "学習したスキルを読めませんでした。",
+      "skillStatusDraft": "下書き",
+      "skillStatusApproved": "承認済み",
+      "skillStatusInvalid": "テキストが変わったため承認は無効",
+      "skillSources": "{count} 件の実行から: {list}",
+      "skillSave": "保存",
+      "skillApprove": "承認",
+      "skillRevoke": "取り消し"
     }
   }
 }

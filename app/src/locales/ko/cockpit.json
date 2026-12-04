@@ -38,7 +38,17 @@
       "takeOverFailed": "채택하지 못했습니다.",
       "dormantLine": "오류를 {misses}번 막지 못해 더 이상 표시되지 않음: {advice}",
       "keepShowing": "계속 표시",
-      "keepFailed": "유지하지 못했습니다."
+      "keepFailed": "유지하지 못했습니다.",
+      "skillsTitle": "학습한 스킬",
+      "skillsEmpty": "아직 학습한 스킬이 없습니다.",
+      "skillsUnreadable": "학습한 스킬을 읽지 못했습니다.",
+      "skillStatusDraft": "초안",
+      "skillStatusApproved": "승인됨",
+      "skillStatusInvalid": "텍스트가 바뀌어 승인이 무효함",
+      "skillSources": "{count}개 실행에서: {list}",
+      "skillSave": "저장",
+      "skillApprove": "승인",
+      "skillRevoke": "철회"
     }
   }
 }

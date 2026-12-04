@@ -38,7 +38,17 @@
       "takeOverFailed": "Não foi possível adotar.",
       "dormantLine": "Não evitou seu erro {misses} vezes, não é mais mostrada: {advice}",
       "keepShowing": "Continuar mostrando",
-      "keepFailed": "Não foi possível manter."
+      "keepFailed": "Não foi possível manter.",
+      "skillsTitle": "Habilidades aprendidas",
+      "skillsEmpty": "Ainda não há habilidades aprendidas.",
+      "skillsUnreadable": "Não foi possível ler as habilidades aprendidas.",
+      "skillStatusDraft": "Rascunho",
+      "skillStatusApproved": "Aprovada",
+      "skillStatusInvalid": "Aprovação inválida porque o texto mudou",
+      "skillSources": "De {count} execuções: {list}",
+      "skillSave": "Salvar",
+      "skillApprove": "Aprovar",
+      "skillRevoke": "Revogar"
     }
   }
 }
