@@ -491,6 +491,8 @@ export type RunningAgent = {
   ownsReportedSessions?: boolean;
   /** The last `result` was a failure: a clean process exit must not say otherwise. */
   lastTurnFailed?: boolean;
+  /** What that failed `result` said (subtype, stop reason, text), for the line that ends the mission on it. */
+  lastTurnFailure?: string;
   /** The session broke and the process is being stopped: nobody may write to it. */
   sessionFailing?: boolean;
   /**
@@ -3422,7 +3424,22 @@ async function spawnTurn(args: {
     // exits 0 on SIGTERM, and a one-shot exit 0 reads as a clean turn end — the
     // killed mission stayed `running`, the wake loop asked it whether its task
     // was finished, and that resume found no rollout (TIM-0111).
-    if (backend.finishMissionOnExit || failed || agent.terminationIntent) {
+    // A one-shot CLI that ended its turn on a failure (grok in plan mode: `stop_reason:
+    // cancelled`) and then exits 0, on a mission nobody watches: no person will retry it and
+    // no replay is owed (`turnRetryPending` returned above), so nothing would ever resume it.
+    // It ends now, as the failure it is, instead of staying `running` until the idle reap ten
+    // minutes later (live run 04/12/2026), which then replayed the task the same way.
+    // Not a quota, sign-in or breaker stop: those keep their own paths and causes.
+    const failedTurnEnds = !failed && !backend.finishMissionOnExit && !agent.terminationIntent
+      && agent.lastTurnFailed === true && !agent.rateLimited && !agent.authFailed && !agent.interruptedBy
+      && !agent.sessionNotFound && !turnPreparing(missionId) && unattendedMission(missionId);
+    if (failedTurnEnds) {
+      console.warn(
+        `[${backend.name}:${missionId.slice(0, 8)}] unattended mission: its turn failed `
+        + `(${agent.lastTurnFailure ?? 'no detail'}) and its process exited; nothing will resume it → failed`,
+      );
+    }
+    if (backend.finishMissionOnExit || failed || agent.terminationIntent || failedTurnEnds) {
       // The process is over: a General turn still open got no `result` (S2a-fix1 Nr. 2).
       const stop = agent.terminationIntent;
       endOpenGeneralTurns(missionId, personStop || stop === 'idle' || stop === 'stopped' || stop === 'interrupted' ? 'cancelled' : 'failed');
@@ -3454,7 +3471,7 @@ async function spawnTurn(args: {
       const status: 'completed' | 'failed' | 'terminated' =
         intent === 'idle' || intent === 'stopped' || intent === 'interrupted' ? 'terminated'
           : intent === 'hung' || intent === 'budget' || intent === 'bounced' ? 'failed'
-            : failed ? 'failed' : 'completed';
+            : failed || failedTurnEnds ? 'failed' : 'completed';
       // Death cause, on the same grid as the status above:
       //  - completed           → none (clean end, the task isn't
       //    interrupted)
@@ -8497,6 +8514,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     // carrying no rate-limit signal.
     const failed = !steered && turnResultOutcome(stored) === 'failed';
     agent.lastTurnFailed = failed;
+    agent.lastTurnFailure = failed ? failedTurnSummary(stored, agent.permissionMode) : undefined;
     // A turn cut by a steer or a Stop (PR A round 6) proves nothing either: it may
     // have sent no request at all (Stop while the token was awaited), or got no answer.
     const cut = steered || (stored as Record<string, unknown>).subtype === 'cancelled';
@@ -8581,6 +8599,19 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
 function unattendedMission(missionId: string): boolean {
   const m = dbApi.getMission(missionId);
   return !!m && isAutonomousMission(m);
+}
+
+/** A failed `result` in a few words: its subtype, stop reason and text, and a plan launch said
+ *  as such (a CLI in `plan` runs no tool, so a task turn there can only end like this). */
+function failedTurnSummary(payload: unknown, permissionMode: string | undefined): string {
+  const p = (payload ?? {}) as { subtype?: unknown; stop_reason?: unknown };
+  const parts = [
+    typeof p.subtype === 'string' ? p.subtype : null,
+    typeof p.stop_reason === 'string' ? `stop_reason ${p.stop_reason}` : null,
+    resultFailureText(payload).slice(0, 200) || null,
+    permissionMode === 'plan' ? 'ran in plan mode: no tool may run' : null,
+  ].filter((part): part is string => part !== null);
+  return parts.join(', ');
 }
 
 /** A failed `result` the provider could not help: transport, 5xx, overload,
