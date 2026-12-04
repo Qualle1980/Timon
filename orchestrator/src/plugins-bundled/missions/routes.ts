@@ -33,7 +33,7 @@ import { MISSION_ORIGIN_FILTERS, isMissionOriginFilter } from '../../mission-ori
 import { parseTimeBound } from '../../mission-search.js';
 import { APPROVAL_SCOPES } from '../../backends/types.js';
 import { personOnlyReason } from '../../general/person-only.js';
-import { DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, pendingPermissionSummary, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
+import { decideAsGeneral, DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, pendingPermissionSummary, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
 import { decideAccess } from '../terminal-web/access.js';
 import { queryPersonOk } from '../general/routes.js';
 import { resolve } from '../../settings.js';
@@ -64,7 +64,7 @@ import { backfillTraceSpans, rebuildMissionSpans } from '../../trace-span-backfi
 import { recordRequestDelivery } from '../../agent-request-replies.js';
 import { stopScope, StopBodySchema, UnknownScopeError } from '../../scope-stop.js';
 import { buildTraceView } from '../../trace-view.js';
-import { forbidden, rejectIfDenied, rejectUnlessAny, requireAuth } from '../../users/identity.js';
+import { forbidden, isMissionAuth, rejectIfDenied, rejectUnlessAny, requireAuth } from '../../users/identity.js';
 import { RESTRICTED, canonicalPermissionMode, isKnownPermissionMode, overrideAuthority, permissionModeRefusal, rejectOverride } from '../../users/privileged-overrides.js';
 import { missionPermissionState, missionPermissionSwitchable } from '../../mission-permission-mode.js';
 import { resolvedPermissionModeFor } from '../../backends/catalog.js';
@@ -2054,6 +2054,48 @@ export function registerRoutes(
     const scope = scopedDb(viewerFromRequest(req));
     const pending = listPendingPermissions(missionId).filter((p) => !!scope.getMission(p.mission_id));
     res.json({ pending });
+  });
+
+  /**
+   * The General answers a permission request of a worker it leads (`permission_decide`).
+   * Its own route, not `/resolve`: that one stays person-only for every mission token.
+   * Only a mission's token reaches it, and `decideAsGeneral` checks the rest from the
+   * daemon's state: the caller is the main agent, not the worker, same owner, the request
+   * was routed to a General, and a person-only action is never allowed here. An anonymous
+   * caller, a person and the daemon token are refused: a person answers the card itself.
+   */
+  app.post('/api/general/permissions/:id/decide', (req, res) => {
+    const auth = requireAuth(req, res);
+    if (!auth) return;
+    if (!isMissionAuth(auth) || !auth.missionId) {
+      forbidden(req, res, {
+        kind: 'denied',
+        reason: 'only the General mission decides here',
+        hint: 'A person answers the card itself (POST /api/permissions/:id/resolve).',
+      });
+      return;
+    }
+    const params = z.object({ id: z.string().min(1).max(100).regex(/^[A-Za-z0-9-]+$/) }).safeParse(req.params);
+    const body = z.strictObject({
+      decision: z.enum(['allow', 'deny']),
+      reason: z.string().trim().min(1).max(1000),
+    }).safeParse(req.body);
+    if (!params.success || !body.success) {
+      res.status(400).json(apiError('permission_decision_invalid', 'decision must be "allow" or "deny", with a reason'));
+      return;
+    }
+    const r = decideAsGeneral(params.data.id, auth.missionId, body.data.decision, body.data.reason);
+    if (!r.ok) {
+      // Each code a literal, so the app's message catalog check sees it.
+      switch (r.code) {
+        case 'general_only': res.status(r.status).json(apiError('general_only', r.message)); return;
+        case 'general_self_approval': res.status(r.status).json(apiError('general_self_approval', r.message)); return;
+        case 'permission_not_delegated': res.status(r.status).json(apiError('permission_not_delegated', r.message)); return;
+        case 'permission_person_only': res.status(r.status).json(apiError('permission_person_only', r.message)); return;
+        case 'permission_request_gone': res.status(r.status).json(apiError('permission_request_gone', r.message)); return;
+      }
+    }
+    res.json({ ok: true, decision: body.data.decision });
   });
 
   app.post('/api/permissions/:id/resolve', (req, res) => {

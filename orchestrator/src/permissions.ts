@@ -53,6 +53,7 @@ import type { ApprovalScope } from './backends/types.js';
 import { approvalMotif, canonicalJson, findApproval, motifLabel, rememberApproval, rememberableScopes, shellCommandOfTool } from './approval-rules.js';
 import { personOnlyReason } from './general/person-only.js';
 import { envelopeAllows } from './general/task-envelope.js';
+import { mainAgentName } from './main-agent.js';
 import { loadConfig } from './agent-config.js';
 import {
   MAX_HASH_BYTES, scriptPreviews, scriptsChanged, type ScriptCheck, type ScriptPreview, type ScriptPreviews,
@@ -156,6 +157,8 @@ type Pending = {
   tool_name: string;
   input: unknown;
   tool_use_id: string;
+  /** The General mission this request went to first (`generalDeciderFor`); the person hears of it only on escalation. */
+  general_mission_id?: string;
   /** `requestDigest` of the request: the card answers this one and no other. */
   digest: string;
   /** Wider answers the card offers: the agent's own, or Timon's when `remembers`. */
@@ -499,6 +502,8 @@ export const DECISION_ORIGINS = [
   'payload_invalid',
   /** A third-party plugin answered through `ctx.questions.resolve`. */
   'plugin',
+  /** The General that delegated the task answered its worker (`decideAsGeneral`). */
+  'general',
   /** Client that did not pass an origin (older version, direct call). */
   'unknown',
 ] as const;
@@ -865,6 +870,132 @@ export function taskEnvelopeReason(input: Pick<RequestInput, 'mission_id' | 'too
   return reason;
 }
 
+/**
+ * How long the General has to answer a request routed to it before the person is asked.
+ * Shorter than an autonomous card's own delay, so the person still has time to answer.
+ */
+export const GENERAL_DECIDE_MS = 120_000;
+let generalDecideMs = GENERAL_DECIDE_MS;
+
+/** Tests only: a shorter General window, to see the escalation without waiting two minutes. */
+export function setGeneralDecideMsForTest(ms: number | null): void {
+  generalDecideMs = ms ?? GENERAL_DECIDE_MS;
+}
+
+/** Tool names whose card only a signed-in person may allow, whatever their input (P24.3, P24.4). */
+export const PERSON_ONLY_TOOLS: ReadonlySet<string> = new Set(['deploy_rebuild', 'browser_start']);
+
+function isPersonOnlyRequest(toolName: string, input: unknown): boolean {
+  return PERSON_ONLY_TOOLS.has(toolName) || personOnlyReason(toolName, input) !== null;
+}
+
+/**
+ * The General mission that decides this request instead of the person, or null.
+ *
+ * Ahmad, 04/12/2026: the General gives its workers what they need for their task, as
+ * the main Claude session does, and only what a person must decide reaches the person.
+ * So a worker's request goes to the General that drives its task
+ * (`task.creator_mission_id`, a mission of the main agent) when it is not person-only
+ * and not a question for the person. Read from the daemon's state, never the request.
+ */
+export function generalDeciderFor(input: Pick<RequestInput, 'mission_id' | 'tool_name' | 'input'>): string | null {
+  if (input.tool_name === 'ask_user') return null;
+  if (isPersonOnlyRequest(input.tool_name, input.input)) return null;
+  const general = mainAgentName();
+  if (!general) return null;
+  const task = dbApi.getTaskByMission(input.mission_id);
+  if (!task?.creator_mission_id || task.creator_mission_id === input.mission_id) return null;
+  const pilot = dbApi.getMission(task.creator_mission_id);
+  if (!pilot || pilot.agent_name.toLowerCase() !== general.toLowerCase()) return null;
+  return pilot.id;
+}
+
+/** What the request asks, short and readable, for the General's message. */
+function requestSummary(toolName: string, input: unknown): string {
+  const command = shellCommandOfTool(toolName, input);
+  const text = command ?? canonicalJson(input);
+  return text.length > 600 ? `${text.slice(0, 600)}…` : text;
+}
+
+/** Queues the request in the General's inbox; the wake loop gives it a turn at once. */
+function askGeneral(p: Pending, generalMissionId: string): void {
+  const general = dbApi.getMission(generalMissionId);
+  if (!general) return;
+  const task = dbApi.getTaskByMission(p.mission_id);
+  const where = task ? ` on task "${task.title}" (${task.id})` : '';
+  dbApi.enqueueMessage({
+    id: randomUUID(),
+    fromMission: p.mission_id,
+    fromAgent: p.agent,
+    toAgent: general.agent_name,
+    toMission: general.id,
+    kind: 'notification',
+    payload: JSON.stringify({
+      kind: 'wake_recap',
+      title: `Permission request from ${p.agent}`,
+      body: `Worker ${p.agent}${where} asks to use ${p.tool_name}:\n${requestSummary(p.tool_name, p.input)}\n\n`
+        + 'Decide now, as its lead: does the worker need this for its task? Call permission_decide with '
+        + `id ${p.id}, decision allow or deny, and a one-line reason. Deny what the task does not need. `
+        + 'Deleting, publishing, rights and the like are never yours to allow: those reach the person. '
+        + `Without your answer within ${Math.max(1, Math.round(generalDecideMs / 60_000))} min the person is asked.`,
+      task_id: task?.id ?? null,
+    }),
+  });
+}
+
+export type GeneralDecision = { ok: true } | {
+  ok: false;
+  status: number;
+  code: 'general_only' | 'general_self_approval' | 'permission_not_delegated' | 'permission_person_only' | 'permission_request_gone';
+  message: string;
+};
+
+/**
+ * The General answers a request routed to it (`POST /api/general/permissions/:id/decide`).
+ * Exactly this request, once, with its input unchanged: no scope, no "always", no
+ * rewritten command. Refused: a caller that is not the main agent, the worker itself,
+ * another owner's General, a request that never went to a General, and any allow of a
+ * person-only action. Every answer leaves `permission_general_decided` on the worker.
+ */
+export function decideAsGeneral(
+  id: string, callerMissionId: string, decision: 'allow' | 'deny', reason: string,
+): GeneralDecision {
+  const p = PENDING.get(id);
+  if (!p) return { ok: false, status: 404, code: 'permission_request_gone', message: 'permission request not found (already resolved or expired)' };
+  const caller = dbApi.getMission(callerMissionId);
+  const general = mainAgentName();
+  const worker = dbApi.getMission(p.mission_id);
+  if (!caller || !general || caller.agent_name.toLowerCase() !== general.toLowerCase()) {
+    return { ok: false, status: 403, code: 'general_only', message: 'only the General decides a worker\'s permission request' };
+  }
+  if (callerMissionId === p.mission_id) {
+    return { ok: false, status: 403, code: 'general_self_approval', message: 'the General cannot answer its own request' };
+  }
+  if (!worker || (worker.owner_user_id ?? null) !== (caller.owner_user_id ?? null)) {
+    return { ok: false, status: 404, code: 'permission_request_gone', message: 'permission request not found (already resolved or expired)' };
+  }
+  if (!p.general_mission_id) {
+    return { ok: false, status: 403, code: 'permission_not_delegated', message: 'this request waits for the person, not for the General' };
+  }
+  if (decision === 'allow' && isPersonOnlyRequest(p.tool_name, p.input)) {
+    return { ok: false, status: 403, code: 'permission_person_only', message: `only a signed-in person can approve ${p.tool_name}` };
+  }
+  const why = reason.trim().slice(0, 500);
+  const answered = resolvePermission(
+    id,
+    decision === 'allow'
+      ? { behavior: 'allow', updatedInput: p.input }
+      : { behavior: 'deny', message: `Your lead (the General) refused this: ${why}` },
+    'general',
+  );
+  if (!answered) return { ok: false, status: 404, code: 'permission_request_gone', message: 'permission request not found (already resolved or expired)' };
+  dbApi.insertEvent(p.mission_id, 'permission_general_decided', {
+    id, tool_name: p.tool_name, tool_use_id: p.tool_use_id, decision, reason: why, general_mission_id: callerMissionId,
+  });
+  console.log(`[permissions] General ${callerMissionId.slice(0, 8)} answered ${p.tool_name} of ${p.mission_id.slice(0, 8)}: ${decision}`);
+  return { ok: true };
+}
+
 export function requestPermission(input: RequestInput): Promise<PermissionDecision> {
   const digest = requestDigest(input.tool_name, input.input);
   const key = resolvedKey(input.mission_id, input.tool_use_id, digest);
@@ -1062,6 +1193,9 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
   const m = dbApi.getMission(input.mission_id);
   const autonomous = !!m && isAutonomousMission(m);
   const timeoutMs = cardTimeoutMs(input.tool_name, autonomous);
+  // A worker's request goes to its General first; the person hears of it only if the
+  // General does not answer in time (`GENERAL_DECIDE_MS`).
+  const generalMission = generalDeciderFor(input);
 
   const id = randomUUID();
   return new Promise((resolve) => {
@@ -1072,6 +1206,7 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
       tool_name: input.tool_name,
       input: effectiveInput,
       tool_use_id: input.tool_use_id,
+      ...(generalMission ? { general_mission_id: generalMission } : {}),
       digest,
       ...(scopes ? { scopes } : {}),
       ...(remembers ? { remembers } : {}),
@@ -1138,31 +1273,47 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
     // the card is in front of them and the agent's chip says it needs them.
     // An autonomous mission's form still notifies — nobody is watching it.
     const conversationQuestion = input.tool_name === 'ask_user' && !autonomous;
-    if (!conversationQuestion) createNotification({
-      type: 'action_required',
-      urgent: true,
-      title: `Permission required: \`${input.tool_name}\``,
-      body:
-        `Agent ${input.agent} requests permission to use \`${input.tool_name}\`.` +
-        (timeoutMs > 0
-          // Announced window = the SHORT one, the one already armed. The long
-          // one only opens after delivery confirmation, hence after this
-          // message body is sent: better to announce less and hold more than
-          // to promise a window we could not yet guarantee.
-          ? ` Autonomous mission: with no answer within ${Math.round(timeoutMs / 60_000)} min, automatic refusal.`
-          : ''),
-      message: daemonMessage('permission_required', {
-        tool: input.tool_name, agent: input.agent, minutes: timeoutMs > 0 ? Math.round(timeoutMs / 60_000) : 0,
-      }),
-      missionId: input.mission_id,
-      taskId: task?.id ?? null,
-      anchor: id,
-      // Approve / Deny buttons directly in the system notification. Not for
-      // `ask_user`: this card awaits a form (questions + options), a yes/no
-      // would answer the wrong thing — it stays deep-link only.
-      pushPermissionId: input.tool_name === 'ask_user' ? null : id,
-      onPush: (result) => adaptTimeoutToPush(id, result),
-    });
+    const notifyPerson = (): void => {
+      if (conversationQuestion) return;
+      // Announced window = what is left of the SHORT one, the one already armed
+      // (less after the General's turn). The long one only opens after delivery
+      // confirmation, hence after this message body is sent: better to announce
+      // less and hold more than to promise a window we could not yet guarantee.
+      const minutes = timeoutMs > 0
+        ? Math.max(1, Math.round((timeoutMs - (Date.now() - pending.created_at)) / 60_000))
+        : 0;
+      createNotification({
+        type: 'action_required',
+        urgent: true,
+        title: `Permission required: \`${input.tool_name}\``,
+        body:
+          `Agent ${input.agent} requests permission to use \`${input.tool_name}\`.` +
+          (minutes > 0 ? ` Autonomous mission: with no answer within ${minutes} min, automatic refusal.` : ''),
+        message: daemonMessage('permission_required', { tool: input.tool_name, agent: input.agent, minutes }),
+        missionId: input.mission_id,
+        taskId: task?.id ?? null,
+        anchor: id,
+        // Approve / Deny buttons directly in the system notification. Not for
+        // `ask_user`: this card awaits a form (questions + options), a yes/no
+        // would answer the wrong thing — it stays deep-link only.
+        pushPermissionId: input.tool_name === 'ask_user' ? null : id,
+        onPush: (result) => adaptTimeoutToPush(id, result),
+      });
+    };
+    if (generalMission) {
+      // The General decides first, as the main session would: no alert, no push. It
+      // stays a card in the worker's thread; the person is alerted only if the
+      // General lets the window pass.
+      askGeneral(pending, generalMission);
+      const escalate = setTimeout(() => {
+        if (!PENDING.has(id)) return;
+        dbApi.insertEvent(input.mission_id, 'permission_general_escalated', { id, tool_name: input.tool_name, general_mission_id: generalMission });
+        notifyPerson();
+      }, generalDecideMs);
+      escalate.unref?.();
+    } else {
+      notifyPerson();
+    }
 
     // Auto-timeout for autonomous missions: no human will click, we unblock
     // the agent after the short delay with an instructive deny. The push

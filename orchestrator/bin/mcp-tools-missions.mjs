@@ -8,6 +8,25 @@ const mission_id = { type: 'string', description: 'Mission id (returned by missi
 
 export const tools = [
   {
+    name: 'permission_decide',
+    title: 'Answer a worker\'s permission request',
+    description:
+      'The General answers a permission request of a worker it leads, as soon as it arrives in its inbox ' +
+      '("Permission request from …", with the request id). Ask one question: does the worker need this for its task? ' +
+      'Allow if yes, deny if not, with a one-line reason the worker reads. It allows exactly this one request, unchanged. ' +
+      'Deleting, publishing, rights, mail and the like are never allowed here (403): the person decides those. ' +
+      'Refused to any mission but the General.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Request id from the inbox message.' },
+        decision: { type: 'string', enum: ['allow', 'deny'] },
+        reason: { type: 'string', description: 'One line: why the task needs it, or why not.' },
+      },
+      required: ['id', 'decision', 'reason'],
+    },
+  },
+  {
     name: 'mission_send',
     title: 'Message a running mission',
     description:
@@ -212,6 +231,9 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const MISSION_EXPORT_TOOL_DEFAULT_BYTES = 65_536;
 
 export const handlers = {
+  async permission_decide(args, { call }) {
+    return await call('POST', `/api/general/permissions/${enc(args.id)}/decide`, { decision: args.decision, reason: args.reason });
+  },
   async mission_export(args, { call, TextResult }) {
     // The route's own default (32 MiB) would flood a model's context: the tool asks for 64 KiB unless told otherwise.
     const maxBytes = args.max_bytes ?? MISSION_EXPORT_TOOL_DEFAULT_BYTES;

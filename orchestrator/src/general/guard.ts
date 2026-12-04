@@ -26,6 +26,9 @@ const GENERAL_WRITE_ROUTES: readonly { method: string; path: RegExp }[] = [
   // task_integrate: the General integrates a reviewed task branch into its base; the daemon
   // proves the review and does the git work (`general-integrate.ts`). Only the General may.
   { method: 'POST', path: /^\/api\/tasks\/[A-Za-z0-9_-]+\/integrate$/ },
+  // permission_decide: the General answers, once, a permission request of a worker it leads;
+  // the daemon refuses a person-only action and any request not routed to it (`decideAsGeneral`).
+  { method: 'POST', path: /^\/api\/general\/permissions\/[A-Za-z0-9-]+\/decide$/ },
 ];
 
 export const GENERAL_NO_DIRECT_WORK = 'general_no_direct_work';
