@@ -89,6 +89,50 @@ export function resolveSupportedPermissionMode(
   return UNSUPPORTED_MODE_FALLBACK;
 }
 
+/** The modes that send a tool call through an approval a headless run has nobody to ask. */
+const GUARDED_MODES: readonly string[] = ['default', 'acceptEdits', 'auto', 'dontAsk'];
+
+/**
+ * The mode a launch runs in once it is known whether it runs as a Windows worker
+ * account (`workerFenced`: the worker fence is on and ready, and the launch is
+ * refused if it does not end up in a slot).
+ *
+ * A provider that honours only `plan` and `bypassPermissions` (grok: no guarded
+ * mode works headless, see its `permissionModeForGrok`) leaves an agent that
+ * asked for anything but `plan` with no tool at all: a task there can only fail.
+ * Inside the worker fence the account itself is the boundary (its own profile,
+ * ACLs on what it may write, the provider's fixed `--deny` rules still apply),
+ * so such an agent gets `bypassPermissions` there (Ahmad's decision, 04/12/2026).
+ * An explicit `plan` (or `read-only`) stays read-only; outside the worker fence,
+ * and on any provider with a guarded mode or no list, this is
+ * `resolveSupportedPermissionMode` unchanged (fail-closed).
+ */
+export function resolveFencedPermissionMode(
+  mode: string | null | undefined,
+  supported: readonly string[] | null | undefined,
+  workerFenced: boolean,
+): string | undefined {
+  const runs = resolveSupportedPermissionMode(mode, supported);
+  if (!workerFenced || !supported || runs !== UNSUPPORTED_MODE_FALLBACK) return runs;
+  if (!supported.includes('bypassPermissions') || supported.some((m) => GUARDED_MODES.includes(m))) return runs;
+  if (mode === 'plan' || (typeof mode === 'string' && SANDBOX_NAMES.get(mode) === 'plan')) return runs;
+  return 'bypassPermissions';
+}
+
+/**
+ * Whether `mode` was asked for and the provider runs it in `plan` only for want of
+ * a mode it honours: the agent wanted tools and gets none. False for an explicit
+ * `plan`, and on a provider that honours every mode.
+ */
+export function downgradedToPlan(
+  mode: string | null | undefined,
+  supported: readonly string[] | null | undefined,
+): boolean {
+  if (!supported) return false;
+  if (mode === 'plan' || (typeof mode === 'string' && SANDBOX_NAMES.get(mode) === 'plan')) return false;
+  return resolveSupportedPermissionMode(mode, supported) === UNSUPPORTED_MODE_FALLBACK;
+}
+
 /* ── A CLI's own sandbox inside Timon's mission fence ───────────────────── */
 
 /**

@@ -953,6 +953,14 @@ export function refuseLaunchOutsideSlot(missionId: string, dir: string): LaunchR
   ), { kind: 'mission', id: missionId });
 }
 
+/** The refusal of a launch whose mode was raised for the worker fence (`agent.ts`) and that would run outside it. */
+export function refuseRaisedModeOutsideWorkerFence(missionId: string): LaunchRefusedError {
+  return refuseSlotLaunch(new SlotLaunchRefusal(
+    'this mission runs in bypassPermissions only inside the Windows worker fence, and this launch would run outside it',
+    'check the worker fence (timon doctor), then start the mission again',
+  ), { kind: 'mission', id: missionId });
+}
+
 /**
  * Hands a fenced launch its environment, once the daemon built it, for a
  * fence that composes the child's own (`HostFence.bind`: the Windows worker

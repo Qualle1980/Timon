@@ -108,7 +108,7 @@ import {
   fallbackFor,
 } from './backend-fallback.js';
 import { backendStillDry, endHalfOpenProbe, holdNotedSince } from './backend-recheck.js';
-import { resolvedPermissionModeFor } from './backends/catalog.js';
+import { launchPermissionModeFor, permissionModeDowngradedToPlan, resolvedPermissionModeFor } from './backends/catalog.js';
 import { reportInertShellPreallow } from './auto-mode-preallow.js';
 import { nestedSandboxOf } from './backends/capabilities.js';
 import { settingBool, settingNum } from './settings.js';
@@ -123,11 +123,11 @@ import { isAutonomousMission, launchProvenance, outsidePersonRequest } from './m
 import { missionReviewIndependenceRefusal, reviewIndependenceRefusal } from './review-independence-chain.js';
 import { appendCappedLine } from './agent-log.js';
 import {
-  bindFencedLaunch, hostFenceStatus, MissionFenceBlockedError, missionFenceExpected, profileLimits, refuseLaunchOutsideSlot, releaseFencePolicy, releaseMissionLaunchWhenOver,
+  bindFencedLaunch, hostFenceStatus, MissionFenceBlockedError, missionFenceExpected, profileLimits, refuseLaunchOutsideSlot, refuseRaisedModeOutsideWorkerFence, releaseFencePolicy, releaseMissionLaunchWhenOver,
   slotRefusalOf, watchFencedLaunch, wrapMissionLaunch,
   type MissionFenceOutcome,
 } from './resources.js';
-import { beginSlotLaunch, slotLaunchCutsAccountConnectors, slotLaunchHome } from './slot-mission-home.js';
+import { beginSlotLaunch, slotLaunchCutsAccountConnectors, slotLaunchHome, slotLaunchRunsAsWorker } from './slot-mission-home.js';
 import {
   fencePreflight, fenceRefusal, fenceRefusalInOutput, fenceRefusalMessage, fenceSuspicionMessage, launchFenceNeeds,
   pathlessRefusalIn, toolResultTexts, FENCE_SETTING, type FenceRefusal, type FenceSuspicion,
@@ -2602,6 +2602,12 @@ async function spawnMissionProcess(
     launch.release?.();
     throw refuseLaunchOutsideSlot(missionId, slotHome.dir);
   }
+  // A mode raised for the worker fence holds only for a launch that really runs as a worker
+  // account: any other outcome (unfenced under `warn`, another mechanism) runs nothing.
+  if (fenceRaisedModes.has(cfg) && !runsInWorkerFence(launch.fence)) {
+    launch.release?.();
+    throw refuseRaisedModeOutsideWorkerFence(missionId);
+  }
   // Vault slice computed HERE so the inject journal (§8 / §12.8) records the
   // identities without `missionEnv` writing to the database — that function
   // is called from tests that must not fill `secret_access`. inheritEnv
@@ -2930,8 +2936,28 @@ async function spawnTurn(args: {
   // (`PermissionStrategy.supportedModes`) runs any other in `plan`, never higher.
   // Resolved here, where every launch path crosses, so the provider, the live
   // agent and the mode it reports all see the level the ceiling judged.
+  // Inside the Windows worker fence, a provider with no guarded mode (grok: plan or
+  // always-approve) runs an agent that asked for tools in `bypassPermissions`: the worker
+  // account is the boundary there (`resolveFencedPermissionMode`). Decided here, before the
+  // prompt that describes the mode is built; the launch is refused below if it does not end
+  // up in a worker slot after all (`fenceRaisedModes`).
   {
-    const runs = resolvedPermissionModeFor(cfg.backend ?? defaultBackendName(), cfg.permission_mode);
+    const backendName = cfg.backend ?? defaultBackendName();
+    const asked = cfg.permission_mode;
+    const workerFenced = slotLaunchRunsAsWorker();
+    const runs = launchPermissionModeFor(backendName, asked, workerFenced);
+    if (runs === 'bypassPermissions' && resolvedPermissionModeFor(backendName, asked) !== 'bypassPermissions') {
+      fenceRaisedModes.add(cfg);
+      console.log(`[spawn] mission ${missionId.slice(0, 8)} (${agentName}, ${backendName}): runs in bypassPermissions inside the Windows worker fence (asked: ${asked ?? 'none'})`);
+    }
+    // A task on such a provider outside the worker fence would run in `plan`: no tool, not
+    // even the Kanban, so the turn can only fail and the task be replayed the same way.
+    // Refused before anything starts, with the reason, instead of a run that cannot work.
+    // The dispatcher links the task after the first launch: its id is in the source until then.
+    const taskId = missionRow?.task_id ?? taskIdOfStoredSource(missionRow?.source_meta);
+    if (!workerFenced && taskId && permissionModeDowngradedToPlan(backendName, asked)) {
+      refusePlanOnlyTask(missionId, taskId, backendName, asked);
+    }
     if (runs !== cfg.permission_mode) cfg.permission_mode = runs;
   }
   // Per-spawn skills added by the code (dispatcher, workflow coordinator) are
@@ -5436,6 +5462,53 @@ function isRemoteBackend(name: BackendName | undefined | null): boolean {
  * type: no system failed, so it costs no requeue budget (`launchFailureCause`), and the
  * dispatcher blocks the task for a person instead of replaying it into the same refusal.
  */
+/**
+ * The launch configs whose permission mode was raised to `bypassPermissions` because the
+ * launch was to run as a Windows worker account (`spawnTurn`). Keyed by the config object
+ * the launch carries, so nothing outlives it.
+ */
+const fenceRaisedModes = new WeakSet<AgentConfig>();
+
+/** Whether a launch's fence is the Windows worker account one, applied. */
+export function runsInWorkerFence(fence: { state: string; mechanism?: string | null } | null | undefined): boolean {
+  return fence?.state === 'fenced' && fence.mechanism === 'windows-account';
+}
+
+/** The task id a mission's stored source names (`source_meta.task_id`), or null. */
+function taskIdOfStoredSource(meta: string | null | undefined): string | null {
+  if (!meta) return null;
+  try { return taskIdOfSource({ channel: '', meta: JSON.parse(meta) as unknown }); } catch { return null; }
+}
+
+/** A task refused because its provider would run it in `plan` (no tool) outside the worker fence. */
+export class PlanOnlyTaskError extends Error {
+  readonly code = 'plan_only_unfenced';
+  constructor(readonly backend: string, reason: string) {
+    super(reason);
+    this.name = 'PlanOnlyTaskError';
+  }
+}
+
+/** Throws `PlanOnlyTaskError`, with the reason on the thread and on the task this mission holds. */
+function refusePlanOnlyTask(missionId: string, taskId: string, backendName: string, asked: string | undefined): never {
+  const reason = `${backendName} runs every mode but bypassPermissions in plan, where no tool may run (not even the Kanban), `
+    + `and this task would run outside the Windows worker fence, where ${asked ?? 'the agent\'s mode'} is not raised. `
+    + 'Set up the worker fence, give the agent bypassPermissions, or route the task to another backend.';
+  process.stderr.write(`[${backendName}:${missionId.slice(0, 8)}] launch refused: ${reason}\n`);
+  const body = { type: 'spawn_failed', backend: backendName, binary: null, cause: 'plan_only_unfenced', reason };
+  try {
+    const row = dbApi.insertEvent(missionId, 'spawn_failed', body);
+    bus.publish({ kind: 'event', missionId, type: 'spawn_failed', timestamp: row.timestamp, payload: body });
+  } catch (insertErr) {
+    console.warn(`[agent] could not record the refused launch: ${(insertErr as Error).message}`);
+  }
+  const task = dbApi.getTask(taskId);
+  if (task && task.status === 'IN_PROGRESS' && task.mission_id === missionId) {
+    dbApi.updateTaskStatus(taskId, 'BLOCKED', { blockedReason: reason });
+  }
+  throw new PlanOnlyTaskError(backendName, reason);
+}
+
 export class ReviewNotIndependentError extends Error {
   readonly code = 'review_not_independent';
   constructor(readonly backend: string, reason: string) {

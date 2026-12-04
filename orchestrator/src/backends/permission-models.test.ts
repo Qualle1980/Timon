@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  argsUnderFence, nestedSandboxProblems, PERMISSION_MODEL_OBLIGATIONS, resolveSupportedPermissionMode, sandboxLevelForPermissionMode,
+  argsUnderFence, downgradedToPlan, nestedSandboxProblems, PERMISSION_MODEL_OBLIGATIONS, resolveFencedPermissionMode,
+  resolveSupportedPermissionMode, sandboxLevelForPermissionMode,
 } from './permission-models.js';
 import { PERMISSION_MODELS } from './types.js';
 
@@ -31,6 +32,40 @@ test('supportedModes: a listed mode runs as itself, any other in plan, and no li
     assert.equal(resolveSupportedPermissionMode(mode, undefined), mode);
   }
   assert.equal(resolveSupportedPermissionMode(undefined, undefined), undefined);
+});
+
+test('worker fence: a plan-or-bypass provider runs an agent that asked for tools in bypassPermissions (wrong: grok in plan inside the fence, no tool may run)', () => {
+  const two = ['plan', 'bypassPermissions'];
+  for (const mode of ['acceptEdits', 'default', 'auto', 'dontAsk', 'bypassPermissions', 'workspace-write', undefined, null]) {
+    assert.equal(resolveFencedPermissionMode(mode, two, true), 'bypassPermissions', String(mode));
+  }
+  // Read-only stays read-only, fence or not.
+  assert.equal(resolveFencedPermissionMode('plan', two, true), 'plan');
+  assert.equal(resolveFencedPermissionMode('read-only', two, true), 'plan');
+});
+
+test('without the worker fence nothing is raised: fail-closed as before (wrong: an unfenced grok gets always-approve)', () => {
+  const two = ['plan', 'bypassPermissions'];
+  for (const mode of ['acceptEdits', 'default', 'auto', undefined]) {
+    assert.equal(resolveFencedPermissionMode(mode, two, false), 'plan', String(mode));
+  }
+  assert.equal(resolveFencedPermissionMode('bypassPermissions', two, false), 'bypassPermissions');
+});
+
+test('worker fence: a provider with a guarded mode, or with no list, is never raised (wrong: the fence widens a mode the provider can honour)', () => {
+  assert.equal(resolveFencedPermissionMode('default', ['plan', 'auto', 'bypassPermissions'], true), 'plan');
+  assert.equal(resolveFencedPermissionMode('acceptEdits', ['plan'], true), 'plan');
+  assert.equal(resolveFencedPermissionMode('acceptEdits', undefined, true), 'acceptEdits');
+});
+
+test('downgradedToPlan: only a mode asked with tools that lands in plan (wrong: an explicit plan agent is refused)', () => {
+  const two = ['plan', 'bypassPermissions'];
+  assert.equal(downgradedToPlan('acceptEdits', two), true);
+  assert.equal(downgradedToPlan(undefined, two), true);
+  assert.equal(downgradedToPlan('plan', two), false);
+  assert.equal(downgradedToPlan('read-only', two), false);
+  assert.equal(downgradedToPlan('bypassPermissions', two), false);
+  assert.equal(downgradedToPlan('acceptEdits', undefined), false);
 });
 
 const LEVEL = { level: { flag: '--sandbox', off: 'danger-full-access', readOnly: ['read-only'] } } as const;

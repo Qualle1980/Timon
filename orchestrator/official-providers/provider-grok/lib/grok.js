@@ -129,6 +129,11 @@ const GROK_SUPPORTED_MODES = ['plan', 'bypassPermissions'];
  * the plugin stays read-only on a daemon that does not resolve the mode. The
  * `--deny` rules below stay in force under always-approve (deny wins over
  * everything else).
+ *
+ * The plugin does not know whether a launch runs inside Timon's Windows worker
+ * fence; the daemon does, and raises the mode there before `launch` is called
+ * (`resolveFencedPermissionMode` in the orchestrator): inside the worker
+ * account, an agent that asked for tools arrives here as `bypassPermissions`.
  */
 function permissionModeForGrok(permissionMode) {
     if (permissionMode === 'bypassPermissions')

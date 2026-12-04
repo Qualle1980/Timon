@@ -290,6 +290,15 @@ const slotHomes = createSlotHomes(daemonDeps);
 // Set once, at import: `agent.ts` imports this module, so every daemon that launches a mission has it.
 setMissionScratchPlacement(slotHomes.placement);
 
+/**
+ * Whether the next mission launch is about to run as a Windows worker account: the worker
+ * fence is on and ready. Asked before the provider builds its command; a launch that then
+ * ends up outside a slot is refused by the caller, never run on what this answer allowed.
+ */
+export function slotLaunchRunsAsWorker(): boolean {
+  return daemonDeps.fence() !== null && daemonDeps.fenced();
+}
+
 /** A launch of the mission begins (`agent.ts`, before the provider builds its command). */
 export function beginSlotLaunch(missionId: string, resumeSession?: string | null): void {
   slotHomes.begin(missionId, resumeSession);
