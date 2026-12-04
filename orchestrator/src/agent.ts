@@ -25,8 +25,9 @@ import { appendDatedLog } from './log-file.js';
 import { createNotification } from './notifications.js';
 import { db, dbApi, generalStore, type RenamedAgentTrigger, type Source, type MemoryRuleRow } from './db.js';
 import { GeneralNoDirectWorkError } from './general/store.js';
-import { GENERAL_MODE_CEILING, generalPermissionMode, mainConversationRow } from './general-permission-ceiling.js';
+import { GENERAL_MODE_CEILING, WORK_CHANNELS, generalPermissionMode, mainConversationRow } from './general-permission-ceiling.js';
 import { mainAgentName } from './main-agent.js';
+import { workerPlaces } from './worker-places.js';
 import { GENERAL_REMEMBER_BLOCK } from './general/remember.js';
 import { coreCardBlock } from './core-card.js';
 import { configuredVaultRoot as writableVaultRoot } from './vault.js';
@@ -739,6 +740,29 @@ export function liveWorkerCount(): number {
   return workers;
 }
 
+/**
+ * Live missions that take one of the person's worker places (`worker-places.ts`): a task
+ * mission, a helper an agent started, a wake of a worker. Not counted: the main agent (the
+ * General thinks and decides, it builds nothing), a General plan mission, a workflow pilot,
+ * a chat a person opened, and any session between turns.
+ */
+export function liveWorkerPlaceCount(): number {
+  let main: string | null = null;
+  try { main = mainAgentName(); } catch { main = null; }
+  let places = 0;
+  for (const [id, live] of running) {
+    if (!live.turnActive || isWorkflowPilot(id)) continue;
+    const row = dbApi.getMission(id);
+    if (!row) continue;
+    if (main && row.agent_name.toLowerCase() === main.toLowerCase()) continue;
+    if (generalStore.isGeneralMission(id)) continue;
+    const work = !!row.task_id || !!row.parent_mission_id
+      || (row.source_channel != null && (WORK_CHANNELS as readonly string[]).includes(row.source_channel));
+    if (work) places += 1;
+  }
+  return places;
+}
+
 /** Slot reservations of starts under way, by mission: dropped where the mission becomes live, so a start counts once. */
 const startSlots = new Map<string, () => void>();
 
@@ -763,6 +787,8 @@ export type SpawnAdmissionDeps = AdmissionDeps & {
   windowsUnattended?: 'warn' | 'block';
   /** Overrides the host's fence status. */
   fence?: FenceStatus;
+  /** The start is the main agent's own turn (a wake of the General): it takes no worker place. */
+  placeExempt?: boolean;
 };
 
 /** Machine load state: one-minute loadavg versus normalized per-core threshold. */
@@ -806,6 +832,22 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
         nextStep: 'Running work continues; new starts wait until a mission ends.',
       },
     };
+  }
+  if (!deps.placeExempt) {
+    const places = workerPlaces();
+    const taken = liveWorkerPlaceCount();
+    if (taken >= places) {
+      return {
+        ok: false,
+        code: 'slot_busy',
+        reason: `worker places full (${taken}/${places})`,
+        refusal: {
+          code: 'slot_busy',
+          reason: `All ${places} worker place(s) are in use: ${taken} worker mission(s) are running.`,
+          nextStep: 'Running work continues; new starts wait until one of them ends.',
+        },
+      };
+    }
   }
   const ld = loadStatus(deps);
   if (ld.high) {

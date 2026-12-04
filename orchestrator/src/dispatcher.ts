@@ -58,6 +58,7 @@ import {
   type InterruptionReason,
 } from './interruption.js';
 import { MissionFenceBlockedError, MissionFenceRefusedError, profileLimits } from './resources.js';
+import { workerPlaces } from './worker-places.js';
 import { fenceMechanismName } from './fence-refusal.js';
 import { approvedCommits, branchHeadSha, reviewBinding, reviewSources } from './code-gate.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
@@ -93,7 +94,8 @@ import { awaitsGeneral } from './general-integrate.js';
  *  Lowered during daytime (TIMON_DAY_MAX_PARALLEL) by the resource
  *  profile: the machine is then shared with the user, dispatching only
  *  trickles. */
-const MAX_PARALLEL = (): number => profileLimits().maxParallel;
+// Never more than the person's worker places (`worker-places.ts`), whatever the profile allows.
+const MAX_PARALLEL = (): number => Math.min(profileLimits().maxParallel, workerPlaces());
 const DEFAULT_INTERVAL_MS = 60_000;
 /** Number of consecutive spawn failures tolerated before blocking the
  *  task. Beyond that, we stop the silent retry-spam: the task goes
