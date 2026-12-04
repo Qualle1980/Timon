@@ -5688,6 +5688,13 @@ export function runsInWorkerSlot(missionId: string): boolean {
   return !!live && holdsWorkerSlot(live);
 }
 
+/** The Windows worker slot (`w1`…) a live mission runs in, or null. */
+export function workerSlotOf(missionId: string): string | null {
+  const live = running.get(missionId);
+  if (!live || !holdsWorkerSlot(live) || live.fence?.state !== 'fenced') return null;
+  return live.fence.slot ?? null;
+}
+
 /** A live mission Timon is ending (stop, interrupt, reaper): a failed result
  *  it emits now is settled by its `mission_complete`, which carries why. */
 export function isStopping(missionId: string): boolean {

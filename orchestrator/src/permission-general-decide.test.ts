@@ -191,6 +191,24 @@ test('without the General\'s answer in its window, the General is woken again, t
   }
 });
 
+test('once the General hands a request on, it is not woken again for it (Kreislauf test 3b, F-7)', async () => {
+  setGeneralDecideMsForTest(60);
+  try {
+    const { general, worker } = delegated();
+    const pending = requestPermission(bash(worker, 'rm -rf build'));
+    await tick();
+    const [card] = listPending(worker);
+    assert.deepEqual(decideAsGeneral(card!.id, general, 'ask_person', 'the task rebuilds from scratch'), { ok: true });
+    await tick(150);
+    assert.equal(inboxOf(general).length, 1, 'no "still waiting" after the hand-on');
+    assert.ok(!dbApi.listEvents(worker).some((e) => e.type === 'permission_general_reminded'));
+    resolvePermission(card!.id, { behavior: 'deny', message: 'test' });
+    await pending;
+  } finally {
+    setGeneralDecideMsForTest(null);
+  }
+});
+
 test('route: only a mission token reaches it; the person-only /resolve stays closed to mission tokens', async () => {
   const { general, worker } = delegated();
   const pending = requestPermission(bash(worker, 'node gen.js'));
