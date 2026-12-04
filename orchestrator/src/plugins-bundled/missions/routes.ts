@@ -2077,11 +2077,11 @@ export function registerRoutes(
     }
     const params = z.object({ id: z.string().min(1).max(100).regex(/^[A-Za-z0-9-]+$/) }).safeParse(req.params);
     const body = z.strictObject({
-      decision: z.enum(['allow', 'deny']),
+      decision: z.enum(['allow', 'deny', 'ask_person']),
       reason: z.string().trim().min(1).max(1000),
     }).safeParse(req.body);
     if (!params.success || !body.success) {
-      res.status(400).json(apiError('permission_decision_invalid', 'decision must be "allow" or "deny", with a reason'));
+      res.status(400).json(apiError('permission_decision_invalid', 'decision must be "allow", "deny" or "ask_person", with a reason'));
       return;
     }
     const r = decideAsGeneral(params.data.id, auth.missionId, body.data.decision, body.data.reason);

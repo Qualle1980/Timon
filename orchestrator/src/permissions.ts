@@ -158,7 +158,9 @@ type Pending = {
   tool_name: string;
   input: unknown;
   tool_use_id: string;
-  /** The General mission this request went to first (`generalDeciderFor`); the person hears of it only on escalation. */
+  /** Alerts the person: set when the request went to a General, which alone may call it (`ask_person`). */
+  notify_person?: () => void;
+  /** The General mission this request went to (`generalDeciderFor`); the person hears of it only through the General. */
   general_mission_id?: string;
   /** `requestDigest` of the request: the card answers this one and no other. */
   digest: string;
@@ -872,13 +874,13 @@ export function taskEnvelopeReason(input: Pick<RequestInput, 'mission_id' | 'too
 }
 
 /**
- * How long the General has to answer a request routed to it before the person is asked.
- * Shorter than an autonomous card's own delay, so the person still has time to answer.
+ * How long the General has to answer a request routed to it before it is woken again.
+ * Shorter than an autonomous card's own delay, so a forwarded one still has time.
  */
 export const GENERAL_DECIDE_MS = 120_000;
 let generalDecideMs = GENERAL_DECIDE_MS;
 
-/** Tests only: a shorter General window, to see the escalation without waiting two minutes. */
+/** Tests only: a shorter General window, to see the reminder without waiting two minutes. */
 export function setGeneralDecideMsForTest(ms: number | null): void {
   generalDecideMs = ms ?? GENERAL_DECIDE_MS;
 }
@@ -891,17 +893,24 @@ function isPersonOnlyRequest(toolName: string, input: unknown): boolean {
 }
 
 /**
- * The General mission that decides this request instead of the person, or null.
+ * The word every permission request to the General opens with, so the General knows at
+ * once that a worker waits for its decision (Ahmad, 04/12/2026). Its handbook names it.
+ */
+export const GENERAL_PERMISSION_WAKE_WORD = 'PERMISSION-REQUEST';
+
+/**
+ * The General mission that receives this request instead of the person, or null.
  *
- * Ahmad, 04/12/2026: the General gives its workers what they need for their task, as
- * the main Claude session does, and only what a person must decide reaches the person.
- * So a worker's request goes to the General that drives its task
- * (`task.creator_mission_id`, a mission of the main agent) when it is not person-only
- * and not a question for the person. Read from the daemon's state, never the request.
+ * Ahmad, 04/12/2026: no worker sends a permission request to the person. Every request
+ * of a worker goes to the General that drives its task (`task.creator_mission_id`, a
+ * mission of the main agent); the General decides what it may, and forwards to the
+ * person (`ask_person`) only what a person must decide. Person-only actions included:
+ * the General cannot allow them, it hands them on. A question for the person
+ * (`ask_user`) is a form, not a permission, and stays out. Read from the daemon's
+ * state, never the request.
  */
 export function generalDeciderFor(input: Pick<RequestInput, 'mission_id' | 'tool_name' | 'input'>): string | null {
   if (input.tool_name === 'ask_user') return null;
-  if (isPersonOnlyRequest(input.tool_name, input.input)) return null;
   const general = mainAgentName();
   if (!general) return null;
   const task = dbApi.getTaskByMission(input.mission_id);
@@ -924,11 +933,18 @@ function requestSummary(toolName: string, input: unknown): string {
  * sender is informational and never wakes its recipient (`callsForTurn`), which left
  * every request of Kreislauf test 3 unread until it escalated to the person.
  */
-function askGeneral(p: Pending, generalMissionId: string): void {
+function askGeneral(p: Pending, generalMissionId: string, reminder = false): void {
   const general = dbApi.getMission(generalMissionId);
   if (!general) return;
   const task = dbApi.getTaskByMission(p.mission_id);
   const where = task ? ` on task "${task.title}" (${task.id})` : '';
+  const personOnly = isPersonOnlyRequest(p.tool_name, p.input);
+  const how = personOnly
+    ? 'This one is the person\'s to decide (deleting, publishing, rights and the like): you cannot allow it. '
+      + 'Does the worker need it for its task? If yes, call permission_decide with decision ask_person and a '
+      + 'one-line reason the person reads; if not, decision deny.'
+    : 'Does the worker need this for its task? Call permission_decide with decision allow if yes, deny if not, '
+      + 'and a one-line reason. Use ask_person only if a person must decide it.';
   dbApi.enqueueMessage({
     id: randomUUID(),
     fromMission: p.mission_id,
@@ -938,12 +954,11 @@ function askGeneral(p: Pending, generalMissionId: string): void {
     kind: 'notification',
     payload: JSON.stringify({
       kind: 'wake_recap',
-      title: `Permission request from ${p.agent}`,
-      body: `Worker ${p.agent}${where} asks to use ${p.tool_name}:\n${requestSummary(p.tool_name, p.input)}\n\n`
-        + 'Decide now, as its lead: does the worker need this for its task? Call permission_decide with '
-        + `id ${p.id}, decision allow or deny, and a one-line reason. Deny what the task does not need. `
-        + 'Deleting, publishing, rights and the like are never yours to allow: those reach the person. '
-        + `Without your answer within ${Math.max(1, Math.round(generalDecideMs / 60_000))} min the person is asked.`,
+      title: `${GENERAL_PERMISSION_WAKE_WORD}${reminder ? ' (still waiting)' : ''}: ${p.agent} asks for ${p.tool_name}`,
+      body: `${GENERAL_PERMISSION_WAKE_WORD} id ${p.id}\n`
+        + `Worker ${p.agent}${where} asks to use ${p.tool_name}:\n${requestSummary(p.tool_name, p.input)}\n\n`
+        + `Decide now, as its lead. ${how} `
+        + 'The worker waits; no request of a worker reaches the person except through you.',
       task_id: task?.id ?? null,
     }),
   });
@@ -964,7 +979,7 @@ export type GeneralDecision = { ok: true } | {
  * person-only action. Every answer leaves `permission_general_decided` on the worker.
  */
 export function decideAsGeneral(
-  id: string, callerMissionId: string, decision: 'allow' | 'deny', reason: string,
+  id: string, callerMissionId: string, decision: 'allow' | 'deny' | 'ask_person', reason: string,
 ): GeneralDecision {
   const p = PENDING.get(id);
   if (!p) return { ok: false, status: 404, code: 'permission_request_gone', message: 'permission request not found (already resolved or expired)' };
@@ -987,6 +1002,15 @@ export function decideAsGeneral(
     return { ok: false, status: 403, code: 'permission_person_only', message: `only a signed-in person can approve ${p.tool_name}` };
   }
   const why = reason.trim().slice(0, 500);
+  if (decision === 'ask_person') {
+    // The request stays open; only now does the person hear of it, with the General's reason.
+    dbApi.insertEvent(p.mission_id, 'permission_general_forwarded', {
+      id, tool_name: p.tool_name, tool_use_id: p.tool_use_id, reason: why, general_mission_id: callerMissionId,
+    });
+    p.notify_person?.();
+    console.log(`[permissions] General ${callerMissionId.slice(0, 8)} forwarded ${p.tool_name} of ${p.mission_id.slice(0, 8)} to the person`);
+    return { ok: true };
+  }
   const answered = resolvePermission(
     id,
     decision === 'allow'
@@ -1307,16 +1331,19 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
       });
     };
     if (generalMission) {
-      // The General decides first, as the main session would: no alert, no push. It
-      // stays a card in the worker's thread; the person is alerted only if the
-      // General lets the window pass.
+      // The General decides, as the main session would: no alert, no push. It stays a
+      // card in the worker's thread; the person hears of it only when the General
+      // forwards it (`ask_person`). A General that lets the window pass is woken again,
+      // never bypassed: no request of a worker reaches the person directly (Ahmad,
+      // 04/12/2026). Past the card's own delay, the worker gets its refusal as usual.
+      pending.notify_person = notifyPerson;
       askGeneral(pending, generalMission);
-      const escalate = setTimeout(() => {
+      const remind = setTimeout(() => {
         if (!PENDING.has(id)) return;
-        dbApi.insertEvent(input.mission_id, 'permission_general_escalated', { id, tool_name: input.tool_name, general_mission_id: generalMission });
-        notifyPerson();
+        dbApi.insertEvent(input.mission_id, 'permission_general_reminded', { id, tool_name: input.tool_name, general_mission_id: generalMission });
+        askGeneral(pending, generalMission, true);
       }, generalDecideMs);
-      escalate.unref?.();
+      remind.unref?.();
     } else {
       notifyPerson();
     }

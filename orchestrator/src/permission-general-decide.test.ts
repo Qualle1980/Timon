@@ -60,7 +60,7 @@ test('a worker request goes to its General, not to the person (Wrong: every Bash
   assert.ok(card, 'the request waits');
   const inbox = inboxOf(general);
   assert.equal(inbox.length, 1, 'one message in the General\'s inbox');
-  assert.match(inbox[0]!, /Permission request from p\.coder/);
+  assert.match(inbox[0]!, /PERMISSION-REQUEST: p\.coder asks for Bash/, 'the title carries the wake word');
   assert.match(inbox[0]!, /node scripts\/seed\.js/);
   assert.ok(inbox[0]!.includes(card.id), 'the message names the request id');
   // Kreislauf test 3: the message sat unread because the wake loop does not give an
@@ -88,17 +88,22 @@ test('a General deny reaches the worker with the reason', async () => {
   assert.match((decision as { message: string }).message, /the task needs no network/);
 });
 
-test('person-only actions never go to the General, and it cannot allow one (Wrong: the General approves a push)', async () => {
+test('a person-only request goes to the General too; it cannot allow it, only hand it on (Ahmad: no worker alerts me directly)', async () => {
   const { general, worker } = delegated();
-  assert.equal(generalDeciderFor(bash(worker, 'git push origin HEAD')), null);
-  assert.equal(generalDeciderFor(bash(worker, 'rm -rf src')), null);
+  assert.equal(generalDeciderFor(bash(worker, 'rm -rf src')), general);
   const pending = requestPermission(bash(worker, 'git push origin HEAD'));
   await tick();
   const [card] = listPending(worker);
-  assert.equal(inboxOf(general).length, 0, 'nothing for the General');
-  assert.equal(alertsFor(worker), 1, 'the person is alerted at once');
+  const inbox = inboxOf(general);
+  assert.equal(inbox.length, 1, 'the General hears of it');
+  assert.match(inbox[0]!, /ask_person/);
+  assert.equal(alertsFor(worker), 0, 'not the person, not yet');
   const refused = decideAsGeneral(card!.id, general, 'allow', 'looks fine');
-  assert.equal(refused.ok, false);
+  assert.equal(refused.ok, false, 'the General never allows a person-only action');
+  assert.deepEqual(decideAsGeneral(card!.id, general, 'ask_person', 'the task ends with a push'), { ok: true });
+  assert.equal(alertsFor(worker), 1, 'the person is asked through the General');
+  assert.ok(dbApi.listEvents(worker).some((e) => e.type === 'permission_general_forwarded'));
+  assert.equal(listPending(worker).length, 1, 'still the person\'s to answer');
   resolvePermission(card!.id, { behavior: 'deny', message: 'test' });
   await pending;
 });
@@ -130,16 +135,18 @@ test('a request of a task nobody leads, or of the person\'s own chat, still aler
   assert.equal(generalDeciderFor({ mission_id: chat, tool_name: 'Bash', input: { command: 'node x.js' } }), null);
 });
 
-test('without the General\'s answer in its window, the person is alerted (Wrong: the request rots silently)', async () => {
+test('without the General\'s answer in its window, the General is woken again, the person is not (Wrong: the worker alerts Ahmad)', async () => {
   setGeneralDecideMsForTest(60);
   try {
-    const { worker } = delegated();
+    const { general, worker } = delegated();
     const pending = requestPermission(bash(worker, 'node slow.js'));
     await tick();
-    assert.equal(alertsFor(worker), 0);
+    assert.equal(inboxOf(general).length, 1);
     await tick(150);
-    assert.equal(alertsFor(worker), 1, 'escalated to the person');
-    assert.ok(dbApi.listEvents(worker).some((e) => e.type === 'permission_general_escalated'));
+    assert.equal(alertsFor(worker), 0, 'the person is never alerted by a worker');
+    assert.equal(inboxOf(general).length, 2, 'a reminder for the General');
+    assert.ok(inboxOf(general).some((m) => m.includes('PERMISSION-REQUEST (still waiting)')));
+    assert.ok(dbApi.listEvents(worker).some((e) => e.type === 'permission_general_reminded'));
     const [card] = listPending(worker);
     resolvePermission(card!.id, { behavior: 'deny', message: 'test' });
     await pending;
