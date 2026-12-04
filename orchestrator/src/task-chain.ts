@@ -57,6 +57,7 @@ import { openChainBarrier } from './chain-barrier.js';
 import { runVerificationChain } from './verification-loop.js';
 import { maybeCreateDocTask } from './doc-task.js';
 import { recordTaskExperienceSafely } from './experience.js';
+import { proposeLearnedSkillsSafely } from './learned-skills.js';
 import { noteTaskDoneSafely } from './lessons.js';
 import { evaluateGroupCompleteForTask } from './wake.js';
 import { notifyUser } from './notify.js';
@@ -162,6 +163,8 @@ export async function runTaskChain(taskId: string): Promise<void> {
     if (stillDone) recordTaskExperienceSafely(taskId);
     // After the ledger: a success counts as a lesson only when the ledger holds an earlier failed run.
     if (stillDone) noteTaskDoneSafely(taskId);
+    // After the ledger too: a review that passed may complete a second similar verified run.
+    if (stillDone) proposeLearnedSkillsSafely();
     // Last task of the batch? The consolidated recap leaves now, not at the reap of
     // the last mission. Evaluated AFTER the chaining: the group is only "finished"
     // if the chain created nothing new.
