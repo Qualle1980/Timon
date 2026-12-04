@@ -156,6 +156,7 @@ Tasks (Kanban backlog):
                                                closes THE current mission's task (no id to copy)
   timon task mark-merged <id> --sha SHA [--comment TEXT]
                                                branch merged outside Timon: records its merge commit
+  timon task integrate <id>                    the General integrates a reviewed task branch into its base
   timon task mark-as-failed [id] --reason TEXT closes it as BLOCKED
   timon task attach <id> --series ID|current   attaches the task's chain (root, reviews, merge, doc)
                                                to a series and its pilot; current = this mission
@@ -750,6 +751,12 @@ usage: timon task done <id> [--comment TEXT | --comment-file PATH | --comment-st
 
 ```text
 usage: timon task mark-merged <id> --sha SHA [--comment TEXT]
+```
+
+### timon task integrate id
+
+```text
+usage: timon task integrate <id>
 ```
 
 ### timon task attach id --series ID|current
