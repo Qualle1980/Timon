@@ -274,8 +274,8 @@
       "title": "Skript nicht ausgeführt: {name}"
     },
     "permission_required": {
-      "title": "Freigabe erforderlich: `{tool}`",
-      "body": "Agent {agent} bittet um Freigabe für `{tool}`.{minutes, plural, =0 {} other { Autonome Mission: Ohne Antwort innerhalb von # Min. wird automatisch abgelehnt.}}"
+      "title": "Dein OK wird gebraucht: {tool, select, Bash {Befehl auf dem Computer ausführen} Edit {Datei ändern} Write {Datei schreiben} NotebookEdit {Notizbuch ändern} WebFetch {Webseite öffnen} WebSearch {im Internet suchen} Read {Datei lesen} Grep {in Dateien suchen} Glob {Dateien suchen} other {Werkzeug benutzen}}",
+      "body": "{agent} möchte {tool, select, Bash {einen Befehl auf dem Computer ausführen} Edit {eine Datei ändern} Write {eine Datei schreiben} NotebookEdit {ein Notizbuch ändern} WebFetch {eine Webseite öffnen} WebSearch {im Internet suchen} Read {eine Datei lesen} Grep {in Dateien suchen} Glob {nach Dateien suchen} other {das Werkzeug „{tool}“ benutzen}} und wartet auf deine Antwort.{minutes, plural, =0 {} other { Ohne Antwort innerhalb von # Min. wird automatisch abgelehnt.}}"
     },
     "device_paired": {
       "title": "Neues Gerät verbunden",

@@ -204,13 +204,29 @@ test('system cards read their branches and counts in French', () => {
   assert.equal(hosts.title, '3 nouveaux hôtes sortants pour le projet timon');
   assert.match(hosts.body ?? '', /a\.io, b\.io et 1 autre\(s\)/);
   const permission = fr('permission_required', { tool: 'Bash', agent: 'p.coder', minutes: 0 });
-  assert.equal(permission.body, 'L’agent p.coder demande l’autorisation d’utiliser `Bash`.');
+  assert.equal(permission.title, 'Votre accord est nécessaire : exécuter une commande sur l’ordinateur');
+  assert.equal(permission.body, 'p.coder souhaite exécuter une commande sur l’ordinateur et attend votre réponse.');
   const series = fr('series_fallback_applied', {
     outcome: 'stuck', scope: 'none', series: 'abcd1234', tasks: 2, pilot: 'stuck', backend: 'none',
     failure: 'none', moved: 'none', requeued: 0, trigger: 'none',
   });
   assert.equal(series.title, 'Quota épuisé — tasks basculées, orchestrateur NON déplacé');
   assert.match(series.body ?? '', /ses tasks redémarrent sur des backends de secours/);
+});
+
+// Kreislauf test 2 (E11): a person saw "Urgent: Permission required: Bash".
+// The alert names what the agent wants to do in everyday words, never the tool id.
+test('a permission alert says in plain words what the agent wants to do', () => {
+  const de = (params: Record<string, string | number>) =>
+    inLocale('de', () => daemonNotificationText(JSON.stringify({ code: 'permission_required', params }), { title: 'English', body: 'English' }));
+  const bash = de({ tool: 'Bash', agent: 'w1', minutes: 5 });
+  assert.equal(bash.title, 'Dein OK wird gebraucht: Befehl auf dem Computer ausführen');
+  assert.equal(bash.body, 'w1 möchte einen Befehl auf dem Computer ausführen und wartet auf deine Antwort. Ohne Antwort innerhalb von 5 Min. wird automatisch abgelehnt.');
+  const other = de({ tool: 'mcp__timon__kanban', agent: 'w2', minutes: 0 });
+  assert.equal(other.title, 'Dein OK wird gebraucht: Werkzeug benutzen');
+  assert.doesNotMatch(other.title, /mcp__|`/);
+  const en = inLocale('en', () => daemonNotificationText(JSON.stringify({ code: 'permission_required', params: { tool: 'Edit', agent: 'w3', minutes: 0 } }), { title: 'x', body: 'x' }));
+  assert.equal(en.title, 'Your OK is needed: change a file');
 });
 
 test('a stored sentence that sends to Settings reads the path the dialog shows now', () => {
