@@ -24,7 +24,8 @@ const { invalidateSettingsCache, setSetting } = await import('./settings.js');
 const { listSkills, parseSkillFrontmatter, readSkillsAllowedTools, seedBundledSkills } = await import('./skills.js');
 const { listAllSkills, resolveSkill } = await import('./skill-registry.js');
 const {
-  approveLearnedSkill, ensureLearnedSkillSchema, learnedSkillDigest, learnedSkillRefusal, listLearnedSkills, loadApprovedLearnedSkill,
+  approveLearnedSkill, ensureLearnedSkillSchema, LEARNED_SKILL_APPROVAL_TTL_MS, LEARNED_SKILL_MAX_ACTIVE,
+  LEARNED_SKILL_MAX_PER_WEEK, learnedSkillDigest, learnedSkillRefusal, listLearnedSkills, loadApprovedLearnedSkill,
   proposeLearnedSkills, revokeLearnedSkill, setLearnedSkillContent, taskFamily, verifiedRuns,
 } = await import('./learned-skills.js');
 
@@ -235,4 +236,94 @@ test('a learned skill never changes the rights of an agent, approved or not', ()
   assert.ok(!loaded.content.includes('allowed-tools'));
   assert.deepEqual(parseSkillFrontmatter(loaded.content), {});
   assert.deepEqual(readSkillsAllowedTools([...base, draft.id]), without, 'a smuggled approved text');
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+
+/** A draft written straight into the table, so a test needs no ledger to hold several. */
+function insertDraft(n: number, createdAt = 1): { id: string; digest: string } {
+  ensureLearnedSkillSchema();
+  const id = `learned-${n.toString(16).padStart(12, '0')}`;
+  const content = `# Learned draft ${n}
+
+Read the failing job first.
+`;
+  db.prepare(
+    `INSERT INTO learned_skill_candidates (id, group_key, task_type, project, family, sources, content, created_at, updated_at)
+     VALUES (?, ?, 'code', 'p-limit', 'fix(ci)', '[]', ?, ?, ?)`,
+  ).run(id, JSON.stringify(['code', `p-limit-${n}`, 'fix(ci)']), content, createdAt, createdAt);
+  return { id, digest: learnedSkillDigest(content) };
+}
+
+test('at most two drafts a week: the third waits for the next week, it is not dropped', () => {
+  reset();
+  lessons(true);
+  assert.equal(LEARNED_SKILL_MAX_PER_WEEK, 2);
+  for (const project of ['p-week-a', 'p-week-b', 'p-week-c']) {
+    run(project, 'fix(ci): one');
+    run(project, 'fix(ci): two');
+  }
+  const start = 1_800_000_000_000;
+  assert.equal(proposeLearnedSkills(start).length, 2);
+  assert.deepEqual(proposeLearnedSkills(start + DAY), [], 'the same week: the third waits');
+  assert.deepEqual(proposeLearnedSkills(start + 6 * DAY), [], 'still inside the rolling week');
+  assert.equal(listLearnedSkills(start + 6 * DAY).length, 2);
+  const later = proposeLearnedSkills(start + 7 * DAY);
+  assert.equal(later.length, 1, 'a week later the waiting candidate is drafted');
+  assert.equal(listLearnedSkills(start + 7 * DAY).length, 3);
+  assert.deepEqual(proposeLearnedSkills(start + 7 * DAY), []);
+});
+
+test('at most five active learned skills: the sixth approval is refused until one is revoked', () => {
+  reset();
+  assert.equal(LEARNED_SKILL_MAX_ACTIVE, 5);
+  const now = 1_800_000_000_000;
+  const drafts = [1, 2, 3, 4, 5, 6].map((n) => insertDraft(n));
+  for (const draft of drafts.slice(0, 5)) assert.ok(approveLearnedSkill(draft.id, draft.digest, person.id, now).ok);
+
+  const sixth = approveLearnedSkill(drafts[5]!.id, drafts[5]!.digest, person.id, now);
+  assert.equal(sixth.ok, false);
+  assert.equal(!sixth.ok && sixth.status, 409);
+  assert.equal(!sixth.ok && sixth.code, 'lessons_skill_limit');
+  assert.match(!sixth.ok ? sixth.message : '', /revoke/);
+  assert.equal(loadApprovedLearnedSkill(drafts[5]!.id, now), null);
+
+  // Confirming an active one again is no sixth skill.
+  assert.ok(approveLearnedSkill(drafts[0]!.id, drafts[0]!.digest, person.id, now + DAY).ok);
+
+  assert.ok(revokeLearnedSkill(drafts[1]!.id, now + DAY).ok);
+  assert.ok(approveLearnedSkill(drafts[5]!.id, drafts[5]!.digest, person.id, now + DAY).ok);
+  assert.ok(loadApprovedLearnedSkill(drafts[5]!.id, now + DAY));
+});
+
+test('an approval lapses after 90 days; approving the same digest again renews it', () => {
+  reset();
+  assert.equal(LEARNED_SKILL_APPROVAL_TTL_MS, 90 * DAY);
+  const now = 1_800_000_000_000;
+  const draft = insertDraft(1);
+  assert.ok(approveLearnedSkill(draft.id, draft.digest, person.id, now).ok);
+  assert.ok(loadApprovedLearnedSkill(draft.id, now + 90 * DAY - 1), 'still inside the 90 days');
+  const [fresh] = listLearnedSkills(now);
+  assert.equal(fresh!.status, 'approved');
+  assert.equal(fresh!.expires_at, now + 90 * DAY);
+
+  const late = now + 90 * DAY + 1;
+  assert.equal(loadApprovedLearnedSkill(draft.id, late), null, 'expired: no longer loadable');
+  const [expired] = listLearnedSkills(late);
+  assert.equal(expired!.status, 'expired');
+  assert.equal(expired!.approved, false);
+
+  assert.ok(approveLearnedSkill(draft.id, draft.digest, person.id, late).ok);
+  assert.ok(loadApprovedLearnedSkill(draft.id, late), 'confirmed again: loadable again');
+  assert.equal(listLearnedSkills(late)[0]!.status, 'approved');
+});
+
+test('an expired approval does not count toward the five active skills', () => {
+  reset();
+  const now = 1_800_000_000_000;
+  const drafts = [1, 2, 3, 4, 5, 6].map((n) => insertDraft(n));
+  for (const draft of drafts.slice(0, 5)) assert.ok(approveLearnedSkill(draft.id, draft.digest, person.id, now).ok);
+  const late = now + 91 * DAY;
+  assert.ok(approveLearnedSkill(drafts[5]!.id, drafts[5]!.digest, person.id, late).ok);
+  assert.equal(listLearnedSkills(late).filter((s) => s.status === 'approved').length, 1);
 });

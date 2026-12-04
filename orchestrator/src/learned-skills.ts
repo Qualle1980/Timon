@@ -19,6 +19,12 @@
  * `allowed-tools` line anywhere and no `!` shell injection: refused when written, and stripped when
  * loaded should a text reach the row another way. Its name and lifecycle are Timon's columns.
  *
+ * Three bounds keep it a person's choice rather than a flood (decided 2026-12-04): at most
+ * `LEARNED_SKILL_MAX_PER_WEEK` new drafts in any rolling week, the rest waiting for the next one; at
+ * most `LEARNED_SKILL_MAX_ACTIVE` approved skills at once; and an approval that lapses after
+ * `LEARNED_SKILL_APPROVAL_TTL_MS` unless the person confirms it again. The lapse is computed when a
+ * row is read, so no background job is needed and a stopped daemon cannot miss it.
+ *
  * Proposing is behind TIMON_LESSONS_ENABLED (off by default). Nothing here writes to the vault,
  * calls a model or touches a task. The table is created on first use.
  */
@@ -35,6 +41,13 @@ import { declaresAllowedTools } from './users/skills-mcp-guard.js';
 export const LEARNED_SKILL_MIN_RUNS = 2;
 /** A learned skill is a page of guidance, not a manual. */
 export const LEARNED_SKILL_MAX_CHARS = 16_000;
+/** New drafts in any rolling seven days: more would be read less carefully, not learned faster. */
+export const LEARNED_SKILL_MAX_PER_WEEK = 2;
+/** Approved, unexpired skills at once: a sixth waits until the person revokes one. */
+export const LEARNED_SKILL_MAX_ACTIVE = 5;
+/** An approval not confirmed again within 90 days lapses: guidance ages with the code it describes. */
+export const LEARNED_SKILL_APPROVAL_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 /** The newest ledger rows read per pass: enough for months of reviews, bounded. */
 const SCAN_LIMIT = 500;
 const TITLE_MAX = 120;
@@ -63,13 +76,19 @@ export type LearnedSkill = {
   runs: number;
   content: string;
   digest: string;
-  /** True only while the approved digest is the digest of the text as it is now. */
+  /** True only while the approved digest is the digest of the text as it is now and the approval has not lapsed. */
   approved: boolean;
+  /** `expired`: the approved text is unchanged but the approval is older than the TTL. */
+  status: LearnedSkillStatus;
+  /** When the current approval lapses; null when nothing valid is approved. */
+  expires_at: number | null;
   approved_by: string | null;
   approved_at: number | null;
   created_at: number;
   updated_at: number;
 };
+
+export type LearnedSkillStatus = 'draft' | 'approved' | 'expired';
 
 export type LearnedSkillRefusal = {
   code: 'lessons_skill_invalid' | 'lessons_skill_forbidden_metadata';
@@ -81,7 +100,7 @@ export type LearnedSkillResult =
   | { ok: false; status: number; code: LearnedSkillErrorCode; message: string };
 
 export type LearnedSkillErrorCode =
-  | LearnedSkillRefusal['code'] | 'lessons_skill_not_found' | 'lessons_skill_digest_mismatch';
+  | LearnedSkillRefusal['code'] | 'lessons_skill_not_found' | 'lessons_skill_digest_mismatch' | 'lessons_skill_limit';
 
 type Row = {
   id: string;
@@ -254,10 +273,24 @@ function draftOf(runs: VerifiedRun[]): string {
   return lines.join('\n');
 }
 
-function view(row: Row): LearnedSkill {
+/**
+ * The approval state of a row at `now`. An approval without a time cannot be dated, so it counts as
+ * lapsed: fail closed.
+ */
+function approvalOf(row: Row, now: number): { status: LearnedSkillStatus; expires_at: number | null } {
+  if (row.approved_digest === null || row.approved_digest !== learnedSkillDigest(row.content)) {
+    return { status: 'draft', expires_at: null };
+  }
+  if (row.approved_at === null) return { status: 'expired', expires_at: null };
+  const expiresAt = row.approved_at + LEARNED_SKILL_APPROVAL_TTL_MS;
+  return { status: now < expiresAt ? 'approved' : 'expired', expires_at: expiresAt };
+}
+
+function view(row: Row, now: number): LearnedSkill {
   let sources: LearnedSkillSource[] = [];
   try { sources = JSON.parse(row.sources) as LearnedSkillSource[]; } catch { /* an unreadable list names no run */ }
   const digest = learnedSkillDigest(row.content);
+  const approval = approvalOf(row, now);
   return {
     id: row.id,
     title: /^#\s+(.+)$/m.exec(row.content)?.[1]?.trim() ?? row.id,
@@ -268,7 +301,9 @@ function view(row: Row): LearnedSkill {
     runs: sources.length,
     content: row.content,
     digest,
-    approved: row.approved_digest !== null && row.approved_digest === digest,
+    approved: approval.status === 'approved',
+    status: approval.status,
+    expires_at: approval.expires_at,
     approved_by: row.approved_by,
     approved_at: row.approved_at,
     created_at: row.created_at,
@@ -285,6 +320,8 @@ function rowOf(id: string): Row | undefined {
  * Proposes a draft for every group of similar verified runs that reached the threshold and has none
  * yet; returns the drafts made by this pass. A group that already has a draft only gains its new
  * runs as sources: the text, perhaps edited and approved by the person, is never rewritten.
+ * At most `LEARNED_SKILL_MAX_PER_WEEK` drafts are created in any rolling week (by `created_at`); a
+ * group over the bound is not recorded anywhere, the next pass finds it again in the ledger.
  */
 export function proposeLearnedSkills(now: number = Date.now()): LearnedSkill[] {
   if (!settingBool('TIMON_LESSONS_ENABLED')) return [];
@@ -299,6 +336,10 @@ export function proposeLearnedSkills(now: number = Date.now()): LearnedSkill[] {
   }
   const made: LearnedSkill[] = [];
   const write = db.transaction(() => {
+    const thisWeek = (db.prepare(
+      `SELECT COUNT(*) AS n FROM learned_skill_candidates WHERE created_at > ?`,
+    ).get(now - WEEK_MS) as { n: number }).n;
+    let room = Math.max(0, LEARNED_SKILL_MAX_PER_WEEK - thisWeek);
     for (const [key, newestFirst] of groups) {
       if (newestFirst.length < LEARNED_SKILL_MIN_RUNS) continue;
       const runs = [...newestFirst].reverse();
@@ -310,6 +351,7 @@ export function proposeLearnedSkills(now: number = Date.now()): LearnedSkill[] {
         }
         continue;
       }
+      if (room === 0) continue;
       const first = runs[0]!;
       const id = `learned-${createHash('sha256').update(key).digest('hex').slice(0, 12)}`;
       const content = draftOf(runs);
@@ -320,7 +362,8 @@ export function proposeLearnedSkills(now: number = Date.now()): LearnedSkill[] {
            (id, group_key, task_type, project, family, sources, content, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(id, key, first.task_type, first.project, first.family, sources, content, now, now);
-      made.push(view(rowOf(id)!));
+      room -= 1;
+      made.push(view(rowOf(id)!, now));
     }
   });
   write();
@@ -337,9 +380,19 @@ export function proposeLearnedSkillsSafely(): void {
 }
 
 /** Every draft, the newest first. For the person's review only, never for an agent. */
-export function listLearnedSkills(): LearnedSkill[] {
+export function listLearnedSkills(now: number = Date.now()): LearnedSkill[] {
   ensureLearnedSkillSchema();
-  return (db.prepare(`SELECT * FROM learned_skill_candidates ORDER BY created_at DESC, id ASC`).all() as Row[]).map(view);
+  return (db.prepare(`SELECT * FROM learned_skill_candidates ORDER BY created_at DESC, id ASC`).all() as Row[])
+    .map((row) => view(row, now));
+}
+
+/** Approved, unexpired skills at `now`, other than `exceptId`. */
+function activeCount(now: number, exceptId: string): number {
+  ensureLearnedSkillSchema();
+  const rows = db.prepare(
+    `SELECT * FROM learned_skill_candidates WHERE approved_digest IS NOT NULL AND id <> ?`,
+  ).all(exceptId) as Row[];
+  return rows.filter((row) => approvalOf(row, now).status === 'approved').length;
 }
 
 const notFound = (id: string): LearnedSkillResult => ({
@@ -357,12 +410,13 @@ export function setLearnedSkillContent(id: string, content: unknown, now: number
         SET content = ?, approved_digest = NULL, approved_by = NULL, approved_at = NULL, updated_at = ?
       WHERE id = ?`,
   ).run(content as string, now, id);
-  return { ok: true, skill: view(rowOf(id)!) };
+  return { ok: true, skill: view(rowOf(id)!, now) };
 }
 
 /**
  * Approves the text whose digest the person saw. A digest that is not the one of the text as it is
- * now approves nothing: the text moved after they read it.
+ * now approves nothing: the text moved after they read it. Approving again renews the approval's
+ * time; a new approval beyond `LEARNED_SKILL_MAX_ACTIVE` active skills is refused.
  */
 export function approveLearnedSkill(id: string, digest: unknown, userId: string, now: number = Date.now()): LearnedSkillResult {
   const row = rowOf(id);
@@ -376,10 +430,16 @@ export function approveLearnedSkill(id: string, digest: unknown, userId: string,
   }
   const refusal = learnedSkillRefusal(row.content);
   if (refusal) return { ok: false, status: 400, ...refusal };
+  if (activeCount(now, id) >= LEARNED_SKILL_MAX_ACTIVE) {
+    return {
+      ok: false, status: 409, code: 'lessons_skill_limit',
+      message: `at most ${LEARNED_SKILL_MAX_ACTIVE} learned skills are active at once: revoke one before approving another`,
+    };
+  }
   db.prepare(
     `UPDATE learned_skill_candidates SET approved_digest = ?, approved_by = ?, approved_at = ?, updated_at = ? WHERE id = ?`,
   ).run(current, userId, now, now, id);
-  return { ok: true, skill: view(rowOf(id)!) };
+  return { ok: true, skill: view(rowOf(id)!, now) };
 }
 
 /** Takes an approval back. The draft stays, in quarantine. */
@@ -389,18 +449,20 @@ export function revokeLearnedSkill(id: string, now: number = Date.now()): Learne
   db.prepare(
     `UPDATE learned_skill_candidates SET approved_digest = NULL, approved_by = NULL, approved_at = NULL, updated_at = ? WHERE id = ?`,
   ).run(now, id);
-  return { ok: true, skill: view(rowOf(id)!) };
+  return { ok: true, skill: view(rowOf(id)!, now) };
 }
 
 /**
  * The approved text of a learned skill, or null. The digest is checked on every read; any front
- * matter is dropped, so whatever reached the row carries no tool and no permission.
+ * matter is dropped, so whatever reached the row carries no tool and no permission. A lapsed
+ * approval loads nothing until the person confirms it again.
  */
-export function loadApprovedLearnedSkill(id: string): { id: string; content: string; digest: string } | null {
+export function loadApprovedLearnedSkill(
+  id: string, now: number = Date.now(),
+): { id: string; content: string; digest: string } | null {
   const row = rowOf(id);
-  if (!row || !row.approved_digest) return null;
+  if (!row || approvalOf(row, now).status !== 'approved') return null;
   const digest = learnedSkillDigest(row.content);
-  if (digest !== row.approved_digest) return null;
   const body = withoutFrontMatter(row.content);
   if (body === null) return null;
   if (declaresAllowedTools(body) || parseSkillFrontmatter(body).allowed_tools?.length || /!`/.test(body)) return null;

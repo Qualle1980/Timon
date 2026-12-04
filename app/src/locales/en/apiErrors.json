@@ -11,6 +11,7 @@
     "lessons_skill_invalid": "This learned skill needs a text of at most 16,000 characters, and approving it needs the digest of the text you read.",
     "lessons_skill_forbidden_metadata": "A learned skill is plain guidance: no front matter, no allowed-tools and no command run on loading.",
     "lessons_skill_digest_mismatch": "The text of this learned skill changed since you read it. Read it again, then approve what you read.",
+    "lessons_skill_limit": "At most five learned skills can be active at once. Revoke one approval first, then approve this one.",
     "archive_person_only": "Only a signed-in person can archive a mission. The archive belongs to that account.",
     "archive_body_invalid": "This request needs an empty body.",
     "briefing_failed": "The briefing could not be made.",
