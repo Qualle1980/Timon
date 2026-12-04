@@ -25,10 +25,13 @@ export type LearnedSkill = {
   approved_at: number | null;
   created_at: number;
   updated_at: number;
+  /** Server status; `expired` once an approval is older than its time limit. */
+  status?: 'draft' | 'approved' | 'expired';
+  expires_at?: number | null;
 };
 
-/** draft | approved | approval voided on the text the person is editing */
-export type LearnedSkillStatus = 'draft' | 'approved' | 'approval_invalid';
+/** draft | approved | approval voided on the text the person is editing | approval lapsed */
+export type LearnedSkillStatus = 'draft' | 'approved' | 'approval_invalid' | 'expired';
 
 export type LearnedSkillActions = {
   save: boolean;
@@ -75,7 +78,7 @@ export function parseLearnedSkills(body: unknown): LearnedSkill[] | null {
  * text of an approved skill, the approval no longer covers what is on screen.
  */
 export function learnedSkillStatus(
-  skill: Pick<LearnedSkill, 'approved'>,
+  skill: Pick<LearnedSkill, 'approved' | 'status'>,
   draftContent?: string,
   savedContent?: string,
 ): LearnedSkillStatus {
@@ -84,6 +87,8 @@ export function learnedSkillStatus(
     && draftContent !== savedContent;
   if (skill.approved && dirty) return 'approval_invalid';
   if (skill.approved) return 'approved';
+  // A lapsed approval is no draft: the person approved it once and only needs to confirm it again.
+  if (skill.status === 'expired') return 'expired';
   return 'draft';
 }
 
@@ -93,6 +98,7 @@ export function learnedSkillStatusKey(status: LearnedSkillStatus): string {
     case 'draft': return 'cockpit.lessons.skillStatusDraft';
     case 'approved': return 'cockpit.lessons.skillStatusApproved';
     case 'approval_invalid': return 'cockpit.lessons.skillStatusInvalid';
+    case 'expired': return 'cockpit.lessons.skillStatusExpired';
   }
 }
 

@@ -45,6 +45,7 @@
       "skillStatusDraft": "Szkic",
       "skillStatusApproved": "Zatwierdzona",
       "skillStatusInvalid": "Zatwierdzenie nieważne, bo tekst się zmienił",
+      "skillStatusExpired": "Zatwierdzenie wygasło po 90 dniach: zatwierdź ponownie, aby je zachować",
       "skillSources": "Z {count} przebiegów: {list}",
       "skillSave": "Zapisz",
       "skillApprove": "Zatwierdź",

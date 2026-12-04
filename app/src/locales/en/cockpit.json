@@ -76,6 +76,7 @@
       "skillStatusDraft": "Draft",
       "skillStatusApproved": "Approved",
       "skillStatusInvalid": "Approval invalid because the text changed",
+      "skillStatusExpired": "Approval lapsed after 90 days: approve again to keep it",
       "skillSources": "From {count} runs: {list}",
       "skillSave": "Save",
       "skillApprove": "Approve",

@@ -45,6 +45,7 @@
       "skillStatusDraft": "Bozza",
       "skillStatusApproved": "Approvata",
       "skillStatusInvalid": "Approvazione non valida perché il testo è cambiato",
+      "skillStatusExpired": "Approvazione scaduta dopo 90 giorni: approva di nuovo per mantenerla",
       "skillSources": "Da {count} esecuzioni: {list}",
       "skillSave": "Salva",
       "skillApprove": "Approva",

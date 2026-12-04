@@ -45,6 +45,7 @@
       "skillStatusDraft": "下書き",
       "skillStatusApproved": "承認済み",
       "skillStatusInvalid": "テキストが変わったため承認は無効",
+      "skillStatusExpired": "90日で承認が失効しました。維持するには再度承認してください",
       "skillSources": "{count} 件の実行から: {list}",
       "skillSave": "保存",
       "skillApprove": "承認",

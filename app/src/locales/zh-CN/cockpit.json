@@ -40,6 +40,7 @@
       "skillStatusDraft": "草稿",
       "skillStatusApproved": "已批准",
       "skillStatusInvalid": "文本已更改，批准无效",
+      "skillStatusExpired": "批准已在 90 天后失效：再次批准以保留",
       "skillSources": "来自 {count} 次运行：{list}",
       "skillSave": "保存",
       "skillApprove": "批准",

@@ -45,6 +45,7 @@
       "skillStatusDraft": "초안",
       "skillStatusApproved": "승인됨",
       "skillStatusInvalid": "텍스트가 바뀌어 승인이 무효함",
+      "skillStatusExpired": "90일이 지나 승인이 만료됨: 유지하려면 다시 승인하세요",
       "skillSources": "{count}개 실행에서: {list}",
       "skillSave": "저장",
       "skillApprove": "승인",

@@ -81,6 +81,7 @@
       "skillStatusDraft": "Entwurf",
       "skillStatusApproved": "Freigegeben",
       "skillStatusInvalid": "Freigabe ungültig, weil der Text geändert wurde",
+      "skillStatusExpired": "Freigabe nach 90 Tagen abgelaufen: erneut freigeben, um sie zu behalten",
       "skillSources": "Aus {count} Läufen: {list}",
       "skillSave": "Speichern",
       "skillApprove": "Freigeben",

@@ -55,6 +55,15 @@ test('status is draft, approved, or approval invalid when the approved text was 
   );
 });
 
+test('a lapsed approval reads as expired, not as a draft, and offers Approve but not Revoke', () => {
+  const lapsed = skill({ approved: false, status: 'expired', approved_at: 1, expires_at: 2 });
+  assert.equal(learnedSkillStatus(lapsed), 'expired');
+  assert.equal(learnedSkillStatus(lapsed, 'edited', 'guidance text'), 'expired');
+  assert.equal(learnedSkillStatusKey('expired'), 'cockpit.lessons.skillStatusExpired');
+  assert.deepEqual(learnedSkillActions(lapsed), { save: true, approve: true, revoke: false });
+  assert.equal(parseLearnedSkills({ skills: [lapsed] })?.length, 1);
+});
+
 test('status label keys cover the three statuses', () => {
   assert.equal(learnedSkillStatusKey('draft'), 'cockpit.lessons.skillStatusDraft');
   assert.equal(learnedSkillStatusKey('approved'), 'cockpit.lessons.skillStatusApproved');

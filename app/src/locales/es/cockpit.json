@@ -45,6 +45,7 @@
       "skillStatusDraft": "Borrador",
       "skillStatusApproved": "Aprobada",
       "skillStatusInvalid": "Aprobación no válida porque el texto cambió",
+      "skillStatusExpired": "Aprobación caducada tras 90 días: apruébala de nuevo para conservarla",
       "skillSources": "De {count} ejecuciones: {list}",
       "skillSave": "Guardar",
       "skillApprove": "Aprobar",

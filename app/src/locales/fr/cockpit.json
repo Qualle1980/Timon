@@ -76,6 +76,7 @@
       "skillStatusDraft": "Brouillon",
       "skillStatusApproved": "Approuvée",
       "skillStatusInvalid": "Approbation invalide car le texte a changé",
+      "skillStatusExpired": "Approbation expirée après 90 jours : approuvez à nouveau pour la garder",
       "skillSources": "Issues de {count} passages : {list}",
       "skillSave": "Enregistrer",
       "skillApprove": "Approuver",
