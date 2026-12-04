@@ -261,6 +261,12 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.match(of('inj-boss'), /## Splitting a job — you are the General/);
   assert.match(of('inj-boss'), /never send them a `kanban_plan` form/);
   assert.match(of('inj-boss'), /`backend_override`, `model_override`/);
+  // Ahmad, 04/12/2026 evening: research before a new build, a full brief, checked reports, and no
+  // integration into main without the person's yes (cycle test 3b: thin briefs, a self-made merge).
+  assert.match(of('inj-boss'), /research prior art on GitHub and in developer forums such as Reddit/);
+  assert.match(of('inj-boss'), /A worker knows only its brief/);
+  assert.match(of('inj-boss'), /A report is a claim/);
+  assert.match(of('inj-boss'), /only after the person said yes to it/);
   // What every agent needs to reach the planner stays in the table they all read.
   assert.match(of('inj-coder'), /`kanban_plan` \(MCP `timon_ask`\) \*\*first\*\*/);
   assert.ok(of('inj-coder').length < 15_000, 'the standard preamble stays short');
