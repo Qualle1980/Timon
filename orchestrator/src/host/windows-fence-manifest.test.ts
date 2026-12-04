@@ -14,6 +14,7 @@ import {
   deriveWindowsFenceStatus,
   planProvision,
   ProvisionPlanAbort,
+  slotStartDelay,
   slotTaskMeetsFenceShape,
   type ProvisionConfig,
   type ProvisionFacts,
@@ -263,6 +264,20 @@ test('the plan registers each slot task with Password logon and no console windo
     assert.equal(slotTaskMeetsFenceShape(step.taskXml).ok, true, step.slot);
     assert.match(step.taskXml, /<LogonType>\s*Password\s*<\/LogonType>/);
   }
+});
+
+test('each slot task starts at its own delay after logon, the General first (wrong: all password tasks fire at once and Task Scheduler silently skips one)', () => {
+  const steps = planProvision(sampleProvisionConfig({ generalSlot: true }), sampleFacts());
+  const delayOf = (slot: string): string | null => {
+    const task = steps.find((s) => s.id === `register-task-${slot}`);
+    assert.ok(task?.kind === 'register-task', slot);
+    const trigger = /<LogonTrigger>([\s\S]*?)<\/LogonTrigger>/.exec(task.taskXml);
+    assert.ok(trigger, slot);
+    return /<Delay>([^<]+)<\/Delay>/.exec(trigger[1]!)?.[1] ?? null;
+  };
+  assert.equal(delayOf('wg'), null);
+  assert.deepEqual(['w1', 'w2', 'w3'].map(delayOf), ['PT15S', 'PT30S', 'PT45S']);
+  assert.equal(slotStartDelay('wg'), 'PT0S');
 });
 
 // ---------------------------------------------------------------------------
