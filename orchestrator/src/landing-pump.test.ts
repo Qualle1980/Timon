@@ -25,7 +25,7 @@ const { dbApi } = await import('./db.js');
 const { config, setConfig } = await import('./config/load.js');
 const { landingOf, moveLanding, openLanding, submitResult } = await import('./task-landings.js');
 const { pumpLandings, setLandingPumpDepsForTest, RESULT_BUNDLE_MAX_BYTES, RESULT_BUNDLE_REF } = await import('./landing-pump.js');
-const { carriedRefAfterClone, fencedDirective, fencedSlotChoice, fencedSlotLaunch, prepareFencedStart, winfenceGitDir } = await import('./fenced-landing.js');
+const { carriedRefAfterClone, fencedDirective, fencedSlotChoice, fencedSlotLaunch, prepareFencedStart, projectBaseOf, winfenceGitDir } = await import('./fenced-landing.js');
 const { importResultBundle } = await import('./host/windows-bundle.js');
 const { WORKTREES_ROOT } = await import('./worktree.js');
 
@@ -360,6 +360,20 @@ test('a code task start carries its base: the directive names origin/main, the c
   });
   assert.equal(imported.ok, true, JSON.stringify(imported));
   assert.equal(git(repo, 'rev-parse', 'main'), mainNow, 'the user\'s main is untouched');
+});
+
+test('a fix based on another task\'s branch carries the project base, not that branch (Wrong: live test F8 again, the copy holds applyCoupon twice and no main)', () => {
+  const first = randomUUID();
+  dbApi.createTask(first, 'applyCoupon', 'p.coder', { type: 'code', baseBranch: 'main' });
+  const fix = randomUUID();
+  dbApi.createTask(fix, 'R-fix applyCoupon', 'p.coder', { type: 'code', baseBranch: `timon/task/${first}` });
+  assert.equal(projectBaseOf(`timon/task/${fix}`), 'main', 'climbs two task branches');
+  assert.equal(projectBaseOf(`timon/task/${first}`), 'main');
+  assert.equal(projectBaseOf('main'), 'main');
+  assert.equal(projectBaseOf('timon/task/unknown'), 'timon/task/unknown', 'no task: the base as it is');
+  const loop = randomUUID();
+  dbApi.createTask(loop, 'loop', 'p.coder', { type: 'code', baseBranch: `timon/task/${loop}` });
+  assert.equal(projectBaseOf(`timon/task/${loop}`), `timon/task/${loop}`, 'a loop ends');
 });
 
 test('a ref other than a branch is reached through a fetch from the bundle (Wrong: origin/<ref> that the clone never made)', () => {

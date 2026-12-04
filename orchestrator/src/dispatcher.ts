@@ -79,7 +79,7 @@ import {
 } from './backend-fallback.js';
 import { seriesLlmChoice } from './series-service.js';
 import { autoCloseEvidence } from './task-close-evidence.js';
-import { fencedDirective, fencedStartApplies, forgetFencedStart, prepareFencedStart, windowsFenceOn, type FencedStart } from './fenced-landing.js';
+import { fencedDirective, fencedStartApplies, forgetFencedStart, prepareFencedStart, projectBaseOf, windowsFenceOn, type FencedStart } from './fenced-landing.js';
 import { ensureTaskBranch } from './host/windows-bundle.js';
 import { landingHolds } from './task-landings.js';
 import { awaitsGeneral } from './general-integrate.js';
@@ -734,9 +734,9 @@ async function prepareFencedTaskStart(task: TaskRow): Promise<FencedStart | 'non
     await ensureTaskBranch({ repo: cfg.cwd, branch: taskBranch, baseRef: base });
     if (!task.base_branch) dbApi.setTaskBaseBranch(task.id, base);
     if (task.branch_name !== taskBranch) dbApi.setTaskBranch(task.id, taskBranch);
-    // The base rides along read-only: a worker bringing its branch up to date
-    // after a conflict needs it in its copy (live test F8, 04/12/2026).
-    return await prepareFencedStart(task, cfg.cwd, taskBranch, { carryBase: base });
+    // The project's base rides along read-only: a worker bringing its branch up to
+    // date after a conflict needs it in its copy (live test F8, 04/12/2026).
+    return await prepareFencedStart(task, cfg.cwd, taskBranch, { carryBase: projectBaseOf(base) });
   } catch (err) {
     cause = (err as Error).message.slice(0, 300);
   }

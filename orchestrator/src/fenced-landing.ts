@@ -20,7 +20,7 @@ import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { config } from './config/load.js';
-import { db, generalStore, type TaskRow } from './db.js';
+import { db, dbApi, generalStore, type TaskRow } from './db.js';
 import { mainAgentName } from './main-agent.js';
 import { WORK_CHANNELS as SHARED_WORK_CHANNELS } from './general-permission-ceiling.js';
 import { getHost } from './host/index.js';
@@ -78,6 +78,26 @@ export async function prepareFencedStart(task: Pick<TaskRow, 'id'>, repo: string
   mkdirSync(stage, { recursive: true });
   pending.set(missionId, { taskId: task.id, baseBranch: base, baseSha, bundle });
   return { missionId, baseSha, carried, worktree: { taskId: task.id, path: stage, branch: base, base, sourceRepo: repo } };
+}
+
+const TASK_BRANCH = /^timon\/task\/(.+)$/;
+
+/**
+ * The project branch under `base`. A code task may be based on another task's
+ * branch (`timon/task/<id>`, a fix of that branch): its project base is that
+ * task's base, climbed until a branch that is no task's. The base itself when
+ * it is none, or when the climb finds no task that names one.
+ */
+export function projectBaseOf(base: string): string {
+  let current = base;
+  const seen = new Set<string>();
+  for (let match = TASK_BRANCH.exec(current); match && !seen.has(current); match = TASK_BRANCH.exec(current)) {
+    seen.add(current);
+    const next = dbApi.getTask(match[1]!)?.base_branch;
+    if (!next) return current;
+    current = next;
+  }
+  return current;
 }
 
 /** A spawn that failed before its launch: its pending start goes. */
