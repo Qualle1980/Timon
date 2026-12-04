@@ -77,6 +77,7 @@ import { apiError } from '../../api-error.js';
 import { missionReviewIndependenceRefusal } from '../../review-independence-chain.js';
 import { launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from '../../resources.js';
 import { findReplyTarget, resolveReplyTo } from '../../reply-to.js';
+import { taskMissionTurnRefusal } from '../../task-mission-turn.js';
 import {
   IDEMPOTENCY_RESOLVE_PATH,
   ownerFromUserId,
@@ -437,6 +438,14 @@ async function deliverMissionTurn(
   // mission does not hold is refused, never sent without its quote.
   const reply = shown ? { ok: true as const, target: null } : resolveReplyTo(m.id, body.reply_to);
   if (!reply.ok) return { status: reply.status, body: { error: reply.error, code: reply.code } };
+  // Before anything relaunches it: an old mission of a task that moved on must not run again.
+  const stale = taskMissionTurnRefusal(m);
+  if (stale?.code === 'mission_task_moved_on') {
+    return { status: 409, body: { ...apiError('mission_task_moved_on', stale.message, { current_mission: stale.currentMissionId }) } };
+  }
+  if (stale?.code === 'mission_result_submitted') {
+    return { status: 409, body: { ...apiError('mission_result_submitted', stale.message) } };
+  }
   const { images } = body;
   const sendBackend = m.backend_override
     ?? (() => { try { return loadConfig(m.agent_name).backend; } catch { return undefined; } })()
