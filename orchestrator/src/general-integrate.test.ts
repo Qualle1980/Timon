@@ -212,23 +212,70 @@ async function withApi<T>(fn: (base: string) => Promise<T>): Promise<T> {
 const post = (base: string, path: string, headers: Record<string, string>) =>
   fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '{}' });
 
-test('route: anonymous 401, a worker\'s mission 403, the General\'s mission integrates (Wrong: any caller moves main)', async () => {
+test('route: anonymous 401, a worker\'s mission 403, the person\'s own call integrates (Wrong: any caller moves main)', async () => {
   const c = chain({ onMain: false });
   const worker = randomUUID();
   dbApi.createMission(worker, 'p.coder', 'a worker');
-  const general = randomUUID();
-  dbApi.createMission(general, GENERAL, 'the General');
   await withApi(async (base) => {
     const anon = await post(base, `/api/tasks/${c.mergeId}/integrate`, { 'X-Test-Anonymous': '1' });
     assert.equal(anon.status, 401);
     const byWorker = await post(base, `/api/tasks/${c.mergeId}/integrate`, { 'X-Test-Mission': worker });
     assert.equal(byWorker.status, 403, await byWorker.clone().text());
     assert.equal(git(c.repo, 'rev-parse', 'main'), c.a);
-    const byGeneral = await post(base, `/api/tasks/${c.mergeId}/integrate`, { 'X-Test-Mission': general });
-    assert.equal(byGeneral.status, 200, await byGeneral.clone().text());
-    const body = await byGeneral.json() as { sha: string; base: string; branch: string };
+    const byPerson = await post(base, `/api/tasks/${c.mergeId}/integrate`, {});
+    assert.equal(byPerson.status, 200, await byPerson.clone().text());
+    const body = await byPerson.json() as { sha: string; base: string; branch: string };
     assert.equal(body.base, 'main');
     assert.equal(body.branch, c.branch);
     assert.equal(git(c.repo, 'rev-parse', 'main'), body.sha);
+  });
+});
+
+test('the General\'s call waits for the person: a card, no merge, one card for two calls; the yes merges and wakes the General (Wrong: the General moves main on its own, cycle test 3b)', async () => {
+  const { listPending, resolvePermission } = await import('./permissions.js');
+  const { INTEGRATE_TOOL, INTEGRATE_WAKE_WORD } = await import('./general-integrate-approval.js');
+  const c = chain({ onMain: false });
+  const general = randomUUID();
+  dbApi.createMission(general, GENERAL, 'the General');
+  await withApi(async (base) => {
+    const first = await post(base, `/api/tasks/${c.mergeId}/integrate`, { 'X-Test-Mission': general });
+    assert.equal(first.status, 202, await first.clone().text());
+    assert.equal((await first.json() as { status: string }).status, 'waiting_for_person');
+    assert.equal(git(c.repo, 'rev-parse', 'main'), c.a, 'nothing moves before the person answers');
+    const again = await post(base, `/api/tasks/${c.mergeId}/integrate`, { 'X-Test-Mission': general });
+    assert.equal((await again.json() as { reused: boolean }).reused, true);
+    const cards = listPending(general).filter((p) => p.tool_name === INTEGRATE_TOOL);
+    assert.equal(cards.length, 1, 'one card for two calls');
+    assert.ok(resolvePermission(cards[0].id, { behavior: 'allow' }, 'user'));
+    for (let i = 0; i < 100 && dbApi.getTask(c.mergeId)?.status !== 'DONE'; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(dbApi.getTask(c.mergeId)?.status, 'DONE');
+    assert.notEqual(git(c.repo, 'rev-parse', 'main'), c.a, 'the yes merged it');
+    let woken = false;
+    for (let i = 0; i < 40 && !woken; i++) {
+      woken = dbApi.listMessagesForMission(general).some((m) => String(m.payload).includes(INTEGRATE_WAKE_WORD));
+      if (!woken) await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(woken, 'the General hears the outcome');
+  });
+});
+
+test('the person\'s no leaves main alone and tells the General (Wrong: a declined merge still lands, or the General keeps waiting)', async () => {
+  const { listPending, resolvePermission } = await import('./permissions.js');
+  const { INTEGRATE_TOOL, INTEGRATE_WAKE_WORD } = await import('./general-integrate-approval.js');
+  const c = chain({ onMain: false });
+  const general = randomUUID();
+  dbApi.createMission(general, GENERAL, 'the General');
+  await withApi(async (base) => {
+    await post(base, `/api/tasks/${c.mergeId}/integrate`, { 'X-Test-Mission': general });
+    const card = listPending(general).find((p) => p.tool_name === INTEGRATE_TOOL)!;
+    assert.ok(resolvePermission(card.id, { behavior: 'deny', message: 'first the test on the phone' }, 'user'));
+    let message = '';
+    for (let i = 0; i < 40 && !message; i++) {
+      message = dbApi.listMessagesForMission(general).map((m) => String(m.payload)).find((p) => p.includes(INTEGRATE_WAKE_WORD)) ?? '';
+      if (!message) await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.match(message, /declined/);
+    assert.match(message, /first the test on the phone/);
+    assert.equal(git(c.repo, 'rev-parse', 'main'), c.a);
   });
 });

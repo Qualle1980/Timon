@@ -888,7 +888,9 @@ export function setGeneralDecideMsForTest(ms: number | null): void {
 }
 
 /** Tool names whose card only a signed-in person may allow, whatever their input (P24.3, P24.4). */
-export const PERSON_ONLY_TOOLS: ReadonlySet<string> = new Set(['deploy_rebuild', 'browser_start']);
+// `mcp__timon__task_integrate`: the General's merge into a base waits for the person's yes
+// (`general-integrate-approval.ts`, Ahmad 04/12/2026); no remembered rule answers it.
+export const PERSON_ONLY_TOOLS: ReadonlySet<string> = new Set(['deploy_rebuild', 'browser_start', 'mcp__timon__task_integrate']);
 
 function isPersonOnlyRequest(toolName: string, input: unknown): boolean {
   return PERSON_ONLY_TOOLS.has(toolName) || personOnlyReason(toolName, input) !== null;
