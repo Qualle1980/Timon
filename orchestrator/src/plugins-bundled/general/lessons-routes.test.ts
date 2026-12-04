@@ -96,6 +96,7 @@ test('a signed-in person reads zeros from an empty database, then the stored row
   assert.equal(empty.body.queued, 0);
   assert.deepEqual(empty.body.recentRules, []);
   assert.deepEqual(empty.body.awaitingWording, []);
+  assert.deepEqual(empty.body.dormantRules, []);
 
   setSetting('TIMON_LESSONS_ENABLED', '1');
   setSetting('TIMON_LESSONS_DAILY_MODEL_CALLS', '7');
@@ -184,6 +185,32 @@ test('a model\'s wording waits in the summary and only the signed-in person take
   assert.deepEqual(taken, { advice: 'Model wording', model_advice: null });
   assert.deepEqual((await get(headers)).body.awaitingWording, []);
   assert.equal((await confirm('waiting-rule', headers)).status, 404, 'nothing waits any more');
+});
+
+test('a quiet rule is listed, and only the signed-in person keeps it (wrong: an agent brings back a rule the person let go)', async () => {
+  clearRows();
+  const at = Date.now();
+  db.prepare(
+    `INSERT INTO lesson_patterns (id, label, advice, occurrences, state, rule_at, unhelped, dormant_at, first_at, last_at)
+     VALUES ('quiet-rule', 'label', 'Quiet advice', 4, 'rule', ?, 2, ?, ?, ?)`,
+  ).run(at, at, at, at);
+  const keep = async (headers: Record<string, string> = {}) => {
+    const res = await fetch(`${base}/api/lessons/patterns/quiet-rule/keep`, { method: 'POST', headers });
+    return { status: res.status, body: await res.json() as Body };
+  };
+  assert.equal((await keep()).status, 401);
+  assert.equal((await keep({ authorization: `Bearer ${TOKEN}` })).status, 403);
+
+  const person = dbApi.getActiveSuperadmin()!;
+  const cookie = issueSessionToken();
+  dbApi.createSession({ tokenHash: hashSessionToken(cookie), userId: person.id, expiresAt: Date.now() + 600_000 });
+  const headers = { cookie: `${SESSION_COOKIE}=${cookie}`, 'sec-fetch-site': 'same-origin' };
+  assert.deepEqual((await get(headers)).body.dormantRules, [{ id: 'quiet-rule', advice: 'Quiet advice', misses: 2, since: at }]);
+  const ok = await keep(headers);
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.body, { kept: true });
+  assert.deepEqual((await get(headers)).body.dormantRules, []);
+  assert.equal((await keep(headers)).status, 404, 'it is not quiet any more');
 });
 
 test('missing lesson tables answer with zeros, not an error', async () => {

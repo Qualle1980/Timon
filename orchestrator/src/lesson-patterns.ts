@@ -16,6 +16,13 @@ import { db } from './db.js';
 /** Occurrences that make a rule. The owner's decision, 2026-12-03: an error may happen twice, not a third time. */
 export const RULE_AFTER = 2;
 
+/**
+ * Occurrences in tasks that had been shown the rule, after which it goes quiet. A rule that did not
+ * prevent its error twice is wrong or worded badly, and it still costs every task its line (the
+ * owner's decision, 2026-12-04; the pattern is n8n Nod's auto-demotion of a learned skill).
+ */
+export const DORMANT_AFTER = 2;
+
 export type PatternRow = {
   id: string;
   /** What the pattern was recognised by, readable: anchors, a daemon class, or first words. */
@@ -33,6 +40,13 @@ export type PatternRow = {
   model_advice: string | null;
   /** When a person last took a model's wording over; NULL when the advice never came from a model. */
   advice_confirmed_at: number | null;
+  /** Occurrences in a task that had been shown this rule beforehand: times the rule did not help. */
+  unhelped: number;
+  /**
+   * When the rule went quiet after `DORMANT_AFTER` occurrences it did not prevent; NULL while it is
+   * shown. A quiet rule is still a rule and still counts; no task is shown it until a person keeps it.
+   */
+  dormant_at: number | null;
   /** A class a model named, lower case with dashes; NULL when none did. */
   slug: string | null;
   /** JSON list of the task types it occurred in. */
@@ -53,6 +67,8 @@ CREATE TABLE IF NOT EXISTS lesson_patterns (
   advice TEXT NOT NULL,
   model_advice TEXT,
   advice_confirmed_at INTEGER,
+  unhelped INTEGER NOT NULL DEFAULT 0,
+  dormant_at INTEGER,
   slug TEXT,
   task_types TEXT NOT NULL DEFAULT '[]',
   projects TEXT NOT NULL DEFAULT '[]',
@@ -75,6 +91,12 @@ CREATE TABLE IF NOT EXISTS lesson_pattern_events (
   PRIMARY KEY (pattern_id, candidate_key)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_lesson_pattern_events_candidate ON lesson_pattern_events(candidate_key);
+CREATE TABLE IF NOT EXISTS lesson_rule_shown (
+  task_id TEXT NOT NULL,
+  pattern_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (task_id, pattern_id)
+) WITHOUT ROWID;
 `;
 
 /** Creates the pattern tables. A home that never turned learning on still has them after this. */
@@ -84,6 +106,8 @@ export function ensureLessonPatternSchema(): void {
   const columns = new Set((db.prepare(`PRAGMA table_info(lesson_patterns)`).all() as { name: string }[]).map((c) => c.name));
   if (!columns.has('model_advice')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN model_advice TEXT`);
   if (!columns.has('advice_confirmed_at')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN advice_confirmed_at INTEGER`);
+  if (!columns.has('unhelped')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN unhelped INTEGER NOT NULL DEFAULT 0`);
+  if (!columns.has('dormant_at')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN dormant_at INTEGER`);
 }
 
 ensureLessonPatternSchema();
@@ -116,6 +140,16 @@ const proposeAdvice = db.prepare(`UPDATE lesson_patterns SET model_advice = ? WH
 const takeOverAdvice = db.prepare(
   `UPDATE lesson_patterns SET advice = model_advice, model_advice = NULL, advice_confirmed_at = ?
     WHERE id = ? AND model_advice IS NOT NULL`,
+);
+const insertShown = db.prepare(`INSERT OR IGNORE INTO lesson_rule_shown (task_id, pattern_id, at) VALUES (?, ?, ?)`);
+const selectShown = db.prepare(`SELECT 1 FROM lesson_rule_shown WHERE task_id = ? AND pattern_id = ?`);
+const bumpUnhelped = db.prepare(`UPDATE lesson_patterns SET unhelped = unhelped + 1 WHERE id = ? AND state = 'rule'`);
+const quiet = db.prepare(
+  `UPDATE lesson_patterns SET dormant_at = ? WHERE id = ? AND dormant_at IS NULL AND unhelped >= ?`,
+);
+const wake = db.prepare(`UPDATE lesson_patterns SET dormant_at = NULL, unhelped = 0 WHERE id = ? AND dormant_at IS NOT NULL`);
+const selectDormant = db.prepare(
+  `SELECT * FROM lesson_patterns WHERE state = 'rule' AND dormant_at IS NOT NULL ORDER BY dormant_at DESC, id ASC LIMIT ?`,
 );
 const selectWaiting = db.prepare(
   `SELECT * FROM lesson_patterns WHERE model_advice IS NOT NULL ORDER BY (state = 'rule') DESC, last_at DESC, id ASC LIMIT ?`,
@@ -179,6 +213,10 @@ export type Occurrence = {
 /** Counts the candidate in `patternId` once, and makes the pattern a rule when it reached its count. True when it just became one. */
 function count(patternId: string, seen: Occurrence): boolean {
   const added = insertEvent.run(patternId, seen.candidateKey, seen.taskId, seen.at).changes > 0;
+  // The task was told this rule before it started, and made the error anyway.
+  if (added && selectShown.get(seen.taskId, patternId) !== undefined && bumpUnhelped.run(patternId).changes > 0) {
+    quiet.run(seen.at, patternId, DORMANT_AFTER);
+  }
   const row = getPattern(patternId);
   if (!row) return false;
   const occurrences = (countEvents.get(patternId) as { n: number }).n;
@@ -276,9 +314,29 @@ export function patternsAwaitingWording(limit: number): PatternRow[] {
   return selectWaiting.all(limit) as PatternRow[];
 }
 
-/** Every rule, the one seen last first. */
+/** Every rule, the one seen last first, quiet ones included. */
 export function listRules(): PatternRow[] {
   return selectRules.all() as PatternRow[];
+}
+
+/** The rules a task may be shown: every rule but the quiet ones. */
+export function listShownRules(): PatternRow[] {
+  return listRules().filter((row) => row.dormant_at === null);
+}
+
+/** Notes that `taskId` was shown these rules, so an error it makes anyway counts against them. */
+export function recordRulesShown(taskId: string, patternIds: readonly string[], now: number = Date.now()): void {
+  for (const id of patternIds) insertShown.run(taskId, id, now);
+}
+
+/** Rules gone quiet, the latest first: what the person decides on. */
+export function dormantRules(limit: number): PatternRow[] {
+  return selectDormant.all(limit) as PatternRow[];
+}
+
+/** A person keeps a quiet rule: shown again, its count of misses back to zero. False when it was not quiet. */
+export function keepRule(patternId: string): boolean {
+  return wake.run(patternId).changes > 0;
 }
 
 /** The classes named so far, newest first: what a model is shown so that it reuses one. */

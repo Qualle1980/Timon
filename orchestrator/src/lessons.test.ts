@@ -32,7 +32,7 @@ const { backgroundCallDay, listBackgroundModelCallCounts } = await import('./bac
 const { composeTaskPrompt } = await import('./dispatcher.js');
 const { runVerificationChain } = await import('./verification-loop.js');
 const {
-  confirmAdvice, improveAdvice, listRules, patternsAwaitingWording, patternsOfCandidate,
+  confirmAdvice, dormantRules, improveAdvice, keepRule, listRules, patternsAwaitingWording, patternsOfCandidate,
 } = await import('./lesson-patterns.js');
 const {
   HINT_BLOCK_MAX, HINT_HEADING, HINT_LINE_MAX, HINT_MAX_LESSONS, HINT_MAX_RULES, knownErrorsDirective,
@@ -706,6 +706,46 @@ test('a person who sends a task back makes one candidate in their own words, wit
   const hint = knownErrorsDirective(dbApi.getTask(next.taskId)!);
   assert.match(hint, /always use the customer locale/);
   assert.ok(!hint.includes('Skip the locale check'));
+});
+
+test('a rule that did not prevent its error twice goes quiet until a person keeps it (wrong: a useless rule costs every task its line for ever)', () => {
+  allowModel(true);
+  const words = 'Never commit the generated bundle; build it in CI.';
+  const sendBack = (title: string): void => {
+    const { taskId } = newTask(title, { project: freshProject() });
+    dbApi.updateTaskStatus(taskId, 'BLOCKED', { blockedReason: words, byPerson: true });
+    assert.ok(noteTaskBlocked(taskId, { byPerson: true }));
+  };
+  sendBack('Ship the widget');
+  const rule = listRules().find((row) => row.advice === words)!;
+  assert.ok(rule, 'a correction is a rule at once');
+
+  // A task that was never shown the rule makes the error: that is no miss of the rule.
+  sendBack('Ship the gadget');
+  assert.equal(listRules().find((row) => row.id === rule.id)!.unhelped, 0);
+
+  // Two tasks shown the rule beforehand make the error anyway.
+  for (const title of ['Ship the panel', 'Ship the sidebar']) {
+    const { taskId } = newTask(title, { project: freshProject() });
+    assert.match(knownErrorsDirective(dbApi.getTask(taskId)!), /Never commit the generated bundle/);
+    dbApi.updateTaskStatus(taskId, 'BLOCKED', { blockedReason: words, byPerson: true });
+    assert.ok(noteTaskBlocked(taskId, { byPerson: true }));
+  }
+  const quiet = listRules().find((row) => row.id === rule.id)!;
+  assert.equal(quiet.unhelped, 2);
+  assert.ok(quiet.dormant_at !== null);
+  assert.equal(quiet.state, 'rule', 'still a rule, still counted');
+  assert.deepEqual(dormantRules(5).map((row) => row.id), [rule.id]);
+  const later = newTask('Ship the footer');
+  assert.ok(!knownErrorsDirective(dbApi.getTask(later.taskId)!).includes('Never commit the generated bundle'));
+
+  assert.equal(keepRule(rule.id), true);
+  const kept = listRules().find((row) => row.id === rule.id)!;
+  assert.equal(kept.dormant_at, null);
+  assert.equal(kept.unhelped, 0);
+  assert.equal(keepRule(rule.id), false, 'it is not quiet any more');
+  const again = newTask('Ship the header');
+  assert.match(knownErrorsDirective(dbApi.getTask(again.taskId)!), /Never commit the generated bundle/);
 });
 
 test('a secret in the text: only the fact is stored, never the secret, and it reaches no pattern and no hint', async () => {

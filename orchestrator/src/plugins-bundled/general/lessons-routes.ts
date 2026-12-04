@@ -9,15 +9,17 @@
  *
  * GET  /api/lessons/summary
  * POST /api/lessons/patterns/:id/confirm-wording
+ * POST /api/lessons/patterns/:id/keep
  *
- * The second is the only write: the person takes a model's wording over, and from then on every
- * task is shown it. Same gate, because that wording reaches every project: never an agent, a
- * mission or the daemon token, which could otherwise approve what a model wrote from a page.
+ * The two POSTs are the only writes: the person takes a model's wording over, or keeps showing a
+ * rule that went quiet. Same gate, because either line reaches every task of every project: never
+ * an agent, a mission or the daemon token, which could otherwise approve what a model wrote from a
+ * page, or bring back a rule the person let go.
  */
 import type { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import { apiError } from '../../api-error.js';
-import { confirmAdvice } from '../../lesson-patterns.js';
+import { confirmAdvice, keepRule } from '../../lesson-patterns.js';
 import { lessonSummary } from '../../lesson-summary.js';
 import { isPersonAuth } from '../../users/identity.js';
 
@@ -51,5 +53,19 @@ export function registerLessonRoutes(app: Router): void {
       return;
     }
     res.json({ confirmed: true });
+  });
+
+  app.post('/api/lessons/patterns/:id/keep', (req, res) => {
+    if (!personOnly(req, res)) return;
+    const id = PatternIdSchema.safeParse(req.params.id);
+    if (!id.success) {
+      res.status(400).json(apiError('lessons_bad_pattern', 'the pattern id is not valid'));
+      return;
+    }
+    if (!keepRule(id.data)) {
+      res.status(404).json(apiError('lessons_not_quiet', 'this rule is not quiet'));
+      return;
+    }
+    res.json({ kept: true });
   });
 }

@@ -12,7 +12,7 @@
  */
 import { backgroundCallDay } from './background-model-calls.js';
 import { db } from './db.js';
-import { ensureLessonPatternSchema, patternsAwaitingWording } from './lesson-patterns.js';
+import { dormantRules, ensureLessonPatternSchema, patternsAwaitingWording } from './lesson-patterns.js';
 import { ensureLessonSchema } from './lessons.js';
 import { settingBool, settingInt } from './settings.js';
 
@@ -34,6 +34,14 @@ export type LessonWordingLine = {
   rule: boolean;
 };
 
+/** A rule that did not prevent its error twice and is shown to no task until the person keeps it. */
+export type LessonDormantLine = {
+  id: string;
+  advice: string;
+  misses: number;
+  since: number;
+};
+
 export type LessonSummary = {
   enabled: boolean;
   lessons: number;
@@ -46,6 +54,7 @@ export type LessonSummary = {
   queued: number;
   recentRules: LessonRuleLine[];
   awaitingWording: LessonWordingLine[];
+  dormantRules: LessonDormantLine[];
 };
 
 function num(value: unknown): number {
@@ -98,6 +107,12 @@ export function lessonSummary(now: number = Date.now()): LessonSummary {
       proposed: row.model_advice ?? '',
       count: num(row.occurrences),
       rule: row.state === 'rule',
+    })),
+    dormantRules: dormantRules(5).map((row) => ({
+      id: row.id,
+      advice: row.advice,
+      misses: num(row.unhelped),
+      since: num(row.dormant_at),
     })),
   };
 }
