@@ -54,6 +54,16 @@ export const tools = [
     },
   },
   {
+    name: 'task_integrate',
+    title: 'Integrate a reviewed task branch',
+    description:
+      'The General integrates the task branch of a merge task waiting for it into its base (CLI `timon task integrate`). ' +
+      'The daemon checks the review still approves the branch, merges it with --no-ff onto the current base, moves the base ' +
+      'by compare-and-swap and closes the merge task with the sha. A conflict changes nothing and blocks the merge task with ' +
+      'the files: have a worker bring the branch up to date, then integrate again. Refused to any mission but the General.',
+    inputSchema: { type: 'object', properties: { id: id('Merge task') }, required: ['id'] },
+  },
+  {
     name: 'series_fallback_clear',
     title: 'Clear a series fallback',
     description: 'Removes the fallback rule of one scope for a series (CLI `timon series fallback clear`).',
@@ -261,6 +271,9 @@ export const handlers = {
   },
   async kanban_attach_series(args, { call }) {
     return await call('POST', `/api/tasks/${enc(args.id)}/attach-series`, { series: args.series_id ?? 'current' });
+  },
+  async task_integrate(args, { call }) {
+    return await call('POST', `/api/tasks/${enc(args.id)}/integrate`, {});
   },
   async series_fallback_clear(args, { call }) {
     const query = args.group ? `?group=${enc(args.group)}` : '';

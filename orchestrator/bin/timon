@@ -910,6 +910,7 @@ Tasks (Kanban backlog):
                                                closes THE current mission's task (no id to copy)
   timon task mark-merged <id> --sha SHA [--comment TEXT]
                                                branch merged outside Timon: records its merge commit
+  timon task integrate <id>                    the General integrates a reviewed task branch into its base
   timon task mark-as-failed [id] --reason TEXT closes it as BLOCKED
   timon task attach <id> --series ID|current   attaches the task's chain (root, reviews, merge, doc)
                                                to a series and its pilot; current = this mission
@@ -2333,6 +2334,16 @@ async function cmdTaskMarkMerged(argv) {
   process.stdout.write(`task ${id} marked merged: ${sha}${j?.verified === false ? ' (commit not found locally: not verified)' : ''}\n`);
 }
 
+async function cmdTaskIntegrate(argv) {
+  const id = argv[0] && !argv[0].startsWith('--') ? argv.shift() : undefined;
+  if (!id) {
+    process.stderr.write('usage: timon task integrate <id>\n');
+    process.exit(64);
+  }
+  const j = await http('POST', `/api/tasks/${encodeURIComponent(id)}/integrate`, {});
+  process.stdout.write(`task ${id} integrated: ${j?.branch ?? 'branch'} → ${j?.base ?? 'base'} as ${j?.sha ?? '?'}\n`);
+}
+
 /**
  * TODO #1013 — a chain created outside a mission (a `curl`, a board click) has
  * no series: its returns reach no pilot. Attaches the whole chain the task
@@ -2481,6 +2492,7 @@ async function cmdTask(argv) {
     case 'mark-as-done':   return cmdTaskMarkAsDone(rest);
     case 'mark-as-failed': return cmdTaskMarkAsFailed(rest);
     case 'mark-merged':    return cmdTaskMarkMerged(rest);
+    case 'integrate':      return cmdTaskIntegrate(rest);
     case 'attach':  return cmdTaskAttach(rest);
     case 'update':  return cmdTaskUpdate(rest);
     case 'delete':  return cmdTaskDelete(rest);

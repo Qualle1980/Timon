@@ -59,7 +59,77 @@ export async function landStaged(o: {
     return { ok: false, code: 'staging_missing', reason: firstLine(fetch.stderr) || 'fetch from staging failed', retry: 'resubmit' };
   }
 
-  const checkout = await findBaseCheckout(o.repo, o.baseBranch);
+  const moved = await moveBranchCas({ repo: o.repo, branch: o.baseBranch, oldSha: o.baseSha, newSha: o.resultSha });
+  if (!moved.ok) return moved;
+  return finishOk(o, moved.worktreeUpdated);
+}
+
+export type MergeInTempResult =
+  | { ok: true; baseSha: string; mergeSha: string }
+  | { ok: false; code: 'conflict' | 'git_failed'; reason: string; files?: string[] };
+
+/**
+ * Merges `branch` into the current tip of `base` with `--no-ff`, in a
+ * temporary worktree on a detached HEAD: neither the base nor any checkout of
+ * the person moves here (the caller moves the base after, by compare-and-swap
+ * on `baseSha`). A conflict is aborted and named, never resolved. The
+ * temporary worktree is removed on every path; the merge commit stays in the
+ * repository's objects for the caller to land.
+ */
+export async function mergeBranchInTemp(o: {
+  repo: string;
+  base: string;
+  branch: string;
+  tempPath: string;
+  message: string;
+}): Promise<MergeInTempResult> {
+  const baseSha = await revParse(o.repo, `refs/heads/${o.base}`);
+  if (!baseSha) return { ok: false, code: 'git_failed', reason: `the base branch ${o.base} does not exist` };
+  if (!(await revParse(o.repo, `refs/heads/${o.branch}`))) {
+    return { ok: false, code: 'git_failed', reason: `the task branch ${o.branch} does not exist` };
+  }
+  // Leftovers of a run cut short would make `worktree add` refuse the path.
+  await landGit(['worktree', 'remove', '--force', o.tempPath], o.repo);
+  await landGit(['worktree', 'prune'], o.repo);
+  const added = await landGit(['worktree', 'add', '-q', '--detach', o.tempPath, baseSha], o.repo);
+  if (added.code !== 0) return { ok: false, code: 'git_failed', reason: firstLine(added.stderr) || 'the integration worktree could not be created' };
+  try {
+    // A repository with no identity of its own still gets a merge commit.
+    const email = await landGit(['config', 'user.email'], o.tempPath);
+    const identity = email.code === 0 && email.stdout.trim() !== '' ? [] : ['user.name=Timon', 'user.email=timon@localhost'];
+    const merge = await landGit(['merge', '--no-ff', '--no-edit', '-m', o.message, `refs/heads/${o.branch}`], o.tempPath, identity);
+    if (merge.code !== 0) {
+      const unmerged = await landGit(['diff', '--name-only', '--diff-filter=U'], o.tempPath);
+      const files = unmerged.stdout.split(/\r?\n/).map((f) => f.trim()).filter(Boolean);
+      await landGit(['merge', '--abort'], o.tempPath);
+      if (files.length > 0) {
+        return { ok: false, code: 'conflict', reason: `${o.branch} conflicts with ${o.base} in ${files.slice(0, 10).join(', ')}`, files };
+      }
+      return { ok: false, code: 'git_failed', reason: firstLine(merge.stderr) || firstLine(merge.stdout) || 'merge failed' };
+    }
+    const mergeSha = await revParse(o.tempPath, 'HEAD');
+    if (!mergeSha) return { ok: false, code: 'git_failed', reason: 'the merge commit cannot be read' };
+    return { ok: true, baseSha, mergeSha };
+  } finally {
+    await landGit(['worktree', 'remove', '--force', o.tempPath], o.repo);
+    await landGit(['worktree', 'prune'], o.repo);
+  }
+}
+
+export type MoveResult =
+  | { ok: true; worktreeUpdated: boolean }
+  | { ok: false; code: 'base_moved' | 'ref_failed' | 'checkout_dirty'; reason: string; retry: 'resubmit' | 'again' };
+
+/**
+ * Moves `branch` from `oldSha` to `newSha`, a descendant whose objects the
+ * repository already holds. Not checked out anywhere: `update-ref` with the old
+ * sha as compare-and-swap. Checked out in the main copy or a linked worktree: a
+ * dirty tree refuses, a clean one fast-forwards there so HEAD, index and files
+ * stay in sync.
+ */
+export async function moveBranchCas(o: { repo: string; branch: string; oldSha: string; newSha: string }): Promise<MoveResult> {
+  const ref = `refs/heads/${o.branch}`;
+  const checkout = await findBaseCheckout(o.repo, o.branch);
   // Unknown whether the base is checked out: update-ref could move a checked-out branch under its files.
   if (checkout === undefined) {
     return { ok: false, code: 'ref_failed', reason: 'cannot list the worktrees of the repository', retry: 'again' };
@@ -73,34 +143,31 @@ export async function landStaged(o: {
       return {
         ok: false,
         code: 'checkout_dirty',
-        reason: `the checkout of ${o.baseBranch} has uncommitted changes`,
+        reason: `the checkout of ${o.branch} has uncommitted changes`,
         retry: 'again',
       };
     }
     const head = await revParse(checkout, 'HEAD');
-    if (head !== o.baseSha) {
+    if (head !== o.oldSha) {
       return { ok: false, code: 'base_moved', reason: 'base branch moved', retry: 'resubmit' };
     }
-    const merge = await landGit(['merge', '--ff-only', o.resultSha], checkout);
+    const merge = await landGit(['merge', '--ff-only', o.newSha], checkout);
     if (merge.code !== 0) {
-      const after = await revParse(o.repo, baseRef);
-      if (after !== o.baseSha && after !== o.resultSha) {
+      const after = await revParse(o.repo, ref);
+      if (after !== o.oldSha && after !== o.newSha) {
         return { ok: false, code: 'ref_failed', reason: firstLine(merge.stderr) || 'merge failed', retry: 'again' };
       }
       return { ok: false, code: 'base_moved', reason: firstLine(merge.stderr) || 'base branch moved', retry: 'resubmit' };
     }
-    return finishOk(o, true);
+    return { ok: true, worktreeUpdated: true };
   }
 
-  const update = await landGit(['update-ref', baseRef, o.resultSha, o.baseSha], o.repo);
+  const update = await landGit(['update-ref', ref, o.newSha, o.oldSha], o.repo);
   if (update.code !== 0) {
-    const after = await revParse(o.repo, baseRef);
-    if (after === o.resultSha) {
-      return finishOk(o, false);
-    }
+    if ((await revParse(o.repo, ref)) === o.newSha) return { ok: true, worktreeUpdated: false };
     return { ok: false, code: 'base_moved', reason: firstLine(update.stderr) || 'base branch moved', retry: 'resubmit' };
   }
-  return finishOk(o, false);
+  return { ok: true, worktreeUpdated: false };
 }
 
 /**

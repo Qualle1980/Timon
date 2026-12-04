@@ -23,6 +23,9 @@ const GENERAL_WRITE_ROUTES: readonly { method: string; path: RegExp }[] = [
   { method: 'POST', path: /^\/api\/vault\/proposals$/ },
   // vault_remember: one new inbox note written at once (no approval card).
   { method: 'POST', path: /^\/api\/vault\/remember$/ },
+  // task_integrate: the General integrates a reviewed task branch into its base; the daemon
+  // proves the review and does the git work (`general-integrate.ts`). Only the General may.
+  { method: 'POST', path: /^\/api\/tasks\/[A-Za-z0-9_-]+\/integrate$/ },
 ];
 
 export const GENERAL_NO_DIRECT_WORK = 'general_no_direct_work';

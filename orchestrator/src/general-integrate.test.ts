@@ -1,0 +1,234 @@
+/**
+ * The General integrates a reviewed task branch (04/12/2026), with real git in
+ * mkdtemp. Each test names the wrong variant it catches.
+ *
+ * `npm test -- src/general-integrate.test.ts`
+ */
+import './test-home.js';
+import '../tests/helpers/all-backends.js';
+import '../tests/helpers/no-load-gate.js';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+
+const ROOT = mkdtempSync(join(tmpdir(), 'timon-general-integrate-test-'));
+process.env.TIMON_HOME = join(ROOT, 'home');
+mkdirSync(process.env.TIMON_HOME, { recursive: true });
+const EMPTY_GLOBAL = join(ROOT, 'empty.gitconfig');
+writeFileSync(EMPTY_GLOBAL, '');
+process.env.GIT_CONFIG_GLOBAL = EMPTY_GLOBAL;
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+
+const { dbApi } = await import('./db.js');
+const { config, setConfig } = await import('./config/load.js');
+const { upsertAgent } = await import('./agent.js');
+const { setMainAgentName } = await import('./main-agent.js');
+const { GENERAL_LANDING, awaitsGeneral, generalIntegrates, integrateTaskBranch } = await import('./general-integrate.js');
+const { registerRoutes } = await import('./plugins-bundled/kanban/routes.js');
+const { runVerificationChain } = await import('./verification-loop.js');
+const { startDispatcher } = await import('./dispatcher.js');
+const { WORKTREES_ROOT } = await import('./worktree.js');
+
+const GENERAL = 'Jarvis';
+const PASS_COMMENT = 'verdict: pass\n\n```json\n{"findings": [], "suggested_fixes": ""}\n```';
+
+function fence(on: boolean): void {
+  const cfg = config();
+  setConfig({ ...cfg, host: { ...cfg.host, isolation: { ...cfg.host.isolation, windows: { ...cfg.host.isolation.windows, enabled: on } } } });
+}
+
+function git(cwd: string, ...args: string[]): string {
+  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
+  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+function commit(repo: string, file: string, content: string): string {
+  writeFileSync(join(repo, file), content);
+  git(repo, 'add', file);
+  git(repo, 'commit', '-q', '-m', file);
+  return git(repo, 'rev-parse', 'HEAD');
+}
+
+upsertAgent({ name: GENERAL, system_prompt: 'the General', config: { backend: 'grok', model: 'grok-4.6', role: 'orchestrator', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+upsertAgent({ name: 'p.coder', system_prompt: 'a worker', config: { backend: 'grok', model: 'grok-4.6', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+setMainAgentName(GENERAL);
+fence(true);
+
+let n = 0;
+/**
+ * A code task whose fenced result sits on `timon/task/<id>` (B on top of main's A),
+ * its passed review bound to B, and the General's merge task behind it.
+ * `onMain`: the person has main checked out (fast-forward there), else update-ref.
+ */
+function chain(options: { onMain: boolean; conflict?: boolean }) {
+  const repo = join(ROOT, `repo-${++n}`);
+  mkdirSync(repo, { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  // Contents carry the repo's number: two chains built in the same second must
+  // not produce the same commits, or the merge guard sees one sha for two tasks.
+  const a = commit(repo, 'a.txt', `a ${n}\n`);
+  const codeId = randomUUID();
+  const branch = `timon/task/${codeId}`;
+  git(repo, 'checkout', '-q', '-b', branch);
+  const b = commit(repo, options.conflict ? 'a.txt' : 'b.txt', options.conflict ? `branch side ${n}\n` : `b ${n}\n`);
+  git(repo, 'checkout', '-q', 'main');
+  // Main moved on the same lines meanwhile: the merge cannot be clean.
+  if (options.conflict) commit(repo, 'a.txt', 'main side\n');
+  // Not checked out: the compare-and-swap path; checked out: the fast-forward in that copy.
+  if (!options.onMain) git(repo, 'checkout', '-q', '--detach');
+
+  dbApi.createTask(codeId, 'fenced work', 'p.coder', { type: 'code', baseBranch: 'main' });
+  dbApi.setTaskWorktree(codeId, repo, branch, 'main');
+  dbApi.updateTaskStatus(codeId, 'DONE', { doneComment: 'done' });
+  const reviewId = randomUUID();
+  dbApi.createTask(reviewId, 'review iter:1 — fenced work', 'p.coder', { type: 'review', deps: [codeId], baseBranch: 'main' });
+  dbApi.setTaskVerificationMeta(reviewId, 1, codeId);
+  dbApi.setTaskReviewedCommit(reviewId, b);
+  dbApi.updateTaskStatus(reviewId, 'DONE', { doneComment: PASS_COMMENT });
+  const mergeId = randomUUID();
+  dbApi.createTask(mergeId, 'merge — fenced work', GENERAL, { type: 'merge', deps: [reviewId], baseBranch: 'main', landing: GENERAL_LANDING });
+  return { repo, a, b, branch, codeId, reviewId, mergeId };
+}
+
+test('integrate: main gets a --no-ff merge of the reviewed branch, the merge task is DONE with its sha (Wrong: nothing moves, or a worker had to do it)', async () => {
+  const c = chain({ onMain: false });
+  const r = await integrateTaskBranch(c.mergeId);
+  assert.ok(r.ok, JSON.stringify(r));
+  const main = git(c.repo, 'rev-parse', 'main');
+  assert.equal(main, r.sha);
+  assert.equal(git(c.repo, 'rev-parse', `${main}^1`), c.a);
+  assert.equal(git(c.repo, 'rev-parse', `${main}^2`), c.b);
+  const merge = dbApi.getTask(c.mergeId);
+  assert.equal(merge?.status, 'DONE');
+  assert.equal(merge?.merged_commit_sha, main);
+  assert.equal(existsSync(join(WORKTREES_ROOT, `integrate-${c.mergeId}`)), false);
+  // A second call changes nothing.
+  const again = await integrateTaskBranch(c.mergeId);
+  assert.equal(again.ok, false);
+  assert.equal(git(c.repo, 'rev-parse', 'main'), main);
+});
+
+test('integrate with main checked out: fast-forward in that checkout, files follow (Wrong: the ref moves under the person\'s files)', async () => {
+  const c = chain({ onMain: true });
+  const r = await integrateTaskBranch(c.mergeId);
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(git(c.repo, 'rev-parse', 'HEAD'), r.sha);
+  assert.ok(existsSync(join(c.repo, 'b.txt')));
+  assert.equal(git(c.repo, 'status', '--porcelain'), '');
+});
+
+test('conflict: aborted, main unchanged, merge task BLOCKED naming the file, no worktree left (Wrong: a half merge, or a silent failure)', async () => {
+  const c = chain({ onMain: false, conflict: true });
+  const before = git(c.repo, 'rev-parse', 'main');
+  const r = await integrateTaskBranch(c.mergeId);
+  assert.equal(r.ok, false);
+  assert.equal(r.ok ? '' : r.body.code, 'integrate_conflict');
+  assert.equal(git(c.repo, 'rev-parse', 'main'), before);
+  const merge = dbApi.getTask(c.mergeId);
+  assert.equal(merge?.status, 'BLOCKED');
+  assert.match(merge?.blocked_reason ?? '', /a\.txt/);
+  assert.equal(existsSync(join(WORKTREES_ROOT, `integrate-${c.mergeId}`)), false);
+});
+
+test('main checked out and dirty: refused, nothing moves, the person\'s work stays (Wrong: landing over unsaved work)', async () => {
+  const c = chain({ onMain: true });
+  writeFileSync(join(c.repo, 'a.txt'), 'unsaved\n');
+  const r = await integrateTaskBranch(c.mergeId);
+  assert.equal(r.ok, false);
+  assert.equal(r.ok ? '' : r.body.code, 'integrate_checkout_dirty');
+  assert.equal(git(c.repo, 'rev-parse', 'main'), c.a);
+  assert.equal(git(c.repo, 'status', '--porcelain', '--untracked-files=no'), 'M a.txt');
+  assert.equal(dbApi.getTask(c.mergeId)?.status, 'PENDING');
+});
+
+test('a branch moved after its review: refused, nothing moves (Wrong: unreviewed commits reach main)', async () => {
+  const c = chain({ onMain: false });
+  git(c.repo, 'checkout', '-q', c.branch);
+  commit(c.repo, 'c.txt', 'unreviewed\n');
+  git(c.repo, 'checkout', '-q', '--detach');
+  const r = await integrateTaskBranch(c.mergeId);
+  assert.equal(r.ok, false);
+  assert.equal(r.ok ? '' : r.body.code, 'integrate_not_approved');
+  assert.equal(git(c.repo, 'rev-parse', 'main'), c.a);
+});
+
+test('a passed review makes the merge the General\'s, never dispatched to a mission (Wrong: a worker merger moves main)', async () => {
+  assert.equal(generalIntegrates(), true);
+  const c = chain({ onMain: false });
+  // A second review of the chain passes: its merge is created by the chain, as live.
+  const reviewId = randomUUID();
+  dbApi.createTask(reviewId, 'review iter:1 — again', 'p.coder', { type: 'review', deps: [c.codeId], baseBranch: 'main' });
+  dbApi.setTaskVerificationMeta(reviewId, 1, c.codeId);
+  dbApi.setTaskReviewedCommit(reviewId, c.b);
+  dbApi.updateTaskStatus(reviewId, 'DONE', { doneComment: PASS_COMMENT });
+  await runVerificationChain(dbApi.getTask(reviewId)!);
+  const merge = dbApi.listTasks('PENDING').find((t) => t.type === 'merge' && t.deps.includes(reviewId));
+  assert.ok(merge, 'a merge task follows the passed review');
+  assert.equal(merge.agent_name, GENERAL);
+  assert.equal(merge.landing, GENERAL_LANDING);
+  assert.equal(awaitsGeneral(merge), true);
+
+  const stop = startDispatcher(20);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  } finally {
+    stop();
+  }
+  assert.equal(dbApi.listMissionsByTask(merge.id).length, 0);
+  assert.equal(dbApi.getTask(merge.id)?.status, 'PENDING');
+});
+
+/** `X-Test-Mission` stands for that mission's token; `X-Test-Anonymous` for no auth at all. */
+async function withApi<T>(fn: (base: string) => Promise<T>): Promise<T> {
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    if (req.header('X-Test-Anonymous')) { next(); return; }
+    const mission = req.header('X-Test-Mission');
+    req.auth = mission
+      ? { kind: 'api-token', user: null, actorId: 'u-owner', isSuperadmin: true, missionId: mission, permissions: ['kanban:write'] } as unknown as typeof req.auth
+      : { kind: 'daemon-token', user: null, isSuperadmin: true };
+    next();
+  });
+  registerRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  try {
+    return await fn(`http://127.0.0.1:${port}`);
+  } finally {
+    server.close();
+  }
+}
+
+const post = (base: string, path: string, headers: Record<string, string>) =>
+  fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '{}' });
+
+test('route: anonymous 401, a worker\'s mission 403, the General\'s mission integrates (Wrong: any caller moves main)', async () => {
+  const c = chain({ onMain: false });
+  const worker = randomUUID();
+  dbApi.createMission(worker, 'p.coder', 'a worker');
+  const general = randomUUID();
+  dbApi.createMission(general, GENERAL, 'the General');
+  await withApi(async (base) => {
+    const anon = await post(base, `/api/tasks/${c.mergeId}/integrate`, { 'X-Test-Anonymous': '1' });
+    assert.equal(anon.status, 401);
+    const byWorker = await post(base, `/api/tasks/${c.mergeId}/integrate`, { 'X-Test-Mission': worker });
+    assert.equal(byWorker.status, 403, await byWorker.clone().text());
+    assert.equal(git(c.repo, 'rev-parse', 'main'), c.a);
+    const byGeneral = await post(base, `/api/tasks/${c.mergeId}/integrate`, { 'X-Test-Mission': general });
+    assert.equal(byGeneral.status, 200, await byGeneral.clone().text());
+    const body = await byGeneral.json() as { sha: string; base: string; branch: string };
+    assert.equal(body.base, 'main');
+    assert.equal(body.branch, c.branch);
+    assert.equal(git(c.repo, 'rev-parse', 'main'), body.sha);
+  });
+});

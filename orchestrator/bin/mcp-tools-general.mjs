@@ -175,7 +175,9 @@ export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export', 'vault_map', 
  * inbox note at once. Listed apart because they are no reads; `src/general/guard.ts`
  * allows exactly their routes.
  */
-export const GENERAL_PROPOSAL_TOOLS = Object.freeze(['vault_propose', 'vault_remember']);
+// `task_integrate`: the General alone moves a base, by integrating a reviewed task branch (the
+// daemon proves the review and does the git work, `src/general-integrate.ts`).
+export const GENERAL_PROPOSAL_TOOLS = Object.freeze(['vault_propose', 'vault_remember', 'task_integrate']);
 
 /**
  * General-only tools the person's conversation with the main agent also shows (profile `main`): it
