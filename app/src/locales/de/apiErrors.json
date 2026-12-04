@@ -793,6 +793,9 @@
     "conflict_outside_files": "Die Lösung ändert mehr als die Dateien im Konflikt: {detail}",
     "conflict_suggest_unavailable": "Kein Agent kann hier ohne Werkzeuge eine Lösung vorschlagen: {detail}",
     "conflict_suggest_failed": "Der Vorschlag ist fehlgeschlagen: {detail}",
-    "mission_export_failed": "Der Missions-Export ließ sich nicht sicher schwärzen, daher wurde nichts exportiert."
+    "mission_export_failed": "Der Missions-Export ließ sich nicht sicher schwärzen, daher wurde nichts exportiert.",
+    "submission_not_current_mission": "Ergebnis abgelehnt: Mission {mission} bearbeitet diese Aufgabe nicht mehr, jetzt ist es {current_mission}. Nur die aktuelle Mission reicht ihr Ergebnis ein.",
+    "mission_task_moved_on": "Diese Mission hält ihre Aufgabe nicht mehr: jetzt arbeitet Mission {current_mission} daran. Schick die Nachricht dorthin.",
+    "mission_result_submitted": "Diese Mission hat ihr Ergebnis schon eingereicht, es wartet auf die Übernahme. Sie nimmt keinen weiteren Auftrag an."
   }
 }
