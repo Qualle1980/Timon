@@ -3687,6 +3687,9 @@ const setTaskSpawnHeadStmt = db.prepare(
 const setTaskBaseBranchStmt = db.prepare(
   `UPDATE tasks SET base_branch = ?, updated_at = ? WHERE id = ?`,
 );
+const setTaskBranchStmt = db.prepare(
+  `UPDATE tasks SET branch_name = ?, updated_at = ? WHERE id = ?`,
+);
 const setTaskIntegrationStmt = db.prepare(
   `UPDATE tasks SET integration_mode = ?, base_ref = ?, updated_at = ? WHERE id = ?`,
 );
@@ -6760,6 +6763,11 @@ export const dbApi = {
    *  and a `code-self` merge land there (evening of 2026-09-05). */
   setTaskBaseBranch(id: string, base: string): void {
     setTaskBaseBranchStmt.run(base, Date.now(), id);
+  },
+  /** The task's own branch, recorded before its worker starts (fenced code task):
+   *  the interface and the landing read it from here, never from a model's text. */
+  setTaskBranch(id: string, branch: string): void {
+    setTaskBranchStmt.run(branch, Date.now(), id);
   },
   /** Freezes how the task's chain lands (see the `integration_mode` migration). */
   setTaskIntegration(id: string, mode: string | null, baseRef: string | null): void {

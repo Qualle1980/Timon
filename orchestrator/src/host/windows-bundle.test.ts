@@ -13,7 +13,7 @@ writeFileSync(EMPTY_GLOBAL, '');
 process.env.GIT_CONFIG_GLOBAL = EMPTY_GLOBAL;
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 
-const { createBaseBundle, importResultBundle } = await import('./windows-bundle.js');
+const { createBaseBundle, ensureTaskBranch, importResultBundle } = await import('./windows-bundle.js');
 
 const hasGit = spawnSync('git', ['--version']).status === 0;
 let counter = 0;
@@ -80,6 +80,38 @@ test('createBaseBundle writes <inDir>/base.bundle of the base and reports its SH
   const clone = join(f.dir, 'clone');
   git(f.dir, 'clone', '-q', '-b', 'main', out.path, clone);
   assert.equal(git(clone, 'rev-parse', 'HEAD'), f.a);
+});
+
+test('ensureTaskBranch makes timon/task/<id> at the base, the bundle of it clones on that branch, main untouched (catches: a worker cloning and committing on main)', { skip: !hasGit }, async () => {
+  const f = fixture();
+  const branch = 'timon/task/1111-aaaa';
+  const sha = await ensureTaskBranch({ repo: f.repo, branch, baseRef: 'main' });
+  assert.equal(sha, f.a);
+  assert.equal(git(f.repo, 'rev-parse', `refs/heads/${branch}`), f.a);
+  const inDir = join(f.dir, 'slot', 'in');
+  const out = await createBaseBundle({ repo: f.repo, baseRef: branch, inDir, missionId: f.opts.missionId });
+  const clone = join(f.dir, 'clone-task');
+  git(f.dir, 'clone', '-q', '-b', branch, out.path, clone);
+  assert.equal(git(clone, 'rev-parse', '--abbrev-ref', 'HEAD'), branch);
+  commit(clone, 'w.txt', 'worker\n', 'W');
+  assert.equal(git(f.repo, 'rev-parse', 'main'), f.a);
+});
+
+test('ensureTaskBranch leaves an existing task branch where it is (catches: a repair round reset onto the base)', { skip: !hasGit }, async () => {
+  const f = fixture();
+  const branch = 'timon/task/2222-bbbb';
+  git(f.repo, 'branch', branch, f.b);
+  assert.equal(await ensureTaskBranch({ repo: f.repo, branch, baseRef: 'main' }), f.b);
+  assert.equal(git(f.repo, 'rev-parse', `refs/heads/${branch}`), f.b);
+});
+
+test('ensureTaskBranch refuses a name outside timon/task/ or with injection, and a missing base (catches: a worker branch on main or a ref option)', { skip: !hasGit }, async () => {
+  const f = fixture();
+  for (const branch of ['main', 'timon/task/../main', '-x', 'timon/task/a b']) {
+    await assert.rejects(ensureTaskBranch({ repo: f.repo, branch, baseRef: 'main' }), /task branch refused/);
+  }
+  await assert.rejects(ensureTaskBranch({ repo: f.repo, branch: 'timon/task/3333', baseRef: 'nope' }), /base nope not found/);
+  assert.equal(git(f.repo, 'rev-parse', 'main'), f.a);
 });
 
 test('a bundle with flipped bytes is refused as verify_failed (catches: verify skipped, pack never checked)', { skip: !hasGit }, async () => {

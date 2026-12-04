@@ -153,6 +153,31 @@ export async function createBaseBundle(options: { repo: string; baseRef: string;
   return { path, baseSha };
 }
 
+/**
+ * The task's own branch in the user's repository, made by Timon before the
+ * worker starts: a worker never works on the base, not even in its slot's
+ * clone (Ahmad, 04/12/2026). Created at `baseRef` when missing (`update-ref`
+ * with an empty old value: it never moves a branch that exists), left as it is
+ * when it exists, so a repair round continues the chain's result. Returns the
+ * branch's SHA.
+ */
+export async function ensureTaskBranch(options: { repo: string; branch: string; baseRef: string }): Promise<string> {
+  const { repo, branch, baseRef } = options;
+  if (!branch.startsWith('timon/task/') || !BRANCH.test(branch) || branch.includes('..') || branch.endsWith('.lock')) {
+    throw new Error(`task branch refused: bad branch name "${branch}"`);
+  }
+  if (!baseRef || baseRef.startsWith('-') || /\s/.test(baseRef)) throw new Error(`task branch refused: bad base ref "${baseRef}"`);
+  const ref = `refs/heads/${branch}`;
+  const held = await repoGit(['rev-parse', '--verify', '-q', `${ref}^{commit}`], repo);
+  if (held.code === 0 && SHA.test(held.stdout.trim())) return held.stdout.trim();
+  const base = await repoGit(['rev-parse', '--verify', '-q', `${baseRef}^{commit}`], repo);
+  const baseSha = base.stdout.trim();
+  if (base.code !== 0 || !SHA.test(baseSha)) throw new Error(`task branch failed: base ${baseRef} not found`);
+  const made = await repoGit(['update-ref', ref, baseSha, ''], repo);
+  if (made.code !== 0) throw new Error(`task branch failed: ${firstLine(made.stderr)}`);
+  return baseSha;
+}
+
 function samePath(a: string, b: string): boolean {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }

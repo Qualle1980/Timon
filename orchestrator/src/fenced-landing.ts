@@ -185,12 +185,15 @@ export function mainAgentConversation(missionIdOrPrefix: string): boolean {
 setGeneralMissionHook(fencedGeneralMission);
 
 /** What a fenced mission's brief says instead of the worktree directive. */
-export function fencedDirective(base: string, baseSha: string): string {
+export function fencedDirective(branch: string, baseSha: string): string {
+  const own = branch.startsWith('timon/task/');
   return '\n\n## Worker slot: base bundle in, result bundle out\n\n'
     + 'You run as a separate Windows worker account in your own slot folder; the user\'s repository is out of reach, and there is no remote.\n'
-    + `1. On your first turn you start in the slot root. If a \`repo\` folder is left from an earlier mission, delete it. Then run \`git clone --branch ${base} in\\base.bundle repo\` and work in \`repo\` (later turns start there).\n`
-    + `2. Commit your work in \`repo\` on top of ${base} (it was ${baseSha} when this task started). Do not merge into another branch and do not push.\n`
+    + `1. On your first turn you start in the slot root. If a \`repo\` folder is left from an earlier mission, delete it. Then run \`git clone --branch ${branch} in\\base.bundle repo\` and work in \`repo\` (later turns start there).\n`
+    + `2. Commit your work in \`repo\` on ${own ? `your task branch ${branch}` : branch} (it was ${baseSha} when this task started). Stay on it: do not switch to, merge into or create another branch, and do not push.\n`
     + '3. Deliver from `repo`: `git bundle create ..\\out\\result.bundle HEAD`, then '
     + '`timon task done <TASK_ID> --comment "..." --merged-sha <the FULL sha of HEAD>`.\n'
-    + `Timon imports the bundle, lands it on ${base} and closes the task itself; until then it stays in progress.\n`;
+    + (own
+      ? `Timon imports the bundle onto ${branch} and closes the task itself; a review follows, and only the General integrates the branch into its base.\n`
+      : `Timon imports the bundle, lands it on ${branch} and closes the task itself; until then it stays in progress.\n`);
 }
