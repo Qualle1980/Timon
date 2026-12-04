@@ -32,6 +32,7 @@
     },
     "permission": "permission",
     "permissionToUse": "The agent asks permission to use {tool}",
+    "permissionIntegrate": "Merge “{title}” (branch {branch}) into {base}? Timon merges it once you allow it.",
     "permissionState": {
       "pending": "pending",
       "allowed": "allowed",

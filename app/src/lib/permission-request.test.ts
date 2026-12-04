@@ -48,3 +48,14 @@ test('an input that is not an object reads as no detail', () => {
   assert.equal(text.intent, null);
   assert.equal(text.rawName, null);
 });
+
+test('the General\'s merge card says what lands where, in words (wrong: the person reads only "Task Integrate")', () => {
+  try {
+    setLocale('en');
+    const text = permissionRequestText('mcp__timon__task_integrate', { task_id: 't1', title: 'Coupon codes', branch: 'timon/task/t1', base: 'main' });
+    assert.equal(text.intent, 'Merge “Coupon codes” (branch timon/task/t1) into main? Timon merges it once you allow it.');
+    assert.equal(text.rawName, 'mcp__timon__task_integrate');
+  } finally {
+    setLocale('en');
+  }
+});

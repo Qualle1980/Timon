@@ -38,6 +38,19 @@ function detailOf(toolName: string, input: unknown): string {
 
 export function permissionRequestText(toolName: string, input: unknown): PermissionRequestText {
   const label = toolLabel(toolName);
+  // The General's merge into a base waits for the person (daemon `general-integrate-approval.ts`):
+  // the card says what lands where, in words, not the tool's identifier.
+  if (toolName === 'mcp__timon__task_integrate') {
+    return {
+      heading: t('chatSurface.permissionToUse', { tool: label }),
+      intent: t('chatSurface.permissionIntegrate', {
+        title: field(input, 'title') || field(input, 'task_id'),
+        branch: field(input, 'branch') || '?',
+        base: field(input, 'base') || 'main',
+      }),
+      rawName: label !== toolName ? toolName : null,
+    };
+  }
   // An MCP tool's generic sentence is its server and action again: the
   // heading already says them.
   const intent = toolName.startsWith('mcp__')
