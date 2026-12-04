@@ -2231,6 +2231,18 @@ if (!taskCols.includes('started_at')) {
 // Task the orchestrator created in reaction to another (review, merge, doc,
 // repair iteration): the start of such a follow-up is not announced.
 if (!taskCols.includes('parent_task_id')) db.exec(`ALTER TABLE tasks ADD COLUMN parent_task_id TEXT`);
+// On a review task: the lens it reviews with ('code' | 'security' | 'ux' | 'ui'); NULL reads as 'code'.
+if (!taskCols.includes('review_role')) db.exec(`ALTER TABLE tasks ADD COLUMN review_role TEXT`);
+// One review per code task and lens, one merge per review (cycle test 3c, 04/12/2026: a reconcile
+// sweep and the close event each created a review of the same code task, 99 ms apart). Rows from
+// before this guard are left alone: the two reviews of that test would refuse the index.
+try {
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_tasks_chain_child
+           ON tasks(parent_task_id, type, COALESCE(review_role, 'code'))
+           WHERE parent_task_id IS NOT NULL AND type IN ('review', 'merge') AND created_at >= 1796421120000`);
+} catch (err) {
+  console.error(`[db] chain-child guard not created: ${(err as Error).message}`);
+}
 // TODO #845: the code and params of a sentence the daemon wrote, as JSON
 // (`daemon-message.ts`), for the webview to translate. The English columns stay
 // what every other reader shows; NULL = no code, which describes every earlier row.
