@@ -19,6 +19,7 @@ const {
   requestPermission, listPending, generalDeciderFor, decideAsGeneral, setGeneralDecideMsForTest, resolvePermission,
 } = await import('./permissions.js');
 const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
+const { callsForTurn } = await import('./wake.js');
 
 const GENERAL = 'Jarvis';
 upsertAgent({ name: GENERAL, system_prompt: 'the General', config: { backend: 'claude', model: 'opus', role: 'orchestrator', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
@@ -62,6 +63,10 @@ test('a worker request goes to its General, not to the person (Wrong: every Bash
   assert.match(inbox[0]!, /Permission request from p\.coder/);
   assert.match(inbox[0]!, /node scripts\/seed\.js/);
   assert.ok(inbox[0]!.includes(card.id), 'the message names the request id');
+  // Kreislauf test 3: the message sat unread because the wake loop does not give an
+  // informational message a turn. It must be one that wakes the General.
+  const row = dbApi.listMessagesForMission(general, 50).find((m) => m.to_mission === general)!;
+  assert.equal(callsForTurn(row), true, 'the message wakes the General');
   assert.equal(alertsFor(worker), 0, 'no alert for the person');
 
   assert.deepEqual(decideAsGeneral(card.id, general, 'allow', 'the task seeds its test data'), { ok: true });

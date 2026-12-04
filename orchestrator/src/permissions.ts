@@ -54,6 +54,7 @@ import { approvalMotif, canonicalJson, findApproval, motifLabel, rememberApprova
 import { personOnlyReason } from './general/person-only.js';
 import { envelopeAllows } from './general/task-envelope.js';
 import { mainAgentName } from './main-agent.js';
+import { WAKE_SENDER } from './user-origin.js';
 import { loadConfig } from './agent-config.js';
 import {
   MAX_HASH_BYTES, scriptPreviews, scriptsChanged, type ScriptCheck, type ScriptPreview, type ScriptPreviews,
@@ -917,7 +918,12 @@ function requestSummary(toolName: string, input: unknown): string {
   return text.length > 600 ? `${text.slice(0, 600)}…` : text;
 }
 
-/** Queues the request in the General's inbox; the wake loop gives it a turn at once. */
+/**
+ * Queues the request in the General's inbox; the wake loop gives it a turn at once.
+ * Sent as the wake loop's own recap (`WAKE_SENDER`): a `wake_recap` from any other
+ * sender is informational and never wakes its recipient (`callsForTurn`), which left
+ * every request of Kreislauf test 3 unread until it escalated to the person.
+ */
 function askGeneral(p: Pending, generalMissionId: string): void {
   const general = dbApi.getMission(generalMissionId);
   if (!general) return;
@@ -926,7 +932,7 @@ function askGeneral(p: Pending, generalMissionId: string): void {
   dbApi.enqueueMessage({
     id: randomUUID(),
     fromMission: p.mission_id,
-    fromAgent: p.agent,
+    fromAgent: WAKE_SENDER,
     toAgent: general.agent_name,
     toMission: general.id,
     kind: 'notification',
