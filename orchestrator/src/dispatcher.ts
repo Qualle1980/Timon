@@ -32,7 +32,7 @@ import { cooldownHeld, quotaPool } from './backends/quota-pool.js';
 import { catalogBackend } from './backends/catalog.js';
 import { independentReviewRoute, type ReviewRoute } from './review-independence.js';
 import { chainBuilders, providerFamily } from './review-independence-chain.js';
-import { settingBool } from './settings.js';
+import { settingBool, settingStr } from './settings.js';
 import {
   createWorktree, isGitRepo, currentBranch, refreshWorktreeBase, prepareWorktreeDependencies,
   refreshMergeMessage, integrateMergeMessage, branchExists, worktreeDiskGate,
@@ -79,7 +79,7 @@ import {
 } from './backend-fallback.js';
 import { seriesLlmChoice } from './series-service.js';
 import { autoCloseEvidence } from './task-close-evidence.js';
-import { fencedDirective, fencedStartApplies, forgetFencedStart, prepareFencedStart, windowsFenceOn, type FencedStart } from './fenced-landing.js';
+import { fencedDirective, fencedStartApplies, forgetFencedStart, prepareFencedStart, projectBaseOf, windowsFenceOn, type FencedStart } from './fenced-landing.js';
 import { ensureTaskBranch } from './host/windows-bundle.js';
 import { landingHolds } from './task-landings.js';
 import { awaitsGeneral } from './general-integrate.js';
@@ -734,7 +734,9 @@ async function prepareFencedTaskStart(task: TaskRow): Promise<FencedStart | 'non
     await ensureTaskBranch({ repo: cfg.cwd, branch: taskBranch, baseRef: base });
     if (!task.base_branch) dbApi.setTaskBaseBranch(task.id, base);
     if (task.branch_name !== taskBranch) dbApi.setTaskBranch(task.id, taskBranch);
-    return await prepareFencedStart(task, cfg.cwd, taskBranch);
+    // The project's base rides along read-only: a worker bringing its branch up to
+    // date after a conflict needs it in its copy (live test F8, 04/12/2026).
+    return await prepareFencedStart(task, cfg.cwd, taskBranch, { carryBase: projectBaseOf(base) });
   } catch (err) {
     cause = (err as Error).message.slice(0, 300);
   }
@@ -1156,6 +1158,12 @@ export function routeReviewIndependently(task: TaskRow, backend: string, model: 
     candidates: () => installedProfiles().map((profile) => profile.id),
     candidateModel: (candidate) => catalogBackend(candidate)?.defaultModel ?? null,
     usable: (candidate) => reviewCandidateUsable(task, candidate),
+    preferred: () => {
+      // A review task pinned to a provider by hand keeps it.
+      if (task.backend_override) return null;
+      const name = settingStr('TIMON_REVIEW_PREFERRED_BACKEND').trim();
+      return name && isBackendName(name) ? name : null;
+    },
   });
   if (route.ok) return route;
   blockTask(task, route.reason, daemonMessage('review_not_independent', { cause: route.cause, builders: route.builders }));
@@ -1932,7 +1940,7 @@ async function dispatch(): Promise<void> {
         brief,
         attachments,
         fenced
-          ? pipelineDirective(task, undefined) + fencedDirective(fenced.worktree.base, fenced.baseSha)
+          ? pipelineDirective(task, undefined) + fencedDirective(fenced.worktree.base, fenced.baseSha, fenced.carried)
           : pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
             worktreeDirective(task, wt, activeBranch, reviewBind?.sha),
         // Last, after everything the task itself says: the errors recorded before, then the

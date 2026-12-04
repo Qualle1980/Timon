@@ -25,7 +25,7 @@ const { dbApi } = await import('./db.js');
 const { config, setConfig } = await import('./config/load.js');
 const { landingOf, moveLanding, openLanding, submitResult } = await import('./task-landings.js');
 const { pumpLandings, setLandingPumpDepsForTest, RESULT_BUNDLE_MAX_BYTES, RESULT_BUNDLE_REF } = await import('./landing-pump.js');
-const { fencedSlotChoice, fencedSlotLaunch, prepareFencedStart, winfenceGitDir } = await import('./fenced-landing.js');
+const { carriedRefAfterClone, fencedDirective, fencedSlotChoice, fencedSlotLaunch, prepareFencedStart, projectBaseOf, winfenceGitDir } = await import('./fenced-landing.js');
 const { importResultBundle } = await import('./host/windows-bundle.js');
 const { WORKTREES_ROOT } = await import('./worktree.js');
 
@@ -314,6 +314,71 @@ test('slot hook: the first launch gets the base bundle and opens the row, later 
   // Any other launch (no mission unit, an unknown mission) starts in the slot root.
   assert.deepEqual(fencedSlotLaunch({ policyFile: join(dir, 'timon-script-abc.policy'), slot: 'w2', root: slot }), {});
   assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(randomUUID(), '3'), slot: 'w2', root: slot }), {});
+});
+
+test('a code task start carries its base: the directive names origin/main, the clone has it, a merge of it lands (Wrong: live test F8, a conflict fix with no main in the copy)', async () => {
+  const dir = join(ROOT, `carry-${++n}`);
+  const repo = join(dir, 'repo');
+  const slot = join(dir, 'w3');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(slot, { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  commit(repo, 'a.txt', 'a\n');
+  const branch = `timon/task/${randomUUID()}`;
+  git(repo, 'checkout', '-q', '-b', branch);
+  const start = commit(repo, 'c.txt', 'task\n');
+  git(repo, 'checkout', '-q', 'main');
+  const mainNow = commit(repo, 'c.txt', 'main\n');
+  const taskId = randomUUID();
+
+  fence(true);
+  const fenced = await prepareFencedStart({ id: taskId }, repo, branch, { carryBase: 'main' });
+  assert.equal(fenced.baseSha, start, 'the landing still checks the task branch');
+  assert.deepEqual(fenced.carried, { sha: mainNow, ref: 'refs/heads/main' });
+  const directive = fencedDirective(fenced.worktree.base, fenced.baseSha, fenced.carried);
+  assert.match(directive, new RegExp(`git clone --branch ${branch} in\\\\base\\.bundle repo`));
+  assert.match(directive, /`origin\/main`/);
+  assert.match(directive, /git merge origin\/main/);
+  assert.match(directive, /Do not rebase/);
+  assert.equal(fencedDirective(branch, start).includes('origin/main'), false, 'no carried base, no promise of one');
+
+  fencedSlotLaunch({ policyFile: join(dir, `timon-x-mission-${fenced.missionId.slice(0, 8)}-1.policy`), slot: 'w3', root: slot });
+  // What the directive tells the worker, from the slot root.
+  git(slot, 'clone', '-q', '--branch', branch, join('in', 'base.bundle'), 'repo');
+  const clone = join(slot, 'repo');
+  assert.equal(git(clone, 'rev-parse', carriedRefAfterClone('refs/heads/main').name), mainNow);
+  spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'merge', '-q', 'origin/main'], { cwd: clone });
+  writeFileSync(join(clone, 'c.txt'), 'both\n');
+  git(clone, 'add', 'c.txt');
+  git(clone, 'commit', '-q', '--no-edit');
+  const result = git(clone, 'rev-parse', 'HEAD');
+  mkdirSync(join(slot, 'out'), { recursive: true });
+  git(clone, 'bundle', 'create', '-q', join(slot, 'out', 'result.bundle'), 'HEAD');
+  const imported = await importResultBundle({
+    source: join(slot, 'out', 'result.bundle'), missionId: fenced.missionId, expectedSha: result, baseSha: start, branch: RESULT_BUNDLE_REF,
+    maxBytes: RESULT_BUNDLE_MAX_BYTES, quarantineDir: join(dir, 'quarantine'), stagingRepo: join(dir, 'staging.git'),
+  });
+  assert.equal(imported.ok, true, JSON.stringify(imported));
+  assert.equal(git(repo, 'rev-parse', 'main'), mainNow, 'the user\'s main is untouched');
+});
+
+test('a fix based on another task\'s branch carries the project base, not that branch (Wrong: live test F8 again, the copy holds applyCoupon twice and no main)', () => {
+  const first = randomUUID();
+  dbApi.createTask(first, 'applyCoupon', 'p.coder', { type: 'code', baseBranch: 'main' });
+  const fix = randomUUID();
+  dbApi.createTask(fix, 'R-fix applyCoupon', 'p.coder', { type: 'code', baseBranch: `timon/task/${first}` });
+  assert.equal(projectBaseOf(`timon/task/${fix}`), 'main', 'climbs two task branches');
+  assert.equal(projectBaseOf(`timon/task/${first}`), 'main');
+  assert.equal(projectBaseOf('main'), 'main');
+  assert.equal(projectBaseOf('timon/task/unknown'), 'timon/task/unknown', 'no task: the base as it is');
+  const loop = randomUUID();
+  dbApi.createTask(loop, 'loop', 'p.coder', { type: 'code', baseBranch: `timon/task/${loop}` });
+  assert.equal(projectBaseOf(`timon/task/${loop}`), `timon/task/${loop}`, 'a loop ends');
+});
+
+test('a ref other than a branch is reached through a fetch from the bundle (Wrong: origin/<ref> that the clone never made)', () => {
+  assert.deepEqual(carriedRefAfterClone('refs/heads/release/1.2'), { name: 'origin/release/1.2', fetch: null });
+  assert.deepEqual(carriedRefAfterClone('refs/remotes/origin/main'), { name: 'FETCH_HEAD', fetch: 'git fetch ..\\in\\base.bundle refs/remotes/origin/main' });
 });
 
 test('slot choice: a running mission keeps its slot, a new fenced start avoids it, an ended mission frees it (Wrong: a later turn starts in another slot, or a new mission deletes a live clone)', async () => {

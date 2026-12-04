@@ -20,11 +20,11 @@ import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { config } from './config/load.js';
-import { db, generalStore, type TaskRow } from './db.js';
+import { db, dbApi, generalStore, type TaskRow } from './db.js';
 import { mainAgentName } from './main-agent.js';
 import { WORK_CHANNELS as SHARED_WORK_CHANNELS } from './general-permission-ceiling.js';
 import { getHost } from './host/index.js';
-import { createBaseBundle } from './host/windows-bundle.js';
+import { createBaseBundle, type BundleHead } from './host/windows-bundle.js';
 import { setGeneralMissionHook, setSlotChoiceHook, setSlotLaunchHook, type SlotChoice, type SlotLaunch } from './host/windows-slot-launch.js';
 import { requiresClone } from './host/windows-slots.js';
 import { TIMON_HOME } from './paths.js';
@@ -58,21 +58,46 @@ type PendingStart = { taskId: string; baseBranch: string; baseSha: string; bundl
 /** Starts the dispatcher prepared, by mission id, until their launch takes a slot. */
 const pending = new Map<string, PendingStart>();
 
-export type FencedStart = { missionId: string; baseSha: string; worktree: WorktreeInfo };
+/** `carried`: the project's base riding along in the bundle, read-only (`createBaseBundle`). */
+export type FencedStart = { missionId: string; baseSha: string; worktree: WorktreeInfo; carried: BundleHead | null };
 
 /**
  * Writes the base bundle of `base` from `repo` into Timon's own folder and
  * leaves the start pending for the mission id it returns (to pass to the
  * spawn). The worktree it returns is an empty folder of Timon's: the daemon's
  * side of the launch works there, the mission itself in its slot.
+ * `carryBase`: the project's base branch, put in the bundle too when `base` is
+ * the task's own branch, so the worker can merge it after a conflict.
  */
-export async function prepareFencedStart(task: Pick<TaskRow, 'id'>, repo: string, base: string): Promise<FencedStart> {
+export async function prepareFencedStart(task: Pick<TaskRow, 'id'>, repo: string, base: string, opts: { carryBase?: string | null } = {}): Promise<FencedStart> {
   const missionId = randomUUID();
-  const { path: bundle, baseSha } = await createBaseBundle({ repo, baseRef: base, inDir: baseBundleDir(task.id), missionId });
+  const { path: bundle, baseSha, carried } = await createBaseBundle({
+    repo, baseRef: base, inDir: baseBundleDir(task.id), missionId, alsoRef: opts.carryBase ?? null,
+  });
   const stage = join(WORKTREES_ROOT, `winfence-${task.id}`);
   mkdirSync(stage, { recursive: true });
   pending.set(missionId, { taskId: task.id, baseBranch: base, baseSha, bundle });
-  return { missionId, baseSha, worktree: { taskId: task.id, path: stage, branch: base, base, sourceRepo: repo } };
+  return { missionId, baseSha, carried, worktree: { taskId: task.id, path: stage, branch: base, base, sourceRepo: repo } };
+}
+
+const TASK_BRANCH = /^timon\/task\/(.+)$/;
+
+/**
+ * The project branch under `base`. A code task may be based on another task's
+ * branch (`timon/task/<id>`, a fix of that branch): its project base is that
+ * task's base, climbed until a branch that is no task's. The base itself when
+ * it is none, or when the climb finds no task that names one.
+ */
+export function projectBaseOf(base: string): string {
+  let current = base;
+  const seen = new Set<string>();
+  for (let match = TASK_BRANCH.exec(current); match && !seen.has(current); match = TASK_BRANCH.exec(current)) {
+    seen.add(current);
+    const next = dbApi.getTask(match[1]!)?.base_branch;
+    if (!next) return current;
+    current = next;
+  }
+  return current;
 }
 
 /** A spawn that failed before its launch: its pending start goes. */
@@ -184,13 +209,35 @@ export function mainAgentConversation(missionIdOrPrefix: string): boolean {
 
 setGeneralMissionHook(fencedGeneralMission);
 
+/**
+ * How the worker reaches a ref carried in its bundle once it cloned it: a
+ * clone maps the bundle's branches to `origin/<name>` and leaves every other
+ * ref out, which then has to be fetched from the bundle by its full name.
+ */
+export function carriedRefAfterClone(ref: string): { name: string; fetch: string | null } {
+  const head = /^refs\/heads\/(.+)$/.exec(ref);
+  if (head) return { name: `origin/${head[1]}`, fetch: null };
+  return { name: 'FETCH_HEAD', fetch: `git fetch ..\\in\\base.bundle ${ref}` };
+}
+
 /** What a fenced mission's brief says instead of the worktree directive. */
-export function fencedDirective(branch: string, baseSha: string): string {
+export function fencedDirective(branch: string, baseSha: string, carried: BundleHead | null = null): string {
   const own = branch.startsWith('timon/task/');
+  const base = carried ? carriedRefAfterClone(carried.ref) : null;
+  // Live test F8 (04/12/2026): a worker asked to fix a conflict with main found no
+  // main in its copy. The base rides along read-only; only a merge keeps the
+  // branch's start in the result, which the landing requires.
+  const baseLine = carried && base
+    ? `   The bundle also holds the project's base as it is now, read-only: \`${base.name}\` (${carried.sha}, \`${carried.ref}\`)`
+      + `${base.fetch ? `, after \`${base.fetch}\` in \`repo\`` : ''}. When your task needs the base's newest state `
+      + `(to bring your branch up to date, to resolve a conflict with it), merge it into your branch: \`git merge ${base.name}\`, `
+      + 'resolve, commit. Do not rebase or reset: Timon only takes a result that still contains your branch\'s start, and only your branch.\n'
+    : '';
   return '\n\n## Worker slot: base bundle in, result bundle out\n\n'
     + 'You run as a separate Windows worker account in your own slot folder; the user\'s repository is out of reach, and there is no remote.\n'
     + `1. On your first turn you start in the slot root. If a \`repo\` folder is left from an earlier mission, delete it. Then run \`git clone --branch ${branch} in\\base.bundle repo\` and work in \`repo\` (later turns start there).\n`
     + `2. Commit your work in \`repo\` on ${own ? `your task branch ${branch}` : branch} (it was ${baseSha} when this task started). Stay on it: do not switch to, merge into or create another branch, and do not push.\n`
+    + baseLine
     + '3. Deliver from `repo`: `git bundle create ..\\out\\result.bundle HEAD`, then '
     + '`timon task done <TASK_ID> --comment "..." --merged-sha <the FULL sha of HEAD>`.\n'
     + (own

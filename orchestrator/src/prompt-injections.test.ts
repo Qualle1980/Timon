@@ -21,6 +21,7 @@ import { join } from 'node:path';
 const { agentConfig, agentDir, skillFile, TIMON_HOME } = await import('./paths.js');
 const { buildEffectivePrompt, hostOsBullet, loadConfig, skillsBlockHeadings, upsertAgent, setAgentOrchestrates } = await import('./agent.js');
 const { estimateTokens } = await import('./summary.js');
+const { mainAgentName } = await import('./main-agent.js');
 const { getBackend } = await import('./backends/index.js');
 const { addMemoryRule } = await import('./memory-rule-add.js');
 const { upsertSkill } = await import('./skills.js');
@@ -248,12 +249,24 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   setAgentOrchestrates('inj-lead', ['inj-coder']);
   const of = (name: string) => buildInjections(name).blocks.find((b) => b.id === 'preamble')!.content;
   assert.doesNotMatch(of('inj-coder'), /## Parallel split/, 'a coder does not read it');
-  assert.match(of('inj-boss'), /## Parallel split/);
   assert.match(of('inj-lead'), /## Parallel split/, 'a delegation list is enough');
   // Groups of volets (TODO #433): when to propose one, and still no model names from the agent.
-  assert.match(of('inj-boss'), /"volets": \[ \{ "title",\s+"description", "group"\? \}/);
-  assert.match(of('inj-boss'), /volets differ in difficulty, give each a short `group` name/);
-  assert.match(of('inj-boss'), /still no model names from you/);
+  assert.match(of('inj-lead'), /"volets": \[ \{ "title",\s+"description", "group"\? \}/);
+  assert.match(of('inj-lead'), /volets differ in difficulty, give each a short `group` name/);
+  assert.match(of('inj-lead'), /still no model names from you/);
+  // The main agent is the General (here the only orchestrator): it sets its workers up itself and
+  // never hands the person a plan form (Ahmad, 04/12/2026, Kreislauf test 3b F-3).
+  assert.equal(mainAgentName(), 'inj-boss');
+  assert.doesNotMatch(of('inj-boss'), /## Parallel split/);
+  assert.match(of('inj-boss'), /## Splitting a job — you are the General/);
+  assert.match(of('inj-boss'), /never send them a `kanban_plan` form/);
+  assert.match(of('inj-boss'), /`backend_override`, `model_override`/);
+  // Ahmad, 04/12/2026 evening: research before a new build, a full brief, checked reports, and no
+  // integration into main without the person's yes (cycle test 3b: thin briefs, a self-made merge).
+  assert.match(of('inj-boss'), /research prior art on GitHub and in developer forums such as Reddit/);
+  assert.match(of('inj-boss'), /A worker knows only its brief/);
+  assert.match(of('inj-boss'), /A report is a claim/);
+  assert.match(of('inj-boss'), /only after the person said yes to it/);
   // What every agent needs to reach the planner stays in the table they all read.
   assert.match(of('inj-coder'), /`kanban_plan` \(MCP `timon_ask`\) \*\*first\*\*/);
   assert.ok(of('inj-coder').length < 15_000, 'the standard preamble stays short');

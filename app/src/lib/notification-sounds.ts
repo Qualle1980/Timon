@@ -169,6 +169,9 @@ export function soundTriggerOf(streamEvent: string, data: string): SoundTrigger 
   if (streamEvent === 'event' && body.type === 'permission_request') {
     const id = isRecord(body.payload) ? body.payload.id : undefined;
     if (typeof id !== 'string' || !id) return null;
+    // A worker's request the General decides: the person is not needed, so no sound. If the
+    // General forwards it, the daemon's notification rings instead (`notifications_changed`).
+    if (isRecord(body.payload) && body.payload.decider === 'general') return null;
     return { event: 'approval', key: `permission:${id}` };
   }
   return null;

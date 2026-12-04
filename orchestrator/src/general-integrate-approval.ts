@@ -1,0 +1,107 @@
+/**
+ * The person's yes before the General integrates into a base (Ahmad, 04/12/2026 evening).
+ *
+ * The General runs in `auto` mode: Claude Code's own classifier lets `task_integrate` through
+ * without asking Timon, so in cycle test 3b the General merged into main on its own. The daemon
+ * now asks instead: the General's call opens an approval card only a person can answer and
+ * returns at once (`waiting_for_person`); the person's Allow runs the integration in the daemon,
+ * and either answer reaches the General as a wake-up message. A second call while the card is
+ * open opens no second card. A person or the operator's CLI calling the route is the yes itself.
+ */
+import { randomUUID } from 'node:crypto';
+import { dbApi, type TaskRow } from './db.js';
+import { listPending, requestPermission, type PermissionDecision } from './permissions.js';
+import { integrateTaskBranch, type IntegrateResult } from './general-integrate.js';
+import { WAKE_SENDER } from './user-origin.js';
+
+/** The tool name the card carries: person-only whatever its input (`PERSON_ONLY_TOOLS`). */
+export const INTEGRATE_TOOL = 'mcp__timon__task_integrate';
+/** The word the General's wake-up about a merge answer opens with. */
+export const INTEGRATE_WAKE_WORD = 'MERGE-ANSWER';
+
+export type IntegrateApproval = { status: 'waiting_for_person'; request_id: string; reused: boolean };
+
+/** The open card of this task, if the person has not answered it yet. */
+function openCard(missionId: string, taskId: string): string | null {
+  for (const p of listPending(missionId)) {
+    if (p.tool_name !== INTEGRATE_TOOL) continue;
+    const input = p.input as { task_id?: unknown } | null;
+    if (input && input.task_id === taskId) return p.id;
+  }
+  return null;
+}
+
+function tellGeneral(general: { agent: string; missionId: string }, task: TaskRow, title: string, body: string): void {
+  dbApi.enqueueMessage({
+    id: randomUUID(),
+    fromMission: general.missionId,
+    fromAgent: WAKE_SENDER,
+    toAgent: general.agent,
+    toMission: general.missionId,
+    kind: 'notification',
+    payload: JSON.stringify({ kind: 'wake_recap', title: `${INTEGRATE_WAKE_WORD}: ${title}`, body, task_id: task.id }),
+  });
+}
+
+/** What an integration ended with, as the General's message needs it. */
+type Outcome = { ok: true; sha: string; base: string; branch: string } | { ok: false; reason: string };
+
+/** What the General reads once the person answered. */
+export function answerMessage(task: Pick<TaskRow, 'id' | 'title'>, decision: PermissionDecision, result: Outcome | null): { title: string; body: string } {
+  const name = `"${task.title}" (${task.id})`;
+  if (decision.behavior === 'deny') {
+    return {
+      title: `the person declined the merge of ${task.title}`,
+      body: `${INTEGRATE_WAKE_WORD} The person declined integrating ${name}. Do not integrate it. `
+        + `Their reason: ${decision.message || 'none given'}. Ask them what should change if it is unclear.`,
+    };
+  }
+  if (result?.ok) {
+    return {
+      title: `${task.title} is integrated`,
+      body: `${INTEGRATE_WAKE_WORD} The person allowed it and Timon integrated ${name}: ${result.branch} is in ${result.base} at ${result.sha}. `
+        + 'Report it to the person in one line and go on with the job.',
+    };
+  }
+  return {
+    title: `the merge of ${task.title} failed`,
+    body: `${INTEGRATE_WAKE_WORD} The person allowed it, but integrating ${name} failed: ${result?.reason ?? 'unknown reason'}. `
+      + 'Fix the cause (a conflict goes to a worker as a new code task), then call task_integrate again.',
+  };
+}
+
+/**
+ * Puts the General's merge in front of the person. `integrate` is injected for the tests; the route
+ * passes `integrateTaskBranch`.
+ */
+export function requestIntegrateApproval(
+  general: { agent: string; missionId: string },
+  task: TaskRow,
+  integrate: (taskId: string) => Promise<IntegrateResult> = integrateTaskBranch,
+): IntegrateApproval {
+  const open = openCard(general.missionId, task.id);
+  if (open) return { status: 'waiting_for_person', request_id: open, reused: true };
+  const decision = requestPermission({
+    mission_id: general.missionId,
+    agent: general.agent,
+    tool_name: INTEGRATE_TOOL,
+    input: { task_id: task.id, title: task.title, branch: task.branch_name ?? null, base: task.base_branch ?? null },
+    tool_use_id: `integrate-${task.id}-${randomUUID()}`,
+  });
+  void decision.then(async (answer) => {
+    let result: Outcome | null = null;
+    if (answer.behavior === 'allow') {
+      try {
+        result = await integrate(task.id);
+      } catch (err) {
+        // Not passed on: an unexpected failure may quote a path of this machine.
+        console.error(`[general-integrate] integrating ${task.id} after the person's yes failed: ${(err as Error).message}`);
+        result = { ok: false, reason: 'the integration stopped with an unexpected error (see the daemon log)' };
+      }
+    }
+    const { title, body } = answerMessage(task, answer, result);
+    tellGeneral(general, task, title, body);
+  });
+  const id = openCard(general.missionId, task.id);
+  return { status: 'waiting_for_person', request_id: id ?? 'pending', reused: false };
+}

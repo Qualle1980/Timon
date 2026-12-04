@@ -4871,6 +4871,9 @@ const setMissionDocumentedAtStmt = db.prepare(
 const countUserTurnsStmt = db.prepare(
   `SELECT COUNT(*) as n FROM events WHERE mission_id = ? AND type = 'user'`,
 );
+const lastUserPayloadStmt = db.prepare(
+  `SELECT payload FROM events WHERE mission_id = ? AND type = 'user' ORDER BY id DESC LIMIT 1`,
+);
 
 // `events`: the table grows without bound and
 const getAllSettingsStmt = db.prepare(`SELECT key, value FROM settings`);
@@ -7208,6 +7211,23 @@ export const dbApi = {
     return row?.creator_mission_id ?? null;
   },
   /**
+   * A task and the tasks it descends from, climbing review, merge, doc and
+   * repair links up to the chain's root: the task first, the root last. Empty
+   * when the task does not exist.
+   */
+  listTaskAncestors(taskId: string): TaskRow[] {
+    const first = getTaskStmt.get(taskId) as TaskRow | undefined;
+    if (!first) return [];
+    const chain = [first];
+    // A hand-written link can loop: a visited set bounds the climb.
+    const seen = new Set([first.id]);
+    for (let up = followedTask(first); up && !seen.has(up.id); up = followedTask(up)) {
+      seen.add(up.id);
+      chain.push(up);
+    }
+    return chain;
+  },
+  /**
    * A task's whole lineage: the root it descends from (climbing review, merge,
    * doc and repair iterations back up) and every follow-up below that root,
    * the root first. A task with no lineage is a lineage of one. Undefined when
@@ -8687,6 +8707,18 @@ export const dbApi = {
   },
   countUserTurns(missionId: string): number {
     return (countUserTurnsStmt.get(missionId) as { n: number }).n;
+  },
+  /** Whether the mission's latest input came from the daemon or an agent (a wake-up, a mission
+   *  return: `payload.origin` set) rather than from the person. False when there is none. */
+  lastInputNotByPerson(missionId: string): boolean {
+    const row = lastUserPayloadStmt.get(missionId) as { payload: string } | undefined;
+    if (!row) return false;
+    try {
+      const payload = JSON.parse(row.payload) as { origin?: unknown };
+      return payload.origin !== undefined && payload.origin !== null;
+    } catch {
+      return false;
+    }
   },
   /** Highest events.id currently stored for a mission. Used to know
    *  whether an existing summary is up-to-date. Returns 0 if empty. */

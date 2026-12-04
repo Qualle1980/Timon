@@ -30,7 +30,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi } from './db.js';
-import { getTurnState, respawnWithResume, sendToAgent, isAutonomousMission, runsInWorkerSlot } from './agent.js';
+import { getTurnState, respawnWithResume, sendToAgent, isAutonomousMission, runsInWorkerSlot, workerSlotOf } from './agent.js';
 import { insidePersonRequest, runAttendedByPerson } from './mission-autonomy.js';
 import { notifyUser } from './notify.js';
 import { daemonMessage } from './daemon-message.js';
@@ -160,6 +160,8 @@ type Pending = {
   tool_use_id: string;
   /** Alerts the person: set when the request went to a General, which alone may call it (`ask_person`). */
   notify_person?: () => void;
+  /** The General forwarded it to the person (`ask_person`): no reminder for the General any more. */
+  forwarded?: boolean;
   /** The General this request went to (`generalDeciderFor`); the person hears of it only through the General. */
   general?: GeneralTarget;
   /** `requestDigest` of the request: the card answers this one and no other. */
@@ -886,7 +888,9 @@ export function setGeneralDecideMsForTest(ms: number | null): void {
 }
 
 /** Tool names whose card only a signed-in person may allow, whatever their input (P24.3, P24.4). */
-export const PERSON_ONLY_TOOLS: ReadonlySet<string> = new Set(['deploy_rebuild', 'browser_start']);
+// `mcp__timon__task_integrate`: the General's merge into a base waits for the person's yes
+// (`general-integrate-approval.ts`, Ahmad 04/12/2026); no remembered rule answers it.
+export const PERSON_ONLY_TOOLS: ReadonlySet<string> = new Set(['deploy_rebuild', 'browser_start', 'mcp__timon__task_integrate']);
 
 function isPersonOnlyRequest(toolName: string, input: unknown): boolean {
   return PERSON_ONLY_TOOLS.has(toolName) || personOnlyReason(toolName, input) !== null;
@@ -966,6 +970,14 @@ function askGeneral(p: Pending, target: GeneralTarget, reminder = false): void {
         + 'if not, decision deny and tell the worker the other way.'
       : 'Check it: does the worker need this for its task? Call permission_decide with decision allow if yes, deny '
         + 'if not, with a one-line reason. Use ask_person only if a person must decide it, after you checked it.';
+  // Kreislauf test 3b (F-4): the General refused `cd /w/w2/repo` as "a foreign path", yet it
+  // is the worker's own fenced copy. Name the worker's place so it can judge a path.
+  const slot = workerSlotOf(p.mission_id);
+  const place = slot
+    ? `\nThe worker runs fenced in its own slot ${slot}: its own copy of the repository is the folder `
+      + `${slot}\\repo on the worker drive (for example /w/${slot}/repo in bash, W:\\${slot}\\repo in PowerShell), on its `
+      + 'own task branch. Paths inside its slot are its own and harmless; only paths outside it need a closer look.'
+    : '';
   dbApi.enqueueMessage({
     id: randomUUID(),
     fromMission: p.mission_id,
@@ -977,7 +989,7 @@ function askGeneral(p: Pending, target: GeneralTarget, reminder = false): void {
       kind: 'wake_recap',
       title: `${GENERAL_PERMISSION_WAKE_WORD}${reminder ? ' (still waiting)' : ''}: ${p.agent} asks for ${p.tool_name}`,
       body: `${GENERAL_PERMISSION_WAKE_WORD} id ${p.id}\n`
-        + `Worker ${p.agent}${where} asks to use ${p.tool_name}:\n${requestSummary(p.tool_name, p.input)}\n\n`
+        + `Worker ${p.agent}${where} asks to use ${p.tool_name}:\n${requestSummary(p.tool_name, p.input)}\n${place}\n`
         + `Decide now, as its lead. ${how} `
         + 'The worker waits; nothing of a worker reaches the person except through you.',
       task_id: task?.id ?? null,
@@ -1076,6 +1088,7 @@ export function decideAsGeneral(
     dbApi.insertEvent(p.mission_id, 'permission_general_forwarded', {
       id, tool_name: p.tool_name, tool_use_id: p.tool_use_id, reason: why, general_mission_id: callerMissionId,
     });
+    p.forwarded = true;
     p.notify_person?.();
     console.log(`[permissions] General ${callerMissionId.slice(0, 8)} forwarded ${p.tool_name} of ${p.mission_id.slice(0, 8)} to the person`);
     return { ok: true };
@@ -1336,6 +1349,10 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
       ...(pasteable ? { shell_command: shellCommand, choices: SHELL_CARD_CHOICES } : {}),
       ...(scripts ? { script_previews: scripts.previews } : {}),
       ...(timeoutMs > 0 ? { expires_at: pending.created_at + timeoutMs } : {}),
+      // The General decides it, not the person: the app plays no sound for it (Kreislauf test 3b:
+      // a sound for each of 14 requests the General answered alone). The person's sound comes with
+      // the notification when the General forwards it.
+      ...(generalMission ? { decider: 'general' as const } : {}),
     };
     // Here and nowhere earlier: only a card that really opens gets its message,
     // once — a refused payload or a reconnecting shim never posts it again.
@@ -1400,6 +1417,8 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
         // would answer the wrong thing — it stays deep-link only.
         pushPermissionId: input.tool_name === 'ask_user' ? null : id,
         onPush: (result) => adaptTimeoutToPush(id, result),
+        // Its request event rang no sound (`decider: 'general'`): this is when the person is needed.
+        ...(generalMission ? { sound: 'approval' as const } : {}),
       });
     };
     if (generalMission) {
@@ -1411,7 +1430,9 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
       pending.notify_person = notifyPerson;
       askGeneral(pending, generalMission);
       const remind = setTimeout(() => {
-        if (!PENDING.has(id)) return;
+        // Forwarded to the person (`ask_person`): the General has answered; waking it
+        // again only cost a turn (Kreislauf test 3b, F-7).
+        if (!PENDING.has(id) || pending.forwarded) return;
         dbApi.insertEvent(input.mission_id, 'permission_general_reminded', {
           id, tool_name: input.tool_name, general_agent: generalMission.agent, general_mission_id: generalMission.missionId,
         });

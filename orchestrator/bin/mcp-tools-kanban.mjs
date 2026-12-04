@@ -58,6 +58,8 @@ export const tools = [
     title: 'Integrate a reviewed task branch',
     description:
       'The General integrates the task branch of a merge task waiting for it into its base (CLI `timon task integrate`). ' +
+      'Your call puts the merge in front of the person on an approval card and returns at once (waiting_for_person); you ' +
+      'are woken with their answer (MERGE-ANSWER), and on a yes the daemon does the merge. ' +
       'The daemon checks the review still approves the branch, merges it with --no-ff onto the current base, moves the base ' +
       'by compare-and-swap and closes the merge task with the sha. A conflict changes nothing and blocks the merge task with ' +
       'the files: have a worker bring the branch up to date, then integrate again. Refused to any mission but the General.',

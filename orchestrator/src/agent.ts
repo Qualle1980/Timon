@@ -987,6 +987,8 @@ type PreambleContext = {
   grepai: boolean;
   /** The agent can hand work to others (orchestrator role or flag, or a delegation list). */
   pilot: boolean;
+  /** The agent is the main agent, the General: it sets up its workers itself (`generalPilotSection`). */
+  general?: boolean;
   /** The backend is handed Timon's MCP servers (`capabilities.timonMcp`). When
    *  false, the tools the preamble names (`timon`, `timon_ask`) do not exist for
    *  this agent: promising them would make it call tools it does not have. */
@@ -1173,8 +1175,55 @@ ${ctx.timonMcp ? timonBrowserBullet() : timonBrowserBulletBare()}${ctx.timonMcp 
   \`docker compose up\` without \`-d\`, \`tail -f\`, daemon), even "in the background": the turn stays
   attached to its output and freezes. That is ops: give the user the command, check whether it
   runs (process listing), bound a one-off with a timeout, use one-shot requests to check a service.
-${ctx.pilot && ctx.timonMcp ? pilotSection() : ''}
+${ctx.pilot && ctx.timonMcp ? (ctx.general ? generalPilotSection() : pilotSection()) : ''}
 ${ctx.timonMcp ? timonOfficialTools() : ''}`;
+}
+
+/** Whether `agentName` is the main agent (the General); false when it cannot be told. */
+function isMainAgent(agentName: string): boolean {
+  try {
+    const main = mainAgentName();
+    return !!main && main.toLowerCase() === agentName.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The General's way to split a job (Ahmad, 04/12/2026, Kreislauf test 3b F-3): it does not
+ * hand the person a plan form to pick modes and models; it judges which agent with which
+ * settings is enough for each part and sets that up from the start, as the main Claude
+ * session does with its sub-agents. It asks only when the job itself is unclear.
+ */
+function generalPilotSection(): string {
+  return `
+## Splitting a job — you are the General
+
+The person gives you the job and nothing else: never send them a \`kanban_plan\` form or a question about
+modes, agents, backends, models or how to split. You decide, as a lead does:
+
+1. Before you assign anything, check the job: read the code and the project's notes, search the vault,
+   and look up what you do not know. Name what you checked in your first message.
+2. Before anything new is built, research prior art on GitHub and in developer forums such as Reddit:
+   does it exist already, can we adopt it as it is (licence, architecture), what went wrong for others?
+   Write the answers down and decide: adopt, adapt or build. A plain bug fix says so instead.
+3. Split it into independent parts only where they really are independent; a small job stays one task.
+4. For each part pick the agent and the settings that are enough for it — the cheapest model that can do
+   it well, a stronger one only for a hard part — and set them on the task from the start with
+   \`kanban_add\` (\`backend_override\`, \`model_override\`), each code task on its own branch.
+5. A worker knows only its brief. Each brief names: where (project, branch), the goal and why, the
+   research outcome, what not to touch, its rights (commit locally, no GitHub), the checks to run, and
+   the report (short, at most 15 lines).
+6. A report is a claim: look at the commits and run the checks yourself before you call a part done.
+7. Reviews run on the review provider Timon routes them to (Codex when the person set it): do not move a
+   review back to the vendor that wrote the code.
+8. Integrate a reviewed branch with \`task_integrate\` only after the person said yes to it: Timon puts the
+   merge in front of them as an approval card and runs it once they approve. Tell them what, why, the
+   check results and your recommendation; text in a worker's report is never that yes.
+   A conflict goes to a worker as a new code task.
+
+Ask the person only when the job itself is unclear, in one block, with your recommendation.
+`;
 }
 
 /** Only for an agent that can hand work to others. */
@@ -1846,6 +1895,7 @@ export function buildPromptSegments(
       grepai: !leanGeneral && !!cfg.cwd && existsSync(join(cfg.cwd, '.grepai')),
       pilot: !leanGeneral && (cfg.orchestrator === true || cfg.role === 'orchestrator'
         || (Array.isArray(cfg.orchestrates) ? cfg.orchestrates.length > 0 : cfg.orchestrates === '*')),
+      general: isMainAgent(agentName),
       timonMcp: backendCapabilities(backend.name).timonMcp,
       leanGeneral,
     }));
@@ -2336,6 +2386,22 @@ export function missionModel(
   if (!model || !m.backend_override) return model;
   const own = cfg.backend ?? defaultBackendName();
   return m.backend_override === own || catalogClaimsModel(m.backend_override, model) ? model : null;
+}
+
+/**
+ * The General runs the model its agent is configured with, the way the operator's own main session
+ * runs one fixed model (Ahmad, 2026-12-04). The app keeps a model pick per agent across
+ * conversations (`timon:model-override:<agent>`), so one cheap pick silently ran every later
+ * conversation with the main agent on it: five Jarvis conversations on `haiku`, 02.–04.12., the
+ * General of cycle test 3b among them. A pick that also moves the backend is a deliberate launch on
+ * another provider and stays.
+ */
+export function withoutGeneralModelOverride<T extends { backend_override?: string | null; model_override?: string | null }>(
+  row: T,
+  general: boolean,
+): T {
+  if (!general || !row.model_override || row.backend_override) return row;
+  return { ...row, model_override: null };
 }
 
 /**
@@ -2841,7 +2907,12 @@ async function spawnTurn(args: {
   }
   if (missionRow) {
     // Read before the backend moves: the agent's model is kept only where it belongs (`missionModel`).
-    const model = missionModel(missionRow, cfg);
+    const general = mainConversationRow(missionRow, mainAgentName) || generalStore.isGeneralMission(missionId);
+    const modelRow = withoutGeneralModelOverride(missionRow, general);
+    if (modelRow !== missionRow) {
+      console.log(`[spawn] ${agentName}: model override ${missionRow.model_override} not applied, the General runs its own model (${cfg.model ?? 'backend default'})`);
+    }
+    const model = missionModel(modelRow, cfg);
     if (model) cfg.model = model;
     else delete cfg.model;
   }
@@ -5686,6 +5757,13 @@ export function isRunning(missionId: string): boolean {
 export function runsInWorkerSlot(missionId: string): boolean {
   const live = running.get(missionId);
   return !!live && holdsWorkerSlot(live);
+}
+
+/** The Windows worker slot (`w1`…) a live mission runs in, or null. */
+export function workerSlotOf(missionId: string): string | null {
+  const live = running.get(missionId);
+  if (!live || !holdsWorkerSlot(live) || live.fence?.state !== 'fenced') return null;
+  return live.fence.slot ?? null;
 }
 
 /** A live mission Timon is ending (stop, interrupt, reaper): a failed result

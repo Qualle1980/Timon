@@ -29,6 +29,22 @@ function deps(over: Partial<Deps> = {}): Deps {
   };
 }
 
+test('a preferred review provider comes first (Ahmad: the review always goes through Codex; Kreislauf 3b ran it on Grok)', () => {
+  const route = independentReviewRoute('claude', 'sonnet', deps({ preferred: () => 'codex' }));
+  assert.deepEqual(route, { ok: true, backend: 'codex', model: 'codex-default', switched: true });
+  // Also over a planned reviewer that would itself be independent.
+  assert.equal((independentReviewRoute('grok', null, deps({ preferred: () => 'codex' })) as { backend: string }).backend, 'codex');
+  // Independence off: still the preferred one.
+  assert.equal((independentReviewRoute('claude', null, deps({ enabled: () => false, preferred: () => 'codex' })) as { backend: string }).backend, 'codex');
+});
+
+test('the preferred provider is skipped when it wrote the code or cannot run', () => {
+  const wroteIt = independentReviewRoute('codex', null, deps({ builders: () => [{ backend: 'codex', model: null }], preferred: () => 'codex' }));
+  assert.ok(wroteIt.ok && wroteIt.backend !== 'codex', 'Codex never reviews its own code');
+  const down = independentReviewRoute('claude', null, deps({ preferred: () => 'codex', usable: (b) => b !== 'codex' }));
+  assert.ok(down.ok && down.backend !== 'codex', 'an unavailable Codex takes the usual route');
+});
+
 test('claude builds, grok reviews: the route stays as planned', () => {
   assert.deepEqual(independentReviewRoute('grok', null, deps()), { ok: true, backend: 'grok', model: null, switched: false });
 });

@@ -32,6 +32,7 @@
     },
     "permission": "Berechtigung",
     "permissionToUse": "Der Agent bittet um die Erlaubnis, {tool} zu verwenden",
+    "permissionIntegrate": "„{title}“ (Branch {branch}) in {base} zusammenführen? Timon führt es zusammen, sobald du es erlaubst.",
     "permissionState": {
       "pending": "ausstehend",
       "allowed": "erlaubt",

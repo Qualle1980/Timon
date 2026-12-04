@@ -62,6 +62,7 @@ import { windowsFenceOn } from '../../fenced-landing.js';
 import { pumpLandings } from '../../landing-pump.js';
 import { landingOf, submitResult } from '../../task-landings.js';
 import { integrateTaskBranch } from '../../general-integrate.js';
+import { requestIntegrateApproval } from '../../general-integrate-approval.js';
 import { mainAgentName } from '../../main-agent.js';
 
 /** `:id` of a series route, resolved by the shared rule (`series-service.ts`). */
@@ -1655,10 +1656,13 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
    * (`general-integrate.ts`). Who may: the main agent's own mission (the
    * General), a signed-in person with `kanban:write`, or the operator's daemon
    * token (CLI). Any other mission is refused: a worker never moves the base.
+   * The General's call does not merge: it opens a card only the person answers
+   * (`general-integrate-approval.ts`); the person's own call is the yes itself.
    */
   app.post('/api/tasks/:id/integrate', async (req, res) => {
     const auth = requireAuth(req, res);
     if (!auth) return;
+    let generalMission: { agent: string; missionId: string } | null = null;
     if (isMissionAuth(auth)) {
       const mission = scopedDb(viewerFromRequest(req)).getMission(auth.missionId!);
       const general = mainAgentName();
@@ -1670,6 +1674,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         });
         return;
       }
+      generalMission = { agent: mission.agent_name, missionId: mission.id };
     } else if (rejectIfDenied(req, res, 'kanban:write')) {
       return;
     }
@@ -1677,6 +1682,16 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     if (!params.success) { res.status(400).json(apiError('task_invalid', 'Invalid task identifier.')); return; }
     const visible = scopedDb(viewerFromRequest(req)).getTask(params.data.id);
     if (!visible) { res.status(404).json(apiError('task_not_found', 'Task not found.')); return; }
+    if (generalMission) {
+      const approval = requestIntegrateApproval(generalMission, visible);
+      auditRequest(req, 'task.integrate.requested', `${visible.id} ${approval.request_id}`);
+      res.status(202).json({
+        ...approval,
+        message: 'The person decides this merge on an approval card. You will be woken with their answer; '
+          + 'on a yes Timon integrates the branch itself. Do not call task_integrate again for it meanwhile.',
+      });
+      return;
+    }
     try {
       const result = await integrateTaskBranch(visible.id);
       if (!result.ok) { res.status(result.status).json(result.body); return; }

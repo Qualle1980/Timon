@@ -19,7 +19,7 @@ removeHomeOnExit(TMP_HOME);
 
 const { mountOfficialProviders } = await import('../tests/helpers/official-providers.js');
 await mountOfficialProviders();
-const { missionModel } = await import('./agent.js');
+const { missionModel, withoutGeneralModelOverride } = await import('./agent.js');
 
 const claudeAgent = { backend: 'claude' as const, model: 'sonnet' };
 
@@ -36,4 +36,22 @@ test('the agent\'s model stays on its own backend, alias included (wrong: `sonne
 test('a model the mission names wins, and an agent model the other backend serves is kept (wrong: an explicit choice is overridden)', () => {
   assert.equal(missionModel({ backend_override: 'codex', model_override: 'gpt-6-luna' }, claudeAgent), 'gpt-6-luna');
   assert.equal(missionModel({ backend_override: 'codex', model_override: null }, { backend: 'claude', model: 'gpt-6.2-sol' }), 'gpt-6.2-sol');
+});
+
+test('the General keeps its configured model when the app carries a model pick over (wrong: a sticky `haiku` pick runs every later General conversation on haiku)', () => {
+  const opusAgent = { backend: 'claude' as const, model: 'opus' };
+  const picked = { backend_override: null, model_override: 'haiku' };
+  assert.equal(missionModel(withoutGeneralModelOverride(picked, true), opusAgent), 'opus');
+});
+
+test('a worker or another agent still runs the model it was given (wrong: the General rule strips every override)', () => {
+  const picked = { backend_override: null, model_override: 'haiku' };
+  assert.equal(withoutGeneralModelOverride(picked, false), picked);
+  assert.equal(missionModel(withoutGeneralModelOverride(picked, false), claudeAgent), 'haiku');
+});
+
+test('a General deliberately launched on another backend keeps that backend\'s model (wrong: Codex gets no model, or the agent\'s Claude model)', () => {
+  const moved = { backend_override: 'codex', model_override: 'gpt-6-luna' };
+  assert.equal(withoutGeneralModelOverride(moved, true), moved);
+  assert.equal(missionModel(withoutGeneralModelOverride(moved, true), claudeAgent), 'gpt-6-luna');
 });
