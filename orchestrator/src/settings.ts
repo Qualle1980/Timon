@@ -535,6 +535,9 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_VAULT_DUPES_WEEKLY', type: 'bool', default: false, group: 'Memory — capture',
     label: 'Weekly duplicate check of the vault',
     description: "Once a week Timon looks for notes in the vault that likely say the same thing and opens at most ten proposals for you: a copy is proposed to be marked as replaced (gilt: nein), a similar note to be compared, two notes that may contradict each other are marked as a conflict. Nothing is deleted and no note changes until you approve. A pair you refused is not proposed again while both notes stay the same. Off (default) = no pass runs." },
+  { key: 'TIMON_VAULT_DUPES_SKIP', type: 'string', default: '', group: 'Memory — capture',
+    label: 'Folders the duplicate check skips',
+    description: "Vault folders the weekly duplicate check leaves out, separated by commas, written from the vault's top folder (for example sync/history). Use it for folders a tool fills with generated notes, such as logs or copies of a history. Notes whose front matter says status: checkpoint are always left out. Empty (default) = only the backup and system folders the search skips anyway." },
 
   // ── Memory: overnight synthesis ───────────────────────────────────────
   { key: 'TIMON_MEMORY_SYNTH_ENABLED', type: 'bool', default: true, group: 'Memory — synthesis',

@@ -363,6 +363,10 @@
       "label": "Wöchentliche Prüfung des Vaults auf doppelte Notizen",
       "description": "Einmal pro Woche sucht Timon im Vault nach Notizen, die wahrscheinlich dasselbe sagen, und legt dir höchstens zehn Vorschläge an: Eine Kopie wird zum Markieren als ersetzt (gilt: nein) vorgeschlagen, eine ähnliche Notiz zum Vergleichen, zwei Notizen, die sich widersprechen könnten, werden als Konflikt markiert. Gelöscht wird nichts, und keine Notiz ändert sich, bevor du freigibst. Ein Paar, das du abgelehnt hast, wird nicht erneut vorgeschlagen, solange beide Notizen gleich bleiben. Aus (Standard) = es läuft keine Prüfung."
     },
+    "TIMON_VAULT_DUPES_SKIP": {
+      "label": "Ordner, die die Duplikatprüfung auslässt",
+      "description": "Ordner im Vault, die die wöchentliche Duplikatprüfung auslässt, durch Kommas getrennt und vom obersten Ordner des Vaults aus geschrieben (zum Beispiel sync/history). Gedacht für Ordner, die ein Werkzeug mit erzeugten Notizen füllt, etwa Protokolle oder Kopien eines Verlaufs. Notizen, in deren Front Matter status: checkpoint steht, werden immer ausgelassen. Leer (Standard) = nur die Sicherungs- und Systemordner, die die Suche ohnehin überspringt."
+    },
     "TIMON_MEMORY_SYNTH_ENABLED": {
       "label": "Nächtliche Synthese aktiviert",
       "description": "Nächtlicher Durchlauf, der angesammelte Rohfakten je Projekt in dauerhafte Regeln umwandelt. Dadurch entwickelt sich das Gedächtnis weiter, statt sich nur anzuhäufen."

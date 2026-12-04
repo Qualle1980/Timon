@@ -37,6 +37,11 @@ export interface NoteMeta {
   noteType: string | null;
   /** `beleg` is present. Shown later; it never changes the score. */
   hasEvidence: boolean;
+  /**
+   * Front matter `status: checkpoint`: a snapshot a tool wrote of work in progress, not a
+   * statement. Set by {@link parseNoteMeta} only; a note rebuilt from the index leaves it out.
+   */
+  checkpoint?: boolean;
 }
 
 export interface FoldedFields {
@@ -208,7 +213,12 @@ function parseNoteMetaUnsafe(rel: string, raw: string): NoteMeta {
     ]),
     noteType: scalarText(firstValue(fm, ['typ', 'type', 'memory_type', 'kind'])),
     hasEvidence: isSet(fm.beleg),
+    checkpoint: isCheckpoint(fm.status),
   };
+}
+
+function isCheckpoint(raw: unknown): boolean {
+  return scalarText(raw)?.toLowerCase() === 'checkpoint';
 }
 
 function bare(rel: string, text: string): NoteMeta {
@@ -224,6 +234,7 @@ function bare(rel: string, text: string): NoteMeta {
     appliesTo: [],
     noteType: null,
     hasEvidence: false,
+    checkpoint: false,
   };
 }
 

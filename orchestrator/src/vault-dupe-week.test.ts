@@ -107,3 +107,37 @@ test('without a vault the pass does not run and claims no week', () => {
   configure({ TIMON_VAULT_PATH: VAULT });
   assert.ok(runVaultDupeWeek(new Date(2026, 11, 28, 9).getTime()).ran, 'the week is still open afterwards');
 });
+
+test('a skipped folder and checkpoint notes are not proposed, and a note is in at most one proposal of a pass', () => {
+  const vault = realpathSync(mkdtempSync(join(tmpdir(), 'timon-dupe-week-noise-')));
+  const put = (rel: string, text: string): void => {
+    const abs = join(vault, ...rel.split('/'));
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, text);
+  };
+  // Three copies of one note: three exact pairs, but each note may appear in one proposal only.
+  put('C/one.md', body(40));
+  put('C/two.md', body(40));
+  put('C/three.md', body(40));
+  // A pair inside a folder named in the setting, given with a backslash and a trailing slash.
+  put('Gen/sync/log/a.md', body(41));
+  put('Gen/sync/log/b.md', body(41));
+  // A pair of checkpoint snapshots.
+  const checkpoint = (i: number) => `---\nstatus: "checkpoint"\n---\n${body(i)}`;
+  put('S/c1.md', checkpoint(42));
+  put('S/c2.md', checkpoint(42));
+  // One ordinary pair that must still be proposed.
+  put('D/x.md', body(43));
+  put('E/x.md', body(43));
+  configure({ TIMON_VAULT_PATH: vault, TIMON_VAULT_DUPES_SKIP: ' Gen\\sync/ , ,other' });
+  const before = new Set(listVaultProposals().map((p) => p.id));
+  const r = runVaultDupeWeek(new Date(2027, 0, 11, 9).getTime());
+  assert.ok(r.ran);
+  const added = listVaultProposals().filter((p) => !before.has(p.id));
+  const paths = added.flatMap((p) => p.sources.map((s) => s.path));
+  assert.equal(added.length, 2, `one proposal of the three copies and the ordinary pair: ${paths.join(', ')}`);
+  assert.equal(new Set(paths).size, paths.length, 'no note in two proposals');
+  assert.ok(paths.every((p) => !p.startsWith('Gen/') && !p.startsWith('S/')));
+  assert.ok(r.ran && r.proposed === 2);
+  configure({ TIMON_VAULT_PATH: VAULT, TIMON_VAULT_DUPES_SKIP: '' });
+});

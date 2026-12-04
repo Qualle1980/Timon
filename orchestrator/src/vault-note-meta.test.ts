@@ -241,3 +241,11 @@ test('resolveNoteLinks takes an exact path, then one file name, and counts the r
   assert.deepEqual(byName.to, ['Dir/Note.md']);
   assert.equal(byName.unresolved, 0);
 });
+
+test('parseNoteMeta marks a status: checkpoint note as a snapshot, and nothing else', () => {
+  assert.equal(parseNoteMeta('a.md', '---\nstatus: "checkpoint"\n---\nbody\n').checkpoint, true);
+  assert.equal(parseNoteMeta('a.md', '---\nstatus: Checkpoint \n---\nbody\n').checkpoint, true);
+  assert.equal(parseNoteMeta('a.md', '---\nstatus: verified\n---\nbody\n').checkpoint, false);
+  assert.equal(parseNoteMeta('a.md', '---\ntype: checkpoint\n---\nbody\n').checkpoint, false);
+  assert.equal(parseNoteMeta('a.md', 'status: checkpoint\n').checkpoint, false);
+});
