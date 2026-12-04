@@ -75,6 +75,7 @@
   "gitWidget": {
     "detached": "detached HEAD",
     "noProject": "This agent has no project: no repository to show.",
+    "workProjects": {"label": "Project of the work", "none": "No project from this agent's work"},
     "repos": {"label": "Repository", "root": "{name} (root)", "otherToPush": "{name}: {count} to push"},
     "status": {"toPush": "{count} to push", "unpublished": "not published", "noRemote": "no remote", "synced": "up to date", "unknown": "count unknown", "changes": "{count, plural, one {# uncommitted change} other {# uncommitted changes}}"},
     "branches": {"workingTree": "Working tree", "title": "Branches", "worktree": "worktree", "localOnly": "local only", "localOnlyTitle": "Never pushed: these commits only exist on this disk.", "checkout": "Switch to {branch}", "switched": "Switched to {branch}"},

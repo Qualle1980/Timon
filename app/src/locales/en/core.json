@@ -3009,6 +3009,7 @@
     "showJob": "Show the job",
     "title": "Pull requests",
     "selectProject": "Project",
+    "allProjects": "All projects",
     "noProjectOption": "Project…",
     "chooseProject": "Choose a project to see its pull requests.",
     "loading": "Loading…",
