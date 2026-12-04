@@ -15,11 +15,24 @@
  * rule that went quiet. Same gate, because either line reaches every task of every project: never
  * an agent, a mission or the daemon token, which could otherwise approve what a model wrote from a
  * page, or bring back a rule the person let go.
+ *
+ * The learned skill drafts (`learned-skills.ts`), under the same rule: only the person reads them,
+ * rewrites them, approves the exact text by its digest or takes an approval back. An agent's
+ * token never does, whoever launched it: what an agent learned is never approved by an agent.
+ *
+ * GET  /api/lessons/skills
+ * PUT  /api/lessons/skills/:id          { content }
+ * POST /api/lessons/skills/:id/approve  { digest }
+ * POST /api/lessons/skills/:id/revoke
  */
 import type { Request, Response, Router } from 'express';
 import { z } from 'zod';
-import { apiError } from '../../api-error.js';
+import { apiError, type ApiErrorBody } from '../../api-error.js';
 import { confirmAdvice, keepRule } from '../../lesson-patterns.js';
+import {
+  approveLearnedSkill, LEARNED_SKILL_MAX_CHARS, listLearnedSkills, revokeLearnedSkill, setLearnedSkillContent,
+  type LearnedSkillErrorCode, type LearnedSkillResult,
+} from '../../learned-skills.js';
 import { lessonSummary } from '../../lesson-summary.js';
 import { isPersonAuth } from '../../users/identity.js';
 
@@ -33,6 +46,28 @@ function personOnly(req: Request, res: Response): boolean {
   if (isPersonAuth(req.auth) && req.auth.user) return true;
   res.status(403).json(apiError('lessons_not_person', 'only the signed-in person may read what was learned'));
   return false;
+}
+
+const ContentSchema = z.object({ content: z.string().min(1).max(LEARNED_SKILL_MAX_CHARS) }).strict();
+const DigestSchema = z.object({ digest: z.string().regex(/^[0-9a-f]{64}$/) }).strict();
+
+/** Each code spelled out: a computed code would escape the check that every code has a message. */
+function errorBody(code: LearnedSkillErrorCode, message: string): ApiErrorBody {
+  switch (code) {
+    case 'lessons_skill_not_found': return apiError('lessons_skill_not_found', message);
+    case 'lessons_skill_digest_mismatch': return apiError('lessons_skill_digest_mismatch', message);
+    case 'lessons_skill_forbidden_metadata': return apiError('lessons_skill_forbidden_metadata', message);
+    case 'lessons_skill_invalid': return apiError('lessons_skill_invalid', message);
+  }
+}
+
+function answer(res: Response, result: LearnedSkillResult): void {
+  if (result.ok) res.json({ skill: result.skill });
+  else res.status(result.status).json(errorBody(result.code, result.message));
+}
+
+function invalid(res: Response, message: string): void {
+  res.status(400).json(apiError('lessons_skill_invalid', message));
 }
 
 export function registerLessonRoutes(app: Router): void {
@@ -67,5 +102,29 @@ export function registerLessonRoutes(app: Router): void {
       return;
     }
     res.json({ kept: true });
+  });
+
+  app.get('/api/lessons/skills', (req, res) => {
+    if (!personOnly(req, res)) return;
+    res.json({ skills: listLearnedSkills() });
+  });
+
+  app.put('/api/lessons/skills/:id', (req, res) => {
+    if (!personOnly(req, res)) return;
+    const parsed = ContentSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return invalid(res, 'expected { content } with the text of the skill');
+    answer(res, setLearnedSkillContent(String(req.params.id), parsed.data.content));
+  });
+
+  app.post('/api/lessons/skills/:id/approve', (req, res) => {
+    if (!personOnly(req, res)) return;
+    const parsed = DigestSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return invalid(res, 'expected { digest } with the SHA-256 of the text you read');
+    answer(res, approveLearnedSkill(String(req.params.id), parsed.data.digest, req.auth!.user!.id));
+  });
+
+  app.post('/api/lessons/skills/:id/revoke', (req, res) => {
+    if (!personOnly(req, res)) return;
+    answer(res, revokeLearnedSkill(String(req.params.id)));
   });
 }

@@ -78,7 +78,10 @@ export type LearnedSkillRefusal = {
 
 export type LearnedSkillResult =
   | { ok: true; skill: LearnedSkill }
-  | { ok: false; status: number; code: string; message: string };
+  | { ok: false; status: number; code: LearnedSkillErrorCode; message: string };
+
+export type LearnedSkillErrorCode =
+  | LearnedSkillRefusal['code'] | 'lessons_skill_not_found' | 'lessons_skill_digest_mismatch';
 
 type Row = {
   id: string;
