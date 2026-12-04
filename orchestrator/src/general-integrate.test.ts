@@ -72,11 +72,13 @@ function chain(options: { onMain: boolean; conflict?: boolean }) {
   const repo = join(ROOT, `repo-${++n}`);
   mkdirSync(repo, { recursive: true });
   git(repo, 'init', '-q', '-b', 'main');
-  const a = commit(repo, 'a.txt', 'a\n');
+  // Contents carry the repo's number: two chains built in the same second must
+  // not produce the same commits, or the merge guard sees one sha for two tasks.
+  const a = commit(repo, 'a.txt', `a ${n}\n`);
   const codeId = randomUUID();
   const branch = `timon/task/${codeId}`;
   git(repo, 'checkout', '-q', '-b', branch);
-  const b = commit(repo, options.conflict ? 'a.txt' : 'b.txt', options.conflict ? 'branch side\n' : 'b\n');
+  const b = commit(repo, options.conflict ? 'a.txt' : 'b.txt', options.conflict ? `branch side ${n}\n` : `b ${n}\n`);
   git(repo, 'checkout', '-q', 'main');
   // Main moved on the same lines meanwhile: the merge cannot be clean.
   if (options.conflict) commit(repo, 'a.txt', 'main side\n');
