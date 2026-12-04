@@ -15,6 +15,7 @@ const { dbApi, generalStore } = await import('./db.js');
 const {
   noticeStalledGeneralWorkers, handleGeneralMergeReady, presentGeneralMerges,
   STALL_NOTICE_MS, MAX_STALL_NOTICES_PER_MISSION,
+  handleTaskBlocked, evaluateGroupCompleteForTask, leadingMainMission, takeOverContext,
 } = await import('./wake.js');
 const { GENERAL_LANDING } = await import('./general-integrate.js');
 
@@ -169,4 +170,76 @@ test('a merge task a merger agent runs is not the General\'s to integrate (wrong
   g.link();
   assert.equal(handleGeneralMergeReady(mergeId), false);
   assert.equal(recaps(mergeId).length, 0);
+});
+
+/** Live test F5 (04/12/2026): blocked and end-of-group recaps reached a fresh mission. */
+function blockedRecaps(taskId: string, agent = GENERAL) {
+  return recaps(taskId, agent).filter(({ p }) => (p.title ?? '').startsWith('Task blocked:'));
+}
+
+test('a blocked merge of the General goes into the General mission that leads it (wrong: live test F5, a fresh mission without the assignment)', () => {
+  const g = generalMission();
+  const { mergeId } = generalMerge(g.id);
+  g.link();
+  dbApi.updateTaskStatus(mergeId, 'BLOCKED', { blockedReason: 'conflict in script/cartLogic.js' });
+  handleTaskBlocked(mergeId, 'conflict in script/cartLogic.js');
+  const [recap] = blockedRecaps(mergeId);
+  assert.ok(recap, 'the General has the blocked recap');
+  assert.equal(recap.row.to_mission, g.id);
+  assert.doesNotMatch(recap.p.body ?? '', /No conversation of yours/, 'its own conversation knows the job');
+});
+
+test('a blocked follow-up with no creator of its own climbs to the code task the General created (wrong: to_mission null for a review or merge)', () => {
+  const g = generalMission();
+  const rootId = randomUUID();
+  dbApi.createTask(rootId, 'applyCoupon', WORKER, { type: 'code', creatorMissionId: g.id, ownerUserId: owner.id });
+  const reviewId = randomUUID();
+  dbApi.createTask(reviewId, 'review — applyCoupon', 'gw-reviewer', { type: 'review', ownerUserId: owner.id, parentTaskId: rootId });
+  const mergeId = randomUUID();
+  dbApi.createTask(mergeId, 'merge — applyCoupon', GENERAL, { type: 'merge', deps: [reviewId], ownerUserId: owner.id, parentTaskId: reviewId });
+  g.link();
+  assert.equal(dbApi.getTask(mergeId)?.creator_mission_id ?? null, null);
+  assert.equal(leadingMainMission(dbApi.getTask(mergeId)!)?.id, g.id);
+  handleTaskBlocked(mergeId, 'conflict');
+  assert.equal(blockedRecaps(mergeId)[0]?.row.to_mission, g.id);
+});
+
+test('with no leading General mission the recap carries the job: assignment, branches, what comes next (wrong: a fresh mission guesses)', () => {
+  const orchestrator = randomUUID();
+  dbApi.createMission(orchestrator, 'gw-orchestrator', 'ordinary orchestrator chat', undefined, owner.id);
+  const rootId = randomUUID();
+  dbApi.createTask(rootId, 'applyCoupon', WORKER, {
+    type: 'code', creatorMissionId: orchestrator, ownerUserId: owner.id, description: 'Add applyCoupon to script/cartLogic.js',
+  });
+  dbApi.setTaskBranch(rootId, `timon/task/${rootId}`);
+  const mergeId = randomUUID();
+  dbApi.createTask(mergeId, 'merge — applyCoupon', 'gw-merger', { type: 'merge', ownerUserId: owner.id, parentTaskId: rootId, baseBranch: 'main' });
+  const merge = dbApi.getTask(mergeId)!;
+  assert.equal(leadingMainMission(merge), null, 'an ordinary orchestrator is no General');
+  const lines = takeOverContext(merge).join('\n');
+  assert.match(lines, /Original assignment: applyCoupon/);
+  assert.match(lines, /Description: Add applyCoupon to script\/cartLogic\.js/);
+  assert.match(lines, new RegExp(`Task branch: \`timon/task/${rootId}\` → base \`main\``));
+  assert.match(lines, /merge `main` into it and resolve the conflict/);
+  assert.match(lines, /`origin\/main`/);
+  assert.match(lines, /task_integrate/);
+});
+
+test('a group of the General\'s tasks reports its end into the General mission (wrong: live test F5, "Group complete" to a fresh mission)', () => {
+  const g = generalMission();
+  const groupId = randomUUID();
+  const a = randomUUID();
+  const b = randomUUID();
+  dbApi.createTask(a, 'group: one', WORKER, { type: 'code', creatorMissionId: g.id, ownerUserId: owner.id, groupId });
+  dbApi.createTask(b, 'group: two', WORKER, { type: 'code', creatorMissionId: g.id, ownerUserId: owner.id, groupId });
+  g.link();
+  dbApi.updateTaskStatus(a, 'DONE');
+  dbApi.updateTaskStatus(b, 'BLOCKED', { blockedReason: 'tests fail' });
+  evaluateGroupCompleteForTask(b);
+  const group = dbApi.listInbox(GENERAL, { limit: 500 })
+    .map((m) => ({ row: m, p: JSON.parse(m.payload) as Payload }))
+    .filter(({ p }) => p.kind === 'wake_recap' && (p.body ?? '').includes(groupId));
+  assert.equal(group.length, 1);
+  assert.equal(group[0]!.row.to_mission, g.id);
+  assert.doesNotMatch(group[0]!.p.body ?? '', /No conversation of yours/);
 });

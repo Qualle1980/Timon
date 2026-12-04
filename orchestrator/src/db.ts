@@ -7208,6 +7208,23 @@ export const dbApi = {
     return row?.creator_mission_id ?? null;
   },
   /**
+   * A task and the tasks it descends from, climbing review, merge, doc and
+   * repair links up to the chain's root: the task first, the root last. Empty
+   * when the task does not exist.
+   */
+  listTaskAncestors(taskId: string): TaskRow[] {
+    const first = getTaskStmt.get(taskId) as TaskRow | undefined;
+    if (!first) return [];
+    const chain = [first];
+    // A hand-written link can loop: a visited set bounds the climb.
+    const seen = new Set([first.id]);
+    for (let up = followedTask(first); up && !seen.has(up.id); up = followedTask(up)) {
+      seen.add(up.id);
+      chain.push(up);
+    }
+    return chain;
+  },
+  /**
    * A task's whole lineage: the root it descends from (climbing review, merge,
    * doc and repair iterations back up) and every follow-up below that root,
    * the root first. A task with no lineage is a lineage of one. Undefined when

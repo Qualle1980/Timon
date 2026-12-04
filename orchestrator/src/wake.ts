@@ -1277,6 +1277,9 @@ export function handleTaskBlocked(taskId: string, reason: string | null, opts: {
     return;
   }
 
+  // Into the conversation that leads the job (live test F5, 04/12/2026): without a
+  // target the recap woke a fresh mission that knew nothing of the assignment.
+  const lead = leadingMainMission(task);
   const body = [
     `Task BLOCKED: \`${task.id}\` (type \`${task.type}\`, agent \`${task.agent_name}\`)`,
     `Title: ${task.title}`,
@@ -1288,13 +1291,71 @@ export function handleTaskBlocked(taskId: string, reason: string | null, opts: {
     ``,
     `Decide what comes next: fix/re-queue, reassign, spawn a diagnostic coder,`,
     `abandon, or escalate through notifyUser.`,
+    ...(lead ? [] : takeOverContext(task)),
   ].filter(Boolean).join('\n');
 
-  enqueueRecap(agent, task.mission_id, `Task blocked: ${task.title}`, body, taskId, task.owner_user_id);
+  enqueueRecap(lead?.agent_name ?? agent, task.mission_id, `Task blocked: ${task.title}`, body, taskId, task.owner_user_id, {
+    toMission: lead?.id ?? null,
+  });
   // The pilot has been served: the `mission_complete` that this mission's death
   // will produce (sometimes 10 min later) would have nothing more to tell it.
   dbApi.markTaskReturnNotified(taskId);
-  scheduleWake(agent);
+  scheduleWake(lead?.agent_name ?? agent);
+}
+
+/**
+ * The main agent's mission that leads `task`: the creator of the task or, for a
+ * review, merge or repair that follows a code task, of the nearest task up its
+ * chain that names one. Null when that creator is no mission of the main agent
+ * (an ordinary orchestrator keeps its own routing) or when none is left; the
+ * recap must then carry the job itself (`takeOverContext`).
+ */
+export function leadingMainMission(task: TaskRow): MissionRow | null {
+  const main = mainAgentName();
+  for (const t of dbApi.listTaskAncestors(task.id)) {
+    if (!t.creator_mission_id) continue;
+    const mission = dbApi.getMission(t.creator_mission_id);
+    if (!mission) continue;
+    const ofMain = generalStore.isGeneralMission(mission.id) || (main !== null && sameAgent(mission.agent_name, main));
+    return ofMain ? mission : null;
+  }
+  return null;
+}
+
+/** Longest assignment text a recap repeats: the brief, not a document. */
+const TAKE_OVER_DESCRIPTION_MAX = 1500;
+
+/**
+ * What a conversation that never saw the job needs to take it over (Ahmad,
+ * 04/12/2026: whoever handles a blocked task must know what to do): the
+ * original assignment, the branches, and what is expected next.
+ */
+export function takeOverContext(task: TaskRow): string[] {
+  const chain = dbApi.listTaskAncestors(task.id);
+  const root = chain[chain.length - 1] ?? task;
+  const branch = chain.map((t) => t.branch_name).find((b): b is string => !!b?.startsWith('timon/task/'))
+    ?? root.branch_name;
+  const base = task.base_branch ?? root.base_branch ?? 'main';
+  const description = (root.description ?? '').trim();
+  const brief = description.length > TAKE_OVER_DESCRIPTION_MAX
+    ? `${description.slice(0, TAKE_OVER_DESCRIPTION_MAX)}…`
+    : description;
+  const next = task.type === 'merge'
+    ? [
+      `Expected next: the integration of \`${branch ?? 'the task branch'}\` into \`${base}\` stopped. Create a code task for a worker`,
+      `with base \`${branch ?? 'the task branch'}\` to merge \`${base}\` into it and resolve the conflict (its copy carries`,
+      `\`origin/${base}\`), let its review pass, then integrate again with task_integrate on the merge task that follows it.`,
+    ]
+    : [`Expected next: decide from the reason above; the assignment is below, so you can brief a worker without asking anyone.`];
+  return [
+    `No conversation of yours leads this task any more: this is the job you take over.`,
+    root.id === task.id
+      ? `Assignment: ${root.title}`
+      : `Original assignment: ${root.title} (\`${root.id}\`, type \`${root.type}\`)`,
+    brief ? `Description: ${brief}` : '',
+    branch ? `Task branch: \`${branch}\` → base \`${base}\`` : `Base: \`${base}\``,
+    ...next,
+  ].filter(Boolean);
 }
 
 /**
@@ -1940,9 +2001,15 @@ export function evaluateGroupCompleteForTask(taskId: string): void {
       : `Everything is done: continue the plan or close the project.`,
   );
 
-  enqueueRecap(agent, task.mission_id, `Group complete: ${done.length}/${tasks.length} done`, lines.join('\n'), null,
-    tasks.find((t) => t.owner_user_id)?.owner_user_id);
-  scheduleWake(agent);
+  // Into the conversation that leads the job, like a blocked task's recap (live test F5).
+  const lead = leadingMainMission(task);
+  if (!lead && blocked.length) {
+    for (const t of blocked) lines.push('', `For \`${t.id}\`:`, ...takeOverContext(t));
+  }
+  const recipient = lead?.agent_name ?? agent;
+  enqueueRecap(recipient, task.mission_id, `Group complete: ${done.length}/${tasks.length} done`, lines.join('\n'), null,
+    tasks.find((t) => t.owner_user_id)?.owner_user_id, { toMission: lead?.id ?? null });
+  scheduleWake(recipient);
 }
 
 /** The tasks whose chain merges into `row`'s branch, newest first. */
