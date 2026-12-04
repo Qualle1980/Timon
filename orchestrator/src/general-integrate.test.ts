@@ -128,7 +128,7 @@ test('conflict: aborted, main unchanged, merge task BLOCKED naming the file, no 
   const before = git(c.repo, 'rev-parse', 'main');
   const r = await integrateTaskBranch(c.mergeId);
   assert.equal(r.ok, false);
-  assert.equal(r.ok ? '' : r.code, 'integrate_conflict');
+  assert.equal(r.ok ? '' : r.body.code, 'integrate_conflict');
   assert.equal(git(c.repo, 'rev-parse', 'main'), before);
   const merge = dbApi.getTask(c.mergeId);
   assert.equal(merge?.status, 'BLOCKED');
@@ -141,7 +141,7 @@ test('main checked out and dirty: refused, nothing moves, the person\'s work sta
   writeFileSync(join(c.repo, 'a.txt'), 'unsaved\n');
   const r = await integrateTaskBranch(c.mergeId);
   assert.equal(r.ok, false);
-  assert.equal(r.ok ? '' : r.code, 'integrate_checkout_dirty');
+  assert.equal(r.ok ? '' : r.body.code, 'integrate_checkout_dirty');
   assert.equal(git(c.repo, 'rev-parse', 'main'), c.a);
   assert.equal(git(c.repo, 'status', '--porcelain', '--untracked-files=no'), 'M a.txt');
   assert.equal(dbApi.getTask(c.mergeId)?.status, 'PENDING');
@@ -154,7 +154,7 @@ test('a branch moved after its review: refused, nothing moves (Wrong: unreviewed
   git(c.repo, 'checkout', '-q', '--detach');
   const r = await integrateTaskBranch(c.mergeId);
   assert.equal(r.ok, false);
-  assert.equal(r.ok ? '' : r.code, 'integrate_not_approved');
+  assert.equal(r.ok ? '' : r.body.code, 'integrate_not_approved');
   assert.equal(git(c.repo, 'rev-parse', 'main'), c.a);
 });
 

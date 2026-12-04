@@ -30,6 +30,7 @@ import { mainAgentName } from './main-agent.js';
 import { mergeBranchInTemp, moveBranchCas } from './host/windows-landing.js';
 import { integrateMergeMessage, WORKTREES_ROOT } from './worktree.js';
 import { usesIntegrationBranch } from './git-integration.js';
+import { apiError } from './api-error.js';
 
 /** `tasks.landing` of a merge task that waits for the General. */
 export const GENERAL_LANDING = 'general';
@@ -46,22 +47,28 @@ export function awaitsGeneral(task: Pick<TaskRow, 'type' | 'landing'>): boolean 
 
 export type IntegrateResult =
   | { ok: true; sha: string; base: string; branch: string }
-  | { ok: false; status: 404 | 409; code: string; reason: string };
+  | { ok: false; status: 404 | 409; body: ReturnType<typeof apiError>; reason: string };
 
-const refuse = (status: 404 | 409, code: string, reason: string): IntegrateResult => ({ ok: false, status, code, reason });
+/** Each caller builds its body with a literal code: the app's catalogue of codes reads them (`api-error-codes.test.ts`). */
+const refuse = (status: 404 | 409, body: ReturnType<typeof apiError>): IntegrateResult => ({ ok: false, status, body, reason: body.error });
+
+function alreadyMerged(task: TaskRow): IntegrateResult {
+  const sha = task.merged_commit_sha ?? 'no sha';
+  return refuse(409, apiError('task_already_merged', `task ${task.id.slice(0, 8)} is already integrated (${sha})`, { sha }));
+}
 
 /** One integration at a time per repository: two would race for the same base. */
 const running = new Map<string, Promise<unknown>>();
 
 export async function integrateTaskBranch(taskId: string): Promise<IntegrateResult> {
   const task = dbApi.getTask(taskId);
-  if (!task) return refuse(404, 'task_not_found', 'Task not found.');
+  if (!task) return refuse(404, apiError('task_not_found', 'Task not found.'));
   if (!awaitsGeneral(task)) {
-    return refuse(409, 'task_not_general_merge', `task ${taskId.slice(0, 8)} is not a merge task waiting for the General`);
+    return refuse(409, apiError('task_not_general_merge', `task ${taskId.slice(0, 8)} is not a merge task waiting for the General`));
   }
-  if (task.status === 'DONE') return refuse(409, 'task_already_merged', `task ${taskId.slice(0, 8)} is already integrated (${task.merged_commit_sha ?? 'no sha'})`);
+  if (task.status === 'DONE') return alreadyMerged(task);
   const repo = chainRepo(task);
-  if (!repo) return refuse(409, 'integrate_no_repository', 'the task has no repository to integrate in');
+  if (!repo) return refuse(409, apiError('integrate_no_repository', 'the task has no repository to integrate in'));
   const previous = running.get(repo) ?? Promise.resolve();
   const turn = previous.catch(() => undefined).then(() => integrate(task, repo));
   running.set(repo, turn);
@@ -75,24 +82,27 @@ export async function integrateTaskBranch(taskId: string): Promise<IntegrateResu
 async function integrate(stale: TaskRow, repo: string): Promise<IntegrateResult> {
   // Read again inside the lock: an integration before this one may have closed it.
   const task = dbApi.getTask(stale.id) ?? stale;
-  if (task.status === 'DONE') return refuse(409, 'task_already_merged', `task ${task.id.slice(0, 8)} is already integrated (${task.merged_commit_sha ?? 'no sha'})`);
+  if (task.status === 'DONE') return alreadyMerged(task);
   if (task.integration_mode === 'pr' || task.landing === 'pr' || usesIntegrationBranch(task.integration_mode)) {
-    return refuse(409, 'integrate_remote_not_yet', 'this job lands through a pull request or an integration branch: the General integrates local task branches only for now');
+    return refuse(409, apiError('integrate_remote_not_yet', 'this job lands through a pull request or an integration branch: the General integrates local task branches only for now'));
   }
   const deps = depTasks(task);
   const open = deps.filter((d) => d.status !== 'DONE');
   if (open.length > 0) {
-    return refuse(409, 'integrate_deps_open', `the merge waits for ${open.map((d) => `${d.type} ${d.id.slice(0, 8)} (${d.status})`).join(', ')}`);
+    const waiting = open.map((d) => `${d.type} ${d.id.slice(0, 8)} (${d.status})`).join(', ');
+    return refuse(409, apiError('integrate_deps_open', `the merge waits for ${waiting}`, { waiting }));
   }
   for (const review of deps.filter((d) => d.type === 'review')) {
     const held = approvalRefusal(review, reviewSources(review.id), (id) => dbApi.listTasksByVerificationRoot(id));
-    if (held) return refuse(409, 'integrate_not_approved', held.reason);
+    if (held) return refuse(409, apiError('integrate_not_approved', held.reason, { reason: held.reason }));
   }
   const sources = mergeSourceBranches(task);
-  if (sources.length !== 1) {
-    return refuse(409, 'integrate_branch_unknown', sources.length === 0
-      ? 'no task branch found in the merge task\'s dependencies'
-      : `several branches to integrate (${sources.join(', ')}): integrate them one task at a time`);
+  if (sources.length === 0) {
+    return refuse(409, apiError('integrate_branch_unknown', 'no task branch found in the merge task\'s dependencies'));
+  }
+  if (sources.length > 1) {
+    const branches = sources.join(', ');
+    return refuse(409, apiError('integrate_branches_several', `several branches to integrate (${branches}): integrate them one task at a time`, { branches }));
   }
   const branch = sources[0]!;
   const base = task.base_branch ?? 'main';
@@ -110,15 +120,16 @@ async function integrate(stale: TaskRow, repo: string): Promise<IntegrateResult>
         + `Nothing moved in ${base}. Have a worker bring ${branch} up to date with ${base} (a code task on that branch), then integrate again.`;
       dbApi.updateTaskStatus(task.id, 'BLOCKED', { blockedReason: reason });
       console.warn(`[general-integrate] merge ${task.id} → BLOCKED: ${merged.reason}`);
-      return refuse(409, 'integrate_conflict', reason);
+      return refuse(409, apiError('integrate_conflict', reason, { branch, base, files: merged.files?.slice(0, 10).join(', ') ?? '' }));
     }
-    return refuse(409, 'integrate_git_failed', merged.reason);
+    return refuse(409, apiError('integrate_git_failed', merged.reason, { reason: merged.reason }));
   }
 
   const moved = await moveBranchCas({ repo, branch: base, oldSha: merged.baseSha, newSha: merged.mergeSha });
   if (!moved.ok) {
-    return refuse(409, moved.code === 'base_moved' ? 'integrate_base_moved' : moved.code === 'checkout_dirty' ? 'integrate_checkout_dirty' : 'integrate_git_failed',
-      moved.code === 'base_moved' ? `${base} moved during the integration: integrate again` : moved.reason);
+    if (moved.code === 'base_moved') return refuse(409, apiError('integrate_base_moved', `${base} moved during the integration: integrate again`, { base }));
+    if (moved.code === 'checkout_dirty') return refuse(409, apiError('integrate_checkout_dirty', moved.reason, { reason: moved.reason }));
+    return refuse(409, apiError('integrate_git_failed', moved.reason, { reason: moved.reason }));
   }
 
   // The merge guard proves what landed, as for a merger's close, in the chain's
@@ -128,7 +139,7 @@ async function integrate(stale: TaskRow, repo: string): Promise<IntegrateResult>
     const reason = `${base} now holds ${merged.mergeSha}, but the merge guard refuses to close: ${guard}`;
     dbApi.updateTaskStatus(task.id, 'BLOCKED', { blockedReason: reason });
     console.error(`[general-integrate] merge ${task.id}: ${reason}`);
-    return refuse(409, 'merge_not_proven', reason);
+    return refuse(409, apiError('merge_not_proven', reason, { detail: guard }));
   }
   dbApi.setTaskMergedSha(task.id, merged.mergeSha);
   const fresh = dbApi.getTask(task.id) ?? { ...task, merged_commit_sha: merged.mergeSha };

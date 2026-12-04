@@ -794,6 +794,18 @@
     "conflict_unresolved": "Some files are not resolved yet: {detail}",
     "conflict_outside_files": "The resolution changes more than the files in conflict: {detail}",
     "conflict_suggest_unavailable": "No agent can suggest a resolution without tools here: {detail}",
-    "conflict_suggest_failed": "The suggestion failed: {detail}"
+    "conflict_suggest_failed": "The suggestion failed: {detail}",
+    "task_not_general_merge": "This task is not a merge task waiting for the General.",
+    "integrate_no_repository": "This task has no repository to integrate in.",
+    "integrate_remote_not_yet": "This job lands through a pull request or an integration branch: the General integrates local task branches only for now.",
+    "integrate_deps_open": "The integration waits for: {waiting}.",
+    "integrate_not_approved": "The review does not approve the branch as it stands: {reason}",
+    "integrate_branch_unknown": "No task branch was found to integrate.",
+    "integrate_branches_several": "Several branches to integrate ({branches}): integrate them one task at a time.",
+    "integrate_conflict": "{branch} conflicts with {base} in {files}. Nothing moved; a worker has to bring the branch up to date first.",
+    "integrate_git_failed": "Git could not integrate the branch: {reason}",
+    "integrate_base_moved": "{base} moved during the integration: integrate again.",
+    "integrate_checkout_dirty": "The integration did not move the base: {reason}",
+    "integrate_failed": "The task branch could not be integrated."
   }
 }

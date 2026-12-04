@@ -1634,7 +1634,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     const auth = requireAuth(req, res);
     if (!auth) return;
     if (isMissionAuth(auth)) {
-      const mission = dbApi.getMission(auth.missionId!);
+      const mission = scopedDb(viewerFromRequest(req)).getMission(auth.missionId!);
       const general = mainAgentName();
       if (!mission || !general || mission.agent_name.toLowerCase() !== general.toLowerCase()) {
         forbidden(req, res, {
@@ -1653,9 +1653,9 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     if (!visible) { res.status(404).json(apiError('task_not_found', 'Task not found.')); return; }
     try {
       const result = await integrateTaskBranch(visible.id);
-      if (!result.ok) { res.status(result.status).json(apiError(result.code, result.reason)); return; }
+      if (!result.ok) { res.status(result.status).json(result.body); return; }
       auditRequest(req, 'task.integrate', `${visible.id} ${result.sha}`);
-      res.json({ task: dbApi.getTask(visible.id), sha: result.sha, base: result.base, branch: result.branch });
+      res.json({ task: scopedDb(viewerFromRequest(req)).getTask(visible.id), sha: result.sha, base: result.base, branch: result.branch });
     } catch (err) {
       // Not echoed: an unexpected failure may quote a path of this machine.
       console.error(`[kanban] integrating ${visible.id} failed: ${(err as Error).message}`);
