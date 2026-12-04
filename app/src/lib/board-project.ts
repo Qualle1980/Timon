@@ -33,9 +33,29 @@ export function boardFocus(view: string | null | undefined, params: Params | nul
 }
 
 /**
+ * Whether the widget sits on the `/general` board, and which project that
+ * board shows. `all` is distinct from "not on the board": with no `?focus=`
+ * the board's "All projects" choice must win over a widget's own remembered
+ * pick (the Tasks rail, Project TO DO, Pull requests).
+ */
+export type BoardScope =
+  | { kind: 'off' }
+  | { kind: 'all' }
+  | { kind: 'one'; project: string };
+
+export function boardScope(view: string | null | undefined, params: Params | null | undefined): BoardScope {
+  if (view !== BOARD_VIEW) return { kind: 'off' };
+  const focus = params?.get(FOCUS_PARAM)?.trim() || null;
+  return focus ? { kind: 'one', project: focus } : { kind: 'all' };
+}
+
+/**
  * What a widget shows: the chat's project beats the board's, which beats the
  * widget's own pick. `picked` is returned as it is, so a widget whose "all"
  * is a sentinel keeps it.
+ *
+ * Prefer `resolveBoardProject` when the board's "All projects" must suppress
+ * a widget's own pick.
  */
 export function effectiveProject<P>(
   chat: string | null | undefined,
@@ -43,6 +63,22 @@ export function effectiveProject<P>(
   picked: P,
 ): string | P {
   return chat || board || picked;
+}
+
+/**
+ * Project a board-aware widget shows. A chat with a project wins; on
+ * `/general` the board's focus (or "all") wins over the widget's own pick;
+ * elsewhere the pick stands.
+ */
+export function resolveBoardProject<P>(
+  chat: string | null | undefined,
+  scope: BoardScope,
+  picked: P,
+): string | P | null {
+  if (chat) return chat;
+  if (scope.kind === 'one') return scope.project;
+  if (scope.kind === 'all') return null;
+  return picked;
 }
 
 /** The address of the board focused on `slug`; the bare view for all projects. */
@@ -61,9 +97,16 @@ export function writeBoardFocus(storage: Pick<Storage, 'setItem' | 'removeItem'>
   } catch { /* private mode: the pick just isn't kept */ }
 }
 
-/** The board's project, on `/general` only; null everywhere else. */
+/** The board's project, on `/general` only; null everywhere else (and on `/general` with "All projects"). */
 export function useBoardProject(): string | null {
   const view = usePathname();
   const params = useSearchParams();
   return boardFocus(view, params);
+}
+
+/** Whether the widget is on `/general`, and which project that board shows. */
+export function useBoardScope(): BoardScope {
+  const view = usePathname();
+  const params = useSearchParams();
+  return boardScope(view, params);
 }
