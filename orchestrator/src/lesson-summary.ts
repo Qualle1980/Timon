@@ -12,7 +12,7 @@
  */
 import { backgroundCallDay } from './background-model-calls.js';
 import { db } from './db.js';
-import { ensureLessonPatternSchema } from './lesson-patterns.js';
+import { ensureLessonPatternSchema, patternsAwaitingWording } from './lesson-patterns.js';
 import { ensureLessonSchema } from './lessons.js';
 import { settingBool, settingInt } from './settings.js';
 
@@ -21,6 +21,17 @@ export type LessonRuleLine = {
   advice: string;
   count: number;
   lastSeen: number;
+};
+
+/** A model's wording for a pattern, waiting for the person to take it over (`lesson-patterns.ts`). */
+export type LessonWordingLine = {
+  id: string;
+  /** What tasks are shown today. */
+  current: string;
+  /** The model's wording, shown to no task yet. */
+  proposed: string;
+  count: number;
+  rule: boolean;
 };
 
 export type LessonSummary = {
@@ -34,6 +45,7 @@ export type LessonSummary = {
   failed: number;
   queued: number;
   recentRules: LessonRuleLine[];
+  awaitingWording: LessonWordingLine[];
 };
 
 function num(value: unknown): number {
@@ -79,6 +91,13 @@ export function lessonSummary(now: number = Date.now()): LessonSummary {
       advice: typeof row.advice === 'string' ? row.advice : '',
       count: num(row.occurrences),
       lastSeen: num(row.last_at),
+    })),
+    awaitingWording: patternsAwaitingWording(5).map((row) => ({
+      id: row.id,
+      current: row.advice,
+      proposed: row.model_advice ?? '',
+      count: num(row.occurrences),
+      rule: row.state === 'rule',
     })),
   };
 }

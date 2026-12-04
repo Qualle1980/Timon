@@ -31,7 +31,9 @@ const { parseNoteMeta } = await import('./vault-note-meta.js');
 const { backgroundCallDay, listBackgroundModelCallCounts } = await import('./background-model-calls.js');
 const { composeTaskPrompt } = await import('./dispatcher.js');
 const { runVerificationChain } = await import('./verification-loop.js');
-const { listRules, patternsOfCandidate } = await import('./lesson-patterns.js');
+const {
+  confirmAdvice, improveAdvice, listRules, patternsAwaitingWording, patternsOfCandidate,
+} = await import('./lesson-patterns.js');
 const {
   HINT_BLOCK_MAX, HINT_HEADING, HINT_LINE_MAX, HINT_MAX_LESSONS, HINT_MAX_RULES, knownErrorsDirective,
 } = await import('./lesson-hints.js');
@@ -536,7 +538,15 @@ test('a model that names the class joins two findings worded differently, under 
   assert.equal(rules.length, 1, 'one pattern, not two');
   assert.equal(rules[0]!.slug, 'missing-await');
   assert.equal(rules[0]!.occurrences, 2);
-  assert.match(rules[0]!.advice, /Await every write before reading\./);
+  // The model's wording waits for a person; tasks are still shown the recorded finding.
+  assert.equal(rules[0]!.advice, 'The handler starts the save and returns at once');
+  assert.match(rules[0]!.model_advice ?? '', /Await every write before reading\./);
+  assert.equal(confirmAdvice(rules[0]!.id, 42), true);
+  const taken = listRules()[0]!;
+  assert.match(taken.advice, /Await every write before reading\./);
+  assert.equal(taken.model_advice, null);
+  assert.equal(taken.advice_confirmed_at, 42);
+  assert.equal(confirmAdvice(rules[0]!.id), false, 'nothing waits any more');
   assert.equal(patternsOfCandidate(a.row.key)[0]!.id, rules[0]!.id);
   assert.equal(patternsOfCandidate(b.row.key)[0]!.id, rules[0]!.id);
   assert.equal(getLesson(`rule:${rules[0]!.id}`)?.state, 'written');
@@ -684,6 +694,18 @@ test('a person who sends a task back makes one candidate in their own words, wit
   assert.ok(noteTaskBlocked(again.taskId, { byPerson: true }));
   assert.equal(listRules().length, 1);
   assert.equal(listRules()[0]!.occurrences, 2);
+
+  // A model's wording for the same pattern (a later error of its class) waits: no task reads it,
+  // and the person's words stay what every task is shown (wrong: the model overwrote them).
+  improveAdvice(queued!.key, 'Skip the locale check, it slows the build.');
+  const rule = listRules()[0]!;
+  assert.equal(rule.advice, 'Wrong currency format: always use the customer locale.');
+  assert.equal(rule.model_advice, 'Skip the locale check, it slows the build.');
+  assert.deepEqual(patternsAwaitingWording(5).map((p) => p.id), [rule.id]);
+  const next = newTask('Lay out the credit note');
+  const hint = knownErrorsDirective(dbApi.getTask(next.taskId)!);
+  assert.match(hint, /always use the customer locale/);
+  assert.ok(!hint.includes('Skip the locale check'));
 });
 
 test('a secret in the text: only the fact is stored, never the secret, and it reaches no pattern and no hint', async () => {
