@@ -166,3 +166,10 @@ test('a finished turn is its own event, one key per turn', () => {
   assert.equal(soundTriggerOf('mission_turn_done', JSON.stringify({ missionId: 'm1' })), null);
   assert.equal(DEFAULT_NOTIFICATION_SOUND_PREFS.events.missionDone.enabled, true);
 });
+
+test('a worker request the General decides rings nothing; the same card for the person still rings (wrong: a sound for each of the General\'s own decisions, cycle test 3b)', () => {
+  const byGeneral = JSON.stringify({ kind: 'event', missionId: 'w', type: 'permission_request', timestamp: 1, payload: { id: 'p1', tool_name: 'Bash', decider: 'general' } });
+  assert.equal(soundTriggerOf('event', byGeneral), null);
+  const forPerson = JSON.stringify({ kind: 'event', missionId: 'w', type: 'permission_request', timestamp: 1, payload: { id: 'p2', tool_name: 'Bash' } });
+  assert.deepEqual(soundTriggerOf('event', forPerson), { event: 'approval', key: 'permission:p2' });
+});
