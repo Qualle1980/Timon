@@ -161,6 +161,7 @@
   "gitWidget": {
     "detached": "losgelöster HEAD",
     "noProject": "Dieser Agent hat kein Projekt: kein Repository anzuzeigen.",
+    "workProjects": {"label": "Projekt der Arbeit", "none": "Kein Projekt aus der Arbeit dieses Agenten"},
     "repos": {
       "label": "Repository",
       "root": "{name} (Stammverzeichnis)",

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  BOARD_FOCUS_KEY, boardFocus, effectiveProject, focusHref, readBoardFocus, writeBoardFocus,
+  BOARD_FOCUS_KEY, boardFocus, boardScope, effectiveProject, focusHref, readBoardFocus, resolveBoardProject, writeBoardFocus,
 } from './board-project';
 
 const params = (query: string) => new URLSearchParams(query);
@@ -16,6 +16,15 @@ test('the chat project beats the board project, which beats the widget\'s own pi
   assert.equal(effectiveProject(null, null, 'all'), 'all');
 });
 
+test('on /general, "All projects" suppresses the widget\'s own pick; a focus keeps it', () => {
+  assert.equal(resolveBoardProject('chat', { kind: 'all' }, 'picked'), 'chat');
+  assert.equal(resolveBoardProject(null, { kind: 'one', project: 'alpha' }, 'picked'), 'alpha');
+  assert.equal(resolveBoardProject(null, { kind: 'all' }, 'picked'), null);
+  assert.equal(resolveBoardProject(null, { kind: 'all' }, 'all'), null);
+  assert.equal(resolveBoardProject(null, { kind: 'off' }, 'picked'), 'picked');
+  assert.equal(resolveBoardProject(null, { kind: 'off' }, 'all'), 'all');
+});
+
 test('the board project is read from ?focus= on /general only', () => {
   assert.equal(boardFocus('/general', params('focus=alpha')), 'alpha');
   assert.equal(boardFocus('/general', params('focus=%20beta%20')), 'beta');
@@ -26,6 +35,13 @@ test('the board project is read from ?focus= on /general only', () => {
   for (const view of ['/', '/chat', '/agents', '/general/x', null]) {
     assert.equal(boardFocus(view, params('focus=alpha')), null, `outside /general (${view})`);
   }
+});
+
+test('boardScope tells "all projects" apart from off the board', () => {
+  assert.deepEqual(boardScope('/general', params('')), { kind: 'all' });
+  assert.deepEqual(boardScope('/general', params('focus=alpha')), { kind: 'one', project: 'alpha' });
+  assert.deepEqual(boardScope('/chat', params('focus=alpha')), { kind: 'off' });
+  assert.deepEqual(boardScope('/', null), { kind: 'off' });
 });
 
 test('the picker writes ?focus=, no parameter for all projects', () => {

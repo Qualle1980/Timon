@@ -805,6 +805,9 @@
     "integrate_git_failed": "Git konnte den Branch nicht zusammenführen: {reason}",
     "integrate_base_moved": "{base} hat sich während des Zusammenführens bewegt: bitte noch einmal zusammenführen.",
     "integrate_checkout_dirty": "Die Basis wurde nicht verschoben: {reason}",
-    "integrate_failed": "Der Task-Branch konnte nicht zusammengeführt werden."
+    "integrate_failed": "Der Task-Branch konnte nicht zusammengeführt werden.",
+    "submission_not_current_mission": "Ergebnis abgelehnt: Mission {mission} bearbeitet diese Aufgabe nicht mehr, jetzt ist es {current_mission}. Nur die aktuelle Mission reicht ihr Ergebnis ein.",
+    "mission_task_moved_on": "Diese Mission hält ihre Aufgabe nicht mehr: jetzt arbeitet Mission {current_mission} daran. Schick die Nachricht dorthin.",
+    "mission_result_submitted": "Diese Mission hat ihr Ergebnis schon eingereicht, es wartet auf die Übernahme. Sie nimmt keinen weiteren Auftrag an."
   }
 }

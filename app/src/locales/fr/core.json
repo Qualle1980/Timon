@@ -3009,6 +3009,7 @@
     "showJob": "Voir le chantier",
     "title": "Pull requests",
     "selectProject": "Projet",
+    "allProjects": "Tous les projets",
     "noProjectOption": "Projet…",
     "chooseProject": "Choisissez un projet pour voir ses pull requests.",
     "loading": "Chargement…",

@@ -294,7 +294,8 @@ function AgentTodosWidget() {
 }
 
 /** The client half of `@timon/git`: one widget per view of the project's
- *  repository, each read only once the conversation is on screen. */
+ *  repository, each read only once the conversation is on screen. When the
+ *  agent has no project, the panel resolves the workers' projects itself. */
 function gitWidget(Panel: typeof GitBranchesPanel) {
   return function GitWidget() {
     const chat = useContext(ChatRailContext);

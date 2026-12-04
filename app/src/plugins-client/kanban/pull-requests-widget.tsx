@@ -46,6 +46,9 @@ import {
   reviewBadge, shouldReadPulls, HIDDEN_PULLS_CHECK_MS, type PullActionId, type PullBranchWork, type PullRequestItem, type PullRequestList, type PullWork,
   type ReviewBadge,
 } from './pull-requests-model';
+import {
+  aggregatePullAnswers, projectsForPullAggregation, type AggregatedPull,
+} from './pull-requests-aggregate';
 import { diffLineKind, getLanding, type Landing } from './landing-api';
 import { DIFF_LINE_CLASS } from './landing-preview-dialog';
 import { JobDialog } from './job-dialog';
@@ -72,7 +75,7 @@ type Load =
   | { kind: 'idle' }
   | { kind: 'loading' }
   | { kind: 'error'; message: string }
-  | { kind: 'ready'; list: PullRequestList };
+  | { kind: 'ready'; list: PullRequestList; aggregated?: AggregatedPull[] };
 
 type Draft = { number: number; title: string; brief: string };
 
@@ -88,6 +91,7 @@ const projectPath = (slug: string) => `/api/ui/projects/${encodeURIComponent(slu
 export function PullRequestsWidget({ handle, className }: WidgetProps) {
   const project = useStackProject();
   const slug = project.slug;
+  const allProjects = project.all;
   const [load, setLoad] = useState<Load>({ kind: 'idle' });
   const [author, setAuthor] = useState<string | null>(null);
   const [preparing, setPreparing] = useState<number | null>(null);
@@ -97,9 +101,19 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
   const [job, setJob] = useState<Landing | null>(null);
   const { openTodo, todoModal } = useTodoOpener();
   const closeJob = useCallback(() => setJob(null), []);
-  const proposals = useForgeProposals(useMemo(() => (slug ? [slug] : []), [slug]));
+  /** Project of the pull request a dialog or gesture is about (aggregate mode). */
+  const [actionProject, setActionProject] = useState<string | null>(null);
+  const effectiveSlug = slug ?? actionProject;
+  const proposalSlugs = useMemo(() => {
+    if (slug) return [slug];
+    if (allProjects && load.kind === 'ready' && load.aggregated) {
+      return [...new Set(load.aggregated.map((p) => p.project))];
+    }
+    return [] as string[];
+  }, [slug, allProjects, load]);
+  const proposals = useForgeProposals(proposalSlugs);
   // A proposal waiting on a row, or a new comment a person writes on a pull request.
-  const [publishing, setPublishing] = useState<{ proposal?: ForgeProposal; proposalId?: string; target?: PublishTarget } | null>(null);
+  const [publishing, setPublishing] = useState<{ proposal?: ForgeProposal; proposalId?: string; target?: PublishTarget; project?: string } | null>(null);
   const [resolving, setResolving] = useState<PullRequestItem | null>(null);
   /** The branch gesture being prepared, so its row and its window show it and a second click waits. */
   const [branchBusy, setBranchBusy] = useState<{ number: number; work: PullBranchWork } | null>(null);
@@ -108,18 +122,17 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
   const [detail, setDetail] = useState<PullRequestItem | null>(null);
 
   /** Prepares a write on a pull request's branch and opens it in "Publish on GitHub". */
-  const prepareWrite = async (pull: PullRequestItem, work: PullBranchWork) => {
-    if (!slug) return;
+  const prepareWrite = async (pull: PullRequestItem, work: PullBranchWork, pullProject: string) => {
     const [step, failure] = work === 'updateBranch'
       ? [proposeBranchUpdate, t('pullRequests.updateBranchError')]
       : [proposeAskContributor, t('pullRequests.askContributorError')];
     setBranchBusy({ number: pull.number, work });
-    const out = await step(slug, pull.number);
+    const out = await step(pullProject, pull.number);
     setBranchBusy(null);
     if (!out.ok) { toast.error(failure, { description: out.message }); return; }
     proposals.reload();
     setDetail(null);
-    setPublishing({ proposal: out.value });
+    setPublishing({ proposal: out.value, project: pullProject });
   };
 
   const openJob = async (id: string) => {
@@ -129,18 +142,43 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
   };
 
   const reload = useCallback(async (quiet = false) => {
-    if (!slug) { setLoad({ kind: 'idle' }); return; }
+    if (!slug && !allProjects) { setLoad({ kind: 'idle' }); return; }
     if (!quiet) setLoad({ kind: 'loading' });
     try {
-      const res = await sharedGet(projectPath(slug));
+      if (allProjects) {
+        const pr = await sharedGet('/api/ui/projects');
+        const pj = (await pr.json().catch(() => ({}))) as { projects?: { slug: string }[] };
+        if (!pr.ok) { setLoad({ kind: 'error', message: apiErrorMessage(pj, { status: pr.status }) }); return; }
+        const slugs = projectsForPullAggregation((pj.projects ?? []).map((p) => p.slug));
+        const answers = await Promise.all(slugs.map(async (s) => {
+          try {
+            const res = await sharedGet(projectPath(s));
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) return { slug: s, list: null as PullRequestList | null, error: apiErrorMessage(json, { status: res.status }) };
+            const list = json as PullRequestList;
+            keepPullList(s, list);
+            return { slug: s, list };
+          } catch (err) {
+            return { slug: s, list: null as PullRequestList | null, error: (err as Error).message };
+          }
+        }));
+        const aggregated = aggregatePullAnswers(answers);
+        setLoad({
+          kind: 'ready',
+          list: { repo: '', pulls: aggregated },
+          aggregated,
+        });
+        return;
+      }
+      const res = await sharedGet(projectPath(slug!));
       const json = await res.json().catch(() => ({}));
       if (!res.ok) { setLoad({ kind: 'error', message: apiErrorMessage(json, { status: res.status }) }); return; }
-      keepPullList(slug, json as PullRequestList);
+      keepPullList(slug!, json as PullRequestList);
       setLoad({ kind: 'ready', list: json as PullRequestList });
     } catch (err) {
       setLoad({ kind: 'error', message: (err as Error).message });
     }
-  }, [slug]);
+  }, [slug, allProjects]);
 
   // The list comes from `gh` on the daemon's side. Behind another tab of the
   // Git stack (kept mounted for its count), a list read less than a minute
@@ -150,10 +188,15 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
   frontNow.current = front;
   useEffect(() => {
     setAuthor(null);
-    const known = slug ? lastPullList(slug) : undefined;
+    setActionProject(null);
+    const known = slug && !allProjects ? lastPullList(slug) : undefined;
     if (known) setLoad({ kind: 'ready', list: known.list });
-    if (shouldReadPulls(frontNow.current, known?.at ?? null, Date.now())) void reload(!!known);
-  }, [reload, slug]);
+    if (slug || allProjects) {
+      if (shouldReadPulls(frontNow.current, known?.at ?? null, Date.now())) void reload(!!known);
+    } else {
+      setLoad({ kind: 'idle' });
+    }
+  }, [reload, slug, allProjects]);
   // Brought to the front: read again, behind what it already shows.
   const wasFront = useRef(front);
   useEffect(() => {
@@ -163,24 +206,27 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
   // Left behind, its count is kept no older than the freshness above: the
   // list is read again once the last one, this tab's or another's, has aged.
   useEffect(() => {
-    if (front || !slug) return;
+    if (front || (!slug && !allProjects)) return;
     const timer = setInterval(() => {
-      if (shouldReadPulls(false, lastPullList(slug)?.at ?? null, Date.now())) void reload(true);
+      const at = slug && !allProjects ? lastPullList(slug)?.at ?? null : null;
+      if (shouldReadPulls(false, at, Date.now())) void reload(true);
     }, HIDDEN_PULLS_CHECK_MS);
     return () => clearInterval(timer);
-  }, [front, slug, reload]);
+  }, [front, slug, allProjects, reload]);
 
   // Its checks and its landing do not change the list of open pull requests.
   useLandingChanges(() => { void reload(true); }, useCallback(
-    (change: LandingChange) => change.project === slug && change.changed.some((c) => c === 'state' || c === 'pull_request'),
-    [slug],
-  ), slug);
+    (change: LandingChange) => (allProjects || change.project === slug)
+      && change.changed.some((c) => c === 'state' || c === 'pull_request'),
+    [slug, allProjects],
+  ), allProjects ? null : slug);
   useLandingFallbackPoll(() => { if (frontNow.current) void reload(true); });
   // Turned to pull requests from the shortcut below: the list exists from now on.
-  useEffect(() => (slug ? onIntegrationChanged(slug, () => { void reload(); }) : undefined), [slug, reload]);
-  const landingMode = useLandingMode(slug);
+  useEffect(() => (slug && !allProjects ? onIntegrationChanged(slug, () => { void reload(); }) : undefined), [slug, allProjects, reload]);
+  const landingMode = useLandingMode(allProjects ? null : slug);
 
-  const pulls = load.kind === 'ready' ? load.list.pulls : [];
+  const aggregated = load.kind === 'ready' ? load.aggregated : undefined;
+  const pulls = load.kind === 'ready' ? (aggregated ?? load.list.pulls) : [];
   const running = anyReviewRunning(pulls);
   useEffect(() => {
     if (!running || !front) return;
@@ -193,18 +239,30 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
   // In the Git stack the count sits on the tab ("PR 3"); alone, by the title.
   const countOnTab = useWidgetCount(load.kind === 'ready' ? shown.length : null);
   // A publication waiting on one of the pull requests: a dot on the tab, the chip on its row.
-  const repo = load.kind === 'ready' ? load.list.repo : null;
-  const waiting = useMemo(
-    () => (repo ? waitingCount(pulls.map((pull) => proposalsForPull(proposals.pending, repo, pull))) : 0),
-    [repo, pulls, proposals.pending],
-  );
+  const repo = load.kind === 'ready' && !aggregated ? load.list.repo : null;
+  const waiting = useMemo(() => {
+    if (aggregated) {
+      return waitingCount(aggregated.map((pull) => (
+        pull.repo ? proposalsForPull(proposals.pending, pull.repo, pull) : []
+      )));
+    }
+    return repo ? waitingCount(pulls.map((pull) => proposalsForPull(proposals.pending, repo, pull))) : 0;
+  }, [repo, pulls, proposals.pending, aggregated]);
   useWidgetAttention(waiting > 0 ? t('forgePublish.tabWaiting', { count: waiting }) : null);
 
+  const projectOf = (pull: PullRequestItem): string | null => {
+    if (slug) return slug;
+    const tagged = pull as AggregatedPull;
+    return typeof tagged.project === 'string' ? tagged.project : actionProject;
+  };
+
   const prepare = async (pull: PullRequestItem) => {
-    if (!slug) return;
+    const pullProject = projectOf(pull);
+    if (!pullProject) return;
+    setActionProject(pullProject);
     setPreparing(pull.number);
     try {
-      const res = await fetch(`${projectPath(slug)}/${pull.number}/review`, {
+      const res = await fetch(`${projectPath(pullProject)}/${pull.number}/review`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
       });
       const json = await res.json().catch(() => ({})) as { brief?: string };
@@ -215,7 +273,7 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
       setDiff({ number: pull.number, kind: 'loading' });
       setDetail(null);
       setDraft({ number: pull.number, title: pull.title, brief: json.brief });
-      void readDiff(slug, pull.number);
+      void readDiff(pullProject, pull.number);
     } catch (err) {
       toast.error(t('pullRequests.briefError'), { description: (err as Error).message });
     } finally {
@@ -254,21 +312,37 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
   const run = (pull: PullRequestItem, id: PullActionId) => {
     // A gesture that opens its dialog at once closes the window first; one
     // prepared by the daemon closes it once ready, its button spinning meanwhile.
+    const pullProject = projectOf(pull);
     const opens = (fn: () => void) => { setDetail(null); fn(); };
     switch (id) {
       case 'review': void prepare(pull); return;
-      case 'updateBranch': case 'askContributor': void prepareWrite(pull, id); return;
-      case 'report': opens(() => setReport(pull)); return;
-      case 'resolveConflict': opens(() => setResolving(pull)); return;
-      case 'comment':
-        opens(() => setPublishing({ target: { type: 'pull', number: pull.number, url: pull.url, repo } }));
+      case 'updateBranch': case 'askContributor':
+        if (pullProject) void prepareWrite(pull, id, pullProject);
         return;
+      case 'report': opens(() => setReport(pull)); return;
+      case 'resolveConflict':
+        if (pullProject) setActionProject(pullProject);
+        opens(() => setResolving(pull));
+        return;
+      case 'comment': {
+        const rowRepo = (pull as AggregatedPull).repo ?? repo;
+        if (pullProject) setActionProject(pullProject);
+        opens(() => setPublishing({
+          target: { type: 'pull', number: pull.number, url: pull.url, repo: rowRepo },
+          project: pullProject ?? undefined,
+        }));
+        return;
+      }
       case 'forge': window.open(pull.url, '_blank', 'noopener,noreferrer'); return;
     }
   };
 
   const projectPicker = (
-    <StackProjectPicker project={project} none={t('pullRequests.noProjectOption')} label={t('pullRequests.selectProject')} />
+    <StackProjectPicker
+      project={project}
+      none={allProjects ? t('pullRequests.allProjects') : t('pullRequests.noProjectOption')}
+      label={t('pullRequests.selectProject')}
+    />
   );
 
   const authorFilter = authors.length > 1 ? (
@@ -292,9 +366,9 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
       bodyClassName="px-1.5 pb-3 pt-1"
       actions={<>{authorFilter}{projectPicker}{handle}</>}
     >
-      {!slug ? (
+      {!slug && !allProjects ? (
         <Empty text={t('pullRequests.chooseProject')} />
-      ) : landsLocally(landingMode) ? (
+      ) : !allProjects && slug && landsLocally(landingMode) ? (
         <LocalLandingEmpty project={slug} />
       ) : load.kind === 'loading' || load.kind === 'idle' ? (
         <Empty text={t('pullRequests.loading')} />
@@ -304,15 +378,19 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
         <Empty text={author ? t('pullRequests.emptyAuthor') : t('pullRequests.empty')} />
       ) : (
         <ul className="flex flex-col gap-1">
-          {shown.map((pull) => (
+          {shown.map((pull) => {
+            const pullProject = projectOf(pull);
+            const rowRepo = (pull as AggregatedPull).repo ?? repo;
+            return (
             <PullRow
-              key={pull.number}
+              key={aggregated ? `${pullProject}:${pull.number}` : pull.number}
               pull={pull}
+              projectLabel={aggregated ? pullProject : null}
               preparing={preparing === pull.number}
               branchBusy={branchBusy?.number === pull.number}
-              proposals={load.kind === 'ready' ? proposalsForPull(proposals.pending, load.list.repo, pull) : []}
-              onOpenProposal={(proposal) => setPublishing({ proposal })}
-              onOpen={() => setDetail(pull)}
+              proposals={rowRepo ? proposalsForPull(proposals.pending, rowRepo, pull) : []}
+              onOpenProposal={(proposal) => setPublishing({ proposal, project: pullProject ?? undefined })}
+              onOpen={() => { if (pullProject) setActionProject(pullProject); setDetail(pull); }}
               onReview={() => void prepare(pull)}
               menu={(
                 <PullMenuItems
@@ -325,15 +403,16 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
                 />
               )}
             />
-          ))}
+            );
+          })}
         </ul>
       )}
 
-      {detail && slug && (
+      {detail && (slug || actionProject) && (
         <PullRequestDialog
           key={detail.number}
-          project={slug}
-          repo={repo}
+          project={(slug || actionProject)!}
+          repo={(detail as AggregatedPull).repo ?? repo}
           pull={detail}
           onClose={() => setDetail(null)}
           onOpenJob={(id) => { setDetail(null); void openJob(id); }}
@@ -372,10 +451,10 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
 
       {job && <JobDialog landing={job} onClose={closeJob} openTodo={openTodo} />}
       {todoModal}
-      {publishing && slug && (
+      {publishing && (publishing.project || effectiveSlug) && (
         <PublishDialog
           key={publishing.proposal?.id ?? publishing.proposalId ?? `new:${publishing.target?.number}`}
-          project={slug}
+          project={(publishing.project || effectiveSlug)!}
           {...(publishing.proposal ? { proposal: publishing.proposal } : {})}
           {...(publishing.proposalId ? { proposalId: publishing.proposalId } : {})}
           {...(publishing.target ? { target: publishing.target } : {})}
@@ -385,17 +464,17 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
         />
       )}
 
-      {resolving && slug && (
+      {resolving && effectiveSlug && (
         <ConflictDialog
           key={resolving.number}
-          project={slug}
+          project={effectiveSlug}
           pull={{ number: resolving.number, title: resolving.title }}
           onClose={() => { setResolving(null); proposals.reload(); }}
           onPublish={(proposalId) => {
             // Two dialogs do not stack: the conflict closes before its publication opens.
             setResolving(null);
             proposals.reload();
-            setPublishing({ proposalId });
+            setPublishing({ proposalId, project: effectiveSlug });
           }}
         />
       )}
@@ -501,7 +580,7 @@ function PullMenuItems({ pull, actions, onRun, onOpenJob, onOpenTodo }: {
 const keepInside = (e: { stopPropagation: () => void }) => { e.stopPropagation(); };
 
 function PullRow({
-  pull, preparing, proposals, branchBusy, onOpen, onReview, onOpenProposal, menu,
+  pull, preparing, proposals, branchBusy, onOpen, onReview, onOpenProposal, menu, projectLabel,
 }: {
   pull: PullRequestItem;
   preparing: boolean;
@@ -511,18 +590,24 @@ function PullRow({
   onReview: () => void;
   onOpenProposal: (proposal: ForgeProposal) => void;
   menu: ReactNode;
+  /** When listing every project, the project name on the row. */
+  projectLabel?: string | null;
 }) {
   const chip = branchChip(pull);
   const lock = branchLock(pull);
   const badge = reviewBadge(pull);
   const running = badge?.kind === 'running';
-  const meta = [`#${pull.number}`, pull.author ?? t('pullRequests.deletedAuthor')];
+  const meta = [
+    ...(projectLabel ? [projectLabel] : []),
+    `#${pull.number}`,
+    pull.author ?? t('pullRequests.deletedAuthor'),
+  ];
   if (pull.isDraft) meta.push(t('pullRequests.draft'));
   return (
     // The row opens the window through one real button, its title, whose
     // `::after` covers the whole row: the chip and the buttons beside it are
     // its siblings, raised above that cover, never controls nested inside it.
-    <li data-pull-row={pull.number} className="group/pull relative flex items-center gap-1 rounded-lg bg-muted/30 py-2 pl-2.5 pr-1 transition-colors hover:bg-muted/50 has-[[data-pull-open]:focus-visible]:bg-muted/50 has-[[data-pull-open]:focus-visible]:ring-2 has-[[data-pull-open]:focus-visible]:ring-ring">
+    <li data-pull-row={pull.number} data-pull-project={projectLabel ?? undefined} className="group/pull relative flex items-center gap-1 rounded-lg bg-muted/30 py-2 pl-2.5 pr-1 transition-colors hover:bg-muted/50 has-[[data-pull-open]:focus-visible]:bg-muted/50 has-[[data-pull-open]:focus-visible]:ring-2 has-[[data-pull-open]:focus-visible]:ring-ring">
       <div className="min-w-0 flex-1">
         <button
           type="button"

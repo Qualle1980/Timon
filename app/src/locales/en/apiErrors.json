@@ -806,6 +806,9 @@
     "integrate_git_failed": "Git could not integrate the branch: {reason}",
     "integrate_base_moved": "{base} moved during the integration: integrate again.",
     "integrate_checkout_dirty": "The integration did not move the base: {reason}",
-    "integrate_failed": "The task branch could not be integrated."
+    "integrate_failed": "The task branch could not be integrated.",
+    "submission_not_current_mission": "Result refused: mission {mission} is not the one working on this task now ({current_mission}). Only the current mission submits its result.",
+    "mission_task_moved_on": "This mission no longer holds its task: mission {current_mission} works on it now. Send the message there.",
+    "mission_result_submitted": "This mission already submitted its result, which is waiting to land. It takes no further turn."
   }
 }

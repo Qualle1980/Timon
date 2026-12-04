@@ -3395,6 +3395,7 @@
     "showJob": "Job anzeigen",
     "title": "Pull Requests",
     "selectProject": "Projekt",
+    "allProjects": "Alle Projekte",
     "noProjectOption": "Projekt…",
     "chooseProject": "Wähle ein Projekt, um seine Pull Requests zu sehen.",
     "loading": "Wird geladen…",

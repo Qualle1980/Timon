@@ -44,6 +44,7 @@
   "gitWidget": {
     "detached": "HEAD détaché",
     "noProject": "Cet agent n’a pas de projet : aucun dépôt à afficher.",
+    "workProjects": {"label": "Projet du travail", "none": "Aucun projet issu du travail de cet agent"},
     "repos": {"label": "Dépôt", "root": "{name} (racine)", "otherToPush": "{name} : {count} à pousser"},
     "status": {"toPush": "{count} à pousser", "unpublished": "non publiée", "noRemote": "aucun remote", "synced": "à jour", "unknown": "compte inconnu", "changes": "{count, plural, one {# modification non commitée} other {# modifications non commitées}}"},
     "branches": {"workingTree": "Copie de travail", "title": "Branches", "worktree": "worktree", "localOnly": "locale seulement", "localOnlyTitle": "Jamais poussée : ces commits n’existent que sur ce disque.", "checkout": "Passer sur {branch}", "switched": "Passé sur {branch}"},

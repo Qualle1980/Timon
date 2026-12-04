@@ -495,16 +495,42 @@ export function mergedShaSubmits(task: TaskRow): boolean {
 const FULL_SHA_RE = /^[0-9a-f]{40}$/i;
 
 /**
+ * The mission a submission comes from. A mission-bound token is its mission
+ * and cannot be spoofed, so it wins; otherwise the `X-TIMON-Mission` header
+ * the CLI sends from inside a mission. A person's request has none.
+ */
+function submittingMissionOf(req: express.Request): string | null {
+  const auth = req.auth;
+  if (auth?.kind === 'api-token' && auth.missionId) return auth.missionId;
+  if (isPersonAuth(auth)) return null;
+  return req.header('X-TIMON-Mission')?.trim() || null;
+}
+
+/**
  * Records the submission and answers 202: the task stays IN_PROGRESS and no
  * merged sha is written until `landing-pump.ts` has landed it. The mission is
  * done, so it is stopped like a closed one; the pump starts at once.
+ *
+ * Only the mission the landing row was opened for may submit: the pump reads
+ * the bundle from that mission's slot, so a sha from an older mission of the
+ * same task would be checked against another task's bundle (sha_mismatch).
  */
-function answerSubmission(res: express.Response, task: TaskRow, sha: string): void {
+function answerSubmission(req: express.Request, res: express.Response, task: TaskRow, sha: string): void {
   if (!FULL_SHA_RE.test(sha)) {
     res.status(400).json(apiError('sha_invalid', 'a fenced task submits the full sha of its result (40 hex chars)'));
     return;
   }
-  const submitted = submitResult(task.id, sha.toLowerCase());
+  const caller = submittingMissionOf(req);
+  const rowMission = landingOf(task.id)?.mission_id ?? null;
+  if (caller && rowMission && caller !== rowMission) {
+    res.status(409).json(apiError(
+      'submission_not_current_mission',
+      `mission ${caller.slice(0, 8)} is not the current mission of task ${task.id.slice(0, 8)} (${rowMission.slice(0, 8)}): only the current mission submits its result`,
+      { mission: caller, current_mission: rowMission },
+    ));
+    return;
+  }
+  const submitted = submitResult(task.id, sha.toLowerCase(), caller ?? undefined);
   if (!submitted?.result_sha) {
     res.status(409).json(apiError('task_invalid', 'this task has no open landing to submit to'));
     return;
@@ -1520,7 +1546,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         res.status(400).json(apiError('sha_invalid', 'merged_sha must be 7-40 hex chars'));
         return;
       }
-      if (mergedShaSubmits(task)) { answerSubmission(res, task, body.merged_sha); return; }
+      if (mergedShaSubmits(task)) { answerSubmission(req, res, task, body.merged_sha); return; }
       const shaRefusal = mergedShaRefusal(task, body.merged_sha);
       if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha: body.merged_sha, base: task.base_branch ?? '' })); return; }
     }
@@ -1805,7 +1831,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         return;
       }
       // A submission writes nothing else of the body: the task stays as it is until it lands.
-      if (mergedShaSubmits(task)) { answerSubmission(res, task, sha); return; }
+      if (mergedShaSubmits(task)) { answerSubmission(req, res, task, sha); return; }
       const shaRefusal = mergedShaRefusal(task, sha);
       if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha, base: task.base_branch ?? '' })); return; }
     }
