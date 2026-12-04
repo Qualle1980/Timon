@@ -134,23 +134,56 @@ function errCode(error: unknown): string {
   return (error as NodeJS.ErrnoException).code ?? 'error';
 }
 
+/** One ref a bundle holds, as `git bundle list-heads` names it. */
+export type BundleHead = { sha: string; ref: string };
+
 /**
- * `git bundle create <inDir>/base.bundle <baseRef>` in the user's repository.
- * The SHA is read back from the bundle written, so a ref that moves meanwhile
- * cannot make the two disagree.
+ * The full ref names git may have written for `name` in a bundle, most likely
+ * first: `git bundle create` records the ref the short name resolves to.
  */
-export async function createBaseBundle(options: { repo: string; baseRef: string; inDir: string; missionId: string }): Promise<{ path: string; baseSha: string }> {
+function bundleNames(name: string): string[] {
+  return name.startsWith('refs/') ? [name] : [`refs/heads/${name}`, `refs/tags/${name}`, `refs/remotes/${name}`, name];
+}
+
+function findHead(heads: readonly BundleHead[], name: string): BundleHead | undefined {
+  for (const full of bundleNames(name)) {
+    const head = heads.find((h) => h.ref === full);
+    if (head) return head;
+  }
+  return undefined;
+}
+
+/**
+ * `git bundle create <inDir>/base.bundle <baseRef> [<alsoRef>]` in the user's
+ * repository. The SHA is read back from the bundle written, so a ref that
+ * moves meanwhile cannot make the two disagree.
+ *
+ * `alsoRef` rides along read-only: a code task clones its own branch
+ * (`baseRef`) and also needs the project's base as it is now, to bring its
+ * branch up to date after a conflict (live test F8, 04/12/2026: "there is no
+ * ref main" in the bundle). `carried` is that ref as the bundle holds it.
+ */
+export async function createBaseBundle(options: { repo: string; baseRef: string; inDir: string; missionId: string; alsoRef?: string | null }): Promise<{ path: string; baseSha: string; carried: BundleHead | null }> {
   const { repo, baseRef, inDir, missionId } = options;
   if (!validMissionId(missionId)) throw new Error(`base bundle refused: bad mission id "${missionId}"`);
   if (!baseRef || baseRef.startsWith('-') || /\s/.test(baseRef)) throw new Error(`base bundle refused: bad base ref "${baseRef}"`);
+  const alsoRef = options.alsoRef && options.alsoRef !== baseRef ? options.alsoRef : null;
+  if (alsoRef !== null && (alsoRef.startsWith('-') || /\s/.test(alsoRef))) throw new Error(`base bundle refused: bad carried ref "${alsoRef}"`);
   await mkdir(inDir, { recursive: true });
   const path = join(resolve(inDir), 'base.bundle');
-  const created = await repoGit(['bundle', 'create', '-q', path, baseRef], repo);
+  const created = await repoGit(['bundle', 'create', '-q', path, baseRef, ...(alsoRef ? [alsoRef] : [])], repo);
   if (created.code !== 0) throw new Error(`base bundle failed: ${firstLine(created.stderr)}`);
-  const heads = await repoGit(['bundle', 'list-heads', path], repo);
-  const baseSha = heads.code === 0 ? heads.stdout.trim().split(/\s+/)[0] ?? '' : '';
-  if (!SHA.test(baseSha)) throw new Error(`base bundle failed: no head in the bundle (${firstLine(heads.stderr)})`);
-  return { path, baseSha };
+  const listed = await repoGit(['bundle', 'list-heads', path], repo);
+  const heads: BundleHead[] = listed.code !== 0 ? [] : listed.stdout.split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([sha, ref]) => sha !== undefined && SHA.test(sha) && !!ref)
+    .map(([sha, ref]) => ({ sha: sha!, ref: ref! }));
+  // Alone in the bundle, the base is its only head, whatever git named it.
+  const base = alsoRef === null ? heads[0] : findHead(heads, baseRef);
+  if (!base) throw new Error(`base bundle failed: no head of ${baseRef} in the bundle (${firstLine(listed.stderr)})`);
+  const carried = alsoRef === null ? null : findHead(heads, alsoRef) ?? null;
+  if (alsoRef !== null && !carried) throw new Error(`base bundle failed: no head of ${alsoRef} in the bundle`);
+  return { path, baseSha: base.sha, carried };
 }
 
 /**

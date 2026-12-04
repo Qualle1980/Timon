@@ -97,6 +97,49 @@ test('ensureTaskBranch makes timon/task/<id> at the base, the bundle of it clone
   assert.equal(git(f.repo, 'rev-parse', 'main'), f.a);
 });
 
+test('a code task\'s bundle carries the base too: the clone is on the task branch, origin/main is the current base and merges in (catches: live test F8, "there is no ref main")', { skip: !hasGit }, async () => {
+  const f = fixture();
+  const branch = 'timon/task/2222-bbbb';
+  await ensureTaskBranch({ repo: f.repo, branch, baseRef: 'main' });
+  // The task branch and main diverge on the same file: the conflict the General hit.
+  git(f.repo, 'checkout', '-q', branch);
+  const start = commit(f.repo, 'c.txt', 'task\n', 'T');
+  git(f.repo, 'checkout', '-q', 'main');
+  const mainNow = commit(f.repo, 'c.txt', 'main\n', 'M');
+
+  const inDir = join(f.dir, 'slot', 'in');
+  const out = await createBaseBundle({ repo: f.repo, baseRef: branch, inDir, missionId: f.opts.missionId, alsoRef: 'main' });
+  assert.equal(out.baseSha, start, 'the base the landing checks is the task branch, not main');
+  assert.deepEqual(out.carried, { sha: mainNow, ref: 'refs/heads/main' });
+  const heads = git(f.repo, 'bundle', 'list-heads', out.path).split(/\r?\n/).map((l) => l.trim()).sort();
+  assert.deepEqual(heads, [`${mainNow} refs/heads/main`, `${start} refs/heads/${branch}`].sort());
+
+  const clone = join(f.dir, 'clone-carried');
+  git(f.dir, 'clone', '-q', '--branch', branch, out.path, clone);
+  assert.equal(git(clone, 'rev-parse', '--abbrev-ref', 'HEAD'), branch);
+  assert.equal(git(clone, 'rev-parse', 'origin/main'), mainNow);
+  const merge = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'merge', '-q', 'origin/main'], { cwd: clone, encoding: 'utf8' });
+  assert.notEqual(merge.status, 0, 'the conflict shows up in the worker copy');
+  writeFileSync(join(clone, 'c.txt'), 'task and main\n');
+  git(clone, 'add', 'c.txt');
+  git(clone, 'commit', '-q', '--no-edit');
+  const result = git(clone, 'rev-parse', 'HEAD');
+  git(clone, 'merge-base', '--is-ancestor', start, result);
+  git(clone, 'merge-base', '--is-ancestor', mainNow, result);
+  assert.equal(git(f.repo, 'rev-parse', 'main'), mainNow, 'the user\'s main is untouched');
+});
+
+test('createBaseBundle without a carried ref keeps one head, and refuses a carried ref that is no ref (catches: a bundle of the wrong ref)', { skip: !hasGit }, async () => {
+  const f = fixture();
+  const inDir = join(f.dir, 'slot', 'in');
+  const same = await createBaseBundle({ repo: f.repo, baseRef: 'main', inDir, missionId: f.opts.missionId, alsoRef: 'main' });
+  assert.equal(same.baseSha, f.a);
+  assert.equal(same.carried, null);
+  assert.equal(git(f.repo, 'bundle', 'list-heads', same.path).split(/\r?\n/).length, 1);
+  await assert.rejects(createBaseBundle({ repo: f.repo, baseRef: 'feature', inDir, missionId: f.opts.missionId, alsoRef: '--all' }), /bad carried ref/);
+  await assert.rejects(createBaseBundle({ repo: f.repo, baseRef: 'feature', inDir, missionId: f.opts.missionId, alsoRef: 'nope' }), /base bundle failed/);
+});
+
 test('ensureTaskBranch leaves an existing task branch where it is (catches: a repair round reset onto the base)', { skip: !hasGit }, async () => {
   const f = fixture();
   const branch = 'timon/task/2222-bbbb';

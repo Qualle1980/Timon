@@ -734,7 +734,9 @@ async function prepareFencedTaskStart(task: TaskRow): Promise<FencedStart | 'non
     await ensureTaskBranch({ repo: cfg.cwd, branch: taskBranch, baseRef: base });
     if (!task.base_branch) dbApi.setTaskBaseBranch(task.id, base);
     if (task.branch_name !== taskBranch) dbApi.setTaskBranch(task.id, taskBranch);
-    return await prepareFencedStart(task, cfg.cwd, taskBranch);
+    // The base rides along read-only: a worker bringing its branch up to date
+    // after a conflict needs it in its copy (live test F8, 04/12/2026).
+    return await prepareFencedStart(task, cfg.cwd, taskBranch, { carryBase: base });
   } catch (err) {
     cause = (err as Error).message.slice(0, 300);
   }
@@ -1938,7 +1940,7 @@ async function dispatch(): Promise<void> {
         brief,
         attachments,
         fenced
-          ? pipelineDirective(task, undefined) + fencedDirective(fenced.worktree.base, fenced.baseSha)
+          ? pipelineDirective(task, undefined) + fencedDirective(fenced.worktree.base, fenced.baseSha, fenced.carried)
           : pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
             worktreeDirective(task, wt, activeBranch, reviewBind?.sha),
         // Last, after everything the task itself says: the errors recorded before, then the
