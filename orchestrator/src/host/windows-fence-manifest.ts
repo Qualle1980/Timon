@@ -222,20 +222,41 @@ export const TASK_OPERATOR_MARKER = '__OPERATOR_SID__';
 /** Replaced by the provision script with the folder of the broker policies (ends with a backslash). */
 export const TASK_POLICY_MARKER = '__POLICY_DIR__';
 
+/**
+ * Delay between the operator's logon and the start of a slot's broker.
+ *
+ * Every slot task stores a password, and all of them fire on the same logon.
+ * Task Scheduler then fetches the stored credentials of several tasks at once,
+ * and that parallel fetch sporadically fails: one task is silently skipped
+ * (no logon attempt, event 101 ERROR_LOGON_FAILURE in the task history), and
+ * RestartOnFailure never sees it because nothing ran. Observed 2026-12-04:
+ * w1 missing after a cold boot while w2, w3 and wg started. Microsoft's
+ * documented workaround is a distinct delay per task, so no two fetch at once.
+ */
+export function slotStartDelay(slot: WorkerSlotId): string {
+  if (slot === GENERAL_SLOT_ID) return 'PT0S';
+  const position = (WORKER_SLOT_IDS as readonly string[]).indexOf(slot);
+  if (position < 0) throw new Error(`unknown fence slot ${slot}`);
+  return `PT${(position + 1) * 15}S`;
+}
+
 /** Minimal task XML the provision plan registers per slot (Password, GUI program). */
 export function renderSlotTaskXml(opts: {
   readonly account: string;
   readonly operatorSid: string;
   readonly program: string;
   readonly arguments?: string;
+  /** ISO 8601 duration between logon and start, see {@link slotStartDelay}. */
+  readonly startDelay?: string;
 }): string {
   const args = opts.arguments ?? 'broker --slot-account';
+  const delay = opts.startDelay && opts.startDelay !== 'PT0S' ? `\n      <Delay>${opts.startDelay}</Delay>` : '';
   return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
-      <UserId>${opts.operatorSid}</UserId>
+      <UserId>${opts.operatorSid}</UserId>${delay}
     </LogonTrigger>
   </Triggers>
   <Principals>
@@ -400,6 +421,7 @@ export function planProvision(config: ProvisionConfig, facts: ProvisionFacts): P
       operatorSid: operatorSid.startsWith('S-') ? operatorSid : TASK_OPERATOR_MARKER,
       program: launcherPath,
       arguments: `broker --policy "${TASK_POLICY_MARKER}${slot}.policy"`,
+      startDelay: slotStartDelay(slot),
     });
     const shape = slotTaskMeetsFenceShape(taskXml);
     if (!shape.ok) throw new Error(`plan task XML for ${slot} is invalid: ${shape.reason}`);
