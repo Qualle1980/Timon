@@ -58,6 +58,7 @@ function errorBody(code: LearnedSkillErrorCode, message: string): ApiErrorBody {
     case 'lessons_skill_digest_mismatch': return apiError('lessons_skill_digest_mismatch', message);
     case 'lessons_skill_forbidden_metadata': return apiError('lessons_skill_forbidden_metadata', message);
     case 'lessons_skill_invalid': return apiError('lessons_skill_invalid', message);
+    case 'lessons_skill_limit': return apiError('lessons_skill_limit', message);
   }
 }
 

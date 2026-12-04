@@ -11,6 +11,7 @@
     "lessons_skill_invalid": "Une compétence apprise demande un texte de 16 000 caractères au plus, et l'approuver demande l'empreinte du texte lu.",
     "lessons_skill_forbidden_metadata": "Une compétence apprise n'est qu'un guide : ni en-tête, ni allowed-tools, ni commande lancée au chargement.",
     "lessons_skill_digest_mismatch": "Le texte de cette compétence apprise a changé depuis votre lecture. Relisez-le, puis approuvez ce que vous avez lu.",
+    "lessons_skill_limit": "Cinq compétences apprises au plus peuvent être actives à la fois. Retirez d'abord une approbation, puis approuvez celle-ci.",
     "archive_person_only": "Seule une personne connectée peut archiver une mission. L'archive appartient à ce compte.",
     "archive_body_invalid": "Cette requête attend un corps vide.",
     "briefing_failed": "Le briefing n'a pas pu être fait.",
