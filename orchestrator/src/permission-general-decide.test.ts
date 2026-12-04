@@ -68,6 +68,9 @@ test('a worker request goes to its General, not to the person (Wrong: every Bash
   const row = dbApi.listMessagesForMission(general, 50).find((m) => m.to_mission === general)!;
   assert.equal(callsForTurn(row), true, 'the message wakes the General');
   assert.equal(alertsFor(worker), 0, 'no alert for the person');
+  // Kreislauf test 3b: the app rang for each request the General answered alone.
+  const request = dbApi.listEvents(worker).find((e) => e.type === 'permission_request');
+  assert.match(String(request?.payload), /"decider":"general"/, 'the card says the General decides, so the app stays silent');
 
   assert.deepEqual(decideAsGeneral(card.id, general, 'allow', 'the task seeds its test data'), { ok: true });
   const decision = await pending;
@@ -100,7 +103,16 @@ test('a person-only request goes to the General too; it cannot allow it, only ha
   assert.equal(alertsFor(worker), 0, 'not the person, not yet');
   const refused = decideAsGeneral(card!.id, general, 'allow', 'looks fine');
   assert.equal(refused.ok, false, 'the General never allows a person-only action');
-  assert.deepEqual(decideAsGeneral(card!.id, general, 'ask_person', 'the task ends with a push'), { ok: true });
+  const { bus } = await import('./bus.js');
+  const rang: unknown[] = [];
+  const listener = (ev: { kind: string; sound?: string }) => { if (ev.kind === 'notifications_changed' && ev.sound) rang.push(ev.sound); };
+  bus.on('event', listener as never);
+  try {
+    assert.deepEqual(decideAsGeneral(card!.id, general, 'ask_person', 'the task ends with a push'), { ok: true });
+  } finally {
+    bus.off('event', listener as never);
+  }
+  assert.deepEqual(rang, ['approval'], 'the forwarded card rings for the person, once');
   assert.equal(alertsFor(worker), 1, 'the person is asked through the General');
   assert.ok(dbApi.listEvents(worker).some((e) => e.type === 'permission_general_forwarded'));
   assert.equal(listPending(worker).length, 1, 'still the person\'s to answer');

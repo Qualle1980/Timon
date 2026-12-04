@@ -424,7 +424,10 @@ export function sseHandler(req: Request, res: Response): void {
     // own, since `turn_complete` carries no task and its body is shared.
     if (!filter && ev.kind === 'turn_complete' && ev.outcome !== 'failed' && ev.outcome !== 'cancelled') {
       const mission = scope.getMission(ev.missionId);
-      if (mission && !mission.task_id) {
+      // Only a turn the person asked for: a General woken by its workers' requests and returns
+      // rang once per wake-up, for decisions it took alone (Ahmad, 04/12/2026: a sound only when
+      // the person is needed).
+      if (mission && !mission.task_id && !dbApi.lastInputNotByPerson(ev.missionId)) {
         writeEvent('mission_turn_done', { kind: 'mission_turn_done', missionId: ev.missionId, at: turnDoneStamp(ev) });
       }
     }

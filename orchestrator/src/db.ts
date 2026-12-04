@@ -4871,6 +4871,9 @@ const setMissionDocumentedAtStmt = db.prepare(
 const countUserTurnsStmt = db.prepare(
   `SELECT COUNT(*) as n FROM events WHERE mission_id = ? AND type = 'user'`,
 );
+const lastUserPayloadStmt = db.prepare(
+  `SELECT payload FROM events WHERE mission_id = ? AND type = 'user' ORDER BY id DESC LIMIT 1`,
+);
 
 // `events`: the table grows without bound and
 const getAllSettingsStmt = db.prepare(`SELECT key, value FROM settings`);
@@ -8704,6 +8707,18 @@ export const dbApi = {
   },
   countUserTurns(missionId: string): number {
     return (countUserTurnsStmt.get(missionId) as { n: number }).n;
+  },
+  /** Whether the mission's latest input came from the daemon or an agent (a wake-up, a mission
+   *  return: `payload.origin` set) rather than from the person. False when there is none. */
+  lastInputNotByPerson(missionId: string): boolean {
+    const row = lastUserPayloadStmt.get(missionId) as { payload: string } | undefined;
+    if (!row) return false;
+    try {
+      const payload = JSON.parse(row.payload) as { origin?: unknown };
+      return payload.origin !== undefined && payload.origin !== null;
+    } catch {
+      return false;
+    }
   },
   /** Highest events.id currently stored for a mission. Used to know
    *  whether an existing summary is up-to-date. Returns 0 if empty. */

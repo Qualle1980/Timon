@@ -1349,6 +1349,10 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
       ...(pasteable ? { shell_command: shellCommand, choices: SHELL_CARD_CHOICES } : {}),
       ...(scripts ? { script_previews: scripts.previews } : {}),
       ...(timeoutMs > 0 ? { expires_at: pending.created_at + timeoutMs } : {}),
+      // The General decides it, not the person: the app plays no sound for it (Kreislauf test 3b:
+      // a sound for each of 14 requests the General answered alone). The person's sound comes with
+      // the notification when the General forwards it.
+      ...(generalMission ? { decider: 'general' as const } : {}),
     };
     // Here and nowhere earlier: only a card that really opens gets its message,
     // once — a refused payload or a reconnecting shim never posts it again.
@@ -1413,6 +1417,8 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
         // would answer the wrong thing — it stays deep-link only.
         pushPermissionId: input.tool_name === 'ask_user' ? null : id,
         onPush: (result) => adaptTimeoutToPush(id, result),
+        // Its request event rang no sound (`decider: 'general'`): this is when the person is needed.
+        ...(generalMission ? { sound: 'approval' as const } : {}),
       });
     };
     if (generalMission) {
