@@ -2077,11 +2077,11 @@ export function registerRoutes(
     }
     const params = z.object({ id: z.string().min(1).max(100).regex(/^[A-Za-z0-9-]+$/) }).safeParse(req.params);
     const body = z.strictObject({
-      decision: z.enum(['allow', 'deny', 'ask_person']),
-      reason: z.string().trim().min(1).max(1000),
+      decision: z.enum(['allow', 'deny', 'ask_person', 'answer']),
+      reason: z.string().trim().min(1).max(4000),
     }).safeParse(req.body);
     if (!params.success || !body.success) {
-      res.status(400).json(apiError('permission_decision_invalid', 'decision must be "allow", "deny" or "ask_person", with a reason'));
+      res.status(400).json(apiError('permission_decision_invalid', 'decision must be "allow", "deny", "ask_person" or "answer", with a reason'));
       return;
     }
     const r = decideAsGeneral(params.data.id, auth.missionId, body.data.decision, body.data.reason);
@@ -2093,6 +2093,7 @@ export function registerRoutes(
         case 'permission_not_delegated': res.status(r.status).json(apiError('permission_not_delegated', r.message)); return;
         case 'permission_person_only': res.status(r.status).json(apiError('permission_person_only', r.message)); return;
         case 'permission_request_gone': res.status(r.status).json(apiError('permission_request_gone', r.message)); return;
+        case 'permission_decision_invalid': res.status(r.status).json(apiError('permission_decision_invalid', r.message)); return;
       }
     }
     res.json({ ok: true, decision: body.data.decision });

@@ -16,7 +16,7 @@ const { dbApi } = await import('./db.js');
 const { upsertAgent } = await import('./agent.js');
 const { setMainAgentName } = await import('./main-agent.js');
 const {
-  requestPermission, listPending, generalDeciderFor, decideAsGeneral, setGeneralDecideMsForTest, resolvePermission,
+  requestPermission, listPending, generalDeciderFor, decideAsGeneral, setGeneralDecideMsForTest, resolvePermission, noticeToGeneral,
 } = await import('./permissions.js');
 const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
 const { callsForTurn } = await import('./wake.js');
@@ -90,7 +90,7 @@ test('a General deny reaches the worker with the reason', async () => {
 
 test('a person-only request goes to the General too; it cannot allow it, only hand it on (Ahmad: no worker alerts me directly)', async () => {
   const { general, worker } = delegated();
-  assert.equal(generalDeciderFor(bash(worker, 'rm -rf src')), general);
+  assert.deepEqual(generalDeciderFor(bash(worker, 'rm -rf src')), { agent: GENERAL, missionId: general });
   const pending = requestPermission(bash(worker, 'git push origin HEAD'));
   await tick();
   const [card] = listPending(worker);
@@ -123,16 +123,52 @@ test('only the General of the same owner answers, never the worker or another mi
   await pending;
 });
 
-test('a request of a task nobody leads, or of the person\'s own chat, still alerts the person', async () => {
+test('a worker on a task nobody leads goes to the General agent too; the General\'s own chat stays with the person', async () => {
   const lone = randomUUID();
   dbApi.createMission(lone, 'p.coder', 'a worker');
   const taskId = randomUUID();
   dbApi.createTask(taskId, 'no lead', 'p.coder', { type: 'code' });
   dbApi.assignTaskMission(taskId, lone);
-  assert.equal(generalDeciderFor(bash(lone, 'node x.js')), null);
+  assert.deepEqual(generalDeciderFor(bash(lone, 'node x.js')), { agent: GENERAL, missionId: null });
+  const pending = requestPermission(bash(lone, 'node x.js'));
+  await tick();
+  const [card] = listPending(lone);
+  assert.equal(alertsFor(lone), 0, 'no alert for the person');
+  const queued = dbApi.listAllInbox({ status: 'pending', limit: 500 }).find((m) => m.payload.includes(card!.id));
+  assert.ok(queued, 'queued for the General agent');
+  assert.equal(queued.to_agent, GENERAL);
+  assert.equal(callsForTurn(queued), true, 'and it wakes it');
+  resolvePermission(card!.id, { behavior: 'deny', message: 'test' });
+  await pending;
   const chat = randomUUID();
   dbApi.createMission(chat, GENERAL, 'the person talks to the General');
   assert.equal(generalDeciderFor({ mission_id: chat, tool_name: 'Bash', input: { command: 'node x.js' } }), null);
+});
+
+test('a worker\'s question goes to the General, which answers it or hands it on (Ahmad: the General checks first)', async () => {
+  const { general, worker } = delegated();
+  const questions = [{ question: 'Which coupon code gives 10 % off?' }];
+  const pending = requestPermission({ mission_id: worker, agent: 'p.coder', tool_name: 'ask_user', input: { questions }, tool_use_id: randomUUID() });
+  await tick();
+  const [card] = listPending(worker);
+  assert.ok(card, 'the question waits');
+  assert.match(inboxOf(general).at(-1)!, /PERMISSION-REQUEST/);
+  assert.match(inboxOf(general).at(-1)!, /online too/, 'the General is told to look it up first');
+  assert.equal(alertsFor(worker), 0, 'the person is not asked');
+  assert.equal(decideAsGeneral(card!.id, general, 'allow', 'x').ok, false, 'a question is answered, not allowed');
+  assert.deepEqual(decideAsGeneral(card!.id, general, 'answer', 'PIZZA10, as the task says'), { ok: true });
+  const decision = await pending;
+  assert.match((decision as { message: string }).message, /PIZZA10, as the task says/);
+});
+
+test('a worker\'s notice goes to the General, not to the person (Ahmad: nothing of a worker reaches me directly)', () => {
+  const { general, worker, taskId } = delegated();
+  assert.equal(noticeToGeneral(worker, { type: 'alert', title: 'I am stuck', body: 'tests fail', taskId }), true);
+  assert.match(inboxOf(general).at(-1)!, /WORKER-NOTICE/);
+  assert.match(inboxOf(general).at(-1)!, /I am stuck/);
+  const chat = randomUUID();
+  dbApi.createMission(chat, GENERAL, 'the General itself');
+  assert.equal(noticeToGeneral(chat, { type: 'report', title: 'done', body: null, taskId: null }), false, 'the General notifies the person itself');
 });
 
 test('without the General\'s answer in its window, the General is woken again, the person is not (Wrong: the worker alerts Ahmad)', async () => {

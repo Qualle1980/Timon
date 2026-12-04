@@ -14,15 +14,17 @@ export const tools = [
       'The General answers a permission request of a worker it leads, as soon as it arrives in its inbox ' +
       '(a message starting with PERMISSION-REQUEST, with the request id). Ask one question: does the worker need this for its task? ' +
       'Allow if yes, deny if not, with a one-line reason the worker reads. It allows exactly this one request, unchanged. ' +
-      'Deleting, publishing, rights, mail and the like are never allowed here (403): if the worker needs one, ' +
-      'decide ask_person and the person is asked, with your reason. No worker request reaches the person any other way. ' +
+      'Deleting, publishing, rights, mail and the like are never allowed here (403): check first whether the worker ' +
+      'really needs one, and only then decide ask_person, with a clear reason the person reads. A worker\'s question ' +
+      '(ask_user) you answer yourself with decision answer after checking (look it up, online too); ask_person only ' +
+      'for what the person alone can answer. Nothing of a worker reaches the person any other way. ' +
       'Refused to any mission but the General.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string', description: 'Request id from the inbox message.' },
-        decision: { type: 'string', enum: ['allow', 'deny', 'ask_person'] },
-        reason: { type: 'string', description: 'One line: why the task needs it, or why not.' },
+        decision: { type: 'string', enum: ['allow', 'deny', 'ask_person', 'answer'] },
+        reason: { type: 'string', description: 'One line: why the task needs it, or why not. For answer: your answer to the worker\'s question.' },
       },
       required: ['id', 'decision', 'reason'],
     },
