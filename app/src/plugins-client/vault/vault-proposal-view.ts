@@ -1,6 +1,12 @@
 /** What the review surface says of a knowledge-vault proposal, and where it sends a decision. */
 import { t } from '@/lib/i18n';
 
+/** Why a classified proposal exists. Absent on an ordinary write and on older proposals. */
+export type VaultProposalKind = 'DUPLICATE' | 'MERGE' | 'SUPERSEDE' | 'CONFLICT' | 'REVIEW';
+
+/** A note the proposal was built from, hashed when it was stored. */
+export type VaultProposalSource = { path: string; sha256: string };
+
 /** A proposal as the daemon returns it (`orchestrator/src/vault.ts`, `VaultProposal`). */
 export type VaultProposal = {
   id: string;
@@ -15,6 +21,12 @@ export type VaultProposal = {
   createdAt: number;
   decidedAt?: number;
   decidedBy?: string | null;
+  /** Set only for a classified proposal. Omitted on an ordinary write. */
+  kind?: VaultProposalKind;
+  /** Notes the proposal rests on. Omitted when the proposal has none. */
+  sources?: VaultProposalSource[];
+  /** The two vault paths, sorted, separated by a newline. */
+  pairKey?: string;
 };
 
 export type VaultDecision = 'approve' | 'reject';
@@ -36,6 +48,41 @@ export function pendingCount(list: readonly Pick<VaultProposal, 'status'>[]): nu
 
 export function proposerLabel(p: Pick<VaultProposal, 'proposer'>): string {
   return p.proposer ?? t('vaultProposals.unknownProposer');
+}
+
+/** The kind as the reader sees it, or null when the proposal has none. */
+export function proposalKindLabel(p: Pick<VaultProposal, 'kind'>): string | null {
+  switch (p.kind) {
+    case 'DUPLICATE': return t('vaultProposals.kindDuplicate');
+    case 'MERGE': return t('vaultProposals.kindMerge');
+    case 'SUPERSEDE': return t('vaultProposals.kindSupersede');
+    case 'CONFLICT': return t('vaultProposals.kindConflict');
+    case 'REVIEW': return t('vaultProposals.kindReview');
+    default: return null;
+  }
+}
+
+/**
+ * The other notes of the pair: every source path except this proposal's own,
+ * in code-point order. Equal paths keep the order they arrived in.
+ */
+export function proposalOtherNotes(p: Pick<VaultProposal, 'path' | 'sources'>): string[] {
+  return (p.sources ?? [])
+    .map((source) => source.path)
+    .filter((path) => path !== p.path)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** What Approve does for this kind, or null when the proposal has none. */
+export function proposalKindEffect(p: Pick<VaultProposal, 'kind'>): string | null {
+  switch (p.kind) {
+    case 'DUPLICATE': return t('vaultProposals.effectDuplicate');
+    case 'MERGE': return t('vaultProposals.effectMerge');
+    case 'SUPERSEDE': return t('vaultProposals.effectSupersede');
+    case 'CONFLICT': return t('vaultProposals.effectConflict');
+    case 'REVIEW': return t('vaultProposals.effectReview');
+    default: return null;
+  }
 }
 
 export type DiffRow = { kind: 'added' | 'removed' | 'same'; text: string };
