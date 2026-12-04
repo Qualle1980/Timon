@@ -10,7 +10,8 @@ import { bus } from '../../bus.js';
 import { config } from '../../config/load.js';
 import { dbApi, NOTIFICATION_DISMISS_ON, type NotificationDismissOn, type NotificationType } from '../../db.js';
 import { closePushFor, createNotification, dismissNotificationRow } from '../../notifications.js';
-import { viewerFromRequest } from '../../users/identity.js';
+import { isMissionAuth, viewerFromRequest } from '../../users/identity.js';
+import { noticeToGeneral } from '../../permissions.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { apiError, type ApiErrorBody } from '../../api-error.js';
 import { backendBinaryPresentation, checkBackendBinaries } from '../../backends/binary-check.js';
@@ -101,6 +102,17 @@ export function registerRoutes(app: Router): void {
     }
     if (typeof mission_id === 'string' && mission_id && !scope.getMission(mission_id)) {
       res.status(404).json(apiError('mission_not_found', 'mission not found'));
+      return;
+    }
+    // A worker's notice goes to its General, never to the person directly (Ahmad, 04/12/2026).
+    const caller = req.auth;
+    if (isMissionAuth(caller) && caller?.missionId && noticeToGeneral(caller.missionId, {
+      type,
+      title: String(title),
+      body: typeof body === 'string' ? body : null,
+      taskId: typeof task_id === 'string' && task_id ? task_id : null,
+    })) {
+      res.status(202).json({ routed_to: 'general' });
       return;
     }
     const lifecycle = notifyLifecycle(req.body, type, {

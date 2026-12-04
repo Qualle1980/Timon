@@ -31,6 +31,26 @@ test('the checks a coder runs are inside the envelope (Kreislauf test 2, E2)', (
   assert.equal(envelopeAllows('PowerShell', { command: 'git log --oneline -5' }), 'local-command');
 });
 
+test('the fence directive\'s own start (delete the slot repo, clone the bundle) is inside (Kreislauf test 3, F-1)', () => {
+  const start = 'rm -rf repo; git clone --branch timon/task/65522034-1402 in/base.bundle repo 2>&1 | tail -2; cd repo && cat script/cartLogic.js';
+  assert.equal(bash(start), 'local-command');
+  assert.equal(envelopeAllows('PowerShell', { command: 'Remove-Item -Recurse -Force repo; git clone --branch timon/task/x in\\base.bundle repo' }), 'local-command');
+  for (const command of [
+    'rm -rf ../repo',
+    'rm -rf repo ../other',
+    'rm -rf /',
+    'rm -rf repo; rm -rf src',
+    'rm -rf C:\\Users',
+    'rm -rf repo; git push origin HEAD',
+    'git clone https://github.com/x/y repo',
+    'git clone --branch main C:\\Projects\\Timon repo',
+    'git clone --branch main \\\\server\\share repo',
+    'rm src/cartLogic.js',
+  ]) {
+    assert.equal(bash(command), null, command);
+  }
+});
+
 test('file tools are inside the envelope', () => {
   for (const tool of ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'NotebookEdit']) {
     assert.equal(envelopeAllows(tool, { file_path: 'script/cartLogic.js' }), 'file-tool', tool);

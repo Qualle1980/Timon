@@ -183,6 +183,7 @@
     "permission_not_delegated": "Diese Anfrage wartet auf dich, nicht auf den General.",
     "permission_person_only": "Nur du kannst diese Aktion erlauben, nicht der General.",
     "general_self_approval": "Der General kann seine eigene Anfrage nicht beantworten.",
+    "worker_through_general": "Worker bekommen Aufträge nur über den General. Schreib bitte {agent}: er prüft deine Nachricht und gibt sie weiter.",
     "approval_scope_invalid": "Wähle einen Geltungsbereich: diese Sitzung oder immer.",
     "approval_scope_allow_only": "Ein Geltungsbereich ist nur mit Erlauben möglich.",
     "approval_scope_not_offered": "Diese Anfrage bietet den Geltungsbereich {scope} nicht an.",
