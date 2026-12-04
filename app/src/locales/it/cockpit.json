@@ -31,7 +31,11 @@
       "rules": "{count} regole",
       "modelCalls": "Chiamate al modello oggi: {used} di {cap}",
       "queue": "Passaggi non riusciti: {failed}. In attesa: {queued}.",
-      "ruleLine": "{advice}. Visto {count} volte, l'ultima il {when}."
+      "ruleLine": "{advice}. Visto {count} volte, l'ultima il {when}.",
+      "wordingProposed": "Formulazione proposta, non ancora mostrata a nessuna attività: {proposed}",
+      "wordingCurrent": "Le attività vedono oggi: {current}",
+      "takeOver": "Adotta",
+      "takeOverFailed": "Impossibile adottarla."
     }
   }
 }

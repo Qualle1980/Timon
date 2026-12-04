@@ -67,7 +67,11 @@
       "rules": "{count} Regeln",
       "modelCalls": "Modellaufrufe heute: {used} von {cap}",
       "queue": "Fehlgeschlagene Läufe: {failed}. Wartende: {queued}.",
-      "ruleLine": "{advice}. {count}-mal gesehen, zuletzt am {when}."
+      "ruleLine": "{advice}. {count}-mal gesehen, zuletzt am {when}.",
+      "wordingProposed": "Vorgeschlagener Wortlaut, noch für keine Aufgabe sichtbar: {proposed}",
+      "wordingCurrent": "Aufgaben sehen heute: {current}",
+      "takeOver": "Übernehmen",
+      "takeOverFailed": "Übernehmen fehlgeschlagen."
     }
   }
 }

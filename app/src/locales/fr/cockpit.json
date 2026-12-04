@@ -62,7 +62,11 @@
       "rules": "{count} règles",
       "modelCalls": "Appels du modèle aujourd'hui : {used} sur {cap}",
       "queue": "Passages échoués : {failed}. En attente : {queued}.",
-      "ruleLine": "{advice}. Vu {count} fois, pour la dernière fois le {when}."
+      "ruleLine": "{advice}. Vu {count} fois, pour la dernière fois le {when}.",
+      "wordingProposed": "Formulation proposée, montrée à aucune tâche pour l’instant : {proposed}",
+      "wordingCurrent": "Les tâches voient aujourd’hui : {current}",
+      "takeOver": "Adopter",
+      "takeOverFailed": "Impossible de l’adopter."
     }
   }
 }

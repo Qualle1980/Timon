@@ -31,7 +31,11 @@
       "rules": "ルール {count}",
       "modelCalls": "今日のモデル呼び出し: {used} / {cap}",
       "queue": "失敗した実行: {failed}。待機: {queued}。",
-      "ruleLine": "{advice}。{count} 回見ました。最後は {when}。"
+      "ruleLine": "{advice}。{count} 回見ました。最後は {when}。",
+      "wordingProposed": "提案された文言（まだどのタスクにも表示されません）: {proposed}",
+      "wordingCurrent": "現在タスクに表示: {current}",
+      "takeOver": "採用",
+      "takeOverFailed": "採用できませんでした。"
     }
   }
 }

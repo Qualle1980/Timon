@@ -14,6 +14,9 @@ import { useCallback, useEffect, useState } from 'react';
 
 export type LessonRuleLine = { advice: string; count: number; lastSeen: number };
 
+/** A model's wording that no task is shown until the person takes it over. */
+export type LessonWordingLine = { id: string; current: string; proposed: string; count: number; rule: boolean };
+
 export type LessonSummary = {
   enabled: boolean;
   lessons: number;
@@ -25,9 +28,18 @@ export type LessonSummary = {
   failed: number;
   queued: number;
   recentRules: LessonRuleLine[];
+  /** Absent from a daemon older than the confirmation step: read as none. */
+  awaitingWording?: LessonWordingLine[];
 };
 
 const POLL_MS = 60_000;
+
+function isWording(value: unknown): value is LessonWordingLine {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.id === 'string' && typeof row.current === 'string' && typeof row.proposed === 'string'
+    && typeof row.count === 'number' && typeof row.rule === 'boolean';
+}
 
 function isRule(value: unknown): value is LessonRuleLine {
   if (!value || typeof value !== 'object') return false;
@@ -42,7 +54,8 @@ function isSummary(value: unknown): value is LessonSummary {
   return typeof row.enabled === 'boolean'
     && numbers.every((key) => typeof row[key] === 'number')
     && Array.isArray(row.recentRules)
-    && row.recentRules.every(isRule);
+    && row.recentRules.every(isRule)
+    && (row.awaitingWording === undefined || (Array.isArray(row.awaitingWording) && row.awaitingWording.every(isWording)));
 }
 
 /** Nothing stored yet: a zero table would look like made-up content. */
@@ -52,14 +65,21 @@ export function lessonsAreEmpty(summary: LessonSummary): boolean {
     && summary.failed === 0
     && summary.queued === 0
     && summary.modelCallsToday === 0
-    && summary.recentRules.length === 0;
+    && summary.recentRules.length === 0
+    && (summary.awaitingWording ?? []).length === 0;
 }
 
 function day(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-export function LessonsPanel({ summary, failed }: { summary: LessonSummary | null; failed: boolean }) {
+export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = false }: {
+  summary: LessonSummary | null;
+  failed: boolean;
+  /** Takes a waiting wording over. Without it the wording is shown, with no button. */
+  onTakeOver?: (id: string) => void;
+  takeOverFailed?: boolean;
+}) {
   if (failed && !summary) {
     return <p className="px-1 py-3 text-center text-[11px] text-destructive">{t('cockpit.lessons.unreadable')}</p>;
   }
@@ -89,6 +109,24 @@ export function LessonsPanel({ summary, failed }: { summary: LessonSummary | nul
           {t('cockpit.lessons.ruleLine', { advice: rule.advice, count: rule.count, when: day(rule.lastSeen) })}
         </li>
       ))}
+      {(summary.awaitingWording ?? []).map((wording) => (
+        <li key={wording.id} className="flex flex-col gap-1 rounded-xl bg-amber-500/10 px-3 py-2 text-[12px]">
+          <span>{t('cockpit.lessons.wordingProposed', { proposed: wording.proposed })}</span>
+          <span className="text-muted-foreground">{t('cockpit.lessons.wordingCurrent', { current: wording.current })}</span>
+          {onTakeOver ? (
+            <button
+              type="button"
+              className="self-start rounded-lg bg-primary/10 px-2 py-1 text-[11px] font-medium hover:bg-primary/20"
+              onClick={() => { onTakeOver(wording.id); }}
+            >
+              {t('cockpit.lessons.takeOver')}
+            </button>
+          ) : null}
+        </li>
+      ))}
+      {takeOverFailed ? (
+        <li className="px-1 text-[11px] text-destructive">{t('cockpit.lessons.takeOverFailed')}</li>
+      ) : null}
     </ul>
   );
 }
@@ -113,6 +151,15 @@ export function LessonsWidget({ handle, className }: WidgetProps) {
     return () => { clearInterval(timer); };
   }, [read]);
 
+  const [takeOverFailed, setTakeOverFailed] = useState(false);
+  const takeOver = useCallback(async (id: string) => {
+    try {
+      const res = await fetch(`/api/ui/lessons/patterns/${encodeURIComponent(id)}/confirm-wording`, { method: 'POST' });
+      setTakeOverFailed(!res.ok);
+    } catch { setTakeOverFailed(true); }
+    await read();
+  }, [read]);
+
   return (
     <Tile
       title={t('cockpit.lessons.title')}
@@ -120,7 +167,12 @@ export function LessonsWidget({ handle, className }: WidgetProps) {
       className={className}
       bodyClassName="p-3"
     >
-      <LessonsPanel summary={summary} failed={failed} />
+      <LessonsPanel
+        summary={summary}
+        failed={failed}
+        onTakeOver={(id) => { void takeOver(id); }}
+        takeOverFailed={takeOverFailed}
+      />
     </Tile>
   );
 }

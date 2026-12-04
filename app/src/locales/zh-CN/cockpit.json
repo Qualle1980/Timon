@@ -26,7 +26,11 @@
       "rules": "{count} 条规则",
       "modelCalls": "今天的模型调用：{used} / {cap}",
       "queue": "失败的学习：{failed}。等待中：{queued}。",
-      "ruleLine": "{advice}。见过 {count} 次，最近一次在 {when}。"
+      "ruleLine": "{advice}。见过 {count} 次，最近一次在 {when}。",
+      "wordingProposed": "建议的措辞，尚未向任何任务显示：{proposed}",
+      "wordingCurrent": "任务当前看到：{current}",
+      "takeOver": "采用",
+      "takeOverFailed": "采用失败。"
     }
   }
 }

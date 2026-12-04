@@ -62,7 +62,11 @@
       "rules": "{count} rules",
       "modelCalls": "Model calls today: {used} of {cap}",
       "queue": "Failed runs: {failed}. Waiting: {queued}.",
-      "ruleLine": "{advice}. Seen {count} times, last on {when}."
+      "ruleLine": "{advice}. Seen {count} times, last on {when}.",
+      "wordingProposed": "Proposed wording, shown to no task yet: {proposed}",
+      "wordingCurrent": "Tasks are shown today: {current}",
+      "takeOver": "Take over",
+      "takeOverFailed": "Could not take it over."
     }
   }
 }
