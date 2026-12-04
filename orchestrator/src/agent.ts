@@ -5675,6 +5675,12 @@ export function isRunning(missionId: string): boolean {
   return running.has(missionId);
 }
 
+/** Whether a live mission runs right now as a Windows worker account (w1…), not the General's slot. */
+export function runsInWorkerSlot(missionId: string): boolean {
+  const live = running.get(missionId);
+  return !!live && holdsWorkerSlot(live);
+}
+
 /** A live mission Timon is ending (stop, interrupt, reaper): a failed result
  *  it emits now is settled by its `mission_complete`, which carries why. */
 export function isStopping(missionId: string): boolean {

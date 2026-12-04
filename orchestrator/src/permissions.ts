@@ -30,7 +30,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi } from './db.js';
-import { getTurnState, respawnWithResume, sendToAgent, isAutonomousMission } from './agent.js';
+import { getTurnState, respawnWithResume, sendToAgent, isAutonomousMission, runsInWorkerSlot } from './agent.js';
 import { insidePersonRequest, runAttendedByPerson } from './mission-autonomy.js';
 import { notifyUser } from './notify.js';
 import { daemonMessage } from './daemon-message.js';
@@ -52,6 +52,7 @@ import { planBranchName, planLanding, planLandingForm } from './plan-landing.js'
 import type { ApprovalScope } from './backends/types.js';
 import { approvalMotif, canonicalJson, findApproval, motifLabel, rememberApproval, rememberableScopes, shellCommandOfTool } from './approval-rules.js';
 import { personOnlyReason } from './general/person-only.js';
+import { envelopeAllows } from './general/task-envelope.js';
 import { loadConfig } from './agent-config.js';
 import {
   MAX_HASH_BYTES, scriptPreviews, scriptsChanged, type ScriptCheck, type ScriptPreview, type ScriptPreviews,
@@ -848,6 +849,22 @@ export function scriptChangedMessage(paths: readonly string[]): string {
     + 'Run the same command again to get a new card that shows the current content.';
 }
 
+/**
+ * Why a request is inside its task's envelope, or null. Only a code task's mission,
+ * live in a worker slot, whose task already works on its own `timon/task/` branch
+ * (`prepareFencedTaskStart`): a chat, a review, the General or an unfenced run asks
+ * as before.
+ */
+export function taskEnvelopeReason(input: Pick<RequestInput, 'mission_id' | 'tool_name' | 'input'>): string | null {
+  const reason = envelopeAllows(input.tool_name, input.input);
+  if (!reason) return null;
+  if (!runsInWorkerSlot(input.mission_id)) return null;
+  const task = dbApi.getTaskByMission(input.mission_id);
+  if (!task || task.type !== 'code' || !task.branch_name?.startsWith('timon/task/')) return null;
+  if (task.branch_name === task.base_branch) return null;
+  return reason;
+}
+
 export function requestPermission(input: RequestInput): Promise<PermissionDecision> {
   const digest = requestDigest(input.tool_name, input.input);
   const key = resolvedKey(input.mission_id, input.tool_use_id, digest);
@@ -1006,6 +1023,21 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
       });
       return Promise.resolve(decision);
     }
+  }
+
+  // 3 ter. The task envelope (Kreislauf test 2, E2): a worker on a code task, live
+  //    in a Windows worker slot and on its own `timon/task/` branch, checks its work
+  //    (tests, typecheck, git status/add/commit, its files) without a card. Each
+  //    condition is read from the daemon's own state, never from the request.
+  //    Person-only actions never get here (`envelopeAllows` refuses them).
+  const envelope = taskEnvelopeReason(input);
+  if (envelope) {
+    const decision: PermissionDecision = { behavior: 'allow', updatedInput: input.input };
+    RESOLVED.set(key, decision);
+    dbApi.insertEvent(input.mission_id, 'permission_auto_allowed', {
+      tool_name: input.tool_name, tool_use_id: input.tool_use_id, rule_id: null, scope: 'task_envelope', reason: envelope,
+    });
+    return Promise.resolve(decision);
   }
 
   // 2 bis. Typed form: we attach WHAT APPLIES TODAY (role model, current
