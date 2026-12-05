@@ -1015,6 +1015,8 @@ export function createTaskFromBody(
     project: body.project || null,
     traceId: typeof body.trace_id === 'string' ? body.trace_id : null,
     landing: body.landing || null,
+    // Lenses only mean something on the code task a review chain starts from.
+    reviewRoles: type === 'code' ? body.reviews ?? null : null,
   });
   if (base) dbApi.setTaskBaseBranch(id, base);
   if (todo.value) dbApi.setTaskTodoId(id, todo.value);

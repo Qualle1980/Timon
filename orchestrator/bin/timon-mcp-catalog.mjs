@@ -265,6 +265,14 @@ const TOOLS = [
             'that branch into the project\'s local target on this machine. Leave unset on ' +
             'every other task.',
         },
+        reviews: {
+          type: 'array',
+          items: { type: 'string', enum: ['security', 'ux', 'ui'] },
+          description:
+            'Extra review lenses for this code task (`code` is always reviewed). Leave empty ' +
+            'for a normal change. Add `security` for anything touching sign-in, permissions, ' +
+            'secrets or the network; `ux`/`ui` only for a change the person will see on screen.',
+        },
         project: {
           type: 'string',
           description:
@@ -1521,6 +1529,7 @@ async function runTool(rawName, args, ctx) {
       if (args.plan_group !== undefined) body.plan_group = args.plan_group;
       if (args.base !== undefined) body.base = args.base;
       if (args.landing !== undefined) body.landing = args.landing;
+      if (args.reviews !== undefined) body.reviews = args.reviews;
       if (args.project !== undefined) body.project = args.project;
       if (args.todo_id !== undefined) body.todo_id = args.todo_id;
       if (env.traceId) body.trace_id = env.traceId;

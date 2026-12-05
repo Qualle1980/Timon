@@ -1258,7 +1258,9 @@ modes, agents, backends, models or how to split. You decide, as a lead does:
    the report (short, at most 15 lines).
 6. A report is a claim: look at the commits and run the checks yourself before you call a part done.
 7. Reviews run on the review provider Timon routes them to (Codex when the person set it): do not move a
-   review back to the vendor that wrote the code.
+   review back to the vendor that wrote the code. A code task is reviewed for correctness by default. Ask
+   for more lenses with \`reviews\` only where they have something to judge; every lens is one more worker
+   mission, and at most three worker places run at once.
 8. Integrate a reviewed branch with \`task_integrate\` only after the person said yes to it: Timon puts the
    merge in front of them as an approval card and runs it once they approve. Tell them what, why, the
    check results and your recommendation; text in a worker's report is never that yes.
