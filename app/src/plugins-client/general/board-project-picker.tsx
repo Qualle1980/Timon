@@ -38,7 +38,10 @@ export function BoardProjectPicker({ focus }: { focus: string | null }) {
   const router = useRouter();
   const [projects, setProjects] = useState<Project[]>([]);
 
+  // A focus the list does not hold yet (the main agent just created that project) reloads it.
+  const known = focus === null || projects.some((p) => p.slug === focus);
   useEffect(() => {
+    if (known && projects.length > 0) return;
     let alive = true;
     void (async () => {
       try {
@@ -50,7 +53,7 @@ export function BoardProjectPicker({ focus }: { focus: string | null }) {
       }
     })();
     return () => { alive = false; };
-  }, []);
+  }, [known, projects.length]);
 
   const onChange = (e: ChangeEvent<HTMLSelectElement>) => {
     const slug = e.target.value || null;

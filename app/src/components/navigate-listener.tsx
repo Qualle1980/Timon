@@ -11,6 +11,8 @@ import { useRouter } from 'next/navigation';
 import { navigateHref, NAVIGATE_EVENT, NAVIGATE_SSE_EVENT, parseNavigateProposal } from '@/lib/navigate-proposals';
 import { sseOn } from '@/lib/sse-stream';
 import { openChat } from '@/lib/chat-navigation';
+import { applyBoardFocus, BOARD_FOCUS_SSE_EVENT } from '@/lib/board-project';
+import { machineScopedStorage } from '@/lib/machines/machine-storage';
 
 export function NavigateListener(): null {
   const router = useRouter();
@@ -29,9 +31,19 @@ export function NavigateListener(): null {
       const proposal = parseNavigateProposal(raw);
       if (proposal) openChat(navigateHref(proposal, window.location.href), router);
     });
+    // The main agent created a project: the board follows it, on screen or at the next visit.
+    const offFocus = sseOn(BOARD_FOCUS_SSE_EVENT, (e) => {
+      let raw: unknown = null;
+      try { raw = JSON.parse(e.data as string); } catch { return; }
+      let storage: Storage | null = null;
+      try { storage = machineScopedStorage(window.localStorage); } catch { /* private mode: nothing kept */ }
+      const href = applyBoardFocus(raw, window.location.pathname, storage);
+      if (href) router.replace(href, { scroll: false });
+    });
     return () => {
       window.removeEventListener(NAVIGATE_EVENT, onNavigate);
       offSse();
+      offFocus();
     };
   }, [router]);
   return null;

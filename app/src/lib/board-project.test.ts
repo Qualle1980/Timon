@@ -1,8 +1,39 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  BOARD_FOCUS_KEY, boardFocus, boardScope, effectiveProject, focusHref, readBoardFocus, resolveBoardProject, writeBoardFocus,
+  applyBoardFocus, BOARD_FOCUS_KEY, boardFocus, boardScope, effectiveProject, focusHref, readBoardFocus, resolveBoardProject,
+  writeBoardFocus,
 } from './board-project';
+
+function memoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() { return map.size; },
+    clear: () => map.clear(),
+    getItem: (k: string) => map.get(k) ?? null,
+    key: (i: number) => [...map.keys()][i] ?? null,
+    removeItem: (k: string) => { map.delete(k); },
+    setItem: (k: string, v: string) => { map.set(k, v); },
+  };
+}
+
+test('a project the main agent created moves the board on screen and is kept for the next visit', () => {
+  const onBoard = memoryStorage();
+  assert.equal(applyBoardFocus({ project: 'calc' }, '/general', onBoard), '/general?focus=calc');
+  assert.equal(readBoardFocus(onBoard), 'calc');
+  // Elsewhere the person is not pulled off their page; the board opens on it next time.
+  const elsewhere = memoryStorage();
+  assert.equal(applyBoardFocus({ project: 'calc' }, '/settings', elsewhere), null);
+  assert.equal(readBoardFocus(elsewhere), 'calc');
+});
+
+test('a malformed board focus changes nothing (wrong: a crafted slug lands in the address)', () => {
+  const storage = memoryStorage();
+  for (const bad of [null, 'calc', { project: 42 }, { project: '' }, { project: '../x?y' }, { project: 'a'.repeat(65) }]) {
+    assert.equal(applyBoardFocus(bad, '/general', storage), null);
+  }
+  assert.equal(readBoardFocus(storage), null);
+});
 
 const params = (query: string) => new URLSearchParams(query);
 
