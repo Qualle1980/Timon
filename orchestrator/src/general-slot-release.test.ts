@@ -28,6 +28,7 @@ await import('../tests/helpers/claude-provider.js');
 
 const { spawnAgent, upsertAgent, reapStaleMissions, setProcessTableReaderForTest, setWorkerSlotFenceForTest } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
+const { daemonMessage } = await import('./daemon-message.js');
 const { invalidateSettingsCache } = await import('./settings.js');
 
 type FakeChild = ChildProcessWithoutNullStreams & { killed: boolean };
@@ -129,6 +130,21 @@ test('a General with a queued task it created keeps wg (wrong: released while th
   dbApi.createTask(taskId, 'code — witness', AGENT, { type: 'code', creatorMissionId: missionId });
   await sweepAfter(30 * MIN);
   assert.equal(child.killed, false, 'its task is still queued');
+  dbApi.setTaskStatusOnly(taskId, 'DONE', 'done');
+  await sweepAfter(30 * MIN);
+  assert.equal(child.killed, true);
+});
+
+test('a correction round held for the General keeps wg (wrong: released while review findings wait on it)', async () => {
+  const { missionId, child } = await general();
+  const taskId = randomUUID();
+  dbApi.createTask(taskId, 'code — correction', AGENT, { type: 'code', creatorMissionId: missionId });
+  dbApi.updateTaskStatus(taskId, 'BLOCKED', {
+    blockedReason: 'Review asked for changes. This correction waits for the General.',
+    blockedReasonCode: daemonMessage('review_findings_for_general', { reviewId: 'r1', iteration: 2, max: 2 }),
+  });
+  await sweepAfter(30 * MIN);
+  assert.equal(child.killed, false, 'the findings wait on the General');
   dbApi.setTaskStatusOnly(taskId, 'DONE', 'done');
   await sweepAfter(30 * MIN);
   assert.equal(child.killed, true);

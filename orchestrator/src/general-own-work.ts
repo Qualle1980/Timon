@@ -16,10 +16,12 @@ const liveDescendantsStmt = db.prepare(`
 
 // A task it created (the token header, `creator_mission_id`), of the series it pilots, or of a
 // plan of its General instance (P13 `general_task_links`), queued or running. BLOCKED waits on
-// a person, not on the General: it holds nothing.
+// a person, not on the General: it holds nothing. The one exception is a correction round held
+// for the General's own decision (`review_findings_for_general`): that waits on the General itself.
 const openTasksStmt = db.prepare(`
   SELECT COUNT(*) AS n FROM tasks t
-  WHERE t.status IN ('PENDING', 'IN_PROGRESS')
+  WHERE (t.status IN ('PENDING', 'IN_PROGRESS')
+      OR (t.status = 'BLOCKED' AND t.blocked_reason_code LIKE '%review_findings_for_general%'))
     AND (t.creator_mission_id = @m OR t.series_id = @m OR t.id IN (
       SELECT l.task_id FROM general_task_links l
       JOIN general_plans p ON p.id = l.plan_id
