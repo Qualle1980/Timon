@@ -161,3 +161,18 @@ test('the config takes generalSlot "wg" only, and the manifest a slot wg but no 
   assert.equal(WindowsFenceManifestSchema.safeParse(FULL).success, true);
   assert.equal(WindowsFenceManifestSchema.safeParse(manifestWith([...WORKER_SLOTS, { ...WG, id: 'w4' as never }])).success, false);
 });
+
+test('the slot overview names every slot the daemon uses, its phase, and leaves out what it does not use (slot bar)', () => {
+  const { fence, slots } = machine(FULL, { ...SETTINGS, slots: ['w1', 'w2'] });
+  const grant = slots.acquire('req-general', () => true, ['wg']);
+  assert.equal(grant.ok, true);
+  const overview = fence.slotOverview();
+  assert.ok(overview);
+  assert.equal(overview.generalSlot, 'wg');
+  const byId = Object.fromEntries(overview.slots.map((s) => [s.id, s]));
+  assert.equal(byId.wg?.phase, 'busy', 'wrong variant: the General\'s held slot reads free');
+  assert.equal(byId.wg?.inUse, true);
+  assert.equal(byId.w1?.phase, 'free');
+  assert.equal(byId.w3?.inUse, false, 'wrong variant: a provisioned slot left out of host.isolation.windows.slots shows usable');
+  assert.equal(machine(FULL, { ...SETTINGS, enabled: false }).fence.slotOverview(), null, 'wrong variant: an overview with the fence off');
+});

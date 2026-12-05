@@ -58,6 +58,7 @@ import {
 import { AGENT_ICON_URL_PREFIX, isServedIconUrl, readAgentIcon } from '../../uploads.js';
 import { registerSkillAttachmentRoutes } from './skill-attachment-routes.js';
 import { registerExtraDirsRoutes } from './extra-dirs-routes.js';
+import { registerPlacesRoutes } from './places-routes.js';
 import { checkReasoningEffort } from './reasoning-effort.js';
 import { agentConfigNotices } from '../../auto-mode-preallow.js';
 import { migrateTrashedAgentSkills } from '../../agent-skills-migration.js';
@@ -1743,6 +1744,7 @@ export function registerRoutes(app: express.IRouter): void {
 
   registerSkillAttachmentRoutes(app);
   registerExtraDirsRoutes(app);
+  registerPlacesRoutes(app);
 
   app.get('/api/skills', (req, res) => {
     const cwd = typeof req.query.cwd === 'string' && req.query.cwd ? req.query.cwd : undefined;
