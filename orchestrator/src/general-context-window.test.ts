@@ -112,3 +112,21 @@ test("a result's summed usage is never taken for the context size", () => {
   assert.equal(contextTokensOfAssistant(result), null);
   assert.equal(contextTokensOfAssistant({ ...result, message: { usage: result.usage } }), null);
 });
+
+test("the kickoff of a handoff session carries the daemon's facts and the late messages", () => {
+  const facts = '- Mission: m-1\n- Running worker missions: none';
+  const kickoff = freshSessionKickoff('/wg/handoff/2026-12-05-2330.md', { reason: 'handoff_threshold', facts, lateMessages: ['Bitte auch den Test 9 vorbereiten.'] });
+  const lines = kickoff.split('\n');
+  assert.match(lines[0]!, /fresh session after your handoff/);
+  assert.equal(lines[1], 'Read your handoff first: /wg/handoff/2026-12-05-2330.md', 'the handoff comes before anything else');
+  assert.ok(kickoff.includes(facts), 'the facts are given whole');
+  assert.match(kickoff, /these are right/);
+  assert.match(kickoff, /the person still wrote[^\n]*\nBitte auch den Test 9 vorbereiten\./);
+  assert.match(kickoff, /step 1 of its next steps/);
+  // Late messages are capped: they must not take the fresh context.
+  const long = freshSessionKickoff('/h.md', { reason: 'handoff_threshold', lateMessages: ['x'.repeat(5_000)] });
+  assert.ok(long.length < 3_000);
+  // The compaction path keeps its wording, and a call without options stays valid.
+  assert.equal(freshSessionKickoff('/h.md', { reason: 'auto_compact' }), freshSessionKickoff('/h.md'));
+  assert.doesNotMatch(freshSessionKickoff('/h.md'), /Facts from Timon|still wrote/);
+});

@@ -10,6 +10,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dbApi, generalStore } from './db.js';
 import { handoffPathOf } from './general-context-window.js';
 import type { HandoffState } from './general-context-window.js';
 
@@ -181,4 +182,123 @@ export function nextHandoffState(machine: HandoffMachine, event: HandoffEvent): 
       // Verified (the fresh session is on its way) and failed (no further request in this session) are final.
       return { ...machine, action: null };
   }
+}
+
+/** The marker every handoff request and reminder opens with: the daemon finds its turn by it. */
+export function handoffRequestMarker(requestId: string): string {
+  return `[TIMON-ÜBERGABE ${requestId}]`;
+}
+
+/** Whether the text of a turn is the handoff request `requestId` (or its reminder). */
+export function isHandoffRequestText(text: string | null | undefined, requestId: string): boolean {
+  return typeof text === 'string' && text.trimStart().startsWith(handoffRequestMarker(requestId));
+}
+
+export type HandoffRequestInput = {
+  readonly requestId: string;
+  /** Context size measured, in tokens. */
+  readonly used: number;
+  /** The General's context limit, in tokens. */
+  readonly limit: number;
+  /** `used` in percent of `limit`. */
+  readonly pct: number;
+  /** The folder the handoff is written to (`<working folder>/handoff`). */
+  readonly handoffDir: string;
+};
+
+function kTokens(tokens: number): string {
+  return `${Math.round(tokens / 1000)}k`;
+}
+
+/**
+ * What the General is asked at the threshold, in German like the handoffs it already writes for its
+ * person. One fixed text: the seven headings (the four `verifyHandoffFile` requires among them) and
+ * the closing `HANDOFF:` line the daemon reads.
+ */
+export function handoffRequestPrompt(input: HandoffRequestInput): string {
+  const file = join(input.handoffDir, 'JJJJ-MM-TT-HHMM.md');
+  return [
+    `${handoffRequestMarker(input.requestId)} Dein Kontext ist bei ${kTokens(input.used)} von ${kTokens(input.limit)} Tokens (${Math.round(input.pct)} %). Bevor er voll wird, übergibst du jetzt an eine frische Sitzung. Keine neue Arbeit in diesem Zug, keine neuen Worker.`,
+    '1. Laufende eigene Hintergrund-Befehle beenden oder abwarten und ihr Ergebnis notieren.',
+    `2. Schreibe die Datei ${file} (Datum und Uhrzeit von jetzt) mit GENAU diesen Überschriften:`,
+    '   ## Auftrag            (das Ziel deiner Person in ihren Worten, ihre Entscheidungen und Regeln aus dieser Arbeit, wörtlich)',
+    '   ## Stand              (Erledigt + geprüft / Erledigt, nicht geprüft / In Arbeit – je Punkt eine Zeile)',
+    '   ## Laufende Worker    (Missions-ID, Branch, Auftrag, erwartetes Ergebnis; „keine“, wenn keine)',
+    '   ## Offene Punkte      (auch offene Fragen an deine Person und offene PRs)',
+    '   ## Nächste Schritte   (nummeriert, der erste so genau, dass man ohne Rückfrage anfangen kann)',
+    '   ## Nicht wiederholen  (was schon erledigt ist UND was versucht wurde und nicht ging, mit Grund)',
+    '   ## Belege             (Commits, PR-Nummern, Testläufe, Dateipfade)',
+    '3. Neue Lektionen per vault_remember, neue Entscheidungen deiner Person ins Gedächtnis.',
+    '4. Beende den Zug. Letzte Zeile genau: HANDOFF: <voller Pfad>',
+    'TIMON prüft die Datei und startet dich danach mit frischem Kontext.',
+  ].join('\n');
+}
+
+/** What was wrong with the first handoff, in the words of the request. */
+function reasonLine(reason: string): string {
+  const [code, section] = reason.split(':', 2) as [string, string | undefined];
+  switch (code) {
+    case 'no_file': return 'Keine Übergabe-Datei gefunden.';
+    case 'outside_dir': return 'Die genannte Datei liegt nicht im Übergabe-Ordner oder ist keine .md-Datei.';
+    case 'stale': return 'Die genannte Datei ist älter als der Auftrag.';
+    case 'too_small': return 'Die Datei ist zu kurz (unter 800 Bytes).';
+    case 'too_large': return 'Die Datei ist zu lang (über 60 KB).';
+    case 'missing_section': return `Abschnitt „${section ?? ''}“ fehlt.`;
+    case 'empty_section': return section === 'Nächste Schritte'
+      ? 'Abschnitt „Nächste Schritte“ hat keinen Listenpunkt.'
+      : `Abschnitt „${section ?? ''}“ ist leer.`;
+    case 'unreadable': return 'Die Datei ließ sich nicht lesen.';
+    case 'deadline': return 'Nach 10 Minuten lag noch keine gültige Übergabe vor.';
+    default: return `Die Übergabe wurde nicht angenommen (${reason}).`;
+  }
+}
+
+/** The one reminder: the same marker, what was missing, then the request again. */
+export function handoffReminderPrompt(input: HandoffRequestInput, reason: string): string {
+  return [`${handoffRequestMarker(input.requestId)} ${reasonLine(reason)}`, handoffRequestPrompt(input)].join('\n');
+}
+
+/** The most the facts take in the first message of the fresh session. */
+const FACTS_MAX_CHARS = 1_500;
+const MAX_CARDS = 15;
+
+/** One line, without line breaks, cut at `max` characters. */
+function oneLine(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
+}
+
+/**
+ * What Timon itself knows of the General's work, for the first message of its fresh session: the
+ * mission, its project, the worker missions running now, the open Kanban cards of the project and
+ * how many messages still wait for the General. Read from the database, never from the model, and
+ * kept to about 1500 characters.
+ */
+export function handoffFactsFor(missionId: string, opts: { readonly workdir?: string | null } = {}): string {
+  const mission = dbApi.getMission(missionId);
+  const project = mission?.memory_project || null;
+  const lines: string[] = [`- Mission: ${missionId}`, `- Project: ${project ?? 'none'}`];
+  if (opts.workdir) lines.splice(2, 0, `- Working folder: ${opts.workdir}`);
+  const workers = dbApi.listRunningMissions().filter((m) => m.id !== missionId && !generalStore.isGeneralMission(m.id));
+  if (workers.length === 0) lines.push('- Running worker missions: none');
+  else {
+    const rows = workers.map((m) => {
+      const branch = dbApi.getTaskByMission(m.id)?.branch_name ?? null;
+      return `  - ${m.id.slice(0, 8)} ${oneLine(m.title ?? m.agent_name, 60)}${branch ? `, branch ${branch}` : ''}, ${m.status}`;
+    });
+    lines.push(`- Running worker missions (${workers.length}):`, ...rows);
+  }
+  const open = dbApi.listTasks().filter((t) => t.status !== 'DONE' && (!project || t.project === project));
+  if (open.length === 0) lines.push('- Open Kanban cards: none');
+  else {
+    const rows = open.slice(0, MAX_CARDS).map((t) => `  - ${oneLine(t.title, 70)} (${t.status})`);
+    const more = open.length > MAX_CARDS ? [`  - and ${open.length - MAX_CARDS} more`] : [];
+    lines.push(`- Open Kanban cards (${open.length}):`, ...rows, ...more);
+  }
+  const generalId = generalStore.generalOfMission(missionId);
+  const waiting = generalId ? generalStore.listInbox(generalId).filter((t) => t.userEventId === null).length : 0;
+  lines.push(`- Messages waiting for you: ${waiting}`);
+  let text = lines.join('\n');
+  if (text.length > FACTS_MAX_CHARS) text = `${text.slice(0, FACTS_MAX_CHARS - 4)}\n...`;
+  return text;
 }

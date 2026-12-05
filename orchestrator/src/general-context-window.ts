@@ -144,14 +144,39 @@ export function handoffPathOf(text: string | null | undefined): string | null {
   return found && found.length <= 1_000 ? found : null;
 }
 
-/** First message of the fresh session: where the handoff is, and what to do before anything else. */
-export function freshSessionKickoff(handoffPath: string | null): string {
+/** Why the fresh session starts: the CLI compacted, or the General handed off at the threshold. */
+export type FreshSessionReason = 'auto_compact' | 'handoff_threshold';
+
+/** The most a fresh session is given of the person's messages that came after the handoff. */
+const LATE_MESSAGES_MAX_CHARS = 2_000;
+
+/**
+ * First message of the fresh session: where the handoff is, and what to do before anything else.
+ * After a handoff Timon asked for, it also carries the daemon's own facts (they win where the
+ * handoff disagrees) and what the person wrote after the handoff was written.
+ */
+export function freshSessionKickoff(handoffPath: string | null, opts: {
+  readonly reason?: FreshSessionReason;
+  readonly facts?: string | null;
+  readonly lateMessages?: readonly string[];
+} = {}): string {
   const where = handoffPath
     ? `Read your handoff first: ${handoffPath}`
     : 'Read the newest handoff you wrote first (your instructions say where you keep them).';
+  const handedOff = opts.reason === 'handoff_threshold';
+  const opening = handedOff
+    ? 'Your context neared its limit and you wrote your handoff. This is a fresh session after your handoff: nothing of the earlier one is in your context any more.'
+    : 'Your context reached its limit and was compacted; you wrote your handoff. This is a fresh session: nothing of the earlier one is in your context any more.';
+  const facts = opts.facts?.trim();
+  const late = (opts.lateMessages ?? []).map((m) => m.trim()).filter(Boolean).join('\n---\n');
+  const lateShown = late.length > LATE_MESSAGES_MAX_CHARS ? `${late.slice(0, LATE_MESSAGES_MAX_CHARS)} [...]` : late;
   return [
-    'Your context reached its limit and was compacted; you wrote your handoff. This is a fresh session: nothing of the earlier one is in your context any more.',
+    opening,
     where,
-    'Then re-check the state it describes (Git branch and status, running workers, open plans) and carry on with the next open step. Do not repeat work the handoff marks as done.',
+    ...(facts ? ['', 'Facts from Timon, read from its own records (where your handoff says otherwise, these are right):', facts] : []),
+    ...(lateShown ? ['', 'After your handoff, the person still wrote (answered in the earlier session, not in your handoff):', lateShown] : []),
+    handedOff
+      ? 'Then re-check the state it describes (Git branch and status, mission_list) and carry on with step 1 of its next steps. Do not start a worker for anything that already runs above or that the handoff says not to repeat. Do not report to the person unless they are needed.'
+      : 'Then re-check the state it describes (Git branch and status, running workers, open plans) and carry on with the next open step. Do not repeat work the handoff marks as done.',
   ].join('\n');
 }

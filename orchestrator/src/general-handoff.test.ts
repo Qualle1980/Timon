@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { nextHandoffState, verifyHandoffFile } from './general-handoff.js';
+import { handoffReminderPrompt, handoffRequestPrompt, isHandoffRequestText, nextHandoffState, verifyHandoffFile } from './general-handoff.js';
 import type { HandoffMachine } from './general-handoff.js';
 
 const root = mkdtempSync(join(tmpdir(), 'timon-handoff-'));
@@ -140,4 +140,25 @@ test('state machine: one reminder, then failed; a compaction boundary wins from 
   for (const from of [normal, asked, reminded, failed, { state: 'handoff_verified', reminders: 0 } as HandoffMachine]) {
     assert.deepEqual(nextHandoffState(from, 'compact_boundary'), { state: 'normal', reminders: 0, action: null });
   }
+});
+
+test('the handoff request names the file folder, the seven headings and the HANDOFF line', () => {
+  const dir = join('W:', 'wg', 'handoff');
+  const input = { requestId: 'req-42', used: 322_000, limit: 400_000, pct: 80.5, handoffDir: dir };
+  const text = handoffRequestPrompt(input);
+  assert.ok(text.startsWith('[TIMON-ÜBERGABE req-42] '), 'the marker opens the text');
+  assert.ok(isHandoffRequestText(text, 'req-42'));
+  assert.ok(!isHandoffRequestText(text, 'req-43'));
+  assert.match(text, /322k von 400k Tokens \(81 %\)/);
+  assert.ok(text.includes(join(dir, 'JJJJ-MM-TT-HHMM.md')), 'the folder the daemon checks');
+  for (const heading of ['Auftrag', 'Stand', 'Laufende Worker', 'Offene Punkte', 'Nächste Schritte', 'Nicht wiederholen', 'Belege']) {
+    assert.match(text, new RegExp(`^ *## ${heading} `, 'm'), heading);
+  }
+  assert.match(text, /^4\. .*Letzte Zeile genau: HANDOFF: <voller Pfad>$/m);
+  // The reminder keeps the marker first and says what was wrong.
+  const reminder = handoffReminderPrompt(input, 'missing_section:Belege');
+  assert.ok(isHandoffRequestText(reminder, 'req-42'));
+  assert.match(reminder.split('\n')[0]!, /Abschnitt „Belege“ fehlt/);
+  assert.match(handoffReminderPrompt(input, 'no_file'), /Keine Übergabe-Datei gefunden/);
+  assert.match(handoffReminderPrompt(input, 'empty_section:Nächste Schritte'), /keinen Listenpunkt/);
 });

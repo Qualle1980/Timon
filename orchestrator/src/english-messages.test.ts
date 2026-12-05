@@ -90,11 +90,11 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     fragment,
     why: 'the umlaut table and German function words of the vault search, which reads German notes',
   })),
-  {
+  ...['ä', 'ö', 'ü', 'Ü'].map((fragment) => ({
     file: 'general-handoff.ts',
-    fragment: 'Nächste Schritte',
-    why: "a German heading the General's handoff must carry: its person works in German and reads the file",
-  },
+    fragment,
+    why: "the German headings of the General's handoff and the German request that asks for it: its person works in German and reads the file",
+  })),
   ...['«', '»'].map((quote) => ({
     file: '../bin/console-ascii.mjs',
     fragment: quote,
