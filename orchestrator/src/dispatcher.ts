@@ -80,7 +80,7 @@ import {
 } from './backend-fallback.js';
 import { seriesLlmChoice } from './series-service.js';
 import { autoCloseEvidence } from './task-close-evidence.js';
-import { fencedDirective, fencedStartApplies, forgetFencedStart, prepareFencedStart, projectBaseOf, windowsFenceOn, type FencedStart } from './fenced-landing.js';
+import { fencedDirective, fencedReviewApplies, fencedReviewDirective, fencedStartApplies, forgetFencedStart, prepareFencedReview, prepareFencedStart, projectBaseOf, windowsFenceOn, type FencedStart } from './fenced-landing.js';
 import { ensureTaskBranch } from './host/windows-bundle.js';
 import { landingHolds } from './task-landings.js';
 import { awaitsGeneral } from './general-integrate.js';
@@ -745,6 +745,36 @@ async function prepareFencedTaskStart(task: TaskRow): Promise<FencedStart | 'non
   const reason = `No worktree for this ${task.type} task (${cause}). It was not started: in the agent's own `
     + 'folder it would write to the checkout every agent shares. Fix the cause, then retry the task.';
   blockTask(task, reason, daemonMessage('task_worktree_unavailable', { type: task.type, cause }));
+  return 'blocked';
+}
+
+/**
+ * A fenced review's start: the reviewed branch as a bundle the review clones in its own slot
+ * folder (its account cannot read the user's worktrees). `none` outside Git, or for a review of
+ * several branches (a group), which keeps the path it had; `blocked` when the bundle cannot be
+ * made or no longer holds the commit the review binds.
+ */
+async function prepareFencedReviewStart(task: TaskRow): Promise<FencedStart | 'none' | 'blocked'> {
+  const cfg = loadConfig(task.agent_name);
+  if (!cfg.cwd || !(await isGitRepo(cfg.cwd))) return 'none';
+  const sources = reviewSources(task.id) ?? [];
+  if (sources.length !== 1) return 'none';
+  const { branch, head } = sources[0]!;
+  let cause: string;
+  try {
+    if (!head) throw new Error(`branch ${branch} has no commit to review`);
+    const start = await prepareFencedReview(task, cfg.cwd, branch, task.base_branch ?? 'main');
+    // Read after the bundle was written: a branch that moved since is another commit.
+    if (start.baseSha !== head) {
+      forgetFencedStart(start.missionId);
+      throw new Error(`branch ${branch} moved to ${start.baseSha.slice(0, 12)} while the review binds ${head.slice(0, 12)}`);
+    }
+    return start;
+  } catch (err) {
+    cause = (err as Error).message.slice(0, 300);
+  }
+  blockTask(task, `The review could not be prepared in a worker slot (${cause}). Retry the task.`,
+    daemonMessage('task_worktree_unavailable', { type: task.type, cause }));
   return 'blocked';
 }
 
@@ -1903,6 +1933,10 @@ async function dispatch(): Promise<void> {
         const start = await prepareFencedTaskStart(task);
         if (start === 'blocked') continue;
         if (start !== 'none') fenced = start;
+      } else if (fencedReviewApplies(task)) {
+        const start = await prepareFencedReviewStart(task);
+        if (start === 'blocked') continue;
+        if (start !== 'none') fenced = start;
       }
       const wt = fenced ? fenced.worktree : await resolveWorktree(task);
       // A git task the dispatcher could not give a worktree would start in the
@@ -1936,13 +1970,18 @@ async function dispatch(): Promise<void> {
 
       // What the review judges is the tip now: named in the brief and bound under
       // the claim below. A commit landing after the bind makes its verdict stale.
-      const reviewBind = task.type === 'review' ? reviewBinding(taskId) : null;
+      // A fenced review binds the commit its bundle holds: the one it can actually read.
+      const reviewBind = task.type === 'review'
+        ? (fenced ? { sha: fenced.baseSha, heads: null } : reviewBinding(taskId))
+        : null;
       const prompt = composeTaskPrompt(
         taskId,
         brief,
         attachments,
         fenced
-          ? pipelineDirective(task, undefined) + fencedDirective(fenced.worktree.base, fenced.baseSha, fenced.carried)
+          ? pipelineDirective(task, undefined) + (task.type === 'review'
+            ? fencedReviewDirective(fenced.worktree.branch, fenced.baseSha, fenced.carried)
+            : fencedDirective(fenced.worktree.base, fenced.baseSha, fenced.carried))
           : pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
             worktreeDirective(task, wt, activeBranch, reviewBind?.sha),
         // Last, after everything the task itself says: the errors recorded before, then the

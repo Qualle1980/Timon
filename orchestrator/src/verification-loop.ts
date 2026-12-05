@@ -57,6 +57,7 @@ import { notifyUser } from './notify.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { warnSandboxCascadeAhead } from './sandbox-cascade.js';
 import { parseReviewVerdict, reviewRanChecks } from './review-verdict.js';
+import { windowsFenceOn } from './fenced-landing.js';
 import { LENS_BRIEF, REVIEW_ROLES, fanIn, filesOfDiffStat, isReviewRole, parseReviewRoles, requiredReviewRoles, type ReviewRole } from './review-roles.js';
 import { execFileHost } from './host/index.js';
 import { integrateMergeMessage } from './worktree.js';
@@ -377,7 +378,8 @@ async function handleCodeDoneUnlocked(task: TaskRow): Promise<void> {
     `Automatic review of code task [${task.id}] (iteration ${iteration}/${MAX_ITERATIONS}).`,
     ``,
     `Branch: \`${task.branch_name ?? '?'}\` (base \`${task.base_branch ?? '?'}\`)`,
-    `Worktree: \`${task.worktree_path ?? '?'}\``,
+    // A fenced review cannot read the coder's worktree: its brief says where its copy is instead.
+    ...(windowsFenceOn() ? [] : [`Worktree: \`${task.worktree_path ?? '?'}\``]),
     ``,
     ...(integrated
       ? [
