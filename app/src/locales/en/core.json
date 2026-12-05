@@ -4395,9 +4395,15 @@
     "new": "New"
   },
   "compact": {
-    "freshSession": "Context limit reached: the General wrote its handoff and continues on a fresh context.",
+    "freshSessionCompacted": "Context limit reached: the General wrote its handoff and continues on a fresh context.",
+    "freshSession": "Handoff checked: the General continues on a fresh context.",
+    "handoffComing": "Handoff coming",
+    "handoffRunning": "Handoff in progress",
+    "handoffFailed": "Handoff failed: emergency compaction",
+    "handoffRequested": "The General is now writing its handoff (context at {pct}%).",
+    "handoffFailedNotice": "The General wrote no valid handoff; its context will be compacted at the limit.",
     "generalLimit": "Limit",
-    "generalLimitHint": "At this size the General writes its handoff and continues on a fresh context.",
+    "generalLimitHint": "From {pct}% of this size the General writes its handoff and continues on a fresh context; the compaction only steps in above it.",
     "generalLimitSave": "Save",
     "generalLimitInvalid": "Between {min} and {max}, for example 400k.",
     "generalLimitFailed": "The limit could not be saved.",

@@ -14,7 +14,8 @@ import type { CompactStore } from '../../lib/mission-compact';
 
 const INFO = { used: 132_000, limit: 200_000, model: 'opus', backend: 'Claude Code · Perso', totalIn: 1_250_000, totalOut: 48_000 };
 
-type MountOptions = { store?: CompactStore; nativeCompact?: boolean; thinking?: boolean; info?: typeof INFO };
+type Info = typeof INFO & { handoff?: { thresholdPct: number; status: 'coming' | 'running' | 'failed' | null } | null };
+type MountOptions = { store?: CompactStore; nativeCompact?: boolean; thinking?: boolean; info?: Info };
 
 async function mount(opts: MountOptions = {}) {
   const { JSDOM } = await import('jsdom');
@@ -58,7 +59,10 @@ async function mount(opts: MountOptions = {}) {
     const compaction = useMissionCompaction('m1', store);
     return React.createElement(ContextGaugeMenu, {
       trigger: React.createElement('button', { type: 'button', id: 'gauge' },
-        React.createElement(ContextRing, { used: INFO.used, limit: INFO.limit, label: 'ctx', busy: compaction.starting || isRunning(compaction.operation) })),
+        React.createElement(ContextRing, {
+          used: (opts.info ?? INFO).used, limit: (opts.info ?? INFO).limit, label: 'ctx',
+          busy: compaction.starting || isRunning(compaction.operation), thresholdPct: opts.info?.handoff?.thresholdPct ?? null,
+        })),
       info: opts.info ?? INFO,
       compaction,
       nativeCompact: opts.nativeCompact ?? false,
@@ -244,5 +248,55 @@ test('Cancel on the compaction dialog leaves the page clickable', async () => {
     assert.ok(!document.querySelector('[data-radix-focus-guard]'), 'no focus guard left behind');
   } finally {
     await ui.unmount();
+  }
+});
+
+// french-ok: the German text of the ring is what this test reads
+test(`the General's ring keeps its limit above 100 % and says "Übergabe kommt" from the threshold`, async () => {
+  await import('@/lib/i18n-test-locales');
+  const { setLocale } = await import('@/lib/i18n');
+  const general = (used: number, status: 'coming' | 'running' | 'failed' | null) =>
+    ({ ...INFO, used, limit: 400_000, handoff: { thresholdPct: 80, status } });
+  setLocale('de');
+  try {
+    // Below the threshold: neutral ring, nothing said.
+    let ui = await mount({ info: general(200_000, null) });
+    try {
+      const ring = document.querySelector('#gauge [role="meter"]')!;
+      assert.equal(ring.getAttribute('data-tone'), 'neutral');
+      await ui.openPanel();
+      assert.equal(document.querySelector('[data-general-handoff]'), null);
+      assert.doesNotMatch(document.body.textContent ?? '', /Kompaktieren wird empfohlen/, 'the General is not told to compact');
+    } finally {
+      await ui.unmount();
+    }
+    // From the threshold: amber, and the handoff is announced.
+    ui = await mount({ info: general(330_000, 'coming') });
+    try {
+      const ring = document.querySelector('#gauge [role="meter"]')!;
+      assert.equal(ring.getAttribute('data-tone'), 'warning');
+      assert.equal(ring.getAttribute('data-danger'), null, 'amber, not red');
+      await ui.openPanel();
+      assert.equal(document.querySelector('[data-general-handoff]')?.textContent, 'Übergabe kommt'); // french-ok: German interface text under test
+    } finally {
+      await ui.unmount();
+    }
+    // Past the limit: the limit stays the denominator, the ring is full and red.
+    ui = await mount({ info: general(412_000, 'failed') });
+    try {
+      const ring = document.querySelector('#gauge [role="meter"]')!;
+      assert.equal(ring.getAttribute('data-tone'), 'danger');
+      assert.equal(ring.getAttribute('aria-valuenow'), '100');
+      assert.match(document.querySelector('#gauge')!.textContent ?? '', /400k/, 'the limit in the centre, not the next tier');
+      await ui.openPanel();
+      const text = document.body.textContent ?? '';
+      assert.match(text, /412k \/ 400k Tokens/);
+      assert.match(text, /103 %/);
+      assert.match(document.querySelector('[data-general-handoff]')?.textContent ?? '', /Übergabe fehlgeschlagen/); // french-ok: German interface text under test
+    } finally {
+      await ui.unmount();
+    }
+  } finally {
+    setLocale('en');
   }
 });

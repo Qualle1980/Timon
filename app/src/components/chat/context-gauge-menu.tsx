@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react';
 import { Loader2, Minimize2 } from 'lucide-react';
 import { formatContextWindow } from '@/lib/context-window';
 import {
-  GENERAL_CONTEXT_WINDOW_MAX, GENERAL_CONTEXT_WINDOW_MIN, parseGeneralContextWindow,
+  GENERAL_CONTEXT_WINDOW_MAX, GENERAL_CONTEXT_WINDOW_MIN, parseGeneralContextWindow, type GeneralHandoffStatus,
 } from '@/lib/general-context-window';
 import {
   DropdownMenu,
@@ -20,7 +20,7 @@ import {
   isRunning,
   type CompactSnapshot,
 } from '@/lib/mission-compact';
-import { CONTEXT_RING_DANGER_PCT } from './context-ring';
+import { contextRingTone } from './context-ring';
 
 /** Past this share of the window, the panel advises compacting — the same
  *  threshold as the chat's one-shot nudge. */
@@ -43,6 +43,8 @@ export type GaugeInfo = {
   backend: string;
   totalIn: number;
   totalOut: number;
+  /** Only in the General's chat: its handoff threshold and where its handoff stands. */
+  handoff?: { thresholdPct: number; status: GeneralHandoffStatus } | null;
 };
 
 /** The General's own limit, set from its ring (`lib/general-context-window.ts`). */
@@ -70,16 +72,30 @@ type Actions = {
   onOpenTarget: ((missionId: string) => void) | null;
 };
 
+/** The line under the General's gauge: what its handoff is doing, null while there is nothing to say. */
+function handoffLine(status: GeneralHandoffStatus): { text: string; danger: boolean } | null {
+  if (status === 'coming') return { text: t('compact.handoffComing'), danger: false };
+  if (status === 'running') return { text: t('compact.handoffRunning'), danger: false };
+  if (status === 'failed') return { text: t('compact.handoffFailed'), danger: true };
+  return null;
+}
+
 function GaugeDetails({ info }: { info: GaugeInfo }) {
-  const pct = info.limit && info.limit > 0 ? Math.min(100, Math.round((info.used / info.limit) * 100)) : null;
-  const danger = pct !== null && pct >= CONTEXT_RING_DANGER_PCT;
-  const advised = pct !== null && pct >= COMPACT_ADVISED_PCT;
+  const handoff = info.handoff ?? null;
+  const share = info.limit && info.limit > 0 ? Math.round((info.used / info.limit) * 100) : null;
+  // The General's gauge keeps its limit past 100 %: the percentage says how far over it is.
+  const pct = share === null ? null : handoff ? share : Math.min(100, share);
+  const tone = contextRingTone(info.used, info.limit, handoff?.thresholdPct);
+  const danger = tone === 'danger';
+  const warning = tone === 'warning';
+  const advised = !handoff && pct !== null && pct >= COMPACT_ADVISED_PCT;
+  const line = handoff ? handoffLine(handoff.status) : null;
   return (
     <div className="space-y-2 px-2 pb-1 pt-1.5">
       <div className="flex items-baseline justify-between gap-3">
         <span className="text-xs font-medium text-foreground">{t('compact.contextWindow')}</span>
         {pct !== null && (
-          <span className={cn('text-xs tabular-nums', danger ? 'text-destructive' : 'text-muted-foreground')}>
+          <span className={cn('text-xs tabular-nums', danger ? 'text-destructive' : warning ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground')}>
             {t('compact.pct', { pct })}
           </span>
         )}
@@ -89,13 +105,13 @@ function GaugeDetails({ info }: { info: GaugeInfo }) {
         aria-label={t('compact.contextWindow')}
         aria-valuemin={0}
         aria-valuemax={100}
-        aria-valuenow={pct ?? undefined}
+        aria-valuenow={pct === null ? undefined : Math.min(100, pct)}
         className="h-1 overflow-hidden rounded-full bg-muted"
       >
         {pct !== null && (
           <div
-            className={cn('h-full rounded-full transition-[width]', danger ? 'bg-destructive' : 'bg-foreground/50')}
-            style={{ width: `${Math.max(pct, 2)}%` }}
+            className={cn('h-full rounded-full transition-[width]', danger ? 'bg-destructive' : warning ? 'bg-amber-500' : 'bg-foreground/50')}
+            style={{ width: `${Math.min(100, Math.max(pct, 2))}%` }}
           />
         )}
       </div>
@@ -113,15 +129,24 @@ function GaugeDetails({ info }: { info: GaugeInfo }) {
         <span className="text-foreground">{info.model}</span> · {info.backend}
       </p>
       {advised && <p className="text-[11px] text-destructive">{t('compact.advised')}</p>}
+      {line && (
+        <p
+          data-general-handoff={handoff?.status ?? undefined}
+          className={cn('text-[11px]', line.danger ? 'text-destructive' : 'text-amber-700 dark:text-amber-300')}
+        >
+          {line.text}
+        </p>
+      )}
     </div>
   );
 }
 
 /**
- * The General's limit, typed as in the provider settings (`400k`, `1M`). Its CLI compacts there,
- * then the General goes on from its handoff on a fresh session: the hint says so in one line.
+ * The General's limit, typed as in the provider settings (`400k`, `1M`). From its handoff threshold
+ * the General writes its handoff and goes on on a fresh session; the CLI only compacts above the
+ * limit. The hint says so in one line.
  */
-export function GeneralLimitField({ control }: { control: LimitControl }) {
+export function GeneralLimitField({ control, thresholdPct = 80 }: { control: LimitControl; thresholdPct?: number }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const shown = draft ?? (control.tokens !== null ? formatContextWindow(control.tokens) : '');
@@ -165,7 +190,7 @@ export function GeneralLimitField({ control }: { control: LimitControl }) {
         </div>
       </div>
       <p id="general-context-limit-hint" className={cn('text-[11px]', error ? 'text-destructive' : 'text-muted-foreground')} role={error ? 'alert' : undefined}>
-        {error ?? t('compact.generalLimitHint')}
+        {error ?? t('compact.generalLimitHint', { pct: thresholdPct })}
       </p>
     </div>
   );
@@ -225,7 +250,7 @@ export function ContextGaugePanel({ info, ...actions }: { info: GaugeInfo } & Ac
   return (
     <>
       <GaugeDetails info={info} />
-      {limitControl && <GeneralLimitField control={limitControl} />}
+      {limitControl && <GeneralLimitField control={limitControl} thresholdPct={info.handoff?.thresholdPct} />}
       <CompactStatus compaction={compaction} />
       {target && onOpenTarget && (
         <DropdownMenuItem onSelect={() => onOpenTarget(target)} className="mx-1 cursor-pointer text-[11px]">

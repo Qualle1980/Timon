@@ -4395,9 +4395,15 @@
     "new": "Nouveau"
   },
   "compact": {
-    "freshSession": "Limite de contexte atteinte : le Général a écrit sa passation et continue avec un contexte neuf.",
+    "freshSessionCompacted": "Limite de contexte atteinte : le Général a écrit sa passation et continue avec un contexte neuf.",
+    "freshSession": "Passation vérifiée : le Général continue avec un contexte neuf.",
+    "handoffComing": "Passation à venir",
+    "handoffRunning": "Passation en cours",
+    "handoffFailed": "Passation échouée : compactage de secours",
+    "handoffRequested": "Le Général écrit maintenant sa passation (contexte à {pct} %).",
+    "handoffFailedNotice": "Le Général n'a écrit aucune passation valide ; son contexte sera compacté à la limite.",
     "generalLimit": "Limite",
-    "generalLimitHint": "À cette taille, le Général écrit sa passation et continue avec un contexte neuf.",
+    "generalLimitHint": "À partir de {pct} % de cette taille, le Général écrit sa passation et continue avec un contexte neuf ; le compactage n'intervient qu'au-delà.",
     "generalLimitSave": "Enregistrer",
     "generalLimitInvalid": "Entre {min} et {max}, par exemple 400k.",
     "generalLimitFailed": "La limite n'a pas pu être enregistrée.",

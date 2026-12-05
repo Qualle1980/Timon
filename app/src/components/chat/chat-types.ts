@@ -174,6 +174,9 @@ export type RateLimitInfo = {
 export type LiveStats = {
   /** From the most recent system:init event, or null while still queued. */
   model: string | null;
+  /** The General's handoff as its events tell it (`context_handoff_*`): asked for, being switched,
+   *  or failed. Absent before any request and once its fresh session started. */
+  generalHandoff?: 'coming' | 'running' | 'failed';
   /** Effective context size of the last Anthropic API call
    *  (input + cache_read + cache_create from a single assistant
    *  message's usage). Used as the "context window usage" proxy on

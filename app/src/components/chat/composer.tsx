@@ -80,7 +80,7 @@ import { thinkingBarFor, thinkingLabel } from '@/lib/thinking-bar';
 import { Slot, SlotSingle } from '@/lib/plugin-host/render';
 import { declareSlot, register, slotKind } from '@/lib/plugin-host/slots';
 import { contextLimitFor, nextStandardLimit } from './chat-format';
-import { isGeneralChat, useGeneralContextWindow } from '@/lib/general-context-window';
+import { isGeneralChat, useGeneralContextWindow, type GeneralHandoffStatus } from '@/lib/general-context-window';
 import { AccountUsageStatus } from '@/components/account-usage-status';
 import { useProviderAccess } from '@/hooks/use-me';
 import { useAfterConversation } from '@/lib/load-priority';
@@ -1278,13 +1278,24 @@ function ComposerContextGauge({
   // `null` = unknown window (silent backend + model outside the
   // catalog). We then display the tokens consumed WITHOUT a denominator
   // or percentage: an honestly degraded gauge beats a made-up "/ 200k".
+  // The General's limit is a limit, not a guess: past it the ring stays on it, full and red.
   const ctxLimit = configured
-    ? (ctxUsed > configured ? nextStandardLimit(ctxUsed) : configured)
+    ? (!general && ctxUsed > configured ? nextStandardLimit(ctxUsed) : configured)
     : null;
-  const ctxPct = ctxLimit ? Math.min(100, Math.round((ctxUsed / ctxLimit) * 100)) : 0;
-  const ctxTitle = ctxLimit
+  const ctxShare = ctxLimit ? Math.round((ctxUsed / ctxLimit) * 100) : 0;
+  const ctxPct = general ? ctxShare : Math.min(100, ctxShare);
+  // From the threshold the handoff comes; the daemon's own events say when it runs or failed.
+  const thresholdPct = generalLimit.thresholdPct;
+  const handoffStatus: GeneralHandoffStatus = general
+    ? (liveStats.generalHandoff ?? (ctxLimit && ctxShare >= thresholdPct ? 'coming' : null))
+    : null;
+  const handoffText = handoffStatus === 'coming' ? i18n('compact.handoffComing')
+    : handoffStatus === 'running' ? i18n('compact.handoffRunning')
+    : handoffStatus === 'failed' ? i18n('compact.handoffFailed') : null;
+  const ctxUsage = ctxLimit
     ? i18n('chatPage.contextWindowUsed', { used: fmtTokens(ctxUsed), limit: fmtTokens(ctxLimit), pct: ctxPct })
     : i18n('chatPage.contextWindowUsedUnknown', { used: fmtTokens(ctxUsed) });
+  const ctxTitle = handoffText ? `${ctxUsage} · ${handoffText}` : ctxUsage;
 
   return (
     <ContextGaugeMenu
@@ -1295,6 +1306,7 @@ function ComposerContextGauge({
         backend: backendLabel(catalog, effBackend),
         totalIn: liveStats.totalIn,
         totalOut: liveStats.totalOut,
+        handoff: general ? { thresholdPct, status: handoffStatus } : null,
       }}
       compaction={compaction}
       limitControl={general ? generalLimit : null}
@@ -1317,7 +1329,10 @@ function ComposerContextGauge({
           {/* The ring replaces the `used / limit (pct%)` text (TODO #431):
             * the maximum sits in its centre, the exact usage in the panel.
             * It turns while a compaction runs. */}
-          <ContextRing used={ctxUsed} limit={ctxLimit} label={ctxTitle} size={compact ? 20 : 22} busy={compacting} />
+          <ContextRing
+            used={ctxUsed} limit={ctxLimit} label={ctxTitle} size={compact ? 20 : 22}
+            busy={compacting || handoffStatus === 'running'} thresholdPct={general ? thresholdPct : null}
+          />
         </button>
       }
     />

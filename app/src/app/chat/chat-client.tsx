@@ -3932,6 +3932,9 @@ export function ChatClient({
     // context (daemon `general-context-window.ts`). The thread above stays; this line says why
     // the General no longer holds it.
     if (meta.type === 'context_fresh_session') {
+      // Before its limit, the General handed off and Timon checked the file; otherwise its CLI compacted.
+      const handedOff = (payload as { reason?: unknown } | null)?.reason === 'handoff_threshold';
+      setLiveStats((s) => (s.generalHandoff === undefined ? s : { ...s, generalHandoff: undefined }));
       setMessages((m) => [
         ...m,
         {
@@ -3939,11 +3942,43 @@ export function ChatClient({
           role: 'notice',
           t: fmtTimeAt(meta.timestamp),
           content: '',
-          notice: i18n('compact.freshSession'),
+          notice: i18n(handedOff ? 'compact.freshSession' : 'compact.freshSessionCompacted'),
         },
       ]);
       return;
     }
+    // The General's context reached its handoff threshold: it is asked for its handoff (daemon
+    // `general-handoff.ts`). Its ring says the handoff comes; this line says why the next turn is it.
+    if (meta.type === 'context_handoff_requested') {
+      const p = payload as { tokens?: unknown; limit?: unknown } | null;
+      const tokens = typeof p?.tokens === 'number' ? p.tokens : null;
+      const limit = typeof p?.limit === 'number' && p.limit > 0 ? p.limit : null;
+      const pct = tokens !== null && limit !== null ? Math.round((tokens / limit) * 100) : null;
+      setLiveStats((s) => ({ ...s, generalHandoff: 'coming' }));
+      if (pct !== null) {
+        setMessages((m) => [
+          ...m,
+          { id: crypto.randomUUID(), role: 'notice', t: fmtTimeAt(meta.timestamp), content: '', notice: i18n('compact.handoffRequested', { pct }) },
+        ]);
+      }
+      return;
+    }
+    // The file passed Timon's check: the switch to the fresh session runs.
+    if (meta.type === 'context_handoff_verified') {
+      setLiveStats((s) => ({ ...s, generalHandoff: 'running' }));
+      return;
+    }
+    // No valid handoff after the reminder: the session goes on, and the compaction at the limit stays the net.
+    if (meta.type === 'context_handoff_failed') {
+      setLiveStats((s) => ({ ...s, generalHandoff: 'failed' }));
+      setMessages((m) => [
+        ...m,
+        { id: crypto.randomUUID(), role: 'notice', t: fmtTimeAt(meta.timestamp), content: '', notice: i18n('compact.handoffFailedNotice') },
+      ]);
+      return;
+    }
+    // The reminder is a turn of its own in the thread: no extra line.
+    if (meta.type === 'context_handoff_reminder') return;
     // A backend that keeps no session: the agent got the next message alone, and
     // this line is all that tells why it forgot the turn before.
     if (meta.type === 'sessionless_turn') {
