@@ -1,7 +1,11 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Loader2, Minimize2 } from 'lucide-react';
+import { formatContextWindow } from '@/lib/context-window';
+import {
+  GENERAL_CONTEXT_WINDOW_MAX, GENERAL_CONTEXT_WINDOW_MIN, parseGeneralContextWindow,
+} from '@/lib/general-context-window';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -41,8 +45,19 @@ export type GaugeInfo = {
   totalOut: number;
 };
 
+/** The General's own limit, set from its ring (`lib/general-context-window.ts`). */
+export type LimitControl = {
+  /** The configured limit, null while it loads. */
+  tokens: number | null;
+  saving: boolean;
+  /** Saves a parsed value; false = the daemon refused it. */
+  save: (tokens: number) => Promise<boolean>;
+};
+
 type Actions = {
   compaction: CompactSnapshot;
+  /** Only in the General's chat. */
+  limitControl?: LimitControl | null;
   /** The backend compacts its own session: same conversation, shorter context. */
   nativeCompact: boolean;
   /** A turn is running: a native compaction would be refused. */
@@ -102,6 +117,60 @@ function GaugeDetails({ info }: { info: GaugeInfo }) {
   );
 }
 
+/**
+ * The General's limit, typed as in the provider settings (`400k`, `1M`). Its CLI compacts there,
+ * then the General goes on from its handoff on a fresh session: the hint says so in one line.
+ */
+export function GeneralLimitField({ control }: { control: LimitControl }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const shown = draft ?? (control.tokens !== null ? formatContextWindow(control.tokens) : '');
+  const submit = async () => {
+    if (draft === null) return;
+    const tokens = parseGeneralContextWindow(draft);
+    if (tokens === undefined) {
+      setError(t('compact.generalLimitInvalid', { min: fmtTokens(GENERAL_CONTEXT_WINDOW_MIN), max: fmtTokens(GENERAL_CONTEXT_WINDOW_MAX) }));
+      return;
+    }
+    const ok = await control.save(tokens);
+    if (ok) { setDraft(null); setError(null); } else setError(t('compact.generalLimitFailed'));
+  };
+  return (
+    <div className="space-y-1 px-2 pb-1 pt-1" data-general-limit="" onKeyDown={(e) => e.stopPropagation()}>
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor="general-context-limit" className="text-xs font-medium text-foreground">{t('compact.generalLimit')}</label>
+        <div className="flex items-center gap-1">
+          <input
+            id="general-context-limit"
+            value={shown}
+            disabled={control.tokens === null || control.saving}
+            inputMode="text"
+            onChange={(e) => { setDraft(e.target.value); setError(null); }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') { e.preventDefault(); void submit(); }
+              if (e.key === 'Escape') { e.preventDefault(); setDraft(null); setError(null); }
+            }}
+            aria-invalid={error !== null}
+            aria-describedby="general-context-limit-hint"
+            className="w-16 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-right text-xs tabular-nums outline-none focus:border-primary"
+          />
+          <button
+            type="button"
+            disabled={draft === null || control.saving}
+            onClick={() => void submit()}
+            className="h-6 rounded-md bg-primary px-2 text-[11px] font-medium text-primary-foreground disabled:opacity-40"
+          >
+            {control.saving ? <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden="true" /> : t('compact.generalLimitSave')}
+          </button>
+        </div>
+      </div>
+      <p id="general-context-limit-hint" className={cn('text-[11px]', error ? 'text-destructive' : 'text-muted-foreground')} role={error ? 'alert' : undefined}>
+        {error ?? t('compact.generalLimitHint')}
+      </p>
+    </div>
+  );
+}
+
 function CompactStatus({ compaction }: Pick<Actions, 'compaction'>) {
   const op = compaction.operation;
   if (compaction.failure) {
@@ -146,7 +215,7 @@ function CompactStatus({ compaction }: Pick<Actions, 'compaction'>) {
  * it runs. Rendered inside the menu; exported for tests.
  */
 export function ContextGaugePanel({ info, ...actions }: { info: GaugeInfo } & Actions) {
-  const { compaction, nativeCompact, thinking, onCompact, onCompactElsewhere, onOpenTarget } = actions;
+  const { compaction, nativeCompact, thinking, onCompact, onCompactElsewhere, onOpenTarget, limitControl } = actions;
   const op = compaction.operation;
   const target = op?.phase === 'done' && op.mode === 'fork' ? op.targetMissionId : null;
   const busy = compaction.starting || isRunning(compaction.operation);
@@ -156,6 +225,7 @@ export function ContextGaugePanel({ info, ...actions }: { info: GaugeInfo } & Ac
   return (
     <>
       <GaugeDetails info={info} />
+      {limitControl && <GeneralLimitField control={limitControl} />}
       <CompactStatus compaction={compaction} />
       {target && onOpenTarget && (
         <DropdownMenuItem onSelect={() => onOpenTarget(target)} className="mx-1 cursor-pointer text-[11px]">

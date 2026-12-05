@@ -4802,6 +4802,12 @@
     "new": "Neu"
   },
   "compact": {
+    "freshSession": "Kontextgrenze erreicht: Der General hat seine Übergabe geschrieben und macht mit frischem Kontext weiter.",
+    "generalLimit": "Grenze",
+    "generalLimitHint": "Ab dieser Größe schreibt der General seine Übergabe und macht mit frischem Kontext weiter.",
+    "generalLimitSave": "Speichern",
+    "generalLimitInvalid": "Zwischen {min} und {max}, zum Beispiel 400k.",
+    "generalLimitFailed": "Die Grenze konnte nicht gespeichert werden.",
     "contextWindow": "Kontextfenster",
     "pct": "{pct} %",
     "generated": "{out} erzeugt",
