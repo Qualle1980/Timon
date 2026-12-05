@@ -334,6 +334,7 @@
     "merge_not_proven": "This task cannot be marked done yet: {detail}",
     "branch_unreviewable": "This task cannot be marked done: {detail}",
     "pr_not_opened": "This task cannot be marked done before its pull request is open: {detail}",
+  "landing_pending": "This task runs in a worker slot and cannot be marked done before its result has landed: {detail}",
     "task_fields_required": "A task needs a title and an agent.",
     "orchestration_denied": "This agent may not hand this work over: {detail}",
     "task_field_invalid": "This task was refused: {detail}",
