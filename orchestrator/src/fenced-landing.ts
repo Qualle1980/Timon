@@ -292,11 +292,20 @@ export function fencedDirective(branch: string, baseSha: string, carried: Bundle
     : '';
   return '\n\n## Worker slot: base bundle in, result bundle out\n\n'
     + 'You run as a separate Windows worker account in your own slot folder; the user\'s repository is out of reach, and there is no remote.\n'
-    + `1. On your first turn you start in the slot root. If a \`repo\` folder is left from an earlier mission, delete it. Then run \`git clone --branch ${branch} in\\base.bundle repo\` and work in \`repo\` (later turns start there).\n`
+    // B7 (05/12/2026): a follow-up round on the same slot found its own `repo` and
+    // deleted it. Kept only when it is exactly this start: the landing needs it in
+    // the result. Plain `git branch` / `git rev-parse` inside `repo`, which the
+    // task envelope already reads as local (`git -C` it does not).
+    + `1. On your first turn you start in the slot root. If a \`repo\` folder is already there, look inside it (\`cd repo\`): when \`git branch --show-current\` says ${branch} `
+    + `and \`git rev-parse HEAD\` says ${baseSha}, it is yours from an earlier round: keep it and work in it. `
+    + `Otherwise go back to the slot root, delete the \`repo\` folder, run \`git clone --branch ${branch} in\\base.bundle repo\` and work in \`repo\`. Later turns start in \`repo\`.\n`
     + `2. Commit your work in \`repo\` on ${own ? `your task branch ${branch}` : branch} (it was ${baseSha} when this task started). Stay on it: do not switch to, merge into or create another branch, and do not push.\n`
     + baseLine
-    + '3. Deliver from `repo`: `git bundle create ..\\out\\result.bundle HEAD`, then '
-    + '`timon task done <TASK_ID> --comment "..." --merged-sha <the FULL sha of HEAD>`.\n'
+    // B7 (05/12/2026): there is no `timon` CLI in the slot (exit 127); every worker
+    // fell back on the MCP tool, and the one close without a sha skipped the landing.
+    + '3. Deliver from `repo`: `git bundle create ..\\out\\result.bundle HEAD`, then close with the MCP tool '
+    + '`kanban_mark_as_done` and all three of `comment`, `summary` and `merged_sha` (the FULL sha `git rev-parse HEAD` prints). '
+    + 'There is no `timon` command in the slot. A close without `merged_sha` is refused: the sha is how your result is handed in.\n'
     + (own
       ? `Timon imports the bundle onto ${branch} and closes the task itself; a review follows, and only the General integrates the branch into its base.\n`
       : `Timon imports the bundle, lands it on ${branch} and closes the task itself; until then it stays in progress.\n`);

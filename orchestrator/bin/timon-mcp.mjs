@@ -116,7 +116,7 @@ rl.on('line', async (line) => {
       const result = await runTool(name, args, stdioContext());
       return send({
         jsonrpc: '2.0', id,
-        result: { content: [{ type: 'text', text: result instanceof TextResult ? result.text : JSON.stringify(result) }] },
+        result: { content: [{ type: 'text', text: (result instanceof TextResult ? result.text : JSON.stringify(result)) ?? 'null' }] },
       });
     } catch (err) {
       return send({

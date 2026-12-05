@@ -393,7 +393,9 @@ const TOOLS = [
           description:
             'Merge commit sha (7-40 hex, prefer the full 40 from `git rev-parse HEAD`). ' +
             'Mandatory to close a `merge` task and a `code-self` pipeline: without it ' +
-            'the guard sends the task back to BLOCKED.',
+            'the guard sends the task back to BLOCKED. A worker in a slot (base bundle in, ' +
+            'result bundle out) passes the full sha of the HEAD it bundled: that hands the ' +
+            'result in, and a close without it is refused.',
         },
         id: {
           type: 'string',
@@ -1567,7 +1569,9 @@ async function runTool(rawName, args, ctx) {
     case 'kanban_update': {
       const { id, ...rest } = args;
       const r = await call('PUT', `/api/tasks/${encodeURIComponent(id)}`, rest);
-      return r.task;
+      // A fenced task's sha is a submission (202 `{ landing, sha }`, no task):
+      // returning `r.task` handed the server `undefined`, a malformed result.
+      return r.task ?? r;
     }
     case 'kanban_mark_as_done': {
       const body = { outcome: 'done', comment: args.comment };
@@ -1576,7 +1580,10 @@ async function runTool(rawName, args, ctx) {
       if (args.summary !== undefined) body.summary = args.summary;
       if (args.id !== undefined) body.id = args.id;
       const r = await call('POST', '/api/tasks/close', body);
-      return r.task;
+      // B7 (05/12/2026): a fenced worker's submission answers 202
+      // `{ landing: 'result_submitted', sha }` and carries no task; `r.task`
+      // was undefined and the worker read "returned a malformed result".
+      return r.task ?? r;
     }
     case 'kanban_mark_as_failed': {
       const body = { outcome: 'failed', reason: args.reason };
