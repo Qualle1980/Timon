@@ -72,11 +72,15 @@ function fromRow(row: Row): TaskLanding {
   return { ...row };
 }
 
-/** Opens a landing row when a fenced code/merge mission starts (Teil B). */
-export function openLanding(row: Pick<TaskLanding, 'task_id' | 'mission_id' | 'slot' | 'base_branch' | 'base_sha'>): void {
+/**
+ * Opens a landing row when a fenced code/merge mission starts (Teil B). False, and the row
+ * untouched, while it holds a submitted result that has not landed: reopening it erased that
+ * result (App-Test 8, 05/12/2026). `dropHeldResult` is a person's explicit way to let it go.
+ */
+export function openLanding(row: Pick<TaskLanding, 'task_id' | 'mission_id' | 'slot' | 'base_branch' | 'base_sha'>): boolean {
   ensure();
   const now = Date.now();
-  db.prepare(`
+  return db.prepare(`
     INSERT INTO task_landings (task_id, mission_id, slot, base_branch, base_sha, result_sha, state, reason, landed_sha, attempts, updated_at)
     VALUES (?, ?, ?, ?, ?, NULL, 'result_submitted', NULL, NULL, 0, ?)
     ON CONFLICT(task_id) DO UPDATE SET
@@ -91,7 +95,20 @@ export function openLanding(row: Pick<TaskLanding, 'task_id' | 'mission_id' | 's
       -- Kept: a start after a base move is its retry, and the second move blocks the task.
       attempts = task_landings.attempts,
       updated_at = excluded.updated_at
-  `).run(row.task_id, row.mission_id, row.slot, row.base_branch, row.base_sha, now);
+    WHERE task_landings.result_sha IS NULL OR task_landings.state = 'landed'
+  `).run(row.task_id, row.mission_id, row.slot, row.base_branch, row.base_sha, now).changes > 0;
+}
+
+/**
+ * Lets go of a submitted result that has not landed, with the reason: a person sent the task
+ * back for a new run. True when there was one. The next mission start reopens the row.
+ */
+export function dropHeldResult(taskId: string, reason: string): boolean {
+  ensure();
+  return db.prepare(`
+    UPDATE task_landings SET result_sha = NULL, state = 'result_submitted', reason = ?, updated_at = ?
+     WHERE task_id = ? AND result_sha IS NOT NULL AND state <> 'landed'
+  `).run(reason, Date.now(), taskId).changes > 0;
 }
 
 export function landingOf(taskId: string): TaskLanding | null {

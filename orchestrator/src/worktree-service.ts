@@ -7,6 +7,8 @@
 import { existsSync } from 'node:fs';
 import { loadConfig } from './agent.js';
 import { dbApi, type TaskRow } from './db.js';
+import { fencedStartApplies } from './fenced-landing.js';
+import { landingOf } from './task-landings.js';
 import {
   createWorktree, isGitRepo, releaseWorktreeFolder, removeWorktreeGuarded,
   type GuardedRemovalResult, type WorktreeInfo,
@@ -45,7 +47,10 @@ export async function createTaskWorktree(task: TaskRow, base?: string): Promise<
   if (!(await isGitRepo(cfg.cwd))) throw new WorktreeServiceError('invalid', `agent cwd is not a git repo: ${cfg.cwd}`);
   if (base !== undefined && !BASE_REF.test(base)) throw new WorktreeServiceError('invalid', `invalid base ref: "${base}"`);
   try {
-    const info = await createWorktree(task.id, cfg.cwd, base);
+    // A fenced task's result lands on its branch, which git refuses to move while a worktree has
+    // it checked out (App-Test 8: four results of one task never landed). Its worktree only reads.
+    const fenced = fencedStartApplies(task) || landingOf(task.id) !== null;
+    const info = await createWorktree(task.id, cfg.cwd, base, undefined, { detach: fenced });
     dbApi.setTaskWorktree(task.id, info.path, info.branch, info.base);
     return info;
   } catch (err) {

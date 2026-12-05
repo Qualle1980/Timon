@@ -60,7 +60,7 @@ import { pendingPermissionSummaries, type PendingPermissionSummary } from '../..
 import { withLandingBranchLock } from '../../landing-lock.js';
 import { windowsFenceOn } from '../../fenced-landing.js';
 import { pumpLandings } from '../../landing-pump.js';
-import { landingOf, submitResult } from '../../task-landings.js';
+import { dropHeldResult, landingHolds, landingOf, submitResult } from '../../task-landings.js';
 import { GENERAL_LANDING, generalIntegrates, integrateTaskBranch } from '../../general-integrate.js';
 import { requestIntegrateApproval } from '../../general-integrate-approval.js';
 import { mainAgentName } from '../../main-agent.js';
@@ -1880,6 +1880,19 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         return;
       }
     }
+    // A submitted result that has not landed is the pump's (P16d-5): back in Pending, the next
+    // mission erased it (App-Test 8, 05/12/2026). An agent is refused; a person or an operator
+    // decides for a new run, and the result is dropped with the reason.
+    const dropsHeldResult = normalizeTaskStatusInput(body.status) === 'PENDING' && task.status !== 'PENDING'
+      && windowsFenceOn() && landingHolds(task.id);
+    if (dropsHeldResult && delegatingAgent(req) !== null) {
+      const row = landingOf(task.id);
+      const detail = `Landing guard: task ${task.id} handed in result ${row?.result_sha ?? ''}, which has not landed yet`
+        + `${row?.reason ? ` (${row.reason})` : ''}. Moving it back to Pending would drop that result. `
+        + 'Remove the cause, then move the task to In progress: Timon lands the result at its next pass.';
+      res.status(409).json(apiError('landing_pending', detail, { detail }));
+      return;
+    }
     // Before any write, like the delegation check: a refused link changes nothing.
     const todo = parseTodoLink(req, body.todo_id);
     if (!todo.ok) { res.status(400).json(todo.body); return; }
@@ -1937,6 +1950,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       // Written before the status: a task linked and closed in the same call must
       // already carry its idea when `task_done` fires.
       if (todo.value !== undefined) dbApi.setTaskTodoId(req.params.id, todo.value);
+      if (dropsHeldResult) dropHeldResult(req.params.id, 'the task was moved back to Pending for a new run');
       const nextStatus = normalizeTaskStatusInput(body.status);
       if (nextStatus && nextStatus !== task.status) {
         // Terminal status: exactly the same path as `POST /api/tasks/close`

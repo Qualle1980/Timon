@@ -236,6 +236,13 @@ export async function createWorktree(
   repoCwd: string,
   base?: string,
   branchName?: string,
+  opts: {
+    /**
+     * The folder holds the branch tip on a detached HEAD, never the branch itself: a fenced
+     * task's result lands on its branch, which git does not move while a worktree has it out.
+     */
+    detach?: boolean;
+  } = {},
 ): Promise<WorktreeInfo> {
   if (!(await isGitRepo(repoCwd))) {
     throw new Error(`createWorktree: ${repoCwd} is not a git repo`);
@@ -278,9 +285,13 @@ export async function createWorktree(
   // purge) leaves its commits behind. Recreating it with -b would fail
   // and, worse, we would restart from the base, losing sight of that work — so we
   // reattach to the existing branch rather than forge a new one.
-  const addArgs = (await branchExists(repoCwd, branch))
-    ? ['worktree', 'add', path, branch]
-    : ['worktree', 'add', '-b', branch, path, baseRef];
+  const exists = await branchExists(repoCwd, branch);
+  if (opts.detach && !exists) await exec('git', ['-C', repoCwd, 'branch', branch, baseRef], { timeout: 15_000 });
+  const addArgs = opts.detach
+    ? ['worktree', 'add', '--detach', path, branch]
+    : exists
+      ? ['worktree', 'add', path, branch]
+      : ['worktree', 'add', '-b', branch, path, baseRef];
   await addWorktree(repoCwd, path, addArgs, stallMs);
   await prepareWorktreeDependencies(repoCwd, path);
   return { taskId, path, branch, base: baseRef, sourceRepo: repoCwd };

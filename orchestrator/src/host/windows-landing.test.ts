@@ -16,7 +16,7 @@ writeFileSync(EMPTY_GLOBAL, '');
 process.env.GIT_CONFIG_GLOBAL = EMPTY_GLOBAL;
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 
-const { landStaged } = await import('./windows-landing.js');
+const { landStaged, landStagedOnBranch } = await import('./windows-landing.js');
 
 const hasGit = spawnSync('git', ['--version']).status === 0;
 let counter = 0;
@@ -247,4 +247,51 @@ test('malicious reference-transaction hook and core.fsmonitor never run (Wrong: 
   } finally {
     process.env.GIT_CONFIG_GLOBAL = EMPTY_GLOBAL;
   }
+});
+
+/** The fixture with task branch `timon/task/t1` at A, for a result B landing on it. */
+function branchFixture() {
+  const f = fixture();
+  const branch = 'timon/task/t1';
+  git(f.repo, 'branch', branch, f.a);
+  const onBranch = (worktreePath: string) => landStagedOnBranch({
+    repo: f.repo, stagingRepo: f.stagingRepo, stagingRef: f.stagingRef, branch, resultSha: f.b, worktreePath,
+  });
+  return { ...f, branch, onBranch };
+}
+
+test('task branch checked out in its own clean review worktree: detached, then landed (Wrong: checkout_dirty forever, live run 05/12/2026)', { skip: !hasGit }, async () => {
+  const f = branchFixture();
+  const own = join(f.dir, 'review-own');
+  git(f.repo, 'worktree', 'add', '-q', own, f.branch);
+  const r = await f.onBranch(own);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(refOf(f.repo, `refs/heads/${f.branch}`), f.b);
+  assert.equal(git(own, 'rev-parse', 'HEAD'), f.b);
+  // The review worktree now holds the result on a detached HEAD, not the branch.
+  assert.equal(spawnSync('git', ['-C', own, 'symbolic-ref', '-q', 'HEAD'], { env: process.env }).status, 1);
+});
+
+test('task branch checked out anywhere else stays refused (Wrong: detaching a copy Timon does not own)', { skip: !hasGit }, async () => {
+  const f = branchFixture();
+  const elsewhere = join(f.dir, 'person-copy');
+  git(f.repo, 'worktree', 'add', '-q', elsewhere, f.branch);
+  const r = await f.onBranch(join(f.dir, 'review-missing'));
+  assert.equal(r.ok, false);
+  assert.equal(!r.ok && r.code, 'checkout_dirty');
+  assert.equal(refOf(f.repo, `refs/heads/${f.branch}`), f.a);
+  assert.equal(git(elsewhere, 'symbolic-ref', 'HEAD'), `refs/heads/${f.branch}`);
+});
+
+test('own review worktree with uncommitted changes keeps the branch and is refused (Wrong: landing over unsaved work)', { skip: !hasGit }, async () => {
+  const f = branchFixture();
+  const own = join(f.dir, 'review-dirty');
+  git(f.repo, 'worktree', 'add', '-q', own, f.branch);
+  writeFileSync(join(own, 'a.txt'), 'unsaved\n');
+  const r = await f.onBranch(own);
+  assert.equal(r.ok, false);
+  assert.equal(!r.ok && r.code, 'checkout_dirty');
+  assert.equal(refOf(f.repo, `refs/heads/${f.branch}`), f.a);
+  assert.equal(git(own, 'symbolic-ref', 'HEAD'), `refs/heads/${f.branch}`);
+  assert.equal(readFileSync(join(own, 'a.txt'), 'utf8'), 'unsaved\n');
 });
