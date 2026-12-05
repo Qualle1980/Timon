@@ -163,7 +163,15 @@ import type { WindowsAccountFence } from './host/windows-fence.js';
 import { derivePlaceBoard, generalReleaseDue, type PlaceBoard, type PlaceLive } from './places.js';
 import { generalOwnWork } from './general-own-work.js';
 import { isGeneralConversation } from './general-conversation.js';
-import { freshSessionKickoff, generalContextWindowEnv, handoffPathOf, isAutoCompactBoundary } from './general-context-window.js';
+import {
+  contextTokensOfAssistant, freshSessionKickoff, generalContextWindowEnv, generalContextWindowTokens, generalHandoffThresholdPct,
+  generalHandoffThresholdTokens, handoffDue, handoffPathOf, isAutoCompactBoundary, isClaudeBackend,
+  type FreshSessionReason,
+} from './general-context-window.js';
+import {
+  handoffFactsFor, handoffReminderPrompt, handoffRequestPrompt, isHandoffRequestText, nextHandoffState, verifyHandoffFile,
+  type HandoffEvent, type HandoffPhase, type HandoffRequestInput,
+} from './general-handoff.js';
 import { closeLaunchSeal, openLaunchSeal } from './backends/launch-seal.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
 import { parkProviderScratch } from './backends/provider-scratch.js';
@@ -356,6 +364,29 @@ setAcpFenceSource(missionFenced);
 export const MEMORY_MODULE_ID = '@timon/memory';
 export { type AgentConfig, stripProtectedKeys, canonicalAgentName, loadConfig, loadSoul, loadSystemPrompt, validName };
 
+/** One handoff request of a running General, from the threshold to its fresh session or its failure. */
+type GeneralHandoff = {
+  state: HandoffPhase;
+  readonly requestId: string;
+  readonly requestedAt: number;
+  /** The folder the handoff is written to and read from: `<working folder>/handoff`. */
+  readonly dir: string;
+  /** What the request said, for the reminder. */
+  readonly request: HandoffRequestInput;
+  reminders: number;
+  /** The turn carrying the request (or its reminder) was delivered: its end is the handoff's end. */
+  turnSeen: boolean;
+  /** The answer of that turn, where its `HANDOFF:` line is. */
+  answer?: string;
+  /** The deadline passed while a turn ran: the next clean end decides. */
+  overdue: boolean;
+  /** What reached the General after its handoff turn, for the fresh session's first message. */
+  lateMessages: string[];
+  /** `context_handoff_verified` is written: a retried start does not write it again. */
+  verifiedRecorded?: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
 export type RunningAgent = {
   missionId: string;
   agentName: string;
@@ -469,6 +500,10 @@ export type RunningAgent = {
   pendingModel?: string;
   /** The General's CLI compacted its context during this turn: the next one starts on a fresh session. */
   freshSessionDue?: boolean;
+  /** The General's context size, from its last main-chain `assistant` event (`contextTokensOfAssistant`). */
+  contextTokens?: number;
+  /** The handoff Timon asked the General for at its threshold (`general-handoff.ts`); absent = none asked. */
+  handoff?: GeneralHandoff;
   /** The permission mode the CLI was launched with. A persistent CLI takes
    *  it as a launch argument (`--permission-mode`), so a level changed since
    *  then (`missions.permission_mode_override`) needs a relaunch on the same
@@ -3504,6 +3539,7 @@ async function spawnTurn(args: {
   handle.onError((err) => {
     if (launchObserver?.failed(err)) return;
     running.delete(missionId);
+    clearHandoffTimer(agent);
     agent.session?.close();
     endOpenGeneralTurns(missionId, stoppedByPerson(missionId) ? 'cancelled' : 'failed');
     process.stderr.write(
@@ -3540,6 +3576,7 @@ async function spawnTurn(args: {
     // Only its own entry: a replacement already registered (restart steer past its grace)
     // stays reachable for interrupts and follow-ups (p13s2acodex5 Nr. 2).
     if (running.get(missionId) === agent) running.delete(missionId);
+    clearHandoffTimer(agent);
     // Lets go of the pipes and rejects what the driver still waits for.
     agent.session?.close();
     // This session is over here: nothing left for a later boot to reattach.
@@ -4148,37 +4185,247 @@ async function relaunchWithPermissionMode(
  * CLI names it. The thread a person reads stays whole: only the model's context starts again, from
  * the handoff the first message points to.
  */
-async function startFreshGeneralSession(live: RunningAgent, handoffPath: string | null): Promise<void> {
+async function startFreshGeneralSession(live: RunningAgent, handoffPath: string | null, opts: {
+  readonly reason?: FreshSessionReason;
+  /** The handoff request this session follows: a request starts at most one fresh session. */
+  readonly requestId?: string;
+  readonly bytes?: number;
+  readonly facts?: string | null;
+  readonly lateMessages?: readonly string[];
+} = {}): Promise<'started' | 'busy' | 'refused'> {
   const missionId = live.missionId;
-  if (running.get(missionId) !== live || live.turnActive || backendSwitches.has(missionId)) return;
+  if (opts.requestId !== undefined && freshSessionRequests.has(opts.requestId)) return 'refused';
+  if (running.get(missionId) !== live || live.turnActive || backendSwitches.has(missionId)) return 'busy';
   const m = dbApi.getMission(missionId);
-  if (!m || m.status !== 'running') return;
+  if (!m || m.status !== 'running') return 'refused';
+  if (opts.requestId !== undefined) freshSessionRequests.add(opts.requestId);
   backendSwitches.add(missionId);
+  clearHandoffTimer(live);
   try {
     live.switching = true;
     live.terminationIntent = 'stopped';
     await stopProcessAndWait(live);
-    if (stoppedByPerson(missionId)) return;
+    if (stoppedByPerson(missionId)) return 'refused';
     if (dbApi.getMission(missionId)?.status !== 'running') dbApi.reopenMission(missionId);
-    const payload = { reason: 'auto_compact', handoff: handoffPath };
+    const reason: FreshSessionReason = opts.reason ?? 'auto_compact';
+    const payload = {
+      reason,
+      handoff: handoffPath,
+      ...(opts.requestId !== undefined ? { request_id: opts.requestId } : {}),
+      ...(m.session_id ? { previous_session: m.session_id } : {}),
+      ...(opts.bytes !== undefined ? { bytes: opts.bytes } : {}),
+    };
     const row = dbApi.insertEvent(missionId, 'context_fresh_session', payload);
     bus.publish({ kind: 'event', missionId, type: 'context_fresh_session', timestamp: row.timestamp, payload });
     try {
       await spawnTurn({
         missionId,
         agentName: m.agent_name,
-        message: freshSessionKickoff(handoffPath),
+        message: freshSessionKickoff(handoffPath, { reason, facts: opts.facts, lateMessages: opts.lateMessages }),
         resumeSession: null,
         logUser: true,
         origin: { kind: 'system', from: 'orchestrator' },
       });
     } catch (err) {
-      if (stoppedByPerson(missionId)) return;
+      if (stoppedByPerson(missionId)) return 'refused';
       dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
       throw err;
     }
+    return 'started';
   } finally {
     backendSwitches.delete(missionId);
+  }
+}
+
+/* ── The General's handoff before its context limit ──────────────────────── */
+
+/** Handoff requests that already started their fresh session: the same request never starts two. */
+const freshSessionRequests = new Set<string>();
+/** How long the General has for its handoff; past it, the next moment it rests decides. */
+const HANDOFF_DEADLINE_MS = 10 * 60_000;
+let handoffDeadlineMs = HANDOFF_DEADLINE_MS;
+/** Test backends treated like the Claude CLI here: the measure reads its `assistant` usage. */
+const handoffTestBackends = new Set<string>();
+
+export function setHandoffForTest(opts: { backends?: readonly string[]; deadlineMs?: number | null }): void {
+  if (opts.backends) {
+    handoffTestBackends.clear();
+    for (const b of opts.backends) handoffTestBackends.add(b);
+  }
+  if (opts.deadlineMs !== undefined) handoffDeadlineMs = opts.deadlineMs ?? HANDOFF_DEADLINE_MS;
+}
+
+/** Whether Timon asks this agent for its handoff at the threshold: the General's conversation on the Claude CLI. */
+function handoffApplies(agent: RunningAgent): boolean {
+  const backend = agent.backend.name;
+  return (isClaudeBackend(backend) || handoffTestBackends.has(baseBackendId(backend)))
+    && isGeneralConversation(agent.missionId);
+}
+
+function clearHandoffTimer(agent: RunningAgent): void {
+  const h = agent.handoff;
+  if (h?.timer) {
+    clearTimeout(h.timer);
+    h.timer = undefined;
+  }
+}
+
+/** `<working folder of the mission>/handoff`, null when the mission has no working folder. */
+function handoffDirOf(agent: RunningAgent): string | null {
+  let cwd = dbApi.getMission(agent.missionId)?.cwd_override ?? null;
+  if (!cwd) {
+    try { cwd = loadConfig(agent.agentName).cwd ?? null; } catch { cwd = null; }
+  }
+  return cwd ? join(cwd, 'handoff') : null;
+}
+
+function recordHandoffEvent(missionId: string, type: string, payload: Record<string, unknown>): void {
+  const row = dbApi.insertEvent(missionId, type, payload);
+  bus.publish({ kind: 'event', missionId, type, timestamp: row.timestamp, payload });
+}
+
+/**
+ * The request (or its reminder) goes the way of every message Timon sends the General: on a General
+ * mission it waits as a system receipt in the turn queue, behind what already waits there.
+ */
+function sendHandoffText(agent: RunningAgent, text: string): void {
+  const missionId = agent.missionId;
+  void sendToAgent(missionId, text, undefined, { kind: 'system', from: 'orchestrator' }).then((outcome) => {
+    if (outcome !== 'delivered') console.warn(`[context] mission ${missionId.slice(0, 8)}: handoff request not delivered (${outcome}); the deadline decides`);
+  }).catch((err: unknown) => {
+    console.warn(`[context] mission ${missionId.slice(0, 8)}: handoff request not sent: ${err instanceof Error ? err.message : String(err)}`);
+  });
+}
+
+function armHandoffDeadline(agent: RunningAgent): void {
+  clearHandoffTimer(agent);
+  const h = agent.handoff;
+  if (!h) return;
+  const timer = setTimeout(() => onHandoffDeadline(agent), handoffDeadlineMs);
+  timer.unref?.();
+  h.timer = timer;
+}
+
+/** At a clean end of turn with the context at the threshold: ask the General for its handoff. */
+function requestGeneralHandoff(agent: RunningAgent, tokens: number, limit: number, pct: number): void {
+  const dir = handoffDirOf(agent);
+  if (!dir) return;
+  const next = nextHandoffState({ state: 'normal', reminders: 0 }, 'threshold');
+  if (next.action !== 'request') return;
+  const requestId = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+  const request: HandoffRequestInput = { requestId, used: tokens, limit, pct: (tokens / limit) * 100, handoffDir: dir };
+  agent.handoff = {
+    state: next.state, requestId, requestedAt: Date.now(), dir, request, reminders: next.reminders,
+    turnSeen: false, overdue: false, lateMessages: [],
+  };
+  recordHandoffEvent(agent.missionId, 'context_handoff_requested', {
+    request_id: requestId, tokens, limit, threshold: generalHandoffThresholdTokens(limit, pct), handoff_dir: dir,
+  });
+  armHandoffDeadline(agent);
+  sendHandoffText(agent, handoffRequestPrompt(request));
+}
+
+/** The one reminder: what was wrong, then the same request; the next end of its turn decides again. */
+function remindGeneralHandoff(agent: RunningAgent, reason: string): void {
+  const h = agent.handoff;
+  if (!h) return;
+  h.turnSeen = false;
+  h.overdue = false;
+  h.answer = undefined;
+  recordHandoffEvent(agent.missionId, 'context_handoff_reminder', { request_id: h.requestId, reason });
+  armHandoffDeadline(agent);
+  sendHandoffText(agent, handoffReminderPrompt(h.request, reason));
+}
+
+/** No handoff after the reminder: the session goes on, and the CLI's compaction stays the safety net. */
+function failGeneralHandoff(agent: RunningAgent, reason: string): void {
+  const h = agent.handoff;
+  if (!h) return;
+  clearHandoffTimer(agent);
+  recordHandoffEvent(agent.missionId, 'context_handoff_failed', { request_id: h.requestId, reason });
+  console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: handoff ${h.requestId} failed (${reason}); the compaction stays the safety net`);
+}
+
+/** Moves the request one step and does what the step asks. */
+function stepGeneralHandoff(
+  agent: RunningAgent, event: HandoffEvent, reason: string | null, check?: { readonly path: string; readonly bytes: number },
+): void {
+  const h = agent.handoff;
+  if (!h) return;
+  const next = nextHandoffState({ state: h.state, reminders: h.reminders }, event);
+  h.state = next.state;
+  h.reminders = next.reminders;
+  if (next.action === 'remind') remindGeneralHandoff(agent, reason ?? event);
+  else if (next.action === 'fail') failGeneralHandoff(agent, reason ?? event);
+  else if (next.action === 'fresh_session' && check) {
+    clearHandoffTimer(agent);
+    if (!h.verifiedRecorded) {
+      h.verifiedRecorded = true;
+      recordHandoffEvent(agent.missionId, 'context_handoff_verified', { request_id: h.requestId, handoff: check.path, bytes: check.bytes });
+    }
+    let facts: string | null = null;
+    try { facts = handoffFactsFor(agent.missionId, { workdir: join(h.dir, '..') }); } catch (err) {
+      console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: handoff facts not read: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    void startFreshGeneralSession(agent, check.path, {
+      reason: 'handoff_threshold', requestId: h.requestId, bytes: check.bytes, facts, lateMessages: h.lateMessages,
+    }).then((outcome) => {
+      // A turn began in between (a message queued at that very moment): the request stays open and
+      // the next clean end of turn checks the handoff again.
+      if (outcome === 'busy' && agent.handoff === h && running.get(agent.missionId) === agent) h.state = 'handoff_requested';
+    }).catch((err: unknown) => {
+      console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: fresh session after handoff failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
+}
+
+/**
+ * A clean end of a General turn (not failed, not cut, nothing queued, nothing stopping): ask for the
+ * handoff once the context reached the threshold, or decide on the handoff asked for once the turn
+ * that carried the request ended. Never in the middle of a turn, never by interrupting one.
+ */
+function onGeneralTurnEndForHandoff(agent: RunningAgent): void {
+  const h = agent.handoff;
+  if (!h) {
+    const limit = generalContextWindowTokens();
+    const pct = generalHandoffThresholdPct();
+    if (handoffDue({ tokens: agent.contextTokens, limit, thresholdPct: pct, state: null })) {
+      requestGeneralHandoff(agent, agent.contextTokens!, limit, pct);
+    }
+    return;
+  }
+  if (h.state !== 'handoff_requested' || (!h.turnSeen && !h.overdue)) return;
+  const check = verifyHandoffFile({ answer: h.answer ?? null, handoffDir: h.dir, requestedAt: h.requestedAt });
+  if (check.ok) stepGeneralHandoff(agent, 'verified', null, check);
+  else if (h.turnSeen) stepGeneralHandoff(agent, 'rejected', check.reason);
+  else stepGeneralHandoff(agent, 'deadline', 'deadline');
+}
+
+/** The deadline: acts only while the General rests; a running turn is never cut, its end decides. */
+function onHandoffDeadline(agent: RunningAgent): void {
+  const h = agent.handoff;
+  if (!h || h.state !== 'handoff_requested' || running.get(agent.missionId) !== agent) return;
+  h.timer = undefined;
+  if (agent.turnActive || agent.session?.hasQueuedTurn || agent.switching || agent.terminationIntent
+    || backendSwitches.has(agent.missionId)) {
+    h.overdue = true;
+    return;
+  }
+  const check = verifyHandoffFile({ answer: h.answer ?? null, handoffDir: h.dir, requestedAt: h.requestedAt });
+  if (check.ok) stepGeneralHandoff(agent, 'verified', null, check);
+  else stepGeneralHandoff(agent, 'deadline', h.turnSeen ? check.reason : 'deadline');
+}
+
+/** A turn's text reaches the General: the request's own turn, or something that came after it. */
+function noteHandoffInput(agent: RunningAgent, text: string, origin: UserEventOrigin | null | undefined): void {
+  const h = agent.handoff;
+  if (!h || h.state !== 'handoff_requested') return;
+  if (isHandoffRequestText(text, h.requestId)) {
+    h.turnSeen = true;
+    h.answer = undefined;
+  } else if (h.turnSeen) {
+    const from = origin ? `${origin.kind} ${origin.from}` : 'person';
+    h.lateMessages.push(`[${from}] ${text.slice(0, 2_000)}`);
   }
 }
 
@@ -4289,6 +4536,8 @@ function logUserInput(
   /** P13 §2 step 8: the General turn this text belongs to, written with the event. */
   general?: GeneralTurnKey,
 ): void {
+  // The handoff request's own turn is found by the marker its text opens with (`general-handoff.ts`).
+  noteHandoffInput(agent, text, origin);
   let content: unknown = text;
   if (images && images.length) {
     const blocks: unknown[] = [];
@@ -5311,6 +5560,7 @@ export function killAgent(missionId: string, origin: KillOrigin): 'killed' | 'cl
   if (origin.reason) dbApi.setMissionInterrupted(missionId, origin.reason);
   console.warn(`[kill] mission ${missionId.slice(0, 8)} (${agent.agentName}) stopped, ${describeKillOrigin(origin)}`);
   agent.terminationIntent = 'stopped'; // deliberate stop → terminal `terminated`, not `failed`
+  clearHandoffTimer(agent);
   agent.handle.stop();
   // The backend lets go of what it holds in memory for this process. The
   // per-mission folder stays: it holds codex's rollout, and the mission can
@@ -8824,6 +9074,11 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // to fail it — `recordSpans` swallows everything (§12.1).
   recordSpans(agent.backend, agent.spans, stored === payload ? ev : { type, payload: stored }, row.id);
   if (type === 'assistant') journalDirectSkillReads(agent.missionId, payload);
+  // The General's context size: the last main-chain request's prompt, read at each model answer.
+  if (type === 'assistant' && handoffApplies(agent)) {
+    const tokens = contextTokensOfAssistant(payload);
+    if (tokens !== null) agent.contextTokens = tokens;
+  }
   // A path the fence refused, in what a tool printed: the turn goes on, but the thread names the fence
   // right after the output that met it, instead of only when a turn bounces (TODO #1167). Outside a
   // turn a tool output is history, not something this process just met.
@@ -8939,18 +9194,30 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     // a fresh session (`general-context-window.ts`). Not after a failed or cut turn (the handoff may
     // be missing), not while a message waits in the CLI (it would be lost with the process), and
     // not for a replay of the turn: the flag stays and the next clean end tries again.
-    if (agent.freshSessionDue && !failed && !cut && !replaying && !echo && !agent.rateLimited
-      && !agent.session?.hasQueuedTurn && !agent.terminationIntent && !agent.switching) {
+    const cleanIdleEnd = !failed && !cut && !replaying && !echo && !agent.rateLimited
+      && !agent.session?.hasQueuedTurn && !agent.terminationIntent && !agent.switching;
+    const answer = (stored as { result?: unknown }).result;
+    // The answer of the handoff turn, wherever that turn ended: its `HANDOFF:` line names the file.
+    if (agent.handoff?.turnSeen && agent.handoff.answer === undefined && !replaying && !echo) {
+      agent.handoff.answer = typeof answer === 'string' ? answer : '';
+    }
+    if (agent.freshSessionDue && cleanIdleEnd) {
       agent.freshSessionDue = false;
-      const answer = (stored as { result?: unknown }).result;
       void startFreshGeneralSession(agent, handoffPathOf(typeof answer === 'string' ? answer : null)).catch((err: unknown) => {
         console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: fresh session after compaction failed: ${err instanceof Error ? err.message : String(err)}`);
       });
+    } else if (!agent.freshSessionDue && cleanIdleEnd && handoffApplies(agent)) {
+      // Before the limit: the handoff Timon asks for at the threshold (`general-handoff.ts`), at the
+      // same clean end as above and never while a compaction's fresh session is due.
+      onGeneralTurnEndForHandoff(agent);
     }
   }
-  // The CLI compacted the General's context on its own: remembered until the turn is over.
+  // The CLI compacted the General's context on its own: remembered until the turn is over. The
+  // existing path wins over a pending handoff request, which is dropped.
   if (isAutoCompactBoundary(type, payload) && isGeneralConversation(agent.missionId)) {
     agent.freshSessionDue = true;
+    clearHandoffTimer(agent);
+    agent.handoff = undefined;
   }
   // system:init payloads from the Claude backend carry the full tools[]
   // and mcp_servers[] catalog — feed it into the MCP discovery cache.
