@@ -247,6 +247,7 @@ test('the General\'s call waits for the person: a card, no merge, one card for t
     assert.equal((await again.json() as { reused: boolean }).reused, true);
     const cards = listPending(general).filter((p) => p.tool_name === INTEGRATE_TOOL);
     assert.equal(cards.length, 1, 'one card for two calls');
+    assert.equal((cards[0].input as { sha?: unknown }).sha, c.b, 'the card names the reviewed commit');
     assert.ok(resolvePermission(cards[0].id, { behavior: 'allow' }, 'user'));
     for (let i = 0; i < 100 && dbApi.getTask(c.mergeId)?.status !== 'DONE'; i++) await new Promise((r) => setTimeout(r, 50));
     assert.equal(dbApi.getTask(c.mergeId)?.status, 'DONE');
@@ -279,4 +280,62 @@ test('the person\'s no leaves main alone and tells the General (Wrong: a decline
     assert.match(message, /first the test on the phone/);
     assert.equal(git(c.repo, 'rev-parse', 'main'), c.a);
   });
+});
+
+/** The General's merge message once it arrives, or '' after two seconds. */
+async function mergeAnswer(general: string, word: string): Promise<string> {
+  for (let i = 0; i < 40; i++) {
+    const found = dbApi.listMessagesForMission(general).map((m) => String(m.payload)).find((p) => p.includes(word));
+    if (found) return found;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return '';
+}
+
+test('the review ran again on another commit while the card was open: the yes merges nothing and tells the General (Wrong: the person\'s yes lands a commit they never saw)', async () => {
+  const { listPending, resolvePermission } = await import('./permissions.js');
+  const { INTEGRATE_TOOL, INTEGRATE_WAKE_WORD } = await import('./general-integrate-approval.js');
+  const c = chain({ onMain: false });
+  const general = randomUUID();
+  dbApi.createMission(general, GENERAL, 'the General');
+  await withApi(async (base) => {
+    await post(base, `/api/tasks/${c.mergeId}/integrate`, { 'X-Test-Mission': general });
+    const card = listPending(general).find((p) => p.tool_name === INTEGRATE_TOOL)!;
+    assert.equal((card.input as { sha?: unknown }).sha, c.b);
+    // A new commit on the branch, and the review run again on it: on its own the branch is
+    // approved again, so only the binding to the card's commit stops the merge.
+    git(c.repo, 'checkout', '-q', c.branch);
+    const later = commit(c.repo, 'c.txt', `later ${n}\n`);
+    git(c.repo, 'checkout', '-q', '--detach');
+    dbApi.setTaskReviewedCommit(c.reviewId, later);
+    assert.ok(resolvePermission(card.id, { behavior: 'allow' }, 'user'));
+    const message = await mergeAnswer(general, INTEGRATE_WAKE_WORD);
+    assert.match(message, /reviewed commit changed after the person was asked/);
+    assert.match(message, new RegExp(c.b.slice(0, 12)));
+    assert.equal(git(c.repo, 'rev-parse', 'main'), c.a, 'nothing moves');
+    assert.equal(dbApi.getTask(c.mergeId)?.status, 'PENDING');
+  });
+});
+
+test('a card with no reviewed commit to name: the yes merges nothing (Wrong: a yes that covers no commit still merges)', async () => {
+  const { listPending, resolvePermission } = await import('./permissions.js');
+  const { INTEGRATE_TOOL, INTEGRATE_WAKE_WORD, requestIntegrateApproval } = await import('./general-integrate-approval.js');
+  const general = randomUUID();
+  dbApi.createMission(general, GENERAL, 'the General');
+  // A merge task whose only dependency is no review: no commit can be named.
+  const codeId = randomUUID();
+  dbApi.createTask(codeId, 'no review', 'p.coder', { type: 'code', baseBranch: 'main' });
+  const mergeId = randomUUID();
+  dbApi.createTask(mergeId, 'merge — no review', GENERAL, { type: 'merge', deps: [codeId], baseBranch: 'main', landing: GENERAL_LANDING });
+  let calls = 0;
+  requestIntegrateApproval({ agent: GENERAL, missionId: general }, dbApi.getTask(mergeId)!, async () => {
+    calls++;
+    return { ok: true, sha: 'x', base: 'main', branch: 'b' } as unknown as Awaited<ReturnType<typeof integrateTaskBranch>>;
+  });
+  const card = listPending(general).find((p) => p.tool_name === INTEGRATE_TOOL)!;
+  assert.equal((card.input as { sha?: unknown }).sha, null);
+  assert.ok(resolvePermission(card.id, { behavior: 'allow' }, 'user'));
+  const message = await mergeAnswer(general, INTEGRATE_WAKE_WORD);
+  assert.match(message, /covers no commit/);
+  assert.equal(calls, 0, 'integrate is never called');
 });
