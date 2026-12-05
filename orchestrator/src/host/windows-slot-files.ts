@@ -121,10 +121,15 @@ export type SlotReach = {
  * The mission's own variables a fenced child gets from its launch, by name:
  * who it is, where the daemon listens and its mission-scoped token (403 on
  * operator routes). No path and no credential of the operator.
+ *
+ * `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is the General's context limit (`general-context-window.ts`), a
+ * number the daemon sets on the General's launch only: left out, the fenced General never compacted
+ * at its limit and ran on to its whole model window (app test 8, 05/12/2026).
  */
 export const WINDOWS_ACCOUNT_MISSION_ENV: readonly string[] = Object.freeze([
   'TIMON_API_TOKEN', 'TIMON_MISSION_ID', 'TIMON_AGENT', 'TIMON_API', 'TIMON_ORCH_URL', 'TIMON_PROJECT',
   'TIMON_TRACE_ID', 'TIMON_WORKFLOW_RUN_ID', 'TIMON_WORKFLOW_NODE_ID', 'DISABLE_AUTOUPDATER',
+  'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
 ]);
 
 /**

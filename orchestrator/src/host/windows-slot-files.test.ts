@@ -134,6 +134,7 @@ const launchEnv = (): Record<string, string> => ({
   PATH: 'C:\\Windows\\System32', TIMON_API_TOKEN: TOKEN, TIMON_MISSION_ID: MISSION, TIMON_AGENT: 'jarvis',
   TIMON_API: 'http://localhost:3000', TIMON_ORCH_URL: 'http://localhost:3000', TIMON_PROJECT: 'home',
   TIMON_HOME: HOME, TMPDIR: `${HOME}\\tmp\\m`, OPENAI_API_KEY: 'sk-vault-value', DISABLE_AUTOUPDATER: '1',
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000',
 });
 const CLAUDE_ENV = { CLAUDE_CONFIG_DIR: `${HOME}\\accounts\\claude`, CLAUDE_SECURESTORAGE_CONFIG_DIR: `${HOME}\\accounts\\claude`, CLAUDE_CODE_OAUTH_TOKEN: 'operator-long-lived', MAX_THINKING_TOKENS: '31999' };
 
@@ -242,6 +243,8 @@ test('Timon\'s MCP servers start from the slot and reach the daemon by URL and m
   assert.equal(run.env['GIT_COMMITTER_NAME'], run.env['GIT_AUTHOR_NAME']);
   assert.equal(run.env['GIT_COMMITTER_EMAIL'], run.env['GIT_AUTHOR_EMAIL']);
   assert.equal(run.env['MAX_THINKING_TOKENS'], '31999', 'the backend\'s own setting crosses');
+  // App test 8: the General's context limit was dropped here, and it never compacted at its limit.
+  assert.equal(run.env['CLAUDE_CODE_AUTO_COMPACT_WINDOW'], '400000', 'the General\'s context limit crosses the fence');
   assert.equal(run.env['PATH'], 'C:\\Windows\\System32;C:\\Program Files\\nodejs', 'the system names still come from the daemon');
   // P16d-11: the slot is signed in to the operator's claude.ai account; its connectors are never fetched there.
   assert.equal(run.env['ENABLE_CLAUDEAI_MCP_SERVERS'], 'false');
