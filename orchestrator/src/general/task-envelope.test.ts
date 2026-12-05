@@ -121,3 +121,42 @@ test('an unknown tool or a malformed input is outside', () => {
   assert.equal(envelopeAllows('Bash', null), null);
   assert.equal(envelopeAllows('Bash', { command: 42 }), null);
 });
+
+test('git bundle create of the slot result bundle is inside; other bundle uses stay outside', () => {
+  for (const command of [
+    'git bundle create ../out/result.bundle HEAD',
+    'cd /w/w1/repo; git bundle create ../out/result.bundle HEAD',
+    'git bundle create /w/w1/out/result.bundle HEAD',
+    'git bundle create W:/w2/out/result.bundle HEAD',
+  ]) {
+    assert.equal(bash(command), 'local-command', command);
+  }
+  for (const command of [
+    'git bundle create /tmp/x.bundle HEAD',
+    'git bundle create ../out/result.bundle --all',
+    'git bundle unbundle x',
+    'git bundle create ../../etc/x.bundle HEAD',
+    'git bundle create ../out/other.bundle HEAD',
+    'git bundle create ../out/result.bundle main',
+  ]) {
+    assert.equal(bash(command), null, command);
+  }
+});
+
+test('npm.cmd and npx.cmd follow the same rules as npm and npx', () => {
+  assert.equal(bash('npm.cmd test'), 'local-command');
+  assert.equal(bash('npm.cmd test 2>&1 | grep -E "pass|fail"'), 'local-command');
+  assert.equal(bash('npx.cmd tsc --noEmit'), 'local-command');
+  assert.equal(bash('npm.cmd install left-pad'), null);
+  assert.equal(bash('npx.cmd some-random-package'), null);
+  assert.equal(bash('npx.cmd -p evil tsc'), null);
+});
+
+test('newlines and pipes inside quotes are not command separators', () => {
+  const multilineCommit = 'git commit -q -m "feat: a\n\nCo-Authored-By: X <x@y>"';
+  assert.equal(bash(multilineCommit), 'local-command');
+  assert.equal(bash('grep -n "a\\|b" tests/cartLogic.test.mjs'), 'local-command');
+  assert.equal(bash('echo "x"; rm -rf /'), null);
+  assert.equal(bash("cat <<'EOF'\nhello\nEOF"), null);
+  assert.equal(bash('git -c user.name=a commit -m x'), null);
+});

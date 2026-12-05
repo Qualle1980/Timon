@@ -91,12 +91,63 @@ export function localCommand(command: string, slotRepoDeletes = false): boolean 
   // Outside quotes, `( … )` is a PowerShell subexpression or a bash subshell, and
   // `{ … }` a script block: both run what they hold.
   if (/[(){}]/.test(command.replace(/"[^"]*"|'[^']*'/g, ''))) return false;
-  // `2>&1` and `>&2` redirect a stream; any other lone `&` backgrounds or chains.
+  // `2>&1` and `>&2` redirect a stream; any other lone `&` outside quotes
+  // backgrounds or chains.
   const flat = command.replace(/\d?>&\d/g, ' ');
-  if (/(^|[^&])&([^&]|$)/.test(flat)) return false;
-  const segments = flat.split(/\r?\n+|&&|\|\||;|\|/).map((s) => s.trim()).filter((s) => s.length > 0);
+  if (/(^|[^&])&([^&]|$)/.test(flat.replace(/"[^"]*"|'[^']*'/g, ' '))) return false;
+  const segments = splitCommandSegments(flat);
   if (segments.length === 0) return false;
   return segments.every((segment) => localSegment(segment, slotRepoDeletes));
+}
+
+/**
+ * Split on newlines, `&&`, `||`, `;`, `|` only outside quotes so a quoted
+ * commit message or a grep pattern may hold those characters.
+ */
+function splitCommandSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  const push = (): void => {
+    const trimmed = current.trim();
+    if (trimmed.length > 0) segments.push(trimmed);
+    current = '';
+  };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]!;
+    if (quote !== null) {
+      current += c;
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      current += c;
+      continue;
+    }
+    if (c === '\r' || c === '\n') {
+      push();
+      while (i + 1 < command.length && (command[i + 1] === '\r' || command[i + 1] === '\n')) i++;
+      continue;
+    }
+    if (c === '&' && command[i + 1] === '&') {
+      push();
+      i++;
+      continue;
+    }
+    if (c === '|' && command[i + 1] === '|') {
+      push();
+      i++;
+      continue;
+    }
+    if (c === ';' || c === '|') {
+      push();
+      continue;
+    }
+    current += c;
+  }
+  push();
+  return segments;
 }
 
 /** The slot's own clone folder, as the fence directive names it. */
@@ -131,8 +182,12 @@ function localSegment(segment: string, slotRepoDeletes = false): boolean {
   if (LOCAL_WORDS.has(word)) return true;
   if (word === 'find') return !args.some((a) => ['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint'].includes(a));
   if (word === 'git') return gitLocal(args);
-  if (word === 'npm' || word === 'pnpm' || word === 'yarn') return packageCheck(word, args);
-  if (word === 'npx') return args.length > 0 && NPX_CHECKERS.has(args[0] ?? '') && !args.some((a) => a === '-p' || a.startsWith('--package'));
+  if (word === 'npm' || word === 'npm.cmd' || word === 'pnpm' || word === 'yarn') {
+    return packageCheck(word === 'npm.cmd' ? 'npm' : word, args);
+  }
+  if (word === 'npx' || word === 'npx.cmd') {
+    return args.length > 0 && NPX_CHECKERS.has(args[0] ?? '') && !args.some((a) => a === '-p' || a.startsWith('--package'));
+  }
   if (word === 'node') return args[0] === '--test';
   if (word === 'pytest') return true;
   if (word === 'python' || word === 'python3' || word === 'py') {
@@ -159,11 +214,26 @@ function gitLocal(args: readonly string[]): boolean {
     // renames or deletes a branch.
     return args.slice(1).every((a) => ['--show-current', '-a', '--all', '--list', '-v', '-vv', '-r'].includes(a));
   }
+  // Worker hand-in: only `git bundle create <slot-or-rel>/out/result.bundle HEAD`.
+  if (sub === 'bundle') return gitBundleCreate(args);
   if (!GIT_LOCAL.has(sub)) return false;
   // `git commit --amend` rewrites a commit the landing may already hold; `--no-verify`
   // skips the repository's own checks.
   if (sub === 'commit' && args.some((a) => a === '--amend' || a === '--no-verify' || a === '-n')) return false;
   return true;
+}
+
+/** `git bundle create ../out/result.bundle HEAD` (or the same file under the slot root). */
+function gitBundleCreate(args: readonly string[]): boolean {
+  if (args[1] !== 'create' || args.length !== 4 || args[3] !== 'head') return false;
+  return isWorkerResultBundlePath(args[2] ?? '');
+}
+
+/** Relative from the slot repo, or absolute under that slot's own `out/`. */
+function isWorkerResultBundlePath(path: string): boolean {
+  const normalized = path.replace(/\\/g, '/');
+  if (normalized === '../out/result.bundle') return true;
+  return /^(?:\/w\/w\d+|w:\/w\d+)\/out\/result\.bundle$/.test(normalized);
 }
 
 function packageCheck(manager: string, args: readonly string[]): boolean {
