@@ -26,7 +26,7 @@ process.env.GIT_CONFIG_NOSYSTEM = '1';
 const { dbApi } = await import('./db.js');
 const { config, setConfig } = await import('./config/load.js');
 const { closeTask, fencedLandingCloseRefusal, registerRoutes } = await import('./plugins-bundled/kanban/routes.js');
-const { landingOf, moveLanding, openLanding } = await import('./task-landings.js');
+const { landingHolds, landingOf, moveLanding, openLanding, submitResult } = await import('./task-landings.js');
 const { setLandingPumpDepsForTest } = await import('./landing-pump.js');
 const { PluginTaskError, tasksFor } = await import('./plugins/tasks-facade.js');
 const { fencedDirective } = await import('./fenced-landing.js');
@@ -261,4 +261,41 @@ test('kanban_mark_as_done returns the submission answer, not undefined (Wrong: "
 test('the reuse check of step 1 runs without a permission card (Wrong: every follow-up round asks the person)', async () => {
   const { localCommand } = await import('./general/task-envelope.js');
   for (const command of ['cd repo', 'git branch --show-current', 'git rev-parse HEAD']) assert.equal(localCommand(command), true, command);
+});
+
+/** A fenced task blocked with a submitted result that never landed (App-Test 8, 676754a4). */
+function blockedWithHeldResult() {
+  const d = dispatched({ fenced: true });
+  submitResult(d.taskId, d.outside, d.missionId);
+  moveLanding(d.taskId, 'result_submitted', 'landing_failed', { reason: 'the task branch is checked out' });
+  dbApi.updateTaskStatus(d.taskId, 'BLOCKED', { blockedReason: 'failed to land 3 times in a row' });
+  return d;
+}
+
+test('an agent moving a task with a held result back to Pending: 409, the result kept (Wrong: App-Test 8, the re-dispatch erased it)', async () => {
+  fence(true);
+  const { taskId, outside } = blockedWithHeldResult();
+  const generalMission = randomUUID();
+  dbApi.createMission(generalMission, 'general', 'orchestrate');
+  await withApi(async (base) => {
+    const r = await call(base, 'PUT', `/api/tasks/${taskId}`, { status: 'PENDING' }, { 'X-TIMON-Mission': generalMission });
+    assert.equal(r.status, 409, await r.clone().text());
+    const body = await r.json() as { code?: string; error?: string };
+    assert.equal(body.code, 'landing_pending');
+    assert.match(body.error ?? '', /has not landed yet/);
+  });
+  assert.equal(dbApi.getTask(taskId)?.status, 'BLOCKED');
+  assert.equal(landingOf(taskId)?.result_sha, outside);
+});
+
+test('a person or an operator moving it back to Pending goes ahead and drops the result with a reason (Wrong: nobody can start the task again)', async () => {
+  fence(true);
+  const { taskId } = blockedWithHeldResult();
+  await withApi(async (base) => {
+    const r = await call(base, 'PUT', `/api/tasks/${taskId}`, { status: 'PENDING' });
+    assert.equal(r.status, 200, await r.clone().text());
+  });
+  assert.equal(dbApi.getTask(taskId)?.status, 'PENDING');
+  assert.equal(landingHolds(taskId), false);
+  assert.match(landingOf(taskId)?.reason ?? '', /moved back to Pending/);
 });

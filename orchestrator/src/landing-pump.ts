@@ -17,7 +17,8 @@
  * (a promise latch): a restart between import and landing resumes at the
  * landing, and two passes never land the same row. A failure leaves the task
  * IN_PROGRESS with the row `landing_failed` and its reason; the next pass
- * tries again (reconciliation and every submission start one). A base that
+ * tries again (reconciliation and every submission start one), and the same
+ * failure several passes in a row blocks the task with the result kept. A base that
  * moved sends the task back to PENDING once for a new integration, and blocks
  * it the second time.
  */
@@ -40,6 +41,12 @@ export const RESULT_BUNDLE_MAX_BYTES = 512 * 1024 * 1024;
 export const RESULT_BUNDLE_REF = 'HEAD';
 /** Moves of the base a submitted result survives: the next one blocks the task. */
 const BASE_MOVES_RETRIED = 1;
+/**
+ * Passes in a row a result may fail to land for the same reason before its task goes BLOCKED.
+ * App-Test 8 (05/12/2026): four results failed every pass for one cause, the task stayed
+ * IN_PROGRESS and nobody but a notification knew; BLOCKED wakes the General.
+ */
+export const LANDING_FAILURES_BEFORE_BLOCK = 3;
 
 export type LandingPumpDeps = {
   enabled(): boolean;
@@ -127,6 +134,11 @@ export function setLandingPumpDepsForTest(next: Partial<LandingPumpDeps> | null)
 
 let running: Promise<void> | null = null;
 let again = false;
+/**
+ * The last failure of each task's landing and how many passes in a row gave it. In memory:
+ * a restart only grants a few more passes, and the table keeps its shape.
+ */
+const failures = new Map<string, { reason: string; count: number }>();
 
 /** One pass over the rows to resume; a call during a pass runs one more after it. */
 export function pumpLandings(): Promise<void> {
@@ -203,6 +215,7 @@ async function pumpOne(row: TaskLanding): Promise<void> {
     });
     if (!onBranch.ok) return fail(row, state, onBranch.reason);
     if (!moveLanding(row.task_id, 'imported', 'landed', { landed_sha: onBranch.landedSha, reason: null })) return;
+    failures.delete(row.task_id);
     // The review reads `base...HEAD` in this worktree (`verification-loop.ts`): set before the close.
     dbApi.setTaskWorktree(task.id, worktreePath, branch, task.base_branch ?? row.base_branch);
     await deps.closeForReview(dbApi.getTask(task.id) ?? task, onBranch.landedSha, branch);
@@ -219,6 +232,7 @@ async function pumpOne(row: TaskLanding): Promise<void> {
   });
   if (landed.ok) {
     if (!moveLanding(row.task_id, 'imported', 'landed', { landed_sha: landed.landedSha, reason: null })) return;
+    failures.delete(row.task_id);
     await deps.close(task, landed.landedSha, row.base_branch);
     return;
   }
@@ -229,6 +243,19 @@ async function pumpOne(row: TaskLanding): Promise<void> {
 
 function fail(row: TaskLanding, from: LandingState, reason: string): void {
   if (!moveLanding(row.task_id, from, 'landing_failed', { reason })) return;
+  const last = failures.get(row.task_id);
+  const count = last?.reason === reason ? last.count + 1 : 1;
+  if (count >= LANDING_FAILURES_BEFORE_BLOCK) {
+    failures.delete(row.task_id);
+    console.warn(`[landing-pump] task ${row.task_id}: result ${row.result_sha} failed to land ${count} times (${reason}): BLOCKED`);
+    // The row keeps the result: moved back to In progress, the task lands it at the next pass.
+    dbApi.updateTaskStatus(row.task_id, 'BLOCKED', {
+      blockedReason: `The submitted result ${row.result_sha} failed to land ${count} times in a row: ${reason}. `
+        + 'Remove the cause, then move the task back to In progress: Timon keeps the result and lands it at its next pass.',
+    });
+    return;
+  }
+  failures.set(row.task_id, { reason, count });
   // Said once per cause, not at every pass.
   if (row.reason === reason) return;
   console.warn(`[landing-pump] task ${row.task_id}: result ${row.result_sha} not landed: ${reason}`);

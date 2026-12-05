@@ -168,6 +168,42 @@ test('code: a repair iteration moves the chain\'s branch and its worktree; a dir
   assert.equal(git(f.repo, 'rev-parse', 'main'), f.a);
 });
 
+test('code: the task branch checked out in its own review worktree (worktree_create) lands all the same (Wrong: App-Test 8, 676754a4, checkout_dirty at every pass)', async () => {
+  fence(true);
+  const f = fixture({ checkedOut: false, type: 'code' });
+  const branch = `timon/task/${f.taskId}`;
+  const own = join(WORKTREES_ROOT, f.taskId);
+  git(f.repo, 'worktree', 'add', '-q', '-b', branch, own, 'main');
+  pumpFor(f);
+  await pumpLandings();
+  assert.equal(landingOf(f.taskId)?.state, 'landed', landingOf(f.taskId)?.reason ?? '');
+  assert.equal(git(f.repo, 'rev-parse', `refs/heads/${branch}`), f.b);
+  assert.equal(git(own, 'rev-parse', 'HEAD'), f.b);
+  assert.equal(dbApi.getTask(f.taskId)?.status, 'DONE');
+});
+
+test('code: the task branch checked out in another copy fails the same way three passes in a row, then BLOCKED with the result kept (Wrong: IN_PROGRESS forever, the General never woken)', async () => {
+  fence(true);
+  const f = fixture({ checkedOut: false, type: 'code' });
+  const branch = `timon/task/${f.taskId}`;
+  git(f.repo, 'worktree', 'add', '-q', '-b', branch, join(f.repo, '..', 'person-copy'), 'main');
+  pumpFor(f);
+  await pumpLandings();
+  await pumpLandings();
+  assert.equal(dbApi.getTask(f.taskId)?.status, 'IN_PROGRESS');
+  assert.equal(landingOf(f.taskId)?.state, 'landing_failed');
+  assert.match(landingOf(f.taskId)?.reason ?? '', /is checked out in/);
+  await pumpLandings();
+  const task = dbApi.getTask(f.taskId);
+  assert.equal(task?.status, 'BLOCKED');
+  assert.match(task?.blocked_reason ?? '', /failed to land 3 times in a row/);
+  assert.equal(landingOf(f.taskId)?.result_sha, f.b);
+  assert.equal(git(f.repo, 'rev-parse', `refs/heads/${branch}`), f.a);
+  // A blocked task is no longer pumped.
+  await pumpLandings();
+  assert.equal(dbApi.getTask(f.taskId)?.status, 'BLOCKED');
+});
+
 test('merge: submitted → imported → landed: base on the result, task DONE with the sha (Wrong: nothing lands, or DONE without a sha)', async () => {
   fence(true);
   const f = fixture({ checkedOut: false });

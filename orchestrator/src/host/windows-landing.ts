@@ -199,7 +199,15 @@ export async function landStagedOnBranch(o: {
     if (fetch.code !== 0) {
       return { ok: false, code: 'staging_missing', reason: firstLine(fetch.stderr) || 'fetch from staging failed', retry: 'resubmit' };
     }
-    const checkout = await findBaseCheckout(o.repo, o.branch);
+    let checkout = await findBaseCheckout(o.repo, o.branch);
+    if (checkout) {
+      // Timon's own review worktree of this task may hold the branch (`worktree_create`
+      // checked it out, live run 05/12/2026): a clean one lets go of it. A branch is
+      // checked out in one worktree at most, so a second listing tells whether it was ours.
+      const released = await releaseOwnCheckout(o.worktreePath, o.branch);
+      if (released) return { ok: false, code: 'checkout_dirty', reason: released, retry: 'again' };
+      checkout = await findBaseCheckout(o.repo, o.branch);
+    }
     if (checkout === undefined) {
       return { ok: false, code: 'ref_failed', reason: 'cannot list the worktrees of the repository', retry: 'again' };
     }
@@ -215,6 +223,23 @@ export async function landStagedOnBranch(o: {
   const placed = await placeReviewWorktree(o.repo, o.worktreePath, o.resultSha);
   if (placed) return { ok: false, code: 'ref_failed', reason: placed, retry: 'again' };
   return { ok: true, landedSha: o.resultSha, worktreeUpdated: true, note: null };
+}
+
+/**
+ * Detaches the task's review worktree when it has `branch` checked out and is clean.
+ * Null when it was detached or does not hold the branch (the caller lists the worktrees
+ * again); the reason when it holds the branch with uncommitted changes.
+ */
+async function releaseOwnCheckout(path: string, branch: string): Promise<string | null> {
+  if (!existsSync(join(path, '.git'))) return null;
+  const head = await landGit(['symbolic-ref', '-q', 'HEAD'], path);
+  if (head.code !== 0 || head.stdout.trim() !== `refs/heads/${branch}`) return null;
+  const dirty = await landGit(['status', '--porcelain', '--untracked-files=no'], path);
+  if (dirty.code !== 0 || dirty.stdout.trim() !== '') {
+    return `the task branch ${branch} is checked out in the review worktree ${path}, which has uncommitted changes`;
+  }
+  const detached = await landGit(['checkout', '-q', '--detach'], path);
+  return detached.code === 0 ? null : firstLine(detached.stderr) || `the review worktree ${path} could not let go of ${branch}`;
 }
 
 /** The review worktree on `sha` (detached); null when done, the reason otherwise. */
