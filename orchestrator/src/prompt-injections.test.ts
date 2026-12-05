@@ -268,8 +268,14 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.match(of('inj-boss'), /A report is a claim/);
   // Ahmad, 05/12/2026 (app test 5): a simple build is the General's own, and a new project is set up first.
   assert.match(of('inj-boss'), /do it yourself, never through a worker/);
-  assert.match(of('inj-boss'), /`project_create` with that folder as `cwd`/);
-  assert.match(of('inj-boss'), /a project note in the person's knowledge vault/);
+  // App test 6: the app was built before project_create; the order is now numbered, project first.
+  assert.match(of('inj-boss'), /nothing is built before step 4/);
+  const boss = of('inj-boss');
+  const steps = ['1. `project_create` with its folder as `cwd`', '2. git in that folder', '3. Its remote repository',
+    '4. Build it', "5. A project note in the person's knowledge vault"].map((step) => boss.indexOf(step));
+  assert.ok(steps.every((at) => at >= 0), `every project step is in the prompt: ${steps.join(',')}`);
+  assert.deepEqual([...steps].sort((a, b) => a - b), steps);
+  assert.ok(steps[0] < boss.indexOf('1. First size the job'), 'the project order comes before sizing');
   // Cycle test 3c (F9): the integrate call is the one question, carrying the General's own checks.
   assert.match(of('inj-boss'), /That call IS the question/);
   assert.match(of('inj-boss'), /Do not ask first with `question` or `ask_person`/);

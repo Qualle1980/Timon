@@ -111,6 +111,65 @@ test('a refusal in a CLI\'s output is the fence\'s only when the policy refuses 
   assert.equal(fenceRefusalInOutput(`permission denied: ${join(PROJECT, 'a')}`, p, { osAllows: yes }), null, 'the fence opens the working folder');
 });
 
+/** A policy that refuses every path: enough to assert mapping without a real Windows fence. */
+function refusingAll(): FencePolicy {
+  return {
+    mode: 'auto',
+    enabled: true,
+    ro: [],
+    rw: [],
+    exec: [],
+    deny: [],
+    denyUnderTimonHome: [],
+    unixSockets: 'deny',
+    ignored: [],
+  };
+}
+
+test('on Windows, Git Bash MSYS drive paths map to the drive letter; other POSIX roots are skipped', () => {
+  const p = refusingAll();
+  const yes = () => true;
+  // Identity realpath: the mapped path need not exist on this host.
+  const realpath = (path: string) => path;
+  const win = { platform: 'win32' as const, osAllows: yes, realpath };
+  assert.deepEqual(
+    fenceRefusalInOutput('Error: EACCES: permission denied, open \'/w/wg/x\'', p, win),
+    { path: 'W:\\wg\\x', access: 'read' },
+    'Git Bash /w/wg/x is the W: drive',
+  );
+  assert.equal(
+    fenceRefusalInOutput('permission denied: /tmp/x', p, win),
+    null,
+    '/tmp has no drive letter: resolving it would invent C:\\tmp',
+  );
+  assert.deepEqual(
+    fenceRefusalInOutput('Operation not permitted: /cygdrive/d/a', p, win),
+    { path: 'D:\\a', access: 'read' },
+    'Cygwin /cygdrive/d/a is D:\\a',
+  );
+  assert.deepEqual(
+    fenceRefusalInOutput('permission denied, open \'/mnt/c/Users/x\'', p, win),
+    { path: 'C:\\Users\\x', access: 'read' },
+    'WSL /mnt/c/… is the C: drive',
+  );
+  assert.equal(
+    fenceRefusalInOutput('permission denied: /timon-live-home/worktrees/x', p, win),
+    null,
+    'a rootless POSIX path must not resolve against the current drive',
+  );
+});
+
+test('on Linux, /w/wg stays a POSIX path the policy can refuse', () => {
+  const p = refusingAll();
+  const yes = () => true;
+  const realpath = (path: string) => path;
+  assert.deepEqual(
+    fenceRefusalInOutput('Error: EACCES: permission denied, open \'/w/wg\'', p, { platform: 'linux', osAllows: yes, realpath }),
+    { path: '/w/wg', access: 'read' },
+    'Linux keeps /w/wg as a real absolute path',
+  );
+});
+
 test('the structured refusal: Timon home and credentials are never grantable, the rest is', () => {
   const p = policy();
   const base = { stage: 'run' as const, policy: p, mechanism: 'seatbelt' as const, missionId: MISSION, agent: 'a', backend: 'codex', timonHome: TH, home: HOME };

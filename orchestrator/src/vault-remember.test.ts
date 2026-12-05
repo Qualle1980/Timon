@@ -136,6 +136,14 @@ test('title path tricks become a slug only; nothing escapes the inbox', () => {
   assert.ok(absTitle.path.startsWith(`${REMEMBER_DIR}/`));
 });
 
+test('German umlauts and accents stay readable in the file name', () => {
+  const note = rememberNote(realVault, {
+    title: 'General darf D:\\ beschreiben (gepr\u00fcft, Gr\u00f6\u00dfe \u00e4ndern, caf\u00e9)',
+    text: 'readable file name',
+  }, null, FIXED);
+  assert.equal(note.path, `${REMEMBER_DIR}/2026-12-02-1504-general-darf-d-beschreiben-geprueft-groesse-aendern-cafe.md`);
+});
+
 test('secret-looking text is refused and nothing is written', () => {
   const before = new Set(readdirSync(join(realVault, REMEMBER_DIR), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name));
   assert.throws(
