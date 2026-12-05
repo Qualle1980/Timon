@@ -61,7 +61,7 @@ import { withLandingBranchLock } from '../../landing-lock.js';
 import { windowsFenceOn } from '../../fenced-landing.js';
 import { pumpLandings } from '../../landing-pump.js';
 import { landingOf, submitResult } from '../../task-landings.js';
-import { integrateTaskBranch } from '../../general-integrate.js';
+import { GENERAL_LANDING, generalIntegrates, integrateTaskBranch } from '../../general-integrate.js';
 import { requestIntegrateApproval } from '../../general-integrate-approval.js';
 import { mainAgentName } from '../../main-agent.js';
 
@@ -972,6 +972,18 @@ export function validateTaskBody(
   return { ok: true, value: { planGroup, scheduledAt: sched.value, schedWarning, type, base, todoId: todo.value } };
 }
 
+/**
+ * App test 8 (05/12/2026): a merge task the General created by hand went to the
+ * merger role and would have started at once, merging without the person's
+ * yes. While the General integrates, every merge task created through the API
+ * waits for `task_integrate` (deps done, review approved, the person's card)
+ * whatever landing the body names: no route may start a merge around it.
+ */
+function handMergeLanding(type: string | undefined, landing: string | null | undefined): string | null {
+  if (type === 'merge' && generalIntegrates()) return GENERAL_LANDING;
+  return landing || null;
+}
+
 export function createTaskFromBody(
   req: express.Request,
   body: TaskCreateBody,
@@ -1039,7 +1051,7 @@ export function createTaskFromBody(
     pipeline: body.pipeline ?? null,
     project: body.project || null,
     traceId: typeof body.trace_id === 'string' ? body.trace_id : null,
-    landing: body.landing || null,
+    landing: handMergeLanding(type, body.landing),
     // Lenses only mean something on the code task a review chain starts from.
     reviewRoles: type === 'code' ? body.reviews ?? null : null,
   });

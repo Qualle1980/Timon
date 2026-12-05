@@ -213,6 +213,40 @@ async function withApi<T>(fn: (base: string) => Promise<T>): Promise<T> {
 const post = (base: string, path: string, headers: Record<string, string>) =>
   fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '{}' });
 
+test('a merge task created by hand waits for the General, whatever landing it names; without the fence it keeps it (Wrong: app test 8, a hand merge starts at once without the person\'s yes)', async () => {
+  const create = (base: string, landing?: string) => fetch(`${base}/api/tasks`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'merge by hand', agent_name: GENERAL, type: 'merge', ...(landing ? { landing } : {}) }),
+  });
+  await withApi(async (base) => {
+    for (const landing of [undefined, 'local', 'pr']) {
+      const r = await create(base, landing);
+      assert.equal(r.status, 201, await r.clone().text());
+      const { task } = await r.json() as { task: { id: string } };
+      const row = dbApi.getTask(task.id)!;
+      assert.equal(row.landing, GENERAL_LANDING, `landing ${landing ?? '(none)'}`);
+      assert.equal(awaitsGeneral(row), true);
+    }
+    fence(false);
+    try {
+      const r = await create(base, 'local');
+      const { task } = await r.json() as { task: { id: string } };
+      assert.equal(dbApi.getTask(task.id)?.landing, 'local');
+    } finally {
+      fence(true);
+    }
+  });
+  const stop = startDispatcher(20);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  } finally {
+    stop();
+  }
+  for (const t of dbApi.listTasks().filter((x) => x.title === 'merge by hand' && x.landing === GENERAL_LANDING)) {
+    assert.equal(dbApi.listMissionsByTask(t.id).length, 0);
+  }
+});
+
 test('route: anonymous 401, a worker\'s mission 403, the person\'s own call integrates (Wrong: any caller moves main)', async () => {
   const c = chain({ onMain: false });
   const worker = randomUUID();
