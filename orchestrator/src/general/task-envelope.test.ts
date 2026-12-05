@@ -160,3 +160,12 @@ test('newlines and pipes inside quotes are not command separators', () => {
   assert.equal(bash("cat <<'EOF'\nhello\nEOF"), null);
   assert.equal(bash('git -c user.name=a commit -m x'), null);
 });
+
+test('an escaped quote never fools the quote-aware splitter', () => {
+  // bash runs three commands here; a splitter that took \" for a quote would see one `echo`.
+  assert.equal(bash('echo \\"; rm -rf x; echo \\"'), null);
+  assert.equal(bash("echo \\'; rm -rf x; echo \\'"), null);
+  // A single-quoted span really is one argument for bash: this stays one harmless echo.
+  assert.equal(bash("echo '; rm -rf x; echo '"), 'local-command');
+  assert.equal(bash('echo \\" & rm -rf x & echo \\"'), null);
+});

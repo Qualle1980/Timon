@@ -88,6 +88,9 @@ function commandOf(input: unknown): string | null {
 export function localCommand(command: string, slotRepoDeletes = false): boolean {
   // Substitutions and expansions run text this module cannot see.
   if (/\$\(|\$\{|`|<\(|>\(|%[A-Za-z_]|\/dev\/(tcp|udp)/.test(command)) return false;
+  // An escaped quote would make the quote-aware splitter below disagree with the shell
+  // (`echo \"; rm -rf x; echo \"` is three commands for bash): never judged, always asked.
+  if (/\\["']/.test(command)) return false;
   // Outside quotes, `( … )` is a PowerShell subexpression or a bash subshell, and
   // `{ … }` a script block: both run what they hold.
   if (/[(){}]/.test(command.replace(/"[^"]*"|'[^']*'/g, ''))) return false;
