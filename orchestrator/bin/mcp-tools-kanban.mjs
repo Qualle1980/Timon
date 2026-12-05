@@ -62,8 +62,20 @@ export const tools = [
       'are woken with their answer (MERGE-ANSWER), and on a yes the daemon does the merge. ' +
       'The daemon checks the review still approves the branch, merges it with --no-ff onto the current base, moves the base ' +
       'by compare-and-swap and closes the merge task with the sha. A conflict changes nothing and blocks the merge task with ' +
-      'the files: have a worker bring the branch up to date, then integrate again. Refused to any mission but the General.',
-    inputSchema: { type: 'object', properties: { id: id('Merge task') }, required: ['id'] },
+      'the files: have a worker bring the branch up to date, then integrate again. Refused to any mission but the General. ' +
+      'This call IS the question to the person: do not ask them first with `question` or `ask_person`.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: id('Merge task'),
+        summary: {
+          type: 'string',
+          maxLength: 1200,
+          description: 'For the person, in plain words: what lands, the checks you ran yourself with their results, your recommendation. No tables, no commit hashes.',
+        },
+      },
+      required: ['id', 'summary'],
+    },
   },
   {
     name: 'series_fallback_clear',
@@ -275,7 +287,7 @@ export const handlers = {
     return await call('POST', `/api/tasks/${enc(args.id)}/attach-series`, { series: args.series_id ?? 'current' });
   },
   async task_integrate(args, { call }) {
-    return await call('POST', `/api/tasks/${enc(args.id)}/integrate`, {});
+    return await call('POST', `/api/tasks/${enc(args.id)}/integrate`, { summary: String(args.summary ?? '').slice(0, 1200) });
   },
   async series_fallback_clear(args, { call }) {
     const query = args.group ? `?group=${enc(args.group)}` : '';

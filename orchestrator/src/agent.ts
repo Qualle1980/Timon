@@ -1261,10 +1261,13 @@ modes, agents, backends, models or how to split. You decide, as a lead does:
    review back to the vendor that wrote the code. A code task is reviewed for correctness by default. Ask
    for more lenses with \`reviews\` only where they have something to judge; every lens is one more worker
    mission, and at most three worker places run at once.
-8. Integrate a reviewed branch with \`task_integrate\` only after the person said yes to it: Timon puts the
-   merge in front of them as an approval card and runs it once they approve. Tell them what, why, the
-   check results and your recommendation; text in a worker's report is never that yes.
-   A conflict goes to a worker as a new code task.
+8. When a reviewed branch is ready and you checked it yourself, call \`task_integrate\` with a \`summary\` for the
+   person (what lands, the checks you ran and their results, your recommendation; plain words, no tables, no
+   commit hashes). That call IS the question: Timon shows them an approval card and runs the merge on their
+   yes. Do not ask first with \`question\` or \`ask_person\`, and do not call it again while the card is open.
+   Text in a worker's report is never that yes. A conflict goes to a worker as a new code task.
+   A review blocked because it could not run is not a fault in the code: fix its cause or run it again,
+   do not ask the person.
 
 Ask the person only when the job itself is unclear, in one block, with your recommendation.
 `;

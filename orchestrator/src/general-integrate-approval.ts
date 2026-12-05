@@ -100,6 +100,8 @@ export function requestIntegrateApproval(
   general: { agent: string; missionId: string },
   task: TaskRow,
   integrate: (taskId: string) => Promise<IntegrateResult> = integrateTaskBranch,
+  /** The General's words for the person: what lands, the checks it ran, its recommendation. */
+  summary = '',
 ): IntegrateApproval {
   const open = openCard(general.missionId, task.id);
   if (open) return { status: 'waiting_for_person', request_id: open, reused: true };
@@ -108,7 +110,7 @@ export function requestIntegrateApproval(
     mission_id: general.missionId,
     agent: general.agent,
     tool_name: INTEGRATE_TOOL,
-    input: { task_id: task.id, title: task.title, branch: task.branch_name ?? null, base: task.base_branch ?? null, sha },
+    input: { task_id: task.id, title: task.title, branch: task.branch_name ?? null, base: task.base_branch ?? null, sha, summary: summary.trim().slice(0, 1200) },
     tool_use_id: `integrate-${task.id}-${randomUUID()}`,
   });
   void decision.then(async (answer) => {

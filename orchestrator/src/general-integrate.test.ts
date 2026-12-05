@@ -239,7 +239,11 @@ test('the General\'s call waits for the person: a card, no merge, one card for t
   const general = randomUUID();
   dbApi.createMission(general, GENERAL, 'the General');
   await withApi(async (base) => {
-    const first = await post(base, `/api/tasks/${c.mergeId}/integrate`, { 'X-Test-Mission': general });
+    const first = await fetch(`${base}/api/tasks/${c.mergeId}/integrate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'X-Test-Mission': general },
+      body: JSON.stringify({ summary: 'Coupon codes land in main. I ran npm test: 42 passed. I recommend yes.' }),
+    });
     assert.equal(first.status, 202, await first.clone().text());
     assert.equal((await first.json() as { status: string }).status, 'waiting_for_person');
     assert.equal(git(c.repo, 'rev-parse', 'main'), c.a, 'nothing moves before the person answers');
@@ -248,6 +252,7 @@ test('the General\'s call waits for the person: a card, no merge, one card for t
     const cards = listPending(general).filter((p) => p.tool_name === INTEGRATE_TOOL);
     assert.equal(cards.length, 1, 'one card for two calls');
     assert.equal((cards[0].input as { sha?: unknown }).sha, c.b, 'the card names the reviewed commit');
+    assert.match(String((cards[0].input as { summary?: unknown }).summary), /I ran npm test: 42 passed/, 'the card carries the General\'s summary');
     assert.ok(resolvePermission(cards[0].id, { behavior: 'allow' }, 'user'));
     for (let i = 0; i < 100 && dbApi.getTask(c.mergeId)?.status !== 'DONE'; i++) await new Promise((r) => setTimeout(r, 50));
     assert.equal(dbApi.getTask(c.mergeId)?.status, 'DONE');
@@ -338,4 +343,17 @@ test('a card with no reviewed commit to name: the yes merges nothing (Wrong: a y
   const message = await mergeAnswer(general, INTEGRATE_WAKE_WORD);
   assert.match(message, /covers no commit/);
   assert.equal(calls, 0, 'integrate is never called');
+});
+
+test('route: a body field other than summary is a 400 and nothing moves (Wrong: unchecked input reaches the card)', async () => {
+  const c = chain({ onMain: false });
+  await withApi(async (base) => {
+    const r = await fetch(`${base}/api/tasks/${c.mergeId}/integrate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ summary: 'fine', force: true }),
+    });
+    assert.equal(r.status, 400);
+    assert.equal(git(c.repo, 'rev-parse', 'main'), c.a);
+  });
 });

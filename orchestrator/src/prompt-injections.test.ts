@@ -266,7 +266,10 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.match(of('inj-boss'), /research prior art on GitHub and in developer forums such as Reddit/);
   assert.match(of('inj-boss'), /A worker knows only its brief/);
   assert.match(of('inj-boss'), /A report is a claim/);
-  assert.match(of('inj-boss'), /only after the person said yes to it/);
+  // Cycle test 3c (F9): the integrate call is the one question, carrying the General's own checks.
+  assert.match(of('inj-boss'), /That call IS the question/);
+  assert.match(of('inj-boss'), /Do not ask first with `question` or `ask_person`/);
+  assert.match(of('inj-boss'), /A review blocked because it could not run is not a fault in the code/);
   // What every agent needs to reach the planner stays in the table they all read.
   assert.match(of('inj-coder'), /`kanban_plan` \(MCP `timon_ask`\) \*\*first\*\*/);
   assert.ok(of('inj-coder').length < 15_000, 'the standard preamble stays short');
