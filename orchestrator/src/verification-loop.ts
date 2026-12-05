@@ -68,7 +68,9 @@ import { GENERAL_LANDING, generalIntegrates } from './general-integrate.js';
 import { mainAgentName } from './main-agent.js';
 
 const exec = execFileHost;
-const MAX_ITERATIONS = 3;
+// Two full attempts per chain, the first one included (Ahmad 05/12/2026): after the second
+// review without a pass the General analyses the cause instead of a blind third round.
+const MAX_ITERATIONS = 2;
 
 // Parsing a review verdict lives in `review-verdict.ts`: it is shared with the
 // dispatcher (dispatch gate for pre-created merge tasks). Re-exported here so
@@ -405,7 +407,16 @@ async function handleCodeDoneUnlocked(task: TaskRow): Promise<void> {
     `## Original mission (root ${rootId})`,
     root.description ?? root.title,
     ``,
-    `## Expected format for your \`timon task done --comment\``,
+    ...generalInstructionsSection(task, root),
+    `## How to judge (read this before you look at the code)`,
+    `Judge ONLY against the mission above and the General's instructions: they are the acceptance criteria.`,
+    `\`changes_requested\` only for: a requirement of the mission that is not met, a reproducible bug in the changed code`,
+    `within the mission's scope, a regression, or a security defect. Edge cases the mission does not ask for, style and`,
+    `nice-to-haves are findings with severity \`low\`: list them, and still answer \`pass\`. No findings is a valid result.`,
+    `For every finding give the exact fix (the code or the steps), and the source when you looked something up`,
+    `(documentation, a GitHub issue or repository, a forum thread). Do not invent a fix you have not checked.`,
+    ``,
+    `## Expected format for your closing comment (\`kanban_mark_as_done\`, field \`comment\`)`,
     `**FIRST LINE MANDATORY, in plain text** (it alone carries the verdict — it survives any truncation):`,
     '```',
     `verdict: pass`,
@@ -422,7 +433,7 @@ async function handleCodeDoneUnlocked(task: TaskRow): Promise<void> {
     `}`,
     '```',
     `If the comment is long, pass it via \`--comment-file PATH\` or \`--comment-stdin\` rather than as an inline shell argument (avoids quoting truncation).`,
-    `If \`changes_requested\`, the coder will be respawned automatically with your \`suggested_fixes\` injected into its prompt — be precise and actionable.`,
+    `If \`changes_requested\`, the General checks every finding against the mission and gives the coder exact instructions — be precise and actionable.`,
   ].join('\n');
 
   const lensDescription = roles.length > 1 ? `${description}\n\n## Your lens\n${LENS_BRIEF[role]}` : description;
@@ -710,9 +721,13 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
       `Last feedback:`,
       feedback ?? '(none)',
       ``,
-      `Human intervention required — unblock manually after review.`,
+      `General: analyse why two rounds did not pass (findings, the coder's output, your brief) before anything else runs.`,
+      `Then decide: a new task with a corrected brief, or a question to Ahmad. Unblocking this review only re-reviews the same commit.`,
     ].join('\n');
-    dbApi.updateTaskStatus(rootId, 'BLOCKED', {
+    // The review is blocked, not the root: the root is DONE and landed, and unblocking it ran it
+    // again as round 1 (Fable 05/12/2026, way 7 around the cap). Re-running this review is bounded:
+    // another changes_requested lands here again.
+    dbApi.updateTaskStatus(task.id, 'BLOCKED', {
       blockedReason: reason,
       blockedReasonCode: daemonMessage('verification_cap_reached', {
         max: MAX_ITERATIONS, reviewId: task.id, feedback: feedback || 'none',
@@ -730,7 +745,7 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
       });
     });
     console.warn(
-      `[verification] root ${rootId} → BLOCKED (cap ${MAX_ITERATIONS} reached, review ${task.id})`,
+      `[verification] review ${task.id} → BLOCKED (cap ${MAX_ITERATIONS} reached on root ${rootId}): the General analyses`,
     );
     return;
   }
@@ -762,6 +777,9 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
     feedback ?? '(the reviewer provided no suggested_fixes — read their done_comment)',
     ``,
     `You are working on the same branch \`${root.branch_name ?? '?'}\` and the same worktree as the previous version. Amend or extend the existing commits to answer the points raised.`,
+    ``,
+    GENERAL_INSTRUCTIONS_HEADING,
+    `(The General checks the findings above and writes the exact instructions here before this task runs.)`,
   ].join('\n');
 
   dbApi.createTask(codeId, `${root.title} [iter:${nextIter}]`, root.agent_name, {
@@ -800,9 +818,40 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
   if (root.worktree_path && root.branch_name && root.base_branch) {
     dbApi.setTaskWorktree(codeId, root.worktree_path, root.branch_name, root.base_branch);
   }
+  // The correction does not start on its own (Ahmad 05/12/2026): the General first checks every
+  // finding against the mission, writes exact instructions into the task and unblocks it. Same
+  // synchronous turn as the creation, so the dispatcher never sees it PENDING. The blocked task
+  // wakes the General through the usual "task blocked" return.
+  dbApi.updateTaskStatus(codeId, 'BLOCKED', {
+    blockedReason: [
+      `Review ${task.id} asked for changes (iteration ${nextIter}/${MAX_ITERATIONS}). This correction waits for the General.`,
+      `General: check each finding against the mission (is it in scope, is it right, is the fix sound; look it up if unsure).`,
+      `Then write exact instructions for the coder under "${GENERAL_INSTRUCTIONS_HEADING}" in this task's description`,
+      `(kanban_update) and set it back to PENDING. A finding you judge out of scope: say so there, so the next review judges against it.`,
+    ].join('\n'),
+    blockedReasonCode: daemonMessage('review_findings_for_general', {
+      reviewId: task.id, iteration: nextIter, max: MAX_ITERATIONS,
+    }),
+  });
   console.log(
-    `[verification] review ${task.id} changes_requested → code ${codeId} (iter ${nextIter})`,
+    `[verification] review ${task.id} changes_requested → code ${codeId} (iter ${nextIter}, BLOCKED until the General checked the findings)`,
   );
+}
+
+/** Where the General writes the coder's exact instructions in a correction task. */
+export const GENERAL_INSTRUCTIONS_HEADING = `## The General's instructions`;
+
+/**
+ * The General's instructions of a correction, for its review: without them the reviewer judged
+ * only the original mission, and a finding the General had ruled out of scope came back.
+ */
+function generalInstructionsSection(task: TaskRow, root: TaskRow): string[] {
+  if (task.id === root.id || !task.description) return [];
+  const at = task.description.indexOf(GENERAL_INSTRUCTIONS_HEADING);
+  if (at < 0) return [];
+  const body = task.description.slice(at + GENERAL_INSTRUCTIONS_HEADING.length).trim();
+  if (!body || body.startsWith('(The General checks the findings above')) return [];
+  return [`## The General's instructions for this correction (iteration ${task.iteration})`, body, ``];
 }
 
 /**
@@ -914,8 +963,8 @@ export async function reconcileMissingReviews(): Promise<void> {
  *
  * Bounds:
  *   - iteration cap respected: a review that would ask for iteration
- *     MAX+1 is left to the nominal path (explicit BLOCKED of the root). Replaying
- *     it here every 120 s would fight a human who unblocked the root;
+ *     MAX+1 is left to the nominal path (explicit BLOCKED of that review). Replaying
+ *     it here every 120 s would fight the General or a human who decided on it;
  *   - a missing or BLOCKED root is skipped (chain abandoned by hand, or already
  *     escalated), otherwise the same failure would repeat on every pass;
  *   - 6 h window, like the other two.
