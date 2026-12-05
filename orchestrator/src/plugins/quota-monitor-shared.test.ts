@@ -48,7 +48,10 @@ Object.assign(globalThis, { __quotaSharedReact: React, __quotaSharedUi: ui });
 const dir = mkdtempSync(join(tmpdir(), 'quota-monitor-shared-'));
 const file = join(dir, 'client.mjs');
 writeFileSync(file, platform);
-const client = await import(pathToFileURL(file).href) as { QuotaRows?: (props: Record<string, unknown>) => Node };
+const client = await import(pathToFileURL(file).href) as {
+  QuotaRows?: (props: Record<string, unknown>) => Node;
+  ringEntries?: (entries: Array<{ backend: string; sharedWith?: string }>) => Array<{ backend: string }>;
+};
 rmSync(dir, { recursive: true, force: true });
 
 /** Render every function component down to plain elements (the rows use no hooks). */
@@ -151,4 +154,13 @@ test('a shared entry whose source is gone says so instead of asking for a sign-i
   // Not signed in to Codex: the Codex sign-in is what to ask for.
   const signedOut = { ...gone, connected: false, reason: 'not_signed_in', state: 'disconnected' };
   assert.ok(lines(rows([signedOut])).includes('Sign in to Codex from the CLI: run codex login.'));
+});
+
+test('one ring per quota pool: an entry sharing a listed pool draws no second ring (wrong: ChatGPT and Codex twice)', () => {
+  assert.equal(typeof client.ringEntries, 'function', 'the client exports ringEntries for its tests');
+  const codex = { backend: 'codex' };
+  assert.deepEqual(client.ringEntries!([codex, planEntry()]).map((e) => e.backend), ['codex']);
+  // The source hidden or absent: the shared entry keeps its own ring, or nothing would show the pool.
+  assert.deepEqual(client.ringEntries!([planEntry()]).map((e) => e.backend), ['chatgpt-plan']);
+  assert.deepEqual(client.ringEntries!([{ backend: 'claude' }, codex]).map((e) => e.backend), ['claude', 'codex']);
 });

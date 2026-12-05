@@ -276,6 +276,15 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.ok(steps.every((at) => at >= 0), `every project step is in the prompt: ${steps.join(',')}`);
   assert.deepEqual([...steps].sort((a, b) => a - b), steps);
   assert.ok(steps[0] < boss.indexOf('1. First size the job'), 'the project order comes before sizing');
+  // App test 7: a two-part app was built alone. The sizing is said first, small is one part and at most
+  // three steps, separable parts go to workers, and a GitHub project shows milestones and pull requests.
+  assert.match(boss, /tell the person your sizing in one line/);
+  assert.match(boss, /Small: ONE part and at most three build steps/);
+  assert.match(boss, /two or more parts that can be built separately/);
+  assert.match(boss, /Do not build those parts yourself, even when you could/);
+  assert.match(boss, /create a milestone/);
+  assert.match(boss, /open a pull request for it with that milestone/);
+  assert.ok(boss.indexOf('open a pull request for it') < boss.indexOf('call `task_integrate`'), 'the pull request comes before the integration');
   // Cycle test 3c (F9): the integrate call is the one question, carrying the General's own checks.
   assert.match(of('inj-boss'), /That call IS the question/);
   assert.match(of('inj-boss'), /Do not ask first with `question` or `ask_person`/);

@@ -227,6 +227,16 @@ function quotaRings(entry) {
 
 /** Quotas measure the Claude product, not its parent company. Other providers
  * keep the brand declared by the runtime catalogue. */
+/**
+ * The entries that get a ring of their own: one per quota pool. An entry whose
+ * figures are another listed entry's (`sharedWith`, e.g. ChatGPT Plan reading
+ * Codex's pool) would draw the same ring twice; its line stays in the detail.
+ */
+export function ringEntries(entries) {
+  const listed = new Set(entries.map((entry) => entry.backend))
+  return entries.filter((entry) => !(entry.sharedWith && listed.has(entry.sharedWith)))
+}
+
 function quotaBrand(brand) {
   return brand === 'anthropic' ? 'claude' : brand
 }
@@ -627,7 +637,7 @@ function makeCompact(store) {
         ),
       },
       h('span', { 'data-quota-rings': vertical ? 'vertical' : 'horizontal', className: cn('flex items-center gap-1', vertical && 'flex-col') },
-        entries.map((entry) => h(QuotaRing, {
+        ringEntries(entries).map((entry) => h(QuotaRing, {
           key: entry.backend,
           ...quotaRings(entry),
           size: 34,
